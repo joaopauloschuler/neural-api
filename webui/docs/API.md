@@ -1,0 +1,3715 @@
+# Web UI HTTP API
+
+Every HTTP endpoint of `WebUIServer`: the request and reply fields, the error
+codes and their sentences, the job records and the output records. The page
+in `client/` uses these endpoints; another program on this computer may use
+them too. The request checks every route passes are in
+[`SECURITY.md`](SECURITY.md#request-checks); the catalogue file format is in
+[`CATALOGUE.md`](CATALOGUE.md). Paths such as `server/` are relative to the
+`webui/` folder.
+
+## Contents
+
+- [Conventions](#conventions)
+- [Static files](#static-files)
+- [System and settings](#system-and-settings)
+- [Jobs](#jobs)
+- [Models](#models)
+- [Chat](#chat)
+- [Outputs](#outputs)
+- [Speak, Music and Image](#speak-music-and-image)
+- [Uploads](#uploads)
+- [Image Enlarge](#image-enlarge) (and Video Enlarge)
+- [Image Edit](#image-edit)
+- [Transcribe](#transcribe)
+- [Cut Out](#cut-out) (and Video Cut Out)
+- [Datasets](#datasets)
+- [Classifier training](#classifier-training)
+- [Synth](#synth)
+- [Debug](#debug)
+
+## Conventions
+
+JSON replies are `application/json`. A known address asked with a method it
+does not accept is 405 with an `Allow` header (`POST /api/system` → `Allow:
+GET`); an unknown address is 404. Errors use the `neuralchathttp`
+envelope `{"error": {"message": "...", "type": "invalid_request_error" | "server_error"}}`;
+the message is two plain sentences (what happened, what to do next).
+Times are milliseconds since 1970-01-01 UTC (`Date.now()` scale); `now_ms` is
+the server clock, so the client measures elapsed time on the server's clock.
+
+A **model** is what the page offers for a task, such as "Qwen2.5 0.5B
+Instruct"; the files it is made of are its **checkpoint**. The code and this
+document say checkpoint (ids, classes, units); the visible text says model.
+In JSON, requests name a `model` (`"model": "<id>"`) and replies describe a
+`checkpoint` (`"checkpoint": {...}`, `"checkpoints": [...]`).
+
+## Static files
+
+| Request | Answer |
+| --- | --- |
+| `GET`/`HEAD /...` | File below the client folder; `/` and paths ending in `/` serve `index.html` |
+| `GET`/`HEAD /files/...` | File below `<data>/outputs/` |
+
+The checks on the path, the content types, ranges and size limits are in [`SECURITY.md`](SECURITY.md#files-served).
+
+## System and settings
+
+### `GET /api/system`
+
+```json
+{
+  "program": "WebUIServer", "version": "0.1.0",
+  "host": "127.0.0.1", "port": 8090,
+  "checkpoint_dir": "/home/user/.cache/neural-api/hub",
+  "data_dir": "/home/user/.local/share/neural-api/webui",
+  "outputs_dir": "/home/user/.local/share/neural-api/webui/outputs",
+  "cpu_threads": 8, "debug_endpoints": false,
+  "started_ms": 1797200401000, "now_ms": 1797200497878,
+  "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
+  "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
+  "catalogue_version": "3f0c2a9e5b1d7c44",
+  "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
+    "path": "/usr/bin/ffmpeg", "unavailable_text": null, "mp3_unavailable_text": null,
+    "ffprobe_path": "/usr/bin/ffprobe", "video_encoder": true,
+    "video_unavailable_text": null, "transparent_video_unavailable_text": null}
+}
+```
+
+`catalogue_version` is the one of `GET /api/catalogue` (a feature adds its
+fields through `TWebUIFeature.AddSystemFields`).
+`process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
+(not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
+null) or `loaded`. `started_ms` is when this run of the program started; the
+client compares it to notice a restart (job ids then start at 1 again).
+
+`ffmpeg` is the search for the program ffmpeg made once at start (the
+start-up line says `cannot be used; Save as MP3 is off.` with the reason when
+it fails)
+(`server/uwebuiffmpeg.pas`, `--ffmpeg` in [`RUNNING.md`](RUNNING.md#command-line-options)):
+`available` (it ran and answered `-version`), `version` (from its first
+line), `path` (the program used; null when none), `mp3_encoder` (its
+`-encoders` list has `libmp3lame`). `unavailable_text` says why ffmpeg cannot
+be used and `mp3_unavailable_text` why MP3 files cannot be made (no ffmpeg,
+or no `libmp3lame`); both are null when nothing is missing. The page shows
+`mp3_unavailable_text` under its disabled "Save as MP3". The videos of
+Image Enlarge and Cut Out need more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
+too) and `ffprobe_path` (the `ffprobe` in the folder of the ffmpeg used,
+answering `-version` with "ffprobe version "; null when it does not);
+`video_unavailable_text` is the sentence when any of the three is missing
+(ffmpeg's own sentence when ffmpeg is missing), null otherwise. The page shows
+it under the disabled "Choose a video". `transparent_video_unavailable_text`
+is null when Video Cut Out can also make its see-through WebM (the
+`-encoders` list has `libvpx-vp9` and `libopus`), else the sentence why not
+("The ffmpeg on this computer (/usr/bin/ffmpeg, version 6.1.1) cannot make
+videos with transparency: it was built without the VP9 encoder libvpx-vp9.
+Install an ffmpeg that has libvpx-vp9 (most packages do), then start this
+program again.", the same for `libopus`, or the video sentence); the MP4 is
+made either way.
+
+### `GET /api/settings`, `POST /api/settings`
+
+```json
+{
+  "settings": {
+    "precision": {"value": "int4", "default": "int4", "allowed": ["int4", "int8", "fp32"], "flag": null},
+    "use_graphics_card": {"value": true, "default": true, "allowed": [true, false], "flag": "--cpu"},
+    "prefill_window": {"value": 16, "default": 16, "min": 0, "max": 256, "flag": null},
+    "prefill_tail_window": {"value": 0, "default": 0, "min": 0, "max": 15, "flag": null}
+  },
+  "graphics_card": {"state": "not_checked", "built_with_opencl": true, "detail": null},
+  "settings_file": "/home/user/.local/share/neural-api/webui/engine-settings.json",
+  "reload_pending": false, "loaded_checkpoint": null, "now_ms": 1797200497878
+}
+```
+
+`flag` is the start-up flag that gave the start value (null: none). The
+tail window's `max` is the window minus 1 (1 when the window is 2 or less);
+1 is also refused for `prefill_window`. `graphics_card.state` is `off` (the
+setting is off), `not_built` (built without OpenCL; the CPU is used),
+`not_checked` (no load asked for OpenCL yet: a GET never loads OpenCL),
+`in_use` (`detail`: the load's description, "OpenCL on <platform> /
+<device>" with what the task adds, e.g. Speak's " (stage A; stages B and C on
+the CPU)") or `unusable` (the last load found no usable device
+and used the CPU; `detail` says why). A program built without OpenCL
+reports `not_built` whatever the setting. `reload_pending` is true when the
+checkpoint in memory (or loading), `loaded_checkpoint`, was built with other
+values of the settings it uses than the ones this reply shows.
+
+`POST /api/settings` takes any of the four fields, checks all of them
+together, applies them and answers like GET. An unknown field (400
+`unknown_setting`), a value of the wrong type (400 `setting_invalid`) or out
+of range (400 `setting_out_of_range`) changes nothing; the sentence names the
+setting with its label on the page and the allowed values ("Prefill window
+must be 0 or a whole number from 2 to 256."), since the page shows it inside
+Speed and memory. When the
+file cannot be written the new values are in force anyway and the reply is
+500 `settings_not_saved`. A change while a job runs is accepted (see "When they apply" in
+[`RUNNING.md`](RUNNING.md#engine-settings)).
+
+## Jobs
+
+### `GET /api/jobs`
+
+`{"now_ms": ..., "jobs": [job, ...]}`, newest first: queued, running and the
+last 50 finished jobs. A job:
+
+```json
+{
+  "id": 3, "kind": "music", "lane": "compute", "title": "Music · slow piano",
+  "state": "running", "fraction": 0.42, "step": 12, "step_count": 28,
+  "detail": "", "phases": ["Unloaded Qwen3 0.6B", "Loading MusicGen small"],
+  "error": "", "cancel_requested": false, "queue_position": 0,
+  "created_ms": 1797200497000, "started_ms": 1797200497100, "finished_ms": null,
+  "result": {}
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_download` (a Hugging Face dataset written into the dataset store, on the download lane), `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `lane` | `compute` or `download` |
+| `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
+| `fraction` | 0..1, or `null` when unknown |
+| `step`, `step_count` | Step i of n; `step_count` 0 = the job counts no steps |
+| `detail` | Short text: current file, "96 tokens" |
+| `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
+| `queue_position` | 1 = next to start on its lane; 0 when not queued |
+| `error` | Failure sentence when `failed` |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training) |
+| `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
+| `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
+
+### `GET /api/jobs/<id>`
+
+`{"now_ms": ..., "job": job}`; 404 for an unknown id (`<id>` is decimal
+digits only) or a job pruned from the history.
+
+### `POST /api/jobs/<id>/cancel`
+
+`{"now_ms": ..., "job": job}`. A queued job ends as `cancelled` at once; a
+running job gets `cancel_requested`, its cancel target is called (first
+request only), and it ends at its next check. A cancel that arrives before the
+job finishes always ends it as `cancelled`, whatever `Execute` then does, but
+for a job whose work is complete and only being saved (`EndCancel`: a
+classifier training once its last epoch ended): its earlier cancel request is
+dropped (`cancel_requested` false again, the job ends `done`) and a later one
+answers 409 as for a finished job. 404
+for an unknown id, 409 when the job has already finished. The page shows
+the jobs as "Activity" and never uses the word "job".
+
+## Models
+
+### `GET /api/catalogue`
+
+Every entry without state, the same list until the catalogue changes;
+`Cache-Control: no-cache` and `ETag: "<catalogue_version>"`. A request with
+that value in `If-None-Match` gets 304 without a body. No file of an entry is
+read; the body is built once per change of the list (`CatalogueText`: at
+start, and when a model is added, renamed or removed). No `now_ms`, so the
+body stays the same.
+
+```json
+{"catalogue_version": "3f0c2a9e5b1d7c44",
+ "checkpoints": [{"id": "qwen2.5-3b-instruct", "group": "qwen2.5-instruct",
+   "group_name": "Qwen2.5 Instruct", "variant": "3B",
+   "name": "Qwen2.5 3B Instruct", "task": "chat", "maker": "Qwen",
+   "description": "...", "size_bytes": 6179002426, "ram_bytes": 14000000000,
+   "ram_bytes_is_lower_bound": false,
+   "licence": "Licence: research and non-commercial use only (Qwen Research).",
+   "licence_kind": "non-commercial", "recommended": false,
+   "added_by_user": false, "bundled": false, "trained_by_user": false,
+   "repo": "Qwen/Qwen2.5-3B-Instruct",
+   "can_edit": false}]}
+```
+
+`catalogue_version` is the first 16 hex digits of the MD5 of every catalogue
+file read, in load order (name and text): it changes whenever any field of
+any entry may have changed, also those only in `GET /api/checkpoints/<id>`
+(sources, voices, sizes, defaults), and when a file is only reformatted.
+With models the user added, it is the first 16 hex digits of the MD5 of that
+value and their `added-models.json` items, so it changes on each add, rename
+and remove and comes back when they are all removed.
+`variant`, `maker`, `licence_kind` (version 1 files), `licence` and
+`ram_bytes` are null when not given. `repo` is the first source's repository,
+null for a model that is part of the program; `bundled` is true for such a
+model (see `bundled_file` in
+[`CATALOGUE.md`](CATALOGUE.md#models-that-are-part-of-the-program-bundled_file)): the page shows no Download or Delete button for
+it and says "Part of the program" instead of a download size.
+`trained_by_user` is true for an image classifier trained here (task
+`classify`, [Classifier training](#classifier-training)); it is also
+`added_by_user`, has no `repo`, is never downloaded, and is renamed and
+removed through `/api/added-models/<id>`. `can_edit` is
+the catalogue's `can_edit` (false when absent): true for an image model that
+changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
+
+### `GET /api/checkpoint-states`
+
+The state of the entries that are not `missing` (on disk, partial,
+downloading, loading, loaded) or that have a `download_error`, from the
+stored disk states
+([`CATALOGUE.md`](CATALOGUE.md#disk-states-when-the-server-reads-the-checkpoint-folder)); `?rescan=1` re-reads every entry first, any other
+`rescan` value is 400.
+
+```json
+{"now_ms": ..., "folder": "/home/user/.cache/neural-api/hub",
+ "folder_bytes": 5300000000, "free_bytes": 212000000000,
+ "scanned_ms": 1797200401000,
+ "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
+ "checkpoints": [{"id": "qwen2.5-0.5b-instruct", "state": "downloading",
+   "disk_state": "partial", "bytes_on_disk": 170000000, "job_id": 12,
+   "download_error": ""}]}
+```
+
+`state`: `downloading` (a download job is queued or running; `job_id` names
+it), else `loading` / `loaded` when the checkpoint slot holds this id, else
+`disk_state` (`missing`, `partial`, `on_disk`, or `unusable` for a model
+that is part of the program whose file is missing or damaged; such an entry
+also carries `unusable_message`, the sentence of `model_not_downloaded`, here
+and in `GET /api/checkpoints/<id>`). `download_error` is the
+sentence of the last failed download, cleared by the next one. An entry not
+in the list is `missing`, with no download error. `scanned_ms` is when every
+entry was last read; `free_bytes` is asked of the file system
+on each request (null when unknown).
+
+### `GET /api/checkpoints/<id>`
+
+`{"now_ms", "checkpoint"}`: one entry with every field: those of
+`/api/catalogue`, `family`, those of `/api/checkpoint-states`, `folders`
+(the snapshot folder of each source), and per task `voices`,
+`default_voice`, `sizes`, `limits` and `defaults` (below). The entry's files
+are read again first. 404 for an unknown id; `GET .../<id>/download` is 405.
+
+```json
+{"now_ms": ..., "checkpoint": {"id": "kokoro-82m", "group": "kokoro", "...": "...",
+  "family": "kokoro", "state": "on_disk", "disk_state": "on_disk",
+  "bytes_on_disk": 354495768, "job_id": null, "download_error": "",
+  "folders": ["/home/.../hexgrad/Kokoro-82M/main"],
+  "voices": [{"id": "af_heart", "name": "Heart", "accent": "American",
+    "gender": "female", "on_disk": true}], "default_voice": "af_heart",
+  "limits": {...}, "defaults": {...}}}
+```
+
+Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
+`POST /api/music`. `voices` and `default_voice` appear on speech entries,
+`sizes` on image entries. Image entries (families `stable-diffusion` and
+`qwen-image-2.1`) carry `limits` and resolved `defaults`, see
+`POST /api/image`; an image entry with `can_edit` adds `limits.edit`
+(`{"area_pixels", "size_multiple", "side_max", "input_pixels_max",
+"input_side_max", "upload_bytes_max"}`, see `POST /api/image-edit`; added by
+`uwebuiimage` through `RegisterWebUIEntryLimitsAddition`, which adds fields to
+the limits an entry already has) and `defaults.edit_pixels` and
+`defaults.edit_steps`. Upscale entries (family `cai-super-resolution`) carry
+`limits`: `{"scale": 2, "pixels_max": 4194304, "side_max": 4096,
+"upload_bytes_max": 33554432, "video": {"upload_bytes_max": 536870912,
+"seconds_max": 600, "frames_max": 36000, "frame_rate_min": 1,
+"frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
+`POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (family
+`rvm`) carry the picture limits, the same `video` object and `backgrounds`
+(see `POST /api/cutout/video`). Transcribe entries
+(family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
+33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
+2, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages), see
+`POST /api/transcribe`. Trained classifiers (family
+`cai-image-classifier`) carry `limits` and `classifier`, see `POST
+/api/classify`. Speech voices, music
+defaults and image limits read the entry's files (`voices/<id>.pt`,
+`generation_config.json`, the image configs). A feature unit gives the limits
+of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
+`uwebuitranscribe`, `uwebuicutout` and `uwebuiclassify` do), and any other
+field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
+new features use them, while the older limits stay written in
+`uwebuicheckpoints`. The registered fields are read before the reply takes
+the checkpoints feature's lock, so their file reads do not hold it.
+
+### `POST /api/checkpoints/<id>/download`
+
+`{"now_ms", "job", "checkpoint"}`. Starts a `download` job on the download
+lane, titled "Download <name>"; while one runs for the entry, the same job is
+returned. Files come one by one through one `THubFetcher` (a file in the
+cache is not fetched again, so a new download resumes after the files a
+cancelled or failed one finished); optional files that answer 404 are skipped.
+Progress: `fraction` over the entry's bytes (it never goes back), `detail`
+"File i of n: <name>" (the page shows "Part i of n" with the name as its
+tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
+measured over the last 8 s up to now, so it falls while the transfer stalls;
+the ETA divides max(`size_bytes`, finished bytes + size of the current file)
+minus the bytes done by it. Cancel through
+`POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); the file in
+transfer is dropped, finished files stay. `THubFetcher` writes a file to
+`<file>.part` from its start each time, so after a cancel, a failure or a
+stopped program "Continue download" fetches the missing files and the file
+that was in transfer again from its first byte. A failure is a two-sentence `error`
+(missing file, no weights in any layout tried, refused token, server error,
+connection, disk full), chosen from the class and `Status` of the
+`neuralhfhub` exception (`EHubError.Status`: the HTTP status, 0 when nothing
+answered; `EHubNoWeights`, `EHubDiskError`), never from its message text. Before it starts, the
+job fails when the free space is below the bytes still missing. 404 for an
+unknown id. 409 `bundled` for a model that is part of the program, 409
+`trained_by_user` for a classifier trained here ("<name> is a classifier
+trained here, so there is nothing to download.").
+
+### `DELETE /api/checkpoints/<id>`
+
+`{"now_ms", "freed_bytes", "checkpoint"}`. 409 with a sentence while the entry
+is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
+(the client unloads first through `/api/unload`). Deletes the entry's files
+and leftover `.part` files, except files that another entry on disk, partly on
+disk or downloading also lists, then the folders that became empty, except
+folders that hold or will hold such a file. When any file of the entry lies
+outside the checkpoint folder or behind a symbolic link inside it (on Windows
+any reparse point, junctions too), nothing is deleted and the answer is 409
+with a sentence that names the link or path.
+404 for an unknown id. The server expands the checkpoint folder to an
+absolute path at start, so these comparisons hold for a relative
+`--checkpoint-dir`. 409 `trained_by_user` for a classifier trained here
+("<name> is a classifier trained here: remove it from the list to delete its
+files."): its files go only with `DELETE /api/added-models/<id>`.
+
+### `POST /api/hub/inspect`
+
+`{"model": "Qwen/Qwen2.5-0.5B-Instruct"}` gives `{"now_ms", "checkpoint"}`;
+nothing changes on the server.
+
+```json
+{"now_ms": 1797252815627,
+ "checkpoint": {"repo": "hubtest/Chat-One", "revision": "main", "task": "chat",
+  "family": "chat-engine", "model_type": "llama", "maker": "hubtest",
+  "files": [{"file": "config.json", "size_bytes": 22},
+            {"file": "model.safetensors", "size_bytes": 3000},
+            {"file": "tokenizer.json", "size_bytes": 2},
+            {"file": "tokenizer_config.json", "size_bytes": 2},
+            {"file": "generation_config.json", "size_bytes": 2}],
+  "size_bytes": 3028, "gated": false, "licence_tag": "apache-2.0",
+  "licence_is_open": true, "licence": "Licence on Hugging Face: apache-2.0.",
+  "suggested_name": "Chat One", "already_listed": null}}
+```
+
+| Field | Holds |
+| --- | --- |
+| `repo`, `revision` | The repository as the Hub spells it, and the revision (`main` when none was given) |
+| `model_type` | From `config.json` |
+| `maker` | The owner, as written |
+| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja` and `generation_config.json` it has; `size_bytes` null when the Hub gave none |
+| `size_bytes` | The sum of the known sizes |
+| `gated` | The Hub marks the model gated; the check got `config.json`, so this program has access |
+| `licence_tag` | Lower case, only `a-z 0-9 . + _ -` and at most 64 characters (else `other`); null when none is stated |
+| `licence_is_open` | The tag is one of `csWebUIOpenLicenceTags` (`apache-2.0`, `mit`, `bsd-2-clause`, `bsd-3-clause`, `cc0-1.0`, `unlicense`). Only decides whether the page must ask the user to accept the licence; it never sets `licence_kind` |
+| `licence` | The sentence the entry will show |
+| `suggested_name` | The name part with `-` and `_` as spaces, then ` (<rev>)` when the revision is not `main`, cut to 80 characters |
+| `already_listed` | null, or `{"id", "name", "added_by_user"}` of the entry whose first source is this repository at this revision (letter case aside) |
+
+Errors (`error.code`, the HTTP status, the sentence):
+
+| Code | Status | When; sentence |
+| --- | --- | --- |
+| `invalid_repo` | 400 | The name cannot be read ("Accepted names" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)). "Type the name of a model on Hugging Face. It looks like owner/name, for example Qwen/Qwen2.5-0.5B-Instruct." and one sentence pair per case |
+| `repo_not_found` | 404 | The Hub answers 404 or 401 for the model information. "<repo> was not found on Hugging Face. Check the spelling; a private model also needs HF_TOKEN set before the program starts." ("<repo> or its revision <rev> was not found ..." with a revision) |
+| `gated` | 403 | `config.json` (or the index) answers 401 or 403. "<repo> is gated: Hugging Face shares its files only after you accept its terms on the model page. Accept them, set HF_TOKEN to a token of your account, then start the program again." |
+| `unsupported_architecture` | 422 | `model_type` is not in the list of [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face) (Hub text quoted in a sentence, here and for `pipeline_tag`, is cut to 64 characters). "<repo> is a "<model_type>" model, a kind this program cannot run as chat. Choose a model of a kind it runs, such as Llama, Qwen, Mistral, Gemma or Phi-3." |
+| `no_readable_weights` | 422 | No weights layout, GGUF files only, an unreadable index or one naming a missing shard. "<repo> has no weights this program can read. It reads model.safetensors or pytorch_model.bin (one file or shards with an index), not GGUF or other formats." (and variants) |
+| `not_chat_model` | 422 | `model_index.json` (a diffusers pipeline), a `pipeline_tag` other than `text-generation`, `text2text-generation`, `conversational`, `image-text-to-text`, no `config.json`, or no `model_type`. "<repo> is a "text-to-audio" model, not a chat model. Only chat models can be added here." |
+| `no_tokenizer` | 422 | No `tokenizer.json`. "<repo> has no tokenizer.json, which this program needs to read and write text. Look for a copy of the model that has one." |
+| `hub_unreachable` | 502 | No HTTP answer: refused, timed out, cut off, or the secure connection failed (`fphttpclient` reports a failed TLS handshake as a failed connection). "Hugging Face (<hub>) could not be reached, or the secure connection to it failed (<words>). Check the internet connection; if it works, check that the computer's date and time are right, then try again." The OpenSSL library missing: "This program could not start a secure connection to Hugging Face (<hub>): <words>. Install OpenSSL, then start the program again." |
+| `hub_error` | 502 | Another status, a reply that is not JSON, nests too deep or is too large, too many files, or a redirect the client cannot follow (a loop, another scheme): "Hugging Face (<hub>) sent the request for the <what> of <repo> on in a way this program cannot follow (<words>). Try again in a few minutes; if it keeps happening, report it to the program's authors." Else "Hugging Face answered <status> when asked for the <what> of <repo>. Try again in a few minutes." An add whose entry breaks a rule of the model list: "Hugging Face sent details of <repo> that this program cannot list (<reason>). Choose another model or revision." |
+| `hub_busy` | 429 | Two checks run already. "2 Hugging Face checks are running already. Wait until one has finished, then try again." |
+| `unknown_field`, `invalid_field` | 400 | A field outside the request's list, or of the wrong type |
+
+### `POST /api/added-models`
+
+```
+{"model": "https://huggingface.co/hubtest/chat-sharded/tree/v1",
+ "name": "My Sharded", "licence_accepted": true, "download": false}
+```
+
+The server inspects the repository again (it never takes the client's word),
+then lists it. `name` is optional (default: `suggested_name`); it is trimmed
+and must be UTF-8 of 1 to 80 characters (code points: a surrogate pair is
+one) without control characters (C0, DEL, C1), text-direction marks (U+061C,
+U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) or lone surrogates
+(`CheckAddedModelName`), else 400 `name_invalid`. fpjson drops a lone
+`\ud800` escape while parsing, so such a name arrives without it. `licence_accepted` must be true when
+`licence_is_open` is false (also when no licence is stated), else 400
+`licence_not_accepted` with the tag in the sentence. A repository the list has
+at that revision, shipped or added (letter case aside), is 409
+`already_listed`. `"download": true` starts the download job of
+`POST /api/checkpoints/<id>/download`. Reply `{"now_ms", "catalogue_version",
+"job" (null without download), "checkpoint"}`, the checkpoint as
+`GET /api/checkpoints/<id>`.
+
+The entry: `id` `added.<owner>.<name>[.<rev>]` in lower case (characters
+outside `a-z 0-9 . _ -` become `-`), cut to 64, then `-2`, `-3`, ... when that
+id is listed or held by a left-out item of the file; `group` = the id and
+`group_name` = the name (a group of its own); `variant` null; `task` `chat`,
+`family` `chat-engine`; `maker` = the owner as written; `description` "A chat
+model from Hugging Face (<repo>)."; `licence` "Licence on Hugging Face:
+<tag>." or "No licence is stated on Hugging Face."; `licence_kind` null;
+`ram_bytes` null; `recommended` false; `added_by_user` true; `sources` like a
+shipped chat entry: `[{"repo", "revision", "model_repo": true, "files":
+["tokenizer.json"], "optional_files": [the optional files it has]}]`.
+`size_bytes` is the sum of the known file sizes. The entry's disk state is read
+before it is listed, so files kept from an earlier add count at once.
+
+### `POST /api/added-models/<id>`, `DELETE /api/added-models/<id>`
+
+`POST` with `{"name": "..."}` renames (same name rule), at any time, also
+while the model downloads or is loaded: the slot and the download job go by
+id. Reply `{"now_ms", "catalogue_version", "checkpoint"}`.
+
+`DELETE`, with an optional body `{"keep_files": true}`, unlists the model.
+Under the files lock and the checkpoint feature's lock it finds the entry by
+id again, checks it (below; with files to delete also every path), saves the
+list without it, and only then deletes its files under the rules of
+`DELETE /api/checkpoints/<id>` (files another entry lists stay). So when the
+list cannot be saved, the entry stays listed and its files stay. It is refused
+like that DELETE: 409 `in_use` ("<name> is in use right now, so it cannot be
+removed. Wait until it is no longer busy (see Activity), then press Remove
+from list again.") while a load reserves it, loads it or holds it (the page unloads
+first through `/api/unload`), 409 `downloading` ("<name> is downloading. Press
+Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
+"catalogue_version", "removed", "freed_bytes"}`.
+
+A classifier trained here (`trained_by_user`) is removed with its folder
+`<data>/classifiers/<folder>/`: the list is saved first, then the folder is
+deleted (`freed_bytes`: its bytes). `{"keep_files": true}` is refused with
+409 `trained_by_user` ("<name> is a classifier trained here: its files go with
+it, so they cannot be kept."); 409 `unsafe_path` when a folder between
+`<data>` and its network file is a link.
+
+Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
+("<name> is in the program's model list, so it cannot be renamed. Only the
+models you added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
+written ("The change could not be saved to <file>, so the model list did not
+change. Free some disk space or check the folder's rights, then try again.").
+An add answers that too.
+
+### `POST /api/unload`
+
+`{"now_ms", "job"}`: a compute-lane job (`kind` `unload`, "Free memory") that
+empties the checkpoint slot. While another compute job runs it waits; the
+Models detail pane then says "Waiting for <title> to finish before freeing memory."
+
+## Chat
+
+### `POST /api/chat/load`
+
+Body `{"model": id}` (absent: the chat model in memory, else the recommended
+one). Loads a catalogue entry of family `chat-engine` on the compute lane.
+Replies `{"now_ms", "model": id, "loaded": true, "job": null}` when that model
+is already in memory with the engine settings in force, else `{"now_ms", "model", "loaded": false, "job"}` with
+the load job (`kind` `load`, title `Load <name>`); a second request while it
+runs returns the same job, unless that job's cancel was requested: then a new
+load job queues behind it. The job's `phases` are `Unloaded <name>` (when
+another model, or the same one built with other engine settings, was in
+memory), `Loading <name>`, the engine's load notices
+without their brackets, then `Loaded <name>`. Unknown id: 404; an entry of
+another task or family: 400; not or partly downloaded: 409 with the
+`ResolveLocal` sentence ("<name> is not downloaded yet. Press Download, ...").
+A load that fails ends the job `failed` with two sentences: when the network
+builder refuses the kind of model (`EPretrainedImportError`, for example an
+unknown `model_type`), `CheckpointKindFailureText`: "<name> could not be
+loaded: this program cannot run this kind of model (<engine words>). Choose
+another model on the Models screen." Any other exception from the engine, or
+`LoadModel` answering false, gives `CheckpointLoadFailureText`: "<name> could
+not be loaded (<words>). If its files are damaged, delete it on the Models
+screen and download it again."
+
+### `GET /api/chat/defaults/<id>`
+
+`{"now_ms", "model", "defaults": {"temperature", "top_p", "top_k", "min_p",
+"repetition_penalty", "frequency_penalty", "presence_penalty", "max_tokens"}}`:
+the values a reply of that chat model uses for the fields a request leaves
+out, resolved like `LoadModel` does (`ApplyModelSamplingDefaults`: the launch
+flags, then the model's `generation_config.json`, then the built-in fallback
+top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
+the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
+on the HTTP thread from the files; nothing is loaded. `"reasoning"` is true when
+the model's chat template (or `--format`) writes a `<think>...</think>`
+section before the answer. `"reasoning_marks"` is `{"start": "<|channel>",
+"end": "<channel|>"}` for a model of the Gemma 4 chat format, else null: such
+a model may write a thinking block between those marks inside its reply (see
+below). `"attachments"` lists what a message to this model may carry,
+`"image"` and/or `"audio"`, read from its files by the engine's own test
+(`ReadChatAttachmentConfig`: `model_type` `gemma4`, a `vision_config` /
+`audio_config` in `config.json`, and `model.safetensors`); `[]` for a text
+model. `"attachment_limits"` goes with a non-empty `attachments` (null
+otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
+{"side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432},
+"sound": {"upload_bytes_max": 33554432}}` (`csWebUIChatMaxAttachments`,
+`csWebUIChatMaxSoundSeconds`, and the upload limits of `POST /api/uploads`
+from `UploadedImageLimitsJSON` and `csWebUIMaxUploadBytes`); the page checks a
+file against them before it uploads it. Same 404 / 400 / 409 as `/api/chat/load`.
+
+### `POST /api/chat/stop`
+
+Body `{"request_id": id}`: cancels the job of the completion request that
+carried that `request_id` (a field the web UI adds; at most 100 bytes), whether
+it is queued, loading, reading the prompt or streaming. Reply `{"now_ms",
+"request_id", "stopped"}`; `stopped` is false when no such reply is queued or
+running. A `request_id` stopped before its request arrived is remembered (the
+last 64): that request then gets the 409 below and starts no job.
+
+### `POST /v1/chat/completions`, `POST /v1/completions`, `GET /v1/models`
+
+ChatServer's OpenAI-style endpoints (`neuralchathttp`, see
+`examples/ChatTerminal/ChatServer.md` for the request fields), served by the
+compute lane. The request's `model` is a catalogue id (absent: as for
+`/api/chat/load`), with the same 404 / 400 / 409 answers. The HTTP thread
+checks the whole request (messages or prompt, `stream`, `stream_options`, `n`,
+the sampling fields, `request_id`) with the handler's own parse routines before
+it submits a job, so a malformed request is a 400 that never unloads or loads a
+model. One call is enough for an outside client: the job loads the model first
+when it is not in memory. A prompt longer than the context window is a 400 with
+`error.code` `context_length_exceeded` (ChatServer adds the same field).
+Each request is one job: `kind` `chat`, title `Chat · <start of the last user
+message>` (`Complete · <prompt>` for `/v1/completions`), detail `N tokens`
+while it writes. Additions to ChatServer's replies, there too:
+`usage.time_to_first_token_ms` and `usage.tokens_per_second` (in the
+`stream_options.include_usage` chunk and in whole replies; `null` when not
+measured). How a request ends:
+
+| Event | Reply |
+| --- | --- |
+| Cancelled while queued, while loading, or while reading the prompt | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`; a job cancelled while queued never runs |
+| Failed before the reply started (load failure) | 500 with the job's sentence |
+| Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
+| The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
+| Submitted after the program began stopping | 503 "The program is stopping and takes no new work. Start it again to continue." (every job submit after `CancelAll` is refused this way) |
+
+A non-streamed reply notices a closed connection only when it is finished.
+`GET /v1/models` lists the chat entries that are on disk
+(`{"id", "object": "model", "created", "owned_by", "name"}`), answered on the
+HTTP thread without touching the engine.
+
+The client splits reasoning from the answer only for a model whose defaults
+say `"reasoning": true`: Qwen thinking templates end the generation prompt with
+`<think>\n`, so the streamed reply is reasoning, then `</think>` (the first one
+outside a fenced code block), then the answer; the server sends the reply
+unchanged. Gemma 4 marks thinking differently: when it thinks, its reply
+starts with `<|channel>thought\n...<channel|>`, then the answer
+(`"reasoning_marks"` names the two marks). The web UI never asks Gemma 4 to
+think (it sends no reasoning effort, and the engine's default for the Gemma 4
+format is off), so its replies normally carry no such block; the engine keeps
+the marks in the reply text when the model writes them (an outside client's
+next turn may send them back: the template cuts the block). The page shows
+every block under "Reasoning" and sends back only the answer.
+
+### Pictures and sounds in a chat message
+
+A model whose `"attachments"` (in `GET /api/chat/defaults/<id>`) is not empty
+reads pictures and/or sounds sent with a message: Gemma 4 E2B and E4B
+(`gemma4` checkpoints with a vision and an audio tower). The bytes never go in
+the chat JSON (the 1 MiB rule of the chat routes stays): the page first sends
+each file to [`POST /api/uploads`](#post-apiuploads) (a picture; the server
+stores a PNG it wrote) or [`POST /api/uploads/audio`](#post-apiuploadsaudio)
+(a sound; a checked 16-bit PCM WAV), then names the upload id in a message
+part of `POST /v1/chat/completions`:
+
+```json
+{"model": "gemma-4-e2b-it", "stream": true, "request_id": "r1",
+ "messages": [{"role": "user", "content": [
+   {"type": "image_upload", "upload": "20261215-012937-198-85b64702aa644ca5ab70f8f4cdfb1c9b"},
+   {"type": "audio_upload", "upload": "20261215-013043-122-773c860edbfa4744a733e9d6769b2426"},
+   {"type": "text", "text": "What is in this picture?"}]}]}
+```
+
+An `image_upload` / `audio_upload` part puts its picture or sound where the
+part is in the message (the model reads it there). This is a web UI addition:
+ChatServer does not know these parts, and this server refuses ChatServer's
+inline `image_url` / `input_audio` parts (`data:` URIs), so every picture and
+sound passes the upload checks of [`SECURITY.md`](SECURITY.md#uploaded-images).
+`/v1/completions` takes text only.
+
+**Held uploads.** The server keeps a conversation's pictures and sounds; the
+page does not send a file twice. The first chat request that names a waiting
+upload moves it to the store's held list (`TWebUIUploadStore.Borrow`), apart
+from the waiting list and its cap; later requests of the conversation name the
+same id again, as often as they need, also twice in one request. Image
+Enlarge, Image edit and Transcribe take only waiting uploads, once, as before:
+a held id is not theirs.
+
+- The held list keeps at most `csWebUIMaxHeldUploads` (40) uploads and
+  `csWebUIMaxHeldUploadBytes` (512 MiB) of stored files. Over either cap the
+  least recently used upload goes first; an upload a reply is reading is never
+  deleted.
+- A reply borrows its uploads for its whole run and gives them back when it has
+  ended, in every outcome (done, failed, stopped, refused by the job). A
+  `DELETE /api/uploads/<id>` of a borrowed upload deletes it when the reply
+  gives it back.
+- A held upload stays until the page deletes it, the cap pushes it out or the
+  server stops (the startup cleanup deletes every stored upload).
+
+The HTTP thread checks the request in this order: the parts and the count, the
+model, the kinds the model reads, then each upload by a look that changes
+nothing (it exists, waiting or held, with the part's kind; a sound is at most
+30 s), then it borrows all of them at once (all or nothing). So every refusal
+leaves the uploads as they were: waiting ones still waiting, held ones held.
+The job reads each file with the engine's `LoadChatAttachmentFile` (a WAV
+resampled to 16 kHz mono); a picture with transparent pixels is laid over white
+first, as the model's pictures have no transparency. The engine turns a
+picture into at most 280 soft tokens (the checkpoint's
+`vision_soft_tokens_per_image`) and a sound into one soft token per 40 ms
+(Gemma 4 E2B: a 512 × 512 picture with "What is in this picture?" was a
+273-token prompt, an 8.55 s clip with a one-line question 232 tokens); the
+towers load at the first attachment and stay loaded. The engine takes all
+pictures and sounds of the request at once, so the job reads them all before
+the reply starts and frees them when it ends.
+
+Stop (`POST /api/chat/stop`, `DELETE /api/jobs/<id>`) acts between steps of
+the reply. It cannot act while the picture and sound reader (the towers) loads
+the first time, nor while one picture or sound is being encoded: it takes
+effect after that part.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `attachment_inline` | An `image_url` or `input_audio` part | "messages[i].content[j]: this program takes pictures and sounds as uploads only. Send the file to POST /api/uploads or POST /api/uploads/audio, then name its id in an image_upload or audio_upload part." |
+| 400 `source_invalid` | `upload` missing, empty or not a string | "messages[i].content[j].upload must be the id that POST /api/uploads gave. Choose the picture again." (`/api/uploads/audio`, "sound" for a sound) |
+| 400 `too_many_attachments` | More than `csWebUIChatMaxAttachments` (10) parts in all the messages | "This conversation carries 11 pictures and sounds; one message with its history may carry at most 10. Start a new conversation to send more." |
+| 400 `attachments_not_supported` | The model's files show no tower (or, at reply time, its tokenizer cannot write the markers) | "<name> cannot read pictures or sounds. Remove them from the message, or choose a model that can read them." |
+| 400 `attachment_kind_not_supported` | A sound to a model with a vision tower only (or a picture to one with an audio tower only) | "<name> cannot read sounds. Remove the sounds from the message, or choose a model that can read sounds." |
+| 404 `upload_unknown` | An id the store does not hold, waiting or held (deleted, taken by another screen, pushed out by a cap, the server restarted), or an id of the other kind | "This picture is no longer on this computer. Add it again, or remove it from the message." ("sound" when the first missing part is a sound). The error object adds `"uploads": ["<id>", ...]`, every id of the request that is missing, so the page marks exactly those (written by `SendUploadsGone`; also when `Borrow` misses an upload removed after the look) |
+| 400 `sound_too_long` | A sound longer than `csWebUIChatMaxSoundSeconds` (30 s: Gemma 4 hears the first 30 s only) | "This sound is 31 seconds long; <name> reads at most 30 seconds of a sound. Send a shorter sound." |
+| 400 `context_length_exceeded` | The conversation does not fit the model's context (text requests too) | "This conversation with its pictures and sounds is longer than <name> can read at once. Start a new conversation, or remove a picture or sound." (without attachments: "This conversation is longer than <name> can read at once. Start a new conversation, or send a shorter message.") |
+| 400 `attachments_not_read` | The engine refused the attachments while building the prompt | "<name> could not read the pictures and sounds of this conversation. Remove them, or start a new conversation." |
+| 500 | A held file could not be read | "This picture could not be read. Add it again, or remove it from the message." ("sound") |
+
+The other answers are those of a text request. The job's `result` (in
+`GET /api/jobs`) adds `attachments_encoded` (how many pictures and sounds the
+reply encoded; 0 when all of them were in the reused part of the prompt) and
+`attachment_ms` (the time spent on them, the towers' first load included).
+They are not in `usage`: the streamed usage chunk is written by
+`TChatHTTPHandler` in `neural/`, which this step did not change.
+
+**Earlier turns.** The page keeps the conversation and resends it whole each
+turn, each earlier picture and sound as its `image_upload` / `audio_upload`
+part with the same upload id, in the message it belongs to. The rule follows
+ChatTerminal, which keeps every attachment of the conversation and passes them
+all again with each turn. The engine keys the prompt rows of a picture by its
+pixels, so the resent picture matches the cached rows and the next turn starts
+after it: the picture is not encoded again (`attachments_encoded` 0).
+Replacing an earlier picture by a text such as "[image]" would change the
+history: the model would no longer see the picture, and the prompt cache
+would be read again from that point. A conversation may therefore carry at
+most 10 pictures and sounds in all.
+
+**What the page must do** (`client/js/chat.js` does it; see
+[`../DESIGN.md`](../DESIGN.md) "Pictures and sounds in a message"):
+
+1. Read `attachments` from `GET /api/chat/defaults/<id>` when a chat model is
+   chosen; offer "Add a picture" when it holds `"image"` and "Add a sound" when
+   it holds `"audio"`, and nothing when it is `[]`. The catalogue's
+   `attachments` (in `GET /api/catalogue`) may be shown in the model list
+   before a download; a model the user adds has `[]` there, its files decide.
+2. Send a picture to `POST /api/uploads` as it is (the server decodes it), and
+   a sound to `POST /api/uploads/audio` as 16 kHz mono 16-bit WAV made in the
+   browser, as the Transcribe screen does; refuse a sound over 30 seconds
+   before sending (`sound_too_long` otherwise).
+3. Put an `image_upload` / `audio_upload` part per file in the user message,
+   before its text part (the order ChatTerminal uses).
+4. Store with the conversation, per attachment, the upload id and a small
+   thumbnail (a picture) or the name and length (a sound); not the file. With
+   every later turn send the same ids again; never upload a file again.
+5. Call `DELETE /api/uploads/<id>` for each attachment when the user deletes a
+   conversation, and for an attachment removed from a message before it is
+   sent.
+6. Show the refusals above with their sentences. On `upload_unknown` (for
+   example after a server restart) mark the attachments its `uploads` names,
+   show the thumbnail with that sentence and let the user add the file again
+   or remove it from the message.
+7. For a model with `reasoning_marks`, show a `<|channel>thought ...
+   <channel|>` block like the Qwen reasoning (or hide it), and send only the
+   answer (the reply without its thinking blocks) back in the history, as for
+   any other model; the template would cut the blocks anyway, and another
+   model reading the history later must not see them.
+8. Optionally show `attachments_encoded` / `attachment_ms` of the reply's job
+   (found by `request_id`) in the usage line, for example "1 picture read in
+   10.5 s".
+
+## Outputs
+
+### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
+
+One route set for the kinds `speech`, `music`, `image`, `upscale`,
+`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`,
+`synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`) has no
+`checkpoint`.
+
+```json
+{"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
+ "outputs": [{"id": "20261213-224219-566", "kind": "speech",
+   "file": "20261213-224219-566.wav", "url": "/files/speech/20261213-224219-566.wav",
+   "created_ms": 1797212539566, "bytes": 27644,
+   "checkpoint": {"id": "kokoro-82m", "name": "Kokoro 82M"},
+   "settings": {"text": "The quick brown fox.", "voice": "bf_emma", "speed": 1.3},
+   "info": {"duration_seconds": 0.575, "sample_rate": 24000, "part_count": 1,
+     "voice_name": "Emma", "truncated": false, "skipped_symbols": "",
+     "unknown_word_count": 0}}]}
+```
+
+Newest first (`created_ms`, then id), at most `?limit=N` (1 to 200, default
+50) from position `?offset=N` (default 0); another value is 400. `total` is
+the number of outputs kept. Speech `info`: `truncated` (a part was cut to the
+chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
+`unknown_word_count` (tokens with letters or digits the G2P left unknown;
+counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
+file, or whose file is missing is left out. `GET .../<id>` answers
+`{"now_ms", "output"}`; `DELETE .../<id>` deletes the file and the sidecar and
+answers `{"now_ms", "kind", "id", "deleted": true}`; an unknown or unsafe id,
+and an output a job still writes, are 404.
+
+**Companion files.** A job may write more files of one output beside it,
+`<id>.<extension>` (`TWebUIOutputJob.AddCompanion`, `CompanionTempName`):
+`Publish` renames them from `.tmp` with the output before it writes the
+sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
+each listed file that is present adds `"<name>_url"` to the item (the Image
+Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
+an edited image: `"input_url": "/files/image/<id>.input.png"`; the Cut Out
+input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
+render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
+cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
+`Discard` deletes every `<id>.*.tmp` of an unpublished id.
+
+### `POST /api/outputs/<kind>/<id>/mp3`
+
+The MP3 of an output whose file is a WAV (Speak and Music), made by ffmpeg on
+the first request and kept beside the WAV as `<id>.mp3` (success: ffmpeg
+ended by itself with exit code 0 and wrote a file that is not empty); later requests
+answer at once. The body is ignored (send `{}`).
+
+```json
+{"now_ms": ..., "kind": "speech", "id": "20261213-224219-566",
+ "file": "20261213-224219-566.mp3", "url": "/files/speech/20261213-224219-566.mp3",
+ "made": true, "bytes": 11520, "encode_ms": 140}
+```
+
+`made` is true when this request encoded it (then `encode_ms`, the time of
+the request), false when it was there. The page then saves `url` (served as
+`audio/mpeg`) under the WAV's name with `.mp3`. The MP3 is one of the
+output's own files (`<id>.*`): `DELETE`, the cap and the start-up clean-up
+remove it with the output; it is `<id>.mp3.tmp` while ffmpeg writes it,
+renamed when complete and only while the output still exists. The encode
+runs on the HTTP thread of the request, one at a time (never behind a model
+job: the compute lane is not used); a second request for the same output
+waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
+(`-q:a 2`), sample rate and channels of the WAV; no bitrate choice.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 404 | (none) | Another kind, or a last part other than `mp3` |
+| 404 | `unknown_output` | No such output ("There is no such output; it may be deleted already. Reload the page to see the current list."), or it was deleted while its MP3 was made |
+| 400 | `not_audio` | "This output is not a sound clip, so it cannot be saved as MP3." |
+| 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on this computer. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |
+| 409 | `mp3_encoder_missing` | "The ffmpeg on this computer (<path>, version <v>) cannot make MP3 files: it was built without the MP3 encoder libmp3lame. Install an ffmpeg that has libmp3lame (most packages do), then start this program again."; or, when the `-encoders` probe failed at start, "The ffmpeg on this computer (...) did not list its encoders, so this program cannot tell whether it makes MP3 files (...). ..." |
+| 500 | `mp3_failed` | "The MP3 was not made: ffmpeg stopped with exit code N ("<its last output line>"). Try again; if it fails again, the file may be damaged."; or "...: ffmpeg was ended by the system (signal N), for example for lack of memory or a fault in ffmpeg. ..."; or "...: ffmpeg did not finish within 300 seconds. ..."; or "...: ffmpeg ended without writing it. ..."; no file is left |
+| 503 | `stopping` | The program began to stop while the request waited for the encode lock: "The program is stopping and takes no new work. Start it again to continue." |
+
+## Speak, Music and Image
+
+### `POST /api/speech`
+
+Body `{"text": "...", "voice": "af_heart", "speed": 1.0, "model": "kokoro-82m"}`;
+`voice`, `speed` and `model` are optional (the entry's default voice, its
+`defaults.speed` or 1, the recommended speech entry). The HTTP thread checks
+the request; a refusal is `{"error": {"message", "type", "code"}}`:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `text_empty` | `text` is missing, not a string, or only white space |
+| 400 `text_too_long` | More than 2000 characters (code points; `csWebUISpeechMaxTextChars`) |
+| 400 `voice_unknown` | `voice` is not one of the entry's voice ids |
+| 409 `voice_not_downloaded` | The voice file `voices/<id>.pt` is not on disk |
+| 400 `speed_out_of_range` | `speed` is not a number from 0.5 to 2.0 |
+| 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | `model` is unknown, not a `kokoro` speech entry, or not on disk |
+
+Otherwise it submits a compute job of kind `speech`, titled
+`Speak · <start of the text>`, and answers `{"now_ms", "job"}` at once. The
+job's `result` (see `GET /api/jobs/<id>`) holds
+`checkpoint: {id, name}`, `stage`: `loading` while the checkpoint loads, then
+`generating`, `generating_started_ms` (when the stage became `generating`;
+the client's ETA counts from it), and at the end `output` (the item above).
+While it speaks, the job reports `step` / `step_count` (one step per text part
+of at most 510 phonemes), the detail `Part i of n`, and a fraction that also
+moves after stages A, B and the C decoder of each part. A text without
+words fails with "The text has no words that can be spoken. Type words in
+English, then press Speak again." (`EKokoroNoWords`).
+
+Speech entries in `GET /api/checkpoints/<id>` also carry `limits`:
+`{"max_text_chars": 2000, "speed_min": 0.5, "speed_max": 2.0}`
+(`SpeechLimitsJSON`, constants in `uwebuicheckpoints`); the client takes the
+slider range, the text limit and (with `defaults.speed`) the default speed
+from there. Load phases: `Loading <name>`,
+`Reading the voice model`, `Running on CPU` (or the OpenCL device of stage A),
+`Reading the pronunciation dictionaries`, `Loaded <name>`.
+
+### `POST /api/music`
+
+Body `{"prompt": "...", "seconds": 10, "model": "musicgen-small", "guidance":
+3, "top_k": 250, "temperature": 1, "seed": 42}`; only `prompt` is required.
+An absent (or `null`) field, `model` included, means the default. The
+advanced defaults are resolved as `MusicGenText --download` does it:
+`CheckpointMusicGenRequest` over the `generation_config.json` of the MusicGen
+folder when it is on disk, else MusicGen's recipe (guidance 3, top-k 250,
+temperature 1); a value of that file outside the limits below gives way to
+the recipe's. An absent `seconds` is the entry's `defaults.seconds` (the
+catalogue loader refuses one outside 5..30), else 10 (`MusicDefaultSeconds`;
+the check does not read `generation_config.json`). `seed` absent or
+`"random"`: the job picks one (`Random` after `Randomize`, on the compute
+thread) and records it in `info.seed`, so sending it back makes the same clip
+again. The KV cache is always on. The HTTP thread checks the request:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `prompt_empty` | `prompt` is missing, not a string, or only white space |
+| 400 `prompt_too_long` | More than 500 characters (code points; `csWebUIMusicMaxPromptChars`) |
+| 400 `seconds_out_of_range` | `seconds` is not a number from 5 to 30 |
+| 400 `guidance_out_of_range` | `guidance` is not a number from 1 (no guidance) to 10 |
+| 400 `top_k_out_of_range` | `top_k` is not a whole number from 0 (always the likeliest code) to 2048 |
+| 400 `temperature_out_of_range` | `temperature` is not a number from 0.1 to 2 |
+| 400 `seed_invalid` | `seed` is not a whole number from 0 to 2147483647 or `"random"` |
+| 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "music model" |
+
+Otherwise it submits a compute job of kind `music`, titled `Music · <start of
+the prompt>`, and answers `{"now_ms", "job"}`. `result` holds `checkpoint`,
+`stage` and `generating_started_ms` as for speech, and at the end `output`:
+`settings` are the checked request (`prompt`, `seconds`, and the advanced
+fields that were sent); `info` is `{"duration_seconds", "sample_rate",
+"frame_count", "step_count", "token_count", "seed", "guidance", "top_k",
+"temperature"}` with the values the session used. Progress: one step per
+MusicGen decode step (frames + codebooks - 1), detail `6 of 10 seconds of
+music made` (both numbers rounded), and after the last decode step `Finishing
+the clip` (EnCodec decode and the WAV). `generating_started_ms` is set again
+at the first decode step, so the time spent reading rebuilt networks does
+not count in the ETA. Load phases: `Loading <name>`, `Reading the settings`, `Running on
+CPU` (or the OpenCL device), `Reading the word list`, then `Reading the
+EnCodec decoder`, `Reading the T5 text encoder`, `Reading the MusicGen
+decoder` (the networks for this request's token and frame counts, so the
+first clip starts at once), `Loaded <name>`. A later request with another
+prompt token count or length makes the session read the T5 encoder and/or
+the MusicGen decoder again (whenever the prompt's token count or the clip
+length changes): the job then adds those phase lines and reports the detail
+`Preparing the model for this request` with no fraction. When such a rebuild
+cannot read its weights, the job fails with the load sentence
+(`CheckpointLoadFailureText`: "... could not be loaded (...). If its files
+are damaged, delete it on the Models screen and download it again.");
+running out of memory says "This computer ran out of memory while making the
+music. Choose a shorter length or a smaller model."; another failure while
+generating says "The music could not be made (...). Change the description
+or choose a shorter length, then press Generate again."
+
+All three generation features share these failure rules in
+`TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "This
+computer ran out of memory while <loading the model | making the image |
+making the music | speaking the text>. <a smaller-settings advice>", never the
+damaged-download sentence; any other exception of `LoadCheckpoint`, or of
+`Generate` while the job's `FIsReadingWeights` is set, gives
+`CheckpointLoadFailureText`.
+
+
+Music entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
+500, "seconds_min": 5, "seconds_max": 30, "guidance_min": 1, "guidance_max":
+10, "top_k_min": 0, "top_k_max": 2048, "temperature_min": 0.1,
+"temperature_max": 2, "seed_max": 2147483647}` (`MusicLimitsJSON`), and
+`defaults` with `seconds`, `guidance`, `top_k` and `temperature` resolved as
+above (`MusicDefaultsJSON`): the client holds none of these numbers.
+
+### `POST /api/image`
+
+Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
+"...", "width": 512, "height": 512, "steps": 25, "guidance": 7.5, "seed":
+42, "sampler": "euler", "karras_sigmas": true, "highres_fix": {"scale": 1.5,
+"strength": 0.5}}`; only `prompt` is required;
+an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
+`name` of one of the entry's size presets (case ignored); without either the
+first preset is used. Text to image only. `seed` absent or `"random"`: the
+job picks one (`PickWebUISeed`, on the compute thread) and records it in
+`info.seed`. The HTTP thread checks the request:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `prompt_empty`, 400 `prompt_too_long` | As for music, with "image" and 1000 characters (`csWebUIImageMaxPromptChars`) |
+| 400 `negative_prompt_invalid`, 400 `negative_prompt_too_long` | `negative_prompt` is not text, or has more than 1000 characters |
+| 400 `size_invalid` | `size` names no preset, `size` comes with `width` or `height`, only one of `width` and `height`, or a side that is not a multiple of `size_multiple` from `side_min` to `side_max` |
+| 400 `size_too_large` | `width` times `height` is above `pixels_max` ("512 × 1024 pixels is more than this model makes well (at most 524288 pixels in all, twice its native size). Choose one of the sizes shown.") |
+| 400 `steps_out_of_range` | `steps` is not a whole number from `steps_min` to 100 |
+| 400 `guidance_out_of_range` | `guidance` is not a number from 1 (no guidance) to 20 |
+| 400 `seed_invalid` | As for music |
+| 400 `sampler_unknown` | `sampler` is not one of `"auto", "dpm++2m", "euler", "ddim", "pndm"` ('"sampler" must be "auto", "dpm++2m", "euler", "ddim" or "pndm". Choose a sampler under Advanced.'); `euler-a`, `dpm++2m-sde` and `lcm` are refused the same way |
+| 400 `karras_sigmas_invalid` | `karras_sigmas` is not true or false |
+| 400 `karras_sigmas_unused` | `karras_sigmas` is true and the sampler that would run does not use it ("DDIM does not use the Karras schedule. Turn "Karras schedule" off, or choose DPM++ 2M or Euler under Advanced."); false is always accepted |
+| 400 `sampler_not_offered` | `sampler` or `karras_sigmas` for a family without a sampler choice, Qwen-Image ("Qwen-Image 2.1 has no sampler choice. Leave "sampler" and "karras_sigmas" out for this model.") |
+| 400 `highres_fix_not_offered` | `highres_fix` for a family without it, Qwen-Image ("Qwen-Image 2.1 has no high res fix. Leave "highres_fix" out for this model.") |
+| 400 `highres_fix_invalid` | `highres_fix` is not an object, has no `scale`, or has a field other than `scale` and `strength` |
+| 400 `highres_scale_out_of_range` | `scale`, rounded to 4 decimals as it is stored and run (`WebUISettingNumber`: 1.00001 is 1), is not a number above 1 and at most 4 (`csWebUIImageMaxHighResScale`, the library's limit) |
+| 400 `highres_size_unchanged` | The enlarged size equals `width` x `height` (16 x 16 at 1.01) |
+| 400 `highres_strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
+| 400 `highres_size_too_large` | An enlarged side is above `side_max` ("With the high res fix, 512 × 768 pixels become 768 × 1152 pixels; a side may be at most 1024 pixels. Choose a smaller size, or turn "High res fix" off.") |
+| 400 `highres_steps_too_few` | Steps (sent or the default) times the strength, rounded down, is 0: the refining pass would run no step (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
+| 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
+
+Sampler (Stable Diffusion only; the ids and names are the library's
+`csNNetSamplerOptions` in `neuraldiffusion`, which `examples/StableDiffusion
+--sampler` also reads; `csWebUIOfferedSamplerIds` in `uwebuicheckpoints` lists
+the offered ones in page order): `"auto"` is the model's own, the method its
+`scheduler_config.json` names (`TStableDiffusionPipeline.SelectSamplerFromConfig`;
+PNDM for Stable Diffusion 1.5); `dpm++2m`, `euler`, `ddim`, `pndm` choose that
+method. Not offered: `euler-a` and `dpm++2m-sde`, which made broken pictures
+on a real model (owner's decision; `tasklist.md`), and `lcm`, which needs an
+LCM-distilled model or an LCM-LoRA (a distilled model names it as its own).
+An older record that names one of them still shows its name. `sampler` absent: the
+entry's `defaults.sampler`, else `"auto"`. `karras_sigmas` absent: the
+entry's `defaults.karras_sigmas` when the sampler that runs is the entry's
+default sampler, else the model's own `use_karras_sigmas`
+(`ImageSamplerChoice`; as `examples/StableDiffusion --sampler` without
+`--karras-sigmas`). Of the offered ones only DPM++ 2M and Euler use it
+(`csNNetKarrasSamplerMethods`: the methods that step at continuous sigmas).
+The kept pipeline switches between images without reading a file
+(`TWebUIStableDiffusionPipeline.SelectSampler` sets the library pipeline's
+`Sampler` and `KarrasSigmas`, as the example does; no phase line).
+
+High res fix (Stable Diffusion only, `TStableDiffusionPipeline.HighResScale`
+and `HighResStrength`; as `examples/StableDiffusion --highres-scale`):
+`highres_fix` absent or `null` makes the image at `width` x `height`; an
+object `{"scale", "strength"?}` makes it there first (pass 1), enlarges the
+decoded picture by `scale` (PIL Lanczos) and runs the last `Trunc(steps *
+strength)` steps at the enlarged size from it (pass 2; the job counts them
+with `HighResPassStepCount`), same prompt, seed,
+guidance and sampler. `strength` absent or `null`: the entry's
+`defaults.highres_strength`. The enlarged size is each side times `scale`,
+rounded to a multiple of `size_multiple` (`ImageHighResSize`, the library's
+`HighResSide`, which `HighResSizeFor` uses: `round(side * scale /
+multiple) * multiple`, a half to the even neighbour), and it must differ
+from `width` x `height`. `width` x `height` obeys every size limit above; the
+enlarged size obeys `side_max` only, not `pixels_max`: `pixels_max` says
+what the model draws well from noise, and the high res fix exists to go past
+it. The server sets no limit from graphics card memory: whether a machine can
+hold the enlarged size is found when the job runs. A failed graphics card
+call ends the job with the graphics card sentence below; when the computer
+runs out of main memory, the operating system ends the server process and no
+sentence is shown. Every other field of the
+request combines with it (each offered sampler runs image to image).
+
+Otherwise it submits a compute job of kind `image`, titled `Image · <start
+of the prompt>`; `result` holds `checkpoint`, `stage`,
+`generating_started_ms` and at the end `output`: `settings` are the checked
+request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
+`guidance`, `seed`, `sampler`, `karras_sigmas` when sent; `highres_fix` when
+sent, as `{"scale", "strength"}` with the strength used), `info` is
+`{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
+"sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
+`width` and `height` the PNG's (the enlarged size with the high res fix),
+`steps` the steps asked, `step_count` the denoising passes the pipeline ran
+(both passes of a high res fix)
+(`guidance` is the scale the pipeline applied: 1 when guidance was off)
+(PNDM runs one more than asked), `scheduler` the scheduler class of the
+checkpoint's `scheduler_config.json` (Stable Diffusion only; Qwen-Image's
+pipeline names none), `sampler` the id of the method that ran ("auto" is
+recorded as the method it ran, e.g. `pndm`), `sampler_name` its name on the
+page ("DPM++ 2M"), `karras_sigmas` whether it sampled at Karras sigmas (the
+three only for Stable Diffusion), `elapsed_seconds` the time of the whole
+generation.
+The output is a PNG (`SaveImageFromVolumeIntoPNGFile`): RGB for Stable
+Diffusion, RGBA for Qwen-Image 2.1, whose VAE decodes an alpha channel.
+
+Progress: one step per denoising pass with the detail `Step i of n`, where
+`n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
+does not show as "Step 26 of 25"). With the high res fix `n` is the steps of
+both passes (25 and `HighResPassStepCount(25)` = 12: 37) and the detail
+names the pass: `Pass 1 of 2 · step 12 of 37`, then `Pass 2 of 2: enlarging
+to 768 × 768` from pass 1's decode on, while pass 1 is decoded, enlarged and
+encoded (the library's phases there: `sdphLoadVae` for the first size's
+decoder when it rebuilds, `sdphDecode`, `sdphLoadVae` for the 768 x 768 VAE
+encoder; the job reads `GeneratePassIndex` and `GeneratePassCount` to tell
+them from the end), `Pass 2 of 2: preparing for 768 × 768` while the UNet is
+built for pass 2 (`sdphLoadUNet`), `Pass 2 of 2: refining at 768 × 768 ·
+step 26 of 37`, then `Finishing the image` while the 768 x 768 decoder is
+built and decodes; the step and fraction keep their values between the
+passes. The fraction counts a pass-2 step as its pixels over pass 1's
+(768 x 768 over 512 x 512: 2.25 steps), so the ETA does not run out during
+pass 2. Stop takes effect where an event fires: at each step and when a
+part starts (text encoder, a network build, a decode). A part already
+running finishes first: Stop pressed during pass 1's decode waits for it,
+during the VAE encoder's build for the build and the encode (no event
+between them), and takes effect when the pass 2 UNet build starts.
+`Reading the description` while the
+prompt is encoded; `Preparing the model for this request` while a part is
+read before the first step; `Preparing for the new size W × H` (also a
+phase line) while Stable Diffusion rebuilds its networks for a new size;
+`Finishing the image` during the VAE
+decode and the PNG write. `generating_started_ms` is set again at the first
+step. There is no step preview: neither pipeline offers a cheap one.
+
+Load phases: `Loading <name>`, `Reading the settings`, `Running on CPU` (or
+the OpenCL device), `Weights: <format of each part>`, then the parts the
+family keeps, `Loaded <name>`. The
+two families differ only in a `TWebUIImagePipeline` subclass:
+
+| Family | Pipeline | Load | Per image |
+| --- | --- | --- | --- |
+| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included (it reads the text encoder a second time); the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
+
+A part that cannot be read (also one read for an image, Qwen-Image) fails
+the job with `CheckpointLoadFailureText`; running out of memory says "This
+computer ran out of memory while making the image. Choose a smaller size or
+a smaller model." (with the high res fix: "… Turn "High res fix" off, or
+choose a smaller size."); another failure says "The image could not be made
+(...). Change the description or choose a smaller size, then press Generate
+again."
+
+A failed graphics card call (the library raises `ENeuralOpenCLFailure`
+during the load or the image, most likely out of device memory) fails the
+job with "The graphics card could not finish this image; it probably ran
+out of memory. Choose a smaller size or a smaller model." (with the high res
+fix: "… Turn "High res fix" off, or choose a smaller size."). During an
+image the job then unloads the model on the compute thread
+(`TWebUICheckpointSlot.Unload`): its device memory may hold the failed
+calls' buffers. `GET /api/checkpoint-states` gives the entry its
+`disk_state` again (not `loaded`), and the next request loads the model
+again (`stage` "loading"), as the page shows for a model that is not loaded.
+
+Image entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
+1000, "negative_prompt": true, "negative_prompt_needs_guidance": true,
+"size_multiple": 8, "side_min": 8, "side_max": 1024, "pixels_max": 524288,
+"steps_min": 1, "steps_max": 100, "guidance_min": 1, "guidance_max": 20,
+"guidance_doubles_step_time": false, "seed_max": 2147483647, "samplers":
+[{"id": "dpm++2m", "name": "DPM++ 2M", "uses_karras_sigmas": true}, ...],
+"model_sampler": {"id": "pndm", "name": "PNDM", "karras_sigmas": false,
+"notice": ""}}` (`ImageLimitsJSON`; `samplers` is `[]` and `model_sampler`
+absent for Qwen-Image; `model_sampler` is `null` until the checkpoint's
+configs are on disk; its `karras_sigmas` is the config's `use_karras_sigmas`,
+its `notice` the library's `SamplerNotice`, empty unless the config asks for
+something the sampler does not do, e.g. 'scheduler "KDPM2DiscreteScheduler"
+has no sampler here; sampling with DDIM'), and
+`defaults` `{"steps", "guidance", "width", "height"}`, with `"sampler"` and
+`"karras_sigmas"` (the Karras setting the default sampler runs with) and
+`"highres_scale"` and `"highres_strength"` (1.5 and 0.5 unless the catalogue
+entry sets them) for Stable Diffusion (`ImageDefaultsJSON`). A family with
+the high res fix (`HasHighResFix` in `csWebUIImageFamilies`, Stable
+Diffusion) adds `limits.highres_fix`: `{"scales": [1.5, 2], "scale_max": 4}`, the
+scales the page offers and the largest a request may ask; Qwen-Image has
+none, and the page shows the switch only when it is there. The size multiple, the native side
+and the model's own sampler with its Karras flag and notice are read once per
+disk state of the entry (`ImageConfigFacts`, one record cached on the entry
+under a lock and read again when the entry's files change), not per request;
+each caller reads the record once.
+Per family (`csWebUIImageFamilies` in `uwebuicheckpoints`):
+
+| | `stable-diffusion` | `qwen-image-2.1` |
+| --- | --- | --- |
+| `size_multiple` | The pipeline's `VaeScaleFactor` from `vae/config.json` when the checkpoint is on disk, else 8 | 32 (`csQwenImage21ImageSideMultiple`) |
+| `steps_min` | 1 | 2 (its README: `--steps 1` fails) |
+| default steps | 25 (`examples/StableDiffusion`) | 18 (`examples/QwenImage`) |
+| default guidance | 7.5 (the pipeline's `GuidanceScale`) | 1 (the pipeline's `GuidanceScale`: no guidance) |
+| native side | The pipeline's `DefaultImageSize` (UNet `sample_size` times `VaeScaleFactor`) when on disk, else 512 | 1024 (its README's default 1024x1024) |
+| `side_max`, `pixels_max` | 2 x the native side, 2 x its square | the same rule: 2048, 2097152 |
+| `negative_prompt_needs_guidance` | true (CFG only above guidance 1) | true (`GuidanceScale` > 1 turns on true CFG) |
+| `guidance_doubles_step_time` | false | true (two transformer passes per step) |
+| `samplers` | DPM++ 2M, Euler, DDIM, PNDM, and the model's own (`"auto"`); Stable Diffusion 1.5's catalogue entry defaults to DPM++ 2M with Karras sigmas (owner's decision), its own is PNDM | none (`[]`) |
+
+The catalogue's `defaults.steps` / `defaults.guidance` replace the family's;
+`width` and `height` are the first size preset. An entry with `can_edit` also
+has `defaults.edit_pixels` and `defaults.edit_steps` (see `POST
+/api/image-edit`); text to image does not read them. `defaults.sampler` (an id
+above or `"auto"`) and `defaults.karras_sigmas` are read only for a family
+with samplers; the loader refuses them for Qwen-Image, refuses an unknown
+sampler (`euler-a` and `dpm++2m-sde` included), and refuses `karras_sigmas: true` unless the default sampler is one
+that uses it (`"auto"` does not count: the model's own is not known before
+download). The client holds none of
+these numbers.
+
+## Uploads
+
+### `POST /api/uploads`
+
+Sends one image for a later job or chat message. The body is the raw bytes of the image file,
+with `Content-Type: application/octet-stream` or `image/<anything>` and a
+`Content-Length`. The page must always set `Content-Type:
+application/octet-stream` itself: `fetch(url, {method: "POST", body: file})`
+sends no type when `file.type` is empty, and a missing type stays refused
+(415). Those two types are not CORS-safelisted, so another site's page could only
+send them after a preflight, which this server never answers; the `Origin`
+check applies too. `multipart/form-data` is refused (415) because a plain
+HTML form on another site can send it.
+
+Reply `{"now_ms": ..., "upload": {"id":
+"20261214-171702-123-85b64702aa644ca5ab70f8f4cdfb1c9b", "width": 640,
+"height": 480, "bytes": 81234, "format": "jpeg", "has_alpha": false}}`:
+`bytes` and `format` describe the file as it was sent; `has_alpha` is true
+when a pixel is not fully opaque (then the stored PNG is RGBA). The id is a
+time id of the outputs scheme (`NewWebUITimeId` of `server/uwebuioutputs.pas`),
+`-` and 32 random hex digits (`CreateGUID`, the system's random source;
+`IsWebUIUploadId`): a held id lives as long as its conversation, so it must not
+be guessable from the time.
+
+**Limits** (`server/uwebuiuploads.pas`):
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `csWebUIMaxUploadBytes` | 32 MiB | Largest body; checked on `Content-Length` before the body is read |
+| `csWebUIMaxUploadSide` | 4096 | Longest side in pixels |
+| `csWebUIMaxUploadPixels` | 4,194,304 (2048 × 2048) | Most pixels |
+| `csWebUIMaxWaitingUploads` | 10 | Uploads kept until a job takes them or a chat request holds them; the oldest goes first |
+| `csWebUIMaxHeldUploads` | 40 | Uploads chat conversations hold; the least recently used that no reply reads goes first |
+| `csWebUIMaxHeldUploadBytes` | 512 MiB | Stored bytes of the held uploads, the same rule |
+| `csWebUIUploadBodyTimeMs` | 120 s | The whole body must arrive within it (408 after); 32 MiB on 127.0.0.1 takes under a second, a remote browser needs about 2.3 Mbit/s |
+| `csWebUIMaxJPEGScans` | 100 | Most scans in a progressive JPEG (decode time; see [`SECURITY.md`](SECURITY.md#uploaded-images)) |
+
+One upload is received, checked and stored at a time: the route's body slot
+is taken before the body is read and given back when the request ends. The
+decode runs on the HTTP thread, not on the compute lane, so an upload never
+waits behind a model job. The pixel limits are a parameter of
+`DecodeUploadedImage` and `TWebUIUploadStore.AddImage`; a caller may pass smaller
+ones, never larger ones (the store uses the smaller of the two).
+
+**Answers**:
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 200 | Stored | |
+| 400 `upload_empty` | No body | "The request held no image. Choose an image file, then send it again." |
+| 400 `invalid_content_length` | `Content-Length` not plain digits | "The request stated its length in a form this program does not read. Send it again from this program's page." |
+| 400 `body_incomplete` | The body ended before its `Content-Length` | "The image did not arrive completely. Check the connection, then send the image again." |
+| 400 `not_an_image` | No known signature (text, TGA, anything else) | "This file is not an image this program can read. Choose a PNG, JPEG or BMP image." |
+| 400 `image_format_not_accepted` | A known format this program refuses ([`SECURITY.md`](SECURITY.md#uploaded-images)) | "<Kind> cannot be read by this program. Save the image as PNG or JPEG, then choose it again." |
+| 400 `image_damaged` | Structure check failed, or the reader raised | "This image file is damaged or incomplete, so this program cannot read it. Choose another file, or save this image again." |
+| 400 `too_many_pixels` | A side over 4096 | "This image is W × H pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first." |
+| 400 `too_many_pixels` | More than 4,194,304 pixels | "This image is W × H pixels, more than the 4,194,304 pixels (2048 × 2048) this program takes. Choose a smaller image, or make this one smaller first." |
+| 403 | Foreign `Host` or `Origin` | As every route |
+| 405 | Not POST | `Allow: POST` |
+| 411 `length_required` | No `Content-Length`, or chunked | "The request did not state its length. Send the file as one body with a Content-Length header." |
+| 408 `request_timeout` | No byte for 30 s, or the body not whole within 120 s | "The image took longer than 2 minutes to arrive. Choose a smaller image, or check the connection, then send it again." |
+| 413 `request_too_large` | `Content-Length` over 32 MiB | "This file is larger than 32 MB. Choose a smaller image, for example one saved as JPEG." ("MB" as the page writes sizes: 1024 × 1024 bytes) |
+| 415 | Another `Content-Type`, or none | "The image was sent in a form this program does not take. Reload the page, then send the image again." |
+| 429 `busy` | Another upload is in transfer | "Another image is being received. Wait until it has arrived, then send this one again." |
+| 500 `upload_not_saved` | The PNG could not be written | "The image could not be saved in <folder>. Free some disk space or check the folder's rights, then send the image again." |
+
+Which image formats are accepted, and why, is in [`SECURITY.md`](SECURITY.md#uploaded-images).
+
+**Store** (`TWebUIUploadStore`, storage only; the routes' transfer slots
+belong to `TWebUIUploadsFeature`): one store for images and sounds
+(`TWebUIUploadKind`: `wukImage`, `wukAudio`), at most 10 waiting uploads of
+each kind (a new one pushes out the oldest of its own kind only, so sounds
+never push out an image). `AddImage` decodes the image once, here, and writes it
+as PNG; `AddAudio` checks the WAV file (`CheckUploadedWav`) and keeps its
+bytes as sent; both go through `Keep`, which writes `<id>.<png|wav>.tmp`,
+then renames it to `<id>.png` or `<id>.wav`. At start the server deletes the
+files of `<data>/uploads/` whose names the store writes (`<id>.png`,
+`<id>.wav` and their `.tmp` with an id of the outputs shape; the names are
+collected first, then deleted) and prints how many; other files, folders and
+anything behind a linked `uploads` folder stay. `Take(Id, Kind, Upload)`
+hands a waiting upload of that kind to a job once (the job deletes the file
+when it ends; an upload of the other kind is "unknown" to it); `Discard(Id)`
+deletes a waiting one. For chat: `Find` looks up a waiting or held upload
+without changing anything; `Borrow(Ids, Kinds, ...)` moves the named uploads
+to the held list (all or nothing) and counts one borrow each; `GiveBack(Ids)`
+ends the borrows and applies the held caps; `Remove(Id)` deletes a waiting or
+held upload (a borrowed one when its last borrow ends). All are thread-safe
+(one lock).
+
+### `DELETE /api/uploads/<id>`
+
+Deletes the upload `<id>`, waiting or held: the page calls it when the user
+deletes a conversation (once per attachment) or removes an attachment from a
+message before sending it. A held upload a reply is reading is deleted when
+that reply ends. Reply 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`;
+`"deleted": false` when the store does not hold it (already gone). An `<id>`
+that is not of the upload shape is 404.
+
+### `POST /api/uploads/audio`
+
+Sends one sound for a later job (Transcribe) or chat message. The body is the raw bytes of a
+WAV file, with `Content-Type: application/octet-stream` or `audio/<anything>`
+and a `Content-Length`; the same request rules as `POST /api/uploads` (the
+page sets `application/octet-stream` itself; `multipart/form-data` and
+`image/` types are 415). The route has its own body slot, so a sound and an
+image may arrive at the same time; two sounds may not (429).
+
+**One format only:** RIFF WAVE, format tag 1 (PCM), 16 bits per sample, 1 or
+2 channels, 8,000 to 48,000 samples per second, at most
+`csWebUIMaxUploadAudioSeconds` (600 s, 10 minutes; `limits.seconds_max`)
+and 32 MiB, and at least a tenth of a second. The two limits meet: 32 MiB
+holds 600 s only at low rates in mono (16 kHz mono is 32,000 bytes per
+second, about 18.3 MiB for 600 s; 48 kHz stereo is 192,000 bytes per second,
+so 32 MiB is about 175 s). The page decodes every format in the browser (Web
+Audio) and sends 16 kHz mono 16-bit WAV, so `seconds_max` is the limit the
+user meets. Why only this
+format, and the header rules, are in
+[`SECURITY.md`](SECURITY.md#uploaded-sounds). The checked bytes are stored
+unchanged as `<id>.wav`.
+
+Reply `{"now_ms": ..., "upload": {"id":
+"20261214-171702-123-773c860edbfa4744a733e9d6769b2426", "bytes": 320044, "format": "wav", "sample_rate": 16000, "channels": 1,
+"duration_seconds": 10}}`.
+
+**Answers** besides those every upload route gives (403, 405, 408, 411, 413,
+429, 500 as in `POST /api/uploads`, with "sound" for "image": "The sound did
+not arrive completely...", "Another sound is being received...", "The sound
+took longer than 2 minutes to arrive. Choose a shorter recording, or check the
+connection, then send it again.", "This file is larger than 32 MB. Choose a
+shorter recording.", "The sound could not be saved in <folder>..."):
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 200 | Stored | |
+| 400 `upload_empty` | No body | "The request held no sound. Choose a sound file, then send it again." |
+| 400 `not_audio` | Not RIFF WAVE, and no other known sound signature | "This file is not a WAV sound file. Send the sound as a WAV file of 16-bit PCM, mono or stereo." |
+| 400 `audio_format_not_accepted` | MP3, Ogg, FLAC, M4A/MP4, WebM/Matroska, AIFF; a WAV of another format tag, bit depth, channel count or rate | "<Kind> cannot be read by this program. Send the sound as a WAV file of 16-bit PCM, mono or stereo, 8,000 to 48,000 samples per second." (<Kind>: "MP3 sound files", "This kind of WAV file (compressed, floating point or extensible)", "WAV files of 24 bits per sample", "WAV files of 6 channels", "WAV files of 96,000 samples per second", ...) |
+| 400 `audio_damaged` | A size or field that does not add up, or more than 16 chunks (below) | "This sound file is damaged or incomplete, so this program cannot read it. Choose another file, or save this one again." |
+| 400 `audio_empty` | Less than a tenth of a second | "This sound file holds no sound, or less than a tenth of a second. Choose another file." |
+| 400 `audio_too_long` | Longer than 600 s | "This recording is 12 minutes 5 seconds long; this program takes at most 10 minutes. Choose a shorter recording, or cut this one first." |
+| 415 | Another `Content-Type`, or none | "The sound was sent in a form this program does not take. Reload the page, then send the sound again." |
+
+### `POST /api/uploads/video`
+
+Sends one video for Video Enlarge or Video Cut Out. The body is the raw bytes of an MP4 or MOV
+file (`Content-Type: application/octet-stream` or `video/<anything>`, with a
+`Content-Length`); the request rules of `POST /api/uploads`, with the video
+limits: at most `csWebUIMaxUploadVideoBytes` (512 MiB; the server holds a
+request body in memory, so one video arrives at a time: its own body slot,
+429 for a second), 10 minutes to arrive (`csWebUIVideoUploadBodyTimeMs`), and
+at most 2 waiting video uploads (`csWebUIMaxWaitingVideoUploads`; a third
+drops the oldest). A larger `Content-Length` is 413 before the body is read
+("This file is larger than 512 MB. Choose a shorter video, or cut this one
+first.").
+
+Checks, in order (`server/uwebuiuploads.pas` `CheckUploadedVideo`, then
+`server/uwebuivideo.pas` `TWebUIVideoProber`): the bytes are a QuickTime box
+structure (the first box is `ftyp`, `moov`, `mdat`, `free`, `skip`, `wide` or
+`pnot`; every top-level box has a printable type and a size inside the file;
+one `moov`; at most 100,000 boxes); the file is written as `<id>.mp4.tmp`,
+read by `ffprobe` (arguments in [`SECURITY.md`](SECURITY.md#uploaded-videos);
+its stdout only), then renamed `<id>.mp4`; every number ffprobe gives is
+range-checked and the facts must keep within the limits below. A refused file
+is deleted. While ffmpeg, its encoders or ffprobe are missing, every request
+is refused with 409 `ffmpeg_missing` before its body is read.
+
+The picture is the video stream with the most frames (`nb_frames`, else
+duration × rate), cover pictures (`attached_pic`) left out; on a tie the one
+flagged default, then the first. The first sound stream is the sound.
+
+Reply `{"now_ms": ..., "upload": {"id": "...", "bytes": 36620, "format": "mp4",
+"width": 256, "height": 144, "frame_rate": "24/1", "frame_rate_value": 24,
+"frame_count": 24, "duration_seconds": 1, "rotation": 0, "has_audio": true,
+"audio_codec": "aac"}}`. `width` and `height` are the upright size (a video
+with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
+`frame_rate` is ffprobe's `r_frame_rate` as a fraction, kept exactly;
+`frame_count` is the stream's `nb_frames`, else duration × rate. The
+`sample_aspect_ratio` of the stream (anamorphic video) is kept in the result.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 200 | Stored | |
+| 400 `upload_empty` | No body | "The request held no video. Choose a video file, then send it again." |
+| 400 `video_format_not_accepted` | Not a QuickTime box structure (a text file named `.mp4`, WebM, AVI, ...) | "This file is not an MP4 or MOV video, the kinds this program reads. Choose an MP4 video (phones and cameras make them), or save this one as MP4 first." |
+| 400 `video_damaged` | A box that does not add up; ffprobe fails or gives no size or frames | "This video file is damaged or incomplete, so this program cannot read it. Choose another file, or save this video again." (or ffprobe's reason) |
+| 400 `video_no_picture` | No video stream (a cover picture does not count) | "This file holds no moving picture, only sound or data. Choose a video file." |
+| 400 `video_frame_rate` | `r_frame_rate` outside 1..120, or more than 1 % from `avg_frame_rate` (a variable rate) | "This video has no fixed frame rate between 1 and 120 frames a second, so this program cannot keep its timing. Save it again with a fixed frame rate (for example 30 frames a second), then choose it again." |
+| 400 `video_too_large` | A side above 4,096 or more than 4,194,304 pixels (the picture limits) | "This video is 5,000 × 3,000 pixels; this program takes video frames of at most 4,096 pixels a side and 4,194,304 pixels in all, as it does for a picture. Choose a smaller video." |
+| 400 `video_too_long` | Longer than 600 s (`csWebUIMaxVideoSeconds`) | "This video is longer than 10 minutes; this program takes videos of at most that. Choose a shorter video, or cut this one first." |
+| 400 `video_too_many_frames` | More than 36,000 frames (`csWebUIMaxVideoFrames`: 10 minutes at 60 frames a second) | "This video has more than 36,000 frames, the most this program takes (each frame is one picture's work). Choose a shorter video, or cut this one first." |
+| 500 `video_not_read` | ffprobe could not be started, or its answer could not be taken in | "ffprobe could not be started to read the video: ... Try again; if it fails again, start this program again." / "This video could not be read (...). Try again; if it fails again, choose another video." |
+| 409 `ffmpeg_missing` | `video_unavailable_text` of `GET /api/system` is set | that sentence |
+| 415 | Another `Content-Type`, or none | as the other upload routes, with "video" |
+
+## Image Enlarge
+
+### `POST /api/upscale`
+
+Image Enlarge: makes a picture twice as wide and twice as tall with the CAI
+Super Resolution network (`server/uwebuiupscale.pas`), on the graphics card
+or the CPU as `use_graphics_card` says (a change of it reloads the model at
+the next request). Body, one source:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "cai-super-resolution-2x"}                            // optional
+{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "model": "..."}
+```
+
+`model` absent or null: the recommended `upscale` entry. `name` is the file
+name the user chose, for display only (1 to 255 characters once trimmed, no
+control characters or text-direction marks); it is recorded with an upload
+source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
+compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
+from Image", "Enlarge · enlarged image" and "Enlarge · cut-out image" for an
+output source). Refusals
+(`error.code`), checked in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
+| 400 | `name_invalid` | `name` is not a usable display name |
+| 400 | `source_missing` | neither `upload` nor `output`, or both |
+| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale" or "cutout", "id"}`, or `upload` is not a text |
+| 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
+| 404 | `upload_unknown` | no such waiting upload: "This image is no longer on this computer. Choose the image again." |
+| 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
+
+The source fields are checked by `CheckImageSourceRequest`
+(`server/uwebuiuploads.pas`), which Image Edit shares; the job reads the
+source with `ReadImageSource`. The upload is taken (`TWebUIUploadStore.Take`) last; from then on it is used
+once and deleted when its job ends, whatever the outcome (done, failed,
+cancelled, cancelled while queued: `TWebUIJob.Finished`), and when the request
+is refused after the take. An output source is copied, never changed.
+
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
+(or the OpenCL device),
+`Loaded <name>` (only when the model is not the loaded one: the loaded
+checkpoint keeps one network built at 128 × 128 with the weights, so a
+request reads no model file); each request adds `Reading the image` and
+`Saving the image`. Progress: `step` / `step_count` count the parts (tiles),
+`detail` "Enlarging part 12 of 48"; `generating_started_ms` is reset at the
+first part, so the ETA counts parts only. Stop ends the job at the next part
+and frees the image and the network of that request.
+
+How it computes (as `examples/SuperResolution`): the image is read as RGB(A)
+0..255, the colour mapped to x/64 − 2, the network run in 128 × 128 tiles
+(`TiledNetCompute`, pad 6 input pixels dropped on each inner tile side,
+overlap 0), mapped back with (y + 2) × 64, rounded and clamped to 0..255. Pad
+6 is more than the network's receptive radius of 4.5 input pixels (3 before
+its 2× step, 3 output pixels after it), so the tiles equal the whole-image
+result (the selftest checks 70 × 50 in tiles of 32 against the whole image to
+1e-4, and that pad 1 differs). A side below 128 gets a network of its own
+size with the same weights (no file read), so a small image is computed whole,
+never padded with pixels it does not have. Alpha: when a pixel is not fully
+opaque the alpha channel is resized bilinearly (`MergeColorAndResizedAlpha`,
+shared with `TRRDBNetUpscaler`) and the output is an RGBA PNG; else RGB.
+
+Output: `<id>.png` in `outputs/upscale/` and the decoded input beside it,
+`<id>.input.png` (written by the server: the upload store's PNG, moved, or the
+source output's PNG, copied; the uploaded bytes are never served). The item:
+
+```json
+{"id": "20261214-101500-123", "kind": "upscale", "file": "20261214-101500-123.png",
+ "url": "/files/upscale/20261214-101500-123.png",
+ "input_url": "/files/upscale/20261214-101500-123.input.png",
+ "companions": {"input": "20261214-101500-123.input.png"},
+ "checkpoint": {"id": "cai-super-resolution-2x", "name": "CAI Super Resolution 2×"},
+ "settings": {"source": {"kind": "upload", "name": "photo.jpg"}},
+ "info": {"input_width": 20, "input_height": 12, "width": 40, "height": 24,
+   "scale": 2, "tile_count": 1, "has_alpha": false, "elapsed_seconds": 0.05}}
+```
+
+`settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
+"upscale" | "cutout", "id"}` (an output enlarged again, or a Cut Out
+result). The newest 200 are kept.
+Failures (job `error`): an image that cannot be read; "This computer ran out
+of memory while enlarging the image. Choose a smaller image."; a damaged or
+other model file ("<name> could not be loaded (the file holds another
+network). Its file <path> comes with this program and may be damaged: install
+the program again."). The loader checks the file's structure line against the
+layers `THistoricalNets.AddCAISuperResolution` builds (class and output size
+of each layer, for the file's input size) before it reads the weights.
+
+The page is described in [`CLIENT.md`](CLIENT.md#image-enlarge).
+
+### `POST /api/upscale/video`
+
+Video Enlarge (`server/uwebuivideo.pas`): every frame of a video upload is
+enlarged by the Image Enlarge model, as `POST /api/upscale` enlarges one
+picture (`TWebUIUpscaler.Upscale`, called per frame). Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/video>", "name": "clip.mp4",  // name: optional
+ "model": "cai-super-resolution-2x"}                                  // optional
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `video_upscale` titled
+"Enlarge video · <name>". Refusals, in this order: the model refusals of
+`POST /api/upscale`; 409 `ffmpeg_missing` (the sentence of
+`video_unavailable_text`); 429 `video_jobs_busy` when 2 video jobs are
+queued or running, Video Enlarge and Video Cut Out counted together
+(`csWebUIMaxActiveVideoJobs`: each holds its upload of up to 512 MiB on disk
+until it ends; "2 videos are already being made or waiting (Image Enlarge
+and Cut Out together). Wait until one is done, or stop one, then press
+Enlarge video again."); `name_invalid`; 400 `source_missing` ("Give the
+video to enlarge as "upload" (the id that POST /api/uploads/video gave).
+Choose a video, then press Enlarge."), `source_invalid`; 404
+`upload_unknown`. The upload is taken last and deleted when the job ends,
+whatever the outcome.
+
+The job: the model loads once per job (the phases `Loading <name>` ...
+`Loaded <name>` only when it is not the loaded model), then `Reading the
+video` (ffprobe again on the stored file), `Enlarging the frames` with
+`detail` "Frame 12 of 72" (`step` / `step_count`; `generating_started_ms` is
+set at the first frame, so the ETA counts frames), `Finishing the video`.
+Stop is checked while ffprobe reads the video, between the tiles of each
+frame and while waiting on ffmpeg, in every phase; the job then ends as
+cancelled (never failed), both ffmpeg runs are killed and nothing is kept.
+
+Output: `<id>.mp4` in `outputs/video_upscale/`, H.264 (libx264, CRF 18,
+preset medium) yuv420p BT.709 limited range, `+faststart`, the frame rate of
+the upload exactly, twice the upright size (even, as twice any size is), the
+upload's sample aspect ratio, the sound stream copied when it is AAC or MP3
+(else made AAC 192 kb/s) and cut at the picture's length (`-t` on the sound's
+input: the probed frames × D / N in whole microseconds; `-shortest` drops the
+last frame in ffmpeg 6.1), no
+metadata or chapters of the upload; and `<id>.poster.png`, the first enlarged
+frame (both written as `.tmp` and renamed when the job is done). `/files/`
+sends a file above 2 GiB only by byte ranges (a range is cut to 2 GiB − 1
+byte, which a video element follows with the next one); a whole-file request
+for it is 500, so the page hides Save for such a result and names its file in
+the data folder. The item:
+
+```json
+{"id": "20261215-180008-171", "kind": "video_upscale", "file": "20261215-180008-171.mp4",
+ "url": "/files/video_upscale/20261215-180008-171.mp4",
+ "poster_url": "/files/video_upscale/20261215-180008-171.poster.png",
+ "settings": {"source": {"kind": "upload", "name": "clip.mp4"}},
+ "info": {"frames": 24, "input_width": 256, "input_height": 144, "width": 512,
+   "height": 288, "scale": 2, "frame_rate": "24/1", "frame_rate_value": 24,
+   "duration_seconds": 1, "sound": "copied", "bytes": 90038,
+   "seconds_per_frame": 4.077, "elapsed_seconds": 97.4}}
+```
+
+`sound` is `none`, `copied` or `aac`. Failures (job `error`): the video
+reader's or the encoder's sentence ("The video could not be read: ffmpeg
+stopped with exit code 1 ("..."). Choose another file, or save this video
+again.", "The new video was not made: ..."); a video with more frames
+than its index said and more than `frames_max`; "This video holds no
+frames."; no step of ffmpeg may wait more than 300 s
+(`csWebUIVideoStepTimeLimitMs`).
+
+`POST /api/cutout/video` (Video Cut Out, under [Cut Out](#cut-out)) runs the
+same frame loop.
+
+## Image Edit
+
+### `POST /api/image-edit`
+
+Image Edit: changes a picture by an instruction ("Make the red ball blue")
+with an image model whose catalogue entry has `can_edit` true (Qwen-Image
+2.1; `server/uwebuiimage.pas`, `TWebUIImageEditFeature`). Editing is part of
+the Image task: the job kind and the output kind are `image`, so an edited
+picture is listed among the Image results and can be enlarged or edited
+again. Body, one source exactly as Image Enlarge takes it, plus the fields of
+`POST /api/image` except the size and the sampler:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "prompt": "Make the red ball blue",                            // required
+ "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
+ "steps": 40, "guidance": 1, "seed": 42}                        // optional
+{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "prompt": "..."}
+```
+
+`model` absent or null: the recommended `image` entry when it can edit, else
+the first `image` entry with `can_edit` in catalogue order. `steps`,
+`guidance`, `seed` and `negative_prompt` follow the entry's `limits` and
+`defaults` (the same as `POST /api/image`; the negative prompt acts only with
+guidance above 1, and an empty one is used then, as for `POST /api/image`),
+except that `steps` absent is `defaults.edit_steps`: 40 for Qwen-Image 2.1,
+the provider's edit example (`num_inference_steps=40`), while its text to
+image default stays 18. `size`, `width`, `height`, `sampler` and `karras_sigmas`
+are not read: the edited picture keeps the shape of the source (below). The
+source fields (`name`, `upload`, `output`) are checked by the same code as
+Image Enlarge (`CheckImageSourceRequest` in `server/uwebuiuploads.pas`).
+Answer: `{"now_ms", "job"}`, a compute job of kind `image` titled
+"Edit · <start of the instruction>". Refusals (`error.code`), checked in this
+order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as `POST /api/image`, with "image editing model"; `wrong_model` also for an image model without `can_edit` ("Stable Diffusion 1.5 is not an image editing model. Choose an image editing model on the Models screen.") |
+| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Download it again on the Models screen, then press Edit again." |
+| 400 | `prompt_empty` | no instruction: "There is no instruction. Say what to change in the image, then press Edit." |
+| 400 | `prompt_too_long` | more than 1000 characters: "The instruction has 1200 characters; the limit is 1000. Shorten it and press Edit again." |
+| 400 | `negative_prompt_invalid`, `negative_prompt_too_long`, `steps_out_of_range`, `guidance_out_of_range`, `seed_invalid` | as `POST /api/image` |
+| 400 | `name_invalid`, `source_missing`, `source_invalid` | as Image Enlarge; `source_missing` says "Give the image to edit: ... Choose an image, then press Edit." |
+| 404 | `source_unknown`, `upload_unknown` | as Image Enlarge |
+| 400 | `image_too_large` | as Image Enlarge (the upload store's limits) |
+| 400 | `image_shape_not_supported` | the edited picture would have a side above `limits.side_max`: "This image is 4000 × 900 pixels; the edited image would be 2144 × 480 pixels, and a side may be at most 2048 pixels. Choose an image at most 4 times as wide as it is tall (or as tall as it is wide), or crop this one first." |
+
+The upload is taken last; from then on it is used once and deleted when its
+job ends, whatever the outcome, and when the request is refused after the
+take (`image_too_large`, `image_shape_not_supported`), as for Image Enlarge.
+An output source is copied, never changed.
+
+**Size.** As diffusers' `QwenImage21Pipeline(image=...)` with its default
+`output_resolution` 1024 and `examples/QwenImage --image`: the source is
+resized to its own aspect ratio at `limits.edit.area_pixels` pixels (the
+entry's `defaults.edit_pixels`: 1024 × 1024 = 1048576 for Qwen-Image 2.1, not
+tied to the size presets), each
+side rounded to a multiple of 32 (`QwenImage21SizeForAspect`, Python's
+round half to even, at least 32), and the edited picture has that size:
+`w = round(sqrt(A·r) / 32) · 32`, `h = round(sqrt(A·r) / r / 32) · 32` with
+`r` = width / height of the source. A 640 × 480 photo gives 1184 × 896. The
+source may be any size the upload store takes.
+
+**Phases and progress** (as `POST /api/image`, Qwen-Image's one-shot
+pipeline): the load phases when the model is not the loaded one, then per
+request `Reading the vision encoder` (the Qwen3-VL vision tower), `Reading
+the image encoder` (the VAE encoder), `Reading the text encoder` (twice with
+guidance above 1), `Reading the image network`, `Reading the image decoder`;
+each part is read for its stage and freed after it. `detail`: `Reading the
+image` (the source file), `Preparing the model for this request` while a part
+is read, `Reading the image to edit` while the vision tower and the VAE
+encoder encode the source (on the CPU), `Reading the description` while the
+prompt is encoded, `Step i of n` with the ETA (`generating_started_ms` is set
+again at the first step), `Finishing the image`. Stop ends the job between
+stages and at each step; the source's encode and a part's read are not cut.
+
+**Record.** An `image` output (`outputs/image/<id>.png`, RGBA) with the
+source beside it, `<id>.input.png` (the upload store's PNG, moved, or the
+source output's PNG, copied):
+
+```json
+{"id": "20261214-230546-088", "kind": "image", "file": "20261214-230546-088.png",
+ "url": "/files/image/20261214-230546-088.png",
+ "input_url": "/files/image/20261214-230546-088.input.png",
+ "companions": {"input": "20261214-230546-088.input.png"},
+ "checkpoint": {"id": "qwen-image-2.1", "name": "Qwen-Image 2.1"},
+ "settings": {"prompt": "Make the red ball blue", "seed": 42,
+   "source": {"kind": "upload", "name": "ball.png"}},
+ "info": {"input_width": 640, "input_height": 480, "width": 1184, "height": 896,
+   "steps": 18, "step_count": 18, "guidance": 1, "seed": 42,
+   "elapsed_seconds": 1279.1}}
+```
+
+(This record is from a request made before `edit_steps` existed, at the
+then default of 18 steps; a request without `steps` now runs 40.)
+
+`settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
+`guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
+`{"kind": "image" | "upscale" | "cutout", "id"}`); a text-to-image record has no
+`source`, which is how the page tells the two apart. `info` is that of
+`POST /api/image` (no sampler fields: Qwen-Image has none) plus
+`input_width` and `input_height`, the source as read.
+
+Failures (job `error`): the source gone or unreadable (the Image Enlarge
+sentences); a part that cannot be read (`CheckpointLoadFailureText`);
+"This computer ran out of memory while editing the image. Close other
+programs, or use a computer with more memory."; another failure "The image
+could not be edited (<reason>). Change the instruction or choose another
+image, then press Edit again." A checkpoint folder without the vision
+processor config (`processor/preprocessor_config.json`, an optional file of
+the entry, which the Hub has) is refused at the request
+(`model_files_incomplete`); the job checks it again before any part is read.
+
+Model lifetime: the edit loads the same catalogue entry into the same
+`TWebUIImageCheckpoint` as `POST /api/image` (no reload between an image and
+an edit of one model); for Qwen-Image every part, the vision tower and the
+VAE encoder included, is read per request and freed after its stage.
+
+**What the page must do** (the screen part is in
+[`../DESIGN.md`](../DESIGN.md#image-edit-on-screen-image)):
+
+1. Read `can_edit` from `GET /api/catalogue`; offer editing only for an image
+   model on disk whose `can_edit` is true. Take `limits.edit` and `defaults`
+   from `GET /api/checkpoints/<id>`; the Steps field of an edit starts at
+   `defaults.edit_steps`, not `defaults.steps`.
+2. Let the user choose a picture (drop, paste, Choose) or press Edit on an
+   Image or Image Enlarge result (`{"output": {"kind": "image" |
+   "upscale", "id"}}`). For a file: check `input_side_max`,
+   `input_pixels_max`, `upload_bytes_max` and the shape rule
+   (`side_max` with the formula above) before sending, convert it to PNG as
+   Image Enlarge does, `POST /api/uploads` with `Content-Type:
+   application/octet-stream`, then `POST /api/image-edit` with the upload id
+   and the file name as `name`.
+3. Show the edited size from the formula ("640 × 480 → 1184 × 896") before
+   Edit; no size choice.
+4. Follow the job as an Image job (phases, `Step i of n`, ETA, Stop).
+5. Show the result with its source (`input_url`) as Image Enlarge's compare
+   view does; the caption names the instruction and "Edited" with the steps;
+   "Reuse settings" of an edited image fills the instruction, the Advanced
+   values and the same source (`{"output": {"kind": "image", "id": <the
+   source output>}}` for an output source; an upload source is gone, so the
+   page takes the copy kept with the edit, `input_url`, and uploads it again).
+6. Image results with `settings.source` stay in the Image gallery with the
+   other images; Enlarge works on them as on any image.
+
+## Transcribe
+
+### `POST /api/transcribe`
+
+Transcribe: turns the speech of a sound upload into text with OpenAI's
+Whisper (`server/uwebuitranscribe.pas`, the pipeline of
+`examples/WhisperTranscribe`), in 32-bit floats on the graphics card or the
+CPU as `use_graphics_card` says. Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/audio>",
+ "name": "interview.mp3",   // optional: the file name the user chose, display only
+ "language": "pt",          // optional: absent or null = detect
+ "model": "whisper-base"}   // optional: absent or null = the recommended transcribe entry
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
+"Transcribe · <name>" ("Transcribe · sound file" without a name). Refusals
+(`error.code`), checked in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "transcription model" |
+| 400 | `language_unknown` | `language` is not a code of `limits.languages` (the same 99 for every Whisper entry): ""language" must be one of the codes of limits.languages, such as "en", or absent to detect the language. Choose a language in the list, then press Transcribe again." |
+| 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
+| 400 | `source_missing` | no `upload`: "Give the sound file to transcribe as "upload" (the id that POST /api/uploads/audio gave). Choose a sound file, then press Transcribe." |
+| 400 | `source_invalid` | `upload` is not a text |
+| 404 | `upload_unknown` | no such waiting sound upload (an image upload id included): "This sound file is no longer on this computer. Choose the sound file again." |
+
+The source is checked by `CheckUploadSourceRequest` (`server/uwebuiuploads.pas`,
+beside the image one) and the upload taken last; from then on it is used
+once and deleted when its job ends, whatever the outcome (done, failed,
+cancelled, cancelled while queued, or a job the job system could not
+queue). No refusal comes after the take. **No copy of the sound is kept**:
+the record holds only its name.
+
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
+(or the OpenCL device),
+`Loaded <name>` (only when the model is not the loaded one: it stays loaded
+between requests, as Kokoro); each request adds `Reading the sound`, then
+`Saving the text`. Progress: the sound is cut into parts of 30 seconds
+(Whisper's window); `step` / `step_count` count them, `detail` "Part 2 of 7";
+`generating_started_ms` is reset at the first part, so the ETA counts parts
+only. Stop ends the job at the end of the part being transcribed (one part
+cannot be stopped midway).
+
+How it computes: the WAV is read (channels averaged) and resampled to
+16 kHz (`LoadWavResampledToVolume`); each part becomes an 80-bin log-mel
+spectrogram (`ComputeWhisperLogMel`, padded to 30 s) and goes through the
+encoder; with `language` absent on a multilingual model, the first part
+picks the language (the decoder's likeliest language token after
+`<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
+uses it; the decoder then starts from `<|startoftranscript|><|lang|>
+<|transcribe|><|notimestamps|>` (`WhisperPrologue`) and takes the likeliest
+token at each step (`DecodeWhisperGreedy`, as the example) until the end
+token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
+left out of the text. A part whose decode reaches 224 tokens without the end
+token is cut there: the rest of its speech is missing from the text, an
+unfinished character at the cut is dropped, and the part is counted in
+`info.cut_part_count`. The parts' texts are joined with a space. A model
+whose vocabulary is below 51,865 tokens (English only; none is in the
+catalogue) fails a request for a language other than `en`.
+Limits of this method: a word cut by a part boundary may be lost or doubled;
+each decode step runs the whole decoder again (the library has no key-value
+cache for Whisper), so a part takes longer than its 30 seconds of speech on
+slower computers.
+
+Output: `<id>.txt` in `outputs/transcript/`, UTF-8, the text and one LF
+(`#10`, on every platform; the file is empty when nothing was heard), served
+as `text/plain; charset=utf-8`. The item:
+
+```json
+{"id": "20261214-101500-123", "kind": "transcript", "file": "20261214-101500-123.txt",
+ "url": "/files/transcript/20261214-101500-123.txt",
+ "checkpoint": {"id": "whisper-base", "name": "Whisper Base"},
+ "settings": {"language": null, "source": {"kind": "upload", "name": "interview.mp3"}},
+ "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
+   "is_language_detected": true, "part_count": 1, "token_count": 23,
+   "cut_part_count": 0, "preview": "The start of the text, on one line",
+   "elapsed_seconds": 14.1}}
+```
+
+`settings.language` is the code asked for, or null (detect); `info.language`
+the one used (null on an English-only model asked for no language).
+`info.preview` is the text on one line (control characters as spaces),
+at most 200 bytes cut between two characters, with "..." added when cut.
+`info.cut_part_count` above 0 means part of the speech may be missing from
+the text (the page says so). The newest 200 are kept. Failures (job `error`): "<model> knows only English.
+Choose English or Detect, or choose another model."; "This sound file is no
+longer on this computer. Choose the sound file again." (the file vanished
+before the job ran); "This sound file could not be read, so it was not
+transcribed. Choose another sound file, or save this one again."; "This sound
+file holds no sound. Choose another sound file."; "This computer ran out of
+memory while transcribing the sound. Choose a shorter recording or a smaller
+model."; another failure "The sound could not be transcribed (<reason>).
+Press Transcribe again, or choose another model." (the upload's path is
+replaced by "the sound file" in the reason); a damaged model "<name> could not be loaded (<reason>). ..." as the
+other features.
+
+**What the page must do** (the screen is in
+[`../DESIGN.md`](../DESIGN.md#transcribe-screen-transcribe), "Transcribe"):
+
+1. Add `transcribe` to the task lists of the page (`client/js/checkpoints.js`
+   `TASKS` and the Models screen's counts and labels: "Transcribe", "Turn
+   speech into text."); until then a Whisper entry of the catalogue reaches
+   code that has no `transcribe` key.
+2. Take `limits` from `GET /api/checkpoints/<id>` of the chosen model: the
+   language list (a "Detect" choice first, sending no `language`) and
+   `seconds_max`.
+3. Let the user choose a sound file (drop, Choose; any format the browser
+   plays). Decode it in the browser (`AudioContext.decodeAudioData`), mix to
+   mono and resample to 16 kHz (`OfflineAudioContext` of 1 channel at
+   16000 Hz), convert the floats to 16-bit integers (clamped to -1..1, × 32767)
+   and wrap them in a 44-byte WAV header (`RIFF`, size, `WAVE`, `fmt ` 16
+   bytes: tag 1, 1 channel, 16000, 32000, 2, 16; `data`, size). A file the
+   browser cannot decode: say so before sending ("This sound file cannot be
+   read by this browser. Choose another file.").
+4. Check the length before sending: longer than `seconds_max` → the page's
+   own sentence in clock form, the length rounded up ("This recording is 10:01
+   long; this program takes at most 10:00. Choose a shorter recording, or cut
+   this one first."), no upload. Show the length beside the file name, in the
+   same form.
+5. `POST /api/uploads/audio` with `Content-Type: application/octet-stream`,
+   then `POST /api/transcribe` with the upload id, the original file name as
+   `name`, `language` when one is chosen, and `model`.
+6. Follow the job as the other features (phases, "Part i of n", ETA, Stop).
+7. Show the result as text the user can select, with Copy and Download
+   (`url`, a `.txt`), the detected or chosen language ("English, detected"),
+   the length and the model; the gallery lists earlier transcripts by
+   `info.preview` (the whole text from `url`). "Reuse settings" sets the
+   model and the language; the sound is not kept, so the user chooses the
+   file again.
+
+## Cut Out
+
+### `POST /api/cutout`
+
+Cut Out: removes the background of a picture with Robust Video Matting (RVM,
+`server/uwebuicutout.pas`), on the graphics card or the CPU as
+`use_graphics_card` says. RVM is trained on people: other
+subjects may come out wrong. Body, one source, exactly as Image Enlarge:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "rvm-mobilenetv3"}                                    // optional
+{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "model": "..."}
+```
+
+`model` absent or null: the recommended `cutout` entry. No other setting.
+Answer: `{"now_ms", "job"}`, a compute job of kind `cutout` titled "Cut Out
+· <name>" ("Cut Out · image from Image", "Cut Out · enlarged image", "Cut
+Out · cut-out image" for an output source). Refusals (`error.code`), in this
+order: the model (`invalid_model`, `unknown_model`, `wrong_model`,
+`model_not_downloaded`, with "cut out model"), then the source as Image
+Enlarge (`name_invalid`, `source_missing`, `source_invalid`,
+`source_unknown`, `upload_unknown`, `image_too_large`), then:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `image_shape_not_supported` | a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
+
+`limits` of `GET /api/checkpoints/<id>`: `{"side_max": 4096, "pixels_max":
+4194304, "upload_bytes_max": 33554432}` (the upload store's picture limits,
+`UploadedImageLimitsJSON`). The shape rule is not a limit the page checks:
+the page shows the refusal's sentence.
+
+Phases: the load adds `Loading <name>`, `Reading the model` (the file is
+opened and its tensor shapes are checked: an RVM MobileNetV3 or ResNet-50
+checkpoint), `Running on CPU`, `Loaded <name>`; each request adds `Reading
+the image`, `Preparing the model for this size` (when no net of the picture's
+size is kept: the net is built for one size, from the open file without
+parsing it again), and `Saving the image`. With the graphics card asked,
+`Running on <OpenCL device>` (or `Running on CPU (<why>)`) comes after the
+first `Preparing the model for this size` instead, when the first net shows
+whether the OpenCL program took it. Progress: one pass of the net, so `detail`
+"Cutting out" with no fraction (`fraction` -1, `step` 0 of `step_count` 1)
+until it ends; `generating_started_ms` is set when the pass starts. Stop is
+checked before the image is read, before the net is built and before the
+pass; the pass itself is not interrupted.
+
+How it computes (as `examples/VideoMatting` with one frame): the picture's
+RGB in [0, 1] goes through `TRVMMatting.Step` with an empty recurrent state
+(`ResetState`); the downsample ratio is `RVMDefaultDownsampleRatio`
+(`neural/neuralpretrained.pas`, the example's default): 1 up to 512 pixels on
+the longest side, else 480 / longest side, and above 512 the
+guided-filter refiner brings the matte back to full size. The output is RVM's
+foreground colours and its alpha (the example's `_rgba.png`), × 255; when the
+input has transparency its alpha multiplies RVM's.
+
+Memory between requests (`TWebUIRVMMatter`): the open checkpoint (a file
+handle and its tensor table; the weights are read into a net only when one is
+built) and its config. After a picture of at most 512 pixels on its longest
+side, the net of that size is kept too: its weights and the outputs of the
+layers that cannot share memory (`CanShareHostOutput` false, among them the
+frame and the four state inputs, the GRU cells and the depthwise
+convolutions); the net shares the other outputs by liveness
+(`ShareHostOutputsByLiveness`) and frees them after the picture
+(`ReleaseHostOutputs`). After a larger picture the net is freed: its refiner
+keeps full-size outputs that do not share. The sizes were not measured.
+
+Output: `<id>.png` in `outputs/cutout/` (RGBA, the input's size) and the
+decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
+
+```json
+{"id": "20261215-023726-811", "kind": "cutout", "file": "20261215-023726-811.png",
+ "url": "/files/cutout/20261215-023726-811.png",
+ "input_url": "/files/cutout/20261215-023726-811.input.png",
+ "companions": {"input": "20261215-023726-811.input.png"},
+ "checkpoint": {"id": "rvm-mobilenetv3", "name": "Robust Video Matting MobileNetV3"},
+ "settings": {"source": {"kind": "image", "id": "20261215-023718-135"}},
+ "info": {"width": 256, "height": 256, "has_alpha": true,
+   "input_has_alpha": false, "variant": "mobilenetv3",
+   "downsample_ratio": 1.0, "elapsed_seconds": 1.13}}
+```
+
+`settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
+"upscale" | "cutout", "id"}`. `has_alpha` is always true; `input_has_alpha`
+says whether the input had transparency; `variant` is the checkpoint's
+backbone. The newest 200 are kept. A `cutout` result is a source for Image
+Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
+read; "This computer ran out of memory while cutting out the image. Choose a
+smaller image."; another failure of the pass "The image could not be cut out
+(<reason>). Choose another image and try again."; a damaged or other model
+file, also when it fails while the net is built for a new size, "<name> could
+not be loaded (<reason>). ..." as the other features.
+
+**What the page does** (the words are in
+[`../DESIGN.md`](../DESIGN.md#cut-out-screen-cutout), the code in
+[`CLIENT.md`](CLIENT.md#cut-out)):
+
+1. `cutout` is in the task lists of the page (`client/js/checkpoints.js`
+   `TASKS`, not `CHOICE_TASKS`: the screen has no model choice; the Models
+   screen's counts and labels: "Cut Out", "Remove the background of an
+   image.") and in the output kinds it lists.
+2. It takes `limits` from `GET /api/checkpoints/<id>` and checks `side_max`,
+   `pixels_max` and `upload_bytes_max` before sending; a picture that is
+   too narrow gets the server's refusal sentence.
+3. The user chooses a picture (drop, paste, Choose) as on Image Enlarge (the
+   shared picture choice), or presses Cut out on an Image or Image Enlarge
+   result (`{"output": {"kind", "id"}}`); a file goes to
+   `POST /api/uploads` (converted to PNG when needed), then `POST /api/cutout`
+   gets the upload id and the file name as `name`.
+4. It follows the job as the other features (phases, Stop); during "Cutting
+   out" it shows a busy bar, not a fraction (there is none).
+5. It shows the result over a checkerboard (it is transparent) with the input
+   (`input_url`) in Image Enlarge's before/after view, Save image (`url`, a
+   PNG), Delete, and Enlarge and Edit on the result (no second Cut out: the
+   alphas multiply, so a second pass only erodes soft edges). One line
+   on the screen says that the model works best on people.
+6. "Recent cut-outs": the gallery of `GET /api/outputs/cutout`.
+
+### `POST /api/cutout/video`
+
+Video Cut Out (`server/uwebuivideo.pas` `TWebUIVideoCutoutJob`): every frame
+of a video upload goes through the Cut Out model, as `POST /api/cutout` does
+one picture (`TWebUIRVMMatter.CutOut`, called per frame), with RVM's
+recurrent state carried from frame to frame of the video (`ResetState` once
+at its start, so each video starts empty). The result is put over a colour
+the user chooses. Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/video>", "name": "clip.mp4",  // name: optional
+ "model": "rvm-mobilenetv3",                                          // optional
+ "background": "green"}                         // optional; green, blue, white, black or grey
+```
+
+`background` is a name from the fixed list `csWebUICutoutBackgrounds`
+(`server/uwebuicutout.pas`), also given as `limits.backgrounds` of
+`GET /api/checkpoints/<id>`: `[{"name": "green", "color": "#00b140"},
+{"name": "blue", "color": "#0047bb"}, {"name": "white", "color": "#ffffff"},
+{"name": "black", "color": "#000000"}, {"name": "grey", "color": "#808080"}]`;
+absent: `green`. Answer: `{"now_ms", "job"}`, a compute job of kind
+`video_cutout` titled "Cut out video · <name>". Refusals, in this order: 409
+`ffmpeg_missing`; the model refusals of `POST /api/cutout`; 429
+`video_jobs_busy` (as `POST /api/upscale/video`: the two video kinds count
+together, "... then press Cut out video again."); 400
+`background_not_supported` for another name or a value that is not a string
+("Choose the background colour from the list: green, blue, white, black or
+grey."); `name_invalid`; `source_missing`, `source_invalid`;
+`upload_unknown`. The upload is taken last and deleted when the job ends,
+whatever the outcome.
+
+The job: the load phases of Cut Out, `Reading the video`, `Preparing the
+model for this size` (when no net of the video's size is kept), `Cutting out
+the frames` with `detail` "Frame 12 of 72", `Finishing the video`. The result's size
+is the upload's made even: H.264 and VP9 in 4:2:0 take even sides only, so
+an odd width loses its last column and an odd height its last row, cut from
+each frame before RVM sees it, the same in both files (`width`, `height`;
+`input_width`, `input_height` keep the upload's). A video too narrow for RVM
+at that size (the rule of `image_shape_not_supported`, or a side of 0) fails
+with "This video is 1000 × 2 pixels, too narrow to cut out. Choose a less
+narrow video, or crop this one first." Stop works as in Video Enlarge (checked between frames; the frame
+being cut out is not interrupted); nothing is kept.
+
+Outputs in `outputs/video_cutout/`:
+
+- `<id>.mp4`: each frame is RVM's foreground composited over the colour in
+  Pascal (`ComposeOverBackground`: fg × alpha + colour × (1 − alpha)), then
+  encoded as Video Enlarge's result (H.264, the upload's frame rate and
+  sample aspect ratio, the even size above, sound copied or AAC).
+- `<id>.webm` (companion `transparent`, `transparent_url`), only when
+  `transparent_video_unavailable_text` is null: RVM's foreground with its
+  alpha, VP9 (libvpx-vp9, CRF 30, `yuva420p`, `alpha_mode` 1) with the sound
+  as Opus 128 kb/s, from the same frames in the same pass (a second encoder
+  of the frame loop). The page plays the MP4 and offers the WebM only to
+  save: no browser interface says whether VP9's alpha is shown (Safari does
+  not show it: from its documentation, not tested).
+- `<id>.poster.png`, the first frame of the MP4.
+
+The item:
+
+```json
+{"id": "20261215-190633-473", "kind": "video_cutout", "file": "20261215-190633-473.mp4",
+ "url": "/files/video_cutout/20261215-190633-473.mp4",
+ "poster_url": "/files/video_cutout/20261215-190633-473.poster.png",
+ "transparent_url": "/files/video_cutout/20261215-190633-473.webm",
+ "checkpoint": {"id": "rvm-mobilenetv3", "name": "Robust Video Matting MobileNetV3"},
+ "settings": {"background": "blue", "transparent": true,
+   "source": {"kind": "upload", "name": "tos24.mp4"}},
+ "info": {"frames": 24, "input_width": 320, "input_height": 134, "width": 320,
+   "height": 134, "frame_rate": "24/1", "frame_rate_value": 24,
+   "duration_seconds": 1, "sound": "copied", "bytes": 42696,
+   "background": "blue", "transparent": true, "transparent_bytes": 85647,
+   "variant": "mobilenetv3", "downsample_ratio": 1.0,
+   "seconds_per_frame": 0.518, "elapsed_seconds": 12.9}}
+```
+
+Failures (job `error`): those of Video Enlarge, with "The video could not be
+cut out (<reason>). Choose another video and try again." for a failure of
+the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
+
+## Datasets
+
+A **dataset** is a set of pictures sorted into categories, kept by the server
+for training an image classifier. The page calls a category a **class**; the
+code and this document say **category** (`categories` in JSON), so it is never
+read as a Pascal class. Every source of pictures (a folder of the user's now;
+later a Hugging Face dataset or a well-known set) is stored the same way, so
+there is one training procedure. Code: `server/uwebuidatasets.pas`
+(`TWebUIDatasetStore`, `TWebUIDatasetsFeature`).
+
+**On disk** (`<data>/datasets/<id>/`; `<data>` is `--data-dir`, as for
+`outputs/` and `uploads/`):
+
+| Path | Holds |
+| --- | --- |
+| `dataset.json` | The record (below), written as `.tmp` and renamed |
+| `training/<nnn>/<pppppp>.png` | The training pictures of the category at position `<nnn>` (`000` first) |
+| `held-out/<nnn>/<pppppp>.png` | The pictures training never sees, for the held-out accuracy |
+
+Every folder and file name is made by the server: `<id>` is a time id
+(`NewWebUITimeId`), `<nnn>` the category's position in three digits and
+`<pppppp>` a picture number in six digits. A category name is data in the
+record only and never reaches a path. The folder loaders of
+`neural/neuraldatasets.pas` (`CreateFileNameListsFromImagesFromFolder`) sort the
+category folders by name, so their class index is the position in
+`categories`. Every picture is a PNG the server wrote: 8-bit RGB (an alpha
+channel is dropped), at most 1024 pixels on its longest side.
+
+Record:
+
+```json
+{"version": 1, "id": "20261215-120501-123", "name": "Leaves", "state": "ready",
+ "source": {"kind": "folder", "address": ""},
+ "added_ms": 1797300301000, "finished_ms": 1797300399000, "split_seed": 1234567,
+ "stored_bytes": 81234567,
+ "categories": [{"name": "healthy", "training": 90, "held_out": 10},
+                {"name": "sick", "training": 45, "held_out": 5}],
+ "left_out": [{"name": "unsure", "pictures": 1}]}
+```
+
+`state` is `receiving` (pictures may be added), `ready` (finished; a
+training job may read it) or `broken` (a finish failed after it began to move
+files, so the folders may not match the record: pictures and finish are
+refused with 409 `dataset_broken`, "This dataset could not be finished, so it
+cannot be used. Delete it, then send the pictures again."; delete works).
+`left_out[].reason` is `too_few_pictures` or `no_training_pictures`. `source.kind` is `folder` for a dataset the page
+sent and `huggingface` for one a `dataset_download` job made (address: the
+dataset's name, as `uoft-cs/cifar10`); a later job (C7 in `tasklist.md`) gives
+`well_known`. A job's other source fields (`SourceDetails` of
+`CreateDataset`) are kept in `source` beside `kind` and `address`, in the
+record and in every dataset reply; for `huggingface`: `config`, `column`,
+`revision` (the commit the pictures came from), `training_split`,
+`held_out_split` (null when the store made its own share),
+`training_per_category`, `held_out_per_category` (a number, `"all"`, or null
+without a test part) and `licence` (the Hub's tag, or null).
+
+**Lifetime.** A ready dataset is kept until the user deletes it. The
+exceptions are datasets nothing can use: a receiving dataset is deleted when
+no request addressed it (a picture, accepted or refused, a get or a finish)
+for `csWebUIDatasetIdleMs` (1 hour; checked by create and list), and at
+start-up the server deletes the folders of receiving and broken datasets and
+the time-id folders without a record (a create or delete that stopped half
+way), and prints how many. A folder whose record cannot be read is left alone
+and not listed (the start-up output says how many); folders of another name
+and linked dataset folders are neither read nor deleted. When `datasets`
+itself is a link, the store keeps nothing: the start-up output says so, and
+create and list answer 500 `datasets_folder_linked` ("The datasets folder
+<folder> is a link to another folder, so this program keeps no datasets there.
+Replace the link with a folder, then start the program again."); the other
+routes find no dataset (404).
+
+**Limits** (software rules, the same on every machine):
+
+| Constant | Value | Why |
+| --- | --- | --- |
+| `csWebUIMaxDatasets` | 20 | Datasets kept, receiving ones included: the list stays one screen, and with the byte limit it bounds the store |
+| `csWebUIMinDatasetCategories` | 2 | A classifier needs two classes |
+| `csWebUIMaxDatasetCategories` | 1,000 | Three-digit folder names; Tiny ImageNet has 200 |
+| `csWebUIMaxDatasetPictures` | 120,000 | Per dataset: Tiny ImageNet with its validation part (110,000), CIFAR-10 (60,000), MNIST (70,000) and the plant leaf set (about 61,000) fit |
+| `csWebUIMaxDatasetBytes` | 4 GiB | Stored PNG bytes per dataset; the plant leaf set at 128 × 128 is about 2 GB |
+| `csWebUIMaxDatasetPictureSide` | 1,024 | Longest side of a stored picture (a larger one is shrunk to it): the bytes of one picture stay at a few MB; classifiers here train on 32 to 256 pixels |
+| `csWebUIMinDatasetPictureSide` | 16 | Smallest `max_side` a request may name |
+| `csWebUIMaxDatasetNameChars`, `csWebUIMaxCategoryNameChars` | 80, 100 | Characters of a dataset name and of a class name |
+| `csWebUIDatasetIdleMs` | 1 hour | A receiving dataset with no picture for this long is deleted |
+| `csWebUIMaxUploadBytes` | 32 MiB | Body of one picture (the upload rule of `POST /api/uploads`) |
+
+### `GET /api/datasets`
+
+`{"now_ms": ..., "datasets": [dataset, ...], "limits": {"datasets_max": 20,
+"categories_min": 2, "categories_max": 1000, "pictures_max": 120000,
+"stored_bytes_max": 4294967296, "name_chars_max": 80,
+"category_name_chars_max": 100, "picture_side_min": 16, "picture_side_max":
+1024, "upload_bytes_max": 33554432, "idle_seconds_max": 3600}}`, newest first.
+A dataset in the list:
+
+```json
+{"id": "20261215-120501-123", "name": "Leaves", "state": "ready",
+ "source": {"kind": "folder", "address": null}, "added_ms": 1797300301000,
+ "category_count": 2, "picture_count": 150, "stored_bytes": 81234567,
+ "in_use": false, "finished_ms": 1797300399000, "split_seed": 1234567,
+ "left_out": [{"name": "unsure", "pictures": 1}]}
+```
+
+`in_use` is true while a job reserved the dataset (`Reserve`); `finished_ms`
+and `split_seed` are `null` while receiving. Datasets need no model, so no
+catalogue task announces them; the routes always exist.
+
+### `POST /api/datasets`
+
+Body `{"name": "Leaves", "categories": ["healthy", "sick", ...]}` (the class
+names in the order the page shows them). The server trims each name and
+answers `{"now_ms": ..., "dataset": dataset}` with `"categories": [{"name",
+"folder": "000", "training": 0, "held_out": 0}, ...]`; the dataset is
+`receiving`. Class names are compared after trimming, case-sensitively
+("Cat" and "cat" are two classes).
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `unknown_field` | Another field | `"path" is not a field of this request. Leave it out.` |
+| 400 `dataset_name_invalid` | No name, empty after trimming, over 80 characters, a control character, a text-direction mark, not UTF-8 | "The dataset name must have 1 to 80 characters, with no line breaks, control characters or text-direction marks. Type another name." (no name: "The request named no dataset. Type a name for the dataset, then try again.") |
+| 400 `categories_invalid` | `categories` is not an array of strings | `"categories" must be a list of class names. Reload the page, then try again.` |
+| 400 `too_few_categories` | Fewer than 2 | "A classifier needs at least 2 classes, and this dataset names 1. Choose a folder with a sub-folder for each class." |
+| 400 `too_many_categories` | More than 1,000 (refused before the items are read) | "This dataset names 1,001 classes; this program takes at most 1,000. Choose a folder with fewer sub-folders." |
+| 400 `category_name_invalid` | The same rule as the dataset name, 100 characters | "The name of class 3 must have 1 to 100 characters, with no line breaks, control characters or text-direction marks. Rename that folder, then choose it again." |
+| 400 `category_name_repeated` | Two names equal after trimming | "The class name "cat" appears twice. Give each class its own name, then choose the folder again." |
+| 409 `too_many_datasets` | 20 datasets kept | "This program keeps at most 20 datasets, and there are 20. Delete a dataset you no longer need, then try again." |
+| 500 `dataset_not_saved` | The folder or record could not be written | "The dataset could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." |
+
+### `POST /api/datasets/pictures/<id>/<category>[?max_side=N]`
+
+Adds one picture to the category at position `<category>` (decimal, from 0)
+of a receiving dataset. The body is the raw bytes of an image file, with the
+body rule of `POST /api/uploads` (`UploadBodyRule`: `application/octet-stream`
+or `image/...`, a `Content-Length`, at most 32 MiB, within 120 s, one picture
+received at a time; this route has its own body slot, so a chat upload never
+waits for it). The server decodes it with `DecodeUploadedImage` (the checks of
+[`SECURITY.md`](SECURITY.md#uploaded-images)), shrinks it to a longest side of
+`max_side` (16 to 1024; default and ceiling 1024) with `ResizeImagePIL`
+(bilinear, PIL's rounding) when it is larger, and writes its own PNG as
+`training/<nnn>/<next number>.png`. The Classifiers page shrinks each picture
+to fit 64 × 64 itself and sends `max_side=64` too, so the server never stores a
+side above 64 for it. An unknown, ready or broken dataset is refused before
+the picture is decoded.
+
+Reply `{"now_ms": ..., "picture": {"category": 0, "width": 256, "height": 192,
+"format": "jpeg", "category_pictures": 17}}`: the stored size, the format of
+the file as it was sent, and the category's pictures so far.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `upload_empty`, `not_an_image`, `image_format_not_accepted`, `image_damaged`, `too_many_pixels` | As `POST /api/uploads` | As there |
+| 400 `max_side_invalid` | `max_side` not a whole number from 16 to 1024 | `"max_side" must be a whole number from 16 to 1024. Reload the page, then send the pictures again.` |
+| 400 `category_unknown` | No category at that position | "This dataset has no class number 5. Reload the page, then send the pictures again." |
+| 404 | `<id>` not of the time-id shape, or `<category>` not 1 to 4 digits | "No such address: ..." |
+| 404 `dataset_not_found` | No such dataset (deleted, or removed as idle or at start-up) | "There is no such dataset: it was deleted, or it was left unfinished. Reload the page to see the current list." |
+| 409 `dataset_not_receiving` | The dataset is ready, or being finished | "This dataset is finished, so no picture can be added to it. Make a new dataset for more pictures." |
+| 409 `dataset_broken` | A finish failed | As under the record above |
+| 409 `dataset_full` | 120,000 pictures, or 4 GiB stored (pictures being written count with the most their PNG can take) | "This dataset holds 120,000 pictures, the most this program keeps in one dataset. Finish it with these pictures, or choose a folder with fewer." / "The pictures of this dataset take 4 GB, the most this program keeps for one dataset. Finish it with these pictures, or send smaller pictures." |
+| 411, 413, 415, 408, 429 | The body rule | As `POST /api/uploads`, with "image" |
+| 500 `picture_not_saved` | The PNG could not be written | "The picture could not be saved in <folder>. Free some disk space or check the folder's rights, then send it again." |
+
+### `POST /api/datasets/<id>/finish`
+
+Body `{}`. The server counts the pictures of each category on disk (this
+changes nothing), then:
+
+1. A category is **left out** when it has fewer than 2 pictures
+   (`too_few_pictures`) or no training picture (`no_training_pictures`, only
+   possible for a server job that wrote held-out pictures itself): its folders
+   are deleted, and it is named in `left_out` with its picture count and
+   reason. The page shows it as "left out" with the reason.
+2. If fewer than 2 categories remain, the finish is refused and nothing
+   changes (the dataset stays receiving: the page may send more pictures and
+   finish again).
+3. Each remaining category without held-out pictures has `n` >= 2 training
+   pictures and moves `max(1, min(n - 1, (n + 5) div 10))` of them to
+   `held-out/<nnn>/` (integer division, halves rounded up: n = 25 moves 3,
+   n = 15 moves 2, n = 2 moves 1), so at least 1 is held out and at least 1
+   stays for training. The pictures are taken in the order
+   `ShuffledPositions(n, seed xor position)` gives over the sorted file names
+   (Fisher-Yates over `SplitMix64` of `neural/neuraldecode.pas`), so a seed
+   always picks the same files. A category that has held-out pictures already
+   keeps both parts as they are (it has at least 1 of each).
+4. The remaining categories are renumbered `000`, `001`, ... in their order,
+   so `categories` and the folders stay in step.
+5. The server checks that each part holds exactly the folders `000` to the
+   last kept position, each with exactly its counted pictures and nothing
+   else; only then does it write the record as `ready`.
+
+A failure in steps 3 to 5 (a move, a deletion, the check, or the record)
+leaves the dataset `broken`: the folders may be half renumbered, so it can
+never become ready, and the next start deletes it. A server stopped in the
+middle leaves a receiving record, so the next start deletes that dataset too.
+
+The seed comes from the system's random source (`CreateGUID`) and is kept in
+the record as `split_seed`. Reply `{"now_ms": ..., "dataset": dataset}` with
+`categories` and `left_out`; the dataset is `ready`.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `unknown_field` | Any field | `"seed" is not a field of this request. Leave it out.` |
+| 400 `too_few_categories` | Fewer than 2 categories can be kept | "Only 1 class has 2 or more pictures; a classifier needs at least 2 such classes. Add pictures, then finish the dataset again." ("No class has ..." when none) |
+| 404 `dataset_not_found` | No such dataset | As above |
+| 409 `dataset_not_receiving` | Finished already | "This dataset is finished already. Reload the page to see it in the list." |
+| 409 `dataset_broken` | An earlier finish failed | As under the record above |
+| 409 `dataset_busy` | A picture is being written | "A picture is being saved into this dataset. Wait until it has arrived, then finish the dataset again." |
+| 500 `dataset_not_saved` | A failure in steps 3 to 5; the dataset is now broken | "The pictures of this dataset could not be arranged in <folder>, so it cannot be used. Delete it, check the free disk space and the folder's rights, then send the pictures again." (a record that cannot be written: "The dataset could not be saved in <folder>. Free some disk space or check the folder's rights.") |
+
+### `GET /api/datasets/<id>`, `DELETE /api/datasets/<id>`
+
+`GET` answers `{"now_ms": ..., "dataset": dataset}` with `categories`; 404
+`dataset_not_found` when there is none; a path with a segment after `<id>`
+(other than `POST .../finish`) is 404. `DELETE` deletes the record first, then
+the folder (a folder left without a record is deleted at the next start), and
+answers 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`; `"deleted":
+false` when there is no such dataset. A receiving dataset may be deleted
+(the page's Stop).
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 409 `dataset_in_use` | A job reserved it (`TWebUIDatasetStore.Reserve`: a `training` job, from its submit until it ends) | "A training that is running or waiting uses this dataset. Stop that training or remove it from the queue, then delete the dataset." |
+| 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
+
+**For server jobs** (C3, C7, C8): `CreateDataset(Name, CategoryNames,
+SourceKind, SourceAddress, SourceDetails)` applies the create rules above
+(`DatasetNameProblem` gives its name sentence, `DatasetCategoryNames` makes
+names from elsewhere pass its class-name rule);
+`AddPicture(Id, CategoryIndex, Part, Picture)` writes a `TNNetVolume` (W, H,
+3 of 0..255) into `training/` or `held-out/` (`wdpTraining`, `wdpHeldOut`)
+with the same limits; `Finish(Id, Seed)`; `Reserve(Id)` / `Unreserve(Id)`
+around a job that reads a ready dataset; `PartFolder(Id, Part)` is the folder
+to give the library's loaders. All are thread-safe (one lock; picture writes
+and the finish's file moves run outside it).
+
+### Hugging Face datasets: `POST /api/hub-datasets/look-up`, `POST /api/hub-datasets/download`
+
+A public image dataset on Hugging Face becomes a dataset of the store, read
+through Hugging Face's dataset viewer (`https://datasets-server.huggingface.co`;
+task C0 in `tasklist.md` found the routes; no Parquet reader). Code:
+`server/uwebuihubdatasets.pas` (`TWebUIHubDatasetsFeature`,
+`LookUpHubDataset`, `TWebUIHubDatasetDownloadJob`). Every request is
+anonymous (no token, also when `HF_TOKEN` is set) and goes only to the two
+places of [`SECURITY.md`](SECURITY.md#hugging-face-datasets).
+
+**Look-up.** Body `{"dataset": "<name or address>", "config": "<config>"}`
+(`config` optional). The name is read by the model parser's shared code
+(`ParseHubAddress`, kind dataset): `owner/name`,
+`huggingface.co/datasets/owner/name` (also `hf.co`, `www.`, `http://`, with
+`?...` and `#...` dropped), `.../viewer/<config>[/<split>]` (the config is
+taken, the split ignored) and `.../tree/<rev>` (accepted only when `<rev>` is
+`main` or the commit the viewer serves). The server then asks, in this order:
+`/is-valid` (viewer and filter must be true), `huggingface.co/api/datasets/<D>`
+(the Hub's spelling of the name and `cardData.license`; a failure leaves
+them as typed and the licence unknown), `/splits` (configs and splits; its
+`x-revision` header pins the revision), `/info?config=` (columns),
+`/rows?...&length=1` of the train split (the viewer pages the rows and the
+picture link is on the viewer's host) and `/statistics` of each part's split
+(per-class counts; a failure leaves the counts null). Every viewer answer
+after `/splits` must carry the same `x-revision`. A look-up makes 7 requests (a
+renamed dataset: 2, `/is-valid` and the Hub's redirect; it is cut at 16 and
+16 MiB) over one kept connection per host, holds no lock while it waits; 2
+run at a time (429 `hub_busy`).
+Nothing is stored.
+
+Reply `{"now_ms", "dataset"}`:
+
+```json
+{"dataset": "uoft-cs/cifar10", "revision": "<commit SHA>",
+ "licence_tag": "unknown", "licence": "Licence on Hugging Face: unknown.",
+ "configs": ["plain_text"], "config": "plain_text", "image_column": "img",
+ "parts": {"training": "train", "held_out": "test"},
+ "columns": [{"name": "label", "category_count": 10,
+   "categories": [{"name": "airplane", "training": 5000, "held_out": 1000}, ...],
+   "training_pictures": 50000, "held_out_pictures": 10000}],
+ "column": "label", "choices": [], "suggested_name": "cifar10",
+ "defaults": {"training_per_category": 500, "held_out_per_category": 100},
+ "pictures_max": 120000, "rows_per_page": 100, "seconds_per_picture": 0.01,
+ "seconds_per_rows_page": 0.8, "seconds_per_filter_page": 5.0}
+```
+
+| Field | Holds |
+| --- | --- |
+| `dataset`, `revision` | The name as the Hub spells it; the commit every page of a download must carry |
+| `licence_tag`, `licence` | As for models (`HubLicenceTag`, `AddedLicenceText`): shown, not judged; `licence_tag` null when none is stated |
+| `configs`, `config` | All configs; `config` null while the user must choose one (several configs and none named): then `choices` is `["config"]` and `columns` is empty; ask again with `config` |
+| `image_column` | The one column of type Image |
+| `parts` | The split of each part: `training` is `train`; `held_out` is `test`, else `validation`, else `valid`, else null (the store's own share: `finish` moves about 1 picture in 10, as for a folder) |
+| `columns` | Each ClassLabel column with 2 to 1,000 names whose name has only letters, digits, `.`, `_`, `-` (at most 64): the class names as the store will keep them (`DatasetCategoryNames`: trimmed, cut to 100 characters, a name the store's rule refuses becomes `class <n>`, a repeated one gets ` (2)`), the pictures per class and part (null when not counted), the part totals |
+| `column`, `choices` | `column` is the only column, else null and `choices` is `["column"]` |
+| `suggested_name` | The name part of `dataset`, cut to the store's 80 characters; the download's default name |
+| `defaults`, `pictures_max` | The pictures per class the page offers first, and the store's limit on the total |
+| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | For the time estimate: pictures × `seconds_per_picture` + the sum over parts of ceil(the part's pictures / 100) × `seconds_per_rows_page`. A dataset ordered by class leaves classes short after those pages; each `/filter` page then costs about `seconds_per_filter_page` more, so the estimate is a lower bound. Measured by C8's real runs (Colab CPU VM, one kept connection): 0.008-0.010 s per picture, 0.55-0.80 s per `/rows` page; 5 to 9 s per `/filter` page was derived from a run without a kept connection |
+
+Refusals (`error.code`; sentences shown as the page shows them):
+
+| Status, code | When | Sentence |
+| --- | --- | --- |
+| 400 `invalid_dataset` | The name cannot be read, a model or Space address | The parser's sentence, e.g. "This address is a model, not a dataset. Paste the address of a dataset page; it looks like huggingface.co/datasets/owner/name." |
+| 400 `revision_not_current` | `/tree/<rev>` other than `main` or the served commit | "This program reads <D> only at its current revision (<12 digits>), the one Hugging Face shows as rows. Remove /tree/<rev> from the address, then look it up again." |
+| 400 `config_unknown` | `config` is not one of the dataset's | `"<c>" is not a config of <D>. Choose one of: a, b.` |
+| 404 `dataset_not_found` | The viewer answers 401 or 404 (missing, private and gated cannot be told apart) | "<D> was not found, or it is private or gated; this program reads only public datasets without a token." |
+| 404 `dataset_renamed` | The viewer's 404 says "renamed" | "<D> has been renamed on Hugging Face to <new>. Look up <new> instead." (the new name from the Location of the Hub's redirect of `/api/datasets/<D>`, not followed); without one: "... Look it up under its new name, as its page on huggingface.co shows it." |
+| 422 `viewer_unavailable` | Viewer or filter off; a 501 or another 4xx with an `X-Error-Code` (a loading-script dataset: `ConfigNamesError`); no parts; no picture link | "Hugging Face cannot show <D> as rows (<reason>), so this program cannot read it." |
+| 422 `rows_too_large` | `X-Error-Code: TooBigContentError` | "Hugging Face refuses to serve rows of <D> (its files are too large to page), so this program cannot read it." |
+| 422 `dataset_partial` | `/info` says `partial` | "Hugging Face converted only part of <D>, so this program cannot read all of it." |
+| 422 `no_train_split` | The config has no `train` split | "<D> (config <c>) has no train split, so this program does not know which pictures to train on." |
+| 422 `no_picture_column` | No Image column, or several | "<D> has no picture column, so it cannot train a classifier." / "<D> has 2 picture columns; this program reads datasets with one." |
+| 422 `no_category_column` | No ClassLabel column (a plain integer is not one), or only ones with other characters in their names | "<D> has no class column (a ClassLabel), so it cannot train a classifier." |
+| 422 `category_count` | Every ClassLabel has fewer than 2 or more than 1,000 names | "The class column label of <D> has 1,001 classes; a classifier here needs 2 to 1,000." |
+| 409 `dataset_changed` | Two viewer answers name different commits | "<D> changed on Hugging Face since the look-up; look it up again." |
+| 502 `hub_unreachable`, `hub_error` | No answer, another status, an answer that is not JSON, nests too deep or passes 1 MB, no `x-revision`, a picture link on another host | As for models (`HubAnswerRefusalText`); the link: "Hugging Face gave <D> an address outside https://datasets-server.huggingface.co and huggingface.co/api/datasets/, so this program did not fetch it. Report the dataset to the program's authors." |
+| 429 `hub_busy` | 2 look-ups run | "2 Hugging Face look-ups are running already. Wait until one has finished, then try again." |
+| 400 `unknown_field`, `invalid_field` | Another field, or not a text | As elsewhere |
+
+The class-name sentences say "class", the page's word (C0's draft said
+"category column").
+
+**Download.** Body:
+
+```
+{"dataset": "uoft-cs/cifar10", "config": "plain_text", "column": "label",
+ "revision": "<the look-up's revision>", "training_per_category": 500,
+ "held_out_per_category": 100, "name": "CIFAR-10"}
+```
+
+The server looks the dataset up again (never the page's word), so every
+look-up refusal can come back here. `config` and `column` are needed only
+when the look-up offered a choice. `revision`, when given, must equal the
+commit of this new look-up, else 409 `dataset_changed`. Each
+`..._per_category` is a whole number from 1 to 120,000 or `"all"`; absent:
+500 and 100. `held_out_per_category` must be absent when the dataset has no
+test part. `name` (default: `suggested_name`) follows the dataset name rule;
+it is checked on the HTTP thread, the default too. The planned total is, per part, the sum over classes of
+min(cap, the class's count) (the cap itself when not counted); it must be at
+most 120,000 (`csWebUIMaxDatasetPictures`).
+
+| Status, code | When | Sentence |
+| --- | --- | --- |
+| 400 `config_missing`, `column_missing`, `column_unknown` | A choice not made, or a column not offered | "<D> has several configs (a, b); choose one, then download again." / "<D> has several class columns (fine_label, coarse_label); choose one, then download again." |
+| 400 `per_category_invalid` | Not `"all"` or 1 to 120,000; a held-out cap without a test part | `"training_per_category" must be "all" or a whole number from 1 to 120,000. Choose how many pictures of each class to take.` |
+| 400 `counts_unknown` | `"all"` for a part without counts | "Hugging Face gives no picture counts for <D>, so "all" cannot be checked against the limit of 120,000 pictures. Choose a number of pictures per class." |
+| 400 `too_many_pictures` | The planned total is above 120,000 | "This choice makes 140,200 pictures; a dataset holds at most 120,000. Choose fewer pictures per class." |
+| 400 `dataset_name_invalid` | The dataset name rule | As `POST /api/datasets` |
+| 422 `no_pictures` | The planned total is 0 | "Hugging Face counts no pictures in <D> (config <c>). Choose another config or dataset." |
+
+Reply `{"now_ms", "job"}`: a job of kind `dataset_download` on the
+**download lane** (as model downloads: it waits behind them and they behind
+it; it never waits for the compute slot), titled "Download <name>" (the word
+Download as for models: it is a download from the Hub). The task:
+
+1. makes a receiving dataset (`CreateDataset`, source `huggingface`, the
+   source fields above), so the store's limits (20 datasets) apply here;
+2. for each part with a split, reads `/rows?dataset&config&split&offset&length=100`
+   from the start of the split: every row carries its class, so these pages
+   serve all classes at once; a row whose class already has its pictures is
+   passed over. It reads at most ceil(the part's planned pictures / 100)
+   pages ("all" reads every row once) and stops early after 2 pages in a row
+   that gave nothing (a split ordered by class);
+3. for each class still short, reads
+   `/filter?dataset&config&split&where="<column>"=k&offset&length`, from the
+   offset after the class's rows already seen, with `length` = the pictures
+   still wanted + 5 (at most 100), until the class has them or its rows end;
+   a row already used (the same picture address) is not used twice;
+4. every page must carry the pinned `x-revision`, else the task fails with
+   "<D> changed on Hugging Face since the look-up; look it up again.";
+5. for each row used, takes `row.<image column>.src`, checks it
+   (`IsAllowedHubDatasetURL`) and fetches it (at most 4 MiB); a 403 (the
+   signature is for one hour) or a page older than 50 minutes is answered by
+   asking for the page again (once per picture), not by changing the link.
+   All requests go over one kept HTTP connection (keep-alive), made again
+   when the server closed it;
+6. decodes the picture as the upload route does (`ReadDatasetPicture`), then
+   brings it to a longest side of exactly 64 with the store's bilinear filter
+   (`FitDatasetPicture`, `ResizeImagePIL(..., irfBilinear, true)`), larger or
+   smaller: CIFAR-10's 32 × 32 and MNIST's 28 × 28 are stored at 64 × 64, the
+   side classify meets (uploads keep their own rule: shrunk only); then
+   `AddPicture` into `training/` or `held-out/`. A row without a link or
+   without a valid class, a `/filter` row of another class, or a picture the
+   decoder refuses is skipped and counted;
+7. finishes the dataset (`Finish`, seed from `CreateGUID`).
+
+`detail` is "Saving picture N of M" (M the planned total), with `step` N and
+`step_count` M; while waiting after a 429, a 500 or 502-504 or no answer it is
+"Hugging Face is busy; trying again in S s" (at most 4 retries per request,
+`Retry-After` seconds when given, else 2, 4, 8, 16 s; never more than 60 s).
+`result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
+`column`, `revision`), `pictures_planned`, `pictures_saved`,
+`pictures_skipped`, `stopped`, `summary` ("Saved 50 pictures in 10 classes
+from uoft-cs/cifar10."), `error_code` (null, or the refusal's code when the
+task failed with one: `dataset_changed` means look it up again; `hub_error`,
+`hub_unreachable`, a store code such as `dataset_full`), `seconds`,
+`requests`, `retries` and `seconds_waited` (the retries above, apart from
+the requests), `rows_pages`, `filter_pages`, `pictures_fetched`, and the
+measured `seconds_per_rows_page`, `seconds_per_filter_page`,
+`seconds_per_picture` (null without such requests). Stop (`POST
+/api/jobs/<id>/cancel`) ends it at its next request or within 0.1 s of a
+pause; Stop and every failure delete the dataset (`Delete`) while it is
+still receiving (a dataset another request finished meanwhile is left), and
+a server stopped meanwhile leaves a receiving dataset that the next start
+deletes.
+A download is bounded at 2 × planned pictures + 2,000 requests and planned
+pictures × 1 MiB + 256 MiB of answers; past either it fails with a sentence.
+
+## Classifier training
+
+Trains an image classifier on a ready dataset ([Datasets](#datasets)) with a
+ready-made network or one built by hand ([Networks built by
+hand](#networks-built-by-hand)) and lists it as a model of task `classify`, family
+`cai-image-classifier`. As in Datasets, the code and this document say
+**category** where the page says class. Code: `server/uwebuiclassifiers.pas`
+(`TWebUIClassifierTrainingFeature`, `TWebUIClassifierTrainingJob`).
+
+**The network** (`THistoricalNets.AddSimpleImageClassifier` in
+`neural/neuralnetwork.pas`, which `examples/SimplePlantLeafDisease` and
+`examples/MalariaImageClassification` build too; the job builds it from
+`ReadyMadeLayerSpecs`, the same layers in the list's words, through the
+routine that builds a hand-built list): for a 64 × 64 × 3 input, its last layer sized to the dataset's category count: a 5 × 5
+convolution of 64 features, max pool, moving standard normalization, five
+3 × 3 ReLU convolutions of 64 features with a max pool after the second (the
+fifth has stride 2), dropout 0.5, max pool, a fully connected layer of one
+output per category, softmax. Pictures are read by the library's folder
+loader (`TClassesAndElements.LoadFoldersAsClasses` and `AddFileNamesTo` over
+`training/` and `held-out/`; `TNeuralImageLoadingFit`): RGB values divided by
+64 minus 2, then **stretched** to 64 × 64 (`CopyResizing`: the shape of a
+picture is not kept). Training adds the library's default changes
+(`EnableDefaultImageTreatment`: a random crop of up to 8 pixels resized back,
+1 picture in 4 made grey, and a left-right flip when `flip` is on); the
+held-out accuracy averages each held-out picture as it is, flipped (when
+`flip` is on) and centre-cropped (`MultipleSamplesAtValidation`). There is
+no test list: the dataset has two parts, and the held-out part chooses the
+kept network.
+
+### `GET /api/classifier-training`
+
+`{"now_ms", "defaults", "limits", "optimizers", "input_side": 64,
+"staircase_epochs": 10, "cpu_threads"}`:
+
+```json
+{"defaults": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 50,
+   "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
+   "momentum": 0.9, "flip": true},
+ "limits": {"learning_rate_min": 0.000001, "learning_rate_max": 1,
+   "epochs_min": 1, "epochs_max": 500, "batch_size_min": 1,
+   "batch_size_max": 1024, "learning_rate_decay_min": 0,
+   "learning_rate_decay_max": 0.49, "l2_decay_min": 0, "l2_decay_max": 0.1,
+   "momentum_min": 0, "momentum_max": 0.99},
+ "optimizers": [{"id": "sgd", "name": "SGD", "learning_rate": 0.001, "uses_momentum": true},
+   {"id": "adam", "name": "Adam", "learning_rate": 0.001, "uses_momentum": false},
+   {"id": "adamw", "name": "AdamW", "learning_rate": 0.001, "uses_momentum": false},
+   {"id": "lion", "name": "Lion", "learning_rate": 0.0001, "uses_momentum": false}]}
+```
+
+The defaults are those of `examples/SimplePlantLeafDisease` (learning rate
+0.001, decay 0.01 every 10 epochs, momentum 0.9, L2 decay 0.00001, batch 64,
+50 epochs), but the optimizer: Adam instead of the example's SGD. The
+learning rate default belongs to the optimizer: Lion's step is ± the rate on
+every weight, so it gets 0.0001; a request without `learning_rate` takes its
+optimizer's. Only SGD uses `momentum` (the library's `Inertia`); the others
+accept it and ignore it, and the record shows it as null. L2 decay applies to
+every optimizer (`TNNet.ComputeL2Decay`); AdamW adds its own decoupled decay
+(0.01). **The learning rate** of epoch e (counted from 0) is `learning_rate` ×
+(1 − `learning_rate_decay`)^(10 × (e div 10)) with `staircase_epochs` 10
+(`TNeuralFitBase.CheckLearningRate`): it stays for 10 epochs, then is
+multiplied by (1 − decay)^10. The default 0.01 makes that × 0.904, a drop of
+9.6% every 10 epochs (0.001, then 0.000904 from epoch 11, 0.000818 from epoch
+21, ...). Large decays act fast: 0.1 gives × 0.35 every 10 epochs, 0.49 gives
+× 0.0012, so after epoch 10 the rate is about a thousandth of the one chosen.
+The library reads a decay of 0.5 to 1 as 1 − decay, hence the limit 0.49.
+`cpu_threads` is `NeuralDefaultThreadCount`.
+
+**Starting points** (C12). Two filters ask the server which trained models a
+dataset can continue and which datasets a trained model can train further on,
+so the page never applies the "same classes" rule itself:
+
+- `?dataset=<id>` adds `"starting_points": [{"id", "name", "epochs_done",
+  "start_epoch", "more_epochs_max", "dataset_name", "network"?}]`, newest
+  first (`start_epoch` is the model's `best_epoch`, the epoch training goes on
+  from; `more_epochs_max` the most more epochs it can take): the trained classifiers whose
+  classes are the dataset's ([same classes](#continuing-a-trained-model)) and
+  whose files can be read. 404 `dataset_not_found` for an unknown dataset.
+- `?start_from=<model id>` adds `"start_from"` (the same item for that model)
+  and `"datasets": [{"id", "name", "is_trained_on"}]`: the ready datasets of the
+  same classes, the one the model was trained on first (when it still
+  exists), then newest first. Refused as `POST` refuses a `start_from`
+  (`start_from_not_found`, `start_from_not_classifier`, `start_from_unusable`).
+
+`network` is `{"kind": "ready_made" | "own", "layer_count"}` as the model's
+record has it (absent for a model trained before the record kept it).
+
+### `POST /api/classifier-training`
+
+`{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
+"batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
+"layers"? or "start_from"?}`; an absent or null field takes its default; `name` defaults to
+the dataset's name. `layers` is a layer list as `POST /api/networks/check`
+takes it (absent or null: the ready-made network); the route checks it with
+that route's code (`ReadNetworkLayers`, then `CheckClassifierNetwork` for the
+dataset's category count) after the settings, so a list the check refuses
+never starts a job. Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
+"Train · <name>". Jobs of the compute lane run one at a time in submit order,
+so a training waits behind a generation and the other way round. The dataset
+is reserved from the submit until the job ends (also when it is cancelled
+while queued): `DELETE /api/datasets/<id>` answers 409 `dataset_in_use`
+meanwhile. The job first unloads the model in the slot ("Unloaded <name>"),
+and no model loads while it trains.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `unknown_field` | A field not listed above | "\"<field>\" is not a field of this request. Leave it out." |
+| 400 `dataset_missing` | No `dataset` text | "The request named no dataset. Choose a dataset, then train again." |
+| 404 `dataset_not_found` | No such dataset | "There is no such dataset; it may have been deleted. Reload the page, then choose a dataset." |
+| 409 `dataset_not_ready` | The dataset is receiving or broken | "Dataset <name> is not finished: only a finished dataset can train a classifier. Finish sending its pictures, then train again." |
+| 409 `dataset_not_ready` | The dataset was deleted or changed between the check and its reservation (`TWebUIDatasetStore.Reserve` refused) | "Dataset <name> was deleted or changed just now. Reload the page, then train again." |
+| 400 `name_invalid` | `name` breaks the rule of added models (1 to 80 characters, no control characters or text-direction marks) | that rule's sentence |
+| 400 `optimizer_invalid` | `optimizer` is not one of the four | "The optimizer must be \"sgd\", \"adam\", \"adamw\" or \"lion\". Change it in the training settings, or leave it empty to use the default." |
+| 400 `<field>_out_of_range` | A number outside its limits, or not whole for `epochs` and `batch_size` | "Epochs must be a whole number from 1 to 500. Change it in the training settings, or leave it empty to use the default." (the caption and range of the field; the limits are plain decimals: "from 0.000001 to 1") |
+| 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
+| 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
+| 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `build_failed` | `layers` is refused by the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
+| 429 `network_check_busy` | 2 network checks are building already | "2 network checks are running already. Wait a moment, then try again." |
+| 400 `start_from_invalid` | `start_from` is not a text | "\"start_from\" must be the id of a trained model, as a text." |
+| 400 `epochs_beyond_chain` | `start_from`'s best epoch + `epochs` above 5000 | "<name> goes on from its epoch 4990, and a model trains at most 5000 epochs in all, so it can take 10 more. Choose 10 or fewer more epochs." ("so it cannot be trained more." at 5000) |
+| 400 `layers_with_start_from` | `layers` and `start_from` together | "A training that continues a trained model keeps that model's network, so it takes no layers. Leave out \"layers\", or start from nothing." |
+| 404 `start_from_not_found` | No model of that id | "There is no trained model of that id; it may have been deleted. Reload the page, then choose the starting point again." |
+| 400 `start_from_not_classifier` | The id is a model, but not a classifier trained here | "<name> is not a classifier trained here, so training cannot continue from it. Choose one of the trained models." |
+| 409 `start_from_unusable` | Its `categories.json` or `training.json` cannot be used, or `classifier.nn` is missing | "<name> cannot be used: <reason>. Delete this classifier and train it again." |
+| 400 `categories_differ` | Its classes are not the dataset's | "Shapes has 4 classes, but dataset Fruit has 3. A model trains further only on a dataset with the same classes in the same order." or "Class 2 of Shapes is \"square\", but class 2 of dataset Shapes 2 is \"Square\". A model trains further only ..." |
+
+The `start_from` checks come after the dataset and `name` checks and before
+the settings.
+
+**Threads and batch.** The job trains with min(CPU threads of the server,
+`batch_size`, training pictures) threads (at least 1). The library's
+`TNeuralDataLoadingFit.AllocateMemory` makes the same choice from the CPU
+threads and the batch: each thread takes `batch_size` div `threads` pictures
+of a batch, drawn from its own range of the training list
+(`TNeuralThreadList.CalculateWorkingRange`), so a thread needs at least one
+training picture; `batch_size_too_large` already keeps the batch within the
+training pictures. The batch used is `batch_size` rounded down to a multiple
+of `threads`. An epoch is `training pictures div batch` batches. The result
+gives `threads` and the batch used (`settings.batch_size`). A thread that
+fails (a picture file that cannot be opened, for example) ends the fit with
+its error; the job then fails with "The training failed (<the error>), so nothing
+was kept.".
+
+**Counted held-out pictures.** The library's held-out pass
+(`TNeuralDataLoadingFit.TestNNThread`) splits the held-out list into one block
+per thread, the last thread also taking the remainder of the division, and
+measures every picture once: `held_out_counted` equals `held_out_pictures`.
+Every accuracy the job gives is over those pictures, and the summary, the
+record and the catalogue description say how many: "held-out accuracy 100% on
+2 of 2 pictures".
+
+**Progress.** `step` / `step_count`: batch i of the epoch's n; `detail`
+"Epoch k of E"; `fraction` over all the batches of all epochs (the held-out
+pass of each epoch is not counted, so the client's elapsed-based estimate runs
+a little short). The `result` while it runs and after:
+
+```json
+{"dataset": {"id": "20261215-120501-123", "name": "Shapes"}, "name": "Shapes",
+ "epoch_count": 6, "network": {"kind": "ready_made", "layers": [...]},
+ "threads": 8, "held_out_counted": 24,
+ "held_out_pictures": 24,
+ "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
+   "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
+   "momentum": null, "flip": true, "staircase_epochs": 10},
+ "epochs": [{"epoch": 1, "training_accuracy": 0.41, "held_out_accuracy": 0.5625,
+   "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
+ "best_epoch": 1, "best_held_out_accuracy": 0.5625,
+ "classifier": null, "stopped": false, "summary": "..."}
+```
+
+`name` is the model name the job keeps a network under (the request's, or
+the dataset's), whole: the job title cuts it at 48 bytes. `network` is
+`{"kind": "ready_made" or "own", "layers"}`, the list the job builds with
+every setting filled in (`LayerSpecsJSON`: defaults written out), so "Train
+again" can send `layers` back. `dataset`, `name`, `network`,
+`epoch_count`, `epochs`, `classifier` and `stopped` are there from the submit,
+also while the job waits; the rest once it runs. `epochs` grows by one item when an epoch's held-out pass ends (at most 500,
+the epoch limit). `training_accuracy` is the share of the epoch's training
+pictures the network answered right while it trained on them: the hits of each
+batch (the fit's counters after the batch, read by `TWebUIClassifierFit`)
+summed over the epoch. The pictures are the changed ones training sees (crop,
+grey, flip) and dropout is on, so it is usually below the held-out accuracy
+early on. The library's own `TrainingAccuracy` is not used: it is a running
+average over batches (0.99 × the last value + 0.01 × the batch's), which on a
+small dataset stays near the first batch for many epochs. The training loss is
+not given. `held_out_loss` and the
+accuracies are rates 0..1 rounded to 4 decimals; `seconds` is the epoch's
+time with its held-out pass. The settings' `learning_rate`,
+`learning_rate_decay`, `l2_decay`, `momentum` and each epoch's `learning_rate`
+are not rounded: they are given to 7 significant digits, all the library's
+single-precision values hold (0.00004 stays 0.00004). `classifier` is
+`{"id", "name"}` of the listed model once the job kept one, else null;
+`summary` is one sentence for the page: "Trained 6 epochs. Kept the network
+of epoch 5 (held-out accuracy 95.8% on 24 of 24 pictures) as \"Shapes\"."
+
+### Continuing a trained model
+
+`start_from` (C12) names a trained classifier of the catalogue by id (never a
+path): the training continues it on the request's dataset and keeps a **new**
+model. **Same classes** means the same count and the same names, compared
+exactly (case and spaces count), in the same order, so the model's output i
+means the dataset's class i (`CategoryMismatchText`); the route and the job's
+start both check it. The network is the model's own: the job loads
+`classifier.nn` with `LoadTrainedClassifierNetwork` (checked for 64 × 64 × 3
+pictures and one output per class), never rebuilt from a list, so `layers`
+is refused beside `start_from`. `epochs` is the number of **more** epochs
+(1 to 500 as before). **Training goes on from the model's best epoch**:
+`classifier.nn` holds the network of its `best_epoch`, not of its last one, so
+the fit's `InitialEpoch` is `best_epoch` (`epochs_done` for a record without
+it). Say a model of 10 epochs whose best was 6: the epochs are numbered on
+(7, 8, ...), `detail` says "Epoch 7 of 8", and only its epochs 1 to 6 are
+carried into the new record (epochs 7 to 10 of the old one are not in the
+network). The learning rate is the one the **new** settings give at epoch 7
+(the library computes the staircase from the current settings as if they had
+applied since epoch 1). **A chain is capped**: a model trains at most 5000
+epochs in all (`csWebUIClassifierMaxChainEpochs`, ten trainings of the most
+epochs one takes, `limits.chain_epochs_max`); `start_epoch + epochs` above it
+is refused 400 `epochs_beyond_chain`, "<name> goes on from its epoch 4990, and
+a model trains at most 5000 epochs in all, so it can take 10 more. Choose 10
+or fewer more epochs." A record whose `epochs_done`, `epochs` list or
+`stretches` list is above 5000 cannot be used (409 `start_from_unusable`). The optimizer starts afresh on the saved weights: its
+state is never saved (the owner's decision), so the first new epoch may lose
+some accuracy before it gains. Picture size and class count are the model's.
+
+**The starting model is never written.** The job reads its folder only; it
+trains into a new `<folder>.partial/` and publishes a new folder and a new
+list item as any training, and Stop or a failure deletes only that partial
+folder. At its start (also after waiting in the queue) the job reserves the
+model as a load does (`TWebUICheckpointCatalogue.Reserve` under `FilesLock`:
+a removal meanwhile answers 409 `in_use`), reads its name (a rename while it
+waited is taken), record, class names and network, then lets it go. A model
+removed while the training waited ends the job `failed`: "<name> was deleted
+before this training started, so there is nothing to continue. Choose
+another starting point, then train again."
+
+The `result` adds `start_from` `{"id", "name", "epochs"}` (the model as the
+job took it), `epoch_count` is its epochs plus `epochs`, `epochs` lists the
+model's epochs first, then the new ones (numbered on), `network` is the
+model's record's `network` (null until the job started, or when the record
+has none), and `summary` reads "Continued \"Shapes\" (6 epochs) with 2 more
+epochs. Kept the network of epoch 8 (...) as \"Shapes more\". \"Shapes\" is
+unchanged." (a Stop: "... (6 epochs) and stopped after 1 of 2 more
+epochs."). `best_epoch` is the best of the new epochs: the first new epoch is
+always kept, as the first epoch of any training. The catalogue description
+ends "Continued from <name> after its epoch 6.".
+
+**The kept network.** After each held-out pass the network as it is then
+(`AvgWeightEpochCount` 1: no average over epochs) is written when it is the
+first or its held-out accuracy is higher than every earlier one; a tie keeps
+the earlier. Training always runs all its epochs (`TargetAccuracy` 2: 100%
+held-out accuracy does not end it early).
+
+**Stop** (`POST /api/jobs/<id>/cancel`): the job leaves training before its
+next batch, or, once an epoch's last batch is done, after that epoch's
+held-out pass, which then counts (the cancel target does not cut a pass). The
+job ends `cancelled` (every cancelled job does), with `stopped` true. When at
+least one epoch ended, the best network so far is kept and listed like a
+finished one ("Stopped after 1 of 6 epochs. Kept the network of epoch 1
+(held-out accuracy 62.5% on 24 of 24 pictures) as \"Shapes\"."); the epoch
+whose batches were cut counts for nothing. A Stop after the last epoch's
+held-out pass began is too late: the job ends `done` and complete ("Trained 6
+epochs. ...", `stopped` false), and a Stop after that answers 409 "This has
+already finished. Nothing was stopped." **The program's stop** (Ctrl+C)
+cancels every job, so a training then acts as Stop: the best network of the
+ended epochs is kept and listed before the program ends. Before the
+first epoch ended nothing is kept ("Stopped before the first epoch ended, so
+nothing was kept."). A failure ends `failed` with one sentence ("The training
+failed (<reason>), so nothing was kept."; "There was not enough memory to
+train this classifier, so nothing was kept. Choose a smaller batch size or
+close other programs, then train again.") and nothing is listed.
+
+**On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
+(`<folder>` a time id) and, when it keeps a network, writes the files below,
+renames the folder to `<data>/classifiers/<folder>/` and only then adds the
+item to `added-models.json`; when that fails the folder is deleted. At start,
+after `added-models.json` is read (`RemoveUnusedClassifierFolders`), a
+`<folder>.partial/` (a program killed while training) is deleted, and so is a
+`<folder>/` that no `added-models.json` item lists (an item removed by hand,
+or a program killed between the rename and the listing): only a folder named
+as the training names it (a time id, `IsWebUITimeId`), not a link or behind
+one (the delete's check, `IsSafeCheckpointPath`), and only when
+`added-models.json` was read whole and listed every item
+(`IsEveryAddedModelListed`: an unreadable file or a refused item leaves every
+folder alone). The start prints how many of each it deleted.
+
+| File | Holds |
+| --- | --- |
+| `classifier.nn` | The network, `TNNet.SaveToFile` |
+| `categories.json` | The category names in output order (`["circle", "square", ...]`) |
+| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
+
+The record is self-contained, so a model whose starting model was deleted
+later still lists, classifies and trains more. For a continued training:
+`dataset` and `settings` are this training's; `network` is the starting
+model's record's (left out when it had none); `start_from` is `{"id",
+"name", "epochs"}` of the model as it was at the start, `epochs` its best
+epoch; `epochs_done` counts the carried epochs too; `epochs` is the whole
+list, the carried items up to that epoch as the starting record held them,
+then the new ones; `stretches` is one item per training in the chain,
+`{"first_epoch", "epoch_count", "dataset", "settings"}` and `start_from` on a
+continued one: the starting record's stretches cut at that epoch (or one made
+from its `dataset` and `settings` when they are missing or not of those
+types), then this training's. A training from nothing
+writes one stretch.
+
+`input` says how a picture becomes the network's input: `{"side": 64,
+"depth": 3, "encoding": "csEncodeRGB", "resizing": "stretched"}` (RGB values
+(v − 128) / 64, the picture stretched to side × side, nearest pixel).
+`held_out_pass` says how the accuracies were measured: `{"pictures_counted":
+24, "pictures": 24, "averaged": ["picture", "flip", "centre_crop"],
+"crop_size": 8}`: each answer is the average of the network's outputs for the
+picture, its left-right flip (only when `flip` was on) and its centre crop
+(the picture less `crop_size` pixels across, `crop_size` / 2 off each edge,
+stretched back to side × side), after `TNNet.EnableDropouts(false)`.
+
+The `added-models.json` item: `name`, `task` `classify`, `family`
+`cai-image-classifier`, a `description` ("Trained on <dataset>: 4 classes, 6
+epochs, held-out accuracy 95.8% on 24 of 24 pictures."), `size_bytes` (of `classifier.nn`),
+`sources` `[{"trained_classifier": "<folder>"}]`, `added_by_user` true,
+`added_ms`; the id is `added.trained-<folder>`. See
+[`CATALOGUE.md`](CATALOGUE.md#added-modelsjson) for the item rules. The model
+is on disk while `classifier.nn` exists with that size and
+`ReadTrainedClassifierFacts` accepts the folder, else `unusable` ("The file of
+<name>, <path>, is missing or damaged. Delete this classifier and train it
+again.", or "<name> cannot be used: <reason>. Delete this classifier and
+train it again." for the names or record). The catalogue reads the two small
+JSON files when it reads the entry's disk state (at start, on `?rescan=1`,
+and before each use or detail of that entry), not on every
+`GET /api/catalogue`; `unusable_message` reads them again for an entry
+shown `unusable`. `LoadTrainedClassifier(Folder, out CategoryNames)` reads a
+folder back: the names, then `LoadTrainedClassifierNetwork(Folder,
+CategoryCount)`, the network checked to take 64 × 64 × 3 pictures and to have
+one output per name; a missing or malformed file raises with one sentence.
+`ReadTrainedClassifierFacts(Folder)` reads the names and `training.json` (its
+`input` must be the one above; its whole numbers in range; `network` and
+`start_from` optional, checked when present) for the classify job, the
+classify request, the starting points and `GET /api/checkpoints/<id>`.
+
+## Networks built by hand
+
+Step "2 Network" of a classifier (C11) lets the user stack layers. The page
+names layers in this list's words, never by Pascal class name; the server
+builds each list with the library's own layers and reads every size and
+weight count from them (no size rule of the library is copied). Code:
+`server/uwebuinetworks.pas` (`ReadNetworkLayers`, `BuildClassifierNetwork`,
+`CheckClassifierNetwork`, `NetworkVocabularyJSON`, `TWebUINetworksFeature`).
+
+**A layer list** is a JSON array of objects, each `{"kind": "<kind>", ...its
+settings}`; an absent or null setting takes its default. The server adds the
+input layer before the list (64 × 64 × 3, the pictures' fixed size) and the
+category layer after it (a linear fully connected layer of one output per
+category, then softmax, as `AddSimpleImageClassifier` ends).
+
+| `kind` | Library layer | Settings (whole numbers unless words; default) |
+| --- | --- | --- |
+| `convolution` | `TNNetConvolutionReLU`, or `TNNetConvolutionLinear` for `activation` `linear` | `filters` 1-512 (32), `size` 1-11 (3), `stride` 1-4 (1), `padding` 0 to `size` − 1 (`size` div 2), `activation` `relu`/`linear` (`relu`) |
+| `max_pool` | `TNNetMaxPool(size)` (stride = size) | `size` 2-8 (2) |
+| `average_pool` | `TNNetAvgPool(size)` | `size` 2-8 (2) |
+| `normalisation` | `TNNetMovingStdNormalization` (`whole`), `TNNetChannelStdNormalization` (`per_channel`) | `method` `whole`/`per_channel` (`whole`) |
+| `dropout` | `TNNetDropout(percent / 100)` | `percent` 5, 10, 20, 25, 33 or 50 (50) |
+| `fully_connected` | `TNNetFullConnectReLU`, or `TNNetFullConnectLinear` for `linear` | `units` 1-4,096 (128), `activation` `relu`/`linear` (`relu`) |
+
+Sources of the ranges: `filters` up to 512 and `units` up to 4,096 are the
+largest of `THistoricalNets` (VGG, AlexNet); `size` up to 11 and `stride` up to 4
+are AlexNet's first layer; `padding` below `size` keeps a filter on at least
+one picture value (the ready-made 5 × 5 uses 4); pools up to 8 because a
+64-picture is gone after two of them; `TNNetDropout` keeps one value in
+`Round(1 / rate)`, so only the percentages of one in 20, 10, 5, 4, 3 and 2
+are offered (a rate above 50% is 50% in the library). The defaults
+(convolution 32 × 3 × 3, ReLU, padding keeping the size; 128 units) are a
+start, not a library value. Of the library's normalisation layers two are
+offered: the ready-made network's (`whole`) and the per-channel one; the
+others are left out of this first version (`TNNetMovingScale` is marked
+experimental in the library).
+
+**Limits** (software limits, the same on every machine):
+
+| Limit | Value | Why |
+| --- | --- | --- |
+| Listed layers | 32 (`csWebUIMaxNetworkLayers`) | the ready-made network lists 11; each check builds every layer |
+| Weights in all | 5,000,000 (`csWebUIMaxNetworkWeights`) | `classifier.nn` is text, about 13 bytes a weight (`TVolume.SaveToString` writes each as a decimal; an estimate, not measured): at most about 65 MB of model file |
+| Values one convolution works on | 16,777,216 (`csWebUIMaxLayerValues`) | its padded input positions × (kernel values + filters): about 64 MB of single floats for the training copy of its input, per training thread |
+| Values all layers hold | 67,108,864 (`csWebUIMaxNetworkValues`) | about 20 times what the ready-made network holds by the same count (3.35 million, worked out from these bounds): each layer's output, a dropout's mask, and a convolution's prepared and padded input unless it is pointwise (1 × 1, stride 1, no padding); without it, layers without weights (dropout, pools, normalisation) could stack large outputs freely |
+| Checks building at once | 2 (`csWebUIMaxNetworkChecks`) | the memory of 2 networks at the limits |
+| Body | 64 KiB (`csWebUIMaxNetworkBodyBytes`) | a 32-layer list with every setting is about 4 KB |
+
+Before a convolution or a fully connected layer is created the server
+multiplies out its weights (filters × size² × the real depth before it;
+units × the real output size before it) and refuses when the total would
+pass the limit, and adds an upper bound of the values it will hold (output
+sides taken as ⌈(input + 2 × padding) / stride⌉, ⌈input / pool size⌉) to a
+running total checked against the values limit. A convolution or pool whose
+size is larger than the (padded) picture reaching it is refused as well:
+the library would build it (a pool rounds its output up to 1), but it would
+not do its work. So no refused layer is ever allocated.
+
+### `GET /api/networks`
+
+`{"now_ms", "kinds", "input", "limits", "starting_stacks"}`:
+
+```json
+{"kinds": [{"kind": "convolution", "name": "convolution", "settings": [
+    {"name": "filters", "caption": "the number of filters", "min": 1, "max": 512, "default": 32},
+    {"name": "size", "caption": "the filter size", "min": 1, "max": 11, "default": 3},
+    {"name": "stride", "caption": "the stride", "min": 1, "max": 4, "default": 1},
+    {"name": "padding", "caption": "the padding", "min": 0, "max": 10,
+     "max_rule": "size - 1", "default_rule": "size div 2"},
+    {"name": "activation", "caption": "the activation", "choices": ["relu", "linear"], "default": "relu"}]},
+   {"kind": "dropout", "name": "dropout", "settings": [
+    {"name": "percent", "caption": "the dropout percentage", "choices": [5, 10, 20, 25, 33, 50], "default": 50}]},
+   ...],
+ "input": {"width": 64, "height": 64, "depth": 3},
+ "limits": {"layers_max": 32, "weights_max": 5000000, "layer_values_max": 16777216,
+   "network_values_max": 67108864, "checks_at_once": 2, "categories_max": 1000, "categories_default": 10},
+ "starting_stacks": [
+   {"id": "ready_made", "name": "Ready-made network", "layers": [
+     {"kind": "convolution", "filters": 64, "size": 5, "stride": 1, "padding": 4, "activation": "linear"},
+     {"kind": "max_pool", "size": 2}, {"kind": "normalisation", "method": "whole"},
+     {"kind": "convolution", "filters": 64, "size": 3, "stride": 1, "padding": 1, "activation": "relu"},
+     ... 11 layers],
+   {"id": "small", "name": "Small network", "layers": [...4 layers]},
+   {"id": "empty", "name": "Empty", "layers": []}]}
+```
+
+`name` is the kind in the page's words ("max pool"); `caption` names the
+setting as the sentences do. `ready_made` is exactly the ready-made network
+(the selftest compares its structure with `AddSimpleImageClassifier`'s); every
+layer of it is in this vocabulary. `small` is two 3 × 3 ReLU convolutions (16,
+32 filters), each followed by a max pool.
+
+### `POST /api/networks/check`
+
+`{"layers": [...], "dataset"?: "<id>", "categories"?: n}`. The category
+layer has the dataset's category count when `dataset` is given, else
+`categories` (a whole number 2 to 1,000), else 10. Reply 200
+`{"now_ms", "network"}`:
+
+```json
+{"network": {"is_valid": true, "categories": 2,
+  "layers": [
+   {"position": 0, "kind": "input", "output": {"width": 64, "height": 64, "depth": 3}, "weights": 0},
+   {"position": 1, "kind": "convolution", "output": {"width": 64, "height": 64, "depth": 8}, "weights": 216},
+   ...,
+   {"position": 7, "kind": "categories", "output": {"width": 1, "height": 1, "depth": 2}, "weights": 32}],
+  "total_weights": 1234, "error": null, "check_ms": 3}}
+```
+
+`layers` has one item per card: the input layer (position 0), each listed
+layer (1 to n) and the category layer (n + 1, kind `categories`, the
+weights of its fully connected layer, the output of its softmax). `weights`
+is the library's `CountWeights` (biases are not counted); `output` is the
+built layer's `Output.SizeX`, `SizeY`, `Depth`. `check_ms` is the build's time.
+A list the server refuses still answers 200, with `is_valid` false, the
+layers built before the first error, and `error` `{"code", "message",
+"position"}` (`position` null for the whole list): the message is the
+sentence to show, naming the layer by position and kind.
+
+| `error.code` | When | Sentence (example) |
+| --- | --- | --- |
+| `layer_invalid` | An item is not an object | "Layer 2 is not a layer: each item of the list is an object with a \"kind\"." |
+| `unknown_kind` | `kind` missing or not one of the six | "Layer 1 has no kind this program builds. The kinds are \"convolution\", \"max_pool\", ... and \"fully_connected\"." |
+| `unknown_setting` | A field the kind does not take | "Layer 1 (max pool) has a setting \"stride\", which a max pool does not take. Its settings are \"size\"." |
+| `setting_invalid` | A value not a whole number in range, or not a listed choice | "Layer 1 (convolution): the padding must be a whole number from 0 to 2, less than the filter size." |
+| `too_many_layers` | More than 32 layers (`position` null) | "The network has 33 layers; the limit is 32. Remove some layers." |
+| `picture_too_small` | A pool or filter larger than the (padded) picture reaching it (the library would build it, but it would do nothing useful) | "Layer 3 (max pool): the picture reaching it is 1 x 1, smaller than its size 2, so it would not do its work. Remove it, make its size smaller, or keep more of the picture in the layers before it." |
+| `layer_too_large` | A convolution over 16,777,216 values | "Layer 2 (convolution): it would work on 22,302,720 values at once; the limit is 16,777,216. Use fewer filters or a smaller filter size, or make the picture smaller before it." |
+| `too_many_weights` | The total would pass 5,000,000 | "Layer 2 (fully connected): its 6,115,295,232 weights would bring the network to 6,115,481,088 weights; the limit is 5,000,000. Use fewer filters or units, or make the picture smaller before it (a pool or a stride)." (also "The class layer: ...") |
+| `network_too_large` | The values all layers hold would pass 67,108,864 | "Layer 17 (dropout): it would bring the values the network holds to 69,218,304; the limit is 67,108,864. Use fewer filters or layers, or make the picture smaller earlier (a pool or a stride)." |
+| `build_failed` | The library raised while building (not seen); its message goes to the server log only | "Layer 4 (convolution): the library could not build it. Change its settings or remove it." |
+
+Refusals of the request itself: 400 `unknown_field` (a field other than
+the three), 400 `layers_invalid` ("\"layers\" must be a list of layers."),
+400 `too_deep` (nested deeper than 3), 400 `categories_out_of_range`, 404
+`dataset_not_found`, 413 (body over 64 KiB), 429 `network_check_busy` (2
+checks building already). **Time** (the selftest on Colab's T4 machine, CPU,
+2026-12-16): the ready-made network 14 ms, a 4.6-million-weight network of 6
+convolutions up to 512 filters 135 ms, a refused 6-billion-weight layer 9 ms
+for the whole request.
+
+## Classify
+
+### `POST /api/classify`
+
+Classify: the trained classifier (task `classify`, family
+`cai-image-classifier`, `trained_by_user`) answers which categories a picture
+shows (`server/uwebuiclassify.pas`), inference only (`SetTrainable(false)`),
+on the graphics card or the CPU as `use_graphics_card` says. Body: the
+classifier and one
+source, the source exactly as Image Enlarge and Cut Out:
+
+```jsonc
+{"model": "added.trained-20261215-141500-500",
+ "upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "top": 3}                                                      // optional
+{"model": "...", "output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}}
+```
+
+`model` is required (no classifier is recommended). `top`: how many
+categories the answer lists, a whole number from 1 to the classifier's
+category count; absent or null: 5, at most the category count. Answer:
+`{"now_ms", "job"}`, a compute job of kind `classify` titled "Classify ·
+<name>". It waits in the compute queue like every job, also behind a training
+job. Refusals (`error.code`), in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | a field other than `model`, `upload`, `output`, `name`, `top`: "\"x\" is not a field of this request. Leave it out." |
+| 400 | `model_missing` | no `model`: "The request named no trained classifier. Choose one, then press Classify." |
+| 400, 404, 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "trained classifier" ("Fake C is not a trained classifier. Choose a trained classifier on the Models screen."); `model_not_downloaded` for a classifier the catalogue shows `unusable`, with its `unusable_message`: `classifier.nn` missing or of another size ("The file of <name>, <path>, is missing or damaged. Delete this classifier and train it again."), or `categories.json` / `training.json` missing, malformed or recording another input ("<name> cannot be used: <reason>. Delete this classifier and train it again.") |
+| 400 | `top_out_of_range` | "The number of classes to show must be a whole number from 1 to 4. Shapes has 4 classes." |
+| | | then the source as Image Enlarge (`name_invalid`, `source_missing`, `source_invalid`, `source_unknown`, `upload_unknown`, `image_too_large`); the upload is taken last |
+
+`limits` of `GET /api/checkpoints/<id>` of a trained classifier: the
+upload limits, as Cut Out's (`{"side_max": 4096, "pixels_max": 4194304,
+"upload_bytes_max": 33554432}`). The same reply carries `classifier`, read
+from the folder (absent when its files cannot be read); `top_default` is the
+`top` a request without one gets (5, at most the category count):
+
+```json
+"classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
+  "input_side": 64, "dataset_name": "Shapes", "held_out_accuracy": 1,
+  "held_out_counted": 24, "held_out_pictures": 24, "epochs_done": 5,
+  "top_default": 4, "trained_ms": 1797344217797,
+  "network": {"kind": "own", "layer_count": 3},
+  "start_from": {"id": "added.trained-20261215-120000-000", "name": "Shapes", "epochs": 3}}
+```
+
+`network` (C12) is absent for a model whose record does not keep it (trained
+before C10); `start_from` only for a continued model: the model it continued
+and its epochs then, as the record keeps them (that model may be deleted
+since). The page's Trained models list reads the same reply for each model,
+so it shows them too.
+
+so a page shows "100% on 24 of 24 pictures", the dataset and the time without
+a second request.
+
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
+(or the OpenCL device),
+`Loaded <name>`; each request adds `Reading the image`. Progress: `detail`
+"Classifying" with no fraction until it ends. The classifier stays in the
+slot like any other model ("In memory"); the next classify with it does not
+load it again, and another model's job unloads it as usual.
+
+How it computes (`TWebUIImageClassifier`): the decoded picture's RGB (alpha
+dropped, as the dataset store drops it) is shrunk as the dataset store keeps
+a picture of the page's side (`ShrinkDatasetPicture` to 64 on the longest
+side, bilinear into whole values, aspect kept; a picture of at most 64 pixels
+is not changed), stretched to 64 × 64 by nearest pixel (`CopyResizing`) and
+encoded (v − 128) / 64 (`RgbImgToNeuronalInput(csEncodeRGB)`), which equals the
+training loader's v / 64 − 2. The answer is
+`TNeuralFitWithImageBase.ClassifyImage` of a `TNeuralImageLoadingFit` set as
+the record's `held_out_pass` (averaging when it lists more than the picture,
+flip when it lists `flip`, centre crop of `crop_size` when it lists
+`centre_crop`), after `EnableDropouts(false)`.
+
+The two sides differ for pictures over 64 pixels. Training reads each stored
+picture and stretches it to 64 × 64 by nearest pixel, whatever its size; the
+dataset store keeps pictures up to its `max_side` (64 from the page; a dataset
+made through the API without `max_side` keeps up to 1024). Classify first
+shrinks a picture over 64 pixels bilinearly, then stretches it by nearest
+pixel. So classify equals the held-out pass's computation only for a
+classifier whose dataset stored its pictures at 64 pixels or less; for one
+trained on larger stored pictures, a large picture is resized differently than
+in training (bilinear, then nearest pixel, instead of nearest pixel only), and
+its answers can differ from what the held-out pass would give for the same
+file. The probabilities are the softmax outputs, averaged, so over all
+categories they sum to 1.
+
+Output: the picture itself as `<id>.png` in `outputs/classify/` (the upload
+moved, or an output copied; no `input_url`); the answer is in `info`. A
+classification needs no file of its own, but the page's result area and its
+"Recent" list read outputs (`result.output`, `GET /api/outputs/<kind>`), so
+the answer is kept as an output with its picture. The item:
+
+```json
+{"id": "20261215-142212-004", "kind": "classify", "file": "20261215-142212-004.png",
+ "url": "/files/classify/20261215-142212-004.png",
+ "checkpoint": {"id": "added.trained-20261215-141500-500", "name": "Shapes"},
+ "settings": {"source": {"kind": "upload", "name": "circle.png"}, "top": 2},
+ "info": {"width": 64, "height": 64,
+   "categories": [{"name": "circle", "probability": 0.995921},
+                  {"name": "square", "probability": 0.003822}],
+   "category_count": 4, "elapsed_seconds": 0.075}}
+```
+
+`categories` is ordered by probability, highest first; equal probabilities
+come in the classifier's category order (the order of `classifier.categories`).
+`probability` is rounded to 6 decimals and `elapsed_seconds` to 3, and the
+job's `result` writes both as plain decimals (`0.995921`, not
+`9.9592100000000002E-001`; a value under 0.00001 such as 0.000001 is written
+`1E-6`). `GET /api/outputs/classify` reads the item back from its `.json`
+file and writes the same numbers in the server's usual float form
+(`9.9592100000000002E-001`): equal values, longer text. `settings.top` is the
+count asked for or the default. The newest 200 are kept. Failures (job
+`error`): an image that cannot be read; "<name> cannot be used: <reason>.
+Delete this classifier and train it again." when the files cannot be loaded,
+or when the network answers with a value that is not a number ("<name> cannot
+be used: its network answers with numbers that are not valid (its training
+went wrong). Delete this classifier and train it again."); "This
+computer ran out of memory while classifying the image. Choose a smaller
+image."; "The image could not be classified (<reason>). Choose another image
+and try again."
+
+## Synth
+
+Music from a JSON score and sound effects, with no model
+(`uwebuisynth.pas` over `neural/neuralsynth*.pas`; the score format is
+`examples/Synth/SCORE-FORMAT.md`). The command-line program `examples/Synth`
+renders the same way.
+
+### `GET /api/synth/catalogue`
+
+`{"templates": [...], "instruments": [...], "effects": [...], "sounds":
+[...]}`, the same objects `Synth templates|instruments|effects|sounds --json`
+print (`neuralsynthcatalogue.pas`). A template: `name`, `title`,
+`description`, `key`, `tempo`, `time`, `bars`, `seconds`, `loop`,
+`sections`, `tracks` (one the reader refuses: `name` and `problems`). A
+sound: `name`, `description`, `use`, `settings` (`duration`, `pitch`,
+`intensity`, each `{name, default, low, high, unit, words}`) and `seed`
+`{default, low, high}`. The templates are the `*.json` files of
+`examples/Synth/templates`, found below the current folder, else below the
+program's folder or a parent of it (`SynthFindTemplateDir`); none found gives
+an empty list and `templates_problem`, a sentence that says where the server
+looked.
+
+### `GET /api/synth/templates/<name>`
+
+`{"name", "text"}`: the template's file as it is. A name that is not one of
+the listed templates is 404 `template_not_found` with the nearest name; with
+no template folder, 404 `template_not_found` says where the server looked.
+
+### `POST /api/synth`
+
+A score: `{"score": "<the score's JSON text>", "bars": "9-16", "seed": 7,
+"check": true}`; only `score` is required. `score` is the score's JSON text in a string, or
+the score itself as a JSON object (`{"score": {"key": "A minor", ...}}`; it
+is written out as JSON text, which is what `score_url` keeps). `bars` (a
+string `FIRST-LAST`, one bar, or a section's name, or a whole number from 1
+to the score's bars) renders part of the score; `seed` (a whole number from
+0 to 2147483647) replaces the score's own. `check` (true or false, default
+true) measures the render it makes and adds the report of how the piece sits
+under narration to `info.check` (below); it costs no second render, only a few
+seconds of measuring (skyline, 60 s on 8 threads: 26.2 s render, 3.7 s more).
+
+A sound effect: `{"sound": "chime", "duration": 1.2, "pitch": 2,
+"intensity": 0.7, "seed": 4}`; only `sound` is required. The ranges are the
+sound's own (`settings` in the catalogue); the defaults are the sound's
+duration, pitch 0, intensity 0.5 and seed 1. A request holds a score or a
+sound, never both; `bars` belongs to a score only.
+
+There is no limit on the number of tracks or on the steps per bar (the
+original has none); the score's length is the limit
+(`SynthRenderLimitProblem`), and Stop ends a render at any time.
+
+The body is JSON of at most 1 MiB (the route's body rule); the score text
+goes to the score reader only. The HTTP thread reads the score and checks
+everything:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `score_missing` | neither `sound` nor a non-empty `score` |
+| 400 `score_invalid` | `score` is neither a string nor an object |
+| 400 `score_and_sound` | both `score` and `sound` were sent |
+| 400 `bars_with_sound` | `bars` was sent with `sound` |
+| 400 `check_with_sound` | `check` was sent with `sound` |
+| 400 `check_invalid` | `check` is not true or false |
+| 400 `bars_invalid`, 400 `bars_out_of_range` | `bars` is neither a string nor a number, or a number that is not a whole number from 1 to the score's bars (`1.5`, `1e300`) |
+| 400 `score_problems` | the reader refused the score, the score is longer than the renderer plays (`SynthRenderLimitProblem`), or `bars` is not in the score; `error.problems` lists `{"place", "sentence"}`, every problem at once |
+| 400 `sound_invalid`, 400 `sound_unknown` | `sound` is not a string, or not a sound's name (the sentence names the nearest) |
+| 400 `duration_invalid`, `pitch_invalid`, `intensity_invalid`, `seed_invalid` | a value is not a number (text, true, a list, ...) |
+| 400 `duration_out_of_range`, `pitch_out_of_range`, `intensity_out_of_range`, `seed_out_of_range` | a number outside its range, or a seed that is not whole; the sentence gives the range and the number sent |
+
+```json
+{"error": {"message": "The score has 2 problem(s); fix them and press Render again.",
+  "type": "invalid_request_error", "code": "score_problems",
+  "problems": [{"place": "key", "sentence": "key 'A minr': unknown mode 'minr'; did you mean 'A minor'? (modes: ...)"},
+               {"place": "tempo", "sentence": "300 is out of range (40 to 240)"}]}}
+```
+
+Otherwise it submits a compute job of kind `synth` (`TWebUISynthJob`, a
+`TWebUIOutputJob` with no model), titled `Synth · <title>` or `Sound · <name>`,
+and answers `{"now_ms", "job"}`. A score renders with
+`NeuralDefaultThreadCount` threads (tracks at once); progress has one step
+per track, detail `Track 3 of 7: bass`, then `Finishing the piece`, with
+`check` then `Checking the piece` (the measuring after the render), and
+`Writing the WAV`; Stop ends the render between or inside tracks, and the
+check between its measures (each takes at most a few seconds). `result`
+holds `stage` (`generating`) and at the end `output`: a WAV (stereo for a
+score, mono for a sound, 48 kHz, 16-bit). `settings`: `mode` (`score` or
+`sound`); a score's `title`, `seed`, `check` and `bars` (`FIRST-LAST`, only when sent),
+or a sound's `sound`, `duration`, `pitch`, `intensity`, `seed`. `info`:
+`duration_seconds`, `sample_rate`, `channels`, `peak_dbfs`; a score's also
+`loudness_lufs` (-28: the piece is set to it) and `warnings` (sentences:
+notes left out, notes outside an instrument's range), and with `check` the
+report `check`: the report object (`SynthCheckJSON`; the same members as the
+report in `Synth check --json`, without that answer's `command`, `score`,
+`bars`, `seed`, `threads` and `file`): `name`, `kind`, `seconds`, `loop`,
+`verdict`, `facts`, `findings` [{`topic`, `level` (`ok`, `note`, `fix`),
+`text`, `fixes` []}], `sections`, `tracks`, `timings`; plus `text`, the
+report in plain words as the program prints it. A silent piece or bar range
+has one finding (`silence`, a fix), no advice, and null for the numbers.
+The verdict is `fine under narration`, `fine under narration, N notes (...)`
+or `needs work: N things to fix (...)`. A score's text is kept
+as the companion `score` (`score_url`). Failures: "This computer ran out of
+memory while making the music. Render fewer bars or fewer tracks.", "The
+music was not made (<reason>). Change the score and press Render again.",
+"The sound was not made (<reason>)."
+
+### Synth studio: sessions, versions and renders (`/api/synth/studio/...`)
+
+The server side of the studio screen of schu-video-generator
+(`src/vidgen/studio_app`, commit `d809763`), ported in
+`server/uwebuisynthstudio.pas`. The routes keep the original's names after
+the prefix (`/api/presets` there is `/api/synth/studio/presets` here) and its
+JSON fields; the differences are listed at the end. Every answer is
+`{"now_ms", "result": ...}`, where `result` is what the original's `result`
+holds; a refusal is the usual error envelope with `error.code` (the original
+answers `{"ok": false, "error": "<sentence>"}`). Bodies are JSON of at most
+1 MiB (the route's body rule; the original takes 2,000,000 bytes).
+
+A **session** is one piece being worked on: a folder of the session store
+(`<data>/synth-sessions/<id>/`, [`ARCHITECTURE.md`](ARCHITECTURE.md)) with
+`session.json` and one file per **version** of the score
+(`versions/v0001.json`, ...), written once and never changed. A file of the
+next number that `session.json` does not list (left by a write whose
+`session.json` was not saved) is replaced, so it never blocks the session.
+A `session.json` this server did not write as it is (a field missing or of
+another type, a version number that is not a whole number from 1, `current`
+or a `parent` naming a version not listed) is 500 `session_unreadable`. Session ids are
+made by the server only: `YYYYMMDD-HHMMSS-xxxx` (local time, 4 lower-case hex
+digits); any other text is 404 `session_unknown` before a path is built.
+Version numbers are whole numbers from 1. Every request about a session
+names it: `"session": "<id>"` in a POST body, `?session=<id>` in a GET (the
+original keeps one open session in the server instead).
+
+**The session object** (`result.session` of the state below), as
+`session.json` holds it plus two fields:
+
+```json
+{"format": 1, "id": "20261216-061502-3fa0", "created": "2026-12-16T06:15:02",
+ "preset": "calm", "title": "Calm (template)", "current": 2,
+ "versions": [{"number": 1, "parent": null, "origin": "preset", "label": "the calm template",
+               "created": "2026-12-16T06:15:02", "starred": false},
+              {"number": 2, "parent": 1, "origin": "edit", "label": "typed in the score file",
+               "created": "2026-12-16T06:16:40", "starred": false}],
+ "redo": [], "revision": 3, "can_undo": true, "can_redo": false}
+```
+
+`preset` is the template's name, null for a session loaded from text.
+`origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
+(`POST check/apply`), `agent` (a pasted reply, below) and `variation` (a kept
+variation, below). `redo` is the
+stack of versions undo left, the last one first to come back; `revision`
+grows with every change of the session (the page polls it). `can_undo`: the
+current version has a parent; `can_redo`: the last of `redo` is a child of
+the current version.
+
+**The state** (`result` of load, open, text, edit, undo, redo, current, the
+note routes and of `GET session`): `{"session", "score", "notes",
+"proposals": [], "revision"}`; `score` is the current version as `GET score`
+gives it; `notes` are the session's listening notes placed in it (below);
+`proposals` stay empty until task S16; `notes_problem` is present only when
+`notes.json` cannot be read (below).
+
+**A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
+as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
+`problems` is `[{place, sentence}]`, `outline` and `render_key` null when the
+text does not read (a stored version always reads; the reader may change in a
+later build).
+
+**The outline** (`song.describe_score`, ported in `neural/neuralsynthedit.pas`)
+is what the page shows of a score, in the original's fields and order:
+`{"title", "key", "tempo", "time": "4/4", "bars", "loop", "seed", "seconds",
+"sections": [{"name", "start" (s, 3 decimals), "bars", "key", "chords": [chord
+names], "first_bar" (from 1), "own_progression", "progression", "chord_seconds":
+[]}], "tracks": [{"name", "instrument", "instruments"? (when a section plays
+another), "plays": "steps" | "chords", "sections": [where it plays], "effects":
+[], "steps": "<the steps as written, on one line>" or "chords", "volume",
+"pan", "settings" (as written), "kind": "drum" | "note" | "pad", "levels":
+{SECTION: [per bar: per step the gain of a hit, 0 a rest, -1 a hold] or null
+(chords)}, "spec": <the track as written>}], "sections_written", "progression", "description", "bar_seconds"
+(6 decimals), "steps_per_bar"}`. A `progression` is `{"text", "written",
+"chords": [{"symbol", "numeral", "name"}]}` (`numeral`: the chord as a Roman
+numeral of its section's key, `i(add9)`, `VImaj7`, `bVII`), or null when it
+does not read. The outline of all 17 templates equals the original's
+(tests/TestNeuralSynthEdit.pas).
+
+| Request | Answer `result` |
+| --- | --- |
+| `GET info` | `{"default_preset": "momentum", "audition_gain_db": 12.0, "render_version": 2}` |
+| `GET patches` | The original's `/api/patches` (`patches.patch_catalog` with `inspector.studio_catalog`): `{"instruments": [{"name", "group", "kind", "plays", "words", "level", "octave" (null: no pitch), "settings": {NAME: {"default", "low", "high", "words", "choices"?, "unit": "Hz" \| "cents" \| "s" \| "bars" \| "beats" \| "dB" \| "", "scale": "log" \| "linear", "integer"}}, "range"?: [low, high], "dynamics"?: true, "slurs"?: true}], "effects": [{"name", "words", "example", "fields": {NAME: {"default", "low", "high", "words", "unit"?, "scale"?, "integer"?}}}]}`; instruments in the original's group order (drums, noises, basses, plucks and keys, leads, brass, organ, strings, percussion, choir, pads); `scale` is `log` for a range in Hz whose top is at least 4 times its bottom; a setting with `choices` has `default` as the index of its choice |
+| `GET presets` | The templates as `GET /api/synth/catalogue` lists them, each with `one_line`: the description's first clause (to `:` or a sentence end), cut at a comma to at most 110 characters (`app.one_line`) |
+| `GET sessions` | The newest 50 sessions, newest first: `[{"id", "title", "preset", "created", "versions": <count>}]`; a session whose `session.json` cannot be read is left out |
+| `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
+| `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
+| `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
+| `POST open` `{"session"}` | The state of that session |
+| `POST validate` `{"text"}` | `{"ok", "problems", "outline"}`: the score read and checked against the renderer's limits; nothing written, nothing rendered |
+| `POST text` `{"session", "version"?, "text"}` | Text that reads becomes the next version after `version` (default: the current one), origin `edit`, label `typed in the score file`, and the current one: `{"ok": true, ...the state}`; the same text as that version: `{"ok": true, "unchanged": true, ...the state}`; text with problems writes nothing: `{"ok": false, "problems", "outline": null}` (the page keeps it as a draft) |
+| `POST edit` `{"session", "version"?, "ops", "label"?, "dry_run"?}` | Below |
+| `POST undo` `{"session"}` | Back to the current version's parent, which then is current (the version left goes on `redo`); at the first version nothing changes |
+| `POST redo` `{"session"}` | Forward to the last version of `redo` when it is a child of the current one; else nothing changes |
+| `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
+| `POST version` `{"session", "version", "label"?, "starred"?}` | Renames (runs of white space become one space; 1 to 120 characters) and / or stars a version: `{"session"}` |
+| `POST render` `{"session", "version"?, "section"?, "mute"?, "narration"?, "variation"?}` | Below |
+| `POST check` `{"session", "version"?}` | Below |
+| `POST check/apply` `{"session", "version", "key", "edit"}` | Below |
+| `GET spectrogram?session=ID&key=KEY` | Below |
+| `POST export` `{"session", "version"?, "format", "length"?, "count"?, "level"?}` | Below |
+| `GET download?session=ID&name=NAME` | Below |
+| `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
+| `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
+| `POST ask` `{"session", "version"?}`, `GET ask?session=ID` | Below (Ask an agent) |
+| `POST proposal/paste` `{"session", "reply"}` | Below |
+| `POST proposal/decide` `{"session", "id", "keep"}` | Below |
+| `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
+| `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
+| `GET disk?session=ID` | Below (Clean-up) |
+| `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
+
+A text a session stores is the text as sent with its line ends made `\n`;
+the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
+version after an undo starts a branch: the versions after it stay, `redo` is
+emptied. There is no limit on the versions of a session or on the sessions
+kept (the original has none, and its clean-up removes no version: below).
+
+**`POST edit`** applies `ops`, a list of operations (`app._apply_ops`, in
+order), to version `version` (default: the current one). The operations are
+those of `Synth edit` ([`examples/Synth/README.md`](../../examples/Synth/README.md#commands)):
+`set`, `delete`, `insert`, `rename`, `unset` on a path; `add_track`,
+`delete_track`, `add_section`, `remove_section`, `rename_section`;
+`change_instrument`, `play_mode`, `section_plays`. A result that reads becomes
+the next version (origin `edit`, its parent the version edited, label
+`label` or the operations' labels joined by `; `, at most 120 characters) and
+the current one: `{...the state, "ok": true, "labels": [one per operation; none
+for a song or track operation that changed nothing],
+"edit_notes": [what an operation changed besides, e.g. "keeps tone, ring",
+"decay 0.06 → 0.1 (bell's range is 0.1 to 3)"]}`. The same score (the same
+JSON, whatever the layout): `{...the state, "ok": true, "unchanged": true,
+"labels", "edit_notes"}`, no version. With `"dry_run": true`, or when the
+result has problems, nothing is written: `{"ok", "problems", "outline" (null
+with problems), "notes", "labels", "text"}`. The version is written with 2
+spaces of indent and its keys in their order (the templates' layout): a
+version typed in another layout comes back in this one; only the values are
+kept. An operation that cannot apply is 400 `edit_refused` with the
+original's sentence (`Edit: tracks.nope: nothing there to delete.`); nothing
+is written. At most 1000 operations in one request (400 `ops_invalid`; the
+original has no limit). Path operations work on any version that is JSON
+(they can mend one that does not read); the song and track operations need a
+score that reads, as in the original. The operations run outside the store's
+lock; an edit of the current version (no `version`) whose session moved on
+meanwhile is computed again, at most 3 times, then 409 `session_busy`. A
+number beyond 64 bits in `ops` keeps its digits (the request is read again by
+the score reader for this).
+
+**`POST render`** plays version `version` (default: the current one) of a
+session. The render's cache key `key` is the SHA-1 (first 20 hex digits) of
+the score's canonical JSON (the text parsed and written out again: white
+space and layout do not count, key order does, since the order of tracks is
+the order they are mixed in), the render version (`render_version`, bumped
+when the same score renders otherwise), the server's build (its compile date
+and time: **a rebuilt server renders again** instead of serving a render an
+older engine made) and the render options. When an
+output of kind `synth_render` with that key is kept, the answer comes from
+it at once, with no task:
+
+```json
+{"now_ms": ..., "result": {"version": 1, "variation": null, "key": "1f0c...", "muted": [],
+  "narration": false, "cached": true, "url": "/files/synth_render/<id>.listen.wav",
+  "seconds": 4.0, "samples": 192000, "loop": true, "audition_gain_db": 12.0,
+  "warnings": [], "render_seconds": 0.41, "pass_samples": 192000, "bar_samples": 96000,
+  "loudness": -28.0, "mix_gain": 0.61, "meter_seconds": 0.05,
+  "meters": {"kick": [-14.2, -31.0, ...], ...}, "facts_pending": false,
+  "section": null, "output": {...the output item...}, "job": null}}
+```
+
+`mix_gain` is the linear gain that set the piece to -28 LUFS; `meters` gives
+each track's level every `meter_seconds` (50 ms) from the piece's start, as
+heard (dBFS of the track's own stem times `mix_gain` and the listening gain,
+before the master filter; at least -60, one decimal; `stems.meter_levels`).
+
+Otherwise the answer is `{"version", "variation": null, "key", "muted": [],
+"narration": false, "cached": false, "section": null or {"name"}, "job":
+<the job>}`: a compute task (`TWebUISynthStudioRenderJob`, kind
+`synth_render`, title `Synth · <title>`, the progress of `POST /api/synth`;
+no check: it is asked for apart, below). The page follows the job (`GET /api/jobs/<id>`) and, when it
+is done, asks again: the same request then answers from the cache.
+
+**Fast re-render** (`stems.py`, `neural/neuralsynthstems.pas`): the server
+keeps every track's stem (the track played alone, before the master filter
+and the level) in memory under a key of exactly what its sound depends on:
+the score's shared fields (all top-level keys but `title`, `description`,
+`master` and `tracks`), the track's own spec and name, and, for a track that
+ducks under another, that track's `steps`, `accent`, `play`, `rest`, `only`
+and its sections' `steps` and `accent`; plus the stem version and the
+server's build. A render task mixes the kept stems and renders only the
+tracks whose key is new; a track whose only change is its `volume` (one
+number for the whole track, no section setting one) has its kept stem
+scaled instead. The mix of kept stems equals the full render bit for bit
+(summed in the same order; tests/TestNeuralSynthStems.pas on the 17
+templates). The stems take two channels of 8-byte samples (a minute: 46 MB);
+the least recently used go past 768 MB (the original's budget); when one
+score's stems do not fit together, they are kept only as room allows. A
+restarted server renders them again. `info` of the output adds `mix_gain`,
+`meter_seconds`, `meters`, `stems_rendered` and `stems_scaled` (the tracks
+rendered and scaled by that task).
+
+**`mute`**: a list of track names left out of what plays (mute and solo are
+the page's: it sends the tracks not heard); names that are not tracks are
+left out, the rest sorted (`muted` in the answer). It never changes the
+score. With a kept render, the answer comes at once from the listening mix
+`<id>.m<tag>.listen.wav` (tag: the first 10 hex digits of the SHA-1 of the
+names joined by commas; the original's `app.mute_tag` takes SHA-256, the
+port keeps SHA-1 as for its other keys): the other tracks' kept stems
+summed, through the master filter, at the whole piece's `mix_gain` and
+length with the same fades (muting a track never makes the rest louder),
+made on the HTTP thread the first time, outside the lock other renders wait
+on (then `timing: {"listening_mix", "total"}` in seconds; a second request
+for the same mix meanwhile waits for it) and kept beside the render. When a stem it needs is no
+longer kept, the answer is a task instead (`TWebUISynthStudioMixJob`, kind
+`synth_render`, title `Synth · <title> without <names>`) that renders the
+missing stems and writes the mix; the page follows it and asks again. With
+`section`, the section is cut from the listening mix
+(`<id>.m<tag>.s<N>.listen.wav`). A
+request for a key whose task is still queued or running gets that task, not
+a new one. **Newest request wins**: a new render request of a session, also
+one answered from the cache, drops that session's older render still waiting
+in the lane when no other session waits on it (several sessions asking for
+one key share its task; two pages of one session cannot be told apart). The
+dropped task ends `cancelled` with `result.superseded` true; any other
+cancelled studio render was stopped with Stop. A render already running goes
+on (the original never stops a render). The Activity panel keeps a row per
+studio render (linking to `#synth`) and announces none of them.
+
+The output (`GET /api/outputs/synth_render/<id>`) is that of `POST
+/api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always false),
+`session`, `version`, `render_key`, and two files: `url`, the WAV at the
+score's level (-28 LUFS, the level `POST /api/synth` writes; what a later
+Save gives), and the companion `listen_url`, the same 12 dB louder and
+clipped at full scale, which the page plays (the original's audition WAV,
+-16 LUFS, the same for every version so A/B is level-matched; the original
+has no true-peak guard there, nor here). `info` adds `render_key`, `seconds`,
+`samples`, `first_sample`, `loop`, `audition_gain_db`, `pass_samples`,
+`bar_samples`, `render_seconds`. The outputs of this kind are kept as every
+kind's: the newest 200, the older deleted; a deleted render is made again.
+
+`section` (a section's name) answers, from a kept render, `url` of that
+section's cut of the listening WAV (`<id>.s<N>.listen.wav`, N its position
+from 1, cut once on the HTTP thread, bit-exact, as `app._slice_wav`) and
+`"section": {"name", "start", "seconds"}` (seconds from the piece's start;
+the last section runs to the end of the render, tails included).
+
+**`POST check`** checks version `version` (default: the current one) as
+`Synth check` does (`neural/neuralsynthcheck.pas`, the original's
+`check.check_score`), from the stems the server keeps (a stem no longer kept
+is rendered again). A check kept for the version's render key answers at
+once: `{"status": "done", "version", "key", "format": 1, ...the report
+(SynthCheckJSON: name, kind, seconds, loop, verdict, level, facts, findings,
+sections, tracks, timings), "text": "<the report as Synth check prints it>",
+"spectrogram": {"rows", "columns", "hop", "px_per_second", "top_hz",
+"bottom_hz", "low_db", "high_db", "voice_limit_db"} or null}`. Each finding
+carries `edits`: `[{"id": "<finding>.<k>", "fix": <the index of its line in
+fixes>, "label": "lower bass by 3 dB", "ops": [edit operations]}]`, the
+advice that is mechanical, as the original's `checks.report_doc`
+(tests/TestNeuralSynthCheck.pas compares them with the original's on 7
+scores). Otherwise the answer is `{"status": "pending", "version", "key",
+"job"}`: a compute task (`TWebUISynthStudioCheckJob`, kind `synth_render`,
+title `Synth · checking <title>`) that writes the check into the session's
+folder (`checks/<key>.json`, and `checks/<key>.spectrogram`: rows × columns
+bytes, row 0 the top); the page follows it and asks again. A request for a
+key whose check is queued or running gets that task. **Newest wins**: a
+check request, or a render request, of another key stops that session's
+older check, waiting or running (`result.superseded` true; a running one
+stops at its next step, one already writing its files is kept). Version with problems: 400 `score_problems`.
+
+**`POST check/apply`** applies the advice `edit` (an `id` of a finding's
+`edits`) of the check `key` of version `version`: the operations as `POST
+edit` would, a new version after `version` with origin `check` and label
+`check: <the edit's label>` (the original's), the current one; the answer is
+`POST edit`'s. Refused: 400 `version_missing`; 409 `check_stale` when `key`
+is not version `version`'s render key (`That advice was for other notes than
+version N's; check it again.`); 404 `check_not_kept`; 404 `advice_unknown`.
+
+**`GET spectrogram`** gives the levels of a kept check's spectrogram:
+`{...the check's "spectrogram" object, "key", "levels": "<base64 of rows ×
+columns bytes>"}`. Row r is the frequency `top_hz × (bottom_hz /
+top_hz)^(r / (rows - 1))` (200 rows from 16 kHz to 30 Hz), column c the
+frame centred at `c × hop` samples (`px_per_second` columns a second); a
+byte v is `low_db + v / 255 × (high_db - low_db)` dB (-105 to -30, clipped),
+the original's `measure_frames` image (TestNeuralSynthCheck compares the dB
+before this rounding: within 1e-3 dB). The page draws it in its theme's
+colours. 404 `check_not_kept` for a key with no kept check, 400
+`session_missing`, 404 `session_unknown`.
+
+**`POST export`** (`exports.py`, `app.export`; `neural/neuralsynthexports.pas`)
+makes a file of version `version` (default: the current one) in the
+session's `exports/` folder, for the page's Save buttons. `format`:
+`json` (the version's text as stored; the original's `yaml`), `wav`
+(16-bit, 48 kHz) or `mp3` (the WAV through ffmpeg, LAME VBR quality 2, as
+every "Save as MP3"). Audio is made from the version's kept render (the WAV
+at -28 LUFS, read back from its 16 bits): `length` `once` (default: the
+render as it is, a loop's one pass or a one-pass piece with its tails),
+`loops` (`count` passes of a loop, joined without a seam: a loop's render
+wraps its tails into its start) or `seconds` (`count` seconds, looped as a
+video loops it, a one-pass piece then silent; faded out linearly over the
+last 2 s, at most a quarter of the length, when the music goes on past the
+end); `level` `video` (default, -28 LUFS, the render's level, gain 1) or
+`listening` (+12 dB to -16 LUFS, the gain lowered so that the true peak
+stays at most -1 dBTP), clipped at full scale. Limits: `count` loops a
+whole number from 1 to 64 (the original's `MAX_LOOPS`), and at most 600 s
+in all; `count` seconds from 1 to 600 (600 s is the score's own limit,
+`csSynthMaxSeconds`, the original's `MAX_SECONDS`). The file name is the
+original's `exports.file_name`: `<slug>-v<N>.json`, or
+`<slug>-v<N>-<once | Kloops | Ss>-<level>.<wav | mp3>` (slug: the score's
+title, else the session's, lower-case letters and digits with other runs
+as `-`, at most 40 characters, `piece` when empty; a `.` in the seconds is
+`_`: `momentum-v3-12_5s-video.wav`); a file of that name is replaced. Files
+are written as `<name>.part` and renamed (the MP3's WAV as
+`<name>.wav.part`, deleted after). One export is made at a time, on the
+HTTP thread (the original makes it under its render lock); a 10-minute MP3
+takes some seconds. The answer: `{"url":
+"/api/synth/studio/download?session=ID&name=NAME", "name", "format",
+"version"}` for `json`; for audio also `"seconds", "samples", "length",
+"count" (null for once), "level", "level_words", "gain"` (the linear gain
+applied to the render) `, "loudness"` (LUFS, integrated) `, "true_peak"`
+(dBTP) `, "warnings"` (the render's) `, "export_seconds"`. Mute does not
+reach an export: it is always every track (the original's exports read no
+mute). Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
+`count_invalid` (not a number); 400 `export_refused` (loops of a one-pass
+piece, a count outside its range, more than 600 s; the original's
+sentences, "save" for "export"); 400 `score_problems` (audio of a version
+with problems); 409 `render_missing` (no kept render of the version: play
+it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
+/api/outputs/<kind>/<id>/mp3`); 500 `mp3_failed`; 500 `export_not_saved` (the file could not be written: the sentence names the folder and the cause); 503 `stopping` (the server is stopping).
+
+**`GET download`** sends a file of the session's `exports/` with
+`Content-Disposition: attachment` (also on a 206 range answer) (the original's `/download/<name>`);
+`name` must be a name the studio writes (the original's `EXPORT_NAME`,
+`json` for `yaml`), else 404 `export_unknown`; a name not there (or still
+`.part`) is a plain 404.
+
+**Listening notes** (`notes.py`, `app.add_note` / `app.update_note`; where a
+note sits is `neural/neuralsynthnotes.pas`, tests/TestNeuralSynthNotes.pas
+compares it with the original's on 90 placements). A session's notes are
+`notes.json` in its folder, `{"format": 1, "next", "notes": [...]}`, written
+as `notes.json.part` and renamed, under the store's lock. `POST notes` pins
+a note at moment `seconds` of version `version` (default: the current one):
+`{"id": "n3", "text", "seconds", "bar", "beat", "section", "bar_in_section",
+"frac", "version", "created", "status": "open", "answers": []}` (bar and
+beat from 1; `frac` the point in the bar, 0 to 0.999; a moment past the
+last bar is the last bar's end); the answer is the state plus `"note":
+"<id>"`. `POST notes/update` changes a note's `text` and / or `status`
+(`open`, `resolved`), or deletes it with `"delete": true`; the answer is the
+state. Both bump the session's `revision`. The words: runs of white space
+become one space; 1 to 500 characters (the original's `MAX_NOTE_CHARS`).
+In every state each note carries `"at": {"seconds", "bar", "beat",
+"section", "bar_in_section", "frac", "moved"}`, its place in the current
+version (as the original's `NoteBook.shown`): the same bar of its section
+(found by name) and the same point in the bar; when the section is shorter
+now, its last bar (`moved`: "the chorus is 2 bars now: moved to its last
+bar"); when no section has that name (removed or renamed), the same bar of
+the piece or its last bar ("the chorus is gone: kept at bar 7 (in the
+drop)"); else, when the bar number changed, "was bar 3 on v1; the sections
+before it changed length"; otherwise `moved` is null. A current version
+with problems shows the notes as made: `at` is then `{"seconds", "bar",
+"beat", "section", "moved": null}`, without `bar_in_section` and `frac`. A
+moment past the last bar is the last bar's end (as the original: `seconds`
+is not refused for its size). A `notes.json` that cannot be read does not
+block the session: every state then has `"notes": []` and `"notes_problem":
+"<the sentence of 500 notes_unreadable>"` (the page shows it in the Notes
+tab), while adding or changing a note is refused with that 500. Limits: at most 1,000 notes at once
+(this port's: every state answer carries them all), ids `n1` to `n99999`
+(the original's `NOTE_ID`; past it 409 `notes_full`), the 1 MiB body.
+Refused: 400 `seconds_missing`, `seconds_invalid` (not a finite number),
+`note_invalid` (no words, more than 500 characters), `text_missing`,
+`score_problems` (the version has problems), `note_refused` (the score has
+no sections to pin a note to; not reached by a score that reads),
+`status_invalid`, `delete_invalid` (`delete` neither true, false nor null),
+`note_change_missing` (an update with no `text`, `status` or `delete:
+true`); 404
+`note_unknown`; 409 `notes_full`; 500 `notes_unreadable` (a `notes.json`
+this server did not write; the sentence names it), `notes_not_saved`.
+Differences from the original: `/api/notes` is `POST notes` and
+`/api/notes/update` is `POST notes/update` with `session`; an unknown note
+is 404 (the original's 400); the original has no limit on the number of
+notes.
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `session_missing`, 400 `session_invalid` | no `session`, or not text |
+| 404 `session_unknown` | not an id the store made, or no such session |
+| 500 `session_unreadable`, `version_unreadable`, `session_not_saved`, `version_not_saved` | a file of the session could not be read or written, or `session.json` is not as this server writes it; the sentence names the file |
+| 500 `section_not_saved` | the section's cut of a kept render could not be written (the render was deleted meanwhile, or the disk refused); playing again renders anew |
+| 400 `version_missing` | `current` or `version` without `version` |
+| 400 `version_invalid` | `version` is not a whole number from 1 (text, `1.5`, `0`) |
+| 404 `version_unknown` | the session has no such version |
+| 400 `load_needs_one` | load with neither or both of `preset` and `text` |
+| 404 `preset_unknown` | not a template's name (the sentence names the nearest), or no template folder (the sentence says where the server looked) |
+| 400 `preset_invalid`, `text_invalid`, `title_invalid`, `label_invalid`, `section_invalid` | the field is not text (`label_invalid` also: empty or longer than 120 characters; `title_invalid` also: longer than 120 characters) |
+| 400 `text_missing` | validate or text without `text` |
+| 400 `ops_invalid` | edit whose `ops` is missing, not a list, or empty |
+| 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
+| 400 `dry_run_invalid` | `dry_run` is not true or false |
+| 409 `session_busy` | an edit of the current version found it moved three times |
+| 400 `starred_invalid` | `starred` is not true or false |
+| 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
+| 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
+| 400 `mute_invalid` | `mute` is not a list of texts |
+| 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
+| 400 `narration_not_available` | `narration` other than false: narration is not queued |
+| 400 `variation_invalid` | render with `variation` not `<batch>/<letter>` like `b0001/a` (the original's sentence) |
+| 400 `shuffle_invalid`, `batch_invalid`, `letter_missing`, `letter_invalid`, `variations_refused`, `nothing_to_vary`, `candidate_problems`; 404 `batch_unknown`, `candidate_unknown`; 409 `batches_full`; 500 `batch_not_saved` | variations, variations/keep, render of a variation: below |
+| 400 `since_invalid` | `since` is not a whole number from 0 |
+| 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
+| 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
+| 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
+| 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
+| 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
+| 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
+| 405 | a GET address asked with POST, or the other way round |
+| 404 | another address below `/api/synth/studio/` |
+
+**Ask an agent** (`agent.py` without its provider and MCP parts: the server
+never runs an agent program and never calls a model). `POST ask` makes the
+hand-off of version `version` (default: the current one; 400 `score_problems`
+when it does not read): `{prompt, file, folder, request}`, where `request` is
+`request.json` of the session folder without its score (`id`, `created`,
+`base`, `title`, `notes` with their places, `check` (the kept check of that
+version's render, else null), `diff` from its parent (unified, at most 80
+lines; when the two line counts multiplied exceed 4,000,000 the diff is one
+line saying it is too large and `changed_lines` is null), `instruction`, `reply_format`) and `prompt` the text to copy (the
+original's `prompt_text`, the score in a ```json block). `GET ask` answers the
+session's last hand-off the same way, or null. `POST proposal/paste` reads
+`reply`, the text an assistant answered (untrusted; at most the 1 MiB body):
+the score is the ```json block (else the largest block, else the
+whole text when it is a JSON object with `tracks`); a block that is a list of
+edit operations, or one object with `op`, is applied to the hand-off's base as
+`POST edit` would; `n1: ...` lines answer notes (at most 600 characters,
+first line per note wins, at most 1,000 notes), `summary: ...` names the version (80). The result
+is a new version, origin `agent`, label `agent: <summary>`, that is NOT made
+current, and a proposal `{id ("p1"...), status "pending", source "paste" |
+"propose", agent, summary, base, version, explanations, unknown_notes,
+problems, created, request}`; each line is kept on its note as an answer
+`{proposal, version, by, text, status}`. The answer is the session state with
+`proposal`, the new id. Refused, nothing stored: 400 `ask_first` (no hand-off
+yet), `reply_no_score`, `reply_too_large` (a score over 200,000 characters,
+`agent.py` MAX_SCORE_CHARS), `edit_refused`, `score_problems` (with
+`error.problems`), `score_unchanged` (the same score as the base),
+`explanations_invalid`. `POST proposal/decide` with `keep` true makes the
+version current (undo goes back) and resolves the notes it answered; false
+leaves the version in the list, labelled `discarded · <label>`; 400
+`keep_invalid`, `proposal_decided` (already kept or discarded),
+`proposal_invalid` (a proposal with problems can only be discarded); 404
+`proposal_unknown`; 409 `proposal_current` on discard when the proposal's
+version is the current one ("Proposal P's version is the current one: keep
+it, or switch to another version first."). Decide writes `proposals.json`
+last: a crash before it leaves the proposal pending, and deciding the same
+way again finishes it (a discarded version is named `discarded · ` once). Every session state carries `proposals` (oldest first).
+`Synth propose` ([`examples/Synth/README.md`](../../examples/Synth/README.md#commands))
+writes `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder; `GET session` turns each such file into a proposal (source
+`propose`; a file that does not make one becomes a proposal with `problems`,
+status `invalid`, as does a file over 4 MiB, which is not read), deletes it (a file the server cannot move is not read: the
+state carries `inbox_problem`; links, FIFOs and devices are skipped), and
+answers the state with `made` (the new ids) even when `since` is the current revision. Differences: the original's
+`/api/proposal/send` (OpenRouter) and its MCP tools are not ported; a pasted
+reply that does not make a proposal is refused rather than stored as an
+invalid one; replies are JSON, not YAML.
+
+**Variations** (`variations.py` `VariationBatches`, `app.make_variations`,
+`app.keep_variation`; the four kinds are `neural/neuralsynthvariations.pas`,
+tests/TestNeuralSynthVariations.pas compares them with the original's).
+`POST variations` makes a batch of four candidates of version `version`
+(default: the current one), one per kind, round robin from `shuffle` (a
+counter from 0 to 999, default 0; the same counter always gives the same
+four). With `batch` and `letter` it is "more like this": four variations of
+that candidate's text, led by its kind; the batch keeps the original's
+`root` (the version the first batch varied), `base` `{"batch", "letter"}`
+and `chain` (the labels so far, this candidate's added). The batch is the
+session folder's `variations/bNNNN/` (b0001 up): `<letter>.json`, each
+candidate's text, and `batch.json` `{"format": 1, "id", "created", "root",
+"base" ({"version"} or {"batch", "letter"}), "shuffle", "first" (the kind
+that leads, or null), "chain", "state" ("running", "done", "stopped"),
+"progress" (words), "items": [{"letter", "kind", "name", "label", "status"
+("waiting", "rendering", "rendered", "checking", "done", "failed"), "key"
+(the render key), "render", "check", "kept" (the version it became, or
+null), "error"}], "timing": {"made", "render", "check", "total"}}` (s),
+written as `batch.json.part` and renamed under the store's lock. The answer
+is that document. Each candidate is then rendered, and when all are
+rendered each is checked, as compute tasks of the lane, one after another
+(titles `Synth · <title>, variation a` and `Synth · checking <title>,
+variation a`; Stop in Activity stops the batch: `"stopped (a task of this
+batch was stopped in Activity)"`). A render or check already kept is used
+at once. `render` is `{"key", "url" (the listening WAV), "seconds", "loop",
+"cached", "render_seconds", "tracks", "scaled"}` (the tracks this task
+rendered or scaled: a candidate renders only what it changed); `check` is
+the original's `check_brief` `{"key", "verdict", "level", "headline", "image",
+"fix", "note", "seconds"}` (`headline` as `checks.headline`; `image` the
+spectrogram's facts, its levels from `GET spectrogram`, where the original
+has a PNG address). **Newest batch wins**: a new batch of the session stops
+the older one (`"stopped (a newer batch was asked for)"`); its render still
+waiting is dropped (`result.superseded` true) unless a page waits on it, its
+check is stopped. A batch left running by a server that stopped reads
+`stopped`. `GET variations` gives a batch's document, or without `batch`
+the session's newest 50 batches, newest first `[{"id", "created", "root", "base",
+"shuffle", "chain", "state", "items": [{"letter", "kind", "label", "kept",
+"status"}]}]` (the original lists them all; neither waits for a render). `POST render` with `"variation": "b0001/a"` plays a
+candidate (answer `"version": null`, `"variation": "b0001/a"`; the render
+is shared with the batch's by its key). `POST variations/keep` makes the
+candidate a version: origin `variation`, label `variation: ` and the chain
+and its label joined by `; ` (cut to 119 characters and `…` past 120), its
+parent the batch's root, the current one (undo goes back); the item's
+`kept` is set; keeping it again makes it current with no second version.
+The answer is the state. Refused: 400 `shuffle_invalid` ("variations:
+shuffle is a counter from 0 to 999"), `batch_invalid` ("variations: not a
+batch id: 'x'"), `letter_missing` ("variations: more like this needs the
+batch and the candidate's letter"), `letter_invalid` ("variations: no
+candidate 'e' (a to d)"), `variations_refused` (the score has problems),
+`nothing_to_vary` ("variations: nothing to vary in this score (no chords,
+figures, pads or sections to change)"), `candidate_problems`
+(keep of a candidate that no longer reads); 404 `batch_unknown`
+("variations: no batch b0009 in this session"), `candidate_unknown`; 409
+`batches_full` (past b9999, the id's four digits); 500 `batch_not_saved`.
+Differences: the original's `/api/variations/agent` and MCP part are not
+ported; candidates are JSON; the batch's tasks are queued one at a time in
+the shared lane (the original's worker thread holds its render lock), so a
+page's render waits for one batch task at most.
+
+**Clean-up** (`cleanup.py`, `app.disk`, `app.clean_up`). `GET disk` answers
+the bytes of the files there now (regular files; links are not counted):
+`{"session_renders", "session_exports", "studio_renders", "studio_exports"`
+(the original's four: this session's renders with their listening mixes and
+section cuts, its saved files, and the same for every session), `"kinds":
+{"versions", "renders", "mixes", "checks", "exports", "variations", "notes",
+"other"}`, `"total"}` (`versions`: `session.json` and `versions/`; `renders`:
+the session's render outputs without `mixes`, its muted listening mixes and
+section cuts; `notes`: `notes.json`, `request.json`, `proposals.json`,
+`inbox/`; `other`: anything else in the session folder). `POST cleanup` with
+`"dry_run": true` lists what would go, removing nothing: `{"dry_run": true,
+"plan", "remove": [{"kind", "name", "bytes", "files"}], "files", "bytes",
+"busy", "kept_bytes", "disk"}`; with `"plan"` (the list's fingerprint, 20 hex
+digits) it removes what the list names: the same fields with each row's
+`"removed"` and `"removed": {"files", "bytes", "busy"}` (the original's
+answer) and `disk` after. The rule is the original's for the renders: a
+render (`kind` `render`, `name` the output id; its WAV, listening WAV,
+mixes and sidecar) is kept for the current version, the first, the starred
+ones, the last 8 versions, the candidates of the newest batch and the
+batch under way; the others go, then the kept ones past 1,000,000,000 bytes
+(newest and marked first; the current, first and starred are never dropped
+by that cap). Exports older than an hour go (`kind` `export`, the original's
+`ASKED_EXPORT_AGE`; also a `.part` left by a stopped save). Added by this
+port: the muted listening mixes and section cuts of a kept render other than
+the current version's (`kind` `mix`; made again when played), checks no
+version and no batch names (`kind` `check`: a rebuilt server gives every
+version a new render key, so its old checks are never read again; when a
+batch cannot be read no check goes), and `inbox/*.read` files a crash left
+(`kind` `inbox`). Never removed, as in the original: versions (also a
+discarded proposal's, which the original keeps in the history), notes,
+`request.json`, `proposals.json`, the variations' batches and texts (so a
+batch id is never used again), `session.json`. A file in use is left and
+counted in `busy`: a render output with a file being written beside it, one
+whose listening mix a request or a lane task is making. Only this session's
+files go (its folder and the render outputs whose `settings.session` is its
+id). Renders are shared by key: a session that asks for a render another
+session made already gets the same output, whose `settings.session` stays
+the first session's; so a render (and its mixes) is also kept when its key
+is one that any other session keeps by the same rule (its current, first,
+starred and last 8 versions and its newest batch), or a batch under way in
+any session names. The 1,000,000,000-byte cap counts each kept render's
+files, and the mixes only of the current version's render (the others' go).
+A dry run does not wait for an MP3 save in progress (the removal does, and
+its plan check sees any change). Refused:
+400 `plan_missing` ("Ask for the list first ("dry_run": true), then send its
+"plan" to remove what it names."), `dry_run_invalid`; 409 `cleanup_changed`
+("The session's files changed since the list was made. Look at the new list,
+then clean up again."): the list made again under the locks differs from the
+one the plan names, and nothing is removed. Differences: the original's
+clean-up also trims the other sessions of its folder (their current and
+starred versions' renders kept), runs by itself after a render (at most once
+a minute) and at start, and has no list first; this server serves several
+pages at once and keeps no open session, so it cleans only the session asked
+for, only when asked, after the list; its sentences are this port's (the
+original's route has no refusal).
+
+**Differences from the original's routes**, each for a reason of this
+server:
+- The prefix `/api/synth/studio/` (API.md's addresses are per feature).
+- The envelope `{"now_ms", "result"}` and the error envelope with `code`
+  (this server's convention).
+- Every session route names its session (`session`): this server may serve
+  several pages, so it keeps no open session. `GET sessions` has no `open`
+  field, and `GET session` without `session` answers the empty state.
+- A problem is `{place, sentence}` (the score reader's form), not `{where,
+  message, line}`: the page finds the line from the place in the JSON text.
+- `POST edit`: the original edits the YAML text and keeps its comments and
+  layout; this port parses the JSON and writes it back in the templates'
+  layout, so a user's own layout is not kept. Its words name JSON, not YAML
+  (`is not an object` for `is not a mapping`, `each edit is an object like
+  {"op": "set", ...}`, `write "sections": [...] in the score first`), and a
+  set's label shows the value as JSON (`tracks.pad {"instrument": "pad"}`).
+  JSON allows what block YAML refused there: replacing a list item, adding to
+  an empty object, deleting the last value of an object or list. The success
+  answer adds `labels` and `edit_notes` (the original's `notes` of an edit
+  are hidden by the state's `notes`); the dry-run answer adds `text`. The
+  same JSON in another layout is `unchanged` (the original compares the
+  text). Refusals are 400 `edit_refused`, `ops_invalid` (`{"ok": false,
+  "error"}` there); `dry_run` must be true or false (the original takes any
+  value's truth). Values are written as the original writes them (a whole
+  float below 1e15 as an integer: 2.0 is 2, -0.0 is 0; inf refused). Known
+  differences left: a path index of non-ASCII digits (Python's `\d` takes
+  them) is refused as a path that does not read; Python's repr in a sentence
+  escapes non-printable Unicode characters, the port's only ASCII control
+  characters.
+- A preset has the template's own fields and `one_line` from the
+  template's description; the original's `bed_description`, `use` and
+  `score_bed` come from its built-in beds, which this port does not have.
+- Render is a compute task, not an answer that waits: an answer from the
+  cache is the original's answer (plus `output`, `job`,
+  `loudness`), otherwise the job to follow. `loudness` comes with the render
+  (`facts_pending` false); the original's late `true_peak` and `energy`
+  (`/api/facts`) are not served yet. `timing` comes only with a listening
+  mix made now (the original's per-request timing of the stems rendered,
+  scaled and mixed is in the output's `info`: `stems_rendered`,
+  `stems_scaled`, `render_seconds`; the page reads them there after
+  following a render: "kick, bass rendered", "… at the new volume").
+- `narration` is refused rather than read.
+- Stems: the original keeps stems as float64 too, with the same budget, the
+  same keys (its `vidgen` version there is the server's build here) and the
+  same volume scaling; a variation's render shares the session's stems as a
+  version's does. Its listening mixes live in the
+  session's `renders/` folder, here beside the render output.
+- The check, as the original's, is asked for apart (`POST check`), as a
+  compute task rather than the original's background thread; its kept
+  checks are keyed by the render key (which holds the server's build: a
+  rebuilt server checks again) instead of the score's text hash. The
+  headline numbers are worked out by the page from `facts` and `sections`
+  (the original's `checks.headline` in its answer). The spectrogram is
+  served as levels for the page to draw (`GET spectrogram`), not the
+  original's PNG, so it follows the theme. Refusals are status codes
+  (`check_stale`, `check_not_kept`, `advice_unknown`), not `{"ok": false}`.
+- After load a session's `revision` is 1 (the original saves twice: 2).
+- The session object has no `folder` (the server's paths stay on the
+  server).
+- Redo whose last `redo` entry names a version not listed changes nothing
+  (the original answers an error).
+- `POST text` checks the text before it looks up `version`, as the
+  original: text with problems answers `{"ok": false}` even for an unknown
+  version.
+- A session's `title` is at most 120 characters (`title_invalid`); the
+  original has no limit.
+- Sentences quote at most 80 bytes of a request's text (session id,
+  template or section name), on one line.
+
+## Debug
+
+### `POST /api/debug/job` (only with `--debug-endpoints`)
+
+Body (all optional): `{"lane": "compute" | "download", "seconds": 5,
+"fail": false, "indeterminate": false, "title": "..."}`. Creates a fake job
+that counts 100 ms ticks for `seconds` (at most 600) and can be cancelled. On
+the compute lane it reports steps, on the download lane a fraction and a file
+name; `indeterminate` reports neither; `fail` raises halfway. Reply
+`{"now_ms": ..., "job": job}`. Meant for manual and automated UI checks.

@@ -30,6 +30,10 @@ type
     procedure TestMetaspaceParityWithHF;
     procedure TestWordPieceParityWithHF;
     procedure TestUnigramParityWithHF;
+    procedure TestCLIPVocabAndMergesParity;
+    // CLIP tokenizer.json (tools/make_clip_fast_tokenizer_fixture.py) and the
+    // vocab.json + merges.txt path against HF ids, incl. added tokens.
+    procedure TestCLIPTokenizerJsonParity;
     procedure TestUnigramSegmentationAndFusedUnk;
     // Raw SentencePiece .model protobuf reader (LoadSentencePieceModel):
     // ids must match the SentencePiece encoder oracle for every pinned
@@ -160,6 +164,7 @@ type
     procedure TestLoadChatTemplateFromSiblingJinja;
     procedure TestDetectFormatOnAuthenticTemplates;
     procedure TestFormatNameRoundTrip;
+    procedure TestRenderGemma4;
     procedure TestEncodeChatLlama2SpecialTokens;
     procedure TestEncodeChatChatMLAddedToken;
     procedure TestLoadChatTemplateFromTokenizerConfig;
@@ -286,6 +291,146 @@ end;
 procedure TTestNeuralHFTokenizer.TestUnigramParityWithHF;
 begin
   RunParityBattery('unigram');
+end;
+
+// CLIP slow-tokenizer files (the Stable Diffusion tokenizer/ folder) against
+// transformers CLIPTokenizer ids from tools/make_pico_sd_pipeline_fixture.py.
+procedure TTestNeuralHFTokenizer.TestCLIPVocabAndMergesParity;
+var
+  Tok: TNeuralHFTokenizer;
+  Root: TJSONData;
+  Cases, ExpectedIds: TJSONArray;
+  CaseObj: TJSONObject;
+  Ids: TIntegerList;
+  CaseCnt, IdCnt: integer;
+  Text, Context, Folder: string;
+begin
+  Root := LoadFixtureJSON(FixturePath('tiny_sd15_pipeline_io.json'));
+  Folder := ExtractFilePath(FixturePath('tiny_sd15' + DirectorySeparator +
+    'tokenizer' + DirectorySeparator + 'vocab.json'));
+  Tok := TNeuralHFTokenizer.Create();
+  Ids := TIntegerList.Create();
+  try
+    Tok.LoadCLIPVocabAndMerges(Folder + 'vocab.json', Folder + 'merges.txt');
+    AssertEquals('bos', Tok.GetVocabSize() - 2, Tok.BosId);
+    AssertEquals('eos', Tok.GetVocabSize() - 1, Tok.EosId);
+    Cases := TJSONObject(Root).Arrays['tokens'];
+    for CaseCnt := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := Cases.Objects[CaseCnt];
+      Text := CaseObj.Get('prompt', '');
+      ExpectedIds := CaseObj.Arrays['raw_ids'];
+      Context := 'case ' + IntToStr(CaseCnt) + ' "' + Text + '"';
+      Ids.Clear;
+      Tok.Encode(Text, Ids);
+      AssertEquals(Context + ': id count', ExpectedIds.Count, Ids.Count);
+      for IdCnt := 0 to ExpectedIds.Count - 1 do
+        AssertEquals(Context + ': id[' + IntToStr(IdCnt) + ']',
+          ExpectedIds.Integers[IdCnt], Ids[IdCnt]);
+    end;
+    Ids.Clear;
+    Tok.Encode('A photo of an  Astronaut!', Ids);
+    AssertEquals('decode', 'a photo of an astronaut !', Tok.Decode(Ids, true));
+  finally
+    Ids.Free;
+    Tok.Free;
+    Root.Free;
+  end;
+end;
+
+procedure CheckTokenIds(const Context: string; Expected: TJSONArray;
+  Ids: TIntegerList);
+var
+  IdPos: integer;
+begin
+  TAssert.AssertEquals(Context + ': id count', Expected.Count, Ids.Count);
+  for IdPos := 0 to Expected.Count - 1 do
+    TAssert.AssertEquals(Context + ': id[' + IntToStr(IdPos) + ']',
+      Expected.Integers[IdPos], Ids[IdPos]);
+end;
+
+procedure TTestNeuralHFTokenizer.TestCLIPTokenizerJsonParity;
+var
+  FastTok, SlowTok, AddedTok: TNeuralHFTokenizer;
+  Root: TJSONData;
+  Cases, AddedNames: TJSONArray;
+  CaseObj: TJSONObject;
+  Ids: TIntegerList;
+  CaseCnt, NamePos: integer;
+  Text, Context, SlowFolder: string;
+begin
+  Root := LoadFixtureJSON(FixturePath('tiny_sd15_fast_tokenizer_io.json'));
+  SlowFolder := ExtractFilePath(FixturePath('tiny_sd15' + DirectorySeparator +
+    'tokenizer' + DirectorySeparator + 'vocab.json'));
+  FastTok := TNeuralHFTokenizer.Create();
+  SlowTok := TNeuralHFTokenizer.Create();
+  AddedTok := TNeuralHFTokenizer.Create();
+  Ids := TIntegerList.Create();
+  try
+    FastTok.LoadFromFile(FixturePath('tiny_sd15_fast_tokenizer' +
+      DirectorySeparator + 'tokenizer.json'));
+    SlowTok.LoadCLIPVocabAndMerges(SlowFolder + 'vocab.json',
+      SlowFolder + 'merges.txt');
+    AddedTok.LoadFromFile(FixturePath('tiny_sd15_fast_tokenizer' +
+      DirectorySeparator + 'added_tokens' + DirectorySeparator +
+      'tokenizer.json'));
+    AssertEquals('vocab size', SlowTok.GetVocabSize(), FastTok.GetVocabSize());
+    AssertEquals('bos', SlowTok.BosId, FastTok.BosId);
+    AssertEquals('eos', SlowTok.EosId, FastTok.EosId);
+    AssertEquals('unk', SlowTok.UnkId, FastTok.UnkId);
+    Cases := TJSONObject(Root).Arrays['cases'];
+    for CaseCnt := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := Cases.Objects[CaseCnt];
+      Text := CaseObj.Get('text', '');
+      Context := 'case ' + IntToStr(CaseCnt) + ' "' + Text + '"';
+      Ids.Clear;
+      FastTok.Encode(Text, Ids);
+      CheckTokenIds('fast ' + Context, CaseObj.Arrays['ids'], Ids);
+      // The RobertaProcessing post_processor: [bos] ids [eos].
+      Ids.Insert(0, FastTok.BosId);
+      Ids.Add(FastTok.EosId);
+      CheckTokenIds('fast+special ' + Context,
+        CaseObj.Arrays['ids_with_special'], Ids);
+      Ids.Clear;
+      SlowTok.Encode(Text, Ids);
+      CheckTokenIds('slow ' + Context, CaseObj.Arrays['ids'], Ids);
+    end;
+    Ids.Clear;
+    FastTok.Encode('Naïve  CAFÉ!', Ids);
+    AssertEquals('fast decode', 'naïve café !', FastTok.Decode(Ids, true));
+    AssertEquals('slow decode', 'naïve café !', SlowTok.Decode(Ids, true));
+    // Normalized added tokens: read from tokenizer.json, and registered with
+    // AddToken on both paths; HF lowercases them and the text with Unicode.
+    AddedNames := TJSONObject(Root).Arrays['added_tokens'];
+    for NamePos := 0 to AddedNames.Count - 1 do
+    begin
+      FastTok.AddToken(AddedNames.Strings[NamePos]);
+      SlowTok.AddToken(AddedNames.Strings[NamePos]);
+    end;
+    Cases := TJSONObject(Root).Arrays['added_cases'];
+    for CaseCnt := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := Cases.Objects[CaseCnt];
+      Text := CaseObj.Get('text', '');
+      Context := 'added case ' + IntToStr(CaseCnt) + ' "' + Text + '"';
+      Ids.Clear;
+      AddedTok.Encode(Text, Ids);
+      CheckTokenIds('tokenizer.json ' + Context, CaseObj.Arrays['ids'], Ids);
+      Ids.Clear;
+      FastTok.Encode(Text, Ids);
+      CheckTokenIds('fast AddToken ' + Context, CaseObj.Arrays['ids'], Ids);
+      Ids.Clear;
+      SlowTok.Encode(Text, Ids);
+      CheckTokenIds('slow AddToken ' + Context, CaseObj.Arrays['ids'], Ids);
+    end;
+  finally
+    Ids.Free;
+    AddedTok.Free;
+    SlowTok.Free;
+    FastTok.Free;
+    Root.Free;
+  end;
 end;
 
 // Targeted Unigram checks: the IsUnigram flag, a known multi-character
@@ -1159,6 +1304,13 @@ begin
     AssertEquals('last id is EOS', Tok.EosId, Ids[Ids.Count - 1]);
     AssertEquals('skip specials', 'hello', Tok.Decode(Ids, true));
     AssertEquals('keep specials', '<s> hello</s>', Tok.Decode(Ids, false));
+    // KeepOnDecode: that one special stays while the others are skipped.
+    Tok.KeepOnDecode(Tok.EosId);
+    Tok.KeepOnDecode(Tok.EosId);
+    AssertEquals('kept special survives the skip', 'hello</s>',
+      Tok.Decode(Ids, true));
+    AssertEquals('keep specials unchanged', '<s> hello</s>',
+      Tok.Decode(Ids, false));
   finally
     Ids.Free;
     Tok.Free;
@@ -2323,11 +2475,89 @@ begin
     DetectChatFormat('hello world') = cfUnknown);
 end;
 
+// cfGemma4 against the google/medgemma-2-E4B-it chat_template.jinja rendered
+// by transformers (render_jinja_template, enable_thinking default false).
+procedure TTestNeuralChat.TestRenderGemma4;
+var
+  M: TChatMessages;
+begin
+  AssertTrue('detected by <|turn>', DetectChatFormat(
+    '{{- bos_token -}}{{- ''<|turn>system\n'' -}}') = cfGemma4);
+  SetLength(M, 2);
+  M[0] := ChatMessage('system', '  You are a doctor. ');
+  M[1] := ChatMessage('user', ' Hi' + #10);
+  AssertEquals('system + user + generation prompt',
+    '<bos><|turn>system'#10'You are a doctor.<turn|>'#10 +
+    '<|turn>user'#10'Hi<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, true));
+  SetLength(M, 3);
+  M[0] := ChatMessage('user', 'Q1');
+  M[1] := ChatMessage('assistant', '<|channel>thought'#10'hmm<channel|> A1 ');
+  M[2] := ChatMessage('user', 'Q2');
+  AssertEquals('thinking stripped from model history',
+    '<bos><|turn>user'#10'Q1<turn|>'#10'<|turn>model'#10'A1<turn|>'#10 +
+    '<|turn>user'#10'Q2<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, true));
+  M[0] := ChatMessage('user', 'Q');
+  M[1] := ChatMessage('assistant', 'A');
+  M[2] := ChatMessage('assistant', 'B');
+  AssertEquals('consecutive assistant messages share one model turn',
+    '<bos><|turn>user'#10'Q<turn|>'#10'<|turn>model'#10'AB<turn|>'#10,
+    ApplyChatTemplate(cfGemma4, M, false));
+  SetLength(M, 0);
+  AssertEquals('empty conversation', '<bos><|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, true));
+  // enable_thinking=True (same template and renderer, transformers'
+  // trim_blocks/lstrip_blocks): '<|think|>' opens the system turn, which
+  // exists even without a system message. reDefault is the HF default, off.
+  SetLength(M, 1);
+  M[0] := ChatMessage('user', 'Hi there');
+  AssertEquals('thinking on, no system message',
+    '<bos><|turn>system'#10'<|think|>'#10'<turn|>'#10 +
+    '<|turn>user'#10'Hi there<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M,
+      ChatTemplateOptions(true, false, reXHigh)));
+  AssertEquals('reLow thinks like reXHigh',
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false, reXHigh)),
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false, reLow)));
+  AssertEquals('default effort: no thinking',
+    '<bos><|turn>user'#10'Hi there<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false)));
+  AssertEquals('reOff: no thinking',
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false)),
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false, reOff)));
+  SetLength(M, 2);
+  M[0] := ChatMessage('system', '  Be brief.  ');
+  M[1] := ChatMessage('user', 'Hi');
+  AssertEquals('thinking on, system message after <|think|>',
+    '<bos><|turn>system'#10'<|think|>'#10'Be brief.<turn|>'#10 +
+    '<|turn>user'#10'Hi<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M,
+      ChatTemplateOptions(true, false, reMedium)));
+  SetLength(M, 3);
+  M[0] := ChatMessage('user', '2+2?');
+  M[1] := ChatMessage('assistant',
+    '<|channel>thought'#10'add them<channel|>4');
+  M[2] := ChatMessage('user', 'and 3+3?');
+  AssertEquals('thinking on, earlier thought stripped',
+    '<bos><|turn>system'#10'<|think|>'#10'<turn|>'#10 +
+    '<|turn>user'#10'2+2?<turn|>'#10'<|turn>model'#10'4<turn|>'#10 +
+    '<|turn>user'#10'and 3+3?<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M,
+      ChatTemplateOptions(true, false, reXHigh)));
+  AssertTrue('Gemma 4 has a reasoning control',
+    FormatHasReasoningControl(cfGemma4));
+  AssertTrue('reDefault resolves per format',
+    (ResolveReasoningEffort(cfGemma4, reDefault) = reOff) and
+    (ResolveReasoningEffort(cfQwen3_8, reDefault) = reXHigh) and
+    (ResolveReasoningEffort(cfGemma4, reMedium) = reMedium));
+end;
+
 procedure TTestNeuralChat.TestFormatNameRoundTrip;
 var
   ChatFormat: TNeuralChatFormat;
 begin
-  for ChatFormat := cfChatML to cfQwen3_8 do
+  for ChatFormat := cfChatML to cfGemma4 do
     AssertTrue('round trip ' + ChatFormatName(ChatFormat),
       ChatFormatFromName(ChatFormatName(ChatFormat)) = ChatFormat);
   AssertTrue('unknown name', ChatFormatFromName('vicuna') = cfUnknown);

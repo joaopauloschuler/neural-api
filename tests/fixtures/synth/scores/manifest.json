@@ -1,0 +1,123 @@
+{
+  "source": "schu-video-generator",
+  "commit": "d809763",
+  "changed_files": false,
+  "scores": [
+    {
+      "file": "beds/ascent.json",
+      "from": "src/vidgen/studio/beds/ascent.yaml"
+    },
+    {
+      "file": "beds/beacon.json",
+      "from": "src/vidgen/studio/beds/beacon.yaml"
+    },
+    {
+      "file": "beds/breakthrough.json",
+      "from": "src/vidgen/studio/beds/breakthrough.yaml"
+    },
+    {
+      "file": "beds/bright.json",
+      "from": "src/vidgen/studio/beds/bright.yaml"
+    },
+    {
+      "file": "beds/calm.json",
+      "from": "src/vidgen/studio/beds/calm.yaml"
+    },
+    {
+      "file": "beds/cartoon.json",
+      "from": "src/vidgen/studio/beds/cartoon.yaml"
+    },
+    {
+      "file": "beds/discovery.json",
+      "from": "src/vidgen/studio/beds/discovery.yaml"
+    },
+    {
+      "file": "beds/enigma.json",
+      "from": "src/vidgen/studio/beds/enigma.yaml"
+    },
+    {
+      "file": "beds/horizon.json",
+      "from": "src/vidgen/studio/beds/horizon.yaml"
+    },
+    {
+      "file": "beds/lab.json",
+      "from": "src/vidgen/studio/beds/lab.yaml"
+    },
+    {
+      "file": "beds/lullaby.json",
+      "from": "src/vidgen/studio/beds/lullaby.yaml"
+    },
+    {
+      "file": "beds/momentum.json",
+      "from": "src/vidgen/studio/beds/momentum.yaml"
+    },
+    {
+      "file": "beds/neon.json",
+      "from": "src/vidgen/studio/beds/neon.yaml"
+    },
+    {
+      "file": "beds/pulse.json",
+      "from": "src/vidgen/studio/beds/pulse.yaml"
+    },
+    {
+      "file": "beds/skyline.json",
+      "from": "src/vidgen/studio/beds/skyline.yaml"
+    },
+    {
+      "file": "beds/tidewater.json",
+      "from": "src/vidgen/studio/beds/tidewater.yaml"
+    },
+    {
+      "file": "beds/time_of_flight.json",
+      "from": "src/vidgen/studio/beds/time_of_flight.yaml"
+    },
+    {
+      "file": "examples/escapement.json",
+      "from": "examples/escapement/assets/music/escapement.yaml"
+    },
+    {
+      "file": "examples/dusk_city.json",
+      "from": "examples/ltx-on-colab-blue-hour/assets/music/dusk_city.yaml"
+    },
+    {
+      "file": "examples/ascension.json",
+      "from": "examples/orchestral-shorts/ascension/assets/music/ascension.yaml"
+    },
+    {
+      "file": "examples/choir_of_the_void.json",
+      "from": "examples/orchestral-shorts/choir-of-the-void/assets/music/choir_of_the_void.yaml"
+    },
+    {
+      "file": "examples/eclipse.json",
+      "from": "examples/orchestral-shorts/eclipse/assets/music/eclipse.yaml"
+    },
+    {
+      "file": "examples/first_light.json",
+      "from": "examples/orchestral-shorts/first-light/assets/music/first_light.yaml"
+    },
+    {
+      "file": "examples/gate_of_stars.json",
+      "from": "examples/orchestral-shorts/gate-of-stars/assets/music/gate_of_stars.yaml"
+    },
+    {
+      "file": "examples/orchestra_test.json",
+      "from": "examples/orchestral-shorts/orchestra/assets/music/orchestra_test.yaml"
+    },
+    {
+      "file": "examples/the_signal.json",
+      "from": "examples/orchestral-shorts/the-signal/assets/music/the_signal.yaml"
+    },
+    {
+      "file": "examples/outbound.json",
+      "from": "examples/outbound/assets/music/outbound.yaml"
+    },
+    {
+      "file": "examples/parallel_space.json",
+      "from": "examples/parallel-space/assets/music/parallel_space.yaml"
+    },
+    {
+      "file": "examples/signal_fire.json",
+      "from": "examples/signal-fire/assets/music/signal_fire.yaml"
+    }
+  ]
+}

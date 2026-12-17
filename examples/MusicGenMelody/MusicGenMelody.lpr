@@ -58,7 +58,7 @@ Coded by Claude (AI).
 {$mode objfpc}{$H+}
 
 uses
-  {$IFDEF UNIX}cthreads, cmem,{$ENDIF}
+  {$IFDEF UNIX}cmem, cthreads,{$ENDIF}
   SysUtils, Math, StrUtils,
   neuralvolume, neuralnetwork, neuralsafetensors, neuralpretrained,
   neuralaudio;
@@ -74,7 +74,6 @@ var
   CodecCfg: TEnCodecConfig;
   RefWave, Chroma, EncStates, Prefix, Wave: TNNetVolume;
   Codes: TNNetIntArr2D;
-  Waveform: TNeuralFloatDynArr;
   EncSeq, DecSeq, NumFrames, k_i, t, i: integer;
   NSamp: integer;
   MelSafe, MelCfg, EcSafe, EcCfg: string;
@@ -200,16 +199,14 @@ begin
         ' quantizers, fewer than MusicGen K=', Config.NumCodebooks);
       Halt(1);
     end;
-    Codec.DecodeCodesToAudio(Codes, Waveform, Config.NumCodebooks);
-    WriteLn('Decoded waveform: ', Length(Waveform), ' samples at ',
+    Codec.DecodeCodesToAudio(Codes, Wave, Config.NumCodebooks);
+    WriteLn('Decoded waveform: ', Wave.Size, ' samples at ',
       CodecCfg.SamplingRate, ' Hz');
 
     // ---- 5. Write the clip to a 16-bit PCM WAV. -----------------------------
-    Wave.ReSize(Length(Waveform), 1, 1);
-    for i := 0 to Length(Waveform) - 1 do Wave.FData[i] := Waveform[i];
     SaveVolumeToWav16(Wave, OutWavName, CodecCfg.SamplingRate);
-    WriteLn('Wrote ', OutWavName, ' (', Length(Waveform), ' samples, ',
-      (Length(Waveform) / CodecCfg.SamplingRate):0:2, ' s).');
+    WriteLn('Wrote ', OutWavName, ' (', Wave.Size, ' samples, ',
+      (Wave.Size / CodecCfg.SamplingRate):0:2, ' s).');
     WriteLn;
     WriteLn('Done (pico demo): full melody->chroma->audio wiring exercised on ',
       'random weights.');

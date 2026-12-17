@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "title": "Enigma (template)",
+  "description": "Dark, mysterious bed in B minor at 96 BPM - sub pulse, felt kick, muffled pad, echoing piano motif.",
+  "key": "B minor",
+  "tempo": 96,
+  "seed": 1,
+  "bars": 20,
+  "chord_bars": 2,
+  "progression": [
+    {
+      "chord": "Bm(add9)",
+      "notes": [
+        "B2",
+        "F#3",
+        "C#4",
+        "D4",
+        "F#4"
+      ],
+      "bass": "B1"
+    },
+    {
+      "chord": "Gmaj7(#11)",
+      "notes": [
+        "G2",
+        "D3",
+        "F#3",
+        "C#4",
+        "D4"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "Esus2",
+      "notes": [
+        "E2",
+        "B2",
+        "F#3",
+        "B3",
+        "F#4"
+      ],
+      "bass": "E2"
+    },
+    {
+      "chord": "F#sus4",
+      "notes": [
+        "F#2",
+        "C#3",
+        "F#3",
+        "B3",
+        "C#4"
+      ],
+      "bass": "F#2"
+    },
+    {
+      "chord": "Bm(add9)",
+      "notes": [
+        "B2",
+        "F#3",
+        "C#4",
+        "D4",
+        "F#4"
+      ],
+      "bass": "B1"
+    },
+    {
+      "chord": "Dmaj7/A",
+      "notes": [
+        "A2",
+        "D3",
+        "F#3",
+        "A3",
+        "C#4"
+      ],
+      "bass": "A1"
+    },
+    {
+      "chord": "Gmaj7(#11)",
+      "notes": [
+        "G2",
+        "D3",
+        "F#3",
+        "C#4",
+        "D4"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "Em9",
+      "notes": [
+        "E2",
+        "B2",
+        "G3",
+        "D4",
+        "F#4"
+      ],
+      "bass": "E2"
+    },
+    {
+      "chord": "Cmaj7(#11)",
+      "notes": [
+        "C2",
+        "G2",
+        "B2",
+        "F#3",
+        "B3"
+      ],
+      "bass": "C2"
+    },
+    {
+      "chord": "F#sus4",
+      "notes": [
+        "F#2",
+        "C#3",
+        "F#3",
+        "B3",
+        "C#4"
+      ],
+      "bass": "F#2"
+    }
+  ],
+  "master": {
+    "lowpass": 3600
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 1400,
+        "air": 0.1,
+        "swell": 20,
+        "sub": 0.55
+      },
+      "volume": 2.1,
+      "duck": {
+        "to": "beat",
+        "depth": 0.3,
+        "release": 0.25
+      }
+    },
+    "kick": {
+      "instrument": "kick",
+      "settings": {
+        "high": 75,
+        "low": 42,
+        "decay": 0.22,
+        "click": 0.03
+      },
+      "steps": "X... .... x... ....",
+      "volume": -4.4
+    },
+    "sub": {
+      "instrument": "sub",
+      "steps": "X x X x",
+      "volume": -2.2,
+      "settings": {
+        "decay": 0.3,
+        "tone": 600,
+        "ring": 0.075
+      }
+    },
+    "piano": {
+      "instrument": "piano",
+      "pan": 0.25,
+      "echo": {
+        "delay": 0.75,
+        "feedback": 0.38,
+        "repeats": 3
+      },
+      "settings": {
+        "decay": 0.7,
+        "tone": 2400,
+        "ring": 2.09
+      },
+      "steps": [
+        "F#4 . . C#4 . . D4 . | . | F#4 . . C#4 . . B3 . | .",
+        "F#4 . . E4 . . B3 . | . | C#4 . . F#4 . . . . | C#5 . . . . . . .",
+        "F#4 . . C#4 . . D4 . | . | A4 . . F#4 . . E4 . | .",
+        "G4 . . D4 . . B3 . | . | E4 . . B3 . . D4 . | .",
+        "F#4 . . B4 . . C5 . | . | F#4 . . . C#4 . . . | ."
+      ]
+    },
+    "bell": {
+      "instrument": "bell",
+      "pan": -0.4,
+      "volume": -11.3,
+      "echo": {
+        "delay": 0.75,
+        "feedback": 0.4,
+        "repeats": 3
+      },
+      "settings": {
+        "decay": 0.6,
+        "tone": 3000,
+        "ring": 1.375
+      },
+      "steps": ". | . | . . B5 . | . | . | . | . . F#5 . | ."
+    }
+  }
+}

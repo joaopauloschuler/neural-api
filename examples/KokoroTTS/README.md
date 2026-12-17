@@ -12,6 +12,9 @@ neural-api/bin/x86_64-linux/bin/KokoroTTS ./k --dict-dir misaki/misaki/data -p "
 Run these in the folder that holds `neural-api`. The model's `.pth` and
 voice files are stored with Git LFS, so `git lfs` must be installed before
 the first clone. The voice goes to `kokoro_001.wav` (24 kHz, mono).
+The dictionaries are also published as the Hugging Face dataset
+[`hexgrad/misaki`](https://huggingface.co/datasets/hexgrad/misaki), with the
+four `{us,gb}_{gold,silver}.json` files at the repository root.
 
 ## From your own code
 

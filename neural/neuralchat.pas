@@ -81,6 +81,15 @@ Coded by Claude (AI).
 //             user query has its <think>...</think> stripped while later
 //             assistant turns keep the reasoning re-framed as '<think>\n' +
 //             reasoning + '\n</think>\n\n' + content. No default system.
+//   cfGemma4  <bos><|turn>system\n...<turn|>\n<|turn>user|model\n...<turn|>\n
+//             Gemma 4 / MedGemma 2 (gemma-4-*-it, medgemma-2-*-it). A
+//             system (or developer) FIRST message becomes the system turn;
+//             contents are trimmed; model history has its
+//             <|channel>...<channel|> thinking blocks stripped; consecutive
+//             assistant messages share one model turn. No tools; thinking
+//             (enable_thinking, '<|think|>' atop the system turn) follows
+//             the reasoning effort, off by default as in HF. Coded by Claude
+//             (AI).
 //   cfQwen3_8 Qwen3.8 ChatML variant (Qwen3.8-27B): the cfQwen3_5 frame with
 //             three template changes. A reasoning-effort instruction leads
 //             the system message (or stands in for it when the conversation
@@ -114,6 +123,14 @@ interface
 uses
   Classes, SysUtils, neuralvolume, neuralhftokenizer;
 
+const
+  // What the Qwen3 family's generation prompt ends with under
+  // enable_thinking=false: an empty, already closed reasoning block.
+  csQwenThinkClosed = '<think>' + #10#10 + '</think>' + #10#10;
+  // The marks around a Gemma 4 thinking block: '<|channel>thought ... <channel|>'.
+  csGemma4ThinkingStart = '<|channel>';
+  csGemma4ThinkingEnd = '<channel|>';
+
 type
   ENeuralChatError = class(Exception);
   // Raised by the mini-Jinja interpreter on an unsupported construct or a
@@ -145,12 +162,14 @@ type
                 // stripped while assistant turns AFTER it keep the reasoning
                 // re-framed as '<think>\n' + reasoning + '\n</think>\n\n' +
                 // content. No default system message. Coded by Claude (AI).
-    cfQwen3_8   // Qwen3.8 ChatML variant: the cfQwen3_5 frame plus the
+    cfQwen3_8,  // Qwen3.8 ChatML variant: the cfQwen3_5 frame plus the
                 // reasoning-effort system header, thinking PRESERVED in
                 // every assistant history turn, and an EMPTY <think> block
                 // framing every assistant content (reasoning comes from a
                 // reasoning_content field, never from the content itself).
                 // Coded by Claude (AI).
+    cfGemma4    // Gemma 4 / MedGemma 2 <|turn>role ... <turn|>, with a real
+                // system turn. Coded by Claude (AI).
   );
 
   TChatMessage = record
@@ -161,10 +180,12 @@ type
 
   // How much reasoning the prompt asks for. reLow/reMedium/reXHigh are the
   // HF reasoning_effort values of the Qwen3.8 template; reOff is what Qwen
-  // spells enable_thinking=false (the generation prompt closes the reasoning
-  // block immediately instead of opening it). A template with no reasoning
-  // control renders the same for every value.
-  TChatReasoningEffort = (reOff, reLow, reMedium, reXHigh);
+  // and Gemma 4 spell enable_thinking=false (Qwen's generation prompt closes
+  // the reasoning block immediately instead of opening it). reDefault is the
+  // template's own HF default (ResolveReasoningEffort): reXHigh for the Qwen
+  // formats, reOff for cfGemma4, whose template thinks only when asked. A
+  // template with no reasoning control renders the same for every value.
+  TChatReasoningEffort = (reOff, reLow, reMedium, reXHigh, reDefault);
 
   // Optional knobs for the apply_chat_template overload (all default to the
   // v1 behavior, so existing callers are unaffected).
@@ -176,8 +197,8 @@ type
     // wins and the generation prompt is suppressed).
     ContinueFinalMessage: boolean;
     // Reasoning effort for the formats that carry a reasoning control
-    // (cfQwen3_8 for all four values, cfQwen3_5 for reOff); inert elsewhere.
-    // reXHigh is the HF default of both templates.
+    // (cfQwen3_8 for every value, cfQwen3_5 and cfGemma4 for thinking on/off);
+    // inert elsewhere. reDefault renders each template's HF default.
     ReasoningEffort: TChatReasoningEffort;
   end;
 
@@ -186,7 +207,7 @@ type
 function ChatTemplateOptions(
   AddGenerationPrompt: boolean = true;
   ContinueFinalMessage: boolean = false;
-  ReasoningEffort: TChatReasoningEffort = reXHigh): TChatTemplateOptions;
+  ReasoningEffort: TChatReasoningEffort = reDefault): TChatTemplateOptions;
 
 // Convenience constructor: ChatMessage('user', 'Hi!').
 function ChatMessage(const Role, Content: string): TChatMessage;
@@ -225,17 +246,28 @@ function ApplyChatTemplateString(const ChatTemplate: string;
 function ChatFormatName(ChatFormat: TNeuralChatFormat): string;
 function ChatFormatFromName(const Name: string): TNeuralChatFormat;
 
-// 'off' | 'low' | 'medium' | 'xhigh' <-> TChatReasoningEffort.
+// DeepSeek's end-of-sentence token, which closes every assistant turn (a
+// function: other units would see an exported constant re-encoded).
+function DeepSeekEndOfSentence(): string;
+
+// 'off' | 'low' | 'medium' | 'xhigh' | 'default' <-> TChatReasoningEffort.
 // ReasoningEffortFromName returns false and leaves Effort untouched when the
-// name is none of the four.
+// name is none of the five.
 function ReasoningEffortName(ReasoningEffort: TChatReasoningEffort): string;
 function ReasoningEffortFromName(const Name: string;
   out ReasoningEffort: TChatReasoningEffort): boolean;
 
 // True when ChatFormat's template reacts to the reasoning effort at all:
-// cfQwen3_8 to all four values, cfQwen3_5 to reOff only. Every other format
-// renders identically whatever the effort, so a caller can say so.
+// cfQwen3_8 to every value, cfQwen3_5 and cfGemma4 to thinking on (any value
+// but reOff) or off. Every other format renders identically whatever the
+// effort, so a caller can say so.
 function FormatHasReasoningControl(ChatFormat: TNeuralChatFormat): boolean;
+
+// reDefault resolved to the value ChatFormat's HF template uses when the
+// caller passes nothing: reOff for cfGemma4 (enable_thinking defaults to
+// false), reXHigh for every other format. Other values come back unchanged.
+function ResolveReasoningEffort(ChatFormat: TNeuralChatFormat;
+  ReasoningEffort: TChatReasoningEffort): TChatReasoningEffort;
 
 // Fingerprints a chat_template Jinja string (no Jinja interpretation --
 // substring matching on the distinctive control tokens). cfUnknown when
@@ -363,7 +395,7 @@ end;
 function ChatTemplateOptions(
   AddGenerationPrompt: boolean = true;
   ContinueFinalMessage: boolean = false;
-  ReasoningEffort: TChatReasoningEffort = reXHigh): TChatTemplateOptions;
+  ReasoningEffort: TChatReasoningEffort = reDefault): TChatTemplateOptions;
 begin
   Result.AddGenerationPrompt := AddGenerationPrompt;
   Result.ContinueFinalMessage := ContinueFinalMessage;
@@ -376,7 +408,8 @@ begin
     reOff: Result := 'off';
     reLow: Result := 'low';
     reMedium: Result := 'medium';
-    else Result := 'xhigh';
+    reXHigh: Result := 'xhigh';
+    else Result := 'default';
   end;
 end;
 
@@ -391,12 +424,25 @@ begin
   else if Lowered = 'low' then ReasoningEffort := reLow
   else if Lowered = 'medium' then ReasoningEffort := reMedium
   else if Lowered = 'xhigh' then ReasoningEffort := reXHigh
+  else if Lowered = 'default' then ReasoningEffort := reDefault
   else Result := false;
 end;
 
 function FormatHasReasoningControl(ChatFormat: TNeuralChatFormat): boolean;
 begin
-  Result := (ChatFormat = cfQwen3_5) or (ChatFormat = cfQwen3_8);
+  Result := (ChatFormat = cfQwen3_5) or (ChatFormat = cfQwen3_8) or
+    (ChatFormat = cfGemma4);
+end;
+
+function ResolveReasoningEffort(ChatFormat: TNeuralChatFormat;
+  ReasoningEffort: TChatReasoningEffort): TChatReasoningEffort;
+begin
+  Result := ReasoningEffort;
+  if Result = reDefault then
+  begin
+    if ChatFormat = cfGemma4 then Result := reOff
+    else Result := reXHigh;
+  end;
 end;
 
 // The Qwen2.5/Qwen default system message, injected verbatim when the
@@ -430,6 +476,7 @@ begin
     cfLlava: Result := 'llava';
     cfQwen3_5: Result := 'qwen3_5';
     cfQwen3_8: Result := 'qwen3_8';
+    cfGemma4: Result := 'gemma4';
     else Result := 'unknown';
   end;
 end;
@@ -452,6 +499,7 @@ begin
   else if Lowered = 'llava' then Result := cfLlava
   else if Lowered = 'qwen3_5' then Result := cfQwen3_5
   else if Lowered = 'qwen3_8' then Result := cfQwen3_8
+  else if Lowered = 'gemma4' then Result := cfGemma4
   else Result := cfUnknown;
 end;
 
@@ -486,6 +534,9 @@ begin
     Result := cfLlama3
   else if Pos('<<SYS>>', ChatTemplate) > 0 then Result := cfLlama2
   else if Pos('<start_of_turn>', ChatTemplate) > 0 then Result := cfGemma
+  // Gemma 4 replaced <start_of_turn>/<end_of_turn> with the asymmetric
+  // '<|turn>' / '<turn|>' pair, which no other family uses.
+  else if Pos('<|turn>', ChatTemplate) > 0 then Result := cfGemma4
   // DeepSeek: either the rendered begin-of-sentence token (fullwidth pipe
   // U+FF5C + block U+2581) or, in the raw Jinja (where the token hides
   // behind {{ bos_token }}), the distinctive 'User: '/'Assistant: ' prefix
@@ -511,6 +562,7 @@ var
   FS: TFileStream;
 begin
   Result := '';
+  RaiseIfGitLfsPointer(FileName, ENeuralChatError);
   FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
   try
     SetLength(Result, FS.Size);
@@ -646,11 +698,9 @@ const
   csQwen3_8LowReasoning =
     'Reasoning effort is set to low. Keep your thinking brief and focused, ' +
     'moving directly to the conclusion without unnecessary elaboration.';
-  // Generation-prompt suffix of the Qwen thinking templates: reasoning
-  // OPENED (every effort but reOff) versus closed empty (enable_thinking
-  // false).
+  // Generation-prompt suffix of the Qwen thinking templates with reasoning
+  // OPENED (every effort but reOff); csQwenThinkClosed is the reOff one.
   csQwenThinkOpen = '<think>' + #10;
-  csQwenThinkClosed = '<think>' + #10#10 + '</think>' + #10#10;
 
 // Plain-ChatML defaults (cfChatML with InjectQwenDefaultSystem=false,
 // cfQwen with true).
@@ -1015,6 +1065,85 @@ begin
     Result := Result + '<start_of_turn>model' + #10;
 end;
 
+// strip_thinking of the Gemma 4 template: every '<|channel>...<channel|>'
+// block is cut, then the remainder is trimmed.
+function Gemma4StripThinking(const Text: string): string;
+var
+  Rest, Part: string;
+  CloseAt, OpenAt: integer;
+begin
+  Result := '';
+  Rest := Text;
+  repeat
+    CloseAt := Pos(csGemma4ThinkingEnd, Rest);
+    if CloseAt > 0 then
+    begin
+      Part := Copy(Rest, 1, CloseAt - 1);
+      Delete(Rest, 1, CloseAt - 1 + Length(csGemma4ThinkingEnd));
+    end
+    else
+    begin
+      Part := Rest;
+      Rest := '';
+    end;
+    OpenAt := Pos(csGemma4ThinkingStart, Part);
+    if OpenAt > 0 then Part := Copy(Part, 1, OpenAt - 1);
+    Result := Result + Part;
+  until CloseAt = 0;
+  Result := PyStrip(Result);
+end;
+
+// Gemma 4 chat template (google/gemma-4-*-it, google/medgemma-2-*-it) for
+// plain system/user/assistant conversations: no tools, string contents.
+// Thinking is the template's enable_thinking: '<|think|>' opens the system
+// turn, which then exists even without a system message; the model answers
+// with a '<|channel>thought ... <channel|>' block before its reply, and that
+// block is cut from model history (Gemma4StripThinking) either way.
+function RenderGemma4(const Messages: array of TChatMessage;
+  AddGenerationPrompt, Thinking: boolean): string;
+var
+  Cnt, First, MessagesHi: integer;
+  Role, PrevRole: string;
+  HasSystem: boolean;
+begin
+  Result := '<bos>';
+  First := 0;
+  HasSystem := (Length(Messages) > 0) and ((Messages[0].Role = 'system') or
+    (Messages[0].Role = 'developer'));
+  if HasSystem or Thinking then
+  begin
+    Result := Result + '<|turn>system' + #10;
+    if Thinking then Result := Result + '<|think|>' + #10;
+    if HasSystem then
+    begin
+      Result := Result + PyStrip(Messages[0].Content);
+      First := 1;
+    end;
+    Result := Result + '<turn|>' + #10;
+  end;
+  MessagesHi := High(Messages);
+  PrevRole := '';
+  for Cnt := First to MessagesHi do
+  begin
+    if Messages[Cnt].Role = 'assistant' then Role := 'model'
+    else Role := Messages[Cnt].Role;
+    // A model message right after an assistant one continues its turn.
+    if not ((Role = 'model') and (PrevRole = 'assistant')) then
+      Result := Result + '<|turn>' + Role + #10;
+    if Role = 'model' then
+      Result := Result + Gemma4StripThinking(Messages[Cnt].Content)
+    else
+      Result := Result + PyStrip(Messages[Cnt].Content);
+    // ... and the earlier one leaves its turn open for it.
+    if not ((Role = 'model') and (Cnt < MessagesHi) and
+       (Messages[Cnt + 1].Role = 'assistant')) then
+      Result := Result + '<turn|>' + #10;
+    PrevRole := Messages[Cnt].Role;
+  end;
+  if AddGenerationPrompt then
+    Result := Result + '<|turn>model' + #10;
+end;
+
 function RenderPhi3(const Messages: array of TChatMessage;
   AddGenerationPrompt: boolean): string;
 var
@@ -1079,6 +1208,11 @@ begin
   end;
   if AddGenerationPrompt then
     Result := Result + 'Assistant:';
+end;
+
+function DeepSeekEndOfSentence(): string;
+begin
+  Result := csDeepSeekEos;
 end;
 
 function RenderPhi4Mini(const Messages: array of TChatMessage;
@@ -2148,7 +2282,7 @@ end;
 function RenderFormat(ChatFormat: TNeuralChatFormat;
   const Messages: array of TChatMessage;
   AddGenerationPrompt: boolean;
-  ReasoningEffort: TChatReasoningEffort = reXHigh): string;
+  ReasoningEffort: TChatReasoningEffort = reDefault): string;
 var
   Spans: TChatSpanArray;
 begin
@@ -2164,6 +2298,8 @@ begin
     cfLlama3: Result := RenderLlama3(Messages, AddGenerationPrompt);
     cfZephyr: Result := RenderZephyr(Messages, AddGenerationPrompt);
     cfGemma: Result := RenderGemma(Messages, AddGenerationPrompt);
+    cfGemma4: Result := RenderGemma4(Messages, AddGenerationPrompt,
+      ResolveReasoningEffort(cfGemma4, ReasoningEffort) <> reOff);
     cfPhi3: Result := RenderPhi3(Messages, AddGenerationPrompt);
     cfMistral: Result := RenderMistral(Messages);
     cfDeepSeek: Result := RenderDeepSeek(Messages, AddGenerationPrompt);
@@ -2172,7 +2308,8 @@ begin
     else
       raise ENeuralChatError.Create('Unknown chat format. Pass one of ' +
         'cfChatML/cfLlama2/cfLlama3/cfZephyr/cfGemma/cfPhi3/cfMistral/' +
-        'cfDeepSeek/cfPhi4Mini/cfQwen/cfLlava/cfQwen3_5/cfQwen3_8 ' +
+        'cfDeepSeek/cfPhi4Mini/cfQwen/cfLlava/cfQwen3_5/cfQwen3_8/' +
+        'cfGemma4 ' +
         '(auto-detection via DetectChatFormat did not recognize the ' +
         'model''s chat_template).');
   end;
@@ -2186,7 +2323,7 @@ end;
 function RenderFormatWithSpans(ChatFormat: TNeuralChatFormat;
   const Messages: array of TChatMessage;
   AddGenerationPrompt: boolean; out Spans: TChatSpanArray;
-  ReasoningEffort: TChatReasoningEffort = reXHigh): string;
+  ReasoningEffort: TChatReasoningEffort = reDefault): string;
 var
   Cnt, FoundAt, Cursor, MessagesHi, L: integer;
   C: string;
@@ -2235,7 +2372,7 @@ end;
 // message empty so we can find exactly where its content ends.
 function RenderContinueFinal(ChatFormat: TNeuralChatFormat;
   const Messages: array of TChatMessage;
-  ReasoningEffort: TChatReasoningEffort = reXHigh): string;
+  ReasoningEffort: TChatReasoningEffort = reDefault): string;
 var
   Sentinel, Rendered: string;
   Tagged: TChatMessages;

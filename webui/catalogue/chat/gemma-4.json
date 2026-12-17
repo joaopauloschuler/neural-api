@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "group": "gemma-4",
+  "name": "Gemma 4",
+  "maker": "Google",
+  "task": "chat",
+  "family": "chat-engine",
+  "licence_kind": "open",
+  "attachments": ["image", "audio"],
+  "variants": [
+    {
+      "id": "gemma-4-e2b-it",
+      "variant": "E2B",
+      "name": "Gemma 4 E2B",
+      "description": "A chat model that can also look at pictures and listen to sounds you add to a message.",
+      "recommended": false,
+      "size_bytes": 10278804464,
+      "sources": [
+        {
+          "repo": "google/gemma-4-E2B-it",
+          "model_repo": true,
+          "files": ["tokenizer.json", "chat_template.jinja"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    },
+    {
+      "id": "gemma-4-e4b-it",
+      "variant": "E4B",
+      "name": "Gemma 4 E4B",
+      "description": "A larger chat model that can also look at pictures and listen to sounds; needs a computer with much memory.",
+      "recommended": false,
+      "size_bytes": 16024779316,
+      "sources": [
+        {
+          "repo": "google/gemma-4-E4B-it",
+          "model_repo": true,
+          "files": ["tokenizer.json", "chat_template.jinja"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    }
+  ]
+}

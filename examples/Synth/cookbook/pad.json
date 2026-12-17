@@ -1,0 +1,30 @@
+{
+  "title": "Pad and arpeggio",
+  "key": "D major",
+  "tempo": 84,
+  "bars": 8,
+  "chord_bars": 2,
+  "progression": "I vi IV V",
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 2000,
+        "air": 0.3
+      },
+      "volume": -2
+    },
+    "arp": {
+      "instrument": "pluck",
+      "octave": 4,
+      "steps": "v1 v2 v3 v2 v1 v2 v3 v2",
+      "volume": -4,
+      "spread": 0.25
+    },
+    "bass": {
+      "instrument": "sub",
+      "steps": "1 - - - - - - - | 1 - - - 5 - - -"
+    }
+  }
+}

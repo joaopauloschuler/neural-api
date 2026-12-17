@@ -41,7 +41,7 @@ Coded by Claude (AI).
 //        facebook/musicgen-small  -> the LM decoder (the importer reads only
 //                                    the decoder.* / enc_to_dec_proj.* keys and
 //                                    ignores the bundled text/audio encoders)
-//        t5-base                  -> the T5 text encoder + SentencePiece tokenizer
+//        google-t5/t5-base        -> the T5 text encoder + SentencePiece tokenizer
 //        facebook/encodec_32khz   -> the 32 kHz audio codec
 //    Downloads are cached under ~/.cache/neural-api/hub, so re-runs are offline.
 //    The --prompt text is tokenized with the real T5 tokenizer, so the words
@@ -87,50 +87,35 @@ Coded by Claude (AI).
 {$mode objfpc}{$H+}
 
 uses
-  {$IFDEF UNIX}cthreads, cmem,{$ENDIF}
-  {$IFDEF OpenCL}neuralopencl,{$ENDIF}
+  {$IFDEF UNIX}cmem, cthreads,{$ENDIF}
   SysUtils, Math, StrUtils,
-  neuralvolume, neuralnetwork, neuralsafetensors, neuralpretrained,
-  neuralaudio, neuralhftokenizer, neuralhfhub;
+  neuralvolume, neuralnetwork, neuralpretrained, neuralaudio, neuralhfhub,
+  neuralmusicgensession;
 
 const
   PicoFixtureDir = '../../tests/fixtures/';
   OutWavName = 'musicgen_text_demo.wav';
-  DefaultSeconds = 5.0;     // real-checkpoint default clip length
-  DefaultRealTopK = 250;    // MusicGen's intended top-k sampling (NOT greedy)
   DefaultPrompt = 'lo-fi hip hop beat to relax to';
-  DefaultMusicGenRepo = 'facebook/musicgen-small';
-  DefaultT5Repo = 't5-base';
-  DefaultEnCodecRepo = 'facebook/encodec_32khz';
 
 var
-  T5Enc, T5Dec: TNNet;
-  T5Cfg: TT5Config;
-  Model: TMusicGenModel;
-  Config: TMusicGenConfig;
+  Session: TMusicGenSession;
+  SessionOptions: TMusicGenSessionOptions;
+  Request: TMusicGenRequest;
+  Repos: TMusicGenRepos;
+  RepoFiles: TMusicGenRepoFilesArray;
+  SnapshotDirs: array of string;
+  Fetcher: THubFetcher;
   GenDefaults: TGenerationDefaults;
-  Codec: TEnCodecModel;
-  CodecCfg: TEnCodecConfig;
-  Tok: TNeuralHFTokenizer;
-  Tokens, EncStates, NullStates, Wave: TNNetVolume;
+  EncStates, Wave: TNNetVolume;
   Codes: TNNetIntArr2D;
-  Waveform: TNeuralFloatDynArr;
-  EncSeq, DecSeq, NumFrames, k_i, t, i, TopK: integer;
+  EncSeq, NumFrames, k_i, t, i, RepoPos, FilePos: integer;
+  OptionalPath: string;
   cmin, cmax, distinct, modeCount, modeId, cid: integer;
   CodeHist: array of integer;   // per-codebook id frequency (collapse check)
-  MgSafe, MgCfg, T5Safe, T5CfgPath, EcSafe, EcCfg, TokPath: string;
-  MgDir, T5Dir, EcDir: string;
   Ids: array of integer;
-  GuidanceScale, Temperature, Seconds: TNeuralFloat;
-  UseCache, RealMode, ShowSummary: boolean;
-  Sampler: TNNetSamplerBase;
+  RealMode, ShowSummary: boolean;
   TickStart: QWord;   // captured before each timed model load / pipeline step
   Gpu: boolean;                  // OpenCL offload requested (T5 enc + MusicGen dec)
-  GpuPlatform, GpuDevice: integer;
-  {$IFDEF OpenCL}
-  GpuCL: TEasyOpenCL;            // platform/device handle for OpenCL offload (nil = CPU)
-  OpenCLProblem: string;         // why --gpu fell back to the CPU
-  {$ENDIF}
 
   // Milliseconds elapsed since TickStart, formatted as a human-readable string
   // (e.g. "1234 ms" or "12.34 s"). GetTickCount64 is a monotonic ms clock.
@@ -177,17 +162,6 @@ var
     for a := 1 to ParamCount do if ParamStr(a) = Name then Result := True;
   end;
 
-  // Resolves the T5 tokenizer file in a snapshot dir: prefer the raw
-  // SentencePiece spiece.model, else tokenizer.json. Fetches spiece.model
-  // explicitly (HubFetchModel only grabs tokenizer.json by default).
-  function ResolveT5Tokenizer(const Repo, Dir: string): string;
-  var P: string;
-  begin
-    if HubTryFetchFile(Repo, 'spiece.model', P) then Result := P
-    else if FileExists(Dir + 'tokenizer.json') then Result := Dir + 'tokenizer.json'
-    else Result := '';
-  end;
-
 begin
   WriteLn('MusicGen TEXT-CONDITIONED generation - prompt -> T5 -> music -> WAV');
   WriteLn('==================================================================');
@@ -208,11 +182,6 @@ begin
 
   // ---- Mode selection ------------------------------------------------------
   RealMode := HasFlag('--download');
-  GuidanceScale := ParseFloatArg('--guidance', 1.0);
-  TopK := ParseIntArg('--topk', 0);
-  Temperature := ParseFloatArg('--temperature', 1.0);
-  Seconds := ParseFloatArg('--seconds', DefaultSeconds);
-  UseCache := not HasFlag('--no-cache');
   // Per-layer weight tables are verbose and bury the timing log; print them
   // only on request. --print-model is the documented flag; --summary is kept as
   // a backward-compatible alias.
@@ -220,139 +189,113 @@ begin
   // OpenCL offload: ON by default when built with -dOpenCL (--no-gpu forces
   // CPU); a non-OpenCL build ignores the --gpu* flags entirely.
   Gpu := {$IFDEF OpenCL}not HasFlag('--no-gpu'){$ELSE}false{$ENDIF};
-  GpuPlatform := ParseIntArg('--gpu-platform', 0);
-  GpuDevice := ParseIntArg('--gpu-device', 0);
-  Tok := nil;
 
   if RealMode then
   begin
-    // Fetch the three standard repos through the native Pascal Hub helper.
-    // HubFetchModel returns the local snapshot directory (cached; re-runs are
-    // offline) with config.json + model.safetensors (+ tokenizer for t5).
+    // Fetch the files TMusicGenSession reads from the three standard repos
+    // (cached; re-runs are offline).
     WriteLn('Downloading checkpoints via HuggingFace Hub (cache: ',
       HubGetCacheDir, ')...');
-    TickStart := GetTickCount64;
-    MgDir := IncludeTrailingPathDelimiter(
-      HubFetchModel(ParseStrArg('--musicgen-repo', DefaultMusicGenRepo)));
-    WriteLn('[time] fetch ', ParseStrArg('--musicgen-repo', DefaultMusicGenRepo),
-      ': ', Elapsed(TickStart));
-    TickStart := GetTickCount64;
-    T5Dir := IncludeTrailingPathDelimiter(
-      HubFetchModel(ParseStrArg('--t5-repo', DefaultT5Repo)));
-    WriteLn('[time] fetch ', ParseStrArg('--t5-repo', DefaultT5Repo),
-      ': ', Elapsed(TickStart));
-    TickStart := GetTickCount64;
-    EcDir := IncludeTrailingPathDelimiter(
-      HubFetchModel(ParseStrArg('--encodec-repo', DefaultEnCodecRepo)));
-    WriteLn('[time] fetch ', ParseStrArg('--encodec-repo', DefaultEnCodecRepo),
-      ': ', Elapsed(TickStart));
-    MgSafe := MgDir + 'model.safetensors';  MgCfg := MgDir + 'config.json';
-    T5Safe := T5Dir + 'model.safetensors';  T5CfgPath := T5Dir + 'config.json';
-    EcSafe := EcDir + 'model.safetensors';  EcCfg := EcDir + 'config.json';
-    TokPath := ResolveT5Tokenizer(ParseStrArg('--t5-repo', DefaultT5Repo), T5Dir);
-    if TokPath = '' then
+    Repos := DefaultMusicGenRepos();
+    Repos.MusicGen := ParseStrArg('--musicgen-repo', Repos.MusicGen);
+    Repos.T5 := ParseStrArg('--t5-repo', Repos.T5);
+    Repos.EnCodec := ParseStrArg('--encodec-repo', Repos.EnCodec);
+    RepoFiles := MusicGenSessionFiles(Repos);
+    SetLength(SnapshotDirs, Length(RepoFiles));
+    Fetcher := THubFetcher.Create;
+    try
+      for RepoPos := 0 to High(RepoFiles) do
+      begin
+        TickStart := GetTickCount64;
+        SnapshotDirs[RepoPos] := Fetcher.FetchFiles(RepoFiles[RepoPos].RepoId,
+          RepoFiles[RepoPos].FileNames);
+        for FilePos := 0 to High(RepoFiles[RepoPos].OptionalFileNames) do
+          Fetcher.TryFetchFile(RepoFiles[RepoPos].RepoId,
+            RepoFiles[RepoPos].OptionalFileNames[FilePos], OptionalPath);
+        WriteLn('[time] fetch ', RepoFiles[RepoPos].RepoId, ': ',
+          Elapsed(TickStart));
+      end;
+    finally
+      Fetcher.Free;
+    end;
+    SessionOptions := MusicGenSessionOptionsFromDirs(SnapshotDirs[0],
+      SnapshotDirs[1], SnapshotDirs[2]);
+    if SessionOptions.T5TokenizerFile = '' then
     begin
-      WriteLn('No T5 tokenizer (spiece.model / tokenizer.json) in ', T5Dir);
+      WriteLn('No T5 tokenizer (spiece.model / tokenizer.json) in ',
+        IncludeTrailingPathDelimiter(SnapshotDirs[1]));
       Halt(1);
     end;
-    // Default classifier-free guidance to MusicGen's 3.0 unless overridden.
-    if not HasFlag('--guidance') then GuidanceScale := 3.0;
-    // MusicGen is trained for top-k SAMPLING; greedy argmax (--topk 0) collapses
-    // into a repetitive drone. Default to MusicGen's top_k=250 unless overridden
-    // (pass --topk 0 to force the greedy path explicitly).
-    if not HasFlag('--topk') then TopK := DefaultRealTopK;
-    // If the checkpoint ships a generation_config.json beside its weights, let
-    // it seed the sampling defaults -- this is how facebook/musicgen-small pins
-    // top_k=250 / temperature=1.0 / guidance_scale=3.0 / do_sample=true, and a
-    // non-standard MusicGen variant with different decode defaults gets honored
-    // automatically. Explicit CLI --flags STILL win (the HasFlag guards below).
-    GenDefaults := ReadGenerationDefaultsFromDir(MgDir);
+    // MusicGen is trained for top-k SAMPLING with guidance 3.0; greedy argmax
+    // (--topk 0) collapses into a repetitive drone. A generation_config.json
+    // beside the weights seeds these defaults; explicit CLI --flags STILL win.
+    GenDefaults := ReadGenerationDefaultsFromDir(
+      IncludeTrailingPathDelimiter(SnapshotDirs[0]));
     if GenDefaults.Found then
-    begin
       WriteLn('Found generation_config.json: seeding sampling defaults from it.');
-      // do_sample=false means greedy: collapse to top_k=0 unless a do_sample
-      // model also pins a top_k (handled by the HasTopK branch below).
-      if GenDefaults.HasDoSample and (not GenDefaults.DoSample) and
-         (not HasFlag('--topk')) then TopK := 0;
-      if GenDefaults.HasTopK and (not HasFlag('--topk')) then
-        TopK := GenDefaults.TopK;
-      if GenDefaults.HasTemperature and (not HasFlag('--temperature')) then
-        Temperature := GenDefaults.Temperature;
-      if GenDefaults.HasGuidanceScale and (not HasFlag('--guidance')) then
-        GuidanceScale := GenDefaults.GuidanceScale;
-    end;
+    Request := CheckpointMusicGenRequest(GenDefaults);
     WriteLn('Prompt: "', ParseStrArg('--prompt', DefaultPrompt), '"');
     WriteLn;
   end
   else
   begin
-    MgSafe := PicoFixtureDir + 'tiny_musicgen.safetensors';
-    MgCfg := PicoFixtureDir + 'tiny_musicgen_config.json';
-    T5Safe := PicoFixtureDir + 'tiny_musicgen_t5enc.safetensors';
-    T5CfgPath := PicoFixtureDir + 'tiny_musicgen_t5enc_config.json';
-    EcSafe := PicoFixtureDir + 'tiny_musicgen_encodec.safetensors';
-    EcCfg := PicoFixtureDir + 'tiny_musicgen_encodec_config.json';
-    if not FileExists(MgSafe) or not FileExists(T5Safe) or not FileExists(EcSafe)
-    then
+    SessionOptions := MusicGenPicoFixtureOptions(PicoFixtureDir);
+    if not FileExists(SessionOptions.MusicGenWeightsFile) or
+       not FileExists(SessionOptions.T5WeightsFile) or
+       not FileExists(SessionOptions.EnCodecWeightsFile) then
     begin
       WriteLn('Pico fixtures not found under ', PicoFixtureDir);
       WriteLn('Run from the example directory (examples/MusicGenText), or run');
       WriteLn('  python tools/musicgen_tiny_fixture.py  to (re)generate them.');
       Halt(1);
     end;
+    Request := DefaultMusicGenRequest();
     WriteLn('No --download argument: running the self-contained pico demo on');
     WriteLn('the committed RANDOM fixtures (untrained weights, so the clip is');
     WriteLn('NOISE - this exercises the full text->audio wiring end to end).');
     WriteLn('Pass  --download --prompt "..."  to fetch a real checkpoint.');
     WriteLn;
   end;
+  // Explicit flags override the mode defaults; an unparsable value gives the
+  // pico default.
+  if HasFlag('--guidance') then
+    Request.GuidanceScale := ParseFloatArg('--guidance', 1.0);
+  if HasFlag('--topk') then Request.TopK := ParseIntArg('--topk', 0);
+  if HasFlag('--temperature') then
+    Request.Temperature := ParseFloatArg('--temperature', 1.0);
+  Request.Seconds := ParseFloatArg('--seconds', Request.Seconds);
+  Request.UseCache := not HasFlag('--no-cache');
+  SessionOptions.Gpu := Gpu;
+  SessionOptions.GpuPlatform := ParseIntArg('--gpu-platform', 0);
+  SessionOptions.GpuDevice := ParseIntArg('--gpu-device', 0);
 
-  T5Enc := nil; T5Dec := nil; Model := nil; Codec := nil; Sampler := nil;
-  {$IFDEF OpenCL}GpuCL := nil;{$ENDIF}
-  Tokens := TNNetVolume.Create;
+  Session := nil;
   EncStates := TNNetVolume.Create;
-  NullStates := TNNetVolume.Create;
   Wave := TNNetVolume.Create;
   try
     // ---- OpenCL device selection -------------------------------------------
-    // Resolve the OpenCL platform/device ONCE; the same handle drives both the
-    // T5 encoder and the MusicGen decoder (each TNNet gets its own dot-product
-    // kernel from it). Any failure falls back to CPU with a message. The pico
-    // demo's tiny layers fall below the per-layer ShouldOpenCL size threshold,
-    // so GPU mainly matters with --download (real checkpoints). EnCodec is a
-    // hand-rolled conv codec (not a TNNet) and always synthesizes on CPU.
-    {$IFDEF OpenCL}
+    // TMusicGenSession resolves the OpenCL platform/device ONCE; the same
+    // handle drives both the T5 encoder and the MusicGen decoder. Any failure
+    // falls back to CPU with a message. The pico demo's tiny layers fall below
+    // the per-layer ShouldOpenCL size threshold, so GPU mainly matters with
+    // --download. EnCodec is a hand-rolled conv codec and always runs on CPU.
+    Session := TMusicGenSession.Create(SessionOptions);
     if Gpu then
     begin
-      GpuCL := TEasyOpenCL.Create();
-      if GpuCL.SelectPlatformAndDevice(GpuPlatform, GpuDevice,
-        OpenCLProblem) then
-        WriteLn('[--gpu: OpenCL on ', GpuCL.PlatformNames[GpuPlatform],
-          ' / ', GpuCL.DeviceNames[GpuDevice],
+      if Session.IsOnOpenCL then
+        WriteLn('[--gpu: ', Session.ComputeDescription,
           ' - T5 encoder + MusicGen decoder; EnCodec stays on CPU]')
       else
-      begin
-        WriteLn('[--gpu: ', OpenCLProblem, ' - falling back to CPU]');
-        FreeAndNil(GpuCL);
-      end;
+        WriteLn('[--gpu: ', Session.OpenCLProblem, ' - falling back to CPU]');
     end;
-    {$ENDIF}
 
     // ---- 0. Build the prompt token ids. ------------------------------------
     if RealMode then
     begin
-      Tok := TNeuralHFTokenizer.Create;
       TickStart := GetTickCount64;
-      Tok.LoadFromFile(TokPath);
+      Session.LoadTokenizer();
       WriteLn('[time] T5 tokenizer load: ', Elapsed(TickStart));
-      // T5 encodes content ids then appends </s> (eos), no BOS.
-      Ids := Tok.Encode(ParseStrArg('--prompt', DefaultPrompt));
-      if (Tok.EosId >= 0) and
-         ((Length(Ids) = 0) or (Ids[Length(Ids) - 1] <> Tok.EosId)) then
-      begin
-        SetLength(Ids, Length(Ids) + 1);
-        Ids[Length(Ids) - 1] := Tok.EosId;
-      end;
+      Ids := Session.TokenizePrompt(ParseStrArg('--prompt', DefaultPrompt));
       if Length(Ids) = 0 then
       begin
         WriteLn('Prompt tokenized to zero tokens; nothing to condition on.');
@@ -367,122 +310,78 @@ begin
     // ---- Pick the number of EnCodec frames to generate. --------------------
     if RealMode then
     begin
-      // frame rate = sampling_rate / product(upsampling_ratios). Read the codec
-      // config up front so --seconds can be converted before the decoder runs.
-      CodecCfg := ReadEnCodecConfigFromJSONFile(EcCfg);
-      NumFrames := 1;
-      for i := 0 to Length(CodecCfg.UpsamplingRatios) - 1 do
-        NumFrames := NumFrames * CodecCfg.UpsamplingRatios[i];   // hop size
       if HasFlag('--frames') then
         NumFrames := ParseIntArg('--frames', 6)
       else
-        NumFrames := Max(1, Round(Seconds * CodecCfg.SamplingRate / NumFrames));
-      WriteLn('Target length: ', Seconds:0:1, ' s -> ', NumFrames, ' frames.');
+        NumFrames := Session.FrameCountForSeconds(Request.Seconds);
+      WriteLn('Target length: ', Request.Seconds:0:1, ' s -> ', NumFrames,
+        ' frames.');
     end
     else
       NumFrames := ParseIntArg('--frames', 6);
 
     // ---- 1. Build the T5 text encoder and run it on the prompt ids. --------
     TickStart := GetTickCount64;
-    BuildT5FromSafeTensors(T5Safe, T5Enc, T5Dec, T5Cfg, EncSeq, 1,
-      {pTrainable=}false, T5CfgPath);
-    WriteLn('[time] T5 model load (', T5Safe, '): ', Elapsed(TickStart));
-    {$IFDEF OpenCL}
-    if Assigned(GpuCL) then
-      T5Enc.EnableOpenCL(GpuCL.PlatformIds[GpuPlatform], GpuCL.Devices[GpuDevice]);
-    {$ENDIF}
-    WriteLn('T5 text encoder: ', T5ConfigToString(T5Cfg));
+    Session.LoadTextEncoder(EncSeq);
+    WriteLn('[time] T5 model load (', SessionOptions.T5WeightsFile, '): ',
+      Elapsed(TickStart));
+    WriteLn('T5 text encoder: ', T5ConfigToString(Session.TextEncoderConfig));
     if ShowSummary then
     begin
       WriteLn;
       WriteLn('== T5 text encoder: weights per layer ==');
-      T5Enc.PrintSummary();
+      Session.TextEncoder.PrintSummary();
     end;
 
-    Tokens.ReSize(EncSeq, 1, 1);
     Write('Prompt token ids:');
-    for i := 0 to EncSeq - 1 do
-    begin
-      Tokens.FData[i] := Ids[i];
-      Write(' ', Ids[i]);
-    end;
+    for i := 0 to EncSeq - 1 do Write(' ', Ids[i]);
     WriteLn;
     TickStart := GetTickCount64;
-    T5Enc.Compute(Tokens);
+    Session.EncodeText(Ids, EncStates);
     WriteLn('[time] T5 encoder forward pass: ', Elapsed(TickStart));
-    EncStates.Copy(T5Enc.GetLastLayer.Output);
     WriteLn('Encoder hidden states: ', EncStates.SizeX, 'x', EncStates.Depth,
       ' (seq x d_model)');
-    // The conditioning is now captured in EncStates; we never run the T5
-    // DECODER (BuildT5FromSafeTensors builds both towers). Free it BEFORE
-    // loading the much larger MusicGen decoder so the peak RAM never carries
-    // both. (FreeAndNil keeps the finally-block T5Dec.Free harmless.)
-    FreeAndNil(T5Dec);
     WriteLn;
 
     // ---- 2. Build the MusicGen decoder and generate the code stack. --------
-    Config := ReadMusicGenConfigFromJSONFile(MgCfg);
-    if Config.TextDModel <> EncStates.Depth then
+    if Session.MusicGenConfig.TextDModel <> EncStates.Depth then
     begin
       WriteLn('FATAL: T5 d_model (', EncStates.Depth, ') != MusicGen ',
-        'text_d_model (', Config.TextDModel, ')');
+        'text_d_model (', Session.MusicGenConfig.TextDModel, ')');
       Halt(1);
     end;
-    // The decoder needs room for NumFrames + (K - 1) delay steps (+1 headroom).
-    DecSeq := NumFrames + Config.NumCodebooks - 1 + 1;
     TickStart := GetTickCount64;
-    Model := BuildMusicGenFromSafeTensors(MgSafe, Config, EncSeq, DecSeq,
-      {pTrainable=}false, MgCfg);
-    WriteLn('[time] MusicGen decoder load (', MgSafe, '): ', Elapsed(TickStart));
-    {$IFDEF OpenCL}
-    // Offloads the prefill decoder and arms the lazily built width-1 step twins
-    // that the KV-cache decode loop actually runs on.
-    if Assigned(GpuCL) then
-      Model.EnableOpenCL(GpuCL.PlatformIds[GpuPlatform], GpuCL.Devices[GpuDevice]);
-    {$ENDIF}
-    WriteLn(MusicGenConfigToString(Config));
+    Session.LoadMusicGenModel(EncSeq, NumFrames);
+    WriteLn('[time] MusicGen decoder load (', SessionOptions.MusicGenWeightsFile,
+      '): ', Elapsed(TickStart));
+    WriteLn(MusicGenConfigToString(Session.MusicGenConfig));
     if ShowSummary then
     begin
       WriteLn;
       WriteLn('== MusicGen decoder: weights per layer ==');
-      Model.Decoder.PrintSummary();
+      Session.MusicGenModel.Decoder.PrintSummary();
     end;
 
-    WriteLn('Generating ', NumFrames, ' frames over ', Config.NumCodebooks,
+    WriteLn('Generating ', NumFrames, ' frames over ',
+      Session.MusicGenConfig.NumCodebooks,
       ' codebooks via the delay pattern (conditioned on the T5 prompt)...');
-    if TopK > 0 then
-    begin
-      Sampler := TNNetSamplerWeightedTopK.Create(TopK);
-      WriteLn('Sampling: weighted top-k = ', TopK, ', temperature = ',
-        Temperature:0:2, '.');
-    end;
+    if Request.TopK > 0 then
+      WriteLn('Sampling: weighted top-k = ', Request.TopK, ', temperature = ',
+        Request.Temperature:0:2, '.');
     TickStart := GetTickCount64;
-    if GuidanceScale > 1.0 then
-    begin
-      // Classifier-free guidance: the unconditional branch is a ZEROED text
-      // condition of the same shape. Blend uncond + scale*(cond - uncond).
-      // Guidance runs two decoder passes per step; with the cache on, each pass
-      // has its own KV-cache (dual-twin path) -- O(frames) instead of the
-      // O(frames^2) re-encode loop. --no-cache forces the re-encode loop.
-      NullStates.ReSize(EncStates.SizeX, EncStates.SizeY, EncStates.Depth);
-      NullStates.Fill(0);
-      WriteLn('Classifier-free guidance ON (scale = ', GuidanceScale:0:2,
-        ', null = zeroed text condition; KV-cache ',
-        IfThen(UseCache, 'on (dual-twin)', 'off'), ').');
-      Model.GenerateEx(EncStates, NullStates, NumFrames, GuidanceScale,
-        UseCache, Sampler, Temperature, Codes);
-    end
+    if Request.GuidanceScale > 1.0 then
+      // Guidance runs two decoder passes per step against a zeroed text
+      // condition; with the cache on, each pass keeps its own KV-cache.
+      WriteLn('Classifier-free guidance ON (scale = ',
+        Request.GuidanceScale:0:2, ', null = zeroed text condition; KV-cache ',
+        IfThen(Request.UseCache, 'on (dual-twin)', 'off'), ').')
+    else if Request.UseCache and (Request.TopK <= 0) then
+      WriteLn('Decode: greedy with KV-cache incremental decode.')
+    else if Request.UseCache then
+      WriteLn('Decode: KV-cache incremental decode with sampling.')
     else
-    begin
-      if UseCache and (Sampler = nil) then
-        WriteLn('Decode: greedy with KV-cache incremental decode.')
-      else if UseCache then
-        WriteLn('Decode: KV-cache incremental decode with sampling.')
-      else
-        WriteLn('Decode: full re-encode loop (--no-cache).');
-      Model.GenerateEx(EncStates, nil, NumFrames, 1.0, UseCache, Sampler,
-        Temperature, Codes);
-    end;
+      WriteLn('Decode: full re-encode loop (--no-cache).');
+    Session.GenerateCodes(EncStates, NumFrames, Request, Codes);
     WriteLn('[time] MusicGen decode (', NumFrames, ' frames): ',
       Elapsed(TickStart));
     // Always print a compact per-codebook health summary: the range, the
@@ -491,17 +390,18 @@ begin
     // a near-constant codebook (distinct=1, or one id dominating) means the
     // greedy/sampled decode COLLAPSED - the conditioning is not steering it -
     // and the audio will be a drone/noise regardless of the codec.
-    WriteLn('Code-stack health (', Config.NumCodebooks, ' codebooks x ',
-      NumFrames, ' frames, vocab=', Config.VocabSize, '):');
-    SetLength(CodeHist, Config.VocabSize);
-    for k_i := 0 to Config.NumCodebooks - 1 do
+    WriteLn('Code-stack health (', Session.MusicGenConfig.NumCodebooks,
+      ' codebooks x ', NumFrames, ' frames, vocab=',
+      Session.MusicGenConfig.VocabSize, '):');
+    SetLength(CodeHist, Session.MusicGenConfig.VocabSize);
+    for k_i := 0 to Session.MusicGenConfig.NumCodebooks - 1 do
     begin
       cmin := MaxInt; cmax := -MaxInt; distinct := 0; modeCount := 0; modeId := 0;
-      for i := 0 to Config.VocabSize - 1 do CodeHist[i] := 0;
+      for i := 0 to Session.MusicGenConfig.VocabSize - 1 do CodeHist[i] := 0;
       for t := 0 to NumFrames - 1 do
       begin
         cid := Codes[k_i][t];
-        if (cid >= 0) and (cid < Config.VocabSize) then
+        if (cid >= 0) and (cid < Session.MusicGenConfig.VocabSize) then
         begin
           if CodeHist[cid] = 0 then Inc(distinct);
           Inc(CodeHist[cid]);
@@ -520,7 +420,7 @@ begin
     if NumFrames <= 16 then
     begin
       WriteLn('Generated code stack (codebook x frame):');
-      for k_i := 0 to Config.NumCodebooks - 1 do
+      for k_i := 0 to Session.MusicGenConfig.NumCodebooks - 1 do
       begin
         Write('  cb', k_i, ':');
         for t := 0 to NumFrames - 1 do Write(' ', Codes[k_i][t]:3);
@@ -531,27 +431,27 @@ begin
 
     // ---- 3. Decode the code stack to a waveform with the EnCodec decoder. --
     TickStart := GetTickCount64;
-    Codec := BuildEnCodecFromSafeTensors(EcSafe, CodecCfg, EcCfg);
-    WriteLn('[time] EnCodec decoder load (', EcSafe, '): ', Elapsed(TickStart));
-    WriteLn('EnCodec decoder: ', EnCodecConfigToString(CodecCfg));
-    if Codec.NumCodebooks < Config.NumCodebooks then
+    Session.LoadCodec();
+    WriteLn('[time] EnCodec decoder load (', SessionOptions.EnCodecWeightsFile,
+      '): ', Elapsed(TickStart));
+    WriteLn('EnCodec decoder: ', EnCodecConfigToString(Session.CodecConfig));
+    if Session.Codec.NumCodebooks < Session.MusicGenConfig.NumCodebooks then
     begin
-      WriteLn('FATAL: EnCodec has ', Codec.NumCodebooks,
-        ' quantizers, fewer than MusicGen K=', Config.NumCodebooks);
+      WriteLn('FATAL: EnCodec has ', Session.Codec.NumCodebooks,
+        ' quantizers, fewer than MusicGen K=',
+        Session.MusicGenConfig.NumCodebooks);
       Halt(1);
     end;
     TickStart := GetTickCount64;
-    Codec.DecodeCodesToAudio(Codes, Waveform, Config.NumCodebooks);
+    Session.DecodeCodes(Codes, Wave);
     WriteLn('[time] EnCodec waveform synthesis: ', Elapsed(TickStart));
-    WriteLn('Decoded waveform: ', Length(Waveform), ' samples at ',
-      CodecCfg.SamplingRate, ' Hz');
+    WriteLn('Decoded waveform: ', Wave.Size, ' samples at ',
+      Session.SampleRate, ' Hz');
 
     // ---- 4. Write the clip to a 16-bit PCM WAV. ----------------------------
-    Wave.ReSize(Length(Waveform), 1, 1);
-    for i := 0 to Length(Waveform) - 1 do Wave.FData[i] := Waveform[i];
-    SaveVolumeToWav16(Wave, OutWavName, CodecCfg.SamplingRate);
-    WriteLn('Wrote ', OutWavName, ' (', Length(Waveform), ' samples, ',
-      (Length(Waveform) / CodecCfg.SamplingRate):0:2, ' s).');
+    SaveVolumeToWav16(Wave, OutWavName, Session.SampleRate);
+    WriteLn('Wrote ', OutWavName, ' (', Wave.Size, ' samples, ',
+      (Wave.Size / Session.SampleRate):0:2, ' s).');
     WriteLn;
     if RealMode then
       WriteLn('Done: the prompt drove a real T5 encoder + MusicGen decoder + ',
@@ -560,17 +460,9 @@ begin
       WriteLn('Done (pico demo): full text->audio wiring exercised on random ',
         'weights.');
   finally
-    T5Enc.Free;
-    T5Dec.Free;
-    Model.Free;
-    Codec.Free;
-    Sampler.Free;
-    Tok.Free;
-    Tokens.Free;
+    // Frees the networks before the OpenCL handle they reference.
+    Session.Free;
     EncStates.Free;
-    NullStates.Free;
     Wave.Free;
-    // After the nets (their dot-product kernels reference this handle's device).
-    {$IFDEF OpenCL}GpuCL.Free;{$ENDIF}
   end;
 end.

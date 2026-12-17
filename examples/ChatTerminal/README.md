@@ -7,12 +7,24 @@ through the same shared engine (`TChatEngine` in
 - [**ChatTerminal**](ChatTerminal.md) — an interactive chat REPL in the
   terminal, with a one-shot `-p "prompt"` mode for scripts.
 - [**ChatServer**](ChatServer.md) — a minimal OpenAI-style HTTP server
-  (`/v1/chat/completions`, `/v1/completions`, `/v1/models`, SSE streaming).
+  (`/v1/chat/completions`, `/v1/completions`, `/v1/models`, SSE streaming),
+  plus `/v1/systemone` for TypeSafe/Jev typed decisions through the AnyJev
+  L0 readout, or through a Kev / Open-Jev checkpoint with
+  `--decision-adapter`. Open-Jev-2B is supported (user-tested on its
+  `Qwen/Qwen3.5-2B` base with `--int4 --gpu`); AnyJev L0, Kev and
+  Open-Jev-9B/27B are planned (coded): parity-tested on pico fixtures only.
 
 Both take the same command line: a model directory followed by the flags
 listed on this page (`ParseArgs` in `neural/neuralchatengine.pas` parses them
-for both). ChatTerminal adds `-p`; ChatServer adds `--host` and `--port`.
+for both). ChatTerminal adds `-p`; ChatServer adds `--host`, `--port` and the
+`--decision-*` flags.
 Each program's page documents only what is specific to it.
+
+`DecisionClient` (FCL only, no neural-api units) calls ChatServer's
+`/v1/systemone` from the command line, and `decision_examples/` holds five
+request files for it (see *Calling it* in [ChatServer.md](ChatServer.md)).
+To check that a decision model reads the state, send the urgent and the calm
+ticket (see *Sanity check: does the model read the state?* in [ChatServer.md](ChatServer.md)).
 
 Both programs drive the generic model importer dispatch
 (`BuildFromPretrained` in `neural/neuralpretrained.pas`). It supports: qwen2, qwen2.5, qwen3,
@@ -34,12 +46,13 @@ lazbuild neural-api/examples/ChatTerminal/ChatTerminal.lpi
 lazbuild neural-api/examples/ChatTerminal/ChatServer.lpi
 git clone https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct q2
 neural-api/bin/x86_64-linux/bin/ChatTerminal q2/ --gpu
-neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 8080
+neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 5000
 ```
 
 ### Tested models
 
-These models have been run/verified through ChatTerminal:
+These models have been run/verified through ChatTerminal (the Open-Jev
+row: through ChatServer's `POST /v1/systemone`):
 
 | Model | model_type |
 |---|---|
@@ -57,6 +70,7 @@ These models have been run/verified through ChatTerminal:
 | allenai/OLMoE-1B-7B-0125-Instruct | olmoe |
 | state-spaces/mamba-130m-hf | mamba |
 | openai-community/gpt2 | gpt2 |
+| ZefanCai/Open-Jev-2B on Qwen/Qwen3.5-2B (`--decision-adapter`, `--int4 --gpu`) | qwen3_5 |
 
 ## From your own code
 
@@ -148,7 +162,7 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--system "msg"` | initial system prompt | none |
 | `--int8` | int8 weight-only quantized inference (`pQuantizeInt8`) — less RAM **and** faster than fp32 on both CPU (fused AVX2 int8 kernels) and GPU: the quantized codes stay resident on the device (see below) | **on** |
 | `--fp32` | full-precision fp32 weights — more RAM, slower. Also switches the KV-cache default to fp32 | off |
-| `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations). Output quality below `--int8` | off |
+| `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations), and a layer whose block scales are all exact in half (zero or a normal half; on Qwen3.5-4B 169 of 169 int4 layers, on Qwen3.5-0.8B 126 of 127) holds them as half there, 18 instead of 20 bytes per 32 weights, with the same results (the `_hs` kernels; the startup notice counts those layers; `NEURAL_INT4_HALF_SCALES=0` keeps FP32 scales). Output quality below `--int8` | off |
 | `--kv-int8` | int8-quantized KV cache (per-row scale = max\|row\|/127): ~1/4 the KV RAM at long context, identical on CPU and GPU. Slightly lossy logits (drift on the order of e-2, greedy argmax stable); the FP32 K/V buffers are never allocated | **on** whenever the weights are int8 |
 | `--kv-fp32` | keep the bit-exact FP32 KV cache while the weights stay int8 | off |
 | `--low-memory` | drop each conv/linear layer's concatenated weight cache (`FConcatedWeights`) and compute per-neuron straight from the weights — less RAM, somewhat slower forward (`pLowMemory`). **Overridden by `--gpu`** (see below) | **on** |
@@ -165,8 +179,8 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--no-cache-reuse` | re-prefill the whole prompt every turn instead of reusing the shared KV-cache prefix (A/B + debugging) | reuse on |
 | `--cache-checkpoints N` | hybrid/recurrent nets only (`qwen3_5`, `qwen3_8`, mamba, ...): keep up to N **cache checkpoints** of the recurrent state (see *cache checkpoints* below), captured at the end of the system prompt, of the messages before the last two (`Msgs[0..High-2]`), of the first half of the messages (`Msgs[0..High div 2]`), of the last user message, of the prompt and of the reply; a full store frees the checkpoint unused for the most turns; a prompt resumes from the deepest checkpoint whose tokens it starts with and prefills only the tail. 0 turns the route off (full re-prefill every turn); 1 and values above 2048 stop the program with an error before loading. Inert with a notice on pure-attention nets, whose KV cache is truncated to the prefix instead | 16 with `--gpu`, 8 on the CPU |
 | `--kv-slots N` | keep up to N other conversations whole in **conversation slots** (see *conversation slots* below): when a prompt leaves the cached conversation, the engine saves that conversation to a slot; a later prompt that starts with a saved conversation resumes from it and prefills only the tail. A full set frees the slot unused for the most turns. Each slot costs one KV cache at its conversation's length (host RAM); on hybrid/recurrent nets also one recurrent state (host RAM) and one recurrent state at the last user message (OpenCL memory under `--gpu`), plus one more such copy held by the engine. Works on pure-attention, hybrid and recurrent nets; ignored with a notice under `--no-cache-reuse` and on an architecture without cache reuse. N is 0 to 64, else the program stops with an error before loading | 0 (off); ChatServer: 4 |
-| `--prefill-window N` | prefill the prompt N tokens per forward on a width-N twin of the net (`TChatEngine.WindowNN`); the state crosses to the width-1 net with a session snapshot before the tail and the decode loop. The tail that does not fill a window is fed one token at a time — nothing is padded. The twin borrows the loaded net's weights (`BuildFromPretrained` with `pWeightOwner`: the int8/int4 tables in RAM and the resident codes on the device are shared, the checkpoint is read once, and the twin allocates no weight storage — it costs its activations). Model families outside the Llama builder (`PretrainedModelTypeCanBorrowWeights`: llama, mistral, qwen*, gemma*, phi3, olmo*, mixtral, glm4, granite*, minicpm, bitnet) fall back to a full second build — checkpoint read twice, weights held twice — and the startup notice says so. N must be 0 or at least 2, and below the context length (`--ctx`), otherwise the program stops with an error before loading | 0 (one token per forward) |
-| `--prefill-tail-window T` | width of a second, width-T twin (`TChatEngine.TailNN`) that feeds what the width-N windows leave over T tokens per forward, so at most T-1 tokens go one at a time: the prompt runs down a ladder of widths N, then T, then 1. On a 7880-token prompt with N=256 the 199-token leftover cost 199 single steps, about a fifth of the time-to-first-token; with T=16 it costs 12 tail windows and 7 single steps. The tail twin borrows the weights like the width-N twin (it costs its activations) and is not built on the full-second-build fallback. T must be below N and needs `--prefill-window` (otherwise the program stops with an error before loading); 0 picks 16 when that is below N, else a notice and no tail twin; 1 builds none | 0 (auto) |
+| `--prefill-window N` | prefill the prompt N tokens per forward on a width-N twin of the net (`TChatEngine.WindowNN`); the state crosses to the width-1 net with a session snapshot before the tail and the decode loop. The tail that does not fill a window is fed one token at a time — nothing is padded. The twin borrows the loaded net's weights (`BuildFromPretrained` with `pWeightOwner`: the int8/int4 tables in RAM and the resident codes on the device are shared, the checkpoint is read once, and the twin allocates no weight storage). The twin holds its own activations and a second KV cache sized for the whole context (`--ctx`), and `TChatEngine.SwitchTo` keeps one copy of the live state, also sized for the whole context, for the crossing between the nets; the startup notice "the twins hold ... MB of activations and caches in host memory" gives the twins' host bytes (618.7 MB on Qwen3.5-0.8B, `--int4 --gpu`, default context). Model families without a weight-sharing twin (`PretrainedModelTypeCanBuildWeightTwin` accepts the Llama builder's llama, mistral, qwen*, gemma*, phi3, olmo*, mixtral, glm4, granite*, minicpm, bitnet, and gemma4) fall back to a full second build — checkpoint read twice, weights held twice — and the startup notice says so. N must be 0 or at least 2, and below the context length (`--ctx`), otherwise the program stops with an error before loading. The default 16 is not below the default tail width, so it builds no tail twin: whole windows of 16, then fewer than 16 tokens one at a time. When the flag is not typed, `TChatEngine.LoadModel` turns the default off without an error or a notice where a typed value would fail or cost a second copy of the weights: a `--ctx` of 16 or less, and a model family without a weight-sharing twin. `--prefill-window 0` keeps one token per forward | 16 (0 = one token per forward) |
+| `--prefill-tail-window T` | width of a second, width-T twin (`TChatEngine.TailNN`) that feeds what the width-N windows leave over T tokens per forward, so at most T-1 tokens go one at a time: the prompt runs down a ladder of widths N, then T, then 1. On a 7880-token prompt with N=256 the 199-token leftover cost 199 single steps, about a fifth of the time-to-first-token; with T=16 it costs 12 tail windows and 7 single steps. The tail twin borrows the weights like the width-N twin (it holds its own activations and a KV cache for the whole context) and is not built on the full-second-build fallback. T must be below N, the typed or the default window (otherwise the program stops with an error before loading); with no `--prefill-window` typed, T from 2 to 15 runs under the default window of 16. 0 picks 16 when that is below N, else no tail twin (a notice says so when `--prefill-window` was typed); 1 builds none | 0 (auto) |
 | `--serial` | classic in-order serial layer loop, fully single-threaded, instead of the layer-graph parallel forward that also threads large conv/linear layers internally (see below) | parallel on |
 | `--max-threads N` | cap the parallel forward at N worker threads (the pool becomes `Min(N, cpu threads)`, and per-layer chunk counts follow it); ignored with `--serial` | all CPU threads |
 | `--selftest` | run the program's own offline unit checks and exit (see the program's page) | — |
@@ -277,8 +291,9 @@ flag > `generation_config.json` > fallback resolution above (the startup
 banner prints what was resolved), and `--greedy` forces plain argmax.
 Generation stops on the tokenizer's EOS id, on the chat
 format's end-of-turn marker (`<|im_end|>`, `<|eot_id|>`, `<end_of_turn>`,
-`<|end|>`, `</s>` — matched as a token-id stop sequence in the generated
-region and trimmed from the reply), or at `--max-new-tokens`.
+`<|end|>`, `</s>`, `<｜end▁of▁sentence｜>` — matched as a token-id stop
+sequence in the generated region and trimmed from the reply), or at
+`--max-new-tokens`.
 
 **KV-cache reuse across turns.** Each turn (a REPL turn, or an HTTP request
 that re-sends the conversation) re-renders the whole history, but

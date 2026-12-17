@@ -78,7 +78,6 @@ var
   CodecCfg: TEnCodecConfig;
   Logits: TNNetVolume;
   Wave: TNNetVolume;
-  Waveform: TNeuralFloatDynArr;
   SemIds, CoarseIds: array of integer;
   Codes: TNNetIntArr2D;       // [n_codes_total][frames] for the EnCodec decode
   FineInput: TNNetIntArr2D;   // [frame][n_codes_total] for the fine model
@@ -163,12 +162,10 @@ begin
         ' quantizers, fewer than Bark n_codes_total=', NCodes);
       Halt(1);
     end;
-    Codec.DecodeCodesToAudio(Codes, Waveform, NCodes);
-    Wave.ReSize(Length(Waveform), 1, 1);
-    for i := 0 to Length(Waveform) - 1 do Wave.FData[i] := Waveform[i];
+    Codec.DecodeCodesToAudio(Codes, Wave, NCodes);
     SaveVolumeToWav16(Wave, OutWavName, CodecCfg.SamplingRate);
-    WriteLn('Wrote ', OutWavName, ' (', Length(Waveform), ' samples, ',
-      (Length(Waveform) / CodecCfg.SamplingRate):0:3, ' s at ',
+    WriteLn('Wrote ', OutWavName, ' (', Wave.Size, ' samples, ',
+      (Wave.Size / CodecCfg.SamplingRate):0:3, ' s at ',
       CodecCfg.SamplingRate, ' Hz).');
     WriteLn;
     WriteLn('Done (pico smoke): full SEMANTIC -> COARSE -> FINE -> EnCodec ',

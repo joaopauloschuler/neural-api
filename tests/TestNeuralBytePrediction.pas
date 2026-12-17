@@ -138,7 +138,7 @@ var
   Classifier: TClassifier;
   State: array[0..3] of byte;
   StateCount, Attempts, ImprovedCnt: integer;
-  OldSeed: longint;
+  OldSeed: cardinal;
 begin
   OldSeed := RandSeed;
   RandSeed := 20260826;

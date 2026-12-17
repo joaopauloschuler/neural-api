@@ -16,10 +16,13 @@ prompt text
   -> SaveVolumeToWav16 -> a .wav clip
 ```
 
-**No new layer types** are added — this is pure example wiring composing three
-fully-landed importers (`BuildT5FromSafeTensors`,
-`BuildMusicGenFromSafeTensors`, `BuildEnCodecFromSafeTensors`) plus the
-`TNeuralHFTokenizer` and the native `neuralhfhub` Hub downloader.
+**No new layer types** are added. The chain composes three fully-landed
+importers (`BuildT5FromSafeTensors`, `BuildMusicGenFromSafeTensors`,
+`BuildEnCodecFromSafeTensors`) plus the `TNeuralHFTokenizer`; it lives in
+`TMusicGenSession` (`neural/neuralmusicgensession.pas`), which this example
+calls stage by stage. The example downloads the files listed by
+`MusicGenSessionFiles` with the native `neuralhfhub` Hub downloader
+(`THubFetcher.FetchFiles`).
 
 ## Running
 
@@ -45,7 +48,7 @@ from its own snapshot, with **no split/convert step**:
 | repo | role | note |
 |------|------|------|
 | `facebook/musicgen-small` | LM decoder | the importer reads only the `decoder.*` / `enc_to_dec_proj.*` keys and ignores the bundled text/audio encoders |
-| `t5-base` | text encoder + SentencePiece tokenizer | MusicGen's frozen text encoder *is* t5-base |
+| `google-t5/t5-base` | text encoder + SentencePiece tokenizer | MusicGen's frozen text encoder *is* t5-base (the canonical id of the former `t5-base`) |
 | `facebook/encodec_32khz` | 32 kHz audio codec | `normalize=false`, imports cleanly |
 
 ```

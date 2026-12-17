@@ -49,9 +49,8 @@ cache length) before every cached forward. The draft stays on the simple
 full-recompute path: it is attention-free (TokenShift), so it has no KV cache
 to exploit, and its forwards are cheap by design.
 The cached plumbing (per-head SDPA collection, BeginIncrementalDecode,
-ResetCache, TruncateCache) is handled by the reusable TNNetStreamingDecoder
-session from neuraldecode; only the sinusoidal PositionOffset stays
-hand-rolled here, because the session manages rotary (RoPE) layers only.
+ResetCache, TruncateCache) and the sinusoidal PositionOffset are handled by
+the reusable TNNetStreamingDecoder session from neuraldecode.
 
 THE TOY (forked from examples/InductionHeads + TokenShiftBaseline). A small
 vocabulary V; a sequence is a random length-L string and the next-token target
@@ -611,13 +610,10 @@ type
   TStepTarget = record
     Net: TNNet;                                          // width-cStepWidth twin
     Session: TNNetStreamingDecoder;                      // KV-cache session
-    SinPos: TNNetSinusoidalPositionalEmbedding;          // absolute positions
     StepIn: TNNetVolume;                                 // (cStepWidth,1,1) ids
   end;
 
 procedure CreateStepTarget(out Step: TStepTarget; Target: TNNet);
-var
-  i: integer;
 begin
   Step.Net := BuildTargetWithLen(cStepWidth);
   // Same architecture, so layer-by-layer weight copy is exact (all parameter
@@ -625,14 +621,9 @@ begin
   Step.Net.CopyWeights(Target);
   // TNNetStreamingDecoder collects every per-head SDPA and switches it into
   // the KV-cache path; the budget covers the worst transient cache load:
-  // (cSeqLen-1) committed + a full window. The sinusoidal positional layer is
-  // NOT a rotary layer, so the session does not manage its PositionOffset —
-  // we keep that one pointer ourselves (set before every cached forward).
+  // (cSeqLen-1) committed + a full window. It also shifts the sinusoidal
+  // positional layer to each window's absolute start.
   Step.Session := TNNetStreamingDecoder.Create(Step.Net, cSeqLen + cStepWidth);
-  Step.SinPos := nil;
-  for i := 0 to Step.Net.Layers.Count - 1 do
-    if Step.Net.Layers[i] is TNNetSinusoidalPositionalEmbedding then
-      Step.SinPos := TNNetSinusoidalPositionalEmbedding(Step.Net.Layers[i]);
   Step.StepIn := TNNetVolume.Create(cStepWidth, 1, 1);
 end;
 
@@ -646,10 +637,9 @@ end;
 // One cached window forward: tokens S[StartPos .. StartPos+NReal-1] fill the
 // window (zero padding after; pads come AFTER every real token, so the cached
 // causal path never lets a real query see a pad — pad K/V is dropped by the
-// caller's next TruncateTo). The sinusoidal layer is shifted so the
+// caller's next TruncateTo). StepForward shifts the sinusoidal layer so the
 // window is encoded at its ABSOLUTE positions (positional contract of the
-// cached path); StepForward would do the same for rotary layers, but the
-// sinusoidal layer is not collected by the session, so it is set here.
+// cached path).
 // Output row r is the softmax at absolute position StartPos+r.
 procedure CachedWindowForward(var Step: TStepTarget; const S: TSeq;
   StartPos, NReal: integer);
@@ -658,7 +648,6 @@ var
 begin
   Step.StepIn.Fill(0);
   for t := 0 to NReal - 1 do Step.StepIn.FData[t] := S[StartPos + t];
-  Step.SinPos.PositionOffset := StartPos;
   Step.Session.StepForward(Step.StepIn, StartPos);
   Inc(gTgtForwards);  // one SHORT cached target forward
 end;

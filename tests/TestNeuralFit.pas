@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Math, fpcunit, testregistry, neuralnetwork, neuralvolume,
-  neuralfit, neuralscheduler;
+  neuralfit, neuralscheduler, neuralthread, neuraldatasets;
 
 type
   // A scheduler whose NextLR always returns the same fixed value, regardless
@@ -64,6 +64,61 @@ type
     procedure AfterStep(Sender: TObject);
   end;
 
+  // OutputErrorFn probe: multiplies the default training error by Factor.
+  TOutputErrorScaler = class
+  public
+    Factor: TNeuralFloat;
+    CallCount: integer;
+    procedure ScaleError(pInput, pExpectedOutput, pFoundOutput,
+      pOutputError: TNNetVolume; ThreadId: integer);
+  end;
+
+  // Requests an early stop once the fit has run StopStep optimizer steps.
+  TStopAtStepCallback = class(TNeuralFitCallback)
+  public
+    StopStep: integer;
+    procedure OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer); override;
+  end;
+
+  // Records the checkpoint written by epoch 1, makes later validations miss so
+  // no new record is saved, and requests a stop inside epoch 3.
+  TQuitAfterBestCallback = class(TNeuralFitCallback)
+  public
+    FileName, BestFile: string;
+    BestWeights: TNNetVolume;
+    procedure OnEpochEnd(Sender: TNeuralFitBase; Epoch: integer); override;
+    procedure OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer); override;
+  end;
+
+  // Reach the protected thread count, hit counters and training loader.
+  TNeuralFitWithAccess = class(TNeuralFit);
+  TImageLoadingFitWithAccess = class(TNeuralImageLoadingFit);
+  TImageFitWithAccess = class(TNeuralImageFit);
+
+  EWorkerFailure = class(Exception);
+
+  // Pairs of one value, the picture index, for the worker tests: the worker of
+  // thread FailingThread raises (in training or in the held-out pass).
+  TWorkerDataSource = class
+  public
+    FailingThread: integer;
+    IsFailingInHeldOut: boolean;
+    HeldOutCalls: array of LongInt;
+    procedure GetTrainingPair(Idx, ThreadId: integer; vInput, vOutput: TNNetVolume);
+    procedure GetHeldOutPair(Idx, ThreadId: integer; vInput, vOutput: TNNetVolume);
+  end;
+
+  // Runs FitLoading so the test thread can bound its wait; keeps the error.
+  TFitLoadingRunner = class(TThread)
+  public
+    Fit: TNeuralFit;
+    Net: TNNet;
+    Source: TWorkerDataSource;
+    ErrorClass: TClass;
+    ErrorMessage: string;
+    procedure Execute; override;
+  end;
+
   TTestNeuralFit = class(TTestCase)
   private
     function RunAccumFit(MicroBatch, AccumSteps, Epochs: integer;
@@ -78,6 +133,7 @@ type
     procedure TestFitBaseDefaultProperties;
     procedure TestFitBaseLearningRateProperties;
     procedure TestFitBaseClipProperties;
+    procedure TestClipDeltaKeepsClipValue;
     
     // TNeuralImageFit tests
     procedure TestImageFitCreation;
@@ -106,6 +162,8 @@ type
     procedure TestSchedulerDefaultsNil;
     procedure TestConstantSchedulerMatchesFixedLR;
     procedure TestMultiThreadedFitReducesLoss;
+    procedure TestPlateauKeepsLRWhileValidationImproves;
+    procedure TestPlateauKeepsLRWithoutValidation;
 
     // AdamW optimizer (decoupled weight decay) tests
     procedure TestAdamWOptimizerCreation;
@@ -123,6 +181,8 @@ type
     procedure TestAccumulationStepsDefaultsToOne;
     procedure TestAccumulationStepsClampsBelowOne;
     procedure TestAccumulationEqualsBigBatch;
+    procedure TestImageFitAccumulationEqualsBigBatch;
+    procedure TestChannelShiftRateBoundsMultiplier;
 
     // EMA shadow-weights tests
     procedure TestEMADefaultsOff;
@@ -144,9 +204,27 @@ type
     procedure TestMixedSoftTargetSameTag;
     procedure TestMixupImageFitConverges;
     procedure TestCutMixImageFitConverges;
+
+    // Custom output-error hook (OutputErrorFn)
+    procedure TestOutputErrorFnDrivesTheStep;
+    procedure TestStopKeepsBestCheckpoint;
+
+    // Fit faults L1 and L2 (tasklist.md)
+    procedure TestClassifyImageIgnoresThePreviousAnswer;
+    procedure TestLoadingFitDrawsOnlyItsOwnRange;
+    procedure TestFailingWorkerEndsTheFit;
+    procedure TestHeldOutPassCountsEveryPicture;
+    procedure TestImageFitHeldOutPassCountsEveryPicture;
   end;
 
 implementation
+
+procedure TOutputErrorScaler.ScaleError(pInput, pExpectedOutput, pFoundOutput,
+  pOutputError: TNNetVolume; ThreadId: integer);
+begin
+  pOutputError.Mul(Factor);
+  Inc(CallCount);
+end;
 
 constructor TNaNGuardProbe.Create;
 begin
@@ -265,6 +343,24 @@ begin
 
     Fit.L2Decay := 0.0001;
     AssertEquals('L2Decay should be 0.0001', 0.0001, Fit.L2Decay, 0.00001);
+  finally
+    Fit.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestClipDeltaKeepsClipValue;
+var
+  Fit: TNeuralFit;
+begin
+  Fit := TNeuralFit.Create;
+  try
+    Fit.ClipValue := 0.5;
+    Fit.ClipDelta := 1.0;
+    AssertEquals('ClipDelta must not reset ClipValue', 0.5, Fit.ClipValue, 0.0001);
+    AssertEquals('ClipDelta must zero ClipNorm', 0.0, Fit.ClipNorm, 0.0);
+    Fit.ClipNorm := 1.0;
+    AssertEquals('ClipNorm must not reset ClipValue', 0.5, Fit.ClipValue, 0.0001);
+    AssertEquals('ClipNorm must zero ClipDelta', 0.0, Fit.ClipDelta, 0.0);
   finally
     Fit.Free;
   end;
@@ -597,6 +693,74 @@ begin
     Fit.Free;
     Pairs.Free;
   end;
+end;
+
+// Trains a linear regression for 6 epochs under TReduceLROnPlateau (patience 2,
+// cooldown 0) and returns the final learning rate. Validation uses the training set.
+function RunPlateauFit(UseValidation: boolean): TNeuralFloat;
+var
+  Net: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+  Pair: TNNetVolumePair;
+  Sched: TReduceLROnPlateau;
+  ValidationPairs: TNNetVolumePairList;
+  I: integer;
+  X0, X1: TNeuralFloat;
+begin
+  RandSeed := 7;
+  Pairs := TNNetVolumePairList.Create();
+  for I := 0 to 255 do
+  begin
+    X0 := Random;
+    X1 := Random;
+    Pair := TNNetVolumePair.Create();
+    Pair.A.ReSize(2, 1, 1);
+    Pair.B.ReSize(1, 1, 1);
+    Pair.A.Raw[0] := X0;
+    Pair.A.Raw[1] := X1;
+    Pair.B.Raw[0] := 0.5 * X0 - 0.3 * X1 + 0.1;
+    Pairs.Add(Pair);
+  end;
+  if UseValidation then ValidationPairs := Pairs else ValidationPairs := nil;
+  Net := TNNet.Create();
+  Sched := TReduceLROnPlateau.Create(0.001, pmMin, 0.5, 2, 1e-4, ptRel, 0, 0);
+  Fit := TNeuralFit.Create;
+  try
+    Net.AddLayer([
+      TNNetInput.Create(2),
+      TNNetFullConnectReLU.Create(16),
+      TNNetFullConnectLinear.Create(1)
+    ]);
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.InitialLearningRate := 0.001;
+    Fit.LearningRateDecay := 0;
+    Fit.StaircaseEpochs := 1;
+    Fit.LoadBestAtEnd := False;
+    Fit.EnableMonopolarHitComparison();
+    Fit.Scheduler := Sched;
+    Fit.Fit(Net, Pairs, ValidationPairs, nil, 16, 6);
+    Result := Fit.CurrentLearningRate;
+  finally
+    Fit.Free;
+    Sched.Free;
+    Net.Free;
+    Pairs.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestPlateauKeepsLRWhileValidationImproves;
+begin
+  AssertEquals('Plateau scheduler must keep the LR while validation improves',
+    0.001, RunPlateauFit(True), 1e-7);
+end;
+
+procedure TTestNeuralFit.TestPlateauKeepsLRWithoutValidation;
+begin
+  AssertEquals('Plateau scheduler must keep the LR when no metric is reported',
+    0.001, RunPlateauFit(False), 1e-7);
 end;
 
 // Exercises the cross-thread delta reduction in RunNNThread: workers publish
@@ -1944,6 +2108,652 @@ begin
   Acc := RunImageFitConverges(bamCutMix);
   AssertTrue('CutMix image-fit must reach high accuracy (' + FloatToStr(Acc) + ')',
     Acc >= 0.9);
+end;
+
+// Trains the BuildFitPairs net for one epoch (one batch of 4) with an optional
+// OutputErrorFn hook and returns the trained last-layer weights.
+function RunOutputErrorFit(LearningRate: TNeuralFloat;
+  Scaler: TOutputErrorScaler; out InitialW: TNNetVolume): TNNetVolume;
+var
+  Net: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+begin
+  RandSeed := 424242;
+  Net := TNNet.Create();
+  Net.AddLayer([
+    TNNetInput.Create(2),
+    TNNetFullConnectLinear.Create(3),
+    TNNetFullConnectLinear.Create(1)
+  ]);
+  InitialW := TNNetVolume.Create();
+  InitialW.Copy(Net.GetLastLayer.Neurons[0].Weights);
+  Pairs := BuildFitPairs();
+  RandSeed := 100;
+  Fit := TNeuralFit.Create;
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.InitialLearningRate := LearningRate;
+    Fit.LearningRateDecay := 0;
+    Fit.StaircaseEpochs := 1;
+    Fit.Inertia := 0.0;
+    Fit.L2Decay := 0;
+    Fit.ClipNorm := 0;
+    Fit.ClipDelta := 0;
+    Fit.MinBackpropagationError := 0;
+    Fit.MinBackpropagationErrorProportion := 0;
+    Fit.LoadBestAtEnd := False;
+    if Assigned(Scaler) then
+      Fit.OutputErrorFn := {$IFDEF FPC}@{$ENDIF}Scaler.ScaleError;
+    Fit.Fit(Net, Pairs, nil, nil, {BatchSize=}4, {Epochs=}1);
+    Result := TNNetVolume.Create();
+    Result.Copy(Net.GetLastLayer.Neurons[0].Weights);
+  finally
+    Fit.Free;
+    Pairs.Free;
+    Net.Free;
+  end;
+end;
+
+// Plain SGD deltas are linear in the output error and in the learning rate, so
+// a hook that doubles the error at LR must land exactly on the plain LR*2 step.
+procedure TTestNeuralFit.TestOutputErrorFnDrivesTheStep;
+var
+  Scaler: TOutputErrorScaler;
+  WHook, WRef, WInitHook, WInitRef: TNNetVolume;
+  I: integer;
+begin
+  Scaler := TOutputErrorScaler.Create;
+  WHook := nil; WRef := nil; WInitHook := nil; WInitRef := nil;
+  try
+    Scaler.Factor := 2.0;
+    Scaler.CallCount := 0;
+    WHook := RunOutputErrorFit(0.01, Scaler, WInitHook);
+    WRef := RunOutputErrorFit(0.02, nil, WInitRef);
+    // The (0,0) sample has zero error at init and is skipped by the
+    // MinBackpropagationError gate, so up to one call per other sample.
+    AssertTrue('the hook ran: ' + IntToStr(Scaler.CallCount),
+      Scaler.CallCount > 0);
+    AssertEquals('weight vector sizes', WRef.Size, WHook.Size);
+    AssertTrue('the step moved the weights',
+      WRef.GetDistanceSqr(WInitRef) > 1e-10);
+    for I := 0 to WRef.Size - 1 do
+      AssertEquals('hooked step = reference step at weight ' + IntToStr(I),
+        WRef.FData[I], WHook.FData[I], 1e-6);
+  finally
+    Scaler.Free;
+    WHook.Free;
+    WRef.Free;
+    WInitHook.Free;
+    WInitRef.Free;
+  end;
+end;
+
+procedure TStopAtStepCallback.OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer);
+begin
+  if GlobalStep >= StopStep then Sender.ShouldQuit := True;
+end;
+
+var
+  GQuitTestHits: boolean;
+
+function QuitTestHit(A, B: TNNetVolume; ThreadId: integer): boolean;
+begin
+  Result := GQuitTestHits;
+end;
+
+function ReadTextFile(const FileName: string): string;
+var
+  Lines: TStringList;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.LoadFromFile(FileName);
+    Result := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure TQuitAfterBestCallback.OnEpochEnd(Sender: TNeuralFitBase; Epoch: integer);
+begin
+  if Epoch <> 1 then Exit;
+  GQuitTestHits := False;
+  BestFile := ReadTextFile(FileName);
+  BestWeights.Copy(Sender.AvgNN.GetLastLayer.Neurons[0].Weights);
+end;
+
+procedure TQuitAfterBestCallback.OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer);
+begin
+  if Sender.CurrentEpoch = 2 then Sender.ShouldQuit := True;
+end;
+
+// Epoch 1 sets the validation record, epoch 2 misses, epoch 3 is stopped after
+// one of its two steps: the checkpoint and the final net must stay from epoch 1.
+procedure TTestNeuralFit.TestStopKeepsBestCheckpoint;
+var
+  Net: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+  Quitter: TQuitAfterBestCallback;
+  Base: string;
+begin
+  Base := GetTempDir(False) + 'testneuralfit-stop-best';
+  Pairs := BuildFitPairs();
+  RandSeed := 100;
+  Net := TNNet.Create();
+  Net.AddLayer([TNNetInput.Create(2), TNNetFullConnectReLU.Create(4),
+    TNNetFullConnectLinear.Create(1)]);
+  Fit := TNeuralFit.Create;
+  Quitter := TQuitAfterBestCallback.Create;
+  Quitter.BestWeights := TNNetVolume.Create();
+  try
+    Quitter.FileName := Base + '.nn';
+    Fit.AddCallback(Quitter);
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.FileNameBase := Base;
+    Fit.InitialLearningRate := 0.1;
+    Fit.LearningRateDecay := 0;
+    Fit.TargetAccuracy := 2;
+    Fit.LoadBestAtEnd := True;
+    Fit.InferHitFn := @QuitTestHit;
+    GQuitTestHits := True;
+    Fit.Fit(Net, Pairs, Pairs, nil, 2, 10);
+    AssertEquals('Fit must stop in epoch 3', 3, Fit.CurrentEpoch);
+    AssertTrue('A stop must not overwrite the best checkpoint',
+      ReadTextFile(Quitter.FileName) = Quitter.BestFile);
+    AssertTrue('LoadBestAtEnd must load the epoch 1 weights',
+      Net.GetLastLayer.Neurons[0].Weights.GetDistanceSqr(Quitter.BestWeights) < 1e-8);
+  finally
+    Fit.Free;
+    Quitter.BestWeights.Free;
+    Quitter.Free;
+    Net.Free;
+    Pairs.Free;
+    DeleteFile(Base + '.nn');
+    DeleteFile(Base + '.csv');
+  end;
+end;
+
+// One epoch of an 8x8x3 two-class net on 32 fixed Gaussian images, augmentation
+// off, one thread, stopped after StopStep steps; the caller frees the result.
+function RunImageAccumFit(BatchSize, AccumSteps, StopStep: integer): TNNet;
+var
+  Training: TNNetVolumeList;
+  V: TNNetVolume;
+  Fit: TNeuralImageFit;
+  Stopper: TStopAtStepCallback;
+  I: integer;
+begin
+  RandSeed := 77;
+  Training := TNNetVolumeList.Create();
+  for I := 0 to 31 do
+  begin
+    V := TNNetVolume.Create(8, 8, 3);
+    V.RandomizeGaussian();
+    V.Tag := I mod 2;
+    if V.Tag = 1 then V.Add(0.5);
+    Training.Add(V);
+  end;
+  RandSeed := 4242;
+  Result := TNNet.Create();
+  Result.AddLayer([TNNetInput.Create(8, 8, 3), TNNetFullConnectReLU.Create(8),
+    TNNetFullConnectLinear.Create(2), TNNetSoftMax.Create()]);
+  Fit := TNeuralImageFit.Create;
+  Stopper := TStopAtStepCallback.Create;
+  try
+    Stopper.StopStep := StopStep;
+    Fit.AddCallback(Stopper);
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.HasFlipX := False;
+    Fit.HasMakeGray := False;
+    Fit.HasResizing := False;
+    Fit.MaxCropSize := 0;
+    Fit.InitialLearningRate := 0.05;
+    Fit.LearningRateDecay := 0;
+    Fit.Inertia := 0.0;               // pure SGD, as in RunAccumFit
+    Fit.L2Decay := 0;
+    Fit.ClipNorm := 0;
+    Fit.ClipDelta := 0;
+    Fit.MinBackpropagationError := 0;
+    Fit.MinBackpropagationErrorProportion := 0;
+    Fit.LoadBestAtEnd := False;
+    Fit.AvgWeightEpochCount := 1;     // final weights = live weights
+    Fit.AccumulationSteps := AccumSteps;
+    RandSeed := 9;
+    Fit.Fit(Result, Training, nil, nil, 2, BatchSize, 1);
+  finally
+    Fit.Free;
+    Stopper.Free;
+    Training.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestImageFitAccumulationEqualsBigBatch;
+var
+  NetAccum, NetBig: TNNet;
+  L, N, W: integer;
+begin
+  // Both runs take 4 optimizer steps over the same 32 random draws: 4 x 2
+  // micro-batches of 2 per step vs the full epoch of 4 batches of 8.
+  NetAccum := RunImageAccumFit(2, 4, 4);
+  NetBig := RunImageAccumFit(8, 1, 4);
+  try
+    for L := 0 to NetBig.GetLastLayerIdx() do
+      for N := 0 to NetBig.Layers[L].Neurons.Count - 1 do
+        for W := 0 to NetBig.Layers[L].Neurons[N].Weights.Size - 1 do
+          AssertEquals('Accumulated image-fit weights must match big-batch weights',
+            NetBig.Layers[L].Neurons[N].Weights.FData[W],
+            NetAccum.Layers[L].Neurons[N].Weights.FData[W], 1e-5);
+  finally
+    NetAccum.Free;
+    NetBig.Free;
+  end;
+end;
+
+// FitLoading on the deterministic TAccumDataSource pool with the given
+// ChannelShiftRate; returns the last-layer weights (owned by the caller).
+function RunChannelShiftFit(ChannelShiftRate: TNeuralFloat): TNNetVolume;
+var
+  Net: TNNet;
+  Fit: TNeuralFit;
+  Source: TAccumDataSource;
+begin
+  RandSeed := 424242;
+  Net := TNNet.Create();
+  Net.AddLayer([
+    TNNetInput.Create(3),
+    TNNetFullConnectLinear.Create(4),
+    TNNetFullConnectLinear.Create(2)
+  ]);
+  Source := TAccumDataSource.Create(4, 4, 3, 2);
+  Fit := TNeuralFit.Create;
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.InitialLearningRate := 0.01;
+    Fit.LearningRateDecay := 0;
+    Fit.LoadBestAtEnd := False;
+    Fit.ChannelShiftRate := ChannelShiftRate;
+    Source.FFit := Fit;
+    RandSeed := 9;
+    Fit.FitLoading(Net, 4, 0, 0, 4, 32,
+      {$IFDEF FPC}@{$ENDIF}Source.GetPair, nil, nil);
+    Result := TNNetVolume.Create();
+    Result.Copy(Net.GetLastLayer.Neurons[0].Weights);
+  finally
+    Fit.Free;
+    Source.Free;
+    Net.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestChannelShiftRateBoundsMultiplier;
+var
+  WOff, WTiny, WLarge: TNNetVolume;
+  I: integer;
+begin
+  WOff := RunChannelShiftFit(0);
+  WTiny := RunChannelShiftFit(1e-6);
+  WLarge := RunChannelShiftFit(0.9);
+  try
+    // A multiplier in [1-rate, 1+rate] with rate 1e-6 leaves the inputs, and so
+    // the trained weights, all but unchanged.
+    for I := 0 to WOff.Size - 1 do
+      AssertEquals('ChannelShiftRate=1e-6 must train like ChannelShiftRate=0',
+        WOff.FData[I], WTiny.FData[I], 1e-6);
+    AssertTrue('ChannelShiftRate=0.9 must change the trained weights',
+      WLarge.GetDistanceSqr(WTiny) > 1e-8);
+  finally
+    WOff.Free;
+    WTiny.Free;
+    WLarge.Free;
+  end;
+end;
+
+// Two different pictures one after the other: the second answer must not carry
+// the first one's output, so it equals a fresh copy of the network's answer.
+procedure TTestNeuralFit.TestClassifyImageIgnoresThePreviousAnswer;
+var
+  Net, FreshNet: TNNet;
+  Fit: TNeuralImageFit;
+  PictureA, PictureB, AnswerAfterA, FreshAnswer: TNNetVolume;
+  I: integer;
+begin
+  RandSeed := 31;
+  Net := TNNet.Create();
+  Net.AddLayer([TNNetInput.Create(16, 16, 3), TNNetFullConnectLinear.Create(4),
+    TNNetSoftMax.Create()]);
+  FreshNet := Net.Clone();
+  PictureA := TNNetVolume.Create(16, 16, 3);
+  PictureB := TNNetVolume.Create(16, 16, 3);
+  AnswerAfterA := TNNetVolume.Create();
+  FreshAnswer := TNNetVolume.Create();
+  Fit := TNeuralImageFit.Create;   // averages picture, flip and centre crop
+  try
+    PictureA.RandomizeGaussian();
+    PictureB.RandomizeGaussian();
+    Fit.ClassifyImage(Net, PictureA, AnswerAfterA);
+    Fit.ClassifyImage(Net, PictureB, AnswerAfterA);
+    Fit.ClassifyImage(FreshNet, PictureB, FreshAnswer);
+    AssertEquals('Answer size', FreshAnswer.Size, AnswerAfterA.Size);
+    for I := 0 to FreshAnswer.Size - 1 do
+      AssertEquals('The answer for B must not depend on the picture before it',
+        FreshAnswer.FData[I], AnswerAfterA.FData[I], 1e-6);
+    AssertEquals('The averaged probabilities sum to 1', 1, AnswerAfterA.GetSum(), 1e-5);
+  finally
+    Fit.Free;
+    FreshAnswer.Free;
+    AnswerAfterA.Free;
+    PictureB.Free;
+    PictureA.Free;
+    FreshNet.Free;
+    Net.Free;
+  end;
+end;
+
+// GetTrainingProc of each thread over lists of PictureCount pictures whose
+// class is their index: every draw lies in the thread's own range, and the
+// range's last picture is drawn too (ranges of 1 to 4 pictures).
+procedure TTestNeuralFit.TestLoadingFitDrawsOnlyItsOwnRange;
+const
+  CaseCount = 4;
+  PictureCounts: array[0..CaseCount - 1] of integer = (12, 7, 4, 5);
+  ThreadCounts: array[0..CaseCount - 1] of integer = (3, 3, 4, 4);
+  DrawsPerThread = 200;
+var
+  Folder: string;
+  Picture, PictureInput, PictureOutput: TNNetVolume;
+  FileNames: TFileNameList;
+  Fit: TImageLoadingFitWithAccess;
+  CaseIdx, PictureCount, ThreadId, DrawPos, StartPos, FinishPos, I: integer;
+  IsLastDrawn: boolean;
+begin
+  Folder := GetTempDir(False) + 'testneuralfit-ranges' + PathDelim;
+  ForceDirectories(Folder);
+  Picture := TNNetVolume.Create(2, 2, 3);
+  Picture.Fill(128);
+  PictureInput := TNNetVolume.Create();
+  PictureOutput := TNNetVolume.Create();
+  FileNames := TFileNameList.Create();
+  Fit := TImageLoadingFitWithAccess.Create();
+  try
+    for I := 0 to 11 do
+      AssertTrue('Writing a test picture',
+        SaveImageFromVolumeIntoFile(Picture, Folder + Format('%.2d.png', [I])));
+    Fit.FSizeX := 2;
+    Fit.FSizeY := 2;
+    Fit.FTrainingFileNames := FileNames;
+    RandSeed := 5;
+    for CaseIdx := 0 to CaseCount - 1 do
+    begin
+      PictureCount := PictureCounts[CaseIdx];
+      FileNames.Clear;
+      for I := 0 to PictureCount - 1 do
+        FileNames.AddInteger(Folder + Format('%.2d.png', [I]), I);
+      FileNames.ClassCount := PictureCount;
+      Fit.FThreadNum := ThreadCounts[CaseIdx];
+      Fit.FTrainingSampleProcessedCnt.ReSize(PictureCount);
+      Fit.FTrainingSampleProcessedCnt.Fill(0);
+      for ThreadId := 0 to Fit.FThreadNum - 1 do
+      begin
+        TNeuralThreadList.CalculateWorkingRange(ThreadId, Fit.FThreadNum,
+          PictureCount, StartPos, FinishPos);
+        IsLastDrawn := false;
+        for DrawPos := 1 to DrawsPerThread do
+        begin
+          Fit.GetTrainingProc(DrawPos, ThreadId, PictureInput, PictureOutput);
+          AssertTrue(Format('%d pictures, %d threads: thread %d drew picture %d' +
+            ' outside its range %d..%d', [PictureCount, Fit.FThreadNum, ThreadId,
+            PictureInput.Tag, StartPos, FinishPos]),
+            (PictureInput.Tag >= StartPos) and (PictureInput.Tag <= FinishPos));
+          if PictureInput.Tag = FinishPos then IsLastDrawn := true;
+        end;
+        AssertTrue(Format('%d pictures, %d threads: thread %d never drew picture %d',
+          [PictureCount, Fit.FThreadNum, ThreadId, FinishPos]), IsLastDrawn);
+      end;
+    end;
+  finally
+    Fit.FTrainingFileNames := nil;
+    Fit.Free;
+    FileNames.Free;
+    PictureOutput.Free;
+    PictureInput.Free;
+    Picture.Free;
+    for I := 0 to 11 do DeleteFile(Folder + Format('%.2d.png', [I]));
+    RemoveDir(Folder);
+  end;
+end;
+
+procedure TWorkerDataSource.GetTrainingPair(Idx, ThreadId: integer; vInput,
+  vOutput: TNNetVolume);
+begin
+  if (ThreadId = FailingThread) and not IsFailingInHeldOut then
+    raise EWorkerFailure.CreateFmt('training worker %d failed', [ThreadId]);
+  vInput.ReSize(1, 1, 1);
+  vOutput.ReSize(1, 1, 1);
+  vInput.Raw[0] := 0.5;
+  vOutput.Raw[0] := 0.25;
+end;
+
+procedure TWorkerDataSource.GetHeldOutPair(Idx, ThreadId: integer; vInput,
+  vOutput: TNNetVolume);
+begin
+  if (ThreadId = FailingThread) and IsFailingInHeldOut then
+    raise EWorkerFailure.CreateFmt('held-out worker %d failed', [ThreadId]);
+  if Idx < Length(HeldOutCalls) then InterLockedIncrement(HeldOutCalls[Idx]);
+  vInput.ReSize(1, 1, 1);
+  vOutput.ReSize(1, 1, 1);
+  vInput.Raw[0] := 0.5;
+  vOutput.Raw[0] := Idx;
+end;
+
+// A hit for an even picture index (the expected value is the index).
+function EvenPictureHit(A, B: TNNetVolume; ThreadId: integer): boolean;
+begin
+  Result := Round(A.Raw[0]) mod 2 = 0;
+end;
+
+procedure TFitLoadingRunner.Execute;
+begin
+  ErrorClass := nil;
+  try
+    Fit.FitLoading(Net, 16, 8, 0, 4, 2, @Source.GetTrainingPair,
+      @Source.GetHeldOutPair, nil);
+  except
+    on E: Exception do
+    begin
+      ErrorClass := E.ClassType;
+      ErrorMessage := E.Message;
+    end;
+  end;
+end;
+
+// 4 threads, thread 1 raises in training (the others wait for it in
+// ReduceThreadDeltas) or in the held-out pass: FitLoading ends with its error.
+procedure TTestNeuralFit.TestFailingWorkerEndsTheFit;
+const
+  WaitLimitMs = 10000;
+var
+  Net: TNNet;
+  Fit: TNeuralFitWithAccess;
+  Source: TWorkerDataSource;
+  Runner: TFitLoadingRunner;
+  Base, ExpectedMessage: string;
+  StartTick: QWord;
+  IsHung: boolean;
+  CaseIdx: integer;
+begin
+  Base := GetTempDir(False) + 'testneuralfit-worker-failure';
+  for CaseIdx := 0 to 1 do
+  begin
+    Net := TNNet.Create();
+    Net.AddLayer([TNNetInput.Create(1), TNNetFullConnectLinear.Create(1)]);
+    Fit := TNeuralFitWithAccess.Create;
+    Source := TWorkerDataSource.Create;
+    Runner := TFitLoadingRunner.Create(true);
+    try
+      Fit.HideMessages;
+      Fit.Verbose := False;
+      Fit.FileNameBase := Base;
+      Fit.MaxThreadNum := 4;
+      Fit.FDefaultThreadCount := 4;
+      Fit.InferHitFn := @EvenPictureHit;
+      Source.FailingThread := 1;
+      Source.IsFailingInHeldOut := CaseIdx = 1;
+      if Source.IsFailingInHeldOut
+        then ExpectedMessage := 'held-out worker 1 failed'
+        else ExpectedMessage := 'training worker 1 failed';
+      Runner.Fit := Fit;
+      Runner.Net := Net;
+      Runner.Source := Source;
+      Runner.Start;
+      StartTick := GetTickCount64();
+      while not Runner.Finished and (GetTickCount64() - StartTick < WaitLimitMs) do
+        Sleep(5);
+      IsHung := not Runner.Finished;
+      // The escape a caller has today: the waiting workers poll ShouldQuit.
+      if IsHung then Fit.ShouldQuit := true;
+      Runner.WaitFor;
+      AssertFalse(ExpectedMessage + ': FitLoading still ran after ' +
+        IntToStr(WaitLimitMs) + ' ms', IsHung);
+      AssertTrue(ExpectedMessage + ': FitLoading must raise the worker''s error',
+        Runner.ErrorClass = EWorkerFailure);
+      AssertEquals('The worker''s message', ExpectedMessage, Runner.ErrorMessage);
+      AssertFalse(ExpectedMessage + ': ShouldQuit must be as before the batch',
+        Fit.ShouldQuit);
+      if not Source.IsFailingInHeldOut then
+        AssertEquals(ExpectedMessage + ': the failed batch must leave no deltas',
+          0, Net.GetLastLayer.Neurons[0].Delta.GetSumAbs(), 0);
+    finally
+      Runner.Free;
+      if Fit.Running then Fit.FreeMemory();
+      Fit.Free;
+      Source.Free;
+      Net.Free;
+      DeleteFile(Base + '.nn');
+      DeleteFile(Base + '.csv');
+    end;
+  end;
+end;
+
+// The held-out pass over N pictures with T threads asks for each picture once
+// and counts N, so the accuracy is hits / N (even indices hit).
+procedure TTestNeuralFit.TestHeldOutPassCountsEveryPicture;
+const
+  CaseCount = 7;
+  PictureCounts: array[0..CaseCount - 1] of integer = (8, 10, 5, 3, 7, 1, 9);
+  ThreadCounts: array[0..CaseCount - 1] of integer = (4, 4, 4, 4, 3, 2, 1);
+var
+  Net: TNNet;
+  Fit: TNeuralFitWithAccess;
+  Source: TWorkerDataSource;
+  CaseIdx, PictureCount, I: integer;
+  CaseText: string;
+begin
+  for CaseIdx := 0 to CaseCount - 1 do
+  begin
+    PictureCount := PictureCounts[CaseIdx];
+    CaseText := Format('%d pictures, %d threads', [PictureCount,
+      ThreadCounts[CaseIdx]]);
+    Net := TNNet.Create();
+    Net.AddLayer([TNNetInput.Create(1), TNNetFullConnectLinear.Create(1)]);
+    Fit := TNeuralFitWithAccess.Create;
+    Source := TWorkerDataSource.Create;
+    try
+      Fit.HideMessages;
+      Fit.Verbose := False;
+      Fit.MaxThreadNum := ThreadCounts[CaseIdx];
+      Fit.FDefaultThreadCount := ThreadCounts[CaseIdx];
+      Fit.InferHitFn := @EvenPictureHit;
+      Source.FailingThread := -1;
+      SetLength(Source.HeldOutCalls, PictureCount);
+      Fit.AllocateMemory(Net, ThreadCounts[CaseIdx], @Source.GetTrainingPair,
+        @Source.GetHeldOutPair, nil);
+      AssertEquals(CaseText + ': threads', ThreadCounts[CaseIdx], Fit.FThreadNum);
+      Fit.RunValidationBatch(PictureCount);
+      for I := 0 to PictureCount - 1 do
+        AssertEquals(CaseText + ': picture ' + IntToStr(I) + ' asked for', 1,
+          Source.HeldOutCalls[I]);
+      AssertEquals(CaseText + ': pictures counted', PictureCount,
+        Fit.FGlobalHit + Fit.FGlobalMiss);
+      AssertEquals(CaseText + ': hits', (PictureCount + 1) div 2, Fit.FGlobalHit);
+    finally
+      if Fit.Running then Fit.FreeMemory();
+      Fit.Free;
+      Source.Free;
+      Net.Free;
+    end;
+  end;
+end;
+
+// TNeuralImageFit's held-out pass over N pictures with T thread blocks (run
+// one after the other): each block counts its pictures, all of them N.
+procedure TTestNeuralFit.TestImageFitHeldOutPassCountsEveryPicture;
+const
+  CaseCount = 7;
+  PictureCounts: array[0..CaseCount - 1] of integer = (8, 10, 5, 3, 7, 1, 9);
+  ThreadCounts: array[0..CaseCount - 1] of integer = (4, 4, 4, 4, 3, 2, 1);
+var
+  Net: TNNet;
+  Fit: TImageFitWithAccess;
+  Pictures: TNNetVolumeList;
+  Picture: TNNetVolume;
+  CaseIdx, PictureCount, ThreadCount, ThreadIdx, I, BlockStart, BlockEnd: integer;
+  CaseText: string;
+begin
+  for CaseIdx := 0 to CaseCount - 1 do
+  begin
+    PictureCount := PictureCounts[CaseIdx];
+    ThreadCount := ThreadCounts[CaseIdx];
+    CaseText := Format('%d pictures, %d threads', [PictureCount, ThreadCount]);
+    RandSeed := 12;
+    Net := TNNet.Create();
+    Net.AddLayer([TNNetInput.Create(2, 2, 1), TNNetFullConnectLinear.Create(2),
+      TNNetSoftMax.Create()]);
+    Pictures := TNNetVolumeList.Create();
+    Fit := TImageFitWithAccess.Create;
+    try
+      for I := 0 to PictureCount - 1 do
+      begin
+        Picture := TNNetVolume.Create(2, 2, 1);
+        Picture.RandomizeGaussian();
+        Picture.Tag := I mod 2;
+        Pictures.Add(Picture);
+      end;
+      Fit.MultipleSamplesAtValidation := False;
+      Fit.FNumClasses := 2;
+      Fit.FThreadNum := ThreadCount;
+      Fit.FWorkingVolumes := Pictures;
+      Fit.FThreadNN := TNNetDataParallelism.Create(Net, ThreadCount);
+      Fit.FAvgWeight := Net.Clone();
+      for ThreadIdx := 0 to ThreadCount - 1 do
+      begin
+        BlockStart := Fit.FGlobalHit + Fit.FGlobalMiss;
+        Fit.TestNNThread(ThreadIdx, ThreadCount);
+        BlockEnd := Fit.FGlobalHit + Fit.FGlobalMiss;
+        if ThreadIdx < ThreadCount - 1 then
+          AssertEquals(CaseText + ': block of thread ' + IntToStr(ThreadIdx),
+            PictureCount div ThreadCount, BlockEnd - BlockStart);
+      end;
+      AssertEquals(CaseText + ': pictures counted', PictureCount,
+        Fit.FGlobalHit + Fit.FGlobalMiss);
+    finally
+      Fit.FWorkingVolumes := nil;
+      FreeAndNil(Fit.FThreadNN);
+      FreeAndNil(Fit.FAvgWeight);
+      Fit.Free;
+      Pictures.Free;
+      Net.Free;
+    end;
+  end;
 end;
 
 initialization

@@ -1,0 +1,234 @@
+{
+  "version": 1,
+  "title": "Bright (template)",
+  "description": "Uplifting light bed in C major at 120 BPM - shimmering pad, plucked arpeggio, sparse bell melody.",
+  "key": "C major",
+  "tempo": 120,
+  "seed": 1,
+  "bars": 24,
+  "chord_bars": 2,
+  "progression": [
+    {
+      "chord": "Cmaj9",
+      "notes": [
+        "C4",
+        "E4",
+        "G4",
+        "B4",
+        "D5"
+      ],
+      "bass": "C3"
+    },
+    {
+      "chord": "G/B",
+      "notes": [
+        "B3",
+        "D4",
+        "G4",
+        "A4",
+        "D5"
+      ],
+      "bass": "B2"
+    },
+    {
+      "chord": "Am7",
+      "notes": [
+        "A3",
+        "E4",
+        "G4",
+        "C5",
+        "E5"
+      ],
+      "bass": "A2"
+    },
+    {
+      "chord": "Fmaj7",
+      "notes": [
+        "F3",
+        "C4",
+        "E4",
+        "F4",
+        "A4"
+      ],
+      "bass": "F2"
+    },
+    {
+      "chord": "Cadd9",
+      "notes": [
+        "C4",
+        "E4",
+        "G4",
+        "C5",
+        "D5"
+      ],
+      "bass": "C3"
+    },
+    {
+      "chord": "G",
+      "notes": [
+        "G3",
+        "D4",
+        "G4",
+        "B4",
+        "D5"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "Am9",
+      "notes": [
+        "A3",
+        "C4",
+        "E4",
+        "G4",
+        "B4"
+      ],
+      "bass": "A2"
+    },
+    {
+      "chord": "Fmaj9",
+      "notes": [
+        "F3",
+        "A3",
+        "E4",
+        "G4",
+        "C5"
+      ],
+      "bass": "F2"
+    },
+    {
+      "chord": "Dm7",
+      "notes": [
+        "D3",
+        "A3",
+        "C4",
+        "F4",
+        "A4"
+      ],
+      "bass": "D2"
+    },
+    {
+      "chord": "G",
+      "notes": [
+        "G3",
+        "B3",
+        "D4",
+        "G4",
+        "D5"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "Em7",
+      "notes": [
+        "E3",
+        "B3",
+        "D4",
+        "G4",
+        "B4"
+      ],
+      "bass": "E2"
+    },
+    {
+      "chord": "F",
+      "notes": [
+        "F3",
+        "C4",
+        "F4",
+        "A4",
+        "C5"
+      ],
+      "bass": "F2"
+    }
+  ],
+  "master": {
+    "lowpass": 16000,
+    "highpass": 10
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 4500,
+        "air": 0.5,
+        "swell": 8,
+        "sub": 0.55
+      },
+      "volume": 6
+    },
+    "arp": {
+      "instrument": "pluck",
+      "accent": "2",
+      "volume": -1.9,
+      "spread": 0.25,
+      "settings": {
+        "decay": 0.18,
+        "bright": 0.5,
+        "tone": 4500,
+        "ring": 0.65
+      },
+      "steps": [
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v1' v2' v3' v5' v4' v3' v2' v3'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v2' v3' v5' v4' v3' v2' v3'",
+        "v1' v2' v3' v5' v4' v3' v2' v3'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v2' v3' v5' v4' v3' v2' v3'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v1' v2' v3' v5' v4' v3' v2' v3'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'"
+      ]
+    },
+    "bell": {
+      "instrument": "bell",
+      "spread": 0.15,
+      "settings": {
+        "decay": 0.5,
+        "tone": 4500,
+        "ring": 0.6
+      },
+      "steps": [
+        "v4'' v3''",
+        ". v2''",
+        "v4'' v3''",
+        "v4'' v5''",
+        "v2'' v5''",
+        "v3'' v2''",
+        "v2'' v5''",
+        "v2'' v5''",
+        "v4'' v5''",
+        "v5'' .",
+        "v5'' v2''",
+        "v5'' v3''",
+        "v5'' v2''",
+        "v4'' .",
+        "v5'' v4''",
+        "v2'' v5''",
+        ". v2''",
+        ". v5''",
+        ". v3''",
+        "v4'' v3''",
+        "v2'' v2''",
+        "v2'' .",
+        "v3'' .",
+        "v5'' ."
+      ]
+    }
+  }
+}

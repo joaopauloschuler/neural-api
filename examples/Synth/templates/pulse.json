@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "title": "Pulse (template)",
+  "description": "Soft rhythmic bed in A minor at 96 BPM - plucked eighth-note arpeggio, muted pad, heartbeat thump.",
+  "key": "A minor",
+  "tempo": 96,
+  "seed": 1,
+  "bars": 16,
+  "chord_bars": 2,
+  "progression": [
+    {
+      "chord": "Am9",
+      "notes": [
+        "A3",
+        "C4",
+        "E4",
+        "G4",
+        "B4"
+      ],
+      "bass": "A2"
+    },
+    {
+      "chord": "Fmaj9",
+      "notes": [
+        "F3",
+        "A3",
+        "C4",
+        "E4",
+        "G4"
+      ],
+      "bass": "F2"
+    },
+    {
+      "chord": "Cadd9",
+      "notes": [
+        "C3",
+        "G3",
+        "C4",
+        "D4",
+        "E4"
+      ],
+      "bass": "C3"
+    },
+    {
+      "chord": "G6/9",
+      "notes": [
+        "G3",
+        "B3",
+        "D4",
+        "E4",
+        "A4"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "Am7",
+      "notes": [
+        "A3",
+        "C4",
+        "E4",
+        "G4",
+        "C5"
+      ],
+      "bass": "A2"
+    },
+    {
+      "chord": "Fmaj7(add13)",
+      "notes": [
+        "F3",
+        "A3",
+        "C4",
+        "E4",
+        "A4"
+      ],
+      "bass": "F2"
+    },
+    {
+      "chord": "Dm7",
+      "notes": [
+        "D3",
+        "A3",
+        "C4",
+        "D4",
+        "F4"
+      ],
+      "bass": "D2"
+    },
+    {
+      "chord": "E7sus4",
+      "notes": [
+        "E3",
+        "A3",
+        "B3",
+        "E4",
+        "G#4"
+      ],
+      "bass": "E2"
+    }
+  ],
+  "master": {
+    "lowpass": 16000,
+    "highpass": 10
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 3500,
+        "air": 0.2,
+        "swell": 16,
+        "sub": 0.55
+      },
+      "volume": 5.3
+    },
+    "arp": {
+      "instrument": "pluck",
+      "accent": "2",
+      "volume": 0.4,
+      "spread": 0.25,
+      "settings": {
+        "decay": 0.22,
+        "bright": 0.6,
+        "tone": 3500,
+        "ring": 0.79
+      },
+      "steps": [
+        "v1 v2 v3 v5 v4 v3 v2 v3",
+        "v1 v2 v3 v4 v5 v4 v3 v2",
+        "v1 v2 v3 v5 v4 v3 v2 v3",
+        "v5 v4 v3 v2 v1 v2 v3 v4",
+        "v1 v2 v3 v4 v5 v4 v3 v2",
+        "v5 v4 v3 v2 v1 v2 v3 v4",
+        "v1 v2 v3 v4 v5 v4 v3 v2",
+        "v1 v2 v3 v5 v4 v3 v2 v3",
+        "v1 v3 v2 v4 v3 v5 v4 v2",
+        "v1 v2 v3 v5 v4 v3 v2 v3",
+        "v1 v2 v3 v4 v5 v4 v3 v2",
+        "v5 v4 v3 v2 v1 v2 v3 v4",
+        "v1 v2 v3 v4 v5 v4 v3 v2",
+        "v1 v2 v3 v4 v5 v4 v3 v2",
+        "v1 v2 v3 v5 v4 v3 v2 v3",
+        "v1 v2 v3 v4 v5 v4 v3 v2"
+      ]
+    },
+    "thump": {
+      "instrument": "pluck",
+      "steps": "X x X x",
+      "volume": 2.5,
+      "settings": {
+        "decay": 0.16,
+        "bright": 0.3,
+        "tone": 3500,
+        "ring": 0
+      }
+    }
+  }
+}

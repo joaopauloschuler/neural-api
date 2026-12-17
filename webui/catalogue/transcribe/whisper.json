@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "group": "whisper",
+  "name": "Whisper",
+  "maker": "OpenAI",
+  "task": "transcribe",
+  "family": "whisper",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "whisper-tiny",
+      "variant": "Tiny",
+      "name": "Whisper Tiny",
+      "description": "Turns speech into text in 99 languages. The smallest Whisper.",
+      "size_bytes": 153544121,
+      "sources": [
+        {"repo": "openai/whisper-tiny", "files": ["config.json", "tokenizer.json", "model.safetensors"]}
+      ]
+    },
+    {
+      "id": "whisper-base",
+      "variant": "Base",
+      "name": "Whisper Base",
+      "description": "Turns speech into text in 99 languages. Larger than Tiny, with fewer errors in OpenAI's tests.",
+      "recommended": true,
+      "size_bytes": 292886385,
+      "sources": [
+        {"repo": "openai/whisper-base", "files": ["config.json", "tokenizer.json", "model.safetensors"]}
+      ]
+    },
+    {
+      "id": "whisper-small",
+      "variant": "Small",
+      "name": "Whisper Small",
+      "description": "Turns speech into text in 99 languages. Larger and slower than Base, with fewer errors in OpenAI's tests.",
+      "size_bytes": 969477513,
+      "sources": [
+        {"repo": "openai/whisper-small", "files": ["config.json", "tokenizer.json", "model.safetensors"]}
+      ]
+    }
+  ]
+}

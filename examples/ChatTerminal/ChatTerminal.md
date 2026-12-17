@@ -70,6 +70,7 @@ family; the default int8 weights save memory *and* run faster than fp32
 | Flag | Meaning | Default |
 | --- | --- | --- |
 | `-p "prompt"` | one-shot: answer this single prompt, print the reply and exit without opening the REPL (see below) | interactive REPL |
+| `--image F` / `--audio F` | attach a picture (png/jpeg/bmp) or a clip (`.wav`, resampled to 16 kHz, up to 30 s) to the first message (the `-p` prompt or the first REPL line); repeatable, in order. Gemma 4 checkpoints with the towers only (see *Attachments* below) | none |
 
 **`-p "prompt"` — one-shot mode.** With `-p` the program answers that single
 prompt and exits instead of opening the REPL: stdin is never read, so it
@@ -97,6 +98,28 @@ $ ChatTerminal q2/ --greedy --stats -p "Hi!" > /dev/null   # timings only
                  e.g. gemma/mistral, raise a template error - the turn is
                  dropped and the history stays consistent; ignored with a
                  notice in --format raw)
+/image <file>    attach a picture to the next message
+/audio <file>    attach a .wav clip to the next message
+```
+
+**Attachments (Gemma 4 / MedGemma 2).** On a `gemma4` checkpoint with a
+vision and/or audio tower the engine takes pictures and clips with a
+message: `TChatEngine.ChatReply(Msgs, Attachments, GenOpt)`, the message
+text carrying one `ChatAttachmentMarker` (`<|image|>` / `<|audio|>`) per
+attachment where it goes. Each marker expands to the model's begin
+marker, one placeholder row per soft token and the end marker; the
+towers load at first use and stay loaded, and an attachment is encoded
+only when a prefill window reaches its rows. The prompt cache keys those
+rows by the attachment's content, so a next turn with the same pictures
+resumes after them and a changed picture re-prefills from its first row.
+`--image-tokens N` picks the soft tokens per image (70, 140, 280, 560 or
+1120; default the checkpoint's). With MedGemma 2 E4B int8 on teras
+(`--prefill-window 64`), a 718x545 dermoscopy picture is 1102 soft tokens
+in 49 s and a spoken history clip 399 in 3 s; the replies to the image, audio and
+image+audio cases are identical to those of the standalone driver.
+
+```
+$ ChatTerminal medgemma-2-E4B-it/ --greedy --image derm.jpg -p "Describe the lesion."
 ```
 
 ## Sample session

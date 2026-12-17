@@ -38,7 +38,7 @@ unit TestNeuralRegistry;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, neuralnetwork, neuralvolume;
+  Classes, SysUtils, Math, fpcunit, testregistry, neuralnetwork, neuralvolume;
 
 type
   TTestNeuralRegistry = class(TTestCase)
@@ -47,8 +47,14 @@ type
     // Returns False once idx is past the end of the list.
     // On True, `LayerName` is set to the target layer's class name.
     function BuildLayerNet(idx: integer; ANet: TNNet; out LayerName: string): boolean;
+    // Runs ANet on a parallel pass and then serially; appends LayerName and the
+    // largest output difference to Mismatches when the target outputs differ.
+    procedure CompareParallelToSerial(ANet: TNNet; const LayerName: string;
+      var Mismatches: string);
   published
     procedure TestRegistryRoundTrip;
+    procedure TestChunkedForwardMatchesSerial;
+    procedure TestWideFullConnectChildrenMatchSerial;
   end;
 
 implementation
@@ -547,6 +553,15 @@ begin
     // Interleaved M-RoPE (Qwen3-VL text; depth 16 = 2 heads x head_dim 8).
     381: begin AddSeqInput(ANet); Exit(L('TNNetInterleavedMRotaryEmbedding', TNNetInterleavedMRotaryEmbedding.Create(
             10000.0, 2, 1, 1, rsmNone, 1.0, 0, 1.0, 32.0, 0.0, True, 8))); end;
+
+    // rfft2 / irfft2 pair (input SizeX 5 = 8 div 2 + 1 half-spectrum bins).
+    382: begin AddImgInput(ANet); Exit(L('TNNetRealFFT2D', TNNetRealFFT2D.Create(csFFTNormOrtho))); end;
+    383: begin ANet.AddLayer(TNNetInput.Create(5, 8, 8, 1)); Exit(L('TNNetInverseRealFFT2D', TNNetInverseRealFFT2D.Create(8, csFFTNormOrtho))); end;
+    384: begin ANet.AddLayer(TNNetInput.Create(4, 3, 12, 1)); Exit(L('TNNetTransposedChannelAttention', TNNetTransposedChannelAttention.Create(2))); end;
+    385: begin AddImgInput(ANet); Exit(L('TNNetFreeUFourierFilter', TNNetFreeUFourierFilter.Create(0.2))); end;
+    386: begin AddImgInput(ANet); Exit(L('TNNetBoxFilter', TNNetBoxFilter.Create(2))); end;
+    387: begin AddImgInput(ANet); Exit(L('TNNetInverseSigmoid', TNNetInverseSigmoid.Create(0.001))); end;
+    388: begin AddImgInput(ANet); Exit(L('TNNetTopKValues', TNNetTopKValues.Create(2))); end;
     else
       Result := False;
   end;
@@ -560,6 +575,8 @@ begin
   //      TNNetConcat, TNNetDeepConcat, TNNetSum, TNNetFiLM,
   //      TNNetShakeShakeMerge, TNNetShakeDropMerge, TNNetCrossAttention,
   //      TNNetCrossWKV, TNNetAffineGridSample, TNNetFlowWarp,
+  //      TNNetMultiScaleDeformableAttention, TNNetTriplaneSample, TNNetGridSample3D,
+  //      TNNetTopKGatherTokens,
   //      TNNetBackwardWarp, TNNetCorrelationVolume, TNNetCorrelationLookup,
   //      TNNetHyperLinear, TNNetHyperConv, TNNetModulatedConv2D,
   //      TNNetScatterToAffine, TNNetRoIAlign, TNNetAdaIN,
@@ -584,6 +601,171 @@ begin
   // exercised (the remainder are the multi-source layers and aliases listed
   // here). Adding a new single-source layer below is a one-line addition.
   // ---------------------------------------------------------------------------
+end;
+
+// Graph layers read a NumNodes x NumNodes adjacency in Compute: a ring.
+procedure SetRingAdjacency(Layer: TNNetLayer);
+var
+  Adjacency: TNNetVolume;
+  NodeCnt, NumNodes: integer;
+begin
+  NumNodes := Layer.PrevLayer.Output.SizeX;
+  Adjacency := TNNetVolume.Create(NumNodes, NumNodes, 1);
+  try
+    for NodeCnt := 0 to NumNodes - 1 do
+    begin
+      Adjacency[NodeCnt, (NodeCnt + 1) mod NumNodes, 0] := 1;
+      Adjacency[(NodeCnt + 1) mod NumNodes, NodeCnt, 0] := 1;
+    end;
+    if Layer is TNNetGraphConvolution then TNNetGraphConvolution(Layer).SetAdjacency(Adjacency);
+    if Layer is TNNetGraphAttention then TNNetGraphAttention(Layer).SetAdjacency(Adjacency);
+  finally
+    Adjacency.Free;
+  end;
+end;
+
+procedure TTestNeuralRegistry.CompareParallelToSerial(ANet: TNNet;
+  const LayerName: string; var Mismatches: string);
+var
+  Input, InputShape, SerialOutput, ParallelOutput: TNNetVolume;
+  Target: TNNetLayer;
+  ElemPos: integer;
+  MaxDiff, MaxAbs: TNeuralFloat;
+begin
+  Target := ANet.GetLastLayer();
+  SetRingAdjacency(Target);
+  // Inputs stay small so the hyperbolic layers' points lie inside the ball.
+  InputShape := ANet.Layers[0].Output;
+  Input := TNNetVolume.Create(InputShape.SizeX, InputShape.SizeY, InputShape.Depth);
+  SerialOutput := TNNetVolume.Create();
+  ParallelOutput := TNNetVolume.Create();
+  try
+    for ElemPos := 0 to Input.Size - 1 do
+      Input.Raw[ElemPos] := Sin(ElemPos * 0.37) * 0.1;
+    // Parallel pass first: a serial Compute may refresh caches the chunk path reads.
+    try
+      ANet.Compute(Input, 0, True);
+    except
+      on E: Exception do
+      begin
+        Mismatches := Mismatches + Format(' %s(%s on the parallel pass)', [LayerName, E.ClassName]);
+        exit;
+      end;
+    end;
+    ParallelOutput.Copy(Target.Output);
+    ANet.Compute(Input);
+    SerialOutput.Copy(Target.Output);
+    MaxDiff := 0;
+    MaxAbs := 0;
+    if SerialOutput.Size <> ParallelOutput.Size then MaxDiff := 1e30
+    else
+      for ElemPos := 0 to SerialOutput.Size - 1 do
+      begin
+        MaxDiff := Max(MaxDiff, Abs(SerialOutput.Raw[ElemPos] - ParallelOutput.Raw[ElemPos]));
+        MaxAbs := Max(MaxAbs, Abs(SerialOutput.Raw[ElemPos]));
+      end;
+    if MaxDiff > 1e-4 * (1 + MaxAbs) then
+      Mismatches := Mismatches + Format(' %s(%g)', [LayerName, MaxDiff]);
+  finally
+    Input.Free;
+    SerialOutput.Free;
+    ParallelOutput.Free;
+  end;
+end;
+
+// A parallel pass sends every ChunkEligible layer to ComputeRange instead of
+// Compute. Every registry layer that is chunk-eligible, and every FullConnect or
+// Convolution descendant, must then give the serial output.
+procedure TTestNeuralRegistry.TestChunkedForwardMatchesSerial;
+var
+  idx, Checked: integer;
+  NN: TNNet;
+  Target: TNNetLayer;
+  LayerName, Mismatches: string;
+begin
+  Checked := 0;
+  Mismatches := '';
+  for idx := 0 to 100000 do
+  begin
+    NN := TNNet.Create();
+    try
+      if not BuildLayerNet(idx, NN, LayerName) then Break;
+      Target := NN.GetLastLayer();
+      NN.SetTrainable(False);
+      NN.SchedulerMinGain := 0;
+      NN.EnableIntraLayerThreading(true);
+      if (Target is TNNetFullConnect) or (Target is TNNetConvolution) or
+        Target.ChunkEligible() then
+      begin
+        Inc(Checked);
+        CompareParallelToSerial(NN, LayerName, Mismatches);
+      end;
+    finally
+      NN.Free;
+    end;
+  end;
+  AssertEquals('Parallel output differs from serial output for:', '', Mismatches);
+  AssertTrue(Format('Expected at least 40 checked layers, checked %d', [Checked]),
+    Checked >= 40);
+end;
+
+// TNNetFullConnect.ChunkEligible needs FOutput.Size * FVectorSize >= 256*256,
+// which the registry sizes stay below: the FullConnect children that replace the
+// forward, sized above it, plus the weight-tied convolution of a DEQ block.
+procedure TTestNeuralRegistry.TestWideFullConnectChildrenMatchSerial;
+var
+  CaseCnt: integer;
+  NN: TNNet;
+  Source: TNNetLayer;
+  Mismatches: string;
+begin
+  Mismatches := '';
+  for CaseCnt := 0 to 15 do
+  begin
+    NN := TNNet.Create();
+    try
+      if CaseCnt < 13
+        then NN.AddLayer(TNNetInput.Create(1, 1, 256))
+        else NN.AddLayer(TNNetInput.Create(32, 1, 64));
+      case CaseCnt of
+        0: NN.AddLayer(TNNetFullConnectDiff.Create(256));
+        1: NN.AddLayer(TNNetBitLinear.Create(256));
+        2: NN.AddLayer(TNNetCirculantLinear.Create(256));
+        3: NN.AddLayer(TNNetComplexLinear.Create(256));
+        4: NN.AddLayer(TNNetQuaternionLinear.Create(256));
+        5: NN.AddLayer(TNNetOctonionLinear.Create(256));
+        6: NN.AddLayer(TNNetHouseholderLinear.Create(256, 1, 1, 0));
+        7: NN.AddLayer(TNNetHighway.Create(256));
+        8: NN.AddLayer(TNNetSpectralNorm.Create(256));
+        9: NN.AddLayer(TNNetWeightNormLinear.Create(256));
+        10: NN.AddLayer(TNNetWeightStandardization.Create(256));
+        11: NN.AddLayer(TNNetHyperbolicLinear.Create(256, 1.0, 0, False));
+        12: NN.AddLayer(TNNetHyperbolicDistance.Create(256, 1.0));
+        13: NN.AddLayer(TNNetGraphConvolution.Create(64));
+        14: NN.AddLayer(TNNetGraphAttention.Create(64, 0.0, 0));
+        15:
+          begin
+            Source := NN.AddLayer(TNNetConvolutionLinear.Create(64, 1, 0, 1, 0));
+            NN.AddLayer(TNNetDeepEquilibriumSharedConv.Create(Source));
+          end;
+      end;
+      NN.SetTrainable(False);
+      NN.SchedulerMinGain := 0;
+      NN.EnableIntraLayerThreading(true);
+      if CaseCnt = 15 then
+      begin
+        // The tied copy keeps the weights it saw last, so the source changes
+        // after the build: its forward must use the new ones.
+        Source.MulWeights(3);
+        AssertTrue('TNNetDeepEquilibriumSharedConv keeps the chunk path',
+          NN.GetLastLayer().ChunkEligible());
+      end;
+      CompareParallelToSerial(NN, NN.GetLastLayer().ClassName, Mismatches);
+    finally
+      NN.Free;
+    end;
+  end;
+  AssertEquals('Parallel output differs from serial output for:', '', Mismatches);
 end;
 
 procedure TTestNeuralRegistry.TestRegistryRoundTrip;

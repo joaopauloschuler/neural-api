@@ -103,9 +103,9 @@ Ready-made constraints:
     prompt is plain conditioning). Supported subset: rule defs name ::= body
     (entry rule MUST be 'root'); sequence + alternation '|'; char literals
     "abc" (\n \r \t \" \\ escapes); classes [a-z], negation [^...], '.' any;
-    repetition * + ? and grouping ( ... ); rule references (recursion ->
-    the pushdown stack); '#' comments and free whitespace. NOT in v1: bounded
-    repetition {m,n}, regex->DFA, and numeric \xNN/\uNNNN class escapes.
+    repetition * + ?, bounded repetition (curly braces around m, "m," or
+    "m,n") and grouping ( ... ); rule references (recursion -> the pushdown
+    stack); '#' comments and free whitespace. NOT in v1: regex->DFA, and numeric \xNN/\uNNNN class escapes.
 
 LOGITS-PROCESSOR CHAIN + GENERATION CONFIG. The penalties / temperature /
 constraints above also compose through TNNetLogitsProcessor, a chainable
@@ -150,6 +150,7 @@ Coded by Claude (AI).
 *)
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -560,10 +561,13 @@ type
   //   - char literals "abc" (each char a literal; \n \r \t \" \\ \] escapes)
   //   - character classes [a-z0-9_], negation [^...], '.' any-char
   //   - repetition postfix '*', '+', '?' and grouping '( ... )'
+  //   - bounded repetition postfix '{m}', '{m,}', '{,n}' and '{m,n}'. The bounds
+  //     count repetitions of the atom, so a class counts BYTES, not UTF-8
+  //     characters. They are capped at csGrammarMaxRepetition.
   //   - rule references (recursion -> the pushdown stack)
   //   - '#' line comments and free whitespace between tokens
-  // NOT in v1 (see the unit header / tasklist): bounded repetition {m,n},
-  // regex->DFA, and numeric \xNN / \uNNNN escapes in classes.
+  // NOT in v1 (see the unit header / tasklist): regex->DFA, and numeric
+  // \xNN / \uNNNN escapes in classes.
   // Repetition/grouping/optional are desugared into anonymous helper rules at
   // compile time, so the run-time machine only ever sees char/charset/ruleref/
   // alt/end elements (exactly the llama.cpp scheme). Coded by Claude (AI).
@@ -595,7 +599,7 @@ type
       // applies a possible repetition wrapper. Returns via Elems.
       procedure ParseAlternates(var Elems: TNNetGrammarElemArray);
       procedure ParseSequence(var Elems: TNNetGrammarElemArray);
-      // Parses ONE element (literal/class/group/ref) plus its */+/? postfix;
+      // Parses ONE element (literal/class/group/ref) plus its */+/?/{m,n} postfix;
       // appends the resulting element(s) to Elems.
       procedure ParseElement(var Elems: TNNetGrammarElemArray);
       // Parses a '[' ... ']' class; sets Negated for '[^'. Returns charset idx.
@@ -609,6 +613,11 @@ type
         var Elems: TNNetGrammarElemArray);
       procedure BuildPlusRule(AtomRule: integer;
         var Elems: TNNetGrammarElemArray);
+      // MaxCount < 0 means unbounded.
+      procedure BuildBoundedRule(AtomRule, MinCount, MaxCount: integer;
+        var Elems: TNNetGrammarElemArray);
+      // Current char is '{'. Parses up to and including '}'.
+      procedure ParseRepetitionBounds(out MinCount, MaxCount: integer);
       // Records the start element index of every top-level alternate of every
       // rule; run once the last rule body (helper rules included) is in place.
       procedure BuildRuleAlternates();
@@ -1191,6 +1200,10 @@ type
     FLen: array of integer;          // per-attention-layer live cache length
     FSinks: array of integer;        // per-attention-layer eviction sink count
     FWindow: array of integer;       // per-attention-layer eviction window
+    // Per attention layer: the index of the layer whose cache it read (a KV
+    // alias of the capturing session, whose entries above hold no rows), or
+    // -1. A restore takes an alias's rows from that entry.
+    FAliasOf: array of integer;
     FH: array of TNNetVolume;        // per-SSM-layer recurrent state h (deep copy)
     FSteps: array of integer;        // per-SSM-layer step count
     function GetSDPACount(): integer;
@@ -1281,15 +1294,17 @@ type
   //     persisted-state path (no preallocation budget - the entire past is a
   //     fixed-size state). This is what lets a whole Mamba block (causal
   //     conv + selective SSM) or an RWKV block (token-shift + WKV) stream;
-  //   - every TNNetRotaryEmbedding: kept so PositionOffset can be advanced
+  //   - every absolute-position layer (TNNetRotaryEmbedding,
+  //     TNNetLearnedPositionalEmbedding, TNNetSinusoidalPositionalEmbedding,
+  //     TNNetLlama4AttnTemperature): kept so PositionOffset can be advanced
   //     before each forward (below).
   // A net may contain any mix (attention-only, SSM-only, hybrid); the counts
   // are exposed for diagnostics.
   //
-  // RoPE EXACTNESS CONTRACT. A streamed window has SizeX = window width, so a
-  // rope layer would otherwise always rotate it starting at position 0.
+  // POSITION EXACTNESS CONTRACT. A streamed window has SizeX = window width, so
+  // a position layer would otherwise always see it starting at position 0.
   // StepForward therefore sets PositionOffset := AbsPos on EVERY collected
-  // rope layer before EVERY pNet.Compute, where AbsPos is the ABSOLUTE
+  // position layer before EVERY pNet.Compute, where AbsPos is the ABSOLUTE
   // position of the FIRST token in the window (the running committed length).
   // This single rule makes width-1 decode steps and width-K speculative
   // verify windows rotate exactly as the full forward would; skip it and the
@@ -1325,18 +1340,32 @@ type
     FNet: TNNet;
     FParallel: boolean;              // StepForward via TNNet.ComputeParallel
     FSDPAs: array of TNNetScaledDotProductAttention;
+    // Per FSDPAs entry: the index of the entry whose KV cache it reads (a
+    // TNNetFusedSDPA KV alias, see NeuralShareKVCaches), or -1.
+    FAliasOf: array of integer;
+    FMaxCacheLen: integer;
     // Recurrent fixed-state layers: TNNetRecurrentDecodeBase descendants,
     // TNNetDiagonalSSM and TNNetTokenShift (identical incremental-decode
     // contract, three class families - dispatched by the State* helpers).
     FSSMs: array of TNNetLayer;
     FRopes: array of TNNetRotaryEmbedding;
     FLearnedPos: array of TNNetLearnedPositionalEmbedding; // GPT-2-style wpe
+    FSinusoidalPos: array of TNNetSinusoidalPositionalEmbedding;
+    FAttnTemps: array of TNNetLlama4AttnTemperature;
     FHiddenLayer: TNNetLayer;        // lazily resolved last-hidden-state layer
-    // Writes AbsPos to every rope / learned-position layer before a forward.
+    // Writes AbsPos to every collected position layer before a forward.
     procedure SetWindowPosition(AbsPos: integer);
+    // Gives KV alias i a cache of its own again (empty session only).
+    procedure UnbindKVAlias(i: integer);
+    // After the owners' caches changed length: the aliases follow.
+    procedure SyncKVAliases();
     function GetSDPACount(): integer;
     function GetSSMCount(): integer;
     function GetRopeCount(): integer;
+    // Raises unless Chk was sized for this session's recurrent layer roster.
+    procedure CheckStateCheckpointFits(Chk: TNNetDecoderStateCheckpoint;
+      const Caller: string);
+  public
     // Uniform dispatch over the recurrent-state class families (same contract,
     // no common ancestor - see TNNetRecurrentDecodeBase's migration note).
     class function IsRecurrentStateLayer(L: TNNetLayer): boolean;
@@ -1347,10 +1376,18 @@ type
       out Steps: integer);
     class procedure StateRestore(L: TNNetLayer; Src: TNNetVolume;
       Steps: integer);
-    // Raises unless Chk was sized for this session's recurrent layer roster.
-    procedure CheckStateCheckpointFits(Chk: TNNetDecoderStateCheckpoint;
-      const Caller: string);
-  public
+    {$IFDEF OpenCL}
+    // The OpenCL-slot counterparts of StateCapture / StateRestore and the slot
+    // size; StateNewSlotOnOpenCL is nil for a layer without an OpenCL path.
+    class function StateNewSlotOnOpenCL(L: TNNetLayer): cl_mem;
+    class function StateSlotBytes(L: TNNetLayer): int64;
+    class procedure StateCaptureToOpenCL(L: TNNetLayer; Slot: cl_mem;
+      out Steps: integer);
+    class procedure StateRestoreFromOpenCL(L: TNNetLayer; Slot: cl_mem;
+      Steps: integer);
+    {$ENDIF}
+    // True while L keeps its live decode state in OpenCL memory.
+    class function StateOnOpenCL(L: TNNetLayer): boolean;
     // pInt8KV = true arms the int8-quantized KV cache at construction: the
     // attention layers allocate the int8 code/scale storage directly and the
     // full-size FP32 K/V buffers are never allocated (the post-Create
@@ -1364,16 +1401,19 @@ type
     // on every SSM layer. Call before the first prefill token of a sequence.
     procedure Reset();
     // One streamed forward of the window in InV. AbsPos is the absolute
-    // position of the FIRST token in the window; it is written to every rope
-    // layer's PositionOffset before pNet.Compute (see the exactness contract
-    // above).
+    // position of the FIRST token in the window; it is written to every
+    // position layer's PositionOffset before pNet.Compute (see the exactness
+    // contract above).
     procedure StepForward(InV: TNNetVolume; AbsPos: integer);
     // StepForward that stops at the LM-head input layer (the one HiddenState
     // reads): no logits, Output() is stale. For prefill steps nobody reads.
     procedure StepForwardToHidden(InV: TNNetVolume; AbsPos: integer);
-    // The LM-head input layer (ContrastiveHiddenLayer), resolved once: the
+    // The LM-head input layer (LMHeadInputLayer), resolved once: the
     // layer HiddenState reads and StepForwardToHidden stops at.
     function HiddenLayer(): TNNetLayer;
+    // Replaces that heuristic: a net built without an LM head passes its last
+    // layer (the final norm), so HiddenState reads it.
+    procedure SetHiddenLayer(Layer: TNNetLayer);
     // Speculative-decode rollback: TruncateCache(CommittedLen) on every
     // attention layer, discarding the K/V of rejected/pad tokens. No-op when
     // the net has no attention layers.
@@ -1416,6 +1456,12 @@ type
     // tests: with eviction on this is pinned at SinkTokens + RecentWindow once
     // the stream passes that length).
     function SDPACacheLength(Index: integer): integer;
+    // Rows the smallest collected attention cache can hold (its MaxContext);
+    // 0 when the net has no attention layers.
+    function MaxCacheLen(): integer;
+    // Attention layers that read another layer's KV cache (cross-layer KV
+    // sharing; see NeuralShareKVCaches) instead of holding their own.
+    function KVAliasCount(): integer;
     // PREFIX-CACHE REUSE / cache fork. Snapshot() deep-copies this session's
     // entire live state (every attention layer's KV cache + length + eviction
     // policy, every SSM layer's recurrent state + step count) into a new owned
@@ -1455,7 +1501,7 @@ type
     // LAST-HIDDEN-STATE accessor: the output of the layer feeding the LM head
     // (the representation a contrastive-search / embedding consumer reads),
     // resolved once with the same heuristic as the cache-less
-    // ContrastiveHiddenLayer. After a width-1 StepForward this is exactly the
+    // LMHeadInputLayer. After a width-1 StepForward this is exactly the
     // just-stepped token's hidden state - no re-encode, no slicing - so it is
     // the reusable primitive token-level contrastive search (and the KV-cache
     // beam / best-of-N tasks) read instead of running an extra full forward.
@@ -1473,6 +1519,21 @@ type
     property RopeCount: integer read GetRopeCount;
   end;
 
+  // FeedPrefillLadder's report after Session fed the ids at FirstPos..FedPos-1;
+  // FirstPos = FedPos when the state just reached the width-1 session.
+  TNNetPrefillFedEvent = procedure(Session: TNNetStreamingDecoder;
+    FirstPos, FedPos: integer) is nested;
+  // One prefill forward on Session of Window, which FeedPrefillLadder filled
+  // with the ids from FirstPos; replaces Session.StepForwardToHidden.
+  TNNetPrefillStepEvent = procedure(Session: TNNetStreamingDecoder;
+    Window: TNNetVolume; FirstPos: integer) is nested;
+var
+  // TNNetStreamingDecoder binds a TNNetFusedSDPA whose K and V sources are
+  // those of an earlier one (e.g. Gemma 4's KV-shared layers) to that
+  // layer's cache instead of giving it an identical copy. Output is
+  // bit-identical either way; false keeps one cache per layer (A/B tests).
+  NeuralShareKVCaches: boolean = true;
+
 const
   csDecodeEOSToken = 1; // chr(1), the codebase end-of-sequence marker.
   // Temperature clamp shared by every temperature-taking decode path
@@ -1482,6 +1543,27 @@ const
   // The -infinity bias used by TNNetSequenceBiasProcessor hard bans: a large
   // finite negative logit shift whose exp() underflows to 0 (prob -> 0).
   csSequenceBiasBanBias = -1e30;
+  // --prefill-window N when the flag is not given, for every program that
+  // prefills down a FeedPrefillLadder (the chat engine, Gemma4MultimodalChat).
+  csDefaultPrefillWindow = 16;
+  // Width of the tail twin when none is given (DefaultPrefillTailWindow).
+  // After the width-N windows at most T-1 ids are left for the width-1
+  // single steps, and a 16-wide window is still a full launch of every kernel
+  // on the device. Not below csDefaultPrefillWindow, so the default window
+  // has no tail twin.
+  csDefaultPrefillTailWindow = 16;
+
+// Feeds Tokens[FromPos..ToPos-1] down Sessions (widest first, nil skipped, last width 1)
+// in whole windows that end by ContextRows, then single steps; ActiveSession holds the state.
+procedure FeedPrefillLadder(const Sessions: array of TNNetStreamingDecoder;
+  const Windows: array of TNNetVolume; const Tokens: array of integer;
+  FromPos, ToPos, ContextRows: integer; Snap: TNNetDecoderSessionSnapshot;
+  var ActiveSession: TNNetStreamingDecoder; var WindowsFed: array of integer;
+  OnFed: TNNetPrefillFedEvent = nil; StepWindow: TNNetPrefillStepEvent = nil);
+
+// The tail twin width for a window of PrefillWindow ids when none is given:
+// csDefaultPrefillTailWindow when below it, else 1 (no tail twin).
+function DefaultPrefillTailWindow(PrefillWindow: integer): integer;
 
 // Wu et al. 2016 length-penalty denominator ((5+L)/6)^alpha. With alpha=0 this
 // is exactly 1.0 (no penalty -> raw sum-log-prob ranking, short-biased).
@@ -1490,10 +1572,6 @@ function LengthPenaltyDenominator(L: integer; Alpha: TNeuralFloat): TNeuralFloat
 // Numerically-safe natural log of a probability (clamps tiny / zero probs so a
 // dead-but-not-impossible token never produces -Inf and poisons the sum).
 function SafeLogProb(P: TNeuralFloat): TNeuralFloat;
-
-// The splitmix64 output function: adds the golden gamma, then mixes. A fast,
-// well-mixing 64-bit hash, bijective on UInt64.
-function SplitMix64(X: UInt64): UInt64;
 
 // WATERMARK DETECTION (Kirchenbauer et al. 2023). Given a candidate token
 // sequence and the same (Key, Gamma) the generator used, recomputes the green
@@ -1678,6 +1756,8 @@ function DecodeConstrainedBeamSearch(NN: TNNet; const Prompt: string;
 // the highest score is emitted; this favours fluent continuations while
 // penalising tokens whose representation collapses onto the existing context
 // (the cause of greedy degeneration / repetition).
+// NN may end in logits (p is their softmax over the full vocabulary) or in a
+// probability layer such as TNNetSoftMax (p is its row divided by the row sum).
 //   MaxLen       : maximum number of generated tokens (excludes the prompt).
 //   TopK         : candidate-set size (Su et al. use 4..8); TopK<=1 is greedy.
 //   PenaltyAlpha : the degeneration penalty in [0,1]. PenaltyAlpha=0 degrades
@@ -1727,6 +1807,8 @@ function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
 // trimmed like the streamed greedy loop). MaxTotalLen must not exceed the
 // session's cache budget. The generated token ids are written into Tokens
 // (resized if needed); the return value is the final committed length.
+// The net may end in logits or a probability layer, as for v1. On return
+// Session.Output() holds no defined row (the routine overwrites it in place).
 // Coded by Claude (AI).
 function DecodeContrastiveSearchStreamed(Session: TNNetStreamingDecoder;
   var Tokens: TNeuralIntegerArray; PromptLen, MaxNewTokens, MaxTotalLen,
@@ -2454,7 +2536,7 @@ uses
   Math, fpjson, pascoremath32;
 
 // Forward declarations for helpers used before their definition.
-function ContrastiveHiddenLayer(NN: TNNet): TNNetLayer; forward;
+function LMHeadInputLayer(NN: TNNet): TNNetLayer; forward;
 
 function DecodeCTCGreedy(Scores: TNNetVolume; Blank: integer): TNeuralIntegerArray;
 var
@@ -3605,9 +3687,13 @@ const
   // of more than KGrammarStride elements would collide; far beyond any
   // practical GBNF. The stride is a power of two so pack/unpack are shifts and
   // a mask rather than a multiply and two divides (#15).
-  KGrammarStrideBits = 20;
+  // 12 bits leave room for 4096 elements per body and 524288 rules: a '{m,n}'
+  // repetition costs one helper rule per repetition. Compile() checks both.
+  KGrammarStrideBits = 12;
   KGrammarStride = 1 shl KGrammarStrideBits;
   KGrammarIdxMask = KGrammarStride - 1;
+  // Largest bound of a '{m,n}' repetition (the llama.cpp limit).
+  csGrammarMaxRepetition = 2000;
 
 constructor TNNetGrammar.Create(const GBNFText: string);
 begin
@@ -3813,12 +3899,99 @@ begin
   GrammarAppendElem(Elems, getRuleRef, R);
 end;
 
+// Builds a chain of helper rules from the tail up, one rule per repetition:
+//   mandatory:  r ::= atom next
+//   optional:   r ::= atom next | <empty>
+// One small rule per repetition (instead of one body with MinCount references)
+// keeps every body within the packed-position stride, and nesting the optional
+// part (instead of a row of "atom?") leaves a single way to parse each count, so
+// the machine does not carry one equivalent stack per way to skip an atom.
+// Coded by Claude (AI).
+procedure TNNetGrammar.BuildBoundedRule(AtomRule, MinCount, MaxCount: integer;
+  var Elems: TNNetGrammarElemArray);
+var
+  Body, Tail: TNNetGrammarElemArray;
+  R, I, Total, TailHi, J: integer;
+begin
+  SetLength(Tail, 0);
+  if MaxCount < 0 then
+  begin
+    BuildStarRule(AtomRule, Tail);
+    Total := MinCount;
+  end
+  else Total := MaxCount;
+  for I := Total downto 1 do
+  begin
+    R := NewAnonRule();
+    SetLength(Body, 0);
+    GrammarAppendElem(Body, getRuleRef, AtomRule);
+    TailHi := High(Tail);
+    for J := 0 to TailHi do
+      GrammarAppendElem(Body, Tail[J].ElemType, Tail[J].Value);
+    if I > MinCount then GrammarAppendElem(Body, getAlt, 0); // may stop here
+    GrammarAppendElem(Body, getEnd, 0);
+    FRules[R] := Copy(Body);
+    SetLength(Tail, 0);
+    GrammarAppendElem(Tail, getRuleRef, R);
+  end;
+  TailHi := High(Tail);
+  for J := 0 to TailHi do
+    GrammarAppendElem(Elems, Tail[J].ElemType, Tail[J].Value);
+end;
+
+procedure TNNetGrammar.ParseRepetitionBounds(out MinCount, MaxCount: integer);
+var
+  StartPos: integer;
+  HasMin, HasMax: boolean;
+
+  function ReadCount(out Value: integer): boolean;
+  begin
+    SkipWS();
+    Value := 0;
+    Result := PeekCh() in ['0'..'9'];
+    while PeekCh() in ['0'..'9'] do
+    begin
+      // Saturates past the cap, so a huge literal cannot overflow.
+      if Value <= csGrammarMaxRepetition then
+        Value := Value * 10 + Ord(PeekCh()) - Ord('0');
+      NextCh();
+    end;
+    SkipWS();
+  end;
+
+begin
+  StartPos := FPos;
+  ExpectCh('{');
+  HasMin := ReadCount(MinCount);
+  if PeekCh() = ',' then
+  begin
+    NextCh();
+    HasMax := ReadCount(MaxCount);
+    if not HasMax then MaxCount := -1;
+  end
+  else
+  begin
+    HasMax := HasMin;
+    MaxCount := MinCount;
+  end;
+  ExpectCh('}');
+  if not (HasMin or HasMax) then
+    raise EAssertionFailed.Create('TNNetGrammar: repetition without a count ' +
+      'at offset ' + IntToStr(StartPos));
+  if (MaxCount >= 0) and (MaxCount < MinCount) then
+    raise EAssertionFailed.Create('TNNetGrammar: repetition maximum below its ' +
+      'minimum at offset ' + IntToStr(StartPos));
+  if Max(MinCount, MaxCount) > csGrammarMaxRepetition then
+    raise EAssertionFailed.Create('TNNetGrammar: repetition above ' +
+      IntToStr(csGrammarMaxRepetition) + ' at offset ' + IntToStr(StartPos));
+end;
+
 procedure TNNetGrammar.ParseElement(var Elems: TNNetGrammarElemArray);
 var
   Inner: TNNetGrammarElemArray;
   AnonRule, SetIdx, RefRule: integer;
   Negated: boolean;
-  StartLen, I, ElemsHi: integer;
+  StartLen, I, ElemsHi, MinCount, MaxCount: integer;
   Name: string;
   Postfix: char;
 begin
@@ -3893,9 +4066,11 @@ begin
   // Postfix repetition wraps the just-parsed atom (elements StartLen..end).
   SkipWS();
   Postfix := PeekCh();
-  if (Postfix = '*') or (Postfix = '+') or (Postfix = '?') then
+  if Postfix in ['*', '+', '?', '{'] then
   begin
-    NextCh();
+    if Postfix = '{'
+    then ParseRepetitionBounds(MinCount, MaxCount)
+    else NextCh();
     AnonRule := NewAnonRule();
     SetLength(Inner, 0);
     ElemsHi := High(Elems);
@@ -3908,6 +4083,7 @@ begin
       '?': BuildOptRule(AnonRule, Elems);
       '*': BuildStarRule(AnonRule, Elems);
       '+': BuildPlusRule(AnonRule, Elems);
+      '{': BuildBoundedRule(AnonRule, MinCount, MaxCount, Elems);
     end;
   end;
 end;
@@ -3936,14 +4112,20 @@ begin
 end;
 
 procedure TNNetGrammar.BuildRuleAlternates();
+// Also rejects a grammar whose positions do not fit the packed encoding.
 var
   R, K, AltIdx, AltCount, MaxRulePos, MaxElemPos: integer;
 begin
   MaxRulePos := Length(FRules) - 1;
+  if MaxRulePos > (MaxInt shr KGrammarStrideBits) then
+    raise EAssertionFailed.Create('TNNetGrammar: too many rules');
   SetLength(FRuleAlts, MaxRulePos + 1);
   for R := 0 to MaxRulePos do
   begin
     MaxElemPos := Length(FRules[R]) - 1;
+    if MaxElemPos > KGrammarIdxMask then
+      raise EAssertionFailed.Create('TNNetGrammar: rule ''' + FRuleNames[R] +
+        ''' is too long');
     if MaxElemPos < 0 then
     begin
       // A rule that is referenced but never defined has an empty body. Its
@@ -4162,6 +4344,12 @@ begin
           // position and cannot carry into the rule field for any rule body
           // shorter than KGrammarStride.
           FWorkPool[D][WLen - 1] := TopPos + 1;
+          // Tail call: a ref that ends its alternate leaves a continuation that
+          // could only pop, so drop it now. Without this a repetition, which is
+          // right recursive, deepens the stack by one entry per repetition, and
+          // every later character copies the whole stack.
+          if FGrammar.FRules[Rule][Idx + 1].ElemType in [getEnd, getAlt] then
+            Dec(WLen);
           // Fork into each alternate of the referenced rule.
           PushRuleAlternates(FWorkPool[D], WLen, Elem.Value);
           exit;
@@ -5614,21 +5802,6 @@ begin
   AppendToken(TokenId);
 end;
 
-// The add/multiply steps wrap around UInt64 on purpose: checks stay off here
-// even in debug builds, where -Co would turn the wrap into EIntOverflow. The
-// watermark uses it as its green-list PRNG, so the partition is bit-identical
-// in the processor and in DetectWatermark.
-{$PUSH}
-{$Q-}{$R-}
-function SplitMix64(X: UInt64): UInt64;
-begin
-  X := X + UInt64($9E3779B97F4A7C15);
-  X := (X xor (X shr 30)) * UInt64($BF58476D1CE4E5B9);
-  X := (X xor (X shr 27)) * UInt64($94D049BB133111EB);
-  Result := X xor (X shr 31);
-end;
-{$POP}
-
 { TNNetWatermarkLogitsProcessor }
 
 // Green-list membership for a token given the ALREADY-COMPUTED per-step seed
@@ -5970,6 +6143,7 @@ begin
   SetLength(FLen, 0);
   SetLength(FSinks, 0);
   SetLength(FWindow, 0);
+  SetLength(FAliasOf, 0);
   SetLength(FH, 0);
   SetLength(FSteps, 0);
 end;
@@ -6132,6 +6306,59 @@ begin
   else TNNetTokenShift(L).RestoreState(Src, Steps);
 end;
 
+class function TNNetStreamingDecoder.StateOnOpenCL(L: TNNetLayer): boolean;
+begin
+  if L is TNNetRecurrentDecodeBase then
+    Result := TNNetRecurrentDecodeBase(L).StateOnOpenCL()
+  else if L is TNNetDiagonalSSM then
+    Result := TNNetDiagonalSSM(L).StateOnOpenCL()
+  else if L is TNNetTokenShift then
+    Result := TNNetTokenShift(L).StateOnOpenCL()
+  else Result := false;
+end;
+
+{$IFDEF OpenCL}
+class function TNNetStreamingDecoder.StateNewSlotOnOpenCL(L: TNNetLayer): cl_mem;
+begin
+  if L is TNNetRecurrentDecodeBase then
+    Result := TNNetRecurrentDecodeBase(L).NewStateSlotOnOpenCL()
+  else if L is TNNetDiagonalSSM then
+    Result := TNNetDiagonalSSM(L).NewStateSlotOnOpenCL()
+  else if L is TNNetTokenShift then
+    Result := TNNetTokenShift(L).NewStateSlotOnOpenCL()
+  else Result := nil;
+end;
+
+class function TNNetStreamingDecoder.StateSlotBytes(L: TNNetLayer): int64;
+begin
+  if L is TNNetRecurrentDecodeBase then
+    Result := TNNetRecurrentDecodeBase(L).StateBytes()
+  else if L is TNNetDiagonalSSM then
+    Result := TNNetDiagonalSSM(L).StateBytes()
+  else Result := TNNetTokenShift(L).StateBytes();
+end;
+
+class procedure TNNetStreamingDecoder.StateCaptureToOpenCL(L: TNNetLayer;
+  Slot: cl_mem; out Steps: integer);
+begin
+  if L is TNNetRecurrentDecodeBase then
+    TNNetRecurrentDecodeBase(L).CaptureStateToOpenCL(Slot, Steps)
+  else if L is TNNetDiagonalSSM then
+    TNNetDiagonalSSM(L).CaptureStateToOpenCL(Slot, Steps)
+  else TNNetTokenShift(L).CaptureStateToOpenCL(Slot, Steps);
+end;
+
+class procedure TNNetStreamingDecoder.StateRestoreFromOpenCL(L: TNNetLayer;
+  Slot: cl_mem; Steps: integer);
+begin
+  if L is TNNetRecurrentDecodeBase then
+    TNNetRecurrentDecodeBase(L).RestoreStateFromOpenCL(Slot, Steps)
+  else if L is TNNetDiagonalSSM then
+    TNNetDiagonalSSM(L).RestoreStateFromOpenCL(Slot, Steps)
+  else TNNetTokenShift(L).RestoreStateFromOpenCL(Slot, Steps);
+end;
+{$ENDIF}
+
 constructor TNNetStreamingDecoder.Create(pNet: TNNet; pMaxCacheLen: integer;
   pInt8KV: boolean);
 var
@@ -6145,6 +6372,8 @@ begin
   SetLength(FSSMs, 0);
   SetLength(FRopes, 0);
   SetLength(FLearnedPos, 0);
+  SetLength(FSinusoidalPos, 0);
+  SetLength(FAttnTemps, 0);
   // One class-based scan collects every streamable state holder; the scan is
   // builder-agnostic, so any mix of attention/SSM/hybrid models works.
   LayerCnt := FNet.Layers.Count;
@@ -6154,10 +6383,13 @@ begin
     Layer := FNet.Layers[i];
     if Layer is TNNetScaledDotProductAttention then
     begin
+      // A head that ignores the cache would stream wrong tokens; refuse it.
+      if not TNNetScaledDotProductAttention(Layer).SupportsIncrementalDecode() then
+        raise EArgumentException.Create('TNNetStreamingDecoder.Create: layer ' +
+          IntToStr(i) + ' (' + Layer.ClassName + ') has no KV-cache path.');
       n := Length(FSDPAs);
       SetLength(FSDPAs, n + 1);
       FSDPAs[n] := TNNetScaledDotProductAttention(Layer);
-      FSDPAs[n].BeginIncrementalDecode(pMaxCacheLen, pInt8KV);
     end;
     if IsRecurrentStateLayer(Layer) then
     begin
@@ -6180,27 +6412,99 @@ begin
       SetLength(FLearnedPos, n + 1);
       FLearnedPos[n] := TNNetLearnedPositionalEmbedding(Layer);
     end;
+    if Layer is TNNetSinusoidalPositionalEmbedding then
+    begin
+      n := Length(FSinusoidalPos);
+      SetLength(FSinusoidalPos, n + 1);
+      FSinusoidalPos[n] := TNNetSinusoidalPositionalEmbedding(Layer);
+    end;
+    if Layer is TNNetLlama4AttnTemperature then
+    begin
+      n := Length(FAttnTemps);
+      SetLength(FAttnTemps, n + 1);
+      FAttnTemps[n] := TNNetLlama4AttnTemperature(Layer);
+    end;
   end;
+  // Arm the caches in layer order. A TNNetFusedSDPA whose K and V come from
+  // the same layers as an earlier one's (cross-layer KV sharing, e.g. Gemma
+  // 4's num_kv_shared_layers) reads that layer's cache instead of holding an
+  // identical copy: same output, no second cache.
+  FMaxCacheLen := pMaxCacheLen;
+  SetLength(FAliasOf, Length(FSDPAs));
+  // Bindings left by an earlier session on this net go first: an owner is
+  // re-armed only without aliases.
+  for i := 0 to High(FSDPAs) do
+    if FSDPAs[i] is TNNetFusedSDPA then
+      TNNetFusedSDPA(FSDPAs[i]).UnbindKVCacheOwner();
+  for i := 0 to High(FSDPAs) do
+  begin
+    FAliasOf[i] := -1;
+    if NeuralShareKVCaches and (FSDPAs[i] is TNNetFusedSDPA) then
+      for n := 0 to i - 1 do
+        if (FAliasOf[n] < 0) and (FSDPAs[n] is TNNetFusedSDPA) and
+           TNNetFusedSDPA(FSDPAs[i]).CanShareKVCacheOf(
+             TNNetFusedSDPA(FSDPAs[n])) then
+        begin
+          FAliasOf[i] := n;
+          break;
+        end;
+    if FAliasOf[i] >= 0 then
+      TNNetFusedSDPA(FSDPAs[i]).BeginIncrementalDecodeSharing(
+        TNNetFusedSDPA(FSDPAs[FAliasOf[i]]))
+    else
+      FSDPAs[i].BeginIncrementalDecode(pMaxCacheLen, pInt8KV);
+  end;
+end;
+
+procedure TNNetStreamingDecoder.UnbindKVAlias(i: integer);
+begin
+  if FAliasOf[i] < 0 then exit;
+  FSDPAs[i].BeginIncrementalDecode(FMaxCacheLen,
+    FSDPAs[FAliasOf[i]].Int8KVCache);
+  FAliasOf[i] := -1;
+end;
+
+procedure TNNetStreamingDecoder.SyncKVAliases();
+var
+  i: integer;
+begin
+  for i := 0 to High(FSDPAs) do
+    if FAliasOf[i] >= 0 then TNNetFusedSDPA(FSDPAs[i]).SyncKVCacheLength();
+end;
+
+function TNNetStreamingDecoder.KVAliasCount(): integer;
+var
+  i: integer;
+begin
+  Result := 0;
+  for i := 0 to High(FAliasOf) do
+    if FAliasOf[i] >= 0 then Inc(Result);
 end;
 
 destructor TNNetStreamingDecoder.Destroy();
 var
-  i, HiSDPA, HiSSM, HiRope, HiLearned: integer;
+  i, HiSDPA, HiSSM, HiRope, HiLearned, HiSinusoidal, HiAttnTemp: integer;
 begin
   // Switch the collected layers back onto the normal full-sequence path and
-  // restore the default rope offset; the net itself is NOT owned/freed.
+  // restore the default position offsets; the net itself is NOT owned/freed.
   HiSDPA := High(FSDPAs);
   HiSSM := High(FSSMs);
   HiRope := High(FRopes);
   HiLearned := High(FLearnedPos);
+  HiSinusoidal := High(FSinusoidalPos);
+  HiAttnTemp := High(FAttnTemps);
   for i := 0 to HiSDPA do FSDPAs[i].EndIncrementalDecode();
   for i := 0 to HiSSM do StateEndDecode(FSSMs[i]);
   for i := 0 to HiRope do FRopes[i].PositionOffset := 0;
   for i := 0 to HiLearned do FLearnedPos[i].PositionOffset := 0;
+  for i := 0 to HiSinusoidal do FSinusoidalPos[i].PositionOffset := 0;
+  for i := 0 to HiAttnTemp do FAttnTemps[i].PositionOffset := 0;
   SetLength(FSDPAs, 0);
   SetLength(FSSMs, 0);
   SetLength(FRopes, 0);
   SetLength(FLearnedPos, 0);
+  SetLength(FSinusoidalPos, 0);
+  SetLength(FAttnTemps, 0);
   inherited Destroy();
 end;
 
@@ -6216,19 +6520,18 @@ end;
 
 procedure TNNetStreamingDecoder.SetWindowPosition(AbsPos: integer);
 var
-  i, HiRope, HiLearned: integer;
+  i, HiRope, HiLearned, HiSinusoidal, HiAttnTemp: integer;
 begin
-  // The exactness contract: every rope layer is shifted to the window's
-  // ABSOLUTE start position before every forward, so a width-1 step and a
-  // width-K speculative verify window both rotate exactly like the full
-  // forward.
+  // Every position layer starts at the window's ABSOLUTE position, so a width-1
+  // step and a width-K verify window see the positions of the full forward.
   HiRope := High(FRopes);
   HiLearned := High(FLearnedPos);
+  HiSinusoidal := High(FSinusoidalPos);
+  HiAttnTemp := High(FAttnTemps);
   for i := 0 to HiRope do FRopes[i].PositionOffset := AbsPos;
-  // Learned absolute positions are shifted the same way RoPE is: a width-1
-  // step at absolute position p reads wpe[p] (and a width-K verify window
-  // reads wpe[p..p+K-1]).
   for i := 0 to HiLearned do FLearnedPos[i].PositionOffset := AbsPos;
+  for i := 0 to HiSinusoidal do FSinusoidalPos[i].PositionOffset := AbsPos;
+  for i := 0 to HiAttnTemp do FAttnTemps[i].PositionOffset := AbsPos;
 end;
 
 procedure TNNetStreamingDecoder.StepForward(InV: TNNetVolume; AbsPos: integer);
@@ -6252,7 +6555,12 @@ var
   i, HiSDPA: integer;
 begin
   HiSDPA := High(FSDPAs);
-  for i := 0 to HiSDPA do FSDPAs[i].TruncateCache(CommittedLen);
+  try
+    for i := 0 to HiSDPA do
+      if FAliasOf[i] < 0 then FSDPAs[i].TruncateCache(CommittedLen);
+  finally
+    SyncKVAliases();
+  end;
 end;
 
 procedure TNNetStreamingDecoder.EnableEviction(SinkTokens, RecentWindow: integer);
@@ -6260,7 +6568,26 @@ var
   i, HiSDPA: integer;
 begin
   HiSDPA := High(FSDPAs);
-  for i := 0 to HiSDPA do FSDPAs[i].EnableEviction(SinkTokens, RecentWindow);
+  // An alias cannot replay its owner's evictions: on an empty session the
+  // aliases get caches of their own again; past that, eviction is refused.
+  // Gemma 4's sliding layers, the models that share KV caches, refuse
+  // eviction anyway: checked first, so a refusal leaves the sharing on.
+  if (SinkTokens > 0) and (KVAliasCount() > 0) then
+  begin
+    for i := 0 to HiSDPA do
+      if (RecentWindow < 1) or (FSDPAs[i].Window > 0) then
+        raise Exception.Create('TNNetStreamingDecoder.EnableEviction: this ' +
+          'session shares KV caches between layers and has sliding-window ' +
+          'attention (or RecentWindow < 1): no eviction.');
+    for i := 0 to HiSDPA do
+      if FSDPAs[i].CacheLength <> 0 then
+        raise Exception.Create('TNNetStreamingDecoder.EnableEviction: this ' +
+          'session shares KV caches between layers; enable eviction before ' +
+          'the first token.');
+    for i := 0 to HiSDPA do UnbindKVAlias(i);
+  end;
+  for i := 0 to HiSDPA do
+    if FAliasOf[i] < 0 then FSDPAs[i].EnableEviction(SinkTokens, RecentWindow);
 end;
 
 procedure TNNetStreamingDecoder.DisableEviction();
@@ -6290,6 +6617,17 @@ end;
 function TNNetStreamingDecoder.SDPACacheLength(Index: integer): integer;
 begin
   Result := FSDPAs[Index].CacheLength;
+end;
+
+function TNNetStreamingDecoder.MaxCacheLen(): integer;
+var
+  i, HiSDPA: integer;
+begin
+  Result := 0;
+  HiSDPA := High(FSDPAs);
+  for i := 0 to HiSDPA do
+    if (i = 0) or (FSDPAs[i].MaxContext < Result) then
+      Result := FSDPAs[i].MaxContext;
 end;
 
 function TNNetStreamingDecoder.Snapshot(): TNNetDecoderSessionSnapshot;
@@ -6325,9 +6663,24 @@ begin
     SetLength(Snap.FSinks, Length(FSDPAs));
     SetLength(Snap.FWindow, Length(FSDPAs));
   end;
+  SetLength(Snap.FAliasOf, Length(FSDPAs));
   HiSDPA := High(FSDPAs);
   for i := 0 to HiSDPA do
   begin
+    Snap.FAliasOf[i] := FAliasOf[i];
+    if FAliasOf[i] >= 0 then
+    begin
+      // A KV alias holds no rows: its owner's entry has them.
+      FreeAndNil(Snap.FK[i]);
+      FreeAndNil(Snap.FV[i]);
+      FreeAndNil(Snap.FKQ[i]);
+      FreeAndNil(Snap.FVQ[i]);
+      Snap.FInt8[i] := FSDPAs[i].Int8KVCache;
+      Snap.FLen[i] := FSDPAs[i].CacheLength;
+      Snap.FSinks[i] := 0;
+      Snap.FWindow[i] := 0;
+      continue;
+    end;
     // Capture whichever storage is live: the int8 cache keeps its codes and
     // per-row scales, the FP32 cache its volumes. Only the live pair is
     // allocated on first use; the other stays nil.
@@ -6370,7 +6723,8 @@ end;
 
 procedure TNNetStreamingDecoder.RestoreSnapshot(Snap: TNNetDecoderSessionSnapshot);
 var
-  i, HiSDPA, HiSSM: integer;
+  i, s, HiSDPA, HiSSM: integer;
+  Src: array of integer;
   Fits: boolean;
   Reason: string;
 begin
@@ -6388,6 +6742,24 @@ begin
   end;
   HiSDPA := High(FSDPAs);
   HiSSM := High(FSSMs);
+  // Where each layer's rows are in the snapshot: its own entry, or, for a
+  // layer that was a KV alias at capture, its owner's.
+  SetLength(Src, Length(FSDPAs));
+  for i := 0 to HiSDPA do
+  begin
+    Src[i] := i;
+    if (i < Length(Snap.FAliasOf)) and (Snap.FAliasOf[i] >= 0) and
+       (Snap.FAliasOf[i] < i) then
+      Src[i] := Snap.FAliasOf[i];
+  end;
+  // An alias cannot follow an evicting owner: a snapshot taken with
+  // eviction on (in a session without shared caches) is refused here.
+  if KVAliasCount() > 0 then
+    for i := 0 to HiSDPA do
+      if Snap.FSinks[Src[i]] > 0 then
+        raise Exception.Create('TNNetStreamingDecoder.RestoreSnapshot: the ' +
+          'snapshot was taken with KV eviction on, and this session shares ' +
+          'KV caches between layers (see NeuralShareKVCaches).');
   // The snapshot holds whichever storage was live when it was taken, so the
   // destination layer must be in the SAME cache mode - restoring int8 codes
   // into an FP32 cache (or the reverse) would install the wrong storage while
@@ -6395,32 +6767,40 @@ begin
   // a mismatch means the snapshot came from a differently-configured session.
   for i := 0 to HiSDPA do
   begin
-    if Snap.FInt8[i] <> FSDPAs[i].Int8KVCache then
+    // A KV alias of this session takes its length from its owner.
+    if FAliasOf[i] >= 0 then continue;
+    s := Src[i];
+    if Snap.FInt8[s] <> FSDPAs[i].Int8KVCache then
       raise Exception.Create('TNNetStreamingDecoder.RestoreSnapshot: attention ' +
         'layer ' + IntToStr(i) + ' was captured with the ' +
-        BoolToStr(Snap.FInt8[i], 'int8', 'FP32') + ' KV cache but this session ' +
+        BoolToStr(Snap.FInt8[s], 'int8', 'FP32') + ' KV cache but this session ' +
         'runs the ' + BoolToStr(FSDPAs[i].Int8KVCache, 'int8', 'FP32') +
         ' cache (mismatched session configuration).');
     // Every layer is checked before any is written, so a refused snapshot
     // leaves the session untouched instead of half restored.
-    if Snap.FInt8[i]
-      then Fits := FSDPAs[i].CanRestoreCacheState(Snap.FKQ[i].SizeX,
-        Snap.FKQ[i].SizeY, Snap.FKQ[i].Depth, Snap.FLen[i], Snap.FSinks[i],
-        Snap.FWindow[i], Reason)
-      else Fits := FSDPAs[i].CanRestoreCacheState(Snap.FK[i].SizeX,
-        Snap.FK[i].SizeY, Snap.FK[i].Depth, Snap.FLen[i], Snap.FSinks[i],
-        Snap.FWindow[i], Reason);
+    if Snap.FInt8[s]
+      then Fits := FSDPAs[i].CanRestoreCacheState(Snap.FKQ[s].SizeX,
+        Snap.FKQ[s].SizeY, Snap.FKQ[s].Depth, Snap.FLen[s], Snap.FSinks[s],
+        Snap.FWindow[s], Reason)
+      else Fits := FSDPAs[i].CanRestoreCacheState(Snap.FK[s].SizeX,
+        Snap.FK[s].SizeY, Snap.FK[s].Depth, Snap.FLen[s], Snap.FSinks[s],
+        Snap.FWindow[s], Reason);
     if not Fits then
       raise Exception.Create('TNNetStreamingDecoder.RestoreSnapshot: attention ' +
         'layer ' + IntToStr(i) + ': ' + Reason + '.');
   end;
   for i := 0 to HiSDPA do
-    if Snap.FInt8[i] then
-      FSDPAs[i].RestoreCacheStateInt8(Snap.FKQ[i], Snap.FVQ[i],
-        Snap.FLen[i], Snap.FSinks[i], Snap.FWindow[i])
+  begin
+    if FAliasOf[i] >= 0 then continue;
+    s := Src[i];
+    if Snap.FInt8[s] then
+      FSDPAs[i].RestoreCacheStateInt8(Snap.FKQ[s], Snap.FVQ[s],
+        Snap.FLen[s], Snap.FSinks[s], Snap.FWindow[s])
     else
-      FSDPAs[i].RestoreCacheState(Snap.FK[i], Snap.FV[i],
-        Snap.FLen[i], Snap.FSinks[i], Snap.FWindow[i]);
+      FSDPAs[i].RestoreCacheState(Snap.FK[s], Snap.FV[s],
+        Snap.FLen[s], Snap.FSinks[s], Snap.FWindow[s]);
+  end;
+  SyncKVAliases();
   for i := 0 to HiSSM do
     StateRestore(FSSMs[i], Snap.FH[i], Snap.FSteps[i]);
 end;
@@ -6446,15 +6826,11 @@ begin
     Chk.FSteps[i] := 0;
     Chk.FSlotBytes[i] := 0;
     {$IFDEF OpenCL}
-    Chk.FSlots[i] := nil;
-    if Layer is TNNetRecurrentDecodeBase then
+    Chk.FSlots[i] := StateNewSlotOnOpenCL(Layer);
+    if Assigned(Chk.FSlots[i]) then
     begin
-      Chk.FSlots[i] := TNNetRecurrentDecodeBase(Layer).NewStateSlotOnOpenCL();
-      if Assigned(Chk.FSlots[i]) then
-      begin
-        Chk.FSlotBytes[i] := TNNetRecurrentDecodeBase(Layer).StateBytes();
-        continue;
-      end;
+      Chk.FSlotBytes[i] := StateSlotBytes(Layer);
+      continue;
     end;
     {$ENDIF}
     // Host route: the volume takes the state's shape now, so no later capture
@@ -6517,8 +6893,7 @@ begin
     {$IFDEF OpenCL}
     if Assigned(Chk.FSlots[i]) then
     begin
-      TNNetRecurrentDecodeBase(FSSMs[i]).CaptureStateToOpenCL(Chk.FSlots[i],
-        Chk.FSteps[i]);
+      StateCaptureToOpenCL(FSSMs[i], Chk.FSlots[i], Chk.FSteps[i]);
       continue;
     end;
     {$ENDIF}
@@ -6538,8 +6913,7 @@ begin
     {$IFDEF OpenCL}
     if Assigned(Chk.FSlots[i]) then
     begin
-      TNNetRecurrentDecodeBase(FSSMs[i]).RestoreStateFromOpenCL(Chk.FSlots[i],
-        Chk.FSteps[i]);
+      StateRestoreFromOpenCL(FSSMs[i], Chk.FSlots[i], Chk.FSteps[i]);
       continue;
     end;
     {$ENDIF}
@@ -6554,9 +6928,14 @@ end;
 
 function TNNetStreamingDecoder.HiddenLayer(): TNNetLayer;
 begin
-  // The same heuristic as the cache-less path (ContrastiveHiddenLayer).
-  if FHiddenLayer = nil then FHiddenLayer := ContrastiveHiddenLayer(FNet);
+  // The same heuristic as the cache-less path (LMHeadInputLayer).
+  if FHiddenLayer = nil then FHiddenLayer := LMHeadInputLayer(FNet);
   Result := FHiddenLayer;
+end;
+
+procedure TNNetStreamingDecoder.SetHiddenLayer(Layer: TNNetLayer);
+begin
+  FHiddenLayer := Layer;
 end;
 
 function TNNetStreamingDecoder.HiddenState(): TNNetVolume;
@@ -6578,6 +6957,88 @@ end;
 function TNNetStreamingDecoder.GetRopeCount(): integer;
 begin
   Result := Length(FRopes);
+end;
+
+procedure FeedPrefillLadder(const Sessions: array of TNNetStreamingDecoder;
+  const Windows: array of TNNetVolume; const Tokens: array of integer;
+  FromPos, ToPos, ContextRows: integer; Snap: TNNetDecoderSessionSnapshot;
+  var ActiveSession: TNNetStreamingDecoder; var WindowsFed: array of integer;
+  OnFed: TNNetPrefillFedEvent; StepWindow: TNNetPrefillStepEvent);
+var
+  LastRung, Rung, Width, WindowCount, WindowPos, FedPos: integer;
+
+  // Carries the state of ids 0..FedPos-1 from ActiveSession to Target.
+  procedure MoveTo(Target: TNNetStreamingDecoder);
+  begin
+    if Target = ActiveSession then exit;
+    if FedPos = 0 then Target.Reset()
+    else
+    begin
+      ActiveSession.SnapshotInto(Snap, ContextRows);
+      Target.RestoreSnapshot(Snap);
+    end;
+    ActiveSession := Target;
+  end;
+
+  // One window of Sessions[RungPos] (the active session) from FedPos on.
+  procedure FeedWindow(RungPos: integer);
+  var
+    Session: TNNetStreamingDecoder;
+    Window: TNNetVolume;
+    WindowLen, WindowRow, MaxRowPos: integer;
+  begin
+    Session := Sessions[RungPos];
+    Window := Windows[RungPos];
+    WindowLen := Window.SizeX;
+    {$IFDEF Debug}
+    Assert(WindowLen = Session.Net.GetFirstLayer().Output.SizeX,
+      'FeedPrefillLadder: window volume width differs from the net input width');
+    {$ENDIF}
+    MaxRowPos := WindowLen - 1;
+    for WindowRow := 0 to MaxRowPos do
+      Window.FData[WindowRow] := Tokens[FedPos + WindowRow];
+    if Assigned(StepWindow) then StepWindow(Session, Window, FedPos)
+    else Session.StepForwardToHidden(Window, FedPos);
+    Inc(FedPos, WindowLen);
+    Inc(WindowsFed[RungPos]);
+    if Assigned(OnFed) then OnFed(Session, FedPos - WindowLen, FedPos);
+  end;
+
+begin
+  LastRung := High(Sessions);
+  if (LastRung < 0) or (High(Windows) <> LastRung) or
+    (High(WindowsFed) <> LastRung) then
+    raise Exception.Create('FeedPrefillLadder: Sessions, Windows and ' +
+      'WindowsFed must have one entry per rung');
+  if (Sessions[LastRung] = nil) or (Windows[LastRung].SizeX <> 1) then
+    raise Exception.Create('FeedPrefillLadder: the last rung must be a ' +
+      'width-1 session');
+  for Rung := 0 to LastRung do WindowsFed[Rung] := 0;
+  FedPos := FromPos;
+  for Rung := 0 to LastRung - 1 do
+  begin
+    if Sessions[Rung] = nil then continue;
+    Width := Windows[Rung].SizeX;
+    WindowCount := (ToPos - FedPos) div Width;
+    for WindowPos := 1 to WindowCount do
+    begin
+      // The fused attention layer only prints on a cache overflow and then
+      // scores past its buffers; what is left goes to the narrower rungs.
+      if FedPos + Width > ContextRows then break;
+      MoveTo(Sessions[Rung]);
+      FeedWindow(Rung);
+    end;
+  end;
+  MoveTo(Sessions[LastRung]);
+  if Assigned(OnFed) then OnFed(Sessions[LastRung], FedPos, FedPos);
+  while FedPos < ToPos do FeedWindow(LastRung);
+end;
+
+function DefaultPrefillTailWindow(PrefillWindow: integer): integer;
+begin
+  if csDefaultPrefillTailWindow < PrefillWindow then
+    Result := csDefaultPrefillTailWindow
+  else Result := 1;
 end;
 
 { Streamed generation }
@@ -7485,26 +7946,44 @@ begin
       LengthPenaltyDenominator(Length(Result[R].Text), 0);
 end;
 
-// The "last hidden state" layer for contrastive search: the input to the final
-// projection / LM head. The last layer is the logit / probability layer; when
-// it is a SoftMax variant the logit-producing layer is the one before it. The
-// hidden state is the OUTPUT of the layer FEEDING that logit layer (the
-// representation the LM head reads). Falls back to GetLastLayer's PrevLayer
-// when the chain is too short to look further back.
-// Coded by Claude (AI).
-function ContrastiveHiddenLayer(NN: TNNet): TNNetLayer;
+// True when Layer's class turns its input into probabilities: the
+// TNNetPointwiseSoftMax family, TNNetSparsemax and TNNetGumbelSoftmax.
+function IsProbabilityLayerClass(Layer: TNNetLayer): boolean;
+begin
+  Result := (Layer is TNNetPointwiseSoftMax) or (Layer is TNNetSparsemax) or
+    (Layer is TNNetGumbelSoftmax);
+end;
+
+// PrevLayer of the last layer that is not a probability, TNNetLogSoftMax or
+// TNNetSoftCapping layer: the LM head's input if the net ends in one. Coded by Claude (AI).
+function LMHeadInputLayer(NN: TNNet): TNNetLayer;
 var
   Head: TNNetLayer;
 begin
   Head := NN.GetLastLayer();
-  // Skip a trailing softmax: the LM head (logits) is its predecessor.
-  if (Head is TNNetPointwiseSoftMax) and Assigned(Head.PrevLayer) then
+  // Gemma 2 / Gemma 4 / RecurrentGemma end in LM head -> TNNetSoftCapping.
+  while (IsProbabilityLayerClass(Head) or (Head is TNNetLogSoftMax) or
+    (Head is TNNetSoftCapping)) and Assigned(Head.PrevLayer) do
     Head := Head.PrevLayer;
   // Hidden state = the LM head's input representation.
   if Assigned(Head.PrevLayer) then
     Result := Head.PrevLayer
   else
     Result := Head;
+end;
+
+// True when NN's output row is probabilities up to one positive factor
+// (TNNetSoftMaxOne sums below 1); False for logits and log-probabilities.
+function OutputIsProbabilities(NN: TNNet): boolean;
+var
+  Last: TNNetLayer;
+begin
+  Last := NN.GetLastLayer();
+  // TNNetPointwiseSoftMax normalizes over depth: at depth 1 it copies its input.
+  if Last.ClassType = TNNetPointwiseSoftMax then
+    Result := Last.Output.Depth > 1
+  else
+    Result := IsProbabilityLayerClass(Last);
 end;
 
 function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
@@ -7525,10 +8004,12 @@ var
   WeakestP, CandMag, Denom: TNeuralFloat;
   Context, CandStr: string;
   TmpI: integer;
+  RowHoldsProbabilities: boolean;
 begin
   InputVolume := TNNetVolume.Create(NN.GetFirstLayer.Output);
   OutputVolume := TNNetVolume.Create(NN.GetLastLayer().Output);
-  HiddenLayer := ContrastiveHiddenLayer(NN);
+  HiddenLayer := LMHeadInputLayer(NN);
+  RowHoldsProbabilities := OutputIsProbabilities(NN);
   VocabSize := OutputVolume.Size;
   VocabSizeM1 := VocabSize - 1;
   if TopK < 1 then TopK := 1;
@@ -7563,19 +8044,32 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        // Not the last layer: its output may be resident on OpenCL only.
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(HiddenLayer.Output);
         // #5/#27: past states are immutable once captured, so the magnitude is
         // computed here ONCE instead of once per candidate in the scan below.
         PastMag[PastLen] := Past[PastLen].GetMagnitude();
         Inc(PastLen);
       end;
-      Total := OutputVolume.GetSum();
-      if Total <= 0 then Total := 1.0;
-      // #14: /Total is one shared POSITIVE constant, so the raw row ranks the
-      // tokens exactly as the normalised row does. Select on the raw row and
-      // normalise only the TopK survivors, instead of materialising a
-      // vocab-sized probability copy per token.
-      InvTotal := 1.0 / Total;
+      if RowHoldsProbabilities then
+      begin
+        Total := OutputVolume.GetSum();
+        if Total <= 0 then Total := 1.0;
+        // #14: /Total is one shared POSITIVE constant, so the raw row ranks
+        // the tokens exactly as the normalised row does. Select on the raw row
+        // and normalise only the TopK survivors.
+        InvTotal := 1.0 / Total;
+      end
+      else
+      begin
+        // Su et al. 2022 Eq. 5: p(v) is the softmax over the FULL vocabulary
+        // of the logits row. OutputVolume is this routine's own copy.
+        RowSoftMax(OutputVolume);
+        InvTotal := 1.0;
+      end;
       PRaw := OutputVolume.DataPtr;
       // Top-k candidates by probability (partial selection sort; k is tiny).
       // Cand is pre-sized to VocabSize once (see above); NumCand bounds the
@@ -7640,6 +8134,9 @@ begin
           InputVolume.OneHotEncodingReversed(CandStr);
           NN.Compute(InputVolume, OutputVolume);
           if CandHidden = nil then CandHidden := TNNetVolume.Create();
+          {$IFDEF OpenCL}
+          HiddenLayer.ForceOutputOnRAM();
+          {$ENDIF}
           CandHidden.Copy(HiddenLayer.Output);
           // #5: the candidate's magnitude is invariant across the past loop;
           // past magnitudes were cached at capture, so each pair costs one
@@ -7717,6 +8214,10 @@ var
   Total, InvTotal, MaxSim, Sim, ScoreV, BestScore, BestP, PJ: TNeuralFloat;
   WeakestP, CandMag, Denom: TNeuralFloat;
   TmpI: integer;
+  RowHoldsProbabilities: boolean;
+  {$IFDEF OpenCL}
+  OutputLayer, HiddenLayer: TNNetLayer;
+  {$ENDIF}
 begin
   if Session.Net.GetFirstLayer().Output.SizeX <> 1 then
     raise EArgumentException.Create(
@@ -7727,6 +8228,11 @@ begin
     raise EArgumentException.Create(
       'DecodeContrastiveSearchStreamed: PromptLen must be >= 1.');
   Row := Session.Output();
+  RowHoldsProbabilities := OutputIsProbabilities(Session.Net);
+  {$IFDEF OpenCL}
+  OutputLayer := Session.Net.GetLastLayer();
+  HiddenLayer := Session.HiddenLayer();
+  {$ENDIF}
   VocabSize := Row.Size;
   VocabSizeM1 := VocabSize - 1;
   if TopK < 1 then TopK := 1;
@@ -7762,6 +8268,10 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        // Not the last layer: its output may be resident on OpenCL only.
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(Session.HiddenState());
         // #5/#27: past states are immutable once captured - magnitude cached
         // ONCE here instead of once per candidate in the scan below.
@@ -7783,18 +8293,34 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(Session.HiddenState());
         PastMag[PastLen] := Past[PastLen].GetMagnitude();
         Inc(PastLen);
       end;
       Row := Session.Output();
-      Total := Row.GetSum();
-      if Total <= 0 then Total := 1.0;
-      // #14: /Total is one shared POSITIVE constant, so the raw row ranks the
-      // tokens exactly as the normalised row does. Select on the raw row and
-      // normalise only the TopK survivors, instead of materialising a
-      // vocab-sized probability copy per token.
-      InvTotal := 1.0 / Total;
+      {$IFDEF OpenCL}
+      OutputLayer.ForceOutputOnRAM();
+      {$ENDIF}
+      if RowHoldsProbabilities then
+      begin
+        Total := Row.GetSum();
+        if Total <= 0 then Total := 1.0;
+        // #14: /Total is one shared POSITIVE constant, so the raw row ranks
+        // the tokens exactly as the normalised row does. Select on the raw row
+        // and normalise only the TopK survivors.
+        InvTotal := 1.0 / Total;
+      end
+      else
+      begin
+        // Su et al. 2022 Eq. 5: p(v) is the softmax over the FULL vocabulary
+        // of the logits row. In place is safe: nothing reads the row again
+        // before the next StepForward recomputes it.
+        RowSoftMax(Row);
+        InvTotal := 1.0;
+      end;
       PRaw := Row.DataPtr;
       // Top-k candidates by probability (partial selection sort; k is tiny).
       // Cand pre-sized to VocabSize once; NumCand bounds the meaningful prefix.
@@ -7857,6 +8383,9 @@ begin
           InV.FData[0] := Cand[I];
           Session.StepForward(InV, Pos);
           if CandHidden = nil then CandHidden := TNNetVolume.Create();
+          {$IFDEF OpenCL}
+          HiddenLayer.ForceOutputOnRAM();
+          {$ENDIF}
           CandHidden.Copy(Session.HiddenState());
           Session.TruncateTo(Pos);
           // #5: candidate magnitude invariant across the past loop; past
@@ -8005,7 +8534,10 @@ begin
         ExitSnap.Copy(NN.Layers[ResolvedExit].Output);
         NN.Layers[HeadInIdx].Output.CopyNoChecks(ExitSnap);
         for I := HeadIdx to LastLayer do NN.Layers[I].Compute();
-        {$IFDEF OpenCL} NN.GetLastLayer().ForceOutputOnRAM(); {$ENDIF}
+        {$IFDEF OpenCL}
+        NN.GetLastLayer().ForceOutputOnRAM();
+        NN.DrainOpenCLQueue();
+        {$ENDIF}
         ExitOut := NN.GetLastLayer().Output;  // invariant across the scan (#8)
         Total := ExitOut.GetSum();
         if Total <= 0 then Total := 1.0;
@@ -8237,7 +8769,10 @@ begin
           CandSnap.Copy(NN.Layers[L].Output);
           NN.Layers[HeadInIdx].Output.CopyNoChecks(CandSnap);
           for I := HeadIdx to LastLayer do NN.Layers[I].Compute();
-          {$IFDEF OpenCL} NN.GetLastLayer().ForceOutputOnRAM(); {$ENDIF}
+          {$IFDEF OpenCL}
+          NN.GetLastLayer().ForceOutputOnRAM();
+          NN.DrainOpenCLQueue();
+          {$ENDIF}
           LensOut := NN.GetLastLayer().Output;  // invariant across the loop (#8)
           Total := LensOut.GetSum();
           if Total <= 0 then Total := 1.0;
