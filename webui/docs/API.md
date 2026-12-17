@@ -107,6 +107,34 @@ Install an ffmpeg that has libvpx-vp9 (most packages do), then start this
 program again.", the same for `libopus`, or the video sentence); the MP4 is
 made either way.
 
+### `POST /api/system/dependencies`
+
+Send `{}` to check the server again. The response has the same fields as
+`dependencies` in `GET /api/system`, which always reports the startup checks.
+
+```json
+{
+  "os": "linux",
+  "ffmpeg": {"available": true, "version": "6.1.1-3ubuntu5",
+    "detail": "FFmpeg, ffprobe and the required audio and video encoders are available."},
+  "openssl": {"available": true, "version": "OpenSSL 3.0.13 30 Jan 2024",
+    "detail": "The server can load the OpenSSL libraries for HTTPS."}
+}
+```
+
+`os` identifies the server platform (`linux`, `windows`, `macos` or `other`).
+An empty `version` means the server has no displayable version.
+The server repeats the startup FFmpeg search and checks described above.
+FFmpeg availability requires a version response. Missing encoders or ffprobe
+affect individual features. The OpenSSL check calls Free Pascal's
+`InitSSLInterface` for the HTTPS libraries, without running a command or
+contacting a remote server. It reuses libraries already in memory.
+Restart WebUIServer after changing dependencies to update media features,
+the process environment and loaded libraries.
+
+A simultaneous check returns 429 `busy`. For two seconds after a check,
+the server returns its result without starting more processes.
+
 ### `GET /api/settings`, `POST /api/settings`
 
 ```json
