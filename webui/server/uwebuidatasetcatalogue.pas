@@ -159,6 +159,51 @@ var
   FreeBytes, FileBytes: int64;
   FilePos, FileCount: integer;
   Item: TJSONObject;
+
+  function DownloadFailureReason(Error: EHubError): string;
+  var
+    Detail, LowerDetail, Advice: string;
+  begin
+    Detail := StringReplace(Error.Message, 'neuralhfhub: GET ' + URL +
+      ' failed (HTTP ' + IntToStr(Error.Status) + '): ', '', []);
+    Detail := StringReplace(Detail, 'neuralhfhub: GET ' + URL, 'The transfer', []);
+    Detail := StringReplace(Detail, 'neuralhfhub: ', '', []);
+    Detail := StringReplace(Detail, Stage + PathDelim, '', [rfReplaceAll]);
+    LowerDetail := LowerCase(Detail);
+    // Redirects may contain signed URLs.
+    if (Pos('://', Detail) > 0) or (Pos('?', Detail) > 0) or
+       (Pos('authorization:', LowerDetail) > 0) or (Pos('hf_', LowerDetail) > 0) then
+      Detail := '';
+    if Error is EHubDiskError then
+      Advice := 'Check free space and write permissions in the server dataset folder.'
+    else if (Pos('could not initialize openssl library', LowerDetail) > 0) or
+            (Pos('failed to load openssl library', LowerDetail) > 0) then
+      {$IFDEF WIN64}
+      Advice := 'Place libssl-1_1-x64.dll and libcrypto-1_1-x64.dll next to WebUIServer.exe, then restart WebUI.'
+      {$ELSE}
+      Advice := 'Install compatible OpenSSL libraries on the server, then restart WebUI.'
+      {$ENDIF}
+    else if Pos('certificate verify failed', LowerDetail) > 0 then
+      Advice := 'Check the server clock and trusted certificates.'
+    else case Error.Status of
+      HubStatusConnection, 200:
+        Advice := 'Check the server connection to Hugging Face and try again.';
+      401, 403:
+        Advice := 'Check that the dataset allows public downloads.';
+      404:
+        Advice := 'Check the file and revision on Hugging Face.';
+      429, 500..599:
+        Advice := 'Wait a few minutes and try again.';
+      else
+        Advice := 'Check the dataset address on Hugging Face and try again.';
+    end;
+    if (Detail = '') and (Error.Status > 0) then
+      Detail := 'HTTP ' + IntToStr(Error.Status);
+    if (Detail <> '') and not (Detail[Length(Detail)] in ['.', '!', '?']) then
+      Detail := Detail + '.';
+    Result := Trim(Detail + ' ' + Advice);
+  end;
+
 begin
   Stage := FFolder + '.partial';
   if IsSymbolicLink(ExtractFileDir(FFolder)) or not RemoveFolderTree(Stage) then
@@ -192,8 +237,8 @@ begin
         Fetcher.FetchURLToPath(URL, RepoPath, LocalPath);
       except
         on E: EHubCancelled do raise EWebUIJobCancelled.Create('cancelled');
-        on E: EHubError do raise Exception.CreateFmt('Could not download %s from %s. '+
-          'Check the connection and available disk space, then try again.', [RepoPath, FEntry.Repo]);
+        on E: EHubError do raise Exception.CreateFmt('Could not download %s from %s. %s',
+          [RepoPath, FEntry.Repo, DownloadFailureReason(E)]);
       end;
       FileBytes := HubLocalFileSize(LocalPath);
       if FileBytes <= 0 then raise Exception.Create('Missing data for ' + RepoPath);
