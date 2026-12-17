@@ -67,7 +67,8 @@ begin
 
   SSLVersion := '';
   try
-    HasSSL := InitSSLInterface();
+    // FPC 3.2.2 can return false if another thread finished loading while we waited.
+    HasSSL := InitSSLInterface() or IsSSLLoaded();
     if HasSSL then SSLVersion := OpenSSLGetVersion(0);
   except
     HasSSL := false;
