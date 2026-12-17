@@ -24,15 +24,14 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, fpjson, fphttpserver, uwebuihttp;
+  Classes, SysUtils, SyncObjs, fpjson, fphttpserver, uwebuihttp, uwebuijobs;
 
 type
   TWebUIDatasetCatalogueFeature = class(TWebUIFeature)
   private
     FRoot, FTestEndpoint: string;
     FLock: TCriticalSection;
-    FJobIds: array of integer;
-    function ActiveJobId(Index: integer): integer;
+    FDownloadJobs: TWebUIHeldJobs;
     procedure HandleList(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleChange(ARequest: TFPHTTPConnectionRequest;
@@ -46,7 +45,7 @@ type
 implementation
 
 uses
-  neuralhfhub, neuralchathttp, uwebuicheckpoints, uwebuijobs, uwebuihubdatasets;
+  neuralhfhub, neuralchathttp, uwebuicheckpoints, uwebuihubdatasets;
 
 type
   TDatasetEntry = record
@@ -197,7 +196,7 @@ begin
   FLock := TCriticalSection.Create;
   FRoot := IncludeTrailingPathDelimiter(ExpandFileName(DataDir)) + 'corpora';
   FTestEndpoint := TestEndpoint;
-  SetLength(FJobIds, Length(Entries));
+  FDownloadJobs := TWebUIHeldJobs.Create;
   if not IsSymbolicLink(FRoot) then
     for Index := 0 to High(Entries) do
       if Entries[Index].Kind <> 'image' then
@@ -206,6 +205,7 @@ end;
 
 destructor TWebUIDatasetCatalogueFeature.Destroy;
 begin
+  FDownloadJobs.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -217,26 +217,12 @@ begin
   Handler.AddRoute('DELETE', csCataloguePath + '/', @HandleChange);
 end;
 
-function TWebUIDatasetCatalogueFeature.ActiveJobId(Index: integer): integer;
-var
-  Snapshot: TJSONObject;
-begin
-  Result := FJobIds[Index];
-  if Result = 0 then exit;
-  Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(Result);
-  try
-    if (Snapshot = nil) or ((Snapshot.Get('state', '') <> 'queued') and
-      (Snapshot.Get('state', '') <> 'running')) then Result := 0;
-  finally
-    Snapshot.Free;
-  end;
-end;
-
 procedure TWebUIDatasetCatalogueFeature.HandleList(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
   Items: TJSONArray;
   Item: TJSONObject;
+  Job: TWebUIJob;
   Index: integer;
   Folder: string;
   Entry: TDatasetEntry;
@@ -244,6 +230,7 @@ begin
   Items := TJSONArray.Create;
   FLock.Enter;
   try
+    FDownloadJobs.ReleaseFinished(nil);
     for Index := 0 to High(Entries) do
     begin
       Entry := Entries[Index];
@@ -254,7 +241,8 @@ begin
       Folder := FRoot + PathDelim + Entry.Id;
       Item.Add('revision', Entry.Revision);
       Item.Add('download_bytes', Entry.DownloadBytes);
-      Item.Add('job_id', ActiveJobId(Index));
+      Job := FDownloadJobs.Active(Entry.Id, false);
+      if Job = nil then Item.Add('job_id', 0) else Item.Add('job_id', Job.Id);
       if not IsSymbolicLink(FRoot) and not IsSymbolicLink(Folder) and
         DirectoryExists(Folder) then Item.Add('stored_bytes', FolderByteCount(Folder));
     end;
@@ -267,7 +255,8 @@ end;
 procedure TWebUIDatasetCatalogueFeature.HandleChange(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
-  Index, JobId: integer;
+  Index: integer;
+  Job: TWebUIJob;
   Folder, Suffix: string;
   Snapshot: TJSONObject;
 begin
@@ -287,28 +276,29 @@ begin
       SendError(AResponse, 409, 'The dataset folder is a link.', 'dataset_linked');
       exit;
     end;
-    JobId := ActiveJobId(Index);
+    FDownloadJobs.ReleaseFinished(nil);
+    Job := FDownloadJobs.Active(Entries[Index].Id, false);
     if ARequest.Method = 'DELETE' then
     begin
-      if JobId <> 0 then SendError(AResponse, 409,
+      if Job <> nil then SendError(AResponse, 409,
         'Cancel the download before deleting this dataset.', 'dataset_busy')
       else if not RemoveFolderTree(Folder) then SendError(AResponse, 500,
         'Cannot delete the dataset folder.', 'dataset_delete_failed')
       else SendJSONWithTime(AResponse, 200, 'deleted', TJSONBoolean.Create(true));
       exit;
     end;
-    if JobId = 0 then
+    if Job = nil then
     begin
       if DirectoryExists(Folder) then
       begin
         SendError(AResponse, 409, 'This dataset is on the server.', 'dataset_present');
         exit;
       end;
-      JobId := Handler.JobSystem.Submit(TCorpusDownloadJob.Create(Entries[Index],
+      Job := Handler.JobSystem.SubmitHeld(TCorpusDownloadJob.Create(Entries[Index],
         Folder, FTestEndpoint));
-      FJobIds[Index] := JobId;
+      FDownloadJobs.Add(Entries[Index].Id, Job);
     end;
-    Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
+    Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(Job.Id);
   finally
     FLock.Leave;
   end;
