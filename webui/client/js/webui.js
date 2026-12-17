@@ -765,7 +765,7 @@
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     if (job.kind === 'dataset_download') {
-      return job.result && job.result.source ? '#classifiers/new/download/' + job.id : '#datasets';
+      return '#datasets';
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }

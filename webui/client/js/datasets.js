@@ -345,12 +345,11 @@
     };
   }
 
-  // Copy the pristine import controls before Classifiers restores its own form.
   // Distinct IDs keep labels, disabled reasons, radio groups and form state local to each dialog.
   function imageDialog(id, catalogueImage) {
     var element = webui.cloneTemplate('tpl-image-dataset-dialog');
     var title = webui.field(element, 'title');
-    var controls = byId('classifiers-new').cloneNode(true);
+    var controls = webui.cloneTemplate('tpl-image-import-controls');
     function controlId(name) {
       return name.replace(/classifiers-/g, id + '-');
     }

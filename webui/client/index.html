@@ -1526,7 +1526,6 @@
         </div>
 
         <div id="classifiers-lists">
-          <p class="alert alert-secondary" id="classifiers-lists-note" role="status" hidden></p>
           <section class="classifiers-block" id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
             <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Datasets <span class="classifiers-block-count" id="classifiers-datasets-count"></span></h2>
             <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
@@ -1536,7 +1535,7 @@
                 <tbody id="classifiers-dataset-list"></tbody>
               </table>
             </div>
-            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures or a dataset from Hugging Face.</p>
+            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Add an image dataset in <a href="#datasets">Datasets</a>.</p>
             <p class="recent-note">Every dataset is kept on the server until you delete it.</p>
           </section>
           <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
@@ -1567,176 +1566,17 @@
 
         <div id="classifiers-steps" hidden>
           <ol class="classifiers-steps" aria-label="Steps">
-            <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
+            <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Dataset</li>
             <li id="classifiers-step-network"><span class="classifiers-step-number" aria-hidden="true">2</span> Network<span class="classifiers-step-note" id="classifiers-step-network-note"></span></li>
             <li id="classifiers-step-train"><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
           </ol>
         </div>
 
         <div id="classifiers-new" hidden>
-          <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
-            <fieldset class="classifiers-source" data-show-when="empty chosen hub">
-              <legend class="form-label">Where the pictures come from</legend>
-              <div class="classifiers-choice-cards">
-                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-folder" value="folder" checked>
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="classifiers-choice-name">A folder of yours</span><span class="classifiers-choice-text">One folder inside it for each class</span></label>
-                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-hub" value="huggingface">
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-hub"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg><span class="classifiers-choice-name">A dataset from Hugging Face</span><span class="classifiers-choice-text">A public picture dataset with a class column</span></label>
-              </div>
-            </fieldset>
-
-            <div data-show-when="empty reading">
-              <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
-              <div class="file-choice-drop" id="classifiers-drop" role="group" aria-labelledby="classifiers-folder-label" aria-describedby="classifiers-folder-hint">
-                <input type="file" id="classifiers-folder" webkitdirectory multiple hidden>
-                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-folder"/></svg>
-                <p class="file-choice-text" id="classifiers-folder-hint">Choose a folder on the computer you are browsing from. Its pictures are sent to the server. Each subfolder is one class; the subfolder name is the class name. You can also drop the folder here.</p>
-                <button type="button" class="btn btn-outline-primary" id="classifiers-choose" aria-describedby="classifiers-choose-reason">Choose a folder</button>
-                <div class="disabled-reason" id="classifiers-choose-reason"></div>
-              </div>
-              <p class="file-choice-status" id="classifiers-read-status" role="status"></p>
-              <div class="form-error" id="classifiers-drop-error" role="alert"></div>
-            </div>
-
-            <div data-show-when="chosen sending">
-              <h2 class="classifiers-found" id="classifiers-found-heading" tabindex="-1"></h2>
-              <p class="classifiers-found-summary" id="classifiers-found-summary"></p>
-              <div class="table-responsive classifiers-table-box">
-                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-found-heading">
-                  <thead><tr><th scope="col">Class (folder name)</th><th scope="col" class="text-end">Pictures</th></tr></thead>
-                  <tbody id="classifiers-class-list"></tbody>
-                </table>
-              </div>
-              <ul class="classifiers-left-out" id="classifiers-left-out" aria-label="Left out"></ul>
-              <button type="button" class="text-button" id="classifiers-choose-other" data-show-when="chosen">Choose another folder</button>
-              <div class="mb-3 mt-3">
-                <label class="form-label" for="classifiers-name">Dataset name</label>
-                <input type="text" class="form-control" id="classifiers-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-name-hint">
-                <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
-              </div>
-              <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
-              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
-              <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-                <div>
-                  <strong id="classifiers-send-error-title"></strong>
-                  <span id="classifiers-send-error-text"></span>
-                </div>
-              </div>
-              <p class="alert alert-secondary" id="classifiers-send-note" role="status" hidden></p>
-              <div data-show-when="chosen">
-                <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-save" aria-describedby="classifiers-save-reason">Save the pictures</button>
-                <div class="disabled-reason" id="classifiers-save-reason"></div>
-              </div>
-              <div class="progress-panel" data-show-when="sending">
-                <div class="progress-caption"><span id="classifiers-send-text"></span><span id="classifiers-send-eta"></span></div>
-                <div class="progress" role="progressbar" aria-label="Sending progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-send-bar"><div class="progress-bar" style="width: 0%"></div></div>
-                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-stop" aria-describedby="classifiers-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
-                <div class="disabled-reason" id="classifiers-stop-reason"></div>
-              </div>
-            </div>
-
-            <div class="classifiers-hub" data-show-when="hub">
-              <form class="classifiers-hub-look-up" id="classifiers-hub-form" novalidate>
-                <label class="form-label" for="classifiers-hub-address">Dataset name or address</label>
-                <div class="classifiers-hub-address-row">
-                  <input type="text" class="form-control" id="classifiers-hub-address" autocomplete="off" spellcheck="false" placeholder="owner/name" aria-describedby="classifiers-hub-address-hint">
-                  <button type="submit" class="btn btn-outline-primary" id="classifiers-hub-look-up" aria-describedby="classifiers-hub-look-up-reason">Look it up</button>
-                </div>
-                <div class="form-text" id="classifiers-hub-address-hint">As owner/name, such as uoft-cs/cifar10, or the address of its page on huggingface.co. The program reads only public datasets, without an account.</div>
-                <div class="disabled-reason" id="classifiers-hub-look-up-reason"></div>
-              </form>
-              <p class="file-choice-status" id="classifiers-hub-status" role="status"></p>
-              <div class="alert alert-danger screen-error" id="classifiers-hub-error" role="alert" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-                <div id="classifiers-hub-error-text"></div>
-              </div>
-              <p class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden></p>
-
-              <div id="classifiers-hub-facts" class="classifiers-hub-facts" hidden>
-                <h2 class="classifiers-found" id="classifiers-hub-heading" tabindex="-1"></h2>
-                <p class="classifiers-found-summary" id="classifiers-hub-summary"></p>
-                <p class="result-note mb-1" id="classifiers-hub-licence"></p>
-                <p class="result-note" id="classifiers-hub-revision"></p>
-                <div class="classifiers-hub-choices">
-                  <div id="classifiers-hub-config-box" hidden>
-                    <label class="form-label" for="classifiers-hub-config">Config</label>
-                    <select class="form-select" id="classifiers-hub-config" aria-describedby="classifiers-hub-config-hint classifiers-hub-config-reason"></select>
-                    <div class="form-text" id="classifiers-hub-config-hint">This dataset comes in several versions; each has its own classes.</div>
-                    <div class="disabled-reason" id="classifiers-hub-config-reason"></div>
-                  </div>
-                  <div id="classifiers-hub-column-box" hidden>
-                    <label class="form-label" for="classifiers-hub-column">Class column</label>
-                    <select class="form-select" id="classifiers-hub-column" aria-describedby="classifiers-hub-column-hint classifiers-hub-column-reason"></select>
-                    <div class="form-text" id="classifiers-hub-column-hint">This dataset sorts its pictures in more than one way; choose the classes to train on.</div>
-                    <div class="disabled-reason" id="classifiers-hub-column-reason"></div>
-                  </div>
-                </div>
-                <p class="result-note" id="classifiers-hub-choice-note" hidden></p>
-                <div id="classifiers-hub-classes">
-                  <div class="table-responsive classifiers-table-box">
-                    <table class="table table-sm classifiers-table" aria-labelledby="classifiers-hub-heading">
-                      <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
-                      <tbody id="classifiers-hub-class-list"></tbody>
-                    </table>
-                  </div>
-                  <p class="result-note mt-2" id="classifiers-hub-parts"></p>
-                  <div class="classifiers-hub-caps">
-                    <div>
-                      <label class="form-label" for="classifiers-hub-training">Pictures per class for training</label>
-                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-training" autocomplete="off" aria-describedby="classifiers-hub-training-reason">
-                      <div class="form-check" id="classifiers-hub-training-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-training-all"><label class="form-check-label" for="classifiers-hub-training-all">All of them</label></div>
-                      <div class="disabled-reason" id="classifiers-hub-training-reason"></div>
-                    </div>
-                    <div id="classifiers-hub-held-out-box">
-                      <label class="form-label" for="classifiers-hub-held-out">Pictures per class held out</label>
-                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-held-out" autocomplete="off" aria-describedby="classifiers-hub-held-out-reason">
-                      <div class="form-check" id="classifiers-hub-held-out-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-held-out-all"><label class="form-check-label" for="classifiers-hub-held-out-all">All of them</label></div>
-                      <div class="disabled-reason" id="classifiers-hub-held-out-reason"></div>
-                    </div>
-                  </div>
-                  <p class="classifiers-hub-estimate" id="classifiers-hub-estimate" aria-live="polite"></p>
-                  <div class="mb-3 mt-3">
-                    <label class="form-label" for="classifiers-hub-name">Dataset name</label>
-                    <input type="text" class="form-control" id="classifiers-hub-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-hub-name-hint">
-                    <div class="form-text" id="classifiers-hub-name-hint">The name in the list of datasets.</div>
-                  </div>
-                  <p class="result-note mb-3">The program stores every picture at 64 pixels on its longest side, enlarged or shrunk.</p>
-                  <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-hub-download" aria-describedby="classifiers-hub-download-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download and convert</button>
-                  <div class="disabled-reason" id="classifiers-hub-download-reason"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="classifiers-hub" data-show-when="downloading">
-              <h2 class="classifiers-found" id="classifiers-hub-task-title" tabindex="-1"></h2>
-              <div class="progress-panel">
-                <div class="progress-caption"><span id="classifiers-hub-progress-text"></span><span id="classifiers-hub-progress-eta"></span></div>
-                <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-hub-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
-                <p class="result-note mt-2 mb-0">You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far.</p>
-                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-hub-stop" aria-describedby="classifiers-hub-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
-                <div class="disabled-reason" id="classifiers-hub-stop-reason"></div>
-              </div>
-            </div>
-
-            <div data-show-when="saved">
-              <h2 class="classifiers-found" id="classifiers-saved-heading" tabindex="-1"></h2>
-              <div class="table-responsive classifiers-table-box">
-                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-saved-heading">
-                  <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
-                  <tbody id="classifiers-result-list"></tbody>
-                </table>
-              </div>
-              <ul class="classifiers-left-out" id="classifiers-result-left-out" aria-label="Left out"></ul>
-              <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
-              <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
-              <div class="result-actions">
-                <a class="btn btn-primary" id="classifiers-saved-train" href="#classifiers">Next: network</a>
-                <a class="btn btn-outline-secondary" id="classifiers-saved-back" href="#classifiers">Back to classifiers</a>
-                <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
-              </div>
-            </div>
-          </div>
+          <h2 class="classifiers-found">Choose an image dataset</h2>
+          <p id="classifiers-choice-status" role="status">Reading datasets…</p>
+          <div class="list-group mb-3" id="classifiers-ready-datasets"></div>
+          <p>To add an image dataset, open <a href="#datasets">Datasets</a>.</p>
         </div>
 
         <div class="classifiers-network" id="classifiers-network" data-state="loading" hidden>
@@ -2594,6 +2434,172 @@
     <a class="icon-button" data-action="download" href="#" download aria-label="Save text" title="Save text"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete text" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
+</template>
+
+<template id="tpl-image-import-controls">
+        <div id="classifiers-image-import" hidden>
+          <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
+            <fieldset class="classifiers-source" data-show-when="empty chosen hub">
+              <legend class="form-label">Where the pictures come from</legend>
+              <div class="classifiers-choice-cards">
+                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-folder" value="folder" checked>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="classifiers-choice-name">A folder of yours</span><span class="classifiers-choice-text">One folder inside it for each class</span></label>
+                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-hub" value="huggingface">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-hub"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg><span class="classifiers-choice-name">A dataset from Hugging Face</span><span class="classifiers-choice-text">A public picture dataset with a class column</span></label>
+              </div>
+            </fieldset>
+
+            <div data-show-when="empty reading">
+              <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
+              <div class="file-choice-drop" id="classifiers-drop" role="group" aria-labelledby="classifiers-folder-label" aria-describedby="classifiers-folder-hint">
+                <input type="file" id="classifiers-folder" webkitdirectory multiple hidden>
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+                <p class="file-choice-text" id="classifiers-folder-hint">Choose a folder on the computer you are browsing from. Its pictures are sent to the server. Each subfolder is one class; the subfolder name is the class name. You can also drop the folder here.</p>
+                <button type="button" class="btn btn-outline-primary" id="classifiers-choose" aria-describedby="classifiers-choose-reason">Choose a folder</button>
+                <div class="disabled-reason" id="classifiers-choose-reason"></div>
+              </div>
+              <p class="file-choice-status" id="classifiers-read-status" role="status"></p>
+              <div class="form-error" id="classifiers-drop-error" role="alert"></div>
+            </div>
+
+            <div data-show-when="chosen sending">
+              <h2 class="classifiers-found" id="classifiers-found-heading" tabindex="-1"></h2>
+              <p class="classifiers-found-summary" id="classifiers-found-summary"></p>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-found-heading">
+                  <thead><tr><th scope="col">Class (folder name)</th><th scope="col" class="text-end">Pictures</th></tr></thead>
+                  <tbody id="classifiers-class-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-left-out" aria-label="Left out"></ul>
+              <button type="button" class="text-button" id="classifiers-choose-other" data-show-when="chosen">Choose another folder</button>
+              <div class="mb-3 mt-3">
+                <label class="form-label" for="classifiers-name">Dataset name</label>
+                <input type="text" class="form-control" id="classifiers-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-name-hint">
+                <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
+              </div>
+              <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
+              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
+              <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div>
+                  <strong id="classifiers-send-error-title"></strong>
+                  <span id="classifiers-send-error-text"></span>
+                </div>
+              </div>
+              <p class="alert alert-secondary" id="classifiers-send-note" role="status" hidden></p>
+              <div data-show-when="chosen">
+                <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-save" aria-describedby="classifiers-save-reason">Save the pictures</button>
+                <div class="disabled-reason" id="classifiers-save-reason"></div>
+              </div>
+              <div class="progress-panel" data-show-when="sending">
+                <div class="progress-caption"><span id="classifiers-send-text"></span><span id="classifiers-send-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Sending progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-send-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-stop" aria-describedby="classifiers-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <div class="disabled-reason" id="classifiers-stop-reason"></div>
+              </div>
+            </div>
+
+            <div class="classifiers-hub" data-show-when="hub">
+              <form class="classifiers-hub-look-up" id="classifiers-hub-form" novalidate>
+                <label class="form-label" for="classifiers-hub-address">Dataset name or address</label>
+                <div class="classifiers-hub-address-row">
+                  <input type="text" class="form-control" id="classifiers-hub-address" autocomplete="off" spellcheck="false" placeholder="owner/name" aria-describedby="classifiers-hub-address-hint">
+                  <button type="submit" class="btn btn-outline-primary" id="classifiers-hub-look-up" aria-describedby="classifiers-hub-look-up-reason">Look it up</button>
+                </div>
+                <div class="form-text" id="classifiers-hub-address-hint">As owner/name, such as uoft-cs/cifar10, or the address of its page on huggingface.co. The program reads only public datasets, without an account.</div>
+                <div class="disabled-reason" id="classifiers-hub-look-up-reason"></div>
+              </form>
+              <p class="file-choice-status" id="classifiers-hub-status" role="status"></p>
+              <div class="alert alert-danger screen-error" id="classifiers-hub-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div id="classifiers-hub-error-text"></div>
+              </div>
+              <p class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden></p>
+
+              <div id="classifiers-hub-facts" class="classifiers-hub-facts" hidden>
+                <h2 class="classifiers-found" id="classifiers-hub-heading" tabindex="-1"></h2>
+                <p class="classifiers-found-summary" id="classifiers-hub-summary"></p>
+                <p class="result-note mb-1" id="classifiers-hub-licence"></p>
+                <p class="result-note" id="classifiers-hub-revision"></p>
+                <div class="classifiers-hub-choices">
+                  <div id="classifiers-hub-config-box" hidden>
+                    <label class="form-label" for="classifiers-hub-config">Config</label>
+                    <select class="form-select" id="classifiers-hub-config" aria-describedby="classifiers-hub-config-hint classifiers-hub-config-reason"></select>
+                    <div class="form-text" id="classifiers-hub-config-hint">This dataset comes in several versions; each has its own classes.</div>
+                    <div class="disabled-reason" id="classifiers-hub-config-reason"></div>
+                  </div>
+                  <div id="classifiers-hub-column-box" hidden>
+                    <label class="form-label" for="classifiers-hub-column">Class column</label>
+                    <select class="form-select" id="classifiers-hub-column" aria-describedby="classifiers-hub-column-hint classifiers-hub-column-reason"></select>
+                    <div class="form-text" id="classifiers-hub-column-hint">This dataset sorts its pictures in more than one way; choose the classes to train on.</div>
+                    <div class="disabled-reason" id="classifiers-hub-column-reason"></div>
+                  </div>
+                </div>
+                <p class="result-note" id="classifiers-hub-choice-note" hidden></p>
+                <div id="classifiers-hub-classes">
+                  <div class="table-responsive classifiers-table-box">
+                    <table class="table table-sm classifiers-table" aria-labelledby="classifiers-hub-heading">
+                      <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+                      <tbody id="classifiers-hub-class-list"></tbody>
+                    </table>
+                  </div>
+                  <p class="result-note mt-2" id="classifiers-hub-parts"></p>
+                  <div class="classifiers-hub-caps">
+                    <div>
+                      <label class="form-label" for="classifiers-hub-training">Pictures per class for training</label>
+                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-training" autocomplete="off" aria-describedby="classifiers-hub-training-reason">
+                      <div class="form-check" id="classifiers-hub-training-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-training-all"><label class="form-check-label" for="classifiers-hub-training-all">All of them</label></div>
+                      <div class="disabled-reason" id="classifiers-hub-training-reason"></div>
+                    </div>
+                    <div id="classifiers-hub-held-out-box">
+                      <label class="form-label" for="classifiers-hub-held-out">Pictures per class held out</label>
+                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-held-out" autocomplete="off" aria-describedby="classifiers-hub-held-out-reason">
+                      <div class="form-check" id="classifiers-hub-held-out-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-held-out-all"><label class="form-check-label" for="classifiers-hub-held-out-all">All of them</label></div>
+                      <div class="disabled-reason" id="classifiers-hub-held-out-reason"></div>
+                    </div>
+                  </div>
+                  <p class="classifiers-hub-estimate" id="classifiers-hub-estimate" aria-live="polite"></p>
+                  <div class="mb-3 mt-3">
+                    <label class="form-label" for="classifiers-hub-name">Dataset name</label>
+                    <input type="text" class="form-control" id="classifiers-hub-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-hub-name-hint">
+                    <div class="form-text" id="classifiers-hub-name-hint">The name in the list of datasets.</div>
+                  </div>
+                  <p class="result-note mb-3">The program stores every picture at 64 pixels on its longest side, enlarged or shrunk.</p>
+                  <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-hub-download" aria-describedby="classifiers-hub-download-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download and convert</button>
+                  <div class="disabled-reason" id="classifiers-hub-download-reason"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="classifiers-hub" data-show-when="downloading">
+              <h2 class="classifiers-found" id="classifiers-hub-task-title" tabindex="-1"></h2>
+              <div class="progress-panel">
+                <div class="progress-caption"><span id="classifiers-hub-progress-text"></span><span id="classifiers-hub-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-hub-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                <p class="result-note mt-2 mb-0">You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far.</p>
+                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-hub-stop" aria-describedby="classifiers-hub-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <div class="disabled-reason" id="classifiers-hub-stop-reason"></div>
+              </div>
+            </div>
+
+            <div data-show-when="saved">
+              <h2 class="classifiers-found" id="classifiers-saved-heading" tabindex="-1"></h2>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-saved-heading">
+                  <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+                  <tbody id="classifiers-result-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-result-left-out" aria-label="Left out"></ul>
+              <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
+              <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
+              <div class="result-actions">
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
+              </div>
+            </div>
+          </div>
+        </div>
 </template>
 
 <template id="tpl-dataset-import">

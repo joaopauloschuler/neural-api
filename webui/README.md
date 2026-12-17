@@ -40,8 +40,7 @@ the models it needs from Hugging Face and has no login: by default it listens on
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
-- **Classifiers**: trains an image classifier from start to end: save pictures from a
-  folder (one subfolder per class) or a Hugging Face dataset, train a
+- **Classifiers**: choose a saved image dataset, train a
   ready-made network on it (optimizer, learning rate and epochs can be set;
   the held-out accuracy of each epoch is shown), then classify new pictures
   with the trained model, which is kept until you delete it.
