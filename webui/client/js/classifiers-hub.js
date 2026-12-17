@@ -638,8 +638,11 @@
       if (parts().step() === 'downloading') {
         parts().setStep('hub');
       }
-      if (suggestion && !parts().isFolderBusy()) {
-        parts().chooseSource('huggingface');
+      if (suggestion) {
+        // Switching cards keeps a chosen folder. Leave a read or upload in progress alone.
+        if (parts().step() === 'chosen' || !parts().isFolderBusy()) {
+          parts().chooseSource('huggingface');
+        }
         lookUpSerial += 1;
         isLookingUp = false;
         facts = null;

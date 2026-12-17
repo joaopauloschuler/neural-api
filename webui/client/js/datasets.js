@@ -201,7 +201,14 @@
         }
       }
     });
-    if (changed) {
+    // The first jobs poll reports no changes, even if a listed download has already ended.
+    if (changed || (store.hasLoaded && entries.some(function (entry) {
+      if (!entry.job_id) {
+        return false;
+      }
+      var job = store.find(entry.job_id);
+      return !job || !webui.isActiveJob(job);
+    }))) {
       refresh();
     } else {
       progress();

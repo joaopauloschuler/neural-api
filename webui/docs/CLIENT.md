@@ -893,7 +893,8 @@ have.
 `jobProgressText` "Epoch 2 of 5, batch 3 of 6" (the job's `detail` and steps).
 It knows the kind `classify` too: `#classifiers/classify/<result.checkpoint.id>`
 (the server names the model from the submit on, so a waiting job links to it).
-And `dataset_download`: `#classifiers/new/download/<id>`.
+For `dataset_download`, Activity links to `#classifiers/new/download/<id>`
+for image imports and `#datasets` for text and chat downloads.
 
 `client/js/classifiers-classify.js` (loaded after `classifiers-train.js`) runs
 the Classify view and the Trained models list; `classifiers.js` calls
