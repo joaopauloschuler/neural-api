@@ -1037,12 +1037,6 @@
 
   // ---------------------------------------------------------------- controls
 
-  function isTextField(element) {
-    var tag = element && element.tagName;
-    return tag === 'TEXTAREA' || tag === 'SELECT' || (element && element.isContentEditable) ||
-      (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].indexOf(element.type) < 0);
-  }
-
   function setFilter(name, value) {
     filters[name] = value;
     if (SAVED_FILTERS.indexOf(name) >= 0) {
@@ -1135,17 +1129,7 @@
       cancel: byId('checkpoint-pane-rename-cancel'),
       renameButton: byId('checkpoint-pane-rename')
     });
-    // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
-    document.addEventListener('keydown', function (event) {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
-          screen().hidden || search.offsetParent === null || isTextField(event.target) ||
-          (event.target.closest && event.target.closest('.modal, .offcanvas'))) {
-        return;
-      }
-      event.preventDefault();
-      search.focus();
-      search.select();
-    });
+    webui.bindSearchShortcut(screen(), search);
     // Escape empties the search box when it holds text, else closes the pane.
     screen().addEventListener('keydown', function (event) {
       if (event.key !== 'Escape' || event.defaultPrevented) {

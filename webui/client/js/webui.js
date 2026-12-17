@@ -214,6 +214,26 @@
     }
   }
 
+  function isTextField(element) {
+    var tag = element && element.tagName;
+    return tag === 'TEXTAREA' || tag === 'SELECT' || (element && element.isContentEditable) ||
+      (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].indexOf(element.type) < 0);
+  }
+
+  function bindSearchShortcut(screen, search) {
+    // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
+          screen.hidden || search.offsetParent === null || isTextField(event.target) ||
+          (event.target.closest && event.target.closest('.modal, .offcanvas'))) {
+        return;
+      }
+      event.preventDefault();
+      search.focus();
+      search.select();
+    });
+  }
+
   // Sets the text of every [data-field] named by a key of values; undefined keys are skipped.
   function fillFields(root, values) {
     Object.keys(values).forEach(function (name) {
@@ -504,6 +524,7 @@
   webui.cloneTemplate = cloneTemplate;
   webui.cloneTemplateElements = cloneTemplateElements;
   webui.field = field;
+  webui.bindSearchShortcut = bindSearchShortcut;
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;

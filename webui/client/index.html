@@ -2025,7 +2025,7 @@
           <div class="checkpoints-search-row">
             <div class="checkpoints-search">
               <label class="visually-hidden" for="datasets-search">Search datasets</label>
-              <input type="search" class="form-control" id="datasets-search" placeholder="Search datasets" autocomplete="off" spellcheck="false">
+              <input type="search" class="form-control" id="datasets-search" placeholder="Search datasets" autocomplete="off" spellcheck="false" aria-keyshortcuts="/">
             </div>
             <div class="checkpoints-sort">
               <label for="datasets-sort">Sort:</label>
@@ -2038,28 +2038,33 @@
           </div>
 
           <fieldset class="checkpoints-tasks">
-            <legend>Type</legend>
+            <legend>Type:</legend>
             <div class="checkpoints-task-options">
-              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-all" value="all" checked><label class="btn btn-sm btn-outline-secondary" for="datasets-type-all">All</label>
-              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-image" value="image"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-image">Image classification</label>
-              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-text" value="text"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-text">Text</label>
-              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-chat" value="chat"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-chat">Chat</label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-all" value="all" checked><label class="btn btn-sm btn-outline-secondary" for="datasets-type-all">All <span class="checkpoints-task-count" data-field="count-all"></span></label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-image" value="image"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-image">Image classification <span class="checkpoints-task-count" data-field="count-image"></span></label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-text" value="text"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-text">Text <span class="checkpoints-task-count" data-field="count-text"></span></label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-chat" value="chat"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-chat">Chat <span class="checkpoints-task-count" data-field="count-chat"></span></label>
             </div>
           </fieldset>
           <div class="checkpoints-filter-row">
-            <label><input class="form-check-input" type="checkbox" id="datasets-downloaded"> Downloaded only</label>
+            <div class="checkpoints-filters">
+              <div class="form-check"><input class="form-check-input" type="checkbox" id="datasets-downloaded"><label class="form-check-label" for="datasets-downloaded">Downloaded only</label></div>
+            </div>
             <span class="checkpoints-summary" id="datasets-summary" role="status">Reading datasets…</span>
           </div>
           <div class="alert alert-danger" id="datasets-error" role="alert" hidden></div>
-          <section class="checkpoints-block" id="datasets-installed" hidden>
-            <h2 class="checkpoints-block-heading">On the server</h2>
+          <section class="checkpoints-block" id="datasets-installed" aria-labelledby="datasets-installed-heading" hidden>
+            <h2 id="datasets-installed-heading" class="checkpoints-block-heading">On the server <span class="checkpoints-block-count" id="datasets-installed-count"></span></h2>
             <ul class="checkpoint-row-list" id="datasets-installed-list"></ul>
           </section>
-          <section class="checkpoints-block" id="datasets-available" hidden>
-            <h2 class="checkpoints-block-heading">Available on Hugging Face</h2>
+          <section class="checkpoints-block" id="datasets-available" aria-labelledby="datasets-available-heading" hidden>
+            <h2 id="datasets-available-heading" class="checkpoints-block-heading">Available on Hugging Face <span class="checkpoints-block-count" id="datasets-available-count"></span></h2>
             <ul class="checkpoint-row-list" id="datasets-available-list"></ul>
           </section>
-          <p class="checkpoints-empty" id="datasets-empty" hidden>No datasets match these filters.</p>
+          <div class="checkpoints-empty" id="datasets-empty" hidden>
+            <p>No datasets match these filters.</p>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="datasets-clear">Clear filters</button>
+          </div>
         </div>
       </div>
     </section>
@@ -2663,19 +2668,22 @@
 </template>
 
 <template id="tpl-dataset-entry">
-  <li class="checkpoint-row d-flex flex-wrap gap-3 align-items-center justify-content-between p-3">
-    <div class="text-break">
-      <strong data-field="name"></strong>
-      <span class="badge text-bg-secondary ms-1" data-field="type"></span>
-      <div class="small text-body-secondary mt-1" data-field="description"></div>
-      <a class="small" data-field="hub" target="_blank" rel="noopener noreferrer" hidden></a>
-    </div>
-    <div class="d-flex flex-wrap gap-2 align-items-center">
-      <span class="small" data-field="progress"></span>
-      <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden></a>
-      <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
-      <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
-      <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
+  <li class="checkpoint-row">
+    <div class="checkpoint-row-open dataset-row">
+      <span class="checkpoint-row-title text-break"><span class="checkpoint-row-name" data-field="name"></span>
+        <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+      </span>
+      <span class="checkpoint-row-task" data-field="type"></span>
+      <span class="checkpoint-row-size" data-field="size"></span>
+      <span class="checkpoint-row-description text-break" data-field="description"></span>
+      <a class="checkpoint-row-variants text-break" data-field="hub" target="_blank" rel="noopener noreferrer" hidden></a>
+      <div class="checkpoint-row-states">
+        <span data-field="progress"></span>
+        <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden></a>
+        <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
+        <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
+        <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
+      </div>
     </div>
   </li>
 </template>

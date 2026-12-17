@@ -2183,8 +2183,7 @@ h3[tabindex="-1"]:focus {
   border-top: 1px solid var(--bs-border-color);
 }
 
-/* A row is one button: name and badges, task, sizes, download sizes, then the
-   description (all models) or the state of each size (on the server). */
+/* Model rows open the details pane. Dataset rows keep the actions inline. */
 .checkpoint-row-open {
   display: flex;
   flex-wrap: wrap;
@@ -2297,6 +2296,20 @@ h3[tabindex="-1"]:focus {
   color: var(--bs-secondary-color);
 }
 
+.dataset-row {
+  padding-right: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.dataset-row .checkpoint-row-states {
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.dataset-row [data-field="progress"]:empty {
+  display: none;
+}
+
 /* From 768 px a row of all models reads as columns. */
 @media (min-width: 768px) {
   .checkpoint-row-open {
@@ -2309,6 +2322,20 @@ h3[tabindex="-1"]:focus {
 
   .checkpoint-row[data-block="local"] .checkpoint-row-open {
     grid-template-areas: "title task states states";
+  }
+
+  .dataset-row {
+    grid-template-columns: minmax(0, 1fr) 10rem 6rem 9rem;
+    grid-template-areas:
+      "title task size states"
+      "description description description states"
+      "variants variants variants states";
+    row-gap: 0;
+  }
+
+  .dataset-row .checkpoint-row-states {
+    align-self: center;
+    justify-content: flex-end;
   }
 
   .checkpoint-row-title { grid-area: title; }

@@ -423,6 +423,7 @@
     var row = webui.cloneTemplate('tpl-dataset-entry');
     entry.row = row;
     var description = [];
+    webui.field(row, 'added-by-user').hidden = !entry.source;
     var image = entry.kind === 'image';
     var path = image ? classifiers.datasetPath(entry.id) : (entry.source ? imports : catalogue) + '/' + encodeURIComponent(entry.id);
     var link = webui.field(row, 'classifier');
@@ -454,7 +455,7 @@
       imageButton.onclick = function () { downloadImage(imageButton, entry); };
     }
     if (entry.stored_bytes != null) {
-      description.push(webui.formatBytes(entry.stored_bytes) + ' on disk');
+      webui.field(row, 'size').textContent = webui.formatBytes(entry.stored_bytes);
       var deleteButton = webui.field(row, 'delete');
       deleteButton.hidden = false;
       if (entry.external) {
@@ -465,7 +466,7 @@
         : entry.state === 'receiving' ? 'The server is receiving pictures.' : null);
       deleteButton.onclick = function () { remove(entry, deleteButton, path); };
     } else if (!image) {
-      description.push(webui.formatBytes(entry.download_bytes) + ' download');
+      webui.field(row, 'size').textContent = webui.formatBytes(entry.download_bytes);
       if (entry.job_id) {
         var cancel = webui.field(row, 'cancel');
         cancel.hidden = false;
@@ -498,6 +499,7 @@
 
   function place(group, matches) {
     byId('datasets-' + group).hidden = !matches.length;
+    byId('datasets-' + group + '-count').textContent = '(' + matches.length + ')';
     webui.placeRows(byId('datasets-' + group + '-list'), matches.map(function (entry) { return entry.row; }));
   }
 
@@ -509,10 +511,17 @@
     var totalBytes = 0;
     var installed = [];
     var available = [];
+    var counts = { 'count-all': 0, 'count-image': 0, 'count-text': 0, 'count-chat': 0 };
     var matches = entries.filter(function (entry) {
-      return (kind === 'all' || entry.kind === kind) &&
-        (entry.name + ' ' + (entry.repo || '')).toLowerCase().includes(query);
+      if ((downloaded && entry.stored_bytes == null) ||
+          !(entry.name + ' ' + (entry.repo || '')).toLowerCase().includes(query)) {
+        return false;
+      }
+      counts['count-all']++;
+      counts['count-' + entry.kind]++;
+      return kind === 'all' || entry.kind === kind;
     });
+    webui.fillFields(screen, counts);
     if (sort === 'name') {
       matches.sort(function (a, b) { return a.name.localeCompare(b.name); });
     } else if (sort === 'size') {
@@ -522,7 +531,7 @@
       if (entry.stored_bytes != null) {
         installed.push(entry);
         totalBytes += entry.stored_bytes;
-      } else if (!downloaded) {
+      } else {
         available.push(entry);
       }
     });
@@ -541,6 +550,14 @@
     }
   }
 
+  byId('datasets-clear').onclick = function () {
+    byId('datasets-search').value = '';
+    byId('datasets-type-all').checked = true;
+    byId('datasets-downloaded').checked = false;
+    render();
+    byId('datasets-search').focus();
+  };
+  webui.bindSearchShortcut(screen, byId('datasets-search'));
   screen.addEventListener('input', render);
   document.addEventListener('webui:route', open);
   document.addEventListener('webui:server-restart', open);
