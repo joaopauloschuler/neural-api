@@ -376,7 +376,8 @@ HTTP thread (`SynthReadScore`; `ESynthScoreProblems.Places` gives each
 problem's place) and refuses it with `Details` `{"problems": [...]}`
 (`SynthProblemsJSON` of `neural/neuralsynthcatalogue.pas`, shared with the
 program `examples/Synth`). `TWebUISynthJob` (a `TWebUIOutputJob`: no model,
-no slot) renders on the compute lane with `NeuralDefaultThreadCount` threads;
+no slot; output kind `synth` for a score, `synth_sound` for a sound) renders
+on the compute lane with `NeuralDefaultThreadCount` threads;
 the renderer's `OnProgress` reports the step and returns `not
 CancelRequested`, so Stop ends the render. The templates are the files of
 `examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and

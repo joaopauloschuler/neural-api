@@ -1,4 +1,4 @@
-// The Synth studio, the page (the "Music from a score" mode of the Synth screen): the top bar's
+// The Synth studio, the page (the Synth Music screen): the top bar's
 // preset picker, the song strip (strip.js), transport, the timeline (timeline.js), the track list
 // (tracks.js), the inspector (inspector.js), the score file editable both ways (json_edit.js),
 // the check (check.js), Save (save.js), the listening notes (notes.js), the variations
@@ -482,8 +482,8 @@ function resetListening() {
   state.variation = null;
 }
 
-// Whether the studio is on screen (the Synth screen in score mode): its keys act only then.
-const isShown = () => $("synth-studio").offsetParent !== null;
+// Whether the studio is on screen (the Synth Music screen): its keys act only then.
+const isShown = () => $("synth-music-studio").offsetParent !== null;
 
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, activeSection, showEnergy,
@@ -671,24 +671,9 @@ function wire() {
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();
-  $("synth-studio").addEventListener("studio-load-text", (e) => loadText(e.detail));
 }
 
-// A score's text as a new session (a render of POST /api/synth opened here: "Edit this score").
-async function loadText(text) {
-  player.stop();
-  status("opening the score…", "busy");
-  try {
-    const doc = await serial(() => api.loadText(text));
-    resetListening();
-    show(doc);
-    await refreshAudio();
-  } catch (err) {
-    status(err.problems?.length ? `${err.message} ${err.problems.map((p) => `${p.where}: ${p.message}`).join("; ")}` : err.message, "error");
-  }
-}
-
-// Started once, the first time the studio is on screen (no request before the Synth screen opens).
+// Started once, the first time the studio is on screen (no request before the Synth Music screen opens).
 async function start() {
   if (starting || state.session || !isShown()) return;
   starting = true;
@@ -718,5 +703,5 @@ async function start() {
 
 wire();
 start();
-// The studio shows when the Synth screen opens in score mode (webui-shell.js, synth.js).
-new MutationObserver(() => start()).observe($("screen-synth"), { attributes: true, subtree: true, attributeFilter: ["hidden"] });
+// The studio shows when the Synth Music screen opens (webui-shell.js).
+new MutationObserver(() => start()).observe($("screen-synth-music"), { attributes: true, subtree: true, attributeFilter: ["hidden"] });

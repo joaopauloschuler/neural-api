@@ -725,7 +725,8 @@
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
     cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video',
-    video_cutout: '#cutout/video', synth: '#synth', synth_render: '#synth'
+    video_cutout: '#cutout/video', synth: '#synth-music', synth_sound: '#synth-sound',
+    synth_render: '#synth-music'
   };
 
   // A download goes to its model's pane once the store knows the entry, a training to its step 3

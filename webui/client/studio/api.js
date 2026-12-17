@@ -158,7 +158,6 @@ export const api = {
   session: () => openState(),
   score: (version) => call("GET", `score?${query({ session, version })}`),
   load: (preset) => call("POST", "load", { preset }, undefined, true),
-  loadText: (text) => call("POST", "load", { text }, text, true),
   validate: (text) => call("POST", "validate", { text }, text),
   render,
   check,

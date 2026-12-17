@@ -730,8 +730,9 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`,
-`synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`) has no
+`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`
+(scores rendered by `POST /api/synth`), `synth_sound` (sound effects of `POST /api/synth`),
+`synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`, `synth_sound`, `synth_render`) has no
 `checkpoint`.
 
 ```json
@@ -3030,8 +3031,8 @@ everything:
                {"place": "tempo", "sentence": "300 is out of range (40 to 240)"}]}}
 ```
 
-Otherwise it submits a compute job of kind `synth` (`TWebUISynthJob`, a
-`TWebUIOutputJob` with no model), titled `Synth · <title>` or `Sound · <name>`,
+Otherwise it submits a compute job (`TWebUISynthJob`, a `TWebUIOutputJob`
+with no model) of kind `synth` for a score or `synth_sound` for a sound, titled `Synth · <title>` or `Sound · <name>`,
 and answers `{"now_ms", "job"}`. A score renders with
 `NeuralDefaultThreadCount` threads (tracks at once); progress has one step
 per track, detail `Track 3 of 7: bass`, then `Finishing the piece`, with
@@ -3283,7 +3284,7 @@ one key share its task; two pages of one session cannot be told apart). The
 dropped task ends `cancelled` with `result.superseded` true; any other
 cancelled studio render was stopped with Stop. A render already running goes
 on (the original never stops a render). The Activity panel keeps a row per
-studio render (linking to `#synth`) and announces none of them.
+studio render (linking to `#synth-music`) and announces none of them.
 
 The output (`GET /api/outputs/synth_render/<id>`) is that of `POST
 /api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always false),

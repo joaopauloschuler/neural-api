@@ -6181,8 +6181,12 @@ function RunWebUISelfTest(): integer;
       Output := Server.OutputOfJob();
       Check(IsDone and (Output <> nil) and
         (Output.Objects['info'].Get('channels', 0) = 1) and
-        (Output.Objects['settings'].Get('sound', '') = 'chime'),
-        'synth: the sound "chime" renders to a mono WAV of kind synth');
+        (Output.Objects['settings'].Get('sound', '') = 'chime') and
+        (Output.Get('kind', '') = 'synth_sound'),
+        'synth: the sound "chime" renders to a mono WAV of kind synth_sound');
+      Body := Server.Call('GET', '/api/outputs/synth_sound', '');
+      Check((Server.Code = 200) and (Pos('"chime"', Body) > 0),
+        'synth: GET /api/outputs/synth_sound lists the sound');
     finally
       Server.Free;
       Catalogue.Free;

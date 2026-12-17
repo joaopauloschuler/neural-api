@@ -21,7 +21,8 @@ folder.
 - [Speak](#speak)
 - [Image](#image)
 - [Music](#music)
-- [Synth](#synth)
+- [Synth Music](#synth-music)
+- [Synth Sound](#synth-sound)
 - [Picture screens (`client/js/picture-screen.js`)](#picture-screens-clientjspicture-screenjs)
 - [Image Enlarge](#image-enlarge)
 - [Cut Out](#cut-out)
@@ -65,7 +66,7 @@ scripts loaded after it.
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Job texts used by the Activity panel ("Starts after Image · cat (about 40 s left)" for a queued job), and the screen a row links to (`#checkpoints` for downloads and freeing memory) |
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)`, `webui.jobs.unfollow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out. `unfollow`: the screen let it go, Activity announces it again |
-| Studio renders (kind `synth_render`) | Their rows link to `#synth` and are never announced (the studio renders at every edit). A render dropped because a newer request of its session came (`result.superseded` true) reads "Replaced by a newer request", not "Stopped" |
+| Synth jobs | A sound (kind `synth_sound`) links to `#synth-sound`; a score (kind `synth`) and a studio render (kind `synth_render`) link to `#synth-music`. Studio renders are never announced (the studio renders at every edit). A render dropped because a newer request of its session came (`result.superseded` true) reads "Replaced by a newer request", not "Stopped" |
 | `webui.placeRows(list, rows)` | Puts the rows into the list in this order with the fewest moves (a row already in place keeps its focus) and removes the rows after them; the Models screen's lists and the Trainings list |
 
 ## Model store (`client/js/checkpoints.js`)
@@ -136,7 +137,7 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
-takes the focus and the page scrolls to the top. `#synth` is the Synth screen. `#checkpoints/chat`,
+takes the focus and the page scrolls to the top. `#synth-music` and `#synth-sound` are the Synth Music and Synth Sound screens. `#checkpoints/chat`,
 `/speech`, `/music`, `/image`, `/upscale`, `/cutout` and `/transcribe` open the Models screen with that task chosen
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
@@ -238,7 +239,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Synth, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
+Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -246,7 +247,7 @@ Synth, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 
 | `config` key | Holds |
 | --- | --- |
-| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`); `endpoint` may be a function of the body (Image: `/api/image-edit` for a body with `upload` or `output`). `task` null: a screen with no model (Synth): it is always ready, sends no `model` and asks no memory question |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`); `endpoint` may be a function of the body (Image: `/api/image-edit` for a body with `upload` or `output`). `task` null: a screen with no model (Synth Sound): it is always ready, sends no `model` and asks no memory question |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body, or a promise of it (Image Enlarge uploads the image first; a rejection shows its message in the error area); the component adds `model` (the selected checkpoint) |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
@@ -254,13 +255,13 @@ Synth, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 | Optional: `playerId` | The `<audio>` of an audio screen (`speak-player`, `music-player`): the component sets its source for the output shown, plays a new output once, plays a row's clip on `data-action="play"`, and empties it when its clip is deleted |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`) |
-| Optional: `hasMp3` | Save as MP3 (Speak and Music): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
+| Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
-| Optional: `reuseFocus()` | The element Reuse settings focuses (Synth: the score box or the sound picker); default the form's first field |
+| Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
 | Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
-| Optional: `onStarted(body)`, `onRefused(body, error)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it; Synth lists `error.details.problems`) |
+| Optional: `onStarted(body)`, `onRefused(body, error)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
@@ -510,27 +511,28 @@ opens, Fixed is chosen, the seed box gets the number and the focus); a row
 shows the excerpt, the checkpoint name and the duration; the saved file's
 name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 
-## Synth
+## Synth Music
 
-Synth (`client/js/synth.js`, a plain script): one screen with no model and
-two modes chosen by a two-button group above both: "Music from a score" is
-the studio (`#synth-studio`, below); "Sound effect" is a task screen
-(`config.task` null, kind `synth`, `POST /api/synth`). The mode shown last is
-kept in `localStorage` (`webui.synth.mode`); score mode sets
-`data-synth-mode="score"` on `#screen-synth`, which widens the screen.
-`GET /api/synth/catalogue` fills the sound picker; the sound mode shows the
-sound's description and use, and three sliders whose ranges and defaults are
-the sound's `settings` (choosing another sound resets them). Advanced holds
-Seed (empty: the sound's default). Render is disabled with its reason while
-the sound list is loading or the seed is not a whole number in range. The
-result shows the name, the mode, the length and the seed, the render's
-warnings, the check's report when `info.check` is there (renders of a score
-made before the studio), Save, Save as MP3, "Use these settings" (a sound)
-or "Edit this score" (a score: its text from `score_url`, fetched as text;
-the page switches to score mode and dispatches the event `studio-load-text`
-with the text on `#synth-studio`, which loads it as a new session), and
-Delete. A row shows the title (or sound name), "Music" or "Sound effect",
-and the length; the saved file is `synth-<id>.wav` or `sound-<id>.wav`.
+Synth Music: the screen `#synth-music`, with no model, holds only the
+studio (`#synth-music-studio`, below), in a screen wider than the others
+(`#screen-synth-music .screen-wide` has no width limit). Its renders are
+outputs of kind `synth_render`.
+
+## Synth Sound
+
+Synth Sound (`client/js/synth-sound.js`, a plain script): the screen
+`#synth-sound`, a task screen with no model (prefix `synth-sound`,
+`config.task` null, kind `synth_sound`, `POST /api/synth` with a sound).
+`GET /api/synth/catalogue` fills the sound picker `#synth-sound-select`;
+the screen shows the sound's description and use, and three sliders whose
+ranges and defaults are the sound's `settings` (choosing another sound
+resets them). Advanced holds Seed (empty: the sound's default). Render is
+disabled with its reason while the sound list is loading or the seed is not
+a whole number in range. The result shows the sound's name, the pitch, the
+length and the seed, Save, Save as MP3, "Use these settings" and Delete. A
+row shows the sound's name, the pitch and the length; the saved file is
+`sound-<id>.wav`. Scores rendered through `POST /api/synth` (kind
+`synth`) are not shown on any screen.
 
 ### Synth studio (`client/studio/`)
 
@@ -545,11 +547,11 @@ same CSP (`script-src 'self'`; no inline script, no `blob:`, no `eval`)
 from the server's static file handler, which serves `.js` as
 `text/javascript` in subfolders; the server needed no change for them. The
 original `index.html` is not a file here: its body, adapted, is the section
-`#synth-studio` of `client/index.html` (the original ids kept; none collides).
+`#synth-music-studio` of `client/index.html` (the original ids kept; none collides).
 
 | File | Copy? | What changed |
 | --- | --- | --- |
-| `app.js` | copy, adapted | Wires once and starts the first time the studio is on screen (a MutationObserver on `#screen-synth`); the keys act only while it is shown (`ctx.isShown`); render progress beside "rendering…" from the task (`webui.jobProgressText`); the event `studio-load-text`; Save in place of the export; variations.js loaded, its V key (S17); notes.js loaded, its N key in `letterKey` and the `?` list (S15); no theme switch (the web UI's), the connection from `webui.connection`; storage keys `webui.synth.studio.*`; preset list built with `dom.js` |
+| `app.js` | copy, adapted | Wires once and starts the first time the studio is on screen (a MutationObserver on `#screen-synth-music`); the keys act only while it is shown (`ctx.isShown`); render progress beside "rendering…" from the task (`webui.jobProgressText`); Save in place of the export; variations.js loaded, its V key (S17); notes.js loaded, its N key in `letterKey` and the `?` list (S15); no theme switch (the web UI's), the connection from `webui.connection`; storage keys `webui.synth.studio.*`; preset list built with `dom.js` |
 | `api.js` | rewritten | `window.webui.api` on `/api/synth/studio/` with the `{now_ms, result}` envelope; `session` on every call, remembered in `localStorage` (a reload reopens it; an unknown one falls back to the newest, then to the empty state); a render is a task followed with `webui.watchJob`, then asked again for the cached answer (a task cancelled with `superseded` means "ask again"; one stopped in Activity is an error); `mute`, `narration`, `variation` and `section` are sent only when set; problems `{place, sentence}` become `{where, message, line}` here, the one place they are received, the line computed from the place over the JSON text (`json_view.lineOf`); `check(version)` asks `POST check` and follows its task the same way (no `/api/check` polling); `applyCheck`, `spectrogram`; `exportFile` (`POST export` without the 10 s time limit of other calls); `disk`, `cleanUpList` (the dry run), `cleanUp(plan)` |
 | `check.js` | copy, adapted | Asks the check of a version 500 ms after its render plays (the original's `CHECK_DELAY_MS`); "checking vN…" and the last check dimmed meanwhile; verdict, the headline numbers ported from the original's `checks.headline` (voice, bass, highs, lift / build, loudness from `facts` and `sections`), the findings, advice with Apply (disabled with its reason on another version or a draft), the full report; the energy curve from the check's `facts.bar_lufs`. The spectrogram is drawn on a `<canvas>` from `GET spectrogram`'s levels (the original serves a PNG) in colours read from the theme's variables (`--surface` through `--text`, never black), drawn again when the theme changes; the voice band's edges, seconds, section marks and the voice lane against the limit as the original's picture; the playhead and click-to-play as the original |
 | `dom.js` | ours | `` html`…` ``: the page's own markup parsed once through a `<template>`; every value goes in as a text node or by `setAttribute`, never as markup. Every copied file that built HTML from strings uses it |
@@ -559,7 +561,7 @@ original `index.html` is not a file here: its body, adapted, is the section
 | `player.js` | copy, unchanged | |
 | `save.js` | ours, with `exports.js`'s choices | Length (once, N loops, N seconds faded out) and level (video -28 LUFS, listening -16 LUFS) as the original's export popover, beside Save (WAV), Save as MP3 and Save score (JSON), all through `POST export` (`api.exportFile`, no time limit) and saved under the original's file name (`webui.taskScreen.saveUrl`); "N loops" of a one-pass piece is shown disabled with "(this piece plays once)"; each button disabled with its reason (no score, A/B on A, a render running, no render yet, a count outside 1 to 64 loops or 1 to 600 s or over 600 s in all, MP3 without ffmpeg); the result or the refusal in `#save-note` as text |
 | `stepgrid.js`, `strip.js`, `timeline.js`, `tracks.js`, `versions.js` | copy, adapted | Markup through `dom.js`; reasons on disabled buttons. `tracks.js`: each row has the original's meter (the render's `meters`) and M / S buttons (mute / solo: the page sends `mute`, the tracks not heard; the score keeps them), as `app.js`'s M / S keys (S12). `versions.js`: the session list stays; the session's batches (up to 6, S17) open their cards; the original's disk row last (S18): renders here and in all sessions, saved files, and a line by kind (`GET disk`, read when the menu opens), and "Clean up…" (disabled with its reason while one runs): `POST cleanup` with `dry_run` first, its list by kind and the first 12 names in `webui.confirm` (Remove / Keep, the web UI's way to ask before deleting; the original removes at once), then the plan sent back; the status line says what went |
-| `studio.css` | copy, adapted | Every rule scoped to `.studio`; the colours are Bootstrap variables (theme switch, no true black), the fonts the web UI's, `.btn.icon` renamed `.icon-only` and `.placeholder` `.empty-text` (Bootstrap has both), a disabled `.btn` keeps its title; the window-width rules became container queries on `#screen-synth` (`container: studio`); the work band's height follows the window; rows without meter and mute / solo |
+| `studio.css` | copy, adapted | Every rule scoped to `.studio`; the colours are Bootstrap variables (theme switch, no true black), the fonts the web UI's, `.btn.icon` renamed `.icon-only` and `.placeholder` `.empty-text` (Bootstrap has both), a disabled `.btn` keeps its title; the window-width rules became container queries on `#screen-synth-music` (`container: studio`); the work band's height follows the window; rows without meter and mute / solo |
 | `notes.js` | copy, adapted (S15) | The listening notes: the lane under the timeline (pins in the section's colour; a click pins a note there), "+ note" (disabled with its reason while no score reads), the N key (in `app.js`), the editor (pin, save, play from here, resolve, delete; Enter keeps, Esc closes) and the Notes tab beside the score file and as a pane tab (in the piece's order, click the time to play from 1.5 s before; the "moved" words when a version moved a note). Markup through `dom.js`; a note's words go in as text nodes and as the textarea's value, never as markup. Calls `POST notes` and `notes/update`. S16: "Ask an agent" in the Notes tab (the hand-off card: Copy prompt through `navigator.clipboard`, else the prompt shown selected in a read-only box; Paste reply; the `Synth propose` line with "waiting for a proposal…"), the proposal bar above the tracks (A/B through `versions.js` `abWith`, Keep, Discard; one with problems: Dismiss) and the poll of `GET session?since=` every 1.5 s while the studio is shown and the tab visible, for what `Synth propose` adds. Replies, prompts and lines go in as text only. No key for Ask (the original has none). Calls `POST ask`, `GET ask`, `POST proposal/paste`, `proposal/decide`; storage key `webui.synth.studio.tab` |
 | `variations.js` | copy, adapted (S17) | The Variations button in the top bar (disabled with its reason: no score, a draft open, a version with problems, a batch being made, nothing to vary in that version), its V key (in `app.js`) and the panel above the tracks: the batch's chain and progress, Batches (every batch of the session), Shuffle (disabled at 999 with its reason) and four cards, each with its label, what changed, the check's brief (verdict, headline numbers, fix and note counts, the spectrogram drawn on a `<canvas>` with `check.js`'s `fetchLevels` / `levelPicture`), Play (A/B against the version shown through the studio's player: `POST render` with `variation`), Keep (the candidate becomes the current version; undo goes back) and More like this. The panel polls `GET variations` every second while a batch runs. Markup through `dom.js`, labels as text nodes. No agent row (the original's `/api/variations/agent` is not ported). Calls `POST variations`, `GET variations`, `POST variations/keep`; storage key `webui.synth.studio.variations` (the batch open per session) |
 | `favicon.svg` | copy, unchanged | Not used. `exports.js` was removed in S14: its choices are in `save.js` (one mechanism for Save); its "save into the project" part is not queued |
@@ -626,7 +628,7 @@ image"), `''` for another kind; Reuse settings of an edit uses it.
 ## Image Enlarge
 
 Image Enlarge (`client/js/enlarge.js`, [`DESIGN.md`](../DESIGN.md) "Image
-Enlarge"): a tile "Image Enlarge" on Home and the screen `#enlarge`, a picture
+Enlarge"): a tile "Enlarge" on Home and the screen `#enlarge`, a picture
 screen (above). The user chooses one image (button, drop or paste); PNG and
 JPEG files go to `POST /api/uploads` as they are, any other image the browser
 can open is drawn into a canvas and sent as PNG, then `POST /api/upscale`
