@@ -118,13 +118,13 @@
     doneAnnouncement: 'The music is ready.',
     deleteTitle: 'Delete this clip?',
     deleteText: function (output) {
-      return '"' + webui.taskScreen.excerpt(output.settings && output.settings.prompt) + '" is deleted from this computer.';
+      return '"' + webui.taskScreen.excerpt(output.settings && output.settings.prompt) + '" is deleted from the server.';
     },
     deletedAnnouncement: 'Clip deleted.',
     deleteFailureTitle: 'The clip was not deleted.',
     stoppingText: 'Stopping…',
     keptText: function (maxKept) {
-      return 'This computer keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.';
+      return 'The server keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.';
     },
     fileName: function (output) {
       return 'music-' + output.id + '.wav';

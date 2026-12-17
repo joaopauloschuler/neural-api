@@ -1384,7 +1384,7 @@
   function startReply(conversation) {
     var entry = webui.checkpoints && webui.checkpoints.selected('chat');
     if (!entry) {
-      showScreenError('There is no chat model on this computer.', 'Press Download above, then send the message again.');
+      showScreenError('There is no chat model on the server.', 'Press Download above, then send the message again.');
       return;
     }
     webui.checkpoints.noteUsed('chat', entry.id);
@@ -1583,7 +1583,7 @@
 
   // The card's sentence for a file the server no longer holds (the server's words).
   function goneText(kind) {
-    return 'This ' + KIND_NOUNS[kind] + ' is no longer on this computer. Add it again, or remove it from the message.';
+    return 'This ' + KIND_NOUNS[kind] + ' is no longer on the server. Add it again, or remove it from the message.';
   }
 
   // The sentence for a file dropped or pasted while the model reads neither.
@@ -1629,7 +1629,7 @@
       return attachment.isGone;
     })[0];
     if (gone) {
-      return 'A ' + KIND_NOUNS[gone.kind] + ' of this conversation is no longer on this computer. ' +
+      return 'A ' + KIND_NOUNS[gone.kind] + ' of this conversation is no longer on the server. ' +
         'Add it again, or remove it from its message.';
     }
     var limits = attachmentLimits();

@@ -149,7 +149,7 @@
     if (isModelHere) {
       webui.checkpoints.select('transcribe', values.model);
     }
-    var noteText = (isModelHere ? '' : 'The model of this text is not on this computer; the model was left as it is. ') +
+    var noteText = (isModelHere ? '' : 'The model of this text is not on the server; the model was left as it is. ') +
       (choice.chosen() ? '' : 'The sound itself is not kept: choose the sound file again.');
     webui.setTextIfChanged(reuseNote, noteText);
     reuseNote.hidden = noteText === '';
@@ -278,13 +278,13 @@
     deleteTitle: 'Delete this text?',
     deleteText: function (output) {
       var source = outputSource(output);
-      return source.name ? 'The text of "' + webui.taskScreen.excerpt(source.name) + '" is deleted from this computer.'
-        : 'This text is deleted from this computer.';
+      return source.name ? 'The text of "' + webui.taskScreen.excerpt(source.name) + '" is deleted from the server.'
+        : 'This text is deleted from the server.';
     },
     deletedAnnouncement: 'Text deleted.',
     deleteFailureTitle: 'The text was not deleted.',
     keptText: function (maxKept) {
-      return 'This computer keeps your newest ' + maxKept + ' texts; older ones are deleted automatically.' +
+      return 'The server keeps your newest ' + maxKept + ' texts; older ones are deleted automatically.' +
         ' The sound files are not kept.';
     },
     fileName: fileName,

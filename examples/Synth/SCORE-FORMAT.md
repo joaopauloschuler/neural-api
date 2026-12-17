@@ -1,7 +1,7 @@
 # The Synth score format (JSON)
 
 This is the complete reference of the score files that the command-line
-program `Synth` (examples/Synth) and the web UI's Synth screen read. It is
+program `Synth` (examples/Synth) and the web UI's Synth Music screen read. It is
 written for AI agents that write scores. Every rule here was read from the
 Pascal code that reads and plays a score:
 

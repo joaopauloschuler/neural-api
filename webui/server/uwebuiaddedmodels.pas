@@ -342,7 +342,7 @@ begin
       Code := 'hub_unreachable';
       Result := Format('Hugging Face (%s) could not be reached, or the secure' +
         ' connection to it failed (%s). Check the internet connection; if it' +
-        ' works, check that the computer''s date and time are right, then try' +
+        ' works, check that the server''s date and time are right, then try' +
         ' again.', [Endpoint, Reader.FailureText]);
     end;
   end;

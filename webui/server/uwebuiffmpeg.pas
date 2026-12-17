@@ -94,7 +94,7 @@ type
     FMp3UnavailableText: string;
     FVideoUnavailableText: string;
     FTransparentVideoUnavailableText: string;
-    // "The ffmpeg on this computer (...) cannot make Things: it was built
+    // "The ffmpeg on the server (...) cannot make Things: it was built
     // without EncoderWords EncoderName. Install ...".
     function MissingEncoderText(const Things, EncoderWords,
       EncoderName: string): string;
@@ -813,7 +813,7 @@ begin
       SearchPath);
     if FPath = '' then
       FUnavailableText := 'This needs the program ffmpeg, which was not' +
-      ' found on this computer.' + csInstallAdvice;
+      ' found on the server.' + csInstallAdvice;
   end;
   if FPath <> '' then
   begin
@@ -881,7 +881,7 @@ begin
   end;
   if not IsListed then
   begin
-    FMp3UnavailableText := Format('The ffmpeg on this computer (%s, version' +
+    FMp3UnavailableText := Format('The ffmpeg on the server (%s, version' +
       ' %s) did not list its encoders, so this program cannot tell whether it' +
       ' makes MP3 files (%s). Start this program again; if it happens again,' +
       ' install ffmpeg again.', [FPath, FVersion, FailureText]);
@@ -944,7 +944,7 @@ end;
 function TWebUIFfmpeg.MissingEncoderText(const Things, EncoderWords,
   EncoderName: string): string;
 begin
-  Result := Format('The ffmpeg on this computer (%s, version %s) cannot make' +
+  Result := Format('The ffmpeg on the server (%s, version %s) cannot make' +
     ' %s: it was built without %s %s. Install an ffmpeg that has %s (most' +
     ' packages do), then start this program again.', [FPath, FVersion, Things,
     EncoderWords, EncoderName, EncoderName]);

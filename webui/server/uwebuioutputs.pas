@@ -53,9 +53,9 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..10] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..11] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'classify', 'video_upscale',
-    'video_cutout', 'synth', 'synth_render');
+    'video_cutout', 'synth', 'synth_sound', 'synth_render');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -1420,7 +1420,7 @@ end;
 
 function TWebUIOutputJob.OutOfMemoryText(const Doing: string): string;
 begin
-  Result := 'This computer ran out of memory while ' + Doing + '. ' +
+  Result := 'The server ran out of memory while ' + Doing + '. ' +
     FSmallerText;
 end;
 

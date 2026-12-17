@@ -15,11 +15,12 @@ the models it needs from Hugging Face and has no login: by default it listens on
   carry pictures and sounds (add, drop or paste them).
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - **Music**: a clip of 5 to 30 seconds from a description, with MusicGen.
-- **Synth**: plays a written score (JSON; 17 templates to start from) with 44
-  built-in instruments and track effects, or makes one of 41 sound effects
-  with its duration, pitch and intensity. No model and no download; a score
-  with mistakes gets every problem listed under the box. The same engine is
-  the command-line program `examples/Synth` (see its README).
+- **Synth Music**: composes and edits a written score (JSON; 17 templates to
+  start from) played by 44 built-in instruments with track effects. No model
+  and no download.
+- **Synth Sound**: makes one of 41 sound effects with its duration, pitch and
+  intensity. No model and no download. Both use the engine of the
+  command-line program `examples/Synth` (see its README).
 - **Image**: a picture from a description, with Stable Diffusion 1.5 or
   Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
   an instruction ("Make the red ball blue"): choose, drop or paste one, or
@@ -102,7 +103,7 @@ Ctrl+C ends it at once.
 1. Open http://127.0.0.1:8090/ in a browser.
 2. Choose a task on Home.
 3. Press Download for its model once. Image Enlarge needs no download.
-4. Use the task. The results stay on this computer and are listed on the
+4. Use the task. The results stay on the server and are listed on the
    task's screen.
 
 ## Options
@@ -118,7 +119,7 @@ The main command line options:
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
 | `--gpu`, `--cpu` | Use OpenCL for every task but training, or not. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
-| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 of Speak, Music and Synth and for the videos of Image Enlarge and Cut Out (with the `ffprobe` beside it). Default: the one on the `PATH`; without ffmpeg everything else works |
+| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 of Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with the `ffprobe` beside it). Default: the one on the `PATH`; without ffmpeg everything else works |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
 
@@ -169,7 +170,7 @@ another address on a network you do not trust. The details are in
   minutes, 36,000 frames and 512 MB, at a fixed rate of 1 to 120 frames a
   second. Each frame takes as long as one picture of its size.
 - The memory figures on the page are estimates. The program never refuses a
-  model for memory: when the estimate is above this computer's memory, the
+  model for memory: when the estimate is above the server's memory, the
   page asks once before it downloads or uses the model.
 
 ## Tests

@@ -1,5 +1,5 @@
 /*
- * taskscreen.js -- the shared part of the Speak, Music, Image and Synth screens:
+ * taskscreen.js -- the shared part of the Speak, Music, Image and Synth Sound screens:
  * form memory and validation, submit, the screen state while the job loads
  * and generates, progress, Stop, errors, the result area and the recent list
  * of GET /api/outputs/<kind>. Each screen script calls
@@ -74,7 +74,7 @@
       }
     }
 
-    // A screen of no model (config.task null: Synth) is always ready.
+    // A screen of no model (config.task null: Synth Sound) is always ready.
     function isModelReady() {
       return !config.task || webui.checkpoints.availability(config.task).state === 'ready';
     }

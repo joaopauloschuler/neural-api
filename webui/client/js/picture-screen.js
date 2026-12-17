@@ -301,12 +301,12 @@
         var source = outputSource(output);
         return (source.kind === 'upload' && source.name ? words.resultNoun + ' of "' + excerpt(source.name) + '"'
           : words.resultNoun) + (words.deletedFilesText || ' and the copy of its original kept with it are deleted' +
-          ' from this computer.');
+          ' from the server.');
       },
       deletedAnnouncement: words.deletedAnnouncement,
       deleteFailureTitle: words.deleteFailureTitle || 'The image was not deleted.',
       keptText: function (maxKept) {
-        return 'This computer keeps your newest ' + maxKept + ' ' + words.keptNoun + '; older ones are deleted automatically.';
+        return 'The server keeps your newest ' + maxKept + ' ' + words.keptNoun + '; older ones are deleted automatically.';
       },
       fileName: fileName,
       // The server words each step: "Reading the image", "Enlarging part 12 of 48", "Cutting out".

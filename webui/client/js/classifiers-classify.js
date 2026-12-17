@@ -186,7 +186,7 @@
       },
       deleteTitle: 'Delete this result?',
       resultNoun: 'The classified picture',
-      deletedFilesText: ' and its classes are deleted from this computer.',
+      deletedFilesText: ' and its classes are deleted from the server.',
       deletedAnnouncement: 'Result deleted.',
       deleteLabel: 'Delete this result',
       deleteFailureTitle: 'The result was not deleted.',

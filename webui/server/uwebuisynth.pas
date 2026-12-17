@@ -26,7 +26,8 @@ Coded by Claude (AI).
 //                    a JSON score (examples/Synth/SCORE-FORMAT.md; check,
 //                    default true: info.check, how it sits under narration), or
 //                    {"sound": NAME, "duration"?, "pitch"?, "intensity"?,
-//                    "seed"?}  one sound effect -> the job (kind "synth")
+//                    "seed"?}  one sound effect -> the job (kind "synth" for a
+//                    score, "synth_sound" for a sound)
 //   GET  /api/synth/catalogue        templates, instruments, effects, sounds
 //   GET  /api/synth/templates/<name> {"name", "text"}: a template's score
 // The HTTP thread reads the score (a refused one: 400 score_problems with
@@ -50,6 +51,7 @@ const
   csWebUISynthCatalogueRoute = '/api/synth/catalogue';
   csWebUISynthTemplatesPrefix = '/api/synth/templates/';
   csWebUISynthKind = 'synth';
+  csWebUISynthSoundKind = 'synth_sound';
 
 type
   // Renders a score (Settings.mode "score") or a sound effect (mode "sound")
@@ -77,7 +79,7 @@ type
     constructor CreateForScore(AStore: TWebUIOutputStore; ASettings: TJSONObject;
       const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer;
       const AKind: string = csWebUISynthKind; const AShownTitle: string = '');
-    // A sound job (Settings: mode, sound, duration, pitch, intensity, seed).
+    // A sound job of kind synth_sound (Settings: mode, sound, duration, pitch, intensity, seed).
     constructor CreateForSound(AStore: TWebUIOutputStore; ASettings: TJSONObject;
       AStepDelayMs: integer);
   end;
@@ -131,7 +133,7 @@ end;
 constructor TWebUISynthJob.CreateForSound(AStore: TWebUIOutputStore;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create(csWebUISynthKind, WebUIJobTitle('Sound',
+  inherited Create(csWebUISynthSoundKind, WebUIJobTitle('Sound',
     ASettings.Get('sound', '')), AStore, ASettings, 'wav', AStepDelayMs);
   FIsSound := true;
   FDoingText := 'making the sound';

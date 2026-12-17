@@ -2056,7 +2056,7 @@ end;
 
 function UploadNotHereText(Kind: TWebUIUploadKind): string;
 begin
-  Result := Format('This %s is no longer on this computer. Choose the %s' +
+  Result := Format('This %s is no longer on the server. Choose the %s' +
     ' again.', [csSourceNouns[Kind], csSourceNouns[Kind]]);
 end;
 

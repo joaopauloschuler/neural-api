@@ -1,4 +1,4 @@
-/* The studio (Music from a score on the Synth screen): schu-video-generator's studio.css
+/* The studio (the Synth Music screen): schu-video-generator's studio.css
    (studio_app/static), adapted for the web UI. Every rule is scoped to .studio; the colours are
    the web UI's Bootstrap variables, so the theme switch changes them (no fixed colours, no true
    black); the fonts are the web UI's; the window-size rules are container queries on the
@@ -19,8 +19,8 @@
   --c1: var(--bs-info-text-emphasis); --c2: var(--bs-warning-text-emphasis); --c3: var(--bs-purple); --c4: var(--bs-success-text-emphasis);
   --code-key: var(--bs-primary-text-emphasis); --code-str: var(--bs-warning-text-emphasis); --code-num: var(--bs-purple); --code-com: var(--bs-secondary-color);
 }
-#screen-synth { container: studio / inline-size; }
-#screen-synth[data-synth-mode="score"] .screen-wide { max-width: none; }
+#screen-synth-music { container: studio / inline-size; }
+#screen-synth-music .screen-wide { max-width: none; }
 
 .studio * { box-sizing: border-box; }
 .studio { font-size: 13px; line-height: 1.4; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: var(--bs-border-radius-lg); }
