@@ -740,6 +740,7 @@
     }
     window.addEventListener('pagehide', cancelOnLeave);
     var complete = false;
+    var failed = false;
     try {
       for (var index = 0; index < folder.length; index += 1) {
         var file = folder[index];
@@ -757,13 +758,21 @@
       }
     } catch (problem) {
       if (!problem.isAborted) {
+        failed = true;
         throw problem;
       }
       return;
     } finally {
       window.removeEventListener('pagehide', cancelOnLeave);
       if (!complete) {
-        await (operation.cleanup || webui.api.del(target));
+        // The server may already have cleared a failed upload. Preserve its validation error.
+        try {
+          await (operation.cleanup || webui.api.del(target));
+        } catch (cleanupError) {
+          if (!failed) {
+            throw cleanupError;
+          }
+        }
       }
     }
     return reply;
