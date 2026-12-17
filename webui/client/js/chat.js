@@ -2103,6 +2103,7 @@
   function addAgain(conversation, message, attachment) {
     replaceTarget = { conversationId: conversation.id, messageId: message.id, attachment: attachment };
     setAcceptedKinds([attachment.kind]);
+    byId('chat-attach-file').multiple = false;
     byId('chat-attach-file').click();
   }
 

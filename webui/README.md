@@ -41,7 +41,7 @@ the models it needs from Hugging Face and has no login: by default it listens on
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
 - **Classifiers**: trains an image classifier from start to end: save a
-  folder of pictures (one sub-folder per class) as a dataset, train a
+  folder of pictures (one subfolder per class) as a dataset, train a
   ready-made network on it (optimizer, learning rate and epochs can be set;
   the held-out accuracy of each epoch is shown), then classify new pictures
   with the trained model, which is kept until you delete it. Not there yet: a

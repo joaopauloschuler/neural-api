@@ -353,7 +353,7 @@ is `[]`): the Chat screen is then as above.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
+| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`, one file for "Add it again"; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
 | Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A picture or sound pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
 | `#chat-attachments` | `ul` "Pictures and sounds to send" above the box: one card (`tpl-chat-attachment`) per added file, `hidden` while empty. The cards belong to the open conversation: opening another one, "New chat" or deleting it removes them and deletes their uploads ("The pictures and sounds that were not sent were removed." is announced); leaving the page deletes the uploads of cards never sent (best effort). A card: the thumbnail (a picture) or a note icon (a sound), the file name, the line "Reading…" / "Sending…" while the page reads and uploads it, "Sound · 0:08" for a sound once sent; and Remove (×, `aria-label` "Remove <name>"). `data-attachment-state` `sending` / `ready` / `gone` |
 | `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied by the next accepted file and by Send |
@@ -410,7 +410,7 @@ is `[]`): the Chat screen is then as above.
   server. Add it again, or remove it from the message.",
   `data-attachment-state="gone"`, a red border; stored as `isGone`) with two
   buttons: "Add it again" (`aria-label` "Add <name> again"; the file choice
-  takes only the same kind, another kind is refused with "This message held a
+  takes one file of the same kind, another kind is refused with "This message held a
   picture. Choose a picture file."; the chosen file is checked and uploaded
   like a new card; its id, name and thumbnail replace the old ones in that
   message, "Sending…" meanwhile; the focus then goes to the message box) and
@@ -962,7 +962,7 @@ while the Hugging Face card is chosen is read and switches the card.
 
 | State | Shows |
 | --- | --- |
-| `empty` | `#classifiers-drop` (the file choice's classes), "Drop a folder here. Each folder inside it is one class; its name is the class name." and `#classifiers-choose` "Choose a folder" (opens `#classifiers-folder`, `webkitdirectory`). A browser without folder input: the button is disabled with "This browser cannot open a folder from a page. Use a recent Chrome, Edge, Firefox or Safari." A folder dropped anywhere on the screen is read; a drop the browser gives no folder access for: "This browser does not give the page a dropped folder. Press "Choose a folder" instead."; files or several folders: "Drop one folder: the folder that holds a folder for each class."; an empty folder: "The folder holds no files. Choose the folder that holds a folder for each class." (`#classifiers-drop-error`, `role="alert"`) |
+| `empty` | `#classifiers-drop` (the file choice's classes), "Choose a folder on the computer you are browsing from. Its pictures are sent to the server. Each subfolder is one class; the subfolder name is the class name. You can also drop the folder here." and `#classifiers-choose` "Choose a folder" (opens `#classifiers-folder`, `webkitdirectory`). A browser without folder input: the button is disabled with "This browser cannot open a folder from a page. Use a recent Chrome, Edge, Firefox or Safari." A folder dropped anywhere on the screen is read; a drop the browser gives no folder access for: "This browser does not give the page a dropped folder. Press "Choose a folder" instead."; files or several folders: "Drop one folder: the folder that holds a folder for each class."; an empty folder: "The folder holds no files. Choose the folder that holds a folder for each class." (`#classifiers-drop-error`, `role="alert"`) |
 | `reading` | `#classifiers-read-status` (`role="status"`): "Reading the folder…" |
 | `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on the 64 × 64 shrinking, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
 | `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
@@ -970,15 +970,15 @@ while the Hugging Face card is chosen is read and switches the card.
 | `downloading` | The download from Hugging Face (below): its title, progress and Stop |
 | `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Next: network" (to step 2 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" ("Download another dataset" after a download) |
 
-The folder rules, all in the page: each sub-folder of the chosen folder is a
+The folder rules, all in the page: each subfolder of the chosen folder is a
 class named after it; a picture is a file whose name ends in .png, .jpg,
 .jpeg, .jfif, .gif, .bmp, .webp, .avif, .tif, .tiff, .heic or .heif. Left out,
 each with its sentence in `#classifiers-left-out`:
 
 - a class with fewer than 2 pictures: 'The folder "notes" is left out: it
-  holds 1 picture, and a class needs at least 2.'; a sub-folder without
+  holds 1 picture, and a class needs at least 2.'; a subfolder without
   pictures (empty, or only other files): 'The folder "notes" is left out: it
-  holds no pictures.' (an empty sub-folder is seen only in a drop: a chosen
+  holds no pictures.' (an empty subfolder is seen only in a drop: a chosen
   folder's file list leaves it out);
 - a class name the server would refuse: over 100 characters, or holding
   control characters or text-direction marks ("... Rename the folder to use
@@ -995,10 +995,10 @@ The table and the left-out sentences show at once, even before the server's
 limits are known. Save the pictures is disabled, with the reason, in this
 order: fewer than 2 classes with 2 or more pictures ("A classifier
 needs at least 2 classes with 2 or more pictures each, and this folder has 1.
-Choose a folder with a sub-folder of pictures for each class."); more classes
+Choose a folder with a subfolder of pictures for each class."); more classes
 or pictures than the server's limits (`categories_max`, `pictures_max` of `GET
 /api/datasets`: "This folder has 1,001 classes; this program takes at most
-1,000. Choose a folder with fewer sub-folders.", "The classes of this folder
+1,000. Choose a folder with fewer subfolders.", "The classes of this folder
 hold 130,000 pictures; this program keeps at most 120,000 in one dataset.
 Choose a folder with fewer pictures."); the limits are not known yet ("The
 program's limits for datasets are not known yet, so the pictures wait. Wait
@@ -1397,7 +1397,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
-| `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder: <path>" |
+| `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder on the server: <path>" |
 | `#checkpoints-result-count` | Visually hidden, `aria-live="polite"`: "24 models" after each change of the search or a filter |
 | `#checkpoints-local`, `#checkpoints-local-list` | "On the server (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
 | `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
