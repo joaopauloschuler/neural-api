@@ -725,6 +725,50 @@
     INTERNAL_ERROR_TEXT: INTERNAL_ERROR_TEXT
   };
 
+  webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent) {
+    body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
+    var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
+    var target = imports + '/' + encodeURIComponent(upload.id);
+    operation.controller = new AbortController();
+    // A stale upload blocks every other folder upload until the server expires it.
+    function cancelOnLeave() {
+      operation.cancelled = true;
+      operation.controller.abort();
+      operation.cleanup = window.fetch(target, {
+        method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
+      }).catch(function () {});
+    }
+    window.addEventListener('pagehide', cancelOnLeave);
+    var complete = false;
+    try {
+      for (var index = 0; index < folder.length; index += 1) {
+        var file = folder[index];
+        for (var offset = 0; offset < file.size; offset += upload.chunk_bytes) {
+          if (!isCurrent() || operation.cancelled) {
+            return;
+          }
+          status.textContent = 'Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
+            webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size);
+          var chunk = file.slice(offset, offset + upload.chunk_bytes);
+          var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
+            { signal: operation.controller.signal, timeoutMs: 0 });
+          complete = Boolean(reply.dataset || reply.checkpoint);
+        }
+      }
+    } catch (problem) {
+      if (!problem.isAborted) {
+        throw problem;
+      }
+      return;
+    } finally {
+      window.removeEventListener('pagehide', cancelOnLeave);
+      if (!complete) {
+        await (operation.cleanup || webui.api.del(target));
+      }
+    }
+    return reply;
+  };
+
   // ---------------------------------------------------------------- jobs store
 
   var FINISHED_STATES = { done: true, failed: true, cancelled: true };

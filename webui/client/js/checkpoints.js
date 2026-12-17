@@ -345,7 +345,7 @@
     // "Not downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%", "Downloaded", "Loading into memory",
     // "Downloaded · in memory now"; part of the program or trained here: "Ready", "Ready · in memory now", the unusable words.
     stateText: function (entry) {
-      if (entry.bundled || entry.trained_by_user) {
+      if (entry.bundled || entry.trained_by_user || entry.model_folder) {
         return entry.state === 'unusable' ? (entry.bundled ? 'Model file missing' : 'Damaged: cannot be used')
           : entry.state === 'loading' ? 'Loading into memory' : entry.state === 'loaded' ? 'Ready · in memory now' : 'Ready';
       }
@@ -480,7 +480,7 @@
         return { state: 'ready', entry: readyEntry };
       }
       var offeredEntry = this.offered(task);
-      if (offeredEntry && offeredEntry.bundled) {
+      if (offeredEntry && (offeredEntry.bundled || offeredEntry.model_folder)) {
         return { state: 'unusable', entry: offeredEntry };
       }
       var downloadingEntry = this.byTask(task).filter(function (entry) {
@@ -621,7 +621,7 @@
       var name = this.find(id) ? this.find(id).name : id;
       var isTrained = Boolean(this.find(id) && this.find(id).trained_by_user);
       return this.unloadIfLoaded(id, isTrained ? 'Delete' : 'Remove from list').then(function () {
-        return webui.api.del('/api/added-models/' + encodeURIComponent(id), isKeepingFiles ? { keep_files: true } : undefined);
+        return webui.api.del('/api/added-models/' + encodeURIComponent(id), isKeepingFiles ? { keep_files: true } : {});
       }).then(function (reply) {
         webui.announce(name + (isTrained ? ' was deleted.' : ' was removed.') +
           (reply.freed_bytes > 0 ? ' ' + diskBytesText(reply.freed_bytes) + ' freed.' : ''));
@@ -842,6 +842,15 @@
     var freedText = !hasFiles ? '' : entry.bytes_on_disk < HALF_MB ? 'This frees less than 1 MB of disk space. '
       : 'This frees up to ' + webui.formatBytes(entry.bytes_on_disk) + ' of disk space. ';
     var memoryText = entry.state === 'loaded' ? ' It is in memory now; the program frees that memory first.' : '';
+    if (entry.model_folder) {
+      return webui.confirm({
+        title: entry.external ? 'Remove ' + entry.name + ' from the library?' : 'Delete the uploaded copy of ' + entry.name + '?',
+        text: (entry.external ? 'The original files stay in the server folder.' :
+          'WebUI deletes the uploaded files from the server. Your computer keeps the originals.') + memoryText,
+        acceptLabel: entry.external ? 'Remove from library' : 'Delete uploaded copy',
+        cancelLabel: 'Keep'
+      });
+    }
     if (entry.trained_by_user) {
       return webui.confirm({
         title: 'Delete ' + entry.name + '?',

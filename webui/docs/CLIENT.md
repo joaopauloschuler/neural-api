@@ -144,7 +144,7 @@ takes the focus and the page scrolls to the top. `#synth-music` and `#synth-soun
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
 that hash, so Back closes the pane); `#checkpoints/add` opens the dialog "Add
-a model from Hugging Face" over the list as it is (task, search and pane
+a model" over the list as it is (task, search and pane
 stay); another sub-path is the plain Models screen with the task All.
 `#classifiers/new`, `#classifiers/train/<dataset id>[/<job id>]` and
 `#classifiers/classify[/<model id>]` pick the views of the Classifiers screen
@@ -173,7 +173,14 @@ from list ([`DESIGN.md`](../DESIGN.md)).
 `client/js/checkpoints-add.js` (loaded after `checkpoints-screen.js`) runs the
 dialog `#add-model-dialog` ([`DESIGN.md`](../DESIGN.md), "Add a model from Hugging Face"). The
 route `#checkpoints/add` opens it, any other route closes it, so Back closes it
-on a phone. Step 1 sends the text as typed to `POST /api/hub/inspect`; step 2
+on a phone. For chat models, choose a folder on the server, a folder on this
+computer or Hugging Face. WebUI registers absolute server paths in place.
+For browser folders it sends the supported files at the top level in chunks to
+`/api/model-imports`. Closing the dialog cancels an active upload. Removing
+a server reference leaves its files intact. Removing an uploaded model deletes
+its server copy.
+
+For Hugging Face, step 1 sends the text as typed to `POST /api/hub/inspect`; step 2
 sends it again with the name to `.addModel` (`"download": true` for "Add and
 download"; the job is followed as a download started in the pane, so it
 becomes Chat's model when it ends). Neither request has the page's 10 s time

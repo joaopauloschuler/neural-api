@@ -1914,7 +1914,7 @@
         <div class="checkpoints-main">
           <div class="checkpoints-head">
             <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
-            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a model from Hugging Face</a>
+            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a model</a>
           </div>
 
           <div class="checkpoints-search-row">
@@ -1980,7 +1980,7 @@
           <div class="checkpoints-empty" id="checkpoints-empty" hidden>
             <p id="checkpoints-empty-text"></p>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="checkpoints-empty-action" hidden></button>
-            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a model from Hugging Face</a></p>
+            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a model</a></p>
           </div>
 
           <section class="checkpoints-block" id="checkpoints-all" aria-labelledby="checkpoints-all-heading">
@@ -2165,15 +2165,43 @@
   <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
     <div class="modal-content" id="add-model-content" data-state="ask">
       <div class="modal-header">
-        <h2 class="modal-title h5" id="add-model-title">Add a model from Hugging Face</h2>
+        <h2 class="modal-title h5" id="add-model-title">Add a model</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
         <form id="add-model-form" data-show-when="ask checking" novalidate>
-          <label class="form-label" for="add-model-input">Hugging Face model</label>
-          <input type="text" class="form-control" id="add-model-input" placeholder="Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B" data-narrow-placeholder="Qwen/Qwen3-0.6B or its address" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="add-model-input-error add-model-input-help">
-          <div class="form-error" id="add-model-input-error" role="alert"></div>
-          <div class="form-text" id="add-model-input-help">Paste the name shown at the top of the model's Hugging Face page. Only chat models can be added for now.</div>
+          <fieldset id="add-model-fields">
+            <label class="form-label" for="add-model-source">Source</label>
+            <select class="form-select" id="add-model-source">
+              <option value="">Choose a source</option>
+              <option value="server">Folder on the server</option>
+              <option value="client">Folder on this computer</option>
+              <option value="hub">Hugging Face</option>
+            </select>
+            <p class="form-text">WebUI supports adding chat models.</p>
+            <div id="add-model-folder" hidden>
+              <div id="add-model-server">
+                <label class="form-label" for="add-model-path">Folder on the server</label>
+                <input class="form-control" id="add-model-path" autocomplete="off" spellcheck="false" placeholder="/home/user/models/my-model">
+                <p class="form-text">Enter an absolute path. WebUI reads the files in place and leaves them there when you remove the model.</p>
+              </div>
+              <div id="add-model-client">
+                <label class="form-label" for="add-model-upload">Folder on this computer</label>
+                <input type="file" class="form-control" id="add-model-upload" webkitdirectory multiple>
+                <p class="form-text" id="add-model-selection"></p>
+              </div>
+              <p class="form-text">Choose the folder containing config.json, tokenizer.json and SafeTensors or PyTorch weights.</p>
+              <label class="form-label" for="add-model-folder-name">Model name</label>
+              <input class="form-control" id="add-model-folder-name" autocomplete="off">
+            </div>
+            <div id="add-model-hub" hidden>
+              <label class="form-label" for="add-model-input">Hugging Face model</label>
+              <input type="text" class="form-control" id="add-model-input" placeholder="Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B" data-narrow-placeholder="Qwen/Qwen3-0.6B or its address" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="add-model-input-error add-model-input-help">
+              <div class="form-error" id="add-model-input-error" role="alert"></div>
+              <div class="form-text" id="add-model-input-help">Paste the name shown at the top of the model's Hugging Face page.</div>
+            </div>
+          </fieldset>
+          <div class="form-error" id="add-model-folder-error" role="alert"></div>
         </form>
         <div class="add-model-found" data-show-when="found adding listed">
           <h3 class="add-model-repo" id="add-model-repo" tabindex="-1"></h3>

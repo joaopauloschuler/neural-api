@@ -210,50 +210,6 @@
       });
     }
 
-    async function upload(operation, body, folder) {
-      body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
-      var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
-      var target = imports + '/' + encodeURIComponent(upload.id);
-      operation.controller = new AbortController();
-      // A stale upload blocks every other folder upload until the server expires it.
-      function cancelOnLeave() {
-        operation.cancelled = true;
-        operation.controller.abort();
-        operation.cleanup = window.fetch(target, {
-          method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
-        }).catch(function () {});
-      }
-      window.addEventListener('pagehide', cancelOnLeave);
-      var complete = false;
-      try {
-        for (var index = 0; index < folder.length; index += 1) {
-          var file = folder[index];
-          for (var offset = 0; offset < file.size; offset += upload.chunk_bytes) {
-            if (operation !== active || operation.cancelled) {
-              return;
-            }
-            status.textContent = 'Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
-              webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size);
-            var chunk = file.slice(offset, offset + upload.chunk_bytes);
-            var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
-              { signal: operation.controller.signal, timeoutMs: 0 });
-            complete = Boolean(reply.dataset);
-          }
-        }
-      } catch (problem) {
-        if (!problem.isAborted) {
-          throw problem;
-        }
-        return;
-      } finally {
-        window.removeEventListener('pagehide', cancelOnLeave);
-        if (!complete) {
-          await (operation.cleanup || webui.api.del(target));
-        }
-      }
-      added(operation);
-    }
-
     submit.onclick = function () {
       error('');
       if (imageOptions()) {
@@ -275,7 +231,15 @@
         }, rejected);
       } else if (source.value === 'client') {
         stop.hidden = false;
-        upload(operation, body, selected).then(function () { finish(operation); }, rejected);
+        webui.uploadFolder(imports, operation, body, selected, status, function () {
+          return operation === active;
+        }).then(function (reply) {
+          if (reply) {
+            added(operation);
+          } else {
+            finish(operation);
+          }
+        }, rejected);
       } else {
         body.path = path.value.trim();
         webui.api.post(imports, body, { timeoutMs: 0 }).then(function () { added(operation); }, rejected);
