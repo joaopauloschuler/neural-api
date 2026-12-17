@@ -1,0 +1,211 @@
+// Datasets combines saved image sets with the catalogue. Image suggestions open
+// the Classifiers form because users can download several subsets of one source.
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+  var classifiers = webui.classifiers;
+  var screen = byId('screen-datasets');
+  var catalogue = '/api/dataset-catalogue';
+  var types = { image: 'Image classification', text: 'Text', chat: 'Chat' };
+  var entries = [];
+  var requestSerial = 0;
+
+  function showError(text) {
+    classifiers.showListAlert(byId('datasets-error'), text);
+  }
+
+  function failed(error) {
+    showError(classifiers.failureText(error));
+  }
+
+  function refresh() {
+    var serial = ++requestSerial;
+    return Promise.all([webui.api.get(catalogue), webui.api.get('/api/datasets')]).then(function (results) {
+      if (serial !== requestSerial) {
+        return;
+      }
+      var images = results[1].datasets.map(function (dataset) {
+        dataset.kind = 'image';
+        dataset.repo = dataset.source.address;
+        return dataset;
+      });
+      entries = images.concat(results[0].entries);
+      entries.forEach(makeRow);
+      render();
+    }).catch(function (error) {
+      if (serial === requestSerial) {
+        failed(error);
+      }
+    });
+  }
+
+  function perform(button, request) {
+    showError('');
+    button.disabled = true;
+    request.then(refresh, function (error) {
+      button.disabled = false;
+      failed(error);
+      refresh();
+    });
+  }
+
+  function remove(entry, button, path) {
+    webui.confirm({
+      title: 'Delete this dataset?',
+      text: 'Delete ' + classifiers.quoted(entry.name) + ' and its files from the server? This cannot be undone.',
+      acceptLabel: 'Delete'
+    }).then(function (accepted) {
+      if (accepted) {
+        perform(button, webui.api.del(path));
+      }
+    });
+  }
+
+  function makeRow(entry) {
+    var row = webui.cloneTemplate('tpl-dataset-entry');
+    entry.row = row;
+    var description = [];
+    var image = entry.kind === 'image';
+    var path = image ? classifiers.datasetPath(entry.id) : catalogue + '/' + encodeURIComponent(entry.id);
+    var link = webui.field(row, 'classifier');
+    var hub = webui.field(row, 'hub');
+    if (entry.repo) {
+      hub.hidden = false;
+      hub.textContent = entry.repo + ' on Hugging Face ↗';
+      hub.href = 'https://huggingface.co/datasets/' + entry.repo;
+    }
+    if (entry.state) {
+      description.push(classifiers.count(entry.picture_count, 'picture'),
+        classifiers.count(entry.category_count, 'class', 'classes'));
+      if (entry.in_use) {
+        description.push('In use');
+      }
+      if (entry.state === 'ready') {
+        link.hidden = false;
+        link.href = classifiers.networkHash(entry.id);
+        link.textContent = 'Train with it';
+      } else {
+        description.push(entry.state === 'receiving' ? 'Receiving pictures' : 'Incomplete');
+      }
+    } else if (image) {
+      description.push('Choose how many pictures to download per class.');
+      link.hidden = false;
+      link.href = '#classifiers/new/hub/' + encodeURIComponent(entry.repo);
+      link.textContent = 'Choose pictures';
+    }
+    if (entry.stored_bytes != null) {
+      description.push(webui.formatBytes(entry.stored_bytes) + ' on disk');
+      var deleteButton = webui.field(row, 'delete');
+      deleteButton.hidden = false;
+      webui.setDisabledReason(deleteButton, 'busy', entry.in_use ? 'A training uses this dataset.'
+        : entry.state === 'receiving' ? 'The server is receiving pictures.' : null);
+      deleteButton.onclick = function () { remove(entry, deleteButton, path); };
+    } else if (!image) {
+      description.push(webui.formatBytes(entry.download_bytes) + ' download');
+      if (entry.job_id) {
+        var cancel = webui.field(row, 'cancel');
+        cancel.hidden = false;
+        cancel.onclick = function () { perform(cancel, webui.jobs.cancel(entry.job_id)); };
+      } else {
+        var download = webui.field(row, 'download');
+        download.hidden = false;
+        download.onclick = function () {
+          perform(download, webui.api.post(path + '/download').then(function () {
+            return webui.jobs.refresh();
+          }));
+        };
+      }
+    }
+    webui.fillFields(row, { name: entry.name, type: types[entry.kind], description: description.join(' · ') });
+  }
+
+  function progress() {
+    entries.forEach(function (entry) {
+      if (entry.job_id) {
+        var job = webui.jobs.find(entry.job_id);
+        webui.fillFields(entry.row, { progress: job ? webui.jobProgressText(job) : 'Starting…' });
+      }
+    });
+  }
+
+  function byteCount(entry) {
+    return entry.stored_bytes != null ? entry.stored_bytes : entry.download_bytes || Infinity;
+  }
+
+  function place(group, matches) {
+    byId('datasets-' + group).hidden = !matches.length;
+    webui.placeRows(byId('datasets-' + group + '-list'), matches.map(function (entry) { return entry.row; }));
+  }
+
+  function render() {
+    var query = byId('datasets-search').value.trim().toLowerCase();
+    var kind = screen.querySelector('input[name="datasets-type"]:checked').value;
+    var sort = byId('datasets-sort').value;
+    var downloaded = byId('datasets-downloaded').checked;
+    var totalBytes = 0;
+    var installed = [];
+    var available = [];
+    var matches = entries.filter(function (entry) {
+      return (kind === 'all' || entry.kind === kind) &&
+        (entry.name + ' ' + (entry.repo || '')).toLowerCase().includes(query);
+    });
+    if (sort === 'name') {
+      matches.sort(function (a, b) { return a.name.localeCompare(b.name); });
+    } else if (sort === 'size') {
+      matches.sort(function (a, b) { return byteCount(a) - byteCount(b); });
+    }
+    matches.forEach(function (entry) {
+      if (entry.stored_bytes != null) {
+        installed.push(entry);
+        totalBytes += entry.stored_bytes;
+      } else if (!downloaded) {
+        available.push(entry);
+      }
+    });
+    place('installed', installed);
+    place('available', available);
+    byId('datasets-empty').hidden = Boolean(installed.length || available.length);
+    webui.setTextIfChanged(byId('datasets-summary'), classifiers.count(installed.length, 'dataset') +
+      ' on the server · ' + webui.formatBytes(totalBytes) + (downloaded ? '' : ' · ' + available.length + ' available'));
+    progress();
+  }
+
+  function open() {
+    if (!screen.hidden) {
+      showError('');
+      refresh();
+    }
+  }
+
+  screen.addEventListener('input', render);
+  document.addEventListener('webui:route', open);
+  document.addEventListener('webui:server-restart', open);
+  webui.connection.subscribe(function (lost) {
+    if (!lost) {
+      open();
+    }
+  });
+  webui.jobs.subscribe(function (store, changes) {
+    if (screen.hidden) {
+      return;
+    }
+    var changed = false;
+    changes.forEach(function (change) {
+      var job = change.job;
+      if (job.kind === 'dataset_download' || job.kind === 'training') {
+        changed = true;
+        if (job.kind === 'dataset_download' && job.state === 'failed') {
+          showError(job.error || webui.api.INTERNAL_ERROR_TEXT);
+        }
+      }
+    });
+    if (changed) {
+      refresh();
+    } else {
+      progress();
+    }
+  });
+  open();
+})();

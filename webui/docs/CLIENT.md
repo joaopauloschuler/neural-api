@@ -27,6 +27,7 @@ folder.
 - [Image Enlarge](#image-enlarge)
 - [Cut Out](#cut-out)
 - [Transcribe](#transcribe)
+- [Datasets](#datasets)
 - [Classifiers](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
@@ -775,6 +776,21 @@ settings writes the language and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
 (`tpl-transcript-row`) shows the name, `info.preview` and the length.
 
+## Datasets
+
+`#datasets` loads `client/js/datasets.js` with the shared WebUI scripts.
+The screen combines the [catalogue](API.md#dataset-catalogue) and
+`GET /api/datasets`. Search checks the name and Hugging Face repository.
+The counts and stored bytes describe the filtered list. The image suggestions
+stay available because each import may save a different subset.
+
+Choose pictures opens `#classifiers/new/hub/<encoded repo>` and fills the
+Hugging Face address. The user starts the lookup. Train with it opens
+`#classifiers/network/<dataset id>` for a ready image dataset.
+Activity sends a `dataset_download` with `result.source` to Classifiers and
+other dataset downloads to Datasets. The page reads progress from
+`webui.jobs` and refreshes the list on job state changes.
+
 ## Classifiers
 
 `client/js/classifiers.js` ([`DESIGN.md`](../DESIGN.md) "Classifiers") runs
@@ -861,7 +877,7 @@ againLabel)` (the saved state, now for both sources), `chooseSource`,
 | Look-up | `POST /api/hub-datasets/look-up` `{dataset, config?}` with no time limit (the server bounds it). A newer look-up drops an older answer (`lookUpSerial`). The answer is `facts`; `showFacts` writes the parts that change only with it (heading, licence, revision with the whole SHA as `title`, the config and column selects as `option` text nodes), `render` the rest on every change. A look-up of another dataset sets the boxes to `defaults` and the name to `suggested_name`; one of the same dataset (a config change) keeps them. A refusal clears `facts` and shows `error.message` |
 | Plan and estimate | `chosenColumn()`: `facts.column`, else the column select. Per part the cap is a whole number from 1 to `pictures_max` or "all" (`isAllOffered`: every count known and the whole set within `pictures_max`); planned = sum over classes of min(cap, count), the cap where the count is null; seconds = planned × `seconds_per_picture` + (ceil(training / `rows_per_page`) + ceil(held-out / `rows_per_page`)) × `seconds_per_rows_page`, shown with `webui.formatDuration` as "at least" (the server's rule in API.md) |
 | Download | `POST /api/hub-datasets/download` with the look-up's `dataset` (the Hub's spelling), `revision`, `column`, `config` (when not null), the caps (`held_out_per_category` only with a test part) and the trimmed name; then `webui.jobs.refresh()` and `location.replace` of the address with the job id. A 409 `dataset_changed` (or a failed task whose `result.error_code` is `dataset_changed`) sets `changedText`, which keeps Download disabled until a new look-up |
-| The task | `attach(jobId)`: `webui.watchJob` as step 3 does; the first answer must be `kind` `dataset_download`, else the watch stops and the refusal shows; only then `webui.jobs.follow`. Progress from `job.detail` ("Saving picture N of M"), `webui.jobProgressText` while queued, `webui.jobEtaText`, `job.fraction` through `webui.setProgress`; Stop is `webui.jobs.cancel`, then `pollNow`. Done: `GET /api/datasets/<result.dataset.id>`, then `showSaved` with the `pictures_skipped` sentence; failed: back to `hub` with `job.error`; cancelled: the note; 404: the "no longer knows" sentence. `close()` stops the watch and `unfollow`s, so Activity announces an end the page does not show |
+| The task | `attach(jobId)`: `webui.watchJob` as step 3 does; the first answer must have `kind` `dataset_download` and `result.source`, else the watch stops and the refusal shows; only then `webui.jobs.follow`. Progress from `job.detail` ("Saving picture N of M"), `webui.jobProgressText` while queued, `webui.jobEtaText`, `job.fraction` through `webui.setProgress`; Stop is `webui.jobs.cancel`, then `pollNow`. Done: `GET /api/datasets/<result.dataset.id>`, then `showSaved` with the `pictures_skipped` sentence; failed: back to `hub` with `job.error`; cancelled: the note; 404: the "no longer knows" sentence. `close()` stops the watch and `unfollow`s, so Activity announces an end the page does not show |
 | Finding it again | The address holds the job id, so a reload attaches again (a done download shows its saved state again). `showRunningDownload` (a `webui.jobs` listener, and on `open('')`) sends step 1 in state `hub` (never with the folder card) to the newest waiting or running `dataset_download` by `location.replace`, as the Models screen shows a running download from the jobs list. The form (address, `facts`, the column, the boxes, the name, whether the dataset changed) is kept in `localStorage` `webui.classifiers.hub` and written back at start, after the listeners are wired; a kept value whose fields are not all of their type (`isFactsShape`), or whose restore throws, is dropped. `attach` leaves step 1 alone while `webui.classifiers.isFolderBusy()` (a folder read, chosen or sent): the address goes back to `#classifiers/new` and `showFolderNote` says a download runs. A config change looks up `facts.dataset` (not the box); its refusal keeps `facts` and the select's old value. "Look it up" on the name of `facts.dataset` sends `facts.config` |
 
 Reused, not copied: `webui.watchJob`, `webui.jobs` (`refresh`, `follow`,

@@ -40,12 +40,17 @@ the models it needs from Hugging Face and has no login: by default it listens on
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
-- **Classifiers**: trains an image classifier from start to end: save a
-  folder of pictures (one subfolder per class) as a dataset, train a
+- **Classifiers**: trains an image classifier from start to end: save pictures from a
+  folder (one subfolder per class) or a Hugging Face dataset, train a
   ready-made network on it (optimizer, learning rate and epochs can be set;
   the held-out accuracy of each epoch is shown), then classify new pictures
-  with the trained model, which is kept until you delete it. Not there yet: a
-  network of your own, datasets from Hugging Face, and continuing a training.
+  with the trained model, which is kept until you delete it.
+- **Datasets** lists saved image datasets and a catalogue of image, text and
+  chat datasets. Choose pictures opens the Classifiers form with the Hugging
+  Face name filled in. Use Look it up, choose pictures per class, then download
+  and convert them. For text and chat, check the download size before starting.
+  The server keeps original files in `<data>/corpora/<id>/`. You can cancel
+  downloads or delete saved datasets. WebUI does not train language models.
 - **Models screen**: lists the models of every task with their download size,
   licence and memory estimate; downloads and deletes them; adds a chat model
   from Hugging Face by its name.

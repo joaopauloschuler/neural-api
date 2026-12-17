@@ -714,6 +714,9 @@
 
   // The design's three row kinds: download, load (freeing memory too), generation.
   function jobDisplayKind(job) {
+    if (job.kind === 'dataset_download') {
+      return 'download';
+    }
     if (job.kind === 'download' || job.kind === 'load') {
       return job.kind;
     }
@@ -730,7 +733,7 @@
   };
 
   // A download goes to its model's pane once the store knows the entry, a training to its step 3
-  // view, a classification to the Classify view of its model, a dataset's download to step 1
+  // view, a classification to the Classify view of its model, an image dataset's download to step 1
   // (docs/CLIENT.md "Classifiers").
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
@@ -741,14 +744,14 @@
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     if (job.kind === 'dataset_download') {
-      return '#classifiers/new/download/' + job.id;
+      return job.result && job.result.source ? '#classifiers/new/download/' + job.id : '#datasets';
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
 
   // "Stop" for generation and load, "Cancel download" for downloads.
   function jobStopLabel(job) {
-    return job.kind === 'download' ? 'Cancel download' : 'Stop';
+    return jobDisplayKind(job) === 'download' ? 'Cancel download' : 'Stop';
   }
 
   var jobsStore = {
@@ -1208,7 +1211,7 @@
     if (job.result && job.result.superseded === true) {
       return 'Replaced by a newer request';
     }
-    return job.kind === 'download' ? 'Cancelled' : 'Stopped';
+    return jobDisplayKind(job) === 'download' ? 'Cancelled' : 'Stopped';
   }
 
   // Kinds whose tasks keep their Activity row but are never announced: the
@@ -1230,7 +1233,7 @@
       } else if (job.state === 'failed') {
         sentences.push(job.title + ' failed. ' + job.error);
       } else if (job.state === 'cancelled') {
-        sentences.push(job.title + (job.kind === 'download' ? ' was cancelled.' : ' was stopped.'));
+        sentences.push(job.title + (jobDisplayKind(job) === 'download' ? ' was cancelled.' : ' was stopped.'));
       }
     });
     if (sentences.length > 0) {

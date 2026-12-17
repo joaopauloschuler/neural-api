@@ -508,7 +508,7 @@
       if (current.isConfirmed) {
         return true;
       }
-      if (job.kind === JOB_KIND) {
+      if (job.kind === JOB_KIND && job.result && job.result.source) {
         current.isConfirmed = true;
         webui.jobs.follow(current.id);
         return true;
@@ -574,7 +574,7 @@
       return;
     }
     var running = webui.jobs.jobs.filter(function (job) {
-      return job.kind === JOB_KIND && webui.isActiveJob(job);
+      return job.kind === JOB_KIND && job.result && job.result.source && webui.isActiveJob(job);
     })[0];
     if (running) {
       window.location.replace(parts().downloadHash(running.id));
@@ -621,7 +621,7 @@
 
   webui.classifierHub = {
     // Step 1 shows; jobId: the download of the address ('' for none).
-    open: function (jobId) {
+    open: function (jobId, suggestion) {
       start();
       isOpen = true;
       if (jobId) {
@@ -637,6 +637,19 @@
       release();
       if (parts().step() === 'downloading') {
         parts().setStep('hub');
+      }
+      if (suggestion && !parts().isFolderBusy()) {
+        parts().chooseSource('huggingface');
+        lookUpSerial += 1;
+        isLookingUp = false;
+        facts = null;
+        changedText = '';
+        byId('classifiers-hub-address').value = suggestion;
+        showFacts();
+        showError('');
+        showNote('');
+        setStatus('');
+        onFormChange();
       }
       showRunningDownload();
     },

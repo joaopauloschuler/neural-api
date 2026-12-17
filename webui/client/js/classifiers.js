@@ -1039,7 +1039,8 @@
       clearFolder();
     }
     if (isNew) {
-      webui.classifierHub.open(subPath[1] === DOWNLOAD_ROUTE ? subPath[2] || '' : '');
+      webui.classifierHub.open(subPath[1] === DOWNLOAD_ROUTE ? subPath[2] || '' : '',
+        routeId(subPath.slice(1), 'hub'));
     } else {
       webui.classifierHub.close();
     }

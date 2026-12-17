@@ -393,7 +393,7 @@ h3[tabindex="-1"]:focus {
 .app-nav {
   grid-area: nav;
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-columns: repeat(13, minmax(0, 1fr));
   height: var(--webui-tabbar-height);
   border-top: 1px solid var(--bs-border-color);
 }
@@ -428,15 +428,15 @@ h3[tabindex="-1"]:focus {
   outline-offset: -2px;
 }
 
-/* Twelve tabs below 41 px: "Enlarge" and "Models" fit only in a smaller font. */
-@media (max-width: 491.98px) {
+/* Thirteen tabs below 41 px: "Enlarge" and "Models" fit only in a smaller font. */
+@media (max-width: 532.98px) {
   .app-nav a {
     font-size: 0.64rem;
   }
 }
 
 /* Below 37 px a tab takes a smaller font still and cuts what does not fit. */
-@media (max-width: 443.98px) {
+@media (max-width: 480.98px) {
   .app-nav a {
     overflow: hidden;
     font-size: 0.58rem;
@@ -653,7 +653,7 @@ h3[tabindex="-1"]:focus {
   }
 }
 
-/* Twelve links, the brand and Activity share one row only with tighter links below 1200 px. */
+/* Thirteen links, the brand and Activity share one row only with tighter links below 1200 px. */
 @media (min-width: 992px) and (max-width: 1199.98px) {
   .app-nav {
     gap: 0.125rem;

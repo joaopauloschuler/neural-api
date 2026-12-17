@@ -22,6 +22,7 @@
   <symbol id="icon-synth-music" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M3 13h18"/></symbol>
   <symbol id="icon-synth-sound" viewBox="0 0 24 24"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 8v8"/><path d="M20 11v2"/></symbol>
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></symbol>
+  <symbol id="icon-datasets" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></symbol>
   <symbol id="icon-checkpoint" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></symbol>
   <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></symbol>
   <symbol id="icon-delete" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
@@ -67,6 +68,7 @@
     <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
     <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
     <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
+    <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span class="d-none d-md-inline">Datasets</span><span class="d-md-none" aria-label="Datasets">Data</span></a>
   </nav>
 
   <div class="app-jobs">
@@ -216,6 +218,13 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Models</span>
               <span class="home-tile-description">Browse, download and delete models.</span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-datasets" href="#datasets">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Datasets</span>
+              <span class="home-tile-description">Manage image classification, text and chat datasets.</span>
             </span>
           </a>
         </div>
@@ -2005,6 +2014,56 @@
     </section>
 
     <!-- ============================== Checkpoints ============================== -->
+    <section class="screen screen-datasets" id="screen-datasets" data-screen="datasets" data-screen-title="Datasets" data-pane="closed" aria-labelledby="datasets-heading" hidden>
+      <div class="checkpoints-layout">
+        <div class="checkpoints-main">
+          <div class="checkpoints-head">
+            <h1 tabindex="-1" id="datasets-heading" class="screen-heading">Datasets</h1>
+            <a class="btn btn-outline-primary checkpoints-add" id="datasets-add" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add an image dataset</a>
+          </div>
+
+          <div class="checkpoints-search-row">
+            <div class="checkpoints-search">
+              <label class="visually-hidden" for="datasets-search">Search datasets</label>
+              <input type="search" class="form-control" id="datasets-search" placeholder="Search datasets" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="checkpoints-sort">
+              <label for="datasets-sort">Sort:</label>
+              <select class="form-select" id="datasets-sort">
+                <option value="recommended">Catalogue order</option>
+                <option value="name">Name</option>
+                <option value="size">Smallest first</option>
+              </select>
+            </div>
+          </div>
+
+          <fieldset class="checkpoints-tasks">
+            <legend>Type</legend>
+            <div class="checkpoints-task-options">
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-all" value="all" checked><label class="btn btn-sm btn-outline-secondary" for="datasets-type-all">All</label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-image" value="image"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-image">Image classification</label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-text" value="text"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-text">Text</label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-chat" value="chat"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-chat">Chat</label>
+            </div>
+          </fieldset>
+          <div class="checkpoints-filter-row">
+            <label><input class="form-check-input" type="checkbox" id="datasets-downloaded"> Downloaded only</label>
+            <span class="checkpoints-summary" id="datasets-summary" role="status">Reading datasets…</span>
+          </div>
+          <div class="alert alert-danger" id="datasets-error" role="alert" hidden></div>
+          <section class="checkpoints-block" id="datasets-installed" hidden>
+            <h2 class="checkpoints-block-heading">On the server</h2>
+            <ul class="checkpoint-row-list" id="datasets-installed-list"></ul>
+          </section>
+          <section class="checkpoints-block" id="datasets-available" hidden>
+            <h2 class="checkpoints-block-heading">Available on Hugging Face</h2>
+            <ul class="checkpoint-row-list" id="datasets-available-list"></ul>
+          </section>
+          <p class="checkpoints-empty" id="datasets-empty" hidden>No datasets match these filters.</p>
+        </div>
+      </div>
+    </section>
+
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
       <div class="checkpoints-layout">
         <div class="checkpoints-main">
@@ -2532,6 +2591,24 @@
   </li>
 </template>
 
+<template id="tpl-dataset-entry">
+  <li class="checkpoint-row d-flex flex-wrap gap-3 align-items-center justify-content-between p-3">
+    <div class="text-break">
+      <strong data-field="name"></strong>
+      <span class="badge text-bg-secondary ms-1" data-field="type"></span>
+      <div class="small text-body-secondary mt-1" data-field="description"></div>
+      <a class="small" data-field="hub" target="_blank" rel="noopener noreferrer" hidden></a>
+    </div>
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <span class="small" data-field="progress"></span>
+      <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden></a>
+      <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
+      <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
+      <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
+    </div>
+  </li>
+</template>
+
 <template id="tpl-dataset-row">
   <tr data-dataset-id="" data-dataset-state="">
     <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="state"></span></th>
@@ -2679,5 +2756,6 @@
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/datasets.js"></script>
 </body>
 </html>
