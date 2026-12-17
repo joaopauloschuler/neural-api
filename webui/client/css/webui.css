@@ -2184,7 +2184,7 @@ h3[tabindex="-1"]:focus {
 }
 
 /* A row is one button: name and badges, task, sizes, download sizes, then the
-   description (all models) or the state of each size (on this computer). */
+   description (all models) or the state of each size (on the server). */
 .checkpoint-row-open {
   display: flex;
   flex-wrap: wrap;

@@ -309,7 +309,7 @@ only part of the use. The client rounds it and `total_ram_bytes` of
 whole) and compares those numbers, so the sentence never contradicts itself.
 When the estimate is larger it shows "<name> needs about <ram> GB of memory
 while it works (an estimate)." ("needs at least about <ram> GB of memory
-while it works." for a lower bound) followed by "This computer has <total>
+while it works." for a lower bound) followed by "The server has <total>
 GB. The program may become very slow or stop. Choose a smaller model, or use
 a computer with more memory." in the checkpoint panel (before the download),
 for the entry's size in the Models detail pane, and above the submit button of each

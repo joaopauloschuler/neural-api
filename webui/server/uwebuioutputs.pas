@@ -1420,7 +1420,7 @@ end;
 
 function TWebUIOutputJob.OutOfMemoryText(const Doing: string): string;
 begin
-  Result := 'This computer ran out of memory while ' + Doing + '. ' +
+  Result := 'The server ran out of memory while ' + Doing + '. ' +
     FSmallerText;
 end;
 

@@ -28,7 +28,7 @@
   };
   var OPEN_LICENCE_TEXT = 'Licence: free for any use.';
   var BUNDLED_TEXT = 'Part of the program';
-  var TRAINED_TEXT = 'Trained on this computer';
+  var TRAINED_TEXT = 'Trained on the server';
 
   // What the user chose; all but task and search stay in localStorage.
   var filters = { task: 'all', search: '', downloadedOnly: false, fits: true, maker: '', size: 'any', licence: 'any', sort: 'recommended' };
@@ -247,7 +247,7 @@
     return filters.fits && hasTotalRam();
   }
 
-  // A bundled model whose file is missing or damaged is not on this computer.
+  // A bundled model whose file is missing or damaged is not on the server.
   function isLocal(entry) {
     return entry.state !== 'missing' && entry.state !== 'unusable';
   }
@@ -448,7 +448,7 @@
     labelRow(row, 'all');
   }
 
-  // "0.5B Downloaded · in memory now", one span per variant on this computer.
+  // "0.5B Downloaded · in memory now", one span per variant on the server.
   function fillLocalRow(row, group) {
     var localEntries = group.entries.filter(isLocal);
     var texts = localEntries.map(function (entry) {
@@ -517,8 +517,8 @@
     var hiddenCount = isFitsActive() ? results.hiddenByMemory : 0;
     byId('checkpoints-hidden-line').hidden = hiddenCount === 0;
     byId('checkpoints-hidden-text').textContent = hiddenCount === 1
-      ? '1 model is hidden because it needs more memory than this computer has.'
-      : hiddenCount + ' models are hidden because they need more memory than this computer has.';
+      ? '1 model is hidden because it needs more memory than the server has.'
+      : hiddenCount + ' models are hidden because they need more memory than the server has.';
     var shownItems = results.shown.slice(0, shownRowCount);
     webui.placeRows(byId('checkpoints-all-list'), shownItems.map(function (item) {
       var row = rowOf(item.group, 'all');
@@ -542,7 +542,7 @@
   }
 
   // The one sentence (and button) for an empty list; hidden otherwise. While "On
-  // this computer" lists models, the sentences speak of the other models.
+  // the server" lists models, the sentences speak of the other models.
   function renderEmpty(localCount) {
     var text = '';
     var action = '';
@@ -569,7 +569,7 @@
       isSearchMiss = results.words.length > 0;
     } else if (results.shown.length === 0) {
       text = (localCount > 0 ? 'Every other matching model' : 'Every matching model') +
-        ' needs more memory than this computer has (' + webui.formatBytes(webui.system.total_ram_bytes) + ').';
+        ' needs more memory than the server has (' + webui.formatBytes(webui.system.total_ram_bytes) + ').';
       action = 'show-hidden';
     }
     byId('checkpoints-empty').hidden = text === '';

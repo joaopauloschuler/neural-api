@@ -101,7 +101,7 @@ answering `-version` with "ffprobe version "; null when it does not);
 it under the disabled "Choose a video". `transparent_video_unavailable_text`
 is null when Video Cut Out can also make its see-through WebM (the
 `-encoders` list has `libvpx-vp9` and `libopus`), else the sentence why not
-("The ffmpeg on this computer (/usr/bin/ffmpeg, version 6.1.1) cannot make
+("The ffmpeg on the server (/usr/bin/ffmpeg, version 6.1.1) cannot make
 videos with transparency: it was built without the VP9 encoder libvpx-vp9.
 Install an ffmpeg that has libvpx-vp9 (most packages do), then start this
 program again.", the same for `libopus`, or the video sentence); the MP4 is
@@ -410,7 +410,7 @@ Errors (`error.code`, the HTTP status, the sentence):
 | `no_readable_weights` | 422 | No weights layout, GGUF files only, an unreadable index or one naming a missing shard. "<repo> has no weights this program can read. It reads model.safetensors or pytorch_model.bin (one file or shards with an index), not GGUF or other formats." (and variants) |
 | `not_chat_model` | 422 | `model_index.json` (a diffusers pipeline), a `pipeline_tag` other than `text-generation`, `text2text-generation`, `conversational`, `image-text-to-text`, no `config.json`, or no `model_type`. "<repo> is a "text-to-audio" model, not a chat model. Only chat models can be added here." |
 | `no_tokenizer` | 422 | No `tokenizer.json`. "<repo> has no tokenizer.json, which this program needs to read and write text. Look for a copy of the model that has one." |
-| `hub_unreachable` | 502 | No HTTP answer: refused, timed out, cut off, or the secure connection failed (`fphttpclient` reports a failed TLS handshake as a failed connection). "Hugging Face (<hub>) could not be reached, or the secure connection to it failed (<words>). Check the internet connection; if it works, check that the computer's date and time are right, then try again." The OpenSSL library missing: "This program could not start a secure connection to Hugging Face (<hub>): <words>. Install OpenSSL, then start the program again." |
+| `hub_unreachable` | 502 | No HTTP answer: refused, timed out, cut off, or the secure connection failed (`fphttpclient` reports a failed TLS handshake as a failed connection). "Hugging Face (<hub>) could not be reached, or the secure connection to it failed (<words>). Check the internet connection; if it works, check that the server's date and time are right, then try again." The OpenSSL library missing: "This program could not start a secure connection to Hugging Face (<hub>): <words>. Install OpenSSL, then start the program again." |
 | `hub_error` | 502 | Another status, a reply that is not JSON, nests too deep or is too large, too many files, or a redirect the client cannot follow (a loop, another scheme): "Hugging Face (<hub>) sent the request for the <what> of <repo> on in a way this program cannot follow (<words>). Try again in a few minutes; if it keeps happening, report it to the program's authors." Else "Hugging Face answered <status> when asked for the <what> of <repo>. Try again in a few minutes." An add whose entry breaks a rule of the model list: "Hugging Face sent details of <repo> that this program cannot list (<reason>). Choose another model or revision." |
 | `hub_busy` | 429 | Two checks run already. "2 Hugging Face checks are running already. Wait until one has finished, then try again." |
 | `unknown_field`, `invalid_field` | 400 | A field outside the request's list, or of the wrong type |
@@ -667,7 +667,7 @@ effect after that part.
 | 400 `too_many_attachments` | More than `csWebUIChatMaxAttachments` (10) parts in all the messages | "This conversation carries 11 pictures and sounds; one message with its history may carry at most 10. Start a new conversation to send more." |
 | 400 `attachments_not_supported` | The model's files show no tower (or, at reply time, its tokenizer cannot write the markers) | "<name> cannot read pictures or sounds. Remove them from the message, or choose a model that can read them." |
 | 400 `attachment_kind_not_supported` | A sound to a model with a vision tower only (or a picture to one with an audio tower only) | "<name> cannot read sounds. Remove the sounds from the message, or choose a model that can read sounds." |
-| 404 `upload_unknown` | An id the store does not hold, waiting or held (deleted, taken by another screen, pushed out by a cap, the server restarted), or an id of the other kind | "This picture is no longer on this computer. Add it again, or remove it from the message." ("sound" when the first missing part is a sound). The error object adds `"uploads": ["<id>", ...]`, every id of the request that is missing, so the page marks exactly those (written by `SendUploadsGone`; also when `Borrow` misses an upload removed after the look) |
+| 404 `upload_unknown` | An id the store does not hold, waiting or held (deleted, taken by another screen, pushed out by a cap, the server restarted), or an id of the other kind | "This picture is no longer on the server. Add it again, or remove it from the message." ("sound" when the first missing part is a sound). The error object adds `"uploads": ["<id>", ...]`, every id of the request that is missing, so the page marks exactly those (written by `SendUploadsGone`; also when `Borrow` misses an upload removed after the look) |
 | 400 `sound_too_long` | A sound longer than `csWebUIChatMaxSoundSeconds` (30 s: Gemma 4 hears the first 30 s only) | "This sound is 31 seconds long; <name> reads at most 30 seconds of a sound. Send a shorter sound." |
 | 400 `context_length_exceeded` | The conversation does not fit the model's context (text requests too) | "This conversation with its pictures and sounds is longer than <name> can read at once. Start a new conversation, or remove a picture or sound." (without attachments: "This conversation is longer than <name> can read at once. Start a new conversation, or send a shorter message.") |
 | 400 `attachments_not_read` | The engine refused the attachments while building the prompt | "<name> could not read the pictures and sounds of this conversation. Remove them, or start a new conversation." |
@@ -799,8 +799,8 @@ waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
 | 404 | (none) | Another kind, or a last part other than `mp3` |
 | 404 | `unknown_output` | No such output ("There is no such output; it may be deleted already. Reload the page to see the current list."), or it was deleted while its MP3 was made |
 | 400 | `not_audio` | "This output is not a sound clip, so it cannot be saved as MP3." |
-| 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on this computer. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |
-| 409 | `mp3_encoder_missing` | "The ffmpeg on this computer (<path>, version <v>) cannot make MP3 files: it was built without the MP3 encoder libmp3lame. Install an ffmpeg that has libmp3lame (most packages do), then start this program again."; or, when the `-encoders` probe failed at start, "The ffmpeg on this computer (...) did not list its encoders, so this program cannot tell whether it makes MP3 files (...). ..." |
+| 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |
+| 409 | `mp3_encoder_missing` | "The ffmpeg on the server (<path>, version <v>) cannot make MP3 files: it was built without the MP3 encoder libmp3lame. Install an ffmpeg that has libmp3lame (most packages do), then start this program again."; or, when the `-encoders` probe failed at start, "The ffmpeg on the server (...) did not list its encoders, so this program cannot tell whether it makes MP3 files (...). ..." |
 | 500 | `mp3_failed` | "The MP3 was not made: ffmpeg stopped with exit code N ("<its last output line>"). Try again; if it fails again, the file may be damaged."; or "...: ffmpeg was ended by the system (signal N), for example for lack of memory or a fault in ffmpeg. ..."; or "...: ffmpeg did not finish within 300 seconds. ..."; or "...: ffmpeg ended without writing it. ..."; no file is left |
 | 503 | `stopping` | The program began to stop while the request waited for the encode lock: "The program is stopping and takes no new work. Start it again to continue." |
 
@@ -892,14 +892,14 @@ length changes): the job then adds those phase lines and reports the detail
 cannot read its weights, the job fails with the load sentence
 (`CheckpointLoadFailureText`: "... could not be loaded (...). If its files
 are damaged, delete it on the Models screen and download it again.");
-running out of memory says "This computer ran out of memory while making the
+running out of memory says "The server ran out of memory while making the
 music. Choose a shorter length or a smaller model."; another failure while
 generating says "The music could not be made (...). Change the description
 or choose a shorter length, then press Generate again."
 
 All three generation features share these failure rules in
-`TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "This
-computer ran out of memory while <loading the model | making the image |
+`TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "The
+server ran out of memory while <loading the model | making the image |
 making the music | speaking the text>. <a smaller-settings advice>", never the
 damaged-download sentence; any other exception of `LoadCheckpoint`, or of
 `Generate` while the job's `FIsReadingWeights` is set, gives
@@ -1050,8 +1050,8 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 | `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included (it reads the text encoder a second time); the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an image, Qwen-Image) fails
-the job with `CheckpointLoadFailureText`; running out of memory says "This
-computer ran out of memory while making the image. Choose a smaller size or
+the job with `CheckpointLoadFailureText`; running out of memory says "The
+server ran out of memory while making the image. Choose a smaller size or
 a smaller model." (with the high res fix: "… Turn "High res fix" off, or
 choose a smaller size."); another failure says "The image could not be made
 (...). Change the description or choose a smaller size, then press Generate
@@ -1343,7 +1343,7 @@ output source). Refusals
 | 400 | `source_missing` | neither `upload` nor `output`, or both |
 | 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale" or "cutout", "id"}`, or `upload` is not a text |
 | 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
-| 404 | `upload_unknown` | no such waiting upload: "This image is no longer on this computer. Choose the image again." |
+| 404 | `upload_unknown` | no such waiting upload: "This image is no longer on the server. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
 
 The source fields are checked by `CheckImageSourceRequest`
@@ -1394,7 +1394,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
 "upscale" | "cutout", "id"}` (an output enlarged again, or a Cut Out
 result). The newest 200 are kept.
-Failures (job `error`): an image that cannot be read; "This computer ran out
+Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
 other model file ("<name> could not be loaded (the file holds another
 network). Its file <path> comes with this program and may be damaged: install
@@ -1579,7 +1579,7 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 Failures (job `error`): the source gone or unreadable (the Image Enlarge
 sentences); a part that cannot be read (`CheckpointLoadFailureText`);
-"This computer ran out of memory while editing the image. Close other
+"The server ran out of memory while editing the image. Close other
 programs, or use a computer with more memory."; another failure "The image
 could not be edited (<reason>). Change the instruction or choose another
 image, then press Edit again." A checkpoint folder without the vision
@@ -1646,7 +1646,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
 | 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
 | 400 | `source_missing` | no `upload`: "Give the sound file to transcribe as "upload" (the id that POST /api/uploads/audio gave). Choose a sound file, then press Transcribe." |
 | 400 | `source_invalid` | `upload` is not a text |
-| 404 | `upload_unknown` | no such waiting sound upload (an image upload id included): "This sound file is no longer on this computer. Choose the sound file again." |
+| 404 | `upload_unknown` | no such waiting sound upload (an image upload id included): "This sound file is no longer on the server. Choose the sound file again." |
 
 The source is checked by `CheckUploadSourceRequest` (`server/uwebuiuploads.pas`,
 beside the image one) and the upload taken last; from then on it is used
@@ -1708,10 +1708,10 @@ at most 200 bytes cut between two characters, with "..." added when cut.
 `info.cut_part_count` above 0 means part of the speech may be missing from
 the text (the page says so). The newest 200 are kept. Failures (job `error`): "<model> knows only English.
 Choose English or Detect, or choose another model."; "This sound file is no
-longer on this computer. Choose the sound file again." (the file vanished
+longer on the server. Choose the sound file again." (the file vanished
 before the job ran); "This sound file could not be read, so it was not
 transcribed. Choose another sound file, or save this one again."; "This sound
-file holds no sound. Choose another sound file."; "This computer ran out of
+file holds no sound. Choose another sound file."; "The server ran out of
 memory while transcribing the sound. Choose a shorter recording or a smaller
 model."; another failure "The sound could not be transcribed (<reason>).
 Press Transcribe again, or choose another model." (the upload's path is
@@ -1839,7 +1839,7 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 says whether the input had transparency; `variant` is the checkpoint's
 backbone. The newest 200 are kept. A `cutout` result is a source for Image
 Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
-read; "This computer ran out of memory while cutting out the image. Choose a
+read; "The server ran out of memory while cutting out the image. Choose a
 smaller image."; another failure of the pass "The image could not be cut out
 (<reason>). Choose another image and try again."; a damaged or other model
 file, also when it fails while the net is built for a new size, "<name> could
@@ -2950,8 +2950,8 @@ count asked for or the default. The newest 200 are kept. Failures (job
 Delete this classifier and train it again." when the files cannot be loaded,
 or when the network answers with a value that is not a number ("<name> cannot
 be used: its network answers with numbers that are not valid (its training
-went wrong). Delete this classifier and train it again."); "This
-computer ran out of memory while classifying the image. Choose a smaller
+went wrong). Delete this classifier and train it again."); "The
+server ran out of memory while classifying the image. Choose a smaller
 image."; "The image could not be classified (<reason>). Choose another image
 and try again."
 
@@ -3055,7 +3055,7 @@ report in plain words as the program prints it. A silent piece or bar range
 has one finding (`silence`, a fix), no advice, and null for the numbers.
 The verdict is `fine under narration`, `fine under narration, N notes (...)`
 or `needs work: N things to fix (...)`. A score's text is kept
-as the companion `score` (`score_url`). Failures: "This computer ran out of
+as the companion `score` (`score_url`). Failures: "The server ran out of
 memory while making the music. Render fewer bars or fewer tracks.", "The
 music was not made (<reason>). Change the score and press Render again.",
 "The sound was not made (<reason>)."

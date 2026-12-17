@@ -803,7 +803,7 @@
     var pictureText = count(dataset.picture_count, 'picture');
     webui.confirm({
       title: 'Delete this dataset?',
-      text: 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from this computer.',
+      text: 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from the server.',
       acceptLabel: 'Delete'
     }).then(function (isAccepted) {
       if (!isAccepted) {

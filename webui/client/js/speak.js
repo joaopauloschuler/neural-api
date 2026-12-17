@@ -125,7 +125,7 @@
     }
     // The voice list of a voice model on disk is shown and holds none.
     if (!voiceSelect.value && shownVoicesKey === 'ready:') {
-      return 'No voice of this voice model is on this computer. Download the voice model again on the Models screen.';
+      return 'No voice of this voice model is on the server. Download the voice model again on the Models screen.';
     }
     return '';
   }
@@ -174,13 +174,13 @@
     doneAnnouncement: 'The clip is ready.',
     deleteTitle: 'Delete this clip?',
     deleteText: function (output) {
-      return '"' + webui.taskScreen.excerpt(output.settings && output.settings.text) + '" is deleted from this computer.';
+      return '"' + webui.taskScreen.excerpt(output.settings && output.settings.text) + '" is deleted from the server.';
     },
     deletedAnnouncement: 'Clip deleted.',
     deleteFailureTitle: 'The clip was not deleted.',
     stoppingText: 'Stopping…',
     keptText: function (maxKept) {
-      return 'This computer keeps your newest ' + maxKept + ' clips; older ones are deleted automatically.';
+      return 'The server keeps your newest ' + maxKept + ' clips; older ones are deleted automatically.';
     },
     fileName: fileName,
     progressText: function (job) {

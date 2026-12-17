@@ -103,7 +103,7 @@ Ctrl+C ends it at once.
 1. Open http://127.0.0.1:8090/ in a browser.
 2. Choose a task on Home.
 3. Press Download for its model once. Image Enlarge needs no download.
-4. Use the task. The results stay on this computer and are listed on the
+4. Use the task. The results stay on the server and are listed on the
    task's screen.
 
 ## Options
@@ -170,7 +170,7 @@ another address on a network you do not trust. The details are in
   minutes, 36,000 frames and 512 MB, at a fixed rate of 1 to 120 frames a
   second. Each frame takes as long as one picture of its size.
 - The memory figures on the page are estimates. The program never refuses a
-  model for memory: when the estimate is above this computer's memory, the
+  model for memory: when the estimate is above the server's memory, the
   page asks once before it downloads or uses the model.
 
 ## Tests

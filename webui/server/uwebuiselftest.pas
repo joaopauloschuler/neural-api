@@ -4936,7 +4936,7 @@ function RunWebUISelfTest(): integer;
         UploadPart('audio_upload', 'nope2')));
       Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and
         (Pos('"uploads" : ["nope", "nope2"]', Body) > 0) and
-        (Pos('This picture is no longer on this computer. Add it again, or' +
+        (Pos('This picture is no longer on the server. Add it again, or' +
         ' remove it from the message.', Body) > 0) and
         IsUploadFile(PictureId, '.png') and IsUploadFile(SoundId, '.wav') and
         (Uploads.WaitingCount() = 2) and (Uploads.HeldCount() = 0),
@@ -4945,7 +4945,7 @@ function RunWebUISelfTest(): integer;
       Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
         UploadPart('audio_upload', PictureId)));
       Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and
-        (Pos('This sound is no longer on this computer.', Body) > 0) and
+        (Pos('This sound is no longer on the server.', Body) > 0) and
         IsUploadFile(PictureId, '.png') and (Uploads.WaitingCount() = 2),
         'chat: a picture named in an audio_upload part is 404 upload_unknown: ' +
         Body);
@@ -5383,7 +5383,7 @@ function RunWebUISelfTest(): integer;
       Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
         UploadPart('image_upload', PictureId)));
       Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and
-        (Pos('This picture is no longer on this computer.', Body) > 0),
+        (Pos('This picture is no longer on the server.', Body) > 0),
         'chat: a deleted held upload is 404 upload_unknown: ' + Body);
 
       // After CancelAll (the program stopping) a new request is refused.
@@ -5781,7 +5781,7 @@ function RunWebUISelfTest(): integer;
       Job.IsLoadOutOfMemory := true;
       JobSystem.SubmitHeld(Job);
       Job.WaitUntilFinished(10000);
-      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'This computer ran' +
+      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'The server ran' +
         ' out of memory while loading ' + Catalogue.FindById('tiny-kokoro').Name +
         '. Choose smaller settings or a smaller model.'),
         'generate: running out of memory in the load gives the memory sentence: ' +
@@ -5791,7 +5791,7 @@ function RunWebUISelfTest(): integer;
       Job.OutOfMemoryAtStep := 2;
       JobSystem.SubmitHeld(Job);
       Job.WaitUntilFinished(10000);
-      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'This computer ran' +
+      Check((Job.State = wjsFailed) and (Job.ErrorText() = 'The server ran' +
         ' out of memory while making the output. Choose smaller settings or a' +
         ' smaller model.'),
         'generate: running out of memory while generating gives the memory' +
@@ -13907,8 +13907,8 @@ function RunWebUISelfTest(): integer;
         'ffmpeg: a --ffmpeg file that does not exist: not available, the' +
         ' status and the start line say so: ' + Missing.UnavailableText);
       Status.Free;
-      Check(not NoPath.IsAvailable() and (Pos('which was not found on this' +
-        ' computer', NoPath.UnavailableText) > 0),
+      Check(not NoPath.IsAvailable() and (Pos('which was not found on the' +
+        ' server', NoPath.UnavailableText) > 0),
         'ffmpeg: an empty PATH: not available: ' + NoPath.UnavailableText);
     finally
       NoPath.Free;

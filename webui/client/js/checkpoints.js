@@ -328,7 +328,7 @@
     },
 
     // The entry the task's panel offers: the recommended one, or when it needs more
-    // memory than this computer has, the largest of its group known to fit.
+    // memory than the server has, the largest of its group known to fit.
     offered: function (task) {
       var recommendedEntry = this.recommended(task);
       if (!recommendedEntry || !needsMoreMemory(recommendedEntry)) {
@@ -664,7 +664,7 @@
     return gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb);
   }
 
-  // True when the entry's ram_bytes is above this computer's memory as both are shown.
+  // True when the entry's ram_bytes is above the server's memory as both are shown.
   function needsMoreMemory(entry) {
     var system = webui.system;
     return Boolean(entry && entry.ram_bytes && system && system.total_ram_bytes &&
@@ -681,7 +681,7 @@
     return entry.name + (entry.ram_bytes_is_lower_bound
       ? ' needs at least about ' + need + ' of memory while it works.'
       : ' needs about ' + need + ' of memory while it works (an estimate).') +
-      ' This computer has ' + have + '. The program may become very slow or stop.' +
+      ' The server has ' + have + '. The program may become very slow or stop.' +
       ' Choose a smaller model, or use a computer with more memory.';
   }
 
@@ -693,7 +693,7 @@
       return Promise.resolve(true);
     }
     return webui.confirm({
-      title: entry.name + ' may not fit in this computer\'s memory',
+      title: entry.name + ' may not fit in the server\'s memory',
       text: text,
       acceptLabel: 'Try anyway',
       cancelLabel: 'Cancel'
@@ -845,7 +845,7 @@
     if (entry.trained_by_user) {
       return webui.confirm({
         title: 'Delete ' + entry.name + '?',
-        text: 'The trained model is deleted from this computer. ' + freedText +
+        text: 'The trained model is deleted from the server. ' + freedText +
           'Its dataset stays; to have the model again, train it again.' + memoryText,
         acceptLabel: 'Delete',
         cancelLabel: 'Keep'
@@ -1045,7 +1045,7 @@
       panel.setAttribute('data-checkpoint-id', entry.id);
       webui.fillFields(panel, {
         'missing-title': MISSING_TITLE[task],
-        description: entry.description + ' It downloads once and stays on this computer.',
+        description: entry.description + ' It downloads once and stays on the server.',
         name: entry.name,
         'download-label': downloadLabel(entry),
         error: store.errorText(entry)

@@ -217,13 +217,13 @@
     doneAnnouncement: 'The sound is ready.',
     deleteTitle: 'Delete this sound?',
     deleteText: function (output) {
-      return '"' + outputName(output) + '" is deleted from this computer.';
+      return '"' + outputName(output) + '" is deleted from the server.';
     },
     deletedAnnouncement: 'Sound deleted.',
     deleteFailureTitle: 'The sound was not deleted.',
     stoppingText: 'Stopping…',
     keptText: function (maxKept) {
-      return 'This computer keeps your newest ' + maxKept + ' sounds; older ones are deleted automatically.';
+      return 'The server keeps your newest ' + maxKept + ' sounds; older ones are deleted automatically.';
     },
     fileName: function (output) {
       return 'sound-' + output.id + '.wav';

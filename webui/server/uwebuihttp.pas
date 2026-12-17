@@ -909,7 +909,7 @@ begin
     begin
       SendPlainText(AResponse, 500, 'This file is larger than 2 GiB, which' +
         ' this server cannot send in one reply. Request a byte range below' +
-        ' 2 GiB, or open the file from the data folder on this computer.');
+        ' 2 GiB, or open the file from the data folder on the server.');
       exit;
     end;
     AResponse.ContentType := ContentTypeForFile(FileName);

@@ -211,8 +211,15 @@
               <span class="home-tile-description">Teach a model to sort your pictures into classes, then let it sort new pictures.</span>
             </span>
           </a>
+          <a class="home-tile" id="home-tile-checkpoints" href="#checkpoints">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Models</span>
+              <span class="home-tile-description">Browse, download and delete models.</span>
+            </span>
+          </a>
         </div>
-        <p class="home-note">Everything runs on this computer. Each task downloads its model once. <a href="#checkpoints">See all models</a></p>
+        <p class="home-note">Each task downloads its model once.</p>
       </div>
     </section>
 
@@ -567,7 +574,7 @@
             <h2 id="hint-title">Music from a score</h2>
             <ol>
               <li>Pick a <b>preset</b> (a built-in score) and press <kbd>Space</kbd> to listen.</li>
-              <li>Change <b>one thing</b>: a track's pattern, a slider, the tempo. Each change is a new version, rendered on this computer.</li>
+              <li>Change <b>one thing</b>: a track's pattern, a slider, the tempo. Each change is a new version, rendered on the server.</li>
               <li>Read the <b>Check</b> at the bottom, then <b>A/B</b> it against the original.</li>
               <li>Keep what you like with <b>Save</b>, <b>Save as MP3</b> or <b>Save score</b>.</li>
             </ol>
@@ -1521,7 +1528,7 @@
               </table>
             </div>
             <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures or a dataset from Hugging Face.</p>
-            <p class="recent-note">Every dataset is kept on this computer until you delete it.</p>
+            <p class="recent-note">Every dataset is kept on the server until you delete it.</p>
           </section>
           <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
             <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Trainings <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
@@ -1545,7 +1552,7 @@
               </table>
             </div>
             <p class="empty-hint" id="classifiers-models-empty" hidden>No trained models yet. Press "Train with it" on a dataset: the training keeps its best model here.</p>
-            <p class="recent-note">Every trained model is kept on this computer until you delete it; the Models screen lists them too.</p>
+            <p class="recent-note">Every trained model is kept on the server until you delete it; the Models screen lists them too.</p>
           </section>
         </div>
 
@@ -2039,7 +2046,7 @@
           <div class="checkpoints-filter-row">
             <div class="checkpoints-filters">
               <div class="form-check"><input class="form-check-input" type="checkbox" id="checkpoints-downloaded-only"><label class="form-check-label" for="checkpoints-downloaded-only">Downloaded only</label></div>
-              <div class="form-check"><input class="form-check-input" type="checkbox" id="checkpoints-fits" checked><label class="form-check-label" for="checkpoints-fits">Fits this computer</label></div>
+              <div class="form-check"><input class="form-check-input" type="checkbox" id="checkpoints-fits" checked><label class="form-check-label" for="checkpoints-fits">Fits the server's memory</label></div>
               <details class="checkpoints-more-filters" id="checkpoints-more-filters">
                 <summary>More filters<span id="checkpoints-more-filters-count"></span></summary>
                 <div class="checkpoints-more-grid">
@@ -2058,11 +2065,11 @@
               <div class="checkpoints-folder">Folder: <code id="checkpoints-folder-path"></code></div>
             </div>
           </div>
-          <p class="form-text checkpoints-fits-reason" id="checkpoints-fits-reason" hidden>This computer did not say how much memory it has, so models cannot be checked against it.</p>
+          <p class="form-text checkpoints-fits-reason" id="checkpoints-fits-reason" hidden>The server did not say how much memory it has, so models cannot be checked against it.</p>
           <p class="visually-hidden" id="checkpoints-result-count" aria-live="polite"></p>
 
           <section class="checkpoints-block" id="checkpoints-local" aria-labelledby="checkpoints-local-heading" hidden>
-            <h2 class="checkpoints-block-heading" id="checkpoints-local-heading">On this computer <span class="checkpoints-block-count" id="checkpoints-local-count"></span></h2>
+            <h2 class="checkpoints-block-heading" id="checkpoints-local-heading">On the server <span class="checkpoints-block-count" id="checkpoints-local-count"></span></h2>
             <ul class="checkpoint-row-list" id="checkpoints-local-list"></ul>
           </section>
 
@@ -2093,7 +2100,7 @@
             <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
             <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
             <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
-            <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
+            <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than the server has</span>
           </p>
           <p class="checkpoint-pane-description" id="checkpoint-pane-description"></p>
           <p class="checkpoint-pane-meta" id="checkpoint-pane-meta"></p>
@@ -2338,7 +2345,7 @@
         <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
         <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
         <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
-        <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
+        <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than the server has</span>
       </span>
       <span class="checkpoint-row-task" data-field="task"></span>
       <span class="checkpoint-row-variants" data-field="variants"></span>

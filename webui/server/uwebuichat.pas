@@ -446,7 +446,7 @@ end;
 // The 404 sentence of an attachment the store no longer holds.
 function AttachmentGoneText(Kind: TWebUIAttachmentKind): string;
 begin
-  Result := Format('This %s is no longer on this computer. Add it again, or' +
+  Result := Format('This %s is no longer on the server. Add it again, or' +
     ' remove it from the message.', [csAttachmentNoun[Kind]]);
 end;
 

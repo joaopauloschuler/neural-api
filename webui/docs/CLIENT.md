@@ -256,7 +256,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`) |
 | Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
-| `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
+| `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("The server keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
@@ -327,7 +327,7 @@ var musicScreen = webui.createTaskScreen({
   screen: 'music', task: 'music', kind: 'music', endpoint: '/api/music',
   submitLabel: 'Generate', failureTitle: 'The music was not made.',
   deleteTitle: 'Delete this clip?', deleteText: function (output) { ... },
-  keptText: function (maxKept) { return 'This computer keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.'; },
+  keptText: function (maxKept) { return 'The server keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.'; },
   fileName: function (output) { return 'music-' + output.id + '.wav'; },
   readForm: ..., writeForm: ..., validate: ..., requestBody: ...,
   progressText: function (job) { return job.state === 'running' ? job.detail || '' : ''; },
@@ -415,7 +415,7 @@ with Euler a, which is no longer offered; Sampler under Advanced was set to
 the default."); when that model is not on disk it
 writes only the prompt, the negative prompt and the seed and says so under
 the description (`#image-reuse-note`: "The model of this image is not on
-this computer; the other settings were left as they are."). A gallery card's image button
+the server; the other settings were left as they are."). A gallery card's image button
 (click, Enter or Space) shows that image in the figure and scrolls it into
 view. The saved file's name is `image-<id>.png`.
 
@@ -480,7 +480,7 @@ Image Enlarge and Cut Out) chooses a model that edits when the selected one does
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
 focuses the description; `webui.imageEdit.showEditBlock(button, isCard)`
 hides a card's Edit, or disables a large view's Edit with "Editing needs
-Qwen-Image 2.1, which is not on this computer. Download it on the Models
+Qwen-Image 2.1, which is not on the server. Download it on the Models
 screen first." while no model on disk edits, or with the pixel or shape
 sentence for an output above the edit's limits (the editing model's details
 are asked for when missing); `image.js` keeps each button's output and
@@ -890,7 +890,7 @@ training links with `.hash(modelId)`.
 | Trained models list | Catalogue entries of task `classify` with `trained_by_user`, newest first, rows `tpl-trained-row` by id with `webui.placeRows`; dataset, classes, held-out accuracy and the training time from `classifier` of the details. Classify pictures (a link), Rename (`webui.checkpointParts.wireAddedRename`, the inline name box the Models screen's pane uses too; one open at a time) and Delete (`webui.checkpointParts.confirmRemoveAdded`, then `store.removeAdded`, which unloads a loaded model first). Delete is disabled with `checkpointParts.removeBlockedReason`: while the model loads, or while a classify job with it waits or runs (`classifyJobOf`); after it the focus goes on through `webui.classifiers.focusAfterRowDelete`, shared with the Datasets list, as `showListAlert` is. A damaged model shows `store.stateText` ("Damaged: cannot be used") and only Delete. Read again on every store change and every change of a classify job |
 
 On the Models screen a trained model has the badge "Trained by you" (not
-"Added by you"), its file row reads "Trained on this computer · <size>"
+"Added by you"), its file row reads "Trained on the server · <size>"
 without Download or Delete, and the pane's button is "Delete" with the same
 dialog and reasons (`confirmRemoveAdded` and `removeBlockedReason` moved from
 `checkpoints-screen.js` to `webui.checkpointParts`).
