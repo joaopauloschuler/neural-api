@@ -405,9 +405,11 @@ begin
     Config.Free;
   end;
   ModelFilePath(HubTokenizerJsonFileName);
-  Layout := '';
+  // BuildFromPretrained prefers the SafeTensors index when both layouts exist.
+  Layout := HubSafeTensorsFileName + '.index.json';
+  if not FileExists(Prefix + Layout) then Layout := '';
   for FilePos := 0 to High(HubModelWeightLayouts) do
-    if FileExists(Prefix + HubModelWeightLayouts[FilePos]) then
+    if (Layout = '') and FileExists(Prefix + HubModelWeightLayouts[FilePos]) then
     begin
       Layout := HubModelWeightLayouts[FilePos];
       break;
@@ -620,6 +622,8 @@ begin
     end;
     FLastChunkMs := WebUIUnixMs();
     Inc(FOffset, Body.Size);
+    // The client may send the next chunk as soon as it receives this reply.
+    TWebUIConnectionRequest(Request).ReleaseBody();
     if FOffset = Size then
     begin
       Inc(FFileIndex);

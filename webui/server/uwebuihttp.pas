@@ -150,12 +150,13 @@ type
   public
     // Owned: the body of a route whose rule IsBinary (read-only), else nil.
     Body: TMemoryStream;
-    // The slots this request holds until it is freed; nil when none.
+    // The slots this request holds until ReleaseBody or destruction.
     HeldSlots: TWebUIBodySlots;
     // The route's slots were all in use: the body was not read (429).
     IsSlotRefused: boolean;
     // Not baComplete: the body was dropped and the request is refused.
     BodyArrival: TWebUIBodyArrival;
+    procedure ReleaseBody();
     destructor Destroy; override;
   end;
 
@@ -462,10 +463,16 @@ end;
 
 { TWebUIConnectionRequest }
 
+procedure TWebUIConnectionRequest.ReleaseBody();
+begin
+  FreeAndNil(Body);
+  if HeldSlots <> nil then HeldSlots.Leave();
+  HeldSlots := nil;
+end;
+
 destructor TWebUIConnectionRequest.Destroy;
 begin
-  Body.Free;
-  if HeldSlots <> nil then HeldSlots.Leave();
+  ReleaseBody();
   inherited Destroy;
 end;
 
