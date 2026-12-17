@@ -113,6 +113,10 @@ var
   {$ifdef unix} FileInfo: Stat; {$endif}
 begin
   Require(Depth <= 32, 'Choose a folder with fewer subfolder levels.');
+  {$ifdef unix}
+  Require(fpAccess(Folder, R_OK or X_OK) = 0,
+    'The server must be able to read the dataset folder and every subfolder.');
+  {$endif}
   if FindFirst(Folder + PathDelim + '*', faAnyFile or faSymLink, Info) <> 0 then exit;
   try
     repeat
