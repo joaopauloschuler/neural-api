@@ -49,7 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue,
+  uwebuidatasetcatalogue, uwebuidatasetimports,
   uwebuinetworks,
   uwebuiselftest;
 
@@ -230,6 +230,7 @@ begin
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
+  Handler.AddFeature(TWebUIDatasetImports.Create(Opt.DataDir, DatasetStore));
   Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(Opt.DataDir,
     Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIHubDatasetsFeature.Create(DatasetStore,

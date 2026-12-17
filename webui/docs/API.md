@@ -1952,6 +1952,42 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 
 ## Datasets
 
+### Folder imports
+
+- `POST /api/dataset-imports` with `{"name":"Example","kind":"image","path":"/srv/images"}`
+  registers an absolute server folder by reference. Use `image`, `text` or
+  `chat`. The server scans regular files recursively (32 levels, 120,000
+  files maximum), rejects symbolic links and skips empty files. It returns
+  `{now_ms,dataset}`. An external entry has `external:true` and
+  `stored_bytes` counts the original files at registration. Removing the
+  entry leaves those files untouched. Only allow trusted users to access
+  WebUI. Anyone with access can register folders readable by the server
+  and see their paths, class names and sizes.
+- Image folders have one subfolder per class with at least two PNG, JPEG
+  or BMP pictures each. The server stores the path in `source.address`
+  with `source.kind="server"`. Training scans the folder again, checks
+  class names and counts, and uses the saved seed to split the sorted
+  filenames in memory. Keep the files unchanged, including during training.
+  Use the existing `/api/datasets` routes to list and remove these entries.
+  Client image uploads still use those routes.
+- Text and Chat accept TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV,
+  ZIP and GZ. The server keeps their bytes without parsing the contents.
+  For a client folder, POST `{"name":"Example","kind":"text","files":[{"name":"sample.txt","size":12}]}`
+  to `/api/dataset-imports` (manifest up to 1 MiB, positive sizes).
+  The response includes `upload.id` and `upload.chunk_bytes` (8 MiB).
+  POST the file bytes in manifest order as `application/octet-stream` to
+  `/api/dataset-imports/<id>?index=0&offset=0`, with zero-based file index
+  and byte offset within that file. The server returns `received:true`
+  until the last byte, then `dataset`. The server stores files by index
+  and extension under `<data>/imported-datasets/<id>/`. One upload at a
+  time. The server drops unfinished uploads on restart or after one idle
+  hour at the next request.
+- `GET /api/dataset-imports` returns `{now_ms,datasets}` for imported Text
+  and Chat. Fields include `id,name,kind,source,external,stored_bytes,file_count,added_ms`
+  and `path` for server references. `DELETE /api/dataset-imports/<id>`
+  cancels the upload or removes the saved entry and any uploaded files.
+
+
 ### Dataset catalogue
 
 `GET /api/dataset-catalogue` returns `now_ms` and `entries`. Each entry has
@@ -1983,9 +2019,9 @@ or tokenization.
 An **image classification dataset** is a set of pictures sorted into categories, kept by the server
 for training an image classifier. The page calls a category a **class**; the
 code and this document say **category** (`categories` in JSON), so it is never
-read as a Pascal class. Every source of pictures (a folder of the user's now;
-later a Hugging Face dataset or a well-known set) is stored the same way, so
-there is one training procedure. Code: `server/uwebuidatasets.pas`
+read as a Pascal class. Client uploads and Hugging Face imports use the
+same on-disk layout. External server folders keep their original layout.
+WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 (`TWebUIDatasetStore`, `TWebUIDatasetsFeature`).
 
 **On disk** (`<data>/datasets/<id>/`; `<data>` is `--data-dir`, as for

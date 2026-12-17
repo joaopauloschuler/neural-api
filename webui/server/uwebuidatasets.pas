@@ -82,9 +82,9 @@ const
     ('receiving', 'ready', 'broken');
   csWebUIDatasetPartFolders: array[TWebUIDatasetPart] of string =
     ('training', 'held-out');
-  // Source kinds: a folder the page sent, a Hugging Face dataset
-  // (uwebuihubdatasets); later 'well_known'.
+  // A client upload, a server folder reference or a Hugging Face download.
   csWebUIDatasetSourceFolder = 'folder';
+  csWebUIDatasetSourceServer = 'server';
   csWebUIDatasetSourceHuggingFace = 'huggingface';
   // Why Finish left a category out (left_out[].reason).
   csWebUILeftOutTooFew = 'too_few_pictures';
@@ -130,6 +130,7 @@ type
     IsFinishing: boolean;         // Finish is moving its files
     ReservationCount: integer;    // jobs that read it (Reserve)
   end;
+  PWebUIDataset = ^TWebUIDataset;
   TWebUIDatasetArray = array of TWebUIDataset;
 
   // The datasets below one folder. Any thread; the picture writes, Finish's
@@ -166,10 +167,10 @@ type
     // folders without a record. Returns how many it deleted. Not through links.
     function LoadAll(out UnreadableCount: integer): integer;
     // Checks Name and CategoryNames (raises EWebUIDatasetRefused), writes the
-    // folder and its record; the dataset is receiving.
+    // record. External supplies the split counts of a ready server folder.
     function CreateDataset(const Name: string; const CategoryNames: array of string;
       const SourceKind, SourceAddress: string;
-      const SourceDetails: string = ''): TWebUIDataset;
+      const SourceDetails: string = ''; External: PWebUIDataset = nil): TWebUIDataset;
     // Writes Picture (W, H, 3 of 0..255) as the next PNG of the category at
     // CategoryIndex in Part; returns the category's picture count there.
     function AddPicture(const Id: string; CategoryIndex: integer;
@@ -264,6 +265,7 @@ procedure ShrinkDatasetPicture(Picture: TNNetVolume; MaxSide: integer);
 procedure FitDatasetPicture(Picture: TNNetVolume; Side: integer);
 // Positions 0..Count-1 in an order that depends on Seed only.
 function ShuffledPositions(Count: integer; Seed: int64): TIntegerDynArray;
+function DatasetHeldOutCount(TrainingCount: integer): integer;
 
 implementation
 
@@ -337,6 +339,12 @@ begin
   end;
 end;
 
+function DatasetHeldOutCount(TrainingCount: integer): integer;
+begin
+  Result := Max(1, Min(TrainingCount - 1, (TrainingCount +
+    csWebUIHeldOutShare div 2) div csWebUIHeldOutShare));
+end;
+
 // The names below Folder, sorted: the picture files (*.png) when IsPictures,
 // else every entry. Bytes: the pictures' size.
 function NamesIn(const Folder: string; IsPictures: boolean;
@@ -406,6 +414,7 @@ begin
     'added_ms', Dataset.AddedMs,
     'category_count', Length(Dataset.Categories),
     'picture_count', PictureCount(Dataset),
+    'external', Dataset.SourceKind = csWebUIDatasetSourceServer,
     'stored_bytes', TJSONInt64Number.Create(Dataset.StoredBytes),
     'in_use', Dataset.ReservationCount > 0]);
   if Dataset.State = wdsReady then
@@ -848,7 +857,8 @@ end;
 
 function TWebUIDatasetStore.CreateDataset(const Name: string;
   const CategoryNames: array of string;
-  const SourceKind, SourceAddress, SourceDetails: string): TWebUIDataset;
+  const SourceKind, SourceAddress, SourceDetails: string;
+  External: PWebUIDataset): TWebUIDataset;
 var
   CategoryPos, OtherPos: integer;
   Trimmed: string;
@@ -894,6 +904,18 @@ begin
   Result.SourceAddress := SourceAddress;
   Result.SourceDetails := SourceDetails;
   Result.State := wdsReceiving;
+  if External <> nil then
+  begin
+    if (Length(External^.Categories) <> Length(CategoryNames)) or
+      (SourceKind <> csWebUIDatasetSourceServer) then
+      Refuse(400, 'dataset_import_invalid', 'Invalid server folder metadata.');
+    Result.State := wdsReady;
+    Result.StoredBytes := External^.StoredBytes;
+    Result.SplitSeed := External^.SplitSeed;
+    for CategoryPos := 0 to High(CategoryNames) do
+      Result.Categories[CategoryPos].PictureCounts :=
+        External^.Categories[CategoryPos].PictureCounts;
+  end;
   RemoveIdle();
   FLock.Enter;
   try
@@ -904,6 +926,7 @@ begin
     Result.Id := NewWebUITimeId(@IsIdTaken);
     Result.AddedMs := WebUIUnixMs();
     Result.LastRequestMs := Result.AddedMs;
+    if External <> nil then Result.FinishedMs := Result.AddedMs;
     // Written under the lock: the id is taken once its folder exists.
     try
       if not ForceDirectories(PartFolder(Result.Id, wdpTraining)) then
@@ -1128,8 +1151,7 @@ begin
     CategoryPos := KeptPositions[KeptPos];
     if Counts[CategoryPos][wdpHeldOut] > 0 then continue;
     TrainingCount := Counts[CategoryPos][wdpTraining];
-    MoveCount := Max(1, Min(TrainingCount - 1, (TrainingCount +
-      csWebUIHeldOutShare div 2) div csWebUIHeldOutShare));
+    MoveCount := DatasetHeldOutCount(TrainingCount);
     SourceFolder := PartFolder(Dataset.Id, wdpTraining) +
       CategoryFolderName(CategoryPos) + PathDelim;
     TargetFolder := PartFolder(Dataset.Id, wdpHeldOut) +

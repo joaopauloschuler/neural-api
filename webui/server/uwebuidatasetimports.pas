@@ -1,0 +1,513 @@
+unit uwebuidatasetimports;
+
+(*
+uwebuidatasetimports
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuraldatasets,
+  uwebuihttp, uwebuidatasets;
+
+type
+  TWebUIDatasetImports = class(TWebUIFeature)
+  private
+    FStore: TWebUIDatasetStore;
+    FRoot, FStage: string;
+    FLock: TCriticalSection;
+    FSlots: TWebUIBodySlots;
+    FUpload: TJSONObject;
+    FFileIndex: integer;
+    FOffset, FLastChunkMs: int64;
+    procedure ClearUpload();
+    function ListImports(): TJSONArray;
+    procedure BeginImport(Request: TJSONObject; Response: TFPHTTPConnectionResponse);
+    procedure ReceiveChunk(Request: TFPHTTPConnectionRequest;
+      Response: TFPHTTPConnectionResponse; const Id: string);
+    procedure Handle(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  public
+    constructor Create(const DataDir: string; Store: TWebUIDatasetStore);
+    destructor Destroy; override;
+    procedure RegisterRoutes(); override;
+  end;
+
+// Server folders must be absolute, with no linked components.
+function ServerImportFolder(const Path: string): string;
+procedure ListExternalPictures(const Dataset: TWebUIDataset;
+  Training, HeldOut: TFileNameList);
+function DatasetImportsRoot(const DataDir: string): string;
+// Writes a record and publishes Stage under the record id. Caller owns RecordData.
+procedure PublishDatasetImport(const Root, Stage: string; RecordData: TJSONObject);
+function NewDatasetImport(const Name, Kind, Source: string): TJSONObject;
+
+implementation
+
+uses
+  Types, StrUtils, neuralchathttp, uwebuioutputs, uwebuicheckpoints,
+  uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
+
+const
+  csImports = '/api/dataset-imports';
+  csRecord = 'import.json';
+  csChunkBytes = 8 * 1024 * 1024;
+
+procedure Require(Condition: boolean; const Reason: string);
+begin
+  if not Condition then
+    raise EWebUIDatasetRefused.Create(400, 'dataset_import_invalid', Reason);
+end;
+
+function ServerImportFolder(const Path: string): string;
+var
+  Folder, Parent: string;
+begin
+  Result := ExcludeTrailingPathDelimiter(Path);
+  Require((Result <> '') and (Pos(#0, Result) = 0) and
+    (ExpandFileName(Result) = Result) and (ExtractFileDir(Result) <> Result) and
+    DirectoryExists(Result),
+    'Enter an absolute path to a readable folder on the server.');
+  Folder := Result;
+  repeat
+    Require(not IsSymbolicLink(Folder), 'Choose a path without symbolic links.');
+    Parent := ExtractFileDir(Folder);
+    if Parent = Folder then break;
+    Folder := Parent;
+  until Folder = '';
+end;
+
+function AcceptFile(const Name, Kind: string): boolean;
+var
+  Extension: string;
+begin
+  Extension := LowerCase(ExtractFileExt(Name));
+  if Kind = 'image' then
+    Result := MatchStr(Extension, ['.png', '.jpg', '.jpeg', '.bmp'])
+  else Result := MatchStr(Extension, ['.txt', '.json', '.jsonl', '.ndjson',
+    '.parquet', '.csv', '.md', '.tsv', '.zip', '.gz']);
+end;
+
+procedure ScanFolder(const Folder, Kind: string; Files: TStringList;
+  var Bytes: int64; Depth: integer);
+var
+  Info: TSearchRec;
+  Path: string;
+  {$ifdef unix} FileInfo: Stat; {$endif}
+begin
+  Require(Depth <= 32, 'Choose a folder with fewer subfolder levels.');
+  if FindFirst(Folder + PathDelim + '*', faAnyFile or faSymLink, Info) <> 0 then exit;
+  try
+    repeat
+      if (Info.Name = '.') or (Info.Name = '..') then continue;
+      Path := Folder + PathDelim + Info.Name;
+      Require(((Info.Attr and faSymLink) = 0) and not IsSymbolicLink(Path),
+        'Choose a folder without symbolic links.');
+      if (Info.Attr and faDirectory) <> 0 then
+        ScanFolder(Path, Kind, Files, Bytes, Depth + 1)
+      else if ((Kind <> 'image') or (Depth > 0)) and AcceptFile(Info.Name, Kind)
+        and (Info.Size > 0) then
+      begin
+        {$ifdef unix}
+        Require((fpLStat(Path, FileInfo) = 0) and fpS_ISREG(FileInfo.st_mode)
+          and (fpAccess(Path, R_OK) = 0), 'Every dataset file must be readable.');
+        {$endif}
+        Require(Files.Count < csWebUIMaxDatasetPictures, 'Too many files in this folder.');
+        Files.Add(Path);
+        Inc(Bytes, Info.Size);
+      end;
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+end;
+
+function ScanDataset(const Path, Kind: string; out Bytes: int64): TStringList;
+begin
+  Bytes := 0;
+  Result := TStringList.Create;
+  try
+    ScanFolder(ServerImportFolder(Path), Kind, Result, Bytes, 0);
+    Require(Result.Count > 0, 'No supported files found. Images need one subfolder per class.');
+    Result.CaseSensitive := true;
+    Result.Sort;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+// Build the same split at registration and training without moving pictures.
+function ExternalImageDataset(const Path: string; Seed: int64;
+  Training, HeldOut: TFileNameList): TWebUIDataset;
+var
+  Files, Categories: TStringList;
+  Category, Relative: string;
+  FilePos, CategoryPos, PicturePos, HeldCount, StartPos: integer;
+  Order: TIntegerDynArray;
+begin
+  Result := Default(TWebUIDataset);
+  Result.SplitSeed := Seed;
+  Files := ScanDataset(Path, 'image', Result.StoredBytes);
+  Categories := TStringList.Create;
+  try
+    Categories.CaseSensitive := true;
+    Categories.Sorted := true;
+    for FilePos := 0 to Files.Count - 1 do
+    begin
+      Relative := Copy(Files[FilePos], Length(Path) + 2, MaxInt);
+      Category := Copy(Relative, 1, Pos(PathDelim, Relative) - 1);
+      if Categories.IndexOf(Category) < 0 then
+      begin
+        Require(Categories.Count < csWebUIMaxDatasetCategories, 'Too many classes.');
+        Categories.Add(Category);
+      end;
+    end;
+    SetLength(Result.Categories, Categories.Count);
+    FilePos := 0;
+    while FilePos < Files.Count do
+    begin
+      StartPos := FilePos;
+      Relative := Copy(Files[FilePos], Length(Path) + 2, MaxInt);
+      Category := Copy(Relative, 1, Pos(PathDelim, Relative) - 1);
+      CategoryPos := Categories.IndexOf(Category);
+      repeat Inc(FilePos) until (FilePos = Files.Count) or
+        not StartsStr(Path + PathDelim + Category + PathDelim, Files[FilePos]);
+      Require(FilePos - StartPos >= 2, 'Each class needs at least two images.');
+      HeldCount := DatasetHeldOutCount(FilePos - StartPos);
+      Result.Categories[CategoryPos].Name := Trim(Category);
+      Result.Categories[CategoryPos].PictureCounts[wdpHeldOut] := HeldCount;
+      Result.Categories[CategoryPos].PictureCounts[wdpTraining] := FilePos - StartPos - HeldCount;
+      if Training = nil then continue;
+      Order := ShuffledPositions(FilePos - StartPos, Seed xor CategoryPos);
+      for PicturePos := 0 to High(Order) do
+        if PicturePos < HeldCount then
+          HeldOut.AddInteger(Files[StartPos + Order[PicturePos]], CategoryPos)
+        else Training.AddInteger(Files[StartPos + Order[PicturePos]], CategoryPos);
+    end;
+  finally
+    Categories.Free;
+    Files.Free;
+  end;
+end;
+
+procedure ListExternalPictures(const Dataset: TWebUIDataset;
+  Training, HeldOut: TFileNameList);
+var
+  Current: TWebUIDataset;
+  CategoryPos: integer;
+  Part: TWebUIDatasetPart;
+const
+  csChanged = 'The server folder changed. Add the dataset again before training.';
+begin
+  Current := ExternalImageDataset(Dataset.SourceAddress, Dataset.SplitSeed, Training, HeldOut);
+  Require(Length(Current.Categories) = Length(Dataset.Categories), csChanged);
+  for CategoryPos := 0 to High(Current.Categories) do
+  begin
+    Require(Current.Categories[CategoryPos].Name = Dataset.Categories[CategoryPos].Name, csChanged);
+    for Part := Low(Part) to High(Part) do
+      Require(Current.Categories[CategoryPos].PictureCounts[Part] =
+        Dataset.Categories[CategoryPos].PictureCounts[Part], csChanged);
+  end;
+  Training.ClassCount := Length(Current.Categories);
+  HeldOut.ClassCount := Training.ClassCount;
+end;
+
+function DatasetImportsRoot(const DataDir: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(ExpandFileName(DataDir)) + 'imported-datasets';
+end;
+
+function NewDatasetImport(const Name, Kind, Source: string): TJSONObject;
+var
+  Guid: TGUID;
+begin
+  Require(DatasetNameProblem(Name) = '', DatasetNameProblem(Name));
+  Require((Kind = 'text') or (Kind = 'chat'), 'Choose Text or Chat.');
+  CreateGUID(Guid);
+  Result := TJSONObject.Create(['id', LowerCase(Copy(GUIDToString(Guid), 2, 36)),
+    'name', Trim(Name), 'kind', Kind, 'source', Source, 'external', Source = 'server',
+    'added_ms', WebUIUnixMs()]);
+end;
+
+procedure PublishDatasetImport(const Root, Stage: string; RecordData: TJSONObject);
+begin
+  Require(not IsSymbolicLink(Root) and not IsSymbolicLink(Stage),
+    'The dataset folder cannot be a link.');
+  SaveTextFile(Stage + PathDelim + csRecord, RecordData.AsJSON);
+  if not RenameFile(Stage, Root + PathDelim + RecordData.Get('id', '')) then
+    raise EWebUIDatasetSaveError.Create('Cannot save the dataset.');
+end;
+
+constructor TWebUIDatasetImports.Create(const DataDir: string; Store: TWebUIDatasetStore);
+begin
+  inherited Create;
+  FStore := Store;
+  FLock := TCriticalSection.Create;
+  FSlots := TWebUIBodySlots.Create(1);
+  FRoot := DatasetImportsRoot(DataDir);
+  FStage := FRoot + PathDelim + 'upload.partial';
+  ClearUpload();
+end;
+
+destructor TWebUIDatasetImports.Destroy;
+begin
+  ClearUpload();
+  FLock.Free;
+  FSlots.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIDatasetImports.ClearUpload();
+begin
+  FreeAndNil(FUpload);
+  if not IsSymbolicLink(FRoot) then RemoveFolderTree(FStage);
+end;
+
+procedure TWebUIDatasetImports.RegisterRoutes();
+var
+  Rule: TWebUIBodyRule;
+begin
+  Handler.AddRoute('GET', csImports, @Handle);
+  Handler.AddRoute('POST', csImports, @Handle);
+  Handler.AddRoute('DELETE', csImports + '/', @Handle);
+  Rule := WebUIJSONBodyRule();
+  Rule.IsBinary := true;
+  Rule.Slots := FSlots;
+  Rule.MaxBodyBytes := csChunkBytes;
+  Rule.MaxBodyMs := csWebUIUploadBodyTimeMs;
+  Rule.ContentTypePrefixes[0] := 'application/octet-stream';
+  Rule.ContentTypeText := 'application/octet-stream';
+  Rule.BusyText := 'Wait for the previous file chunk to arrive.';
+  Rule.TooLargeText := 'Send at most 8 MiB per request.';
+  Handler.AddRoute('POST', csImports + '/', @Handle, Rule);
+end;
+
+function TWebUIDatasetImports.ListImports(): TJSONArray;
+var
+  Info: TSearchRec;
+  FileName: string;
+begin
+  Result := TJSONArray.Create;
+  if FindFirst(FRoot + PathDelim + '*', faDirectory or faSymLink, Info) <> 0 then exit;
+  try
+    repeat
+      if (Length(Info.Name) <> 36) or not IsWebUIOutputId(Info.Name) or
+        ((Info.Attr and faSymLink) <> 0) then continue;
+      FileName := FRoot + PathDelim + Info.Name + PathDelim + csRecord;
+      if IsSymbolicLink(FileName) then continue;
+      try
+        Result.Add(ReadJSONFile(FileName));
+      except
+        // An unreadable record must not hide the other datasets.
+      end;
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+end;
+
+procedure RequireDiskSpace(const Folder: string; Bytes: int64);
+var
+  Available: int64;
+begin
+  Available := FreeDiskBytes(Folder);
+  Require((Available < 0) or (Available > Bytes + 16777216), 'Too little disk space.');
+end;
+
+procedure TWebUIDatasetImports.BeginImport(Request: TJSONObject;
+  Response: TFPHTTPConnectionResponse);
+var
+  Name, Kind, Path, Stage: string;
+  Images, Dataset: TWebUIDataset;
+  Categories: TStringArray;
+  FilePos: integer;
+  Item, InputFile: TJSONObject;
+  Files: TStringList;
+  Manifest: TJSONArray;
+  Bytes, FileBytes: int64;
+begin
+  Name := Request.Get('name', '');
+  Kind := Request.Get('kind', '');
+  Path := Request.Get('path', '');
+  if Request.Find('path') <> nil then Path := ServerImportFolder(Path);
+  Require(DatasetNameProblem(Name) = '', DatasetNameProblem(Name));
+  if Kind = 'image' then
+  begin
+    Images := ExternalImageDataset(Path, WebUIUnixMs(), nil, nil);
+    SetLength(Categories, Length(Images.Categories));
+    for FilePos := 0 to High(Categories) do
+      Categories[FilePos] := Images.Categories[FilePos].Name;
+    Dataset := FStore.CreateDataset(Name, Categories, csWebUIDatasetSourceServer,
+      Path, '', @Images);
+    SendJSONWithTime(Response, 200, 'dataset', DatasetJSON(Dataset, true));
+    exit;
+  end;
+  Require(ForceDirectories(FRoot), 'Cannot create the dataset folder.');
+  if Path <> '' then
+  begin
+    Item := NewDatasetImport(Name, Kind, 'server');
+    try
+      Files := ScanDataset(Path, Kind, Bytes);
+      try
+        Item.Add('file_count', Files.Count);
+        Item.Add('stored_bytes', Bytes);
+        Item.Add('path', Path);
+      finally
+        Files.Free;
+      end;
+      Stage := FRoot + PathDelim + Item.Get('id', '') + '.partial';
+      Require(CreateDir(Stage), 'Cannot create the dataset record.');
+      try
+        PublishDatasetImport(FRoot, Stage, Item);
+      finally
+        RemoveFolderTree(Stage);
+      end;
+      SendJSONWithTime(Response, 200, 'dataset', Item.Clone);
+    finally
+      Item.Free;
+    end;
+    exit;
+  end;
+  Require(FUpload = nil, 'Another upload is in progress. Finish or cancel it first.');
+  Require(Request.Find('files') is TJSONArray, 'Select files to upload.');
+  Manifest := Request.Arrays['files'];
+  Require((Manifest.Count > 0) and (Manifest.Count <= csWebUIMaxDatasetPictures),
+    'Select a folder with dataset files.');
+  Bytes := 0;
+  for FilePos := 0 to Manifest.Count - 1 do
+  begin
+    Require(Manifest[FilePos] is TJSONObject, 'Invalid file entry.');
+    InputFile := Manifest.Objects[FilePos];
+    Require((InputFile.Find('size') is TJSONNumber) and
+      IsDecimalDigits(InputFile.Find('size').AsJSON, 19), 'Invalid file size.');
+    FileBytes := InputFile.Get('size', int64(-1));
+    Require(AcceptFile(InputFile.Get('name', ''), Kind) and (FileBytes > 0)
+      and (FileBytes <= High(int64) - Bytes - 16777216), 'Invalid file type or size.');
+    Inc(Bytes, FileBytes);
+  end;
+  RequireDiskSpace(FRoot, Bytes);
+  FUpload := NewDatasetImport(Name, Kind, 'client');
+  try
+    Require(CreateDir(FStage), 'Cannot create the upload folder.');
+    FUpload.Add('files', Manifest.Clone);
+    FUpload.Add('file_count', Manifest.Count);
+    FUpload.Add('stored_bytes', Bytes);
+    FFileIndex := 0;
+    FOffset := 0;
+    FLastChunkMs := WebUIUnixMs();
+    SendJSONWithTime(Response, 200, 'upload', TJSONObject.Create([
+      'id', FUpload.Get('id', ''), 'chunk_bytes', csChunkBytes]));
+  except
+    ClearUpload();
+    raise;
+  end;
+end;
+
+procedure TWebUIDatasetImports.ReceiveChunk(Request: TFPHTTPConnectionRequest;
+  Response: TFPHTTPConnectionResponse; const Id: string);
+var
+  Body: TMemoryStream;
+  InputFile: TJSONObject;
+  FileName: string;
+  OutputFile: TFileStream;
+  Size: int64;
+begin
+  Require((FUpload <> nil) and (FUpload.Get('id', '') = Id), 'Unknown upload.');
+  Require((Request.QueryFields.Values['index'] = IntToStr(FFileIndex)) and
+    (Request.QueryFields.Values['offset'] = IntToStr(FOffset)), 'Unexpected chunk position.');
+  Body := TWebUIConnectionRequest(Request).Body;
+  InputFile := FUpload.Arrays['files'].Objects[FFileIndex];
+  Size := InputFile.Get('size', int64(-1));
+  Require((Body <> nil) and (Body.Size > 0) and (Body.Size <= Size - FOffset),
+    'Unexpected chunk size.');
+  FileName := FStage + PathDelim + IntToStr(FFileIndex) +
+    LowerCase(ExtractFileExt(InputFile.Get('name', '')));
+  try
+    Require(not IsSymbolicLink(FStage) and not IsSymbolicLink(FileName), 'Linked upload file.');
+    RequireDiskSpace(FStage, Body.Size);
+    if FOffset = 0 then OutputFile := TFileStream.Create(FileName, fmCreate)
+    else OutputFile := TFileStream.Create(FileName, fmOpenWrite);
+    try
+      Require(OutputFile.Size = FOffset, 'Upload file changed.');
+      OutputFile.Position := FOffset;
+      OutputFile.WriteBuffer(Body.Memory^, Body.Size);
+    finally
+      OutputFile.Free;
+    end;
+    FLastChunkMs := WebUIUnixMs();
+    Inc(FOffset, Body.Size);
+    if FOffset = Size then
+    begin
+      Inc(FFileIndex);
+      FOffset := 0;
+    end;
+    if FFileIndex = FUpload.Arrays['files'].Count then
+    begin
+      FUpload.Delete('files');
+      PublishDatasetImport(FRoot, FStage, FUpload);
+      SendJSONWithTime(Response, 200, 'dataset', FUpload.Clone);
+      FreeAndNil(FUpload);
+    end
+    else SendJSONWithTime(Response, 200, 'received', TJSONBoolean.Create(true));
+  except
+    ClearUpload();
+    raise;
+  end;
+end;
+
+procedure TWebUIDatasetImports.Handle(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  Request: TJSONObject;
+begin
+  FLock.Enter;
+  try
+    try
+      Require(not IsSymbolicLink(FRoot), 'The imports folder cannot be a symbolic link.');
+      if (FUpload <> nil) and (WebUIUnixMs() - FLastChunkMs > csWebUIDatasetIdleMs) then
+        ClearUpload();
+      if ARequest.Method = 'GET' then
+        SendJSONWithTime(AResponse, 200, 'datasets', ListImports())
+      else if ARequest.Method = 'DELETE' then
+      begin
+        Require((Length(PathRest) = 36) and IsWebUIOutputId(PathRest), 'Invalid dataset id.');
+        if (FUpload <> nil) and (FUpload.Get('id', '') = PathRest) then ClearUpload()
+        else Require(RemoveFolderTree(FRoot + PathDelim + PathRest), 'Cannot remove the dataset.');
+        SendJSONWithTime(AResponse, 200, 'deleted', TJSONBoolean.Create(true));
+      end
+      else if PathRest <> '' then ReceiveChunk(ARequest, AResponse, PathRest)
+      else if ParseRequestObject(ARequest, AResponse, Request) then
+      try
+        BeginImport(Request, AResponse);
+      finally
+        Request.Free;
+      end;
+    except
+      on E: EWebUIDatasetRefused do SendError(AResponse, E.Status, E.Message, E.Code);
+      on E: Exception do SendError(AResponse, 500, 'Cannot save dataset. Check permissions and disk space.',
+        'dataset_not_saved');
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+end.

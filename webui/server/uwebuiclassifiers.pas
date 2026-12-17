@@ -191,7 +191,7 @@ implementation
 
 uses
   Math, jsonparser, neuralvolume, neuralthread, neuraldatasets, neuralchathttp,
-  neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks;
+  neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks, uwebuidatasetimports;
 
 type
   // Raised with the sentence a failed training shows.
@@ -1209,8 +1209,17 @@ begin
         SetResultValue('network', NetworkJSON());
         SetResultValue('epochs', AllEpochsJSON());
       end;
-      TrainingList := ListPart(TrainingFolders, wdpTraining);
-      HeldOutList := ListPart(HeldOutFolders, wdpHeldOut);
+      if FDataset.SourceKind = csWebUIDatasetSourceServer then
+      begin
+        TrainingList := TFileNameList.Create;
+        HeldOutList := TFileNameList.Create;
+        ListExternalPictures(FDataset, TrainingList, HeldOutList);
+      end
+      else
+      begin
+        TrainingList := ListPart(TrainingFolders, wdpTraining);
+        HeldOutList := ListPart(HeldOutFolders, wdpHeldOut);
+      end;
       CheckCancelled();
       // As AllocateMemory: each worker takes BatchSize div Threads pictures of a
       // batch from its own range of the training list, so each needs one picture.
