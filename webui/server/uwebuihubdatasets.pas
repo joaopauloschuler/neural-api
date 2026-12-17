@@ -509,8 +509,11 @@ begin
       if MatchesDataFile(Paths.Items[Index], FileName) then exit(true);
   if not (Paths is TJSONString) then exit;
   Pattern := Paths.AsString;
+  if Copy(Pattern, 1, 2) = './' then Delete(Pattern, 1, 2);
   Star := Pos('*', Pattern);
   if Star = 0 then exit(Pattern = FileName);
+  if Length(FileName) < Length(Pattern) - 1 then exit;
+  if Pos('/', Copy(FileName, Star, Length(FileName) - Length(Pattern) + 1)) > 0 then exit;
   Result := (Copy(FileName, 1, Star - 1) = Copy(Pattern, 1, Star - 1)) and
     (Copy(FileName, Length(FileName) - (Length(Pattern) - Star) + 1, MaxInt) =
       Copy(Pattern, Star + 1, MaxInt));
@@ -521,13 +524,13 @@ function InspectHubDataset(const Text, ConfigText, TestEndpoint: string;
 var
   Client: TWebUIHubDatasetClient;
   Address: TWebUIHubAddress;
-  Root, Viewer, Item: TJSONObject;
+  Root, Viewer, Item, Selected: TJSONObject;
   Configs, Info, Paths, Siblings, Rows: TJSONData;
   Names: TJSONArray;
-  Problem, Body, Config, Name, Revision, Kind, Ext: string;
+  Problem, Body, Config, Name, Revision, Kind, Ext, DataDir: string;
   Index, FileCount, CharPos: integer;
   Bytes, Size: int64;
-  TextOnly, ConfigFound: boolean;
+  TextOnly: boolean;
 
   function ViewerObject(const Route: string): TJSONObject;
   var
@@ -557,25 +560,44 @@ begin
     Revision := Root.Get('sha', '');
     if (Length(Revision) <> 40) or not IsHubNamePart(Revision) then
       Refuse(502, 'hub_error', 'Hugging Face did not supply a dataset revision.');
+    if (Address.Revision <> 'main') and not SameText(Address.Revision, Revision) then
+      Refuse(400, 'revision_not_current', 'Use the current dataset revision.');
     Configs := Root.FindPath('cardData.configs');
+    Selected := nil;
     Paths := nil;
+    DataDir := '';
     if Configs is TJSONArray then
       for Index := 0 to Configs.Count - 1 do
         if Configs.Items[Index] is TJSONObject then
         begin
           Item := TJSONObject(Configs.Items[Index]);
           Name := Item.Get('config_name', '');
-          if Name = '' then continue;
+          if not IsWebUIDisplayText(Name, csWebUIMaxCategoryNameChars) then
+            Refuse(422, 'invalid_config', 'Unsupported dataset configuration name.');
           Names.Add(Name);
-          if Config = '' then Config := Name;
-          if Config = Name then Paths := Item.Find('data_files');
+          if Config <> '' then
+          begin
+            if Config = Name then Selected := Item;
+          end
+          else if (Selected = nil) or Item.Get('default', false) or
+            ((Name = 'default') and not Selected.Get('default', false)) then
+            Selected := Item;
         end;
-    if Names.Count = 0 then Names.Add('default');
-    if Config = '' then Config := 'default';
-    ConfigFound := false;
-    for Index := 0 to Names.Count - 1 do
-      if Names.Strings[Index] = Config then ConfigFound := true;
-    if not ConfigFound then Refuse(400, 'invalid_config', 'Choose a listed configuration.');
+    if Names.Count = 0 then
+    begin
+      Names.Add('default');
+      if Config = '' then Config := 'default';
+      if Config <> 'default' then Refuse(400, 'invalid_config', 'Choose a listed configuration.');
+    end
+    else
+    begin
+      if Selected = nil then Refuse(400, 'invalid_config', 'Choose a listed configuration.');
+      Config := Selected.Get('config_name', '');
+      Paths := Selected.Find('data_files');
+      DataDir := Selected.Get('data_dir', '');
+      if Copy(DataDir, 1, 2) = './' then Delete(DataDir, 1, 2);
+      if (DataDir <> '') and (DataDir[Length(DataDir)] <> '/') then DataDir := DataDir + '/';
+    end;
     Info := Root.FindPath('cardData.dataset_info');
     Kind := '';
     if Info is TJSONArray then
@@ -610,7 +632,8 @@ begin
     FileCount := 0;
     TextOnly := true;
     Siblings := Root.Find('siblings');
-    if (Siblings is TJSONArray) and ((Names.Count = 1) or (Paths <> nil)) then
+    if (Siblings is TJSONArray) and ((Names.Count = 1) or (Paths <> nil) or
+      (DataDir <> '')) then
     begin
       SetLength(Files, Siblings.Count);
       for Index := 0 to Siblings.Count - 1 do
@@ -618,7 +641,9 @@ begin
         if not (Siblings.Items[Index] is TJSONObject) then continue;
         Item := TJSONObject(Siblings.Items[Index]);
         Name := Item.Get('rfilename', '');
-        if (Paths <> nil) and not MatchesDataFile(Paths, Name) then continue;
+        if Copy(Name, 1, Length(DataDir)) <> DataDir then continue;
+        if (Paths <> nil) and not MatchesDataFile(Paths,
+          Copy(Name, Length(DataDir) + 1, MaxInt)) then continue;
         Ext := LowerCase(ExtractFileExt(Name));
         if (Ext <> '.txt') and (Ext <> '.parquet') and (Ext <> '.jsonl') and
           (Ext <> '.json') and (Ext <> '.csv') and (Ext <> '.zip') and

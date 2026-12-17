@@ -1992,7 +1992,11 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 
 **Public Hub imports.** POST `/api/dataset-hub/look-up` with
 `{"dataset":"owner/name"}` or the dataset URL. Pass optional `config` to
-choose a different configuration. The response includes `now_ms` and
+choose a different configuration. The server honors a viewer URL’s config
+unless the request supplies one. Otherwise it selects the card’s marked
+default, a config named `default`, or the first config, in that order.
+The server rejects URLs that specify a revision other than `main` or the
+current commit. The response includes `now_ms` and
 `dataset` with `repo`, `revision`, `configs`, selected `config`, suggested
 `kind` (`image`, `text`, `chat`, or empty when unknown), `file_count` and
 `download_bytes`. The latter two describe original data files, independently
@@ -2008,7 +2012,9 @@ submits a cancellable `dataset_download` job and returns `job` and `now_ms`.
 The job stores the original bytes with numbered filenames and returns
 `result.import_id`. List and remove these imports via `/api/dataset-imports`.
 The server uses card configurations and exact or single-wildcard file
-patterns. Supported extensions are txt, parquet, jsonl, json, csv, zip,
+patterns relative to the selected configuration’s `data_dir`. A single
+`*` matches within one directory. Supported extensions are txt, parquet,
+jsonl, json, csv, zip,
 gz and zst. A zero file count disables Text and Chat downloads.
 The server accepts letters and digits in ASCII, dots, underscores, hyphens
 and slashes in repository file paths.

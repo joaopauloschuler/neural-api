@@ -46,6 +46,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuidatasetcatalogue, uwebuidatasetimports,
   uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -671,6 +672,16 @@ begin
     Dataset := LowerCase(Copy(Path, Length(csFakeHubDatasetsPrefix) + 1, MaxInt));
     if Dataset = 'hubdata/colours' then
       Result := '{"id":"hubdata/Colours","cardData":{"license":"mit"}}'
+    else if Dataset = 'hubdata/corpora' then
+      Result := '{"sha":"' + csFakeRevision + '","cardData":{"configs":[' +
+        '{"config_name":"books","data_dir":"books"},' +
+        '{"config_name":"talk","default":true,"data_dir":"talk","data_files":"*.jsonl"}],' +
+        '"dataset_info":[{"config_name":"books","features":[{"name":"text"}]},' +
+        '{"config_name":"talk","features":[{"name":"messages","list":[' +
+        '{"name":"role"},{"name":"content"}]}]}]},"siblings":[' +
+        '{"rfilename":"books/train.txt","size":20},' +
+        '{"rfilename":"talk/train.jsonl","size":3},' +
+        '{"rfilename":"talk/other/train.jsonl","size":10}]}'
     else if Dataset = 'hubdata/old' then
     begin
       Code := 307;
@@ -683,6 +694,10 @@ begin
     end;
     exit;
   end;
+  if Path = '/__url/huggingface.co/datasets/hubdata/corpora/resolve/' +
+    csFakeRevision + '/talk/train.jsonl' then exit('{}' + #10);
+  if Path = '/__url/huggingface.co/datasets/hubdata/corpora/resolve/' +
+    csFakeRevision + '/books/train.txt' then exit('short');
   if Copy(Path, 1, Length(csFakeViewerPrefix)) <> csFakeViewerPrefix then
   begin
     Code := 0;
@@ -13478,7 +13493,8 @@ function RunWebUISelfTest(): integer;
     SafeNames: TStringArray;
 
     // POST look-up of DatasetText (and Config); Facts is the reply's "dataset".
-    procedure LookUp(const DatasetText, Config: string);
+    procedure LookUp(const DatasetText, Config: string;
+      const Path: string = csWebUIHubLookUpPath);
     var
       Body: string;
     begin
@@ -13486,7 +13502,7 @@ function RunWebUISelfTest(): integer;
       Facts := nil;
       Body := '{"dataset": "' + DatasetText + '"';
       if Config <> '' then Body := Body + ', "config": "' + Config + '"';
-      Reply := ParseJSONObject(Server.Call('POST', csWebUIHubLookUpPath, Body + '}'));
+      Reply := ParseJSONObject(Server.Call('POST', Path, Body + '}'));
       if (Server.Code = 200) and (Reply <> nil) and
         (Reply.Find('dataset') is TJSONObject) then
         Facts := Reply.Objects['dataset'];
@@ -13588,7 +13604,34 @@ function RunWebUISelfTest(): integer;
       Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIHubDatasetsFeature.Create(Store, HubURL));
+      Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot, HubURL));
       Server.Start('image');
+
+      LookUp('hubdata/corpora', '', '/api/dataset-hub/look-up');
+      Check((Facts <> nil) and (Facts.Get('config', '') = 'talk')
+        and (Facts.Get('kind', '') = 'chat')
+        and (Facts.Get('file_count', 0) = 1) and (Facts.Get('download_bytes', 0) = 3),
+        'hub datasets: the default config limits the wildcard to one directory');
+      LookUp('hubdata/corpora', 'books', '/api/dataset-hub/look-up');
+      Check((Facts <> nil) and (Facts.Get('kind', '') = 'text')
+        and (Facts.Get('download_bytes', 0) = 20),
+        'hub datasets: an explicit config uses its own directory and features');
+      Check(Server.Refusal('/api/dataset-hub/look-up',
+        '{"dataset":"https://huggingface.co/datasets/hubdata/corpora/tree/v1"}') =
+        '400 revision_not_current', 'hub datasets: refuse stale corpus revisions');
+      JobId := Server.Submit('/api/dataset-hub/download',
+        '{"dataset":"hubdata/corpora","config":"talk","kind":"chat","name":"Talk",' +
+        '"revision":"' + csFakeRevision + '"}');
+      Check((JobId >= 0) and Server.WaitJob(JobId, 'done', 10000) and
+        (Server.JobObject.FindPath('result.import_id') <> nil),
+        'hub datasets: the corpus job publishes an import');
+      JobId := Server.Submit('/api/dataset-hub/download',
+        '{"dataset":"hubdata/corpora","config":"books","kind":"text","name":"Books",' +
+        '"revision":"' + csFakeRevision + '"}');
+      Check((JobId >= 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        (Server.JobObject.FindPath('result.import_id') = nil) and
+        not DirectoryExists(DatasetImportsRoot(TempRoot) + PathDelim + 'hub.partial'),
+        'hub datasets: a short file fails the job and leaves no partial folder');
 
       // A good dataset: the facts the page needs.
       LookUp('https://huggingface.co/datasets/hubdata/colours/viewer/default/train', '');
