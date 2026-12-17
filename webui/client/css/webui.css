@@ -784,6 +784,21 @@ h3[tabindex="-1"]:focus {
   color: var(--bs-danger-text-emphasis);
 }
 
+/* System Dependencies */
+.dependency-status[data-available]::before {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.4em;
+  border-radius: 50%;
+  background: #ca5d00;
+}
+
+.dependency-status[data-available="true"]::before {
+  background: var(--bs-green);
+}
+
 .home-note {
   margin-top: 1.5rem;
   color: var(--bs-secondary-color);

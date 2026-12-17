@@ -227,8 +227,61 @@
               <span class="home-tile-description">Manage image classification, text and chat datasets.</span>
             </span>
           </a>
+          <a class="home-tile" id="home-tile-dependencies" href="#dependencies">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">System Dependencies</span>
+              <span class="home-tile-description">Check FFmpeg and OpenSSL and see how to install them.</span>
+              <span class="home-tile-status dependency-status" id="dependencies-summary">Checking…</span>
+            </span>
+          </a>
         </div>
         <p class="home-note">Each task downloads its model once.</p>
+      </div>
+    </section>
+
+    <section class="screen" id="screen-dependencies" data-screen="dependencies" data-screen-title="System Dependencies" aria-labelledby="dependencies-heading" hidden>
+      <div class="screen-narrow">
+        <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+          <h1 tabindex="-1" class="screen-heading mb-0" id="dependencies-heading">System Dependencies</h1>
+          <button type="button" class="btn btn-primary" id="dependencies-check">Check again</button>
+        </div>
+        <p role="status" id="dependencies-message">Checking…</p>
+        <div class="list-group mb-4 text-break">
+          <div class="list-group-item py-3" id="dependency-ffmpeg">
+            <h2 class="h5">FFmpeg</h2>
+            <p class="mb-2">WebUIServer uses FFmpeg to save MP3 audio and process video.</p>
+            <strong class="dependency-status"></strong>
+            <span class="dependency-version ms-2"></span>
+            <div class="dependency-detail text-body-secondary"></div>
+          </div>
+          <div class="list-group-item py-3" id="dependency-openssl">
+            <h2 class="h5">OpenSSL</h2>
+            <p class="mb-2">WebUIServer uses OpenSSL to download models over HTTPS.</p>
+            <strong class="dependency-status"></strong>
+            <span class="dependency-version ms-2"></span>
+            <div class="dependency-detail text-body-secondary"></div>
+          </div>
+        </div>
+        <div id="dependencies-install" hidden>
+          <h2 class="h5">Installation on the server</h2>
+          <div data-server-os="linux" hidden>
+            <p>On Debian or Ubuntu, run <code>sudo apt install ffmpeg openssl</code>.</p>
+            <p>On other Linux distributions, use your package manager to install FFmpeg with ffprobe and the OpenSSL libraries.</p>
+          </div>
+          <div data-server-os="windows" hidden>
+            <p>Download a <a href="https://ffmpeg.org/download.html#build-windows" target="_blank" rel="noopener noreferrer">Windows build of FFmpeg</a>.
+              Extract it and add the folder containing <code>ffmpeg.exe</code> and <code>ffprobe.exe</code> to <code>PATH</code>.</p>
+            <p>On 64-bit Windows, Free Pascal 3.2.2 requires the OpenSSL 1.1 libraries.
+              The OpenSSL project <a href="https://openssl-library.org/post/2023-09-11-eol-111/" target="_blank" rel="noopener noreferrer">no longer provides public security updates for OpenSSL 1.1.1</a>.</p>
+            <p>From the <a href="https://anaconda.org/conda-forge/openssl/files/manage?channel=main&amp;sort=basename&amp;sort_order=desc&amp;type=&amp;version=1.1.1w" target="_blank" rel="noopener noreferrer">conda-forge OpenSSL 1.1.1w packages</a>,
+              choose <code>win-64</code>. Copy <code>libssl-1_1-x64.dll</code> and <code>libcrypto-1_1-x64.dll</code>
+              from <code>Library/bin</code> in the package to the folder containing <code>WebUIServer.exe</code>.</p>
+          </div>
+          <p data-server-os="macos" hidden>On macOS with Homebrew, run <code>brew install ffmpeg openssl</code>.</p>
+          <p data-server-os="other" hidden>Use your system’s package manager to install FFmpeg with ffprobe and the OpenSSL libraries.</p>
+          <p>Restart WebUIServer after installation so it can use the new programs and libraries. Then choose <strong>Check again</strong>.</p>
+        </div>
       </div>
     </section>
 
@@ -2841,6 +2894,7 @@
 <script src="vendor/bootstrap-5.3.9/js/bootstrap.bundle.min.js"></script>
 <script src="js/webui-shell.js"></script>
 <script src="js/webui.js"></script>
+<script src="js/dependencies.js"></script>
 <script src="js/checkpoints.js"></script>
 <script src="js/checkpoints-screen.js"></script>
 <script src="js/checkpoints-add.js"></script>
