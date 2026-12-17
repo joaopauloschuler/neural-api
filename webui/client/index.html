@@ -2019,7 +2019,7 @@
         <div class="checkpoints-main">
           <div class="checkpoints-head">
             <h1 tabindex="-1" id="datasets-heading" class="screen-heading">Datasets</h1>
-            <button type="button" class="btn btn-outline-primary checkpoints-add" id="datasets-add" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add an image dataset</button>
+            <button type="button" class="btn btn-outline-primary checkpoints-add" id="datasets-add" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a dataset</button>
           </div>
 
           <div class="checkpoints-search-row">
@@ -2589,6 +2589,60 @@
     <a class="icon-button" data-action="download" href="#" download aria-label="Save text" title="Save text"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete text" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
+</template>
+
+<template id="tpl-dataset-import">
+  <div>
+    <fieldset id="dataset-inputs">
+      <label class="form-label" for="dataset-source">Source</label>
+      <select class="form-select" id="dataset-source">
+        <option value="">Choose a source</option>
+        <option value="server">Folder on the server</option>
+        <option value="client">Folder on this computer</option>
+        <option value="hub">Hugging Face</option>
+      </select>
+      <form class="mt-3" id="dataset-lookup" hidden>
+        <label class="form-label" for="dataset-address">Public dataset name or URL</label>
+        <div class="input-group">
+          <input class="form-control" id="dataset-address" placeholder="owner/name" spellcheck="false" required>
+          <button type="submit" class="btn btn-outline-primary">Look up</button>
+        </div>
+      </form>
+      <div class="mt-3" id="dataset-options" hidden>
+        <div id="dataset-config-box" class="mb-3" hidden>
+          <label class="form-label" for="dataset-config">Configuration</label>
+          <select class="form-select" id="dataset-config"></select>
+        </div>
+        <label class="form-label" for="dataset-kind">Dataset type</label>
+        <select class="form-select" id="dataset-kind">
+          <option value="">Choose a type</option>
+          <option value="image">Image classification</option>
+          <option value="text">Text</option>
+          <option value="chat">Chat</option>
+        </select>
+        <div class="form-text" id="dataset-detection"></div>
+        <div class="mt-3" id="dataset-path-box" hidden>
+          <label class="form-label" for="dataset-path">Folder on the server</label>
+          <input class="form-control" id="dataset-path" placeholder="/path/to/dataset" spellcheck="false">
+          <div class="form-text">Use an absolute path. WebUI reads the original files in place. Keep the folder unchanged.</div>
+        </div>
+        <div class="mt-3" id="dataset-files-box" hidden>
+          <label class="form-label" for="dataset-files">Folder on this computer</label>
+          <input class="form-control" type="file" id="dataset-files" webkitdirectory multiple>
+        </div>
+        <div class="mt-3" id="dataset-name-box">
+          <label class="form-label" for="dataset-name">Dataset name</label>
+          <input class="form-control" id="dataset-name">
+        </div>
+        <div class="form-text" id="dataset-details"></div>
+        <button type="button" class="btn btn-primary mt-3" id="dataset-submit">Add dataset</button>
+      </div>
+    </fieldset>
+    <button type="button" class="btn btn-outline-secondary mb-3" id="dataset-back" hidden>Back to source</button>
+    <div role="status" class="mt-2" id="dataset-status"></div>
+    <button type="button" class="btn btn-outline-secondary mt-2" id="dataset-stop" hidden>Cancel</button>
+    <div class="alert alert-danger mt-2" role="alert" id="dataset-error" hidden></div>
+  </div>
 </template>
 
 <template id="tpl-image-dataset-dialog">

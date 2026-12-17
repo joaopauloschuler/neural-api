@@ -50,7 +50,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   var NO_FOLDER_DROP_TEXT = 'This browser does not give the page a dropped folder. Press "Choose a folder" instead.';
   var ONE_FOLDER_TEXT = 'Drop one folder: the folder that holds a folder for each class.';
   var NO_FILES_TEXT = 'The folder holds no files. Choose the folder that holds a folder for each class.';
-  var SOURCE_WORDS = { folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
+  var SOURCE_WORDS = { server: 'Server folder', folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
   var SOURCE_STORAGE_KEY = 'webui.classifiers.source';
   // The step 1 state with nothing chosen yet, by source.
   var IDLE_STATES = { folder: 'empty', huggingface: 'hub' };
@@ -813,16 +813,16 @@ window.webui.createImageDatasetForm = function (dialog) {
   function deleteDataset(dataset, button) {
     var pictureText = count(dataset.picture_count, 'picture');
     webui.confirm({
-      title: 'Delete this dataset?',
-      text: 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from the server.',
-      acceptLabel: 'Delete'
+      title: dataset.external ? 'Remove from library?' : 'Delete this dataset?',
+      text: dataset.external ? 'The original files will stay in their folder.' : 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from the server.',
+      acceptLabel: dataset.external ? 'Remove' : 'Delete'
     }).then(function (isAccepted) {
       if (!isAccepted) {
         return null;
       }
-      webui.setDisabledReason(button, 'deleting', 'Deleting this dataset…');
+      webui.setDisabledReason(button, 'deleting', 'Removing this dataset…');
       return webui.api.del(datasetPath(dataset.id)).then(function () {
-        webui.announce('Dataset ' + quoted(dataset.name) + ' deleted.');
+        webui.announce('Dataset ' + quoted(dataset.name) + (dataset.external ? ' removed.' : ' deleted.'));
         return refreshList().then(focusAfterRowDelete(button.closest('tr'), 'data-dataset-id',
           byId('classifiers-datasets-heading')));
       }, function (error) {
@@ -875,6 +875,9 @@ window.webui.createImageDatasetForm = function (dialog) {
     trainLink.hidden = dataset.state !== 'ready';
     trainLink.setAttribute('href', networkHash(dataset.id));
     var button = row.querySelector('[data-action="delete"]');
+    if (dataset.external) {
+      button.textContent = 'Remove from library';
+    }
     var reason = webui.field(row, 'delete-reason');
     reason.id = 'classifiers-dataset-' + dataset.id + '-delete-reason';
     button.setAttribute('aria-describedby', reason.id);
@@ -1284,9 +1287,13 @@ window.webui.createImageDatasetForm = function (dialog) {
     dialogHub = webui.createClassifierHub(form, dialog);
     start();
     return {
-      open: function (repo) {
+      open: function (repo, config) {
+        if (!send) {
+          clearFolder();
+          chooseSource(repo ? 'huggingface' : 'folder');
+        }
         refreshList();
-        dialogHub.open('', repo);
+        dialogHub.open('', repo, config);
       },
       close: function () {
         dialogHub.close();

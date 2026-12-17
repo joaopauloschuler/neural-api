@@ -779,12 +779,16 @@ settings writes the language and selects the model when it is on disk;
 ## Datasets
 
 `#datasets` loads `client/js/datasets.js` with the shared WebUI scripts.
-The screen combines the [catalogue](API.md#dataset-catalogue) and
-`GET /api/datasets`. Search checks the name and Hugging Face repository.
+The screen combines the [catalogue](API.md#dataset-catalogue),
+`GET /api/datasets` and `GET /api/dataset-imports`. Search checks the name and Hugging Face repository.
 The counts and stored bytes describe the filtered list. The image suggestions
 stay available because each import may save a different subset.
 
-Add an image dataset opens a dialog with folder and Hugging Face options.
+Add a dataset opens a dialog for a server path, a client folder or a
+public Hugging Face repository. Server folders stay in place. The client
+uploads Text and Chat files in chunks. Hub lookup suggests a type per
+configuration and the user can change it. Image imports from a client
+folder or Hugging Face continue to the image controls inside the dialog.
 Download… opens a separate dialog and looks up the selected repository.
 Both stay on Datasets. Each dialog has its own copy of the image import
 controls, form state and download watcher. Only the Classifiers screen

@@ -638,7 +638,7 @@ window.webui.createClassifierHub = function (form, dialog) {
 
   return {
     // Step 1 shows; jobId: the download of the address ('' for none).
-    open: function (jobId, suggestion) {
+    open: function (jobId, suggestion, config) {
       start();
       isOpen = true;
       if (jobId) {
@@ -671,7 +671,7 @@ window.webui.createClassifierHub = function (form, dialog) {
         setStatus('');
         onFormChange();
         if (dialog) {
-          lookUp(suggestion, '');
+          lookUp(suggestion, config || '');
         }
       }
       showRunningDownload();

@@ -5,6 +5,7 @@
   var byId = webui.byId;
   var classifiers = webui.classifiers;
   var screen = byId('screen-datasets');
+  var imports = '/api/dataset-imports';
   var catalogue = '/api/dataset-catalogue';
   var types = { image: 'Image classification', text: 'Text', chat: 'Chat' };
   var entries = [];
@@ -20,16 +21,18 @@
 
   function refresh() {
     var serial = ++requestSerial;
-    return Promise.all([webui.api.get(catalogue), webui.api.get('/api/datasets')]).then(function (results) {
+    return Promise.all([webui.api.get(catalogue), webui.api.get('/api/datasets'), webui.api.get(imports)]).then(function (results) {
       if (serial !== requestSerial) {
         return;
       }
       var images = results[1].datasets.map(function (dataset) {
         dataset.kind = 'image';
-        dataset.repo = dataset.source.address;
+        if (dataset.source.kind === 'huggingface') {
+          dataset.repo = dataset.source.address;
+        }
         return dataset;
       });
-      entries = images.concat(results[0].entries);
+      entries = images.concat(results[2].datasets, results[0].entries);
       entries.forEach(makeRow);
       render();
     }).catch(function (error) {
@@ -51,14 +54,282 @@
 
   function remove(entry, button, path) {
     webui.confirm({
-      title: 'Delete this dataset?',
-      text: 'Delete ' + classifiers.quoted(entry.name) + ' and its files from the server? This cannot be undone.',
-      acceptLabel: 'Delete'
+      title: entry.external ? 'Remove from library?' : 'Delete this dataset?',
+      text: entry.external ? 'The original files will stay in their folder.' : 'Delete ' + classifiers.quoted(entry.name) + ' and its files from the server? This cannot be undone.',
+      acceptLabel: entry.external ? 'Remove' : 'Delete'
     }).then(function (accepted) {
       if (accepted) {
         perform(button, webui.api.del(path));
       }
     });
+  }
+
+  function datasetImport(modal, imageControls, imageForm) {
+    var inputs = byId('dataset-inputs');
+    var source = byId('dataset-source');
+    var kind = byId('dataset-kind');
+    var name = byId('dataset-name');
+    var path = byId('dataset-path');
+    var files = byId('dataset-files');
+    var config = byId('dataset-config');
+    var address = byId('dataset-address');
+    var submit = byId('dataset-submit');
+    var status = byId('dataset-status');
+    var stop = byId('dataset-stop');
+    var back = byId('dataset-back');
+    var facts;
+    var active;
+    var selected = [];
+
+    function error(message) {
+      classifiers.showListAlert(byId('dataset-error'), message);
+    }
+
+    function imageOptions() {
+      return kind.value === 'image' && source.value !== 'server';
+    }
+
+    function renderOptions() {
+      var hub = source.value === 'hub';
+      var client = source.value === 'client';
+      var image = kind.value === 'image';
+      var details = '';
+      byId('dataset-lookup').hidden = !hub;
+      byId('dataset-options').hidden = !source.value || (hub && !facts);
+      byId('dataset-config-box').hidden = !facts || facts.configs.length < 2;
+      byId('dataset-detection').textContent = !facts ? '' : facts.kind ?
+        'Suggested type: ' + types[facts.kind] + '. Change it if needed.' : 'WebUI could not identify the type.';
+      byId('dataset-path-box').hidden = source.value !== 'server';
+      byId('dataset-files-box').hidden = !client || image || !kind.value;
+      byId('dataset-name-box').hidden = imageOptions() || !kind.value;
+      if (image) {
+        details = hub ? 'Choose the class column and picture counts in the next step.' :
+          'Each class needs a subfolder with at least two PNG, JPEG or BMP pictures.';
+      } else if (facts) {
+        details = classifiers.count(facts.file_count, 'file') + ' · ' + webui.formatBytes(facts.download_bytes);
+      } else if (client && files.files.length) {
+        var bytes = selected.reduce(function (total, file) { return total + file.size; }, 0);
+        details = selected.length + ' of ' + files.files.length + ' files · ' + webui.formatBytes(bytes);
+      } else if (kind.value) {
+        details = 'WebUI reads TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV, ZIP and GZ files.';
+      }
+      byId('dataset-details').textContent = details;
+      submit.textContent = imageOptions() ? 'Continue' : hub ? 'Download' : client ? 'Upload' : 'Add dataset';
+      submit.disabled = !kind.value || (!imageOptions() && (!name.value.trim() ||
+        (client ? !selected.length : hub ? !facts || !facts.file_count : !path.value.trim())));
+    }
+
+    function reset() {
+      error('');
+      name.value = kind.value = path.value = files.value = '';
+      selected = [];
+      facts = null;
+      renderOptions();
+    }
+
+    function finish(operation, problem) {
+      if (operation.watcher) {
+        operation.watcher.stop();
+      }
+      if (active !== operation) {
+        return;
+      }
+      active = null;
+      inputs.disabled = false;
+      status.textContent = '';
+      stop.hidden = true;
+      if (problem) {
+        error(classifiers.failureText(problem));
+      }
+    }
+
+    function begin(message) {
+      error('');
+      inputs.disabled = true;
+      status.textContent = message;
+      active = {};
+      return active;
+    }
+
+    function lookUp(configuration) {
+      var operation = begin('Looking up the dataset…');
+      var body = { dataset: address.value.trim() };
+      if (configuration) {
+        body.config = configuration;
+      }
+      webui.api.post('/api/dataset-hub/look-up', body, { timeoutMs: 0 }).then(function (reply) {
+        if (operation !== active) {
+          return;
+        }
+        finish(operation);
+        facts = reply.dataset;
+        config.textContent = '';
+        facts.configs.forEach(function (item) { config.add(new Option(item, item)); });
+        config.value = facts.config;
+        kind.value = facts.kind;
+        if (!name.value) {
+          name.value = facts.repo.split('/').pop();
+        }
+        renderOptions();
+      }, function (problem) {
+        if (operation === active && facts) {
+          config.value = facts.config;
+        }
+        finish(operation, problem);
+      });
+    }
+
+    function added(operation) {
+      if (operation === active) {
+        finish(operation);
+        modal.hide();
+      }
+      refresh();
+    }
+
+    function follow(operation, job) {
+      webui.jobs.refresh().catch(failed);
+      if (operation !== active) {
+        return;
+      }
+      operation.jobId = job.id;
+      stop.hidden = false;
+      operation.watcher = webui.watchJob(job.id, {
+        onUpdate: function (current) { status.textContent = webui.jobProgressText(current); },
+        onFinish: function (current) {
+          if (current.state === 'done') {
+            added(operation);
+          } else {
+            finish(operation, current.error && new Error(current.error));
+          }
+        },
+        onError: function (problem) { finish(operation, problem); }
+      });
+    }
+
+    async function upload(operation, body, folder) {
+      body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
+      var upload = (await webui.api.post(imports, body)).upload;
+      var target = imports + '/' + encodeURIComponent(upload.id);
+      operation.controller = new AbortController();
+      var complete = false;
+      try {
+        for (var index = 0; index < folder.length; index += 1) {
+          var file = folder[index];
+          for (var offset = 0; offset < file.size; offset += upload.chunk_bytes) {
+            if (operation !== active || operation.cancelled) {
+              return;
+            }
+            status.textContent = 'Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
+              webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size);
+            var chunk = file.slice(offset, offset + upload.chunk_bytes);
+            var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
+              { signal: operation.controller.signal, timeoutMs: 0 });
+            complete = Boolean(reply.dataset);
+          }
+        }
+      } catch (problem) {
+        if (!problem.isAborted) {
+          throw problem;
+        }
+        return;
+      } finally {
+        if (!complete) {
+          await webui.api.del(target);
+        }
+      }
+      added(operation);
+    }
+
+    submit.onclick = function () {
+      error('');
+      if (imageOptions()) {
+        inputs.hidden = true;
+        back.hidden = imageControls.hidden = false;
+        imageForm.open(facts ? facts.repo : '', facts && facts.configs.length > 1 ? facts.config : '');
+        back.focus();
+        return;
+      }
+      var operation = begin('Adding dataset…');
+      var body = { name: name.value.trim(), kind: kind.value };
+      function rejected(problem) { finish(operation, problem); }
+      if (facts) {
+        body.dataset = facts.repo;
+        body.revision = facts.revision;
+        body.config = facts.config;
+        webui.api.post('/api/dataset-hub/download', body, { timeoutMs: 0 }).then(function (reply) {
+          follow(operation, reply.job);
+        }, rejected);
+      } else if (source.value === 'client') {
+        stop.hidden = false;
+        upload(operation, body, selected).then(function () { finish(operation); }, rejected);
+      } else {
+        body.path = path.value.trim();
+        webui.api.post(imports, body, { timeoutMs: 0 }).then(function () { added(operation); }, rejected);
+      }
+    };
+    stop.onclick = function () {
+      var operation = active;
+      if (operation.jobId) {
+        webui.jobs.cancel(operation.jobId).catch(function (problem) {
+          if (operation === active) {
+            error(classifiers.failureText(problem));
+            stop.hidden = false;
+          }
+        });
+      } else {
+        operation.cancelled = true;
+        if (operation.controller) {
+          operation.controller.abort();
+        }
+        status.textContent = 'Stopping upload…';
+      }
+      stop.hidden = true;
+    };
+    back.onclick = function () {
+      imageForm.close();
+      inputs.hidden = false;
+      back.hidden = imageControls.hidden = true;
+      kind.focus();
+    };
+    source.onchange = function () {
+      address.value = '';
+      reset();
+    };
+    address.oninput = reset;
+    kind.onchange = name.oninput = path.oninput = renderOptions;
+    files.onchange = function () {
+      selected = Array.from(files.files).filter(function (file) {
+        return file.size && /\.(txt|jsonl?|ndjson|parquet|csv|md|tsv|zip|gz)$/i.test(file.name);
+      });
+      if (selected.length && !name.value) {
+        name.value = selected[0].webkitRelativePath.split('/')[0];
+      }
+      renderOptions();
+    };
+    config.onchange = function () { lookUp(config.value); };
+    byId('dataset-lookup').onsubmit = function (event) {
+      event.preventDefault();
+      lookUp('');
+    };
+    return {
+      open: function () {
+        back.hidden = imageControls.hidden = true;
+        inputs.hidden = false;
+        source.value = '';
+        source.onchange();
+      },
+      close: function () {
+        if (active) {
+          if (active.controller) {
+            active.controller.abort();
+          }
+          finish(active);
+        }
+        files.value = '';
+        selected = [];
+      }
+    };
   }
 
   // Copy the pristine import controls before Classifiers restores its own form.
@@ -83,24 +354,29 @@
     controls.id = controlId(controls.id);
     controls.hidden = false;
     controls.querySelector('.result-actions').hidden = true;
-    controls.querySelector('.classifiers-source').hidden = catalogueImage;
+    controls.querySelector('.classifiers-source').hidden = true;
     title.id = id + '-title';
     element.id = id;
     element.setAttribute('aria-labelledby', title.id);
+    if (!catalogueImage) {
+      webui.field(element, 'body').appendChild(webui.cloneTemplate('tpl-dataset-import'));
+    }
     webui.field(element, 'body').appendChild(controls);
     document.body.appendChild(element);
-    if (catalogueImage) {
-      control('classifiers-hub-form').hidden = true;
-      control('classifiers-hub-address').readOnly = true;
-      control('classifiers-hub-address-hint').hidden = true;
-    }
+    control('classifiers-hub-form').hidden = true;
+    control('classifiers-hub-address').readOnly = true;
+    control('classifiers-hub-address-hint').hidden = true;
     var modal = window.bootstrap.Modal.getOrCreateInstance(element);
     var opener = null;
     var form = webui.createImageDatasetForm({
       element: element, byId: control, catalogue: catalogueImage,
       isOpen: function () { return Boolean(opener); }, refresh: refresh
     });
+    var importer = catalogueImage ? null : datasetImport(modal, controls, form);
     element.addEventListener('hidden.bs.modal', function () {
+      if (importer) {
+        importer.close();
+      }
       form.close();
       if (!screen.hidden) {
         (opener.isConnected ? opener : byId('datasets-heading')).focus();
@@ -114,16 +390,20 @@
     });
     return function (button, entry) {
       opener = button;
-      title.textContent = entry ? 'Download ' + entry.name : 'Add an image dataset';
+      title.textContent = entry ? 'Download ' + entry.name : 'Add a dataset';
       modal.show();
-      form.open(entry ? entry.repo : '');
+      if (entry) {
+        form.open(entry.repo);
+      } else {
+        importer.open();
+      }
     };
   }
 
-  var addImage = imageDialog('add-image-dataset', false);
+  var addDataset = imageDialog('add-dataset', false);
   var downloadImage = imageDialog('download-image-dataset', true);
   byId('datasets-add').addEventListener('click', function () {
-    addImage(this);
+    addDataset(this);
   });
 
   function makeRow(entry) {
@@ -131,7 +411,7 @@
     entry.row = row;
     var description = [];
     var image = entry.kind === 'image';
-    var path = image ? classifiers.datasetPath(entry.id) : catalogue + '/' + encodeURIComponent(entry.id);
+    var path = image ? classifiers.datasetPath(entry.id) : (entry.source ? imports : catalogue) + '/' + encodeURIComponent(entry.id);
     var link = webui.field(row, 'classifier');
     var hub = webui.field(row, 'hub');
     if (entry.repo) {
@@ -164,6 +444,10 @@
       description.push(webui.formatBytes(entry.stored_bytes) + ' on disk');
       var deleteButton = webui.field(row, 'delete');
       deleteButton.hidden = false;
+      if (entry.external) {
+        deleteButton.textContent = 'Remove from library';
+        description.push(entry.path || entry.source.address);
+      }
       webui.setDisabledReason(deleteButton, 'busy', entry.in_use ? 'A training uses this dataset.'
         : entry.state === 'receiving' ? 'The server is receiving pictures.' : null);
       deleteButton.onclick = function () { remove(entry, deleteButton, path); };
