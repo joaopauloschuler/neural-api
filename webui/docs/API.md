@@ -415,6 +415,32 @@ Errors (`error.code`, the HTTP status, the sentence):
 | `hub_busy` | 429 | Two checks run already. "2 Hugging Face checks are running already. Wait until one has finished, then try again." |
 | `unknown_field`, `invalid_field` | 400 | A field outside the request's list, or of the wrong type |
 
+### `POST /api/model-imports`
+
+Register a chat model folder with `{"name":"Local model","path":"/absolute/path"}`.
+WebUI reads the server folder in place. Keep its files unchanged. WebUI checks
+the model type in config.json, requires tokenizer.json and SafeTensors or
+PyTorch weights, and checks indexed shards. Loading checks the actual tensor
+and tokenizer contents. Select a folder without symbolic links.
+
+To upload from a browser, send `{"name":"Local model","files":[{"name":"config.json","size":123},...]}`.
+List only root files with extensions `.json`, `.bin`, `.safetensors` or `.jinja`.
+Use ASCII letters, digits, dot, underscore and hyphen, up to 240 characters for
+each file name, no leading dot. Include at most 4096 nonempty files. The
+reply gives `upload.id` and `upload.chunk_bytes`. Send sequential binary chunks
+as `application/octet-stream` to `POST /api/model-imports/<id>?index=0&offset=0`
+using zero-based file indexes and byte offsets. Each intermediate reply
+includes `received: true`. Cancel with `DELETE /api/model-imports/<id>`.
+The server discards unfinished uploads on restart or after one hour of
+inactivity on the next import request.
+
+Registration or the final chunk returns `checkpoint` as in the catalogue.
+These entries have `repo: null`, `model_folder` and `external`. Refresh the
+catalogue and checkpoint states. Omit download and direct checkpoint deletion
+actions. Remove via `DELETE /api/added-models/<id>` with `{}`. For
+`external: true` this only removes the registration. Otherwise the server
+also deletes the upload under `<data>/model-uploads/<id>`.
+
 ### `POST /api/added-models`
 
 ```
