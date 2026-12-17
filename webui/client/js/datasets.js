@@ -105,13 +105,16 @@
       if (image) {
         details = hub ? 'Choose the class column and picture counts in the next step.' :
           'Each class needs a subfolder with at least two PNG, JPEG or BMP pictures.';
+      } else if (facts && !facts.file_count && kind.value) {
+        details = 'This configuration has no supported files for Text or Chat.';
       } else if (facts) {
         details = classifiers.count(facts.file_count, 'file') + ' · ' + webui.formatBytes(facts.download_bytes);
-      } else if (client && files.files.length) {
+      } else if (client && files.files.length && selected.length) {
         var bytes = selected.reduce(function (total, file) { return total + file.size; }, 0);
         details = selected.length + ' of ' + files.files.length + ' files · ' + webui.formatBytes(bytes);
       } else if (kind.value) {
-        details = 'WebUI reads TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV, ZIP and GZ files.';
+        details = (client && files.files.length ? 'No supported nonempty files found. ' : '') +
+          'WebUI reads TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV, ZIP and GZ files.';
       }
       byId('dataset-details').textContent = details;
       submit.textContent = imageOptions() ? 'Continue' : hub ? 'Download' : client ? 'Upload' : 'Add dataset';
@@ -209,9 +212,18 @@
 
     async function upload(operation, body, folder) {
       body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
-      var upload = (await webui.api.post(imports, body)).upload;
+      var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
       var target = imports + '/' + encodeURIComponent(upload.id);
       operation.controller = new AbortController();
+      // A stale upload blocks every other folder upload until the server expires it.
+      function cancelOnLeave() {
+        operation.cancelled = true;
+        operation.controller.abort();
+        operation.cleanup = window.fetch(target, {
+          method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
+        }).catch(function () {});
+      }
+      window.addEventListener('pagehide', cancelOnLeave);
       var complete = false;
       try {
         for (var index = 0; index < folder.length; index += 1) {
@@ -234,8 +246,9 @@
         }
         return;
       } finally {
+        window.removeEventListener('pagehide', cancelOnLeave);
         if (!complete) {
-          await webui.api.del(target);
+          await (operation.cleanup || webui.api.del(target));
         }
       }
       added(operation);
