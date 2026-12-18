@@ -701,7 +701,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .batch-row { grid-template-columns: 48px minmax(0, 1fr) auto; width: 100%; }
 .studio .batch-row.on .v-num { color: var(--primary); }
 .studio .batch-row .v-label { white-space: normal; }
-.studio .menu.versions-menu li.disk-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text); padding: 8px 10px; border-top: 1px solid var(--line); }
+.studio .menu.versions-menu li.disk-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px; border-bottom: 1px solid var(--line); }
 .studio .pane-tabs { display: none; }
 .studio .pane-tab { padding: 4px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); color: var(--dim); cursor: pointer; font-weight: 700; font-size: 12px; }
 .studio .pane-tab[aria-selected="true"] { background: var(--primary); border-color: var(--primary); color: var(--bg); }

@@ -596,6 +596,7 @@
         <section id="synth-music-library" aria-labelledby="library-title">
           <div class="library-head">
             <h2 tabindex="-1" id="library-title">Library</h2>
+            <button type="button" class="btn btn-outline-secondary" id="library-storage" aria-haspopup="dialog">Storage</button>
             <button type="button" class="btn btn-outline-secondary" id="library-import" title="Open a JSON score as a new project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Open score</button>
             <input id="library-file" type="file" accept=".json,application/json" hidden>
             <button type="button" class="btn btn-primary" id="library-create" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Create music</button>
@@ -612,6 +613,10 @@
             <select class="form-select form-select-sm" id="library-collection" aria-label="Collection"><option value="">All collections</option></select>
             <select class="form-select form-select-sm" id="library-sort" aria-label="Sort projects"><option value="newest">Recent first</option><option value="title">Title A–Z</option></select>
             <button type="button" class="btn btn-sm btn-outline-secondary" id="library-refresh" aria-label="Refresh Library" title="Refresh Library"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg></button>
+          </div>
+          <div class="library-head mb-3" id="library-trash" hidden>
+            <span class="me-auto text-body-secondary small">Trash keeps files until you delete them permanently. <strong id="trash-size"></strong></span>
+            <button type="button" class="btn btn-sm btn-outline-danger" id="empty-trash" aria-haspopup="dialog">Empty Trash…</button>
           </div>
           <div id="library-status" role="status"></div>
           <div id="library-list"></div>
@@ -647,6 +652,7 @@
             <button type="button" class="btn" id="back-library">‹ Back to Library</button>
             <strong id="studio-project"></strong>
             <span class="draft-state" id="draft-state" role="status"></span>
+            <button type="button" class="btn" id="studio-storage" aria-haspopup="dialog">Storage</button>
             <button type="button" class="btn primary" id="library-save" aria-haspopup="dialog">Save to Library</button>
             <button type="button" class="btn" id="studio-download" aria-controls="download-row">Download</button>
           </div>

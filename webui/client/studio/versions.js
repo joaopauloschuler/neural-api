@@ -138,72 +138,7 @@ function lineage(versions, current) {
   return out;
 }
 
-const menuState = { renaming: null, batches: null, disk: null, cleaning: false, drawing: false };
-
-// A size read from the disk, in the unit that suits it (the original's megabytes(), smaller sizes too).
-function sizeText(bytes) {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
-  if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} KB`;
-  return `${bytes} bytes`;
-}
-
-const KIND_WORDS = { versions: "versions", renders: "renders", mixes: "listening mixes and section cuts", checks: "checks",
-  exports: "saved files", variations: "variations", notes: "notes and proposals", other: "other" };
-
-// What the clean-up list holds, kind by kind, with what each frees.
-const REMOVE_WORDS = { render: "renders of old versions and batches", mix: "listening mixes and section cuts",
-  check: "checks no version has", export: "saved files older than an hour", inbox: "proposal files already read" };
-
-function diskRow(disk) {
-  const kinds = Object.entries(disk.kinds || {}).filter(([, bytes]) => bytes > 0)
-    .map(([kind, bytes]) => `${KIND_WORDS[kind] || kind} ${sizeText(bytes)}`).join(" · ");
-  const why = menuState.cleaning ? "Cleaning up: wait until it has finished"
-    : "Remove renders of old versions (kept: current, first, starred, the last 8, the newest variations), their" +
-      " listening mixes but the current version's, checks no version has, saved files older than an hour and proposal" +
-      " files already read. You see the list first. Versions, notes and proposals are never removed; a render is made" +
-      " again when needed.";
-  return html`<li class="menu-head disk-row" role="none"><span>Disk <span class="dim">· renders ${sizeText(disk.session_renders)} here, ${sizeText(disk.studio_renders)} in all sessions · saved files ${sizeText(disk.studio_exports)}</span><br><span class="dim">${kinds}</span></span>
-    <button type="button" class="btn small" data-act="cleanup" role="menuitem" title="${why}" disabled="${menuState.cleaning}">Clean up…</button></li>`;
-}
-
-// Old renders and the rest out by the server's rule: its list shown and confirmed, then removed.
-async function cleanUp() {
-  menuState.cleaning = true;
-  renderMenu();
-  try {
-    let list = await api.cleanUpList();
-    menuState.disk = list.disk;
-    if (!list.remove.length) {
-      ctx.status(`nothing to clean up${list.busy ? ` (${list.busy} in use, left for later)` : ""}; versions, notes and proposals are kept`);
-      return;
-    }
-    const counts = {};
-    for (const row of list.remove) {
-      const c = (counts[row.kind] ||= { files: 0, bytes: 0 });
-      c.files += row.files;
-      c.bytes += row.bytes;
-    }
-    const lines = Object.entries(counts).map(([kind, c]) => `${REMOVE_WORDS[kind] || kind}: ${c.files} file${c.files === 1 ? "" : "s"}, ${sizeText(c.bytes)}`);
-    const names = list.remove.slice(0, 12).map((row) => row.name).join(", ") + (list.remove.length > 12 ? `, and ${list.remove.length - 12} more` : "");
-    const yes = await window.webui.confirm({
-      title: `Remove ${list.files} old file${list.files === 1 ? "" : "s"} (${sizeText(list.bytes)})?`,
-      text: `${lines.join("; ")}. Files: ${names}. Versions, notes and proposals are never removed; a render is made again when played.`,
-      acceptLabel: "Remove",
-      cancelLabel: "Keep",
-    });
-    if (!yes) return;
-    const r = await api.cleanUp(list.plan);
-    menuState.disk = r.disk;
-    const busy = r.removed.busy ? ` (${r.removed.busy} in use, left for later)` : "";
-    ctx.status(`removed ${r.removed.files} old file${r.removed.files === 1 ? "" : "s"}, ${sizeText(r.removed.bytes)}${busy}; versions, notes and proposals are kept`);
-  } catch (err) {
-    ctx.status(err.message, "error");
-  } finally {
-    menuState.cleaning = false;
-    if (!$("version-list").hidden) renderMenu();
-  }
-}
+const menuState = { renaming: null, batches: null, drawing: false };
 
 function renderMenu() {
   const { state } = ctx;
@@ -244,15 +179,19 @@ function renderMenu() {
   const drafts = versions.filter((v) => v.draft && v !== previous);
   const batches = (menuState.batches || []).slice(0, 6);
   menuState.drawing = true; // the old rename field's blur is not a rename
-  list.replaceChildren(...(previous ? [row(previous)] : []),
+  list.replaceChildren(
+    html`<li class="menu-head disk-row" role="none">
+      <button type="button" class="btn small" role="menuitem" data-act="history" aria-haspopup="dialog">Manage history</button>
+      <button type="button" class="btn small" role="menuitem" data-act="cleanup" aria-haspopup="dialog">Clean up older files</button>
+    </li>`,
+    ...(previous ? [row(previous)] : []),
     html`<li class="menu-head" role="none">Saved versions <span class="dim">· ${s.title}</span></li>`, ...saved.map(row),
     ...(drafts.length ? [html`<li class="menu-head" role="none">Draft history <span class="dim">· up to 50 undo steps · star or rename to keep</span></li>`, ...drafts.map(row)] : []),
     ...(batches.length ? [html`<li class="menu-head" role="none">Variations <span class="dim">· candidates not kept stay playable</span></li>`, ...batches.map((b) => {
       const line = batchLine(b);
       return html`<li class="session-row" role="none"><button type="button" class="v-main" data-act="batch" data-batch="${b.id}" role="menuitem" title="Show this batch's four candidates">
         <span class="v-label">${b.id} · ${line.what}</span><span class="v-meta">${line.more}</span></button></li>`;
-    })] : []),
-    ...(menuState.disk ? [diskRow(menuState.disk)] : []));
+    })] : []));
   menuState.drawing = false;
   const input = $("rename-input");
   if (input && typed) {
@@ -284,17 +223,17 @@ export function showVersions() {
 
 async function openMenu() {
   const session = ctx.state.session.id;
-  menuState.batches = menuState.disk = null;
+  menuState.batches = null;
   $("version-list").hidden = false;
   $("versions").setAttribute("aria-expanded", "true");
   renderMenu();
   try {
-    const data = await Promise.all([api.variationBatches(), api.disk()]);
+    const data = await api.variationBatches();
     if (session !== ctx.state.session.id) return;
-    [menuState.batches, menuState.disk] = data;
+    menuState.batches = data;
     if (!$("version-list").hidden) renderMenu();
   } catch {
-    // the lists of earlier batches and disk use are a nicety
+    // Earlier batches are optional.
   }
 }
 
@@ -347,8 +286,10 @@ async function onMenuClick(e) {
   } else if (act === "batch") {
     closeMenu();
     await ctx.openBatch(button.dataset.batch);
-  } else if (act === "cleanup") {
-    await cleanUp();
+  } else if (act === "cleanup" || act === "history") {
+    closeMenu();
+    $("versions").focus();
+    ctx.openStorage(act);
   }
 }
 

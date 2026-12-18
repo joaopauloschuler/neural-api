@@ -120,6 +120,11 @@ export function libraryPlayer(clock) {
     paint();
   }
 
+  function removed(items) {
+    if (current && items.some((item) => item.session === current.project.id &&
+        (!item.take || item.take === current.take?.id))) stop();
+  }
+
   $("library-play").addEventListener("click", () => {
     if (current) toggle(current.project, current.take);
   });
@@ -133,5 +138,5 @@ export function libraryPlayer(clock) {
     seeking = false;
     if (current) player.seek((player.duration || current.seconds) * seek.value / 1000);
   });
-  return { toggle, stop, sync };
+  return { toggle, stop, sync, removed };
 }

@@ -543,7 +543,7 @@ async function poll() {
 
 // A session state from the server: the same version stays shown (only the version list, notes and
 // proposals change). A new draft also changes the controls and any playing audio.
-function applyState(doc) {
+export function applyState(doc) {
   if (!doc?.session || doc.stale) return;
   if (doc.score && doc.score.version !== ctx.state.score?.version) {
     ctx.show(doc);

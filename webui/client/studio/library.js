@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import { html } from "./dom.js";
 import { createMusic, editDetails, editTake, saveToLibrary } from "./library-dialog.js";
 import { libraryPlayer, playButton } from "./library-player.js";
+import { count, reviewRemoval, showStorage, sizeText } from "./storage.js";
 import { rememberDraft } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
@@ -20,6 +21,26 @@ function detailsButton(item) {
     aria-label="${label}" title="${label}">•••</button>`;
 }
 
+function trashActions(item) {
+  return html`<div class="library-head trash-actions">
+    <button type="button" class="btn btn-sm btn-outline-primary" data-action="restore"
+      aria-label="Restore ${item.title}">Restore</button>
+    <button type="button" class="btn btn-sm btn-outline-danger" data-action="purge" aria-haspopup="dialog"
+      aria-label="Delete ${item.title} permanently">Delete permanently…</button>
+  </div>`;
+}
+
+function purgeReview(preview, all) {
+  if (!preview.remove.length) return html`<p>Trash is empty.</p>`;
+  return html`
+    ${all && html`<p><strong>All Trash across all pages, including items outside your filters.</strong></p>`}
+    <p>${count(preview.projects, "project")} · ${count(preview.takes, "take")} · ${count(preview.files, "file")} · free up to ${sizeText(preview.bytes)}</p>
+    <ul class="storage-list">${preview.remove.map((item) => html`
+      <li>${item.take ? "Take" : "Project"} · ${item.title} · ${sizeText(item.bytes)}</li>`)}</ul>
+    ${preview.projects > 0 && html`<p>Deleting a project also deletes its drafts, history, notes, takes, variations, checks and server exports.</p>`}
+    ${preview.takes > 0 && html`<p>Deleting a take on its own keeps its score, history and any audio another take uses.</p>`}`;
+}
+
 function takeRow(project, take, inTrash, clock) {
   const download = `Download ${take.title} as WAV`;
   return html`<div class="library-take" data-take="${take.id}">
@@ -27,11 +48,13 @@ function takeRow(project, take, inTrash, clock) {
     <div class="library-name">
       <strong>${take.title}</strong>${!inTrash && take.version === project.current && html`<span class="library-kind">Current score</span>`}
       <small>${take.available ? "" : "Audio unavailable · "}${clock(take.seconds)} · ${dateText(take.created)}</small>
+      ${inTrash && project.trashed && take.trashed && html`<small>This take will stay in Trash after project restore.</small>`}
     </div>
     ${take.available && html`<a href="${take.url}" download="${take.title}.wav" class="btn btn-sm library-download"
       title="${download}" aria-label="${download}"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>`}
     ${!inTrash && html`<button type="button" class="btn btn-sm btn-outline-secondary" data-action="edit">Edit take</button>
       ${detailsButton(take)}`}
+    ${inTrash && !project.trashed && trashActions(take)}
   </div>`;
 }
 
@@ -50,8 +73,11 @@ function projectRow(project, inTrash, clock) {
       </div>
       ${!inTrash && html`
         ${project.draft && project.seconds && playButton(project)}
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-action="storage" aria-haspopup="dialog"
+          aria-label="Storage for ${project.title}">Storage</button>
         <button type="button" class="btn btn-sm btn-outline-primary" data-action="edit">Continue</button>
         ${detailsButton(project)}`}
+      ${inTrash && project.trashed && trashActions(project)}
     </div>
     ${project.takes.map((take) => takeRow(project, take, inTrash, clock))}
   </article>`;
@@ -103,6 +129,9 @@ export function initLibrary(ctx) {
     clearTimeout(timer);
     if (root.hidden) return;
     const token = ++request;
+    $("library-trash").hidden = view !== "trash";
+    $("empty-trash").disabled = true;
+    $("trash-size").textContent = "";
     list.setAttribute("aria-busy", "true");
     list.inert = true;
     $("library-previous").disabled = true;
@@ -120,6 +149,15 @@ export function initLibrary(ctx) {
       }
       if (offset > 0 && !page.projects.length) return goToPage(Math.max(0, Math.ceil(page.total / PAGE_SIZE) - 1) * PAGE_SIZE);
       showPage();
+      if (view === "trash") {
+        $("empty-trash").disabled = !page.total && !search.value.trim() && !collection.value;
+        try {
+          const storage = await api.storage();
+          if (token === request) $("trash-size").textContent = `${sizeText(storage.trash_bytes)} across all pages.`;
+        } catch (err) {
+          if (token === request) $("trash-size").textContent = err.message;
+        }
+      }
     } catch (err) {
       if (token !== request) return;
       list.replaceChildren();
@@ -181,6 +219,27 @@ export function initLibrary(ctx) {
     }
   }
 
+  function purge(target) {
+    return reviewRemoval({
+      title: target.all ? "Empty Trash?" : target.take ? "Delete take permanently?" : "Delete project permanently?",
+      request: (body) => api.purge({ ...target, ...body, confirm: body.plan ? true : undefined }),
+      describe: (preview) => purgeReview(preview, target.all),
+      accept: target.all ? "Empty Trash permanently" : "Delete permanently",
+      finish: async (result, error) => {
+        if (error) status(error.message, true);
+        else {
+          player.removed(result.remove);
+          if (result.files_left) {
+            status(`The server left ${count(result.files_left, "file")} in place. Review the remaining Trash and try again.`, true);
+          } else {
+            status(`Permanently deleted ${count(result.projects, "project")} and ${count(result.takes, "take")} (${sizeText(result.bytes)}).`);
+          }
+        }
+        await refresh();
+      },
+    });
+  }
+
   async function onAction(event) {
     const button = event.target.closest("[data-action]");
     if (!button || list.inert || root.hidden) return;
@@ -193,6 +252,15 @@ export function initLibrary(ctx) {
     const trash = () => changeProject(() => api.trash(target), `Moved “${(take || project).title}” to Trash.`);
     switch (button.dataset.action) {
       case "play": return player.toggle(project, take);
+      case "storage": return showStorage({ project, refresh });
+      case "purge": return purge(target);
+      case "restore":
+        try {
+          await changeProject(() => api.restore(target), `Restored “${(take || project).title}”.`);
+        } catch (err) {
+          status(err.message, true);
+        }
+        return;
       case "edit": {
         const load = () => api.openSession(project.id, take?.version);
         if (!take || !project.draft) return open(load);
@@ -229,6 +297,10 @@ export function initLibrary(ctx) {
   $("library-previous").addEventListener("click", () => goToPage(offset - PAGE_SIZE));
   $("library-next").addEventListener("click", () => goToPage(offset + PAGE_SIZE));
   $("library-create").addEventListener("click", () => createMusic(ctx));
+  $("empty-trash").addEventListener("click", () => purge({ all: true }));
+  $("library-storage").addEventListener("click", () => showStorage());
+  ctx.openStorage = (section) => showStorage({ project: ctx.state.session, ctx }, section);
+  $("studio-storage").addEventListener("click", () => ctx.openStorage());
   $("library-import").addEventListener("click", () => $("library-file").click());
   $("library-file").addEventListener("change", (event) => {
     const file = event.target.files[0];

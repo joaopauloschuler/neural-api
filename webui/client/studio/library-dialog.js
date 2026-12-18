@@ -6,6 +6,8 @@ const $ = (id) => document.getElementById(id);
 const dialog = $("library-dialog");
 const form = $("library-form");
 
+export { open as openDialog, message as dialogMessage };
+
 function message(text, error = false) {
   $("library-message").textContent = text;
   $("library-message").classList.toggle("text-danger", error);
@@ -42,7 +44,9 @@ function open(title, fields, submit) {
   $("library-close").onclick = () => dialog.close();
   busy(false);
   message("");
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
+  else $("library-close").focus();
+  dialog.scrollTop = 0;
   return stale;
 }
 

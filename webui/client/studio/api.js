@@ -133,6 +133,8 @@ export const api = {
   updateProject: (body) => call("POST", "library/update", body),
   duplicate: (body) => call("POST", "library/duplicate", body, undefined, true),
   trash: (body) => call("POST", "library/trash", body),
+  restore: (body) => call("POST", "library/restore", body),
+  purge: (body) => call("POST", "library/purge", body, undefined, false, { timeoutMs: 0 }),
   saveTake: (body) => call("POST", "library/save", body, undefined, false, { timeoutMs: 0 }),
   loadText: (text) => call("POST", "load", { text }, text, true),
   openSession: (id, version) => call("POST", version ? "current" : "open", { session: id, version }, undefined, true),
@@ -167,8 +169,15 @@ export const api = {
   variationBatch: (batch) => call("GET", `variations?${query({ session, batch })}`),
   keepVariation: (batch, letter) => call("POST", "variations/keep", withSession({ batch, letter })),
   variationBatches: () => call("GET", `variations?${query({ session })}`),
-  // Disk use and the clean-up (app.disk, app.clean_up): the list first (dry run), then its plan removed.
-  disk: () => call("GET", `disk?${query({ session })}`),
-  cleanUpList: () => call("POST", "cleanup", withSession({ dry_run: true })),
-  cleanUp: (plan) => call("POST", "cleanup", withSession({ plan })),
+  storage: () => call("GET", "storage"),
+  previews: () => call("GET", "previews"),
+  previewLimit: (bytes) => call("POST", "previews/limit", { limit_bytes: bytes }),
+  clearPreviews: (body) => call("POST", "previews/clear", body),
+  disk: (session) => call("GET", `disk?${query({ session })}`),
+  cleanUp: (body) => call("POST", "cleanup", body),
+  cleanHistory: async (body) => {
+    const result = await call("POST", "history/cleanup", body);
+    if (result.state) adapt(result.state);
+    return result;
+  },
 };
