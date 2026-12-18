@@ -1103,9 +1103,9 @@ even without local storage. “Change the network” opens the form’s network.
 
 **Step 3 "Train"** (`#classifiers-train`, `classifiers-train.js`). The words
 epoch, learning rate, optimizer and batch are used as they are (owner's
-decision); each control has one help sentence. Every default and limit comes
-from `GET /api/classifier-training`; none is typed into the page. The state is
-on `#classifiers-train`:
+decision). Each control has help text. The page reads defaults and limits
+from `GET /api/classifier-training` and the training picture count from
+`GET /api/datasets/<id>`. The page sets `data-state` on `#classifiers-train`.
 
 | State | Shows |
 | --- | --- |
@@ -1147,12 +1147,19 @@ The form. An empty box uses the default, shown in grey as its placeholder
 | `#classifiers-train-momentum` "Momentum" | "How much of the last change each new change keeps." Disabled unless the optimizer uses it, with `#classifiers-train-momentum-reason` "Only SGD uses momentum; Adam does not, so this box is off." |
 | `#classifiers-train-flip` "Flip pictures left to right at random" | "Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters." |
 
+When a dataset has fewer training pictures than the server's default batch
+size, the form uses the training picture count as the default. For continued
+training, the default for “More epochs” cannot exceed the model's remaining
+epochs. In both cases the placeholder shows the reduced default and the help
+text explains it. The form leaves entered values alone.
+
 Then `#classifiers-train-defaults` "Back to the defaults" (empties every box
 and sets the server's optimizer and flip; the name stays; announced), the
 note "Other tasks wait while a training runs: the program does one task at a
 time, in the order they were started.", `#classifiers-train-error` and
 `#classifiers-train-start` "Start training" with
-`#classifiers-train-start-reason`. Start is disabled with the first reason:
+`#classifiers-train-start-reason`. For continued training, Start checks the number of
+remaining epochs first. Other reasons for disabling Start include
 the name rule of added models ("The name must have 1 to 80 characters, ...");
 a box out of its range ("Epochs in the training settings must be a whole
 number from 1 to 500, or empty for the default.", "... under More settings
@@ -1166,12 +1173,13 @@ opened; the mark and the sentence stay until that box is edited) and focuses
 it; a refusal that names no box focuses the name box when Start is still
 disabled. No memory estimate is shown.
 
-Start sends `POST /api/classifier-training` (only the typed values; momentum
-only when enabled; `layers` when step 2's choice is "My own", nothing for
-"Ready-made"; `start_from` and no `layers` when a trained model is the
-starting point; a stack the server refuses shows its sentence as any refusal) and, if the form is still shown, replaces the address with
-the training's (`#classifiers/train/<dataset id>/<job id>`), so a reload shows
-the same training; the focus goes to Stop. A user who left the form meanwhile
+Start sends `POST /api/classifier-training` with entered values and any reduced
+defaults for empty boxes. The page sends momentum only when enabled. It sends
+`layers` for "My own", `start_from` for continued training and neither for
+"Ready-made". The page shows any network refusal like other refusals.
+If the form is still open when training starts, the page replaces the address
+with `#classifiers/train/<dataset id>/<job id>` and focuses Stop. A reload
+shows the same training. A user who left the form meanwhile
 stays where they are (Activity and Training runs show the run). An
 address whose dataset id has a malformed `%` escape is the lists view. While it
 waits or runs:
@@ -1236,9 +1244,9 @@ whether to replace it. “Keep” uses the editor’s stack.
 If the page cannot restore a network, it explains why and stops.
 
 The page keeps the form settings in memory. After a reload, it restores
-them from the training’s `settings` and `name`. Values equal to the defaults
-appear as empty boxes. The batch size reflects what the training used,
-which can be smaller than the requested size. The name box receives focus.
+them from the training’s `settings` and `name`. Values equal to the server
+defaults appear as empty boxes. The batch size reflects what the training
+used, which can be smaller than the requested size. The name box receives focus.
 
 A restarted program ends a watched training that waited or ran: "The program was
 restarted, which ended this training. When the program was stopped normally,

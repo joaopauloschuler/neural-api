@@ -135,10 +135,12 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    - **Continue a trained model** reuses its network and saved weights.
      Select a model with the same class names in the same order, then
      choose **Next: train**.
-4. Check the model name and settings. If the default **Batch size** of 64
-   exceeds the number of training pictures, lower it to that count or less.
-   For two classes with two pictures each, WebUI holds out one picture per
-   class, so use a batch size of 2. Select **Start training**.
+4. Check the model name and settings. Leave **Batch size** blank to use 64
+   or the number of training pictures, whichever is smaller. For two classes
+   with two pictures each, WebUI holds out one picture per class and sets
+   the default to 2. For continued training, WebUI also limits the default
+   for **More epochs** to the number of epochs left before the model reaches
+   its limit. Select **Start training**.
    Follow progress under **Train** → **Training runs** or in **Activity**.
    WebUI saves the model with the best held-out accuracy.
 5. Choose **Classify pictures** to try the model or **View in Models** to

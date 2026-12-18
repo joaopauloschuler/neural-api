@@ -70,11 +70,24 @@
 
   // ---------------------------------------------------------------- the form
 
+  // Return null when the server can supply the default for an empty box.
+  function reducedDefault(key) {
+    if (key === 'batch_size') {
+      var pictures = trainingPictureCount();
+      return pictures < info.defaults.batch_size ? pictures : null;
+    }
+    if (key === 'epochs' && view.point && view.point.more_epochs_max < info.defaults.epochs) {
+      return view.point.more_epochs_max;
+    }
+    return null;
+  }
+
   function defaultOf(key) {
     if (key === 'learning_rate') {
       return chosenOptimizer() ? chosenOptimizer().learning_rate : info.defaults.learning_rate;
     }
-    return info.defaults[key];
+    var reduced = reducedDefault(key);
+    return reduced === null ? info.defaults[key] : reduced;
   }
 
   function isMomentumUsed() {
@@ -281,10 +294,17 @@
     webui.setTextIfChanged(byId('classifiers-train-epochs-label'), point ? 'More epochs' : 'Epochs');
     webui.setTextIfChanged(byId('classifiers-train-epochs-so-far'), point ? point.start_epoch.toLocaleString('en-US') +
       ' so far' : '');
-    webui.setTextIfChanged(byId('classifiers-train-epochs-help'), point ? 'How many more times training goes through' +
+    var epochs = reducedDefault('epochs');
+    var epochsHelp = point ? 'How many more times training goes through' +
       ' all the training pictures. The epochs are numbered on from ' + (point.start_epoch + 1) + ', and the learning' +
       ' rate is the one these settings give at epoch ' + (point.start_epoch + 1) + '.'
-      : 'How many times training goes through all the training pictures.');
+      : 'How many times training goes through all the training pictures.';
+    webui.setTextIfChanged(byId('classifiers-train-epochs-help'), epochsHelp + (epochs === null ? ''
+      : ' The default is ' + epochs + ', the most this model can take.'));
+    var batchSize = reducedDefault('batch_size');
+    webui.setTextIfChanged(byId('classifiers-train-batch-size-help'),
+      'How many pictures the network sees before each change of its weights.' + (batchSize === null ? ''
+      : ' The default is ' + batchSize + ', the number of training pictures in this dataset.'));
     var bestNote = point && point.start_epoch < point.epochs_done ? 'The saved model is the one of its best epoch, ' +
       point.start_epoch + ' of ' + point.epochs_done + '; training goes on from there.' : '';
     webui.setTextIfChanged(byId('classifiers-train-best-note'), bestNote);
@@ -306,7 +326,7 @@
   function startReason() {
     var point = view.point;
     var moreEpochs = webui.readNumberBox(byId('classifiers-train-epochs'), true).value;
-    if (point && (moreEpochs === null ? info.defaults.epochs : moreEpochs) > point.more_epochs_max) {
+    if (point && moreEpochs !== null && moreEpochs > point.more_epochs_max) {
       return parts().quoted(point.name) + ' can take at most ' + parts().count(point.more_epochs_max, 'more epoch') +
         ' (a model trains at most ' + info.limits.chain_epochs_max.toLocaleString('en-US') + ' epochs in all).';
     }
@@ -324,8 +344,7 @@
     }
     var batchSize = webui.readNumberBox(byId('classifiers-train-batch-size'), true).value;
     var trainingCount = trainingPictureCount();
-    batchSize = batchSize === null ? info.defaults.batch_size : batchSize;
-    if (batchSize > trainingCount) {
+    if (batchSize !== null && batchSize > trainingCount) {
       return 'The batch size (' + batchSize + ') is larger than the ' + trainingCount + ' training pictures of this' +
         ' dataset. Choose ' + trainingCount + ' or less.';
     }
@@ -349,7 +368,8 @@
     };
     FIELDS.forEach(function (fieldInfo) {
       var box = byId(fieldInfo.inputId);
-      var value = webui.readNumberBox(box, fieldInfo.isInteger).value;
+      var number = webui.readNumberBox(box, fieldInfo.isInteger);
+      var value = number.isValid && number.value === null ? reducedDefault(fieldInfo.key) : number.value;
       if (!box.disabled && value !== null) {
         body[fieldInfo.key] = value;
       }
