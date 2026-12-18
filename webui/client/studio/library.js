@@ -148,7 +148,7 @@ export function initLibrary(ctx) {
       page = result;
       if (collection.value && !page.collections.includes(collection.value)) {
         collection.value = "";
-        return filter();
+        return goToPage(0);
       }
       if (offset > 0 && !page.projects.length) return goToPage(Math.max(0, Math.ceil(page.total / PAGE_SIZE) - 1) * PAGE_SIZE);
       showPage();
