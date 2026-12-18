@@ -806,9 +806,19 @@
     synth_render: '#synth-music'
   };
 
-  // A download goes to its model's pane once the store knows the entry, a training to its step 3
-  // view, a classification to the Classify view of its model, an image dataset's download to step 1
-  // (docs/CLIENT.md "Classifiers").
+  function datasetHash(kind, id) {
+    return '#datasets' + (kind === 'all' && !id ? '' : '/' + kind) + (id ? '/' + encodeURIComponent(id) : '');
+  }
+
+  function jobDatasetId(job) {
+    var result = job.result || {};
+    return (result.dataset && result.dataset.id) || result.import_id || result.catalogue_id;
+  }
+
+  webui.datasetHash = datasetHash;
+  webui.jobDatasetId = jobDatasetId;
+
+  // Completed dataset downloads open their saved row. A failed or cancelled download leaves no row.
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
@@ -818,7 +828,8 @@
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     if (job.kind === 'dataset_download') {
-      return '#datasets';
+      var isImage = job.result && (job.result.source || job.result.dataset);
+      return datasetHash(isImage ? 'image' : 'all', job.state === 'done' && jobDatasetId(job));
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }

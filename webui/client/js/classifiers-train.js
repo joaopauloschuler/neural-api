@@ -1101,7 +1101,7 @@
     }
   }
 
-  function renderTrainings(store, changes) {
+  function renderTrainings(store) {
     var jobs = trainingJobs(store);
     var body = byId('classifiers-training-list');
     var keptRows = {};
@@ -1121,13 +1121,6 @@
     webui.setTextIfChanged(byId('classifiers-trainings-count'), [counts.running ? counts.running + ' running' : '',
       counts.queued ? counts.queued + ' waiting' : '', counts.ended ? counts.ended + ' ended' : ''].filter(Boolean)
       .join(' · '));
-    // A training reserves its dataset from submit to end: the Datasets list's in_use follows.
-    var isTrainingChange = changes.some(function (change) {
-      return change.job.kind === 'training';
-    });
-    if (isTrainingChange && parts().isListsShown()) {
-      parts().refreshList();
-    }
   }
 
   // ---------------------------------------------------------------- wiring

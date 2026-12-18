@@ -1648,8 +1648,8 @@
                 <tbody id="classifiers-dataset-list"></tbody>
               </table>
             </div>
-            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Add an image dataset in <a href="#datasets">Datasets</a>.</p>
-            <p class="recent-note">Every dataset is kept on the server until you delete it.</p>
+            <p class="empty-hint" id="classifiers-datasets-empty" role="status">Reading image datasets…</p>
+            <p class="recent-note"><a href="#datasets/image">Add or manage image datasets</a></p>
           </section>
           <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
             <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Trainings <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
@@ -1689,7 +1689,7 @@
           <h2 class="classifiers-found">Choose an image dataset</h2>
           <p id="classifiers-choice-status" role="status">Reading datasets…</p>
           <div class="list-group mb-3" id="classifiers-ready-datasets"></div>
-          <p>To add an image dataset, open <a href="#datasets">Datasets</a>.</p>
+          <p><a href="#datasets/image">Add or download an image dataset</a></p>
         </div>
 
         <div class="classifiers-network" id="classifiers-network" data-state="loading" hidden>
@@ -1973,7 +1973,7 @@
       </div>
     </section>
 
-    <!-- ============================== Checkpoints ============================== -->
+    <!-- ============================== Datasets ============================== -->
     <section class="screen screen-datasets" id="screen-datasets" data-screen="datasets" data-screen-title="Datasets" data-pane="closed" aria-labelledby="datasets-heading" hidden>
       <div class="checkpoints-layout">
         <div class="checkpoints-main">
@@ -1981,6 +1981,7 @@
             <h1 tabindex="-1" id="datasets-heading" class="screen-heading">Datasets</h1>
             <button type="button" class="btn btn-outline-primary checkpoints-add" id="datasets-add" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a dataset</button>
           </div>
+          <p class="recent-note">Use a ready image dataset to train a classifier. WebUI supports Text and Chat datasets for storage only.</p>
 
           <div class="checkpoints-search-row">
             <div class="checkpoints-search">
@@ -2013,6 +2014,7 @@
             <span class="checkpoints-summary" id="datasets-summary" role="status">Reading datasets…</span>
           </div>
           <div class="alert alert-danger" id="datasets-error" role="alert" hidden></div>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="datasets-retry" hidden>Try again</button>
           <section class="checkpoints-block" id="datasets-installed" aria-labelledby="datasets-installed-heading" hidden>
             <h2 id="datasets-installed-heading" class="checkpoints-block-heading">On the server <span class="checkpoints-block-count" id="datasets-installed-count"></span></h2>
             <ul class="checkpoint-row-list" id="datasets-installed-list"></ul>
@@ -2022,13 +2024,14 @@
             <ul class="checkpoint-row-list" id="datasets-available-list"></ul>
           </section>
           <div class="checkpoints-empty" id="datasets-empty" hidden>
-            <p>No datasets match these filters.</p>
+            <p id="datasets-empty-text"></p>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="datasets-clear">Clear filters</button>
           </div>
         </div>
       </div>
     </section>
 
+    <!-- ============================== Checkpoints ============================== -->
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
       <div class="checkpoints-layout">
         <div class="checkpoints-main">
@@ -2743,6 +2746,7 @@
               <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
               <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
               <div class="result-actions">
+                <button type="button" class="btn btn-primary" data-bs-dismiss="modal">Show in Datasets</button>
                 <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
               </div>
             </div>
@@ -2780,6 +2784,7 @@
           <option value="chat">Chat</option>
         </select>
         <div class="form-text" id="dataset-detection"></div>
+        <div class="form-text" id="dataset-storage" hidden>WebUI supports Text and Chat datasets for storage only. Training requires an image dataset.</div>
         <div class="mt-3" id="dataset-path-box" hidden>
           <label class="form-label" for="dataset-path">Folder on the server</label>
           <input class="form-control" id="dataset-path" placeholder="/path/to/dataset" spellcheck="false">
@@ -2822,7 +2827,7 @@
 </template>
 
 <template id="tpl-dataset-entry">
-  <li class="checkpoint-row">
+  <li class="checkpoint-row" tabindex="-1">
     <div class="checkpoint-row-open dataset-row">
       <span class="checkpoint-row-title text-break"><span class="checkpoint-row-name" data-field="name"></span>
         <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
@@ -2837,6 +2842,7 @@
         <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
         <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
         <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
+        <span class="visually-hidden" data-field="delete-reason"></span>
       </div>
     </div>
   </li>
@@ -2844,7 +2850,7 @@
 
 <template id="tpl-dataset-row">
   <tr data-dataset-id="" data-dataset-state="">
-    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="state"></span></th>
+    <th scope="row"><a data-field="name"></a><span class="classifiers-row-state" data-field="state"></span></th>
     <td data-field="source" data-label="From"></td>
     <td class="text-end" data-field="classes" data-label="Classes"></td>
     <td class="text-end" data-field="pictures" data-label="Pictures"></td>

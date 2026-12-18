@@ -592,12 +592,11 @@ window.webui.createImageDatasetForm = function (dialog) {
       MIN_CLASS_PICTURES + '.';
   }
 
-  // The saved state of the import dialog for a ready dataset of either source: leftOut, the page's sentences
-  // before the server's left-out classes; refused, the pictures not taken; againLabel, the button's.
-  function showSaved(dataset, leftOut, refused, againLabel) {
+  // Show the class counts before returning to the saved row on Datasets.
+  function showSaved(dataset, leftOut, refused) {
     webui.setTextIfChanged(byId('classifiers-saved-heading'), 'The dataset ' + quoted(dataset.name) + ' is saved.');
-    dialog.refresh();
-    webui.setTextIfChanged(byId('classifiers-again'), againLabel);
+    dialog.saved(dataset.id);
+    byId('classifiers-again').hidden = source() !== 'folder';
     fillRows('classifiers-result-list', (dataset.categories || []).map(function (category) {
       return [category.name, category.training.toLocaleString('en-US'), category.held_out.toLocaleString('en-US')];
     }));
@@ -638,8 +637,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     });
   }
 
-  var IDLE_DELETE_TEXT = 'It could not be deleted now; the program deletes it by itself an hour after its last' +
-    ' picture, and until then it shows as "Not finished" in the list of datasets.';
+  var IDLE_DELETE_TEXT = 'The server could not delete it now. It removes unfinished datasets after an hour of inactivity.';
 
   function endSend() {
     send = null;
@@ -692,7 +690,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     endSend();
     clearFolder();
     var text = dataset ? 'The dataset ' + quoted(current.name) + ' was saved in Datasets after you closed the dialog.' : 'The pictures of ' + quoted(current.name) + ' were not saved. ' + failureText(error);
-    dialog.refresh();
+    dialog.refresh(dataset && dataset.id);
     webui.announce(text);
   }
 
@@ -747,7 +745,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       } else if (send === current) {
         endSend();
         showSaved(reply.dataset, plan.leftOut.concat(current.fullText ? [count(current.unsentCount, 'picture') +
-          ' could not be sent: ' + current.fullText] : []), current.refused, 'Save another folder');
+          ' could not be sent: ' + current.fullText] : []), current.refused);
       }
     }).catch(function (error) {
       if (current.isLeft && current.isFinishing) {
@@ -773,23 +771,36 @@ window.webui.createImageDatasetForm = function (dialog) {
 
   function datasetStateText(dataset) {
     if (dataset.state === 'receiving') {
-      return 'Not finished: sending its pictures stopped before the end, so it cannot be used. Delete it now, or' +
-        ' leave it: the program deletes it by itself an hour after its last picture.';
+      return 'Receiving pictures';
     }
     if (dataset.state === 'broken') {
-      return 'This dataset could not be finished, so it cannot be used. Delete it, then send the pictures again.';
+      return 'Incomplete. Delete this dataset and add it again.';
     }
-    return '';
+    return dataset.in_use ? 'In use for training' : 'Ready';
+  }
+
+  function setDatasetDeleteReason(row, button, dataset, prefix) {
+    var reason = webui.field(row, 'delete-reason');
+    reason.id = prefix + dataset.id + '-delete-reason';
+    reason.textContent = dataset.in_use ? 'A training that is running or waiting uses this dataset.'
+      : dataset.state === 'receiving' ? 'The server removes unfinished datasets after an hour of inactivity.' : '';
+    button.setAttribute('aria-describedby', reason.id);
+    button.title = reason.textContent;
+    webui.setDisabledReason(button, 'busy', reason.textContent);
+  }
+
+  function confirmDeleteDataset(dataset) {
+    return webui.confirm({
+      title: dataset.external ? 'Remove from library?' : 'Delete this dataset?',
+      text: dataset.external ? 'Remove ' + quoted(dataset.name) + '? The original files will stay in their folder.'
+        : 'Delete ' + quoted(dataset.name) + ' and its files from the server? This cannot be undone.',
+      acceptLabel: dataset.external ? 'Remove' : 'Delete'
+    });
   }
 
   function deleteDataset(dataset, button) {
-    var pictureText = count(dataset.picture_count, 'picture');
-    webui.confirm({
-      title: dataset.external ? 'Remove from library?' : 'Delete this dataset?',
-      text: dataset.external ? 'The original files will stay in their folder.' : 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from the server.',
-      acceptLabel: dataset.external ? 'Remove' : 'Delete'
-    }).then(function (isAccepted) {
-      if (!isAccepted) {
+    confirmDeleteDataset(dataset).then(function (isAccepted) {
+      if (!isAccepted || !button.isConnected || button.disabled) {
         return null;
       }
       webui.setDisabledReason(button, 'deleting', 'Removing this dataset…');
@@ -842,7 +853,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       'delete-name': ' ' + dataset.name,
       'train-name': ' ' + dataset.name
     });
-    // A dataset that is not ready has its state sentence instead (it cannot be used).
+    webui.field(row, 'name').href = webui.datasetHash('image', dataset.id);
     var trainLink = row.querySelector('[data-action="train"]');
     trainLink.hidden = dataset.state !== 'ready';
     trainLink.setAttribute('href', startHash(dataset.id));
@@ -850,46 +861,47 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (dataset.external) {
       button.textContent = 'Remove from library';
     }
-    var reason = webui.field(row, 'delete-reason');
-    reason.id = 'classifiers-dataset-' + dataset.id + '-delete-reason';
-    button.setAttribute('aria-describedby', reason.id);
-    webui.setDisabledReason(button, 'in-use', dataset.in_use
-      ? 'A training that is running or waiting uses this dataset.' : null);
+    setDatasetDeleteReason(row, button, dataset, 'classifiers-dataset-');
     button.addEventListener('click', function () {
       deleteDataset(dataset, button);
     });
     return row;
   }
 
-  function renderDatasetChoices(datasets) {
+  function renderDatasetChoices(datasets, loading) {
     var choices = byId('classifiers-ready-datasets');
-    choices.textContent = '';
-    datasets.forEach(function (dataset) {
-      if (dataset.state !== 'ready') {
-        return;
-      }
-      var link = document.createElement('a');
+    var links = new Map(Array.from(choices.children, function (link) {
+      return [link.dataset.datasetId, link];
+    }));
+    webui.placeRows(choices, datasets.filter(function (dataset) {
+      return dataset.state === 'ready';
+    }).map(function (dataset) {
+      var link = links.get(dataset.id) || document.createElement('a');
+      link.dataset.datasetId = dataset.id;
       link.className = 'list-group-item list-group-item-action text-break';
       link.href = startHash(dataset.id);
-      link.textContent = dataset.name + ' · ' + count(dataset.category_count, 'class', 'classes') +
-        ' · ' + count(dataset.picture_count, 'picture');
-      choices.appendChild(link);
-    });
+      webui.setTextIfChanged(link, dataset.name + ' · ' + count(dataset.category_count, 'class', 'classes') +
+        ' · ' + count(dataset.picture_count, 'picture'));
+      return link;
+    }));
     var status = byId('classifiers-choice-status');
-    status.textContent = listError || (choices.childElementCount ? '' : 'No image datasets are ready for training.');
+    status.textContent = loading ? 'Reading image datasets…' :
+      listError || (choices.childElementCount ? '' : 'No image datasets are ready for training.');
     status.hidden = !status.textContent;
   }
 
-  function renderList() {
-    var datasets = listReply ? listReply.datasets : [];
-    renderDatasetChoices(listError ? [] : datasets);
+  function renderList(loading) {
+    var datasets = !loading && !listError && listReply ? listReply.datasets : [];
+    renderDatasetChoices(datasets, loading);
     var body = byId('classifiers-dataset-list');
     body.textContent = '';
     datasets.forEach(function (dataset) {
       body.appendChild(renderDatasetRow(dataset, listReply.now_ms));
     });
     byId('classifiers-dataset-table-box').hidden = !datasets.length;
-    byId('classifiers-datasets-empty').hidden = !listReply || datasets.length > 0;
+    var empty = byId('classifiers-datasets-empty');
+    empty.hidden = !loading && (Boolean(listError) || datasets.length > 0);
+    empty.textContent = loading ? 'Reading image datasets…' : 'No image datasets yet.';
     var stateCounts = { ready: 0, receiving: 0, broken: 0 };
     datasets.forEach(function (dataset) {
       stateCounts[dataset.state] = (stateCounts[dataset.state] || 0) + 1;
@@ -899,7 +911,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       countParts.push(stateCounts.ready + ' ready');
     }
     if (stateCounts.receiving) {
-      countParts.push(stateCounts.receiving + ' not finished');
+      countParts.push(stateCounts.receiving + ' receiving pictures');
     }
     if (stateCounts.broken) {
       countParts.push(stateCounts.broken + ' broken');
@@ -913,13 +925,13 @@ window.webui.createImageDatasetForm = function (dialog) {
       listError = '';
       showListError('');
     }, function (error) {
-      listError = 'The list of datasets could not be read: ' + failureText(error);
+      listError = 'WebUI could not read the image datasets. ' + failureText(error);
       showListError(listError);
       // Step 1 waits for the limits: asked again while the screen shows.
-      if (!listRetryTimer && !listReply) {
+      if (!listRetryTimer && (!dialog || !listReply)) {
         listRetryTimer = window.setTimeout(function () {
           listRetryTimer = 0;
-          if (dialog ? dialog.isOpen() : !screen.hidden) {
+          if (listError && (dialog ? dialog.isOpen() : !screen.hidden)) {
             refreshList();
           }
         }, LIST_RETRY_MS);
@@ -1077,6 +1089,8 @@ window.webui.createImageDatasetForm = function (dialog) {
       byId('classifiers-heading').focus({ preventScroll: true });
     }
     if (!training && view !== 'network') {
+      showListError('');
+      renderList(true);
       refreshList();
     }
   }
@@ -1189,11 +1203,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     });
     byId('classifiers-again').addEventListener('click', function () {
       clearFolder();
-      if (source() === 'huggingface') {
-        dialogHub.startAgain();
-      } else {
-        chooseButton.focus();
-      }
+      chooseButton.focus();
     });
     ['classifiers-source-folder', 'classifiers-source-hub'].forEach(function (radioId) {
       byId(radioId).addEventListener('change', function () {
@@ -1202,7 +1212,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     });
     renderSaveReason();
     // Best effort: a reload or a closed tab deletes the unfinished dataset; a finish under way
-    // ends by itself. Whatever is left shows as "Not finished" in the list.
+    // ends by itself.
     window.addEventListener('pagehide', function () {
       if (send && send.datasetId && !send.isFinishing) {
         window.fetch(datasetPath(send.datasetId), {
@@ -1246,6 +1256,9 @@ window.webui.createImageDatasetForm = function (dialog) {
     showListAlert: showListAlert,
     failureText: failureText,
     datasetPath: datasetPath,
+    datasetStateText: datasetStateText,
+    setDatasetDeleteReason: setDatasetDeleteReason,
+    confirmDeleteDataset: confirmDeleteDataset,
     startHash: startHash,
     trainHash: trainHash,
     networkHash: networkHash,
@@ -1273,8 +1286,8 @@ window.webui.createImageDatasetForm = function (dialog) {
         return dataset.id + ':' + dataset.category_count + ':' + dataset.finished_ms;
       }).join(',');
     },
-    isListsShown: function () {
-      return !screen.hidden && shownView() === 'lists';
+    isDatasetListShown: function () {
+      return screen && !screen.hidden && (shownView() === 'lists' || shownView() === 'new');
     }
   };
 

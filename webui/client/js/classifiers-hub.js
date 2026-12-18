@@ -317,6 +317,7 @@ window.webui.createClassifierHub = function (form, dialog) {
     showNote('');
     render();
     webui.api.post('/api/hub-datasets/download', body, { timeoutMs: 0 }).then(function (reply) {
+      dialog.watchDownload(reply.job.id);
       webui.jobs.refresh().catch(function () {});
       if (isOpen && serial === dialogSerial) {
         if (!parts().isFolderBusy()) {
@@ -386,8 +387,7 @@ window.webui.createClassifierHub = function (form, dialog) {
       if (tracked !== current) {
         return;
       }
-      parts().showSaved(reply.dataset, result.pictures_skipped > 0 ? [skippedText(result.pictures_skipped)] : [], [],
-        'Download another dataset');
+      parts().showSaved(reply.dataset, result.pictures_skipped > 0 ? [skippedText(result.pictures_skipped)] : [], []);
     }, function (error) {
       if (tracked === current) {
         backToForm(error.status === 404 ? 'The dataset of this download is no longer kept: it was deleted.'
@@ -546,12 +546,6 @@ window.webui.createClassifierHub = function (form, dialog) {
         }
         release();
       }
-    },
-    startAgain: function () {
-      release();
-      showNote('');
-      showError('');
-      byId('classifiers-hub-address').focus();
     }
   };
 };

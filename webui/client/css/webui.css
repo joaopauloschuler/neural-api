@@ -2232,7 +2232,8 @@ h3[tabindex="-1"]:focus {
   outline-offset: -2px;
 }
 
-.checkpoint-row-open[aria-current] {
+.checkpoint-row-open[aria-current],
+.checkpoint-row:focus > .dataset-row {
   background: var(--bs-primary-bg-subtle);
 }
 
@@ -2314,6 +2315,10 @@ h3[tabindex="-1"]:focus {
 .dataset-row {
   padding-right: 1rem;
   overflow-wrap: anywhere;
+}
+
+.dataset-row .checkpoint-row-description {
+  display: block;
 }
 
 .dataset-row .checkpoint-row-states {
