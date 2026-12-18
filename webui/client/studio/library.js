@@ -214,7 +214,8 @@ export function initLibrary(ctx) {
     } catch (err) {
       if (root.hidden) return;
       const problem = err.problems?.[0];
-      status(problem ? `${problem.where} ${problem.message}` : err.message, true);
+      if (err.code === "project_changed") status("The project changed. Review it in the Library and choose again.", true);
+      else status(problem ? `${problem.where} ${problem.message}` : err.message, true);
       await refresh();
     } finally {
       opening = false;
@@ -266,13 +267,13 @@ export function initLibrary(ctx) {
         }
         return;
       case "edit": {
-        const load = () => api.openSession(project.id, take?.version);
-        if (!take || !project.draft) return open(load);
-        return editTake(project, take, () => ctx.openProject(async () => {
-          const doc = await load();
-          rememberDraft(project);
+        if (!take) return open(() => api.openSession(project.id));
+        const edit = () => open(async () => {
+          const doc = await api.openSession(project.id, take.version, project.revision);
+          if (project.draft) rememberDraft(project);
           return doc;
-        }), duplicate);
+        });
+        return project.draft ? editTake(project, take, edit, duplicate) : edit();
       }
       case "details": return editDetails(project, take, page.collections, update, duplicate, trash);
       case "favorite":

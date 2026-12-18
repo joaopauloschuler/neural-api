@@ -218,7 +218,7 @@ type
       DryRun: boolean; const Origin: string = 'edit'): TJSONObject;
     function Undo(const Id: string): TJSONObject;
     function Redo(const Id: string): TJSONObject;
-    function SetCurrent(const Id: string; Version: integer): TJSONObject;
+    function SetCurrent(RequestObject: TJSONObject; Version: integer): TJSONObject;
     function UpdateVersion(const Id: string; Version: integer; HasLabel: boolean;
       const NewLabel: string; HasStar, Starred: boolean): TJSONObject;
     function CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
@@ -1924,14 +1924,14 @@ begin
   Data.Add('current', Version);
 end;
 
-function TWebUISynthSessionStore.SetCurrent(const Id: string;
+function TWebUISynthSessionStore.SetCurrent(RequestObject: TJSONObject;
   Version: integer): TJSONObject;
 var
   Data: TJSONObject;
 begin
   FLock.Enter;
   try
-    Data := ReadSession(Id);
+    Data := ReadProject(RequestObject);
     try
       if Version <> VersionNumberOf(Data.Find('current')) then
       begin
@@ -7426,7 +7426,7 @@ begin
         if FindRequestValue(RequestObject, 'version') = nil then
           raise Refused(400, 'version_missing', 'The request has no "version".' +
             ' Send the number of the version to make current.');
-        Answer := FSessions.SetCurrent(RequiredTextOf(RequestObject, 'session'),
+        Answer := FSessions.SetCurrent(RequestObject,
           WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0));
       end
       else if PathRest = 'version' then

@@ -143,7 +143,7 @@ export const api = {
   purge: (body) => postStorage("library/purge", body),
   saveTake: (body) => postStorage("library/save", body),
   loadText: (text) => call("POST", "load", { text }, text, true),
-  openSession: (id, version) => call("POST", version ? "current" : "open", { session: id, version }, undefined, true),
+  openSession: (id, version, revision) => call("POST", version ? "current" : "open", { session: id, version, revision }, undefined, true),
   score: (version, project = session) => call("GET", `score?${query({ session: project, version })}`),
   load: (preset) => call("POST", "load", { preset }, undefined, true),
   validate: (text) => call("POST", "validate", { text }, text),

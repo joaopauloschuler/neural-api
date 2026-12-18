@@ -184,12 +184,14 @@ listening WAV of all tracks and sections. Later edits leave that take intact.
 current score has no active take, so a project can appear in both.
 
 Play a draft or take from the Library. **Edit take** makes its score
-current. If you edited the project in another tab, refresh the Library
-first so it can show the latest draft. If you have a draft, choose
-**Duplicate score** to copy just the score into a new project or
-**Use this score** to switch within the project.
+current. If you have a draft, choose **Duplicate score** to copy just the
+score into a new project or **Use this score** to switch within the project.
 This browser marks **Previous draft** in History while that version remains
 available.
+
+If another tab changes the project before the switch, the server leaves
+the current score in place. The Library refreshes so you can review the
+project before choosing **Edit take** again.
 
 Use the project star for **Favorites** and **•••** to rename, duplicate a
 score, manage project collections or move an item to **Trash**. See

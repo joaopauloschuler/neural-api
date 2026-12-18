@@ -3312,7 +3312,7 @@ does not read. The outline of all 17 templates equals the original's
 | `POST edit` `{"session", "version"?, "ops", "label"?, "dry_run"?}` | Below |
 | `POST undo` `{"session"}` | Back to the current version's parent, which then is current (the version left goes on `redo`); at the first version nothing changes |
 | `POST redo` `{"session"}` | Forward to the last version of `redo` when it is a child of the current one; else nothing changes |
-| `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
+| `POST current` `{"session", "version", "revision"?}` | The server checks an optional project `revision` before switching versions. On mismatch it returns 409 `project_changed` and leaves the current version and `redo` unchanged. Switching clears `redo` unless the target is the next redo step, in which case the server removes just that step. |
 | `POST version` `{"session", "version", "label"?, "starred"?}` | Renames (runs of white space become one space; 1 to 120 characters) and / or stars a version: `{"session"}` |
 | `POST history/cleanup` `{"session", "dry_run": true, "versions"?}` or `{"session", "plan", "versions"?}` | Preview or confirm removal of history, as described below |
 | `POST render` `{"session", "version"?, "section"?, "mute"?, "narration"?, "variation"?}` | Below |
@@ -3392,8 +3392,9 @@ uses the current version by default and copies only its score through `load`.
 Update accepts a boolean `favorite` and replaces the project's `collections`
 with up to 32 names (`[]` clears them). Titles and collection names contain
 1–120 characters after whitespace normalization. Renaming a take changes
-only its title. Use `GET score` or `POST current` with its `version` to read or
-edit the score. Further edits create new versions.
+only its title. To read a take's score, use `GET score` with its `version`.
+To edit it, send the take's `version` and the project's last seen `revision`
+to `POST current`. Further edits create new versions.
 
 **Trash.** The server keeps a project or take in Trash until the user restores
 it or confirms permanent deletion. Moving it updates the project's revision

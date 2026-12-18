@@ -6324,7 +6324,7 @@ function RunWebUISelfTest(): integer;
     var
       State: TJSONObject;
       Request, SaveRequest, Audio, MasterURL, Plan, PreviewFile, RenderKey: string;
-      RenderId: integer;
+      RenderId, SavedRevision: integer;
       IsGood: boolean;
 
       procedure RetrySave;
@@ -6448,7 +6448,12 @@ function RunWebUISelfTest(): integer;
       Check(IsGood and (State.Objects['project'].Arrays['takes'].Count = 2) and
         (Server.Call('GET', MasterURL, '') = Audio),
         'studio: the Library keeps a draft score and reuses its exact listening WAV after clearing previews');
+      SavedRevision := State.Objects['project'].Get('revision', -1);
       TypeTempo(144);
+      Check((Server.Refusal(csStudio + 'current', Request + ', "version": 2, "revision": ' +
+        IntToStr(SavedRevision) + '}') = '409 project_changed') and
+        (CurrentOf(Post('open', Request + '}')) = 3),
+        'studio: Edit take with a stale Library revision leaves the newer draft current');
       State := Post('history/cleanup', Request + ', "dry_run": true, "version": 2}');
       IsGood := (State.Arrays['protected'].Objects[0].Get('reason', '') = 'kept') and
         (Server.Refusal(csStudio + 'library/update', Request + ', "revision": 1, "title": "old"}') =
