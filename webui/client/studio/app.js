@@ -11,7 +11,7 @@ import { Player } from "./player.js";
 import { initSave, showSave } from "./save.js";
 import { initStrip, showFacts, tickChords } from "./strip.js";
 import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
-import { initTracks, mutedTracks, showMuted, showTracks, tickMeters } from "./tracks.js";
+import { initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
 import { initVersions, playingVersion, showAB, showVersions, versionName } from "./versions.js";
 
@@ -109,16 +109,22 @@ function show(doc, before = null) {
   refreshAudio({ delay: 400 });
 }
 
-function selectTrack(name) {
+function selectTrack(name, section = null, openEditor = false) {
   state.selected = name;
-  for (const row of $("tracks").querySelectorAll(".track")) row.setAttribute("aria-selected", String(row.dataset.name === name));
-  showInspector();
+  selectSection(section);
+  showPane("inspector");
+  if (openEditor && $("back-tracks").offsetWidth) {
+    $("pane-inspector").focus({ preventScroll: true });
+    scrollBelowTransport($("back-tracks").parentElement);
+  }
 }
 
 function selectSection(name) {
   state.selectedSection = name;
   showSectionBar();
   tickChords(chordSection(), state.time);
+  showTrackSelection();
+  showInspector();
 }
 
 // ----- edits ------------------------------------------------------------------------------
@@ -520,6 +526,8 @@ function wireTransport() {
 // A new piece: what was being listened to (loop, mutes, A/B) starts afresh.
 function resetListening() {
   Object.assign(state, { render: null, loop: null, selected: null, selectedSection: null, time: 0, seekAfter: null });
+  showPane("inspector");
+  $("arrangement").scrollTo(0, 0);
   $("save-note").textContent = "";
   $("strip-problem").hidden = true;
   setHelp(false);
@@ -539,32 +547,51 @@ const ctx = {
   serial, draftVersion, delayEdit, flushEdits,
 };
 
-// ----- narrow windows: the inspector, score file and notes as tabs below the tracks ----------
+// ----- inspector, score file and notes ------------------------------------------------------
+
+function scrollBelowTransport(element) {
+  const main = $("app-main");
+  main.scrollTop += element.getBoundingClientRect().top - main.getBoundingClientRect().top - document.querySelector(".studio .transport").offsetHeight;
+}
 
 function showPane(name) {
   $("work").dataset.pane = name;
-  for (const b of document.querySelectorAll(".pane-tab")) b.setAttribute("aria-selected", String(b.dataset.pane === name));
-  storage("webui.synth.studio.pane", name);
+  for (const b of document.querySelectorAll(".pane-tab")) {
+    b.setAttribute("aria-selected", String(b.dataset.pane === name));
+    b.tabIndex = b.dataset.pane === name ? 0 : -1;
+  }
 }
 
 function wirePanes() {
+  $("back-tracks").addEventListener("click", () => {
+    const active = $("tracks").querySelector('.track[aria-current="true"]');
+    const target = active?.querySelector('.track-section[aria-pressed="true"]') || active?.querySelector(".name") || $("add-track");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", inline: "nearest" });
+    scrollBelowTransport($("arrangement"));
+  });
+  $("yaml-toggle").addEventListener("click", () => {
+    const split = $("work").classList.toggle("split");
+    $("yaml-toggle").setAttribute("aria-pressed", String(split));
+    if (!split) showPane("inspector");
+  });
   $("pane-tabs").addEventListener("click", (e) => {
     const name = e.target.closest(".pane-tab")?.dataset.pane;
     if (name === "inspector") showPane(name);
     else if (name) showTab(name); // the score file / notes tabs, which show their pane
   });
-  $("pane-tabs").addEventListener("keydown", (e) => {
-    const tabs = [...document.querySelectorAll(".pane-tab")];
-    const at = tabs.indexOf(document.activeElement);
+  $("work").addEventListener("keydown", (e) => {
+    const list = e.target.closest('[role="tablist"]');
+    if (!list) return;
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    const at = tabs.indexOf(e.target);
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (at < 0 || !step) return;
+    if (at < 0 || (!step && e.key !== "Home" && e.key !== "End")) return;
     e.preventDefault();
-    const next = tabs[(at + step + tabs.length) % tabs.length];
+    const next = e.key === "Home" ? tabs[0] : e.key === "End" ? tabs.at(-1) : tabs[(at + step + tabs.length) % tabs.length];
     next.focus();
     next.click();
   });
-  const saved = storage("webui.synth.studio.pane");
-  showPane(saved === "yaml" || saved === "notes" ? saved : "inspector");
   ctx.showPane = showPane;
 }
 
@@ -695,10 +722,6 @@ function wire() {
   wireKeys();
   wireHint();
   wireConnection();
-  $("yaml-toggle").addEventListener("click", () => {
-    const hidden = $("work").classList.toggle("no-yaml");
-    $("yaml-toggle").setAttribute("aria-pressed", String(!hidden));
-  });
   $("back-library").addEventListener("click", async () => {
     try {
       await finishDraft();
@@ -786,8 +809,8 @@ async function route() {
     const doc = ready?.session.id === id ? ready : await api.openSession(id);
     if (request !== navigation) return;
     api.useSession(id);
-    resetListening();
     studio.hidden = false;
+    resetListening();
     show(doc);
     showMuted();
     restoreVariations();

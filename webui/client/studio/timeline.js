@@ -77,7 +77,7 @@ function moveDrag(e) {
   const bars = Math.max(1, Math.min(MAX_BARS, Math.round(drag.startBars + (e.clientX - drag.startX) / drag.pxPerBar)));
   if (bars === drag.bars) return;
   drag.bars = bars;
-  drag.el.style.flexGrow = String(bars);
+  sizeSections(ctx.outline().sections, drag);
   drag.el.querySelector(".bars").textContent = `${bars} bars`;
   drag.el.dataset.drag = `${bars} bars`;
 }
@@ -90,14 +90,28 @@ function endDrag(e) {
   setTimeout(() => { drag = null; }, 0); // the click that ends a drag is not a seek
   if (!done) return;
   delete done.el.dataset.drag;
-  if (done.bars !== done.startBars) setBars(done.index, done.bars);
+  if (done.bars !== done.startBars) {
+    sizeSections(ctx.outline().sections);
+    setBars(done.index, done.bars);
+  }
 }
 
 // ----- drawing -------------------------------------------------------------------------------
 
+// The timeline, listening notes and track cells share one scale even while dragging an edge.
+function sizeSections(sections, preview = null) {
+  const grid = document.getElementById("arrangement-grid");
+  const bars = sections.map((section, index) => index === preview?.index ? preview.bars : section.bars);
+  grid.style.setProperty("--section-columns", bars.map((count) => `minmax(0, ${count}fr)`).join(" "));
+  if (preview) return;
+  const total = bars.reduce((sum, count) => sum + count, 0);
+  grid.style.setProperty("--song-width", `${76 * total / Math.min(...bars)}px`);
+}
+
 export function showTimeline() {
   const outline = ctx.outline();
   const timeline = document.getElementById("timeline");
+  const edge = document.activeElement?.closest("#timeline .edge")?.closest(".section").dataset.name;
   for (const el of timeline.querySelectorAll(".section, .empty")) el.remove();
   const loop = document.getElementById("loop");
   loop.replaceChildren(new Option("whole", ""));
@@ -107,13 +121,13 @@ export function showTimeline() {
     return;
   }
   const names = outline.sections.map((s) => s.name);
+  sizeSections(outline.sections);
   if (ctx.state.loop && !names.includes(ctx.state.loop)) ctx.state.loop = null;
   if (ctx.state.selectedSection && !names.includes(ctx.state.selectedSection)) ctx.state.selectedSection = null;
   outline.sections.forEach((s, i) => {
     const el = document.createElement("div");
     el.className = i === outline.sections.length - 1 ? "section last" : "section";
     el.dataset.name = s.name;
-    el.style.flexGrow = String(s.bars);
     el.style.setProperty("--sec", ctx.colour(i));
     const own = s.own_progression && s.progression ? html`<span class="own" title="This section's own chords">${s.progression.chords.map((c) => c.numeral).join(" ")}</span>` : "";
     el.replaceChildren(html`
@@ -122,6 +136,7 @@ export function showTimeline() {
       <span class="edge" tabindex="0" role="slider" aria-label="Length of ${s.name} in bars: drag, or arrow keys"
         aria-valuemin="1" aria-valuemax="${MAX_BARS}" aria-valuenow="${s.bars}" title="Drag to change the length of ${s.name} (bars)"></span>`);
     timeline.insertBefore(el, document.getElementById("energy"));
+    if (edge === s.name) el.querySelector(".edge").focus({ preventScroll: true });
     loop.append(new Option(s.name, s.name));
   });
   showEnergy();
@@ -199,7 +214,7 @@ export function showSectionBar() {
   const written = outline.sections_written;
   const noList = written ? null : "This score gives its length as bars, not a list of sections";
   if (index < 0) {
-    bar.replaceChildren(html`<span class="hint">Click a name to edit a section · click the timeline to seek · drag a right edge to resize · use Loop or L to repeat</span>
+    bar.replaceChildren(html`<span class="hint">Choose a cell to edit. Click the timeline to seek or drag a section edge to resize.</span>
       <span class="spacer"></span><button class="btn small" data-act="add" disabled="${!written}" title="${noList}">+ section</button>`);
     return;
   }

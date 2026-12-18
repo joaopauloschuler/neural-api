@@ -42,6 +42,45 @@ function volumeShare(volume) {
 const dB = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(Number.isInteger(v) ? 0 : 1)} dB`;
 const panText = (p) => (Math.abs(p) < 1e-9 ? "centre" : `${Math.round(Math.abs(p) * 100)} % ${p < 0 ? "left" : "right"}`);
 
+// A section's pattern, in bar order. Holds extend a hit. Chord parts have no step levels.
+function patternPreview(levels) {
+  if (!levels?.length) return html`<span class="held-chords">Chords</span>`;
+  const hits = [];
+  levels.forEach((bar, index) => {
+    const width = 100 / bar.length;
+    bar.forEach((gain, step) => {
+      if (!gain) return;
+      const left = index * 100 + step * width;
+      const height = gain < 0 ? 2 : Math.min(12, Math.round(8 * gain));
+      hits.push(`M${left.toFixed(2)},12v-${height}h${(width * (gain < 0 ? 1 : .72)).toFixed(2)}v${height}Z`);
+    });
+  });
+  return html`<svg viewBox="0 0 ${100 * levels.length} 12" preserveAspectRatio="none" aria-hidden="true"><path d="${hits.join("")}"/></svg>`;
+}
+
+function sectionCell(track, section) {
+  const name = section.name;
+  const plays = track.sections.includes(name);
+  const changes = Object.keys(track.spec?.sections?.[name] || {});
+  const label = `${track.name} · ${name} only · ${plays ? "Plays" : "Rests"}${changes.length ? " · Own settings: " + changes.join(", ") : ""}`;
+  return html`<button type="button" class="track-section${plays ? "" : " rests"}" data-section="${name}"
+    aria-controls="inspector-panel" aria-label="${label}" title="Edit ${label}">
+    <span>${plays ? "Plays" : "Rests"}${changes.length ? html`<b aria-hidden="true">◆</b>` : ""}</span>
+    ${plays ? patternPreview(track.levels?.[name]) : ""}
+  </button>`;
+}
+
+export function showTrackSelection() {
+  const { selected, selectedSection } = ctx.state;
+  for (const row of document.querySelectorAll("#tracks .track")) {
+    const active = row.dataset.name === selected;
+    row.setAttribute("aria-current", String(active));
+    for (const cell of row.querySelectorAll(".track-section")) {
+      cell.setAttribute("aria-pressed", String(active && cell.dataset.section === selectedSection));
+    }
+  }
+}
+
 export function showTracks() {
   const outline = ctx.outline();
   const list = document.getElementById("tracks");
@@ -59,31 +98,38 @@ export function showTracks() {
     row.setAttribute("role", "listitem");
     row.tabIndex = 0;
     row.dataset.name = t.name;
-    row.setAttribute("aria-selected", String(t.name === ctx.state.selected));
     row.style.setProperty("--tc", ctx.colour(i));
     const curve = typeof t.volume !== "number";
     const volume = curve ? 0 : t.volume;
     const pan = typeof t.pan === "number" ? t.pan : 0;
     const chords = t.plays === "chords";
     row.replaceChildren(html`
-      <span class="meter" aria-hidden="true"><i></i></span>
-      <span class="name">${t.name}<small>${t.instrument}</small></span>
-      <span class="ms">
-        <button class="mute" aria-pressed="${ctx.state.mute.has(t.name)}" aria-label="Mute ${t.name}" title="Mute: leave ${t.name} out of what plays (the score keeps it)">M</button>
-        <button class="solo" aria-pressed="${ctx.state.solo.has(t.name)}" aria-label="Solo ${t.name}" title="Solo: play only the soloed tracks (the score keeps them all)">S</button>
-      </span>
-      <span class="vol${curve ? " curve" : ""}" role="slider" tabindex="${curve ? -1 : 0}" aria-label="Volume of ${t.name}"
-        aria-valuemin="${VOLUME_LOW}" aria-valuemax="${VOLUME_HIGH}" aria-valuenow="${volume}" aria-valuetext="${curve ? "a volume curve" : dB(volume)}"
-        aria-disabled="${curve ? "true" : null}" title="${curve ? "The volume changes over time (a curve): edit it in the score file" : `Volume ${dB(volume)}: drag, or arrow keys`}"><i></i><b>${curve ? "curve" : dB(volume)}</b></span>
-      <span class="pan" role="slider" tabindex="0" aria-label="Pan of ${t.name}" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="${pan}"
-        aria-valuetext="${panText(pan)}" title="Pan ${panText(pan)}: drag up or down, arrow keys; double-click for the centre"><i></i></span>
-      <span class="pattern${chords ? " chords" : ""}" role="${chords ? null : "button"}" tabindex="${chords ? null : 0}" title="${chords ? "Holds the chords (play: chords)" : `${t.steps} — click to edit the steps`}">${chords ? "holds the chords" : t.steps}</span>
-      <button class="del" aria-label="Delete track ${t.name}" disabled="${outline.tracks.length < 2}" title="${outline.tracks.length < 2 ? "The only track cannot be deleted" : "Delete the track (Undo restores it)"}">×</button>
-      <span class="problem" role="alert" hidden></span>`);
+      <div class="track-controls">
+        <span class="meter" aria-hidden="true"><i></i></span>
+        <button type="button" class="name" aria-controls="inspector-panel" aria-label="Edit ${t.name} · Whole track" title="${t.name} · ${t.instrument} · Edit whole track">
+          ${t.name}<small>${t.instrument}</small><span class="edit">Edit</span>
+        </button>
+        <span class="ms">
+          <button class="mute" aria-pressed="${ctx.state.mute.has(t.name)}" aria-label="Mute ${t.name}" title="Mute: leave ${t.name} out of what plays (the score keeps it)">M</button>
+          <button class="solo" aria-pressed="${ctx.state.solo.has(t.name)}" aria-label="Solo ${t.name}" title="Solo: play only the soloed tracks (the score keeps them all)">S</button>
+        </span>
+        <button class="del" aria-label="Delete track ${t.name}" disabled="${outline.tracks.length < 2}" title="${outline.tracks.length < 2 ? "The only track cannot be deleted" : "Delete the track (Undo restores it)"}">×</button>
+        <div class="mix">
+          <span class="vol${curve ? " curve" : ""}" role="slider" tabindex="${curve ? -1 : 0}" aria-label="Volume of ${t.name}"
+            aria-valuemin="${VOLUME_LOW}" aria-valuemax="${VOLUME_HIGH}" aria-valuenow="${volume}" aria-valuetext="${curve ? "a volume curve" : dB(volume)}"
+            aria-disabled="${curve ? "true" : null}" title="${curve ? "The volume changes over time (a curve): edit it in the score file" : `Volume ${dB(volume)}: drag, or arrow keys`}"><i></i><b>${curve ? "curve" : dB(volume)}</b></span>
+          <span class="pan" role="slider" tabindex="0" aria-label="Pan of ${t.name}" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="${pan}"
+            aria-valuetext="${panText(pan)}" title="Pan ${panText(pan)}: drag up or down, arrow keys; double-click for the centre"><i></i></span>
+          <span class="pattern${chords ? " chords" : ""}" role="${chords ? null : "button"}" tabindex="${chords ? null : 0}" title="${chords ? "Holds the chords (play: chords)" : `${t.steps} — click to edit the steps`}">${chords ? "holds the chords" : t.steps}</span>
+        </div>
+        <span class="problem" role="alert" hidden></span>
+      </div>
+      <div class="section-cells">${outline.sections.map((section) => sectionCell(t, section))}</div>`);
     row.querySelector(".vol i").style.width = `${(volumeShare(volume) * 100).toFixed(1)}%`;
     row.querySelector(".pan i").style.transform = `rotate(${Math.round(pan * 135)}deg)`;
     list.appendChild(row);
   });
+  showTrackSelection();
   showMuted();
 }
 
@@ -116,7 +162,9 @@ function onClick(e) {
     ctx.commit([{ op: "delete_track", name }]);
     return;
   }
-  ctx.selectTrack(name);
+  if (e.target.closest(".vol, .pan")) return;
+  const cell = e.target.closest(".track-section");
+  ctx.selectTrack(name, cell?.dataset.section, Boolean(cell || e.target.closest(".name")));
   const pattern = e.target.closest(".pattern");
   if (pattern && !pattern.classList.contains("chords")) editPattern(row);
 }
@@ -144,6 +192,18 @@ function onKey(e) {
     e.preventDefault();
     ctx.selectTrack(name);
     if (!e.target.closest(".pattern").classList.contains("chords")) editPattern(row);
+    return;
+  }
+  const cell = e.target.closest(".track-section");
+  if (cell && e.key.startsWith("Arrow")) {
+    const index = [...cell.parentElement.children].indexOf(cell);
+    const next = {
+      ArrowLeft: cell.previousElementSibling, ArrowRight: cell.nextElementSibling,
+      ArrowUp: row.previousElementSibling?.querySelectorAll(".track-section")[index],
+      ArrowDown: row.nextElementSibling?.querySelectorAll(".track-section")[index],
+    }[e.key];
+    next?.focus();
+    e.preventDefault();
     return;
   }
   if (e.target !== row) return;

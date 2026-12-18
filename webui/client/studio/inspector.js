@@ -11,7 +11,9 @@ import { html } from "./dom.js";
 
 let ctx = null;
 const ui = {
-  scope: null,        // the section edited, or null: the whole track
+  get scope() { return ctx.state.selectedSection; },
+  track: null,        // the track currently shown in this project
+  tab: null,
   effect: null,       // the effect chip opened
   brush: "x",         // what a click on a step writes
   steps: null,        // {key, text}: the steps being edited (before they are a version)
@@ -54,7 +56,10 @@ export function initInspector(context) {
 
 const current = () => ctx.outline()?.tracks.find((t) => t.name === ctx.state.selected) || null;
 const specOf = (t) => (isMap(t?.spec) ? t.spec : {});
-const patchOf = (t) => ctx.state.patches?.instruments.find((p) => p.name === t.instrument) || null;
+function patchOf(t) {
+  const instrument = ui.scope ? t.instruments?.[ui.scope] ?? t.instrument : t.instrument;
+  return ctx.state.patches?.instruments.find((p) => p.name === instrument) || null;
+}
 const effectOf = (name) => ctx.state.patches?.effects.find((e) => e.name === name) || null;
 
 function overrideOf(t, section) {
@@ -172,26 +177,52 @@ function register(id, entry) {
 export function showInspector() {
   const box = $("inspector");
   const t = current();
-  $("inspector-track").textContent = t ? `· ${t.name} (${t.instrument})` : "";
+  const heading = t ? `${t.name} · ${ui.scope ? ui.scope + " only" : "Whole track"}` : "";
+  const changed = $("inspector-track").textContent !== heading;
+  if (changed) $("inspector-track").textContent = heading;
   sliders.clear();
   if (!t) {
     box.replaceChildren(html`<p class="empty-text">Select a track to see its instrument and settings.</p>`);
     return;
   }
   const o = ctx.outline();
-  if (ui.scope && !o.sections.some((s) => s.name === ui.scope)) ui.scope = null;
+  const track = `${ctx.state.session.id}:${t.name}`;
+  if (track !== ui.track) {
+    ui.track = track;
+    ui.tab = defaultTab(t);
+    ui.effect = ui.change = ui.steps = null;
+    ui.brush = "x";
+  }
   if (ui.steps && ui.steps.key !== stepsKey(t)) ui.steps = null;
-  const focused = document.activeElement?.id;
+  const focused = box.contains(document.activeElement) && document.activeElement.id;
+  const scroll = !changed && $("insp-grid")?.scrollLeft;
+  if (changed) $("inspector-panel").scrollTop = 0;
   box.style.setProperty("--tc", ctx.colour(o.tracks.indexOf(t)));
   const rests = ui.scope && !t.sections.includes(ui.scope);
-  box.replaceChildren(...[
-    headHtml(t),
-    scopeHtml(t, o),
-    rests ? restHtml(t) : [soundHtml(t), notesHtml(t), stepsHtml(t), effectsHtml(t)],
-    sectionsHtml(t, o),
-  ].flat());
+  box.replaceChildren(scopeHtml(t, o), rests ? html`${restHtml(t)}${sectionsHtml(t, o)}` : inspectorTabs(t, o));
   dress(box, o);
-  if (focused && $(focused) && box.contains($(focused))) $(focused).focus();
+  if (scroll && $("insp-grid")) $("insp-grid").scrollLeft = scroll;
+  const cell = focused && $(focused)?.matches("#insp-grid .cell") ? $(focused) : box.querySelector("#insp-grid .cell");
+  rove(cell);
+  if (focused && $(focused) && box.contains($(focused))) $(focused).focus({ preventScroll: true });
+}
+
+function defaultTab(t) {
+  return t.plays === "chords" ? "sound" : "steps";
+}
+
+function inspectorTabs(t, o) {
+  const tabs = [
+    ["steps", "Steps", [stepsHtml(t), notesHtml(t)]],
+    ["sound", "Sound", [ui.scope ? "" : headHtml(t), soundHtml(t)]],
+    ["effects", "Effects", effectsHtml(t)],
+    ["sections", "Sections", sectionsHtml(t, o)],
+  ];
+  return html`<div class="inspector-tabs" role="tablist" aria-label="Track controls">
+    ${tabs.map(([id, title]) => html`<button type="button" class="pane-tab" role="tab" id="insp-tab-${id}" data-tab="${id}"
+      aria-controls="insp-panel-${id}" aria-selected="${ui.tab === id}" tabindex="${ui.tab === id ? 0 : -1}">${title}</button>`)}
+    </div>
+    ${tabs.map(([id, , content]) => html`<div role="tabpanel" id="insp-panel-${id}" aria-labelledby="insp-tab-${id}" hidden="${ui.tab !== id}">${content}</div>`)}`;
 }
 
 function headHtml(t) {
@@ -223,15 +254,15 @@ function changeHtml(t) {
 }
 
 function scopeHtml(t, o) {
-  const tabs = [html`<button type="button" role="tab" class="scope-tab" data-scope="" aria-selected="${!ui.scope}">Whole track</button>`];
+  const tabs = [html`<button type="button" role="tab" class="scope-tab" data-scope="" aria-selected="${!ui.scope}" tabindex="${ui.scope ? -1 : 0}">Whole track</button>`];
   o.sections.forEach((s, i) => {
     const rests = !t.sections.includes(s.name);
     const changed = overrideOf(t, s.name) ? " changed" : "";
-    tabs.push(html`<button type="button" role="tab" class="scope-tab sec${rests ? " rests" : ""}${changed}" data-scope="${s.name}" data-index="${i}" aria-selected="${ui.scope === s.name}"
+    tabs.push(html`<button type="button" role="tab" class="scope-tab sec${rests ? " rests" : ""}${changed}" data-scope="${s.name}" data-index="${i}" aria-selected="${ui.scope === s.name}" tabindex="${ui.scope === s.name ? 0 : -1}"
       title="${rests ? `${t.name} rests in ${s.name}` : `Change ${t.name} in ${s.name} only`}${changed ? " (has changes here)" : ""}">${s.name}</button>`);
   });
-  const banner = ui.scope
-    ? html`<p class="scope-banner" data-index="${o.sections.findIndex((s) => s.name === ui.scope)}"><b>${ui.scope} only</b> — what you change here is written as ${ui.scope}'s change (<code>"sections": {"${ui.scope}": …}</code>); values in colour are ${ui.scope}'s own, the others the track's (↺ goes back to them).</p>`
+  const banner = ui.scope && t.sections.includes(ui.scope)
+    ? html`<p class="scope-banner" data-index="${o.sections.findIndex((s) => s.name === ui.scope)}">Highlighted settings apply to ${ui.scope} only. Use ↺ to restore the track value.</p>`
     : "";
   return html`<div class="scope" role="tablist" aria-label="Edit for">${tabs}</div>${banner}`;
 }
@@ -270,7 +301,7 @@ function soundHtml(t) {
   });
   const mix = mixRows(t);
   return group("sound", "Sound", html`${rows}<div class="divider"></div>${mix}<p class="help" id="help-sound">Hover a setting to see what it does.</p>`,
-    html` <small>${t.instrument}</small>`);
+    html` <small>${patch.name}</small>`);
 }
 
 function mixRows(t) {
@@ -755,15 +786,28 @@ function onClick(e) {
   if (!t) return;
   const el = e.target.closest("button");
   if (!el || el.disabled) return;
+  if (el.matches(".cell[data-bar]")) {
+    const cell = cellAt(t, el);
+    if (cell) return commitSteps(t, replaceCell(workingText(t), cell, cell.text === ui.brush ? "." : ui.brush), el);
+  }
+  if (el.dataset.tab) {
+    ui.tab = el.dataset.tab;
+    for (const tab of $("inspector").querySelectorAll(".inspector-tabs button")) {
+      const active = tab === el;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(tab.getAttribute("aria-controls")).hidden = !active;
+    }
+    return;
+  }
   if (el.dataset.reset && sliders.get(el.dataset.reset)?.reset) {
     const [ops, label] = sliders.get(el.dataset.reset).reset();
     return send(ops, label, el);
   }
-  if (el.dataset.scope !== undefined && el.dataset.scope !== null && (el.classList.contains("scope-tab") || el.closest(".sec-table"))) {
-    ui.scope = el.dataset.scope || null;
-    ui.steps = null;
-    showInspector();
-    if (ui.scope && ctx.state.loop !== ui.scope) ctx.status(`editing ${t.name} in ${ui.scope} only · choose ${ui.scope} in Loop to repeat it`);
+  if (el.dataset.scope !== undefined) {
+    if (el.closest(".sec-table")) ui.tab = defaultTab(t);
+    ctx.selectTrack(t.name, el.dataset.scope || null);
+    $("inspector").querySelector('.scope-tab[aria-selected="true"]')?.focus();
     return;
   }
   if (el.id === "insp-change-ok") {
@@ -908,6 +952,8 @@ function cellAt(t, el) {
 }
 
 function onPointerDown(e) {
+  // Touch scrolls the grid. A tap commits through the button's click.
+  if (e.pointerType === "touch") return;
   const el = e.target.closest(".cell[data-bar]");
   const t = current();
   if (!el || !t || e.button !== 0) return;

@@ -14,6 +14,8 @@ let editing = false;
 
 export function initStrip(context) {
   ctx = context;
+  const song = document.getElementById("song-toggle");
+  song.addEventListener("click", () => song.setAttribute("aria-expanded", String(song.getAttribute("aria-expanded") !== "true")));
   const tonic = document.getElementById("f-tonic");
   const mode = document.getElementById("f-mode");
   tonic.replaceChildren(...TONICS.map((t) => new Option(t)));
@@ -59,6 +61,7 @@ export function showFacts() {
   for (const el of [tonic, mode, document.getElementById("f-tempo"), document.getElementById("f-seed")]) el.disabled = !outline;
   document.getElementById("f-time").textContent = outline ? outline.time : "–";
   document.getElementById("f-bars").textContent = outline ? `${outline.bars} · ${ctx.clock(outline.seconds)}` : "–";
+  document.getElementById("song-summary").textContent = outline ? `${outline.key} · ${outline.tempo} BPM · ${outline.bars} bars` : "";
   showChords(ctx.chordSection(), true);
   if (!outline) return;
   const [t, m] = outline.key.split(" ");

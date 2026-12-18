@@ -294,13 +294,11 @@ export function showTab(name) {
   const notesTab = name === "notes";
   $("tab-yaml").setAttribute("aria-selected", String(!notesTab));
   $("tab-notes").setAttribute("aria-selected", String(notesTab));
+  $("tab-yaml").tabIndex = notesTab ? -1 : 0;
+  $("tab-notes").tabIndex = notesTab ? 0 : -1;
   $("yaml-panel").classList.toggle("on-notes", notesTab);
   $("notes-panel").hidden = !notesTab;
-  ctx.showPane?.(notesTab ? "notes" : "yaml"); // narrow windows: the tab below the tracks
-  if (notesTab) {
-    $("work").classList.remove("no-yaml");
-    $("yaml-toggle").setAttribute("aria-pressed", "true");
-  }
+  ctx.showPane?.(name);
   ctx.storage(TAB_KEY, name);
 }
 
