@@ -496,6 +496,16 @@ What a page can make the server write and read there:
   project, checks the master again and streams it with byte ranges.
   `GET download` serves only named exports. The server exposes no general
   file browser for sessions.
+- **Trash** changes metadata until a caller confirms `library/purge` with
+  the plan for the same selection and `confirm: true`. The server builds
+  file names from validated project, version, batch and render identifiers,
+  known document names and the export and inbox naming rules. It checks
+  each parent folder and file again before removal. It skips symbolic links,
+  devices, pipes and, on Unix, files with multiple hard links. It removes
+  only empty folders. The server refuses removal while a selected master
+  or export has an open HTTP stream. The locks coordinate server requests.
+  Keep the data folder private so other processes cannot swap paths during
+  a filesystem operation.
 - **Ask an agent**: the server writes `request.json` (the last hand-off),
   `proposals.json` (with `.part` files while writing) and reads and deletes
   `inbox/*.json` files whose names have the shape `YYYYMMDD-HHMMSS-xxxxxx.json`

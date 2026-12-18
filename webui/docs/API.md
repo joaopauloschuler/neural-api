@@ -3300,6 +3300,9 @@ does not read. The outline of all 17 templates equals the original's
 | `GET library/master?session=ID&take=N` | Play the full saved listening WAV, with byte ranges |
 | `POST library/update` `{"session", "title"?, "favorite"?, "collections"?, "revision"?}` or `{"session", "take", "title", "revision"?}` | Update a project or rename a take and return `{"project"}` |
 | `POST library/duplicate` `{"session", "version"?, "title"?, "revision"?}` | Load a copy of the score as version 1 of a new project and return its state |
+| `POST library/trash` or `POST library/restore` `{"session", "take"?, "revision"?}` | Move a project or a single take to Trash or restore it. Both return `{"project"}`. |
+| `POST library/purge` | Preview or confirm permanent deletion of one project, one take or all Trash |
+| `GET storage` | Read storage totals in bytes across projects, including Trash. See `GET previews` for render outputs. |
 | `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
 | `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
 | `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
@@ -3342,8 +3345,8 @@ sorts the whole list before returning a page. For example, a request to
  "projects":[{"id":"20261216-061502-3fa0","title":"Beat","preset":null,
   "created":"2026-12-16T06:15:02","updated":"2026-12-16T06:18:00",
   "revision":4,"current":3,"versions":3,"draft":true,"seconds":4.0,
-  "favorite":true,"collections":["Sketches"],
-  "takes":[{"id":1,"version":2,"title":"First mix","created":"2026-12-16T06:16:00",
+  "favorite":true,"collections":["Sketches"],"trashed":false,
+  "takes":[{"id":1,"version":2,"title":"First mix","created":"2026-12-16T06:16:00","trashed":false,
    "key":"0123456789abcdef0123","seconds":4.0,"samples":192000,"channels":2,
    "available":true,"url":"/api/synth/studio/library/master?session=20261216-061502-3fa0&take=1"}]}]}
 ```
@@ -3351,7 +3354,7 @@ sorts the whole list before returning a page. For example, a request to
 | Query field | Meaning |
 | --- | --- |
 | `q` | Case-insensitive substring in a project title, preset name, collection or take title |
-| `view` | `all` (default), `saved` (at least one take), or `drafts` (no take of the current version). A project with a saved take and a newer draft appears in both filters. |
+| `view` | `all` (default), `saved` (at least one active take), `drafts` (no active take of the current version), or `trash`. A project with a saved take and a newer draft appears in both `saved` and `drafts`. |
 | `favorite`, `collection` | `favorite=true` selects favorites. Omit it or use `false` for all. `collection` matches one exact name. |
 | `session` | Restrict the list to one project id |
 | `sort` | `newest` (default, latest update first) or `title` (ascending), with project id as the tie-breaker |
@@ -3387,6 +3390,70 @@ with up to 32 names (`[]` clears them). Titles and collection names contain
 1–120 characters after whitespace normalization. Renaming a take changes
 only its title. Use `GET score` or `POST current` with its `version` to read or
 edit the score. Further edits create new versions.
+
+**Trash.** The server keeps a project or take in Trash until the user restores
+it or confirms permanent deletion. Moving it updates the project's revision
+and leaves its files in place. Omit `take` to move the project with all its
+takes. Supply a positive integer `take` (1–2147483647) to move a single take
+in an active project. The response shows the updated project with its active
+takes, or all its takes if the whole project is in Trash.
+
+`GET sessions` and the normal Library views omit projects in Trash. Session
+and edit requests for those projects return 404 `session_unknown`. Normal
+views, search and session state also omit individual takes in Trash.
+`GET library?view=trash` lists each affected project once, with the same
+filters and page limits as the other views. A project with `trashed: true`
+includes all its takes. A project with `trashed: false` here lists only
+its individually trashed takes. The take's own `trashed` flag persists
+across project moves. Restore the whole project first to manage individual
+takes. The user can play a master in Trash through its existing URL.
+
+**Permanent deletion.** Send `POST library/purge` with `"dry_run": true` and
+one selection. Use `{"session":"ID"}` for a project in Trash,
+`{"session":"ID","take":2}` for a trashed take of an active project, or
+`{"all":true}` for all Trash across all pages. Both single selections also
+accept `revision`. The server refuses an empty selection. The preview
+returns the following fields in `result`.
+
+```json
+{"dry_run":true,"plan":"…","projects":0,"takes":1,"bytes":0,"files":0,
+ "remove":[{"session":"20261216-061502-3fa0","title":"First mix",
+            "take":2,"revision":7,"files":0,"bytes":0}]}
+```
+
+Each `remove` entry names one project (no `take` field) or one take.
+`takes` includes the takes within whole projects. The server counts each
+master once. A take contributes no file bytes if another take outside the
+selection still uses the master. Removing an individual take preserves its
+score and history. Removing a project also removes its session record, scores,
+drafts, notes, proposals, hand-off, inbox proposals, variations, checks and
+server exports. The server leaves unrelated files, temporary files, links,
+preview outputs and browser downloads alone.
+
+To confirm, send the same selection with `"confirm":true` and the returned
+`plan` in place of `dry_run`. The server checks the selection, project data
+and file list again. A successful response repeats the preview with
+`dry_run: false` and adds `files_left`, the count of listed files the server
+could not remove. File deletion can partially succeed. Refresh the Library
+and storage totals after a failure. The byte estimate sums file lengths
+and excludes filesystem overhead and changes to a surviving session record.
+
+**Project storage.** `GET storage` reads all readable projects without
+changing them. It returns six integer fields in bytes. `total_bytes` sums
+the other five. The server counts each recognized regular file once and
+skips links, unknown names, unreferenced masters and unlisted version files.
+
+| Field | Files |
+| --- | --- |
+| `saved_bytes` | Listening WAV masters with at least one active take |
+| `session_bytes` | Session records including drafts and metadata, version scores, notes, hand-offs, proposals, inbox entries and variations |
+| `check_bytes` | Check reports and spectrograms |
+| `export_bytes` | Server copies of exported scores and audio |
+| `trash_bytes` | All recognized files of projects in Trash, plus masters used only by individually trashed takes |
+
+Use `GET previews` separately for temporary previews and legacy renders.
+The server applies no automatic size or retention limit to project files
+or Trash. The 1 MiB request limit also applies to the Trash routes.
 
 **Draft history.** The server normalises score line endings to `\n` and
 accepts JSON scores (`examples/Synth/SCORE-FORMAT.md`). Each successful
@@ -3696,6 +3763,8 @@ notes.
 | 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
 | 400 `dry_run_invalid` | `dry_run` is not true or false |
 | 409 `session_busy` | an edit of the current version found it moved three times |
+| 400 `take_invalid`, `selection_invalid`, `plan_missing`, `confirm_missing` | Choose a project or take, or use `all: true` alone for Empty Trash. Permanent deletion needs a plan and explicit confirmation. |
+| 409 `project_trashed`, `trash_changed`, `project_busy` | Restore the whole project before changing an individual take. Refresh a stale selection or preview. Wait for active renders, checks, variation batches or file streams to finish. |
 | 400 `starred_invalid` | `starred` is not true or false |
 | 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
 | 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |

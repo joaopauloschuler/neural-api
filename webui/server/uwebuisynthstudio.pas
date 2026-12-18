@@ -126,8 +126,10 @@ type
     FLock: TCriticalSection;
     FSessionsDir: string;
     FIdCount: longword;
+    FReaders: TStringList; // masters and exports still open in HTTP responses
     // SHA-1 of a version's text -> its facts (TJSONObject, owned), the newest last.
     FFacts: TStringList;
+    procedure ProjectFileUse(const FileName: string; IsOpen: boolean);
     // {outline, problems, render_key} of Text, from FFacts when it has them (under the lock).
     function KeptFacts(const Text: string): TJSONObject;
     procedure KeepFacts(const Text: string; Facts: TJSONObject);
@@ -136,9 +138,12 @@ type
     function VersionFileName(const Id: string; Number: integer): string;
     function NewSessionId(): string;
     // session.json of Id (404 session_unknown for a malformed or unknown id).
-    function ReadSession(const Id: string): TJSONObject;
-    function ReadProject(RequestObject: TJSONObject): TJSONObject;
-    function ProjectJSON(Data: TJSONObject): TJSONObject;
+    function ReadSession(const Id: string; IncludeTrash: boolean = false): TJSONObject;
+    function ReadProject(RequestObject: TJSONObject; IncludeTrash: boolean = false): TJSONObject;
+    function ProjectJSON(Data: TJSONObject; TrashView: boolean = false): TJSONObject;
+    procedure CheckActive(const Id: string);
+    function SetTrashed(RequestObject: TJSONObject; Trashed: boolean): TJSONObject;
+    function StorageJSON(): TJSONObject;
     function MasterFileName(const Id, Key: string): string;
     // Bumps "revision" and writes session.json.
     procedure SaveSession(Data: TJSONObject);
@@ -403,6 +408,9 @@ type
     function FindRender(const Key: string): TJSONObject;
     function Render(RequestObject: TJSONObject): TJSONObject;
     function SaveTake(RequestObject: TJSONObject): TJSONObject;
+    function ChangeTrash(const Action: string; RequestObject: TJSONObject): TJSONObject;
+    procedure CheckProjectIdle(const Id: string);
+    function PurgeTrash(RequestObject: TJSONObject): TJSONObject;
     { The listening mix Listening of the kept render Item without the Muted tracks. Caller holds
       FRenderLock. nil when its file is there, when another request is making it (IsBeingMixed), or with
       Pending, a mix for the caller to make outside the lock (MixKey in FMixing); else its task. }
@@ -806,6 +814,7 @@ constructor TWebUISynthSessionStore.Create(const ASessionsDir: string);
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
+  FReaders := TStringList.Create;
   FSessionsDir := IncludeTrailingPathDelimiter(ExpandFileName(ASessionsDir));
   FFacts := TStringList.Create;
   FFacts.OwnsObjects := true;
@@ -814,6 +823,7 @@ end;
 destructor TWebUISynthSessionStore.Destroy;
 begin
   FFacts.Free;
+  FReaders.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -876,6 +886,7 @@ var
 begin
   Result := false;
   if (Data.Find('favorite') <> nil) and not (Data.Find('favorite') is TJSONBoolean) then exit;
+  if (Data.Find('trashed') <> nil) and not (Data.Find('trashed') is TJSONBoolean) then exit;
   Collections := Data.Find('collections');
   if Collections <> nil then
   begin
@@ -893,6 +904,7 @@ begin
     begin
       if not (Takes.Items[ItemPos] is TJSONObject) then exit;
       Take := TJSONObject(Takes.Items[ItemPos]);
+      if (Take.Find('trashed') <> nil) and not (Take.Find('trashed') is TJSONBoolean) then exit;
       if not IsVersionNumberNode(Take.Find('id')) or (Take.Get('id', 0) > Data.Get('last_take', 0)) or
         (TakenIds.IndexOf(Take.Find('id').AsString) >= 0) or
         not IsVersionNumberNode(Take.Find('version')) or not (Take.Find('title') is TJSONString) or
@@ -978,7 +990,7 @@ begin
   Result := true;
 end;
 
-function TWebUISynthSessionStore.ReadSession(const Id: string): TJSONObject;
+function TWebUISynthSessionStore.ReadSession(const Id: string; IncludeTrash: boolean): TJSONObject;
 var
   Data: TJSONData;
   Sentence: string;
@@ -1005,6 +1017,11 @@ begin
       ' another.', [SessionDir(Id) + csSessionFile]));
   end;
   Result := TJSONObject(Data);
+  if not IncludeTrash and Result.Get('trashed', false) then
+  begin
+    Result.Free;
+    raise Refused(404, 'session_unknown', 'This project is in Trash. Restore it in the Library to open it.');
+  end;
   if LastVersion > 0 then Result.Integers['last_version'] := LastVersion;
   if not (Result.Find('redo') is TJSONArray) then
   begin
@@ -1012,6 +1029,17 @@ begin
     Result.Add('redo', TJSONArray.Create());
   end;
   while Result.Arrays['redo'].Count > csSynthStudioUndoLimit do Result.Arrays['redo'].Delete(0);
+end;
+
+// A check or export may have waited for its lock while another request moved the project to Trash.
+procedure TWebUISynthSessionStore.CheckActive(const Id: string);
+begin
+  FLock.Enter;
+  try
+    ReadSession(Id).Free;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 procedure TWebUISynthSessionStore.SaveSession(Data: TJSONObject);
@@ -1233,12 +1261,16 @@ end;
 
 function TWebUISynthSessionStore.SessionJSON(Data: TJSONObject): TJSONObject;
 var
-  Versions: TJSONArray;
-  VersionPos: integer;
+  Versions, Takes: TJSONArray;
+  VersionPos, TakePos: integer;
 begin
   Result := TJSONObject(Data.Clone);
   Result.Delete('last_version');
   Result.Delete('last_take');
+  Takes := TJSONArray(Result.Find('takes'));
+  if Takes <> nil then
+    for TakePos := Takes.Count - 1 downto 0 do
+      if Takes.Objects[TakePos].Get('trashed', false) then Takes.Delete(TakePos);
   Versions := Result.Arrays['versions'];
   for VersionPos := 0 to Versions.Count - 1 do Versions.Objects[VersionPos].Delete('text');
   Result.Add('can_undo', UndoParent(Data) <> 0);
@@ -2537,7 +2569,7 @@ begin
         FreeAndNil(Data);
       end;
       try
-        if not (Data is TJSONObject) then continue;
+        if not (Data is TJSONObject) or TJSONObject(Data).Get('trashed', false) then continue;
         Item := TJSONObject.Create(['id', Ids[IdPos]]);
         with TJSONObject(Data) do
         begin
@@ -3796,6 +3828,7 @@ begin
     IsBeingMixed := false;
     FRenderLock.Enter;
     try
+      FSessions.CheckActive(SessionId);
       FKeyJobs.ReleaseFinished(@KeyJobReleased);
       FSessionJobs.ReleaseFinished(nil);
       Item := FindRender(Key);
@@ -3962,6 +3995,7 @@ begin
   Key := SynthStudioRenderKey(Text);
   FRenderLock.Enter;
   try
+    FSessions.CheckActive(SessionId);
     Result := KeptCheck(SessionId, Key);
     if Result <> nil then
     begin
@@ -4119,7 +4153,7 @@ end;
 
 { Library. Each session is a project. Each take keeps a score version and one whole listening WAV. }
 
-function TWebUISynthSessionStore.ReadProject(RequestObject: TJSONObject): TJSONObject;
+function TWebUISynthSessionStore.ReadProject(RequestObject: TJSONObject; IncludeTrash: boolean): TJSONObject;
 var
   Revision: TJSONData;
 begin
@@ -4127,7 +4161,7 @@ begin
   if (Revision <> nil) and not IsVersionNumberNode(Revision) and
     not ((Revision is TJSONNumber) and (Revision.AsFloat = 0)) then
     raise Refused(400, 'revision_invalid', 'Send the project revision as a whole number from zero.');
-  Result := ReadSession(RequiredTextOf(RequestObject, 'session'));
+  Result := ReadSession(RequiredTextOf(RequestObject, 'session'), IncludeTrash);
   if (Revision <> nil) and (Result.Get('revision', 0) <> Revision.AsInteger) then
   begin
     Result.Free;
@@ -4135,7 +4169,7 @@ begin
   end;
 end;
 
-function TakeEntry(Data: TJSONObject; TakeId: integer): TJSONObject;
+function TakeEntry(Data: TJSONObject; TakeId: integer; IncludeTrash: boolean = false): TJSONObject;
 var
   Takes: TJSONArray;
   TakePos: integer;
@@ -4143,7 +4177,8 @@ begin
   Takes := TJSONArray(Data.Find('takes'));
   if Takes <> nil then
     for TakePos := 0 to Takes.Count - 1 do
-      if Takes.Objects[TakePos].Get('id', 0) = TakeId then Exit(Takes.Objects[TakePos]);
+      if (Takes.Objects[TakePos].Get('id', 0) = TakeId) and
+        (IncludeTrash or not Takes.Objects[TakePos].Get('trashed', false)) then Exit(Takes.Objects[TakePos]);
   raise Refused(404, 'take_unknown', 'Choose a saved take in this project.');
 end;
 
@@ -4186,6 +4221,23 @@ begin
   end;
 end;
 
+procedure TWebUISynthSessionStore.ProjectFileUse(const FileName: string; IsOpen: boolean);
+var
+  ReaderPos: integer;
+begin
+  FLock.Enter;
+  try
+    if IsOpen then FReaders.Add(FileName)
+    else
+    begin
+      ReaderPos := FReaders.IndexOf(FileName);
+      if ReaderPos >= 0 then FReaders.Delete(ReaderPos);
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 procedure TWebUISynthSessionStore.SendMaster(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse);
 var
@@ -4195,13 +4247,13 @@ begin
   Id := ARequest.QueryFields.Values['session'];
   FLock.Enter;
   try
-    Data := ReadSession(Id);
+    Data := ReadSession(Id, true);
     try
-      Take := TakeEntry(Data, QueryNumber(ARequest, 'take', 0, 1));
+      Take := TakeEntry(Data, QueryNumber(ARequest, 'take', 0, 1), true);
       FileName := MasterFileName(Id, Take.Get('key', ''));
       if not IsMasterFile(FileName, Take) then
         raise Refused(404, 'master_unknown', 'This take has no playable master.');
-      ServeResolvedFile(FileName, ARequest, AResponse);
+      ServeResolvedFile(FileName, ARequest, AResponse, @ProjectFileUse);
     finally
       Data.Free;
     end;
@@ -4220,7 +4272,8 @@ begin
   if Takes = nil then exit;
   Current := VersionNumberOf(Data.Find('current'));
   for TakePos := Takes.Count - 1 downto 0 do
-    if Takes.Objects[TakePos].Get('version', 0) = Current then Exit(Takes.Objects[TakePos]);
+    if (Takes.Objects[TakePos].Get('version', 0) = Current) and
+      not Takes.Objects[TakePos].Get('trashed', false) then Exit(Takes.Objects[TakePos]);
 end;
 
 function ProjectUpdated(Data: TJSONObject): string;
@@ -4234,7 +4287,7 @@ begin
   else Result := Data.Get('created', '');
 end;
 
-function TWebUISynthSessionStore.ProjectJSON(Data: TJSONObject): TJSONObject;
+function TWebUISynthSessionStore.ProjectJSON(Data: TJSONObject; TrashView: boolean): TJSONObject;
 var
   Id: string;
   Current, TakePos: integer;
@@ -4251,7 +4304,7 @@ begin
   Result := TJSONObject.Create(['id', Id, 'title', Data.Get('title', ''), 'created', Data.Get('created', ''),
     'updated', ProjectUpdated(Data), 'revision', Data.Get('revision', 0), 'current', VersionNumberJSON(Current),
     'versions', Data.Arrays['versions'].Count, 'draft', Take = nil, 'favorite', Data.Get('favorite', false),
-    'takes', Shown]);
+    'trashed', Data.Get('trashed', false), 'takes', Shown]);
   try
     if Data.Find('preset') <> nil then Result.Add('preset', Data.Find('preset').Clone)
     else Result.Add('preset', TJSONNull.Create);
@@ -4274,7 +4327,9 @@ begin
       for TakePos := Takes.Count - 1 downto 0 do
       begin
         Take := Takes.Objects[TakePos];
+        if not Data.Get('trashed', false) and (Take.Get('trashed', false) <> TrashView) then continue;
         Item := TJSONObject.Create(['id', Take.Get('id', 0), 'title', Take.Get('title', ''),
+          'trashed', Take.Get('trashed', false),
           'version', Take.Get('version', 0), 'key', Take.Get('key', ''), 'created', Take.Get('created', ''),
           'channels', Take.Get('channels', 0), 'samples', Take.Get('samples', 0)]);
         Shown.Add(Item);
@@ -4301,11 +4356,24 @@ var
   var
     Takes, Names: TJSONArray;
     ItemPos: integer;
-    HasCollection, HasText: boolean;
+    HasCollection, HasText, HasTake, Trashed: boolean;
   begin
+    Result := false;
+    Trashed := Project.Get('trashed', false);
+    if Trashed and (View <> 'trash') then exit;
     HasCollection := Collection = '';
     HasText := (Query = '') or (Pos(Query, UTF8LowerCase(Project.Get('title', ''))) > 0) or
       (Pos(Query, UTF8LowerCase(Project.Get('preset', ''))) > 0);
+    Takes := TJSONArray(Project.Find('takes'));
+    HasTake := false;
+    if Takes <> nil then
+      for ItemPos := 0 to Takes.Count - 1 do
+      begin
+        if not Trashed and (Takes.Objects[ItemPos].Get('trashed', false) <> (View = 'trash')) then continue;
+        HasTake := true;
+        HasText := HasText or (Pos(Query, UTF8LowerCase(Takes.Objects[ItemPos].Get('title', ''))) > 0);
+      end;
+    if (View = 'trash') and not Trashed and not HasTake then exit;
     Names := TJSONArray(Project.Find('collections'));
     if Names <> nil then
       for ItemPos := 0 to Names.Count - 1 do
@@ -4314,14 +4382,9 @@ var
         HasCollection := HasCollection or (Collection = Names.Strings[ItemPos]);
         HasText := HasText or (Pos(Query, UTF8LowerCase(Names.Strings[ItemPos])) > 0);
       end;
-    Result := false;
     if not HasCollection or ((Favorite = 'true') and not Project.Get('favorite', false)) then exit;
-    Takes := TJSONArray(Project.Find('takes'));
-    if (View = 'saved') and ((Takes = nil) or (Takes.Count = 0)) then exit;
+    if (View = 'saved') and not HasTake then exit;
     if (View = 'drafts') and (CurrentTake(Project) <> nil) then exit;
-    if not HasText and (Takes <> nil) then
-      for ItemPos := 0 to Takes.Count - 1 do
-        if Pos(Query, UTF8LowerCase(Takes.Objects[ItemPos].Get('title', ''))) > 0 then Exit(true);
     Result := HasText;
   end;
 
@@ -4338,8 +4401,8 @@ begin
   View := ARequest.QueryFields.Values['view'];
   if not IsStringInList(Sort, ['', 'newest', 'title']) then
     raise Refused(400, 'sort_invalid', 'Sort by newest or title.');
-  if not IsStringInList(View, ['', 'all', 'saved', 'drafts']) then
-    raise Refused(400, 'view_invalid', 'Choose all, saved or drafts.');
+  if not IsStringInList(View, ['', 'all', 'saved', 'drafts', 'trash']) then
+    raise Refused(400, 'view_invalid', 'Choose all, saved, drafts or trash.');
   if not IsStringInList(Favorite, ['', 'true', 'false']) then
     raise Refused(400, 'favorite_invalid', 'Use true or false for favorite.');
   Ids := nil;
@@ -4360,7 +4423,7 @@ begin
       Id := Ids[IdPos];
       if (SessionId <> '') and (SessionId <> Id) then continue;
       try
-        Data := ReadSession(Id);
+        Data := ReadSession(Id, true);
       except
         on ESynthStudioRefused do continue;
       end;
@@ -4378,9 +4441,9 @@ begin
     for PagePos := Offset to Min(Offset + Limit, Matches.Count) - 1 do
     begin
       if Sort = 'title' then IdPos := PagePos else IdPos := Matches.Count - 1 - PagePos;
-      Data := ReadSession(TJSONString(Matches.Objects[IdPos]).AsString);
+      Data := ReadSession(TJSONString(Matches.Objects[IdPos]).AsString, true);
       try
-        Projects.Add(ProjectJSON(Data));
+        Projects.Add(ProjectJSON(Data, View = 'trash'));
       finally
         Data.Free;
       end;
@@ -4394,6 +4457,69 @@ begin
     Collections.Free;
     Matches.Free;
     Ids.Free;
+  end;
+end;
+
+function TrashTakeId(RequestObject: TJSONObject): integer;
+begin
+  if RequestObject.Find('take') = nil then Exit(0);
+  if not IsVersionNumberNode(RequestObject.Find('take')) then
+    raise Refused(400, 'take_invalid', 'Choose a whole take number from 1 or omit take for a project.');
+  Result := RequestObject.Get('take', 0);
+end;
+
+function TWebUISynthSessionStore.SetTrashed(RequestObject: TJSONObject; Trashed: boolean): TJSONObject;
+var
+  Data, Item: TJSONObject;
+  TakeId: integer;
+begin
+  TakeId := TrashTakeId(RequestObject);
+  Data := ReadProject(RequestObject, true);
+  try
+    Item := Data;
+    if TakeId <> 0 then
+    begin
+      if Data.Get('trashed', false) then
+        raise Refused(409, 'project_trashed', 'Restore the project before changing an individual take.');
+      Item := TakeEntry(Data, TakeId, true);
+    end;
+    if Item.Get('trashed', false) = Trashed then
+      raise Refused(409, 'trash_changed', 'The item has already moved. Refresh the Library.');
+    if Trashed then Item.Booleans['trashed'] := true else Item.Delete('trashed');
+    SaveSession(Data);
+    Result := TJSONObject.Create(['project', ProjectJSON(Data)]);
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.CheckProjectIdle(const Id: string);
+var
+  Keys: TStringArray;
+  KeyPos: integer;
+begin
+  if (FVariationRuns.IndexOf(Id) >= 0) or (FSessionJobs.Active(Id, false) <> nil) then
+    raise Refused(409, 'project_busy', 'Wait for the render or variation batch to finish and try again.');
+  Keys := FCheckJobs.ActiveKeys();
+  for KeyPos := 0 to High(Keys) do
+    if Pos(Id + '/', Keys[KeyPos]) = 1 then
+      raise Refused(409, 'project_busy', 'Wait for the check to finish and try again.');
+end;
+
+function TWebUISynthStudioFeature.ChangeTrash(const Action: string; RequestObject: TJSONObject): TJSONObject;
+begin
+  // Match cleanup's lock order. No new export, check, batch or session write can race a purge.
+  FExportLock.Enter;
+  FRenderLock.Enter;
+  FSessions.FLock.Enter;
+  try
+    if Action = 'library/purge' then Exit(PurgeTrash(RequestObject));
+    if Action = 'library/trash' then CheckProjectIdle(RequiredTextOf(RequestObject, 'session'));
+    Result := FSessions.SetTrashed(RequestObject, Action = 'library/trash');
+  finally
+    FSessions.FLock.Leave;
+    FRenderLock.Leave;
+    FExportLock.Leave;
   end;
 end;
 
@@ -4714,6 +4840,7 @@ begin
     Target := FSessions.ExportFileName(SessionId, Name);
     FExportLock.Enter;
     try
+      FSessions.CheckActive(SessionId);
       if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
       try
         ForceDirectories(ExtractFilePath(Target));
@@ -4797,6 +4924,7 @@ begin
     end;
     FExportLock.Enter;
     try
+      FSessions.CheckActive(SessionId);
       if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
       try
         // The inverse of SynthWavSample: the same file again at a gain of 1.
@@ -4865,18 +4993,24 @@ end;
 procedure TWebUISynthStudioFeature.SendExport(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse);
 var
-  SessionId, Name: string;
+  SessionId, Name, FileName: string;
 begin
   if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
     raise Refused(400, 'session_missing', 'The request has no "session". Send the' +
       ' session''s id.');
-  // The session read first: an id that is not the store's never reaches a file name.
-  FSessions.Score(SessionId, 0).Free;
   Name := ARequest.QueryFields.Values['name'];
-  if not IsExportName(Name) then
-    raise Refused(404, 'export_unknown', 'There is no such saved file; save it again.');
-  ServeStaticFile(ExtractFilePath(FSessions.ExportFileName(SessionId, Name)), Name,
-    ARequest, AResponse);
+  FSessions.FLock.Enter;
+  try
+    FSessions.ReadSession(SessionId).Free;
+    if not IsExportName(Name) then
+      raise Refused(404, 'export_unknown', 'There is no such saved file; save it again.');
+    FileName := FSessions.ExportFileName(SessionId, Name);
+    if not IsPlainDir(ExtractFileDir(FileName)) or not IsRegularFile(FileName) then
+      raise Refused(404, 'export_unknown', 'There is no such saved file; save it again.');
+    ServeResolvedFile(FileName, ARequest, AResponse, @FSessions.ProjectFileUse);
+  finally
+    FSessions.FLock.Leave;
+  end;
   if AResponse.Code in [200, 206] then
     AResponse.SetCustomHeader('Content-Disposition', 'attachment; filename="' + Name + '"');
 end;
@@ -4911,19 +5045,26 @@ type
     Files: integer;
   end;
 
-// lstat: FileName is a regular file itself (not a link, a FIFO or a device), its size in Bytes.
-function PlainFileBytes(const FileName: string; out Bytes: int64): boolean;
+// Return the size of a plain file. Trash also requests a file stamp and excludes Unix hard links.
+function PlainFileBytes(const FileName: string; out Bytes: int64; Stamp: PString = nil): boolean;
 {$IFDEF UNIX}
 var
   Info: Stat;
 begin
   Result := (FpLStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
   if Result then Bytes := Info.st_size else Bytes := 0;
+  if Result and (Stamp <> nil) then
+  begin
+    Result := Info.st_nlink = 1;
+    Stamp^ := IntToStr(Bytes) + '/' + UIntToStr(Info.st_ino) + '/' + IntToStr(Info.st_ctime)
+      {$IFDEF LINUX} + '/' + UIntToStr(Info.st_ctime_nsec){$ENDIF};
+  end;
 end;
 {$ELSE}
 begin
   Result := IsRegularFile(FileName);
   if Result then Bytes := FileByteSize(FileName) else Bytes := 0;
+  if Result and (Stamp <> nil) then Stamp^ := IntToStr(Bytes) + '/' + IntToStr(FileAge(FileName));
 end;
 {$ENDIF}
 
@@ -5065,6 +5206,449 @@ begin
   if not IsDryRun and not HasPlan then
     raise Refused(400, 'plan_missing', 'Ask for the list first ("dry_run": true), then send its "plan"' +
       ' to remove what it names.');
+end;
+
+{ Project storage and Trash }
+
+type
+  TSynthFileKind = (sfSaved, sfSession, sfCheck, sfExport, sfTrash);
+  TSynthStudioStorage = class
+    Sizes: array[TSynthFileKind] of int64;
+    Files, Folders: TStringList;
+    Rows: TJSONArray;
+    Projects, Takes: integer;
+    constructor Create(ForPurge: boolean);
+    destructor Destroy; override;
+    procedure AddProject(Store: TWebUISynthSessionStore; Data: TJSONObject; TakeId: integer);
+    function RemoveFiles(Store: TWebUISynthSessionStore; TakeId: integer): integer;
+  end;
+
+constructor TSynthStudioStorage.Create(ForPurge: boolean);
+begin
+  inherited Create;
+  if not ForPurge then exit;
+  Files := TStringList.Create;
+  Folders := TStringList.Create;
+  Rows := TJSONArray.Create;
+end;
+
+destructor TSynthStudioStorage.Destroy;
+begin
+  Files.Free;
+  Folders.Free;
+  Rows.Free;
+  inherited Destroy;
+end;
+
+function IsCheckName(const Name: string): boolean;
+begin
+  Result := IsStringInList(Copy(Name, 21, MaxInt), ['.json', '.spectrogram']) and
+    IsRenderKeyText(Copy(Name, 1, 20));
+end;
+
+// Download accepts more names than the export writer generates. Only remove the latter.
+function IsStudioExport(const Name: string): boolean;
+var
+  Stem, Extension, Part: string;
+  Version: integer;
+  Level: TSynthExportLevel;
+  LengthKind: TSynthExportLength;
+  Count: double;
+
+  function PopPart(): string;
+  var
+    Separator: integer;
+  begin
+    Separator := LastDelimiter('-', Stem);
+    Result := Copy(Stem, Separator + 1, MaxInt);
+    SetLength(Stem, Max(0, Separator - 1));
+  end;
+
+begin
+  Result := false;
+  if not IsExportName(Name) then exit;
+  Extension := Copy(ExtractFileExt(Name), 2, MaxInt);
+  Stem := ChangeFileExt(Name, '');
+  Level := sxvVideo;
+  LengthKind := sxlOnce;
+  Count := 0;
+  if Extension <> 'json' then
+  begin
+    if PopPart() = 'listening' then Level := sxvListening;
+    Part := PopPart();
+    if Copy(Part, Length(Part) - 4, 5) = 'loops' then
+    begin
+      LengthKind := sxlLoops;
+      Count := StrToIntDef(Copy(Part, 1, Length(Part) - 5), 0);
+    end
+    else if Part <> 'once' then
+    begin
+      LengthKind := sxlSeconds;
+      Count := StrToFloatDef(StringReplace(Copy(Part, 1, Length(Part) - 1), '_',
+        DefaultFormatSettings.DecimalSeparator, []), 0);
+    end;
+    if SynthExportLengthProblem(LengthKind, Count, true, 1) <> '' then exit;
+  end;
+  Version := StrToIntDef(Copy(PopPart(), 2, MaxInt), 0);
+  Result := (Version > 0) and
+    (Name = SynthExportFileName(Stem, Version, Extension, Extension = 'json', LengthKind, Count, Level));
+end;
+
+// The same inventory supplies storage totals, the removal preview and the confirmed file names.
+procedure TSynthStudioStorage.AddProject(Store: TWebUISynthSessionStore; Data: TJSONObject; TakeId: integer);
+var
+  Id, Dir, Key, Folder, Batch: string;
+  Entries, Versions: TJSONArray;
+  Take: TJSONObject;
+  ItemPos, BatchPos, LetterPos, FirstFile: integer;
+  IsProject: boolean;
+  Masters, Batches: TStringList;
+  FirstBytes: int64;
+
+  function Selected(Item: TJSONObject): boolean;
+  begin
+    Result := IsProject or (Item.Get('trashed', false) and
+      ((TakeId = 0) or (TakeId = Item.Get('id', 0))));
+  end;
+
+  procedure AddFile(const Name: string; Kind: TSynthFileKind);
+  var
+    Bytes: int64;
+    Stamp: string;
+  begin
+    if IsProject then Kind := sfTrash;
+    if (Rows <> nil) and (Kind <> sfTrash) then exit;
+    if not PlainFileBytes(Dir + Name, Bytes, @Stamp) then exit;
+    Inc(Sizes[Kind], Bytes);
+    if Rows = nil then exit;
+    if Store.FReaders.IndexOf(Dir + Name) >= 0 then
+      raise Refused(409, 'project_busy', 'A master or export is still open. Finish playback or download first.');
+    Files.Add(Id + DirectorySeparator + Name + '=' + Stamp);
+  end;
+
+  function HasFolder(const Name: string): boolean;
+  begin
+    Result := IsPlainDir(Dir + Name);
+    if Result and IsProject and (Rows <> nil) then Folders.Add(Id + DirectorySeparator + Name);
+  end;
+
+  procedure AddFolder(const Name: string; Kind: TSynthFileKind);
+  var
+    Info: TSearchRec;
+    Path: string;
+  begin
+    if not HasFolder(Name) then exit;
+    Path := Name + DirectorySeparator;
+    if FindFirst(Dir + Path + '*', faAnyFile, Info) = 0 then
+    try
+      repeat
+        if ((Kind = sfCheck) and IsCheckName(Info.Name)) or
+          ((Kind = sfExport) and IsStudioExport(Info.Name)) or
+          ((Kind = sfSession) and SynthIsAgentInboxName(Info.Name)) then AddFile(Path + Info.Name, Kind);
+      until FindNext(Info) <> 0;
+    finally
+      FindClose(Info);
+    end;
+  end;
+
+  procedure AddRow(Item: TJSONObject);
+  var
+    Row: TJSONObject;
+  begin
+    Row := TJSONObject.Create(['session', Id, 'title', Item.Get('title', ''),
+      'revision', Data.Get('revision', 0), 'files', Files.Count - FirstFile,
+      'bytes', TJSONInt64Number.Create(Sizes[sfTrash] - FirstBytes)]);
+    if Item <> Data then Row.Add('take', Item.Get('id', 0));
+    Rows.Add(Row);
+    FirstFile := Files.Count;
+    FirstBytes := Sizes[sfTrash];
+  end;
+
+begin
+  Id := Data.Get('id', '');
+  Dir := Store.SessionDir(Id);
+  IsProject := Data.Get('trashed', false);
+  Entries := TJSONArray(Data.Find('takes'));
+  if Rows <> nil then
+  begin
+    FirstFile := Files.Count;
+    FirstBytes := Sizes[sfTrash];
+    if IsProject then Folders.Add(Id);
+  end;
+  Masters := TStringList.Create;
+  try
+    Masters.Sorted := true;
+    Masters.Duplicates := dupIgnore;
+    // Count each shared master once. A take outside this selection keeps its master.
+    if Entries <> nil then
+    begin
+      if HasFolder(csMastersFolder) then Folder := csMastersFolder + DirectorySeparator else Folder := '';
+      for ItemPos := 0 to Entries.Count - 1 do
+      begin
+        Take := Entries.Objects[ItemPos];
+        if Selected(Take) then continue;
+        Key := Take.Get('key', '');
+        if Masters.IndexOf(Key) >= 0 then continue;
+        Masters.Add(Key);
+        if (Rows = nil) and (Folder <> '') then AddFile(Folder + Key + '.wav', sfSaved);
+      end;
+      for ItemPos := 0 to Entries.Count - 1 do
+      begin
+        Take := Entries.Objects[ItemPos];
+        if not Selected(Take) then continue;
+        Inc(Takes);
+        Key := Take.Get('key', '');
+        if (Folder <> '') and (Masters.IndexOf(Key) < 0) then
+        begin
+          Masters.Add(Key);
+          AddFile(Folder + Key + '.wav', sfTrash);
+        end;
+        if not IsProject and (Rows <> nil) then AddRow(Take);
+      end;
+    end;
+  finally
+    Masters.Free;
+  end;
+  if (Rows <> nil) and not IsProject then exit;
+  Versions := Data.Arrays['versions'];
+  if HasFolder(csVersionsFolder) then
+    for ItemPos := 0 to Versions.Count - 1 do
+      if not Versions.Objects[ItemPos].Get('draft', false) then
+        AddFile(csVersionsFolder + DirectorySeparator + ExtractFileName(Store.VersionFileName(Id,
+          Versions.Objects[ItemPos].Get('number', 0))), sfSession);
+  AddFolder('checks', sfCheck);
+  AddFolder(csExportsFolder, sfExport);
+  AddFolder(csInboxFolder, sfSession);
+  if HasFolder(csVariationsFolder) then
+  begin
+    Batches := BatchNumbers(Dir + csVariationsFolder + DirectorySeparator);
+    try
+      for BatchPos := 0 to Batches.Count - 1 do
+      begin
+        Batch := csVariationsFolder + DirectorySeparator + Batches[BatchPos];
+        if not HasFolder(Batch) then continue;
+        AddFile(Batch + DirectorySeparator + csBatchFile, sfSession);
+        for LetterPos := 1 to Length(csSynthStudioVariationLetters) do
+          AddFile(Batch + DirectorySeparator + csSynthStudioVariationLetters[LetterPos] + '.json', sfSession);
+      end;
+    finally
+      Batches.Free;
+    end;
+  end;
+  AddFile(csNotesFile, sfSession);
+  AddFile(csRequestFile, sfSession);
+  AddFile(csProposalsFile, sfSession);
+  // Keep the project discoverable in Trash if any preceding unlink fails.
+  AddFile(csSessionFile, sfSession);
+  if IsProject and (Rows <> nil) then
+  begin
+    if (Files.Count = FirstFile) or (ExtractFileName(Files.Names[Files.Count - 1]) <> csSessionFile) then
+      raise Refused(409, 'trash_changed', 'Check the session file before deleting this project.');
+    Inc(Projects);
+    AddRow(Data);
+  end;
+end;
+
+function TWebUISynthSessionStore.StorageJSON(): TJSONObject;
+const
+  Fields: array[TSynthFileKind] of string =
+    ('saved_bytes', 'session_bytes', 'check_bytes', 'export_bytes', 'trash_bytes');
+var
+  Inventory: TSynthStudioStorage;
+  Ids: TStringList;
+  IdPos: integer;
+  Data: TJSONObject;
+  Kind: TSynthFileKind;
+  Total: int64;
+begin
+  Inventory := TSynthStudioStorage.Create(false);
+  Ids := nil;
+  FLock.Enter;
+  try
+    Ids := SessionIds();
+    for IdPos := 0 to Ids.Count - 1 do
+    begin
+      try
+        Data := ReadSession(Ids[IdPos], true);
+      except
+        on ESynthStudioRefused do continue;
+      end;
+      try
+        Inventory.AddProject(Self, Data, 0);
+      finally
+        Data.Free;
+      end;
+    end;
+    Result := TJSONObject.Create;
+    Total := 0;
+    for Kind := Low(Kind) to High(Kind) do
+    begin
+      Result.Add(Fields[Kind], TJSONInt64Number.Create(Inventory.Sizes[Kind]));
+      Inc(Total, Inventory.Sizes[Kind]);
+    end;
+    Result.Add('total_bytes', TJSONInt64Number.Create(Total));
+  finally
+    FLock.Leave;
+    Ids.Free;
+    Inventory.Free;
+  end;
+end;
+
+// Confirmed names come only from AddProject. Recheck each parent and file before removal.
+function TSynthStudioStorage.RemoveFiles(Store: TWebUISynthSessionStore; TakeId: integer): integer;
+var
+  RowPos, TakePos, FilePos: integer;
+  Row, Data, Take: TJSONObject;
+  Entries: TJSONArray;
+  Name, Id, LastId, Stamp: string;
+  Bytes: int64;
+  ProjectFailed: boolean;
+
+  function PlainParents(const Path: string): boolean;
+  var
+    CharPos: integer;
+  begin
+    Result := false;
+    if not IsPlainDir(Store.FSessionsDir) then exit;
+    for CharPos := 1 to Length(Path) do
+      if (Path[CharPos] = DirectorySeparator) and
+        not IsPlainDir(Store.FSessionsDir + Copy(Path, 1, CharPos - 1)) then exit;
+    Result := true;
+  end;
+
+begin
+  Result := 0;
+  LastId := '';
+  // Commit take metadata before removing any now unreferenced WAV.
+  for RowPos := 0 to Rows.Count - 1 do
+  begin
+    Row := Rows.Objects[RowPos];
+    Id := Row.Get('session', '');
+    if (Row.Find('take') = nil) or (Id = LastId) then continue;
+    LastId := Id;
+    Data := Store.ReadSession(Id);
+    try
+      Entries := Data.Arrays['takes'];
+      for TakePos := Entries.Count - 1 downto 0 do
+      begin
+        Take := Entries.Objects[TakePos];
+        if Take.Get('trashed', false) and ((TakeId = 0) or (TakeId = Take.Get('id', 0))) then
+          Entries.Delete(TakePos);
+      end;
+      Store.SaveSession(Data);
+    finally
+      Data.Free;
+    end;
+  end;
+  LastId := '';
+  ProjectFailed := false;
+  for FilePos := 0 to Files.Count - 1 do
+  begin
+    Name := Files.Names[FilePos];
+    Id := Copy(Name, 1, Pos(DirectorySeparator, Name) - 1);
+    if Id <> LastId then ProjectFailed := false;
+    LastId := Id;
+    if (ProjectFailed and (ExtractFileName(Name) = csSessionFile)) or not PlainParents(Name) or
+      not PlainFileBytes(Store.FSessionsDir + Name, Bytes, @Stamp) or
+      (Stamp <> Files.ValueFromIndex[FilePos]) or not DeleteFile(Store.FSessionsDir + Name) then
+    begin
+      Inc(Result);
+      ProjectFailed := true;
+    end;
+  end;
+  for FilePos := Folders.Count - 1 downto 0 do
+  begin
+    Name := Folders[FilePos];
+    if PlainParents(Name) and IsPlainDir(Store.FSessionsDir + Name) then RemoveDir(Store.FSessionsDir + Name);
+  end;
+end;
+
+function TWebUISynthStudioFeature.PurgeTrash(RequestObject: TJSONObject): TJSONObject;
+var
+  Inventory: TSynthStudioStorage;
+  Ids, Snapshot: TStringList;
+  IdPos, TakeId, RowCount: integer;
+  Plan, Fingerprint, Target: string;
+  DryRun, EmptyAll: boolean;
+  Data: TJSONObject;
+  Node: TJSONData;
+begin
+  CleanupOptions(RequestObject, DryRun, Plan);
+  if not DryRun and (not (RequestObject.Find('confirm') is TJSONBoolean) or
+    not RequestObject.Get('confirm', false)) then
+    raise Refused(400, 'confirm_missing', 'To permanently delete these items, send confirm: true with the plan.');
+  TakeId := TrashTakeId(RequestObject);
+  Node := RequestObject.Find('all');
+  EmptyAll := Node <> nil;
+  if EmptyAll and (not (Node is TJSONBoolean) or not Node.AsBoolean or
+    (RequestObject.Find('session') <> nil) or (TakeId <> 0) or (RequestObject.Find('revision') <> nil)) then
+    raise Refused(400, 'selection_invalid', 'Choose one project or take, or send all: true alone for all Trash.');
+  Inventory := TSynthStudioStorage.Create(true);
+  Ids := nil;
+  Snapshot := TStringList.Create;
+  try
+    if EmptyAll then
+    begin
+      Target := 'all';
+      Ids := FSessions.SessionIds();
+      Ids.Sort;
+    end
+    else
+    begin
+      Ids := TStringList.Create;
+      Ids.Add(RequiredTextOf(RequestObject, 'session'));
+      Target := Ids[0] + '/' + IntToStr(TakeId);
+    end;
+    for IdPos := 0 to Ids.Count - 1 do
+    begin
+      if EmptyAll then
+      begin
+        try
+          Data := FSessions.ReadSession(Ids[IdPos], true);
+        except
+          on ESynthStudioRefused do continue;
+        end;
+      end
+      else Data := FSessions.ReadProject(RequestObject, true);
+      try
+        if not EmptyAll then
+        begin
+          if (TakeId = 0) <> Data.Get('trashed', false) then
+            raise Refused(409, 'trash_changed', 'Select a project in Trash or a trashed take of an active project.');
+          if (TakeId <> 0) and not TakeEntry(Data, TakeId, true).Get('trashed', false) then
+            raise Refused(409, 'trash_changed', 'Only a take in Trash can be deleted permanently.');
+        end;
+        RowCount := Inventory.Rows.Count;
+        Inventory.AddProject(FSessions, Data, TakeId);
+        if RowCount = Inventory.Rows.Count then continue;
+        CheckProjectIdle(Ids[IdPos]);
+        Snapshot.Add(SHA1Print(SHA1String(Data.AsJSON)));
+      finally
+        Data.Free;
+      end;
+    end;
+    Snapshot.AddStrings(Inventory.Files);
+    Snapshot.AddStrings(Inventory.Folders);
+    Snapshot.Sort;
+    Fingerprint := LowerCase(SHA1Print(SHA1String(Target + '/' + Inventory.Rows.AsJSON + '/' + Snapshot.Text)));
+    if not DryRun and (Plan <> Fingerprint) then
+      raise Refused(409, 'trash_changed', 'Trash changed. Review the removal list again before confirming.');
+    Result := TJSONObject.Create(['dry_run', DryRun, 'plan', Fingerprint, 'projects', Inventory.Projects,
+      'takes', Inventory.Takes, 'bytes', TJSONInt64Number.Create(Inventory.Sizes[sfTrash]),
+      'files', Inventory.Files.Count]);
+    try
+      if not DryRun then Result.Add('files_left', Inventory.RemoveFiles(FSessions, TakeId));
+      Result.Add('remove', Inventory.Rows);
+      Inventory.Rows := nil;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    Inventory.Free;
+    Ids.Free;
+    Snapshot.Free;
+  end;
 end;
 
 function TWebUISynthSessionStore.CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
@@ -5449,8 +6033,7 @@ var
       repeat
         Name := Info.Name;
         if Kind = 'check' then
-          IsListed := ((Copy(Name, 21, MaxInt) = '.json') or (Copy(Name, 21, MaxInt) = '.spectrogram')) and
-            IsRenderKeyText(Copy(Name, 1, 20)) and (KeptChecks.IndexOf(Copy(Name, 1, 20)) < 0)
+          IsListed := IsCheckName(Name) and (KeptChecks.IndexOf(Copy(Name, 1, 20)) < 0)
         else if Kind = 'export' then
         begin
           // A saved file or one left half written (.part), older than an hour (cleanup.ASKED_EXPORT_AGE).
@@ -6548,6 +7131,7 @@ begin
     else if PathRest = 'presets' then Answer := PresetsJSON()
     else if PathRest = 'patches' then Answer := SynthStudioCatalogJSON()
     else if PathRest = 'sessions' then Answer := FSessions.ListJSON()
+    else if PathRest = 'storage' then Answer := FSessions.StorageJSON()
     else if PathRest = 'library' then Answer := FSessions.LibraryJSON(ARequest)
     else if PathRest = 'library/master' then
     begin
@@ -6608,7 +7192,7 @@ begin
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
       'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update',
       'proposal/paste', 'proposal/decide', 'variations/keep', 'cleanup', 'history/cleanup', 'previews/clear', 'previews/limit',
-      'library/save', 'library/update', 'library/duplicate']) then
+      'library/save', 'library/update', 'library/duplicate', 'library/trash', 'library/restore', 'library/purge']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -6640,7 +7224,7 @@ var
   Facts: TJSONObject;
 begin
   if IsStringInList(PathRest, ['info', 'presets', 'patches', 'sessions',
-    'session', 'score', 'spectrogram', 'download', 'disk', 'previews', 'library', 'library/master']) then
+    'session', 'score', 'spectrogram', 'download', 'disk', 'previews', 'storage', 'library', 'library/master']) then
   begin
     SendMethodNotAllowed(ARequest, AResponse, 'GET');
     exit;
@@ -6649,7 +7233,7 @@ begin
     'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export',
     'notes', 'notes/update', 'ask', 'proposal/paste', 'proposal/decide', 'variations', 'variations/keep',
     'cleanup', 'history/cleanup', 'previews/clear', 'previews/limit', 'library/save', 'library/update',
-    'library/duplicate']) then
+    'library/duplicate', 'library/trash', 'library/restore', 'library/purge']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -6669,6 +7253,8 @@ begin
       else if PathRest = 'library/save' then Answer := SaveTake(RequestObject)
       else if PathRest = 'library/update' then Answer := FSessions.UpdateProject(RequestObject)
       else if PathRest = 'library/duplicate' then Answer := FSessions.DuplicateProject(RequestObject)
+      else if IsStringInList(PathRest, ['library/trash', 'library/restore', 'library/purge']) then
+        Answer := ChangeTrash(PathRest, RequestObject)
       else if PathRest = 'validate' then
       begin
         Facts := SynthStudioScoreFacts(RequiredTextOf(RequestObject, 'text'));

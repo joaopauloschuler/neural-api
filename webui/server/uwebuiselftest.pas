@@ -6353,6 +6353,57 @@ function RunWebUISelfTest(): integer;
           'studio: render replaces a damaged listening preview');
       end;
 
+      procedure TrashChecks;
+      var
+        Selection, Folder, SharedURL, EmptyPlan: string;
+        Snapshot: TJSONObject;
+        Passed: boolean;
+      begin
+        Folder := SessionsDir + '/' + Id + '/';
+        Selection := Request + ', "take": 1';
+        Snapshot := Post('library/trash', Selection + '}');
+        SharedURL := Snapshot.Objects['project'].Arrays['takes'].Objects[0].Get('url', '');
+        Snapshot := Get('library?view=trash&session=' + Id);
+        Passed := (Snapshot.Get('total', 0) = 1) and
+          (Snapshot.Arrays['projects'].Objects[0].Arrays['takes'].Count = 1);
+        Snapshot := Post('library/purge', Selection + ', "dry_run": true}');
+        Plan := Snapshot.Get('plan', '');
+        Passed := Passed and (Snapshot.Get('bytes', -1) = 0) and
+          (Server.Refusal(csStudio + 'library/purge', Selection + ', "plan":' + Quoted(Plan) + '}') =
+            '400 confirm_missing');
+        Post('library/purge', Selection + ', "confirm":true, "plan":' + Quoted(Plan) + '}');
+        Check(Passed and (Server.Call('GET', SharedURL, '') = Audio) and
+          FileExists(Folder + 'versions/v0002.json'),
+          'studio: deleting one take requires confirmation and leaves the shared master and score intact');
+        Post('library/trash', Request + ', "take": 2}');
+        Snapshot := Get('storage');
+        Passed := (Snapshot.Get('trash_bytes', -1) = Length(Audio)) and
+          (Snapshot.Get('saved_bytes', -1) >= Length(Audio));
+        Snapshot := Post('library/purge', '{"all":true,"dry_run":true}');
+        EmptyPlan := Snapshot.Get('plan', '');
+        Post('library/restore', Request + ', "take": 2}');
+        Check(Passed and (Server.Refusal(csStudio + 'library/purge',
+          '{"all":true,"confirm":true,"plan":' + Quoted(EmptyPlan) + '}') = '409 trash_changed') and
+          (Server.Call('GET', SharedURL, '') = Audio),
+          'studio: Storage counts one master in Trash and restoring a take invalidates Empty Trash');
+        Post('library/trash', Request + '}');
+        Snapshot := Get('library?session=' + Id);
+        Passed := (Snapshot.Get('total', -1) = 0) and
+          (Server.Refusal(csStudio + 'open', Request + '}') = '404 session_unknown');
+        Post('library/restore', Request + '}');
+        Snapshot := Post('open', Request + '}');
+        Passed := Passed and (CurrentOf(Snapshot) = 3);
+        SaveTextFile(Folder + 'unrelated.txt', 'keep');
+        Post('library/trash', Request + '}');
+        Snapshot := Post('library/purge', '{"all":true,"dry_run":true}');
+        EmptyPlan := Snapshot.Get('plan', '');
+        Passed := Passed and (Snapshot.Get('projects', -1) = 1) and (Snapshot.Get('bytes', 0) > Length(Audio));
+        Snapshot := Post('library/purge', '{"all":true,"confirm":true,"plan":' + Quoted(EmptyPlan) + '}');
+        Check(Passed and (Snapshot.Get('files_left', -1) = 0) and not FileExists(Folder + 'session.json') and
+          not FileExists(Folder + 'masters/' + RenderKey + '.wav') and FileExists(Folder + 'unrelated.txt'),
+          'studio: Trash restores the current draft and Empty Trash removes only project files');
+      end;
+
     begin
       State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
       Id := SessionOf(State).Get('id', '');
@@ -6396,6 +6447,7 @@ function RunWebUISelfTest(): integer;
       Check(IsGood and (CurrentOf(State) = 1) and (SessionOf(State).Get('id', '') <> Id) and
         (Pos('"tempo": 143', State.Objects['score'].Get('text', '')) > 0),
         'studio: Library search finds a saved take with a newer draft, protects its score and copies it');
+      TrashChecks;
     end;
 
     procedure HistoryChecks;
