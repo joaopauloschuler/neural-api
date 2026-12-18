@@ -181,8 +181,9 @@ async function exportFile(source, request, stale) {
     if (stale()) return;
     result = await make();
   }
-  if (request.mix === "listening" && (result.mix !== "listening" || !matchesMix(result, request))) {
-    throw new Error("The server did not return the selected listening mix. No file downloaded.");
+  if (result.format !== format || (result.mix ?? "full") !== (request.mix ?? "full") || !matchesMix(result, request)) {
+    const expected = request.mix === "listening" ? "listening mix" : FORMATS[format];
+    throw new Error(`The server did not return the selected ${expected}. No file downloaded.`);
   }
   return result;
 }
@@ -241,8 +242,9 @@ function showOptions(ctx, source) {
     const result = await exportFile(source, { session: project.id, version, ...options }, stale);
     if (stale()) return;
     webui.taskScreen.saveUrl(result.url, result.name);
-    const level = result.loudness == null || result.true_peak == null ? "silent" :
-      `${result.loudness.toFixed(1)} LUFS, true peak ${result.true_peak.toFixed(1)} dBTP`;
+    // Clips shorter than 400 ms can have a true peak even when LUFS is unavailable.
+    const loudness = result.loudness == null ? "" : `${result.loudness.toFixed(1)} LUFS, `;
+    const level = result.true_peak == null ? "silent" : `${loudness}true peak ${result.true_peak.toFixed(1)} dBTP`;
     dialogMessage(`Downloading ${result.name}${result.format === "json" ? "" : ` · ${durationText(result.seconds)} · ${level}`}`);
     update();
   }
