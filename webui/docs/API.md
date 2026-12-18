@@ -3210,15 +3210,14 @@ music was not made (<reason>). Change the score and press Render again.",
 
 ### Synth studio: sessions, versions and renders (`/api/synth/studio/...`)
 
-The server side of the studio screen of schu-video-generator
-(`src/vidgen/studio_app`, commit `d809763`), ported in
-`server/uwebuisynthstudio.pas`. The routes keep the original's names after
-the prefix (`/api/presets` there is `/api/synth/studio/presets` here) and its
-JSON fields; the differences are listed at the end. Every answer is
-`{"now_ms", "result": ...}`, where `result` is what the original's `result`
-holds; a refusal is the usual error envelope with `error.code` (the original
-answers `{"ok": false, "error": "<sentence>"}`). Bodies are JSON of at most
-1 MiB (the route's body rule; the original takes 2,000,000 bytes).
+`server/uwebuisynthstudio.pas` serves the [Synth Music Library and
+Studio](../README.md#synth-music). It adapts the studio from
+schu-video-generator (`src/vidgen/studio_app`, commit `d809763`).
+The port uses the prefix `/api/synth/studio/`, so the original
+`/api/presets` becomes `/api/synth/studio/presets`. The server accepts JSON
+request bodies up to 1 MiB. Successful JSON replies contain `now_ms` and
+`result`. `GET library/master` and `GET download` stream files. Refusals
+use the usual error envelope with `error.code`.
 
 A **session** holds one piece in
 `<data>/synth-sessions/<id>/` ([`ARCHITECTURE.md`](ARCHITECTURE.md)).
@@ -3237,8 +3236,9 @@ names it: `"session": "<id>"` in a POST body, `?session=<id>` in a GET (the
 original keeps one open session in the server instead).
 
 **The session object** (`result.session` of the state below) includes undo
-and redo availability. The server omits the private `last_version` counter
-and draft texts from this object.
+and redo availability. After a save, `takes` lists the project's active
+takes in creation order. The server omits the private `last_version` and
+`last_take` counters and draft texts from this object.
 
 ```json
 {"format": 1, "id": "20261216-061502-3fa0", "created": "2026-12-16T06:15:02",
@@ -3263,8 +3263,8 @@ The server increments `revision` whenever the session changes.
 note routes and of `GET session`): `{"session", "score", "notes",
 "proposals": [], "revision"}`; `score` is the current version as `GET score`
 gives it; `notes` are the session's listening notes placed in it (below);
-`proposals` stay empty until task S16; `notes_problem` is present only when
-`notes.json` cannot be read (below).
+`proposals` lists the project's proposals oldest first. The server includes
+`notes_problem` only when it cannot read `notes.json` (below).
 
 **A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
 as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
@@ -3380,6 +3380,10 @@ The server returns 409 `render_missing` when it needs a preview. Call
 Play `take.url` directly. The server checks the stored take id, key, WAV header
 and size. It reports `available: false` and playback returns 404 `master_unknown`
 if the master is missing or damaged. An unknown take gives 404 `take_unknown`.
+After an interrupted save, check the project for the take before retrying.
+The server reuses an unreferenced master only if it matches the full
+listening preview byte for byte. Otherwise it leaves the file in place
+and returns 500 `master_not_saved`.
 
 Library POST requests accept the project's last seen `revision`. Save also
 accepts the render `key`. A mismatch returns 409 `project_changed`. Refresh
@@ -3598,12 +3602,12 @@ studio render (linking to `#synth-music`) and announces none of them.
 
 The output (`GET /api/outputs/synth_render/<id>`) is that of `POST
 /api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always false),
-`session`, `version`, `render_key`, and two files: `url`, the WAV at the
-score's level (-28 LUFS, the level `POST /api/synth` writes; what a later
-Save gives), and the companion `listen_url`, the same 12 dB louder and
-clipped at full scale, which the page plays (the original's audition WAV,
--16 LUFS, the same for every version so A/B is level-matched; the original
-has no true-peak guard there, nor here). `info` adds `render_key`, `seconds`,
+`session`, `version`, `render_key`. The output has two WAVs. `url` points
+to the full piece at the Video level (−28 LUFS). `listen_url` points to
+the listening WAV that Studio plays and Save to Library keeps. The server
+adds 12 dB for level-matched A/B playback and clips at full scale. Only
+new Listening downloads apply the −1 dBTP ceiling.
+`info` adds `render_key`, `seconds`,
 `samples`, `first_sample`, `loop`, `audition_gain_db`, `pass_samples`,
 `bar_samples`, `render_seconds`. The studio sets `settings.temporary_preview`
 to true on new renders. Playing the score again recreates a missing preview.
@@ -3807,6 +3811,8 @@ notes.
 | 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
 | 400 `dry_run_invalid` | `dry_run` is not true or false |
 | 409 `session_busy` | an edit of the current version found it moved three times |
+| 400 `revision_invalid`, 409 `project_changed` | Send a nonnegative integer for the revision. Refresh the project before retrying a change after a revision or render key mismatch. |
+| 409 `takes_full`, 500 `master_not_saved` | The project ran out of take ids, or the server could not verify or store a master. |
 | 400 `take_invalid`, `selection_invalid`, `plan_missing`, `confirm_missing` | Choose a project or take, or use `all: true` alone for Empty Trash. Permanent deletion needs a plan and explicit confirmation. |
 | 409 `project_trashed`, `trash_changed`, `project_busy` | Restore the whole project before changing an individual take. Refresh a stale selection or preview. Wait for active renders, checks, variation batches or file streams to finish. |
 | 400 `starred_invalid` | `starred` is not true or false |

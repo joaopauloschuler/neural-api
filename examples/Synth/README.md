@@ -114,12 +114,13 @@ Synth help
   ```json block, or a list of edit operations there; `n1: ...` lines for the
   notes; `summary: ...`), `--ops` edit operations as `edit` takes them. The
   base is `--base`, else the hand-off's (`request.json`), else the current
-  version. The result is checked (it must read and differ from the base, else
-  its problems are the answer and nothing is written), then written as
-  `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder (the hand-off
-  names it). The studio picks it up as a proposal: within 1.5 s while the
-  session is open in a page, else when it is opened. `--dry-run` checks and
-  writes nothing. No network: the program only writes the file.
+  version. `Synth propose` reads draft scores from `session.json` and kept
+  scores from `versions/vNNNN.json` in the [project folder](../../webui/docs/RUNNING.md#synth-music-storage-and-recovery).
+  Choose a base that still appears in History. The program checks that the
+  score reads and differs from the base before writing
+  `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in that folder. Studio checks for
+  proposals every 1.5 s while the project and browser tab are visible.
+  `--dry-run` checks without writing. Neither mode needs the network.
 - `--templates-dir DIR` names the template folder. By default the program
   looks for `examples/Synth/templates` below the current folder, then below
   its own folder and each parent folder.

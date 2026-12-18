@@ -67,7 +67,7 @@ scripts loaded after it.
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Job texts used by the Activity panel ("Starts after Image · cat (about 40 s left)" for a queued job), and the screen a row links to (`#checkpoints` for downloads and freeing memory) |
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)`, `webui.jobs.unfollow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out. `unfollow`: the screen let it go, Activity announces it again |
-| Synth jobs | A sound (kind `synth_sound`) links to `#synth-sound`; a score (kind `synth`) and a studio render (kind `synth_render`) link to `#synth-music`. Studio renders are never announced (the studio renders at every edit). A render dropped because a newer request of its session came (`result.superseded` true) reads "Replaced by a newer request", not "Stopped" |
+| Synth jobs | A sound (`synth_sound`) links to `#synth-sound`. A score (`synth`) and a Studio render (`synth_render`) link to the Library at `#synth-music`. Activity lists Studio renders without announcing them. A render with `result.superseded` true reads "Replaced by a newer request". |
 | `webui.placeRows(list, rows)` | Puts the rows into the list in this order with the fewest moves (a row already in place keeps its focus) and removes the rows after them; the Models screen's lists and the Trainings list |
 
 ## Model store (`client/js/checkpoints.js`)
@@ -138,7 +138,9 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
-takes the focus and the page scrolls to the top. `#synth-music` and `#synth-sound` are the Synth Music and Synth Sound screens. `#checkpoints/chat`,
+takes the focus and the page scrolls to the top. `#synth-music` opens the
+Library, `#synth-music/studio/<id>` opens a project and `#synth-sound` opens
+Synth Sound. `#checkpoints/chat`,
 `/speech`, `/music`, `/image`, `/upscale`, `/cutout` and `/transcribe` open the Models screen with that task chosen
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
@@ -521,10 +523,58 @@ name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 
 ## Synth Music
 
-Synth Music: the screen `#synth-music`, with no model, holds only the
-studio (`#synth-music-studio`, below), in a screen wider than the others
-(`#screen-synth-music .screen-wide` has no width limit). Its renders are
-outputs of kind `synth_render`.
+The [Synth Music screen](../DESIGN.md#synth-music-screen-synth-music) has
+two views. `#synth-music` opens the Library. `#synth-music/studio/<id>`
+opens an existing project. The server calls a project a session. See the
+[workflow](../README.md#synth-music) and
+[studio API](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).
+
+### Synth studio (`client/studio/`)
+
+Studio adapts schu-video-generator's `src/vidgen/studio_app/static/`
+(commit `d809763`). The page loads `studio/app.js` as an ES module after the
+plain scripts, plus `studio.css` and `library.css`. The same CSP applies
+(`script-src 'self'`). The modules build markup with `dom.js`, which inserts
+dynamic strings as text nodes or attribute values.
+
+`app.js` handles `webui:route` and the initial hash. A Library action can
+pass the project state directly to `route()`. Reload and browser history
+use `POST open`. Only the latest navigation can select the session through
+`api.useSession(id)`. A failed open returns to the Library with the reason.
+When the server reconnects, the visible Library refreshes or Studio reopens
+its project if the user has no pending score text.
+
+| File | Responsibility |
+| --- | --- |
+| `api.js` | Calls `window.webui.api` under `/api/synth/studio/`. Library requests name their project explicitly. `adapt` marks late replies for an old session stale. `problemsOf` uses `json_view.lineOf` to map `{place, sentence}` to `{where, message, line}`. `follow` watches render and check jobs through `webui.watchJob`. Completion triggers another request for the result. Supersession returns `stale`, while Stop in Activity raises an error. |
+| `library.js` | Filters, sorts and pages through `GET library` (12 projects per page). Opens presets, JSON files, drafts and takes. Sends the last seen project revision with changes and refreshes the list. |
+| `library-dialog.js` | Owns the shared modal form. Checks that a reply still belongs to this opening. Save captures the draft version, revision and render key. On `render_missing`, `ensureRender` requests the full score and Save retries. |
+| `library-player.js`, `player.js` | The Library player streams a take's master directly or requests a draft preview. Both views use `Player` with two audio elements for switching sources. It tracks time relative to the piece, including the offset of a section cut. |
+| `storage.js` | Combines `GET storage` and `GET previews` with optional project totals from `GET disk`. `reviewRemoval` requests a dry run, shows the selection and sends its plan only on confirmation. Trash also requires `confirm: true`. History cleanup applies the returned state in Studio. |
+| `download.js` | Captures a draft or take and its version. Fetches Saved WAV directly. For new audio, requests a matching render if needed and retries once on `render_missing`. Checks the export's version, format, mix, muted tracks and section before calling `webui.taskScreen.saveUrl`. Uses `mp3UnavailableText()` for MP3 availability. |
+| `strip.js`, `timeline.js` | Song settings and chords, section selection and resizing, looping, seeking and the energy curve. `sizeSections` sets the shared column widths. `revealSection` scrolls the arrangement independently of the playhead. |
+| `tracks.js`, `inspector.js`, `stepgrid.js` | Track rows and meters, selection by track and section, instrument settings, effects and step editing. The Inspector writes section changes under `tracks.<name>.sections.<section>`. `mutedTracks()` combines mute and solo for the listening mix. |
+| `json_edit.js`, `json_view.js` | Highlight score text, changes and problems by line. Validate after 300 ms of inactivity, then commit valid text after another 500 ms. New typing takes precedence over an earlier reply. |
+| `versions.js` | History, undo, redo and A/B. The browser remembers the previous draft's number per project after Edit take. History shows up to six recent variation batches. |
+| `check.js` | Requests a check on demand or 500 ms after Studio loads a draft preview. Clears another version's report. Uses `facts.bar_lufs` for the timeline and draws spectrogram levels on a canvas in theme colours. Apply sends the checked version, key and edit id. |
+| `notes.js` | Pins and edits listening notes. Builds the Ask an agent hand-off, accepts pasted replies and shows proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
+| `variations.js` | Follows a batch of four candidates using `GET variations`. Play passes `variation` to the render request. Keep and Open use `POST variations/keep` to make the candidate current. |
+
+**Pending edits.** `app.js` groups rapid changes per control with
+`delayEdit`. `serial` queues commits and history moves. `draftVersion`
+flushes delayed controls and typed score text and waits for the queue
+before a check, save or download reads the draft. Back to Library also
+calls `finishNote`, which requires the user to save or close an unfinished
+note. The server stores project data. The browser uses
+`webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,
+open variation batch and previous draft number.
+
+**Playback.** `refreshAudio` invalidates the preview after an edit or a
+listening change. While stopped, Studio updates the outline without requesting
+audio. During playback it keeps the previous audio until the new source is
+ready. `renderPreview` ignores obsolete replies. Both views can retry a
+failed draft media request once to recover a missing preview. A browser
+that blocks playback needs another Play gesture.
 
 ## Synth Sound
 
@@ -541,46 +591,6 @@ length and the seed, Save, Save as MP3, "Use these settings" and Delete. A
 row shows the sound's name, the pitch and the length; the saved file is
 `sound-<id>.wav`. Scores rendered through `POST /api/synth` (kind
 `synth`) are not shown on any screen.
-
-### Synth studio (`client/studio/`)
-
-The studio is schu-video-generator's studio page (commit d809763,
-`src/vidgen/studio_app/static/`) copied whole into `client/studio/` with the
-original file names, then adapted. Its scripts are **ES modules**, the only
-modules of the client (no build step): `index.html` loads
-`<script type="module" src="studio/app.js">` after the plain scripts (a
-module runs deferred, so `window.webui` is there) and
-`<link rel="stylesheet" href="studio/studio.css">`. They load under the
-same CSP (`script-src 'self'`; no inline script, no `blob:`, no `eval`)
-from the server's static file handler, which serves `.js` as
-`text/javascript` in subfolders; the server needed no change for them. The
-original `index.html` is not a file here: its body, adapted, is the section
-`#synth-music-studio` of `client/index.html` (the original ids kept; none collides).
-
-| File | Copy? | What changed |
-| --- | --- | --- |
-| `app.js` | copy, adapted | Wires once and starts the first time the studio is on screen (a MutationObserver on `#screen-synth-music`); the keys act only while it is shown (`ctx.isShown`); render progress beside "rendering…" from the task (`webui.jobProgressText`); Save in place of the export; variations.js loaded, its V key (S17); notes.js loaded, its N key in `letterKey` and the `?` list (S15); no theme switch (the web UI's), the connection from `webui.connection`; storage keys `webui.synth.studio.*`; preset list built with `dom.js` |
-| `api.js` | rewritten | `window.webui.api` on `/api/synth/studio/` with the `{now_ms, result}` envelope; `session` on every call, remembered in `localStorage` (a reload reopens it; an unknown one falls back to the newest, then to the empty state); a render is a task followed with `webui.watchJob`, then asked again for the cached answer (a task cancelled with `superseded` means "ask again"; one stopped in Activity is an error); `mute`, `narration`, `variation` and `section` are sent only when set; problems `{place, sentence}` become `{where, message, line}` here, the one place they are received, the line computed from the place over the JSON text (`json_view.lineOf`); `check(version)` asks `POST check` and follows its task the same way (no `/api/check` polling); `applyCheck`, `spectrogram`; `exportFile` (`POST export` without the 10 s time limit of other calls); `disk`, `cleanUpList` (the dry run), `cleanUp(plan)` |
-| `check.js` | copy, adapted | Asks the check of a version 500 ms after its render plays (the original's `CHECK_DELAY_MS`); "checking vN…" and the last check dimmed meanwhile; verdict, the headline numbers ported from the original's `checks.headline` (voice, bass, highs, lift / build, loudness from `facts` and `sections`), the findings, advice with Apply (disabled with its reason on another version or a draft), the full report; the energy curve from the check's `facts.bar_lufs`. The spectrogram is drawn on a `<canvas>` from `GET spectrogram`'s levels (the original serves a PNG) in colours read from the theme's variables (`--surface` through `--text`, never black), drawn again when the theme changes; the voice band's edges, seconds, section marks and the voice lane against the limit as the original's picture; the playhead and click-to-play as the original |
-| `dom.js` | ours | `` html`…` ``: the page's own markup parsed once through a `<template>`; every value goes in as a text node or by `setAttribute`, never as markup. Every copied file that built HTML from strings uses it |
-| `inspector.js` | copy, adapted | Markup through `dom.js`; reasons on disabled buttons; the per-section wording in JSON (`"sections"`, `"only"`, `"rest"`) |
-| `json_edit.js` | from `yaml_edit.js` | A JSON editor: highlighting, line numbers, problems marked by line, validate as you type with the original's debounce; the last good version keeps playing, the draft is kept; markup through `dom.js` |
-| `json_view.js` | from `yaml_view.js` | JSON highlighting by line (DOM spans), the changed lines, and `lineOf(text, place)`: the line of `line N, column M`, or of a path (`tracks.kick.steps`, `sections[1].bars`), its nearest written parent when the path is not written |
-| `player.js` | copy, unchanged | |
-| `save.js` | ours, with `exports.js`'s choices | Length (once, N loops, N seconds faded out) and level (video -28 LUFS, listening -16 LUFS) as the original's export popover, beside Save (WAV), Save as MP3 and Save score (JSON), all through `POST export` (`api.exportFile`, no time limit) and saved under the original's file name (`webui.taskScreen.saveUrl`); "N loops" of a one-pass piece is shown disabled with "(this piece plays once)"; each button disabled with its reason (no score, A/B on A, a render running, no render yet, a count outside 1 to 64 loops or 1 to 600 s or over 600 s in all, MP3 without ffmpeg); the result or the refusal in `#save-note` as text |
-| `stepgrid.js`, `strip.js`, `timeline.js`, `tracks.js`, `versions.js` | copy, adapted | Markup through `dom.js`; reasons on disabled buttons. `tracks.js`: each row has the original's meter (the render's `meters`) and M / S buttons (mute / solo: the page sends `mute`, the tracks not heard; the score keeps them), as `app.js`'s M / S keys (S12). `versions.js`: the session list stays; the session's batches (up to 6, S17) open their cards; the original's disk row last (S18): renders here and in all sessions, saved files, and a line by kind (`GET disk`, read when the menu opens), and "Clean up…" (disabled with its reason while one runs): `POST cleanup` with `dry_run` first, its list by kind and the first 12 names in `webui.confirm` (Remove / Keep, the web UI's way to ask before deleting; the original removes at once), then the plan sent back; the status line says what went |
-| `studio.css` | copy, adapted | Every rule scoped to `.studio`; the colours are Bootstrap variables (theme switch, no true black), the fonts the web UI's, `.btn.icon` renamed `.icon-only` and `.placeholder` `.empty-text` (Bootstrap has both), a disabled `.btn` keeps its title; the window-width rules became container queries on `#screen-synth-music` (`container: studio`); the work band's height follows the window; rows without meter and mute / solo |
-| `notes.js` | copy, adapted (S15) | The listening notes: the lane under the timeline (pins in the section's colour; a click pins a note there), "+ note" (disabled with its reason while no score reads), the N key (in `app.js`), the editor (pin, save, play from here, resolve, delete; Enter keeps, Esc closes) and the Notes tab beside the score file and as a pane tab (in the piece's order, click the time to play from 1.5 s before; the "moved" words when a version moved a note). Markup through `dom.js`; a note's words go in as text nodes and as the textarea's value, never as markup. Calls `POST notes` and `notes/update`. S16: "Ask an agent" in the Notes tab (the hand-off card: Copy prompt through `navigator.clipboard`, else the prompt shown selected in a read-only box; Paste reply; the `Synth propose` line with "waiting for a proposal…"), the proposal bar above the tracks (A/B through `versions.js` `abWith`, Keep, Discard; one with problems: Dismiss) and the poll of `GET session?since=` every 1.5 s while the studio is shown and the tab visible, for what `Synth propose` adds. Replies, prompts and lines go in as text only. No key for Ask (the original has none). Calls `POST ask`, `GET ask`, `POST proposal/paste`, `proposal/decide`; storage key `webui.synth.studio.tab` |
-| `variations.js` | copy, adapted (S17) | The Variations button in the top bar (disabled with its reason: no score, a draft open, a version with problems, a batch being made, nothing to vary in that version), its V key (in `app.js`) and the panel above the tracks: the batch's chain and progress, Batches (every batch of the session), Shuffle (disabled at 999 with its reason) and four cards, each with its label, what changed, the check's brief (verdict, headline numbers, fix and note counts, the spectrogram drawn on a `<canvas>` with `check.js`'s `fetchLevels` / `levelPicture`), Play (A/B against the version shown through the studio's player: `POST render` with `variation`), Keep (the candidate becomes the current version; undo goes back) and More like this. The panel polls `GET variations` every second while a batch runs. Markup through `dom.js`, labels as text nodes. No agent row (the original's `/api/variations/agent` is not ported). Calls `POST variations`, `GET variations`, `POST variations/keep`; storage key `webui.synth.studio.variations` (the batch open per session) |
-| `favicon.svg` | copy, unchanged | Not used. `exports.js` was removed in S14: its choices are in `save.js` (one mechanism for Save); its "save into the project" part is not queued |
-
-Left out of the page (not shown disabled): the export popover
-(its length and level choices are in the Save row; "save into the project" is not queued), Ask an agent, narration, mute / solo and the meters, the
-spectrogram and full report, disk use and cleanup, the theme button, the
-server-gone banner (the web UI's connection banner does it) and the brand.
-`webui.taskScreen` gained `saveUrl(url, fileName)`, `saveMp3File(kind,
-outputId, fileName)` and `mp3UnavailableText()`, taken out of
-`createTaskScreen` so the studio uses the same code.
 
 ## Picture screens (`client/js/picture-screen.js`)
 

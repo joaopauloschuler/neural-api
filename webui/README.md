@@ -1,9 +1,8 @@
 # Web UI
 
-A browser interface for the CAI Neural API that runs on this computer. It
-offers six tasks: Chat, Speak, Music, Image, Image Enlarge and Transcribe. It downloads
-the models it needs from Hugging Face and has no login: by default it listens on
-127.0.0.1, so only this computer can reach it.
+A browser interface for the CAI Neural API that runs on this computer.
+It downloads the models it needs from Hugging Face. The server has no login.
+By default it listens on 127.0.0.1, so only this computer can reach it.
 
 > **Under construction:** expect bugs and memory leaks.
 
@@ -15,12 +14,12 @@ the models it needs from Hugging Face and has no login: by default it listens on
   carry pictures and sounds (add, drop or paste them).
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - **Music**: a clip of 5 to 30 seconds from a description, with MusicGen.
-- **Synth Music**: composes and edits a written score (JSON; 17 templates to
-  start from) played by 44 built-in instruments with track effects. No model
-  and no download.
+- [**Synth Music**](#synth-music) lets you compose a JSON score with 17
+  presets, 44 built-in instruments and track effects. Keep drafts and named
+  takes in the Library. Synth Music needs no model download.
 - **Synth Sound**: makes one of 41 sound effects with its duration, pitch and
   intensity. No model and no download. Both use the engine of the
-  command-line program `examples/Synth` (see its README).
+  command-line program [Synth](../examples/Synth/README.md).
 - **Image**: a picture from a description, with Stable Diffusion 1.5 or
   Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
   an instruction ("Make the red ball blue"): choose, drop or paste one, or
@@ -115,9 +114,98 @@ Ctrl+C ends it at once.
 
 1. Open http://127.0.0.1:8090/ in a browser.
 2. Choose a task on Home.
-3. Press Download for its model once. Image Enlarge needs no download.
+3. If the task needs a model, press Download once. Synth Music, Synth Sound
+   and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen.
+
+## Synth Music
+
+Open **Synth Music** on Home or **Synth** in the navigation bar. In the
+Library, choose **Create music** and pick a preset, or **Open score** to
+start a new project from a [JSON score](../examples/Synth/SCORE-FORMAT.md).
+Choose **Continue** to resume a project. A score can have up to 512 bars
+and 600 seconds. The 1 MiB request limit includes the JSON wrapper and
+escaping around the score text.
+
+### Edit and listen in Studio
+
+- Press **Play** to hear the draft. Studio renders on demand. While you
+  edit during playback, Studio keeps playing the previous audio until the
+  new preview is ready. Use **Retry** if playback fails.
+- Click the timeline to seek. Click a section name to select it for editing,
+  then click it again to follow playback. Drag the right edge to resize
+  the section, or use the left and right arrow keys on the edge. **Show
+  section** scrolls to an offscreen column. **Loop** controls playback
+  independently. Seeking outside the loop returns to the whole piece.
+- Click a track name to edit the **Whole track** in the Inspector, or a
+  **Plays** or **Rests** cell for just that section. A diamond (◆) marks
+  section settings. Use **Play in** to enable a resting part. Choose
+  **own chords** before editing chords for one section. Otherwise changes
+  to shared chords affect every section that uses them.
+- In **Steps**, choose a symbol and drag to paint, or tap individual steps
+  on touchscreens. Use the arrow keys to move, type a symbol to write it or
+  press Backspace for a rest. Drag a track's volume bar sideways and its pan
+  knob vertically. Double-click pan to centre it. Volume and pan change the
+  score. Mute and solo apply to previews and Listening mix downloads.
+- Press **?** for shortcuts. Outside fields, **Space** plays or pauses
+  (a keyboard-focused button keeps Space), **L** toggles the current
+  section loop, **M** and **S** mute and solo the selected track, and **N**
+  opens a listening note. Press Enter to pin it or Esc to close. Open
+  **Notes** to review notes or copy a prompt with **Ask an agent**.
+  You choose where to send it and paste the reply.
+- **Audio check** checks the full draft after playback starts. Press
+  **Check** to run it without playing. Open **Details** for the spectrogram,
+  advice and full report. **Apply** edits the draft.
+
+### Keep and compare versions
+
+Studio autosaves valid edits on the server. Wait for **Draft · Autosaved**
+before closing the page. In **Score file**, follow the line links to fix
+invalid JSON or choose **Revert to draft**. The server keeps the last valid
+score. Reloading loses unsaved text.
+
+Open **History** to revisit earlier scores. Star or rename a version to
+keep a score snapshot beyond the 50 undo steps. Use Ctrl+Z to undo and
+Ctrl+Shift+Z or Ctrl+Y to redo (⌘ on Mac). Editing after Undo clears Redo.
+**A/B** compares two scores at the same position and level. B is the
+draft. A is the original or another version you choose in History.
+
+**Variations** (**V**) makes four candidates. **Play** previews one, **Back**
+returns to the draft and **Keep** (or **Open** for a previous choice) makes
+it current. To save or download draft audio, switch A/B to B or choose
+**Back** on the variation. To save or download the variation, keep it first.
+
+**Save to Library** keeps a named take with the editable score and a full
+listening WAV of all tracks and sections. Later edits leave that take intact.
+**Saved** lists projects with active takes. **Drafts** lists projects whose
+current score has no active take, so a project can appear in both.
+
+Play a draft or take from the Library. **Edit take** makes its score
+current. If you have a draft, choose **Duplicate score** to copy just the
+score into a new project or **Use this score** to switch within the project.
+This browser marks **Previous draft** in History while that version remains
+available.
+
+Use the project star for **Favorites** and **•••** to rename, duplicate a
+score, manage project collections or move an item to **Trash**. See
+[Storage and recovery](docs/RUNNING.md#synth-music-storage-and-recovery)
+before deleting files.
+
+### Download a score or audio
+
+**Download** in Studio uses the draft. The download button beside a Library
+take uses that take. **Score JSON** gives the full editable score, even
+when Studio previews A or a variation. Reopen the JSON with **Open score**
+to start a project without the history or notes. **Saved WAV** retrieves the take's
+original audio. For a new WAV (16-bit, 48 kHz) or MP3 (requires ffmpeg
+with an MP3 encoder), choose the following settings.
+
+| Setting | What the file contains |
+| --- | --- |
+| Mix | **Full piece** includes every track. In Studio, **Listening mix** applies mute, solo and section loop choices from the start of the piece or section, regardless of the playhead. Muting all tracks gives silence. |
+| Length | **Once**, **Number of loops** (1–64 for a loop or section, up to 600 seconds total), or **Seconds** (1–600). For a fixed duration Studio repeats loops, fades a shorter cut or adds silence after a one-pass piece ends. |
+| Level | **Video** targets −28 LUFS, 12 dB below Studio playback. **Listening** targets −16 LUFS with a −1 dBTP ceiling before encoding. The server keeps the full piece's gain for a listening mix, so a selection can sound quieter. |
 
 ## Options
 
@@ -132,7 +220,7 @@ The main command line options:
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
 | `--gpu`, `--cpu` | Use OpenCL for every task but training, or not. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
-| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 of Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with the `ffprobe` beside it). Default: the one on the `PATH`; without ffmpeg everything else works |
+| `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
 
@@ -147,7 +235,8 @@ option, and how a choice on the page and a flag combine, is in
   `examples/` programs share this folder.
 - **Results and settings**: `--data-dir`, else `NEURAL_API_WEBUI_DATA`, else
   `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`.
-  The studio shares a 250 MiB limit across temporary Synth Music previews.
+  Synth Music keeps projects and takes in `synth-sessions/`. Temporary
+  previews share a configurable limit of 250 MiB by default.
   For other results in `outputs/`, the program keeps the newest 200 of each
   kind and deletes older ones.
 - **Chat conversations and page choices**: in the browser (`localStorage`).
