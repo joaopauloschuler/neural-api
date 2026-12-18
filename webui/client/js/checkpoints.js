@@ -128,6 +128,7 @@
     failedDetailIds: newMap(),  // id -> true when that request failed, until the next fetch
     requestErrors: newMap(),    // id -> sentence of a failed download or delete request
     pins: newMap(),             // task -> {id, onChoose} while a view of this page fixes the task's model
+    unsavedSelections: newMap(), // task -> model id when the browser refuses to save the choice
     notes: newMap(),            // id -> note about a running delete, such as the wait for a busy compute lane
     statesCount: 0,             // GET /api/checkpoint-states replies applied so far
     listeners: [],
@@ -464,7 +465,7 @@
           return entry.id === pin.id;
         })[0] || null;
       }
-      var rememberedId = webui.storage.get(STORAGE_PREFIX + task);
+      var rememberedId = this.unsavedSelections[task] || webui.storage.get(STORAGE_PREFIX + task);
       var pick = onDisk.filter(function (entry) {
         return entry.id === rememberedId;
       })[0] || onDisk.filter(function (entry) {
@@ -474,7 +475,9 @@
     },
 
     select: function (task, id) {
-      webui.storage.set(STORAGE_PREFIX + task, id);
+      var key = STORAGE_PREFIX + task;
+      webui.storage.set(key, id);
+      this.unsavedSelections[task] = webui.storage.get(key) === id ? null : id;
       this.notify();
     },
 

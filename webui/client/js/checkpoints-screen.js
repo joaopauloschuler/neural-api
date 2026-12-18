@@ -43,7 +43,6 @@
   var openRouteId = null;    // the entry id the pane's hash names
   var paneOpener = null;     // the row button that opened the pane
   var pendingOpener = null;  // the row button whose hash is on its way to open the pane
-  var pushedHash = null;     // the pane hash a row click added to the history, while it is current
   var pressedButton = null;  // the pane's action button last pressed, until its result shows
   var listScrollTop = 0;     // the list's scroll position while a narrow pane covers it
   var variantItems = newMap(); // entry id -> its item in the pane
@@ -403,7 +402,6 @@
       return;
     }
     pendingOpener = button;
-    pushedHash = hash;
     window.location.hash = hash;
   }
 
@@ -595,10 +593,15 @@
     }
     results = computeResults();
     shownTotalRamBytes = webui.system ? webui.system.total_ram_bytes : undefined;
+    var focused = document.activeElement;
     renderTools();
     renderAllBlock();
     var localCount = renderLocalBlock();
     renderEmpty(localCount);
+    // Back can restore a different task filter. Moving the focused row drops focus in WebKit.
+    if (focused && document.activeElement === document.body && focused.matches('.checkpoint-row-list [data-action="open"]')) {
+      focused.focus({ preventScroll: isWide() });
+    }
     if (isUserChange) {
       webui.setTextIfChanged(byId('checkpoints-result-count'),
         modelCountText(filters.downloadedOnly ? localCount : results.shown.length));
@@ -964,8 +967,7 @@
 
   // The hash loses the pane's id: Back when a row added that entry, else replaced.
   function leavePaneHash() {
-    if (pushedHash !== null && window.location.hash === pushedHash) {
-      pushedHash = null;
+    if (window.history.state && window.history.state.fromModelsList) {
       window.history.back();
     } else if (/^#checkpoints\/[^/]+\/./.test(window.location.hash)) {
       window.history.replaceState(null, '', taskHash());
@@ -987,6 +989,10 @@
       return;
     }
     var key = entry.group || entry.id;
+    // View in Models can open the same hash again from Classify. Only the row's entry goes Back.
+    if (opener) {
+      window.history.replaceState({ fromModelsList: true }, '');
+    }
     // The add dialog can open from an empty search. Keep the search when the new model matches.
     if (!opener && filters.search && !matchingEntries(index.byKey[key], searchWords()).length) {
       clearSearch();
@@ -1055,9 +1061,6 @@
       return;
     }
     var route = parseRoute(subPath);
-    if (window.location.hash !== pushedHash) {
-      pushedHash = null;
-    }
     if (route.task !== filters.task) {
       filters.task = route.task;
       shownRowCount = ROWS_PER_STEP;
@@ -1134,16 +1137,13 @@
     });
     document.querySelectorAll('input[name="checkpoints-task"]').forEach(function (radio) {
       radio.addEventListener('change', function () {
-        var formerHash = window.location.hash;
         filters.task = radio.value;
         clearRouteCheck();
         if (filters.task === 'classify' && !store.byTask('classify').length) {
           checkRoute();
         }
-        window.history.replaceState(null, '', openRouteId !== null ? parts.paneHash(filters.task, openRouteId) : taskHash());
-        if (pushedHash === formerHash) {
-          pushedHash = window.location.hash;
-        }
+        window.history.replaceState(window.history.state, '',
+          openRouteId !== null ? parts.paneHash(filters.task, openRouteId) : taskHash());
         refresh(true);
       });
     });
