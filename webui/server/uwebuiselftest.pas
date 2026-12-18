@@ -6320,6 +6320,38 @@ function RunWebUISelfTest(): integer;
         IntToStr(Tempo), [])) + '}');
     end;
 
+    procedure HistoryChecks;
+    var
+      State: TJSONObject;
+      Step: integer;
+      Request, Plan: string;
+      IsGood: boolean;
+    begin
+      State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Id := SessionOf(State).Get('id', '');
+      Request := '{"session": "' + Id + '"';
+      for Step := 1 to csSynthStudioUndoLimit + 2 do TypeTempo(60 + Step);
+      State := Post('open', Request + '}');
+      IsGood := (CurrentOf(State) = csSynthStudioUndoLimit + 3) and
+        (SessionOf(State).Arrays['versions'].Count = csSynthStudioUndoLimit + 2) and
+        not FileExists(SessionsDir + '/' + Id + '/versions/v0003.json');
+      for Step := 1 to csSynthStudioUndoLimit do State := Post('undo', Request + '}');
+      Check(IsGood and (CurrentOf(State) = 3) and not SessionOf(State).Get('can_undo', true) and
+        SessionOf(State).Get('can_redo', false), 'studio: reopening preserves the draft and 50 undo steps');
+      State := Post('history/cleanup', Request + ', "dry_run": true}');
+      Plan := State.Get('plan', '');
+      IsGood := (State.Arrays['remove'].Count = csSynthStudioUndoLimit) and
+        (CurrentOf(Post('redo', Request + '}')) = 4) and
+        (Server.Refusal(csStudio + 'history/cleanup', Request + ', "plan": "' + Plan + '"}') = '409 history_changed');
+      State := Post('history/cleanup', Request + ', "dry_run": true}');
+      Plan := State.Get('plan', '');
+      State := Post('history/cleanup', Request + ', "plan": "' + Plan + '"}');
+      IsGood := IsGood and (CurrentOf(State.Objects['state']) = 4) and
+        (SessionOf(State.Objects['state']).Arrays['versions'].Count = 2) and
+        not SessionOf(State.Objects['state']).Get('can_redo', true);
+      Check(IsGood and (CurrentOf(TypeTempo(130)) = csSynthStudioUndoLimit + 4),
+        'studio: history cleanup rejects stale plans, keeps the original and current scores and preserves numbering');
+    end;
 
     // Task S17: variations of the original test's VARI score: a batch of four rendered and checked
     // as tasks in the lane, one kept and undone, "more like this", newest batch wins, refusals.
@@ -7143,10 +7175,12 @@ function RunWebUISelfTest(): integer;
       // Files left by a failed write and session.json files this server did not write.
       SaveTextFile(SessionsDir + '/' + Id + '/versions/v0006.json', 'left over');
       Reply := TypeTempo(130);
-      IsRight := (CurrentOf(Reply) = 6) and (Pos('"tempo": 130', FileBytes(
+      IsRight := (CurrentOf(Reply) = 6) and (Pos('"tempo": 130', Reply.Objects['score'].Get('text', '')) > 0) and
+        (FileBytes(SessionsDir + '/' + Id + '/versions/v0006.json') = 'left over');
+      Post('version', '{"session": "' + Id + '", "version": 6, "starred": true}');
+      IsRight := IsRight and (Pos('"tempo": 130', FileBytes(
         SessionsDir + '/' + Id + '/versions/v0006.json')) > 0);
-      Check(IsRight, 'studio: a version file session.json does not list is' +
-        ' replaced by the next version, not a lasting refusal');
+      Check(IsRight, 'studio: the draft ignores a leftover file and starring the draft writes its score');
       PlantSession('20260101-000000-aaa1', 'not json');
       PlantSession('20260101-000000-aaa2', '{"format": 1, "id":' +
         ' "20260101-000000-aaa2", "created": "x", "preset": null, "title": "t",' +
@@ -7207,10 +7241,12 @@ function RunWebUISelfTest(): integer;
         (Session.Arrays['versions'].Objects[1].Get('label', '') = 'tempo 100') and
         (Session.Arrays['versions'].Objects[1].Get('parent', 0) = 1) and
         (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 100) and
-        (Pos('"tempo": 100,', FileBytes(SessionsDir + '/' + EditId +
-        '/versions/v0002.json')) > 0);
-      Check(IsRight, 'studio: edit set tempo is version 2 (origin edit, parent 1,' +
-        ' label "tempo 100"), written with the score''s layout');
+        (Pos('"tempo": 100,', Reply.Objects['score'].Get('text', '')) > 0) and
+        Session.Arrays['versions'].Objects[1].Get('draft', false) and
+        (Session.Arrays['versions'].Objects[1].Find('text') = nil) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0002.json');
+      Check(IsRight, 'studio: edit set tempo saves a draft with the score''s layout and returns only metadata' +
+        ' in session.versions');
       Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op":' +
         ' "add_track", "instrument": "hat"}, {"op": "delete_track", "name": "riser"},' +
         ' {"op": "rename_section", "name": "turn", "to": "ending"}, {"op":' +
@@ -7266,8 +7302,8 @@ function RunWebUISelfTest(): integer;
       Check((CurrentOf(Reply) = 5) and (Session <> nil) and
         (Session.Arrays['versions'].Objects[4].Get('parent', 0) = 2) and
         (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 110) and
-        (Pos('"tempo": 110,', FileBytes(SessionsDir + '/' + EditId +
-        '/versions/v0005.json')) > 0), 'studio: edit of version 2 while 4 is' +
+        (Pos('"tempo": 110,', Reply.Objects['score'].Get('text', '')) > 0) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0005.json'), 'studio: edit of version 2 while 4 is' +
         ' current makes version 5, a child of 2, and current');
       ErrorCodes := Server.Refusal(csStudio + 'edit', '{"session": "' + EditId +
         '", "ops": [{"op": "delete", "path": "tracks.nope"}]}') + ', ' +
@@ -7606,6 +7642,7 @@ function RunWebUISelfTest(): integer;
         ' answers; a link to /dev/zero in inbox/ is skipped and left alone');
       VariationChecks;
       CheckBriefChecks;
+      HistoryChecks;
     finally
       FreeAndNil(Answer);
       Server.Free;

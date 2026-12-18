@@ -3219,12 +3219,13 @@ holds; a refusal is the usual error envelope with `error.code` (the original
 answers `{"ok": false, "error": "<sentence>"}`). Bodies are JSON of at most
 1 MiB (the route's body rule; the original takes 2,000,000 bytes).
 
-A **session** is one piece being worked on: a folder of the session store
-(`<data>/synth-sessions/<id>/`, [`ARCHITECTURE.md`](ARCHITECTURE.md)) with
-`session.json` and one file per **version** of the score
-(`versions/v0001.json`, ...), written once and never changed. A file of the
-next number that `session.json` does not list (left by a write whose
-`session.json` was not saved) is replaced, so it never blocks the session.
+A **session** holds one piece in
+`<data>/synth-sessions/<id>/` ([`ARCHITECTURE.md`](ARCHITECTURE.md)).
+The server saves the working draft and its undo history together in
+`session.json`. The original score and scores the user keeps have their own
+files in `versions/` (`v0001.json`, ...). The server also reads existing
+sessions with a separate file for every version. It never reuses a version
+number, even after the user removes the highest version.
 A `session.json` this server did not write as it is (a field missing or of
 another type, a version number that is not a whole number from 1, `current`
 or a `parent` naming a version not listed) is 500 `session_unreadable`. Session ids are
@@ -3234,8 +3235,9 @@ Version numbers are whole numbers from 1. Every request about a session
 names it: `"session": "<id>"` in a POST body, `?session=<id>` in a GET (the
 original keeps one open session in the server instead).
 
-**The session object** (`result.session` of the state below), as
-`session.json` holds it plus two fields:
+**The session object** (`result.session` of the state below) includes undo
+and redo availability. The server omits the private `last_version` counter
+and draft texts from this object.
 
 ```json
 {"format": 1, "id": "20261216-061502-3fa0", "created": "2026-12-16T06:15:02",
@@ -3243,18 +3245,18 @@ original keeps one open session in the server instead).
  "versions": [{"number": 1, "parent": null, "origin": "preset", "label": "the calm template",
                "created": "2026-12-16T06:15:02", "starred": false},
               {"number": 2, "parent": 1, "origin": "edit", "label": "typed in the score file",
-               "created": "2026-12-16T06:16:40", "starred": false}],
+               "created": "2026-12-16T06:16:40", "starred": false, "draft": true}],
  "redo": [], "revision": 3, "can_undo": true, "can_redo": false}
 ```
 
 `preset` is the template's name, null for a session loaded from text.
 `origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
 (`POST check/apply`), `agent` (a pasted reply, below) and `variation` (a kept
-variation, below). `redo` is the
-stack of versions undo left, the last one first to come back; `revision`
-grows with every change of the session (the page polls it). `can_undo`: the
-current version has a parent; `can_redo`: the last of `redo` is a child of
-the current version.
+variation, below). `draft: true` marks a temporary step in the draft history.
+`redo` lists the versions undo left, with the next one to restore last.
+The server increments `revision` whenever the session changes.
+`can_undo` requires a parent and fewer than 50 steps on the redo stack.
+`can_redo` requires the last entry in `redo` to be a child of the current version.
 
 **The state** (`result` of load, open, text, edit, undo, redo, current, the
 note routes and of `GET session`): `{"session", "score", "notes",
@@ -3303,6 +3305,7 @@ does not read. The outline of all 17 templates equals the original's
 | `POST redo` `{"session"}` | Forward to the last version of `redo` when it is a child of the current one; else nothing changes |
 | `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
 | `POST version` `{"session", "version", "label"?, "starred"?}` | Renames (runs of white space become one space; 1 to 120 characters) and / or stars a version: `{"session"}` |
+| `POST history/cleanup` `{"session", "dry_run": true, "versions"?}` or `{"session", "plan", "versions"?}` | Preview or confirm removal of history, as described below |
 | `POST render` `{"session", "version"?, "section"?, "mute"?, "narration"?, "variation"?}` | Below |
 | `POST check` `{"session", "version"?}` | Below |
 | `POST check/apply` `{"session", "version", "key", "edit"}` | Below |
@@ -3319,11 +3322,32 @@ does not read. The outline of all 17 templates equals the original's
 | `GET disk?session=ID` | Below (Clean-up) |
 | `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
 
-A text a session stores is the text as sent with its line ends made `\n`;
-the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
-version after an undo starts a branch: the versions after it stay, `redo` is
-emptied. There is no limit on the versions of a session or on the sessions
-kept (the original has none, and its clean-up removes no version: below).
+**Draft history.** The server normalises score line endings to `\n` and
+accepts JSON scores (`examples/Synth/SCORE-FORMAT.md`). Each successful
+change through `text`, `edit` or `check/apply` saves one working draft with
+up to 50 steps of undo or redo. Editing after an undo clears redo and starts
+a branch. The server retains recent drafts on other branches within the same
+limit and favours the active branch. Starring or renaming a draft, pinning
+a note, asking for changes, creating a proposal or starting a variation batch
+keeps the referenced score in `versions/`. Automatic trimming only drops
+temporary draft steps. Existing files stay until the user confirms removal.
+
+**Removing history.** Send `POST history/cleanup` with `session` and
+`"dry_run": true`. Add `"version": 4` or `"versions": [3, 4]` to select
+specific versions. Omitting both selects the whole history, including
+older sessions' separate score files. The server returns
+`{dry_run, plan, remove: [{number, label, draft, bytes}], protected: [{number, reason}], bytes}`.
+The byte counts measure score text, excluding session metadata. The server
+protects the original and current scores, starred, renamed and kept scores,
+and references in notes, proposals, the last hand-off, the inbox and
+variation batches. It skips missing files and links.
+
+To confirm, send the same selection and `plan` without `dry_run`.
+The server checks the revision and the preview again under the session lock.
+It updates parents and redo, saves the new history, then deletes the listed
+score files. The response adds the new `state` and `files_left`, the count
+of files the server could not delete. This operation permanently removes
+the selected history. It leaves renders, exports and other sessions alone.
 
 **`POST edit`** applies `ops`, a list of operations (`app._apply_ops`, in
 order), to version `version` (default: the current one). The operations are
@@ -3617,6 +3641,7 @@ notes.
 | 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
 | 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
+| 400 `plan_missing`, `dry_run_invalid`, `version_invalid`, `versions_invalid`, 404 `version_unknown`, 409 `history_changed`, `history_unreadable` | `history/cleanup` needs a valid selection and a current preview. If a reference file fails to load, the server refuses cleanup. |
 | 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |

@@ -385,12 +385,16 @@ the tests read.
 
 **Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
 of the studio screen, ported from `session.py` and the session part of
-`app.py` of schu-video-generator. `TWebUISynthSessionStore` keeps
-`<data>/synth-sessions/<id>/session.json` (format, id, created, preset,
-title, current, versions [{number, parent, origin, label, created,
-starred}], redo, revision) and `versions/v0001.json`, ... (the score's text
-as given, line ends made `\n`; written as `.tmp` and renamed, never
-replaced) and `checks/<render key>.json` with `checks/<render key>.spectrogram`
+`app.py` of schu-video-generator. `TWebUISynthSessionStore` saves one working
+draft and up to 50 undo or redo steps in
+`<data>/synth-sessions/<id>/session.json`. Every edit gets a version number.
+The store records `last_version` so history removal cannot reuse a number.
+Draft entries carry `draft: true` and `text`. `SessionJSON` omits their texts.
+`KeepVersion` saves the score to `versions/v0001.json`, ... before a note,
+proposal, hand-off or variation batch refers to it. `VersionText` reads either
+representation, including scores from older sessions.
+
+The store also keeps `checks/<render key>.json` with `checks/<render key>.spectrogram`
 (the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`), `notes.json` (the listening notes, `notes.py`'s `NoteBook`: written as `notes.json.part` and renamed under the store's lock; where a note sits in a version is `neural/neuralsynthnotes.pas`), `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`) and `variations/bNNNN/` (a batch of four variations, `POST variations`: `batch.json`, its state, written as `batch.json.part` and renamed under the store's lock, and `a.json` to `d.json`, the candidates' texts; the kinds are `neural/neuralsynthvariations.pas`; the batch's renders and checks are tasks of the compute lane queued one after another by `TWebUISynthVariationRun` through the job's `OnEnded`, never under the store's lock). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
 the compute lane owns `RandSeed`) and checks an id's shape before it builds a
 path; version files are named from the number only. One lock serialises

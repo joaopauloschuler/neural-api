@@ -479,10 +479,10 @@ What a page can make the server write and read there:
   as sent (line ends made `\n`), and only when it reads (load and text write
   nothing for a score with problems). A title and a version's name are at
   most 120 characters.
-- **How much**: a score's text is at most the 1 MiB body; a session holds at
-  most 1,000 listening notes of at most 500 characters each; there is no limit
-  on versions per session or on sessions (the original has none, and its
-  clean-up never removes a version), so a page on this computer can fill the disk with
+- **How much**: a score's text is at most the 1 MiB body. A session holds at
+  most 1,000 listening notes of at most 500 characters each. The server keeps
+  the working draft and up to 50 undo or redo steps in `session.json`.
+  There is no cap on kept scores or sessions, so a page on this computer can fill the disk with
   sessions as it can with outputs. Every render that is not in the cache
   keeps two WAVs (at the score's level and 12 dB louder for listening), and
   every section played one more cut; the cap of 200 renders of the kind
@@ -513,7 +513,13 @@ What a page can make the server write and read there:
   the two versions' line counts multiplied exceed 4,000,000 (the matcher is
   quadratic). The server starts no program and contacts no model provider
   for this.
-- **Clean-up (`POST cleanup`)**: the only route that deletes session files.
+- **History (`POST history/cleanup`)** requires a preview and a matching plan
+  for the same session, revision and selected versions. The server checks
+  references under the session lock, then saves the changed history before
+  deleting files. It builds each path from a listed version number and
+  checks the session and versions folders and the regular score file for
+  links. The request supplies no file names.
+- **Clean-up (`POST cleanup`)** handles renders and temporary files.
   What it may delete: (1) render outputs of kind `synth_render` whose sidecar
   names this session (`settings.session`), whole (`<output id>.*` through the
   output store's `Delete`, which refuses an id still being written), or one

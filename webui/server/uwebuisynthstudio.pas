@@ -25,7 +25,7 @@ Coded by Claude (AI).
 // from the MIT-licensed schu-video-generator by the same authors
 // (src/vidgen/studio_app/session.py and the session part of app.py):
 //   TWebUISynthSessionStore  <data>/synth-sessions/<id>/session.json and
-//                            versions/v0001.json ... (a version is never changed)
+//                            draft history and versions/v0001.json ... for kept scores
 //                            and notes.json, the listening notes (notes.py);
 //                            request.json, proposals.json and inbox/, "Ask an
 //                            agent" without a model provider (agent.py);
@@ -64,6 +64,7 @@ const
   csSynthStudioDefaultPreset = 'momentum';
   // session.json's "format" (bump when its meaning changes).
   csSynthStudioSessionFormat = 1;
+  csSynthStudioUndoLimit = 50;
   // GET sessions lists the newest this many.
   csSynthStudioListedSessions = 50;
   // The most characters of a version's name and of a session's title.
@@ -137,6 +138,10 @@ type
     // The entry of version Number (404 version_unknown when there is none).
     function VersionEntry(Data: TJSONObject; Number: integer): TJSONObject;
     function VersionText(Data: TJSONObject; Number: integer): string;
+    // Materialise a draft in versions/ before saving a reference to it.
+    procedure KeepVersion(Data: TJSONObject; Number: integer; SaveNow: boolean = false);
+    procedure TrimDrafts(Data: TJSONObject);
+    procedure HistoryReferences(const Id: string; Reasons: TJSONObject; InboxOnly: boolean);
     // Writes Text as the next version; current and redo change only when MakeCurrent.
     function AddVersion(Data: TJSONObject; const Text, Origin, VersionLabel: string;
       Parent: integer; MakeCurrent: boolean): integer;
@@ -145,6 +150,7 @@ type
     function StateJSON(Data: TJSONObject): TJSONObject;
     // Version (0: the current one) of Data, checked to exist.
     function ChosenVersion(Data: TJSONObject; Version: integer): integer;
+    function UndoParent(Data: TJSONObject): integer;
     function NotesFileName(const Id: string): string;
     // notes.json of session Id as {format, next, notes}; empty when there is none (500 notes_unreadable).
     function ReadNotes(const Id: string): TJSONObject;
@@ -202,6 +208,7 @@ type
     function SetCurrent(const Id: string; Version: integer): TJSONObject;
     function UpdateVersion(const Id: string; Version: integer; HasLabel: boolean;
       const NewLabel: string; HasStar, Starred: boolean): TJSONObject;
+    function CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
     // app.add_note: a listening note pinned at moment Seconds of Version (0: current); the state and "note" (its id).
     function AddNote(const Id: string; Version: integer; Seconds: double; const Text: string): TJSONObject;
     // app.update_note: the note's words and / or status ("open", "resolved"), or the note deleted; the state.
@@ -798,7 +805,7 @@ end;
 
 // True when Data has session.json's fields with their types, current and every
 // parent naming a listed version (a hand-edited file may not).
-function IsSessionData(Data: TJSONData; const Id: string): boolean;
+function IsSessionData(Data: TJSONData; const Id: string; out LastVersion: integer): boolean;
 var
   Top, Entry: TJSONObject;
   Versions, Redo: TJSONArray;
@@ -825,9 +832,13 @@ begin
     ((Node.JSONType = jtNumber) and (Node.AsFloat = 0))) then exit;
   Node := Top.Find('redo');
   if (Node <> nil) and not (Node is TJSONArray) then exit;
+  Node := Top.Find('last_version');
+  if (Node <> nil) and not IsVersionNumberNode(Node) then exit;
+  LastVersion := VersionNumberOf(Node);
   Versions := Top.Arrays['versions'];
   Numbers := TStringList.Create;
   try
+    Numbers.Sorted := true;
     for ItemPos := 0 to Versions.Count - 1 do
     begin
       if not (Versions.Items[ItemPos] is TJSONObject) then exit;
@@ -837,12 +848,14 @@ begin
         not (Entry.Find('label') is TJSONString) or
         not (Entry.Find('created') is TJSONString) or
         not (Entry.Find('starred') is TJSONBoolean) then exit;
-      Numbers.Add(Entry.Find('number').AsString);
-    end;
-    for ItemPos := 0 to Versions.Count - 1 do
-    begin
-      Node := Versions.Objects[ItemPos].Find('parent');
+      if IsListed(Entry.Find('number')) then exit;
+      Node := Entry.Find('draft');
+      if (Node <> nil) and not (Node is TJSONBoolean) then exit;
+      if Entry.Get('draft', false) and not (Entry.Find('text') is TJSONString) then exit;
+      Node := Entry.Find('parent');
       if (Node = nil) or not ((Node.JSONType = jtNull) or IsListed(Node)) then exit;
+      Numbers.Add(Entry.Find('number').AsString);
+      LastVersion := Max(LastVersion, Entry.Get('number', 0));
     end;
     Node := Top.Find('current');
     if (Node = nil) or not ((Node.JSONType = jtNull) or IsListed(Node)) then exit;
@@ -860,6 +873,7 @@ function TWebUISynthSessionStore.ReadSession(const Id: string): TJSONObject;
 var
   Data: TJSONData;
   Sentence: string;
+  LastVersion: integer;
 begin
   Sentence := Format('There is no studio session "%s". Pick one from the list' +
     ' of sessions, or start one from a template.',
@@ -873,7 +887,7 @@ begin
       ' read. The session cannot be opened; start another.', [SessionDir(Id) +
       csSessionFile]));
   end;
-  if not IsSessionData(Data, Id) then
+  if not IsSessionData(Data, Id, LastVersion) then
   begin
     Data.Free;
     raise Refused(500, 'session_unreadable', Format('The file %s is not a' +
@@ -881,11 +895,13 @@ begin
       ' another.', [SessionDir(Id) + csSessionFile]));
   end;
   Result := TJSONObject(Data);
+  if LastVersion > 0 then Result.Integers['last_version'] := LastVersion;
   if not (Result.Find('redo') is TJSONArray) then
   begin
     Result.Delete('redo');
     Result.Add('redo', TJSONArray.Create());
   end;
+  while Result.Arrays['redo'].Count > csSynthStudioUndoLimit do Result.Arrays['redo'].Delete(0);
 end;
 
 procedure TWebUISynthSessionStore.SaveSession(Data: TJSONObject);
@@ -920,8 +936,11 @@ end;
 
 function TWebUISynthSessionStore.VersionText(Data: TJSONObject;
   Number: integer): string;
+var
+  Entry: TJSONObject;
 begin
-  VersionEntry(Data, Number);
+  Entry := VersionEntry(Data, Number);
+  if Entry.Get('draft', false) then Exit(Entry.Get('text', ''));
   try
     Result := ReadFileBytes(VersionFileName(Data.Get('id', ''), Number));
   except
@@ -931,27 +950,19 @@ begin
   end;
 end;
 
-function TWebUISynthSessionStore.AddVersion(Data: TJSONObject; const Text,
-  Origin, VersionLabel: string; Parent: integer; MakeCurrent: boolean): integer;
+procedure TWebUISynthSessionStore.KeepVersion(Data: TJSONObject; Number: integer; SaveNow: boolean);
 var
-  Versions: TJSONArray;
-  VersionPos: integer;
   FileName: string;
   Entry: TJSONObject;
   IsWritten: boolean;
 begin
-  Versions := Data.Arrays['versions'];
-  Result := 1;
-  for VersionPos := 0 to Versions.Count - 1 do
-    if Versions.Items[VersionPos] is TJSONObject then
-      Result := Max(Result, Versions.Objects[VersionPos].Get('number', 0) + 1);
-  FileName := VersionFileName(Data.Get('id', ''), Result);
-  // A listed version's file is never replaced; a file of this number is not
-  // listed (left by a write whose session.json was not saved), so it goes.
+  Entry := VersionEntry(Data, Number);
+  if not Entry.Get('draft', false) then exit;
+  FileName := VersionFileName(Data.Get('id', ''), Number);
   IsWritten := ForceDirectories(ExtractFileDir(FileName));
   if IsWritten then
     try
-      SaveTextFile(FileName + '.tmp', NormalText(Text));
+      SaveTextFile(FileName + '.tmp', Entry.Get('text', ''));
     except
       IsWritten := false;
     end;
@@ -962,10 +973,108 @@ begin
       ' written. Check that the data folder is writable, then try again.',
       [FileName]));
   end;
+  Entry.Delete('text');
+  Entry.Delete('draft');
+  if SaveNow then SaveSession(Data);
+end;
+
+// Each removed version maps to its nearest surviving ancestor, or zero at the undo limit.
+procedure RemoveHistory(Data, Removed: TJSONObject; CutUndo: boolean);
+var
+  Versions, Redo: TJSONArray;
+  Entry: TJSONObject;
+  VersionPos, Parent: integer;
+  Key: string;
+begin
+  Versions := Data.Arrays['versions'];
+  Redo := Data.Arrays['redo'];
+  for VersionPos := 0 to Versions.Count - 1 do
+  begin
+    Entry := Versions.Objects[VersionPos];
+    Key := Entry.Find('number').AsString;
+    Parent := VersionNumberOf(Entry.Find('parent'));
+    if Removed.Find(IntToStr(Parent)) <> nil then
+    begin
+      Parent := Removed.Get(IntToStr(Parent), 0);
+      Entry.Elements['parent'] := VersionNumberJSON(Parent);
+    end;
+    if (Removed.Find(Key) <> nil) and not CutUndo then Removed.Integers[Key] := Parent;
+  end;
+  for VersionPos := Versions.Count - 1 downto 0 do
+    if Removed.Find(Versions.Objects[VersionPos].Find('number').AsString) <> nil then
+      Versions.Delete(VersionPos);
+  for VersionPos := Redo.Count - 1 downto 0 do
+    if Removed.Find(Redo.Items[VersionPos].AsString) <> nil then Redo.Delete(VersionPos);
+end;
+
+procedure TWebUISynthSessionStore.TrimDrafts(Data: TJSONObject);
+var
+  Versions: TJSONArray;
+  Entry, Removed, Inbox, Branch: TJSONObject;
+  VersionPos, Steps, Parent: integer;
+  Key: string;
+begin
+  Versions := Data.Arrays['versions'];
+  if Versions.Count <= csSynthStudioUndoLimit + 1 then exit;
+  Removed := TJSONObject.Create;
+  Branch := TJSONObject.Create;
+  Inbox := nil;
+  try
+    // An edit may start at an older draft while many newer drafts belong to another branch.
+    Steps := 0;
+    Parent := VersionNumberOf(Data.Find('current'));
+    for VersionPos := Versions.Count - 1 downto 0 do
+    begin
+      Entry := Versions.Objects[VersionPos];
+      if Entry.Get('number', 0) <> Parent then continue;
+      if Entry.Get('draft', false) then Branch.Add(Entry.Find('number').AsString, true);
+      Parent := VersionNumberOf(Entry.Find('parent'));
+      Inc(Steps);
+      if (Steps > csSynthStudioUndoLimit) or (Parent = 0) then break;
+    end;
+    for VersionPos := Versions.Count - 1 downto 0 do
+    begin
+      Entry := Versions.Objects[VersionPos];
+      if not Entry.Get('draft', false) then continue;
+      Key := Entry.Find('number').AsString;
+      if Branch.Find(Key) <> nil then continue;
+      if Branch.Count <= csSynthStudioUndoLimit then
+      begin
+        Branch.Add(Key, true);
+        continue;
+      end;
+      if Inbox = nil then
+      begin
+        Inbox := TJSONObject.Create;
+        HistoryReferences(Data.Get('id', ''), Inbox, true);
+      end;
+      if (Inbox.Find(Key) <> nil) or Entry.Get('starred', false) or
+        Entry.Get('renamed', false) or Entry.Get('kept', false) then
+        KeepVersion(Data, Entry.Get('number', 0))
+      else Removed.Add(Key, 0);
+    end;
+    if Removed.Count > 0 then RemoveHistory(Data, Removed, true);
+  finally
+    Inbox.Free;
+    Branch.Free;
+    Removed.Free;
+  end;
+end;
+
+function TWebUISynthSessionStore.AddVersion(Data: TJSONObject; const Text,
+  Origin, VersionLabel: string; Parent: integer; MakeCurrent: boolean): integer;
+var
+  Entry: TJSONObject;
+begin
+  if Parent <> 0 then VersionEntry(Data, Parent);
+  Result := Data.Get('last_version', 0);
+  if Result = MaxInt then raise Refused(409, 'versions_full', 'This session has used its last version number.');
+  Inc(Result);
+  Data.Integers['last_version'] := Result;
   Entry := TJSONObject.Create(['number', Result, 'parent', VersionNumberJSON(Parent),
     'origin', Origin, 'label', VersionLabel, 'created', NowText(),
-    'starred', false]);
-  Versions.Add(Entry);
+    'starred', false, 'draft', true, 'text', NormalText(Text)]);
+  Data.Arrays['versions'].Add(Entry);
   if MakeCurrent then
   begin
     Data.Delete('current');
@@ -973,6 +1082,8 @@ begin
     Data.Delete('redo');
     Data.Add('redo', TJSONArray.Create());
   end;
+  if (Origin = 'edit') or (Origin = 'check') then TrimDrafts(Data)
+  else KeepVersion(Data, Result);
   SaveSession(Data);
 end;
 
@@ -995,16 +1106,25 @@ begin
       VersionNumberOf(Data.Find('current'))) then Exit(true);
 end;
 
-function TWebUISynthSessionStore.SessionJSON(Data: TJSONObject): TJSONObject;
+function TWebUISynthSessionStore.UndoParent(Data: TJSONObject): integer;
 var
   Current: integer;
-  CanUndo: boolean;
 begin
   Current := VersionNumberOf(Data.Find('current'));
-  CanUndo := (Current <> 0) and (VersionNumberOf(VersionEntry(Data,
-    Current).Find('parent')) <> 0);
+  if (Current = 0) or (Data.Arrays['redo'].Count >= csSynthStudioUndoLimit) then Exit(0);
+  Result := VersionNumberOf(VersionEntry(Data, Current).Find('parent'));
+end;
+
+function TWebUISynthSessionStore.SessionJSON(Data: TJSONObject): TJSONObject;
+var
+  Versions: TJSONArray;
+  VersionPos: integer;
+begin
   Result := TJSONObject(Data.Clone);
-  Result.Add('can_undo', CanUndo);
+  Result.Delete('last_version');
+  Versions := Result.Arrays['versions'];
+  for VersionPos := 0 to Versions.Count - 1 do Versions.Objects[VersionPos].Delete('text');
+  Result.Add('can_undo', UndoParent(Data) <> 0);
   Result.Add('can_redo', CanRedo(Data));
 end;
 
@@ -1265,6 +1385,7 @@ begin
       Note.Add('answers', TJSONArray.Create());
       Book.Delete('next');
       Book.Add('next', NextNumber + 1);
+      KeepVersion(Data, Number, true);
       SaveNotes(Id, Book);
       SaveSession(Data);
       Result := StateJSON(Data);
@@ -1570,9 +1691,7 @@ begin
     Data := ReadSession(Id);
     try
       Current := VersionNumberOf(Data.Find('current'));
-      Parent := 0;
-      if Current <> 0 then
-        Parent := VersionNumberOf(VersionEntry(Data, Current).Find('parent'));
+      Parent := UndoParent(Data);
       if Parent <> 0 then
       begin
         Data.Arrays['redo'].Add(Current);
@@ -1676,12 +1795,14 @@ begin
             [csSynthStudioLabelMaxChars]));
         Entry.Delete('label');
         Entry.Add('label', Collapsed);
+        Entry.Booleans['renamed'] := true;
       end;
       if HasStar then
       begin
         Entry.Delete('starred');
         Entry.Add('starred', Starred);
       end;
+      if HasLabel or (HasStar and Starred) then KeepVersion(Data, Version);
       SaveSession(Data);
       Result := TJSONObject.Create(['session', SessionJSON(Data)]);
     finally
@@ -1810,6 +1931,7 @@ begin
     Proposal.Add('problems', TJSONArray.Create());
     Proposal.Add('created', NowText());
     if RequestId <> '' then Proposal.Add('request', RequestId) else Proposal.Add('request', TJSONNull.Create());
+    KeepVersion(Data, Base, true);
     if Problems <> nil then
     begin
       Proposal.Strings['status'] := 'invalid';
@@ -1917,10 +2039,25 @@ begin
 end;
 {$ENDIF}
 
+function InboxNames(const Folder: string): TStringList;
+var
+  Info: TSearchRec;
+begin
+  Result := TStringList.Create;
+  if FindFirst(Folder + '*.json', faAnyFile, Info) = 0 then
+  try
+    repeat
+      if SynthIsAgentInboxName(Info.Name) and IsRegularFile(Folder + Info.Name) then Result.Add(Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+  Result.Sort;
+end;
+
 function TWebUISynthSessionStore.IngestInbox(Data: TJSONObject; out Problem: string): TStringArray;
 var
   Id, Folder, FileName, RequestId, Agent, Summary, Text, Claimed: string;
-  Info: TSearchRec;
   Names: TStringList;
   NamePos, ItemPos, Base: integer;
   Book, Proposals, Bad: TJSONObject;
@@ -1934,18 +2071,9 @@ begin
   Id := Data.Get('id', '');
   Folder := SessionDir(Id) + csInboxFolder + DirectorySeparator;
   if not DirectoryExists(Folder) then exit;
-  Names := TStringList.Create;
+  Names := InboxNames(Folder);
   try
-    if FindFirst(Folder + '*.json', faAnyFile, Info) = 0 then
-    try
-      repeat
-        if SynthIsAgentInboxName(Info.Name) then Names.Add(Info.Name);
-      until FindNext(Info) <> 0;
-    finally
-      FindClose(Info);
-    end;
     if Names.Count = 0 then exit;
-    Names.Sort;
     // Notes or proposals that cannot be read: the files wait (the state says why).
     try
       Book := ReadNotes(Id);
@@ -2032,6 +2160,7 @@ begin
               Result := Concat(Result, [Bad.Get('id', '')]);
               Proposals.Delete('next');
               Proposals.Add('next', StrToInt(Copy(Bad.Get('id', ''), 2, MaxInt)) + 1);
+              KeepVersion(Data, VersionNumberOf(Data.Find('current')), true);
               SaveDocFile(SessionDir(Id) + csProposalsFile, Proposals, 'proposals_not_saved');
               SaveSession(Data);
             end;
@@ -2100,6 +2229,8 @@ begin
           GetTickCount64 and $FFFF) + QWord(FIdCount and $FFFF) * 40503) and $FFFF, 4));
         Request := SynthAgentHandoffJSON(RequestId, NowText(), Id, Title, Number, Text, Shown, CheckDoc, Diff);
         Diff := nil;
+        if Parent <> 0 then KeepVersion(Data, Parent, true);
+        KeepVersion(Data, Number, true);
         SaveDocFile(SessionDir(Id) + csRequestFile, Request, 'request_not_saved');
         SaveSession(Data);
         Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request),
@@ -2475,7 +2606,7 @@ end;
 function TWebUISynthSessionStore.AddBatch(const Id: string; Source: TJSONObject; Shuffle: integer;
   const Found: TSynthVariations; MadeSeconds: double): TJSONObject;
 var
-  Older: TJSONObject;
+  Older, Data: TJSONObject;
   Numbers: TStringList;
   Number, ItemPos: integer;
   Batch, Dir: string;
@@ -2484,8 +2615,12 @@ var
 begin
   FLock.Enter;
   try
-    // The session read first: an id that is not the store's never reaches a file name.
-    ReadSession(Id).Free;
+    Data := ReadSession(Id);
+    try
+      KeepVersion(Data, Source.Get('root', 0), true);
+    finally
+      Data.Free;
+    end;
     Numbers := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
     try
       Number := 1;
@@ -4095,6 +4230,235 @@ begin
 end;
 {$ENDIF}
 
+procedure TWebUISynthSessionStore.HistoryReferences(const Id: string; Reasons: TJSONObject; InboxOnly: boolean);
+var
+  Names: TStringList;
+  NamePos, ItemPos, AnswerPos: integer;
+  Doc, Item: TJSONObject;
+  Pending: TJSONData;
+  Folder, Text: string;
+
+  procedure Protect(Node: TJSONData; const Reason: string);
+  begin
+    if (Node = nil) or (Node.JSONType = jtNull) then exit;
+    if not IsVersionNumberNode(Node) then
+      raise Refused(409, 'history_unreadable', 'A version reference is invalid. The history cannot be cleared.');
+    Reasons.Strings[Node.AsString] := Reason;
+  end;
+
+begin
+  // Synth propose can write an inbox reply before the server sees it on the next poll.
+  Folder := SessionDir(Id) + csInboxFolder + DirectorySeparator;
+  if IsPlainDir(Folder) then
+  begin
+    Names := InboxNames(Folder);
+    try
+      for NamePos := 0 to Names.Count - 1 do
+      begin
+        try
+          Text := ReadInboxText(Folder + Names[NamePos]);
+          if not IsJSONNestingWithin(Text, csWebUIMaxJSONDepth) then continue;
+          Pending := GetJSON(Text);
+        except
+          // IngestInbox records an invalid reply against the current version.
+          continue;
+        end;
+        try
+          if (Pending is TJSONObject) and IsVersionNumberNode(TJSONObject(Pending).Find('base')) then
+            Protect(TJSONObject(Pending).Find('base'), 'inbox');
+        finally
+          Pending.Free;
+        end;
+      end;
+    finally
+      Names.Free;
+    end;
+  end;
+  if InboxOnly then exit;
+  Doc := ReadNotes(Id);
+  try
+    for ItemPos := 0 to Doc.Arrays['notes'].Count - 1 do
+    begin
+      Item := Doc.Arrays['notes'].Objects[ItemPos];
+      Protect(Item.Find('version'), 'note');
+      for AnswerPos := 0 to Item.Arrays['answers'].Count - 1 do
+        Protect(Item.Arrays['answers'].Objects[AnswerPos].Find('version'), 'note');
+    end;
+  finally
+    Doc.Free;
+  end;
+  Doc := ReadProposals(Id);
+  try
+    for ItemPos := 0 to Doc.Arrays['proposals'].Count - 1 do
+    begin
+      Item := Doc.Arrays['proposals'].Objects[ItemPos];
+      Protect(Item.Find('base'), 'proposal');
+      Protect(Item.Find('version'), 'proposal');
+    end;
+  finally
+    Doc.Free;
+  end;
+  Doc := ReadRequest(Id);
+  if Doc <> nil then
+  try
+    Protect(Doc.Find('base'), 'request');
+    if Doc.Find('diff') is TJSONObject then Protect(Doc.Objects['diff'].Find('parent'), 'request');
+  finally
+    Doc.Free;
+  end
+  else if FileExists(SessionDir(Id) + csRequestFile) then
+    raise Refused(409, 'history_unreadable', 'The last hand-off cannot be read. The history cannot be cleared.');
+  Names := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
+  try
+    for NamePos := 0 to Names.Count - 1 do
+    begin
+      Doc := ReadBatchDoc(Id, Names[NamePos]);
+      try
+        Protect(Doc.Find('root'), 'batch');
+        if Doc.Find('base') is TJSONObject then Protect(Doc.Objects['base'].Find('version'), 'batch');
+        for ItemPos := 0 to Doc.Arrays['items'].Count - 1 do
+          Protect(Doc.Arrays['items'].Objects[ItemPos].Find('kept'), 'batch');
+      finally
+        Doc.Free;
+      end;
+    end;
+  finally
+    Names.Free;
+  end;
+end;
+
+procedure CleanupOptions(RequestObject: TJSONObject; out IsDryRun: boolean; out Plan: string);
+var
+  Node: TJSONData;
+  HasPlan: boolean;
+begin
+  Node := FindRequestValue(RequestObject, 'dry_run');
+  if (Node <> nil) and (Node.JSONType <> jtBoolean) then
+    raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true or false, not %s.',
+      [WebUIJSONTypeWords(Node)]));
+  IsDryRun := (Node <> nil) and Node.AsBoolean;
+  Plan := TextOf(RequestObject, 'plan', HasPlan);
+  if not IsDryRun and not HasPlan then
+    raise Refused(400, 'plan_missing', 'Ask for the list first ("dry_run": true), then send its "plan"' +
+      ' to remove what it names.');
+end;
+
+function TWebUISynthSessionStore.CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
+var
+  Id, Plan, Fingerprint, Key, Reason, FileName, Folder: string;
+  IsDryRun, IsDraft, IsSelected: boolean;
+  Data, Reasons, Selected, Removed, Entry, Row: TJSONObject;
+  Versions, Rows, ProtectedRows: TJSONArray;
+  Selection: TJSONData;
+  Number, VersionPos, Current, FilesLeft: integer;
+  Bytes, TotalBytes: int64;
+
+  procedure SelectVersion(Node: TJSONData);
+  begin
+    if not IsVersionNumberNode(Node) then
+      raise Refused(400, 'version_invalid', 'Select a whole version number from 1.');
+    Selected.Booleans[Node.AsString] := true;
+  end;
+
+begin
+  Id := RequiredTextOf(RequestObject, 'session');
+  CleanupOptions(RequestObject, IsDryRun, Plan);
+  Data := nil;
+  Reasons := TJSONObject.Create;
+  Selected := TJSONObject.Create;
+  Removed := TJSONObject.Create;
+  Rows := TJSONArray.Create;
+  ProtectedRows := TJSONArray.Create;
+  Result := TJSONObject.Create(['dry_run', IsDryRun, 'remove', Rows, 'protected', ProtectedRows]);
+  FLock.Enter;
+  try
+    try
+      Selection := RequestObject.Find('versions');
+      if Selection <> nil then
+      begin
+        if (RequestObject.Find('version') <> nil) or not (Selection is TJSONArray) or (Selection.Count = 0) then
+          raise Refused(400, 'versions_invalid', 'Send one "version" or a non-empty list of "versions".');
+        for VersionPos := 0 to Selection.Count - 1 do SelectVersion(Selection.Items[VersionPos]);
+      end
+      else if RequestObject.Find('version') <> nil then SelectVersion(RequestObject.Find('version'));
+      IsSelected := Selected.Count > 0;
+      Data := ReadSession(Id);
+      Folder := SessionDir(Id) + csVersionsFolder;
+      if not IsPlainDir(SessionDir(Id)) or not IsRegularFile(SessionDir(Id) + csSessionFile) or
+        not IsPlainDir(Folder) then
+        raise Refused(409, 'history_unreadable', 'The history needs a regular session file and versions folder.');
+      HistoryReferences(Id, Reasons, false);
+      Versions := Data.Arrays['versions'];
+      Current := VersionNumberOf(Data.Find('current'));
+      TotalBytes := 0;
+      for VersionPos := 0 to Versions.Count - 1 do
+      begin
+        Entry := Versions.Objects[VersionPos];
+        Key := Entry.Find('number').AsString;
+        if IsSelected and (Selected.Find(Key) = nil) then continue;
+        Selected.Delete(Key);
+        Number := Entry.Get('number', 0);
+        IsDraft := Entry.Get('draft', false);
+        Reason := Reasons.Get(Key, '');
+        if Number = Current then Reason := 'current'
+        else if Number = 1 then Reason := 'original'
+        else if Entry.Get('kept', false) then Reason := 'kept'
+        else if Entry.Get('starred', false) then Reason := 'starred'
+        // The older writer moved label after created when the user renamed a version.
+        else if Entry.Get('renamed', Entry.IndexOfName('label') > Entry.IndexOfName('created')) then
+          Reason := 'renamed'
+        else if (Reason = '') and not IsStringInList(Entry.Get('origin', ''), ['edit', 'check']) then
+          Reason := 'kept';
+        if IsDraft then Bytes := Length(Entry.Get('text', ''))
+        else if (Reason = '') and not PlainFileBytes(VersionFileName(Id, Number), Bytes) then Reason := 'unreadable';
+        if Reason <> '' then
+        begin
+          ProtectedRows.Add(TJSONObject.Create(['number', Number, 'reason', Reason]));
+          continue;
+        end;
+        Removed.Add(Key, 0);
+        Rows.Add(TJSONObject.Create(['number', Number, 'label', Entry.Get('label', ''),
+          'draft', IsDraft, 'bytes', TJSONInt64Number.Create(Bytes)]));
+        Inc(TotalBytes, Bytes);
+      end;
+      if Selected.Count > 0 then raise Refused(404, 'version_unknown', 'A selected version no longer exists.');
+      Fingerprint := LowerCase(SHA1Print(SHA1String(Id + '/' + IntToStr(Data.Get('revision', int64(0))) +
+        '/' + Rows.AsJSON + '/' + ProtectedRows.AsJSON)));
+      Result.Add('plan', Fingerprint);
+      Result.Add('bytes', TJSONInt64Number.Create(TotalBytes));
+      if IsDryRun then exit;
+      if Plan <> Fingerprint then
+        raise Refused(409, 'history_changed', 'The history changed. Review the list again before removing it.');
+      if Removed.Count > 0 then
+      begin
+        RemoveHistory(Data, Removed, false);
+        SaveSession(Data);
+      end;
+      // Commit the new history before unlinking files. A write failure leaves every listed score intact.
+      FilesLeft := 0;
+      for VersionPos := 0 to Rows.Count - 1 do
+      begin
+        Row := Rows.Objects[VersionPos];
+        if Row.Get('draft', false) then continue;
+        FileName := VersionFileName(Id, Row.Get('number', 0));
+        if not (IsPlainDir(SessionDir(Id)) and IsPlainDir(Folder) and IsRegularFile(FileName) and
+          DeleteFile(FileName)) then Inc(FilesLeft);
+      end;
+      Result.Add('files_left', FilesLeft);
+      Result.Add('state', StateJSON(Data));
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    FLock.Leave;
+    Data.Free;
+    Removed.Free;
+    Selected.Free;
+    Reasons.Free;
+  end;
+end;
+
 // Bytes of the regular files below the folder Dir (ending in a separator); links are neither counted nor followed.
 function PlainFolderBytes(const Dir: string): int64;
 var
@@ -4628,21 +4992,12 @@ end;
 function TWebUISynthStudioFeature.CleanUpSession(RequestObject: TJSONObject): TJSONObject;
 var
   SessionId, Plan: string;
-  Node: TJSONData;
-  IsDryRun, HasPlan: boolean;
+  IsDryRun: boolean;
   Extra, BusyIds, MixKeys: TStringArray;
   RunPos, MixPos: integer;
 begin
   SessionId := RequiredTextOf(RequestObject, 'session');
-  Node := FindRequestValue(RequestObject, 'dry_run');
-  if (Node <> nil) and (Node.JSONType <> jtBoolean) then
-    raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true or false, not %s.',
-      [WebUIJSONTypeWords(Node)]));
-  IsDryRun := (Node <> nil) and Node.AsBoolean;
-  Plan := TextOf(RequestObject, 'plan', HasPlan);
-  if not IsDryRun and not HasPlan then
-    raise Refused(400, 'plan_missing', 'Ask for the list first ("dry_run": true), then send its "plan"' +
-      ' to remove what it names.');
+  CleanupOptions(RequestObject, IsDryRun, Plan);
   // No export reads a render and no render is found or cut meanwhile (app.clean_up's locks); a dry run
   // does not wait for a save: the real run's plan check sees any change.
   if not IsDryRun then FExportLock.Enter;
@@ -5281,7 +5636,7 @@ begin
     end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
       'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update',
-      'proposal/paste', 'proposal/decide', 'variations/keep', 'cleanup']) then
+      'proposal/paste', 'proposal/decide', 'variations/keep', 'cleanup', 'history/cleanup']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -5321,7 +5676,7 @@ begin
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
     'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export',
     'notes', 'notes/update', 'ask', 'proposal/paste', 'proposal/decide', 'variations', 'variations/keep',
-    'cleanup']) then
+    'cleanup', 'history/cleanup']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -5439,6 +5794,7 @@ begin
       else if PathRest = 'ask' then Answer := AskAgent(RequestObject)
       else if PathRest = 'variations' then Answer := StartVariations(RequestObject)
       else if PathRest = 'cleanup' then Answer := CleanUpSession(RequestObject)
+      else if PathRest = 'history/cleanup' then Answer := FSessions.CleanUpHistory(RequestObject)
       else if PathRest = 'variations/keep' then
         Answer := FSessions.KeepVariation(RequiredTextOf(RequestObject, 'session'),
           RequiredTextOf(RequestObject, 'batch'), RequiredTextOf(RequestObject, 'letter'))
