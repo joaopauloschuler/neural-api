@@ -766,7 +766,7 @@ function onClick(e) {
     ui.scope = el.dataset.scope || null;
     ui.steps = null;
     showInspector();
-    if (ui.scope && ctx.state.loop !== ui.scope) ctx.status(`editing ${t.name} in ${ui.scope} only · click ${ui.scope} on the timeline to loop it`);
+    if (ui.scope && ctx.state.loop !== ui.scope) ctx.status(`editing ${t.name} in ${ui.scope} only · choose ${ui.scope} in Loop to repeat it`);
     return;
   }
   if (el.id === "insp-change-ok") {

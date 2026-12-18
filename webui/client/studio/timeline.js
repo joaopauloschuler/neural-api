@@ -1,6 +1,6 @@
 // The timeline: the sections coloured and sized by their bars, the playhead,
 // the energy curve (the render's loudness bar by bar), a section's right edge dragged to change
-// its bars, a section's name clicked to loop it, and the section bar below it (rename, bars,
+// its bars, a section's name clicked to select it, and the section bar below it (rename, bars,
 // its own chords, add, remove).
 
 import { html } from "./dom.js";
@@ -18,9 +18,7 @@ export function initTimeline(context) {
     const name = e.target.closest(".sec-name");
     if (name) {
       const section = name.closest(".section").dataset.name;
-      ctx.state.selectedSection = section;
-      ctx.setLoop(ctx.state.loop === section ? null : section);
-      showSectionBar();
+      ctx.selectSection(ctx.state.selectedSection === section ? null : section);
       return;
     }
     const box = timeline.getBoundingClientRect();
@@ -119,29 +117,26 @@ export function showTimeline() {
     el.style.setProperty("--sec", ctx.colour(i));
     const own = s.own_progression && s.progression ? html`<span class="own" title="This section's own chords">${s.progression.chords.map((c) => c.numeral).join(" ")}</span>` : "";
     el.replaceChildren(html`
-      <div class="sec-head"><button class="sec-name" aria-pressed="false" title="Loop ${s.name} (bars ${s.first_bar}–${s.first_bar + s.bars - 1}); click again for the whole piece">${s.name}</button>
+      <div class="sec-head"><button class="sec-name" aria-controls="section-bar" title="Edit ${s.name} (bars ${s.first_bar}–${s.first_bar + s.bars - 1}). Click again to follow playback.">${s.name}</button>
       <span class="bars">${s.bars} bars${s.key !== outline.key ? ` · ${s.key}` : ""}</span></div>${own}
       <span class="edge" tabindex="0" role="slider" aria-label="Length of ${s.name} in bars: drag, or arrow keys"
         aria-valuemin="1" aria-valuemax="${MAX_BARS}" aria-valuenow="${s.bars}" title="Drag to change the length of ${s.name} (bars)"></span>`);
     timeline.insertBefore(el, document.getElementById("energy"));
     loop.append(new Option(s.name, s.name));
   });
-  loop.value = ctx.state.loop || "";
-  showLoop();
   showEnergy();
   showSectionBar();
+  showLoop();
 }
 
 export function showLoop() {
   const timeline = document.getElementById("timeline");
   timeline.classList.toggle("looping", Boolean(ctx.state.loop));
   for (const el of timeline.querySelectorAll(".section")) {
-    const looped = el.dataset.name === ctx.state.loop;
-    el.classList.toggle("looped", looped);
-    el.querySelector(".sec-name").setAttribute("aria-pressed", String(looped));
-    el.classList.toggle("selected", el.dataset.name === ctx.state.selectedSection);
+    el.classList.toggle("looped", el.dataset.name === ctx.state.loop);
   }
   document.getElementById("loop").value = ctx.state.loop || "";
+  document.querySelector('#section-bar [data-act="loop"]')?.setAttribute("aria-pressed", String(ctx.state.loop === ctx.state.selectedSection));
 }
 
 // The energy curve: the render's loudness bar by bar (LUFS), the loudest bar at the top and
@@ -187,7 +182,11 @@ export function setRendering(on) {
 export function showSectionBar() {
   const bar = document.getElementById("section-bar");
   const outline = ctx.outline();
-  if (bar.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  for (const el of document.querySelectorAll("#timeline .section")) {
+    const selected = el.dataset.name === ctx.state.selectedSection;
+    el.classList.toggle("selected", selected);
+    el.querySelector(".sec-name").setAttribute("aria-pressed", String(selected));
+  }
   const index = outline ? outline.sections.findIndex((s) => s.name === ctx.state.selectedSection) : -1;
   if (!outline) {
     bar.replaceChildren();
@@ -196,7 +195,7 @@ export function showSectionBar() {
   const written = outline.sections_written;
   const noList = written ? null : "This score gives its length as bars, not a list of sections";
   if (index < 0) {
-    bar.replaceChildren(html`<span class="hint">Click a section's name to loop it and edit it here · drag a section's right edge to change its length</span>
+    bar.replaceChildren(html`<span class="hint">Click a name to edit a section · click the timeline to seek · drag a right edge to resize · use Loop or L to repeat</span>
       <span class="spacer"></span><button class="btn small" data-act="add" disabled="${!written}" title="${noList}">+ section</button>`);
     return;
   }
@@ -241,15 +240,11 @@ function onSectionBarChange(e) {
   } else if (e.target.id === "sec-name") {
     const to = e.target.value.trim();
     if (to === s.name) return;
-    const looped = ctx.state.loop === s.name;
-    ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`).then((r) => {
-      if (r.ok) {
-        ctx.state.selectedSection = to;
-        if (looped) ctx.setLoop(to);
-        showTimeline();
-      } else {
-        e.target.value = s.name;
-      }
+    ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`, () => {
+      if (ctx.state.selectedSection === s.name) ctx.state.selectedSection = to;
+      if (ctx.state.loop === s.name) ctx.state.loop = to;
+    }).then((r) => {
+      if (!r.ok) e.target.value = s.name;
     });
   }
 }
@@ -263,22 +258,13 @@ function onSectionBarClick(e) {
   const act = button.dataset.act;
   if (act === "loop" && s) {
     ctx.setLoop(ctx.state.loop === s.name ? null : s.name);
-    showSectionBar();
   } else if (act === "add") {
     const after = index < 0 ? outline.sections.length - 1 : index;
-    ctx.commit([{ op: "add_section", after, bars: 4 }]).then((r) => {
-      if (r.ok) {
-        ctx.state.selectedSection = r.score.outline.sections[after + 1]?.name ?? null;
-        showTimeline();
-      }
+    ctx.commit([{ op: "add_section", after, bars: 4 }], null, (next) => {
+      if (ctx.state.selectedSection === (s?.name ?? null)) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
     });
   } else if (act === "remove" && s) {
-    ctx.commit([{ op: "remove_section", name: s.name }]).then((r) => {
-      if (r.ok) {
-        ctx.state.selectedSection = null;
-        showTimeline();
-      }
-    });
+    ctx.commit([{ op: "remove_section", name: s.name }]);
   } else if (act === "own" && s) {
     ctx.commit([{ op: "set", path: `sections[${index}].progression`, value: s.progression.text }], `${s.name} gets its own chords`);
   } else if (act === "shared" && s) {

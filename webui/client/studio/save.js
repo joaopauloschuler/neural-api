@@ -41,6 +41,7 @@ function countProblem() {
 function reason() {
   if (!ctx.state.score) return "Load a preset or paste a score first";
   if (saving) return "Wait for the file being made";
+  if (ctx.state.variation) return `Choose ${ctx.state.variationKeepLabel} to save this variation’s audio, or Back to save v${ctx.state.score.version}.`;
   if (ctx.playingVersion() !== ctx.state.score.version) return "Save gives the current version: switch A/B back to B";
   if (ctx.state.rendering || ctx.state.wantAudio) return "Wait for the render of this version to finish";
   if (!savedRender()) return "This version has no render yet: press Play to render it";

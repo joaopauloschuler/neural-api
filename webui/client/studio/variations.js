@@ -67,6 +67,10 @@ function madeWords(render) {
   return render.tracks?.length ? `${render.tracks.join(", ")} rendered${scaled}, mixed: ${secs}` : `stems kept${scaled}, mixed in ${secs}`;
 }
 
+function keepLabel(item) {
+  return item.kept == null ? "Keep" : `Go to v${item.kept}`;
+}
+
 function cardNode(item) {
   const id = `${batch.id}/${item.letter}`;
   const playing = ctx.state.variation === id;
@@ -89,7 +93,7 @@ function cardNode(item) {
     <div class="v-acts">
       <button type="button" class="btn small v-play" data-act="play" aria-pressed="${playing}" disabled="${!ready}"
         title="${!ready ? why : playing ? "Back to the current version, at the same moment" : "Play this variation at the same moment (click again: back to the current version)"}">${playing ? "■ back" : "▶ Play"}</button>
-      <button type="button" class="btn small primary v-keep" data-act="keep" disabled="${!ready}" title="${!ready ? why : kept ? `It is v${item.kept}: make that the current version` : `Make it the next version (its parent: v${batch.root})`}">${kept ? `Go to v${item.kept}` : "Keep"}</button>
+      <button type="button" class="btn small primary v-keep" data-act="keep" disabled="${!ready}" title="${!ready ? why : kept ? `It is v${item.kept}: make that the current version` : `Make it the next version (its parent: v${batch.root})`}">${keepLabel(item)}</button>
       <button type="button" class="btn small v-more" data-act="more" title="Four new variations of this one">More like this</button>
     </div>
   </article>`;
@@ -204,6 +208,7 @@ function play(item) {
   }
   ctx.state.ab.on = false;
   ctx.state.variation = id;
+  ctx.state.variationKeepLabel = keepLabel(item);
   ctx.state.variationLabel = `${item.letter} · ${item.label}`;
   draw();
   ctx.refreshAudio().then(() => {

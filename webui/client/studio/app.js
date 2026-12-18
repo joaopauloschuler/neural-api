@@ -13,8 +13,8 @@ import { initYamlEditor, showScoreText } from "./json_edit.js";
 import { initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
 import { initSave, showSave } from "./save.js";
-import { initStrip, showChords, showFacts, tickChords } from "./strip.js";
-import { initTimeline, setRendering, showEnergy, showLoop, showTimeline, tickTimeline } from "./timeline.js";
+import { initStrip, showFacts, tickChords } from "./strip.js";
+import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
 import { initTracks, mutedTracks, showMuted, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
 import { initVersions, playingVersion, showAB, showVersions } from "./versions.js";
@@ -86,10 +86,11 @@ function sectionAt(seconds) {
   return found;
 }
 
-// The section the strip's chords follow: the one looped, else the one under the playhead.
-function activeSection() {
+// An explicit edit selection pins the chords even when playback moves elsewhere.
+function chordSection() {
   const sections = outline()?.sections || [];
-  return sections.find((s) => s.name === state.loop) || sectionAt(state.time);
+  const name = state.selectedSection ?? state.loop;
+  return sections.find((s) => s.name === name) || sectionAt(state.time);
 }
 
 // ----- the preset picker ------------------------------------------------------------------
@@ -187,8 +188,8 @@ function show(doc, before = null) {
   setNotes(doc);
   $("yaml-name").textContent = state.session ? `· ${state.session.title} · v${state.score?.version ?? "–"}` : "";
   if (o && !o.tracks.some((t) => t.name === state.selected)) state.selected = o.tracks[0]?.name ?? null;
-  showFacts();
   showTimeline();
+  showFacts();
   showTracks();
   showInspector();
   showScoreText(state.score?.text || "", state.score?.problems || [], before);
@@ -199,6 +200,12 @@ function selectTrack(name) {
   state.selected = name;
   for (const row of $("tracks").querySelectorAll(".track")) row.setAttribute("aria-selected", String(row.dataset.name === name));
   showInspector();
+}
+
+function selectSection(name) {
+  state.selectedSection = name;
+  showSectionBar();
+  tickChords(chordSection(), state.time);
 }
 
 // ----- edits ------------------------------------------------------------------------------
@@ -223,8 +230,8 @@ function busy(delta) {
 
 // Commit `ops` as the next version (one at a time, each on the version before), show it and
 // render it. Resolves to the server's answer: {ok, problems} when the edit has problems.
-function commit(ops, label) {
-  return commitWith((version) => api.edit(version, ops, label));
+function commit(ops, label, beforeShow) {
+  return commitWith((version) => api.edit(version, ops, label), beforeShow);
 }
 
 // Typed score text (the score file) as the next version, as an edit.
@@ -232,7 +239,7 @@ function commitText(text) {
   return commitWith((version) => api.text(version, text));
 }
 
-function commitWith(send) {
+function commitWith(send, beforeShow) {
   const run = async () => {
     if (!state.score) return { ok: false, problems: [{ where: "", message: "no score open" }] };
     // typed text with problems in the score file waits: a control reached by keyboard does not
@@ -254,6 +261,7 @@ function commitWith(send) {
       if (r.unchanged) return r;
       state.ab.on = false; // a new version: B (it) plays
       state.variation = null;
+      beforeShow?.(r.score.outline);
       show(r, before);
       const version = r.session.versions.find((v) => v.number === r.score.version);
       status(`v${r.score.version} · ${version?.label || "edited"} · rendering…`, "busy");
@@ -374,9 +382,8 @@ function applyRender(r) {
 
 function setLoop(name) {
   state.loop = name || null;
-  if (name) state.selectedSection = name;
   showLoop();
-  showChords(activeSection());
+  tickChords(chordSection(), state.time);
   refreshAudio();
 }
 
@@ -401,7 +408,7 @@ function onTick(seconds) {
   if (!seeking) $("seek").value = whole ? String(Math.round((seconds / whole) * 1000)) : "0";
   const section = sectionAt(seconds);
   tickTimeline(seconds, section);
-  tickChords(activeSection(), seconds);
+  tickChords(chordSection(), seconds);
   tickMeters(seconds, section, player.playing);
   tickInspector(seconds, section, player.playing);
   tickCheck(seconds);
@@ -486,7 +493,7 @@ function resetListening() {
 const isShown = () => $("synth-music-studio").offsetParent !== null;
 
 const ctx = {
-  state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, activeSection, showEnergy,
+  state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
   show, storage, openSession, player, playingVersion, play: () => player.play(), focusByPointer: () => focusByPointer(), isShown,
   serial,
 };
