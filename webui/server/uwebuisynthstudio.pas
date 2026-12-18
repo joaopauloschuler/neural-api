@@ -421,10 +421,9 @@ type
     // Pending.MixKept outside FRenderLock, then MixKey out of FMixing; a mix that needs a stem no
     // longer kept goes to the compute lane. MixSeconds: how long it took (-1 when sent to the lane).
     procedure MakeMutedMix(Pending: TWebUISynthStudioMixJob; out MixSeconds: double);
-    // The URL of section SectionPos of a render (cut once). Caller holds FRenderLock.
-    // Source: the listening WAV cut (its extension).
-    function SectionURL(Item: TJSONObject; SectionPos: integer;
-      FirstSample, SampleCount: Int64; const Source: string): string;
+    // Cut a listening WAV once, from Source to Extension. Caller holds FRenderLock.
+    procedure CutListeningSection(Item: TJSONObject; FirstSample, SampleCount: Int64;
+      const Source, Extension: string);
     // Newest request wins: the session's queued check of another render key is dropped. Caller holds FRenderLock.
     procedure DropOlderCheck(const SessionId, Key: string);
     // The kept check of render Key in session SessionId when it is whole and current, else nil.
@@ -524,7 +523,7 @@ const
 
 function IsPlainDir(const DirName: string): boolean; forward;
 function ReadRegularText(const FileName: string; MaxBytes: integer): string; forward;
-function IsMasterFile(const FileName: string; Info: TJSONObject): boolean; forward;
+function IsMasterFile(const FileName: string; Info: TJSONObject; Samples: Int64 = -1): boolean; forward;
 
 // Remove only a stale regular temporary file. Never open a pre-existing link or pipe for writing.
 function PrepareTempFile(const FileName: string): boolean;
@@ -558,14 +557,18 @@ begin
     end;
 end;
 
-// True for a render key as SynthStudioRenderKey writes it: 20 lower-case hex digits.
-function IsRenderKeyText(const Key: string): boolean;
+function IsLowerHex(const Key: string; Digits: integer): boolean;
 var
   CharPos: integer;
 begin
-  Result := Length(Key) = 20;
+  Result := Length(Key) = Digits;
   for CharPos := 1 to Length(Key) do
     if not (Key[CharPos] in ['0'..'9', 'a'..'f']) then Exit(false);
+end;
+
+function IsRenderKeyText(const Key: string): boolean;
+begin
+  Result := IsLowerHex(Key, 20);
 end;
 
 function Refused(Status: integer; const Code, Text: string;
@@ -3625,20 +3628,16 @@ begin
   end;
 end;
 
-function TWebUISynthStudioFeature.SectionURL(Item: TJSONObject;
-  SectionPos: integer; FirstSample, SampleCount: Int64; const Source: string): string;
+procedure TWebUISynthStudioFeature.CutListeningSection(Item: TJSONObject;
+  FirstSample, SampleCount: Int64; const Source, Extension: string);
 var
-  Id, Extension, SourceName: string;
+  Id, SourceName: string;
   Info: TJSONObject;
   ChannelCount, FrameBytes: integer;
 begin
   Id := Item.Get('id', '');
   Info := Item.Objects['info'];
-  // <id>.s2.listen.wav, or <id>.m<tag>.s2.listen.wav of a listening mix.
-  Extension := StringReplace(Source, csListenExtension, Format('s%d.%s',
-    [SectionPos + 1, csListenExtension]), []);
-  Result := csWebUIFilesURL + csWebUISynthRenderKind + '/' + Id + '.' + Extension;
-  if FileExists(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Extension)) then
+  if IsMasterFile(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Extension), Info, SampleCount) then
     exit;
   // app._slice_wav: frames FirstSample .. + SampleCount of the listening WAV, bit-exact.
   ChannelCount := EnsureRange(Info.Get('channels', 2), 1, 2);
@@ -3676,13 +3675,13 @@ begin
   Pending := nil;
   IsBeingMixed := false;
   Id := Item.Get('id', '');
-  if FileExists(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Listening)) then exit;
+  Info := Item.Objects['info'];
+  if IsMasterFile(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Listening), Info) then exit;
   MixKey := Id + '.' + Listening;
   IsBeingMixed := FMixing.IndexOf(MixKey) >= 0;
   if IsBeingMixed then exit;
   Result := FKeyJobs.Active(MixKey, true);
   if Result <> nil then exit;
-  Info := Item.Objects['info'];
   Whole.Gain := Info.Get('mix_gain', 1.0);
   Whole.SampleCount := Info.Get('samples', int64(0));
   Pending := TWebUISynthStudioMixJob.Create(FOutputs, FStems, Id, Listening, Score,
@@ -3730,118 +3729,147 @@ begin
   if IsMixed then Pending.Release();
 end;
 
+type
+  TSynthListeningMix = record
+    Muted: TStringArray;
+    SectionPos: integer;
+    Source, Extension: string;
+  end;
+
+function MixTag(const Text: string): string;
+begin
+  Result := Copy(LowerCase(SHA1Print(SHA1String(Text))), 1, 10);
+end;
+
+// Render tolerates tracks left over from an edit. Export requires every requested track.
+function ListeningMixOf(RequestObject: TJSONObject; const Score: TSynthScore;
+  const Played: string; ForExport: boolean): TSynthListeningMix;
+const
+  csMuteList = 'Send "mute" as a list of track names, such as ["kick"].';
+var
+  Tracks, Muted: TStringList;
+  Node: TJSONData;
+  NamePos, TrackPos, SectionPos: integer;
+  SectionName, Names: string;
+  IsSectionGiven: boolean;
+begin
+  Result.Muted := nil;
+  Result.Source := csListenExtension;
+  Node := FindRequestValue(RequestObject, 'mute');
+  if Node <> nil then
+  begin
+    if not (Node is TJSONArray) then raise Refused(400, 'mute_invalid', csMuteList);
+    Tracks := TStringList.Create;
+    Muted := TStringList.Create;
+    try
+      Tracks.UseLocale := false;
+      Tracks.CaseSensitive := ForExport;
+      Tracks.Sorted := true;
+      for TrackPos := 0 to High(Score.Tracks) do Tracks.Add(Score.Tracks[TrackPos].Name);
+      Muted.UseLocale := false;
+      Muted.CaseSensitive := true;
+      Muted.Sorted := true;
+      Muted.Duplicates := dupIgnore;
+      for NamePos := 0 to Node.Count - 1 do
+      begin
+        if Node.Items[NamePos].JSONType <> jtString then raise Refused(400, 'mute_invalid', csMuteList);
+        TrackPos := Tracks.IndexOf(Node.Items[NamePos].AsString);
+        if TrackPos >= 0 then Muted.Add(Tracks[TrackPos])
+        else if ForExport then
+          raise Refused(400, 'mute_invalid', 'Choose tracks from the current version for the listening mix.');
+      end;
+      Result.Muted := Muted.ToStringArray;
+    finally
+      Muted.Free;
+      Tracks.Free;
+    end;
+    if Length(Result.Muted) > 0 then
+      Result.Source := 'm' + MixTag(string.Join(',', Result.Muted)) + '.' + csListenExtension;
+  end;
+  Result.SectionPos := -1;
+  Result.Extension := Result.Source;
+  SectionName := TextOf(RequestObject, 'section', IsSectionGiven);
+  if IsSectionGiven then
+  begin
+    Names := '';
+    for SectionPos := 0 to High(Score.Sections) do
+    begin
+      if Score.Sections[SectionPos].Name = SectionName then Result.SectionPos := SectionPos;
+      if Names <> '' then Names := Names + ', ';
+      Names := Names + Score.Sections[SectionPos].Name;
+    end;
+    if Result.SectionPos < 0 then
+      raise Refused(400, 'section_unknown', Format('%s has no section' +
+        ' "%s" (sections: %s). Pick one of them.', [Played, WebUIOneLineStart(
+        SectionName, csSynthStudioQuotedBytes), WebUIOneLineStart(Names, 400)]));
+    Result.Extension := StringReplace(Result.Source, csListenExtension, Format('s%d.%s',
+      [Result.SectionPos + 1, csListenExtension]), []);
+  end;
+  if ForExport and (Result.Extension = csListenExtension) then
+    raise Refused(400, 'mix_invalid', 'Mute or solo tracks or loop a section to download a listening mix.');
+end;
+
+// The final section runs to the end of the render, including any tails.
+function ListeningSectionJSON(const Score: TSynthScore; SectionPos: integer; Info: TJSONObject;
+  out FirstSample, SampleCount: Int64): TJSONObject;
+begin
+  FirstSample := Int64(Score.Sections[SectionPos].FirstBar) * Score.Bar;
+  if SectionPos = High(Score.Sections) then
+    SampleCount := Info.Get('samples', int64(0)) + Info.Get('first_sample', int64(0)) - FirstSample
+  else SampleCount := Int64(Score.Sections[SectionPos].Bars) * Score.Bar;
+  Result := TJSONObject.Create(['name', Score.Sections[SectionPos].Name]);
+  Result.Add('start', SynthNumberJSON(FirstSample / csSynthRate));
+  Result.Add('seconds', SynthNumberJSON(SampleCount / csSynthRate));
+end;
+
 function TWebUISynthStudioFeature.Render(RequestObject: TJSONObject): TJSONObject;
 var
-  SessionId, Text, Key, SectionName, Names, Listening, Joined, VariationId, Played: string;
-  Version, Number, SectionPos, FoundPos, TrackPos, NamePos: integer;
+  SessionId, Text, Key, VariationId, Played: string;
+  Version, Number: integer;
   Score: TSynthScore;
-  Problems, MutedJSON: TJSONArray;
+  Problems: TJSONArray;
   Node, VariationJSON: TJSONData;
-  IsSectionGiven, IsVariation: boolean;
-  Item, Info, Settings, Section, Timing: TJSONObject;
+  IsVariation: boolean;
+  Item, Info, Settings, Timing: TJSONObject;
   Job: TWebUIJob;
   FirstSample, SampleCount: Int64;
-  Asked: TStringList;
-  Muted: TStringArray;
+  Mix: TSynthListeningMix;
   MixSeconds: double;
   Pending: TWebUISynthStudioMixJob;
   IsBeingMixed: boolean;
 begin
   SessionId := RequiredTextOf(RequestObject, 'session');
   Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
-  SectionName := TextOf(RequestObject, 'section', IsSectionGiven);
-  Asked := TStringList.Create;
-  try
-    Node := FindRequestValue(RequestObject, 'mute');
-    if Node <> nil then
-    begin
-      if not (Node is TJSONArray) then Node := nil
-      else
-        for NamePos := 0 to Node.Count - 1 do
-          if Node.Items[NamePos].JSONType = jtString then
-            Asked.Add(Node.Items[NamePos].AsString)
-          else Node := nil;
-      if Node = nil then
-        raise Refused(400, 'mute_invalid', 'Send "mute" as a list of track names,' +
-          ' such as ["kick"].');
-    end;
-    Node := FindRequestValue(RequestObject, 'narration');
-    if (Node <> nil) and not ((Node.JSONType = jtBoolean) and not Node.AsBoolean) then
-      raise Refused(400, 'narration_not_available', 'Playing under narration is' +
-        ' not available. Send "narration": false or leave it out.');
-    // app.render's variation: "<batch>/<letter>", a batch's candidate in place of a version.
-    VariationId := TextOf(RequestObject, 'variation', IsVariation);
-    if IsVariation then
-    begin
-      if Pos('/', VariationId) = 0 then
-        raise Refused(400, 'variation_invalid', 'variation: expected <batch>/<letter> like b0001/a, got ' +
-          SynthTextRepr(WebUIOneLineStart(VariationId, csSynthStudioQuotedBytes)));
-      Text := FSessions.CandidateText(SessionId, Copy(VariationId, 1, Pos('/', VariationId) - 1),
-        Copy(VariationId, Pos('/', VariationId) + 1, MaxInt));
-      Number := 0;
-      Played := 'Variation ' + VariationId;
-    end
-    else
-    begin
-      Text := FSessions.RenderSource(SessionId, Version, Number);
-      Played := Format('Version %d', [Number]);
-    end;
-    if not SynthStudioCheckScore(Text, Score, Problems) then
-      raise Refused(400, 'score_problems', Played + ' has problems; fix them before' +
-        ' playing it.', Problems);
-    // app.render: names that are not tracks are ignored; each once, sorted.
-    Muted := nil;
-    for TrackPos := 0 to High(Score.Tracks) do
-      if Asked.IndexOf(Score.Tracks[TrackPos].Name) >= 0 then
-        Muted := Concat(Muted, [Score.Tracks[TrackPos].Name]);
-  finally
-    Asked.Free;
-  end;
-  Asked := TStringList.Create;
-  try
-    Asked.UseLocale := false;
-    Asked.CaseSensitive := true;
-    Asked.AddStrings(Muted);
-    Asked.Sort;
-    for NamePos := 0 to Asked.Count - 1 do Muted[NamePos] := Asked[NamePos];
-  finally
-    Asked.Free;
-  end;
-  Listening := csListenExtension;
-  if Length(Muted) > 0 then
+  Node := FindRequestValue(RequestObject, 'narration');
+  if (Node <> nil) and not ((Node.JSONType = jtBoolean) and not Node.AsBoolean) then
+    raise Refused(400, 'narration_not_available', 'Playing under narration is' +
+      ' not available. Send "narration": false or leave it out.');
+  // app.render's variation: "<batch>/<letter>", a batch's candidate in place of a version.
+  VariationId := TextOf(RequestObject, 'variation', IsVariation);
+  if IsVariation then
   begin
-    // app.mute_tag: <id>.m<10 hex digits of the names>.listen.wav.
-    Joined := '';
-    for NamePos := 0 to High(Muted) do
-    begin
-      if NamePos > 0 then Joined := Joined + ',';
-      Joined := Joined + Muted[NamePos];
-    end;
-    Listening := 'm' + Copy(LowerCase(SHA1Print(SHA1String(Joined))), 1, 10) + '.' +
-      csListenExtension;
+    if Pos('/', VariationId) = 0 then
+      raise Refused(400, 'variation_invalid', 'variation: expected <batch>/<letter> like b0001/a, got ' +
+        SynthTextRepr(WebUIOneLineStart(VariationId, csSynthStudioQuotedBytes)));
+    Text := FSessions.CandidateText(SessionId, Copy(VariationId, 1, Pos('/', VariationId) - 1),
+      Copy(VariationId, Pos('/', VariationId) + 1, MaxInt));
+    Number := 0;
+    Played := 'Variation ' + VariationId;
+  end
+  else
+  begin
+    Text := FSessions.RenderSource(SessionId, Version, Number);
+    Played := Format('Version %d', [Number]);
   end;
+  if not SynthStudioCheckScore(Text, Score, Problems) then
+    raise Refused(400, 'score_problems', Played + ' has problems; fix them before' +
+      ' playing it.', Problems);
+  Mix := ListeningMixOf(RequestObject, Score, Played, false);
   Key := SynthStudioRenderKey(Text);
-  FoundPos := -1;
-  if IsSectionGiven then
-  begin
-    Names := '';
-    for SectionPos := 0 to High(Score.Sections) do
-    begin
-      if Score.Sections[SectionPos].Name = SectionName then FoundPos := SectionPos;
-      if Names <> '' then Names := Names + ', ';
-      Names := Names + Score.Sections[SectionPos].Name;
-    end;
-    if FoundPos < 0 then
-      raise Refused(400, 'section_unknown', Format('%s has no section' +
-        ' "%s" (sections: %s). Pick one of them.', [Played, WebUIOneLineStart(
-        SectionName, csSynthStudioQuotedBytes), WebUIOneLineStart(Names, 400)]));
-  end;
-  MutedJSON := TJSONArray.Create();
-  for NamePos := 0 to High(Muted) do MutedJSON.Add(Muted[NamePos]);
   if IsVariation then VariationJSON := TJSONString.Create(VariationId)
   else VariationJSON := TJSONNull.Create();
   Result := TJSONObject.Create(['version', VersionNumberJSON(Number), 'variation', VariationJSON,
-    'key', Key, 'muted', MutedJSON, 'narration', false]);
+    'key', Key, 'muted', SynthStringsJSON(Mix.Muted), 'narration', false]);
   MixSeconds := -1;
   try
    repeat
@@ -3854,10 +3882,10 @@ begin
       FSessionJobs.ReleaseFinished(nil);
       Item := FindRender(Key);
       Job := nil;
-      if (Item <> nil) and (Length(Muted) > 0) then
+      if (Item <> nil) and (Length(Mix.Muted) > 0) then
       begin
         try
-          Job := MutedMixJob(Item, Score, Text, Muted, Listening, Pending, IsBeingMixed);
+          Job := MutedMixJob(Item, Score, Text, Mix.Muted, Mix.Source, Pending, IsBeingMixed);
         except
           Item.Free;
           raise;
@@ -3873,7 +3901,7 @@ begin
         Info := Item.Objects['info'];
         Result.Add('cached', true);
         Result.Add('url', csWebUIFilesURL + csWebUISynthRenderKind + '/' +
-          Item.Get('id', '') + '.' + Listening);
+          Item.Get('id', '') + '.' + Mix.Extension);
         Result.Add('seconds', Info.Find('seconds').Clone);
         Result.Add('samples', Info.Find('samples').Clone);
         Result.Add('loop', Info.Get('loop', true));
@@ -3894,20 +3922,10 @@ begin
             MixSeconds, -3)), 'total', SynthNumberJSON(RoundTo(MixSeconds, -3))]);
           Result.Add('timing', Timing);
         end;
-        if FoundPos >= 0 then
+        if Mix.SectionPos >= 0 then
         begin
-          FirstSample := Int64(Score.Sections[FoundPos].FirstBar) * Score.Bar;
-          if FoundPos = High(Score.Sections) then
-            SampleCount := Info.Get('samples', int64(0)) + Info.Get('first_sample',
-              int64(0)) - FirstSample
-          else SampleCount := Int64(Score.Sections[FoundPos].Bars) * Score.Bar;
-          Result.Delete('url');
-          Result.Add('url', SectionURL(Item, FoundPos, FirstSample, SampleCount,
-            Listening));
-          Section := TJSONObject.Create(['name', SectionName]);
-          Section.Add('start', SynthNumberJSON(FirstSample / csSynthRate));
-          Section.Add('seconds', SynthNumberJSON(SampleCount / csSynthRate));
-          Result.Add('section', Section);
+          Result.Add('section', ListeningSectionJSON(Score, Mix.SectionPos, Info, FirstSample, SampleCount));
+          CutListeningSection(Item, FirstSample, SampleCount, Mix.Source, Mix.Extension);
         end
         else Result.Add('section', TJSONNull.Create());
         Result.Add('job', TJSONNull.Create());
@@ -3916,8 +3934,8 @@ begin
       // A listening mix to make (or made by another request) outside the lock: then asked again.
       if (Pending <> nil) or IsBeingMixed then continue;
       Result.Add('cached', false);
-      if FoundPos >= 0 then
-        Result.Add('section', TJSONObject.Create(['name', SectionName]))
+      if Mix.SectionPos >= 0 then
+        Result.Add('section', TJSONObject.Create(['name', Score.Sections[Mix.SectionPos].Name]))
       else Result.Add('section', TJSONNull.Create());
       if Job = nil then
       begin
@@ -4211,16 +4229,17 @@ begin
 end;
 
 // Test the exact header and length SynthWriteWav produces without loading the audio into memory.
-function IsMasterFile(const FileName: string; Info: TJSONObject): boolean;
+function IsMasterFile(const FileName: string; Info: TJSONObject; Samples: Int64): boolean;
 var
   Expected: TMemoryStream;
   Source: TFileStream;
   Header: array[0..csWavHeaderBytes - 1] of byte;
-  Samples, Channels: integer;
+  Channels: integer;
 begin
   Result := false;
   if not IsPlainDir(ExtractFileDir(FileName)) or not IsRegularFile(FileName) or not IsMasterInfo(Info) then exit;
-  Samples := Info.Get('samples', 0);
+  if Samples = -1 then Samples := Info.Get('samples', 0);
+  if (Samples <= 0) or (Samples > Info.Get('samples', 0)) then exit;
   Channels := Info.Get('channels', 0);
   Expected := TMemoryStream.Create;
   try
@@ -4820,20 +4839,31 @@ end;
 function TWebUISynthStudioFeature.ExportFile(RequestObject: TJSONObject): TJSONObject;
 var
   SessionId, Text, SessionTitle, Title, FormatName, Name, Target, WavName, TempWav, FailureText,
-    Problem, ErrorCode, ErrorText: string;
-  Number, SampleRate, Status: integer;
+    ErrorCode, ErrorText: string;
+  Version, Number, SampleRate, Status: integer;
   Score: TSynthScore;
   Problems: TJSONArray;
-  IsGiven, IsLoop: boolean;
+  IsGiven, IsLoop, IsListening: boolean;
+  Mix: TSynthListeningMix;
+  FirstSample, SampleCount: Int64;
   LengthKind, LengthPos: TSynthExportLength;
   Level, LevelPos: TSynthExportLevel;
-  Count: double;
+  Count, Int16Scale: double;
   Node: TJSONData;
-  Item: TJSONObject;
+  Item, Info: TJSONObject;
   Warnings: TJSONData;
   Piece, Audio: TSynthChannels;
   Facts: TSynthExportFacts;
   StartTick: QWord;
+
+  procedure CheckLength(PassSamples: Int64);
+  var
+    Problem: string;
+  begin
+    Problem := SynthExportLengthProblem(LengthKind, Count, IsLoop, PassSamples);
+    if Problem <> '' then raise Refused(400, 'export_refused', Problem);
+  end;
+
 begin
   StartTick := GetTickCount64;
   SessionId := RequiredTextOf(RequestObject, 'session');
@@ -4841,8 +4871,23 @@ begin
   if not IsStringInList(FormatName, ['json', 'wav', 'mp3']) then
     raise Refused(400, 'format_invalid', Format('"format" is one of json, wav, mp3; got' +
       ' "%s".', [WebUIOneLineStart(FormatName, csSynthStudioQuotedBytes)]));
-  Text := FSessions.RenderSource(SessionId, WholeNumberOf(FindRequestValue(RequestObject,
-    'version'), 'version', 0), Number, SessionTitle);
+  Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
+  Name := TextOf(RequestObject, 'mix', IsGiven);
+  if (RequestObject.Find('mix') <> nil) and not IsStringInList(Name, ['full', 'listening']) then
+    raise Refused(400, 'mix_invalid', 'Choose "full" or "listening" for "mix".');
+  IsListening := Name = 'listening';
+  if IsListening then
+  begin
+    if FormatName = 'json' then
+      raise Refused(400, 'mix_invalid', 'Choose WAV or MP3 to download a listening mix.');
+    if FindRequestValue(RequestObject, 'variation') <> nil then
+      raise Refused(400, 'variation_invalid', 'Keep the variation before downloading its listening mix.');
+    if Version = 0 then
+      raise Refused(400, 'version_missing', 'Choose the current version to download its listening mix.');
+  end;
+  Text := FSessions.RenderSource(SessionId, IfThen(IsListening, 0, Version), Number, SessionTitle);
+  if IsListening and (Version <> Number) then
+    raise Refused(409, 'project_changed', 'Play the current version before downloading its listening mix.');
   if not SynthStudioCheckScore(Text, Score, Problems) then
   begin
     if FormatName <> 'json' then
@@ -4915,13 +4960,14 @@ begin
         [WebUIJSONTypeWords(Node)]));
     Count := Node.AsFloat;
   end;
-  Problem := SynthExportLengthProblem(LengthKind, Count, Score.Loop, SynthScoreSamples(Score));
-  if Problem <> '' then raise Refused(400, 'export_refused', Problem);
+  Mix.SectionPos := -1;
+  if IsListening then Mix := ListeningMixOf(RequestObject, Score, Format('Version %d', [Number]), true);
+  IsLoop := Score.Loop or (Mix.SectionPos >= 0);
+  // For a section, check the exact length with tails below.
+  if Mix.SectionPos < 0 then CheckLength(SynthScoreSamples(Score));
   if (FormatName = 'mp3') and not WebUIMp3Possible(FFfmpeg, Status, ErrorCode, ErrorText) then
     raise Refused(Status, ErrorCode, ErrorText);
-  Name := SynthExportFileName(Title, Number, FormatName, false, LengthKind, Count, Level);
-  Target := FSessions.ExportFileName(SessionId, Name);
-  Result := TJSONObject.Create(['name', Name]);
+  Result := TJSONObject.Create;
   try
     // Keep the preview from lookup until the export has finished reading its WAV.
     FRenderLock.Enter;
@@ -4931,9 +4977,31 @@ begin
         raise Refused(409, 'render_missing', Format('Version %d has no render yet: play it,' +
           ' then save it.', [Number]));
       try
-        WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
-        IsLoop := Item.Objects['info'].Get('loop', Score.Loop);
-        Warnings := Item.Objects['info'].Find('warnings');
+        Info := Item.Objects['info'];
+        Int16Scale := 32767;
+        if IsListening then
+        begin
+          WavName := FOutputs.ItemFileName(csWebUISynthRenderKind, Item.Get('id', ''), Mix.Extension);
+          Result.Add('mix', 'listening');
+          Result.Add('muted', SynthStringsJSON(Mix.Muted));
+          SampleCount := Info.Get('samples', int64(0));
+          if Mix.SectionPos >= 0 then
+          begin
+            Result.Add('section', ListeningSectionJSON(Score, Mix.SectionPos, Info, FirstSample, SampleCount));
+            CheckLength(SampleCount);
+          end
+          else Result.Add('section', TJSONNull.Create());
+          if not IsMasterFile(WavName, Info, SampleCount) then
+            raise Refused(409, 'render_missing', 'Play this listening mix again before downloading it.');
+          // Undo WriteListeningWav's gain before SynthExportAudio applies the requested level.
+          Int16Scale := Int16Scale * Power(10, csSynthStudioAuditionGainDb / 20);
+        end
+        else WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
+        Name := SynthExportFileName(Title, Number, FormatName, false, LengthKind, Count, Level);
+        if IsListening then Name := ChangeFileExt(Name, '-mix' + MixTag(Mix.Extension) + '.' + FormatName);
+        Target := FSessions.ExportFileName(SessionId, Name);
+        Result.Add('name', Name);
+        Warnings := Info.Find('warnings');
         if Warnings = nil then Warnings := TJSONArray.Create else Warnings := Warnings.Clone;
         Result.Add('warnings', Warnings);
         PreviewFileUse(WavName, true);
@@ -4948,8 +5016,7 @@ begin
       FSessions.CheckActive(SessionId);
       if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
       try
-        // The inverse of SynthWavSample: the same file again at a gain of 1.
-        Piece := SynthReadWav(WavName, SampleRate, 32767);
+        Piece := SynthReadWav(WavName, SampleRate, Int16Scale);
       except
         // Gone, or cut short (a 0-byte or truncated file): made again by playing it.
         on E: Exception do
@@ -5270,7 +5337,7 @@ end;
 // Download accepts more names than the export writer generates. Only remove the latter.
 function IsStudioExport(const Name: string): boolean;
 var
-  Stem, Extension, Part: string;
+  Stem, Extension, Part, BaseName: string;
   Version: integer;
   Level: TSynthExportLevel;
   LengthKind: TSynthExportLength;
@@ -5288,6 +5355,7 @@ var
 begin
   Result := false;
   if not IsExportName(Name) then exit;
+  BaseName := Name;
   Extension := Copy(ExtractFileExt(Name), 2, MaxInt);
   Stem := ChangeFileExt(Name, '');
   Level := sxvVideo;
@@ -5295,7 +5363,13 @@ begin
   Count := 0;
   if Extension <> 'json' then
   begin
-    if PopPart() = 'listening' then Level := sxvListening;
+    Part := PopPart();
+    if (Copy(Part, 1, 3) = 'mix') and IsLowerHex(Copy(Part, 4, MaxInt), 10) then
+    begin
+      BaseName := Stem + '.' + Extension;
+      Part := PopPart();
+    end;
+    if Part = 'listening' then Level := sxvListening;
     Part := PopPart();
     if Copy(Part, Length(Part) - 4, 5) = 'loops' then
     begin
@@ -5312,7 +5386,7 @@ begin
   end;
   Version := StrToIntDef(Copy(PopPart(), 2, MaxInt), 0);
   Result := (Version > 0) and
-    (Name = SynthExportFileName(Stem, Version, Extension, Extension = 'json', LengthKind, Count, Level));
+    (BaseName = SynthExportFileName(Stem, Version, Extension, Extension = 'json', LengthKind, Count, Level));
 end;
 
 // The same inventory supplies storage totals, the removal preview and the confirmed file names.
@@ -5879,8 +5953,7 @@ begin
   Rest := Copy(Extension, 1, Length(Extension) - Length(csListenExtension));
   if (Length(Rest) >= 12) and (Rest[1] = 'm') and (Rest[12] = '.') then
   begin
-    for CharPos := 2 to 11 do
-      if not (Rest[CharPos] in ['0'..'9', 'a'..'f']) then exit;
+    if not IsLowerHex(Copy(Rest, 2, 10), 10) then exit;
     Rest := Copy(Rest, 13, MaxInt);
     if Rest = '' then Exit(true);
   end;

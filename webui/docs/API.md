@@ -3319,7 +3319,7 @@ does not read. The outline of all 17 templates equals the original's
 | `POST check` `{"session", "version"?}` | Below |
 | `POST check/apply` `{"session", "version", "key", "edit"}` | Below |
 | `GET spectrogram?session=ID&key=KEY` | Below |
-| `POST export` `{"session", "version"?, "format", "length"?, "count"?, "level"?}` | Below |
+| `POST export` `{"session", "version"?, "format", "mix"?, "mute"?, "section"?, "length"?, "count"?, "level"?}` | Download the score, full mix or listening mix as described below |
 | `GET download?session=ID&name=NAME` | Below |
 | `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
 | `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
@@ -3658,10 +3658,12 @@ colours. 404 `check_not_kept` for a key with no kept check, 400
 
 **`POST export`** (`exports.py`, `app.export`; `neural/neuralsynthexports.pas`)
 makes a file of version `version` (default: the current one) in the
-session's `exports/` folder, for the page's Save buttons. `format`:
+session's `exports/` folder. Choose a `format` of
 `json` (the version's text as stored; the original's `yaml`), `wav`
 (16-bit, 48 kHz) or `mp3` (the WAV through ffmpeg, LAME VBR quality 2, as
-every "Save as MP3"). Audio is made from the version's kept render (the WAV
+every "Save as MP3"). Omitting `mix` or sending `"mix":"full"` exports the
+whole piece with every track, regardless of `mute` and `section`.
+The server reads full audio from the version's kept render (the WAV
 at -28 LUFS, read back from its 16 bits): `length` `once` (default: the
 render as it is, a loop's one pass or a one-pass piece with its tails),
 `loops` (`count` passes of a loop, joined without a seam: a loop's render
@@ -3687,15 +3689,54 @@ takes some seconds. The answer: `{"url":
 "version"}` for `json`; for audio also `"seconds", "samples", "length",
 "count" (null for once), "level", "level_words", "gain"` (the linear gain
 applied to the render) `, "loudness"` (LUFS, integrated) `, "true_peak"`
-(dBTP) `, "warnings"` (the render's) `, "export_seconds"`. Mute does not
-reach an export: it is always every track (the original's exports read no
-mute). Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
+(dBTP) `, "warnings"` (the render's) `, "export_seconds"`.
+Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
 `count_invalid` (not a number); 400 `export_refused` (loops of a one-pass
 piece, a count outside its range, more than 600 s; the original's
 sentences, "save" for "export"); 400 `score_problems` (audio of a version
 with problems); 409 `render_missing` (no kept render of the version: play
 it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
 /api/outputs/<kind>/<id>/mp3`); 500 `mp3_failed`; 500 `export_not_saved` (the file could not be written: the sentence names the folder and the cause); 503 `stopping` (the server is stopping).
+
+**Listening mix downloads.** To download what Studio plays, call `POST render`
+with the current `version`, `mute` and/or `section`. Wait for `cached: true`,
+then send the same selection to `POST export` with `"mix":"listening"`.
+This request creates a WAV with two passes of the entire intro without the kick.
+
+```json
+{"session":"20261216-061502-3fa0","version":2,"format":"wav","mix":"listening",
+ "mute":["kick"],"section":"intro","length":"loops","count":2,"level":"listening"}
+```
+
+- Send the track names Studio leaves out in `mute`. For solo, include every
+  track outside the solo group and any muted tracks. Muting all tracks gives
+  silence. The server keeps the gain of the original piece.
+- Send the name of the looped section in `section`. The download starts at
+  the first sample of that section, regardless of the playhead. The last
+  section includes the render's tails. `once` gives one pass. `loops` and
+  `seconds` repeat the exact cut even for a one-pass score, with no crossfade
+  at the join. The same count limits and final fade for `seconds` apply.
+  Without a section the score's loop setting controls repetition.
+- `mix` selects the audio. `level` controls its gain. The server reads the
+  exact 16-bit preview WAV, including any clipping. It removes the preview's
+  12 dB boost before applying the usual export gain (`gain` in the reply).
+  The `video` level is 12 dB quieter than the preview. The `listening` level
+  matches the preview up to the −1 dBTP ceiling before encoding. The server
+  does not normalize the selection to a new loudness target.
+- The reply adds `"mix":"listening"`, sorted `muted` names and `section`
+  (`null` or the render's `{"name","start","seconds"}`). The filename adds
+  `-mix<10 hex digits>` before the extension to distinguish the selection.
+  Exports leave the score, full download and Library masters unchanged.
+
+The server requires an explicit current version (400 `version_missing`,
+409 `project_changed` for another version). Keep a variation first
+(400 `variation_invalid`). It rejects an unknown mix, a listening mix
+with JSON, or a listening mix with neither muted tracks nor a section
+(400 `mix_invalid`). It also rejects unknown track names (400 `mute_invalid`)
+and unknown sections (400 `section_unknown`). If the exact preview is
+missing or fails its WAV header or length check, the server returns
+409 `render_missing`. Render the same
+selection again and retry. The server never substitutes the full mix.
 
 **`GET download`** sends a file of the session's `exports/` with
 `Content-Disposition: attachment` (also on a 206 range answer) (the original's `/download/<name>`);
@@ -3770,16 +3811,16 @@ notes.
 | 409 `project_trashed`, `trash_changed`, `project_busy` | Restore the whole project before changing an individual take. Refresh a stale selection or preview. Wait for active renders, checks, variation batches or file streams to finish. |
 | 400 `starred_invalid` | `starred` is not true or false |
 | 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
-| 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
-| 400 `mute_invalid` | `mute` is not a list of texts |
+| 400 `section_unknown` | The requested version has no such section for playback or export. |
+| 400 `mute_invalid` | `mute` must list track names. Listening mix downloads require every name to match a track. |
 | 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
 | 400 `narration_not_available` | `narration` other than false: narration is not queued |
-| 400 `variation_invalid` | render with `variation` not `<batch>/<letter>` like `b0001/a` (the original's sentence) |
+| 400 `variation_invalid` | Render expects `<batch>/<letter>` like `b0001/a`. Listening mix downloads require a score version. |
 | 400 `shuffle_invalid`, `batch_invalid`, `letter_missing`, `letter_invalid`, `variations_refused`, `nothing_to_vary`, `candidate_problems`; 404 `batch_unknown`, `candidate_unknown`; 409 `batches_full`; 500 `batch_not_saved` | variations, variations/keep, render of a variation: below |
 | 400 `since_invalid` | `since` is not a whole number from 0 |
 | 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
 | 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
-| 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
+| 400 `format_invalid`, `mix_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `project_changed`, `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
 | 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
 | 400 `plan_missing`, `dry_run_invalid`, `version_invalid`, `versions_invalid`, 404 `version_unknown`, 409 `history_changed`, `history_unreadable` | `history/cleanup` needs a valid selection and a current preview. If a reference file fails to load, the server refuses cleanup. |
