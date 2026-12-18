@@ -1,8 +1,9 @@
 // The Library lists server projects, including drafts created before takes existed.
 import { api } from "./api.js";
 import { html } from "./dom.js";
-import { createMusic, editDetails, saveToLibrary } from "./library-dialog.js";
+import { createMusic, editDetails, editTake, saveToLibrary } from "./library-dialog.js";
 import { libraryPlayer, playButton } from "./library-player.js";
+import { rememberDraft } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
 const PAGE_SIZE = 12;
@@ -24,7 +25,7 @@ function takeRow(project, take, inTrash, clock) {
   return html`<div class="library-take" data-take="${take.id}">
     ${take.available ? playButton(project, take) : html`<svg class="icon text-warning" aria-hidden="true"><use href="#icon-alert"/></svg>`}
     <div class="library-name">
-      <strong>${take.title}</strong>
+      <strong>${take.title}</strong>${!inTrash && take.version === project.current && html`<span class="library-kind">Current score</span>`}
       <small>${take.available ? "" : "Audio unavailable · "}${clock(take.seconds)} · ${dateText(take.created)}</small>
     </div>
     ${take.available && html`<a href="${take.url}" download="${take.title}.wav" class="btn btn-sm library-download"
@@ -139,6 +140,7 @@ export function initLibrary(ctx) {
     clearTimeout(timer);
     if (!delay) return refresh();
     list.inert = true;
+    $("library-pages").hidden = true;
     timer = setTimeout(refresh, delay);
   }
 
@@ -191,7 +193,15 @@ export function initLibrary(ctx) {
     const trash = () => changeProject(() => api.trash(target), `Moved “${(take || project).title}” to Trash.`);
     switch (button.dataset.action) {
       case "play": return player.toggle(project, take);
-      case "edit": return open(() => api.openSession(project.id, take?.version));
+      case "edit": {
+        const load = () => api.openSession(project.id, take?.version);
+        if (!take || !project.draft) return open(load);
+        return editTake(project, take, () => ctx.openProject(async () => {
+          const doc = await load();
+          rememberDraft(project);
+          return doc;
+        }), duplicate);
+      }
       case "details": return editDetails(project, take, page.collections, update, duplicate, trash);
       case "favorite":
         try {

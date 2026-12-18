@@ -7,6 +7,11 @@ import { batchLine } from "./variations.js";
 
 const $ = (id) => document.getElementById(id);
 let ctx = null;
+const previousDraftKey = (id) => `webui.synth.studio.previous-draft.${id}`;
+
+export function rememberDraft(project) {
+  ctx.storage(previousDraftKey(project.id), String(project.current));
+}
 
 // ----- A/B ---------------------------------------------------------------------------------
 
@@ -86,6 +91,7 @@ function compareWith(number) {
 // Undo, redo or another current version: through the page's one queue (app.js `serial`), after
 // the edits asked before it; an answer of a session no longer shown is dropped.
 function move(call, words) {
+  ctx.flushEdits();
   return ctx.serial(() => moveNow(call, words));
 }
 
@@ -210,14 +216,20 @@ function renderMenu() {
   const typing = $("rename-input"); // a name being typed survives a re-render
   const typed = typing ? { value: typing.value, start: typing.selectionStart, end: typing.selectionEnd, focused: document.activeElement === typing } : null;
   const versions = [...s.versions].reverse();
+  const previousNumber = Number(ctx.storage(previousDraftKey(s.id)));
+  const previous = versions.find((v) => v.number === previousNumber && v.number !== s.current);
+  const takeNames = new Map();
+  for (const take of s.takes || []) takeNames.set(take.version, take.title);
   const onBranch = lineage(s.versions, s.current);
   const a = aVersion();
   const row = (v) => {
     const current = v.number === s.current;
     const kind = v.draft ? "Draft" : v.parent == null ? "Original" : "Saved";
+    const name = previous === v ? `Previous draft · ${v.label}`
+      : takeNames.has(v.number) ? `${takeNames.get(v.number)} · ${v.label}` : v.label;
     const label = menuState.renaming === v.number
       ? html`<input class="field rename" id="rename-input" value="${v.label}" maxlength="120" aria-label="Score name">`
-      : html`<span class="v-label" title="${v.label}">${v.label}</span>`;
+      : html`<span class="v-label" title="${name}">${name}</span>`;
     return html`<li class="version${current ? " current" : ""}${onBranch.has(v.number) ? "" : " off-branch"}" data-version="${v.number}" role="none">
       <button class="v-main" data-act="current" role="menuitemradio" aria-checked="${current}" title="${current ? "Current score" : `Open ${v.label}`}">
         <span class="v-num">${current ? "Current" : kind}</span>${label}
@@ -228,11 +240,12 @@ function renderMenu() {
       <button class="v-act ab-pick${a === v.number && state.ab.on ? " on" : ""}" data-act="compare" aria-label="Compare ${v.label} with the current version (A/B)" title="${current ? "This is the current version: A/B compares another one with it" : "A/B: compare with the current version"}" disabled="${current}">A/B</button>
     </li>`;
   };
-  const saved = versions.filter((v) => !v.draft);
-  const drafts = versions.filter((v) => v.draft);
+  const saved = versions.filter((v) => !v.draft && v !== previous);
+  const drafts = versions.filter((v) => v.draft && v !== previous);
   const batches = (menuState.batches || []).slice(0, 6);
   menuState.drawing = true; // the old rename field's blur is not a rename
-  list.replaceChildren(html`<li class="menu-head" role="none">Saved versions <span class="dim">· ${s.title}</span></li>`, ...saved.map(row),
+  list.replaceChildren(...(previous ? [row(previous)] : []),
+    html`<li class="menu-head" role="none">Saved versions <span class="dim">· ${s.title}</span></li>`, ...saved.map(row),
     ...(drafts.length ? [html`<li class="menu-head" role="none">Draft history <span class="dim">· up to 50 undo steps · star or rename to keep</span></li>`, ...drafts.map(row)] : []),
     ...(batches.length ? [html`<li class="menu-head" role="none">Variations <span class="dim">· candidates not kept stay playable</span></li>`, ...batches.map((b) => {
       const line = batchLine(b);

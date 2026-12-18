@@ -131,14 +131,13 @@ function onKey(e) {
     if (typeof t?.volume !== "number") return;
     e.preventDefault();
     e.stopPropagation();
-    nudge(row, "vol", t.volume + (["ArrowRight", "ArrowUp"].includes(e.key) ? 1 : -1));
+    nudge(row, "vol", ["ArrowRight", "ArrowUp"].includes(e.key) ? 1 : -1);
     return;
   }
   if (e.target.closest(".pan") && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
-    const t = track(name);
     e.preventDefault();
     e.stopPropagation();
-    nudge(row, "pan", (Number(t?.pan) || 0) + (["ArrowRight", "ArrowUp"].includes(e.key) ? 0.1 : -0.1));
+    nudge(row, "pan", ["ArrowRight", "ArrowUp"].includes(e.key) ? 0.1 : -0.1);
     return;
   }
   if (e.target.closest(".pattern") && (e.key === "Enter" || e.key === " ")) {
@@ -159,14 +158,14 @@ function onKey(e) {
 }
 
 // Keyboard steps: shown at once, written 0.6 s after the last key.
-const pending = new Map();
-function nudge(row, what, value) {
+function nudge(row, what, step) {
   const name = row.dataset.name;
+  const control = row.querySelector(`.${what}`);
+  let value = Number(control.getAttribute("aria-valuenow")) + step;
   if (what === "vol") value = Math.max(VOLUME_LOW, Math.min(VOLUME_HIGH, Math.round(value)));
   else value = roundPan(value);
   drawControl(row, what, value);
-  clearTimeout(pending.get(row.dataset.name + what));
-  pending.set(name + what, setTimeout(() => (what === "vol" ? commitVolume(name, value) : commitPan(name, value)), 600));
+  ctx.delayEdit(control, 600, () => (what === "vol" ? commitVolume : commitPan)(name, value));
 }
 
 const roundPan = (p) => Number(Math.max(-1, Math.min(1, Math.round(p / PAN_STEP) * PAN_STEP)).toFixed(2)) || 0;
@@ -293,7 +292,7 @@ function editPattern(row) {
       finish(false);
     }
   });
-  input.addEventListener("blur", () => setTimeout(() => {
+  input.addEventListener("blur", () => ctx.delayEdit(input, 120, () => {
     if (done || document.activeElement === input) return;
     if (!valid) {
       ctx.status(`${name}: the steps were not kept (they have a problem); the last good ones play`, "error");
@@ -301,7 +300,7 @@ function editPattern(row) {
     } else {
       finish(true);
     }
-  }, 120));
+  }));
 }
 
 // ----- meters ----------------------------------------------------------------------------------

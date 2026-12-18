@@ -657,8 +657,6 @@ async function send(ops, label, from) {
   return r;
 }
 
-const timers = new Map();
-
 function onInput(e) {
   const el = e.target;
   if (el.type === "range" && sliders.has(el.id)) {
@@ -679,9 +677,8 @@ function onChange(e) {
   if (el.dataset.choice && sliders.has(el.id)) return commitSlider(el.id, el.value, el);
   if (el.type === "range" && sliders.has(el.id)) {
     // one version per drag (the release), and keyboard steps a moment after the last one
-    clearTimeout(timers.get(el.id));
-    timers.set(el.id, setTimeout(() => commitSlider(el.id, fromPos(sliders.get(el.id).shown || sliders.get(el.id).field, Number(el.value)), el), 350));
-    return;
+    const slider = sliders.get(el.id);
+    return commitSlider(el.id, fromPos(slider.shown || slider.field, Number(el.value)), el, 350);
   }
   if (el.classList.contains("num") && el.id.endsWith("-num") && sliders.has(el.id.slice(0, -4))) {
     const v = Number(el.value.replace(",", "."));
@@ -746,11 +743,11 @@ function onChange(e) {
   if (el.classList.contains("count")) return resizeBar(t, Number(el.dataset.bar), Number(el.value), el);
 }
 
-function commitSlider(id, v, el) {
+function commitSlider(id, v, el, delay = 0) {
   const s = sliders.get(id);
   if (!s) return;
   const [ops, label] = s.commit(v);
-  send(ops, label, el);
+  return ctx.delayEdit($(id), delay, () => send(ops, label, el));
 }
 
 function onClick(e) {
@@ -885,18 +882,23 @@ function previewSteps(text) {
   setWorking(t, text.trim());
 }
 
-async function commitSteps(t, text, el) {
+function commitSteps(t, text, el, delay = 0) {
   const before = stepsText(value(t, "steps"));
-  if (text === before && (!ui.scope || isOwn(t, "steps"))) {
-    ui.steps = null;
-    return;
-  }
-  const r = await send([{ op: "set", path: `${base(t)}.steps`, value: text }], `${t.name}${scopeWords()}: steps`, el);
-  if (!r.ok) {
-    ui.steps = null;
-    showInspector();
-    problemAt("steps", r);
-  }
+  const unchanged = text === before && (!ui.scope || isOwn(t, "steps"));
+  const path = `${base(t)}.steps`;
+  const label = `${t.name}${scopeWords()}: steps`;
+  return ctx.delayEdit(el, delay, async () => {
+    if (unchanged) {
+      ui.steps = null;
+      return;
+    }
+    const r = await send([{ op: "set", path, value: text }], label, el);
+    if (!r.ok) {
+      ui.steps = null;
+      showInspector();
+      problemAt("steps", r);
+    }
+  });
 }
 
 function cellAt(t, el) {
@@ -943,7 +945,6 @@ function endPaint() {
 
 // Arrow keys move between cells (one tab stop: the grid), a symbol key writes it; the edits of a
 // burst of keys become one version 0.7 s after the last.
-let keyTimer = 0;
 function onKey(e) {
   const el = e.target;
   if (!el.classList?.contains("cell") || !el.dataset.bar) return;
@@ -970,8 +971,7 @@ function onKey(e) {
   setWorking(t, replaceCell(workingText(t), cell, symbol));
   const next = $(`cell-${b}-${k + 1}`) || $(`cell-${b + 1}-0`);
   if (next && symbol !== ui.brush) rove(next, true);
-  clearTimeout(keyTimer);
-  keyTimer = setTimeout(() => commitSteps(t, workingText(t), $("insp-grid")), 700);
+  commitSteps(t, workingText(t), $("insp-grid"), 700);
 }
 
 function rove(cell, focus = false) {

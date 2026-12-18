@@ -108,6 +108,17 @@ export function editDetails(project, take, collections, update, duplicate, trash
   });
 }
 
+export function editTake(project, take, edit, duplicate) {
+  open("Edit take", html`
+    <p>Use <strong>${take.title}</strong> as the current score in <strong>${project.title}</strong>?</p>
+    <p>To return to this draft, open <b>History</b> and choose <b>Previous draft</b>. Studio keeps up to 50 undo steps.</p>
+    <p>Choose <b>Duplicate score</b> to edit in a new project and leave this draft in place.</p>
+    <div class="library-actions">
+      <button class="btn btn-primary" value="edit">Use this score</button>
+      <button class="btn btn-outline-secondary" value="duplicate">Duplicate score</button>
+    </div>`, (action) => action === "duplicate" ? duplicate() : edit());
+}
+
 export async function saveToLibrary(ctx) {
   const { state } = ctx;
   const number = (state.session.takes?.at(-1)?.id || 0) + 1;

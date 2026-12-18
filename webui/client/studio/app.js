@@ -126,9 +126,11 @@ function selectSection(name) {
 let editChain = Promise.resolve();
 let busyCount = 0;
 let editsPending = 0;
+const delayedEdits = new Map();
+let failedEdits = 0;
 
 function showDraftState() {
-  const stateText = document.body.dataset.draft ? "Fix score text" : state.typing ? "Unsaved text" : editsPending ? "Saving…" : "Autosaved";
+  const stateText = document.body.dataset.draft ? "Fix score text" : state.typing ? "Unsaved text" : editsPending || delayedEdits.size ? "Saving…" : "Autosaved";
   $("draft-state").textContent = state.score ? `Draft · ${stateText}` : "";
   $("draft-state").classList.toggle("pending", stateText !== "Autosaved");
 }
@@ -139,15 +141,37 @@ function serial(fn) {
   return editChain;
 }
 
+// Group rapid changes to one control. A save or navigation must queue them before it reads the draft.
+function delayEdit(control, delay, apply) {
+  clearTimeout(delayedEdits.get(control)?.timer);
+  const run = () => {
+    delayedEdits.delete(control);
+    const result = apply();
+    showDraftState();
+    return result;
+  };
+  if (!delay) return run();
+  delayedEdits.set(control, { run, timer: setTimeout(run, delay) });
+  showDraftState();
+}
+
+function flushEdits() {
+  for (const { run, timer } of delayedEdits.values()) {
+    clearTimeout(timer);
+    run();
+  }
+  return flushScoreText();
+}
+
 // Wait for any edits still waiting for autosave before checking, saving or downloading.
 async function draftVersion() {
   const session = state.session?.id;
-  const savingText = flushScoreText();
-  const pending = editsPending;
-  const edit = await editChain;
+  const failures = failedEdits;
+  const savingText = flushEdits();
+  await editChain;
   if (savingText) await savingText;
   if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
-  if (state.typing || editsPending || (pending && edit?.ok === false)) throw new Error("The edit was not saved. Fix or revert it first.");
+  if (state.typing || editsPending || delayedEdits.size || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
   return state.score?.version;
 }
 
@@ -204,7 +228,11 @@ function commitWith(send, beforeShow) {
   busy(1);
   editsPending++;
   showDraftState();
-  return serial(run).finally(() => {
+  return serial(async () => {
+    const result = await run();
+    if (!result.ok) failedEdits++;
+    return result;
+  }).finally(() => {
     busy(-1);
     editsPending--;
     showDraftState();
@@ -439,7 +467,7 @@ let seeking = false;
 
 function play() {
   if (!outline()) return;
-  flushScoreText();
+  flushEdits();
   playRequested = true;
   renderError = "";
   retriedMedia = false;
@@ -508,7 +536,7 @@ const isShown = () => $("synth-music-studio").offsetParent !== null && !$("libra
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
   show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
-  serial, draftVersion,
+  serial, draftVersion, delayEdit, flushEdits,
 };
 
 // ----- narrow windows: the inspector, score file and notes as tabs below the tracks ----------
@@ -726,10 +754,11 @@ async function route() {
   prepared = null;
   library.hide();
   if (!studio.hidden) {
+    if (studio.contains(document.activeElement)) document.activeElement.blur();
     stopPlayback();
     player.clear();
     studio.hidden = true;
-    flushScoreText();
+    if (screen.hidden) flushEdits();
   }
   if (screen.hidden) return;
   $("app-main").scrollTop = 0;

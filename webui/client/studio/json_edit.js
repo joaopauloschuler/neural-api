@@ -38,11 +38,10 @@ export function initYamlEditor(context) {
 }
 
 // Show version text `text` (`before`: the text before an edit, its changed lines flash). A
-// person's text in the focused editor is kept, and a draft with problems is kept wherever the
-// focus is (a reconnect or a control reached by keyboard does not replace it; Revert does).
+// newer edit survives an older reply even when Save or Back has taken focus.
 export function showScoreText(text, problems = [], before = null) {
   const input = $("yaml-input");
-  const typing = document.activeElement === input && input.value !== ed.base && input.value !== text;
+  const typing = ctx.state.typing && input.value !== ed.base && input.value !== text;
   ed.base = text;
   if (typing || ed.draft) return;
   clearTimeout(ed.checkTimer);
