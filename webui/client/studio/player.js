@@ -26,16 +26,24 @@ export class Player {
     this.onError = onError;
     this.url = null;
     this.offset = 0;
+    this.pendingTime = null;
     this.frame = 0;
     this.swap = null;   // the source being brought in while the other plays
     this.swaps = 0;     // swaps done without a gap (tests read it)
     for (const el of [audio, this.spare]) {
       const mine = (fn) => () => { if (el === this.audio) fn(); };
       el.addEventListener("play", mine(() => { this.onState(true); this.tick(); }));
-      el.addEventListener("pause", mine(() => { if (!this.swap?.started) this.onState(false); }));
+      el.addEventListener("pause", mine(() => { if (el.paused && !this.swap?.started) this.onState(false); }));
       el.addEventListener("ended", mine(() => { this.onState(false); this.onTick(this.time); }));
       el.addEventListener("seeked", mine(() => this.onTick(this.time)));
-      el.addEventListener("loadedmetadata", mine(() => this.onTick(this.time)));
+      el.addEventListener("loadedmetadata", mine(() => {
+        if (this.pendingTime !== null) {
+          const local = this.pendingTime - this.offset;
+          this.pendingTime = null;
+          el.currentTime = local > 0 && local < this.duration ? local : 0;
+        }
+        this.onTick(this.time);
+      }));
       el.addEventListener("error", () => {
         const error = el.error;
         if (!error) return;
@@ -53,7 +61,7 @@ export class Player {
   // the length of the source playing (a section's, when looping one)
   get duration() { return Number.isFinite(this.audio.duration) ? this.audio.duration : 0; }
   // the moment of the piece playing
-  get time() { return this.offset + this.audio.currentTime; }
+  get time() { return this.pendingTime ?? this.offset + this.audio.currentTime; }
   // a source is still being brought in
   get switching() { return this.swap !== null; }
 
@@ -74,15 +82,10 @@ export class Player {
   load(url, loop, offset, moment) {
     this.url = url;
     this.offset = offset;
+    this.pendingTime = moment;
     this.audio.loop = loop;
     this.audio.src = url;
     this.audio.load();
-    const local = moment - offset;
-    this.audio.onloadedmetadata = () => {
-      this.audio.onloadedmetadata = null;
-      this.audio.currentTime = local > 0 && local < this.duration ? local : 0;
-      this.onTick(this.time);
-    };
   }
 
   // Bring `url` in while the current source plays on (see the header).
@@ -165,6 +168,7 @@ export class Player {
     this.spare = old;
     this.url = swap.url;
     this.offset = swap.offset;
+    this.pendingTime = null;
     if (!hard) document.body.dataset.swaps = String(++this.swaps);
     if (wasPlaying && next.paused) this.play();
     else if (wasPlaying) { this.onState(true); this.tick(); }
@@ -198,7 +202,7 @@ export class Player {
   clear() {
     if (!this.url) return;
     cancelAnimationFrame(this.frame);
-    this.audio.onloadedmetadata = null;
+    this.pendingTime = null;
     this.url = null;
     this.offset = 0;
     this.audio.removeAttribute("src");
@@ -213,6 +217,7 @@ export class Player {
   stop() {
     this.cancelSwap();
     this.audio.pause();
+    this.pendingTime = null;
     if (this.url) this.audio.currentTime = 0;
     this.onTick(this.time);
   }
@@ -226,7 +231,8 @@ export class Player {
     }
     if (!this.url) return;
     const local = seconds - this.offset;
-    this.audio.currentTime = Math.max(0, Math.min(local, this.duration || local));
+    if (!this.audio.readyState) this.pendingTime = seconds;
+    else this.audio.currentTime = Math.max(0, Math.min(local, this.duration || local));
     this.onTick(this.time);
   }
 

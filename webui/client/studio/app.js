@@ -9,7 +9,7 @@ import { api, onConnection } from "./api.js";
 import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { html } from "./dom.js";
 import { initInspector, showInspector, tickInspector } from "./inspector.js";
-import { initYamlEditor, showScoreText } from "./json_edit.js";
+import { flushScoreText, initYamlEditor, showScoreText } from "./json_edit.js";
 import { initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
 import { initSave, showSave } from "./save.js";
@@ -214,6 +214,18 @@ function serial(fn) {
   return editChain;
 }
 
+// Check and download the draft including any edits still waiting for autosave.
+async function draftVersion() {
+  const session = state.session?.id;
+  const savingText = flushScoreText();
+  const pending = editsPending;
+  const edit = await editChain;
+  if (savingText) await savingText;
+  if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
+  if (state.typing || (pending && edit?.ok === false)) throw new Error("The edit was not saved. Fix or revert it first.");
+  return state.score?.version;
+}
+
 // `data-busy` on <body> while an edit or a render is under way (tests and screenshots wait on it).
 function busy(delta) {
   busyCount += delta;
@@ -232,6 +244,7 @@ function commitText(text) {
 }
 
 function commitWith(send, beforeShow) {
+  const session = state.session?.id;
   const run = async () => {
     if (!state.score) return { ok: false, problems: [{ where: "", message: "no score open" }] };
     // typed text with problems in the score file waits: a control reached by keyboard does not
@@ -243,8 +256,8 @@ function commitWith(send, beforeShow) {
     }
     const before = state.score.text;
     try {
-      const r = await send(state.score.version);
-      if (r.stale) return { ok: false, problems: [{ where: "", message: "another session was opened" }] };
+      const r = session === state.session?.id ? await send(state.score.version) : { stale: true };
+      if (r.stale) return { ok: false, stale: true, problems: [{ where: "", message: "another session was opened" }] };
       if (!r.ok) {
         const p = r.problems[0];
         status(`not changed: ${p.where ? p.where + ": " : ""}${p.message}`, "error");
@@ -501,10 +514,11 @@ let seeking = false;
 
 function play() {
   if (!outline()) return;
+  flushScoreText();
   playRequested = true;
   renderError = "";
   retriedMedia = false;
-  if (!state.render || player.url !== state.render.url || player.audio.error) refreshAudio();
+  if (editsPending || !state.render || player.url !== state.render.url || player.audio.error) refreshAudio();
   else {
     showPlayback();
     player.play();
@@ -521,6 +535,7 @@ function stopPlayback(pause = false) {
     player.stop();
     if (!state.render) onTick(0);
   }
+  if (!state.render) player.clear();
   showSave();
   showPlayback();
 }
@@ -555,6 +570,7 @@ function openSession(id) {
 
 function openScore(load, message) {
   stopPlayback();
+  flushScoreText();
   status(message, "busy");
   return serial(async () => {
     try {
@@ -584,7 +600,7 @@ const isShown = () => $("synth-music-studio").offsetParent !== null;
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
   show, storage, openSession, openScore, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
-  serial,
+  serial, draftVersion,
 };
 
 // ----- narrow windows: the inspector, score file and notes as tabs below the tracks ----------

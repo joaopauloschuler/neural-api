@@ -115,8 +115,7 @@ async function save(format) {
   showSave();
   note(format === "json" ? "" : `Making the ${format === "mp3" ? "MP3" : "WAV"}…`);
   try {
-    const version = await ctx.serial(() => ctx.state.score?.version);
-    if (session !== ctx.state.session?.id) throw new Error("Another session opened. Download again.");
+    const version = await ctx.draftVersion();
     if (format !== "json" && !savedRender()) await ctx.ensureRender(version);
     let r;
     try {

@@ -13,7 +13,7 @@ const KEEP_MS = 500;    // then, valid: keep it (0.8 s in all)
 const LINE_PX = 18;     // .code line height (12px × 1.5)
 
 let ctx = null;
-const ed = { base: "", draft: false, seq: 0, checkTimer: 0, keepTimer: 0 };
+const ed = { base: "", draft: false, seq: 0, checkTimer: 0, keepTimer: 0, saving: null };
 const $ = (id) => document.getElementById(id);
 
 export function initYamlEditor(context) {
@@ -66,6 +66,7 @@ function draw(text, bad = new Map(), changed = new Set()) {
 
 function onInput() {
   const text = $("yaml-input").value;
+  ed.saving = null;
   draw(text);
   clearTimeout(ed.checkTimer);
   clearTimeout(ed.keepTimer);
@@ -100,17 +101,29 @@ async function check(text) {
   }
 }
 
-async function keep(text, seq) {
+// An explicit request for the draft can arrive before either timer. POST text validates too.
+export function flushScoreText() {
+  if (!ctx.state.typing || ed.draft) return;
+  if (ed.saving) return ed.saving;
+  clearTimeout(ed.checkTimer);
+  clearTimeout(ed.keepTimer);
+  return keep($("yaml-input").value, ++ed.seq);
+}
+
+function keep(text, seq) {
   if (seq !== ed.seq || $("yaml-input").value !== text) return;
-  const r = await ctx.commitText(text);
-  if (seq !== ed.seq) return;
-  if (!r.ok) {
-    showProblems(r.problems || [], true);
-    setDraft(true);
-    setState("Text not saved");
-  } else {
-    setState("");
-  }
+  ed.saving = ctx.commitText(text).then((r) => {
+    if (seq !== ed.seq || r.stale) return;
+    if (!r.ok) {
+      draw(text, badLines(r.problems || []));
+      showProblems(r.problems || [], true);
+      setDraft(true);
+      setState("Text not saved");
+    } else {
+      setState("");
+    }
+  });
+  return ed.saving;
 }
 
 function revert() {

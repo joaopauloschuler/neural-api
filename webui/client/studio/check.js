@@ -355,8 +355,12 @@ async function apply(id, button) {
 export function initCheck(c) {
   ctx = c;
   $("check-toggle").addEventListener("click", () => setOpen($("check-body").hidden));
-  $("run-check").addEventListener("click", () => {
-    ctx.serial(() => requestCheck(ctx.state.score?.version, 0));
+  $("run-check").addEventListener("click", async () => {
+    try {
+      requestCheck(await ctx.draftVersion(), 0);
+    } catch (err) {
+      setState(err.message, false);
+    }
   });
   $("check-advice").addEventListener("click", (e) => {
     const button = e.target.closest("button.apply");
