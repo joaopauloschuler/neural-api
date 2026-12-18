@@ -1374,9 +1374,12 @@
     }, SYSTEM_POLL_MS);
   }
 
-  // At most one GET /api/system at a time; a second call shares the first.
-  function refreshSystem() {
+  // After a change on the server, a request already in flight can predate it.
+  function refreshSystem(options) {
     if (systemRequest) {
+      if (options && options.afterPending) {
+        return systemRequest.catch(function () {}).then(function () { return refreshSystem(); });
+      }
       return systemRequest;
     }
     window.clearTimeout(systemTimer);

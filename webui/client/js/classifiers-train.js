@@ -183,7 +183,7 @@
         return { error: 'No ready dataset has the same class names in the same order as this model.' };
       }
       if (!reply.start_from.more_epochs_max) {
-        return { error: 'This model has reached the training epoch limit.' };
+        return { error: 'This model has reached the training epoch limit.', datasets: reply.datasets };
       }
       return { point: reply.start_from, datasets: reply.datasets };
     }, function (error) {
@@ -653,25 +653,22 @@
     renderEpochs(job);
   }
 
-  // The kept model: where it is listed, and "Classify pictures" with it.
+  // Both actions use the model the server kept, even after an early stop.
   function renderWhere(job) {
     var where = byId('classifiers-train-where');
     var classifyLink = byId('classifiers-train-classify');
+    var modelLink = byId('classifiers-train-view-model');
     var classifier = job.result && job.result.classifier;
-    where.textContent = '';
-    where.hidden = !classifier;
-    classifyLink.hidden = !classifier;
-    if (!classifier) {
+    var hasModel = Boolean(classifier && classifier.id);
+    where.hidden = !hasModel;
+    classifyLink.hidden = !hasModel;
+    modelLink.hidden = !hasModel;
+    if (!hasModel) {
       return;
     }
-    classifyLink.setAttribute('href', webui.classifyView.hash(classifier.id));
-    var link = document.createElement('a');
-    link.href = '#checkpoints';
-    link.textContent = 'Models screen';
-    where.appendChild(document.createTextNode('The model ' + parts().quoted(classifier.name) +
-      ' is kept: it is in the list of trained models on the Train Image Classifiers screen and on the '));
-    where.appendChild(link);
-    where.appendChild(document.createTextNode('.'));
+    where.textContent = 'WebUI saved ' + parts().quoted(classifier.name) + ' in Models.';
+    classifyLink.href = webui.classifyView.hash(classifier.id);
+    modelLink.href = webui.checkpointParts.paneHash('classify', classifier.id);
   }
 
   var END_HEADINGS = { done: 'Training ended', cancelled: 'Training stopped', failed: 'Training failed' };
@@ -1157,8 +1154,7 @@
     webui.setTextIfChanged(byId('classifiers-train-end-text'), 'The program was restarted, which ended this' +
       ' training. ' + (hasEndedEpoch ? 'When the program was stopped normally, it kept the best model of the' +
       ' ended epochs and lists it on the Models screen.' : 'No epoch had ended, so nothing was kept.'));
-    byId('classifiers-train-where').hidden = true;
-    byId('classifiers-train-classify').hidden = true;
+    renderWhere(job);
     webui.announce('The program was restarted, which ended this training.');
   }
 

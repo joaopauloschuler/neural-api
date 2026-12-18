@@ -48,6 +48,7 @@
   var listScrollTop = 0;     // the list's scroll position while a narrow pane covers it
   var variantItems = newMap(); // entry id -> its item in the pane
   var pendingRouteId = null; // the entry #checkpoints/<task>/<id> asks for, until it can open
+  var routeCheck = null;
   var searchTimer = null;
   var shownTotalRamBytes;
   // Download job id -> entry id of downloads started on the Models screen.
@@ -389,11 +390,6 @@
     }
   }
 
-  // The pane's hash: #checkpoints/<task or all>/<id>.
-  function paneHash(task, id) {
-    return '#checkpoints/' + task + '/' + encodeURIComponent(id);
-  }
-
   // A row adds the pane's hash to the history; the route opens the pane, so Back
   // closes it and a reload shows it again.
   function onRowOpen(key, button) {
@@ -401,7 +397,7 @@
     if (!group) {
       return;
     }
-    var hash = paneHash(filters.task, group.routeId);
+    var hash = parts.paneHash(filters.task, group.routeId);
     if (window.location.hash === hash) {
       openPane(key, button, group.routeId);
       return;
@@ -549,15 +545,21 @@
     var isSearchMiss = false;
     var taskWord = filters.task === 'all' ? '' : parts.TASK_WORD[filters.task] + ' ';
     var noModel = localCount > 0 ? 'No other model' : 'No model';
-    if (filters.downloadedOnly) {
+    var noClassifiers = filters.task === 'classify' && !index.countByTask.classify;
+    if (noClassifiers) {
+      text = 'There are no trained classifiers yet.';
+    } else if (filters.downloadedOnly) {
       if (localCount === 0 && results.words.length > 0) {
         text = 'No model matches "' + filters.search.trim() + '". Check the spelling or clear the filters.';
         action = 'clear';
         isSearchMiss = true;
       } else if (localCount === 0) {
         text = filters.task === 'classify'
-          ? 'No trained model yet. Train one on the Train Image Classifiers screen.'
+          ? 'No trained classifier is ready. Clear the filters to see all classifiers.'
           : 'No ' + taskWord + 'model is downloaded yet. Clear "Downloaded only" to see every model.';
+        if (filters.task === 'classify') {
+          action = 'clear';
+        }
       }
     } else if ((index.countByTask[filters.task] || 0) === 0) {
       text = 'No ' + taskWord + 'model is in the list yet.';
@@ -572,7 +574,8 @@
         ' needs more memory than the server has (' + webui.formatBytes(webui.system.total_ram_bytes) + ').';
       action = 'show-hidden';
     }
-    byId('checkpoints-empty').hidden = text === '';
+    byId('checkpoints-empty').hidden = text === '' || Boolean(byId('checkpoints-route-status').textContent);
+    byId('checkpoints-empty-train').hidden = !noClassifiers;
     webui.setTextIfChanged(byId('checkpoints-empty-text'), text);
     var button = byId('checkpoints-empty-action');
     button.hidden = action === '';
@@ -765,7 +768,7 @@
   }
 
   function renderPane() {
-    if (openGroupKey === null || !index) {
+    if (screen().hidden || openGroupKey === null || !index) {
       return;
     }
     var group = index.byKey[openGroupKey];
@@ -783,6 +786,10 @@
       'For ' + parts.SCREEN_TITLE_OF_TASK[group.task]);
     webui.setTextIfChanged(byId('checkpoint-pane-licence'), groupLicence);
     fillBadges(byId('checkpoint-pane-badges'), group, group.entries);
+    var entry = store.find(openRouteId);
+    webui.classifyView.showModelActions(entry);
+    byId('checkpoint-pane-chat').hidden = !(entry && entry.added_by_user && entry.task === 'chat' &&
+      entry.disk_state === 'on_disk');
     renderAddedActions(group);
     var list = byId('checkpoint-pane-variants');
     webui.placeRows(list, group.entries.map(function (entry) {
@@ -833,6 +840,7 @@
     paneOpener = opener;
     pressedButton = null;
     byId('checkpoint-pane-variants').textContent = '';
+    byId('checkpoint-pane').scrollTop = 0;
     screen().setAttribute('data-pane', 'open');
     markOpenRows();
     renderPane();
@@ -852,6 +860,7 @@
     var hadFocus = byId('checkpoint-pane').contains(document.activeElement);
     openGroupKey = null;
     openRouteId = null;
+    webui.classifyView.showModelActions(null);
     pressedButton = null;
     stopRenaming(false);
     screen().setAttribute('data-pane', 'closed');
@@ -964,27 +973,61 @@
   }
 
   function openRoutedEntry() {
-    if (pendingRouteId === null || !index) {
+    if (pendingRouteId === null || !index || routeCheck) {
       return;
     }
     var entry = store.find(pendingRouteId);
     var opener = pendingOpener;
-    // A list newer than this one is on its way (a model just added): it may hold the entry.
-    if (!entry && store.wantedCatalogueVersion !== null && store.wantedCatalogueVersion !== store.catalogueVersion) {
-      return;
-    }
     pendingRouteId = null;
     pendingOpener = null;
     if (!entry) {
       closePane(false);
-    } else if ((entry.group || entry.id) !== openGroupKey) {
-      openPane(entry.group || entry.id, opener, entry.id);
+      byId('checkpoints-route-status').textContent = 'WebUI could not find this model. Someone may have removed it.';
+      byId('checkpoints-empty').hidden = true;
+      return;
+    }
+    var key = entry.group || entry.id;
+    // The add dialog can open from an empty search. Keep the search when the new model matches.
+    if (!opener && filters.search && !matchingEntries(index.byKey[key], searchWords()).length) {
+      clearSearch();
+      refresh(false);
+    }
+    if (key !== openGroupKey) {
+      openPane(key, opener, entry.id);
     } else {
       openRouteId = entry.id;
+      renderPane();
       if (!byId('checkpoint-pane').contains(document.activeElement)) {
         byId('checkpoint-pane-heading').focus({ preventScroll: isWide() });
       }
     }
+  }
+
+  function clearRouteCheck() {
+    routeCheck = null;
+    pendingRouteId = null;
+    byId('checkpoints-route-status').textContent = '';
+  }
+
+  function checkRoute() {
+    var status = byId('checkpoints-route-status');
+    status.textContent = 'Reading the list of models…';
+    var check = store.refreshList();
+    routeCheck = check;
+    function finish(error) {
+      if (routeCheck !== check || screen().hidden) {
+        return;
+      }
+      routeCheck = null;
+      if (error && !store.find(pendingRouteId)) {
+        status.textContent = 'WebUI could not read the model list. ' + error.message;
+        pendingRouteId = null;
+      } else {
+        status.textContent = '';
+      }
+      onStoreChange();
+    }
+    check.then(function () { finish(); }, finish);
   }
 
   // {task, id} of a sub-path: [], [task], [task, id] with task one of TASKS or
@@ -1005,6 +1048,7 @@
   // #checkpoints, #checkpoints/<task>, #checkpoints/<task or all>/<id> (opens that
   // pane); isScreenChange: coming from another screen, where a task clears the search.
   function applyRoute(subPath, isScreenChange) {
+    clearRouteCheck();
     // #checkpoints/add: the add dialog (checkpoints-add.js) over the list as it is.
     if (subPath[0] === 'add') {
       onStoreChange();
@@ -1018,15 +1062,18 @@
       filters.task = route.task;
       shownRowCount = ROWS_PER_STEP;
     }
-    if (isScreenChange && route.task !== 'all' && filters.search !== '') {
-      filters.search = '';
-      byId('checkpoints-search').value = '';
-      shownRowCount = ROWS_PER_STEP;
+    if (isScreenChange && route.task !== 'all') {
+      clearSearch();
     }
     pendingRouteId = route.id;
     if (route.id === null) {
       pendingOpener = null;
       closePane(false);
+    }
+    if ((route.id && !store.find(route.id)) ||
+        (!route.id && filters.task === 'classify' && !store.byTask('classify').length)) {
+      closePane(false);
+      checkRoute();
     }
     if (index && index.version === store.catalogueVersion) {
       refresh(false);
@@ -1039,6 +1086,9 @@
   // ---------------------------------------------------------------- controls
 
   function setFilter(name, value) {
+    if (!routeCheck) {
+      clearRouteCheck();
+    }
     filters[name] = value;
     if (SAVED_FILTERS.indexOf(name) >= 0) {
       saveFilters();
@@ -1046,9 +1096,17 @@
     refresh(true);
   }
 
-  function clearFilters() {
+  function clearSearch() {
+    window.clearTimeout(searchTimer);
+    if (filters.search) {
+      shownRowCount = ROWS_PER_STEP;
+    }
     filters.search = '';
     byId('checkpoints-search').value = '';
+  }
+
+  function clearFilters() {
+    clearSearch();
     filters.downloadedOnly = false;
     filters.maker = '';
     filters.size = 'any';
@@ -1078,7 +1136,11 @@
       radio.addEventListener('change', function () {
         var formerHash = window.location.hash;
         filters.task = radio.value;
-        window.history.replaceState(null, '', openRouteId !== null ? paneHash(filters.task, openRouteId) : taskHash());
+        clearRouteCheck();
+        if (filters.task === 'classify' && !store.byTask('classify').length) {
+          checkRoute();
+        }
+        window.history.replaceState(null, '', openRouteId !== null ? parts.paneHash(filters.task, openRouteId) : taskHash());
         if (pushedHash === formerHash) {
           pushedHash = window.location.hash;
         }
@@ -1120,6 +1182,13 @@
       closePane(true);
     });
     byId('checkpoint-pane-rename').addEventListener('click', startRenaming);
+    byId('checkpoint-pane-chat').addEventListener('click', function () {
+      var entry = openAddedEntry();
+      if (entry && entry.task === 'chat' && entry.disk_state === 'on_disk') {
+        store.select('chat', entry.id);
+        window.location.hash = '#chat';
+      }
+    });
     byId('checkpoint-pane-remove').addEventListener('click', removeAddedModel);
     paneRename = parts.wireAddedRename({
       box: byId('checkpoint-pane-added'),
@@ -1192,6 +1261,8 @@
           store.fetch({ rescan: true }).catch(function () {});
         }
         applyRoute(event.detail.subPath, event.detail.isScreenChange);
+      } else {
+        webui.classifyView.showModelActions(null);
       }
     });
     if (!screen().hidden) {

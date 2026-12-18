@@ -1834,6 +1834,7 @@
               <p class="result-note" id="classifiers-train-where"></p>
               <div class="result-actions">
                 <a class="btn btn-primary" id="classifiers-train-classify" href="#classifiers" hidden>Classify pictures</a>
+                <a class="btn btn-outline-secondary" id="classifiers-train-view-model" href="#checkpoints/classify" hidden>View in Models</a>
                 <button type="button" class="btn btn-outline-secondary" id="classifiers-train-again">Train again</button>
                 <a class="btn btn-outline-secondary" href="#classifiers">Back to classifiers</a>
               </div>
@@ -1876,6 +1877,7 @@
                 </select>
               </div>
               <p class="classifiers-found-summary" id="classify-model-facts"></p>
+              <a class="checkpoint-choice-more" id="classify-view-model" href="#checkpoints/classify">View in Models</a>
               <p class="result-note" id="classify-swap-note" hidden></p>
             </div>
 
@@ -2037,8 +2039,9 @@
         <div class="checkpoints-main">
           <div class="checkpoints-head">
             <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
-            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a model</a>
+            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a chat model</a>
           </div>
+          <div class="file-choice-status" id="checkpoints-route-status" role="status"></div>
 
           <div class="checkpoints-search-row">
             <div class="checkpoints-search">
@@ -2103,7 +2106,8 @@
           <div class="checkpoints-empty" id="checkpoints-empty" hidden>
             <p id="checkpoints-empty-text"></p>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="checkpoints-empty-action" hidden></button>
-            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a model</a></p>
+            <a class="btn btn-outline-primary btn-sm" id="checkpoints-empty-train" href="#classifiers/new" hidden>Train a classifier</a>
+            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a chat model</a></p>
           </div>
 
           <section class="checkpoints-block" id="checkpoints-all" aria-labelledby="checkpoints-all-heading">
@@ -2132,6 +2136,15 @@
           <p class="checkpoint-pane-description" id="checkpoint-pane-description"></p>
           <p class="checkpoint-pane-meta" id="checkpoint-pane-meta"></p>
           <p class="checkpoint-licence" id="checkpoint-pane-licence"></p>
+          <div id="checkpoint-pane-classifier" hidden>
+            <div class="checkpoint-variant-actions">
+              <a class="btn btn-sm btn-primary" id="checkpoint-pane-classify" href="#classifiers/classify">Classify pictures</a>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-train-more" aria-describedby="checkpoint-pane-train-more-reason">Train more</button>
+            </div>
+            <div class="disabled-reason text-start" id="checkpoint-pane-train-more-reason"></div>
+            <a class="small text-break" id="checkpoint-pane-dataset" href="#datasets/image" hidden></a>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" id="checkpoint-pane-chat" hidden>Use in Chat</button>
           <ul class="checkpoint-variant-list" id="checkpoint-pane-variants" aria-label="Sizes"></ul>
           <div class="checkpoint-pane-added" id="checkpoint-pane-added" data-state="idle" hidden>
             <div class="checkpoint-pane-added-actions" data-show-when="idle">
@@ -2288,7 +2301,7 @@
   <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
     <div class="modal-content" id="add-model-content" data-state="ask">
       <div class="modal-header">
-        <h2 class="modal-title h5" id="add-model-title">Add a model</h2>
+        <h2 class="modal-title h5" id="add-model-title">Add a chat model</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">

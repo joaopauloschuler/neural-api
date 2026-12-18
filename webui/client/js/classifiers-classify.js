@@ -23,6 +23,9 @@
   var NAMED_CLASSES_MAX = 8;
 
   var routeModelId = null;  // the model id the open view's address names ('' = none); null while closed
+  var modelCheck = null;
+  var modelCheckError = '';
+  var paneModelId = null;   // the usable classifier in the Models detail pane
   var modelRows = {};       // Trained models list rows by model id
   var rowSerial = 0;        // makes the ids of a row's parts
   var rowRenames = {};      // the name box of each row (webui.checkpointParts.wireAddedRename) by model id
@@ -222,7 +225,11 @@
     if (routeModelId === null) {
       return;
     }
-    if (!store.reply) {
+    if (modelCheckError && (routeModelId ? !store.find(routeModelId) : !store.onDisk(TASK).length)) {
+      showViewState('', modelCheckError);
+      return;
+    }
+    if (!store.reply || modelCheck) {
       showViewState('Reading the list of models…', '');
       return;
     }
@@ -238,7 +245,7 @@
     }
     var entry = store.find(routeModelId);
     if (!entry || entry.task !== TASK) {
-      showViewState('', 'There is no such trained model; it may have been deleted.');
+      showViewState('', 'WebUI could not find this classifier. Someone may have removed it.');
       return;
     }
     if (!isUsable(entry)) {
@@ -246,6 +253,7 @@
       return;
     }
     showViewState('', '');
+    byId('classify-view-model').href = webui.checkpointParts.paneHash(TASK, entry.id);
     renderFacts(entry);
   }
 
@@ -254,12 +262,30 @@
     window.location.replace(classifyHash(modelId));
   }
 
+  function checkModelList() {
+    var check = store.refreshList();
+    modelCheck = check;
+    function finish(error) {
+      if (modelCheck === check) {
+        modelCheck = null;
+        modelCheckError = error ? 'WebUI could not read the model list. ' + parts().failureText(error) : '';
+        renderView();
+      }
+    }
+    check.then(function () { finish(); }, finish);
+  }
+
   // The address's model is this page's classify model (store.pin), whatever another tab chooses.
   function open(modelId) {
     var isNewModel = routeModelId !== modelId;
     routeModelId = modelId;
     byId('screen-classify').hidden = false;
     if (isNewModel) {
+      modelCheck = null;
+      modelCheckError = '';
+      if (modelId ? !store.find(modelId) : !store.onDisk(TASK).length) {
+        checkModelList();
+      }
       byId('classify-model-facts').textContent = '';
       store.pin(TASK, modelId || null, chooseModel);
       if (modelId) {
@@ -276,6 +302,7 @@
   function close(isLists) {
     if (routeModelId !== null) {
       routeModelId = null;
+      modelCheck = null;
       store.pin(TASK, null);
     }
     byId('screen-classify').hidden = true;
@@ -336,12 +363,19 @@
     if (trainMoreAsked[id] || (kept && !kept.isStale)) {
       return;
     }
-    trainMoreAsked[id] = true;
+    var request = webui.classifierTraining.loadContinuation(id);
+    trainMoreAsked[id] = request;
     trainMoreAnswers[id] = kept || null;
-    webui.classifierTraining.loadContinuation(id).then(function (answer) {
+    request.then(function (answer) {
+      if (trainMoreAsked[id] !== request) {
+        return;
+      }
       delete trainMoreAsked[id];
       trainMoreAnswers[id] = answer;
       renderModels();
+      if (paneModelId === id) {
+        renderPaneTraining();
+      }
     });
   }
 
@@ -351,6 +385,36 @@
       return 'Looking for datasets with the classes of this model…';
     }
     return answer.error || '';
+  }
+
+  function renderPaneTraining() {
+    webui.setDisabledReason(byId('checkpoint-pane-train-more'), 'datasets', trainMoreReason(paneModelId));
+    var answer = trainMoreAnswers[paneModelId];
+    var original = answer && answer.datasets && answer.datasets.find(function (dataset) {
+      return dataset.is_trained_on === true && dataset.id;
+    });
+    var link = byId('checkpoint-pane-dataset');
+    link.hidden = !original;
+    if (original) {
+      link.href = webui.datasetHash('image', original.id);
+      webui.setTextIfChanged(link, 'Training dataset ' + parts().quoted(original.name));
+    }
+  }
+
+  // The pane and the trained models table share the same check and disabled reason.
+  function showModelActions(entry) {
+    var id = entry && entry.task === TASK && entry.trained_by_user && isUsable(entry) ? entry.id : null;
+    if (paneModelId === id) {
+      return;
+    }
+    paneModelId = id;
+    byId('checkpoint-pane-classifier').hidden = !id;
+    if (id) {
+      byId('checkpoint-pane-classify').href = classifyHash(id);
+      trainMoreAnswers[id] = null;
+      askTrainMore(id);
+      renderPaneTraining();
+    }
   }
 
   function createModelRow(id) {
@@ -455,6 +519,12 @@
 
   // ---------------------------------------------------------------- wiring
 
+  byId('checkpoint-pane-train-more').addEventListener('click', function () {
+    if (paneModelId) {
+      webui.classifierTraining.trainMore(paneModelId);
+    }
+  });
+
   byId('classify-again').addEventListener('click', function () {
     pictureScreen.choice.clear();
     var chooseButton = byId('classify-choose');
@@ -474,6 +544,7 @@
     }
     readyDatasetsKey = key;
     Object.keys(trainMoreAnswers).forEach(function (id) {
+      delete trainMoreAsked[id];
       if (trainMoreAnswers[id]) {
         trainMoreAnswers[id].isStale = true;
       }
@@ -488,5 +559,5 @@
     }
   });
 
-  webui.classifyView = { open: open, close: close, hash: classifyHash };
+  webui.classifyView = { open: open, close: close, hash: classifyHash, showModelActions: showModelActions };
 })();

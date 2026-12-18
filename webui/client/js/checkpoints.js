@@ -50,6 +50,10 @@
     return Object.create(null);
   }
 
+  function paneHash(task, id) {
+    return '#checkpoints/' + task + '/' + encodeURIComponent(id);
+  }
+
   // Bytes on disk as formatBytes shows them, "under 1 MB" where that would read "0 MB".
   function diskBytesText(bytes) {
     return bytes < HALF_MB ? 'under 1 MB' : webui.formatBytes(bytes);
@@ -131,6 +135,19 @@
     isFetchWanted: false,
     isRescanWanted: false,
     lastSlotKey: null,
+
+    // A training or folder import can finish before the next system poll. Wait for
+    // the catalogue it requests, including a fetch queued behind an older one.
+    refreshList: async function () {
+      await webui.refreshSystem({ afterPending: true });
+      await this.fetchPromise;
+      if (!this.reply || this.wantedCatalogueVersion !== this.catalogueVersion) {
+        await (this.fetchPromise || this.fetch());
+      }
+      if (this.wantedCatalogueVersion !== this.catalogueVersion) {
+        throw new Error('The model list changed. Please try again.');
+      }
+    },
 
     // GET /api/catalogue when GET /api/system names another version, then GET
     // /api/checkpoint-states (options.rescan: ?rescan=1); a call during a fetch runs one more after it.
@@ -391,7 +408,7 @@
     // "#checkpoints/<task>/<id>" of a download job's entry, or null when unknown.
     downloadJobHash: function (job) {
       var entry = this.find((job.result && job.result.checkpoint_id) || this.downloadEntryIds[job.id] || '');
-      return entry ? '#checkpoints/' + entry.task + '/' + encodeURIComponent(entry.id) : null;
+      return entry ? paneHash(entry.task, entry.id) : null;
     },
 
     // Entries of the task with every file on disk (loaded ones included).
@@ -950,6 +967,7 @@
 
   // The parts the Models screen (checkpoints-screen.js) shares with the panels.
   webui.checkpointParts = {
+    paneHash: paneHash,
     wireAddedRename: wireAddedRename,
     removeBlockedReason: removeBlockedReason,
     confirmRemoveAdded: confirmRemoveAdded,
