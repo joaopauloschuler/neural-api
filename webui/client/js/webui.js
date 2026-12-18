@@ -214,6 +214,32 @@
     }
   }
 
+  // Jobs and saved download errors carry only the sentence, without the API error code.
+  function isDependencyError(text, code) {
+    return code === 'ffmpeg_missing' || code === 'mp3_encoder_missing' ||
+      /\b(could not|failed to|cannot) (initialize|load) (compatible )?OpenSSL( librar(y|ies)\b|[.,:]|$)/i.test(text) ||
+      /\b(OpenSSL( librar(y|ies))?|ffmpeg|ffprobe) (is |are )?(missing|not installed|unavailable)\b/i.test(text) ||
+      /\b(Install compatible OpenSSL libraries|Place libssl-1_1-x64\.dll and libcrypto-1_1-x64\.dll)\b/i.test(text) ||
+      /\b(This needs the program ffmpeg|Videos need the program ffprobe|this server runs without ffmpeg)\b/i.test(text) ||
+      /\bThe ffmpeg on the server .* (did not list its encoders|was built without)\b/i.test(text) ||
+      /\bthe program .*\b(ffmpeg|ffprobe)(\.exe)? could not be started\b/i.test(text);
+  }
+
+  function setErrorText(element, text, code) {
+    if (!text || !isDependencyError(text, code)) {
+      setTextIfChanged(element, text);
+      return;
+    }
+    // Keep a focused link when another poll repeats the same failure.
+    if (element.lastElementChild && element.firstChild.nodeValue === text) {
+      return;
+    }
+    var link = document.createElement('a');
+    link.href = '#dependencies';
+    link.textContent = 'Check system dependencies';
+    element.replaceChildren(text, ' ', link);
+  }
+
   function isTextField(element) {
     var tag = element && element.tagName;
     return tag === 'TEXTAREA' || tag === 'SELECT' || (element && element.isContentEditable) ||
@@ -240,8 +266,9 @@
       if (values[name] === undefined) {
         return;
       }
+      var setText = name === 'error' ? setErrorText : setTextIfChanged;
       root.querySelectorAll('[data-field="' + name + '"]').forEach(function (element) {
-        setTextIfChanged(element, values[name] === null ? '' : String(values[name]));
+        setText(element, values[name] === null ? '' : String(values[name]));
       });
     });
   }
@@ -282,7 +309,7 @@
       reasons.forEach(function (reasonText) {
         shownText = shownText || reasonText;
       });
-      setTextIfChanged(reasonElement, shownText);
+      setErrorText(reasonElement, shownText, shownText === reasons.get('ffmpeg') ? 'ffmpeg_missing' : '');
     }
   }
 
@@ -359,12 +386,12 @@
 
   // Text of a role="alert" element, spoken on every call: emptied first, the
   // sentence comes a moment later (a newer call or '' cancels the one on its way).
-  function setAlertText(element, text) {
+  function setAlertText(element, text, code) {
     window.clearTimeout(alertTimers.get(element));
     element.textContent = '';
     if (text) {
       alertTimers.set(element, window.setTimeout(function () {
-        element.textContent = text;
+        setErrorText(element, text, code);
       }, 50));
     }
   }
@@ -528,6 +555,7 @@
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
+  webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
   webui.announce = announce;
@@ -1224,8 +1252,10 @@
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
     row.setAttribute('data-kind', jobDisplayKind(job));
-    var titleLink = field(row, 'title');
-    titleLink.addEventListener('click', function () {
+    row.addEventListener('click', function (event) {
+      if (!event.target.closest('a')) {
+        return;
+      }
       var panel = window.bootstrap.Offcanvas.getInstance(byId('jobs-panel'));
       if (panel) {
         keepFocusAfterHide(byId('jobs-panel'));
@@ -1263,7 +1293,7 @@
 
   // Puts the rows of jobs into list in the given order, creating and updating them.
   function placeJobRows(list, jobs, keptIds) {
-    jobs.forEach(function (job) {
+    placeRows(list, jobs.map(function (job) {
       var row = jobRows[job.id];
       if (!row) {
         row = createJobRow(job);
@@ -1271,8 +1301,8 @@
       }
       updateJobRow(row, job);
       keptIds[job.id] = true;
-      list.appendChild(row);
-    });
+      return row;
+    }));
   }
 
   function renderJobsPanel(store) {

@@ -105,9 +105,9 @@
       return window.matchMedia && window.matchMedia(REDUCED_MOTION_QUERY).matches ? 'auto' : 'smooth';
     }
 
-    function showError(title, text) {
+    function showError(title, text, code) {
       webui.setTextIfChanged(byId(prefix + '-error-title'), title);
-      webui.setTextIfChanged(byId(prefix + '-error-text'), text);
+      webui.setErrorText(byId(prefix + '-error-text'), text, code);
       webui.setScreenState(screen, 'failed');
     }
 
@@ -337,7 +337,7 @@
         if (config.onRefused && sentBody) {
           config.onRefused(sentBody, error);
         }
-        showError(word('failureTitle'), error.message);
+        showError(word('failureTitle'), error.message, error.code);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
@@ -626,7 +626,7 @@
       saveMp3File(config.kind, output.id, baseName(config.fileName(output)) + '.mp3').then(function () {
         return null;
       }, function (error) {
-        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message);
+        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message, error.code);
       }).finally(function () {
         delete mp3MakingIds[output.id];
         renderMp3Buttons();

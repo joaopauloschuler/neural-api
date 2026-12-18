@@ -317,7 +317,7 @@ end;
 function TWebUIHubDatasetClient.Get(const URL: string; MaxBytes: int64;
   out Body: string): integer;
 var
-  SentURL: string;
+  SentURL, Endpoint, Code, ErrorText: string;
   Attempt, WaitSeconds: integer;
   WaitStart: QWord;
 begin
@@ -339,6 +339,13 @@ begin
         GroupedNumber(FMaxRequests)]));
     Inc(FRequestCount);
     Result := FReader.Read('', SentURL, MaxBytes, Body);
+    if (Result = HubStatusConnection) and (FReader.Failure = hfNoTLS) then
+    begin
+      Endpoint := HubDefaultEndpoint;
+      if Pos(csWebUIHubViewerEndpoint, URL) = 1 then Endpoint := csWebUIHubViewerEndpoint;
+      ErrorText := HubAnswerRefusalText(FReader, Result, Endpoint, 'dataset', FShown, Code);
+      Refuse(502, Code, ErrorText);
+    end;
     Inc(FByteCount, Length(Body));
     if FByteCount > FMaxBytes then
       Refuse(502, 'hub_error', Format('Hugging Face sent more than %s MB for' +

@@ -8,6 +8,13 @@
   var hasResults = false;
   var serverGeneration = 0;
 
+  // An open dialog traps the shell's first focus attempt until its route listener closes it.
+  window.addEventListener('hashchange', function () {
+    if (!byId('screen-dependencies').hidden) {
+      byId('dependencies-heading').focus({ preventScroll: true });
+    }
+  });
+
   function renderDependency(name, result) {
     var row = byId('dependency-' + name);
     var status = row.querySelector('.dependency-status');

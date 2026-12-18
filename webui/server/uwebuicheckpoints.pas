@@ -743,6 +743,8 @@ function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;
 // The job error when the engine cannot build the kind of model Name is
 // (Reason: the engine's words); unlike the above, no damaged files.
 function CheckpointKindFailureText(const Name, Reason: string): string;
+// Extract only the OpenSSL loader's message. A Hub error can include a signed URL.
+function OpenSSLLoadError(const Detail: string): string;
 // The two-sentence failure text of a download of Entry that raised E while
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
@@ -1660,14 +1662,32 @@ begin
     CurrentFolder := ExcludeTrailingPathDelimiter(ExtractFileDir(CurrentFolder));
 end;
 
+function OpenSSLLoadError(const Detail: string): string;
+var
+  LowerDetail: string;
+begin
+  LowerDetail := LowerCase(Detail);
+  if Pos('could not initialize openssl library', LowerDetail) > 0 then
+    Result := 'Could not initialize OpenSSL library'
+  else if Pos('failed to load openssl library', LowerDetail) > 0 then
+    Result := 'Failed to load OpenSSL library'
+  else Result := '';
+end;
+
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception): string;
 var
   Status: integer;
-  FileText: string;
+  FileText, LoadError: string;
 begin
   Status := HubStatusNotHttp;
   if E is EHubError then Status := EHubError(E).Status;
+  if (Status = HubStatusConnection) or (E is EInOutError) then
+  begin
+    LoadError := OpenSSLLoadError(E.Message);
+    if LoadError <> '' then Exit(Format('The download of %s stopped. %s.',
+      [Entry.Name, LoadError]));
+  end;
   FileText := FileName;
   if FileText = '' then FileText := 'a file';
   if E is EHubNoWeights then

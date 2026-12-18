@@ -176,8 +176,7 @@ var
       Detail := '';
     if Error is EHubDiskError then
       Advice := 'Check free space and write permissions in the server dataset folder.'
-    else if (Pos('could not initialize openssl library', LowerDetail) > 0) or
-            (Pos('failed to load openssl library', LowerDetail) > 0) then
+    else if OpenSSLLoadError(LowerDetail) <> '' then
       {$IFDEF WIN64}
       Advice := 'Place libssl-1_1-x64.dll and libcrypto-1_1-x64.dll next to WebUIServer.exe, then restart WebUI.'
       {$ELSE}

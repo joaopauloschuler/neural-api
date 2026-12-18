@@ -8,8 +8,9 @@ const form = $("library-form");
 
 export { open as openDialog, message as dialogMessage };
 
-function message(text, error = false) {
-  $("library-message").textContent = text;
+function message(text, error = false, code) {
+  if (error) webui.setErrorText($("library-message"), text, code);
+  else $("library-message").textContent = text;
   $("library-message").classList.toggle("text-danger", error);
 }
 
@@ -33,7 +34,7 @@ function open(title, fields, submit, { closeOnSuccess = true } = {}) {
       await submit(event.submitter?.value, stale, allowClose);
       if (closeOnSuccess && !stale()) dialog.close();
     } catch (err) {
-      if (!stale()) message(err.message, true);
+      if (!stale()) message(err.message, true, err.code);
     } finally {
       if (!stale()) {
         busy(false);
