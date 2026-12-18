@@ -45,6 +45,10 @@
   }
 
   function showRows() {
+    if (dialogOpen) {
+      render();
+      return;
+    }
     var target = pendingId && entries.find(function (entry) { return entry.id === pendingId; });
     if (target) {
       if (!matchesSearch(target)) {
@@ -106,7 +110,7 @@
   }
 
   function reveal(id) {
-    if (!screen.hidden && !dialogOpen) {
+    if (!screen.hidden) {
       pendingId = id;
       refresh();
     } else if (classifiers.isDatasetListShown()) {
@@ -452,7 +456,7 @@
       form.close();
       dialogOpen = false;
       if (!screen.hidden) {
-        var id = savedId || completedDownload();
+        var id = savedId || completedDownload() || pendingId;
         if (id) {
           reveal(id);
         } else {

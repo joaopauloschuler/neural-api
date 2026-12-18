@@ -800,14 +800,14 @@ window.webui.createImageDatasetForm = function (dialog) {
 
   function deleteDataset(dataset, button) {
     confirmDeleteDataset(dataset).then(function (isAccepted) {
-      if (!isAccepted || !button.isConnected || button.disabled) {
+      if (!isAccepted || !button.isConnected || button.disabled || screen.hidden || byId('classifiers-lists').hidden) {
         return null;
       }
+      var focusNext = focusAfterRowDelete(button.closest('tr'), 'data-dataset-id', byId('classifiers-datasets-heading'));
       webui.setDisabledReason(button, 'deleting', 'Removing this dataset…');
       return webui.api.del(datasetPath(dataset.id)).then(function () {
         webui.announce('Dataset ' + quoted(dataset.name) + (dataset.external ? ' removed.' : ' deleted.'));
-        return refreshList().then(focusAfterRowDelete(button.closest('tr'), 'data-dataset-id',
-          byId('classifiers-datasets-heading')));
+        return refreshList().then(focusNext);
       }, function (error) {
         webui.setDisabledReason(button, 'deleting', null);
         showListError(failureText(error));
@@ -839,8 +839,15 @@ window.webui.createImageDatasetForm = function (dialog) {
     }
   }
 
-  function renderDatasetRow(dataset, nowMs) {
-    var row = webui.cloneTemplate('tpl-dataset-row');
+  // Keep the same controls when jobs change during a confirmation or a request.
+  function datasetRows(list) {
+    return new Map(Array.from(list.children, function (row) {
+      return [row.dataset.datasetId, row];
+    }));
+  }
+
+  function renderDatasetRow(dataset, previous) {
+    var row = previous || webui.cloneTemplate('tpl-dataset-row');
     row.setAttribute('data-dataset-id', dataset.id);
     row.setAttribute('data-dataset-state', dataset.state);
     webui.fillFields(row, {
@@ -849,7 +856,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       source: SOURCE_WORDS[dataset.source && dataset.source.kind] || '',
       classes: dataset.category_count.toLocaleString('en-US'),
       pictures: dataset.picture_count.toLocaleString('en-US'),
-      added: addedText(dataset.added_ms, nowMs),
+      added: addedText(dataset.added_ms, listReply.now_ms),
       'delete-name': ' ' + dataset.name,
       'train-name': ' ' + dataset.name
     });
@@ -862,17 +869,15 @@ window.webui.createImageDatasetForm = function (dialog) {
       button.textContent = 'Remove from library';
     }
     setDatasetDeleteReason(row, button, dataset, 'classifiers-dataset-');
-    button.addEventListener('click', function () {
+    button.onclick = function () {
       deleteDataset(dataset, button);
-    });
+    };
     return row;
   }
 
   function renderDatasetChoices(datasets, loading) {
     var choices = byId('classifiers-ready-datasets');
-    var links = new Map(Array.from(choices.children, function (link) {
-      return [link.dataset.datasetId, link];
-    }));
+    var links = datasetRows(choices);
     webui.placeRows(choices, datasets.filter(function (dataset) {
       return dataset.state === 'ready';
     }).map(function (dataset) {
@@ -894,10 +899,10 @@ window.webui.createImageDatasetForm = function (dialog) {
     var datasets = !loading && !listError && listReply ? listReply.datasets : [];
     renderDatasetChoices(datasets, loading);
     var body = byId('classifiers-dataset-list');
-    body.textContent = '';
-    datasets.forEach(function (dataset) {
-      body.appendChild(renderDatasetRow(dataset, listReply.now_ms));
-    });
+    var previous = datasetRows(body);
+    webui.placeRows(body, datasets.map(function (dataset) {
+      return renderDatasetRow(dataset, previous.get(dataset.id));
+    }));
     byId('classifiers-dataset-table-box').hidden = !datasets.length;
     var empty = byId('classifiers-datasets-empty');
     empty.hidden = !loading && (Boolean(listError) || datasets.length > 0);
