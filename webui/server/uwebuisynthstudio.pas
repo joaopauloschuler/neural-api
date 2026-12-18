@@ -145,7 +145,8 @@ type
     function SetTrashed(RequestObject: TJSONObject; Trashed: boolean): TJSONObject;
     function StorageJSON(): TJSONObject;
     function MasterFileName(const Id, Key: string): string;
-    // Bumps "revision" and writes session.json.
+    // Write the next revision to session.json.tmp. The caller must commit it or discard it.
+    function StageSession(Data: TJSONObject): string;
     procedure SaveSession(Data: TJSONObject);
     // The entry of version Number (404 version_unknown when there is none).
     function VersionEntry(Data: TJSONObject; Number: integer): TJSONObject;
@@ -1042,20 +1043,40 @@ begin
   end;
 end;
 
-procedure TWebUISynthSessionStore.SaveSession(Data: TJSONObject);
+function SessionWriteFailure(const FileName: string): ESynthStudioRefused;
+begin
+  Result := Refused(500, 'session_not_saved', Format('The file %s could not be' +
+    ' written. Check that the data folder is writable, then try again.', [FileName]));
+end;
+
+function TWebUISynthSessionStore.StageSession(Data: TJSONObject): string;
 var
   Revision: int64;
-  FileName: string;
 begin
   Revision := Data.Get('revision', int64(0));
   Data.Delete('revision');
   Data.Add('revision', TJSONInt64Number.Create(Revision + 1));
   Data.Strings['updated'] := NowText();
-  FileName := SessionDir(Data.Get('id', '')) + csSessionFile;
-  if not PrepareTempFile(FileName + '.tmp') or not WriteFileReplacing(FileName, Data.FormatJSON()) then
-    raise Refused(500, 'session_not_saved', Format('The file %s could not be' +
-      ' written. Check that the data folder is writable, then try again.',
-      [FileName]));
+  Result := SessionDir(Data.Get('id', '')) + csSessionFile;
+  if not PrepareTempFile(Result + '.tmp') then raise SessionWriteFailure(Result);
+  try
+    SaveTextFile(Result + '.tmp', Data.FormatJSON() + LineEnding);
+  except
+    DeleteFile(Result + '.tmp');
+    raise SessionWriteFailure(Result);
+  end;
+end;
+
+procedure CommitSession(const FileName: string);
+begin
+  if ReplaceFileWith(FileName + '.tmp', FileName) then exit;
+  DeleteFile(FileName + '.tmp');
+  raise SessionWriteFailure(FileName);
+end;
+
+procedure TWebUISynthSessionStore.SaveSession(Data: TJSONObject);
+begin
+  CommitSession(StageSession(Data));
 end;
 
 function TWebUISynthSessionStore.VersionEntry(Data: TJSONObject;
@@ -5497,12 +5518,10 @@ end;
 // Confirmed names come only from AddProject. Recheck each parent and file before removal.
 function TSynthStudioStorage.RemoveFiles(Store: TWebUISynthSessionStore; TakeId: integer): integer;
 var
-  RowPos, TakePos, FilePos: integer;
-  Row, Data, Take: TJSONObject;
-  Entries: TJSONArray;
+  RowPos, FilePos, SessionPos: integer;
   Name, Id, LastId, Stamp: string;
   Bytes: int64;
-  ProjectFailed: boolean;
+  Staged, Failed: TStringList;
 
   function PlainParents(const Path: string): boolean;
   var
@@ -5516,17 +5535,13 @@ var
     Result := true;
   end;
 
-begin
-  Result := 0;
-  LastId := '';
-  // Commit take metadata before removing any now unreferenced WAV.
-  for RowPos := 0 to Rows.Count - 1 do
+  procedure StageTakeRemoval(const SessionId: string);
+  var
+    Data, Take: TJSONObject;
+    Entries: TJSONArray;
+    TakePos: integer;
   begin
-    Row := Rows.Objects[RowPos];
-    Id := Row.Get('session', '');
-    if (Row.Find('take') = nil) or (Id = LastId) then continue;
-    LastId := Id;
-    Data := Store.ReadSession(Id);
+    Data := Store.ReadSession(SessionId);
     try
       Entries := Data.Arrays['takes'];
       for TakePos := Entries.Count - 1 downto 0 do
@@ -5535,26 +5550,59 @@ begin
         if Take.Get('trashed', false) and ((TakeId = 0) or (TakeId = Take.Get('id', 0))) then
           Entries.Delete(TakePos);
       end;
-      Store.SaveSession(Data);
+      Store.StageSession(Data);
+      Staged.Add(SessionId);
     finally
       Data.Free;
     end;
   end;
-  LastId := '';
-  ProjectFailed := false;
-  for FilePos := 0 to Files.Count - 1 do
-  begin
-    Name := Files.Names[FilePos];
-    Id := Copy(Name, 1, Pos(DirectorySeparator, Name) - 1);
-    if Id <> LastId then ProjectFailed := false;
-    LastId := Id;
-    if (ProjectFailed and (ExtractFileName(Name) = csSessionFile)) or not PlainParents(Name) or
-      not PlainFileBytes(Store.FSessionsDir + Name, Bytes, @Stamp) or
-      (Stamp <> Files.ValueFromIndex[FilePos]) or not DeleteFile(Store.FSessionsDir + Name) then
+
+begin
+  Result := 0;
+  Staged := TStringList.Create;
+  Failed := TStringList.Create;
+  try
+    Failed.Sorted := true;
+    // Prepare all take edits first. A failed write must leave every master and take together.
+    LastId := '';
+    for RowPos := 0 to Rows.Count - 1 do
     begin
-      Inc(Result);
-      ProjectFailed := true;
+      Id := Rows.Objects[RowPos].Get('session', '');
+      if (Rows.Objects[RowPos].Find('take') = nil) or (Id = LastId) then continue;
+      LastId := Id;
+      StageTakeRemoval(Id);
     end;
+    for FilePos := 0 to Files.Count - 1 do
+    begin
+      Name := Files.Names[FilePos];
+      Id := Copy(Name, 1, Pos(DirectorySeparator, Name) - 1);
+      if Failed.IndexOf(Id) >= 0 then Inc(Result)
+      else if not PlainParents(Name) or not PlainFileBytes(Store.FSessionsDir + Name, Bytes, @Stamp) or
+        (Stamp <> Files.ValueFromIndex[FilePos]) or not DeleteFile(Store.FSessionsDir + Name) then
+      begin
+        Inc(Result);
+        Failed.Add(Id);
+      end;
+    end;
+    // Keep failed groups in Trash, including their references to WAVs the user can retry removing.
+    for SessionPos := 0 to Staged.Count - 1 do
+    begin
+      Id := Staged[SessionPos];
+      if Failed.IndexOf(Id) >= 0 then continue;
+      Name := Id + DirectorySeparator + csSessionFile;
+      if not PlainParents(Name) then raise SessionWriteFailure(Store.FSessionsDir + Name);
+      CommitSession(Store.FSessionsDir + Name);
+      Staged[SessionPos] := '';
+    end;
+  finally
+    for SessionPos := 0 to Staged.Count - 1 do
+      if Staged[SessionPos] <> '' then
+      begin
+        Name := Staged[SessionPos] + DirectorySeparator + csSessionFile + '.tmp';
+        if PlainParents(Name) then DeleteFile(Store.FSessionsDir + Name);
+      end;
+    Failed.Free;
+    Staged.Free;
   end;
   for FilePos := Folders.Count - 1 downto 0 do
   begin

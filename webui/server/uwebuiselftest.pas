@@ -6354,6 +6354,8 @@ function RunWebUISelfTest(): integer;
       end;
 
       procedure TrashChecks;
+      const
+        csRetry = 'studio: a failed master deletion leaves its take in Trash for retry';
       var
         Selection, Folder, SharedURL, EmptyPlan: string;
         Snapshot: TJSONObject;
@@ -6381,6 +6383,19 @@ function RunWebUISelfTest(): integer;
           (Snapshot.Get('saved_bytes', -1) >= Length(Audio));
         Snapshot := Post('library/purge', '{"all":true,"dry_run":true}');
         EmptyPlan := Snapshot.Get('plan', '');
+        if CanDenyFileAccess(csRetry) then
+        begin
+          SetFileMode(Folder + 'masters', &555);
+          try
+            Snapshot := Post('library/purge', '{"all":true,"confirm":true,"plan":' + Quoted(EmptyPlan) + '}');
+          finally
+            SetFileMode(Folder + 'masters', &755);
+          end;
+          IsGood := (Snapshot <> nil) and (Snapshot.Get('files_left', -1) = 1);
+          Snapshot := Post('library/purge', '{"all":true,"dry_run":true}');
+          Check(IsGood and (Snapshot.Get('takes', -1) = 1) and (Snapshot.Get('bytes', -1) = Length(Audio)) and
+            not FileExists(Folder + 'session.json.tmp') and (Server.Call('GET', SharedURL, '') = Audio), csRetry);
+        end;
         Post('library/restore', Request + ', "take": 2}');
         Check(Passed and (Server.Refusal(csStudio + 'library/purge',
           '{"all":true,"confirm":true,"plan":' + Quoted(EmptyPlan) + '}') = '409 trash_changed') and

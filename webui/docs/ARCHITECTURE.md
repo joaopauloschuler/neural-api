@@ -411,8 +411,11 @@ individual take flags. `TSynthStudioStorage.AddProject` groups masters by
 render key within a project and counts each file once for both `GET storage`
 and `POST library/purge`. `ChangeTrash` takes the export, render and session
 locks in that order. The server checks the removal plan again under those
-locks. A take purge commits the session record before unlinking masters.
-A project purge keeps the record until the other files have gone.
+locks. A take purge writes all new session records to temporary files
+before removing any masters. It replaces a project's session record only
+after removing its selected masters. A project purge keeps the record
+until the other files have gone. Both operations keep a failed removal
+visible in Trash for retry.
 
 The store also keeps `checks/<render key>.json` with `checks/<render key>.spectrogram`
 (the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`), `notes.json` (the listening notes, `notes.py`'s `NoteBook`: written as `notes.json.part` and renamed under the store's lock; where a note sits in a version is `neural/neuralsynthnotes.pas`), `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`) and `variations/bNNNN/` (a batch of four variations, `POST variations`: `batch.json`, its state, written as `batch.json.part` and renamed under the store's lock, and `a.json` to `d.json`, the candidates' texts; the kinds are `neural/neuralsynthvariations.pas`; the batch's renders and checks are tasks of the compute lane queued one after another by `TWebUISynthVariationRun` through the job's `OnEnded`, never under the store's lock). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:

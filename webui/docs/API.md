@@ -3434,8 +3434,11 @@ To confirm, send the same selection with `"confirm":true` and the returned
 `plan` in place of `dry_run`. The server checks the selection, project data
 and file list again. A successful response repeats the preview with
 `dry_run: false` and adds `files_left`, the count of listed files the server
-could not remove. File deletion can partially succeed. Refresh the Library
-and storage totals after a failure. The byte estimate sums file lengths
+left in place. If a file removal fails, the server stops removing files
+from that project and keeps the project or selected takes in Trash for
+retry. Other projects can still complete. The server cannot recover files
+it already removed. Refresh the Library and storage totals after a failure
+and preview the remaining items again. The byte estimate sums file lengths
 and excludes filesystem overhead and changes to a surviving session record.
 
 **Project storage.** `GET storage` reads all readable projects without
