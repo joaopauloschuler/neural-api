@@ -140,6 +140,8 @@ type
     FIsStopRequested: boolean;
     FLock: TCriticalSection;
     FServedPaths: TStringList;
+    FBusyPictures: integer;
+    FBatchReady: TEvent;
     procedure ServerIdle(Sender: TObject);
     procedure ServerRequest(Sender: TObject;
       var ARequest: TFPHTTPConnectionRequest;
@@ -147,7 +149,7 @@ type
   protected
     procedure Execute(); override;
   public
-    // slow.bin is answered only once this is set (or after 10 s).
+    // Holds slow.bin or the first red picture until the test releases it.
     SlowGate: TEvent;
     // Likewise the model information of hubtest/slow, and the weights of
     // hubtest/Chat-One.
@@ -707,9 +709,18 @@ begin
   if Copy(Route, 1, 14) = 'cached-assets/' then
   begin
     Revision := '';
-    if Pos('/hubdata/slow/', Route) > 0 then Sleep(300);
-    // Class 1 of hubdata/colours is smaller than the store's side.
-    if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c1-', Route) > 0) then
+    if (Pos('/hubdata/slow/', Route) > 0) and (Pos('/train/c0-4/', Route) > 0) then
+      Code := 429
+    else if (Pos('/hubdata/expired/', Route) > 0) and (Pos('/train/', Route) > 0)
+      and (Query.Values['Signature'] = 'x') then Code := 403
+    else if (Pos('/hubdata/denied/', Route) > 0) and
+      ((Pos('/train/c0-2/', Route) > 0) or
+      ((Pos('/train/c1-1/', Route) > 0) and (Query.Values['Signature'] = 'x'))) then
+      Code := 403
+    // The two red pictures differ in shape so the test can check their order.
+    else if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c0-2/', Route) > 0) then
+      Result := SampleJpeg(80, 40, 0)
+    else if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c1-', Route) > 0) then
       Result := SampleJpeg(32, 24, 1)
     else Result := SampleJpeg(80, 80, Ord(Pos('/c1-', Route) > 0));
     exit;
@@ -846,6 +857,7 @@ begin
   FreeOnTerminate := false;
   FLock := TCriticalSection.Create;
   FServedPaths := TStringList.Create;
+  FBatchReady := TEvent.Create(nil, true, false, '');
   SlowGate := TEvent.Create(nil, true, false, '');
   InspectGate := TEvent.Create(nil, true, false, '');
   DownloadGate := TEvent.Create(nil, true, true, '');
@@ -862,6 +874,7 @@ destructor TFakeHubThread.Destroy;
 begin
   FServer.Free;
   FServedPaths.Free;
+  FBatchReady.Free;
   SlowGate.Free;
   InspectGate.Free;
   DownloadGate.Free;
@@ -927,12 +940,32 @@ begin
     ErrorCode, Location);
   if Code <> 0 then
   begin
+    if (Path = csFakeViewerPrefix + 'rows') and
+      IsStringInList(ARequest.QueryFields.Values['dataset'],
+        ['hubdata/expired', 'hubdata/denied']) and (ServedCount(ARequest.URI) > 1) then
+      Body := StringReplace(Body, 'Signature=x', 'Signature=fresh', [rfReplaceAll]);
+    if (Pos('/hubdata/colours/', Path) > 0) and (Pos('/train/c0-0/', Path) > 0)
+      and (SlowGate.WaitFor(5000) <> wrSignaled) then Code := 408;
+    if (Pos('/hubdata/busy/', Path) > 0) and (Pos('/train/', Path) > 0) and
+      (ServedCount(ARequest.URI) = 1) then
+    begin
+      // Make all four requests reach the viewer before any triggers backoff.
+      if InterlockedIncrement(FBusyPictures) = 4 then FBatchReady.SetEvent;
+      if FBatchReady.WaitFor(5000) = wrSignaled then Code := 429 else Code := 408;
+      AResponse.SetCustomHeader('Retry-After', '1');
+    end
+    else if Code = 429 then AResponse.SetCustomHeader('Retry-After', '30');
     AResponse.Code := Code;
     if Revision <> '' then AResponse.SetCustomHeader('x-revision', Revision);
     if ErrorCode <> '' then AResponse.SetCustomHeader('X-Error-Code', ErrorCode);
     if Location <> '' then AResponse.Location := Location;
     AResponse.FreeContentStream := true;
     AResponse.ContentStream := TStringStream.Create(Body);
+    if (Pos('/hubdata/colours/', Path) > 0) and (Pos('/train/c0-2/', Path) > 0) then
+    begin
+      AResponse.SendContent;
+      SlowGate.SetEvent;
+    end;
     exit;
   end;
   Body := FakeHubAddedAnswer(Path, Code);
@@ -13705,7 +13738,6 @@ function RunWebUISelfTest(): integer;
     FakeHub: TFakeHubThread;
     Reply, Facts, Source: TJSONObject;
     Dataset: TWebUIDataset;
-    Picture: TFPMemoryImage;
     TempRoot, HubURL, Answer, Expected, Id, Folder, Names, State,
       LongName: string;
     JobId, CountBefore, NamePos, HubPort: integer;
@@ -13982,8 +14014,9 @@ function RunWebUISelfTest(): integer;
       if (Reply <> nil) and (Reply.FindPath('dataset.source') is TJSONObject) then
         Source := TJSONObject(Reply.FindPath('dataset.source'));
       Folder := Store.PartFolder(Id, wdpTraining) + '000';
-      // Red is 80 x 80 (shrunk), blue 32 x 24 (enlarged): longest side 64.
+      // The viewer sent the second red picture before the first.
       IsSized := (PictureSize(Folder + PathDelim + '000001.png') = '64x64') and
+        (PictureSize(Folder + PathDelim + '000002.png') = '64x32') and
         (PictureSize(Store.PartFolder(Id, wdpTraining) + '001' + PathDelim +
         '000001.png') = '64x48');
       Check((State = 'done') and (Id <> '') and (Source <> nil) and
@@ -14013,12 +14046,50 @@ function RunWebUISelfTest(): integer;
         (Server.JobObject.FindPath('result.error_code') is TJSONNull),
         'hub datasets: a download reads one /rows page per part (no /filter),' +
         ' writes 2 training and 1 test picture per class at a longest side of' +
-        ' 64 (80 x 80 shrunk, 32 x 24 enlarged to 64 x 48), and the source (name, config, column, revision,' +
+        ' 64 in row order despite reversed red replies, and the source (name, config, column, revision,' +
         ' caps, licence) in the record (a class numbers its pictures across' +
         ' both parts): ' + FilesIn(Folder, '.png') + ' ' + FilesIn(
         Store.PartFolder(Id, wdpHeldOut) + '001', '.png') + ' ' + BoolToStr(
         IsSized, 'sized', 'not sized') + ' ' + Answer + ' ' + JSONText(Reply) + ' ' +
         JSONText(Server.JobObject));
+
+      State := DownloadState('{"dataset":"hubdata/expired","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 3) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 10) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.requests').AsInteger = 13) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 0),
+        'hub datasets: a 403 on all four pictures, including the first, costs' +
+        ' one page refresh with fresh signatures: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
+
+      CountBefore := Store.Count();
+      State := DownloadState('{"dataset":"hubdata/denied","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'failed') and
+        (Server.JobObject.FindPath('result.error_code').AsString = 'hub_error') and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 2) and
+        (Store.Count() = CountBefore) and (Id <> '') and
+        not DirectoryExists(Store.DatasetsDir + Id),
+        'hub datasets: a later row still returns 403 after the shared refresh.' +
+        ' The job fails and removes both saved pictures: ' + JSONText(Server.JobObject));
+
+      State := DownloadState('{"dataset":"hubdata/busy","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 4) and
+        (Server.JobObject.FindPath('result.requests').AsInteger = 12) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat >= 1) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 2),
+        'hub datasets: four concurrent 429 replies share a one-second wait' +
+        ' and each counts as a retry: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
 
       // A split ordered by class: the /rows page holds only red, /filter
       // tops up blue with a short page.
@@ -14051,7 +14122,7 @@ function RunWebUISelfTest(): integer;
         ' 80-character suggested and default dataset name: ' + Answer);
       Store.Delete(Id);
 
-      // Stop removes the partial dataset.
+      // The fifth picture asks for a 30-second pause after four saves.
       CountBefore := Store.Count();
       JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/slow",' +
         ' "training_per_category": 10}');
@@ -14059,8 +14130,7 @@ function RunWebUISelfTest(): integer;
       repeat
         Server.WaitJob(JobId, 'never', 30);
         if (Server.JobObject <> nil) and
-          (Server.JobObject.FindPath('result.pictures_saved') <> nil) and
-          (Server.JobObject.FindPath('result.pictures_saved').AsInteger >= 1) then
+          (Pos('trying again in 30 s', Server.JobObject.Get('detail', '')) > 0) then
           break;
       until GetTickCount64() - StartTick > 10000;
       Id := JobDatasetId();
@@ -14068,9 +14138,13 @@ function RunWebUISelfTest(): integer;
       Server.WaitJob(JobId, 'cancelled', 10000);
       Check((Server.JobObject <> nil) and
         (Server.JobObject.Get('state', '') = 'cancelled') and (Id <> '') and
+        (Server.JobObject.FindPath('result.stopped').AsBoolean) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 1) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 30) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 4) and
         (Store.Count() = CountBefore) and not DirectoryExists(
-        Store.DatasetsDir + Id), 'hub datasets: Stop during a download deletes' +
-        ' the dataset it was writing: ' + Id);
+        Store.DatasetsDir + Id), 'hub datasets: Stop interrupts the shared' +
+        ' retry wait and deletes the partial dataset: ' + JSONText(Server.JobObject));
 
       // A revision change, and a picture link on another host, stop the download.
       CountBefore := Store.Count();

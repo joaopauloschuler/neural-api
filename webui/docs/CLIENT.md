@@ -934,6 +934,12 @@ dialog stays open and hands progress back to Activity when it closes.
 | Download | `POST /api/hub-datasets/download` with the look-up's `dataset` (the Hub's spelling), `revision`, `column`, `config` (when not null), the caps (`held_out_per_category` only with a test part) and the trimmed name; then `webui.jobs.refresh()` and `attach(jobId)`. A 409 `dataset_changed` (or a failed task whose `result.error_code` is `dataset_changed`) sets `changedText`, which keeps Download disabled until a new look-up |
 | The task | `attach(jobId)`: `webui.watchJob` as step 3 does; the first answer must have `kind` `dataset_download` and `result.source`, else the watch stops and the refusal shows; only then `webui.jobs.follow`. Progress from `job.detail` ("Saving picture N of M"), `webui.jobProgressText` while queued, `webui.jobEtaText`, `job.fraction` through `webui.setProgress`; Stop is `webui.jobs.cancel`, then `pollNow`. Done: `GET /api/datasets/<result.dataset.id>`, then `showSaved` with the `pictures_skipped` sentence; failed: back to `hub` with `job.error`; cancelled: the note; 404: the "no longer knows" sentence. `close()` stops the watch and `unfollow`s, so Activity announces an end the page does not show |
 
+The estimate above uses fixed timings from earlier single-connection runs.
+Extra pages or retries can extend it, and parallel picture requests can
+beat it. Once the job starts, `webui.jobEtaText` estimates time left from
+elapsed time and `job.fraction`, which advances by batch. It first shows an
+estimate after at least 3 seconds and 2% progress.
+
 The image import dialogs share table rows, the saved state and the name
 rule through `classifiers.js`.
 

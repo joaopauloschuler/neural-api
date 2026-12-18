@@ -784,13 +784,21 @@ columns with counts); `HubDatasetFactsJSON` is its reply. The download is a
 the HTTP thread; it makes its receiving dataset only when it starts (so the
 store's idle clean-up cannot remove it while it waits), reads `/rows` pages
 of each part (every row carries its class), then `/filter` pages only for
-classes still short, and the pictures, through `TWebUIHubDatasetClient`
-(allowed hosts, one kept connection, request and byte bounds, retries
-counted apart, the revision check), decodes each picture with
-`ReadDatasetPicture` as the upload route does, brings it to a longest side
-of 64 (`FitDatasetPicture`, bilinear, also enlarging), stores it with
-`AddPicture`, and deletes the dataset on Stop or failure while it is still
-receiving (`Delete(Id, true)`). It reuses from `uwebuiaddedmodels`
+classes still short.
+
+The job reuses a private `TNeuralThreadList` across both parts. Each worker
+has its own `TWebUIHubReader`, stream and picture. It fetches one picture,
+decodes it with `ReadDatasetPicture` and fits the longest side to 64 pixels
+with `FitDatasetPicture`. The download lane waits for the batch, then calls
+`AddPicture` in row order. It owns the per-class counts and duplicate checks
+and reuses the first reader for pages between batches. A pending picture
+can fill a class only if the decoder accepts it. The download lane revisits
+the next row for that class after the batch when the cap depends on that
+outcome. `TWebUIHubDatasetClient` checks page revisions and shares the
+request and byte limits and the retry deadline across readers.
+
+The job waits for the workers before deleting a receiving dataset on Stop
+or failure (`Delete(Id, true)`). It reuses from `uwebuiaddedmodels`
 the address parser (`ParseHubAddress`, shared with the model parser), the
 size-capped reader (`TWebUIHubReader`, now with refused redirects and the
 answer's headers), the licence helpers and `HubAnswerRefusalText`; from
@@ -800,8 +808,9 @@ the record. The selftest's fake Hub (`FakeHubDatasetAnswer`) serves a canned
 viewer for `hubdata/*`: a look-up, each refusal, the config and column
 choices, hostile names, a download (folders, counts, shrunk and enlarged to
 64, the record's source, the pages it read), a split ordered by class (the
-`/filter` top-up and its length), a long name cut to 80, Stop, a revision
-change (with `error_code`) and a foreign picture link.
+`/filter` top-up and its length), a long name cut to 80, out-of-order
+picture responses, expired and refused links, overlapping retries, Stop
+during a retry pause, a revision change and a foreign picture link.
 
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
 /api/classifier-training` checks the request on the HTTP thread

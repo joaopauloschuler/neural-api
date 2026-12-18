@@ -316,12 +316,11 @@ answers, can make the server do:
 - **Redirects.** None is followed (`TWebUIHubReader.IsRedirectRefused`): C0
   saw none on these routes. A 3xx answers as its status; the one 3xx used is
   the Hub's redirect of a renamed dataset, whose `Location` is read only for
-  a name that passes `IsHubNamePart` twice. The download keeps one HTTP
-  connection open (`TWebUIHubReader.IsConnectionKept`); the redirect rule is
-  set on the kept client at every request, and since fphttpclient's kept
-  socket does not look at the host, a request to another host (or with
-  another endpoint) gets a new client. Every address still passes
-  `IsAllowedHubDatasetURL` first.
+  a name that passes `IsHubNamePart` twice. Each picture worker keeps its own
+  HTTP connection open (`TWebUIHubReader.IsConnectionKept`). Each reader
+  sets the redirect rule on every request and creates a new client if the
+  host or endpoint changes. Every address, including a refreshed picture
+  link, still passes `IsAllowedHubDatasetURL` first.
 - **No token.** The client is made with an empty endpoint, so
   `HubCreateClient` never adds `HF_TOKEN`, also when it is set: only public
   datasets are read.
@@ -334,10 +333,12 @@ answers, can make the server do:
   picture up to 4 MiB (`TWebUIHubReader` stops the transfer past it), each
   answer within 10 s to connect and 15 s between bytes. A JSON answer nesting
   deeper than 64 levels is not parsed (`IsJSONNestingWithin`). A look-up may
-  make 16 requests and read 16 MiB; a download 2 × its planned pictures +
-  2,000 requests and planned pictures × 1 MiB + 256 MiB; past them it fails
-  with a sentence. Retries: at most 4 per request, a pause of at most 60 s
-  each (`Retry-After` is honoured up to that).
+  make 16 requests and read 16 MiB. All readers of a download share the
+  limits of 2 × its planned pictures + 2,000 requests and planned pictures
+  × 1 MiB + 256 MiB. Before each request the reader reserves one request and
+  space for the reply under a lock, then releases unused bytes when it
+  finishes. Each reader retries at most 4 times per request and limits each
+  pause to 60 s. All readers observe the latest retry deadline.
 - **Numbers from the remote JSON** are never used to size memory: counts are
   whole numbers from 0 to 1,000,000,000 (else unknown) and only plan the
   download and its progress; the loop ends when the rows end, the cap is

@@ -2389,7 +2389,7 @@ Reply `{"now_ms", "dataset"}`:
 | `column`, `choices` | `column` is the only column, else null and `choices` is `["column"]` |
 | `suggested_name` | The name part of `dataset`, cut to the store's 80 characters; the download's default name |
 | `defaults`, `pictures_max` | The pictures per class the page offers first, and the store's limit on the total |
-| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | For the time estimate: pictures × `seconds_per_picture` + the sum over parts of ceil(the part's pictures / 100) × `seconds_per_rows_page`. A dataset ordered by class leaves classes short after those pages; each `/filter` page then costs about `seconds_per_filter_page` more, so the estimate is a lower bound. Measured by C8's real runs (Colab CPU VM, one kept connection): 0.008-0.010 s per picture, 0.55-0.80 s per `/rows` page; 5 to 9 s per `/filter` page was derived from a run without a kept connection |
+| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | Before submission the dialog estimates pictures × `seconds_per_picture` plus the sum over parts of ceil(the part's pictures / `rows_per_page`) × `seconds_per_rows_page`. It omits extra `/filter` pages and retries. The defaults come from earlier single-connection runs (0.008–0.010 s per picture, 0.55–0.80 s per `/rows` page on a Colab CPU VM) and an estimate of 5–9 s per `/filter` page without connection reuse. The dialog says "at least", but parallel picture requests can finish faster than this estimate. |
 
 Refusals (`error.code`; sentences shown as the page shows them):
 
@@ -2453,9 +2453,9 @@ Download as for models: it is a download from the Hub). The task:
 2. for each part with a split, reads `/rows?dataset&config&split&offset&length=100`
    from the start of the split: every row carries its class, so these pages
    serve all classes at once; a row whose class already has its pictures is
-   passed over. It reads at most ceil(the part's planned pictures / 100)
-   pages ("all" reads every row once) and stops early after 2 pages in a row
-   that gave nothing (a split ordered by class);
+   passed over. The initial sweep covers at most ceil(the part's planned
+   pictures / 100) pages and stops early after two consecutive pages that
+   supply no pictures. Refreshes can add page requests.
 3. for each class still short, reads
    `/filter?dataset&config&split&where="<column>"=k&offset&length`, from the
    offset after the class's rows already seen, with `length` = the pictures
@@ -2463,24 +2463,25 @@ Download as for models: it is a download from the Hub). The task:
    a row already used (the same picture address) is not used twice;
 4. every page must carry the pinned `x-revision`, else the task fails with
    "<D> changed on Hugging Face since the look-up; look it up again.";
-5. for each row used, takes `row.<image column>.src`, checks it
-   (`IsAllowedHubDatasetURL`) and fetches it (at most 4 MiB); a 403 (the
-   signature is for one hour) or a page older than 50 minutes is answered by
-   asking for the page again (once per picture), not by changing the link.
-   All requests go over one kept HTTP connection (keep-alive), made again
-   when the server closed it;
-6. decodes the picture as the upload route does (`ReadDatasetPicture`), then
-   brings it to a longest side of exactly 64 with the store's bilinear filter
-   (`FitDatasetPicture`, `ResizeImagePIL(..., irfBilinear, true)`), larger or
-   smaller: CIFAR-10's 32 × 32 and MNIST's 28 × 28 are stored at 64 × 64, the
-   side classify meets (uploads keep their own rule: shrunk only); then
-   `AddPicture` into `training/` or `held-out/`. A row without a link or
-   without a valid class, a `/filter` row of another class, or a picture the
-   decoder refuses is skipped and counted;
+5. fetches pictures in batches. Each worker checks `row.<image column>.src`
+   with `IsAllowedHubDatasetURL`, fetches up to 4 MiB over its own reusable
+   connection, decodes the picture (`ReadDatasetPicture`) and uses the store's
+   bilinear filter (`FitDatasetPicture`) to make the longest side exactly 64.
+   This enlarges CIFAR-10 and MNIST pictures to 64 × 64. The job refreshes a
+   page older than 50 minutes. On a picture's first 403 it requests the page
+   again, checks the revision and resumes at that row. The remaining rows of
+   that batch share the refresh. A 403 on any refreshed row fails the job.
+6. saves each batch in row order with `AddPicture` into `training/` or
+   `held-out/`. The job skips and counts a row without a link or valid class,
+   a `/filter` row of another class or a picture the decoder refuses. If
+   pending pictures could fill a class, the job waits for them before deciding
+   whether to fetch the next picture of that class.
 7. finishes the dataset (`Finish`, seed from `CreateGUID`).
 
-`detail` is "Saving picture N of M" (M the planned total), with `step` N and
-`step_count` M; while waiting after a 429, a 500 or 502-504 or no answer it is
+Before each batch the job reports "Saving picture N of M" in `detail`.
+`step` N is the next picture number, `step_count` M the planned total and
+`fraction` the saved count divided by M. Progress can advance several
+pictures at once. After a 429, a 500 or 502–504 or no answer the job reports
 "Hugging Face is busy; trying again in S s" (at most 4 retries per request,
 `Retry-After` seconds when given, else 2, 4, 8, 16 s; never more than 60 s).
 `result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
@@ -2489,17 +2490,28 @@ Download as for models: it is a download from the Hub). The task:
 from uoft-cs/cifar10."), `error_code` (null, or the refusal's code when the
 task failed with one: `dataset_changed` means look it up again; `hub_error`,
 `hub_unreachable`, a store code such as `dataset_full`), `seconds`,
-`requests`, `retries` and `seconds_waited` (the retries above, apart from
-the requests), `rows_pages`, `filter_pages`, `pictures_fetched`, and the
-measured `seconds_per_rows_page`, `seconds_per_filter_page`,
-`seconds_per_picture` (null without such requests). Stop (`POST
-/api/jobs/<id>/cancel`) ends it at its next request or within 0.1 s of a
-pause; Stop and every failure delete the dataset (`Delete`) while it is
-still receiving (a dataset another request finished meanwhile is left), and
-a server stopped meanwhile leaves a receiving dataset that the next start
-deletes.
-A download is bounded at 2 × planned pictures + 2,000 requests and planned
-pictures × 1 MiB + 256 MiB of answers; past either it fails with a sentence.
+`requests`, `retries`, `seconds_waited`, `rows_pages`, `filter_pages`,
+`pictures_fetched`, `seconds_per_rows_page`, `seconds_per_filter_page` and
+`seconds_per_picture`.
+
+- `requests` includes retries and page refreshes. `retries` counts retry
+  pauses. All readers respect the latest retry deadline. `seconds_waited`
+  counts overlapping pauses once and excludes any time left after Stop.
+- The job divides elapsed page time by the corresponding page count.
+  `seconds_per_picture` divides elapsed batch time (including retries,
+  decoding and resizing) by `pictures_fetched`. This counts simultaneous
+  work once and excludes page reads and store writes. A 403 and a new fetch
+  of that row count separately. The job returns null for an average with no
+  items. `seconds` measures elapsed job time, including store writes, up
+  to completion or the start of failure cleanup.
+- All workers share the limits of 2 × planned pictures + 2,000 requests and
+  planned pictures × 1 MiB + 256 MiB of answers.
+
+After Stop (`POST /api/jobs/<id>/cancel`) each reader checks for cancellation
+before its next request and every 100 ms during a retry pause. The job waits
+for requests already in progress. Stop and failures remove the receiving
+dataset. The job closes cancellation before `Finish`. If the server exits
+mid-download, the next start removes the receiving dataset.
 
 ## Classifier training
 
