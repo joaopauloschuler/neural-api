@@ -132,7 +132,7 @@ function lineage(versions, current) {
   return out;
 }
 
-const menuState = { renaming: null, sessions: null, batches: null, disk: null, cleaning: false, drawing: false };
+const menuState = { renaming: null, batches: null, disk: null, cleaning: false, drawing: false };
 
 // A size read from the disk, in the unit that suits it (the original's megabytes(), smaller sizes too).
 function sizeText(bytes) {
@@ -207,7 +207,7 @@ function renderMenu() {
     list.replaceChildren();
     return;
   }
-  const typing = $("rename-input"); // a name being typed survives a re-render (the sessions arriving)
+  const typing = $("rename-input"); // a name being typed survives a re-render
   const typed = typing ? { value: typing.value, start: typing.selectionStart, end: typing.selectionEnd, focused: document.activeElement === typing } : null;
   const versions = [...s.versions].reverse();
   const onBranch = lineage(s.versions, s.current);
@@ -230,8 +230,6 @@ function renderMenu() {
   };
   const saved = versions.filter((v) => !v.draft);
   const drafts = versions.filter((v) => v.draft);
-  const sessions = menuState.sessions || [];
-  const others = sessions.filter((x) => !x.open).slice(0, 8);
   const batches = (menuState.batches || []).slice(0, 6);
   menuState.drawing = true; // the old rename field's blur is not a rename
   list.replaceChildren(html`<li class="menu-head" role="none">Saved versions <span class="dim">· ${s.title}</span></li>`, ...saved.map(row),
@@ -241,11 +239,6 @@ function renderMenu() {
       return html`<li class="session-row" role="none"><button type="button" class="v-main" data-act="batch" data-batch="${b.id}" role="menuitem" title="Show this batch's four candidates">
         <span class="v-label">${b.id} · ${line.what}</span><span class="v-meta">${line.more}</span></button></li>`;
     })] : []),
-    ...(others.length ? [html`<li class="menu-head" role="none">Earlier sessions</li>`, ...others.map((x) => html`<li class="session-row" role="none">
-        <button class="v-main" data-act="open" data-session="${x.id}" role="menuitem" title="Open this session (its current version)">
-          <span class="v-label">${x.title || x.preset || x.id}</span>
-          <span class="v-meta">${(x.created || "").replace("T", " ").slice(0, 16)}</span>
-        </button></li>`)] : []),
     ...(menuState.disk ? [diskRow(menuState.disk)] : []));
   menuState.drawing = false;
   const input = $("rename-input");
@@ -277,14 +270,18 @@ export function showVersions() {
 }
 
 async function openMenu() {
+  const session = ctx.state.session.id;
+  menuState.batches = menuState.disk = null;
   $("version-list").hidden = false;
   $("versions").setAttribute("aria-expanded", "true");
   renderMenu();
   try {
-    [menuState.sessions, menuState.batches, menuState.disk] = await Promise.all([api.sessions(), api.variationBatches(), api.disk()]);
+    const data = await Promise.all([api.variationBatches(), api.disk()]);
+    if (session !== ctx.state.session.id) return;
+    [menuState.batches, menuState.disk] = data;
     if (!$("version-list").hidden) renderMenu();
   } catch {
-    // the lists of earlier sessions and batches are a nicety
+    // the lists of earlier batches and disk use are a nicety
   }
 }
 
@@ -334,9 +331,6 @@ async function onMenuClick(e) {
     renderMenu();
   } else if (act === "compare") {
     compareWith(number);
-  } else if (act === "open") {
-    closeMenu();
-    await ctx.openSession(button.dataset.session);
   } else if (act === "batch") {
     closeMenu();
     await ctx.openBatch(button.dataset.batch);

@@ -1,7 +1,7 @@
 // The studio's JSON API: every call returns `result` or throws an Error whose
 // message is the server's (a score's problems, a bad request...). The calls go through the web UI's
 // webui.api (its envelope {now_ms, result}, its lost-contact banner) to /api/synth/studio/ and name
-// the page's session, which this module remembers (localStorage), so a reload reopens it. Problems
+// the open Studio project. Library requests name the project explicitly. Problems
 // arrive as {place, sentence}; they leave here as the page reads them: {where, message, line}, the
 // line found from the place over the score's JSON text. A render or a check is a task: it is
 // followed, then asked again for its answer from the cache or the session's kept checks.
@@ -10,10 +10,9 @@ import { lineOf } from "./json_view.js";
 
 const webui = window.webui;
 const PREFIX = "/api/synth/studio/";
-const SESSION_KEY = "webui.synth.studio.session";
 const RENDER_RETRIES = 4; // asks again after a render or check task ended, before it gives up
 
-let session = webui.storage.get(SESSION_KEY);
+let session = null;
 
 // Call `fn(online)` whenever the server stops or starts answering again.
 export function onConnection(fn) {
@@ -25,22 +24,12 @@ function problemsOf(list, text) {
   return (list || []).map((p) => ({ where: p.place, message: p.sentence, line: lineOf(text, p.place) }));
 }
 
-// A state, score or edit answer with its problems as the page reads them. `switching`: the call
-// opens a session (load, open, the state at start), whose id becomes the page's. Any other answer
-// naming a session that is no longer the page's is marked `stale` (it came after a preset or a
-// session was opened): the page drops it, and its id is not kept.
+// Opening a project does not select it until the page shows it. Drop late edits to an old project.
 function adapt(doc, text, switching = false) {
   if (!doc || typeof doc !== "object") return doc;
   if (doc.score?.problems) doc.score.problems = problemsOf(doc.score.problems, doc.score.text);
   if (Array.isArray(doc.problems)) doc.problems = problemsOf(doc.problems, doc.text ?? text);
-  if (doc.session?.id) {
-    if (switching || !session) {
-      session = doc.session.id;
-      webui.storage.set(SESSION_KEY, session);
-    } else if (doc.session.id !== session) {
-      doc.stale = true;
-    }
-  }
+  if (!switching && doc.session?.id && doc.session.id !== session) doc.stale = true;
   return doc;
 }
 
@@ -64,24 +53,6 @@ async function call(method, tail, body, text, switching = false, options = undef
 const withSession = (body = {}) => ({ session, ...body });
 const query = (fields) => Object.entries(fields).filter(([, v]) => v !== null && v !== undefined)
   .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
-
-// The state of the page's session; without one (or one the server no longer has or cannot read:
-// any refusal or failure of the stored id), the newest session; without any, the empty state (the
-// page then loads the default preset). A lost connection is not a refusal: it is thrown.
-async function openState() {
-  if (session) {
-    try {
-      return await call("GET", `session?${query({ session })}`, undefined, undefined, true);
-    } catch (err) {
-      if (err.code !== "session_unknown" && !(err.status >= 400)) throw err;
-      session = null;
-      webui.storage.set(SESSION_KEY, "");
-    }
-  }
-  const sessions = await call("GET", "sessions");
-  if (sessions.length) return call("POST", "open", { session: sessions[0].id }, undefined, true);
-  return call("GET", "session", undefined, undefined, true);
-}
 
 // Follow render or check task `job` to its end: "done" (ask again), else an Error. `stale()` true: this
 // page has a newer wish, stop following ("stale"). A task superseded by a newer request of the
@@ -115,8 +86,8 @@ function follow(job, stale, onJob, what = "render") {
   });
 }
 
-async function render(version, section, mute, narration = false, variation = null, stale = null, onJob = null) {
-  const body = withSession({ version });
+async function render(version, section, mute, narration = false, variation = null, stale = null, onJob = null, project = session) {
+  const body = { session: project, version };
   if (section) body.section = section;
   if (mute?.length) body.mute = mute;
   if (narration) body.narration = true;
@@ -155,10 +126,16 @@ async function check(version, stale = null, onJob = null) {
 }
 
 export const api = {
-  info: () => call("GET", "info"),
   presets: () => call("GET", "presets"),
   patches: () => call("GET", "patches"),
-  session: () => openState(),
+  useSession: (id) => { session = id; },
+  library: (filters) => call("GET", `library?${query(filters)}`),
+  updateProject: (body) => call("POST", "library/update", body),
+  duplicate: (body) => call("POST", "library/duplicate", body, undefined, true),
+  trash: (body) => call("POST", "library/trash", body),
+  saveTake: (body) => call("POST", "library/save", body, undefined, false, { timeoutMs: 0 }),
+  loadText: (text) => call("POST", "load", { text }, text, true),
+  openSession: (id, version) => call("POST", version ? "current" : "open", { session: id, version }, undefined, true),
   score: (version) => call("GET", `score?${query({ session, version })}`),
   load: (preset) => call("POST", "load", { preset }, undefined, true),
   validate: (text) => call("POST", "validate", { text }, text),
@@ -194,9 +171,4 @@ export const api = {
   disk: () => call("GET", `disk?${query({ session })}`),
   cleanUpList: () => call("POST", "cleanup", withSession({ dry_run: true })),
   cleanUp: (plan) => call("POST", "cleanup", withSession({ plan })),
-  // `open`: the session this page shows (the original's server marks it)
-  sessions: async () => (await call("GET", "sessions")).map((x) => ({ ...x, open: x.id === session })),
-  openSession: (id) => call("POST", "open", { session: id }, undefined, true),
-  // whether the page has a session (reconnect starts again without one)
-  hasSession: () => Boolean(session),
 };

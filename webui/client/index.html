@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="vendor/bootstrap-5.3.9/css/bootstrap.min.css">
 <link rel="stylesheet" href="css/webui.css">
 <link rel="stylesheet" href="studio/studio.css">
+<link rel="stylesheet" href="studio/library.css">
 <script src="js/webui-theme.js"></script>
 </head>
 <body>
@@ -592,19 +593,66 @@
       <div class="screen-wide">
         <h1 tabindex="-1" id="synth-music-heading" class="screen-heading">Synth Music</h1>
 
-        <!-- The studio: the body of schu-video-generator's studio page
-             (studio_app/static/index.html), adapted; its scripts and styles are webui/client/studio/. -->
-        <div class="studio" id="synth-music-studio">
-          <div class="topbar">
-            <div class="picker">
-              <button type="button" class="btn select" id="preset-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="preset-list">
-                <span class="dim">Preset</span> <span id="preset-name">…</span> <span class="caret" aria-hidden="true">▾</span>
-              </button>
-              <ul class="menu" id="preset-list" role="listbox" aria-label="Presets: the built-in scores" tabindex="-1" hidden></ul>
+        <section id="synth-music-library" aria-labelledby="library-title">
+          <div class="library-head">
+            <h2 tabindex="-1" id="library-title">Library</h2>
+            <button type="button" class="btn btn-outline-secondary" id="library-import" title="Open a JSON score as a new project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Open score</button>
+            <input id="library-file" type="file" accept=".json,application/json" hidden>
+            <button type="button" class="btn btn-primary" id="library-create" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Create music</button>
+          </div>
+          <div class="library-filters">
+            <div class="nav nav-underline" id="library-views" role="group" aria-label="Show projects">
+              <button type="button" class="nav-link" data-view="all" aria-pressed="true">All projects</button>
+              <button type="button" class="nav-link" data-view="saved" aria-pressed="false">Saved</button>
+              <button type="button" class="nav-link" data-view="drafts" aria-pressed="false">Drafts</button>
+              <button type="button" class="nav-link" data-view="favorite" aria-pressed="false">Favorites</button>
+              <button type="button" class="nav-link" data-view="trash" aria-pressed="false">Trash</button>
             </div>
+            <input class="form-control form-control-sm" id="library-search" type="search" aria-label="Search projects" placeholder="Search projects, takes or presets">
+            <select class="form-select form-select-sm" id="library-collection" aria-label="Collection"><option value="">All collections</option></select>
+            <select class="form-select form-select-sm" id="library-sort" aria-label="Sort projects"><option value="newest">Recent first</option><option value="title">Title A–Z</option></select>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-refresh" aria-label="Refresh Library" title="Refresh Library"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg></button>
+          </div>
+          <div id="library-status" role="status"></div>
+          <div id="library-list"></div>
+          <div id="library-pages" hidden>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-previous">Previous</button>
+            <span id="library-count"></span>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-next">Next</button>
+          </div>
+          <div id="library-player" role="group" aria-label="Library player" hidden>
+            <button type="button" class="btn btn-primary" id="library-play" aria-label="Play"></button>
+            <div class="library-now">
+              <strong id="library-track"></strong>
+              <span id="library-playback" role="status"></span>
+            </div>
+            <input type="range" class="form-range" id="library-seek" min="0" max="1000" value="0" aria-label="Library position">
+            <span id="library-time"></span>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-stop" title="Stop and close player" aria-label="Stop and close player"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+            <audio id="library-audio" preload="none"></audio>
+          </div>
+        </section>
+
+        <dialog id="library-dialog" aria-labelledby="library-dialog-title">
+          <div class="library-head">
+            <h2 id="library-dialog-title"></h2>
+            <button type="button" class="btn-close" aria-label="Close" id="library-close"></button>
+          </div>
+          <form id="library-form"></form>
+          <div id="library-message" role="status"></div>
+        </dialog>
+
+        <div class="studio" id="synth-music-studio" hidden>
+          <div class="topbar">
+            <button type="button" class="btn" id="back-library">‹ Back to Library</button>
+            <strong id="studio-project"></strong>
+            <span class="draft-state" id="draft-state" role="status"></span>
+            <button type="button" class="btn primary" id="library-save" aria-haspopup="dialog">Save to Library</button>
+            <button type="button" class="btn" id="studio-download" aria-controls="download-row">Download</button>
+          </div>
+          <div class="topbar">
             <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
             <span class="spacer"></span>
-            <span class="draft-state" id="draft-state" role="status"></span>
             <div class="versions-wrap">
               <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">History</span> <span class="caret" aria-hidden="true">▾</span></button>
               <ul class="menu versions-menu" id="version-list" role="menu" aria-label="Draft history and saved versions" hidden></ul>
@@ -631,8 +679,8 @@
             </dl>
             <p class="dim small">On a Mac, <kbd>⌘</kbd> works for <kbd>Ctrl</kbd>.</p>
           </section>
-          <aside class="first-hint" id="hint" aria-label="Getting started">
-            <span>Pick a preset and press <kbd>Space</kbd> to play. Edits autosave to your draft. Use <b>A/B</b> to compare with the original.</span>
+          <aside class="first-hint" id="hint" aria-label="Getting started" hidden>
+            <span>Press <kbd>Space</kbd> to play. Edits autosave to your draft. <b>Save to Library</b> keeps a named take with the full mix.</span>
             <button type="button" class="btn small" id="hint-close">Got it</button>
           </aside>
 
@@ -769,7 +817,7 @@
             </div>
           </div>
 
-          <div class="save-row">
+          <div class="save-row" id="download-row">
             <label for="save-length">Length</label>
             <span class="save-len"><select id="save-length" class="field"><option value="once">once</option><option value="loops">N loops</option><option value="seconds">N seconds (faded out)</option></select>
               <input id="save-count" class="field num" type="number" min="1" step="1" aria-label="How many" hidden><span class="dim" id="save-count-unit" hidden></span></span>
@@ -778,9 +826,9 @@
               <option value="video">video level: &minus;28 LUFS (for a video or another editor)</option>
               <option value="listening">listening level: &minus;16 LUFS (as heard here)</option>
             </select>
-            <button type="button" class="btn" id="save-wav" title="The current version as a WAV file (16-bit, 48 kHz)" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</button>
-            <button type="button" class="btn" id="save-mp3" title="The current version as an MP3 file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as MP3</button>
-            <button type="button" class="btn" id="save-score" title="The current version's score as a JSON file, as written" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save score</button>
+            <button type="button" class="btn" id="save-wav" title="The current version as a WAV file (16-bit, 48 kHz)" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download WAV</button>
+            <button type="button" class="btn" id="save-mp3" title="The current version as an MP3 file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download MP3</button>
+            <button type="button" class="btn" id="save-score" title="The current version's score as a JSON file, as written" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download score</button>
             <span class="disabled-reason" id="save-reason"></span>
             <span class="save-note" id="save-note" role="status"></span>
           </div>

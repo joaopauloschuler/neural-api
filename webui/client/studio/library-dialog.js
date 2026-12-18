@@ -1,0 +1,163 @@
+import { api } from "./api.js";
+import { html } from "./dom.js";
+import { showVersions } from "./versions.js";
+
+const $ = (id) => document.getElementById(id);
+const dialog = $("library-dialog");
+const form = $("library-form");
+
+function message(text, error = false) {
+  $("library-message").textContent = text;
+  $("library-message").classList.toggle("text-danger", error);
+}
+
+// Each opening owns its replies. Closing or navigating away invalidates them.
+function open(title, fields, submit) {
+  const stale = () => !dialog.open || form.onsubmit !== onSubmit;
+  function allowClose(value) {
+    $("library-close").disabled = !value;
+    dialog.oncancel = value ? null : (event) => event.preventDefault();
+  }
+  function busy(value) {
+    form.inert = value;
+    allowClose(!value);
+  }
+  async function onSubmit(event) {
+    event.preventDefault();
+    if (form.inert) return;
+    busy(true);
+    message("Working…");
+    try {
+      await submit(event.submitter?.value, stale, allowClose);
+      if (!stale()) dialog.close();
+    } catch (err) {
+      if (!stale()) message(err.message, true);
+    } finally {
+      if (!stale()) busy(false);
+    }
+  }
+  form.onsubmit = onSubmit;
+  form.replaceChildren(fields);
+  $("library-dialog-title").textContent = title;
+  $("library-close").onclick = () => dialog.close();
+  busy(false);
+  message("");
+  dialog.showModal();
+  return stale;
+}
+
+function nameField(label, title) {
+  return html`<label class="form-label" for="library-name">${label}</label>
+    <input class="form-control" id="library-name" autofocus required maxlength="120" value="${title}">`;
+}
+
+function titleText() {
+  const title = $("library-name").value.trim();
+  if (!title) throw new Error("Enter a name.");
+  return title;
+}
+
+export async function createMusic(ctx) {
+  const stale = open("Create music", html`<p>Choose a preset to start a new project.</p><div id="library-presets"></div>`,
+    (name) => ctx.openProject(() => api.load(name)));
+  message("Loading presets…");
+  try {
+    if (!ctx.state.presets.length) ctx.state.presets = await api.presets();
+    if (stale()) return;
+    const presets = ctx.state.presets;
+    message(presets.length ? "" : "No presets available. Open a JSON score to start a project.");
+    $("library-presets").replaceChildren(...presets.map((preset) => html`
+      <button class="library-preset" value="${preset.name}">
+        <strong>${preset.name}</strong>
+        <span>${preset.key} · ${preset.tempo} BPM · ${ctx.clock(preset.seconds)}</span>
+        ${preset.one_line}
+      </button>`));
+  } catch (err) {
+    if (!stale()) message(err.message, true);
+  }
+}
+
+export function editDetails(project, take, collections, update, duplicate, trash) {
+  const kind = take ? "Take" : "Project";
+  const choices = take ? null : html`
+    <fieldset class="mt-3">
+      <legend class="fs-6">Collections</legend>
+      <div class="library-choices">${collections.map((name) => html`
+        <label><input class="form-check-input" type="checkbox" value="${name}" checked="${project.collections.includes(name)}"> ${name}</label>`)}
+      </div>
+      <input class="form-control" id="library-new-collection" aria-label="New collection" placeholder="New collection" maxlength="120">
+    </fieldset>`;
+  open(`${kind} details`, html`
+    ${nameField(`${kind} name`, (take || project).title)}
+    ${choices}
+    <div class="library-actions">
+      <button class="btn btn-primary" value="update">Apply changes</button>
+      <button class="btn btn-outline-secondary" value="duplicate" formnovalidate title="Start a new project with this score">Duplicate score</button>
+      <button class="btn btn-outline-danger" value="trash" formnovalidate>Move to Trash</button>
+    </div>`, async (action) => {
+    if (action === "duplicate") return duplicate();
+    if (action === "trash") return trash();
+    const changes = { title: titleText() };
+    if (!take) {
+      const names = [...form.querySelectorAll("input:checked")].map((input) => input.value);
+      const added = $("library-new-collection").value.trim();
+      if (added && !names.includes(added)) names.push(added);
+      changes.collections = names;
+    }
+    await update(changes);
+  });
+}
+
+export async function saveToLibrary(ctx) {
+  const { state } = ctx;
+  const number = (state.session.takes?.at(-1)?.id || 0) + 1;
+  let request;
+  const stale = open("Save to Library", html`
+    ${nameField("Take name", `Take ${number}`)}
+    <p class="mt-3">Keep the editable score and one full listening WAV in <strong>${state.session.title}</strong>. Future edits leave this take unchanged.</p>
+    <p>The full mix includes every track. Section loops, mute, solo and narration only affect Studio playback.</p>
+    <button class="btn btn-primary" id="library-keep" disabled>Save to Library</button>`, async (action, stale, allowClose) => {
+    if (!request || state.session.id !== request.session || state.score.version !== request.version || state.typing) {
+      throw new Error("The score changed. Close this window and try again.");
+    }
+    request.title = titleText();
+    const save = () => api.saveTake(request);
+    let result;
+    try {
+      result = await save();
+    } catch (err) {
+      if (stale() || err.code !== "render_missing") throw err;
+      allowClose(true);
+      message("Rendering the full mix…");
+      await ctx.ensureRender(request.version, (job) => {
+        if (!stale()) message(`Rendering the full mix… ${window.webui.jobProgressText(job)}`);
+      }, stale);
+      if (stale()) return;
+      allowClose(false);
+      message("Saving take…");
+      result = await save();
+    }
+    if (stale()) return;
+    const { project, take } = result;
+    if (state.session.revision <= project.revision) {
+      state.session.revision = project.revision;
+      state.session.takes = [...project.takes].reverse();
+      const version = state.session.versions.find((v) => v.number === take.version);
+      if (version) Object.assign(version, { kept: true, draft: false });
+      showVersions();
+    }
+    ctx.status(`Saved “${take.title}” to Library`);
+  });
+  $("library-name").select();
+  try {
+    const version = await ctx.draftVersion();
+    if (stale()) return;
+    if (state.variation) throw new Error(`Choose ${state.variationKeepLabel} to save this variation or Back to save the draft.`);
+    if (ctx.playingVersion() !== version) throw new Error("Switch A/B back to B to save the draft.");
+    if (!ctx.outline()) throw new Error("Fix the score before saving a take.");
+    request = { session: state.session.id, revision: state.session.revision, version, key: state.score.render_key };
+    $("library-keep").disabled = false;
+  } catch (err) {
+    if (!stale()) message(err.message, true);
+  }
+}

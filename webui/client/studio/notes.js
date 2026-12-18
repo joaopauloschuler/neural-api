@@ -182,6 +182,12 @@ function openEditor(id, seconds) {
   text.setSelectionRange(text.value.length, text.value.length);
 }
 
+export function finishNote() {
+  if (!editor) return;
+  if (editor.saving || hasUnsavedWords()) throw new Error("Save or close the listening note first.");
+  closeEditor();
+}
+
 function closeEditor() {
   editor = null;
   // focus leaves the editor for the page, so Space plays / pauses again at once
@@ -522,7 +528,7 @@ async function poll() {
   polling = true;
   try {
     const doc = await api.poll(ctx.state.revision);
-    if (doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
+    if (!ctx.isShown() || ctx.state.typing || doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
     applyState(doc);
     const made = (doc.proposals || []).filter((p) => (doc.made || []).includes(p.id));
     const fresh = made.find((p) => p.status === "pending");
@@ -544,6 +550,7 @@ function applyState(doc) {
     return;
   }
   ctx.state.session = doc.session;
+  $("studio-project").textContent = doc.session.title;
   setNotes(doc);
   showVersions();
   showNotes();

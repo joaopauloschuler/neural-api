@@ -8,7 +8,7 @@
 // A new source while playing (a re-render, a mute, "under narration", A/B) is loaded in a second
 // element, seeked a little ahead of the moment playing, started when the playing one gets there
 // and cross-faded over FADE_SECONDS: the music goes on at the same moment with no gap. The
-// element playing always has the id "audio".
+// element playing always has the original element's id.
 
 const FADE_SECONDS = 0.06;
 const LEAD_SECONDS = 0.15;   // how far ahead the new source is seeked (its loading time)
@@ -19,7 +19,8 @@ export class Player {
     this.audio = audio;
     this.spare = document.createElement("audio");
     this.spare.preload = "auto";
-    this.spare.id = "audio-next";
+    this.id = audio.id;
+    this.spare.id = `${this.id}-next`;
     audio.after(this.spare);
     this.onTick = onTick;
     this.onState = onState;
@@ -162,8 +163,8 @@ export class Player {
     old.volume = 1;
     next.volume = 1;
     if (local !== null) next.currentTime = Math.max(0, local);
-    old.id = "audio-next";
-    next.id = "audio";
+    old.id = `${this.id}-next`;
+    next.id = this.id;
     this.audio = next;
     this.spare = old;
     this.url = swap.url;

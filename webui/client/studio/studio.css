@@ -75,9 +75,7 @@
   background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0;
 }
 .studio .spacer { flex: 1 1 auto; }
-.studio .picker { position: relative; }
-.studio #preset-button { min-width: 220px; justify-content: space-between; }
-.studio #preset-name { font-weight: 700; }
+.studio #studio-project { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .studio .menu {
   position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: min(560px, 92vw); max-height: 70vh; overflow: auto;
   margin: 0; padding: 4px; list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
@@ -737,7 +735,6 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
   .studio .panel { border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
   .studio .panel.yaml { overflow-x: auto; }
   .studio .topbar { flex-wrap: wrap; }
-  .studio #preset-button { min-width: 0; }
   .studio .check-body { grid-template-columns: minmax(0, 1fr); max-height: none; }
   .studio .v-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
