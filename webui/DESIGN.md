@@ -193,7 +193,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 | `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
 | `data-field="eta"` | "about 2 min left", empty when unknown |
 | `data-field="error"` | Failure sentence, visible while `failed` |
-| `data-field="cancelled-text"` | “Cancelled” for model and dataset downloads, “Stopped” for other tasks |
+| `data-field="cancelled-text"` | “Cancelled” for model and dataset downloads, “Replaced by a newer request” for superseded Studio renders, “Stopped” for other tasks |
 | `data-action="cancel"` | “Cancel download” for model and dataset downloads, “Stop” for other tasks, while `queued` or `running` |
 
 ## Home (`#screen-home`)
@@ -238,9 +238,9 @@ but its file <path> is missing or damaged. Install the program again to get
 the file back."), the image choice stays usable, and Enlarge is disabled with
 that sentence as its reason; there is no Download button. In the Models
 detail pane such an entry shows "Part of the program" in place of the
-download size and no Download or Delete button (see "Checkpoints"). Here
-`bundled` means the file is part of the program; every other catalogue entry
-is downloaded.
+download size and no Download or Delete button. The catalogue flag
+`bundled` means the file comes with the program. The Models pane also
+uses `data-state="bundled"` for trained classifiers and folder imports.
 
 ## Screen states shared by Chat, Speak, Music, Image
 
@@ -284,9 +284,10 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-Model choice: `#<screen>-checkpoint-choice` on Chat, Speak, Music, Image and
-Transcribe (Image Enlarge and Cut Out have no choice and no swap note), the models of
-the task on disk; `hidden` while none is. `data-state="one"`: a single model
+**Model choice.** Chat, Speak, Music, Image, Transcribe and Classify use
+`#<screen>-checkpoint-choice` to list the task’s models on disk. The page
+hides the choice when no model is on disk. Image Enlarge and Cut Out have no
+choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
 `#<screen>-checkpoint-select`. The order: the model in memory first, its
@@ -294,12 +295,12 @@ label ending " (in memory)"; then the last five used (newest first); then the
 other models on disk by name. With more than eight options they sit in two
 `<optgroup>`s, "Recently used" (the one in memory too) and "Downloaded". A
 link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
-beside it; the select never holds such an option. Chat keeps the choice in
-its header; Speak, Music and Image show it above Advanced (Speak: below Speed,
-labelled "Voice model"; Transcribe: below Language). Below 576 px the Chat header has no room for the
-link: the settings panel then shows `#chat-settings-checkpoint-choice`, a
-"Model" choice with the same options and the link (one implementation, two
-places; the link closes the panel).
+beside it. Classify uses "All trained models" (`#classifiers`) for this link.
+Chat keeps the choice in its header. Speak, Music and Image show it above
+Advanced. Speak labels it "Voice model" below Speed. Transcribe shows it
+below Language. Below 576 px the Chat settings panel also shows
+`#chat-settings-checkpoint-choice` with the same options and the
+"More models" link. The link closes the panel.
 
 Model in memory: `#<screen>-swap-note`, a muted line above the submit button,
 while another model is in memory and the screen is `ready`: "Tiny Chat is in
@@ -684,9 +685,8 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 
 ## Image Enlarge (`#screen-enlarge`)
 
-No settings: choose an image, press Enlarge. The screen title says "Image
-Enlarge"; the Home tile and the navigation link say "Enlarge" (twelve links fit
-the phone tab bar only with short words).
+Choose an image and press Enlarge. The screen title says "Image Enlarge".
+The Home tile and the navigation link say "Enlarge".
 
 | Element | Shows / sends |
 | --- | --- |
@@ -761,10 +761,8 @@ One screen like Image Enlarge, with a language and a model choice: choose a
 sound file, press Transcribe, read the text. The server part is
 `POST /api/uploads/audio` and `POST /api/transcribe`
 ([`docs/API.md`](docs/API.md#transcribe)). The screen title and the Home tile
-say "Transcribe" (tile text "Turn speech into text."); the navigation link
-says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
-"Save text" (twelve links fit the phone tab bar only with short words:
-"Transcribe" needs about 58 px, a phone tab has 33 to 41 px).
+say "Transcribe" (tile text "Turn speech into text."). The navigation link
+says "Text" with a microphone icon.
 
 | Element | Shows / sends |
 | --- | --- |
@@ -804,9 +802,7 @@ out, get the same picture with its background removed. The server part is
 `POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the model is a
 download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
 Home tile say "Cut Out" (tile text "Remove the background of an image or a
-video.");
-the navigation link says "Cut" with a scissors icon (twelve links fit the phone
-tab bar only with short words). The ids and
+video."). The navigation link says "Cut" with a scissors icon. The ids and
 the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 
 | Element | Shows / sends |
@@ -1234,8 +1230,9 @@ Models” opens `#checkpoints/classify/<model id>`. The result also offers
 “Train again” and “Back to classifiers”.
 
 “Train again” reuses the starting model for a continued run. For a fresh run
-it restores the previous network. If the editor holds a different custom
-stack, the page asks whether to replace it. “Keep” uses the editor’s stack.
+it restores the previous network. If the run used a custom network and the
+editor has “My own” selected with a different nonempty stack, the page asks
+whether to replace it. “Keep” uses the editor’s stack.
 If the page cannot restore a network, it explains why and stops.
 
 The page keeps the form settings in memory. After a reload, it restores
@@ -1282,9 +1279,9 @@ A damaged model has only the Delete action in this list.
 The empty list reads “Training saves the model with the best held-out
 accuracy here.”
 
-**Classify view** (`#screen-classify`, `classifiers-classify.js`): a picture
-screen (as Image Enlarge, prefix `classify`) inside the Classifiers screen;
-`data-screen-state` as on the task screens.
+The **Classify view** (`#screen-classify`, `classifiers-classify.js`) inside
+Train uses the shared picture screen with prefix `classify` and the task
+screens’ `data-screen-state`.
 
 | Element | Shows / sends |
 | --- | --- |

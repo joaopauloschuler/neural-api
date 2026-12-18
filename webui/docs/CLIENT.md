@@ -66,11 +66,11 @@ scripts loaded after it.
 | `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
 | `webui.GB` | 1024³, the unit `formatBytes` writes as GB |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as [`DESIGN.md`](../DESIGN.md) words it |
-| `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Job texts used by the Activity panel ("Starts after Image · cat (about 40 s left)" for a queued job), and the screen a row links to (`#checkpoints` for downloads and freeing memory) |
+| `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Activity uses these helpers for progress, timing, row type and links. Model downloads link to the model’s pane when known. Other model downloads and “Free memory” open Models. Dataset downloads open [Datasets](#datasets). Training runs open [Train](#classifiers). |
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)`, `webui.jobs.unfollow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out. `unfollow`: the screen let it go, Activity announces it again |
 | Synth jobs | A sound (`synth_sound`) links to `#synth-sound`. A score (`synth`) and a Studio render (`synth_render`) link to the Library at `#synth-music`. Activity lists Studio renders without announcing them. A render with `result.superseded` true reads "Replaced by a newer request". |
-| `webui.placeRows(list, rows)` | Orders the rows with the fewest moves and removes extra rows. Train, Models and Datasets reuse existing rows to keep focus and pending actions through updates. |
+| `webui.placeRows(list, rows)` | Places each row in order, skips rows already in position and removes extra rows. Train, Models and Datasets reuse existing rows to keep focus and pending actions through updates. |
 
 ## Model store (`client/js/checkpoints.js`)
 
@@ -83,11 +83,11 @@ catalogue entry, in catalogue order:
   // catalogue_version of GET /api/system changes:
   id, group, group_name, variant, name, task, maker, description, size_bytes,
   ram_bytes, ram_bytes_is_lower_bound, licence, licence_kind, recommended,
-  added_by_user, repo,
+  added_by_user, trained_by_user, bundled, model_folder, external, repo,
   // GET /api/checkpoint-states; an entry the reply leaves out is missing:
-  state, disk_state, bytes_on_disk, job_id, download_error,
+  state, disk_state, bytes_on_disk, job_id, download_error, unusable_message,
   // GET /api/checkpoints/<id>, only once fetchDetails(id) has read them:
-  family, folders, voices, default_voice, sizes, limits, defaults, detailKey }
+  family, folders, voices, default_voice, sizes, limits, defaults, classifier, detailKey }
 ```
 
 | Name | Does |
@@ -96,28 +96,30 @@ catalogue entry, in catalogue order:
 | `.fetchDetails(id)`, `.hasDetails(entry)` | `GET /api/checkpoints/<id>` unless its details are here, on their way (one request per id) or failed since the last `.fetch`; resolves the entry. A reply sent under another `catalogue_version` is dropped; one whose disk state differs from a states reply that came while it was on its way is older and dropped too (the next render asks again). The details stay until `disk_state` or `bytes_on_disk` of the entry changes (`detailKey`), or the catalogue changes. The download and delete replies bring them too |
 | `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)`, `.hasDownloads()` | The merged entries; the last `GET /api/checkpoint-states` (folder, `folder_bytes`, `free_bytes`, `loaded_checkpoint`); lookups through the indexes by id and by task (`byTask` returns the store's own array); `onDisk` = `disk_state` `on_disk` (loaded ones included); true while a download is queued or running |
 | `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory, `.unloadIfLoaded(id, buttonLabel)`; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models detail pane). A failed request's sentence goes to `.errorText(entry)` |
-| `.addModel(body, signal)`, `.renameAdded(id, name)`, `.removeAdded(id, isKeepingFiles)` | `POST /api/added-models`, `POST /api/added-models/<id>`, `DELETE /api/added-models/<id>` (`{"keep_files": true}` with `isKeepingFiles`; unloads first like `.remove`; announces "<name> was removed." and the freed size). Each then calls `.applyListChange(reply)`: it reads `GET /api/catalogue` of the reply's `catalogue_version` at once (not at the next `GET /api/system`; a fetch on its way finishes first, and once a list is here, a catalogue reply of another version than the wanted one is dropped), then the states, applies `reply.checkpoint` and, with a `job`, reads `webui.jobs`; it resolves the reply once the store lists the change. The server has done the change by then, so when that reading fails the reply still resolves (the error goes to the console) and the next `GET /api/system` reads the list again; the Models pane of a route whose id is not listed yet waits for that newer list Recents and the remembered choice keep a removed id in `localStorage`, but `.recent` and `.selected` look ids up in the list, so it is skipped |
+| `.addModel(body)`, `.renameAdded(id, name)`, `.removeAdded(id, isKeepingFiles)` | Call `POST /api/added-models`, `POST /api/added-models/<id>` and `DELETE /api/added-models/<id>`. Removal unloads a loaded model first, sends `{"keep_files": true}` when requested and announces the result and any freed space. |
+| `.applyListChange(reply)` | After an add, rename or removal, the store waits for any pending fetch, then requests the catalogue for `reply.catalogue_version` and the model states. It applies `reply.checkpoint` and refreshes `webui.jobs` when the reply includes a job. If the refresh fails, the store logs the error and returns the server’s reply. The next system poll retries the refresh. Models also calls `checkRoute()` for an unknown id. `.recent` and `.selected` skip removed ids even if `localStorage` still holds them. |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
 | `.refreshList()` | Requests current system information after any pending request. Waits for the matching catalogue, including a queued fetch. Models and Classify use this when a training run or import may have just added a model. |
 | `.selected(task)`, `.select(task, id)` | A pinned model takes priority. Otherwise the task uses the remembered model on disk, then the recommended one, then the first available model, or `null` if none exists. If the browser refuses to save `webui.checkpoint.<task>` in local storage, `unsavedSelections` keeps the choice for this page. |
-| `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing' \| 'unusable', entry}`; for `missing` the entry is `.offered(task)`; `unusable` when no model is on disk and the offered one is part of the program (`bundled`) |
-| `.unusableText(entry)` | The entry's `unusable_message` (a bundled entry whose file is missing or damaged), a fixed sentence when the reply has none |
+| `.availability(task)` | Returns `{state, entry}` with state `ready`, `downloading`, `missing` or `unusable`. If `.selected(task)` returns `null` and `.offered(task)` is a built-in model or a folder import, the state is `unusable`. For `missing` the entry is `.offered(task)`. |
+| `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
 | `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
 | `.recent(task)`, `.noteUsed(task, id)` | The ids of the last five models used for the task that are still listed and on disk, newest first (`localStorage` key `webui.checkpoint.recent.<task>`); Chat notes its model when a reply starts, Speak, Music and Image when the server accepted the request |
 | `.downloadJobHash(job)` | `#checkpoints/<task>/<id>` of a download job's entry (from `result.checkpoint_id`, or the `job_id` an earlier state reply named), else null; the Activity row links there |
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
-It renders the Home tiles, the model choice `#<screen>-checkpoint-choice` of
-Chat, Speak, Music, Image and Transcribe (Image Enlarge and Cut Out have none) ([`DESIGN.md`](../DESIGN.md) "Model choice": hidden without a model on disk,
-plain text with one, a select with more, ordered in memory / recently used /
-by name, a "More models" link; Chat's sits in its header and, below 576 px,
-also in the settings panel), the
-line `#<screen>-swap-note` above the submit button ("<name in memory> is in
+The store renders the Home tiles and the model choice
+`#<screen>-checkpoint-choice` for Chat, Speak, Music, Image, Transcribe and
+Classify. See [`DESIGN.md`](../DESIGN.md) for the order and layout.
+Classify links to “All trained models” on Train. The other choices link to
+“More models” on Models. The store also renders
+`#<screen>-swap-note` above the submit button ("<name in memory> is in
 memory now. Generate first replaces it with <name>, so the first result takes
 longer.", shown in the `ready` state when another model is in memory,
-recomputed on every store change and `GET /api/system`), and one panel per task
-screen in `#<screen>-checkpoint-panel` (licence line before the Download
+recomputed on every store change and `GET /api/system`). Classify has no
+download panel. Tasks with downloadable models use
+`#<screen>-checkpoint-panel` (licence line before the Download
 button; "Continue download (X of Y already here)" for a `partial` entry,
 "Continue download (Y)" while less than half a megabyte is on disk; a
 sentence under the progress that the download goes on while the program
@@ -615,8 +617,8 @@ row shows the sound's name, the pitch and the length; the saved file is
 
 Loaded after `taskscreen.js` and before `image.js`. Image Enlarge and Cut Out
 have one shape: one picture in, one picture out, no form values. The Classify
-view of the Classifiers screen is one more configuration: one picture in, a
-list of classes out (the optional keys below).
+view in Train takes one picture and returns a list of classes (see the optional
+keys below).
 `webui.createPictureScreen(config)` builds such a screen from the shared
 picture choice (below), the task screen (above) and the compare view, with
 the ids of [`DESIGN.md`](../DESIGN.md) "Image Enlarge" under the screen's
@@ -884,7 +886,7 @@ and the Training runs list. It uses `webui.watchJob` directly.
 | Step 3 form | `GET /api/classifier-training` once (again after `webui:server-restart`) and `GET /api/datasets/<id>`. Boxes as the Advanced boxes of the task screens: `data-min` / `data-max` from `limits.<key>_min` / `_max`, the default as placeholder (`webui.formatSettingValue`, which writes a non-zero value below 0.001 in plain decimals to about 3 significant digits, "0.00001", "0.00000015", never "0"), `webui.readNumberBox` and `webui.numberBoxReason` for the reason; the learning rate's placeholder is the chosen optimizer's `learning_rate`; momentum is disabled unless `uses_momentum`. The name rule is `webui.checkpointParts.addedNameProblem` (the server's `CheckAddedModelName`), the name sent through `trimAddedName`. The form's values belong to one dataset (`formDatasetId`): another dataset starts from the defaults and its name. Start keeps the form's texts by job id (`sentForms`, this page only); "Train again" writes them back, or after a reload derives them from the job's `result.settings` and `result.name` (a value equal to its default stays empty; momentum 0 stays 0). A refused box (`refused`) gets `is-invalid` again after each `validate()` until it is edited |
 | Step 3 job | Start posts, keeps the answer's job and, while the form still shows, `location.replace`s the address with the job id, so the route shows the job at once and a reload re-attaches. `attach(datasetId, jobId, ...)`: `webui.watchJob`; the first answer must be `kind` `training` with `result.dataset.id` equal to the route's, else the watch stops and the view shows the `unusable` sentence; only then `webui.jobs.follow`. The progress from `job.detail`, `step`, `step_count`, `fraction` and `webui.jobElapsedText` / `jobEtaText`; the epochs from `result.epochs`; Stop through `webui.jobs.cancel`, then `pollNow` (`tracked.isStopping` keeps Stop disabled until the job ends; `tracked.stopError` keeps a failure's sentence). A 404 (pruned or restarted) shows the `unusable` sentence. Leaving the view keeps the watch (as `taskscreen.js` does), so the end is announced on any screen; opening another address calls `release()`: the watch stops and `webui.jobs.unfollow(id)` (new) gives the job back to Activity. The end is announced only when the page saw the job waiting or running |
 | Chart | `renderChart`: an `svg` of `document.createElementNS` elements (no library, nothing inline that the CSP refuses: colours are CSS classes and `data-series`), as wide as its box. `renderEpochs` keeps `drawn` {job, rows, best epoch, width}: a poll appends the new rows (`webui.classifiers.appendTableRow`, shared with the dataset tables' `fillRows`), all rows again when the best mark changes; the chart is drawn again only when the epoch count or the width changed (`resize`) |
-| Training runs | `webui.jobs.subscribe` supplies active training jobs in queue order followed by ended jobs sorted by `finished_ms`, newest first. `updateTrainingLinks` links to datasets and saved models while their ids exist in the respective lists. **Open** always links to the run. **Stop** and **Remove from the queue** use `webui.jobs.cancel`. Errors appear in `#classifiers-trainings-error`. |
+| Training runs | `webui.jobs.subscribe` triggers `renderTrainings()`. `trainingJobs()` lists active training jobs in queue order followed by ended jobs sorted by `finished_ms`, newest first. `updateTrainingLinks` links to datasets and saved models while their ids exist in the respective lists. **Open** always links to the run. **Stop** and **Remove from the queue** use `webui.jobs.cancel`. Errors appear in `#classifiers-trainings-error`. |
 | Closing the image import dialog | Closing during upload stops the transfer and requests deletion of the unfinished dataset. During the finish step the server completes the save and the page refreshes Datasets. Before that step, `pagehide` sends the `DELETE` with `keepalive`. The server removes unfinished datasets after an hour of inactivity. |
 
 `client/js/classifiers-network.js` (loaded after `classifiers-hub.js`, before
@@ -947,7 +949,8 @@ training links with `.hash(modelId)`.
 
 | Part | Does |
 | --- | --- |
-| Classify view | `webui.createPictureScreen` with prefix `classify`, task and kind `classify`, `/api/classify`, `sendSideMax` 64. The route names the model: `open` calls `store.pin('classify', id, chooseModel)`, so in this page `store.selected('classify')` is that model whatever another tab remembers (the task screen sends it, the panel and the choice show it; the choice calls `chooseModel`, which changes the address, in place of `select`), and `store.select` once, so the address alone goes to it next time; `close` unpins; `#classifiers/classify` alone goes on with `location.replace` to the remembered choice (`store.selected`); an unknown id or an `unusable` model shows `#classify-unavailable`. `#screen-classify` is `hidden` whenever the view is not shown, so a paste on another view is not taken. The model choice (`attachChoice`) changes the address. `renderAnswer` writes `info.categories` (highest first) as rows `tpl-classify-class` with a bar each (`webui.setProgress`), "N classes in all." the close sentence (the first leads by less than 15 points) and the model that answered (`output.checkpoint`, its present name when it is still listed). Only a job of the address's model is followed (`isOwnJob`); drop and paste only while `#classify-main` shows. The facts line comes from `GET /api/checkpoints/<id>` (`classifier`, through `store.fetchDetails`) |
+| Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and `sendSideMax` 64. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
+| Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Rename and Delete. For a damaged model the only action is Delete. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original dataset by `is_trained_on`. A change in `readyDatasetsKey()` prompts a new check. |
 | Rename and Delete | The list and pane use `webui.checkpointParts.wireAddedRename`, `confirmRemoveAdded` and `removeBlockedReason`. Loading the model or queuing or running a classification with it blocks deletion. `store.removeAdded` unloads a loaded model first. |
