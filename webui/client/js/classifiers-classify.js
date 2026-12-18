@@ -339,9 +339,10 @@
       return;
     }
     showModelsError('');
+    row.setAttribute('data-deleting', '');
     webui.setDisabledReason(button, 'deleting', true);
     webui.checkpointParts.confirmRemoveAdded(entry).then(function (isAccepted) {
-      if (!isAccepted) {
+      if (!isAccepted || !row.isConnected) {
         return null;
       }
       webui.setDisabledReason(button, 'deleting', 'Deleting this model…');
@@ -353,6 +354,7 @@
     }).catch(function (error) {
       showModelsError(parts().failureText(error));
     }).then(function () {
+      row.removeAttribute('data-deleting');
       webui.setDisabledReason(button, 'deleting', null);
     });
   }
@@ -508,15 +510,14 @@
   // Newest first (the catalogue lists them in the order they were trained).
   function renderModels() {
     var entries = store.reply ? trainedModels().slice().reverse() : [];
-    var shown = parts().dashboardItems('classifiers-all-models', entries, 'models', renderModels);
     var list = byId('classifiers-model-list');
     var keptRows = {};
-    webui.placeRows(list, shown.map(function (entry) {
+    parts().placeDashboardRows('classifiers-all-models', entries, 'models', renderModels, function (entry) {
       var row = modelRows[entry.id] || createModelRow(entry.id);
       updateModelRow(row, entry);
       keptRows[entry.id] = row;
       return row;
-    }));
+    });
     modelRows = keptRows;
     Object.keys(rowRenames).forEach(function (id) {
       if (!modelRows[id]) {

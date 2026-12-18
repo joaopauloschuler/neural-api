@@ -1641,7 +1641,7 @@
         <div id="classifiers-lists">
           <section id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
             <div class="classifiers-block-head">
-              <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Training jobs <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
+              <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Training runs <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
               <button type="button" class="text-button" id="classifiers-all-trainings" aria-expanded="false" aria-controls="classifiers-training-list" hidden></button>
             </div>
             <div class="alert alert-danger" id="classifiers-trainings-error" role="alert" hidden></div>
@@ -1650,9 +1650,9 @@
                 <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">Status</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
                 <tbody id="classifiers-training-list"></tbody>
               </table>
-              <p class="recent-note">WebUI runs one training job at a time. This list shows recent jobs since the server started.</p>
+              <p class="recent-note">WebUI trains one classifier at a time. This list shows recent runs since the server started.</p>
             </div>
-            <p class="recent-note" id="classifiers-trainings-empty" role="status">Reading training jobs…</p>
+            <p class="recent-note" id="classifiers-trainings-empty" role="status">Reading training runs…</p>
           </section>
           <section id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
             <div class="classifiers-block-head">

@@ -1134,21 +1134,18 @@
     jobs.forEach(function (job) {
       counts[webui.isActiveJob(job) ? job.state : 'ended'] += 1;
     });
-    var shown = parts().dashboardItems('classifiers-all-trainings', jobs, 'jobs', renderTrainings,
-      counts.running + counts.queued);
-    var body = byId('classifiers-training-list');
     var keptRows = {};
-    webui.placeRows(body, shown.map(function (job) {
+    parts().placeDashboardRows('classifiers-all-trainings', jobs, 'runs', renderTrainings, function (job) {
       var row = trainingRows[job.id] || createTrainingRow(job);
       updateTrainingRow(row, job);
       keptRows[job.id] = row;
       return row;
-    }));
+    }, counts.running + counts.queued);
     trainingRows = keptRows;
     byId('classifiers-training-table-box').hidden = !jobs.length;
     var empty = byId('classifiers-trainings-empty');
     empty.hidden = jobs.length > 0;
-    webui.setTextIfChanged(empty, store.hasLoaded ? 'No recent training jobs.' : 'Reading training jobs…');
+    webui.setTextIfChanged(empty, store.hasLoaded ? 'No recent training runs.' : 'Reading training runs…');
     webui.setTextIfChanged(byId('classifiers-trainings-count'), [counts.running ? counts.running + ' running' : '',
       counts.queued ? counts.queued + ' queued' : '', counts.ended ? counts.ended + ' ended' : ''].filter(Boolean)
       .join(' · '));

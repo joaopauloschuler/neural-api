@@ -800,11 +800,13 @@ window.webui.createImageDatasetForm = function (dialog) {
   }
 
   function deleteDataset(dataset, button) {
+    var row = button.closest('li');
+    row.setAttribute('data-deleting', '');
     confirmDeleteDataset(dataset).then(function (isAccepted) {
       if (!isAccepted || !button.isConnected || button.disabled || screen.hidden || byId('classifiers-lists').hidden) {
         return null;
       }
-      var focusNext = focusAfterRowDelete(button.closest('li'), 'data-dataset-id', byId('classifiers-datasets-heading'));
+      var focusNext = focusAfterRowDelete(row, 'data-dataset-id', byId('classifiers-datasets-heading'));
       webui.setDisabledReason(button, 'deleting', 'Removing this dataset…');
       return webui.api.del(datasetPath(dataset.id)).then(function () {
         webui.announce('Dataset ' + quoted(dataset.name) + (dataset.external ? ' removed.' : ' deleted.'));
@@ -813,6 +815,8 @@ window.webui.createImageDatasetForm = function (dialog) {
         webui.setDisabledReason(button, 'deleting', null);
         showListError(failureText(error));
       });
+    }).finally(function () {
+      row.removeAttribute('data-deleting');
     });
   }
 
@@ -840,18 +844,41 @@ window.webui.createImageDatasetForm = function (dialog) {
     }
   }
 
-  // Keep the whole queue above the most recent entries. Only visible models need detail requests.
-  function dashboardItems(buttonId, items, noun, render, activeCount) {
+  // Keep the queue and recent entries, plus any row the user is still working with.
+  function placeDashboardRows(buttonId, items, noun, render, rowForItem, activeCount) {
     var button = byId(buttonId);
+    var list = byId(button.getAttribute('aria-controls'));
+    var focused = document.activeElement;
+    var focusedRow = list.contains(focused) && focused.closest('tr, li');
     var limit = (activeCount || 0) + RECENT_ITEMS;
     var expanded = button.getAttribute('aria-expanded') === 'true';
-    button.hidden = items.length <= limit;
+    var shown = items;
+    if (!expanded && items.length > limit) {
+      var keptIds = new Set();
+      Array.from(list.children).forEach(function (row) {
+        if (row === focusedRow || row.dataset.state === 'renaming' || row.hasAttribute('data-deleting')) {
+          keptIds.add(row.dataset.datasetId || row.dataset.checkpointId || row.dataset.jobId);
+        }
+      });
+      shown = keptIds.size ? items.filter(function (item, position) {
+        return position < limit || keptIds.has(String(item.id));
+      }) : items.slice(0, limit);
+    }
+    button.hidden = expanded ? items.length <= limit : shown.length === items.length;
     webui.setTextIfChanged(button, expanded ? 'Show recent ' + noun : 'Show all ' + items.length + ' ' + noun);
     button.onclick = function () {
       button.setAttribute('aria-expanded', String(!expanded));
       render();
     };
-    return expanded ? items : items.slice(0, limit);
+    webui.placeRows(list, shown.map(rowForItem));
+    // WebKit can lose focus when a queued run moves to the front.
+    if (focusedRow && focusedRow.isConnected) {
+      if (focused.dataset.action === 'cancel' && !focused.getClientRects().length) {
+        focusedRow.querySelector('[data-action="open"]').focus({ preventScroll: true });
+      } else if (document.activeElement === document.body) {
+        focused.focus({ preventScroll: true });
+      }
+    }
   }
 
   // Keep the same controls when jobs change during a confirmation or a request.
@@ -912,10 +939,9 @@ window.webui.createImageDatasetForm = function (dialog) {
     renderDatasetChoices(datasets, loading);
     var body = byId('classifiers-dataset-list');
     var previous = datasetRows(body);
-    var recent = dashboardItems('classifiers-all-datasets', datasets, 'datasets', renderList);
-    webui.placeRows(body, recent.map(function (dataset) {
+    placeDashboardRows('classifiers-all-datasets', datasets, 'datasets', renderList, function (dataset) {
       return renderDatasetRow(dataset, previous.get(dataset.id));
-    }));
+    });
     body.hidden = !datasets.length;
     var stateCounts = { ready: 0, receiving: 0, broken: 0 };
     datasets.forEach(function (dataset) {
@@ -1276,7 +1302,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     appendTableRow: appendTableRow,
     focusAfterRowDelete: focusAfterRowDelete,
     showListAlert: showListAlert,
-    dashboardItems: dashboardItems,
+    placeDashboardRows: placeDashboardRows,
     hasDataset: function (id) {
       return listReply && listReply.datasets.some(function (dataset) { return dataset.id === id; });
     },
