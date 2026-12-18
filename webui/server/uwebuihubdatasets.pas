@@ -120,7 +120,8 @@ function InspectHubDataset(const Text, ConfigText, TestEndpoint: string;
 implementation
 
 uses
-  Math, jsonparser, fphttpclient, neuralhfhub, neuralchathttp, neuralvolume,
+  Math, SyncObjs, jsonparser, fphttpclient, neuralhfhub, neuralchathttp,
+  neuralvolume, neuralthread,
   uwebuicheckpoints, uwebuioutputs, uwebuiuploads, uwebuiclassifiers;
 
 const
@@ -130,6 +131,7 @@ const
   csMaxViewerJSONBytes = 1024 * 1024;
   csMaxHubInfoBytes = 4 * 1024 * 1024;
   csMaxPictureBytes = 4 * 1024 * 1024;
+  csHubPictureWorkers = 4;
   // A look-up makes 7 requests (8 for a renamed dataset).
   csMaxLookUpRequests = 16;
   csMaxLookUpBytes = int64(16) * 1024 * 1024;
@@ -163,12 +165,18 @@ type
   // IsAllowedHubDatasetURL, anonymous, no redirect followed, all counted.
   TWebUIHubDatasetClient = class(TObject)
   private
-    FReader: TWebUIHubReader;
+    FReaders: array[0..csHubPictureWorkers - 1] of TWebUIHubReader;
+    FLock: TCriticalSection;
     FTestEndpoint, FShown: string;
     FJob: TWebUIJob;              // nil: no retry (an HTTP thread waits)
     FRequestCount, FMaxRequests, FRetryCount: integer;
-    FByteCount, FMaxBytes: int64;
-    FWaitedMs: QWord;
+    FByteCount, FReservedBytes, FMaxBytes: int64;
+    FWaitedMs, FResumeTick: QWord;
+    function ReserveRequest(MaxBytes: int64): int64;
+    procedure FinishRequest(ReservedBytes, ReceivedBytes: int64;
+      var WaitSeconds: integer);
+    procedure RefuseByteLimit();
+    function GetWaitedMs(): QWord;
     // Raises EWebUIDatasetRefused for a failed viewer answer of What.
     procedure RefuseViewerAnswer(Status: integer; const Body, What: string);
   public
@@ -180,16 +188,26 @@ type
     destructor Destroy; override;
     // The status of a GET of URL (at most MaxBytes); raises when URL is not
     // allowed or a bound is passed; retries for a job.
-    function Get(const URL: string; MaxBytes: int64; out Body: string): integer;
+    function Get(const URL: string; MaxBytes: int64; out Body: string;
+      ReaderPos: integer = 0): integer;
     // The JSON object of GET <viewer>/<Route>, its revision checked when
     // IsPinned; raises EWebUIDatasetRefused with a sentence about What.
     function ViewerJSON(const Route, What: string;
       IsPinned: boolean = true): TJSONObject;
-    property Reader: TWebUIHubReader read FReader;
     property RequestCount: integer read FRequestCount;
     // Retries after a busy or missing answer, and the time spent waiting.
     property RetryCount: integer read FRetryCount;
-    property WaitedMs: QWord read FWaitedMs;
+    property WaitedMs: QWord read GetWaitedMs;
+  end;
+
+  TWebUIHubRowAction = (hraIgnore, hraSkip, hraFetch);
+  TWebUIHubPictureSlot = record
+    Action: TWebUIHubRowAction;
+    Category, Status: integer;
+    URL, Link: string;
+    IsReadable, IsFetched: boolean;
+    Stream: TMemoryStream;
+    Picture: TNNetVolume;
   end;
 
   TWebUIHubDatasetDownloadJob = class(TWebUIJob)
@@ -204,7 +222,12 @@ type
     FRowsPageCount, FFilterPageCount, FPictureFetchCount: integer;
     FRowsPageMs, FFilterPageMs, FPictureMs: QWord;
     FClient: TWebUIHubDatasetClient;
-    FPicture: TNNetVolume;
+    FWorkers: TNeuralThreadList;
+    FBatch: array[0..csHubPictureWorkers - 1] of TWebUIHubPictureSlot;
+    FBatchCount: integer;
+    procedure FetchPicture(Index, WorkerCount: integer);
+    procedure FetchBatch();
+    procedure FetchPictures();
     // The pictures of Part: /rows pages first, then /filter for classes short.
     procedure FetchPart(Part: TWebUIDatasetPart);
   protected
@@ -295,12 +318,19 @@ end;
 
 constructor TWebUIHubDatasetClient.Create(const ATestEndpoint, AShown: string;
   AJob: TWebUIJob; AMaxRequests: integer; AMaxBytes: int64);
+var
+  ReaderPos, MaxReaderPos: integer;
 begin
   inherited Create;
-  FReader := TWebUIHubReader.Create;
-  FReader.IsRedirectRefused := true;
-  // One TLS connection for all requests (each host its own).
-  FReader.IsConnectionKept := true;
+  FLock := TCriticalSection.Create;
+  MaxReaderPos := 0;
+  if AJob <> nil then MaxReaderPos := High(FReaders);
+  for ReaderPos := 0 to MaxReaderPos do
+  begin
+    FReaders[ReaderPos] := TWebUIHubReader.Create;
+    FReaders[ReaderPos].IsRedirectRefused := true;
+    FReaders[ReaderPos].IsConnectionKept := true;
+  end;
   FTestEndpoint := ATestEndpoint;
   FShown := AShown;
   FJob := AJob;
@@ -309,17 +339,99 @@ begin
 end;
 
 destructor TWebUIHubDatasetClient.Destroy;
+var
+  Reader: TWebUIHubReader;
 begin
-  FReader.Free;
+  for Reader in FReaders do Reader.Free;
+  FLock.Free;
   inherited Destroy;
 end;
 
+procedure TWebUIHubDatasetClient.RefuseByteLimit();
+begin
+  Refuse(502, 'hub_error', Format('Hugging Face sent more than %s MB for' +
+    ' %s, the most this program reads for it, so it stopped. Choose fewer' +
+    ' pictures per class.', [GroupedNumber(FMaxBytes div (1024 * 1024)),
+    FShown]));
+end;
+
+function TWebUIHubDatasetClient.ReserveRequest(MaxBytes: int64): int64;
+var
+  NowTick: QWord;
+  PauseMs: integer;
+begin
+  repeat
+    if FJob <> nil then FJob.CheckCancelled();
+    FLock.Enter;
+    try
+      NowTick := GetTickCount64();
+      if FRequestCount >= FMaxRequests then
+        Refuse(502, 'hub_error', Format('Reading %s took more than %s requests,' +
+          ' the most this program makes for it, so it stopped. Try again later,' +
+          ' or choose fewer pictures per class.', [FShown,
+          GroupedNumber(FMaxRequests)]));
+      if NowTick < FResumeTick then PauseMs := Min(QWord(100), FResumeTick - NowTick)
+      // Near the byte limit, let earlier requests return unused bytes first.
+      else if (FReservedBytes > 0) and
+        (FByteCount + FReservedBytes + MaxBytes > FMaxBytes) then PauseMs := 10
+      else
+      begin
+        Result := Min(MaxBytes, FMaxBytes - FByteCount);
+        if Result <= 0 then RefuseByteLimit();
+        Inc(FRequestCount);
+        Inc(FReservedBytes, Result);
+        exit;
+      end;
+    finally
+      FLock.Leave;
+    end;
+    Sleep(PauseMs);
+  until false;
+end;
+
+procedure TWebUIHubDatasetClient.FinishRequest(ReservedBytes, ReceivedBytes: int64;
+  var WaitSeconds: integer);
+var
+  NowTick, ResumeTick: QWord;
+begin
+  FLock.Enter;
+  try
+    Dec(FReservedBytes, ReservedBytes);
+    Inc(FByteCount, ReceivedBytes);
+    if FByteCount > FMaxBytes then RefuseByteLimit();
+    if WaitSeconds < 0 then exit;
+    // All readers respect the longest pause. Count overlapping waits once.
+    NowTick := GetTickCount64();
+    ResumeTick := NowTick + QWord(WaitSeconds) * 1000;
+    if ResumeTick > FResumeTick then
+    begin
+      Inc(FWaitedMs, ResumeTick - Max(NowTick, FResumeTick));
+      FResumeTick := ResumeTick;
+    end
+    else WaitSeconds := (FResumeTick - NowTick + 999) div 1000;
+    Inc(FRetryCount);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIHubDatasetClient.GetWaitedMs(): QWord;
+var
+  NowTick: QWord;
+begin
+  // Only the coordinator reads the counters, after all workers have returned.
+  Result := FWaitedMs;
+  NowTick := GetTickCount64();
+  if NowTick < FResumeTick then Dec(Result, FResumeTick - NowTick);
+end;
+
 function TWebUIHubDatasetClient.Get(const URL: string; MaxBytes: int64;
-  out Body: string): integer;
+  out Body: string; ReaderPos: integer): integer;
 var
   SentURL, Endpoint, Code, ErrorText: string;
   Attempt, WaitSeconds: integer;
-  WaitStart: QWord;
+  Reader: TWebUIHubReader;
+  ReservedBytes, ReceivedBytes: int64;
 begin
   Body := '';
   if not IsAllowedHubDatasetURL(URL) then
@@ -329,48 +441,38 @@ begin
       csWebUIHubViewerEndpoint]));
   SentURL := URL;
   if FTestEndpoint <> '' then SentURL := TestHubURL(FTestEndpoint, URL);
+  Reader := FReaders[ReaderPos];
   Attempt := 0;
   repeat
-    if FJob <> nil then FJob.CheckCancelled();
-    if FRequestCount >= FMaxRequests then
-      Refuse(502, 'hub_error', Format('Reading %s took more than %s requests,' +
-        ' the most this program makes for it, so it stopped. Try again later,' +
-        ' or choose fewer pictures per class.', [FShown,
-        GroupedNumber(FMaxRequests)]));
-    Inc(FRequestCount);
-    Result := FReader.Read('', SentURL, MaxBytes, Body);
-    if (Result = HubStatusConnection) and (FReader.Failure = hfNoTLS) then
-    begin
-      Endpoint := HubDefaultEndpoint;
-      if Pos(csWebUIHubViewerEndpoint, URL) = 1 then Endpoint := csWebUIHubViewerEndpoint;
-      ErrorText := HubAnswerRefusalText(FReader, Result, Endpoint, 'dataset', FShown, Code);
-      Refuse(502, Code, ErrorText);
+    ReservedBytes := ReserveRequest(MaxBytes);
+    ReceivedBytes := 0;
+    WaitSeconds := -1;
+    try
+      Result := Reader.Read('', SentURL, ReservedBytes, Body);
+      ReceivedBytes := Length(Body);
+      if Result = csWebUIHubReplyTooLarge then
+      begin
+        ReceivedBytes := ReservedBytes;
+        if ReservedBytes < MaxBytes then RefuseByteLimit();
+      end;
+      if (Result = HubStatusConnection) and (Reader.Failure = hfNoTLS) then
+      begin
+        Endpoint := HubDefaultEndpoint;
+        if Pos(csWebUIHubViewerEndpoint, URL) = 1 then Endpoint := csWebUIHubViewerEndpoint;
+        ErrorText := HubAnswerRefusalText(Reader, Result, Endpoint, 'dataset', FShown, Code);
+        Refuse(502, Code, ErrorText);
+      end;
+      if (FJob = nil) or (Attempt >= csMaxRetries) or not ((Result =
+        HubStatusConnection) or (Result = 429) or (Result = 500) or
+        ((Result >= 502) and (Result <= 504))) then exit;
+      WaitSeconds := StrToIntDef(Reader.ResponseHeader('Retry-After'), -1);
+      if WaitSeconds < 0 then WaitSeconds := 2 shl Attempt;
+      WaitSeconds := Min(WaitSeconds, csMaxRetryWaitSeconds);
+    finally
+      FinishRequest(ReservedBytes, ReceivedBytes, WaitSeconds);
     end;
-    Inc(FByteCount, Length(Body));
-    if FByteCount > FMaxBytes then
-      Refuse(502, 'hub_error', Format('Hugging Face sent more than %s MB for' +
-        ' %s, the most this program reads for it, so it stopped. Choose fewer' +
-        ' pictures per class.', [GroupedNumber(FMaxBytes div (1024 * 1024)),
-        FShown]));
-    if (FJob = nil) or (Attempt >= csMaxRetries) or not ((Result =
-      HubStatusConnection) or (Result = 429) or (Result = 500) or
-      ((Result >= 502) and (Result <= 504))) then exit;
-    WaitSeconds := StrToIntDef(FReader.ResponseHeader('Retry-After'), -1);
-    if WaitSeconds < 0 then WaitSeconds := 2 shl Attempt;
-    WaitSeconds := Min(WaitSeconds, csMaxRetryWaitSeconds);
     FJob.ReportDetail(Format('Hugging Face is busy; trying again in %d s',
       [WaitSeconds]));
-    Inc(FRetryCount);
-    WaitStart := GetTickCount64();
-    try
-      while GetTickCount64() - WaitStart < QWord(WaitSeconds) * 1000 do
-      begin
-        FJob.CheckCancelled();
-        Sleep(100);
-      end;
-    finally
-      Inc(FWaitedMs, GetTickCount64() - WaitStart);
-    end;
     Inc(Attempt);
   until false;
 end;
@@ -382,7 +484,7 @@ var
   ErrorCode, ErrorText, Location, NewName, Code, HubBody: string;
   HubStatus: integer;
 begin
-  ErrorCode := QuotedHubText(FReader.ResponseHeader('X-Error-Code'));
+  ErrorCode := QuotedHubText(FReaders[0].ResponseHeader('X-Error-Code'));
   ErrorText := '';
   ErrorObject := ParsedObject(Body);
   try
@@ -400,7 +502,7 @@ begin
     NewName := '';
     HubStatus := Get(csHubApiDatasetsPrefix + FShown, csMaxHubInfoBytes,
       HubBody);
-    Location := FReader.ResponseHeader('Location');
+    Location := FReaders[0].ResponseHeader('Location');
     if (HubStatus >= 300) and (HubStatus <= 399) and
       (Pos('/api/datasets/', Location) > 0) then
     begin
@@ -434,7 +536,7 @@ begin
     Refuse(422, 'viewer_unavailable', Format('Hugging Face cannot show %s as' +
       ' rows (%s), so this program cannot read it.', [FShown, ErrorCode]));
   end;
-  ErrorText := HubAnswerRefusalText(FReader, Status, csWebUIHubViewerEndpoint,
+  ErrorText := HubAnswerRefusalText(FReaders[0], Status, csWebUIHubViewerEndpoint,
     What, FShown, Code);
   Refuse(502, Code, ErrorText);
 end;
@@ -448,7 +550,7 @@ begin
   Status := Get(csWebUIHubViewerEndpoint + '/' + Route, csMaxViewerJSONBytes,
     Body);
   if Status <> 200 then RefuseViewerAnswer(Status, Body, What);
-  AnswerRevision := FReader.ResponseHeader('x-revision');
+  AnswerRevision := FReaders[0].ResponseHeader('x-revision');
   if not IsPinned then AnswerRevision := Revision
   else if (AnswerRevision = '') or not IsHubNamePart(AnswerRevision) then
     Refuse(502, 'hub_error', Format('Hugging Face did not say which revision of' +
@@ -1090,16 +1192,89 @@ begin
   SetResultValue('error_code', TJSONNull.Create);
 end;
 
+procedure TWebUIHubDatasetDownloadJob.FetchPicture(Index, WorkerCount: integer);
+var
+  Slot: ^TWebUIHubPictureSlot;
+  Bytes, PictureFormat: string;
+begin
+  if Index >= FBatchCount then exit;
+  Slot := @FBatch[Index];
+  if Slot^.Action <> hraFetch then exit;
+  Slot^.Status := FClient.Get(Slot^.URL, csMaxPictureBytes, Bytes, Index);
+  Slot^.IsFetched := true;
+  if Slot^.Status <> 200 then exit;
+  CheckCancelled();
+  Slot^.Stream.Clear;
+  if Bytes <> '' then Slot^.Stream.WriteBuffer(Bytes[1], Length(Bytes));
+  Slot^.Stream.Position := 0;
+  Slot^.IsReadable := false;
+  try
+    ReadDatasetPicture(Slot^.Stream, csWebUIClassifierInputSide, Slot^.Picture,
+      PictureFormat);
+  except
+    on E: EWebUIUploadRefused do exit;
+  end;
+  FitDatasetPicture(Slot^.Picture, csWebUIClassifierInputSide);
+  Slot^.IsReadable := true;
+end;
+
+procedure TWebUIHubDatasetDownloadJob.FetchBatch();
+var
+  StartTick: QWord;
+  SlotPos, MaxSlotPos, NextPicture: integer;
+begin
+  NextPicture := Min(FSavedCount + 1, FPlannedCount);
+  ReportProgress(FSavedCount / Max(1, FPlannedCount), NextPicture,
+    FPlannedCount, Format('Saving picture %s of %s',
+    [GroupedNumber(NextPicture), GroupedNumber(FPlannedCount)]));
+  StartTick := GetTickCount64();
+  try
+    // StartProc joins every worker before returning or raising. Reader zero
+    // serves the coordinator's pages only between batches.
+    FWorkers.StartProc(@FetchPicture);
+  finally
+    Inc(FPictureMs, GetTickCount64() - StartTick);
+    MaxSlotPos := FBatchCount - 1;
+    for SlotPos := 0 to MaxSlotPos do
+      if FBatch[SlotPos].IsFetched then Inc(FPictureFetchCount);
+  end;
+end;
+
+procedure TWebUIHubDatasetDownloadJob.FetchPictures();
+var
+  SlotPos, MaxSlotPos: integer;
+  Part: TWebUIDatasetPart;
+begin
+  MaxSlotPos := High(FBatch);
+  try
+    FWorkers := TNeuralThreadList.Create(csHubPictureWorkers);
+    for SlotPos := 0 to MaxSlotPos do
+    begin
+      FBatch[SlotPos].Stream := TMemoryStream.Create;
+      FBatch[SlotPos].Picture := TNNetVolume.Create;
+    end;
+    for Part := Low(Part) to High(Part) do
+      if FFacts.PartSplits[Part] <> '' then FetchPart(Part);
+  finally
+    FreeAndNil(FWorkers);
+    for SlotPos := 0 to MaxSlotPos do
+    begin
+      FBatch[SlotPos].Stream.Free;
+      FBatch[SlotPos].Picture.Free;
+      FBatch[SlotPos] := Default(TWebUIHubPictureSlot);
+    end;
+  end;
+end;
+
 procedure TWebUIHubDatasetDownloadJob.FetchPart(Part: TWebUIDatasetPart);
 var
   Wanted, Saved, Seen: TIntegerDynArray;
   Taken: TStringList;
   Page: TJSONObject;
   Rows: TJSONData;
-  Route, Code, Bytes, Format_: string;
+  Route, Code: string;
   PageTick: QWord;
   IsPageFresh: boolean;
-  Stream: TMemoryStream;
   CategoryPos, PartPlanned, SweepPages, PageCount, EmptyPages, Offset, Total,
     RowCount, ShortCount: integer;
 
@@ -1136,93 +1311,126 @@ var
         [FFacts.RepoId]));
   end;
 
-  // Saves the wanted pictures of the current page (only of FilterCategory
-  // when it is 0 or more); the pictures saved.
+  // False when a pending picture could fill the class. Revisit this row once
+  // the decoder has accepted or refused that picture.
+  function PlanRow(var Slot: TWebUIHubPictureSlot; Row: TJSONData;
+    FilterCategory: integer): boolean;
+  var
+    Cell: TJSONData;
+    SlotPos, MaxSlotPos, Pending, QueryPos: integer;
+  begin
+    Result := true;
+    Slot.IsFetched := false;
+    Slot.Category := CountOf(Member(Row, FColumn.Name));
+    Slot.Action := hraSkip;
+    if (Slot.Category < 0) or (Slot.Category > High(Wanted)) or
+      ((FilterCategory >= 0) and (Slot.Category <> FilterCategory)) then
+    begin
+      Slot.Category := -1;
+      exit;
+    end;
+    Slot.Action := hraIgnore;
+    if Saved[Slot.Category] >= Wanted[Slot.Category] then exit;
+    MaxSlotPos := FBatchCount - 1;
+    Pending := 0;
+    for SlotPos := 0 to MaxSlotPos do
+      if (FBatch[SlotPos].Action = hraFetch) and
+        (FBatch[SlotPos].Category = Slot.Category) then Inc(Pending);
+    if Saved[Slot.Category] + Pending >= Wanted[Slot.Category] then exit(false);
+    Cell := Member(Member(Row, FFacts.ImageColumn), 'src');
+    if not (Cell is TJSONString) then
+    begin
+      Slot.Action := hraSkip;
+      exit;
+    end;
+    Slot.URL := Cell.AsString;
+    Slot.Link := Slot.URL;
+    QueryPos := Pos('?', Slot.Link);
+    if QueryPos > 0 then SetLength(Slot.Link, QueryPos - 1);
+    if Taken.IndexOf(Slot.Link) >= 0 then exit;
+    for SlotPos := 0 to MaxSlotPos do
+      if (FBatch[SlotPos].Action = hraFetch) and
+        SameText(FBatch[SlotPos].Link, Slot.Link) then exit;
+    Slot.Action := hraFetch;
+  end;
+
+  procedure SaveRow(const Slot: TWebUIHubPictureSlot; SlotPos: integer;
+    IsFilter: boolean);
+  begin
+    if not IsFilter and (Slot.Category >= 0) then Inc(Seen[Slot.Category]);
+    case Slot.Action of
+      hraIgnore: exit;
+      hraSkip:
+        begin
+          Skip();
+          exit;
+        end;
+    end;
+    IsPageFresh := false;
+    if Slot.Status <> 200 then
+    begin
+      if Slot.Status = csWebUIHubReplyTooLarge then
+        Refuse(502, 'hub_error', Format('A picture of %s is larger than the' +
+          ' %d MB this program reads. Choose fewer pictures, or another' +
+          ' dataset.', [FFacts.RepoId, csMaxPictureBytes div (1024 * 1024)]));
+      Refuse(502, 'hub_error', HubAnswerRefusalText(FClient.FReaders[SlotPos],
+        Slot.Status, csWebUIHubViewerEndpoint, 'picture', FFacts.RepoId, Code));
+    end;
+    Taken.Add(Slot.Link);
+    if not Slot.IsReadable then
+    begin
+      Skip();
+      exit;
+    end;
+    FStore.AddPicture(FDatasetId, Slot.Category, Part, Slot.Picture);
+    Inc(Saved[Slot.Category]);
+    Inc(FSavedCount);
+    SetResultValue('pictures_saved', TJSONIntegerNumber.Create(FSavedCount));
+  end;
+
   function SavePage(IsFilter: boolean; FilterCategory: integer): integer;
   var
-    RowPos, Category, Status: integer;
-    Node, Cell: TJSONData;
-    Link: string;
-    StartTick: QWord;
+    RowPos, SlotPos, MaxSlotPos, SavedBefore, BatchLimit: integer;
+    HasPictures: boolean;
   begin
-    Result := 0;
+    SavedBefore := FSavedCount;
     RowPos := 0;
     while RowPos < Rows.Count do
     begin
-      // A link is signed for an hour: an old page is asked for again.
+      CheckCancelled();
       if GetTickCount64() - PageTick > csPictureLinkLifeMs then
       begin
         FetchPage(IsFilter);
         if RowPos >= Rows.Count then break;
       end;
-      Node := Rows.Items[RowPos];
-      Inc(RowPos);
-      Category := CountOf(Member(Member(Node, 'row'), FColumn.Name));
-      if (Category < 0) or (Category > High(Wanted)) or ((FilterCategory >= 0)
-        and (Category <> FilterCategory)) then
+      FBatchCount := 0;
+      HasPictures := false;
+      BatchLimit := Min(csHubPictureWorkers, Rows.Count - RowPos);
+      while FBatchCount < BatchLimit do
       begin
-        Skip();
-        continue;
+        if not PlanRow(FBatch[FBatchCount],
+          Member(Rows.Items[RowPos + FBatchCount], 'row'), FilterCategory) then break;
+        if FBatch[FBatchCount].Action = hraFetch then HasPictures := true;
+        Inc(FBatchCount);
       end;
-      if not IsFilter then Inc(Seen[Category]);
-      if Saved[Category] >= Wanted[Category] then continue;
-      Cell := Member(Member(Member(Node, 'row'), FFacts.ImageColumn), 'src');
-      if not (Cell is TJSONString) then
+      if HasPictures then FetchBatch();
+      MaxSlotPos := FBatchCount - 1;
+      for SlotPos := 0 to MaxSlotPos do
       begin
-        Skip();
-        continue;
-      end;
-      // A row met twice (a /filter page after the /rows pages) is used once.
-      Link := Cell.AsString;
-      if Pos('?', Link) > 0 then Link := Copy(Link, 1, Pos('?', Link) - 1);
-      if Taken.IndexOf(Link) >= 0 then continue;
-      ReportProgress(FSavedCount / Max(1, FPlannedCount), Min(FSavedCount + 1,
-        FPlannedCount), FPlannedCount, Format('Saving picture %s of %s',
-        [GroupedNumber(Min(FSavedCount + 1, FPlannedCount)),
-        GroupedNumber(FPlannedCount)]));
-      StartTick := GetTickCount64();
-      Status := FClient.Get(Cell.AsString, csMaxPictureBytes, Bytes);
-      Inc(FPictureMs, GetTickCount64() - StartTick);
-      Inc(FPictureFetchCount);
-      // A refused signature: the page gives fresh links, once.
-      if (Status = 403) and not IsPageFresh then
-      begin
-        FetchPage(IsFilter);
-        Dec(RowPos);
-        if not IsFilter then Dec(Seen[Category]);
-        continue;
-      end;
-      IsPageFresh := false;
-      if Status <> 200 then
-      begin
-        if Status = csWebUIHubReplyTooLarge then
-          Refuse(502, 'hub_error', Format('A picture of %s is larger than the' +
-            ' %d MB this program reads. Choose fewer pictures, or another' +
-            ' dataset.', [FFacts.RepoId, csMaxPictureBytes div (1024 * 1024)]));
-        Refuse(502, 'hub_error', HubAnswerRefusalText(FClient.Reader, Status,
-          csWebUIHubViewerEndpoint, 'picture', FFacts.RepoId, Code));
-      end;
-      Taken.Add(Link);
-      Stream.Clear;
-      if Bytes <> '' then Stream.WriteBuffer(Bytes[1], Length(Bytes));
-      Stream.Position := 0;
-      try
-        ReadDatasetPicture(Stream, csWebUIClassifierInputSide, FPicture, Format_);
-      except
-        on E: EWebUIUploadRefused do
+        CheckCancelled();
+        // Keep only the committed prefix. Re-read this row and all later rows
+        // from the refreshed, revision-checked page.
+        if (FBatch[SlotPos].Action = hraFetch) and
+          (FBatch[SlotPos].Status = 403) and not IsPageFresh then
         begin
-          Skip();
-          continue;
+          FetchPage(IsFilter);
+          break;
         end;
+        SaveRow(FBatch[SlotPos], SlotPos, IsFilter);
+        Inc(RowPos);
       end;
-      // Stored at the side classify meets: smaller pictures are enlarged.
-      FitDatasetPicture(FPicture, csWebUIClassifierInputSide);
-      FStore.AddPicture(FDatasetId, Category, Part, FPicture);
-      Inc(Saved[Category]);
-      Inc(Result);
-      Inc(FSavedCount);
-      SetResultValue('pictures_saved', TJSONIntegerNumber.Create(FSavedCount));
     end;
+    Result := FSavedCount - SavedBefore;
   end;
 
   function PageRoute(const Kind: string; FilterCategory, RowOffset,
@@ -1259,7 +1467,6 @@ begin
   Page := nil;
   Taken := TStringList.Create;
   Taken.Sorted := true;
-  Stream := TMemoryStream.Create;
   try
     // 1. /rows in order: every row carries its class, so a few pages serve
     // all classes ("all" reads each row once). As many pages as the part's
@@ -1308,7 +1515,6 @@ begin
       end;
     end;
   finally
-    Stream.Free;
     Page.Free;
     Taken.Free;
   end;
@@ -1318,7 +1524,6 @@ procedure TWebUIHubDatasetDownloadJob.Execute();
 var
   Details: TJSONObject;
   Dataset: TWebUIDataset;
-  Part: TWebUIDatasetPart;
   Guid: TGUID;
   IsKept, IsFinishCalled: boolean;
   StartTick: QWord;
@@ -1342,7 +1547,6 @@ begin
   IsKept := false;
   IsFinishCalled := false;
   FDatasetId := '';
-  FPicture := TNNetVolume.Create;
   FClient := TWebUIHubDatasetClient.Create(FTestEndpoint, FFacts.RepoId, Self,
     2 * FPlannedCount + csDownloadExtraRequests, int64(FPlannedCount) * 1024 *
     1024 + csDownloadExtraBytes);
@@ -1375,8 +1579,7 @@ begin
       FDatasetId := Dataset.Id;
       SetResultValue('dataset', TJSONObject.Create(['id', Dataset.Id, 'name',
         Dataset.Name]));
-      for Part := Low(Part) to High(Part) do
-        if FFacts.PartSplits[Part] <> '' then FetchPart(Part);
+      FetchPictures();
       CheckCancelled();
       ReportProgress(1, FSavedCount, FPlannedCount, 'Finishing the dataset');
       CreateGUID(Guid);
@@ -1433,7 +1636,6 @@ begin
     SetResultValue('seconds_per_picture', SecondsEach(FPictureMs,
       FPictureFetchCount));
     FreeAndNil(FClient);
-    FreeAndNil(FPicture);
     // Not kept: deleted; but a dataset another request finished meanwhile is
     // not this download's to delete.
     if not IsKept and (FDatasetId <> '') then
