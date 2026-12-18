@@ -2,8 +2,7 @@
  * classifiers-network.js -- step 2 "Network" of the Classifiers screen (#classifiers/network/<dataset id>):
  * "Ready-made" or "My own"; for "My own" a palette of layer kinds and a stack of layer cards from
  * GET /api/networks, each card's output size and weight count from POST /api/networks/check after
- * every change. The choice is kept in localStorage for step 3 (classifiers-train.js), which sends
- * requestLayers() with the training. classifiers.js picks the view and calls open / close.
+ * every change. Step 3 (classifiers-train.js) takes a snapshot of the choice for fresh training.
  * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
  */
 (function () {
@@ -149,16 +148,19 @@
     return values;
   }
 
-  function save() {
-    webui.storage.set(STORAGE_KEY, JSON.stringify({ mode: mode, layers: layers.map(function (layer) {
+  function editorState() {
+    return { mode: mode, layers: layers.map(function (layer) {
       return { kind: layer.kind, values: layer.values };
-    }) }));
+    }) };
+  }
+
+  function save() {
+    webui.storage.set(STORAGE_KEY, JSON.stringify(editorState()));
   }
 
   // The kept choice when each part has its type (and, once the vocabulary is known, its kinds and
   // settings are the server's); null otherwise, so a bad kept value is dropped, not shown.
-  function readKept() {
-    var kept = webui.storage.getJSON(STORAGE_KEY);
+  function readKept(kept) {
     if (!kept || typeof kept !== 'object' || (kept.mode !== READY_MADE && kept.mode !== OWN) ||
         !Array.isArray(kept.layers)) {
       return null;
@@ -187,7 +189,7 @@
   }
 
   function restore() {
-    var kept = readKept();
+    var kept = readKept(webui.storage.getJSON(STORAGE_KEY));
     if (!kept) {
       if (webui.storage.get(STORAGE_KEY) !== null) {
         window.console.warn('Classifiers: the kept network was dropped: it is not one this page wrote.');
@@ -197,6 +199,10 @@
       layers = [];
       return;
     }
+    restoreEditor(kept);
+  }
+
+  function restoreEditor(kept) {
     mode = kept.mode;
     layers = kept.layers.map(function (layer) {
       var values = {};
@@ -632,6 +638,7 @@
       heldOutCount += category.held_out;
     });
     webui.setTextIfChanged(byId('classifiers-network-heading'), 'Dataset ' + parts().quoted(dataset.name));
+    byId('classifiers-network-start-link').href = parts().startHash(dataset.id);
     webui.setTextIfChanged(byId('classifiers-network-dataset-summary'),
       parts().count((dataset.categories || []).length, 'class', 'classes') + ' · ' +
       parts().count(trainingCount, 'picture') + ' for training · ' + heldOutCount.toLocaleString('en-US') + ' held out');
@@ -693,9 +700,19 @@
 
   // ---------------------------------------------------------------- for step 3
 
-  // The layers step 3 sends: null for the ready-made network.
-  function requestLayers() {
-    return mode === OWN ? layers.map(layerRequest) : null;
+  // Keep the exact choice for this form and its Change the network link through Back and reload.
+  function captureChoice() {
+    var state = window.history.state;
+    if (state && state.trainingNetwork) {
+      var kept = readKept(state.trainingNetwork);
+      if (!kept) {
+        return null;
+      }
+      restoreEditor(kept);
+    } else {
+      window.history.replaceState({ trainingNetwork: editorState() }, '');
+    }
+    return { kind: mode, layers: mode === OWN ? layers.map(layerRequest) : null };
   }
 
   // "the ready-made network", "your own network of 4 layers", for a choice or a training's network.
@@ -729,22 +746,19 @@
     return JSON.stringify(layers.map(layerRequest).map(fullValues)) === JSON.stringify(serverLayers.map(fullValues));
   }
 
-  // Makes a training's result.network the choice, as "Train again" does, once the layer kinds are
-  // known; a different stack of "My own" is replaced only when the user says so. Resolves true when
-  // taken, false when the user kept the stack; rejects with a sentence when the kinds cannot be read.
+  // Train again takes the previous network unless the user chooses to keep a different stack.
   function takeNetwork(network) {
-    if (!network) {
-      return Promise.resolve(true);
-    }
     return loadVocabulary().then(function () {
-      if (network.kind !== OWN || !Array.isArray(network.layers)) {
+      if (network && network.kind === READY_MADE) {
         mode = READY_MADE;
         save();
         return true;
       }
-      var serverLayers = network.layers.filter(function (serverLayer) {
-        return serverLayer && kindInfo(serverLayer.kind);
-      });
+      if (!network || network.kind !== OWN || !Array.isArray(network.layers) ||
+          network.layers.some(function (layer) { return !layer || !kindInfo(layer.kind); })) {
+        throw new Error('The program cannot restore the network from this training.');
+      }
+      var serverLayers = network.layers;
       var isAsked = mode === OWN && layers.length > 0 && !isSameStack(serverLayers);
       var answer = isAsked ? webui.confirm({
         title: 'Replace your layers?',
@@ -797,10 +811,7 @@
   webui.classifierNetwork = {
     open: open,
     close: close,
-    requestLayers: requestLayers,
-    choiceWords: function () {
-      return networkWords({ kind: mode, layers: layers });
-    },
+    captureChoice: captureChoice,
     networkWords: networkWords,
     takeNetwork: takeNetwork,
     // Resolves once the kept choice is checked against the server's layer kinds (also when they cannot be read).

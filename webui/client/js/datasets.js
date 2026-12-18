@@ -404,7 +404,7 @@
       }
       if (entry.state === 'ready') {
         link.hidden = false;
-        link.href = classifiers.networkHash(entry.id);
+        link.href = classifiers.startHash(entry.id);
         link.textContent = 'Train with it';
       } else {
         description.push(entry.state === 'receiving' ? 'Receiving pictures' : 'Incomplete');

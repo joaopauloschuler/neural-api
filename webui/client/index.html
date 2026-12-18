@@ -1702,6 +1702,7 @@
           <div data-show-when="ready">
             <h2 class="classifiers-found" id="classifiers-network-heading" tabindex="-1"></h2>
             <p class="classifiers-found-summary" id="classifiers-network-dataset-summary"></p>
+            <p>Start from scratch. <a id="classifiers-network-start-link" href="#classifiers">Change the starting point</a></p>
             <fieldset class="classifiers-source">
               <legend class="form-label">The network to train</legend>
               <div class="classifiers-choice-cards">
@@ -1751,34 +1752,40 @@
             <div><span id="classifiers-train-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
           </div>
 
-          <div data-show-when="ready queued running done failed cancelled">
+          <div data-show-when="chosen ready queued running done failed cancelled">
             <h2 class="classifiers-found" id="classifiers-train-heading" tabindex="-1"></h2>
             <p class="classifiers-found-summary" id="classifiers-train-dataset-summary"></p>
           </div>
 
-          <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+          <div class="classifiers-train-form" data-show-when="chosen">
+            <p><a href="#classifiers/new">Change the dataset</a></p>
             <fieldset class="classifiers-source" id="classifiers-train-start-card">
               <legend class="form-label">Starting point</legend>
               <div class="classifiers-choice-cards">
                 <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-nothing" value="nothing" checked>
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">From nothing</span><span class="classifiers-choice-text">A new network, as step 2 chose it</span></label>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">Start from scratch</span><span class="classifiers-choice-text">Choose or build a new network</span></label>
                 <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-model" value="model" aria-describedby="classifiers-train-start-model-reason">
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">From a trained model</span><span class="classifiers-choice-text">Train it more; it stays as it is</span></label>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">Continue a trained model</span><span class="classifiers-choice-text">Keep its network and train a copy</span></label>
               </div>
               <div class="disabled-reason" id="classifiers-train-start-model-reason"></div>
-              <p class="result-note mt-2 mb-0" id="classifiers-train-start-note" hidden></p>
               <div class="classifiers-train-start-details" id="classifiers-train-start-details" hidden>
                 <label class="form-label" for="classifiers-train-start-select">Trained model</label>
                 <select class="form-select" id="classifiers-train-start-select" aria-describedby="classifiers-train-start-help"></select>
-                <div class="form-text" id="classifiers-train-start-help">Only the models whose classes are this dataset's, the same names in the same order, are offered.</div>
-                <div class="mt-2" id="classifiers-train-start-dataset-box" hidden>
-                  <label class="form-label" for="classifiers-train-start-dataset">Dataset with the same classes</label>
-                  <select class="form-select" id="classifiers-train-start-dataset"></select>
-                </div>
-                <p class="result-note mt-2 mb-0" id="classifiers-train-start-optimizer"></p>
+                <div class="form-text" id="classifiers-train-start-help">These models use the same class names in the same order as this dataset.</div>
               </div>
             </fieldset>
-            <p class="mb-3"><span id="classifiers-train-network"></span> <a id="classifiers-train-network-link" href="#classifiers">Change the network</a></p>
+            <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-start-next" aria-describedby="classifiers-start-next-reason"></button>
+            <div class="disabled-reason" id="classifiers-start-next-reason"></div>
+          </div>
+
+          <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+            <p class="mb-2"><strong id="classifiers-train-network"></strong></p>
+            <p class="mb-3"><a id="classifiers-train-network-link" href="#classifiers" class="me-3">Change the network</a><a id="classifiers-train-start-link" href="#classifiers">Change the starting point</a></p>
+            <div class="mb-3" id="classifiers-train-start-dataset-box" hidden>
+              <label class="form-label" for="classifiers-train-start-dataset">Dataset with the same classes</label>
+              <select class="form-select" id="classifiers-train-start-dataset"></select>
+            </div>
+            <p class="result-note mb-3" id="classifiers-train-start-optimizer" hidden></p>
             <div class="mb-3">
               <label class="form-label" for="classifiers-train-name">Model name</label>
               <input type="text" class="form-control" id="classifiers-train-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-train-name-help">

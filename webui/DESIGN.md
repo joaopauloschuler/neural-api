@@ -888,23 +888,17 @@ the link leads to both training and classifying); the screen title and
 the Home tile say "Train Image Classifiers" (the owner's wording).
 The server parts are "Datasets" and "Classifier training" in
 [`docs/API.md`](docs/API.md#datasets). The screen holds the Datasets and
-Trainings lists, step 1 "Pictures", step 2 "Network", step 3 "Train", the Classify view and,
+Trainings lists, step 1 "Dataset", step 2 "Network", step 3 "Train", the Classify view and,
 below the Trainings list, the Trained models list. The page never says
 "job": a training job is "a training" ("Trainings").
 
-Three views, chosen by the route: `#classifiers` the lists,
-`#classifiers/new` step 1, `#classifiers/new/download/<job id>` step 1 showing that download
-from Hugging Face, `#classifiers/network/<dataset id>` step 2, `#classifiers/train/<dataset id>` step 3 and
-`#classifiers/train/<dataset id>/<job id>` step 3 showing that training,
-`#classifiers/classify/<model id>` the Classify view of that model
-(`#classifiers-lists`, `#classifiers-new`, `#classifiers-network`, `#classifiers-train`,
-`#screen-classify`; the others `hidden`; `#classifiers/classify` alone goes
-on to the model used last). Moving between views puts the focus on the `h1`; reload, Back and
-Forward show the view of the address.
+The [Classifiers routes](docs/CLIENT.md#classifiers) identify the dataset,
+starting point or training to show. Moving between views puts the focus on
+the heading. Reload, Back and Forward show the view of the address.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#classifiers-heading` | "Train Image Classifiers"; "Train a new classifier" in the step views; "Classify pictures" in the Classify view |
+| `#classifiers-heading` | "Train Image Classifiers", "Train a new classifier", "Choose a starting point", "Train a classifier" or "Classify pictures" according to the view |
 | `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); the first on the lists, the second on the other views |
 | `#classifiers-classify-link` | "Classify pictures" (to `#classifiers/classify`), on the lists while at least one trained model can be used |
 | `#classifiers-lists-note` | `role="status"`, the outcome of a send the user left by going to another route: 'Sending the pictures of "leaves" stopped when you left the step. Nothing of it was kept.' (when the delete failed, the "could not be deleted now" sentence below); for a send left during its finish, which cannot be taken back: 'The dataset "leaves" was saved after you left the step; it is in the list below.' or 'The pictures of "leaves" were not saved. ' and the server's sentence. Hidden again when step 1 opens |
@@ -920,7 +914,7 @@ before the end, so it cannot be used. Delete it now, or leave it: the program
 deletes it by itself an hour after its last picture." / the server's broken
 sentence "This dataset could not be finished,
 so it cannot be used. Delete it, then send the pictures again."), and
-`data-action="train"` "Train with it" (a link to step 2, `#classifiers/network/<id>`,
+`data-action="train"` "Train with it" (a link to the starting point, `#classifiers/start/<id>`,
 only for a ready dataset: the others have their state sentence) and
 `data-action="delete"` "Delete" (each followed by the dataset's name, visually
 hidden).
@@ -931,19 +925,19 @@ training uses the dataset (`in_use`, from C3 on) Delete is disabled with "A
 training that is running or waiting uses this dataset."; while its request
 runs, with "Deleting this dataset…"
 
-**The step row** (`#classifiers-steps`, on the three step views): "1 Pictures · 2
-Network · 3 Train", an `ol` whose current step has `aria-current="step"`
-(`#classifiers-step-pictures`, `#classifiers-step-network`,
-`#classifiers-step-train`); no step is a link. The numbers did not change when
-step 2 came (C11): the row always showed it, then as "not available yet", and
-step 3 keeps its address `#classifiers/train/<dataset id>`, so an address kept
-from before still opens step 3 (with the network kept for the next load, below).
-While step 3 continues a trained model (C12), step 2 is not needed: the row
-still shows it, its number's circle dashed (`data-skipped`), with the note
-"(not needed: the model's own)", so the row neither hides a step nor claims
-one was done.
+**The step row** (`#classifiers-steps`) shows “1 Dataset · 2 Network · 3 Train”.
+The current step has `aria-current="step"`. When the user continues a model,
+the Network step has a dashed circle and explains that training uses the
+model’s network.
 
-**Step 1 "Pictures"** (`#classifiers-new`). Above the rest, while the state is
+**Step 1 “Dataset”** (`#classifiers-new`) lists ready image datasets. Choosing
+one or pressing “Train with it” opens the starting point cards. “Start from
+scratch” leads to Network. “Continue a trained model” offers models with
+matching class names in the same order and leads straight to Train. The
+page shows a reason if the server offers no model. “Change the dataset”
+returns to the list.
+
+**Image import controls on Datasets.** Above the rest, while the state is
 `empty`, `chosen` or `hub`, the source cards (`.classifiers-source`, radio
 buttons drawn as two cards side by side (`.classifiers-choice-card`, as step 2's network choice), stacked below about 470 px): "A folder of yours" ("One folder
 inside it for each class", `#classifiers-source-folder`) and "A dataset from
@@ -1143,7 +1137,7 @@ on `#classifiers-train`:
 | --- | --- |
 | `loading` | `#classifiers-train-status` (`role="status"`): "Reading the dataset…" / "Reading the training…" |
 | `unusable` | `#classifiers-train-unavailable` (`role="alert"`) with a link back: "There is no such dataset; it may have been deleted.", 'The dataset "x" is not finished, so it cannot train a model.', "The training settings could not be read: " and the server's sentence, "The program no longer knows this training: it was restarted, or many newer tasks have ended since.", and for a job id that is not a training of this dataset (a chat job's id typed into the address) "This address names no training of this dataset. Open a training from the list of trainings on the Classifiers screen." (that job is not shown or followed) |
-| `ready` | The header, then the form `#classifiers-train-form`: the "Starting point" card (below), then `#classifiers-train-network`, which names the network of step 2 ("Network: the ready-made network.", "Network: your own network of 6 layers.") with the link "Change the network" (to step 2); written once the kept network was checked against the server's layer kinds, so the line names what Start sends |
+| `ready` | `#classifiers-train-network` names the network for fresh training or the model and saved epoch for continuation. “Change the starting point” returns to step 1. “Change the network” opens step 2 for fresh training. |
 | `queued`, `running` | The header, the settings line, the progress panel, the epoch section |
 | `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
 
@@ -1152,39 +1146,17 @@ The header: `#classifiers-train-heading` 'Dataset "shapes"' and
 22 held out" ("This dataset is no longer in the list of datasets." when it
 was deleted after its training).
 
-**The starting point** (C12), `#classifiers-train-start-card`, the first part
-of the form, above the network line and the optimizer row: legend "Starting
-point", two cards as step 1's sources: "From nothing" ("A new network, as
-step 2 chose it"; the default) and "From a trained model" ("Train it more; it
-stays as it is"). The server says which trained models the dataset's classes
-can continue (same count, same names, same order); the page offers only
-those, in a select "Trained model" ("Shapes C6 (6 epochs)", short enough for
-a phone; the network line names its network), with the help "Only the models whose classes are this dataset's,
-the same names in the same order, are offered." With none, "From a trained
-model" is disabled and its reason says "No trained model has the classes of
-this dataset (the same names in the same order), so none can be trained more
-on it." With a model chosen:
+**Continuing a trained model.** The page verifies the model and dataset again
+when Train opens. If either is missing or their classes differ, the page
+explains why training cannot start. A continued run saves a new model and
+leaves the original unchanged. The form shows the following details.
 
-- the network line reads 'Network: your own network of 3 layers, the one
-  "Shapes C6" has.' with no "Change the network";
-- the epochs box is labelled "More epochs" with "6 so far" beside it (the
-  model's best epoch, whose network it saved), help "How many more times
-  training goes through all the training pictures. The epochs are numbered on
-  from 7, and the learning rate is the one these settings give at epoch 7.";
-  when the best epoch is before the last, one more line: "The saved model is
-  the one of its best epoch, 6 of 10; training goes on from there.";
-- under the select, the optimizer sentence: "The optimizer starts afresh on
-  the model's weights: its state from the earlier training is not kept, so the
-  first new epoch may lose a little accuracy before it gains again." (wording,
-  not a warning);
-- when two or more datasets have the model's classes, a select "Dataset with
-  the same classes" (the one it was trained on says so) opens that dataset's
-  step 3 with the same starting point.
-
-The choice is kept over a reload per dataset; a kept model the server no
-longer offers gives "The model chosen before is no longer offered (deleted,
-or its classes differ), so training starts from nothing." The trained model
-itself is never changed: the training keeps a new one.
+- “More epochs” counts from the saved model’s best epoch. When that epoch
+  came before the last one, the page shows both numbers.
+- The optimizer starts afresh on the saved weights, so the first new epoch
+  may lose a little accuracy.
+- When two or more datasets have the model’s classes, “Dataset with the same
+  classes” opens Train with the same model and the selected dataset.
 
 The form. An empty box uses the default, shown in grey as its placeholder
 ("An empty box uses the default, shown in grey."):
@@ -1282,17 +1254,20 @@ first epoch ended, so nothing was kept."), the job's error when it failed, or
 kept: it is in the list of trained models on the Classifiers screen and on
 the Models screen.' ("Models screen" links to `#checkpoints`) and
 `#classifiers-train-classify` "Classify pictures" (to that model's Classify
-view, the first button); `#classifiers-train-again` "Train again" (the training's
-`network` becomes step 2's choice and stack, kept for the next load; when step 2 holds "My own" with
-another, non-empty stack, the page asks first, as a starting stack does: "Replace your layers?", "The 5
-layers of your network in step 2 are replaced by the 6 layers this training used.", "Replace" / "Keep";
-"Keep" leaves step 2's stack, which Start then sends. When the layer kinds cannot be read, the form
-shows "The network was not changed." with the reason; the form of the same dataset
-as it was at that training's Start, held in memory for this page; after a
-reload, from the job's `settings` and `name`: a value equal to its default
-stays an empty box, and the batch is the one used, which can be lower than the
-one asked; the focus goes to the name box) and "Back to classifiers". A
-restarted program ends a watched training that waited or ran: "The program was
+view, the first button), `#classifiers-train-again` "Train again" and
+"Back to classifiers".
+
+“Train again” reuses the starting model for a continued run. For a fresh run
+it restores the previous network. If the editor holds a different custom
+stack, the page asks whether to replace it. “Keep” uses the editor’s stack.
+If the page cannot restore a network, it explains why and stops.
+
+The page keeps the form settings in memory. After a reload, it restores
+them from the training’s `settings` and `name`. Values equal to the defaults
+appear as empty boxes. The batch size reflects what the training used,
+which can be smaller than the requested size. The name box receives focus.
+
+A restarted program ends a watched training that waited or ran: "The program was
 restarted, which ended this training. When the program was stopped normally,
 it kept the best model of the ended epochs and lists it on the Models screen."
 (when no epoch had ended: "No epoch had ended, so nothing was kept.")
@@ -1332,9 +1307,8 @@ server gives them: its network and what it started from ("your own network of
 3 layers · continued from "Shapes" after its epoch 6"). "Train more" opens
 step 3 of the dataset it was trained on (else the first dataset with its
 classes) with this model as the starting point; it waits with "Looking for
-datasets with the classes of this model…" and is disabled with "No dataset
-has the classes of this model (the same names in the same order), so it
-cannot be trained more." when there is none. Rename puts a name box in the row (Save,
+datasets with the classes of this model…" and explains if the model has no
+compatible dataset or has reached the epoch limit. Rename puts a name box in the row (Save,
 Cancel; Escape cancels; the name rule of added models; the focus goes back to
 Rename; "Renamed to <name>." is announced). Delete asks "Delete <name>?" /
 "The trained model is deleted from the server. This frees 1.2 MB of disk

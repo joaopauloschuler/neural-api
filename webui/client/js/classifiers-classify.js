@@ -30,7 +30,6 @@
   // again (isStale), so the button does not flicker; null before the first answer.
   var trainMoreAnswers = {};
   var trainMoreAsked = {};  // model ids with a request on its way
-  var START_STORAGE_KEY = 'webui.classifiers.start';
 
   function parts() {
     return webui.classifiers;
@@ -339,11 +338,7 @@
     }
     trainMoreAsked[id] = true;
     trainMoreAnswers[id] = kept || null;
-    webui.api.get('/api/classifier-training?start_from=' + encodeURIComponent(id)).then(function (reply) {
-      return { datasets: reply.datasets || [] };
-    }, function (error) {
-      return { error: parts().failureText(error) };
-    }).then(function (answer) {
+    webui.classifierTraining.loadContinuation(id).then(function (answer) {
       delete trainMoreAsked[id];
       trainMoreAnswers[id] = answer;
       renderModels();
@@ -355,22 +350,7 @@
     if (!answer) {
       return 'Looking for datasets with the classes of this model…';
     }
-    if (answer.error) {
-      return answer.error;
-    }
-    return answer.datasets.length ? '' : 'No dataset has the classes of this model (the same names in the same' +
-      ' order), so it cannot be trained more.';
-  }
-
-  // Step 3 of the dataset it was trained on (else the first with its classes), this model as the starting point.
-  function trainMore(id) {
-    var answer = trainMoreAnswers[id];
-    if (!answer || !answer.datasets || !answer.datasets.length) {
-      return;
-    }
-    var datasetId = answer.datasets[0].id;
-    webui.storage.set(START_STORAGE_KEY, JSON.stringify({ datasetId: datasetId, modelId: id }));
-    window.location.hash = parts().trainHash(datasetId);
+    return answer.error || '';
   }
 
   function createModelRow(id) {
@@ -392,7 +372,7 @@
     webui.field(row, 'train-more-reason').id = idPrefix + 'train-more-reason';
     trainMoreButton.setAttribute('aria-describedby', idPrefix + 'train-more-reason');
     trainMoreButton.addEventListener('click', function () {
-      trainMore(id);
+      webui.classifierTraining.trainMore(id);
     });
     var renameButton = row.querySelector('[data-action="rename"]');
     rowRenames[id] = webui.checkpointParts.wireAddedRename({

@@ -9,6 +9,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   var imageChoice = webui.imageChoice;
 
   var NEW_ROUTE = 'new';
+  var START_ROUTE = 'start';
   var NETWORK_ROUTE = 'network';
   var TRAIN_ROUTE = 'train';
   var CLASSIFY_ROUTE = 'classify';
@@ -844,7 +845,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     // A dataset that is not ready has its state sentence instead (it cannot be used).
     var trainLink = row.querySelector('[data-action="train"]');
     trainLink.hidden = dataset.state !== 'ready';
-    trainLink.setAttribute('href', networkHash(dataset.id));
+    trainLink.setAttribute('href', startHash(dataset.id));
     var button = row.querySelector('[data-action="delete"]');
     if (dataset.external) {
       button.textContent = 'Remove from library';
@@ -869,7 +870,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       }
       var link = document.createElement('a');
       link.className = 'list-group-item list-group-item-action text-break';
-      link.href = networkHash(dataset.id);
+      link.href = startHash(dataset.id);
       link.textContent = dataset.name + ' · ' + count(dataset.category_count, 'class', 'classes') +
         ' · ' + count(dataset.picture_count, 'picture');
       choices.appendChild(link);
@@ -966,19 +967,44 @@ window.webui.createImageDatasetForm = function (dialog) {
     });
   }
 
-  // The id of a step 3 route's dataset or a Classify route's model (routeName); '' when there is
-  // none or its escapes are malformed.
-  function routeId(subPath, routeName) {
+  // An absent id or a malformed escape does not identify a dataset or model.
+  function routeId(subPath, routeName, position) {
+    var id = subPath[position || 1];
     try {
-      return subPath[0] === routeName && subPath[1] ? decodeURIComponent(subPath[1]) : '';
+      return subPath[0] === routeName && id ? decodeURIComponent(id) : '';
     } catch (malformedError) {
       return '';
     }
   }
 
-  // The view of a route: 'lists', 'new' (step 1), 'network' (step 2, #classifiers/network/<dataset id>),
-  // 'train' (step 3, #classifiers/train/<dataset id>[/<job id>]) or 'classify' (#classifiers/classify[/<model id>]).
-  function routeView(subPath) {
+  function trainingRoute(subPath) {
+    var datasetId = routeId(subPath, START_ROUTE);
+    var modelId = routeId(subPath, 'continue');
+    if (modelId && subPath.length === 2) {
+      return { mode: 'continue', modelId: modelId };
+    }
+    if (datasetId) {
+      modelId = routeId(subPath, START_ROUTE, 2);
+      return subPath.length === 2 || (subPath.length === 3 && modelId)
+        ? { mode: 'start', datasetId: datasetId, modelId: modelId } : null;
+    }
+    datasetId = routeId(subPath, TRAIN_ROUTE);
+    if (!datasetId) {
+      return null;
+    }
+    // Older links to the form have only a dataset. Never infer a model from browser storage.
+    if (subPath.length === 2 || (subPath.length === 3 && subPath[2] === 'fresh')) {
+      return { mode: 'fresh', datasetId: datasetId };
+    }
+    if (subPath.length === 3 && /^\d+$/.test(subPath[2])) {
+      return { mode: 'job', datasetId: datasetId, jobId: subPath[2] };
+    }
+    modelId = routeId(subPath, TRAIN_ROUTE, 3);
+    return subPath.length === 4 && subPath[2] === 'continue' && modelId
+      ? { mode: 'continue', datasetId: datasetId, modelId: modelId } : null;
+  }
+
+  function routeView(subPath, training) {
     if (subPath[0] === NEW_ROUTE && subPath.length === 1) {
       return 'new';
     }
@@ -988,7 +1014,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (subPath[0] === CLASSIFY_ROUTE && (!subPath[1] || routeId(subPath, CLASSIFY_ROUTE))) {
       return 'classify';
     }
-    return routeId(subPath, TRAIN_ROUTE) ? 'train' : 'lists';
+    return training ? (training.mode === 'start' ? 'start' : 'train') : 'lists';
   }
 
   function shownView() {
@@ -1001,29 +1027,34 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (!byId('classifiers-network').hidden) {
       return 'network';
     }
-    return byId('classifiers-train').hidden ? 'lists' : 'train';
+    if (byId('classifiers-train').hidden) {
+      return 'lists';
+    }
+    return byId('classifiers-step-pictures').hasAttribute('aria-current') ? 'start' : 'train';
   }
 
   var VIEW_HEADINGS = { lists: 'Train Image Classifiers', new: 'Train a new classifier',
-    network: 'Train a new classifier', train: 'Train a new classifier', classify: 'Classify pictures' };
+    start: 'Choose a starting point', network: 'Train a new classifier', train: 'Train a classifier',
+    classify: 'Classify pictures' };
 
   function applyRoute(subPath, isScreenChange) {
     if (subPath[0] === NEW_ROUTE && subPath[1]) {
       window.location.replace('#datasets');
       return;
     }
-    var view = routeView(subPath);
+    var training = trainingRoute(subPath);
+    var view = routeView(subPath, training);
     var isNew = view === 'new';
-    var isStep = isNew || view === 'network' || view === 'train';
+    var isStep = isNew || view === 'network' || Boolean(training);
     var wasView = shownView();
     byId('classifiers-lists').hidden = view !== 'lists';
     byId('classifiers-steps').hidden = !isStep;
     byId('classifiers-new').hidden = !isNew;
     byId('classifiers-network').hidden = view !== 'network';
-    byId('classifiers-train').hidden = view !== 'train';
+    byId('classifiers-train').hidden = !training;
     byId('classifiers-new-link').hidden = view !== 'lists';
     byId('classifiers-back-link').hidden = view === 'lists';
-    markStep(byId('classifiers-step-pictures'), isNew);
+    markStep(byId('classifiers-step-pictures'), isNew || view === 'start');
     markStep(byId('classifiers-step-network'), view === 'network');
     markStep(byId('classifiers-step-train'), view === 'train');
     webui.setTextIfChanged(byId('classifiers-heading'), VIEW_HEADINGS[view]);
@@ -1032,8 +1063,8 @@ window.webui.createImageDatasetForm = function (dialog) {
     } else {
       webui.classifierNetwork.close();
     }
-    if (view === 'train') {
-      webui.classifierTraining.open(routeId(subPath, TRAIN_ROUTE), subPath[2] || '');
+    if (training) {
+      webui.classifierTraining.open(training);
     } else {
       webui.classifierTraining.close();
     }
@@ -1045,7 +1076,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (view !== wasView && !isScreenChange) {
       byId('classifiers-heading').focus({ preventScroll: true });
     }
-    if (view !== 'train' && view !== 'network') {
+    if (!training && view !== 'network') {
       refreshList();
     }
   }
@@ -1058,8 +1089,14 @@ window.webui.createImageDatasetForm = function (dialog) {
     }
   }
 
-  function trainHash(datasetId) {
-    return '#classifiers/' + TRAIN_ROUTE + '/' + encodeURIComponent(datasetId);
+  function startHash(datasetId, modelId) {
+    return '#classifiers/' + START_ROUTE + '/' + encodeURIComponent(datasetId) +
+      (modelId ? '/' + encodeURIComponent(modelId) : '');
+  }
+
+  function trainHash(datasetId, modelId) {
+    return '#classifiers/' + TRAIN_ROUTE + '/' + encodeURIComponent(datasetId) +
+      (modelId ? '/continue/' + encodeURIComponent(modelId) : '/fresh');
   }
 
   function networkHash(datasetId) {
@@ -1209,6 +1246,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     showListAlert: showListAlert,
     failureText: failureText,
     datasetPath: datasetPath,
+    startHash: startHash,
     trainHash: trainHash,
     networkHash: networkHash,
     refreshList: refreshList,

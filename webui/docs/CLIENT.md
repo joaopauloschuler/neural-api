@@ -148,9 +148,8 @@ Synth Sound. `#checkpoints/chat`,
 that hash, so Back closes the pane); `#checkpoints/add` opens the dialog "Add
 a model" over the list as it is (task, search and pane
 stay); another sub-path is the plain Models screen with the task All.
-`#classifiers/new`, `#classifiers/train/<dataset id>[/<job id>]` and
-`#classifiers/classify[/<model id>]` pick the views of the Classifiers screen
-(below).
+See [Classifiers](#classifiers) for the routes for selecting a dataset,
+choosing a starting point, training and classifying pictures.
 
 ## Models screen
 
@@ -811,28 +810,32 @@ Both stay on Datasets. Each dialog has its own copy of the image import
 controls, form state and download watcher. The dialogs use the shared
 `tpl-image-import-controls` template.
 Train with it opens
-`#classifiers/network/<dataset id>` for a ready image dataset.
+`#classifiers/start/<dataset id>` for a ready image dataset.
 Activity links all dataset downloads to Datasets. The page reads progress from
 `webui.jobs` and refreshes the list on job state changes.
 
 ## Classifiers
 
-`client/js/classifiers.js` ([`DESIGN.md`](../DESIGN.md) "Classifiers") runs
-`#classifiers` (the lists) and `#classifiers/new` (step 1 "Dataset"), and
-picks the view on `webui:route`; `client/js/classifiers-network.js` runs step 2
-"Network" (`#classifiers/network/<dataset id>`, `webui.classifierNetwork.open(datasetId)`
-/ `.close()`); `client/js/classifiers-train.js` (loaded
-last) runs step 3 "Train" (`#classifiers/train/<dataset id>[/<job id>]`) and
-the Trainings list. `classifiers.js` gives it `webui.classifiers` (`count`,
-`quoted`, `failureText`, `datasetPath`, `trainHash`, `networkHash`, `refreshList`,
-`isListsShown`) and calls `webui.classifierTraining.open(datasetId, jobId)` /
-`.close()` (also when another screen shows). Neither is a task screen
-(`taskscreen.js` needs a model to load and an output to show; a training has
-neither): step 3 uses `webui.watchJob` directly.
+`client/js/classifiers.js` handles the lists (`#classifiers`) and dataset
+selection (`#classifiers/new`). On `webui:route` it opens the requested view
+and closes the others. See also [the screen design](../DESIGN.md#classifiers).
+
+| Route after `#classifiers/` | Action |
+| --- | --- |
+| `start/<dataset id>[/<model id>]` | Choose a starting point in step 1. The model id records an explicit choice on this page. |
+| `network/<dataset id>` | Choose the network for fresh training in step 2. |
+| `train/<dataset id>/fresh` | Train the chosen network from scratch. Older links ending at the dataset id also open fresh training. |
+| `continue/<model id>` | Train more checks the model and replaces this shortcut with the full address below. |
+| `train/<dataset id>/continue/<model id>` | Continue this model on this dataset after checking compatibility. |
+| `train/<dataset id>/<job id>` | Show the training. Activity uses this address too. |
+| `classify[/<model id>]` | Classify a picture. |
+
+`classifiers-train.js` handles starting points, training settings, progress
+and the Trainings list. It uses `webui.watchJob` directly.
 
 | Part | Does |
 | --- | --- |
-| Datasets list | `GET /api/datasets` when the screen or a view shows, after a save, a Delete or a cut send, and after `webui:server-restart` while the screen shows; each call queues one more request after the one on its way, so a list asked for after a change never comes from a request sent before it (no polling; a failure before the first answer is asked again every 5 s while the screen shows). Rows `tpl-dataset-row`; Delete asks through `webui.confirm`, then `DELETE /api/datasets/<id>`; `in_use` disables it through `webui.setDisabledReason` (key `in-use`, the row's own reason element). Step 1 lists only ready datasets. Choosing one opens its network settings. A link to Datasets lets the user add a dataset |
+| Datasets list | `GET /api/datasets` when the screen or a view shows, after a save, a Delete or a cut send, and after `webui:server-restart` while the screen shows; each call queues one more request after the one on its way, so a list asked for after a change never comes from a request sent before it (no polling; a failure before the first answer is asked again every 5 s while the screen shows). Rows `tpl-dataset-row`; Delete asks through `webui.confirm`, then `DELETE /api/datasets/<id>`; `in_use` disables it through `webui.setDisabledReason` (key `in-use`, the row's own reason element). Step 1 lists only ready datasets. Choosing one opens the starting point cards. A link to Datasets lets the user add a dataset |
 | Reading a folder | `<input webkitdirectory>`: each file's `webkitRelativePath` ("folder/class/file") gives its place. A drop: `DataTransferItem.webkitGetAsEntry()` during the drop event (the one dropped item must be a directory), then `createReader().readEntries` until an empty batch, through every level; a file entry's `File` is read only when it is sent. `getAsFileSystemHandle` (Chromium only) is not used: `webkitGetAsEntry` reads the same folder in Chromium, Firefox and Safari. `sortFolder` sorts the files into classes (subfolders, by name in code-unit order), pictures directly in the folder, deeper pictures and files that are not pictures (by name ending) |
 | The plan | `planFolder(folder, limits)`: the classes to send, the left-out sentences and the refusal of the whole folder from the server's `limits` (with `limits` null, before the first answer, only the page's own rules; Save then waits with its reason); the class and dataset name rule is the server's (`webui.fileChoice.displayName` for the forbidden characters, characters counted as code points) |
 | Sending | `POST /api/datasets` (name, class names in table order; never aborted, so a Stop meanwhile deletes the dataset once its id arrives), then one picture at a time `POST /api/datasets/pictures/<id>/<class pos>?max_side=64` with `webui.api.postFile` (the server has one picture slot; a 429 is tried again 3 times, 1 s apart). Each picture: `webui.imageChoice.readPicture(file, false)` (upright bitmap, without the read of the first bytes) and `webui.imageChoice.shrunkPng(bitmap, 64)` (a PNG at most 64 on its long side, never enlarged); the next picture is shrunk while one is on its way. A picture the browser cannot open, or a 400 refusal of the upload kind (`not_an_image`, ...), is counted and named; `dataset_full` ends the sending and finishes with the pictures sent; any other failure ends it. The stop flag is checked before each picture request, after the picture is shrunk and after a 429 wait. Then `POST /api/datasets/<id>/finish` (no time limit, not abortable: Stop is disabled meanwhile) and the result from its reply. Stop and failures abort the picture request on its way (`AbortController`) and `DELETE` the unfinished dataset, asked again on 409 `dataset_busy` up to 6 times, 0.5 s apart |
@@ -845,10 +848,10 @@ neither): step 3 uses `webui.watchJob` directly.
 `client/js/classifiers-network.js` (loaded after `classifiers-hub.js`, before
 `classifiers-train.js`) runs step 2. It keeps the choice in module state
 (`mode` `ready_made` / `own`, `layers` = `[{kind, values: {setting: box text}, uid,
-card}]`) and gives step 3 `webui.classifierNetwork.requestLayers()` (null for
-the ready-made network), `choiceWords()` and `networkWords(network)` ("the
-ready-made network", "your own network of 6 layers", also for a job's
-`result.network`), `takeNetwork(network)` ("Train again") and `ready()`.
+card}]`). Step 3 uses `captureChoice()` to keep a copy in this form’s browser
+history entry and restore it on Back or reload, including when the browser
+blocks local storage. The form uses the same network for its summary and
+request. The editor restores the same layer settings for Change the network.
 
 | Part | Does |
 | --- | --- |
@@ -859,29 +862,18 @@ ready-made network", "your own network of 6 layers", also for a job's
 | Kept | `localStorage` `webui.classifiers.network` = `{mode, layers: [{kind, values}]}`, written on every change. `readKept` checks the types (mode one of the two, layers an array of objects with a string kind and string values of at most 40 characters) at start, and again with the vocabulary (each kind and setting listed by the server, a list choice one of its `choices` as text, at most `layers_max` layers) when it arrives: a value that fails is replaced by `{mode: "ready_made", layers: []}` with a console warning. The listeners are wired before the first restore |
 | Starting stacks and "Train again" | `valuesOf(serverLayer)`: every listed setting as text, a whole-number value equal to its default (by the rule for the padding) as an empty box, so the padding of a kept stack still follows its filter size. `takeNetwork(result.network)` (a promise) waits for `loadVocabulary()`: `own` with layers of known kinds becomes the stack, after `webui.confirm` when the mode is "My own" and the stack is non-empty and differs (`isSameStack`: every setting written out, an absent one as its default); `ready_made` sets the mode only (the last own stack stays for the next "My own"); it rejects with a sentence when the kinds cannot be read |
 
-Step 3 (`classifiers-train.js`) adds `layers` to its request when
-`requestLayers()` gives a list, waits in `open` for `webui.classifierNetwork.ready()`
-(the kept value checked against the kinds, or their read failed), then writes `choiceWords()` into
-`#classifiers-train-network` and the step 2 address into "Change the network"
-in `prepareForm`, names `result.network` in the settings line, and in `trainAgain`
-waits for `takeNetwork(job.result.network)` before it writes the form and changes the address (a
-rejection shows "The network was not changed." and its sentence). A refusal of the list at
-Start (`layer_invalid`, `picture_too_small`, ...) names no box: it shows as
-"The training did not start." with the server's sentence.
-
-**Continuing a trained model** (C12, `classifiers-train.js` and
-`classifiers-classify.js`). The page never compares classes: it asks the
-server.
+**Starting point and submission.** The server compares the class names and
+their order. The page carries the user's choice in the address, so an earlier
+Train more cannot change a fresh run.
 
 | Part | Does |
 | --- | --- |
-| Starting point card | `#classifiers-train-start-nothing` / `-model` (radio buttons as cards) at the top of step 3's form, above the network line and the optimizer row. `refreshStartPoints()` (each `prepareForm`, and after a refusal with a `start_from_*` or `categories_differ` code) reads `GET /api/classifier-training?dataset=<id>` into `startPoints` {datasetId, points, error}; `renderStart()` fills `#classifiers-train-start-select` (text nodes: "<name> (1 epoch)"; the network line names the network), disables "From a trained model" through `webui.setDisabledReason` (key `none`) with "Reading the trained models…", the read's failure, or "No trained model has the classes of this dataset (the same names in the same order), so none can be trained more on it.", and, with a model chosen, shows the optimizer sentence (`OPTIMIZER_AFRESH_TEXT`), the network line "Network: <networkWords(point.network)>, the one \"<name>\" has." with "Change the network" hidden, "More epochs" with "<start_epoch> so far" beside it (the model's best epoch, whose network was saved), the epochs help with the numbering and "the learning rate is the one these settings give at epoch <start_epoch + 1>", and `#classifiers-train-best-note` "The saved model is the one of its best epoch, B of T; training goes on from there." when B < T. `startReason` waits while a chosen model's read is on its way; when that read failed it waits with the failure ("From nothing" clears the choice, so Start goes on), and refuses more epochs than the point's `more_epochs_max`. `chosenStart()` is the chosen point or null; `requestBody` then sends `start_from` and no `layers` |
-| Step 2 in the step row | `markStepTwo(point)`: `data-skipped` on `#classifiers-step-network` (its number's circle dashed) and the note "(not needed: the model's own)"; cleared by `close()` and when a training's address opens |
-| Other datasets | With a model chosen, `GET ?start_from=<model id>` (`startDatasets`); when it lists two or more datasets, `#classifiers-train-start-dataset` offers them (the one it was trained on named so); a choice keeps the start for that dataset and opens its step 3 |
-| Kept | `localStorage` `webui.classifiers.start` = `{datasetId, modelId}` (`modelId` '' = from nothing), written on each change of the card, by "Train more" and by "Train again"; read for the view's dataset only. A kept model the server no longer offers shows "The model chosen before is no longer offered (deleted, or its classes differ), so training starts from nothing." Start waits with "Reading the trained models this dataset can continue…" while a kept model is not yet confirmed |
-| Train again | `sentForms` and `snapshotOfSettings` hold `startModelId` (`result.start_from.id`); `trainAgain` keeps it as the start and does not call `takeNetwork` for a continued training (its `result.network` is the model's) |
+| Starting point | `prepareStart` asks `GET /api/classifier-training?dataset=<id>` for compatible models with room for more epochs. Start from scratch opens Network. Continue a trained model opens Train directly. A missing selection blocks Next until the user chooses another model or starts from scratch. |
+| Train more | `webui.classifierTraining.trainMore(modelId)` opens the shortcut. `loadContinuation(modelId)` asks `GET /api/classifier-training?start_from=<id>` for the model and compatible datasets. The shortcut takes the first dataset, the original one when available. `classifiers-classify.js` also uses the helper for the button’s disabled reason. |
+| Continued training | On every open the page verifies the model and the exact dataset against the server’s reply. It offers other compatible datasets when available. Choosing one keeps the model id. A missing or incompatible choice blocks training. The form names the saved epoch, shows More epochs, and checks `more_epochs_max`. |
+| Submission | `requestBody` sends `layers` for a custom fresh network, neither field for ready-made, or only `start_from` for continuation. A model or class refusal stops the form. |
+| Train again | The form reuses the settings above. `result.start_from.id` goes through the same continuation check. For a fresh run, the page waits for `takeNetwork(result.network)` before opening the form. |
 | Result | `result.start_from` names the model in the settings line ("continued from \"X\" after its epoch 1", "1 more epoch"); `renderEpochs` marks the first new epoch "(continued here)", `#classifiers-train-continued-note` says which epochs are carried, and `renderChart` draws a dashed line `training-chart-continued` between the carried and the new epochs. The Trainings list counts more epochs only |
-| Train more | `tpl-trained-row`'s `train-more` button beside Rename: `askTrainMore(id)` reads `GET ?start_from=<id>` once per model (`trainMoreAnswers`; they are marked stale and asked again, the old answer staying shown, only when a read of the Datasets list, `webui.classifiers.onList`, changes `readyDatasetsKey()`: the ready datasets' ids, class counts and finish times); the button waits with its reason while asking, and stays disabled with "No dataset has the classes of this model (the same names in the same order), so it cannot be trained more." when the list is empty. A press keeps `{datasetId: datasets[0].id, modelId}` and opens that dataset's step 3 (the server lists the dataset it was trained on first) |
 | Facts | `originText(facts)`: `networkWords(facts.network)` (it takes `layer_count` as well as `layers`) and "continued from \"X\" after its epoch N", in the row's `facts` field and in the Classify view's facts line (which also gives the epoch count); absent fields give nothing |
 
 Each image import dialog creates its own `client/js/classifiers-hub.js` controller
