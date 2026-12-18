@@ -88,6 +88,8 @@ type
   TWebUIRouteHandler = procedure(ARequest: TFPHTTPConnectionRequest;
     AResponse: TFPHTTPConnectionResponse; const PathRest: string) of object;
 
+  TWebUIFileUse = procedure(const FileName: string; IsOpen: boolean) of object;
+
   // Counts the requests of one route whose body is being read or answered;
   // at most Max at a time. Any thread.
   TWebUIBodySlots = class(TObject)
@@ -318,7 +320,8 @@ function ParseByteRange(const RangeHeader: string; FileBytes: int64;
 // GET/HEAD of the file UrlPath names below RootDir: 403 when rejected, 404
 // when missing or partial, 206/416 for a Range, else 200; no-cache.
 procedure ServeStaticFile(const RootDir, UrlPath: string;
-  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  FileUse: TWebUIFileUse = nil);
 // True when Text's arrays and objects nest at most MaxDepth deep (brackets in
 // strings, escapes included, do not count). One pass, no parsing.
 function IsJSONNestingWithin(const Text: string;
@@ -358,11 +361,12 @@ type
   TFileRangeStream = class(TStream)
   private
     FFile: TFileStream;
+    FFileUse: TWebUIFileUse;
     FStart, FLength, FPosition: int64;
   protected
     function GetSize: int64; override;
   public
-    constructor Create(AFile: TFileStream; AStart, ALength: int64);
+    constructor Create(AFile: TFileStream; AStart, ALength: int64; FileUse: TWebUIFileUse);
     destructor Destroy; override;
     function Read(var Buffer; Count: longint): longint; override;
     function Seek(const Offset: int64; Origin: TSeekOrigin): int64; override;
@@ -394,9 +398,12 @@ begin
   Result := nil;
 end;
 
-constructor TFileRangeStream.Create(AFile: TFileStream; AStart, ALength: int64);
+constructor TFileRangeStream.Create(AFile: TFileStream; AStart, ALength: int64;
+  FileUse: TWebUIFileUse);
 begin
   inherited Create;
+  if Assigned(FileUse) then FileUse(AFile.FileName, true);
+  FFileUse := FileUse;
   FFile := AFile;
   FStart := AStart;
   FLength := ALength;
@@ -404,6 +411,7 @@ end;
 
 destructor TFileRangeStream.Destroy;
 begin
+  if Assigned(FFileUse) then FFileUse(FFile.FileName, false);
   FFile.Free;
   inherited Destroy;
 end;
@@ -872,7 +880,8 @@ begin
 end;
 
 procedure ServeStaticFile(const RootDir, UrlPath: string;
-  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  FileUse: TWebUIFileUse);
 var
   FileName: string;
   FileStream: TFileStream;
@@ -935,9 +944,9 @@ begin
       exit;
     end;
     AResponse.FreeContentStream := true;
-    if RangeKind = brkRange then
+    if (RangeKind = brkRange) or Assigned(FileUse) then
       AResponse.ContentStream := TFileRangeStream.Create(FileStream, FirstByte,
-        BodyBytes)
+        BodyBytes, FileUse)
     else
       AResponse.ContentStream := FileStream;
     FileStream := nil;  // the response owns it now

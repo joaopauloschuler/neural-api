@@ -55,7 +55,6 @@ uses
 const
   csWebUISynthStudioPrefix = '/api/synth/studio/';
   csWebUISynthSessionsFolder = 'synth-sessions';
-  csWebUISynthRenderKind = 'synth_render';
   // Bump when the studio's renders of the same score change (part of the cache key).
   csSynthStudioRenderVersion = 2;
   // How much louder the studio plays a piece than a video's mix (-28 -> -16 LUFS).
@@ -94,6 +93,8 @@ const
   csSynthStudioVariationLetters = 'abcd';
   // GET variations without a batch lists the newest this many batches.
   csSynthStudioListedBatches = 50;
+  csSynthPreviewDefaultBytes = 250 * 1024 * 1024;
+  csSynthPreviewMaxBytes = 9007199254740991; // largest exact integer a JS client can send
   // Renders of this many most recent versions are kept by a clean-up (cleanup.py KEEP_VERSIONS).
   csSynthStudioKeepVersions = 8;
   // At most this many bytes of renders a session after a clean-up (cleanup.py CAP_BYTES).
@@ -352,13 +353,20 @@ type
     destructor Destroy; override;
   end;
 
+  TSynthPreviewAction = (spaReport, spaTrim, spaLimit, spaClear);
+
   // The studio routes over a session store and the output store (neither owned).
   // Coded by Claude (AI).
   TWebUISynthStudioFeature = class(TWebUIFeature)
   private
     FSessions: TWebUISynthSessionStore;
     FOutputs: TWebUIOutputStore;
-    FRenderLock: TCriticalSection;  // guards the three below
+    FRenderLock: TCriticalSection;
+    FPreviewLimitBytes: int64;
+    FPreviewReaders: TStringList;   // one output id per HTTP stream or export
+    FPreviewUses: TStringList;      // output id=last use in ms since the epoch
+    FPreviewTrimPending: boolean;
+    FNewestPreviewId, FNewestMix: string;
     FKeyJobs: TWebUIHeldJobs;       // render key -> render job
     FSessionJobs: TWebUIHeldJobs;   // session id -> its newest render job
     FRenderIds: TStringList;        // render key=output id of a finished render
@@ -418,7 +426,7 @@ type
     function StartVariations(RequestObject: TJSONObject): TJSONObject;
     // The batch's next task (renders first, then checks), or its end. Caller holds FRenderLock.
     procedure AdvanceRun(Run: TWebUISynthVariationRun);
-    // OnEnded of every studio render and batch check: a batch's task kept in batch.json, then its next.
+    // OnEnded of every studio render, mix and batch check. Trims previews and advances a waiting batch.
     procedure VariationTaskEnded(Job: TWebUIJob);
     // Newest batch wins: the session's batch under way goes no further, its waiting task dropped.
     // Caller holds FRenderLock.
@@ -429,6 +437,14 @@ type
     function VariationsJSON(const SessionId, Batch: string; HasBatch: boolean): TJSONData;
     // POST cleanup (app.clean_up): the list or the removal, no export written and no render found meanwhile.
     function CleanUpSession(RequestObject: TJSONObject): TJSONObject;
+    // Caller holds FRenderLock. Renders in use by batches, mix jobs, HTTP streams and exports.
+    procedure BusyRenders(out Keys, Ids: TStringArray);
+    procedure PreviewFileUse(const FileName: string; IsOpen: boolean);
+    procedure HandlePreviewFile(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    function PreviewStorage(Action: TSynthPreviewAction; RequestObject: TJSONObject = nil;
+      const KeepId: string = ''; const KeepMix: string = ''): TJSONObject;
+    procedure TrimPreviews(const KeepId: string; const KeepMix: string = '');
   public
     constructor Create(ASessions: TWebUISynthSessionStore;
       AOutputs: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg = nil);
@@ -477,6 +493,7 @@ const
   csProposalsFile = 'proposals.json';
   csInboxFolder = 'inbox';
   csListenExtension = 'listen.wav';
+  csPreviewLimitFile = 'preview-limit-bytes';
   csExportsFolder = 'exports';
   csVariationsFolder = 'variations';
   csBatchFile = 'batch.json';
@@ -2023,20 +2040,6 @@ begin
 {$ENDIF}
 end;
 
-// Whether FileName is a regular file itself (a link, a FIFO or a device is not).
-function IsRegularFile(const FileName: string): boolean;
-{$IFDEF UNIX}
-var
-  Info: Stat;
-begin
-  Result := (FpLStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
-end;
-{$ELSE}
-begin
-  Result := FileExists(FileName) and ((FileGetAttr(FileName) and faSymLink) = 0);
-end;
-{$ENDIF}
-
 function InboxNames(const Folder: string): TStringList;
 var
   Info: TSearchRec;
@@ -2948,6 +2951,7 @@ constructor TWebUISynthStudioRenderJob.Create(AStore: TWebUIOutputStore;
 begin
   inherited CreateForScore(AStore, ASettings, AScore, AScoreText, AStepDelayMs,
     csWebUISynthRenderKind, AShownTitle);
+  Settings.Add('temporary_preview', true);
   AddCompanion('listen', csListenExtension);
   FStems := TSynthScoreStems.Create(AStems, AScore, AKeys);
 end;
@@ -3214,8 +3218,17 @@ end;
 
 { TWebUISynthStudioFeature }
 
+function ValidPreviewLimit(const Text: string; out Bytes: int64): boolean;
+begin
+  Result := IsDecimalDigits(Text, 16) and TryStrToInt64(Text, Bytes) and
+    (Bytes >= 1) and (Bytes <= csSynthPreviewMaxBytes);
+end;
+
 constructor TWebUISynthStudioFeature.Create(ASessions: TWebUISynthSessionStore;
   AOutputs: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg);
+var
+  LimitFile: string;
+  LimitBytes: int64;
 begin
   inherited Create;
   FSessions := ASessions;
@@ -3223,6 +3236,8 @@ begin
   FFfmpeg := AFfmpeg;
   FExportLock := TCriticalSection.Create;
   FRenderLock := TCriticalSection.Create;
+  FPreviewReaders := TStringList.Create;
+  FPreviewUses := TStringList.Create;
   FKeyJobs := TWebUIHeldJobs.Create;
   FSessionJobs := TWebUIHeldJobs.Create;
   FRenderIds := TStringList.Create;
@@ -3233,6 +3248,15 @@ begin
   FSessionChecks := TStringList.Create;
   FVariationRuns := TStringList.Create;
   FVariationRuns.OwnsObjects := true;
+  FPreviewLimitBytes := csSynthPreviewDefaultBytes;
+  LimitFile := FSessions.FSessionsDir + csPreviewLimitFile;
+  if IsRegularFile(LimitFile) and (FileByteSize(LimitFile) <= 32) then
+    try
+      if ValidPreviewLimit(Trim(ReadFileBytes(LimitFile)), LimitBytes) then FPreviewLimitBytes := LimitBytes;
+    except
+      on E: EStreamError do WriteLn('Cannot read preview limit: ', E.Message);
+    end;
+  TrimPreviews('');
 end;
 
 destructor TWebUISynthStudioFeature.Destroy;
@@ -3258,6 +3282,8 @@ begin
   FMixing.Free;
   FCheckJobs.Free;
   FSessionChecks.Free;
+  FPreviewReaders.Free;
+  FPreviewUses.Free;
   FRenderLock.Free;
   FExportLock.Free;
   inherited Destroy;
@@ -3267,6 +3293,46 @@ procedure TWebUISynthStudioFeature.RegisterRoutes();
 begin
   Handler.AddRoute('GET', csWebUISynthStudioPrefix, @HandleGet);
   Handler.AddRoute('POST', csWebUISynthStudioPrefix, @HandlePost);
+  Handler.AddRoute('GET', csWebUIFilesURL + csWebUISynthRenderKind + '/', @HandlePreviewFile);
+  Handler.AddRoute('HEAD', csWebUIFilesURL + csWebUISynthRenderKind + '/', @HandlePreviewFile);
+end;
+
+procedure TWebUISynthStudioFeature.PreviewFileUse(const FileName: string; IsOpen: boolean);
+var
+  Name, Id: string;
+  ReaderPos: integer;
+begin
+  Name := ExtractFileName(FileName);
+  Id := Copy(Name, 1, Pos('.', Name) - 1);
+  if not IsWebUITimeId(Id) then exit;
+  FRenderLock.Enter;
+  try
+    if IsOpen then
+    begin
+      FPreviewReaders.Add(Id);
+      FPreviewUses.Values[Id] := IntToStr(WebUIUnixMs());
+    end
+    else
+    begin
+      ReaderPos := FPreviewReaders.IndexOf(Id);
+      if ReaderPos >= 0 then FPreviewReaders.Delete(ReaderPos);
+      if FPreviewTrimPending and (FPreviewReaders.IndexOf(Id) < 0) then
+        TrimPreviews(FNewestPreviewId, FNewestMix);
+    end;
+  finally
+    FRenderLock.Leave;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.HandlePreviewFile(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+begin
+  FRenderLock.Enter;
+  try
+    ServeStaticFile(FOutputs.KindDir(csWebUISynthRenderKind), PathRest, ARequest, AResponse, @PreviewFileUse);
+  finally
+    FRenderLock.Leave;
+  end;
 end;
 
 procedure TWebUISynthStudioFeature.KeyJobReleased(const Key: string; Job: TWebUIJob);
@@ -3430,6 +3496,7 @@ begin
   if not FOutputs.PublishItemFile(csWebUISynthRenderKind, Id, Extension) then
     raise Refused(500, 'section_not_saved', 'The section could not be cut from' +
       ' the render (it may have been deleted). Press play again.');
+  TrimPreviews(Id, Extension);
 end;
 
 
@@ -3487,7 +3554,12 @@ begin
   try
     FMixing.Delete(FMixing.IndexOf(MixKey));
     // A stem is no longer kept: the mix renders it on the compute lane.
-    if not IsMixed then FKeyJobs.Add(MixKey, Handler.JobSystem.SubmitHeld(Pending));
+    if IsMixed then TrimPreviews(Pending.OutputId, Pending.Extension)
+    else
+    begin
+      Pending.OnEnded := @VariationTaskEnded;
+      FKeyJobs.Add(MixKey, Handler.JobSystem.SubmitHeld(Pending));
+    end;
   finally
     FRenderLock.Leave;
   end;
@@ -3631,6 +3703,7 @@ begin
       begin
         // Result owns it from here, so an exception below leaks nothing.
         Result.Add('output', Item);
+        FPreviewUses.Values[Item.Get('id', '')] := IntToStr(WebUIUnixMs());
         LeaveOlderRender(SessionId, nil);
         Info := Item.Objects['info'];
         Result.Add('cached', true);
@@ -4067,29 +4140,30 @@ begin
   if Problem <> '' then raise Refused(400, 'export_refused', Problem);
   if (FormatName = 'mp3') and not WebUIMp3Possible(FFfmpeg, Status, ErrorCode, ErrorText) then
     raise Refused(Status, ErrorCode, ErrorText);
-  // The render's WAV at the score's level: the samples a video plays (S13: exports read the render).
-  FRenderLock.Enter;
-  try
-    Item := FindRender(SynthStudioRenderKey(Text));
-  finally
-    FRenderLock.Leave;
-  end;
-  if Item = nil then
-    raise Refused(409, 'render_missing', Format('Version %d has no render yet: play it,' +
-      ' then save it.', [Number]));
-  try
-    WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
-    IsLoop := Item.Objects['info'].Get('loop', Score.Loop);
-    Warnings := Item.Objects['info'].Find('warnings');
-    if Warnings = nil then Warnings := TJSONArray.Create else Warnings := Warnings.Clone;
-  finally
-    Item.Free;
-  end;
   Name := SynthExportFileName(Title, Number, FormatName, false, LengthKind, Count, Level);
   Target := FSessions.ExportFileName(SessionId, Name);
   Result := TJSONObject.Create(['name', Name]);
   try
-    Result.Add('warnings', Warnings);
+    // Keep the preview from lookup until the export has finished reading its WAV.
+    FRenderLock.Enter;
+    try
+      Item := FindRender(SynthStudioRenderKey(Text));
+      if Item = nil then
+        raise Refused(409, 'render_missing', Format('Version %d has no render yet: play it,' +
+          ' then save it.', [Number]));
+      try
+        WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
+        IsLoop := Item.Objects['info'].Get('loop', Score.Loop);
+        Warnings := Item.Objects['info'].Find('warnings');
+        if Warnings = nil then Warnings := TJSONArray.Create else Warnings := Warnings.Clone;
+        Result.Add('warnings', Warnings);
+        PreviewFileUse(WavName, true);
+      finally
+        Item.Free;
+      end;
+    finally
+      FRenderLock.Leave;
+    end;
     FExportLock.Enter;
     try
       if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
@@ -4134,6 +4208,7 @@ begin
       end;
     finally
       FExportLock.Leave;
+      PreviewFileUse(WavName, false);
     end;
     Result.Add('url', csWebUISynthStudioPrefix + 'download?session=' + SessionId +
       '&name=' + Name);
@@ -4178,15 +4253,23 @@ end;
 { disk clean-up (cleanup.py) }
 
 type
+  TSynthMixFile = record
+    Extension: string;
+    Bytes, Modified: int64;
+  end;
+
   // A render output of a session (cleanup._files_by_key's group): its files' bytes, its mixes apart.
   TSynthRenderOutput = record
     Id, Session, Key: string;
     RenderBytes, MixBytes: int64;
-    MixExtensions: TStringArray;
-    MixSizes: array of int64;
+    Mixes: array of TSynthMixFile;
     Files: integer;
-    IsBusy: boolean;  // a file being written beside it (.tmp)
+    IsBusy: boolean;  // a file being written beside it (.tmp) or unsafe to delete
+    IsTemporary: boolean;
+    LastUseMs: int64;
+    FileNames: TStringArray;
   end;
+  PSynthRenderOutput = ^TSynthRenderOutput;
   TSynthRenderOutputs = array of TSynthRenderOutput;
 
   // One line of a clean-up's list: a whole render output (OutputId, no Extension), a file beside one
@@ -4545,42 +4628,68 @@ begin
 end;
 
 // The render outputs that name a studio session (OnlySession: that one only), each with its files' bytes.
-function SessionRenderOutputs(Outputs: TWebUIOutputStore; const OnlySession: string): TSynthRenderOutputs;
+function SessionRenderOutputs(Outputs: TWebUIOutputStore; const OnlySession: string;
+  PreviewFiles: TStrings = nil): TSynthRenderOutputs;
 var
   Items: TJSONArray;
   Total, ItemPos: integer;
-  Settings: TJSONData;
+  Settings, Marker: TJSONData;
+  Item: TJSONObject;
   Info: TSearchRec;
   Dir, Extension: string;
   Bytes: int64;
   Output: TSynthRenderOutput;
+  Mix: TSynthMixFile;
+  MixPos: integer;
 begin
   Result := nil;
   Dir := Outputs.KindDir(csWebUISynthRenderKind);
+  if not IsPlainDir(Outputs.OutputsDir) or not IsPlainDir(Dir) then exit;
   Items := Outputs.ListJSON(csWebUISynthRenderKind, 0, MaxInt, Total);
   try
     for ItemPos := 0 to Items.Count - 1 do
     begin
-      Settings := Items.Objects[ItemPos].Find('settings');
+      Item := Items.Objects[ItemPos];
+      Settings := Item.Find('settings');
       if not (Settings is TJSONObject) then continue;
       Output := Default(TSynthRenderOutput);
-      Output.Id := Items.Objects[ItemPos].Get('id', '');
+      Output.Id := Item.Get('id', '');
       Output.Session := TJSONObject(Settings).Get('session', '');
       Output.Key := TJSONObject(Settings).Get('render_key', '');
       if not IsWebUIOutputId(Output.Id) or not IsSynthSessionId(Output.Session) or
         ((OnlySession <> '') and (Output.Session <> OnlySession)) then continue;
+      Marker := TJSONObject(Settings).Find('temporary_preview');
+      Output.IsTemporary := (PreviewFiles <> nil) and (Marker is TJSONBoolean) and Marker.AsBoolean and
+        IsWebUITimeId(Output.Id) and IsRenderKeyText(Output.Key) and
+        (Item.Get('kind', '') = csWebUISynthRenderKind) and (Item.Get('file', '') = Output.Id + '.wav');
+      Output.LastUseMs := Item.Get('created_ms', int64(0));
       if FindFirst(Dir + Output.Id + '.*', faAnyFile, Info) = 0 then
       try
         repeat
-          if not PlainFileBytes(Dir + Info.Name, Bytes) then continue;
+          if not PlainFileBytes(Dir + Info.Name, Bytes) then
+          begin
+            Output.IsBusy := true;
+            continue;
+          end;
           Extension := Copy(Info.Name, Length(Output.Id) + 2, MaxInt);
+          if Output.IsTemporary then
+          begin
+            // A file outside the studio's own set makes the entire output ineligible.
+            if not IsStringInList(Extension, ['wav', 'json', 'score.json', csListenExtension]) and
+              not IsMixExtension(Extension) then Output.IsBusy := true;
+            Output.FileNames := Concat(Output.FileNames, [Info.Name]);
+            PreviewFiles.Add(Info.Name + ' ' + IntToStr(Bytes) + ' ' + IntToStr(Info.Time));
+          end;
           Inc(Output.Files);
           if Copy(Extension, Length(Extension) - 3, 4) = '.tmp' then Output.IsBusy := true;
           if IsMixExtension(Extension) then
           begin
-            Output.MixExtensions := Concat(Output.MixExtensions, [Extension]);
-            SetLength(Output.MixSizes, Length(Output.MixSizes) + 1);
-            Output.MixSizes[High(Output.MixSizes)] := Bytes;
+            Mix.Extension := Extension;
+            Mix.Bytes := Bytes;
+            Mix.Modified := Info.Time;
+            MixPos := Length(Output.Mixes);
+            while (MixPos > 0) and (Output.Mixes[MixPos - 1].Modified > Mix.Modified) do Dec(MixPos);
+            Insert(Mix, Output.Mixes, MixPos);
             Inc(Output.MixBytes, Bytes);
           end
           else Inc(Output.RenderBytes, Bytes);
@@ -4862,13 +4971,13 @@ begin
           else AddEntry('render', Id, Id, '', '', RenderBytes + MixBytes, Files);
         end
         // This port's: the muted mixes and section cuts of a kept render, but the current version's.
-        else if (Key <> CurrentKey) and (OtherKept.IndexOf(Key) < 0) and (Length(MixExtensions) > 0) then
+        else if (Key <> CurrentKey) and (OtherKept.IndexOf(Key) < 0) and (Length(Mixes) > 0) then
         begin
           if IsBusy then Inc(Busy)
           else
-            for MixPos := 0 to High(MixExtensions) do
-              AddEntry('mix', Id + '.' + MixExtensions[MixPos], Id, MixExtensions[MixPos], '',
-                MixSizes[MixPos], 1);
+            for MixPos := 0 to High(Mixes) do
+              AddEntry('mix', Id + '.' + Mixes[MixPos].Extension, Id, Mixes[MixPos].Extension, '',
+                Mixes[MixPos].Bytes, 1);
         end;
     // Checks no version and no batch names (cleanup.py keeps every check; this port's).
     Numbers := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
@@ -5030,12 +5139,192 @@ begin
     'kinds', Kinds, 'total', TJSONInt64Number.Create(Total)]);
 end;
 
+procedure TWebUISynthStudioFeature.BusyRenders(out Keys, Ids: TStringArray);
+var
+  RunPos, MixPos, ReaderPos: integer;
+  JobKeys: TStringArray;
+begin
+  Keys := nil;
+  Ids := nil;
+  for RunPos := 0 to FVariationRuns.Count - 1 do
+    Keys := Concat(Keys, Copy(TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Keys, 0, MaxInt));
+  for ReaderPos := 0 to FPreviewReaders.Count - 1 do
+    Ids := Concat(Ids, [FPreviewReaders[ReaderPos]]);
+  for MixPos := 0 to FMixing.Count - 1 do
+    Ids := Concat(Ids, [Copy(FMixing[MixPos], 1, Pos('.', FMixing[MixPos]) - 1)]);
+  JobKeys := FKeyJobs.ActiveKeys();
+  for MixPos := 0 to High(JobKeys) do
+    if Pos('.', JobKeys[MixPos]) > 0 then
+      Ids := Concat(Ids, [Copy(JobKeys[MixPos], 1, Pos('.', JobKeys[MixPos]) - 1)])
+    else Keys := Concat(Keys, [JobKeys[MixPos]]);
+end;
+
+function ComparePreviewUse(Left, Right: Pointer): integer;
+begin
+  if PSynthRenderOutput(Left)^.LastUseMs < PSynthRenderOutput(Right)^.LastUseMs then Result := -1
+  else if PSynthRenderOutput(Left)^.LastUseMs > PSynthRenderOutput(Right)^.LastUseMs then Result := 1
+  else Result := CompareStr(PSynthRenderOutput(Left)^.Id, PSynthRenderOutput(Right)^.Id);
+end;
+
+function TWebUISynthStudioFeature.PreviewStorage(Action: TSynthPreviewAction; RequestObject: TJSONObject;
+  const KeepId: string; const KeepMix: string): TJSONObject;
+var
+  Renders: TSynthRenderOutputs;
+  BusyKeys, BusyIds: TStringArray;
+  Candidates: TFPList;
+  Lines: TStringList;
+  RenderPos, CandidatePos, MixPos, FileCount, PreviewCount, Busy, LegacyCount, ChangeCount, ChangeFiles: integer;
+  Bytes, BusyBytes, LegacyBytes, LimitBytes, TotalBytes, ChangeBytes: int64;
+  Plan, Fingerprint: string;
+  IsDryRun: boolean;
+  Node: TJSONData;
+  Disk: TJSONObject;
+begin
+  IsDryRun := false;
+  if Action = spaClear then CleanupOptions(RequestObject, IsDryRun, Plan);
+  if Action = spaLimit then
+  begin
+    Node := FindRequestValue(RequestObject, 'limit_bytes');
+    if not (Node is TJSONNumber) or not ValidPreviewLimit(Node.AsString, LimitBytes) then
+      raise Refused(400, 'limit_bytes_invalid', 'Choose a whole number of bytes from 1 to 9007199254740991.');
+  end;
+  Candidates := TFPList.Create;
+  Lines := TStringList.Create;
+  FRenderLock.Enter;
+  try
+    if Action = spaLimit then
+    begin
+      if not WriteFileReplacing(FSessions.FSessionsDir + csPreviewLimitFile, IntToStr(LimitBytes)) then
+        raise Refused(500, 'preview_limit_not_saved', 'Cannot save the preview limit. Check the data folder.');
+      FPreviewLimitBytes := LimitBytes;
+    end;
+    BusyRenders(BusyKeys, BusyIds);
+    if Action in [spaTrim, spaLimit] then
+    begin
+      FNewestPreviewId := KeepId;
+      FNewestMix := KeepMix;
+      if KeepId <> '' then FPreviewUses.Values[KeepId] := IntToStr(WebUIUnixMs());
+    end;
+    Renders := SessionRenderOutputs(FOutputs, '', Lines);
+    TotalBytes := 0;
+    FileCount := 0;
+    PreviewCount := 0;
+    Busy := 0;
+    BusyBytes := 0;
+    LegacyBytes := 0;
+    LegacyCount := 0;
+    for RenderPos := 0 to High(Renders) do
+      with Renders[RenderPos] do
+      begin
+        Bytes := RenderBytes + MixBytes;
+        if not IsTemporary then
+        begin
+          Inc(LegacyBytes, Bytes);
+          Inc(LegacyCount);
+          continue;
+        end;
+        Inc(TotalBytes, Bytes);
+        Inc(FileCount, Files);
+        Inc(PreviewCount);
+        if IsBusy or IsStringInList(Id, BusyIds) or IsStringInList(Key, BusyKeys) then
+        begin
+          Inc(Busy);
+          Inc(BusyBytes, Bytes);
+          continue;
+        end;
+        LastUseMs := StrToInt64Def(FPreviewUses.Values[Id], LastUseMs);
+        Candidates.Add(@Renders[RenderPos]);
+        if Action = spaClear then Lines.Add('remove ' + Id + ' ' + Key);
+      end;
+    if Action = spaClear then
+    begin
+      Lines.Sort;
+      Fingerprint := Copy(LowerCase(SHA1Print(SHA1String(Lines.Text))), 1, 20);
+      if not IsDryRun and (Plan <> Fingerprint) then
+        raise Refused(409, 'previews_changed', 'The previews changed. Review the list again before clearing.');
+    end;
+    ChangeCount := 0;
+    ChangeBytes := 0;
+    ChangeFiles := 0;
+    if Action <> spaReport then
+    begin
+      Candidates.Sort(@ComparePreviewUse);
+      for CandidatePos := 0 to Candidates.Count - 1 do
+      begin
+        if (Action <> spaClear) and (TotalBytes - ChangeBytes <= FPreviewLimitBytes) then break;
+        with PSynthRenderOutput(Candidates[CandidatePos])^ do
+        begin
+          if Id = KeepId then
+          begin
+            // Many different mutes of one score can fill the budget on their own.
+            for MixPos := 0 to High(Mixes) do
+            begin
+              if TotalBytes - ChangeBytes <= FPreviewLimitBytes then break;
+              if (Mixes[MixPos].Extension <> KeepMix) and
+                FOutputs.DeleteItemFile(csWebUISynthRenderKind, Id, Mixes[MixPos].Extension) then
+              begin
+                Inc(ChangeBytes, Mixes[MixPos].Bytes);
+                Inc(ChangeFiles);
+              end;
+            end;
+            continue;
+          end;
+          if not IsDryRun then
+          begin
+            if (FileNames = nil) or not FOutputs.Delete(csWebUISynthRenderKind, Id, FileNames) then
+            begin
+              Inc(Busy);
+              Inc(BusyBytes, RenderBytes + MixBytes);
+              continue;
+            end;
+            FPreviewUses.Values[Id] := '';
+            if FRenderIds.Values[Key] = Id then FRenderIds.Values[Key] := '';
+          end;
+          Inc(ChangeCount);
+          Inc(ChangeBytes, RenderBytes + MixBytes);
+          Inc(ChangeFiles, Files);
+        end;
+      end;
+    end;
+    if not IsDryRun then
+    begin
+      Dec(TotalBytes, ChangeBytes);
+      Dec(FileCount, ChangeFiles);
+      Dec(PreviewCount, ChangeCount);
+    end;
+    if Action in [spaTrim, spaLimit] then
+      FPreviewTrimPending := (Busy > 0) and (TotalBytes > FPreviewLimitBytes);
+    Disk := TJSONObject.Create(['limit_bytes', TJSONInt64Number.Create(FPreviewLimitBytes),
+      'bytes', TJSONInt64Number.Create(TotalBytes), 'files', FileCount, 'previews', PreviewCount,
+      'busy', Busy, 'busy_bytes', TJSONInt64Number.Create(BusyBytes), 'legacy_previews', LegacyCount,
+      'legacy_bytes', TJSONInt64Number.Create(LegacyBytes)]);
+    if Action = spaClear then
+      Result := TJSONObject.Create(['dry_run', IsDryRun, 'plan', Fingerprint, 'bytes',
+        TJSONInt64Number.Create(ChangeBytes), 'previews', ChangeCount, 'files', ChangeFiles, 'busy', Busy,
+        'disk', Disk])
+    else Result := Disk;
+  finally
+    FRenderLock.Leave;
+    Lines.Free;
+    Candidates.Free;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.TrimPreviews(const KeepId: string; const KeepMix: string);
+begin
+  try
+    PreviewStorage(spaTrim, nil, KeepId, KeepMix).Free;
+  except
+    // A maintenance failure must not invalidate a finished render or interrupt a variation run.
+    on E: Exception do WriteLn('Cannot trim studio previews: ', E.Message);
+  end;
+end;
+
 function TWebUISynthStudioFeature.CleanUpSession(RequestObject: TJSONObject): TJSONObject;
 var
   SessionId, Plan: string;
   IsDryRun: boolean;
-  Extra, BusyIds, MixKeys: TStringArray;
-  RunPos, MixPos: integer;
+  Extra, BusyIds: TStringArray;
 begin
   SessionId := RequiredTextOf(RequestObject, 'session');
   CleanupOptions(RequestObject, IsDryRun, Plan);
@@ -5046,18 +5335,7 @@ begin
     FRenderLock.Enter;
     try
       FKeyJobs.ReleaseFinished(@KeyJobReleased);
-      // Every batch under way keeps its candidates' renders (kept_keys' extra; other sessions' too).
-      Extra := nil;
-      for RunPos := 0 to FVariationRuns.Count - 1 do
-        Extra := Concat(Extra, Copy(TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Keys, 0, MaxInt));
-      // A listening mix being made, on a request thread or as a lane task (key <output id>.<extension>): its render.
-      BusyIds := nil;
-      for MixPos := 0 to FMixing.Count - 1 do
-        BusyIds := Concat(BusyIds, [Copy(FMixing[MixPos], 1, Pos('.', FMixing[MixPos]) - 1)]);
-      MixKeys := FKeyJobs.ActiveKeys();
-      for MixPos := 0 to High(MixKeys) do
-        if Pos('.', MixKeys[MixPos]) > 0 then
-          BusyIds := Concat(BusyIds, [Copy(MixKeys[MixPos], 1, Pos('.', MixKeys[MixPos]) - 1)]);
+      BusyRenders(Extra, BusyIds);
       Result := FSessions.CleanUp(SessionId, FOutputs, Extra, BusyIds, IsDryRun, Plan);
     finally
       FRenderLock.Leave;
@@ -5405,6 +5683,7 @@ begin
     Change.Free;
     RunPos := FVariationRuns.IndexOfObject(Run);
     if RunPos >= 0 then FVariationRuns.Delete(RunPos);
+    if FPreviewTrimPending then TrimPreviews(FNewestPreviewId, FNewestMix);
   end;
 end;
 
@@ -5449,6 +5728,10 @@ var
 begin
   FRenderLock.Enter;
   try
+    if Job.State = wjsDone then
+      if Job is TWebUISynthStudioRenderJob then TrimPreviews(TWebUISynthStudioRenderJob(Job).OutputId)
+      else if Job is TWebUISynthStudioMixJob then
+        TrimPreviews(TWebUISynthStudioMixJob(Job).OutputId, TWebUISynthStudioMixJob(Job).Extension);
     Run := nil;
     for RunPos := 0 to FVariationRuns.Count - 1 do
       if TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Job = Job then
@@ -5668,6 +5951,7 @@ begin
       Answer := VariationsJSON(SessionId, ARequest.QueryFields.Values['batch'],
         ARequest.QueryFields.Values['batch'] <> '');
     end
+    else if PathRest = 'previews' then Answer := PreviewStorage(spaReport)
     else if PathRest = 'disk' then
     begin
       if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
@@ -5677,7 +5961,7 @@ begin
     end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
       'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update',
-      'proposal/paste', 'proposal/decide', 'variations/keep', 'cleanup', 'history/cleanup']) then
+      'proposal/paste', 'proposal/decide', 'variations/keep', 'cleanup', 'history/cleanup', 'previews/clear', 'previews/limit']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -5709,7 +5993,7 @@ var
   Facts: TJSONObject;
 begin
   if IsStringInList(PathRest, ['info', 'presets', 'patches', 'sessions',
-    'session', 'score', 'spectrogram', 'download', 'disk']) then
+    'session', 'score', 'spectrogram', 'download', 'disk', 'previews']) then
   begin
     SendMethodNotAllowed(ARequest, AResponse, 'GET');
     exit;
@@ -5717,7 +6001,7 @@ begin
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
     'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export',
     'notes', 'notes/update', 'ask', 'proposal/paste', 'proposal/decide', 'variations', 'variations/keep',
-    'cleanup', 'history/cleanup']) then
+    'cleanup', 'history/cleanup', 'previews/clear', 'previews/limit']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -5834,6 +6118,8 @@ begin
       end
       else if PathRest = 'ask' then Answer := AskAgent(RequestObject)
       else if PathRest = 'variations' then Answer := StartVariations(RequestObject)
+      else if PathRest = 'previews/clear' then Answer := PreviewStorage(spaClear, RequestObject)
+      else if PathRest = 'previews/limit' then Answer := PreviewStorage(spaLimit, RequestObject)
       else if PathRest = 'cleanup' then Answer := CleanUpSession(RequestObject)
       else if PathRest = 'history/cleanup' then Answer := FSessions.CleanUpHistory(RequestObject)
       else if PathRest = 'variations/keep' then

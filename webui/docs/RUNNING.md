@@ -198,8 +198,12 @@ deletes its `.tmp` files. At start the server deletes every `*.tmp` left in
 the kind folders, then every file whose id has no `<id>.json` (the program
 stopped between the two renames), and prints how many.
 
-**Cap**: at most 200 outputs per kind (`csWebUIMaxOutputsPerKind`); the
-server never refuses to generate. Each publish deletes the oldest outputs of
+The studio shares a **250 MiB limit** across all sessions for temporary
+Synth Music previews (`synth_render`). `POST /api/synth/studio/previews/limit`
+sets the limit in bytes and saves it in `<data>/synth-sessions/preview-limit-bytes`.
+See [Temporary previews](API.md#temporary-previews) for what the server counts and keeps.
+For other kinds the server keeps up to 200 outputs per kind
+(`csWebUIMaxOutputsPerKind`). Each publish deletes the oldest outputs of
 that kind beyond 200 (file and sidecar), but never the output it publishes
 (a clock that stepped back can sort it last). The Speak screen says so under
 its list. Delete keeps nothing else: there is no recycle bin.

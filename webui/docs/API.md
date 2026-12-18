@@ -803,7 +803,8 @@ One route set for the kinds `speech`, `music`, `image`, `upscale`,
 
 Newest first (`created_ms`, then id), at most `?limit=N` (1 to 200, default
 50) from position `?offset=N` (default 0); another value is 400. `total` is
-the number of outputs kept. Speech `info`: `truncated` (a part was cut to the
+the number of outputs kept. For `synth_render`, `max_kept` is null because
+the studio limits temporary previews by bytes. Speech `info`: `truncated` (a part was cut to the
 chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
 `unknown_word_count` (tokens with letters or digits the G2P left unknown;
 counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
@@ -3319,6 +3320,9 @@ does not read. The outline of all 17 templates equals the original's
 | `POST proposal/decide` `{"session", "id", "keep"}` | Below |
 | `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
 | `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
+| `GET previews` | Storage for temporary previews across all sessions |
+| `POST previews/limit` `{"limit_bytes": 262144000}` | Save the byte limit, trim temporary previews and return the new storage totals |
+| `POST previews/clear` `{"dry_run": true}` or `{"plan": "..."}` | Preview or confirm removal of all idle temporary previews |
 | `GET disk?session=ID` | Below (Clean-up) |
 | `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
 
@@ -3469,8 +3473,8 @@ clipped at full scale, which the page plays (the original's audition WAV,
 -16 LUFS, the same for every version so A/B is level-matched; the original
 has no true-peak guard there, nor here). `info` adds `render_key`, `seconds`,
 `samples`, `first_sample`, `loop`, `audition_gain_db`, `pass_samples`,
-`bar_samples`, `render_seconds`. The outputs of this kind are kept as every
-kind's: the newest 200, the older deleted; a deleted render is made again.
+`bar_samples`, `render_seconds`. The studio sets `settings.temporary_preview`
+to true on new renders. Playing the score again recreates a missing preview.
 
 `section` (a section's name) answers, from a kept render, `url` of that
 section's cut of the listening WAV (`<id>.s<N>.listen.wav`, N its position
@@ -3878,6 +3882,49 @@ server:
   original has no limit.
 - Sentences quote at most 80 bytes of a request's text (session id,
   template or section name), on one line.
+
+#### Temporary previews
+
+`GET previews`, `POST previews/limit` and `POST previews/clear` use the
+prefix `/api/synth/studio/` and the usual `{"now_ms", "result"}` envelope.
+They cover all sessions together. `GET previews` returns the following
+fields in `result`.
+
+```json
+{"limit_bytes":262144000,"bytes":3074696,"previews":1,"files":7,
+ "busy":0,"busy_bytes":0,"legacy_previews":0,"legacy_bytes":0}
+```
+
+The studio counts each marked `synth_render` output once, even when sessions
+share it. The totals include its WAV, listening WAV, score copy, sidecar,
+muted mixes and section cuts. `busy` and `busy_bytes` describe the subset
+the server skips because a stream, export, job or variation batch uses it,
+or because it has an unfinished, unexpected or unsafe file. The server
+reports older unmarked renders separately in `legacy_previews` and
+`legacy_bytes`. These routes leave them alone. They never remove session
+scores, history, saved exports or outputs of other kinds.
+
+The default limit is 250 MiB (262144000 bytes). `POST previews/limit`
+accepts `limit_bytes` as a positive integer through 9007199254740991.
+The server stores it in `<data>/synth-sessions/preview-limit-bytes` across
+restarts. An invalid limit returns 400 `limit_bytes_invalid`. A write failure
+returns 500 `preview_limit_not_saved` and keeps the previous limit.
+
+The studio trims at startup, when the limit changes and after creating a
+render, mix or section cut. It removes the least recently used idle previews
+first. After a restart it uses creation times until a client requests a
+preview again. The studio keeps the preview it just wrote and can remove
+its older mixes first if that preview alone exceeds the limit. A new
+preview or busy files can temporarily put the total above the limit.
+
+`POST previews/clear` with `{"dry_run": true}` returns
+`{"dry_run", "plan", "bytes", "files", "previews", "busy", "disk"}`.
+The counts describe the idle previews the server would remove. Send the
+returned `plan` as `{"plan":"..."}` to confirm. The counts then describe
+what the server removed. In both replies `disk` has the same fields as
+`GET previews` and reflects the files that remain. The server rejects a
+missing plan with 400 `plan_missing` and a changed file list or selection
+with 409 `previews_changed`. Request a fresh preview before confirming again.
 
 ## Debug
 

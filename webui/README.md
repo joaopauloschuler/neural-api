@@ -147,8 +147,9 @@ option, and how a choice on the page and a flag combine, is in
   `examples/` programs share this folder.
 - **Results and settings**: `--data-dir`, else `NEURAL_API_WEBUI_DATA`, else
   `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui`.
-  Results are in its `outputs/` folder; the program keeps the newest 200 of
-  each kind and deletes older ones.
+  The studio shares a 250 MiB limit across temporary Synth Music previews.
+  For other results in `outputs/`, the program keeps the newest 200 of each
+  kind and deletes older ones.
 - **Chat conversations and page choices**: in the browser (`localStorage`).
 - **Synth templates**: read from `examples/Synth/templates` below the
   current folder, or below the program's folder or one of its parents.
