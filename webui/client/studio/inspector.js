@@ -56,8 +56,8 @@ export function initInspector(context) {
 
 const current = () => ctx.outline()?.tracks.find((t) => t.name === ctx.state.selected) || null;
 const specOf = (t) => (isMap(t?.spec) ? t.spec : {});
-function patchOf(t) {
-  const instrument = ui.scope ? t.instruments?.[ui.scope] ?? t.instrument : t.instrument;
+function patchOf(t, section = ui.scope) {
+  const instrument = section ? t.instruments?.[section] ?? t.instrument : t.instrument;
   return ctx.state.patches?.instruments.find((p) => p.name === instrument) || null;
 }
 const effectOf = (name) => ctx.state.patches?.effects.find((e) => e.name === name) || null;
@@ -79,20 +79,6 @@ function value(t, key) {
 }
 
 const isOwn = (t, key) => key in own(t);
-
-function settingValue(t, key, fallback) {
-  const o = ui.scope ? overrideOf(t, ui.scope) : null;
-  if (o && isMap(o.settings) && key in o.settings) return o.settings[key];
-  const s = specOf(t).settings;
-  return isMap(s) && key in s ? s[key] : fallback;
-}
-
-function trackSetting(t, key, fallback) {
-  const s = specOf(t).settings;
-  return isMap(s) && key in s ? s[key] : fallback;
-}
-
-const settingOwn = (t, key) => isMap(own(t).settings) && key in own(t).settings;
 
 function stepsText(v) {
   if (Array.isArray(v)) return v.map(String).join(" | ");
@@ -194,6 +180,7 @@ export function showInspector() {
     ui.brush = "x";
   }
   if (ui.steps && ui.steps.key !== stepsKey(t)) ui.steps = null;
+  const scopeFocused = document.activeElement?.matches("#inspector .scope-tab");
   const focused = box.contains(document.activeElement) && document.activeElement.id;
   const scroll = !changed && $("insp-grid")?.scrollLeft;
   if (changed) $("inspector-panel").scrollTop = 0;
@@ -204,6 +191,7 @@ export function showInspector() {
   if (scroll && $("insp-grid")) $("insp-grid").scrollLeft = scroll;
   const cell = focused && $(focused)?.matches("#insp-grid .cell") ? $(focused) : box.querySelector("#insp-grid .cell");
   rove(cell);
+  if (scopeFocused) box.querySelector('.scope-tab[aria-selected="true"]')?.focus({ preventScroll: true });
   if (focused && $(focused) && box.contains($(focused))) $(focused).focus({ preventScroll: true });
 }
 
@@ -262,7 +250,7 @@ function scopeHtml(t, o) {
       title="${rests ? `${t.name} rests in ${s.name}` : `Change ${t.name} in ${s.name} only`}${changed ? " (has changes here)" : ""}">${s.name}</button>`);
   });
   const banner = ui.scope && t.sections.includes(ui.scope)
-    ? html`<p class="scope-banner" data-index="${o.sections.findIndex((s) => s.name === ui.scope)}">Highlighted settings apply to ${ui.scope} only. Use ↺ to restore the track value.</p>`
+    ? html`<p class="scope-banner" data-index="${o.sections.findIndex((s) => s.name === ui.scope)}">Highlighted settings apply to ${ui.scope} only. Use ↺ to clear a section setting.</p>`
     : "";
   return html`<div class="scope" role="tablist" aria-label="Edit for">${tabs}</div>${banner}`;
 }
@@ -281,22 +269,28 @@ function group(id, title, body, extra = "") {
 function soundHtml(t) {
   const patch = patchOf(t);
   if (!patch) return "";
+  // ReadPart starts a different instrument with its own defaults, even for shared setting names.
+  const inherits = ui.scope && patch.name === t.instrument;
+  const fallback = inherits ? specOf(t).settings : null;
+  const resetSource = inherits ? "the track's" : "the default";
+  const settings = own(t).settings;
   const rows = Object.entries(patch.settings).map(([key, f]) => {
     const id = `set-${key}`;
-    const v = settingValue(t, key, f.default);
-    const written = settingOwn(t, key);
+    const resetValue = fallback?.[key] ?? f.default;
+    const written = isMap(settings) && key in settings;
+    const v = written ? settings[key] : resetValue;
     const path = `${base(t)}.settings.${key}`;
     register(id, {
       field: f,
       commit: (x) => [[{ op: "set", path, value: x }], `${t.name}${ui.scope ? " in " + ui.scope : ""}: ${key} ${x}${f.unit ? " " + f.unit : ""}`],
-      reset: () => [[{ op: "unset", path, keep: baseDepth() }], `${t.name}${ui.scope ? " in " + ui.scope : ""}: ${key} back to ${ui.scope ? "the track's" : "the default"}`],
+      reset: () => [[{ op: "unset", path, keep: baseDepth() }], `${t.name}${ui.scope ? " in " + ui.scope : ""}: ${key} back to ${resetSource}`],
     });
     if (Array.isArray(f.choices)) {
       const named = (x) => (typeof x === "string" ? x : f.choices[Math.round(x)] ?? x);
-      const resetTitle = ui.scope ? `back to the track's (${named(trackSetting(t, key, f.default))})` : `back to the default (${named(f.default)})`;
+      const resetTitle = `back to ${resetSource} (${named(resetValue)})`;
       return choiceHtml(id, key, f, v, { written, help: f.words, resetTitle });
     }
-    const resetTitle = ui.scope ? `back to the track's (${withUnit(trackSetting(t, key, f.default), f.unit)})` : `back to the default (${withUnit(f.default, f.unit)})`;
+    const resetTitle = `back to ${resetSource} (${withUnit(resetValue, f.unit)})`;
     return sliderHtml(id, key, f, v, { written, help: f.words, resetTitle });
   });
   const mix = mixRows(t);
@@ -331,7 +325,7 @@ function mixRows(t) {
 }
 
 function notesHtml(t) {
-  const patch = patchOf(t);
+  const patch = patchOf(t, null);
   const drum = t.kind === "drum";
   const parts = [];
   if (!drum) {
@@ -788,7 +782,9 @@ function onClick(e) {
   if (!el || el.disabled) return;
   if (el.matches(".cell[data-bar]")) {
     const cell = cellAt(t, el);
-    if (cell) return commitSteps(t, replaceCell(workingText(t), cell, cell.text === ui.brush ? "." : ui.brush), el);
+    if (!cell) return;
+    setWorking(t, replaceCell(workingText(t), cell, cell.text === ui.brush ? "." : ui.brush));
+    return commitSteps(t, workingText(t), $("insp-grid"));
   }
   if (el.dataset.tab) {
     ui.tab = el.dataset.tab;
@@ -1048,7 +1044,7 @@ function changeBars(t, add, el) {
 function resizeBar(t, b, count, el) {
   const bars = barsOf(t);
   if (!bars || !bars[b] || bars[b].length === count) return;
-  const sustain = t.kind !== "drum" || ["riser", "static"].includes(t.instrument);
+  const sustain = t.kind !== "drum" || ["riser", "static"].includes(patchOf(t)?.name);
   const beats = Number(String(ctx.outline().time).split("/")[0]) || 4;
   const read = readSteps(workingText(t));
   const text = workingText(t);

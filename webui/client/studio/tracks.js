@@ -91,6 +91,8 @@ export function showTracks() {
   }
   const names = new Set(outline.tracks.map((t) => t.name));
   for (const set of [ctx.state.mute, ctx.state.solo]) for (const n of [...set]) if (!names.has(n)) set.delete(n);
+  const focused = document.activeElement;
+  const focusedTrack = focused?.closest("#tracks .track")?.dataset.name;
   list.replaceChildren();
   outline.tracks.forEach((t, i) => {
     const row = document.createElement("div");
@@ -128,6 +130,12 @@ export function showTracks() {
     row.querySelector(".vol i").style.width = `${(volumeShare(volume) * 100).toFixed(1)}%`;
     row.querySelector(".pan i").style.transform = `rotate(${Math.round(pan * 135)}deg)`;
     list.appendChild(row);
+    if (t.name === focusedTrack) {
+      const control = [".name", ".mute", ".solo", ".del", ".vol", ".pan", ".pattern"].find((selector) => focused.matches(selector));
+      const target = control ? row.querySelector(control) :
+        [...row.querySelectorAll(".track-section")].find((cell) => cell.dataset.section === focused.dataset.section);
+      (target || row).focus({ preventScroll: true });
+    }
   });
   showTrackSelection();
   showMuted();
@@ -202,7 +210,10 @@ function onKey(e) {
       ArrowUp: row.previousElementSibling?.querySelectorAll(".track-section")[index],
       ArrowDown: row.nextElementSibling?.querySelectorAll(".track-section")[index],
     }[e.key];
-    next?.focus();
+    if (next) {
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
     e.preventDefault();
     return;
   }

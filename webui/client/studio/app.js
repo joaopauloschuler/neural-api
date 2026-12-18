@@ -556,7 +556,7 @@ function scrollBelowTransport(element) {
 
 function showPane(name) {
   $("work").dataset.pane = name;
-  for (const b of document.querySelectorAll(".pane-tab")) {
+  for (const b of $("pane-tabs").querySelectorAll(".pane-tab")) {
     b.setAttribute("aria-selected", String(b.dataset.pane === name));
     b.tabIndex = b.dataset.pane === name ? 0 : -1;
   }
