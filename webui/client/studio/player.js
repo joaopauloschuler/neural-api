@@ -15,7 +15,7 @@ const LEAD_SECONDS = 0.15;   // how far ahead the new source is seeked (its load
 const LATE_TRIES = 3;        // seeks ahead again when loading took longer; then it just switches
 
 export class Player {
-  constructor(audio, onTick, onState) {
+  constructor(audio, onTick, onState, onError) {
     this.audio = audio;
     this.spare = document.createElement("audio");
     this.spare.preload = "auto";
@@ -23,6 +23,7 @@ export class Player {
     audio.after(this.spare);
     this.onTick = onTick;
     this.onState = onState;
+    this.onError = onError;
     this.url = null;
     this.offset = 0;
     this.frame = 0;
@@ -35,10 +36,20 @@ export class Player {
       el.addEventListener("ended", mine(() => { this.onState(false); this.onTick(this.time); }));
       el.addEventListener("seeked", mine(() => this.onTick(this.time)));
       el.addEventListener("loadedmetadata", mine(() => this.onTick(this.time)));
+      el.addEventListener("error", () => {
+        const error = el.error;
+        if (!error) return;
+        if (el === this.audio) this.onError(this.url, error);
+        else if (this.swap?.next === el) {
+          const url = this.swap.url;
+          this.cancelSwap();
+          this.onError(url, error);
+        }
+      });
     }
   }
 
-  get playing() { return !this.audio.paused && !this.audio.ended; }
+  get playing() { return !this.audio.paused && !this.audio.ended && !this.audio.error; }
   // the length of the source playing (a section's, when looping one)
   get duration() { return Number.isFinite(this.audio.duration) ? this.audio.duration : 0; }
   // the moment of the piece playing
@@ -50,33 +61,32 @@ export class Player {
   // playing), kept when it falls inside the new source, else its start; playing goes on if it was.
   setSource(url, { loop = false, offset = 0, at = null } = {}) {
     this.cancelSwap();
-    if (url === this.url && offset === this.offset) {
+    if (url === this.url && offset === this.offset && !this.audio.error) {
       this.audio.loop = Boolean(loop);
       if (at !== null) this.seek(at);
       return;
     }
-    if (this.playing && at === null) this.bringIn(url, Boolean(loop), offset);
+    if (this.playing) this.bringIn(url, Boolean(loop), offset, at);
     else this.load(url, Boolean(loop), offset, at ?? (this.url ? this.time : 0));
   }
 
-  // Switch the playing element to `url` at once (stopped, a seek, or a swap that cannot wait).
+  // Load a stopped player's source and restore the cursor when its duration is known.
   load(url, loop, offset, moment) {
-    const wasPlaying = this.playing;
     this.url = url;
     this.offset = offset;
     this.audio.loop = loop;
     this.audio.src = url;
     this.audio.load();
     const local = moment - offset;
-    this.audio.addEventListener("loadedmetadata", () => {
+    this.audio.onloadedmetadata = () => {
+      this.audio.onloadedmetadata = null;
       this.audio.currentTime = local > 0 && local < this.duration ? local : 0;
       this.onTick(this.time);
-      if (wasPlaying) this.play();
-    }, { once: true });
+    };
   }
 
   // Bring `url` in while the current source plays on (see the header).
-  bringIn(url, loop, offset) {
+  bringIn(url, loop, offset, at) {
     const next = this.spare;
     const swap = { url, loop, offset, next, tries: 0, started: false, target: 0 };
     this.swap = swap;
@@ -87,6 +97,7 @@ export class Player {
     next.load();
     const aim = () => {
       if (this.swap !== swap) return;
+      if (at !== null) return this.finishSwap(swap, at - offset, true);
       const local = this.time + LEAD_SECONDS - offset;
       const duration = Number.isFinite(next.duration) ? next.duration : 0;
       if (!(local > 0 && local < duration - LEAD_SECONDS) || swap.tries++ >= LATE_TRIES) {
@@ -169,6 +180,8 @@ export class Player {
     this.swap = null;
     delete document.body.dataset.switching;
     swap.next.pause();
+    swap.next.removeAttribute("src");
+    swap.next.load();
     swap.next.volume = 1;
     this.audio.volume = 1;
     if (swap.started) this.onState(this.playing);
@@ -176,7 +189,20 @@ export class Player {
 
   play() {
     if (!this.url) return Promise.resolve();
-    return this.audio.play().catch(() => this.onState(false));
+    const url = this.url;
+    return this.audio.play().catch((err) => {
+      if (err.name !== "AbortError" && this.url === url) this.onError(url, err);
+    });
+  }
+
+  clear() {
+    if (!this.url) return;
+    cancelAnimationFrame(this.frame);
+    this.audio.onloadedmetadata = null;
+    this.url = null;
+    this.offset = 0;
+    this.audio.removeAttribute("src");
+    this.audio.load();
   }
 
   pause() {

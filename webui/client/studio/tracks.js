@@ -78,7 +78,7 @@ export function showTracks() {
       <span class="pan" role="slider" tabindex="0" aria-label="Pan of ${t.name}" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="${pan}"
         aria-valuetext="${panText(pan)}" title="Pan ${panText(pan)}: drag up or down, arrow keys; double-click for the centre"><i></i></span>
       <span class="pattern${chords ? " chords" : ""}" role="${chords ? null : "button"}" tabindex="${chords ? null : 0}" title="${chords ? "Holds the chords (play: chords)" : `${t.steps} — click to edit the steps`}">${chords ? "holds the chords" : t.steps}</span>
-      <button class="del" aria-label="Delete track ${t.name}" disabled="${outline.tracks.length < 2}" title="${outline.tracks.length < 2 ? "The only track cannot be deleted" : "Delete the track (a new version; the old one stays)"}">×</button>
+      <button class="del" aria-label="Delete track ${t.name}" disabled="${outline.tracks.length < 2}" title="${outline.tracks.length < 2 ? "The only track cannot be deleted" : "Delete the track (Undo restores it)"}">×</button>
       <span class="problem" role="alert" hidden></span>`);
     row.querySelector(".vol i").style.width = `${(volumeShare(volume) * 100).toFixed(1)}%`;
     row.querySelector(".pan i").style.transform = `rotate(${Math.round(pan * 135)}deg)`;

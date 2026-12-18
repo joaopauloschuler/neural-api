@@ -602,13 +602,12 @@
               </button>
               <ul class="menu" id="preset-list" role="listbox" aria-label="Presets: the built-in scores" tabindex="-1" hidden></ul>
             </div>
-            <button type="button" class="btn ab" id="ab" disabled aria-pressed="false" title="Load a score first"><span id="ab-label">A/B original</span></button>
-            <span class="ab-state" id="ab-state" role="status" aria-live="polite" hidden></span>
             <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
             <span class="spacer"></span>
+            <span class="draft-state" id="draft-state" role="status"></span>
             <div class="versions-wrap">
-              <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">v–</span> <span class="caret" aria-hidden="true">▾</span></button>
-              <ul class="menu versions-menu" id="version-list" role="menu" aria-label="Versions" hidden></ul>
+              <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">History</span> <span class="caret" aria-hidden="true">▾</span></button>
+              <ul class="menu versions-menu" id="version-list" role="menu" aria-label="Draft history and saved versions" hidden></ul>
             </div>
             <button type="button" class="btn icon-only" id="undo" disabled aria-label="Undo" title="Nothing to undo">↶</button>
             <button type="button" class="btn icon-only" id="redo" disabled aria-label="Redo" title="Nothing to redo">↷</button>
@@ -623,7 +622,7 @@
               <dt><kbd>M</kbd> · <kbd>S</kbd></dt><dd>mute / solo the selected track (what plays, not the score)</dd>
               <dt><kbd>N</kbd></dt><dd>pin a listening note at the moment playing</dd>
               <dt><kbd>V</kbd></dt><dd>four variations of the version shown</dd>
-              <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo: back to the version before</dd>
+              <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo the last edit (up to 50 steps)</dd>
               <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>redo</dd>
               <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>move in the step grid; a symbol key writes it, <kbd>Backspace</kbd> a rest</dd>
               <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>on a section's edge: one bar shorter / longer; on a volume bar or pan knob: a step</dd>
@@ -632,15 +631,9 @@
             </dl>
             <p class="dim small">On a Mac, <kbd>⌘</kbd> works for <kbd>Ctrl</kbd>.</p>
           </section>
-          <aside class="first-hint" id="hint" aria-labelledby="hint-title" hidden>
-            <h2 id="hint-title">Music from a score</h2>
-            <ol>
-              <li>Pick a <b>preset</b> (a built-in score) and press <kbd>Space</kbd> to listen.</li>
-              <li>Change <b>one thing</b>: a track's pattern, a slider, the tempo. Each change is a new version, rendered on the server.</li>
-              <li>Read the <b>Check</b> at the bottom, then <b>A/B</b> it against the original.</li>
-              <li>Keep what you like with <b>Save</b>, <b>Save as MP3</b> or <b>Save score</b>.</li>
-            </ol>
-            <div class="hint-acts"><span class="dim small">Shortcuts: <kbd>?</kbd></span><button type="button" class="btn small primary" id="hint-close">Got it</button></div>
+          <aside class="first-hint" id="hint" aria-label="Getting started">
+            <span>Pick a preset and press <kbd>Space</kbd> to play. Edits autosave to your draft. Use <b>A/B</b> to compare with the original.</span>
+            <button type="button" class="btn small" id="hint-close">Got it</button>
           </aside>
 
           <section class="strip" aria-label="Song">
@@ -661,18 +654,25 @@
               <input class="field chords-input" id="chords-input" type="text" spellcheck="false" autocomplete="off" aria-label="Chord progression" hidden>
               <span class="hint" id="chords-hint"></span>
             </div>
-            <div class="transport">
-              <button type="button" class="btn play" id="play" aria-label="Play" title="Play / pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5v14l11-7z"/><path class="i-pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
-              <button type="button" class="btn icon-only" id="stop" aria-label="Stop" title="Stop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button>
-              <label class="loop"><span aria-hidden="true">⟳</span> loop
-                <select id="loop" aria-label="Loop"><option value="">whole</option></select>
-              </label>
-              <button type="button" class="btn add-note" id="add-note" disabled title="Load a score that reads first: a note is pinned to its bars">+ note <kbd>N</kbd></button>
-              <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position">
-              <span class="time" id="time">0:00 / 0:00</span>
-              <span class="render-badge" id="render-badge" hidden>rendering…</span>
-            </div>
           </section>
+
+          <div class="transport" role="group" aria-label="Playback">
+            <button type="button" class="btn play" id="play" disabled aria-label="Play" title="Play / pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5v14l11-7z"/><path class="i-pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+            <button type="button" class="btn icon-only" id="stop" aria-label="Stop" title="Stop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button>
+            <label class="loop"><span aria-hidden="true">⟳</span> Loop
+              <select id="loop" aria-label="Loop"><option value="">whole</option></select>
+            </label>
+            <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position">
+            <span class="time" id="time">0:00 / 0:00</span>
+            <button type="button" class="btn ab" id="ab" disabled aria-pressed="false" title="Load a score first"><span id="ab-label">A/B original</span></button>
+            <span class="ab-state" id="ab-state" role="status" aria-live="polite" hidden></span>
+            <button type="button" class="btn add-note" id="add-note" disabled title="Load a score that reads first: a note is pinned to its bars">+ note <kbd>N</kbd></button>
+            <div class="playback-state">
+              <span class="render-badge" id="render-badge" role="status"></span>
+              <button type="button" class="btn small" id="retry-render" hidden>Retry</button>
+            </div>
+            <span class="status" id="status" role="status"></span>
+          </div>
 
           <section class="timeline-wrap" aria-label="Timeline">
             <div class="timeline" id="timeline">
@@ -739,21 +739,24 @@
               <div class="code-wrap">
                 <pre class="code" id="yaml" aria-hidden="true"></pre>
                 <textarea class="code-input" id="yaml-input" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
-                  aria-label="The score file (JSON): type to change it; valid text becomes the next version"></textarea>
+                  aria-label="The score file (JSON): type to change it; valid text autosaves to the draft"></textarea>
               </div>
             </section>
           </div>
 
           <div class="check" id="check-panel" role="region" aria-labelledby="check-title">
             <div class="check-head">
-              <h2 id="check-title">Check <span class="dim" id="check-for"></span></h2>
-              <span class="verdict" id="check-verdict"><span class="dim">the check follows each render</span></span>
-              <span class="headline" id="check-headline"></span>
+              <h2 id="check-title">Audio check</h2>
+              <button type="button" class="btn small" id="run-check" disabled>Check</button>
+              <span class="verdict" id="check-verdict" role="status"></span>
               <span class="check-state" id="check-state" aria-live="polite"></span>
-              <button type="button" class="btn small" id="check-toggle" aria-expanded="false" aria-controls="check-body">details<span id="check-toggle-count"></span> <span class="caret" aria-hidden="true">▾</span></button>
-              <span class="status" id="status" role="status" aria-live="polite"></span>
+              <button type="button" class="btn small" id="check-toggle" aria-expanded="false" aria-controls="check-body" disabled>Details<span id="check-toggle-count"></span> <span class="caret" aria-hidden="true">▾</span></button>
             </div>
             <div class="check-body" id="check-body" hidden>
+              <div class="check-summary">
+                <span class="headline" id="check-headline"></span>
+                <span class="dim" id="render-details"></span>
+              </div>
               <figure class="spectro" id="check-spectro" title="Click to play from that moment" hidden>
                 <canvas id="check-canvas" role="img" aria-label="Spectrogram"></canvas>
                 <span class="spectro-head" id="check-playhead" hidden></span>

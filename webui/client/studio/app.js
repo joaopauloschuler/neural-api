@@ -2,11 +2,11 @@
 // preset picker, the song strip (strip.js), transport, the timeline (timeline.js), the track list
 // (tracks.js), the inspector (inspector.js), the score file editable both ways (json_edit.js),
 // the check (check.js), Save (save.js), the listening notes (notes.js), the variations
-// (variations.js) and the status line. State lives on the server (the session); every committed
-// edit is a new version, then rendered and played on from the same moment.
+// (variations.js) and the status line. The server autosaves the draft. Only a listening
+// request starts playback or updates the preview already playing.
 
 import { api, onConnection } from "./api.js";
-import { fetchEnergy, forgetCheck, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
+import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { html } from "./dom.js";
 import { initInspector, showInspector, tickInspector } from "./inspector.js";
 import { initYamlEditor, showScoreText } from "./json_edit.js";
@@ -17,7 +17,7 @@ import { initStrip, showFacts, tickChords } from "./strip.js";
 import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
 import { initTracks, mutedTracks, showMuted, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
-import { initVersions, playingVersion, showAB, showVersions } from "./versions.js";
+import { initVersions, playingVersion, showAB, showVersions, versionName } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
 const PALETTE = ["--c1", "--c2", "--c3", "--c4"];
@@ -35,8 +35,7 @@ const state = {
   mute: new Set(),      // listening aid only: never written to the score
   solo: new Set(),
   narration: false,     // play under the narration sample (a listening aid too)
-  rendering: false,
-  wantAudio: false,
+  typing: false,        // score text awaiting validation or autosave
   seekAfter: null,      // a moment to play from once the next source is in
   time: 0,              // the moment of the piece shown
 };
@@ -155,23 +154,10 @@ function wirePicker() {
   });
 }
 
-async function choosePreset(name) {
+function choosePreset(name) {
   picker.close();
   if (state.session && state.session.preset === name) return;
-  player.stop();
-  status(`loading ${name}…`, "busy");
-  const opened = await serial(async () => {
-    try {
-      const doc = await api.load(name);
-      resetListening();
-      show(doc);
-      return true;
-    } catch (err) {
-      status(err.message, "error");
-      return false;
-    }
-  });
-  if (opened) await refreshAudio();
+  return openScore(() => api.load(name), `Loading ${name}…`);
 }
 
 // ----- showing the score ------------------------------------------------------------------
@@ -182,11 +168,10 @@ function show(doc, before = null) {
   const o = outline();
   picker.mark(state.session?.preset);
   showVersions();
-  showSave();
   showCheckVersion();
   showVariationsButton();
   setNotes(doc);
-  $("yaml-name").textContent = state.session ? `· ${state.session.title} · v${state.score?.version ?? "–"}` : "";
+  $("yaml-name").textContent = `· ${state.session.title}`;
   if (o && !o.tracks.some((t) => t.name === state.selected)) state.selected = o.tracks[0]?.name ?? null;
   showTimeline();
   showFacts();
@@ -194,6 +179,7 @@ function show(doc, before = null) {
   showInspector();
   showScoreText(state.score?.text || "", state.score?.problems || [], before);
   showNotes();
+  refreshAudio({ delay: 400 });
 }
 
 function selectTrack(name) {
@@ -212,6 +198,13 @@ function selectSection(name) {
 
 let editChain = Promise.resolve();
 let busyCount = 0;
+let editsPending = 0;
+
+function showDraftState() {
+  const stateText = document.body.dataset.draft ? "Fix score text" : state.typing ? "Unsaved text" : editsPending ? "Saving…" : "Autosaved";
+  $("draft-state").textContent = state.score ? `Draft · ${stateText}` : "";
+  $("draft-state").classList.toggle("pending", stateText !== "Autosaved");
+}
 
 // One queue for every call that changes what the page shows: edits, undo / redo / current, a
 // preset, a session opened, a score loaded. Each runs after the one before has answered, so the
@@ -228,8 +221,7 @@ function busy(delta) {
   else delete document.body.dataset.busy;
 }
 
-// Commit `ops` as the next version (one at a time, each on the version before), show it and
-// render it. Resolves to the server's answer: {ok, problems} when the edit has problems.
+// Autosave edits in order. A refused edit resolves to {ok: false, problems}.
 function commit(ops, label, beforeShow) {
   return commitWith((version) => api.edit(version, ops, label), beforeShow);
 }
@@ -263,20 +255,22 @@ function commitWith(send, beforeShow) {
       state.variation = null;
       beforeShow?.(r.score.outline);
       show(r, before);
-      const version = r.session.versions.find((v) => v.number === r.score.version);
-      status(`v${r.score.version} · ${version?.label || "edited"} · rendering…`, "busy");
-      refreshAudio();
+      status("");
       return r;
     } catch (err) {
       status(err.message, "error");
       problem(err.message);
       return { ok: false, problems: [{ where: "", message: err.message }] };
-    } finally {
-      busy(-1);
     }
   };
   busy(1);
-  return serial(run);
+  editsPending++;
+  showDraftState();
+  return serial(run).finally(() => {
+    busy(-1);
+    editsPending--;
+    showDraftState();
+  });
 }
 
 // Check `ops` on the current version without keeping them: {ok, problems, outline}.
@@ -290,45 +284,116 @@ async function check(ops) {
 
 // ----- rendering and playback -------------------------------------------------------------
 
-// Render what should play (the current version, the section looped, without the muted tracks)
-// and switch to it at the same moment. Renders run one at a time; a newer wish replaces an
-// older one that has not started.
-async function refreshAudio() {
-  state.wantAudio = true;
-  if (state.rendering) return;
-  state.rendering = true;
-  showSave();
-  busy(1);
-  const badge = setTimeout(() => {
-    $("render-badge").hidden = false;
-    setRendering(true);
-  }, 120);
-  // the render task's progress beside "rendering…"
-  const progress = (job) => { $("render-badge").textContent = `rendering… ${window.webui.jobProgressText(job)}`.trim(); };
-  try {
-    while (state.wantAudio) {
-      state.wantAudio = false;
-      if (!state.score || state.score.problems.length) break;
-      $("render-badge").textContent = "rendering…";
-      forgetCheck(playingVersion());
-      const r = await api.render(playingVersion(), state.loop, mutedTracks(), state.narration, state.variation, () => state.wantAudio, progress);
-      if (state.wantAudio || r.stale) continue;
-      applyRender(r);
-    }
-  } catch (err) {
-    // the player is left alone: the last good render keeps playing
-    const keeps = player.url ? " · the last good render keeps playing" : "";
-    status(`could not render: ${err.message}${keeps}`, "error");
-  } finally {
-    clearTimeout(badge);
-    state.rendering = false;
-    showSave();
-    busy(-1);
-    $("render-badge").hidden = true;
-    setRendering(false);
+let playbackRequest = null;
+let playRequested = false;
+let renderError = "";
+let retriedMedia = false;
+
+function showPlayback() {
+  const previous = player.playing && (!state.render || player.switching);
+  const label = previous ? "Playing previous audio" : player.playing ? "Playing" : "";
+  const progress = playbackRequest?.progress;
+  const failure = state.render ? "Playback blocked" : previous ? "render failed" : "Render failed";
+  const message = renderError ? failure : progress || (player.switching ? "Switching…" : "");
+  const badge = $("render-badge");
+  badge.textContent = [label, message].filter(Boolean).join(" · ") || (state.time ? "Paused" : "Ready");
+  badge.classList.toggle("busy", !!progress);
+  badge.classList.toggle("error", !!renderError);
+  badge.title = renderError;
+  $("retry-render").hidden = !renderError;
+  $("retry-render").title = renderError;
+  $("play").disabled = !outline();
+  const active = player.playing || playRequested;
+  $("play").setAttribute("aria-pressed", String(active));
+  $("play").setAttribute("aria-label", active ? "Pause" : "Play");
+}
+
+function cancelRequest() {
+  if (!playbackRequest) return;
+  clearTimeout(playbackRequest.timer);
+  playbackRequest = null;
+  busy(-1);
+  setRendering(false);
+}
+
+// A changed draft or listening choice invalidates the old preview immediately. Leave the
+// current source playing until the replacement arrives. When stopped, only update the outline.
+function refreshAudio({ delay = 0, play = false, recovering = false } = {}) {
+  cancelRequest();
+  player.cancelSwap();
+  if (play) playRequested = true;
+  if (!recovering) retriedMedia = false;
+  renderError = "";
+  state.render = null;
+  $("render-details").textContent = "";
+  showAB();
+  showEnergy();
+  if (!player.playing) {
+    player.clear();
+    onTick(Math.min(state.time, outline()?.seconds || 0));
   }
-  // a wish that came while an older render failed or was stopped is rendered now
-  if (state.wantAudio) refreshAudio();
+  if ((player.playing || playRequested) && outline()) {
+    const request = { progress: recovering ? "Refreshing preview…" : delay ? "Updating…" : "Rendering…" };
+    playbackRequest = request;
+    busy(1);
+    request.timer = setTimeout(() => renderPreview(request), delay);
+  }
+  showSave();
+  showPlayback();
+}
+
+async function renderPreview(request) {
+  const stale = () => playbackRequest !== request;
+  const progress = (job) => {
+    if (stale()) return;
+    request.progress = `Rendering… ${window.webui.jobProgressText(job)}`.trim();
+    showPlayback();
+  };
+  try {
+    await editChain;
+    if (stale()) return;
+    setRendering(true);
+    const r = await api.render(playingVersion(), state.loop, mutedTracks(), state.narration, state.variation, stale, progress);
+    if (stale()) return;
+    if (r.stale) throw new Error("Another request replaced this preview.");
+    applyRender(r);
+    if (!player.playing && playRequested) player.play();
+  } catch (err) {
+    if (!stale()) {
+      playRequested = false;
+      renderError = err.message;
+    }
+  } finally {
+    if (!stale()) {
+      cancelRequest();
+      showSave();
+      showPlayback();
+    }
+  }
+}
+
+// A preview may have left the server's cache between the render response and a media request.
+function mediaFailed(url, error) {
+  if (url !== state.render?.url) return;
+  if (!retriedMedia && playRequested && error.name !== "NotAllowedError") {
+    retriedMedia = true;
+    if (url === player.url) player.pause();
+    refreshAudio({ recovering: true });
+    return;
+  }
+  playRequested = false;
+  if (error.name !== "NotAllowedError") state.render = null;
+  renderError = error.message || "The browser could not play this preview.";
+  showPlayback();
+}
+
+// Downloads use the full score independently of the player's section, mutes and position.
+async function ensureRender(version) {
+  const session = state.session.id;
+  const stale = () => state.session?.id !== session || state.score?.version !== version;
+  const r = await api.render(version, null, [], false, null, stale);
+  if (stale() || r.stale) throw new Error("The score changed. Download again.");
+  return r;
 }
 
 // What a render took, in words: the tracks rendered again (the others' stems were kept), a
@@ -359,25 +424,19 @@ function renderStatus(r) {
   const level = typeof r.loudness === "number"
     ? ` · ${r.loudness.toFixed(1)} LUFS in a video, ${r.narration ? "here as in a video under the voice" : `plays at ${(r.loudness + r.audition_gain_db).toFixed(0)} here`}`
     : "";
-  const what = r.variation ? `variation ${r.variation.split("/")[1]}` : `v${r.version}`;
-  status(`${what} ${howMade(r)} · ${clock(r.seconds)}${where}${muted}${voice}${level}`);
+  $("render-details").textContent = `${howMade(r)} · ${clock(r.seconds)}${where}${muted}${voice}${level}`;
 }
 
 function applyRender(r) {
   state.render = r;
-  const at = state.seekAfter;
+  const at = state.seekAfter ?? (player.playing ? null : state.time);
   state.seekAfter = null;
-  player.setSource(r.url, { loop: r.section ? true : r.loop, offset: r.section ? r.section.start : 0, at });
-  showEnergy();
+  player.setSource(r.url, { loop: r.section ? true : r.loop, offset: r.section?.start || 0, at });
   renderStatus(r);
-  showAB();
-  if (r.variation) {
-    // a variation's card plays: its check is the card's; no energy curve
-    r.facts_pending = false;
-    showEnergy();
-  } else if (r.version === state.score?.version) requestCheck(r.version);
+  if (r.variation) r.facts_pending = false;
+  else if (r.version === state.score?.version) requestCheck(r.version);
   else fetchEnergy(r);
-  showSave();
+  showEnergy();
 }
 
 function setLoop(name) {
@@ -395,10 +454,14 @@ function seekTo(seconds) {
   const looped = o.sections.find((s) => s.name === state.loop);
   if (looped && (seconds < looped.start || seconds >= looped.start + looped.bars * o.bar_seconds)) {
     state.seekAfter = seconds;
+    if (!player.playing) onTick(seconds);
     setLoop(null);
     return;
   }
-  player.seek(seconds);
+  if (!state.render) {
+    state.seekAfter = seconds;
+    if (!player.playing) onTick(seconds);
+  } else player.seek(seconds);
 }
 
 function onTick(seconds) {
@@ -416,10 +479,12 @@ function onTick(seconds) {
 }
 
 function onPlayState(playing) {
-  $("play").setAttribute("aria-pressed", String(playing));
-  $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
-  if (!playing) setTimeout(() => onTick(player.time), 0);
-  if (!playing) fadeMeters();
+  if (!playing) {
+    if (player.url && !player.audio.error) playRequested = false;
+    if (state.render) onTick(player.time);
+    fadeMeters();
+  }
+  showPlayback();
 }
 
 function fadeMeters() {
@@ -431,57 +496,81 @@ function fadeMeters() {
   requestAnimationFrame(step);
 }
 
-const player = new Player($("audio"), onTick, onPlayState);
+const player = new Player($("audio"), onTick, onPlayState, mediaFailed);
 let seeking = false;
 
-// Play renders first when what should play has no render (none yet, a render stopped in
-// Activity or failed, a newer wish waiting).
-async function togglePlay() {
-  if (player.playing) return player.pause();
-  const heard = state.variation ? state.render?.variation === state.variation : state.render?.version === playingVersion() && !state.render?.variation;
-  if (!player.url || state.wantAudio || !heard) await refreshAudio();
-  return player.play();
+function play() {
+  if (!outline()) return;
+  playRequested = true;
+  renderError = "";
+  retriedMedia = false;
+  if (!state.render || player.url !== state.render.url || player.audio.error) refreshAudio();
+  else {
+    showPlayback();
+    player.play();
+  }
+}
+
+function stopPlayback(pause = false) {
+  playRequested = false;
+  cancelRequest();
+  if (player.switching) state.render = null;
+  if (pause) player.pause();
+  else {
+    state.seekAfter = null;
+    player.stop();
+    if (!state.render) onTick(0);
+  }
+  showSave();
+  showPlayback();
+}
+
+function togglePlay() {
+  if (player.playing || playRequested) stopPlayback(true);
+  else play();
 }
 
 function wireTransport() {
   $("play").addEventListener("click", togglePlay);
-  $("stop").addEventListener("click", () => player.stop());
+  $("stop").addEventListener("click", () => stopPlayback());
+  $("retry-render").addEventListener("click", play);
   $("loop").addEventListener("change", (e) => setLoop(e.target.value));
   const seek = $("seek");
   seek.addEventListener("input", () => {
     seeking = true;
-    const whole = state.render?.seconds || 0;
+    const whole = state.render?.seconds || outline()?.seconds || 0;
     $("time").textContent = `${clock((seek.value / 1000) * whole)} / ${clock(whole)}`;
   });
   seek.addEventListener("change", () => {
     seeking = false;
-    seekTo((seek.value / 1000) * (state.render?.seconds || 0));
+    seekTo((seek.value / 1000) * (state.render?.seconds || outline()?.seconds || 0));
   });
 }
 
 // ----- start --------------------------------------------------------------------------------
 
-// Reopen an earlier session (from the version list).
-async function openSession(id) {
-  player.stop();
-  status("opening the session…", "busy");
-  const opened = await serial(async () => {
+function openSession(id) {
+  return openScore(() => api.openSession(id), "Opening the session…");
+}
+
+function openScore(load, message) {
+  stopPlayback();
+  status(message, "busy");
+  return serial(async () => {
     try {
-      const doc = await api.openSession(id);
+      const doc = await load();
       resetListening();
       show(doc);
-      return true;
+      status("");
     } catch (err) {
       status(err.message, "error");
-      return false;
     }
   });
-  if (opened) await refreshAudio();
 }
 
 // A new piece: what was being listened to (loop, mutes, A/B) starts afresh.
 function resetListening() {
-  Object.assign(state, { render: null, loop: null, selectedSection: null, time: 0 });
+  Object.assign(state, { render: null, loop: null, selectedSection: null, time: 0, seekAfter: null });
   state.mute.clear();
   state.solo.clear();
   state.ab.on = false;
@@ -494,7 +583,7 @@ const isShown = () => $("synth-music-studio").offsetParent !== null;
 
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
-  show, storage, openSession, player, playingVersion, play: () => player.play(), focusByPointer: () => focusByPointer(), isShown,
+  show, storage, openSession, openScore, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
   serial,
 };
 
@@ -552,7 +641,6 @@ function letterKey(key) {
   if (key === "l") {
     const section = state.loop ? null : sectionAt(state.time)?.name;
     setLoop(section);
-    status(section ? `looping ${section} (L again: the whole piece)` : "playing the whole piece");
     return true;
   }
   if (key === "m" || key === "s") {
@@ -648,8 +736,7 @@ async function reconnect() {
   try {
     const doc = await serial(() => api.openSession(state.session.id));
     show(doc);
-    await refreshAudio();
-    status(`reconnected: ${state.session.title} · v${state.score?.version}`);
+    status(`Reconnected · ${state.session.title}`);
   } catch (err) {
     status(err.message, "error");
   }
@@ -698,7 +785,7 @@ async function start() {
     else show(await api.load(state.info.default_preset));
     showMuted();
     restoreVariations();
-    await refreshAudio();
+    status("");
   } catch (err) {
     // started again when the studio shows again or the server answers again (reconnect)
     status(err.message, "error");

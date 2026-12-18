@@ -41,10 +41,9 @@ function countProblem() {
 function reason() {
   if (!ctx.state.score) return "Load a preset or paste a score first";
   if (saving) return "Wait for the file being made";
-  if (ctx.state.variation) return `Choose ${ctx.state.variationKeepLabel} to save this variation’s audio, or Back to save v${ctx.state.score.version}.`;
+  if (ctx.state.variation) return `Choose ${ctx.state.variationKeepLabel} to save this variation’s audio, or Back to save the draft.`;
   if (ctx.playingVersion() !== ctx.state.score.version) return "Save gives the current version: switch A/B back to B";
-  if (ctx.state.rendering || ctx.state.wantAudio) return "Wait for the render of this version to finish";
-  if (!savedRender()) return "This version has no render yet: press Play to render it";
+  if (!ctx.outline()) return "Fix the score first";
   return countProblem();
 }
 
@@ -63,7 +62,7 @@ function note(text, kind = "") {
 function fillLengths() {
   const o = ctx.outline();
   const loop = Boolean(o?.loop);
-  const seconds = ctx.state.render?.seconds ?? o?.seconds;
+  const seconds = savedRender()?.seconds ?? o?.seconds;
   const select = $("save-length");
   const once = select.querySelector('option[value="once"]');
   once.textContent = o ? `${loop ? "one loop" : "the whole piece"} (${ctx.clock(seconds)})` : "once";
@@ -103,8 +102,8 @@ export function showSave() {
 }
 
 async function save(format) {
-  const version = ctx.state.score?.version;
-  if (!version || saving) return;
+  const session = ctx.state.session?.id;
+  if (!session || saving) return;
   const length = $("save-length").value;
   const options = format === "json" ? { format } : {
     format,
@@ -116,9 +115,19 @@ async function save(format) {
   showSave();
   note(format === "json" ? "" : `Making the ${format === "mp3" ? "MP3" : "WAV"}…`);
   try {
-    const r = await api.exportFile(version, options);
+    const version = await ctx.serial(() => ctx.state.score?.version);
+    if (session !== ctx.state.session?.id) throw new Error("Another session opened. Download again.");
+    if (format !== "json" && !savedRender()) await ctx.ensureRender(version);
+    let r;
+    try {
+      r = await api.exportFile(version, options);
+    } catch (err) {
+      if (err.code !== "render_missing" || session !== ctx.state.session?.id) throw err;
+      await ctx.ensureRender(version);
+      r = await api.exportFile(version, options);
+    }
     webui.taskScreen.saveUrl(r.url, r.name);
-    if (format === "json") note(`Saved ${r.name}: the score of v${r.version}, as written.`, "ok");
+    if (format === "json") note(`Saved ${r.name}.`, "ok");
     else {
       const level = r.loudness == null || r.true_peak == null ? "silent" : `${r.loudness.toFixed(1)} LUFS, true peak ${r.true_peak.toFixed(1)} dBTP`;
       note(`Saved ${r.name}: ${ctx.clock(r.seconds)}, ${level}.`, "ok");

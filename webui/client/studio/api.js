@@ -124,6 +124,7 @@ async function render(version, section, mute, narration = false, variation = nul
   let followed = false;
   for (let tries = 0; ; tries++) {
     const r = await call("POST", "render", body);
+    if (stale?.()) return { stale: true };
     if (r.cached) {
       // the energy curve is the check's bar_lufs, which comes a moment later (check.js)
       r.energy = null;
@@ -134,7 +135,7 @@ async function render(version, section, mute, narration = false, variation = nul
     if (tries >= RENDER_RETRIES) throw new Error("The render finished but its file was not found. Play again to render it anew.");
     onJob?.(r.job);
     const how = await follow(r.job, stale, onJob);
-    if (how === "stale") return { stale: true };
+    if (how === "stale" || stale?.()) return { stale: true };
     followed = true;
   }
 }
@@ -142,12 +143,14 @@ async function render(version, section, mute, narration = false, variation = nul
 // The check of `version` (app.check): {status: "done", ...the check} once it is made; a task
 // is followed first. {stale: true} when this page has a newer wish or another request replaced it.
 async function check(version, stale = null, onJob = null) {
+  const body = withSession({ version });
   for (let tries = 0; ; tries++) {
-    const r = await call("POST", "check", withSession({ version }));
+    const r = await call("POST", "check", body);
+    if (stale?.()) return { stale: true };
     if (r.status === "done") return r;
     if (tries >= RENDER_RETRIES) throw new Error("The check finished but it was not found. Play again to check anew.");
     onJob?.(r.job);
-    if (await follow(r.job, stale, onJob, "check") === "stale") return { stale: true };
+    if (await follow(r.job, stale, onJob, "check") === "stale" || stale?.()) return { stale: true };
   }
 }
 

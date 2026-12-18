@@ -29,23 +29,25 @@ function setState(text, waiting = true) {
   else delete document.body.dataset.checking;
 }
 
-// Ask for the check of version `number` (after a render of it played).
-export function requestCheck(number) {
-  if (number == null) return;
-  wanted = number;
+// A manual check runs immediately, including when playback has never started.
+export function requestCheck(version, delay = CHECK_DELAY_MS) {
+  if (version == null) return;
+  if (delay && shown) return useEnergy(shown);
+  if (wanted && delay) return;
+  wanted = { session: ctx.state.session.id, version };
   clearTimeout(timer);
-  if (shown && shown.version !== number) $("check-panel").classList.add("stale");
-  if (shown?.version !== number) setState(`checking v${number}…`);
-  timer = setTimeout(() => run(number), CHECK_DELAY_MS);
+  setState("Checking…");
+  timer = setTimeout(run, delay, wanted);
 }
 
-// A render of another version starts: the check asked for an older one is not wanted any more
-// (the server stops it when the next one is asked for).
-export function forgetCheck(number) {
-  if (wanted == null || wanted === number) return;
-  clearTimeout(timer);
-  wanted = null;
-  setState("");
+function useEnergy(doc) {
+  const { score, render } = ctx.state;
+  score.energy = doc.facts?.bar_lufs ?? null;
+  if (render?.version === doc.version && !render.variation) {
+    render.energy = score.energy;
+    render.facts_pending = false;
+  }
+  ctx.showEnergy();
 }
 
 // The energy curve of a render that is not the current version's (A/B playing A): from its
@@ -62,20 +64,18 @@ export function fetchEnergy(r) {
     .catch(() => done(null));
 }
 
-async function run(number) {
+async function run(request) {
+  const stale = () => wanted !== request;
   try {
-    let r = await api.check(number, () => wanted !== number);
-    // Cancelled as replaced while this page still wants it (another page, or a quiet check of
-    // the other A/B version): asked once more.
-    if (r.stale && wanted === number) r = await api.check(number, () => wanted !== number);
-    if (wanted !== number) return;
-    if (r.stale) {
-      setState(`check of v${number} replaced by a newer request: play to check again`, false);
-      return;
-    }
-    show(r);
+    let r = await api.check(request.version, stale);
+    if (r.stale && !stale()) r = await api.check(request.version, stale);
+    if (stale()) return;
+    if (r.stale) setState("Another request replaced this check. Try again.", false);
+    else show(r);
   } catch (err) {
-    if (wanted === number) setState(`check: ${err.message}`);
+    if (!stale()) setState(err.message, false);
+  } finally {
+    if (!stale()) wanted = null;
   }
 }
 
@@ -120,7 +120,7 @@ function adviceHtml(doc) {
     const lines = (f.fixes || []).map((text, k) => {
       const edits = (f.edits || []).filter((e) => e.fix === k);
       const buttons = edits.map((e) => html`<button type="button" class="btn small apply" data-edit="${e.id}" disabled="${!current}"
-          title="${current ? `Make a new version with: ${e.ops.map((o) => `${o.path} = ${JSON.stringify(o.value)}`).join("; ")}` : reason}">Apply: ${e.label}</button>`);
+          title="${current ? `Update the draft with ${e.ops.map((o) => `${o.path} = ${JSON.stringify(o.value)}`).join("; ")}` : reason}">Apply: ${e.label}</button>`);
       return html`<li><span class="fix-text">${codeWords(text)}</span>${buttons.length ? html`<span class="applies">${buttons}</span>` : ""}</li>`;
     });
     return html`<div class="finding ${f.level}"><div class="f-head"><span class="badge ${f.level}">${f.level === "fix" ? "fix" : "note"}</span> <b>${f.topic}</b></div>
@@ -134,25 +134,20 @@ function codeWords(text) {
 }
 
 function show(doc) {
-  shown = { ...doc, headline: headline(doc), image: null };
+  shown = { ...doc, session: ctx.state.session.id, headline: headline(doc), image: null };
   setState("");
   const panel = $("check-panel");
-  panel.classList.toggle("stale", ctx.state.score?.version !== doc.version);
+  $("check-toggle").disabled = false;
+  setOpen(ctx.storage("webui.synth.studio.check-open") === "1");
   panel.dataset.level = doc.level;
   $("check-verdict").replaceChildren(html`<i aria-hidden="true">${MARK[doc.level]}</i> ${doc.verdict}`);
-  $("check-verdict").title = `the check of v${doc.version}, made in ${doc.timings?.check ?? "?"} s`;
+  $("check-verdict").title = `Checked in ${doc.timings?.check ?? "?"} s`;
   $("check-headline").replaceChildren(...headlineHtml(shown));
   const advice = doc.findings.filter((f) => f.level !== "ok").length;
   $("check-toggle-count").textContent = advice ? ` · ${advice} advice` : "";
-  $("check-for").textContent = `v${doc.version}`;
   $("check-advice").replaceChildren(adviceHtml(shown));
   $("check-report").textContent = doc.text || "";
-  // The energy curve: the check's loudness bar by bar, for the render of the same version.
-  if (ctx.state.render && ctx.state.render.version === doc.version) {
-    ctx.state.render.energy = doc.facts?.bar_lufs ?? null;
-    ctx.state.render.facts_pending = false;
-    ctx.showEnergy();
-  }
+  useEnergy(doc);
   showSpectrogram(shown);
 }
 
@@ -164,13 +159,15 @@ async function showSpectrogram(doc) {
     return;
   }
   try {
-    if (levels?.key !== doc.key) levels = await fetchLevels(doc.key);
+    const next = levels?.key === doc.key ? levels : await fetchLevels(doc.key);
+    if (shown !== doc) return;
+    levels = next;
   } catch (err) {
+    if (shown !== doc) return;
     figure.hidden = true;
-    setState(`spectrogram: ${err.message}`);
+    setState(`spectrogram: ${err.message}`, false);
     return;
   }
-  if (shown !== doc) return;
   figure.hidden = false;
   draw(doc);
   tickCheck(ctx.state.time);
@@ -232,7 +229,7 @@ function draw(doc) {
   const height = levels.rows + LANE;
   canvas.width = width;
   canvas.height = height;
-  canvas.setAttribute("aria-label", `Spectrogram of v${doc.version} with its sections marked; under it each bar's level in the voice's range against the limit`);
+  canvas.setAttribute("aria-label", `Spectrogram of the current draft with section marks and voice levels`);
   doc.image = { left: LEFT, width, px_per_second: s.px_per_second };
   const g = canvas.getContext("2d");
   const colour = (name) => `rgb(${rgbOf(name).join(",")})`;
@@ -319,9 +316,26 @@ export function tickCheck(seconds) {
 
 // A new version is shown: the advice buttons apply only to the version checked.
 export function showCheckVersion() {
-  if (shown) $("check-advice").replaceChildren(adviceHtml(shown));
-  if (shown && ctx.state.score?.version !== shown.version) $("check-panel").classList.add("stale");
-  else if (shown) $("check-panel").classList.remove("stale");
+  const { session, score } = ctx.state;
+  const current = (doc) => doc?.version === score?.version && doc?.session === session?.id;
+  $("run-check").disabled = !score?.outline;
+  if (current(shown)) {
+    $("check-advice").replaceChildren(adviceHtml(shown));
+    useEnergy(shown);
+  } else {
+    shown = null;
+    $("check-toggle").disabled = true;
+    $("check-toggle").setAttribute("aria-expanded", "false");
+    $("check-body").hidden = true;
+    $("check-spectro").hidden = true;
+    $("check-verdict").replaceChildren();
+    $("check-toggle-count").textContent = "";
+  }
+  if (!current(wanted)) {
+    clearTimeout(timer);
+    wanted = null;
+    setState("");
+  }
 }
 
 function setOpen(open) {
@@ -333,7 +347,7 @@ function setOpen(open) {
 async function apply(id, button) {
   const doc = shown;
   button.disabled = true;
-  button.title = "Making the new version";
+  button.title = "Updating the draft";
   const r = await ctx.commitWith(() => api.applyCheck(doc.version, doc.key, id));
   if (!r.ok && shown === doc) $("check-advice").replaceChildren(adviceHtml(shown));
 }
@@ -341,7 +355,9 @@ async function apply(id, button) {
 export function initCheck(c) {
   ctx = c;
   $("check-toggle").addEventListener("click", () => setOpen($("check-body").hidden));
-  setOpen(ctx.storage("webui.synth.studio.check-open") === "1");
+  $("run-check").addEventListener("click", () => {
+    ctx.serial(() => requestCheck(ctx.state.score?.version, 0));
+  });
   $("check-advice").addEventListener("click", (e) => {
     const button = e.target.closest("button.apply");
     if (button && !button.disabled && shown) apply(button.dataset.edit, button);
