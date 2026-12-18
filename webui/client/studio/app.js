@@ -563,7 +563,7 @@ function wirePanes() {
     const target = active?.querySelector('.track-section[aria-pressed="true"]') || active?.querySelector(".name") || $("add-track");
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center", inline: "nearest" });
-    scrollBelowTransport($("arrangement"));
+    scrollBelowTransport($("work"));
   });
   $("yaml-toggle").addEventListener("click", () => {
     const split = $("work").classList.toggle("split");
