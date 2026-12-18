@@ -1274,7 +1274,6 @@ var
   Rows: TJSONData;
   Route, Code: string;
   PageTick: QWord;
-  IsPageFresh: boolean;
   CategoryPos, PartPlanned, SweepPages, PageCount, EmptyPages, Offset, Total,
     RowCount, ShortCount: integer;
 
@@ -1303,7 +1302,6 @@ var
       Inc(FRowsPageMs, GetTickCount64() - StartTick);
     end;
     PageTick := GetTickCount64();
-    IsPageFresh := true;
     Rows := Page.Find('rows');
     if not (Rows is TJSONArray) or (Rows.Count > csWebUIHubRowsPerPage) then
       Refuse(502, 'hub_error', Format('Hugging Face sent a page of rows of %s' +
@@ -1366,7 +1364,6 @@ var
           exit;
         end;
     end;
-    IsPageFresh := false;
     if Slot.Status <> 200 then
     begin
       if Slot.Status = csWebUIHubReplyTooLarge then
@@ -1390,17 +1387,20 @@ var
 
   function SavePage(IsFilter: boolean; FilterCategory: integer): integer;
   var
-    RowPos, SlotPos, MaxSlotPos, SavedBefore, BatchLimit: integer;
+    RowPos, MaxRefreshedRowPos, SlotPos, MaxSlotPos, SavedBefore,
+      BatchLimit: integer;
     HasPictures: boolean;
   begin
     SavedBefore := FSavedCount;
     RowPos := 0;
+    MaxRefreshedRowPos := -1;
     while RowPos < Rows.Count do
     begin
       CheckCancelled();
       if GetTickCount64() - PageTick > csPictureLinkLifeMs then
       begin
         FetchPage(IsFilter);
+        MaxRefreshedRowPos := Max(MaxRefreshedRowPos, RowPos);
         if RowPos >= Rows.Count then break;
       end;
       FBatchCount := 0;
@@ -1418,12 +1418,13 @@ var
       for SlotPos := 0 to MaxSlotPos do
       begin
         CheckCancelled();
-        // Keep only the committed prefix. Re-read this row and all later rows
-        // from the refreshed, revision-checked page.
+        // Keep earlier rows. All remaining rows of this batch share one
+        // refresh, even if several signatures failed together.
         if (FBatch[SlotPos].Action = hraFetch) and
-          (FBatch[SlotPos].Status = 403) and not IsPageFresh then
+          (FBatch[SlotPos].Status = 403) and (RowPos > MaxRefreshedRowPos) then
         begin
           FetchPage(IsFilter);
+          MaxRefreshedRowPos := RowPos + MaxSlotPos - SlotPos;
           break;
         end;
         SaveRow(FBatch[SlotPos], SlotPos, IsFilter);
@@ -1581,6 +1582,7 @@ begin
         Dataset.Name]));
       FetchPictures();
       CheckCancelled();
+      EndCancel();
       ReportProgress(1, FSavedCount, FPlannedCount, 'Finishing the dataset');
       CreateGUID(Guid);
       IsFinishCalled := true;
