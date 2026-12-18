@@ -1,6 +1,7 @@
 // The Library lists server projects, including drafts created before takes existed.
 import { api } from "./api.js";
 import { html } from "./dom.js";
+import { download } from "./download.js";
 import { createMusic, editDetails, editTake, saveToLibrary } from "./library-dialog.js";
 import { libraryPlayer, playButton } from "./library-player.js";
 import { count, reviewRemoval, showStorage, sizeText } from "./storage.js";
@@ -42,7 +43,7 @@ function purgeReview(preview, all) {
 }
 
 function takeRow(project, take, inTrash, clock) {
-  const download = `Download ${take.title} as WAV`;
+  const label = `Download ${take.title}`;
   return html`<div class="library-take" data-take="${take.id}">
     ${take.available ? playButton(project, take) : html`<svg class="icon text-warning" aria-hidden="true"><use href="#icon-alert"/></svg>`}
     <div class="library-name">
@@ -50,8 +51,10 @@ function takeRow(project, take, inTrash, clock) {
       <small>${take.available ? "" : "Audio unavailable · "}${clock(take.seconds)} · ${dateText(take.created)}</small>
       ${inTrash && project.trashed && take.trashed && html`<small>This take will stay in Trash after project restore.</small>`}
     </div>
-    ${take.available && html`<a href="${take.url}" download="${take.title}.wav" class="btn btn-sm library-download"
-      title="${download}" aria-label="${download}"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>`}
+    ${!inTrash && html`<button type="button" class="btn btn-sm library-download" data-action="download" aria-haspopup="dialog"
+      title="${label}" aria-label="${label}"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></button>`}
+    ${inTrash && take.available && html`<a href="${take.url}" download="${take.title}.wav" class="btn btn-sm library-download"
+      title="${label} as WAV" aria-label="${label} as WAV"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>`}
     ${!inTrash && html`<button type="button" class="btn btn-sm btn-outline-secondary" data-action="edit">Edit take</button>
       ${detailsButton(take)}`}
     ${inTrash && !project.trashed && trashActions(take)}
@@ -252,6 +255,7 @@ export function initLibrary(ctx) {
     const trash = () => changeProject(() => api.trash(target), `Moved “${(take || project).title}” to Trash.`);
     switch (button.dataset.action) {
       case "play": return player.toggle(project, take);
+      case "download": return download(ctx, project, take);
       case "storage": return showStorage({ project, refresh });
       case "purge": return purge(target);
       case "restore":
@@ -310,6 +314,7 @@ export function initLibrary(ctx) {
     open(async () => api.loadText(await file.text()));
   });
   $("library-save").addEventListener("click", () => saveToLibrary(ctx));
+  $("studio-download").addEventListener("click", () => download(ctx));
 
   return {
     refresh,

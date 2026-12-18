@@ -14,7 +14,7 @@ function message(text, error = false) {
 }
 
 // Each opening owns its replies. Closing or navigating away invalidates them.
-function open(title, fields, submit) {
+function open(title, fields, submit, { closeOnSuccess = true } = {}) {
   const stale = () => !dialog.open || form.onsubmit !== onSubmit;
   function allowClose(value) {
     $("library-close").disabled = !value;
@@ -31,11 +31,17 @@ function open(title, fields, submit) {
     message("Working…");
     try {
       await submit(event.submitter?.value, stale, allowClose);
-      if (!stale()) dialog.close();
+      if (closeOnSuccess && !stale()) dialog.close();
     } catch (err) {
       if (!stale()) message(err.message, true);
     } finally {
-      if (!stale()) busy(false);
+      if (!stale()) {
+        busy(false);
+        if (!closeOnSuccess) {
+          event.submitter?.focus({ preventScroll: true });
+          $("library-message").scrollIntoView({ block: "nearest" });
+        }
+      }
     }
   }
   form.onsubmit = onSubmit;
@@ -130,7 +136,7 @@ export async function saveToLibrary(ctx) {
   const stale = open("Save to Library", html`
     ${nameField("Take name", `Take ${number}`)}
     <p class="mt-3">Keep the editable score and one full listening WAV in <strong>${state.session.title}</strong>. Future edits leave this take unchanged.</p>
-    <p>The full mix includes every track. Section loops, mute, solo and narration only affect Studio playback.</p>
+    <p>The full mix includes every track. To get a file with your section loop, mute or solo settings, choose Download in Studio.</p>
     <button class="btn btn-primary" id="library-keep" disabled>Save to Library</button>`, async (action, stale, allowClose) => {
     if (!request || state.session.id !== request.session || state.score.version !== request.version || state.typing) {
       throw new Error("The score changed. Close this window and try again.");

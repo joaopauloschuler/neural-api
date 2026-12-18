@@ -144,14 +144,14 @@ export const api = {
   saveTake: (body) => postStorage("library/save", body),
   loadText: (text) => call("POST", "load", { text }, text, true),
   openSession: (id, version) => call("POST", version ? "current" : "open", { session: id, version }, undefined, true),
-  score: (version) => call("GET", `score?${query({ session, version })}`),
+  score: (version, project = session) => call("GET", `score?${query({ session: project, version })}`),
   load: (preset) => call("POST", "load", { preset }, undefined, true),
   validate: (text) => call("POST", "validate", { text }, text),
   render,
   check,
   applyCheck: (version, key, edit) => call("POST", "check/apply", withSession({ version, key, edit })),
-  // app.export: the version as a file in the session's exports (an MP3 of 10 minutes takes a while: no time limit here)
-  exportFile: (version, options) => call("POST", "export", withSession({ version, ...options }), undefined, false, { timeoutMs: 0 }),
+  // An MP3 of 10 minutes takes a while. The caller names the project even outside Studio.
+  exportFile: (body) => call("POST", "export", body, undefined, false, { timeoutMs: 0 }),
   spectrogram: (key) => call("GET", `spectrogram?${query({ session, key })}`),
   edit: (version, ops, label, dryRun = false) => call("POST", "edit", withSession({ version, ops, ...(label ? { label } : {}), dry_run: dryRun })),
   text: (version, text) => call("POST", "text", withSession({ version, text }), text),

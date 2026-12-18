@@ -8,7 +8,6 @@ import { initInspector, showInspector, tickInspector } from "./inspector.js";
 import { flushScoreText, initYamlEditor, showScoreText } from "./json_edit.js";
 import { finishNote, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
-import { initSave, showSave } from "./save.js";
 import { initStrip, showFacts, tickChords } from "./strip.js";
 import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
 import { initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
@@ -310,7 +309,6 @@ function refreshAudio({ delay = 0, play = false, recovering = false } = {}) {
     busy(1);
     request.timer = setTimeout(() => renderPreview(request), delay);
   }
-  showSave();
   showPlayback();
 }
 
@@ -338,7 +336,6 @@ async function renderPreview(request) {
   } finally {
     if (!stale()) {
       cancelRequest();
-      showSave();
       showPlayback();
     }
   }
@@ -359,7 +356,7 @@ function mediaFailed(url, error) {
   showPlayback();
 }
 
-// Takes and downloads use the full score independently of the player's section, mutes and position.
+// Library takes always keep the full score independently of the player's section, mutes and position.
 async function ensureRender(version, onJob, cancelled) {
   const session = state.session.id;
   const stale = () => state.session?.id !== session || state.score?.version !== version || cancelled?.();
@@ -495,7 +492,6 @@ function stopPlayback(pause = false) {
     if (!state.render) onTick(0);
   }
   if (!state.render) player.clear();
-  showSave();
   showPlayback();
 }
 
@@ -528,7 +524,6 @@ function resetListening() {
   Object.assign(state, { render: null, loop: null, selected: null, selectedSection: null, time: 0, seekAfter: null });
   showPane("inspector");
   $("arrangement").scrollTo(0, 0);
-  $("save-note").textContent = "";
   $("strip-problem").hidden = true;
   setHelp(false);
   state.mute.clear();
@@ -730,10 +725,6 @@ function wire() {
       status(err.message, "error");
     }
   });
-  $("studio-download").addEventListener("click", () => {
-    $("download-row").scrollIntoView({ block: "nearest" });
-    $("save-length").focus();
-  });
   wireTransport();
   initStrip(ctx);
   initTimeline(ctx);
@@ -742,7 +733,6 @@ function wire() {
   initYamlEditor(ctx);
   initVersions(ctx);
   initCheck(ctx);
-  initSave(ctx);
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();

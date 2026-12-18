@@ -655,7 +655,7 @@
               <span class="draft-state" id="draft-state" role="status"></span>
               <button type="button" class="btn" id="studio-storage" aria-haspopup="dialog">Storage</button>
               <button type="button" class="btn primary" id="library-save" aria-haspopup="dialog">Save to Library</button>
-              <button type="button" class="btn" id="studio-download" aria-controls="download-row">Download</button>
+              <button type="button" class="btn" id="studio-download" aria-haspopup="dialog">Download</button>
             </div>
             <div class="history-bar">
               <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
@@ -840,21 +840,6 @@
             </div>
           </div>
 
-          <div class="save-row" id="download-row">
-            <label for="save-length">Length</label>
-            <span class="save-len"><select id="save-length" class="field"><option value="once">once</option><option value="loops">N loops</option><option value="seconds">N seconds (faded out)</option></select>
-              <input id="save-count" class="field num" type="number" min="1" step="1" aria-label="How many" hidden><span class="dim" id="save-count-unit" hidden></span></span>
-            <label for="save-level">Level</label>
-            <select id="save-level" class="field">
-              <option value="video">video level: &minus;28 LUFS (for a video or another editor)</option>
-              <option value="listening">listening level: &minus;16 LUFS (as heard here)</option>
-            </select>
-            <button type="button" class="btn" id="save-wav" title="The current version as a WAV file (16-bit, 48 kHz)" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download WAV</button>
-            <button type="button" class="btn" id="save-mp3" title="The current version as an MP3 file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download MP3</button>
-            <button type="button" class="btn" id="save-score" title="The current version's score as a JSON file, as written" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download score</button>
-            <span class="disabled-reason" id="save-reason"></span>
-            <span class="save-note" id="save-note" role="status"></span>
-          </div>
           <audio id="audio" preload="none"></audio>
         </div>
       </div>
