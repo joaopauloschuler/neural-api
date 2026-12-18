@@ -37,7 +37,10 @@
     var widest = Math.max.apply(null, Array.from(screenLinks, function (link) { return link.offsetWidth; }));
     var visible = Math.max(1, Math.floor(nav.clientWidth / widest));
     nav.style.setProperty('--screen-link-width', (100 / visible) + '%');
-    revealChoice(nav, nav.querySelector('[aria-current="page"]'));
+    var current = nav.querySelector('[aria-current="page"]');
+    if (current) {
+      revealChoice(nav, current);
+    }
     updateScrollButtons();
   }
 
@@ -105,6 +108,7 @@
   // Counts arrive after the route and can move a checked label out of view.
   var taskSize = new ResizeObserver(revealTask);
   document.querySelectorAll('.checkpoints-task-options').forEach(function (options) {
+    options.addEventListener('focusin', revealTask);
     options.addEventListener('change', revealTask);
     taskSize.observe(options);
     options.querySelectorAll('label').forEach(function (label) { taskSize.observe(label); });

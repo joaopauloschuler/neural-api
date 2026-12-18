@@ -2073,12 +2073,23 @@ h3[tabindex="-1"]:focus {
 }
 
 .checkpoints-task-options {
+  --task-gap: 0.4rem;
   position: relative;
   display: flex;
-  gap: 0.4rem;
+  gap: var(--task-gap);
   min-width: 0;
   overflow-x: auto;
   padding: 2px;
+}
+
+/* Keep each hidden radio at its label so Tab does not scroll Models back to All. */
+.screen-checkpoints .checkpoints-task-options .btn-check {
+  position: static;
+  clip-path: inset(50%);
+  flex: none;
+  width: 0;
+  min-width: 0;
+  margin-right: calc(-1 * var(--task-gap));
 }
 
 .checkpoints-task-options .btn {
