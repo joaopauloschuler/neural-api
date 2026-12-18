@@ -589,6 +589,7 @@ begin
   if Dataset = 'hubdata/sorted' then Result := 150
   else if Split = 'test' then Result := 1
   else if Dataset = 'hubdata/slow' then Result := 10
+  else if (Dataset = 'hubdata/replacements') and (Category = 0) then Result := 4
   else if Split = 'train' then Result := 3 - Category;
 end;
 
@@ -641,6 +642,11 @@ begin
       '%s/--/default/%s/c%d-%d/image/image.jpg?Expires=1&Signature=x',
       [Dataset, csFakeRevision, Split, Labels[RowIndexes[ItemPos]],
       RowIndexes[ItemPos]]);
+    if (Dataset = 'hubdata/replacements') and (RowIndexes[ItemPos] = 2) then
+    begin
+      Link := StringReplace(Link, '/c0-2/', '/c0-0/', []);
+      Link := StringReplace(Link, 'Signature=x', 'Signature=other', []);
+    end;
     if ((Dataset = 'hubdata/foreign') and not IsProbe) or
       (Dataset = 'hubdata/foreignprobe') then
       Link := csFakeForeignLink;
@@ -711,6 +717,8 @@ begin
     Revision := '';
     if (Pos('/hubdata/slow/', Route) > 0) and (Pos('/train/c0-4/', Route) > 0) then
       Code := 429
+    else if (Pos('/hubdata/replacements/', Route) > 0) and
+      (Pos('/train/c0-4/', Route) > 0) then Result := 'invalid picture'
     else if (Pos('/hubdata/expired/', Route) > 0) and (Pos('/train/', Route) > 0)
       and (Query.Values['Signature'] = 'x') then Code := 403
     else if (Pos('/hubdata/denied/', Route) > 0) and
@@ -14052,6 +14060,18 @@ function RunWebUISelfTest(): integer;
         Store.PartFolder(Id, wdpHeldOut) + '001', '.png') + ' ' + BoolToStr(
         IsSized, 'sized', 'not sized') + ' ' + Answer + ' ' + JSONText(Reply) + ' ' +
         JSONText(Server.JobObject));
+
+      State := DownloadState('{"dataset":"hubdata/replacements","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
+        (Server.JobObject.FindPath('result.pictures_skipped').AsInteger = 1) and
+        (Server.JobObject.FindPath('result.filter_pages').AsInteger = 0),
+        'hub datasets: the job ignores a duplicate with a different signature' +
+        ' in the first batch and revisits the last red row when the decoder' +
+        ' refuses the preceding picture: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
 
       State := DownloadState('{"dataset":"hubdata/expired","training_per_category":2}');
       Id := JobDatasetId();

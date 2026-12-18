@@ -809,8 +809,9 @@ viewer for `hubdata/*`: a look-up, each refusal, the config and column
 choices, hostile names, a download (folders, counts, shrunk and enlarged to
 64, the record's source, the pages it read), a split ordered by class (the
 `/filter` top-up and its length), a long name cut to 80, out-of-order
-picture responses, expired and refused links, overlapping retries, Stop
-during a retry pause, a revision change and a foreign picture link.
+picture responses, duplicate links with different signatures, a replacement
+for an unreadable picture, expired and refused links, overlapping retries,
+Stop during a retry pause, a revision change and a foreign picture link.
 
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
 /api/classifier-training` checks the request on the HTTP thread

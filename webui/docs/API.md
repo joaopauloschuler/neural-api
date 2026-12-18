@@ -2459,8 +2459,11 @@ Download as for models: it is a download from the Hub). The task:
 3. for each class still short, reads
    `/filter?dataset&config&split&where="<column>"=k&offset&length`, from the
    offset after the class's rows already seen, with `length` = the pictures
-   still wanted + 5 (at most 100), until the class has them or its rows end;
-   a row already used (the same picture address) is not used twice;
+   still wanted + 5 (at most 100), until the class has them or its rows end.
+   Within each part, the job ignores duplicate picture links across and
+   within batches. It compares addresses without the query string, so a
+   different signature alone does not make a new picture. Duplicates do
+   not increase `pictures_skipped`.
 4. every page must carry the pinned `x-revision`, else the task fails with
    "<D> changed on Hugging Face since the look-up; look it up again.";
 5. fetches pictures in batches. Each worker checks `row.<image column>.src`
