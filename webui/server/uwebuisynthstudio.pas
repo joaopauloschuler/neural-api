@@ -515,6 +515,7 @@ const
 
 function IsPlainDir(const DirName: string): boolean; forward;
 function ReadRegularText(const FileName: string; MaxBytes: integer): string; forward;
+function IsMasterFile(const FileName: string; Info: TJSONObject): boolean; forward;
 
 // Remove only a stale regular temporary file. Never open a pre-existing link or pipe for writing.
 function PrepareTempFile(const FileName: string): boolean;
@@ -3509,8 +3510,10 @@ var
   ItemPos, Total: integer;
   Item: TJSONObject;
   Settings: TJSONData;
-  Id: string;
+  Id, Folder: string;
 begin
+  Folder := FOutputs.KindDir(csWebUISynthRenderKind);
+  if not IsPlainDir(FOutputs.OutputsDir) or not IsPlainDir(Folder) then Exit(nil);
   if not FIsRenderListRead then
   begin
     // Once per run: the renders an earlier run kept, oldest first so the newest wins.
@@ -3533,10 +3536,13 @@ begin
   Result := nil;
   Id := FRenderIds.Values[Key];
   if Id = '' then exit;
-  Result := FOutputs.ItemJSON(csWebUISynthRenderKind, Id);
-  if (Result <> nil) and (Result.Get('listen_url', '') <> '') and
-    IsRenderInfo(Result.Find('info')) then exit;
-  // Deleted (by the user or by the cap of the output store) or a damaged sidecar.
+  if IsWebUITimeId(Id) then Result := FOutputs.ItemJSON(csWebUISynthRenderKind, Id);
+  if (Result <> nil) and (Result.Get('kind', '') = csWebUISynthRenderKind) and
+    (Result.Get('file', '') = Id + '.wav') and (Result.Get('listen_url', '') <> '') and
+    (Result.Find('settings') is TJSONObject) and (Result.Objects['settings'].Get('render_key', '') = Key) and
+    IsRenderInfo(Result.Find('info')) and (Result.Objects['info'].Get('render_key', '') = Key) and
+    IsMasterFile(Folder + Id + '.' + csListenExtension, Result.Objects['info']) then exit;
+  // A retry after a failed save must render again if the preview or its sidecar is damaged.
   FreeAndNil(Result);
   FRenderIds.Delete(FRenderIds.IndexOfName(Key));
 end;
@@ -4481,13 +4487,56 @@ var
   Problems: TJSONArray;
   IsNewMaster, IsNewScore: boolean;
 
-  procedure CopyMaster(const Source: string; Info: TJSONObject);
+  function CopyMasterIfMissing(const Source: string; Info: TJSONObject): boolean;
   var
     Input, Output: TFileStream;
+
+    // A previous save may have stopped between the WAV rename and the session.json rename.
+    function MatchesPreview(): boolean;
+    var
+      Master, Preview: TFileStream;
+      FromMaster, FromPreview: array[0..8191] of byte;
+      Bytes: integer;
+      Remaining: int64;
+    begin
+      if not IsMasterFile(Target, Info) then Exit(false);
+      Master := nil;
+      Preview := nil;
+      try
+        Master := TFileStream.Create(Target, fmOpenRead or fmShareDenyWrite);
+        Preview := TFileStream.Create(Source, fmOpenRead or fmShareDenyWrite);
+        Remaining := Preview.Size;
+        if Master.Size <> Remaining then Exit(false);
+        while Remaining > 0 do
+        begin
+          Bytes := Min(Remaining, SizeOf(FromPreview));
+          Preview.ReadBuffer(FromPreview, Bytes);
+          Master.ReadBuffer(FromMaster, Bytes);
+          if not CompareMem(@FromMaster[0], @FromPreview[0], Bytes) then Exit(false);
+          Dec(Remaining, Bytes);
+        end;
+        Result := true;
+      finally
+        Preview.Free;
+        Master.Free;
+      end;
+    end;
+
   begin
-    if not ForceDirectories(ExtractFileDir(Target)) or not IsPlainDir(ExtractFileDir(Target)) or
-      (FileGetAttr(Target) <> -1) or not PrepareTempFile(Target + '.part') then
+    if not ForceDirectories(ExtractFileDir(Target)) or not IsPlainDir(ExtractFileDir(Target)) then
       raise Refused(500, 'master_not_saved', 'Check the masters folder before saving the take.');
+    if FileGetAttr(Target) <> -1 then
+    begin
+      try
+        if MatchesPreview() then Exit(false);
+      except
+        on EStreamError do ; // An unreadable master cannot be reused or replaced.
+      end;
+      raise Refused(500, 'master_not_saved', 'The server cannot verify the existing master against this preview.' +
+        ' Check the masters folder before saving the take.');
+    end;
+    if not PrepareTempFile(Target + '.part') then
+      raise Refused(500, 'master_not_saved', 'Check the temporary file in the masters folder before saving the take.');
     Output := nil;
     try
       Input := TFileStream.Create(Source, fmOpenRead or fmShareDenyWrite);
@@ -4500,6 +4549,7 @@ var
       FreeAndNil(Output);
       if not IsMasterFile(Target + '.part', Info) or not RenameFile(Target + '.part', Target) then
         raise EWriteError.Create('Incomplete master.');
+      Result := true;
     except
       SynthDropPartFile(Output, Target);
       raise Refused(500, 'master_not_saved', 'Cannot save the master. Check the data folder and free space.');
@@ -4508,7 +4558,7 @@ var
 
   function KeepMaster(): boolean;
   var
-    Source, OutputId, Folder: string;
+    Source: string;
     Item, Info: TJSONObject;
     Takes: TJSONArray;
     TakePos: integer;
@@ -4528,20 +4578,10 @@ var
       raise Refused(409, 'render_missing', 'Render this version before saving it to the Library.');
     try
       Info := Item.Objects['info'];
-      Folder := FOutputs.KindDir(csWebUISynthRenderKind);
-      OutputId := Item.Get('id', '');
-      if not IsWebUITimeId(OutputId) or not IsPlainDir(FOutputs.OutputsDir) or not IsPlainDir(Folder) or
-        (Item.Get('kind', '') <> csWebUISynthRenderKind) or (Item.Get('file', '') <> OutputId + '.wav') or
-        (Info.Get('render_key', '') <> Key) or not (Item.Find('settings') is TJSONObject) or
-        (Item.Objects['settings'].Get('render_key', '') <> Key) then
-        raise Refused(409, 'render_missing', 'The preview does not match this version. Render it again.');
-      Source := Folder + OutputId + '.' + csListenExtension;
-      if not IsMasterFile(Source, Info) then
-        raise Refused(409, 'render_missing', 'The listening WAV is missing or incomplete. Render it again.');
+      Source := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('id', '') + '.' + csListenExtension;
       Take.Add('samples', Info.Get('samples', 0));
       Take.Add('channels', Info.Get('channels', 0));
-      CopyMaster(Source, Info);
-      Result := true;
+      Result := CopyMasterIfMissing(Source, Info);
     finally
       Item.Free;
     end;

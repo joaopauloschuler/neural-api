@@ -6323,9 +6323,36 @@ function RunWebUISelfTest(): integer;
     procedure LibraryChecks;
     var
       State: TJSONObject;
-      Request, SaveRequest, Audio, MasterURL, Plan: string;
+      Request, SaveRequest, Audio, MasterURL, Plan, PreviewFile, RenderKey: string;
       RenderId: integer;
       IsGood: boolean;
+
+      procedure RetrySave;
+      var
+        CopyId, CopySave, MasterFile, OtherAudio: string;
+        Reply: TJSONObject;
+      begin
+        Reply := Post('library/duplicate', Request + '}');
+        CopyId := SessionOf(Reply).Get('id', '');
+        CopySave := '{"session": "' + CopyId + '", "version": 1, "title": "Retry"}';
+        MasterFile := SessionsDir + '/' + CopyId + '/masters/' + RenderKey + '.wav';
+        ForceDirectories(ExtractFileDir(MasterFile));
+        OtherAudio := Audio;
+        OtherAudio[Length(OtherAudio)] := Chr(Ord(OtherAudio[Length(OtherAudio)]) xor 1);
+        SaveTextFile(MasterFile, OtherAudio);
+        Check((Server.Refusal(csStudio + 'library/save', CopySave) = '500 master_not_saved') and
+          (ReadFileBytes(MasterFile) = OtherAudio), 'studio: save leaves a different WAV with the same header intact');
+        SaveTextFile(MasterFile, Audio);
+        Reply := Post('library/save', CopySave);
+        Check((Reply <> nil) and (Reply.Objects['take'].Get('id', 0) = 1) and
+          (Server.Call('GET', Reply.Objects['take'].Get('url', ''), '') = Audio),
+          'studio: retry uses the exact WAV left by an interrupted save and the preview shared by two projects');
+        SaveTextFile(PreviewFile, 'incomplete');
+        RenderId := RenderJobId(Post('render', Request + '}'));
+        Check((RenderId > 0) and Server.WaitJob(RenderId, 'done', 120000),
+          'studio: render replaces a damaged listening preview');
+      end;
+
     begin
       State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
       Id := SessionOf(State).Get('id', '');
@@ -6340,11 +6367,14 @@ function RunWebUISelfTest(): integer;
         State := Post('render', Request + '}');
       end;
       Audio := Server.Call('GET', State.Get('url', ''), '');
+      PreviewFile := Server.Store.KindDir(csWebUISynthRenderKind) + ExtractFileName(State.Get('url', ''));
+      RenderKey := State.Get('key', '');
       State := Post('library/save', SaveRequest);
       MasterURL := State.Objects['take'].Get('url', '');
       IsGood := (Copy(Audio, 1, 4) = 'RIFF') and (State.Objects['take'].Get('version', 0) = 2) and
         not State.Objects['project'].Get('draft', true) and
         FileExists(SessionsDir + '/' + Id + '/versions/v0002.json');
+      if IsGood then RetrySave;
       State := Post('previews/clear', '{"dry_run":true}');
       Plan := State.Get('plan', '');
       Post('previews/clear', '{"plan":' + Quoted(Plan) + '}');
