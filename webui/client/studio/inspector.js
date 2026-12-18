@@ -8,6 +8,7 @@
 
 import { cellKind, gridHtml, readSteps, replaceCell, resample, writeBars } from "./stepgrid.js";
 import { html } from "./dom.js";
+import { revealSection } from "./timeline.js";
 
 let ctx = null;
 const ui = {
@@ -803,7 +804,8 @@ function onClick(e) {
   if (el.dataset.scope !== undefined) {
     if (el.closest(".sec-table")) ui.tab = defaultTab(t);
     ctx.selectTrack(t.name, el.dataset.scope || null);
-    $("inspector").querySelector('.scope-tab[aria-selected="true"]')?.focus();
+    if (el.dataset.scope) revealSection(el.dataset.scope);
+    $("inspector").querySelector('.scope-tab[aria-selected="true"]')?.focus({ preventScroll: true });
     return;
   }
   if (el.id === "insp-change-ok") {

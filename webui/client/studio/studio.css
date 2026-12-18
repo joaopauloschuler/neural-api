@@ -138,16 +138,17 @@
 
 /* ----- timeline ------------------------------------------------------------------------ */
 .studio .timeline { position: relative; height: 70px; overflow: hidden; background: var(--surface); cursor: pointer; }
-.studio .timeline .section { position: relative; min-width: 0; border-right: 1px solid var(--bg); padding: 5px 8px 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; transition: opacity .15s; }
+.studio .timeline .section { position: relative; container-type: inline-size; min-width: 0; border-right: 1px solid var(--bg); padding: 5px clamp(2px, 50% - 18px, 8px) 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; transition: opacity .15s; }
 .studio .timeline .section.last { border-right: 0; }
 .studio .timeline .section::before { content: ""; position: absolute; inset: 0; background: var(--sec); opacity: .16; pointer-events: none; }
 .studio .timeline .section::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--sec); pointer-events: none; }
 .studio .sec-head { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; width: 100%; min-width: 0; white-space: nowrap; }
-.studio .sec-head .bars { overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.studio .sec-head .bars { max-width: 100%; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .studio .timeline .section > span { position: relative; z-index: 1; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .studio .sec-name {
-  position: relative; z-index: 3; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-weight: 700; min-height: 28px; padding: 1px 6px; margin-left: -6px; border-radius: 5px; border: 1px solid transparent; background: none; cursor: pointer;
+  position: relative; z-index: 3; min-width: min(36px, 100%); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  --inset: clamp(1px, 50% - 17px, 6px);
+  font-weight: 700; min-height: 28px; padding: 1px var(--inset); margin-left: calc(-1 * var(--inset)); border-radius: 5px; border: 1px solid transparent; background: none; cursor: pointer;
 }
 .studio .sec-name:hover { background: color-mix(in srgb, var(--sec) 25%, transparent); border-color: color-mix(in srgb, var(--sec) 55%, transparent); }
 .studio .sec-name[aria-pressed="true"] { background: var(--sec); color: var(--bg); }
@@ -201,8 +202,13 @@
 .studio .empty-text { color: var(--dim); }
 .studio .panel.tracks {
   grid-area: tracks; display: flex; flex-direction: column; padding: 0; border-right: 1px solid var(--line);
-  --track-width: 226px; --ruler-height: 94px;
+  --track-width: 226px; --ruler-height: 94px; --min-section-width: 38px;
 }
+.studio #section-nav {
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px; white-space: nowrap;
+  overflow-x: auto; flex: none; border-bottom: 1px solid var(--line);
+}
+.studio #section-nav .btn { flex: none; min-width: 36px; justify-content: center; }
 .studio .arrangement {
   flex: 1; overflow: auto; scroll-padding: var(--ruler-height) 0 0 var(--track-width);
   background: var(--surface);
@@ -232,13 +238,19 @@
 .studio .timeline, .studio .section-cells { display: grid; grid-template-columns: var(--section-columns); }
 .studio .track-section {
   display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 5px;
-  min-width: 0; margin: 4px 2px; padding: 6px 9px; font-size: 12px; text-align: left;
+  container-type: inline-size; min-width: 0; margin: 4px clamp(1px, 50% - 20px, 2px); padding: 6px clamp(0px, 50% - 27px, 9px); font-size: 12px; text-align: left;
   border: 1px solid color-mix(in srgb, var(--tc) 30%, var(--line)); border-radius: 5px;
   background: color-mix(in srgb, var(--tc) 12%, var(--bg)); color: var(--text);
 }
 .studio .track-section b { margin-left: 6px; color: var(--tc); }
 .studio .track-section svg { width: 100%; height: 18px; fill: var(--tc); }
 .studio .track-section .held-chords { font-size: 11px; color: var(--tc); border-bottom: 2px solid currentColor; }
+@container (max-width: 46px) {
+  .studio .timeline .section > .edge::after { top: 50%; }
+  .studio .track-section span, .studio .track-section .held-chords { font-size: 10px; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+  .studio .track-section .held-chords { font-weight: 400; }
+  .studio .track-section b { display: block; margin: 0; }
+}
 .studio .track-section.rests { border: 1px dashed var(--line); background: var(--surface); color: var(--dim); }
 .studio .track-section:hover { border-color: var(--tc); }
 .studio .track-section[aria-pressed="true"] {
@@ -776,7 +788,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
   .studio .work {
     height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "tracks" "tabs" "pane";
   }
-  .studio .panel.tracks { border-right: none; border-bottom: 1px solid var(--line); }
+  .studio .panel.tracks { --min-section-width: 60px; border-right: none; border-bottom: 1px solid var(--line); }
   .studio .arrangement { flex: auto; max-height: min(62dvh, 500px); }
   .studio .panel.yaml { max-height: 65dvh; }
   .studio #back-tracks { display: inline-flex; }

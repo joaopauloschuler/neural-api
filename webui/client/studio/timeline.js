@@ -6,6 +6,7 @@
 import { html } from "./dom.js";
 
 const MAX_BARS = 64; // the most bars a drag or the bars field gives one section
+const barLabel = (bars) => `${bars} bar${bars > 1 ? "s" : ""}`;
 
 let ctx = null;
 let drag = null; // {section, index, startX, startBars, pxPerBar, bars}
@@ -13,6 +14,19 @@ let drag = null; // {section, index, startX, startBars, pxPerBar, bars}
 export function initTimeline(context) {
   ctx = context;
   const timeline = document.getElementById("timeline");
+  const arrangement = document.getElementById("arrangement");
+  const grid = document.getElementById("arrangement-grid");
+  const nav = document.getElementById("section-nav");
+  const resize = new ResizeObserver(() => {
+    // Showing the buttons changes the arrangement's height. Wait for the next frame.
+    requestAnimationFrame(() => { nav.hidden = grid.offsetWidth <= arrangement.clientWidth; });
+  });
+  resize.observe(arrangement);
+  resize.observe(grid);
+  nav.addEventListener("click", (e) => {
+    const button = e.target.closest("button");
+    if (button) revealSection(button.value);
+  });
   timeline.addEventListener("click", (e) => {
     if (drag || e.target.closest(".edge")) return;
     const name = e.target.closest(".sec-name");
@@ -34,6 +48,18 @@ export function initTimeline(context) {
   });
   document.getElementById("section-bar").addEventListener("change", onSectionBarChange);
   document.getElementById("section-bar").addEventListener("click", onSectionBarClick);
+}
+
+// Pan only the arrangement, leaving the page, the selected track and playback in place.
+export function revealSection(name) {
+  const section = [...document.querySelectorAll("#timeline .section")].find((el) => el.dataset.name === name);
+  if (!section) return;
+  const arrangement = document.getElementById("arrangement");
+  const width = arrangement.clientWidth - arrangement.querySelector(".track-heading").offsetWidth;
+  const left = section.offsetLeft;
+  const right = left + Math.min(width, section.offsetWidth);
+  if (left < arrangement.scrollLeft) arrangement.scrollLeft = left;
+  else if (right > arrangement.scrollLeft + width) arrangement.scrollLeft = right - width;
 }
 
 function sectionOf(el) {
@@ -78,8 +104,8 @@ function moveDrag(e) {
   if (bars === drag.bars) return;
   drag.bars = bars;
   sizeSections(ctx.outline().sections, drag);
-  drag.el.querySelector(".bars").textContent = `${bars} bars`;
-  drag.el.dataset.drag = `${bars} bars`;
+  drag.el.querySelector(".bars").textContent = barLabel(bars);
+  drag.el.dataset.drag = barLabel(bars);
 }
 
 function endDrag(e) {
@@ -105,7 +131,7 @@ function sizeSections(sections, preview = null) {
   grid.style.setProperty("--section-columns", bars.map((count) => `minmax(0, ${count}fr)`).join(" "));
   if (preview) return;
   const total = bars.reduce((sum, count) => sum + count, 0);
-  grid.style.setProperty("--song-width", `${76 * total / Math.min(...bars)}px`);
+  grid.style.setProperty("--song-width", `calc(var(--min-section-width) * ${total / Math.min(...bars)})`);
 }
 
 export function showTimeline() {
@@ -115,13 +141,17 @@ export function showTimeline() {
   for (const el of timeline.querySelectorAll(".section, .empty")) el.remove();
   const loop = document.getElementById("loop");
   loop.replaceChildren(new Option("whole", ""));
+  const nav = document.getElementById("section-nav");
+  nav.replaceChildren();
   if (!outline) {
+    document.getElementById("arrangement-grid").style.removeProperty("--song-width");
     timeline.prepend(html`<span class="empty">pick a preset</span>`);
     showSectionBar();
     return;
   }
   const names = outline.sections.map((s) => s.name);
   sizeSections(outline.sections);
+  nav.append(html`<span class="dim">Show section</span>`);
   if (ctx.state.loop && !names.includes(ctx.state.loop)) ctx.state.loop = null;
   if (ctx.state.selectedSection && !names.includes(ctx.state.selectedSection)) ctx.state.selectedSection = null;
   outline.sections.forEach((s, i) => {
@@ -132,12 +162,13 @@ export function showTimeline() {
     const own = s.own_progression && s.progression ? html`<span class="own" title="This section's own chords">${s.progression.chords.map((c) => c.numeral).join(" ")}</span>` : "";
     el.replaceChildren(html`
       <div class="sec-head"><button class="sec-name" aria-controls="section-bar" title="Edit ${s.name} (bars ${s.first_bar}–${s.first_bar + s.bars - 1}). Click again to follow playback.">${s.name}</button>
-      <span class="bars">${s.bars} bars${s.key !== outline.key ? ` · ${s.key}` : ""}</span></div>${own}
+      <span class="bars">${barLabel(s.bars)}${s.key !== outline.key ? ` · ${s.key}` : ""}</span></div>${own}
       <span class="edge" tabindex="0" role="slider" aria-label="Length of ${s.name} in bars: drag, or arrow keys"
         aria-valuemin="1" aria-valuemax="${MAX_BARS}" aria-valuenow="${s.bars}" title="Drag to change the length of ${s.name} (bars)"></span>`);
     timeline.insertBefore(el, document.getElementById("energy"));
     if (edge === s.name) el.querySelector(".edge").focus({ preventScroll: true });
     loop.append(new Option(s.name, s.name));
+    nav.append(html`<button type="button" class="btn" value="${s.name}" aria-controls="arrangement">${s.name}</button>`);
   });
   showEnergy();
   showSectionBar();
