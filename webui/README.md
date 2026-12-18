@@ -39,10 +39,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
   it also offers a see-through WebM to save (Safari does not show its
   transparency, from documentation). An odd width or height loses one pixel.
-- **Classifiers**: choose a saved image dataset, train a
-  ready-made network on it (optimizer, learning rate and epochs can be set;
-  the held-out accuracy of each epoch is shown), then classify new pictures
-  with the trained model, which is kept until you delete it.
+- **Train** shows the training queue and recent runs, image datasets and
+  trained models. [Train an image classifier](#train-an-image-classifier)
+  from scratch or continue a saved model.
 - **Datasets** lists saved datasets and a catalogue of image, text and
   chat datasets. Use **Add a dataset** to register an absolute folder
   path on the server, upload a folder from your computer or look up a public
@@ -52,15 +51,14 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   Anyone with WebUI access can register folders the server can read.
   **Download…** on an image catalogue entry looks up
   its options. Choose how many pictures to save per class, then select
-  **Download and convert**. Close the dialog to return to Datasets. You can
-  start training separately with **Train with it**.
+  **Download and convert**. **Show in Datasets** takes you to the saved row.
   For text and chat, check the download size before starting.
   The server keeps catalogue files in `<data>/corpora/<id>/` and custom
   Text and Chat imports under `<data>/imported-datasets/`. You can cancel
   downloads or delete saved datasets. WebUI does not train language models.
-- **Models screen**: lists the models of every task with their download size,
-  licence and memory estimate; downloads and deletes them; adds a chat model
-  from Hugging Face by its name.
+- **Models** lists models by task. Open a model to see its details and
+  available actions. **Add a chat model** accepts a folder on the server,
+  a folder on your computer or a Hugging Face model.
 - **Activity**: every download, load and generation with its progress, the
   time left, and a button to stop it.
 - **OpenAI-style chat endpoints** (`/v1/chat/completions`, `/v1/completions`,
@@ -118,6 +116,32 @@ Ctrl+C ends it at once.
    and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen.
+
+## Train an image classifier
+
+On a phone, swipe the bottom bar or use its arrows to reach **Train**,
+**Models** and **Datasets**. Home also links to all three.
+
+1. Open **Datasets** and choose **Image classification**. To upload pictures,
+   choose **Add a dataset** → **Folder on this computer** →
+   **Image classification** → **Continue**. Choose a folder with at least
+   two class subfolders and at least two pictures in each. Select **Save the
+   pictures**, then **Show in Datasets**.
+2. Select **Train with it** on a ready image dataset. You can also choose
+   a ready dataset from **Train** → **Train a new classifier**.
+3. Choose a starting point.
+   - **Start from scratch** → **Next: network**. Use **Ready-made**
+     or build a network with **My own**, then choose **Next: train**.
+   - **Continue a trained model** reuses its network and saved weights.
+     Select a model with the same class names in the same order, then
+     choose **Next: train**.
+4. Check the model name and settings, then select **Start training**.
+   Follow progress under **Train** → **Training runs** or in **Activity**.
+   WebUI saves the model with the best held-out accuracy.
+5. Choose **Classify pictures** to try the model or **View in Models** to
+   open its details. Later, open **Models** → **Classifiers**, choose the
+   model and select **Train more** to continue from its best epoch.
+   Continued training saves a new model and leaves the original unchanged.
 
 ## Synth Music
 

@@ -3,7 +3,9 @@
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat,
 Speed and memory, the shared task screen component, the shared file choice,
-picture choice and sound file, the shared picture screen, the Speak, Image, Music, Image Enlarge, Cut Out and Transcribe screens, and the Classifiers screen. What the page shows and its wording are in
+picture choice and sound file, the shared picture screen, the Speak, Image,
+Music, Image Enlarge, Cut Out, Transcribe, Train and Datasets screens.
+What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
 [`API.md`](API.md). Paths such as `client/` are relative to the `webui/`
 folder.
@@ -14,7 +16,7 @@ folder.
 - [Model store (`client/js/checkpoints.js`)](#model-store-clientjscheckpointsjs)
 - [Hash routes](#hash-routes)
 - [Models screen](#models-screen)
-- [Add a model dialog](#add-a-model-dialog)
+- [Add a chat model dialog](#add-a-chat-model-dialog)
 - [Chat](#chat)
 - [Speed and memory](#speed-and-memory)
 - [Task screens (`client/js/taskscreen.js`)](#task-screens-clientjstaskscreenjs)
@@ -28,7 +30,7 @@ folder.
 - [Cut Out](#cut-out)
 - [Transcribe](#transcribe)
 - [Datasets](#datasets)
-- [Classifiers](#classifiers)
+- [Train and Classify](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
@@ -68,7 +70,7 @@ scripts loaded after it.
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)`, `webui.jobs.unfollow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out. `unfollow`: the screen let it go, Activity announces it again |
 | Synth jobs | A sound (`synth_sound`) links to `#synth-sound`. A score (`synth`) and a Studio render (`synth_render`) link to the Library at `#synth-music`. Activity lists Studio renders without announcing them. A render with `result.superseded` true reads "Replaced by a newer request". |
-| `webui.placeRows(list, rows)` | Puts the rows into the list in this order with the fewest moves (a row already in place keeps its focus) and removes the rows after them; the Models screen's lists and the Trainings list |
+| `webui.placeRows(list, rows)` | Orders the rows with the fewest moves and removes extra rows. Train, Models and Datasets reuse existing rows to keep focus and pending actions through updates. |
 
 ## Model store (`client/js/checkpoints.js`)
 
@@ -96,7 +98,8 @@ catalogue entry, in catalogue order:
 | `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory, `.unloadIfLoaded(id, buttonLabel)`; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models detail pane). A failed request's sentence goes to `.errorText(entry)` |
 | `.addModel(body, signal)`, `.renameAdded(id, name)`, `.removeAdded(id, isKeepingFiles)` | `POST /api/added-models`, `POST /api/added-models/<id>`, `DELETE /api/added-models/<id>` (`{"keep_files": true}` with `isKeepingFiles`; unloads first like `.remove`; announces "<name> was removed." and the freed size). Each then calls `.applyListChange(reply)`: it reads `GET /api/catalogue` of the reply's `catalogue_version` at once (not at the next `GET /api/system`; a fetch on its way finishes first, and once a list is here, a catalogue reply of another version than the wanted one is dropped), then the states, applies `reply.checkpoint` and, with a `job`, reads `webui.jobs`; it resolves the reply once the store lists the change. The server has done the change by then, so when that reading fails the reply still resolves (the error goes to the console) and the next `GET /api/system` reads the list again; the Models pane of a route whose id is not listed yet waits for that newer list Recents and the remembered choice keep a removed id in `localStorage`, but `.recent` and `.selected` look ids up in the list, so it is skipped |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
-| `.selected(task)`, `.select(task, id)` | The model the task uses, among those on disk: the remembered choice (`localStorage` key `webui.checkpoint.<task>`), else the recommended one, else the first; `null` when none |
+| `.refreshList()` | Requests current system information after any pending request. Waits for the matching catalogue, including a queued fetch. Models and Classify use this when a training run or import may have just added a model. |
+| `.selected(task)`, `.select(task, id)` | A pinned model takes priority. Otherwise the task uses the remembered model on disk, then the recommended one, then the first available model, or `null` if none exists. If the browser refuses to save `webui.checkpoint.<task>` in local storage, `unsavedSelections` keeps the choice for this page. |
 | `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing' \| 'unusable', entry}`; for `missing` the entry is `.offered(task)`; `unusable` when no model is on disk and the offered one is part of the program (`bundled`) |
 | `.unusableText(entry)` | The entry's `unusable_message` (a bundled entry whose file is missing or damaged), a fixed sentence when the reply has none |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
@@ -138,18 +141,23 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
-takes the focus and the page scrolls to the top. `#synth-music` opens the
-Library, `#synth-music/studio/<id>` opens a project and `#synth-sound` opens
-Synth Sound. `#checkpoints/chat`,
-`/speech`, `/music`, `/image`, `/upscale`, `/cutout` and `/transcribe` open the Models screen with that task chosen
-(from another screen the search is emptied: "More models" and the panel's
-"Choose another chat model" use it); `#checkpoints/<task>/<id>` and
-`#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
-that hash, so Back closes the pane); `#checkpoints/add` opens the dialog "Add
-a model" over the list as it is (task, search and pane
-stay); another sub-path is the plain Models screen with the task All.
-See [Classifiers](#classifiers) for the routes for selecting a dataset,
-choosing a starting point, training and classifying pictures.
+takes the focus and the page scrolls to the top. Below 992 px the navigation
+bar scrolls sideways. `revealCurrentScreen()` fits whole links between the
+scroll buttons and brings the active screen into view. `revealTask()` keeps
+the selected Models task or Datasets type visible on route changes, focus,
+selection and changes to the label widths.
+
+`#synth-music` opens the Library, `#synth-music/studio/<id>` opens a project
+and `#synth-sound` opens Synth Sound. Home links to `#dependencies` for
+System Dependencies.
+
+`#checkpoints/<task>` opens Models with `chat`, `speech`, `music`, `image`,
+`upscale`, `cutout`, `transcribe` or `classify` selected. Entering a task
+from another screen clears the search. `#checkpoints/<task>/<id>` and
+`#checkpoints/all/<id>` also open the model’s pane. `#checkpoints/add`
+opens **Add a chat model** over the current list. Other sub-paths open All.
+See [Datasets](#datasets) for saved rows and [Train](#classifiers) for
+selecting a dataset, choosing a starting point, training and classifying pictures.
 
 ## Models screen
 
@@ -166,13 +174,25 @@ again. The search waits 150 ms after the last key. The screen does nothing
 while it is hidden. Filters other than the search and the task stay in
 `localStorage` `webui.models.filters.v1`. A download started in the pane that
 ends `done` becomes the model of its task and is announced ("<name> is now
-used for Speak."). The pane of a model the user added has Rename and Remove
-from list ([`DESIGN.md`](../DESIGN.md)).
+used for Speak."). Once the files of a user-added chat model are on disk,
+the pane offers **Use in Chat**.
 
-## Add a model dialog
+`#checkpoints/classify` selects **Classifiers**. For an empty classifier list
+or an unknown id, `checkRoute()` refreshes the catalogue before reporting
+the result. The empty list links to `#classifiers/new`. A usable trained
+model's pane calls `webui.classifyView.showModelActions(entry)` for **Classify
+pictures**, **Train more** and a link to the original dataset when available.
+The [Trained models list](#classifiers) uses the same compatibility check.
+
+`openRoutedEntry()` marks only entries opened from a Models row with
+`history.state.fromModelsList`. Closing such a pane goes Back. Closing a
+pane reached through **View in Models** replaces the hash with the task list,
+so **Back to models** returns to the list even after a visit to Classify.
+
+## Add a chat model dialog
 
 `client/js/checkpoints-add.js` (loaded after `checkpoints-screen.js`) runs the
-dialog `#add-model-dialog` ([`DESIGN.md`](../DESIGN.md), "Add a model from Hugging Face"). The
+dialog `#add-model-dialog` ([`DESIGN.md`](../DESIGN.md), "Add a chat model"). The
 route `#checkpoints/add` opens it, any other route closes it, so Back closes it
 on a phone. For chat models, choose a folder on the server, a folder on this
 computer or Hugging Face. WebUI registers absolute server paths in place.
@@ -794,11 +814,18 @@ settings writes the language and selects the model when it is on disk;
 
 ## Datasets
 
-`#datasets` loads `client/js/datasets.js` with the shared WebUI scripts.
-The screen combines the [catalogue](API.md#dataset-catalogue),
-`GET /api/datasets` and `GET /api/dataset-imports`. Search checks the name and Hugging Face repository.
-The counts and stored bytes describe the filtered list. The image suggestions
-stay available because each import may save a different subset.
+On `#datasets`, `client/js/datasets.js` combines the [catalogue](API.md#dataset-catalogue),
+`GET /api/datasets` and `GET /api/dataset-imports`. Search checks the name
+and Hugging Face repository. Counts and stored bytes describe the filtered
+list. Image suggestions stay available for importing different subsets.
+
+`webui.datasetHash(kind, id)` builds `#datasets/<type>[/<id>]` for `image`,
+`text`, `chat` or `all`. For `all` without an id it returns `#datasets`. `rememberFilters()`
+stores search, Downloaded only and sort order in the current history entry.
+**Train with it** records the row before opening `#classifiers/start/<dataset id>`.
+Back restores the filters and row. For a saved or linked dataset, `showRows()`
+adjusts filters that hide the row and focuses it after the dialog closes.
+A missing row sends focus to the heading. A failed list request offers **Try again**.
 
 Add a dataset opens a dialog for a server path, a client folder or a
 public Hugging Face repository. Server folders stay in place. The client
@@ -809,20 +836,35 @@ Download… opens a separate dialog and looks up the selected repository.
 Both stay on Datasets. Each dialog has its own copy of the image import
 controls, form state and download watcher. The dialogs use the shared
 `tpl-image-import-controls` template.
-Train with it opens
-`#classifiers/start/<dataset id>` for a ready image dataset.
-Activity links all dataset downloads to Datasets. The page reads progress from
-`webui.jobs` and refreshes the list on job state changes.
+
+Closing the dialog after a save, including with **Show in Datasets**, calls
+`reveal(id)`. Closing during a server download leaves it running. Activity
+links image downloads to `#datasets/image` and other downloads to `#datasets`.
+For a successful download, `webui.jobScreenHash` adds the saved row id
+(`#datasets/image/<id>` or `#datasets/all/<id>`).
+
+`refresh()` ignores older replies and reuses `tpl-dataset-entry` rows by id,
+so pending actions stay attached to their buttons. `webui.jobs.subscribe`
+updates progress and refreshes the list on training and download changes,
+including when a running download acquires an image dataset id. If Train
+shows the image datasets or the dataset picker, it refreshes that list too.
 
 ## Classifiers
 
-`client/js/classifiers.js` handles the lists (`#classifiers`) and dataset
-selection (`#classifiers/new`). On `webui:route` it opens the requested view
-and closes the others. See also [the screen design](../DESIGN.md#classifiers).
+The **Train** link opens `#classifiers`. `client/js/classifiers.js` handles
+the lists and the dataset picker. On `webui:route` it opens the requested
+view and closes the others. See [the screen design](../DESIGN.md#classifiers-screen-classifiers).
+Older import links under `#classifiers/new/` redirect to Datasets.
+
+`placeDashboardRows()` keeps all active runs plus the three most recent
+ended runs, three image datasets and three trained models. Each list has
+its own **Show all** and **Show recent** controls. A focused row or a row
+with a rename or removal in progress stays visible through live updates.
 
 | Route after `#classifiers/` | Action |
 | --- | --- |
-| `start/<dataset id>[/<model id>]` | Choose a starting point in step 1. The model id records an explicit choice on this page. |
+| `new` | Choose a ready image dataset. The link to add or download one opens `#datasets/image`. |
+| `start/<dataset id>[/<model id>]` | Choose a starting point in step 1. `onStartChange()` updates the model id in this history entry. |
 | `network/<dataset id>` | Choose the network for fresh training in step 2. |
 | `train/<dataset id>/fresh` | Train the chosen network from scratch. Older links ending at the dataset id also open fresh training. |
 | `continue/<model id>` | Train more checks the model and replaces this shortcut with the full address below. |
@@ -831,19 +873,19 @@ and closes the others. See also [the screen design](../DESIGN.md#classifiers).
 | `classify[/<model id>]` | Classify a picture. |
 
 `classifiers-train.js` handles starting points, training settings, progress
-and the Trainings list. It uses `webui.watchJob` directly.
+and the Training runs list. It uses `webui.watchJob` directly.
 
 | Part | Does |
 | --- | --- |
-| Datasets list | `GET /api/datasets` when the screen or a view shows, after a save, a Delete or a cut send, and after `webui:server-restart` while the screen shows; each call queues one more request after the one on its way, so a list asked for after a change never comes from a request sent before it (no polling; a failure before the first answer is asked again every 5 s while the screen shows). Rows `tpl-dataset-row`; Delete asks through `webui.confirm`, then `DELETE /api/datasets/<id>`; `in_use` disables it through `webui.setDisabledReason` (key `in-use`, the row's own reason element). Step 1 lists only ready datasets. Choosing one opens the starting point cards. A link to Datasets lets the user add a dataset |
+| Image datasets | `refreshList()` queues reads of `GET /api/datasets`. On Train, `tpl-dataset-row` links to `#datasets/image/<id>` and offers **Train with it** for ready datasets. Without a ready dataset, **Add an image dataset** opens `#datasets/image`. Both screens use `setDatasetDeleteReason` to block removal during upload or training, and `confirmDeleteDataset` before `DELETE /api/datasets/<id>`. **Remove from library** leaves external files in place. |
 | Reading a folder | `<input webkitdirectory>`: each file's `webkitRelativePath` ("folder/class/file") gives its place. A drop: `DataTransferItem.webkitGetAsEntry()` during the drop event (the one dropped item must be a directory), then `createReader().readEntries` until an empty batch, through every level; a file entry's `File` is read only when it is sent. `getAsFileSystemHandle` (Chromium only) is not used: `webkitGetAsEntry` reads the same folder in Chromium, Firefox and Safari. `sortFolder` sorts the files into classes (subfolders, by name in code-unit order), pictures directly in the folder, deeper pictures and files that are not pictures (by name ending) |
 | The plan | `planFolder(folder, limits)`: the classes to send, the left-out sentences and the refusal of the whole folder from the server's `limits` (with `limits` null, before the first answer, only the page's own rules; Save then waits with its reason); the class and dataset name rule is the server's (`webui.fileChoice.displayName` for the forbidden characters, characters counted as code points) |
 | Sending | `POST /api/datasets` (name, class names in table order; never aborted, so a Stop meanwhile deletes the dataset once its id arrives), then one picture at a time `POST /api/datasets/pictures/<id>/<class pos>?max_side=64` with `webui.api.postFile` (the server has one picture slot; a 429 is tried again 3 times, 1 s apart). Each picture: `webui.imageChoice.readPicture(file, false)` (upright bitmap, without the read of the first bytes) and `webui.imageChoice.shrunkPng(bitmap, 64)` (a PNG at most 64 on its long side, never enlarged); the next picture is shrunk while one is on its way. A picture the browser cannot open, or a 400 refusal of the upload kind (`not_an_image`, ...), is counted and named; `dataset_full` ends the sending and finishes with the pictures sent; any other failure ends it. The stop flag is checked before each picture request, after the picture is shrunk and after a 429 wait. Then `POST /api/datasets/<id>/finish` (no time limit, not abortable: Stop is disabled meanwhile) and the result from its reply. Stop and failures abort the picture request on its way (`AbortController`) and `DELETE` the unfinished dataset, asked again on 409 `dataset_busy` up to 6 times, 0.5 s apart |
 | Step 3 form | `GET /api/classifier-training` once (again after `webui:server-restart`) and `GET /api/datasets/<id>`. Boxes as the Advanced boxes of the task screens: `data-min` / `data-max` from `limits.<key>_min` / `_max`, the default as placeholder (`webui.formatSettingValue`, which writes a non-zero value below 0.001 in plain decimals to about 3 significant digits, "0.00001", "0.00000015", never "0"), `webui.readNumberBox` and `webui.numberBoxReason` for the reason; the learning rate's placeholder is the chosen optimizer's `learning_rate`; momentum is disabled unless `uses_momentum`. The name rule is `webui.checkpointParts.addedNameProblem` (the server's `CheckAddedModelName`), the name sent through `trimAddedName`. The form's values belong to one dataset (`formDatasetId`): another dataset starts from the defaults and its name. Start keeps the form's texts by job id (`sentForms`, this page only); "Train again" writes them back, or after a reload derives them from the job's `result.settings` and `result.name` (a value equal to its default stays empty; momentum 0 stays 0). A refused box (`refused`) gets `is-invalid` again after each `validate()` until it is edited |
 | Step 3 job | Start posts, keeps the answer's job and, while the form still shows, `location.replace`s the address with the job id, so the route shows the job at once and a reload re-attaches. `attach(datasetId, jobId, ...)`: `webui.watchJob`; the first answer must be `kind` `training` with `result.dataset.id` equal to the route's, else the watch stops and the view shows the `unusable` sentence; only then `webui.jobs.follow`. The progress from `job.detail`, `step`, `step_count`, `fraction` and `webui.jobElapsedText` / `jobEtaText`; the epochs from `result.epochs`; Stop through `webui.jobs.cancel`, then `pollNow` (`tracked.isStopping` keeps Stop disabled until the job ends; `tracked.stopError` keeps a failure's sentence). A 404 (pruned or restarted) shows the `unusable` sentence. Leaving the view keeps the watch (as `taskscreen.js` does), so the end is announced on any screen; opening another address calls `release()`: the watch stops and `webui.jobs.unfollow(id)` (new) gives the job back to Activity. The end is announced only when the page saw the job waiting or running |
 | Chart | `renderChart`: an `svg` of `document.createElementNS` elements (no library, nothing inline that the CSP refuses: colours are CSS classes and `data-series`), as wide as its box. `renderEpochs` keeps `drawn` {job, rows, best epoch, width}: a poll appends the new rows (`webui.classifiers.appendTableRow`, shared with the dataset tables' `fillRows`), all rows again when the best mark changes; the chart is drawn again only when the epoch count or the width changed (`resize`) |
-| Trainings list | `webui.jobs.subscribe`: rows by job id of kind `training` (store order for waiting and running, then ended by `finished_ms`), updated in place and placed with `webui.placeRows` (moved from `checkpoints-screen.js` to `webui.js` and shared), so a focused button keeps the focus. A change of a training's state reads the Datasets list again while it shows. Stop / Remove from the queue: `webui.jobs.cancel`; a failure goes to `#classifiers-trainings-error` |
-| A cut send | Closing the import dialog stops an upload and deletes the unfinished dataset. If the server is already finishing the dataset, the dialog lets it finish and refreshes Datasets. `pagehide` sends the `DELETE` with `keepalive` (not during the finish). Nothing is kept for the next load: what a reload leaves is the list's "Not finished" row, which the server removes after an hour |
+| Training runs | `webui.jobs.subscribe` supplies active training jobs in queue order followed by ended jobs sorted by `finished_ms`, newest first. `updateTrainingLinks` links to datasets and saved models while their ids exist in the respective lists. **Open** always links to the run. **Stop** and **Remove from the queue** use `webui.jobs.cancel`. Errors appear in `#classifiers-trainings-error`. |
+| Closing the image import dialog | Closing during upload stops the transfer and requests deletion of the unfinished dataset. During the finish step the server completes the save and the page refreshes Datasets. Before that step, `pagehide` sends the `DELETE` with `keepalive`. The server removes unfinished datasets after an hour of inactivity. |
 
 `client/js/classifiers-network.js` (loaded after `classifiers-hub.js`, before
 `classifiers-train.js`) runs step 2. It keeps the choice in module state
@@ -874,7 +916,7 @@ Train more cannot change a fresh run.
 | Continued training | On every open the page verifies the model and the exact dataset against the server’s reply. It offers other compatible datasets when available. Choosing one keeps the model id. A missing or incompatible choice blocks training. The form names the saved epoch, shows More epochs, and checks `more_epochs_max`. |
 | Submission | `requestBody` sends `layers` for a custom fresh network, neither field for ready-made, or only `start_from` for continuation. A model or class refusal stops the form. |
 | Train again | The form reuses the settings above. On server restart the page keeps the displayed job’s settings and clears the other saved forms because the server reuses job ids. `result.start_from.id` goes through the same continuation check. For a fresh run, the page waits for `takeNetwork(result.network)` before opening the form. |
-| Result | `result.start_from` names the model in the settings line ("continued from \"X\" after its epoch 1", "1 more epoch"); `renderEpochs` marks the first new epoch "(continued here)", `#classifiers-train-continued-note` says which epochs are carried, and `renderChart` draws a dashed line `training-chart-continued` between the carried and the new epochs. The Trainings list counts more epochs only |
+| Result | `result.start_from` names the model in the settings line. `renderEpochs` marks the first new epoch "(continued here)", `#classifiers-train-continued-note` identifies the earlier epochs and `renderChart` draws a dashed line between them. The Training runs list counts only new epochs. When `result.classifier.id` exists, `renderWhere` links to that model in Classify and Models. |
 | Facts | `originText(facts)`: `networkWords(facts.network)` (it takes `layer_count` as well as `layers`) and "continued from \"X\" after its epoch N", in the row's `facts` field and in the Classify view's facts line (which also gives the epoch count); absent fields give nothing |
 
 Each image import dialog creates its own `client/js/classifiers-hub.js` controller
@@ -889,20 +931,14 @@ dialog stays open and hands progress back to Activity when it closes.
 | Download | `POST /api/hub-datasets/download` with the look-up's `dataset` (the Hub's spelling), `revision`, `column`, `config` (when not null), the caps (`held_out_per_category` only with a test part) and the trimmed name; then `webui.jobs.refresh()` and `attach(jobId)`. A 409 `dataset_changed` (or a failed task whose `result.error_code` is `dataset_changed`) sets `changedText`, which keeps Download disabled until a new look-up |
 | The task | `attach(jobId)`: `webui.watchJob` as step 3 does; the first answer must have `kind` `dataset_download` and `result.source`, else the watch stops and the refusal shows; only then `webui.jobs.follow`. Progress from `job.detail` ("Saving picture N of M"), `webui.jobProgressText` while queued, `webui.jobEtaText`, `job.fraction` through `webui.setProgress`; Stop is `webui.jobs.cancel`, then `pollNow`. Done: `GET /api/datasets/<result.dataset.id>`, then `showSaved` with the `pictures_skipped` sentence; failed: back to `hub` with `job.error`; cancelled: the note; 404: the "no longer knows" sentence. `close()` stops the watch and `unfollow`s, so Activity announces an end the page does not show |
 
-Reused, not copied: `webui.watchJob`, `webui.jobs` (`refresh`, `follow`,
-`unfollow`, `cancel`, the job list), `jobProgressText`, `jobEtaText`,
-`setProgress`, `setDisabledReason`, `setAlertText`, `formatDuration`,
-`webui.storage`, and from `classifiers.js` the table rows, the saved state
-and the name rule. The Models screen's own download panel is not used: it is
-built around a catalogue entry's files and bytes, which a dataset does not
-have.
+The image import dialogs share table rows, the saved state and the name
+rule through `classifiers.js`.
 
 `webui.js` knows the kind `training`: `jobScreenHash` gives
 `#classifiers/train/<result.dataset.id>/<id>` (the Activity title link) and
 `jobProgressText` "Epoch 2 of 5, batch 3 of 6" (the job's `detail` and steps).
 It knows the kind `classify` too: `#classifiers/classify/<result.checkpoint.id>`
 (the server names the model from the submit on, so a waiting job links to it).
-For `dataset_download`, Activity links to `#datasets`.
 
 `client/js/classifiers-classify.js` (loaded after `classifiers-train.js`) runs
 the Classify view and the Trained models list; `classifiers.js` calls
@@ -912,13 +948,13 @@ training links with `.hash(modelId)`.
 | Part | Does |
 | --- | --- |
 | Classify view | `webui.createPictureScreen` with prefix `classify`, task and kind `classify`, `/api/classify`, `sendSideMax` 64. The route names the model: `open` calls `store.pin('classify', id, chooseModel)`, so in this page `store.selected('classify')` is that model whatever another tab remembers (the task screen sends it, the panel and the choice show it; the choice calls `chooseModel`, which changes the address, in place of `select`), and `store.select` once, so the address alone goes to it next time; `close` unpins; `#classifiers/classify` alone goes on with `location.replace` to the remembered choice (`store.selected`); an unknown id or an `unusable` model shows `#classify-unavailable`. `#screen-classify` is `hidden` whenever the view is not shown, so a paste on another view is not taken. The model choice (`attachChoice`) changes the address. `renderAnswer` writes `info.categories` (highest first) as rows `tpl-classify-class` with a bar each (`webui.setProgress`), "N classes in all." the close sentence (the first leads by less than 15 points) and the model that answered (`output.checkpoint`, its present name when it is still listed). Only a job of the address's model is followed (`isOwnJob`); drop and paste only while `#classify-main` shows. The facts line comes from `GET /api/checkpoints/<id>` (`classifier`, through `store.fetchDetails`) |
-| Trained models list | Catalogue entries of task `classify` with `trained_by_user`, newest first, rows `tpl-trained-row` by id with `webui.placeRows`; dataset, classes, held-out accuracy and the training time from `classifier` of the details. Classify pictures (a link), Rename (`webui.checkpointParts.wireAddedRename`, the inline name box the Models screen's pane uses too; one open at a time) and Delete (`webui.checkpointParts.confirmRemoveAdded`, then `store.removeAdded`, which unloads a loaded model first). Delete is disabled with `checkpointParts.removeBlockedReason`: while the model loads, or while a classify job with it waits or runs (`classifyJobOf`); after it the focus goes on through `webui.classifiers.focusAfterRowDelete`, shared with the Datasets list, as `showListAlert` is. A damaged model shows `store.stateText` ("Damaged: cannot be used") and only Delete. Read again on every store change and every change of a classify job |
+| Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Rename and Delete. For a damaged model the only action is Delete. |
+| Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original dataset by `is_trained_on`. A change in `readyDatasetsKey()` prompts a new check. |
+| Rename and Delete | The list and pane use `webui.checkpointParts.wireAddedRename`, `confirmRemoveAdded` and `removeBlockedReason`. Loading the model or queuing or running a classification with it blocks deletion. `store.removeAdded` unloads a loaded model first. |
 
-On the Models screen a trained model has the badge "Trained by you" (not
-"Added by you"), its file row reads "Trained on the server · <size>"
-without Download or Delete, and the pane's button is "Delete" with the same
-dialog and reasons (`confirmRemoveAdded` and `removeBlockedReason` moved from
-`checkpoints-screen.js` to `webui.checkpointParts`).
+Classify refreshes the model list if it cannot find the requested id.
+Choosing a different classifier replaces the current hash. **View in Models**
+uses `webui.checkpointParts.paneHash('classify', id)` for that classifier.
 
 Reused, not copied: `webui.imageChoice.readPicture` and `.shrunkPng`, which
 shares `scaledCanvas` with the preview and the thumbnail and the PNG writing
@@ -971,8 +1007,9 @@ waiting with `words.waitSent`, a new choice ignored meanwhile) and resolves
 `{upload, name}` (`name` only when the file name is one the server takes for
 display). The shared CSS classes are `file-choice-drop`, `-empty`, `-icon`,
 `-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop)` is the
-drag highlight (`data-drop-over`) and drop of every file choice and of the Classifiers screen;
-without `onRefusedDrop` a drag that is not accepted is left to the browser, as before.
+drag highlight (`data-drop-over`) and drop handler for file choices and the
+image import dialogs on Datasets.
+Without `onRefusedDrop` the browser handles rejected drops.
 `webui.fileChoice.displayName(fileName)`
 is that name rule (1 to 255 characters, none of the control or text-direction
 characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`
@@ -1012,8 +1049,8 @@ the bitmap upright; `isSendingFile` false skips the 64 KB read that decides `isS
 failed read closes a bitmap that was made), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
 drawn from the bitmap), `.shrunkPng(bitmap, sideMax)` (a promise of a PNG of
-the bitmap at most `sideMax` pixels on its long side, never enlarged; the
-Classifiers screen's 64 × 64 pictures), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
+the bitmap at most `sideMax` pixels on its long side, never enlarged, as
+in image dataset uploads and Classify), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and
 `.unreadableText(name)`. The preview, the thumbnail and `.shrunkPng` share one
 scaling routine (`scaledCanvas`, with `imageSmoothingQuality` `high`).
