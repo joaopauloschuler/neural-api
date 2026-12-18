@@ -1633,47 +1633,52 @@
       <div class="screen-wide">
         <div class="classifiers-head">
           <h1 tabindex="-1" id="classifiers-heading" class="screen-heading">Train Image Classifiers</h1>
-          <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Train a new classifier</a>
+          <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> <span id="classifiers-new-label">Train a new classifier</span></a>
           <a class="btn btn-outline-primary" id="classifiers-classify-link" href="#classifiers/classify" hidden><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify pictures</a>
           <a class="btn btn-outline-secondary btn-sm" id="classifiers-back-link" href="#classifiers" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg> Back to classifiers</a>
         </div>
 
         <div id="classifiers-lists">
-          <section class="classifiers-block" id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
-            <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Datasets <span class="classifiers-block-count" id="classifiers-datasets-count"></span></h2>
-            <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
-            <div class="table-responsive classifiers-table-box" id="classifiers-dataset-table-box" hidden>
-              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-datasets-heading">
-                <thead><tr><th scope="col">Name</th><th scope="col">From</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Pictures</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
-                <tbody id="classifiers-dataset-list"></tbody>
-              </table>
+          <section id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
+            <div class="classifiers-block-head">
+              <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Training jobs <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
+              <button type="button" class="text-button" id="classifiers-all-trainings" aria-expanded="false" aria-controls="classifiers-training-list" hidden></button>
             </div>
-            <p class="empty-hint" id="classifiers-datasets-empty" role="status">Reading image datasets…</p>
-            <p class="recent-note"><a href="#datasets/image">Add or manage image datasets</a></p>
-          </section>
-          <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
-            <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Trainings <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
             <div class="alert alert-danger" id="classifiers-trainings-error" role="alert" hidden></div>
-            <div class="table-responsive classifiers-table-box" id="classifiers-training-table-box" hidden>
+            <div id="classifiers-training-table-box" hidden>
               <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-trainings-heading">
-                <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">State</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">Status</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
                 <tbody id="classifiers-training-list"></tbody>
               </table>
+              <p class="recent-note">WebUI runs one training job at a time. This list shows recent jobs since the server started.</p>
             </div>
-            <p class="empty-hint" id="classifiers-trainings-empty">No training is running or waiting, and none has ended since the program started. Press "Train with it" on a dataset to start one.</p>
-            <p class="recent-note">One training runs at a time; the others wait in this order. They show in Activity too. Ended trainings stay here until the program stops, or until many newer tasks have ended.</p>
+            <p class="recent-note" id="classifiers-trainings-empty" role="status">Reading training jobs…</p>
           </section>
-          <section class="classifiers-block" id="classifiers-models" aria-labelledby="classifiers-models-heading">
-            <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models <span class="classifiers-block-count" id="classifiers-models-count"></span></h2>
-            <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
-            <div class="table-responsive classifiers-table-box" id="classifiers-model-table-box" hidden>
-              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-models-heading">
-                <thead><tr><th scope="col">Name</th><th scope="col">Dataset</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col">Trained</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
-                <tbody id="classifiers-model-list"></tbody>
-              </table>
+          <section id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
+            <div class="classifiers-block-head">
+              <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Image datasets</h2>
+              <a href="#datasets/image">Open Datasets <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a>
             </div>
-            <p class="empty-hint" id="classifiers-models-empty" hidden>No trained models yet. Press "Train with it" on a dataset: the training keeps its best model here.</p>
-            <p class="recent-note">Every trained model is kept on the server until you delete it; the Models screen lists them too.</p>
+            <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
+            <p class="recent-note" id="classifiers-datasets-empty" role="status">Reading image datasets…</p>
+            <div class="classifiers-resource-head">
+              <span class="classifiers-block-count" id="classifiers-datasets-count"></span>
+              <button type="button" class="text-button" id="classifiers-all-datasets" aria-expanded="false" aria-controls="classifiers-dataset-list" hidden></button>
+            </div>
+            <ul class="checkpoint-row-list" id="classifiers-dataset-list" hidden></ul>
+          </section>
+          <section id="classifiers-models" aria-labelledby="classifiers-models-heading">
+            <div class="classifiers-block-head">
+              <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models</h2>
+              <a href="#checkpoints/classify">Open Models <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a>
+            </div>
+            <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
+            <p class="recent-note" id="classifiers-models-empty" role="status">Reading trained models…</p>
+            <div class="classifiers-resource-head">
+              <span class="classifiers-block-count" id="classifiers-models-count"></span>
+              <button type="button" class="text-button" id="classifiers-all-models" aria-expanded="false" aria-controls="classifiers-model-list" hidden></button>
+            </div>
+            <ul class="checkpoint-row-list" id="classifiers-model-list" hidden></ul>
           </section>
         </div>
 
@@ -2862,18 +2867,19 @@
 </template>
 
 <template id="tpl-dataset-row">
-  <tr data-dataset-id="" data-dataset-state="">
-    <th scope="row"><a data-field="name"></a><span class="classifiers-row-state" data-field="state"></span></th>
-    <td data-field="source" data-label="From"></td>
-    <td class="text-end" data-field="classes" data-label="Classes"></td>
-    <td class="text-end" data-field="pictures" data-label="Pictures"></td>
-    <td data-field="added" data-label="Added"></td>
-    <td class="classifiers-row-actions">
+  <li class="checkpoint-row classifiers-resource" data-dataset-id="" data-dataset-state="">
+    <div class="classifiers-resource-head">
+      <a data-field="name"></a>
+      <span class="classifiers-row-state" data-field="added"></span>
+    </div>
+    <div class="classifiers-row-state" data-field="summary"></div>
+    <div class="classifiers-row-state" data-field="state"></div>
+    <div class="classifiers-resource-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="train" href="#classifiers">Train with it<span class="visually-hidden" data-field="train-name"></span></a>
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
-      <div class="disabled-reason" data-field="delete-reason"></div>
-    </td>
-  </tr>
+      <button type="button" class="text-button ms-auto" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> <span data-field="delete-label"></span><span class="visually-hidden" data-field="delete-name"></span></button>
+    </div>
+    <div class="disabled-reason" data-field="delete-reason"></div>
+  </li>
 </template>
 
 <template id="tpl-network-kind">
@@ -2905,9 +2911,13 @@
 
 <template id="tpl-training-row">
   <tr data-job-id="" data-state="queued">
-    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="error"></span></th>
-    <td data-field="dataset" data-label="Dataset"></td>
-    <td><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done">Done</span><span data-show-when="failed">Failed</span><span data-show-when="cancelled">Stopped</span><span class="classifiers-row-state" data-field="progress"></span></td>
+    <th scope="row"><a data-field="name"></a><span class="classifiers-row-state text-danger-emphasis" data-field="error"></span></th>
+    <td data-label="Dataset"><a data-field="dataset"></a></td>
+    <td>
+      <span data-show-when="queued">Queued</span><span class="text-primary-emphasis fw-semibold" data-show-when="running">Running</span><span data-show-when="done">Done</span><span class="text-danger-emphasis" data-show-when="failed">Failed</span><span data-show-when="cancelled">Stopped</span>
+      <span class="classifiers-row-state" data-field="progress"></span>
+      <div class="progress" role="progressbar" aria-label="Training progress" aria-valuemin="0" aria-valuemax="100" data-show-when="running"><div class="progress-bar"></div></div>
+    </td>
     <td class="text-end" data-field="best" data-label="Best held-out accuracy"></td>
     <td class="classifiers-row-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="open" href="#classifiers">Open<span class="visually-hidden" data-field="open-name"></span></a>
@@ -2918,33 +2928,34 @@
 </template>
 
 <template id="tpl-trained-row">
-  <tr data-checkpoint-id="" data-state="idle">
-    <th scope="row">
-      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="facts" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
-      <form class="classifiers-rename" data-show-when="renaming" novalidate>
-        <label class="visually-hidden" data-field="rename-label">New name</label>
-        <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
-        <div class="form-error" role="alert" data-field="rename-error"></div>
-        <div class="classifiers-rename-actions">
-          <button type="submit" class="btn btn-sm btn-primary" data-action="rename-save">Save</button>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename-cancel">Cancel</button>
-        </div>
-        <div class="disabled-reason" data-field="rename-reason"></div>
-      </form>
-    </th>
-    <td data-field="dataset" data-label="Dataset"></td>
-    <td class="text-end" data-field="classes" data-label="Classes"></td>
-    <td class="text-end" data-field="accuracy" data-label="Held-out accuracy"></td>
-    <td data-field="trained" data-label="Trained"></td>
-    <td class="classifiers-row-actions">
+  <li class="checkpoint-row classifiers-resource" data-checkpoint-id="" data-state="idle">
+    <div class="classifiers-resource-head" data-show-when="idle">
+      <a data-field="name"></a>
+      <span class="classifiers-row-state" data-field="trained"></span>
+    </div>
+    <form class="classifiers-rename" data-show-when="renaming" novalidate>
+      <label class="visually-hidden" data-field="rename-label">New name</label>
+      <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
+      <div class="form-error" role="alert" data-field="rename-error"></div>
+      <div class="classifiers-rename-actions">
+        <button type="submit" class="btn btn-sm btn-primary" data-action="rename-save">Save</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename-cancel">Cancel</button>
+      </div>
+      <div class="disabled-reason" data-field="rename-reason"></div>
+    </form>
+    <div class="classifiers-row-state" data-field="state"></div>
+    <div class="classifiers-row-state"><a data-field="dataset"></a><span data-field="classes"></span></div>
+    <div class="classifiers-row-state" data-field="accuracy"></div>
+    <div class="classifiers-row-state" data-field="facts"></div>
+    <div class="classifiers-resource-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="train-more" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Train more<span class="visually-hidden" data-field="train-more-name"></span></button>
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
-      <div class="disabled-reason" data-field="train-more-reason"></div>
-      <div class="disabled-reason" data-field="delete-reason"></div>
-    </td>
-  </tr>
+      <button type="button" class="text-button ms-auto" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
+      <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+    </div>
+    <div class="disabled-reason" data-field="train-more-reason"></div>
+    <div class="disabled-reason" data-field="delete-reason"></div>
+  </li>
 </template>
 
 <template id="tpl-classify-class">

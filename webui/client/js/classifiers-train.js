@@ -1077,6 +1077,31 @@
     return row;
   }
 
+  // A run can outlive its dataset or its saved model.
+  function updateTrainingLinks(row, job) {
+    var result = job.result || {};
+    var datasetLink = webui.field(row, 'dataset');
+    var modelLink = webui.field(row, 'name');
+    if (result.dataset && parts().hasDataset(result.dataset.id)) {
+      datasetLink.href = webui.datasetHash('image', result.dataset.id);
+    } else {
+      datasetLink.removeAttribute('href');
+    }
+    if (result.classifier && webui.checkpoints.find(result.classifier.id)) {
+      modelLink.href = webui.checkpointParts.paneHash('classify', result.classifier.id);
+    } else {
+      modelLink.removeAttribute('href');
+    }
+  }
+
+  function refreshTrainingLinks() {
+    webui.jobs.jobs.forEach(function (job) {
+      if (trainingRows[job.id]) {
+        updateTrainingLinks(trainingRows[job.id], job);
+      }
+    });
+  }
+
   function updateTrainingRow(row, job) {
     var result = job.result || {};
     var name = result.name || job.title;
@@ -1092,17 +1117,28 @@
       'cancel-label': job.state === 'queued' ? 'Remove from the queue' : 'Stop',
       'cancel-name': ' ' + name
     });
+    updateTrainingLinks(row, job);
+    if (job.state === 'running') {
+      webui.setProgress(row.querySelector('.progress'), job.fraction > 0 ? job.fraction : null);
+    }
     var link = row.querySelector('[data-action="open"]');
     if (link.getAttribute('href') !== webui.jobScreenHash(job)) {
       link.setAttribute('href', webui.jobScreenHash(job));
     }
   }
 
-  function renderTrainings(store) {
+  function renderTrainings() {
+    var store = webui.jobs;
     var jobs = trainingJobs(store);
+    var counts = { running: 0, queued: 0, ended: 0 };
+    jobs.forEach(function (job) {
+      counts[webui.isActiveJob(job) ? job.state : 'ended'] += 1;
+    });
+    var shown = parts().dashboardItems('classifiers-all-trainings', jobs, 'jobs', renderTrainings,
+      counts.running + counts.queued);
     var body = byId('classifiers-training-list');
     var keptRows = {};
-    webui.placeRows(body, jobs.map(function (job) {
+    webui.placeRows(body, shown.map(function (job) {
       var row = trainingRows[job.id] || createTrainingRow(job);
       updateTrainingRow(row, job);
       keptRows[job.id] = row;
@@ -1110,13 +1146,11 @@
     }));
     trainingRows = keptRows;
     byId('classifiers-training-table-box').hidden = !jobs.length;
-    byId('classifiers-trainings-empty').hidden = jobs.length > 0;
-    var counts = { running: 0, queued: 0, ended: 0 };
-    jobs.forEach(function (job) {
-      counts[webui.isActiveJob(job) ? job.state : 'ended'] += 1;
-    });
+    var empty = byId('classifiers-trainings-empty');
+    empty.hidden = jobs.length > 0;
+    webui.setTextIfChanged(empty, store.hasLoaded ? 'No recent training jobs.' : 'Reading training jobs…');
     webui.setTextIfChanged(byId('classifiers-trainings-count'), [counts.running ? counts.running + ' running' : '',
-      counts.queued ? counts.queued + ' waiting' : '', counts.ended ? counts.ended + ' ended' : ''].filter(Boolean)
+      counts.queued ? counts.queued + ' queued' : '', counts.ended ? counts.ended + ' ended' : ''].filter(Boolean)
       .join(' · '));
   }
 
@@ -1197,6 +1231,8 @@
       });
     });
     webui.jobs.subscribe(renderTrainings);
+    parts().onList(refreshTrainingLinks);
+    webui.checkpoints.subscribe(refreshTrainingLinks);
   }
 
   webui.classifierTraining = {

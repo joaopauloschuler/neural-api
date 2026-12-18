@@ -387,12 +387,16 @@
     return answer.error || '';
   }
 
-  function renderPaneTraining() {
-    webui.setDisabledReason(byId('checkpoint-pane-train-more'), 'datasets', trainMoreReason(paneModelId));
-    var answer = trainMoreAnswers[paneModelId];
-    var original = answer && answer.datasets && answer.datasets.find(function (dataset) {
+  function trainingDataset(id) {
+    var answer = trainMoreAnswers[id];
+    return answer && answer.datasets && answer.datasets.find(function (dataset) {
       return dataset.is_trained_on === true && dataset.id;
     });
+  }
+
+  function renderPaneTraining() {
+    webui.setDisabledReason(byId('checkpoint-pane-train-more'), 'datasets', trainMoreReason(paneModelId));
+    var original = trainingDataset(paneModelId);
     var link = byId('checkpoint-pane-dataset');
     link.hidden = !original;
     if (original) {
@@ -401,7 +405,7 @@
     }
   }
 
-  // The pane and the trained models table share the same check and disabled reason.
+  // The pane and the trained models list share the same check and disabled reason.
   function showModelActions(entry) {
     var id = entry && entry.task === TASK && entry.trained_by_user && isUsable(entry) ? entry.id : null;
     if (paneModelId === id) {
@@ -469,14 +473,22 @@
       state: isEntryUsable ? '' : store.stateText(entry),
       dataset: facts ? facts.dataset_name : '',
       facts: facts ? originText(facts) : '',
-      classes: facts ? facts.category_count.toLocaleString('en-US') : '',
-      accuracy: facts ? accuracyText(facts) : '',
-      trained: facts ? trainedText(facts) : '',
+      classes: facts ? ' · ' + parts().count(facts.category_count, 'class', 'classes') : '',
+      accuracy: facts ? 'Held-out accuracy ' + accuracyText(facts) : '',
+      trained: facts ? 'Trained ' + trainedText(facts) : '',
       'classify-name': ' ' + entry.name,
       'rename-name': ' ' + entry.name,
       'train-more-name': ' ' + entry.name,
       'delete-name': ' ' + entry.name
     });
+    webui.field(row, 'name').href = webui.checkpointParts.paneHash(TASK, entry.id);
+    var original = trainingDataset(entry.id);
+    var datasetLink = webui.field(row, 'dataset');
+    if (original && facts) {
+      datasetLink.href = webui.datasetHash('image', original.id);
+    } else {
+      datasetLink.removeAttribute('href');
+    }
     var classifyLink = row.querySelector('[data-action="classify"]');
     classifyLink.hidden = !isEntryUsable;
     if (classifyLink.getAttribute('href') !== classifyHash(entry.id)) {
@@ -496,8 +508,10 @@
   // Newest first (the catalogue lists them in the order they were trained).
   function renderModels() {
     var entries = store.reply ? trainedModels().slice().reverse() : [];
+    var shown = parts().dashboardItems('classifiers-all-models', entries, 'models', renderModels);
+    var list = byId('classifiers-model-list');
     var keptRows = {};
-    webui.placeRows(byId('classifiers-model-list'), entries.map(function (entry) {
+    webui.placeRows(list, shown.map(function (entry) {
       var row = modelRows[entry.id] || createModelRow(entry.id);
       updateModelRow(row, entry);
       keptRows[entry.id] = row;
@@ -510,8 +524,11 @@
       }
     });
     var usableCount = entries.filter(isUsable).length;
-    byId('classifiers-model-table-box').hidden = !entries.length;
-    byId('classifiers-models-empty').hidden = !store.reply || entries.length > 0;
+    list.hidden = !entries.length;
+    var empty = byId('classifiers-models-empty');
+    empty.hidden = entries.length > 0;
+    webui.setTextIfChanged(empty, store.reply ? 'Training saves the model with the best held-out accuracy here.' :
+      'Reading trained models…');
     webui.setTextIfChanged(byId('classifiers-models-count'), [usableCount ? usableCount + ' ready' : '',
       entries.length > usableCount ? (entries.length - usableCount) + ' damaged' : ''].filter(Boolean).join(' · '));
     byId('classifiers-classify-link').hidden = byId('classifiers-lists').hidden || !usableCount;
@@ -549,6 +566,9 @@
         trainMoreAnswers[id].isStale = true;
       }
     });
+    if (paneModelId) {
+      askTrainMore(paneModelId);
+    }
     renderModels();
   });
   webui.jobs.subscribe(function (jobsStore, changes) {

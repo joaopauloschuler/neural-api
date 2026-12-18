@@ -26,6 +26,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   var DELETE_RETRY_MS = 500;
   var DELETE_RETRIES_MAX = 6;
   var LIST_RETRY_MS = 5000;
+  var RECENT_ITEMS = 3;
   // Picture files by name; one the browser cannot open is refused when it is read.
   var PICTURE_NAME = /\.(png|jpe?g|jfif|gif|bmp|webp|avif|tiff?|heic|heif)$/i;
   // Server refusals of one picture (as POST /api/uploads); the send goes on without it.
@@ -803,7 +804,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       if (!isAccepted || !button.isConnected || button.disabled || screen.hidden || byId('classifiers-lists').hidden) {
         return null;
       }
-      var focusNext = focusAfterRowDelete(button.closest('tr'), 'data-dataset-id', byId('classifiers-datasets-heading'));
+      var focusNext = focusAfterRowDelete(button.closest('li'), 'data-dataset-id', byId('classifiers-datasets-heading'));
       webui.setDisabledReason(button, 'deleting', 'Removing this dataset…');
       return webui.api.del(datasetPath(dataset.id)).then(function () {
         webui.announce('Dataset ' + quoted(dataset.name) + (dataset.external ? ' removed.' : ' deleted.'));
@@ -822,7 +823,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     var nextId = nextRow ? nextRow.getAttribute(attribute) : '';
     var list = row.parentNode;
     return function () {
-      var nextButton = nextId ? list.querySelector('tr[' + attribute + '="' + nextId + '"] [data-action="delete"]') : null;
+      var nextButton = nextId ? list.querySelector('[' + attribute + '="' + nextId + '"] [data-action="delete"]') : null;
       (nextButton && !nextButton.disabled ? nextButton : heading).focus();
     };
   }
@@ -839,6 +840,20 @@ window.webui.createImageDatasetForm = function (dialog) {
     }
   }
 
+  // Keep the whole queue above the most recent entries. Only visible models need detail requests.
+  function dashboardItems(buttonId, items, noun, render, activeCount) {
+    var button = byId(buttonId);
+    var limit = (activeCount || 0) + RECENT_ITEMS;
+    var expanded = button.getAttribute('aria-expanded') === 'true';
+    button.hidden = items.length <= limit;
+    webui.setTextIfChanged(button, expanded ? 'Show recent ' + noun : 'Show all ' + items.length + ' ' + noun);
+    button.onclick = function () {
+      button.setAttribute('aria-expanded', String(!expanded));
+      render();
+    };
+    return expanded ? items : items.slice(0, limit);
+  }
+
   // Keep the same controls when jobs change during a confirmation or a request.
   function datasetRows(list) {
     return new Map(Array.from(list.children, function (row) {
@@ -852,11 +867,11 @@ window.webui.createImageDatasetForm = function (dialog) {
     row.setAttribute('data-dataset-state', dataset.state);
     webui.fillFields(row, {
       name: dataset.name,
-      state: datasetStateText(dataset),
-      source: SOURCE_WORDS[dataset.source && dataset.source.kind] || '',
-      classes: dataset.category_count.toLocaleString('en-US'),
-      pictures: dataset.picture_count.toLocaleString('en-US'),
-      added: addedText(dataset.added_ms, listReply.now_ms),
+      state: dataset.state === 'ready' && !dataset.in_use ? '' : datasetStateText(dataset),
+      summary: [count(dataset.category_count, 'class', 'classes'), count(dataset.picture_count, 'picture'),
+        SOURCE_WORDS[dataset.source && dataset.source.kind]].filter(Boolean).join(' · '),
+      added: 'Added ' + addedText(dataset.added_ms, listReply.now_ms),
+      'delete-label': dataset.external ? 'Remove from library' : 'Delete',
       'delete-name': ' ' + dataset.name,
       'train-name': ' ' + dataset.name
     });
@@ -865,9 +880,6 @@ window.webui.createImageDatasetForm = function (dialog) {
     trainLink.hidden = dataset.state !== 'ready';
     trainLink.setAttribute('href', startHash(dataset.id));
     var button = row.querySelector('[data-action="delete"]');
-    if (dataset.external) {
-      button.textContent = 'Remove from library';
-    }
     setDatasetDeleteReason(row, button, dataset, 'classifiers-dataset-');
     button.onclick = function () {
       deleteDataset(dataset, button);
@@ -900,17 +912,22 @@ window.webui.createImageDatasetForm = function (dialog) {
     renderDatasetChoices(datasets, loading);
     var body = byId('classifiers-dataset-list');
     var previous = datasetRows(body);
-    webui.placeRows(body, datasets.map(function (dataset) {
+    var recent = dashboardItems('classifiers-all-datasets', datasets, 'datasets', renderList);
+    webui.placeRows(body, recent.map(function (dataset) {
       return renderDatasetRow(dataset, previous.get(dataset.id));
     }));
-    byId('classifiers-dataset-table-box').hidden = !datasets.length;
-    var empty = byId('classifiers-datasets-empty');
-    empty.hidden = !loading && (Boolean(listError) || datasets.length > 0);
-    empty.textContent = loading ? 'Reading image datasets…' : 'No image datasets yet.';
+    body.hidden = !datasets.length;
     var stateCounts = { ready: 0, receiving: 0, broken: 0 };
     datasets.forEach(function (dataset) {
       stateCounts[dataset.state] = (stateCounts[dataset.state] || 0) + 1;
     });
+    var needsDataset = !loading && !listError && !stateCounts.ready;
+    var empty = byId('classifiers-datasets-empty');
+    empty.hidden = !loading && !needsDataset;
+    webui.setTextIfChanged(empty, loading ? 'Reading image datasets…' :
+      'To start training, add a folder of pictures or download an image dataset in Datasets.');
+    byId('classifiers-new-link').href = needsDataset ? webui.datasetHash('image') : '#classifiers/new';
+    webui.setTextIfChanged(byId('classifiers-new-label'), needsDataset ? 'Add an image dataset' : 'Train a new classifier');
     var countParts = [];
     if (stateCounts.ready) {
       countParts.push(stateCounts.ready + ' ready');
@@ -1259,6 +1276,10 @@ window.webui.createImageDatasetForm = function (dialog) {
     appendTableRow: appendTableRow,
     focusAfterRowDelete: focusAfterRowDelete,
     showListAlert: showListAlert,
+    dashboardItems: dashboardItems,
+    hasDataset: function (id) {
+      return listReply && listReply.datasets.some(function (dataset) { return dataset.id === id; });
+    },
     failureText: failureText,
     datasetPath: datasetPath,
     datasetStateText: datasetStateText,

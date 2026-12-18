@@ -2770,7 +2770,70 @@ h3[tabindex="-1"]:focus {
 }
 
 .classifiers-head .screen-heading {
+  margin-right: auto;
   margin-bottom: 0;
+}
+
+#classifiers-lists {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 992px) {
+  #classifiers-lists {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #classifiers-trainings {
+    grid-column: 1 / -1;
+  }
+}
+
+.classifiers-block-head,
+.classifiers-resource-head,
+.classifiers-resource-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.classifiers-block-head {
+  margin-bottom: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.classifiers-block-head .classifiers-block-heading {
+  margin-bottom: 0;
+}
+
+.classifiers-resource {
+  padding: 0.75rem 1rem;
+}
+
+.classifiers-resource-head a {
+  font-weight: 600;
+}
+
+.classifiers-resource-head .classifiers-block-count:not(:empty) {
+  padding-block: 0.35rem;
+}
+
+.classifiers-resource-actions {
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 0.5rem;
+}
+
+.classifiers-resource .disabled-reason {
+  text-align: left;
+}
+
+.classifiers-resource .text-button:disabled {
+  opacity: 0.65;
 }
 
 .classifiers-block-heading {
@@ -2817,18 +2880,24 @@ h3[tabindex="-1"]:focus {
   display: none;
 }
 
+.classifiers-list-table .progress {
+  height: 0.4rem;
+  margin-top: 0.25rem;
+}
+
+.classifiers-list-table thead th {
+  position: static;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
 .classifiers-row-actions {
   text-align: right;
-  white-space: nowrap;
 }
 
-.classifiers-row-actions .disabled-reason {
-  white-space: normal;
-}
-
-/* On a phone the rows of the three lists stack, as the clip rows do: the name,
-   then each value after its column's word (data-label), then the buttons. */
-@media (max-width: 575.98px) {
+/* Stack jobs on small screens with each value after its column's word (data-label). */
+@media (max-width: 767.98px) {
   .classifiers-list-table thead {
     display: none;
   }
@@ -2875,7 +2944,6 @@ h3[tabindex="-1"]:focus {
 
   .classifiers-list-table .classifiers-row-actions {
     padding-top: 0.35rem;
-    white-space: normal;
   }
 }
 
