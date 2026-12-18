@@ -214,15 +214,16 @@
     }
   }
 
-  // Jobs and saved download errors carry only the sentence, without the API error code.
+  // Jobs and saved downloads omit the code. Match the diagnosis after a sentence or prefix,
+  // so a model or clip named "OpenSSL missing" does not turn a network error into a link.
   function isDependencyError(text, code) {
     return code === 'ffmpeg_missing' || code === 'mp3_encoder_missing' ||
-      /\b(could not|failed to|cannot) (initialize|load) (compatible )?OpenSSL( librar(y|ies)\b|[.,:]|$)/i.test(text) ||
-      /\b(OpenSSL( librar(y|ies))?|ffmpeg|ffprobe) (is |are )?(missing|not installed|unavailable)\b/i.test(text) ||
-      /\b(Install compatible OpenSSL libraries|Place libssl-1_1-x64\.dll and libcrypto-1_1-x64\.dll)\b/i.test(text) ||
-      /\b(This needs the program ffmpeg|Videos need the program ffprobe|this server runs without ffmpeg)\b/i.test(text) ||
-      /\bThe ffmpeg on the server .* (did not list its encoders|was built without)\b/i.test(text) ||
-      /\bthe program .*\b(ffmpeg|ffprobe)(\.exe)? could not be started\b/i.test(text);
+      /(^|[.:] )(the server )?(could not|failed to|cannot) (initialize|load) (compatible )?OpenSSL( librar(y|ies)\b|[.,:]|$)/i.test(text) ||
+      /(^|[.:] )(OpenSSL( librar(y|ies))?|ffmpeg|ffprobe) (is |are )?(missing|not installed|unavailable)\b/i.test(text) ||
+      /(^|[.:] )(Install compatible OpenSSL libraries|Place libssl-1_1-x64\.dll and libcrypto-1_1-x64\.dll)\b/i.test(text) ||
+      /(^|[.:] )(This needs the program ffmpeg|Videos need the program ffprobe|this server runs without ffmpeg)\b/i.test(text) ||
+      /(^|[.:] )The ffmpeg on the server .* (did not list its encoders|was built without)\b/i.test(text) ||
+      /(^|[.:] )the program .*\b(ffmpeg|ffprobe)(\.exe)? could not be started\b/i.test(text);
   }
 
   function setErrorText(element, text, code) {
