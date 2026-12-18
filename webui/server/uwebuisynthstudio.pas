@@ -441,7 +441,7 @@ type
     procedure BusyRenders(out Keys, Ids: TStringArray);
     procedure PreviewFileUse(const FileName: string; IsOpen: boolean);
     procedure HandlePreviewFile(ARequest: TFPHTTPConnectionRequest;
-      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+      AResponse: TFPHTTPConnectionResponse; const FileName: string);
     function PreviewStorage(Action: TSynthPreviewAction; RequestObject: TJSONObject = nil;
       const KeepId: string = ''; const KeepMix: string = ''): TJSONObject;
     procedure TrimPreviews(const KeepId: string; const KeepMix: string = '');
@@ -3218,6 +3218,8 @@ end;
 
 { TWebUISynthStudioFeature }
 
+function IsPlainDir(const DirName: string): boolean; forward;
+
 function ValidPreviewLimit(const Text: string; out Bytes: int64): boolean;
 begin
   Result := IsDecimalDigits(Text, 16) and TryStrToInt64(Text, Bytes) and
@@ -3250,7 +3252,7 @@ begin
   FVariationRuns.OwnsObjects := true;
   FPreviewLimitBytes := csSynthPreviewDefaultBytes;
   LimitFile := FSessions.FSessionsDir + csPreviewLimitFile;
-  if IsRegularFile(LimitFile) and (FileByteSize(LimitFile) <= 32) then
+  if IsPlainDir(FSessions.FSessionsDir) and IsRegularFile(LimitFile) and (FileByteSize(LimitFile) <= 32) then
     try
       if ValidPreviewLimit(Trim(ReadFileBytes(LimitFile)), LimitBytes) then FPreviewLimitBytes := LimitBytes;
     except
@@ -3293,8 +3295,8 @@ procedure TWebUISynthStudioFeature.RegisterRoutes();
 begin
   Handler.AddRoute('GET', csWebUISynthStudioPrefix, @HandleGet);
   Handler.AddRoute('POST', csWebUISynthStudioPrefix, @HandlePost);
-  Handler.AddRoute('GET', csWebUIFilesURL + csWebUISynthRenderKind + '/', @HandlePreviewFile);
-  Handler.AddRoute('HEAD', csWebUIFilesURL + csWebUISynthRenderKind + '/', @HandlePreviewFile);
+  Handler.HandledOutputDir := FOutputs.KindDir(csWebUISynthRenderKind);
+  Handler.OutputFileHandler := @HandlePreviewFile;
 end;
 
 procedure TWebUISynthStudioFeature.PreviewFileUse(const FileName: string; IsOpen: boolean);
@@ -3325,11 +3327,12 @@ begin
 end;
 
 procedure TWebUISynthStudioFeature.HandlePreviewFile(ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  AResponse: TFPHTTPConnectionResponse; const FileName: string);
 begin
   FRenderLock.Enter;
   try
-    ServeStaticFile(FOutputs.KindDir(csWebUISynthRenderKind), PathRest, ARequest, AResponse, @PreviewFileUse);
+    if FileExists(FileName) and not IsRegularFile(FileName) then SendError(AResponse, 404, 'Preview file not found.')
+    else ServeResolvedFile(FileName, ARequest, AResponse, @PreviewFileUse);
   finally
     FRenderLock.Leave;
   end;
@@ -3542,6 +3545,7 @@ begin
     FRenderLock.Enter;
     try
       FMixing.Delete(FMixing.IndexOf(MixKey));
+      if FPreviewTrimPending then TrimPreviews(FNewestPreviewId, FNewestMix);
     finally
       FRenderLock.Leave;
     end;
@@ -5175,7 +5179,7 @@ var
   Lines: TStringList;
   RenderPos, CandidatePos, MixPos, FileCount, PreviewCount, Busy, LegacyCount, ChangeCount, ChangeFiles: integer;
   Bytes, BusyBytes, LegacyBytes, LimitBytes, TotalBytes, ChangeBytes: int64;
-  Plan, Fingerprint: string;
+  Plan, Fingerprint, LimitFile, TempName: string;
   IsDryRun: boolean;
   Node: TJSONData;
   Disk: TJSONObject;
@@ -5194,7 +5198,13 @@ begin
   try
     if Action = spaLimit then
     begin
-      if not WriteFileReplacing(FSessions.FSessionsDir + csPreviewLimitFile, IntToStr(LimitBytes)) then
+      LimitFile := FSessions.FSessionsDir + csPreviewLimitFile;
+      TempName := LimitFile + '.tmp';
+      // Do not open a stale temporary path for writing. It may name a pipe or link.
+      if not ForceDirectories(FSessions.FSessionsDir) or not IsPlainDir(FSessions.FSessionsDir) or
+        ((FileGetAttr(LimitFile) <> -1) and not IsRegularFile(LimitFile)) or
+        ((FileGetAttr(TempName) <> -1) and (not IsRegularFile(TempName) or not DeleteFile(TempName))) or
+        not WriteFileReplacing(LimitFile, IntToStr(LimitBytes)) then
         raise Refused(500, 'preview_limit_not_saved', 'Cannot save the preview limit. Check the data folder.');
       FPreviewLimitBytes := LimitBytes;
     end;
@@ -5729,9 +5739,12 @@ begin
   FRenderLock.Enter;
   try
     if Job.State = wjsDone then
+    begin
       if Job is TWebUISynthStudioRenderJob then TrimPreviews(TWebUISynthStudioRenderJob(Job).OutputId)
       else if Job is TWebUISynthStudioMixJob then
         TrimPreviews(TWebUISynthStudioMixJob(Job).OutputId, TWebUISynthStudioMixJob(Job).Extension);
+    end
+    else if FPreviewTrimPending then TrimPreviews(FNewestPreviewId, FNewestMix);
     Run := nil;
     for RunPos := 0 to FVariationRuns.Count - 1 do
       if TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Job = Job then
