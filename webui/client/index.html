@@ -56,21 +56,25 @@
 
   <a class="app-brand" href="#home" data-screen-link="home" id="app-brand">CAI Neural API</a>
 
-  <nav class="app-nav" id="screen-nav" aria-label="Screens">
-    <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
-    <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
-    <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
-    <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
-    <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
-    <a href="#synth-sound" data-screen-link="synth-sound"><svg class="icon" aria-hidden="true"><use href="#icon-synth-sound"/></svg><span>Sound</span></a>
-    <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
-    <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
-    <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
-    <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
-    <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
-    <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
-    <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span class="d-none d-md-inline">Datasets</span><span class="d-md-none" aria-label="Datasets">Data</span></a>
-  </nav>
+  <div class="app-nav-frame">
+    <button class="icon-button" id="screen-nav-left" type="button" aria-controls="screen-nav" aria-label="Scroll screens left" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg></button>
+    <nav class="app-nav" id="screen-nav" aria-label="Screens">
+      <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
+      <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
+      <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
+      <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
+      <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
+      <a href="#synth-sound" data-screen-link="synth-sound"><svg class="icon" aria-hidden="true"><use href="#icon-synth-sound"/></svg><span>Sound</span></a>
+      <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
+      <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
+      <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
+      <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+      <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
+      <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
+      <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
+    </nav>
+    <button class="icon-button" id="screen-nav-right" type="button" aria-controls="screen-nav" aria-label="Scroll screens right" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+  </div>
 
   <div class="app-jobs">
     <button type="button" class="job-indicator" id="job-indicator" data-state="idle" aria-label="Activity: nothing is running"

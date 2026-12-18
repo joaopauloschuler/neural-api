@@ -1134,6 +1134,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       webui.classifyView.close(view === 'lists');
     }
     if (view !== wasView && !isScreenChange) {
+      byId('app-main').scrollTop = 0;
       byId('classifiers-heading').focus({ preventScroll: true });
     }
     if (!training && view !== 'network') {

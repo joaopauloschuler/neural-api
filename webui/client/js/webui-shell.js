@@ -4,6 +4,49 @@
 
   var DEFAULT_SCREEN = 'home';
   var APP_TITLE = 'CAI Neural API';
+  var nav = document.getElementById('screen-nav');
+  var screenLinks = nav.querySelectorAll('[data-screen-link]');
+  var scrollLeftButton = document.getElementById('screen-nav-left');
+  var scrollRightButton = document.getElementById('screen-nav-right');
+
+  function updateScrollButtons() {
+    scrollLeftButton.setAttribute('aria-disabled', nav.scrollLeft <= 0);
+    scrollRightButton.setAttribute('aria-disabled', nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 1);
+  }
+
+  // Keep the page in place. If the rest of the row fits, show those choices together.
+  function revealChoice(row, choice) {
+    if (row.scrollWidth <= row.clientWidth) {
+      return;
+    }
+    var left = choice.offsetLeft;
+    var fitsToEnd = row.scrollWidth - left <= row.clientWidth;
+    if (fitsToEnd || left < row.scrollLeft || left + choice.offsetWidth > row.scrollLeft + row.clientWidth) {
+      row.scrollLeft = left;
+    }
+  }
+
+  function revealCurrentScreen() {
+    nav.style.removeProperty('--screen-link-width');
+    var fits = nav.scrollWidth <= nav.parentElement.clientWidth;
+    scrollLeftButton.hidden = scrollRightButton.hidden = fits;
+    if (fits) {
+      return;
+    }
+    // Fit a whole number of links between the scroll buttons, allowing for the widest label.
+    var widest = Math.max.apply(null, Array.from(screenLinks, function (link) { return link.offsetWidth; }));
+    var visible = Math.max(1, Math.floor(nav.clientWidth / widest));
+    nav.style.setProperty('--screen-link-width', (100 / visible) + '%');
+    revealChoice(nav, nav.querySelector('[aria-current="page"]'));
+    updateScrollButtons();
+  }
+
+  function revealTask() {
+    var selected = document.querySelector('[data-screen]:not([hidden]) .checkpoints-task-options :checked + label');
+    if (selected) {
+      revealChoice(selected.parentElement, selected);
+    }
+  }
 
   // "#checkpoints/music" -> {screenName: 'checkpoints', subPath: ['music']};
   // a hash that names no screen is Home.
@@ -32,13 +75,14 @@
         document.title = screen.dataset.screenTitle + ' · ' + APP_TITLE;
       }
     });
-    document.querySelectorAll('#screen-nav [data-screen-link]').forEach(function (link) {
+    screenLinks.forEach(function (link) {
       if (link.dataset.screenLink === screenName) {
         link.setAttribute('aria-current', 'page');
       } else {
         link.removeAttribute('aria-current');
       }
     });
+    revealCurrentScreen();
     var heading = document.querySelector('[data-screen="' + screenName + '"] h1');
     if (isScreenChange || isHashChange !== true) {
       document.getElementById('app-main').scrollTop = 0;
@@ -49,8 +93,23 @@
     document.dispatchEvent(new CustomEvent('webui:route', {
       detail: { screenName: screenName, subPath: route.subPath, isScreenChange: isScreenChange }
     }));
+    revealTask();
   }
 
+  [scrollLeftButton, scrollRightButton].forEach(function (button) {
+    button.addEventListener('click', function () {
+      nav.scrollLeft += button === scrollLeftButton ? -nav.clientWidth : nav.clientWidth;
+    });
+  });
+  nav.addEventListener('scroll', updateScrollButtons);
+  // Counts arrive after the route and can move a checked label out of view.
+  var taskSize = new ResizeObserver(revealTask);
+  document.querySelectorAll('.checkpoints-task-options').forEach(function (options) {
+    options.addEventListener('change', revealTask);
+    taskSize.observe(options);
+    options.querySelectorAll('label').forEach(function (label) { taskSize.observe(label); });
+  });
+  window.addEventListener('resize', revealCurrentScreen);
   window.addEventListener('hashchange', function () {
     showScreenFromHash(true);
   });

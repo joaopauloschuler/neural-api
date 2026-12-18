@@ -390,12 +390,16 @@ h3[tabindex="-1"]:focus {
   white-space: nowrap;
 }
 
-.app-nav {
+.app-nav-frame {
   grid-area: nav;
-  display: grid;
-  grid-template-columns: repeat(13, minmax(0, 1fr));
-  height: var(--webui-tabbar-height);
-  border-top: 1px solid var(--bs-border-color);
+  display: flex;
+  min-width: 0;
+}
+
+.app-nav {
+  display: flex;
+  flex: 1;
+  min-width: 0;
 }
 
 .app-nav a {
@@ -406,7 +410,7 @@ h3[tabindex="-1"]:focus {
   gap: 0.15rem;
   border-top: 3px solid transparent;
   color: var(--bs-secondary-color);
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
   text-decoration: none;
 }
 
@@ -424,27 +428,41 @@ h3[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
-.app-nav a:focus-visible {
+.app-nav a:focus-visible,
+.app-nav-frame button:focus-visible {
   outline-offset: -2px;
 }
 
-/* Thirteen tabs below 41 px: "Enlarge" and "Models" fit only in a smaller font. */
-@media (max-width: 532.98px) {
-  .app-nav a {
-    font-size: 0.64rem;
-  }
-}
-
-/* Below 37 px a tab takes a smaller font still and cuts what does not fit. */
-@media (max-width: 480.98px) {
-  .app-nav a {
-    overflow: hidden;
-    font-size: 0.58rem;
+@media (max-width: 991.98px) {
+  .app-nav-frame {
+    height: var(--webui-tabbar-height);
+    border-top: 1px solid var(--bs-border-color);
+    background: var(--bs-body-bg);
   }
 
-  .app-nav a span {
-    max-width: 100%;
-    overflow: hidden;
+  .app-nav-frame .icon-button {
+    height: auto;
+    border-radius: 0;
+  }
+
+  .app-nav-frame [aria-disabled="true"] {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .app-nav {
+    position: relative;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .app-nav a {
+    flex: 1 0 var(--screen-link-width, auto);
+    min-width: 4.5rem;
+    padding: 0 0.45rem;
+    scroll-snap-align: start;
     white-space: nowrap;
   }
 }
@@ -616,13 +634,10 @@ h3[tabindex="-1"]:focus {
 
   /* Links that do not fit beside the brand and Activity (a running task's title) wrap to a second row. */
   .app-nav {
-    display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
-    height: auto;
     padding: 0.5rem 1rem;
-    border-top: 0;
     border-bottom: 1px solid var(--bs-border-color);
   }
 
@@ -2057,8 +2072,8 @@ h3[tabindex="-1"]:focus {
   line-height: 2.1rem;
 }
 
-/* On a phone the task switch scrolls sideways instead of wrapping. */
 .checkpoints-task-options {
+  position: relative;
   display: flex;
   gap: 0.4rem;
   min-width: 0;
@@ -2069,6 +2084,29 @@ h3[tabindex="-1"]:focus {
 .checkpoints-task-options .btn {
   flex: none;
   border-radius: 2rem;
+}
+
+@media (max-width: 991.98px) {
+  .checkpoints-tasks legend {
+    margin-right: 0.4rem;
+    font-size: 0.875rem;
+    line-height: 1.9rem;
+  }
+
+  .checkpoints-tasks .checkpoints-task-options {
+    clear: none;
+  }
+
+  .screen-datasets .checkpoints-task-options {
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    overflow: visible;
+  }
+
+  .checkpoints-task-options .btn {
+    max-width: 100%;
+    padding: 0.2rem 0.45rem;
+  }
 }
 
 .checkpoints-task-count {
