@@ -6324,7 +6324,7 @@ function RunWebUISelfTest(): integer;
     var
       State: TJSONObject;
       Step: integer;
-      Request, Plan: string;
+      Request, Plan, Folder, PreviousScore, CurrentScore: string;
       IsGood: boolean;
     begin
       State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
@@ -6351,6 +6351,39 @@ function RunWebUISelfTest(): integer;
         not SessionOf(State.Objects['state']).Get('can_redo', true);
       Check(IsGood and (CurrentOf(TypeTempo(130)) = csSynthStudioUndoLimit + 4),
         'studio: history cleanup rejects stale plans, keeps the original and current scores and preserves numbering');
+
+      State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Id := SessionOf(State).Get('id', '');
+      Request := '{"session": "' + Id + '"';
+      Folder := SessionsDir + '/' + Id + '/versions/';
+      TypeTempo(110);
+      Post('version', Request + ', "version": 2, "starred": true}');
+      Post('version', Request + ', "version": 2, "starred": false}');
+      TypeTempo(115);
+      Post('version', Request + ', "version": 3, "starred": true}');
+      State := Post('history/cleanup', Request + ', "dry_run": true}');
+      Plan := State.Get('plan', '');
+      PreviousScore := FileBytes(Folder + 'v0002.json');
+      CurrentScore := FileBytes(Folder + 'v0003.json');
+      SaveTextFile(Folder + 'v0002.json', StringReplace(PreviousScore, '110', '112', []));
+      IsGood := (State.Arrays['remove'].Count = 1) and
+        (Server.Refusal(csStudio + 'history/cleanup', Request + ', "plan": "' + Plan + '"}') = '409 history_changed')
+        and FileExists(Folder + 'v0002.json');
+      SaveTextFile(Folder + 'v0002.json', PreviousScore);
+      DeleteFile(Folder + 'v0003.json');
+      Check(IsGood and
+        (Server.Refusal(csStudio + 'history/cleanup', Request + ', "plan": "' + Plan + '"}') = '409 history_unreadable')
+        and FileExists(Folder + 'v0002.json'),
+        'studio: history cleanup refuses a same-size score change or a missing current score before deleting files');
+      SaveTextFile(Folder + 'v0003.json', CurrentScore);
+      Post('notes', Request + ', "version": 2, "seconds": 0, "text": "Change the tempo"}');
+      TypeTempo(119);
+      Post('ask', Request + '}');
+      Post('notes/update', Request + ', "id": "n1", "delete": true}');
+      State := Post('history/cleanup', Request + ', "version": 2, "dry_run": true}');
+      Check((State.Arrays['remove'].Count = 0) and (State.Arrays['protected'].Count = 1) and
+        (State.Arrays['protected'].Objects[0].Get('reason', '') = 'request'),
+        'studio: the last hand-off still refers to a deleted note''s score');
     end;
 
     // Task S17: variations of the original test's VARI score: a batch of four rendered and checked

@@ -1974,9 +1974,8 @@ begin
   SaveSession(Data);
 end;
 
-// The text of an inbox file, read only when it is a regular file (not a link, a FIFO or a device)
-// of at most csSynthStudioMaxInboxBytes; else an exception saying why.
-function ReadInboxText(const FileName: string): string;
+// Read a regular file up to MaxBytes, rejecting links and devices on Unix at open time too.
+function ReadRegularText(const FileName: string; MaxBytes: integer): string;
 var
   Size: int64;
   Got: integer;
@@ -1995,14 +1994,13 @@ begin
     if (FpFStat(Handle, Info) <> 0) or not FpS_ISREG(Info.st_mode) then
       raise Exception.Create('it is not a regular file');
     Size := Info.st_size;
-    if Size > csSynthStudioMaxInboxBytes then
-      raise Exception.CreateFmt('it is larger than %d bytes', [csSynthStudioMaxInboxBytes]);
+    if Size > MaxBytes then
+      raise Exception.CreateFmt('it is larger than %d bytes', [MaxBytes]);
     SetLength(Result, Size);
     if Size > 0 then
     begin
       Got := FpRead(Handle, Result[1], Size);
-      if Got < 0 then raise Exception.Create('it cannot be read');
-      SetLength(Result, Got);
+      if Got <> Size then raise Exception.Create('it cannot be read');
     end;
   finally
     FpClose(Handle);
@@ -2011,13 +2009,13 @@ begin
   Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
   try
     Size := Stream.Size;
-    if Size > csSynthStudioMaxInboxBytes then
-      raise Exception.CreateFmt('it is larger than %d bytes', [csSynthStudioMaxInboxBytes]);
+    if Size > MaxBytes then
+      raise Exception.CreateFmt('it is larger than %d bytes', [MaxBytes]);
     SetLength(Result, Size);
     if Size > 0 then
     begin
       Got := Stream.Read(Result[1], Size);
-      SetLength(Result, Got);
+      if Got <> Size then raise Exception.Create('it cannot be read');
     end;
   finally
     Stream.Free;
@@ -2104,7 +2102,7 @@ begin
         Doc := nil;
         try
           try
-            Text := ReadInboxText(Claimed);
+            Text := ReadRegularText(Claimed, csSynthStudioMaxInboxBytes);
             if not IsJSONNestingWithin(Text, csWebUIMaxJSONDepth) then
               raise Exception.CreateFmt('it nests deeper than %d levels', [csWebUIMaxJSONDepth]);
             Doc := GetJSON(Text);
@@ -4233,7 +4231,7 @@ end;
 procedure TWebUISynthSessionStore.HistoryReferences(const Id: string; Reasons: TJSONObject; InboxOnly: boolean);
 var
   Names: TStringList;
-  NamePos, ItemPos, AnswerPos: integer;
+  NamePos, ItemPos, AnswerPos, NoteVersion: integer;
   Doc, Item: TJSONObject;
   Pending: TJSONData;
   Folder, Text: string;
@@ -4256,7 +4254,7 @@ begin
       for NamePos := 0 to Names.Count - 1 do
       begin
         try
-          Text := ReadInboxText(Folder + Names[NamePos]);
+          Text := ReadRegularText(Folder + Names[NamePos], csSynthStudioMaxInboxBytes);
           if not IsJSONNestingWithin(Text, csWebUIMaxJSONDepth) then continue;
           Pending := GetJSON(Text);
         except
@@ -4303,6 +4301,18 @@ begin
   try
     Protect(Doc.Find('base'), 'request');
     if Doc.Find('diff') is TJSONObject then Protect(Doc.Objects['diff'].Find('parent'), 'request');
+    // The hand-off keeps each note's "made_on" even after the user deletes the note.
+    if Doc.Find('notes') is TJSONArray then
+      for ItemPos := 0 to Doc.Arrays['notes'].Count - 1 do
+      begin
+        Text := '';
+        if Doc.Arrays['notes'].Items[ItemPos] is TJSONObject then
+          Text := Doc.Arrays['notes'].Objects[ItemPos].Get('made_on', '');
+        if not TryStrToInt(Copy(Text, 2, MaxInt), NoteVersion) or (NoteVersion < 1) or
+          (Text <> 'v' + IntToStr(NoteVersion)) then
+          raise Refused(409, 'history_unreadable', 'A note in the last hand-off has no version.');
+        Reasons.Strings[IntToStr(NoteVersion)] := 'request';
+      end;
   finally
     Doc.Free;
   end
@@ -4345,10 +4355,10 @@ end;
 
 function TWebUISynthSessionStore.CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
 var
-  Id, Plan, Fingerprint, Key, Reason, FileName, Folder: string;
+  Id, Plan, Fingerprint, Key, Reason, FileName, Folder, ScoreText: string;
   IsDryRun, IsDraft, IsSelected: boolean;
-  Data, Reasons, Selected, Removed, Entry, Row: TJSONObject;
-  Versions, Rows, ProtectedRows: TJSONArray;
+  Data, Reasons, Selected, Removed, Entry, Row, Facts: TJSONObject;
+  Versions, Rows, ProtectedRows, ScoreHashes: TJSONArray;
   Selection: TJSONData;
   Number, VersionPos, Current, FilesLeft: integer;
   Bytes, TotalBytes: int64;
@@ -4360,6 +4370,24 @@ var
     Selected.Booleans[Node.AsString] := true;
   end;
 
+  function ReadHistoryScore(Version: TJSONObject; out Text: string): boolean;
+  var
+    ScoreFile: string;
+  begin
+    if Version.Get('draft', false) then Text := Version.Get('text', '')
+    else
+    begin
+      ScoreFile := VersionFileName(Id, Version.Get('number', 0));
+      if not IsRegularFile(ScoreFile) then Exit(false);
+      try
+        Text := ReadRegularText(ScoreFile, csSynthMaxScoreBytes);
+      except
+        Exit(false);
+      end;
+    end;
+    Result := true;
+  end;
+
 begin
   Id := RequiredTextOf(RequestObject, 'session');
   CleanupOptions(RequestObject, IsDryRun, Plan);
@@ -4367,6 +4395,7 @@ begin
   Reasons := TJSONObject.Create;
   Selected := TJSONObject.Create;
   Removed := TJSONObject.Create;
+  ScoreHashes := TJSONArray.Create;
   Rows := TJSONArray.Create;
   ProtectedRows := TJSONArray.Create;
   Result := TJSONObject.Create(['dry_run', IsDryRun, 'remove', Rows, 'protected', ProtectedRows]);
@@ -4390,6 +4419,16 @@ begin
       HistoryReferences(Id, Reasons, false);
       Versions := Data.Arrays['versions'];
       Current := VersionNumberOf(Data.Find('current'));
+      if (Current = 0) or not ReadHistoryScore(VersionEntry(Data, Current), ScoreText) then
+        raise Refused(409, 'history_unreadable', 'Choose a readable current score before clearing history.');
+      Facts := KeptFacts(ScoreText);
+      try
+        if not (Facts.Find('outline') is TJSONObject) then
+          raise Refused(409, 'history_unreadable', 'Fix the current score before clearing history.');
+      finally
+        Facts.Free;
+      end;
+      ScoreHashes.Add(SHA1Print(SHA1String(ScoreText)));
       TotalBytes := 0;
       for VersionPos := 0 to Versions.Count - 1 do
       begin
@@ -4409,13 +4448,14 @@ begin
           Reason := 'renamed'
         else if (Reason = '') and not IsStringInList(Entry.Get('origin', ''), ['edit', 'check']) then
           Reason := 'kept';
-        if IsDraft then Bytes := Length(Entry.Get('text', ''))
-        else if (Reason = '') and not PlainFileBytes(VersionFileName(Id, Number), Bytes) then Reason := 'unreadable';
+        if (Reason = '') and not ReadHistoryScore(Entry, ScoreText) then Reason := 'unreadable';
         if Reason <> '' then
         begin
           ProtectedRows.Add(TJSONObject.Create(['number', Number, 'reason', Reason]));
           continue;
         end;
+        Bytes := Length(ScoreText);
+        ScoreHashes.Add(SHA1Print(SHA1String(ScoreText)));
         Removed.Add(Key, 0);
         Rows.Add(TJSONObject.Create(['number', Number, 'label', Entry.Get('label', ''),
           'draft', IsDraft, 'bytes', TJSONInt64Number.Create(Bytes)]));
@@ -4423,7 +4463,7 @@ begin
       end;
       if Selected.Count > 0 then raise Refused(404, 'version_unknown', 'A selected version no longer exists.');
       Fingerprint := LowerCase(SHA1Print(SHA1String(Id + '/' + IntToStr(Data.Get('revision', int64(0))) +
-        '/' + Rows.AsJSON + '/' + ProtectedRows.AsJSON)));
+        '/' + Rows.AsJSON + '/' + ProtectedRows.AsJSON + '/' + ScoreHashes.AsJSON)));
       Result.Add('plan', Fingerprint);
       Result.Add('bytes', TJSONInt64Number.Create(TotalBytes));
       if IsDryRun then exit;
@@ -4453,6 +4493,7 @@ begin
   finally
     FLock.Leave;
     Data.Free;
+    ScoreHashes.Free;
     Removed.Free;
     Selected.Free;
     Reasons.Free;

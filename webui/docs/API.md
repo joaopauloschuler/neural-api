@@ -3343,8 +3343,11 @@ and references in notes, proposals, the last hand-off, the inbox and
 variation batches. It skips missing files and links.
 
 To confirm, send the same selection and `plan` without `dry_run`.
-The server checks the revision and the preview again under the session lock.
-It updates parents and redo, saves the new history, then deletes the listed
+The server checks the revision and the preview again under the session lock,
+including the contents of the current score and every score it would remove.
+If the server cannot read or validate the current score, it refuses cleanup
+with 409 `history_unreadable` so you can recover an earlier score.
+On success it updates parents and redo, saves the new history, then deletes the listed
 score files. The response adds the new `state` and `files_left`, the count
 of files the server could not delete. This operation permanently removes
 the selected history. It leaves renders, exports and other sessions alone.
