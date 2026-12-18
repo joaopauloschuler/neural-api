@@ -3295,6 +3295,11 @@ does not read. The outline of all 17 templates equals the original's
 | `GET patches` | The original's `/api/patches` (`patches.patch_catalog` with `inspector.studio_catalog`): `{"instruments": [{"name", "group", "kind", "plays", "words", "level", "octave" (null: no pitch), "settings": {NAME: {"default", "low", "high", "words", "choices"?, "unit": "Hz" \| "cents" \| "s" \| "bars" \| "beats" \| "dB" \| "", "scale": "log" \| "linear", "integer"}}, "range"?: [low, high], "dynamics"?: true, "slurs"?: true}], "effects": [{"name", "words", "example", "fields": {NAME: {"default", "low", "high", "words", "unit"?, "scale"?, "integer"?}}}]}`; instruments in the original's group order (drums, noises, basses, plucks and keys, leads, brass, organ, strings, percussion, choir, pads); `scale` is `log` for a range in Hz whose top is at least 4 times its bottom; a setting with `choices` has `default` as the index of its choice |
 | `GET presets` | The templates as `GET /api/synth/catalogue` lists them, each with `one_line`: the description's first clause (to `:` or a sentence end), cut at a comma to at most 110 characters (`app.one_line`) |
 | `GET sessions` | The newest 50 sessions, newest first: `[{"id", "title", "preset", "created", "versions": <count>}]`; a session whose `session.json` cannot be read is left out |
+| `GET library` | Search and page through all readable projects, including older sessions |
+| `POST library/save` `{"session", "version", "title", "key"?, "revision"?}` | Save a take and return `{"project", "take"}` |
+| `GET library/master?session=ID&take=N` | Play the full saved listening WAV, with byte ranges |
+| `POST library/update` `{"session", "title"?, "favorite"?, "collections"?, "revision"?}` or `{"session", "take", "title", "revision"?}` | Update a project or rename a take and return `{"project"}` |
+| `POST library/duplicate` `{"session", "version"?, "title"?, "revision"?}` | Load a copy of the score as version 1 of a new project and return its state |
 | `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
 | `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
 | `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
@@ -3325,6 +3330,63 @@ does not read. The outline of all 17 templates equals the original's
 | `POST previews/clear` `{"dry_run": true}` or `{"plan": "..."}` | Preview or confirm removal of all idle temporary previews |
 | `GET disk?session=ID` | Below (Clean-up) |
 | `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
+
+**Library.** Each session is a project. `GET library` reads existing sessions
+without changing them. The server skips unreadable sessions. It filters and
+sorts the whole list before returning a page. For example, a request to
+`GET library?q=beat&view=saved&sort=title&offset=0&limit=10` can return this
+`result`.
+
+```json
+{"offset":0,"limit":10,"total":1,"collections":["Sketches"],
+ "projects":[{"id":"20261216-061502-3fa0","title":"Beat","preset":null,
+  "created":"2026-12-16T06:15:02","updated":"2026-12-16T06:18:00",
+  "revision":4,"current":3,"versions":3,"draft":true,"seconds":4.0,
+  "favorite":true,"collections":["Sketches"],
+  "takes":[{"id":1,"version":2,"title":"First mix","created":"2026-12-16T06:16:00",
+   "key":"0123456789abcdef0123","seconds":4.0,"samples":192000,"channels":2,
+   "available":true,"url":"/api/synth/studio/library/master?session=20261216-061502-3fa0&take=1"}]}]}
+```
+
+| Query field | Meaning |
+| --- | --- |
+| `q` | Case-insensitive substring in a project title, preset name, collection or take title |
+| `view` | `all` (default), `saved` (at least one take), or `drafts` (no take of the current version). A project with a saved take and a newer draft appears in both filters. |
+| `favorite`, `collection` | `favorite=true` selects favorites. Omit it or use `false` for all. `collection` matches one exact name. |
+| `session` | Restrict the list to one project id |
+| `sort` | `newest` (default, latest update first) or `title` (ascending), with project id as the tie-breaker |
+| `offset`, `limit` | Skip `offset` matches (default 0), return up to `limit` projects (1–100, default 20) |
+
+`total` counts all matches. The top-level `collections` lists distinct names
+across projects before text and category filters. Dates use server local time.
+For older sessions the server uses the last version date as `updated`.
+`seconds` gives the current take's duration or the current score's duration
+in bars converted to seconds, or null if the server cannot read the score.
+`draft` here describes whether the user saved the current version as a take.
+The version's own `draft` flag describes where the server stores the score.
+
+Each save creates a named take with a permanent version number and a positive
+integer take id within the project. The server lists the newest take first.
+It writes the editable score to `versions/`, marks its entry `kept: true`,
+and keeps one full listening WAV per render key in the project's `masters/`
+folder. It reuses that master across versions with the same key. Preview
+eviction and history cleanup leave both files intact. A take always plays
+the whole mix even if the last preview played a section or muted a track.
+The server returns 409 `render_missing` when it needs a preview. Call
+`POST render` for that version, wait for the job to finish and retry the save.
+Play `take.url` directly. The server checks the stored take id, key, WAV header
+and size. It reports `available: false` and playback returns 404 `master_unknown`
+if the master is missing or damaged. An unknown take gives 404 `take_unknown`.
+
+Library POST requests accept the project's last seen `revision`. Save also
+accepts the render `key`. A mismatch returns 409 `project_changed`. Refresh
+the project before retrying. Save requires an explicit `version`. Duplicate
+uses the current version by default and copies only its score through `load`.
+Update accepts a boolean `favorite` and replaces the project's `collections`
+with up to 32 names (`[]` clears them). Titles and collection names contain
+1–120 characters after whitespace normalization. Renaming a take changes
+only its title. Use `GET score` or `POST current` with its `version` to read or
+edit the score. Further edits create new versions.
 
 **Draft history.** The server normalises score line endings to `\n` and
 accepts JSON scores (`examples/Synth/SCORE-FORMAT.md`). Each successful

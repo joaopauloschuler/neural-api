@@ -482,17 +482,20 @@ What a page can make the server write and read there:
 - **How much**: a score's text is at most the 1 MiB body. A session holds at
   most 1,000 listening notes of at most 500 characters each. The server keeps
   the working draft and up to 50 undo or redo steps in `session.json`.
-  There is no cap on kept scores or sessions, so a page on this computer can fill the disk with
-  sessions as it can with outputs. Every render that is not in the cache
-  keeps two WAVs (at the score's level and 12 dB louder for listening), and
-  every section played one more cut; the cap of 200 renders of the kind
-  bounds these, the sessions have no cap.
-- **Renders**: outputs of kind `synth_render` in `<data>/outputs/`
-  ([Files served](#files-served)), capped as every kind at 200; a section's
-  cut is written by the server under `<id>.s<N>.listen.wav` (N a position
-  number), never under a name from the request.
-- **Read**: no route serves a session's files as files; their content comes
-  back only in the JSON answers.
+  The server imposes no storage cap on kept scores, Library masters or
+  sessions. A page on this computer can fill the disk with them.
+- **Renders** use outputs of kind `synth_render` in `<data>/outputs/`
+  ([Files served](#files-served)). The studio limits temporary previews by
+  bytes across projects, including the two WAVs and section cuts.
+- **Library** stores project and take metadata in `session.json`. The server
+  derives the full listening WAV's name from a checked render output id and
+  the master path `<id>/masters/<20 hex>.wav` from the project id and render
+  key. Titles and collections never enter a path. Save checks the folders,
+  regular files, WAV header and byte length, then copies the master through
+  a `.part` file. `GET library/master` looks up the numeric take id in the
+  project, checks the master again and streams it with byte ranges.
+  `GET download` serves only named exports. The server exposes no general
+  file browser for sessions.
 - **Ask an agent**: the server writes `request.json` (the last hand-off),
   `proposals.json` (with `.part` files while writing) and reads and deletes
   `inbox/*.json` files whose names have the shape `YYYYMMDD-HHMMSS-xxxxxx.json`
@@ -553,9 +556,10 @@ What a page can make the server write and read there:
   `cleanup_changed` when the files changed meanwhile). Sizes in `GET disk` are
   `lstat` sizes of regular files; links are not counted and folders behind
   links are not entered.
-- **Links**: not checked when writing: a `synth-sessions` folder that is a symbolic link
-  is written through like the outputs folder (the clean-up checks only the
-  session's folder and the folders below it).
+- **Links**. The store checks the sessions folder, project folder and
+  `session.json` before reading a session. Keep the data directory under
+  your control. These checks do not protect against local processes
+  swapping files or folders between a check and an open.
 
 ## Hugging Face token
 

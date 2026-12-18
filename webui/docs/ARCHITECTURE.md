@@ -394,18 +394,29 @@ Draft entries carry `draft: true` and `text`. `SessionJSON` omits their texts.
 proposal, hand-off or variation batch refers to it. `VersionText` reads either
 representation, including scores from older sessions.
 
+The Library treats each session as a project. `SaveSession` records the
+update time. A project can also carry `favorite`, `collections`, `last_take`
+and `takes` in the same file. Each take stores a version number, a render
+key, a title and the listening WAV's sample and channel counts.
+`TWebUISynthStudioFeature.SaveTake` takes the render lock followed by the
+session lock, copies the full listening WAV to `masters/<render key>.wav`
+through a temporary file if needed, calls `KeepVersion`, and commits the
+take and the version's `kept` flag together. The Library uses this master
+even after the preview cache evicts the render or a new build changes the
+render key. Listing existing projects requires no migration.
+
 The store also keeps `checks/<render key>.json` with `checks/<render key>.spectrogram`
 (the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`), `notes.json` (the listening notes, `notes.py`'s `NoteBook`: written as `notes.json.part` and renamed under the store's lock; where a note sits in a version is `neural/neuralsynthnotes.pas`), `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`) and `variations/bNNNN/` (a batch of four variations, `POST variations`: `batch.json`, its state, written as `batch.json.part` and renamed under the store's lock, and `a.json` to `d.json`, the candidates' texts; the kinds are `neural/neuralsynthvariations.pas`; the batch's renders and checks are tasks of the compute lane queued one after another by `TWebUISynthVariationRun` through the job's `OnEnded`, never under the store's lock). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
 the compute lane owns `RandSeed`) and checks an id's shape before it builds a
 path; version files are named from the number only. One lock serialises
 every read-modify-write of `session.json` (the original's `RLock`);
 `session.json` is replaced with `ReplaceFileWith`. A refusal is
-`ESynthStudioRefused` (status, code, sentence, problems). The renders are
-not in the session folder (the original's `renders/`) but outputs of kind
+`ESynthStudioRefused` (status, code, sentence, problems). The studio stores
+temporary renders as outputs of kind
 `synth_render` in the output store: `TWebUISynthStudioRenderJob` is a
 `TWebUISynthJob` of that kind (its `ScoreWritten` hook adds the listening
-WAV companion and the render's numbers), so Stop, progress, the check and
-the cap of 200 are those of every output. `TWebUISynthStudioFeature` keeps,
+WAV companion and the render's numbers). The studio limits temporary
+previews by bytes. `TWebUISynthStudioFeature` keeps,
 under its own lock, the map render key -> output id (read once from the
 outputs at the first render, then taken from each finished task), the
 active task per key and the newest task per session (`TWebUIHeldJobs`); a

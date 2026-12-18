@@ -6320,6 +6320,54 @@ function RunWebUISelfTest(): integer;
         IntToStr(Tempo), [])) + '}');
     end;
 
+    procedure LibraryChecks;
+    var
+      State: TJSONObject;
+      Request, SaveRequest, Audio, MasterURL, Plan: string;
+      RenderId: integer;
+      IsGood: boolean;
+    begin
+      State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Id := SessionOf(State).Get('id', '');
+      Request := '{"session": "' + Id + '"';
+      TypeTempo(143);
+      SaveRequest := Request + ', "version": 2, "title": "Short beat"}';
+      State := Post('render', Request + '}');
+      RenderId := RenderJobId(State);
+      if RenderId > 0 then
+      begin
+        Check(Server.WaitJob(RenderId, 'done', 120000), 'studio: render the Library test score');
+        State := Post('render', Request + '}');
+      end;
+      Audio := Server.Call('GET', State.Get('url', ''), '');
+      State := Post('library/save', SaveRequest);
+      MasterURL := State.Objects['take'].Get('url', '');
+      IsGood := (Copy(Audio, 1, 4) = 'RIFF') and (State.Objects['take'].Get('version', 0) = 2) and
+        not State.Objects['project'].Get('draft', true) and
+        FileExists(SessionsDir + '/' + Id + '/versions/v0002.json');
+      State := Post('previews/clear', '{"dry_run":true}');
+      Plan := State.Get('plan', '');
+      Post('previews/clear', '{"plan":' + Quoted(Plan) + '}');
+      State := Post('library/save', SaveRequest);
+      Check(IsGood and (State.Objects['project'].Arrays['takes'].Count = 2) and
+        (Server.Call('GET', MasterURL, '') = Audio),
+        'studio: the Library keeps a draft score and reuses its exact listening WAV after clearing previews');
+      TypeTempo(144);
+      State := Post('history/cleanup', Request + ', "dry_run": true, "version": 2}');
+      IsGood := (State.Arrays['protected'].Objects[0].Get('reason', '') = 'kept') and
+        (Server.Refusal(csStudio + 'library/update', Request + ', "revision": 1, "title": "old"}') =
+          '409 project_changed');
+      Post('library/update', Request + ', "title": "A test", "favorite": true, "collections": ["Sketches"]}');
+      State := Get('library?view=saved&q=beat&favorite=true&collection=Sketches&limit=1');
+      IsGood := IsGood and (State.Get('total', 0) = 1) and
+        (State.Arrays['projects'].Objects[0].Get('title', '') = 'A test') and
+        State.Arrays['projects'].Objects[0].Get('draft', false);
+      State := Post('library/duplicate', Request + ', "version": 2}');
+      Check(IsGood and (CurrentOf(State) = 1) and (SessionOf(State).Get('id', '') <> Id) and
+        (Pos('"tempo": 143', State.Objects['score'].Get('text', '')) > 0),
+        'studio: Library search finds a saved take with a newer draft, protects its score and copies it');
+    end;
+
     procedure HistoryChecks;
     var
       State: TJSONObject;
@@ -7676,6 +7724,7 @@ function RunWebUISelfTest(): integer;
       VariationChecks;
       CheckBriefChecks;
       HistoryChecks;
+      LibraryChecks;
     finally
       FreeAndNil(Answer);
       Server.Free;
