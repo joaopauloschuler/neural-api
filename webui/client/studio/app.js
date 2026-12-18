@@ -1,23 +1,18 @@
-// The Synth studio, the page (the Synth Music screen): the top bar's
-// preset picker, the song strip (strip.js), transport, the timeline (timeline.js), the track list
-// (tracks.js), the inspector (inspector.js), the score file editable both ways (json_edit.js),
-// the check (check.js), Save (save.js), the listening notes (notes.js), the variations
-// (variations.js) and the status line. State lives on the server (the session); every committed
-// edit is a new version, then rendered and played on from the same moment.
+// The Synth Music screen opens the Library. Studio shows one project's autosaved draft.
+// Only a listening request starts playback or updates the preview already playing.
 
 import { api, onConnection } from "./api.js";
-import { fetchEnergy, forgetCheck, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
-import { html } from "./dom.js";
+import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
+import { initLibrary } from "./library.js";
 import { initInspector, showInspector, tickInspector } from "./inspector.js";
-import { initYamlEditor, showScoreText } from "./json_edit.js";
-import { initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
+import { flushScoreText, initYamlEditor, showScoreText } from "./json_edit.js";
+import { finishNote, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
-import { initSave, showSave } from "./save.js";
-import { initStrip, showChords, showFacts, tickChords } from "./strip.js";
-import { initTimeline, setRendering, showEnergy, showLoop, showTimeline, tickTimeline } from "./timeline.js";
-import { initTracks, mutedTracks, showMuted, showTracks, tickMeters } from "./tracks.js";
+import { initStrip, showFacts, tickChords } from "./strip.js";
+import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
+import { initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
-import { initVersions, playingVersion, showAB, showVersions } from "./versions.js";
+import { initVersions, playingVersion, showAB, showVersions, versionName } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
 const PALETTE = ["--c1", "--c2", "--c3", "--c4"];
@@ -25,7 +20,6 @@ const PALETTE = ["--c1", "--c2", "--c3", "--c4"];
 const state = {
   presets: [],
   patches: null,
-  info: null,
   session: null,
   score: null,          // {version, text, outline, problems, render_key}
   render: null,         // the render playing (its facts)
@@ -35,8 +29,7 @@ const state = {
   mute: new Set(),      // listening aid only: never written to the score
   solo: new Set(),
   narration: false,     // play under the narration sample (a listening aid too)
-  rendering: false,
-  wantAudio: false,
+  typing: false,        // score text awaiting validation or autosave
   seekAfter: null,      // a moment to play from once the next source is in
   time: 0,              // the moment of the piece shown
 };
@@ -86,91 +79,11 @@ function sectionAt(seconds) {
   return found;
 }
 
-// The section the strip's chords follow: the one looped, else the one under the playhead.
-function activeSection() {
+// An explicit edit selection pins the chords even when playback moves elsewhere.
+function chordSection() {
   const sections = outline()?.sections || [];
-  return sections.find((s) => s.name === state.loop) || sectionAt(state.time);
-}
-
-// ----- the preset picker ------------------------------------------------------------------
-
-const picker = {
-  open() {
-    const list = $("preset-list");
-    list.hidden = false;
-    $("preset-button").setAttribute("aria-expanded", "true");
-    const current = list.querySelector('[aria-selected="true"]') || list.firstElementChild;
-    this.activate(current);
-    list.focus();
-  },
-  close(focusButton = true) {
-    $("preset-list").hidden = true;
-    $("preset-button").setAttribute("aria-expanded", "false");
-    if (focusButton) $("preset-button").focus();
-  },
-  activate(item) {
-    if (!item) return;
-    for (const li of $("preset-list").children) li.classList.toggle("active", li === item);
-    $("preset-list").setAttribute("aria-activedescendant", item.id);
-    item.scrollIntoView({ block: "nearest" });
-  },
-  fill(presets) {
-    $("preset-list").replaceChildren(...presets
-      .map((p) => html`<li role="option" id="preset-${p.name}" data-name="${p.name}" aria-selected="false">
-          <span class="name">${p.name}</span>
-          <span class="facts">${p.key} · ${p.tempo} BPM · ${p.seconds.toFixed(0)} s</span>
-          <span class="line">${p.one_line}</span></li>`));
-  },
-  mark(name) {
-    for (const li of $("preset-list").children) li.setAttribute("aria-selected", String(li.dataset.name === name));
-    $("preset-name").textContent = name || "—";
-    const preset = state.presets.find((p) => p.name === name);
-    $("preset-button").title = preset ? preset.one_line : "Pick a preset to start from: the session goes on from it as a new one";
-  },
-};
-
-function wirePicker() {
-  const list = $("preset-list");
-  $("preset-button").addEventListener("click", () => (list.hidden ? picker.open() : picker.close()));
-  list.addEventListener("click", (e) => {
-    const li = e.target.closest("li");
-    if (li) choosePreset(li.dataset.name);
-  });
-  list.addEventListener("mousemove", (e) => {
-    const li = e.target.closest("li");
-    if (li) picker.activate(li);
-  });
-  list.addEventListener("keydown", (e) => {
-    const active = list.querySelector("li.active");
-    if (e.key === "ArrowDown") picker.activate(active?.nextElementSibling || list.firstElementChild);
-    else if (e.key === "ArrowUp") picker.activate(active?.previousElementSibling || list.lastElementChild);
-    else if (e.key === "Enter" && active) choosePreset(active.dataset.name);
-    else if (e.key === "Escape") picker.close();
-    else return;
-    e.preventDefault();
-  });
-  document.addEventListener("click", (e) => {
-    if (!list.hidden && !e.target.closest(".picker")) picker.close(false);
-  });
-}
-
-async function choosePreset(name) {
-  picker.close();
-  if (state.session && state.session.preset === name) return;
-  player.stop();
-  status(`loading ${name}…`, "busy");
-  const opened = await serial(async () => {
-    try {
-      const doc = await api.load(name);
-      resetListening();
-      show(doc);
-      return true;
-    } catch (err) {
-      status(err.message, "error");
-      return false;
-    }
-  });
-  if (opened) await refreshAudio();
+  const name = state.selectedSection ?? state.loop;
+  return sections.find((s) => s.name === name) || sectionAt(state.time);
 }
 
 // ----- showing the score ------------------------------------------------------------------
@@ -179,25 +92,37 @@ function show(doc, before = null) {
   state.session = doc.session;
   state.score = doc.score;
   const o = outline();
-  picker.mark(state.session?.preset);
+  $("studio-project").textContent = state.session.title;
   showVersions();
-  showSave();
   showCheckVersion();
   showVariationsButton();
   setNotes(doc);
-  $("yaml-name").textContent = state.session ? `· ${state.session.title} · v${state.score?.version ?? "–"}` : "";
+  $("yaml-name").textContent = `· ${state.session.title}`;
   if (o && !o.tracks.some((t) => t.name === state.selected)) state.selected = o.tracks[0]?.name ?? null;
-  showFacts();
   showTimeline();
+  showFacts();
   showTracks();
   showInspector();
   showScoreText(state.score?.text || "", state.score?.problems || [], before);
   showNotes();
+  refreshAudio({ delay: 400 });
 }
 
-function selectTrack(name) {
+function selectTrack(name, section = null, openEditor = false) {
   state.selected = name;
-  for (const row of $("tracks").querySelectorAll(".track")) row.setAttribute("aria-selected", String(row.dataset.name === name));
+  selectSection(section);
+  showPane("inspector");
+  if (openEditor && $("back-tracks").offsetWidth) {
+    $("pane-inspector").focus({ preventScroll: true });
+    scrollBelowTransport($("back-tracks").parentElement);
+  }
+}
+
+function selectSection(name) {
+  state.selectedSection = name;
+  showSectionBar();
+  tickChords(chordSection(), state.time);
+  showTrackSelection();
   showInspector();
 }
 
@@ -205,13 +130,54 @@ function selectTrack(name) {
 
 let editChain = Promise.resolve();
 let busyCount = 0;
+let editsPending = 0;
+const delayedEdits = new Map();
+let failedEdits = 0;
 
-// One queue for every call that changes what the page shows: edits, undo / redo / current, a
-// preset, a session opened, a score loaded. Each runs after the one before has answered, so the
-// answers come in order (an answer of a session no longer the page's is dropped: api.js `stale`).
+function showDraftState() {
+  const stateText = document.body.dataset.draft ? "Fix score text" : state.typing ? "Unsaved text" : editsPending || delayedEdits.size ? "Saving…" : "Autosaved";
+  $("draft-state").textContent = state.score ? `Draft · ${stateText}` : "";
+  $("draft-state").classList.toggle("pending", stateText !== "Autosaved");
+}
+
+// Process edits and history selections in order. Navigation waits for this queue too.
 function serial(fn) {
   editChain = editChain.then(fn, fn);
   return editChain;
+}
+
+// Group rapid changes to one control. A save or navigation must queue them before it reads the draft.
+function delayEdit(control, delay, apply) {
+  clearTimeout(delayedEdits.get(control)?.timer);
+  const run = () => {
+    delayedEdits.delete(control);
+    const result = apply();
+    showDraftState();
+    return result;
+  };
+  if (!delay) return run();
+  delayedEdits.set(control, { run, timer: setTimeout(run, delay) });
+  showDraftState();
+}
+
+function flushEdits() {
+  for (const { run, timer } of delayedEdits.values()) {
+    clearTimeout(timer);
+    run();
+  }
+  return flushScoreText();
+}
+
+// Wait for any edits still waiting for autosave before checking, saving or downloading.
+async function draftVersion() {
+  const session = state.session?.id;
+  const failures = failedEdits;
+  const savingText = flushEdits();
+  await editChain;
+  if (savingText) await savingText;
+  if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
+  if (state.typing || editsPending || delayedEdits.size || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
+  return state.score?.version;
 }
 
 // `data-busy` on <body> while an edit or a render is under way (tests and screenshots wait on it).
@@ -221,10 +187,9 @@ function busy(delta) {
   else delete document.body.dataset.busy;
 }
 
-// Commit `ops` as the next version (one at a time, each on the version before), show it and
-// render it. Resolves to the server's answer: {ok, problems} when the edit has problems.
-function commit(ops, label) {
-  return commitWith((version) => api.edit(version, ops, label));
+// Autosave edits in order. A refused edit resolves to {ok: false, problems}.
+function commit(ops, label, beforeShow) {
+  return commitWith((version) => api.edit(version, ops, label), beforeShow);
 }
 
 // Typed score text (the score file) as the next version, as an edit.
@@ -232,7 +197,8 @@ function commitText(text) {
   return commitWith((version) => api.text(version, text));
 }
 
-function commitWith(send) {
+function commitWith(send, beforeShow) {
+  const session = state.session?.id;
   const run = async () => {
     if (!state.score) return { ok: false, problems: [{ where: "", message: "no score open" }] };
     // typed text with problems in the score file waits: a control reached by keyboard does not
@@ -244,8 +210,8 @@ function commitWith(send) {
     }
     const before = state.score.text;
     try {
-      const r = await send(state.score.version);
-      if (r.stale) return { ok: false, problems: [{ where: "", message: "another session was opened" }] };
+      const r = session === state.session?.id ? await send(state.score.version) : { stale: true };
+      if (r.stale) return { ok: false, stale: true, problems: [{ where: "", message: "another session was opened" }] };
       if (!r.ok) {
         const p = r.problems[0];
         status(`not changed: ${p.where ? p.where + ": " : ""}${p.message}`, "error");
@@ -254,21 +220,28 @@ function commitWith(send) {
       if (r.unchanged) return r;
       state.ab.on = false; // a new version: B (it) plays
       state.variation = null;
+      beforeShow?.(r.score.outline);
       show(r, before);
-      const version = r.session.versions.find((v) => v.number === r.score.version);
-      status(`v${r.score.version} · ${version?.label || "edited"} · rendering…`, "busy");
-      refreshAudio();
+      status("");
       return r;
     } catch (err) {
       status(err.message, "error");
       problem(err.message);
       return { ok: false, problems: [{ where: "", message: err.message }] };
-    } finally {
-      busy(-1);
     }
   };
   busy(1);
-  return serial(run);
+  editsPending++;
+  showDraftState();
+  return serial(async () => {
+    const result = await run();
+    if (!result.ok) failedEdits++;
+    return result;
+  }).finally(() => {
+    busy(-1);
+    editsPending--;
+    showDraftState();
+  });
 }
 
 // Check `ops` on the current version without keeping them: {ok, problems, outline}.
@@ -282,45 +255,114 @@ async function check(ops) {
 
 // ----- rendering and playback -------------------------------------------------------------
 
-// Render what should play (the current version, the section looped, without the muted tracks)
-// and switch to it at the same moment. Renders run one at a time; a newer wish replaces an
-// older one that has not started.
-async function refreshAudio() {
-  state.wantAudio = true;
-  if (state.rendering) return;
-  state.rendering = true;
-  showSave();
-  busy(1);
-  const badge = setTimeout(() => {
-    $("render-badge").hidden = false;
-    setRendering(true);
-  }, 120);
-  // the render task's progress beside "rendering…"
-  const progress = (job) => { $("render-badge").textContent = `rendering… ${window.webui.jobProgressText(job)}`.trim(); };
-  try {
-    while (state.wantAudio) {
-      state.wantAudio = false;
-      if (!state.score || state.score.problems.length) break;
-      $("render-badge").textContent = "rendering…";
-      forgetCheck(playingVersion());
-      const r = await api.render(playingVersion(), state.loop, mutedTracks(), state.narration, state.variation, () => state.wantAudio, progress);
-      if (state.wantAudio || r.stale) continue;
-      applyRender(r);
-    }
-  } catch (err) {
-    // the player is left alone: the last good render keeps playing
-    const keeps = player.url ? " · the last good render keeps playing" : "";
-    status(`could not render: ${err.message}${keeps}`, "error");
-  } finally {
-    clearTimeout(badge);
-    state.rendering = false;
-    showSave();
-    busy(-1);
-    $("render-badge").hidden = true;
-    setRendering(false);
+let playbackRequest = null;
+let playRequested = false;
+let renderError = "";
+let retriedMedia = false;
+
+function showPlayback() {
+  const previous = player.playing && (!state.render || player.switching);
+  const label = previous ? "Playing previous audio" : player.playing ? "Playing" : "";
+  const progress = playbackRequest?.progress;
+  const failure = state.render ? "Playback blocked" : previous ? "render failed" : "Render failed";
+  const message = renderError ? failure : progress || (player.switching ? "Switching…" : "");
+  const badge = $("render-badge");
+  badge.textContent = [label, message].filter(Boolean).join(" · ") || (state.time ? "Paused" : "Ready");
+  badge.classList.toggle("busy", !!progress);
+  badge.classList.toggle("error", !!renderError);
+  badge.title = renderError;
+  $("retry-render").hidden = !renderError;
+  $("retry-render").title = renderError;
+  $("play").disabled = !outline();
+  const active = player.playing || playRequested;
+  $("play").setAttribute("aria-pressed", String(active));
+  $("play").setAttribute("aria-label", active ? "Pause" : "Play");
+}
+
+function cancelRequest() {
+  if (!playbackRequest) return;
+  clearTimeout(playbackRequest.timer);
+  playbackRequest = null;
+  busy(-1);
+  setRendering(false);
+}
+
+// A changed draft or listening choice invalidates the old preview immediately. Leave the
+// current source playing until the replacement arrives. When stopped, only update the outline.
+function refreshAudio({ delay = 0, play = false, recovering = false } = {}) {
+  cancelRequest();
+  player.cancelSwap();
+  if (play) playRequested = true;
+  if (!recovering) retriedMedia = false;
+  renderError = "";
+  state.render = null;
+  $("render-details").textContent = "";
+  showAB();
+  showEnergy();
+  if (!player.playing) {
+    player.clear();
+    onTick(Math.min(state.time, outline()?.seconds || 0));
   }
-  // a wish that came while an older render failed or was stopped is rendered now
-  if (state.wantAudio) refreshAudio();
+  if ((player.playing || playRequested) && outline()) {
+    const request = { progress: recovering ? "Refreshing preview…" : delay ? "Updating…" : "Rendering…" };
+    playbackRequest = request;
+    busy(1);
+    request.timer = setTimeout(() => renderPreview(request), delay);
+  }
+  showPlayback();
+}
+
+async function renderPreview(request) {
+  const stale = () => playbackRequest !== request;
+  const progress = (job) => {
+    if (stale()) return;
+    request.progress = `Rendering… ${window.webui.jobProgressText(job)}`.trim();
+    showPlayback();
+  };
+  try {
+    await editChain;
+    if (stale()) return;
+    setRendering(true);
+    const r = await api.render(playingVersion(), state.loop, mutedTracks(), state.narration, state.variation, stale, progress);
+    if (stale()) return;
+    if (r.stale) throw new Error("Another request replaced this preview.");
+    applyRender(r);
+    if (!player.playing && playRequested) player.play();
+  } catch (err) {
+    if (!stale()) {
+      playRequested = false;
+      renderError = err.message;
+    }
+  } finally {
+    if (!stale()) {
+      cancelRequest();
+      showPlayback();
+    }
+  }
+}
+
+// A preview may have left the server's cache between the render response and a media request.
+function mediaFailed(url, error) {
+  if (url !== state.render?.url) return;
+  if (!retriedMedia && playRequested && error.name !== "NotAllowedError") {
+    retriedMedia = true;
+    if (url === player.url) player.pause();
+    refreshAudio({ recovering: true });
+    return;
+  }
+  playRequested = false;
+  if (error.name !== "NotAllowedError") state.render = null;
+  renderError = error.message || "The browser could not play this preview.";
+  showPlayback();
+}
+
+// Library takes always keep the full score independently of the player's section, mutes and position.
+async function ensureRender(version, onJob, cancelled) {
+  const session = state.session.id;
+  const stale = () => state.session?.id !== session || state.score?.version !== version || cancelled?.();
+  const r = await api.render(version, null, [], false, null, stale, onJob);
+  if (stale() || r.stale) throw new Error("The score or render changed. Try again.");
+  return r;
 }
 
 // What a render took, in words: the tracks rendered again (the others' stems were kept), a
@@ -351,32 +393,25 @@ function renderStatus(r) {
   const level = typeof r.loudness === "number"
     ? ` · ${r.loudness.toFixed(1)} LUFS in a video, ${r.narration ? "here as in a video under the voice" : `plays at ${(r.loudness + r.audition_gain_db).toFixed(0)} here`}`
     : "";
-  const what = r.variation ? `variation ${r.variation.split("/")[1]}` : `v${r.version}`;
-  status(`${what} ${howMade(r)} · ${clock(r.seconds)}${where}${muted}${voice}${level}`);
+  $("render-details").textContent = `${howMade(r)} · ${clock(r.seconds)}${where}${muted}${voice}${level}`;
 }
 
 function applyRender(r) {
   state.render = r;
-  const at = state.seekAfter;
+  const at = state.seekAfter ?? (player.playing ? null : state.time);
   state.seekAfter = null;
-  player.setSource(r.url, { loop: r.section ? true : r.loop, offset: r.section ? r.section.start : 0, at });
-  showEnergy();
+  player.setSource(r.url, { loop: r.section ? true : r.loop, offset: r.section?.start || 0, at });
   renderStatus(r);
-  showAB();
-  if (r.variation) {
-    // a variation's card plays: its check is the card's; no energy curve
-    r.facts_pending = false;
-    showEnergy();
-  } else if (r.version === state.score?.version) requestCheck(r.version);
+  if (r.variation) r.facts_pending = false;
+  else if (r.version === state.score?.version) requestCheck(r.version);
   else fetchEnergy(r);
-  showSave();
+  showEnergy();
 }
 
 function setLoop(name) {
   state.loop = name || null;
-  if (name) state.selectedSection = name;
   showLoop();
-  showChords(activeSection());
+  tickChords(chordSection(), state.time);
   refreshAudio();
 }
 
@@ -388,10 +423,14 @@ function seekTo(seconds) {
   const looped = o.sections.find((s) => s.name === state.loop);
   if (looped && (seconds < looped.start || seconds >= looped.start + looped.bars * o.bar_seconds)) {
     state.seekAfter = seconds;
+    if (!player.playing) onTick(seconds);
     setLoop(null);
     return;
   }
-  player.seek(seconds);
+  if (!state.render) {
+    state.seekAfter = seconds;
+    if (!player.playing) onTick(seconds);
+  } else player.seek(seconds);
 }
 
 function onTick(seconds) {
@@ -401,7 +440,7 @@ function onTick(seconds) {
   if (!seeking) $("seek").value = whole ? String(Math.round((seconds / whole) * 1000)) : "0";
   const section = sectionAt(seconds);
   tickTimeline(seconds, section);
-  tickChords(activeSection(), seconds);
+  tickChords(chordSection(), seconds);
   tickMeters(seconds, section, player.playing);
   tickInspector(seconds, section, player.playing);
   tickCheck(seconds);
@@ -409,10 +448,12 @@ function onTick(seconds) {
 }
 
 function onPlayState(playing) {
-  $("play").setAttribute("aria-pressed", String(playing));
-  $("play").setAttribute("aria-label", playing ? "Pause" : "Play");
-  if (!playing) setTimeout(() => onTick(player.time), 0);
-  if (!playing) fadeMeters();
+  if (!playing) {
+    if (player.url && !player.audio.error) playRequested = false;
+    if (state.render) onTick(player.time);
+    fadeMeters();
+  }
+  showPlayback();
 }
 
 function fadeMeters() {
@@ -424,57 +465,67 @@ function fadeMeters() {
   requestAnimationFrame(step);
 }
 
-const player = new Player($("audio"), onTick, onPlayState);
+const player = new Player($("audio"), onTick, onPlayState, mediaFailed);
 let seeking = false;
 
-// Play renders first when what should play has no render (none yet, a render stopped in
-// Activity or failed, a newer wish waiting).
-async function togglePlay() {
-  if (player.playing) return player.pause();
-  const heard = state.variation ? state.render?.variation === state.variation : state.render?.version === playingVersion() && !state.render?.variation;
-  if (!player.url || state.wantAudio || !heard) await refreshAudio();
-  return player.play();
+function play() {
+  if (!outline()) return;
+  flushEdits();
+  playRequested = true;
+  renderError = "";
+  retriedMedia = false;
+  if (editsPending || !state.render || player.url !== state.render.url || player.audio.error) refreshAudio();
+  else {
+    showPlayback();
+    player.play();
+  }
+}
+
+function stopPlayback(pause = false) {
+  playRequested = false;
+  cancelRequest();
+  if (player.switching) state.render = null;
+  if (pause) player.pause();
+  else {
+    state.seekAfter = null;
+    player.stop();
+    if (!state.render) onTick(0);
+  }
+  if (!state.render) player.clear();
+  showPlayback();
+}
+
+function togglePlay() {
+  if (player.playing || playRequested) stopPlayback(true);
+  else play();
 }
 
 function wireTransport() {
   $("play").addEventListener("click", togglePlay);
-  $("stop").addEventListener("click", () => player.stop());
+  $("stop").addEventListener("click", () => stopPlayback());
+  $("retry-render").addEventListener("click", play);
   $("loop").addEventListener("change", (e) => setLoop(e.target.value));
   const seek = $("seek");
   seek.addEventListener("input", () => {
     seeking = true;
-    const whole = state.render?.seconds || 0;
+    const whole = state.render?.seconds || outline()?.seconds || 0;
     $("time").textContent = `${clock((seek.value / 1000) * whole)} / ${clock(whole)}`;
   });
   seek.addEventListener("change", () => {
     seeking = false;
-    seekTo((seek.value / 1000) * (state.render?.seconds || 0));
+    seekTo((seek.value / 1000) * (state.render?.seconds || outline()?.seconds || 0));
   });
 }
 
 // ----- start --------------------------------------------------------------------------------
 
-// Reopen an earlier session (from the version list).
-async function openSession(id) {
-  player.stop();
-  status("opening the session…", "busy");
-  const opened = await serial(async () => {
-    try {
-      const doc = await api.openSession(id);
-      resetListening();
-      show(doc);
-      return true;
-    } catch (err) {
-      status(err.message, "error");
-      return false;
-    }
-  });
-  if (opened) await refreshAudio();
-}
-
 // A new piece: what was being listened to (loop, mutes, A/B) starts afresh.
 function resetListening() {
-  Object.assign(state, { render: null, loop: null, selectedSection: null, time: 0 });
+  Object.assign(state, { render: null, loop: null, selected: null, selectedSection: null, time: 0, seekAfter: null });
+  showPane("inspector");
+  $("arrangement").scrollTo(0, 0);
+  $("strip-problem").hidden = true;
+  setHelp(false);
   state.mute.clear();
   state.solo.clear();
   state.ab.on = false;
@@ -483,40 +534,59 @@ function resetListening() {
 }
 
 // Whether the studio is on screen (the Synth Music screen): its keys act only then.
-const isShown = () => $("synth-music-studio").offsetParent !== null;
+const isShown = () => $("synth-music-studio").offsetParent !== null && !$("library-dialog").open;
 
 const ctx = {
-  state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, activeSection, showEnergy,
-  show, storage, openSession, player, playingVersion, play: () => player.play(), focusByPointer: () => focusByPointer(), isShown,
-  serial,
+  state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
+  show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
+  serial, draftVersion, delayEdit, flushEdits,
 };
 
-// ----- narrow windows: the inspector, score file and notes as tabs below the tracks ----------
+// ----- inspector, score file and notes ------------------------------------------------------
+
+function scrollBelowTransport(element) {
+  const main = $("app-main");
+  main.scrollTop += element.getBoundingClientRect().top - main.getBoundingClientRect().top - document.querySelector(".studio .transport").offsetHeight;
+}
 
 function showPane(name) {
   $("work").dataset.pane = name;
-  for (const b of document.querySelectorAll(".pane-tab")) b.setAttribute("aria-selected", String(b.dataset.pane === name));
-  storage("webui.synth.studio.pane", name);
+  for (const b of $("pane-tabs").querySelectorAll(".pane-tab")) {
+    b.setAttribute("aria-selected", String(b.dataset.pane === name));
+    b.tabIndex = b.dataset.pane === name ? 0 : -1;
+  }
 }
 
 function wirePanes() {
+  $("back-tracks").addEventListener("click", () => {
+    const active = $("tracks").querySelector('.track[aria-current="true"]');
+    const target = active?.querySelector('.track-section[aria-pressed="true"]') || active?.querySelector(".name") || $("add-track");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", inline: "nearest" });
+    scrollBelowTransport($("work"));
+  });
+  $("yaml-toggle").addEventListener("click", () => {
+    const split = $("work").classList.toggle("split");
+    $("yaml-toggle").setAttribute("aria-pressed", String(split));
+    if (!split) showPane("inspector");
+  });
   $("pane-tabs").addEventListener("click", (e) => {
     const name = e.target.closest(".pane-tab")?.dataset.pane;
     if (name === "inspector") showPane(name);
     else if (name) showTab(name); // the score file / notes tabs, which show their pane
   });
-  $("pane-tabs").addEventListener("keydown", (e) => {
-    const tabs = [...document.querySelectorAll(".pane-tab")];
-    const at = tabs.indexOf(document.activeElement);
+  $("work").addEventListener("keydown", (e) => {
+    const list = e.target.closest('[role="tablist"]');
+    if (!list) return;
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    const at = tabs.indexOf(e.target);
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (at < 0 || !step) return;
+    if (at < 0 || (!step && e.key !== "Home" && e.key !== "End")) return;
     e.preventDefault();
-    const next = tabs[(at + step + tabs.length) % tabs.length];
+    const next = e.key === "Home" ? tabs[0] : e.key === "End" ? tabs.at(-1) : tabs[(at + step + tabs.length) % tabs.length];
     next.focus();
     next.click();
   });
-  const saved = storage("webui.synth.studio.pane");
-  showPane(saved === "yaml" || saved === "notes" ? saved : "inspector");
   ctx.showPane = showPane;
 }
 
@@ -545,7 +615,6 @@ function letterKey(key) {
   if (key === "l") {
     const section = state.loop ? null : sectionAt(state.time)?.name;
     setLoop(section);
-    status(section ? `looping ${section} (L again: the whole piece)` : "playing the whole piece");
     return true;
   }
   if (key === "m" || key === "s") {
@@ -631,34 +700,31 @@ function wireConnection() {
   });
 }
 
-// The server answers again (it may have been started again): the page's session is reopened, so
-// the piece carries on where it was.
 async function reconnect() {
-  if (!state.info || !state.session) {
-    start(); // it never started, or opened no session: start now
-    return;
-  }
+  if ($("screen-synth-music").hidden) return;
+  if (!$("synth-music-library").hidden) return library.refresh();
+  if (!isShown() || !state.session || state.typing) return;
+  const session = state.session.id;
   try {
-    const doc = await serial(() => api.openSession(state.session.id));
-    show(doc);
-    await refreshAudio();
-    status(`reconnected: ${state.session.title} · v${state.score?.version}`);
+    const doc = await api.openSession(session);
+    if (isShown() && session === state.session?.id && !state.typing && doc.revision >= state.revision) show(doc);
   } catch (err) {
     status(err.message, "error");
   }
 }
 
-let starting = false; // start() under way; it is done once the page has a session
-
 function wire() {
   wireKeys();
   wireHint();
   wireConnection();
-  $("yaml-toggle").addEventListener("click", () => {
-    const hidden = $("work").classList.toggle("no-yaml");
-    $("yaml-toggle").setAttribute("aria-pressed", String(!hidden));
+  $("back-library").addEventListener("click", async () => {
+    try {
+      await finishDraft();
+      if (isShown()) location.hash = "synth-music";
+    } catch (err) {
+      status(err.message, "error");
+    }
   });
-  wirePicker();
   wireTransport();
   initStrip(ctx);
   initTimeline(ctx);
@@ -667,41 +733,90 @@ function wire() {
   initYamlEditor(ctx);
   initVersions(ctx);
   initCheck(ctx);
-  initSave(ctx);
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();
 }
 
-// Started once, the first time the studio is on screen (no request before the Synth Music screen opens).
-async function start() {
-  if (starting || state.session || !isShown()) return;
-  starting = true;
-  status("starting…", "busy");
+// A Library action already returned the score. A reload or a history visit opens the
+// existing project by id. Neither path creates a project from a URL.
+const studioHash = (id) => `#synth-music/studio/${id}`;
+let navigation = 0;
+let prepared = null;
+let openError = "";
+
+async function finishDraft() {
+  await draftVersion();
+  finishNote();
+}
+
+async function openProject(load) {
+  const request = navigation;
+  const doc = await load();
+  if (request !== navigation) return;
+  prepared = doc;
+  location.hash = studioHash(doc.session.id);
+}
+
+async function route() {
+  const request = ++navigation;
+  const screen = $("screen-synth-music");
+  const studio = $("synth-music-studio");
+  const id = /^studio\/([^/]+)$/.exec(screen.dataset.route || "")?.[1];
+  const ready = prepared;
+  prepared = null;
+  library.hide();
+  if (!studio.hidden) {
+    if (studio.contains(document.activeElement)) document.activeElement.blur();
+    stopPlayback();
+    player.clear();
+    studio.hidden = true;
+    if (screen.hidden) flushEdits();
+  }
+  if (screen.hidden) return;
+  $("app-main").scrollTop = 0;
+  try {
+    if (state.session) await finishDraft();
+  } catch (err) {
+    if (request !== navigation) return;
+    if (id !== state.session.id) location.replace(studioHash(state.session.id));
+    else {
+      studio.hidden = false;
+      status(err.message, "error");
+    }
+    return;
+  }
+  if (request !== navigation) return;
+  if (!id) {
+    library.show(openError);
+    openError = "";
+    return;
+  }
   busy(1);
   try {
-    if (!state.info) {
-      const [info, presets, patches] = await Promise.all([api.info(), api.presets(), api.patches()]);
-      [state.presets, state.patches] = [presets, patches];
-      picker.fill(state.presets);
-      state.info = info;
-    }
-    const doc = await api.session();
-    if (doc.session) show(doc);
-    else show(await api.load(state.info.default_preset));
+    if (!state.patches) state.patches = await api.patches();
+    if (request !== navigation) return;
+    const doc = ready?.session.id === id ? ready : await api.openSession(id);
+    if (request !== navigation) return;
+    api.useSession(id);
+    studio.hidden = false;
+    resetListening();
+    show(doc);
     showMuted();
     restoreVariations();
-    await refreshAudio();
+    status("");
+    $("back-library").focus({ preventScroll: true });
   } catch (err) {
-    // started again when the studio shows again or the server answers again (reconnect)
-    status(err.message, "error");
+    if (request !== navigation) return;
+    studio.hidden = true;
+    openError = err.message;
+    location.replace("#synth-music");
   } finally {
-    starting = false;
     busy(-1);
   }
 }
 
 wire();
-start();
-// The studio shows when the Synth Music screen opens (webui-shell.js).
-new MutationObserver(() => start()).observe($("screen-synth-music"), { attributes: true, subtree: true, attributeFilter: ["hidden"] });
+const library = initLibrary(ctx);
+document.addEventListener("webui:route", route);
+route();

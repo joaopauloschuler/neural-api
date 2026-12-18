@@ -25,7 +25,7 @@ Coded by Claude (AI).
 // from the MIT-licensed schu-video-generator by the same authors
 // (src/vidgen/studio_app/session.py and the session part of app.py):
 //   TWebUISynthSessionStore  <data>/synth-sessions/<id>/session.json and
-//                            versions/v0001.json ... (a version is never changed)
+//                            draft history and versions/v0001.json ... for kept scores
 //                            and notes.json, the listening notes (notes.py);
 //                            request.json, proposals.json and inbox/, "Ask an
 //                            agent" without a model provider (agent.py);
@@ -55,7 +55,6 @@ uses
 const
   csWebUISynthStudioPrefix = '/api/synth/studio/';
   csWebUISynthSessionsFolder = 'synth-sessions';
-  csWebUISynthRenderKind = 'synth_render';
   // Bump when the studio's renders of the same score change (part of the cache key).
   csSynthStudioRenderVersion = 2;
   // How much louder the studio plays a piece than a video's mix (-28 -> -16 LUFS).
@@ -64,8 +63,11 @@ const
   csSynthStudioDefaultPreset = 'momentum';
   // session.json's "format" (bump when its meaning changes).
   csSynthStudioSessionFormat = 1;
+  csSynthStudioUndoLimit = 50;
   // GET sessions lists the newest this many.
   csSynthStudioListedSessions = 50;
+  csSynthLibraryMaxPage = 100;
+  csSynthLibraryMaxCollections = 32;
   // The most characters of a version's name and of a session's title.
   csSynthStudioLabelMaxChars = 120;
   // The most bytes of request text a sentence quotes (WebUIOneLineStart).
@@ -93,6 +95,8 @@ const
   csSynthStudioVariationLetters = 'abcd';
   // GET variations without a batch lists the newest this many batches.
   csSynthStudioListedBatches = 50;
+  csSynthPreviewDefaultBytes = 250 * 1024 * 1024;
+  csSynthPreviewMaxBytes = 9007199254740991; // largest exact integer a JS client can send
   // Renders of this many most recent versions are kept by a clean-up (cleanup.py KEEP_VERSIONS).
   csSynthStudioKeepVersions = 8;
   // At most this many bytes of renders a session after a clean-up (cleanup.py CAP_BYTES).
@@ -122,21 +126,35 @@ type
     FLock: TCriticalSection;
     FSessionsDir: string;
     FIdCount: longword;
+    FReaders: TStringList; // masters and exports still open in HTTP responses
     // SHA-1 of a version's text -> its facts (TJSONObject, owned), the newest last.
     FFacts: TStringList;
+    procedure ProjectFileUse(const FileName: string; IsOpen: boolean);
     // {outline, problems, render_key} of Text, from FFacts when it has them (under the lock).
     function KeptFacts(const Text: string): TJSONObject;
     procedure KeepFacts(const Text: string; Facts: TJSONObject);
     function SessionDir(const Id: string): string;
+    function SessionIds(): TStringList;
     function VersionFileName(const Id: string; Number: integer): string;
     function NewSessionId(): string;
     // session.json of Id (404 session_unknown for a malformed or unknown id).
-    function ReadSession(const Id: string): TJSONObject;
-    // Bumps "revision" and writes session.json.
+    function ReadSession(const Id: string; IncludeTrash: boolean = false): TJSONObject;
+    function ReadProject(RequestObject: TJSONObject; IncludeTrash: boolean = false): TJSONObject;
+    function ProjectJSON(Data: TJSONObject; TrashView: boolean = false): TJSONObject;
+    procedure CheckActive(const Id: string);
+    function SetTrashed(RequestObject: TJSONObject; Trashed: boolean): TJSONObject;
+    function StorageJSON(): TJSONObject;
+    function MasterFileName(const Id, Key: string): string;
+    // Write the next revision to session.json.tmp. The caller must commit it or discard it.
+    function StageSession(Data: TJSONObject): string;
     procedure SaveSession(Data: TJSONObject);
     // The entry of version Number (404 version_unknown when there is none).
     function VersionEntry(Data: TJSONObject; Number: integer): TJSONObject;
     function VersionText(Data: TJSONObject; Number: integer): string;
+    // Materialise a draft in versions/ before saving a reference to it.
+    procedure KeepVersion(Data: TJSONObject; Number: integer; SaveNow: boolean = false);
+    procedure TrimDrafts(Data: TJSONObject);
+    procedure HistoryReferences(const Id: string; Reasons: TJSONObject; InboxOnly: boolean);
     // Writes Text as the next version; current and redo change only when MakeCurrent.
     function AddVersion(Data: TJSONObject; const Text, Origin, VersionLabel: string;
       Parent: integer; MakeCurrent: boolean): integer;
@@ -145,6 +163,7 @@ type
     function StateJSON(Data: TJSONObject): TJSONObject;
     // Version (0: the current one) of Data, checked to exist.
     function ChosenVersion(Data: TJSONObject; Version: integer): integer;
+    function UndoParent(Data: TJSONObject): integer;
     function NotesFileName(const Id: string): string;
     // notes.json of session Id as {format, next, notes}; empty when there is none (500 notes_unreadable).
     function ReadNotes(const Id: string): TJSONObject;
@@ -199,9 +218,10 @@ type
       DryRun: boolean; const Origin: string = 'edit'): TJSONObject;
     function Undo(const Id: string): TJSONObject;
     function Redo(const Id: string): TJSONObject;
-    function SetCurrent(const Id: string; Version: integer): TJSONObject;
+    function SetCurrent(RequestObject: TJSONObject; Version: integer): TJSONObject;
     function UpdateVersion(const Id: string; Version: integer; HasLabel: boolean;
       const NewLabel: string; HasStar, Starred: boolean): TJSONObject;
+    function CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
     // app.add_note: a listening note pinned at moment Seconds of Version (0: current); the state and "note" (its id).
     function AddNote(const Id: string; Version: integer; Seconds: double; const Text: string): TJSONObject;
     // app.update_note: the note's words and / or status ("open", "resolved"), or the note deleted; the state.
@@ -218,6 +238,10 @@ type
     function DecideProposal(const Id, ProposalId: string; Keep: boolean): TJSONObject;
     // The sessions, newest first (at most csSynthStudioListedSessions).
     function ListJSON(): TJSONArray;
+    function LibraryJSON(ARequest: TFPHTTPConnectionRequest): TJSONObject;
+    function UpdateProject(RequestObject: TJSONObject): TJSONObject;
+    function DuplicateProject(RequestObject: TJSONObject): TJSONObject;
+    procedure SendMaster(ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
     // What app.make_variations varies: version Version (0: current), or with HasBatch candidate Letter of
     // Batch ("more like this"); (text, root, base, first, chain) as VariationBatches.start takes them.
     function VariationSource(const Id: string; Version: integer; const Batch, Letter: string;
@@ -345,13 +369,20 @@ type
     destructor Destroy; override;
   end;
 
+  TSynthPreviewAction = (spaReport, spaTrim, spaLimit, spaClear);
+
   // The studio routes over a session store and the output store (neither owned).
   // Coded by Claude (AI).
   TWebUISynthStudioFeature = class(TWebUIFeature)
   private
     FSessions: TWebUISynthSessionStore;
     FOutputs: TWebUIOutputStore;
-    FRenderLock: TCriticalSection;  // guards the three below
+    FRenderLock: TCriticalSection;
+    FPreviewLimitBytes: int64;
+    FPreviewReaders: TStringList;   // one output id per HTTP stream or export
+    FPreviewUses: TStringList;      // output id=last use in ms since the epoch
+    FPreviewTrimPending: boolean;
+    FNewestPreviewId, FNewestMix: string;
     FKeyJobs: TWebUIHeldJobs;       // render key -> render job
     FSessionJobs: TWebUIHeldJobs;   // session id -> its newest render job
     FRenderIds: TStringList;        // render key=output id of a finished render
@@ -377,6 +408,10 @@ type
     // The kept render of Key with its listening WAV, or nil. Caller holds FRenderLock.
     function FindRender(const Key: string): TJSONObject;
     function Render(RequestObject: TJSONObject): TJSONObject;
+    function SaveTake(RequestObject: TJSONObject): TJSONObject;
+    function ChangeTrash(const Action: string; RequestObject: TJSONObject): TJSONObject;
+    procedure CheckProjectIdle(const Id: string);
+    function PurgeTrash(RequestObject: TJSONObject): TJSONObject;
     { The listening mix Listening of the kept render Item without the Muted tracks. Caller holds
       FRenderLock. nil when its file is there, when another request is making it (IsBeingMixed), or with
       Pending, a mix for the caller to make outside the lock (MixKey in FMixing); else its task. }
@@ -386,10 +421,9 @@ type
     // Pending.MixKept outside FRenderLock, then MixKey out of FMixing; a mix that needs a stem no
     // longer kept goes to the compute lane. MixSeconds: how long it took (-1 when sent to the lane).
     procedure MakeMutedMix(Pending: TWebUISynthStudioMixJob; out MixSeconds: double);
-    // The URL of section SectionPos of a render (cut once). Caller holds FRenderLock.
-    // Source: the listening WAV cut (its extension).
-    function SectionURL(Item: TJSONObject; SectionPos: integer;
-      FirstSample, SampleCount: Int64; const Source: string): string;
+    // Cut a listening WAV once, from Source to Extension. Caller holds FRenderLock.
+    procedure CutListeningSection(Item: TJSONObject; FirstSample, SampleCount: Int64;
+      const Source, Extension: string);
     // Newest request wins: the session's queued check of another render key is dropped. Caller holds FRenderLock.
     procedure DropOlderCheck(const SessionId, Key: string);
     // The kept check of render Key in session SessionId when it is whole and current, else nil.
@@ -411,7 +445,7 @@ type
     function StartVariations(RequestObject: TJSONObject): TJSONObject;
     // The batch's next task (renders first, then checks), or its end. Caller holds FRenderLock.
     procedure AdvanceRun(Run: TWebUISynthVariationRun);
-    // OnEnded of every studio render and batch check: a batch's task kept in batch.json, then its next.
+    // OnEnded of every studio render, mix and batch check. Trims previews and advances a waiting batch.
     procedure VariationTaskEnded(Job: TWebUIJob);
     // Newest batch wins: the session's batch under way goes no further, its waiting task dropped.
     // Caller holds FRenderLock.
@@ -422,6 +456,14 @@ type
     function VariationsJSON(const SessionId, Batch: string; HasBatch: boolean): TJSONData;
     // POST cleanup (app.clean_up): the list or the removal, no export written and no render found meanwhile.
     function CleanUpSession(RequestObject: TJSONObject): TJSONObject;
+    // Caller holds FRenderLock. Renders in use by batches, mix jobs, HTTP streams and exports.
+    procedure BusyRenders(out Keys, Ids: TStringArray);
+    procedure PreviewFileUse(const FileName: string; IsOpen: boolean);
+    procedure HandlePreviewFile(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const FileName: string);
+    function PreviewStorage(Action: TSynthPreviewAction; RequestObject: TJSONObject = nil;
+      const KeepId: string = ''; const KeepMix: string = ''): TJSONObject;
+    procedure TrimPreviews(const KeepId: string; const KeepMix: string = '');
   public
     constructor Create(ASessions: TWebUISynthSessionStore;
       AOutputs: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg = nil);
@@ -458,24 +500,46 @@ function SynthStudioOneLine(const Description: string): string;
 implementation
 
 uses
-  Math, jsonparser, sha1, base64, neuralchathttp, neuralaudio, neuralsynththeory,
+  Math, jsonparser, sha1, base64, LazUTF8, neuralchathttp, neuralaudio, neuralsynththeory,
   neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralsynthexports, neuralthread,
   uwebuisettings;
 
 const
   csVersionsFolder = 'versions';
+  csMastersFolder = 'masters';
   csSessionFile = 'session.json';
   csNotesFile = 'notes.json';
   csRequestFile = 'request.json';
   csProposalsFile = 'proposals.json';
   csInboxFolder = 'inbox';
   csListenExtension = 'listen.wav';
+  csPreviewLimitFile = 'preview-limit-bytes';
   csExportsFolder = 'exports';
   csVariationsFolder = 'variations';
   csBatchFile = 'batch.json';
   csWavHeaderBytes = 44;
 
 { helpers }
+
+function IsPlainDir(const DirName: string): boolean; forward;
+function ReadRegularText(const FileName: string; MaxBytes: integer): string; forward;
+function IsMasterFile(const FileName: string; Info: TJSONObject; Samples: Int64 = -1): boolean; forward;
+
+// Remove only a stale regular temporary file. Never open a pre-existing link or pipe for writing.
+function PrepareTempFile(const FileName: string): boolean;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  Info := Default(Stat);
+  if FpLStat(FileName, Info) <> 0 then Exit(FpGetErrno = ESysENOENT);
+  Result := FpS_ISREG(Info.st_mode) and DeleteFile(FileName);
+end;
+{$ELSE}
+begin
+  Result := (FileGetAttr(FileName) = -1) or (IsRegularFile(FileName) and DeleteFile(FileName));
+end;
+{$ENDIF}
 
 function IsSynthSessionId(const Id: string): boolean;
 const
@@ -493,14 +557,18 @@ begin
     end;
 end;
 
-// True for a render key as SynthStudioRenderKey writes it: 20 lower-case hex digits.
-function IsRenderKeyText(const Key: string): boolean;
+function IsLowerHex(const Key: string; Digits: integer): boolean;
 var
   CharPos: integer;
 begin
-  Result := Length(Key) = 20;
+  Result := Length(Key) = Digits;
   for CharPos := 1 to Length(Key) do
     if not (Key[CharPos] in ['0'..'9', 'a'..'f']) then Exit(false);
+end;
+
+function IsRenderKeyText(const Key: string): boolean;
+begin
+  Result := IsLowerHex(Key, 20);
 end;
 
 function Refused(Status: integer; const Code, Text: string;
@@ -553,6 +621,14 @@ begin
     Result := Result + Text[CharPos];
     Inc(CharPos);
   end;
+end;
+
+function StudioLabel(const Text, Name: string): string;
+begin
+  Result := CollapsedSpaces(Text);
+  if (Result = '') or (CharCount(Result) > csSynthStudioLabelMaxChars) then
+    raise Refused(400, Name + '_invalid', Format('Choose a non-empty %s of at most %d characters.',
+      [Name, csSynthStudioLabelMaxChars]));
 end;
 
 function SynthStudioOneLine(const Description: string): string;
@@ -742,6 +818,7 @@ constructor TWebUISynthSessionStore.Create(const ASessionsDir: string);
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
+  FReaders := TStringList.Create;
   FSessionsDir := IncludeTrailingPathDelimiter(ExpandFileName(ASessionsDir));
   FFacts := TStringList.Create;
   FFacts.OwnsObjects := true;
@@ -750,6 +827,7 @@ end;
 destructor TWebUISynthSessionStore.Destroy;
 begin
   FFacts.Free;
+  FReaders.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -796,9 +874,62 @@ begin
     (Node.AsInt64 >= 1) and (Node.AsInt64 <= MaxInt);
 end;
 
+function IsMasterInfo(Info: TJSONObject): boolean;
+begin
+  Result := IsVersionNumberNode(Info.Find('samples')) and
+    (Info.Get('samples', 0) <= (High(longword) - 36) div 4) and
+    IsVersionNumberNode(Info.Find('channels')) and (Info.Get('channels', 0) in [1, 2]);
+end;
+
+function IsLibraryData(Data: TJSONObject; Numbers: TStringList): boolean;
+var
+  Takes, Collections: TJSONData;
+  ItemPos, VersionPos: integer;
+  Take, Entry: TJSONObject;
+  TakenIds: TStringList;
+begin
+  Result := false;
+  if (Data.Find('favorite') <> nil) and not (Data.Find('favorite') is TJSONBoolean) then exit;
+  if (Data.Find('trashed') <> nil) and not (Data.Find('trashed') is TJSONBoolean) then exit;
+  Collections := Data.Find('collections');
+  if Collections <> nil then
+  begin
+    if not (Collections is TJSONArray) then exit;
+    for ItemPos := 0 to Collections.Count - 1 do
+      if not (Collections.Items[ItemPos] is TJSONString) then exit;
+  end;
+  Takes := Data.Find('takes');
+  if Takes = nil then Exit(Data.Find('last_take') = nil);
+  if not (Takes is TJSONArray) or not IsVersionNumberNode(Data.Find('last_take')) then exit;
+  TakenIds := TStringList.Create;
+  try
+    TakenIds.Sorted := true;
+    for ItemPos := 0 to Takes.Count - 1 do
+    begin
+      if not (Takes.Items[ItemPos] is TJSONObject) then exit;
+      Take := TJSONObject(Takes.Items[ItemPos]);
+      if (Take.Find('trashed') <> nil) and not (Take.Find('trashed') is TJSONBoolean) then exit;
+      if not IsVersionNumberNode(Take.Find('id')) or (Take.Get('id', 0) > Data.Get('last_take', 0)) or
+        (TakenIds.IndexOf(Take.Find('id').AsString) >= 0) or
+        not IsVersionNumberNode(Take.Find('version')) or not (Take.Find('title') is TJSONString) or
+        not (Take.Find('created') is TJSONString) or not (Take.Find('key') is TJSONString) or
+        not IsRenderKeyText(Take.Get('key', '')) or
+        not IsMasterInfo(Take) then exit;
+      TakenIds.Add(Take.Find('id').AsString);
+      VersionPos := Numbers.IndexOf(Take.Find('version').AsString);
+      if VersionPos < 0 then exit;
+      Entry := TJSONObject(Numbers.Objects[VersionPos]);
+      if Entry.Get('draft', false) or not (Entry.Find('kept') is TJSONBoolean) or not Entry.Get('kept', false) then exit;
+    end;
+  finally
+    TakenIds.Free;
+  end;
+  Result := true;
+end;
+
 // True when Data has session.json's fields with their types, current and every
 // parent naming a listed version (a hand-edited file may not).
-function IsSessionData(Data: TJSONData; const Id: string): boolean;
+function IsSessionData(Data: TJSONData; const Id: string; out LastVersion: integer): boolean;
 var
   Top, Entry: TJSONObject;
   Versions, Redo: TJSONArray;
@@ -825,9 +956,13 @@ begin
     ((Node.JSONType = jtNumber) and (Node.AsFloat = 0))) then exit;
   Node := Top.Find('redo');
   if (Node <> nil) and not (Node is TJSONArray) then exit;
+  Node := Top.Find('last_version');
+  if (Node <> nil) and not IsVersionNumberNode(Node) then exit;
+  LastVersion := VersionNumberOf(Node);
   Versions := Top.Arrays['versions'];
   Numbers := TStringList.Create;
   try
+    Numbers.Sorted := true;
     for ItemPos := 0 to Versions.Count - 1 do
     begin
       if not (Versions.Items[ItemPos] is TJSONObject) then exit;
@@ -837,13 +972,16 @@ begin
         not (Entry.Find('label') is TJSONString) or
         not (Entry.Find('created') is TJSONString) or
         not (Entry.Find('starred') is TJSONBoolean) then exit;
-      Numbers.Add(Entry.Find('number').AsString);
-    end;
-    for ItemPos := 0 to Versions.Count - 1 do
-    begin
-      Node := Versions.Objects[ItemPos].Find('parent');
+      if IsListed(Entry.Find('number')) then exit;
+      Node := Entry.Find('draft');
+      if (Node <> nil) and not (Node is TJSONBoolean) then exit;
+      if Entry.Get('draft', false) and not (Entry.Find('text') is TJSONString) then exit;
+      Node := Entry.Find('parent');
       if (Node = nil) or not ((Node.JSONType = jtNull) or IsListed(Node)) then exit;
+      Numbers.AddObject(Entry.Find('number').AsString, Entry);
+      LastVersion := Max(LastVersion, Entry.Get('number', 0));
     end;
+    if not IsLibraryData(Top, Numbers) then exit;
     Node := Top.Find('current');
     if (Node = nil) or not ((Node.JSONType = jtNull) or IsListed(Node)) then exit;
     Redo := TJSONArray(Top.Find('redo'));
@@ -856,15 +994,17 @@ begin
   Result := true;
 end;
 
-function TWebUISynthSessionStore.ReadSession(const Id: string): TJSONObject;
+function TWebUISynthSessionStore.ReadSession(const Id: string; IncludeTrash: boolean): TJSONObject;
 var
   Data: TJSONData;
   Sentence: string;
+  LastVersion: integer;
 begin
   Sentence := Format('There is no studio session "%s". Pick one from the list' +
     ' of sessions, or start one from a template.',
     [WebUIOneLineStart(Id, csSynthStudioQuotedBytes)]);
-  if not IsSynthSessionId(Id) or not FileExists(SessionDir(Id) + csSessionFile) then
+  if not IsSynthSessionId(Id) or not IsPlainDir(FSessionsDir) or not IsPlainDir(SessionDir(Id)) or
+    not IsRegularFile(SessionDir(Id) + csSessionFile) then
     raise Refused(404, 'session_unknown', Sentence);
   try
     Data := ReadJSONFile(SessionDir(Id) + csSessionFile);
@@ -873,7 +1013,7 @@ begin
       ' read. The session cannot be opened; start another.', [SessionDir(Id) +
       csSessionFile]));
   end;
-  if not IsSessionData(Data, Id) then
+  if not IsSessionData(Data, Id, LastVersion) then
   begin
     Data.Free;
     raise Refused(500, 'session_unreadable', Format('The file %s is not a' +
@@ -881,26 +1021,65 @@ begin
       ' another.', [SessionDir(Id) + csSessionFile]));
   end;
   Result := TJSONObject(Data);
+  if not IncludeTrash and Result.Get('trashed', false) then
+  begin
+    Result.Free;
+    raise Refused(404, 'session_unknown', 'This project is in Trash. Restore it in the Library to open it.');
+  end;
+  if LastVersion > 0 then Result.Integers['last_version'] := LastVersion;
   if not (Result.Find('redo') is TJSONArray) then
   begin
     Result.Delete('redo');
     Result.Add('redo', TJSONArray.Create());
   end;
+  while Result.Arrays['redo'].Count > csSynthStudioUndoLimit do Result.Arrays['redo'].Delete(0);
 end;
 
-procedure TWebUISynthSessionStore.SaveSession(Data: TJSONObject);
+// A check or export may have waited for its lock while another request moved the project to Trash.
+procedure TWebUISynthSessionStore.CheckActive(const Id: string);
+begin
+  FLock.Enter;
+  try
+    ReadSession(Id).Free;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function SessionWriteFailure(const FileName: string): ESynthStudioRefused;
+begin
+  Result := Refused(500, 'session_not_saved', Format('The file %s could not be' +
+    ' written. Check that the data folder is writable, then try again.', [FileName]));
+end;
+
+function TWebUISynthSessionStore.StageSession(Data: TJSONObject): string;
 var
   Revision: int64;
-  FileName: string;
 begin
   Revision := Data.Get('revision', int64(0));
   Data.Delete('revision');
   Data.Add('revision', TJSONInt64Number.Create(Revision + 1));
-  FileName := SessionDir(Data.Get('id', '')) + csSessionFile;
-  if not WriteFileReplacing(FileName, Data.FormatJSON()) then
-    raise Refused(500, 'session_not_saved', Format('The file %s could not be' +
-      ' written. Check that the data folder is writable, then try again.',
-      [FileName]));
+  Data.Strings['updated'] := NowText();
+  Result := SessionDir(Data.Get('id', '')) + csSessionFile;
+  if not PrepareTempFile(Result + '.tmp') then raise SessionWriteFailure(Result);
+  try
+    SaveTextFile(Result + '.tmp', Data.FormatJSON() + LineEnding);
+  except
+    DeleteFile(Result + '.tmp');
+    raise SessionWriteFailure(Result);
+  end;
+end;
+
+procedure CommitSession(const FileName: string);
+begin
+  if ReplaceFileWith(FileName + '.tmp', FileName) then exit;
+  DeleteFile(FileName + '.tmp');
+  raise SessionWriteFailure(FileName);
+end;
+
+procedure TWebUISynthSessionStore.SaveSession(Data: TJSONObject);
+begin
+  CommitSession(StageSession(Data));
 end;
 
 function TWebUISynthSessionStore.VersionEntry(Data: TJSONObject;
@@ -920,41 +1099,41 @@ end;
 
 function TWebUISynthSessionStore.VersionText(Data: TJSONObject;
   Number: integer): string;
+var
+  Entry: TJSONObject;
+  FileName: string;
 begin
-  VersionEntry(Data, Number);
+  Entry := VersionEntry(Data, Number);
+  if Entry.Get('draft', false) then Exit(Entry.Get('text', ''));
+  FileName := VersionFileName(Data.Get('id', ''), Number);
   try
-    Result := ReadFileBytes(VersionFileName(Data.Get('id', ''), Number));
+    if not IsPlainDir(ExtractFileDir(FileName)) or not IsRegularFile(FileName) then
+      raise EReadError.Create('Missing score file.');
+    Result := ReadRegularText(FileName, csSynthMaxScoreBytes);
   except
     raise Refused(500, 'version_unreadable', Format('The file %s could not be' +
-      ' read. Pick another version.', [VersionFileName(Data.Get('id', ''),
-      Number)]));
+      ' read. Pick another version.', [FileName]));
   end;
 end;
 
-function TWebUISynthSessionStore.AddVersion(Data: TJSONObject; const Text,
-  Origin, VersionLabel: string; Parent: integer; MakeCurrent: boolean): integer;
+procedure TWebUISynthSessionStore.KeepVersion(Data: TJSONObject; Number: integer; SaveNow: boolean);
 var
-  Versions: TJSONArray;
-  VersionPos: integer;
   FileName: string;
   Entry: TJSONObject;
   IsWritten: boolean;
 begin
-  Versions := Data.Arrays['versions'];
-  Result := 1;
-  for VersionPos := 0 to Versions.Count - 1 do
-    if Versions.Items[VersionPos] is TJSONObject then
-      Result := Max(Result, Versions.Objects[VersionPos].Get('number', 0) + 1);
-  FileName := VersionFileName(Data.Get('id', ''), Result);
-  // A listed version's file is never replaced; a file of this number is not
-  // listed (left by a write whose session.json was not saved), so it goes.
-  IsWritten := ForceDirectories(ExtractFileDir(FileName));
-  if IsWritten then
-    try
-      SaveTextFile(FileName + '.tmp', NormalText(Text));
-    except
-      IsWritten := false;
-    end;
+  Entry := VersionEntry(Data, Number);
+  if not Entry.Get('draft', false) then exit;
+  FileName := VersionFileName(Data.Get('id', ''), Number);
+  if not ForceDirectories(ExtractFileDir(FileName)) or not IsPlainDir(ExtractFileDir(FileName)) or
+    not PrepareTempFile(FileName + '.tmp') then
+    raise Refused(500, 'version_not_saved', 'Check the versions folder before saving the score.');
+  try
+    SaveTextFile(FileName + '.tmp', Entry.Get('text', ''));
+    IsWritten := true;
+  except
+    IsWritten := false;
+  end;
   if not IsWritten or not ReplaceFileWith(FileName + '.tmp', FileName) then
   begin
     DeleteFile(FileName + '.tmp');
@@ -962,10 +1141,108 @@ begin
       ' written. Check that the data folder is writable, then try again.',
       [FileName]));
   end;
+  Entry.Delete('text');
+  Entry.Delete('draft');
+  if SaveNow then SaveSession(Data);
+end;
+
+// Each removed version maps to its nearest surviving ancestor, or zero at the undo limit.
+procedure RemoveHistory(Data, Removed: TJSONObject; CutUndo: boolean);
+var
+  Versions, Redo: TJSONArray;
+  Entry: TJSONObject;
+  VersionPos, Parent: integer;
+  Key: string;
+begin
+  Versions := Data.Arrays['versions'];
+  Redo := Data.Arrays['redo'];
+  for VersionPos := 0 to Versions.Count - 1 do
+  begin
+    Entry := Versions.Objects[VersionPos];
+    Key := Entry.Find('number').AsString;
+    Parent := VersionNumberOf(Entry.Find('parent'));
+    if Removed.Find(IntToStr(Parent)) <> nil then
+    begin
+      Parent := Removed.Get(IntToStr(Parent), 0);
+      Entry.Elements['parent'] := VersionNumberJSON(Parent);
+    end;
+    if (Removed.Find(Key) <> nil) and not CutUndo then Removed.Integers[Key] := Parent;
+  end;
+  for VersionPos := Versions.Count - 1 downto 0 do
+    if Removed.Find(Versions.Objects[VersionPos].Find('number').AsString) <> nil then
+      Versions.Delete(VersionPos);
+  for VersionPos := Redo.Count - 1 downto 0 do
+    if Removed.Find(Redo.Items[VersionPos].AsString) <> nil then Redo.Delete(VersionPos);
+end;
+
+procedure TWebUISynthSessionStore.TrimDrafts(Data: TJSONObject);
+var
+  Versions: TJSONArray;
+  Entry, Removed, Inbox, Branch: TJSONObject;
+  VersionPos, Steps, Parent: integer;
+  Key: string;
+begin
+  Versions := Data.Arrays['versions'];
+  if Versions.Count <= csSynthStudioUndoLimit + 1 then exit;
+  Removed := TJSONObject.Create;
+  Branch := TJSONObject.Create;
+  Inbox := nil;
+  try
+    // An edit may start at an older draft while many newer drafts belong to another branch.
+    Steps := 0;
+    Parent := VersionNumberOf(Data.Find('current'));
+    for VersionPos := Versions.Count - 1 downto 0 do
+    begin
+      Entry := Versions.Objects[VersionPos];
+      if Entry.Get('number', 0) <> Parent then continue;
+      if Entry.Get('draft', false) then Branch.Add(Entry.Find('number').AsString, true);
+      Parent := VersionNumberOf(Entry.Find('parent'));
+      Inc(Steps);
+      if (Steps > csSynthStudioUndoLimit) or (Parent = 0) then break;
+    end;
+    for VersionPos := Versions.Count - 1 downto 0 do
+    begin
+      Entry := Versions.Objects[VersionPos];
+      if not Entry.Get('draft', false) then continue;
+      Key := Entry.Find('number').AsString;
+      if Branch.Find(Key) <> nil then continue;
+      if Branch.Count <= csSynthStudioUndoLimit then
+      begin
+        Branch.Add(Key, true);
+        continue;
+      end;
+      if Inbox = nil then
+      begin
+        Inbox := TJSONObject.Create;
+        HistoryReferences(Data.Get('id', ''), Inbox, true);
+      end;
+      if (Inbox.Find(Key) <> nil) or Entry.Get('starred', false) or
+        Entry.Get('renamed', false) or Entry.Get('kept', false) then
+        KeepVersion(Data, Entry.Get('number', 0))
+      else Removed.Add(Key, 0);
+    end;
+    if Removed.Count > 0 then RemoveHistory(Data, Removed, true);
+  finally
+    Inbox.Free;
+    Branch.Free;
+    Removed.Free;
+  end;
+end;
+
+function TWebUISynthSessionStore.AddVersion(Data: TJSONObject; const Text,
+  Origin, VersionLabel: string; Parent: integer; MakeCurrent: boolean): integer;
+var
+  Entry: TJSONObject;
+begin
+  if Parent <> 0 then VersionEntry(Data, Parent);
+  Result := Data.Get('last_version', 0);
+  if Result = MaxInt then raise Refused(409, 'versions_full', 'This session has used its last version number.');
+  Inc(Result);
+  Data.Integers['last_version'] := Result;
   Entry := TJSONObject.Create(['number', Result, 'parent', VersionNumberJSON(Parent),
     'origin', Origin, 'label', VersionLabel, 'created', NowText(),
-    'starred', false]);
-  Versions.Add(Entry);
+    'starred', false, 'draft', true, 'text', NormalText(Text)]);
+  Data.Arrays['versions'].Add(Entry);
   if MakeCurrent then
   begin
     Data.Delete('current');
@@ -973,6 +1250,8 @@ begin
     Data.Delete('redo');
     Data.Add('redo', TJSONArray.Create());
   end;
+  if (Origin = 'edit') or (Origin = 'check') then TrimDrafts(Data)
+  else KeepVersion(Data, Result);
   SaveSession(Data);
 end;
 
@@ -995,16 +1274,30 @@ begin
       VersionNumberOf(Data.Find('current'))) then Exit(true);
 end;
 
-function TWebUISynthSessionStore.SessionJSON(Data: TJSONObject): TJSONObject;
+function TWebUISynthSessionStore.UndoParent(Data: TJSONObject): integer;
 var
   Current: integer;
-  CanUndo: boolean;
 begin
   Current := VersionNumberOf(Data.Find('current'));
-  CanUndo := (Current <> 0) and (VersionNumberOf(VersionEntry(Data,
-    Current).Find('parent')) <> 0);
+  if (Current = 0) or (Data.Arrays['redo'].Count >= csSynthStudioUndoLimit) then Exit(0);
+  Result := VersionNumberOf(VersionEntry(Data, Current).Find('parent'));
+end;
+
+function TWebUISynthSessionStore.SessionJSON(Data: TJSONObject): TJSONObject;
+var
+  Versions, Takes: TJSONArray;
+  VersionPos, TakePos: integer;
+begin
   Result := TJSONObject(Data.Clone);
-  Result.Add('can_undo', CanUndo);
+  Result.Delete('last_version');
+  Result.Delete('last_take');
+  Takes := TJSONArray(Result.Find('takes'));
+  if Takes <> nil then
+    for TakePos := Takes.Count - 1 downto 0 do
+      if Takes.Objects[TakePos].Get('trashed', false) then Takes.Delete(TakePos);
+  Versions := Result.Arrays['versions'];
+  for VersionPos := 0 to Versions.Count - 1 do Versions.Objects[VersionPos].Delete('text');
+  Result.Add('can_undo', UndoParent(Data) <> 0);
   Result.Add('can_redo', CanRedo(Data));
 end;
 
@@ -1265,6 +1558,7 @@ begin
       Note.Add('answers', TJSONArray.Create());
       Book.Delete('next');
       Book.Add('next', NextNumber + 1);
+      KeepVersion(Data, Number, true);
       SaveNotes(Id, Book);
       SaveSession(Data);
       Result := StateJSON(Data);
@@ -1373,7 +1667,8 @@ begin
   FLock.Enter;
   try
     Id := NewSessionId();
-    if not ForceDirectories(SessionDir(Id) + csVersionsFolder) then
+    if not ForceDirectories(FSessionsDir) or not IsPlainDir(FSessionsDir) or
+      not ForceDirectories(SessionDir(Id) + csVersionsFolder) then
       raise Refused(500, 'session_not_saved', Format('The folder %s could not be' +
         ' created. Check that the data folder is writable, then try again.',
         [SessionDir(Id)]));
@@ -1570,9 +1865,7 @@ begin
     Data := ReadSession(Id);
     try
       Current := VersionNumberOf(Data.Find('current'));
-      Parent := 0;
-      if Current <> 0 then
-        Parent := VersionNumberOf(VersionEntry(Data, Current).Find('parent'));
+      Parent := UndoParent(Data);
       if Parent <> 0 then
       begin
         Data.Arrays['redo'].Add(Current);
@@ -1631,14 +1924,14 @@ begin
   Data.Add('current', Version);
 end;
 
-function TWebUISynthSessionStore.SetCurrent(const Id: string;
+function TWebUISynthSessionStore.SetCurrent(RequestObject: TJSONObject;
   Version: integer): TJSONObject;
 var
   Data: TJSONObject;
 begin
   FLock.Enter;
   try
-    Data := ReadSession(Id);
+    Data := ReadProject(RequestObject);
     try
       if Version <> VersionNumberOf(Data.Find('current')) then
       begin
@@ -1669,19 +1962,17 @@ begin
       Entry := VersionEntry(Data, Version);
       if HasLabel then
       begin
-        Collapsed := CollapsedSpaces(NewLabel);
-        if (Collapsed = '') or (CharCount(Collapsed) > csSynthStudioLabelMaxChars) then
-          raise Refused(400, 'label_invalid', Format('A version''s name is 1 to' +
-            ' %d characters. Write a shorter or a non-empty name.',
-            [csSynthStudioLabelMaxChars]));
+        Collapsed := StudioLabel(NewLabel, 'label');
         Entry.Delete('label');
         Entry.Add('label', Collapsed);
+        Entry.Booleans['renamed'] := true;
       end;
       if HasStar then
       begin
         Entry.Delete('starred');
         Entry.Add('starred', Starred);
       end;
+      if HasLabel or (HasStar and Starred) then KeepVersion(Data, Version);
       SaveSession(Data);
       Result := TJSONObject.Create(['session', SessionJSON(Data)]);
     finally
@@ -1810,6 +2101,7 @@ begin
     Proposal.Add('problems', TJSONArray.Create());
     Proposal.Add('created', NowText());
     if RequestId <> '' then Proposal.Add('request', RequestId) else Proposal.Add('request', TJSONNull.Create());
+    KeepVersion(Data, Base, true);
     if Problems <> nil then
     begin
       Proposal.Strings['status'] := 'invalid';
@@ -1852,9 +2144,8 @@ begin
   SaveSession(Data);
 end;
 
-// The text of an inbox file, read only when it is a regular file (not a link, a FIFO or a device)
-// of at most csSynthStudioMaxInboxBytes; else an exception saying why.
-function ReadInboxText(const FileName: string): string;
+// Read a regular file up to MaxBytes, rejecting links and devices on Unix at open time too.
+function ReadRegularText(const FileName: string; MaxBytes: integer): string;
 var
   Size: int64;
   Got: integer;
@@ -1873,14 +2164,13 @@ begin
     if (FpFStat(Handle, Info) <> 0) or not FpS_ISREG(Info.st_mode) then
       raise Exception.Create('it is not a regular file');
     Size := Info.st_size;
-    if Size > csSynthStudioMaxInboxBytes then
-      raise Exception.CreateFmt('it is larger than %d bytes', [csSynthStudioMaxInboxBytes]);
+    if Size > MaxBytes then
+      raise Exception.CreateFmt('it is larger than %d bytes', [MaxBytes]);
     SetLength(Result, Size);
     if Size > 0 then
     begin
       Got := FpRead(Handle, Result[1], Size);
-      if Got < 0 then raise Exception.Create('it cannot be read');
-      SetLength(Result, Got);
+      if Got <> Size then raise Exception.Create('it cannot be read');
     end;
   finally
     FpClose(Handle);
@@ -1889,13 +2179,13 @@ begin
   Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
   try
     Size := Stream.Size;
-    if Size > csSynthStudioMaxInboxBytes then
-      raise Exception.CreateFmt('it is larger than %d bytes', [csSynthStudioMaxInboxBytes]);
+    if Size > MaxBytes then
+      raise Exception.CreateFmt('it is larger than %d bytes', [MaxBytes]);
     SetLength(Result, Size);
     if Size > 0 then
     begin
       Got := Stream.Read(Result[1], Size);
-      SetLength(Result, Got);
+      if Got <> Size then raise Exception.Create('it cannot be read');
     end;
   finally
     Stream.Free;
@@ -1903,24 +2193,25 @@ begin
 {$ENDIF}
 end;
 
-// Whether FileName is a regular file itself (a link, a FIFO or a device is not).
-function IsRegularFile(const FileName: string): boolean;
-{$IFDEF UNIX}
+function InboxNames(const Folder: string): TStringList;
 var
-  Info: Stat;
+  Info: TSearchRec;
 begin
-  Result := (FpLStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
+  Result := TStringList.Create;
+  if FindFirst(Folder + '*.json', faAnyFile, Info) = 0 then
+  try
+    repeat
+      if SynthIsAgentInboxName(Info.Name) and IsRegularFile(Folder + Info.Name) then Result.Add(Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+  Result.Sort;
 end;
-{$ELSE}
-begin
-  Result := FileExists(FileName) and ((FileGetAttr(FileName) and faSymLink) = 0);
-end;
-{$ENDIF}
 
 function TWebUISynthSessionStore.IngestInbox(Data: TJSONObject; out Problem: string): TStringArray;
 var
   Id, Folder, FileName, RequestId, Agent, Summary, Text, Claimed: string;
-  Info: TSearchRec;
   Names: TStringList;
   NamePos, ItemPos, Base: integer;
   Book, Proposals, Bad: TJSONObject;
@@ -1934,18 +2225,9 @@ begin
   Id := Data.Get('id', '');
   Folder := SessionDir(Id) + csInboxFolder + DirectorySeparator;
   if not DirectoryExists(Folder) then exit;
-  Names := TStringList.Create;
+  Names := InboxNames(Folder);
   try
-    if FindFirst(Folder + '*.json', faAnyFile, Info) = 0 then
-    try
-      repeat
-        if SynthIsAgentInboxName(Info.Name) then Names.Add(Info.Name);
-      until FindNext(Info) <> 0;
-    finally
-      FindClose(Info);
-    end;
     if Names.Count = 0 then exit;
-    Names.Sort;
     // Notes or proposals that cannot be read: the files wait (the state says why).
     try
       Book := ReadNotes(Id);
@@ -1976,7 +2258,7 @@ begin
         Doc := nil;
         try
           try
-            Text := ReadInboxText(Claimed);
+            Text := ReadRegularText(Claimed, csSynthStudioMaxInboxBytes);
             if not IsJSONNestingWithin(Text, csWebUIMaxJSONDepth) then
               raise Exception.CreateFmt('it nests deeper than %d levels', [csWebUIMaxJSONDepth]);
             Doc := GetJSON(Text);
@@ -2032,6 +2314,7 @@ begin
               Result := Concat(Result, [Bad.Get('id', '')]);
               Proposals.Delete('next');
               Proposals.Add('next', StrToInt(Copy(Bad.Get('id', ''), 2, MaxInt)) + 1);
+              KeepVersion(Data, VersionNumberOf(Data.Find('current')), true);
               SaveDocFile(SessionDir(Id) + csProposalsFile, Proposals, 'proposals_not_saved');
               SaveSession(Data);
             end;
@@ -2100,6 +2383,8 @@ begin
           GetTickCount64 and $FFFF) + QWord(FIdCount and $FFFF) * 40503) and $FFFF, 4));
         Request := SynthAgentHandoffJSON(RequestId, NowText(), Id, Title, Number, Text, Shown, CheckDoc, Diff);
         Diff := nil;
+        if Parent <> 0 then KeepVersion(Data, Parent, true);
+        KeepVersion(Data, Number, true);
         SaveDocFile(SessionDir(Id) + csRequestFile, Request, 'request_not_saved');
         SaveSession(Data);
         Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request),
@@ -2267,9 +2552,24 @@ begin
   end;
 end;
 
-function TWebUISynthSessionStore.ListJSON(): TJSONArray;
+function TWebUISynthSessionStore.SessionIds(): TStringList;
 var
   Info: TSearchRec;
+begin
+  Result := TStringList.Create;
+  if IsPlainDir(FSessionsDir) and (FindFirst(FSessionsDir + '*', faDirectory, Info) = 0) then
+  try
+    repeat
+      if IsSynthSessionId(Info.Name) and IsPlainDir(SessionDir(Info.Name)) and
+        IsRegularFile(SessionDir(Info.Name) + csSessionFile) then Result.Add(Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+end;
+
+function TWebUISynthSessionStore.ListJSON(): TJSONArray;
+var
   Ids: TStringList;
   IdPos: integer;
   Data: TJSONData;
@@ -2277,18 +2577,10 @@ var
   Item: TJSONObject;
 begin
   Result := TJSONArray.Create();
-  Ids := TStringList.Create;
+  Ids := nil;
   FLock.Enter;
   try
-    if FindFirst(FSessionsDir + '*', faDirectory, Info) = 0 then
-    try
-      repeat
-        if ((Info.Attr and faDirectory) <> 0) and IsSynthSessionId(Info.Name) then
-          Ids.Add(Info.Name);
-      until FindNext(Info) <> 0;
-    finally
-      FindClose(Info);
-    end;
+    Ids := SessionIds();
     Ids.Sort;
     for IdPos := Ids.Count - 1 downto 0 do
     begin
@@ -2301,7 +2593,7 @@ begin
         FreeAndNil(Data);
       end;
       try
-        if not (Data is TJSONObject) then continue;
+        if not (Data is TJSONObject) or TJSONObject(Data).Get('trashed', false) then continue;
         Item := TJSONObject.Create(['id', Ids[IdPos]]);
         with TJSONObject(Data) do
         begin
@@ -2475,7 +2767,7 @@ end;
 function TWebUISynthSessionStore.AddBatch(const Id: string; Source: TJSONObject; Shuffle: integer;
   const Found: TSynthVariations; MadeSeconds: double): TJSONObject;
 var
-  Older: TJSONObject;
+  Older, Data: TJSONObject;
   Numbers: TStringList;
   Number, ItemPos: integer;
   Batch, Dir: string;
@@ -2484,8 +2776,12 @@ var
 begin
   FLock.Enter;
   try
-    // The session read first: an id that is not the store's never reaches a file name.
-    ReadSession(Id).Free;
+    Data := ReadSession(Id);
+    try
+      KeepVersion(Data, Source.Get('root', 0), true);
+    finally
+      Data.Free;
+    end;
     Numbers := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
     try
       Number := 1;
@@ -2815,6 +3111,7 @@ constructor TWebUISynthStudioRenderJob.Create(AStore: TWebUIOutputStore;
 begin
   inherited CreateForScore(AStore, ASettings, AScore, AScoreText, AStepDelayMs,
     csWebUISynthRenderKind, AShownTitle);
+  Settings.Add('temporary_preview', true);
   AddCompanion('listen', csListenExtension);
   FStems := TSynthScoreStems.Create(AStems, AScore, AKeys);
 end;
@@ -3081,8 +3378,17 @@ end;
 
 { TWebUISynthStudioFeature }
 
+function ValidPreviewLimit(const Text: string; out Bytes: int64): boolean;
+begin
+  Result := IsDecimalDigits(Text, 16) and TryStrToInt64(Text, Bytes) and
+    (Bytes >= 1) and (Bytes <= csSynthPreviewMaxBytes);
+end;
+
 constructor TWebUISynthStudioFeature.Create(ASessions: TWebUISynthSessionStore;
   AOutputs: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg);
+var
+  LimitFile: string;
+  LimitBytes: int64;
 begin
   inherited Create;
   FSessions := ASessions;
@@ -3090,6 +3396,8 @@ begin
   FFfmpeg := AFfmpeg;
   FExportLock := TCriticalSection.Create;
   FRenderLock := TCriticalSection.Create;
+  FPreviewReaders := TStringList.Create;
+  FPreviewUses := TStringList.Create;
   FKeyJobs := TWebUIHeldJobs.Create;
   FSessionJobs := TWebUIHeldJobs.Create;
   FRenderIds := TStringList.Create;
@@ -3100,6 +3408,15 @@ begin
   FSessionChecks := TStringList.Create;
   FVariationRuns := TStringList.Create;
   FVariationRuns.OwnsObjects := true;
+  FPreviewLimitBytes := csSynthPreviewDefaultBytes;
+  LimitFile := FSessions.FSessionsDir + csPreviewLimitFile;
+  if IsPlainDir(FSessions.FSessionsDir) and IsRegularFile(LimitFile) and (FileByteSize(LimitFile) <= 32) then
+    try
+      if ValidPreviewLimit(Trim(ReadFileBytes(LimitFile)), LimitBytes) then FPreviewLimitBytes := LimitBytes;
+    except
+      on E: EStreamError do WriteLn('Cannot read preview limit: ', E.Message);
+    end;
+  TrimPreviews('');
 end;
 
 destructor TWebUISynthStudioFeature.Destroy;
@@ -3125,6 +3442,8 @@ begin
   FMixing.Free;
   FCheckJobs.Free;
   FSessionChecks.Free;
+  FPreviewReaders.Free;
+  FPreviewUses.Free;
   FRenderLock.Free;
   FExportLock.Free;
   inherited Destroy;
@@ -3134,6 +3453,47 @@ procedure TWebUISynthStudioFeature.RegisterRoutes();
 begin
   Handler.AddRoute('GET', csWebUISynthStudioPrefix, @HandleGet);
   Handler.AddRoute('POST', csWebUISynthStudioPrefix, @HandlePost);
+  Handler.HandledOutputDir := FOutputs.KindDir(csWebUISynthRenderKind);
+  Handler.OutputFileHandler := @HandlePreviewFile;
+end;
+
+procedure TWebUISynthStudioFeature.PreviewFileUse(const FileName: string; IsOpen: boolean);
+var
+  Name, Id: string;
+  ReaderPos: integer;
+begin
+  Name := ExtractFileName(FileName);
+  Id := Copy(Name, 1, Pos('.', Name) - 1);
+  if not IsWebUITimeId(Id) then exit;
+  FRenderLock.Enter;
+  try
+    if IsOpen then
+    begin
+      FPreviewReaders.Add(Id);
+      FPreviewUses.Values[Id] := IntToStr(WebUIUnixMs());
+    end
+    else
+    begin
+      ReaderPos := FPreviewReaders.IndexOf(Id);
+      if ReaderPos >= 0 then FPreviewReaders.Delete(ReaderPos);
+      if FPreviewTrimPending and (FPreviewReaders.IndexOf(Id) < 0) then
+        TrimPreviews(FNewestPreviewId, FNewestMix);
+    end;
+  finally
+    FRenderLock.Leave;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.HandlePreviewFile(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const FileName: string);
+begin
+  FRenderLock.Enter;
+  try
+    if FileExists(FileName) and not IsRegularFile(FileName) then SendError(AResponse, 404, 'Preview file not found.')
+    else ServeResolvedFile(FileName, ARequest, AResponse, @PreviewFileUse);
+  finally
+    FRenderLock.Leave;
+  end;
 end;
 
 procedure TWebUISynthStudioFeature.KeyJobReleased(const Key: string; Job: TWebUIJob);
@@ -3206,8 +3566,10 @@ var
   ItemPos, Total: integer;
   Item: TJSONObject;
   Settings: TJSONData;
-  Id: string;
+  Id, Folder: string;
 begin
+  Folder := FOutputs.KindDir(csWebUISynthRenderKind);
+  if not IsPlainDir(FOutputs.OutputsDir) or not IsPlainDir(Folder) then Exit(nil);
   if not FIsRenderListRead then
   begin
     // Once per run: the renders an earlier run kept, oldest first so the newest wins.
@@ -3230,10 +3592,13 @@ begin
   Result := nil;
   Id := FRenderIds.Values[Key];
   if Id = '' then exit;
-  Result := FOutputs.ItemJSON(csWebUISynthRenderKind, Id);
-  if (Result <> nil) and (Result.Get('listen_url', '') <> '') and
-    IsRenderInfo(Result.Find('info')) then exit;
-  // Deleted (by the user or by the cap of the output store) or a damaged sidecar.
+  if IsWebUITimeId(Id) then Result := FOutputs.ItemJSON(csWebUISynthRenderKind, Id);
+  if (Result <> nil) and (Result.Get('kind', '') = csWebUISynthRenderKind) and
+    (Result.Get('file', '') = Id + '.wav') and (Result.Get('listen_url', '') <> '') and
+    (Result.Find('settings') is TJSONObject) and (Result.Objects['settings'].Get('render_key', '') = Key) and
+    IsRenderInfo(Result.Find('info')) and (Result.Objects['info'].Get('render_key', '') = Key) and
+    IsMasterFile(Folder + Id + '.' + csListenExtension, Result.Objects['info']) then exit;
+  // A retry after a failed save must render again if the preview or its sidecar is damaged.
   FreeAndNil(Result);
   FRenderIds.Delete(FRenderIds.IndexOfName(Key));
 end;
@@ -3263,20 +3628,16 @@ begin
   end;
 end;
 
-function TWebUISynthStudioFeature.SectionURL(Item: TJSONObject;
-  SectionPos: integer; FirstSample, SampleCount: Int64; const Source: string): string;
+procedure TWebUISynthStudioFeature.CutListeningSection(Item: TJSONObject;
+  FirstSample, SampleCount: Int64; const Source, Extension: string);
 var
-  Id, Extension, SourceName: string;
+  Id, SourceName: string;
   Info: TJSONObject;
   ChannelCount, FrameBytes: integer;
 begin
   Id := Item.Get('id', '');
   Info := Item.Objects['info'];
-  // <id>.s2.listen.wav, or <id>.m<tag>.s2.listen.wav of a listening mix.
-  Extension := StringReplace(Source, csListenExtension, Format('s%d.%s',
-    [SectionPos + 1, csListenExtension]), []);
-  Result := csWebUIFilesURL + csWebUISynthRenderKind + '/' + Id + '.' + Extension;
-  if FileExists(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Extension)) then
+  if IsMasterFile(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Extension), Info, SampleCount) then
     exit;
   // app._slice_wav: frames FirstSample .. + SampleCount of the listening WAV, bit-exact.
   ChannelCount := EnsureRange(Info.Get('channels', 2), 1, 2);
@@ -3297,6 +3658,7 @@ begin
   if not FOutputs.PublishItemFile(csWebUISynthRenderKind, Id, Extension) then
     raise Refused(500, 'section_not_saved', 'The section could not be cut from' +
       ' the render (it may have been deleted). Press play again.');
+  TrimPreviews(Id, Extension);
 end;
 
 
@@ -3313,13 +3675,13 @@ begin
   Pending := nil;
   IsBeingMixed := false;
   Id := Item.Get('id', '');
-  if FileExists(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Listening)) then exit;
+  Info := Item.Objects['info'];
+  if IsMasterFile(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Listening), Info) then exit;
   MixKey := Id + '.' + Listening;
   IsBeingMixed := FMixing.IndexOf(MixKey) >= 0;
   if IsBeingMixed then exit;
   Result := FKeyJobs.Active(MixKey, true);
   if Result <> nil then exit;
-  Info := Item.Objects['info'];
   Whole.Gain := Info.Get('mix_gain', 1.0);
   Whole.SampleCount := Info.Get('samples', int64(0));
   Pending := TWebUISynthStudioMixJob.Create(FOutputs, FStems, Id, Listening, Score,
@@ -3342,6 +3704,7 @@ begin
     FRenderLock.Enter;
     try
       FMixing.Delete(FMixing.IndexOf(MixKey));
+      if FPreviewTrimPending then TrimPreviews(FNewestPreviewId, FNewestMix);
     finally
       FRenderLock.Leave;
     end;
@@ -3354,125 +3717,159 @@ begin
   try
     FMixing.Delete(FMixing.IndexOf(MixKey));
     // A stem is no longer kept: the mix renders it on the compute lane.
-    if not IsMixed then FKeyJobs.Add(MixKey, Handler.JobSystem.SubmitHeld(Pending));
+    if IsMixed then TrimPreviews(Pending.OutputId, Pending.Extension)
+    else
+    begin
+      Pending.OnEnded := @VariationTaskEnded;
+      FKeyJobs.Add(MixKey, Handler.JobSystem.SubmitHeld(Pending));
+    end;
   finally
     FRenderLock.Leave;
   end;
   if IsMixed then Pending.Release();
 end;
 
+type
+  TSynthListeningMix = record
+    Muted: TStringArray;
+    SectionPos: integer;
+    Source, Extension: string;
+  end;
+
+function MixTag(const Text: string): string;
+begin
+  Result := Copy(LowerCase(SHA1Print(SHA1String(Text))), 1, 10);
+end;
+
+// Render tolerates tracks left over from an edit. Export requires every requested track.
+function ListeningMixOf(RequestObject: TJSONObject; const Score: TSynthScore;
+  const Played: string; ForExport: boolean): TSynthListeningMix;
+const
+  csMuteList = 'Send "mute" as a list of track names, such as ["kick"].';
+var
+  Tracks, Muted: TStringList;
+  Node: TJSONData;
+  NamePos, TrackPos, SectionPos: integer;
+  SectionName, Names: string;
+  IsSectionGiven: boolean;
+begin
+  Result.Muted := nil;
+  Result.Source := csListenExtension;
+  Node := FindRequestValue(RequestObject, 'mute');
+  if Node <> nil then
+  begin
+    if not (Node is TJSONArray) then raise Refused(400, 'mute_invalid', csMuteList);
+    Tracks := TStringList.Create;
+    Muted := TStringList.Create;
+    try
+      Tracks.UseLocale := false;
+      Tracks.CaseSensitive := ForExport;
+      Tracks.Sorted := true;
+      for TrackPos := 0 to High(Score.Tracks) do Tracks.Add(Score.Tracks[TrackPos].Name);
+      Muted.UseLocale := false;
+      Muted.CaseSensitive := true;
+      Muted.Sorted := true;
+      Muted.Duplicates := dupIgnore;
+      for NamePos := 0 to Node.Count - 1 do
+      begin
+        if Node.Items[NamePos].JSONType <> jtString then raise Refused(400, 'mute_invalid', csMuteList);
+        TrackPos := Tracks.IndexOf(Node.Items[NamePos].AsString);
+        if TrackPos >= 0 then Muted.Add(Tracks[TrackPos])
+        else if ForExport then
+          raise Refused(400, 'mute_invalid', 'Choose tracks from the current version for the listening mix.');
+      end;
+      Result.Muted := Muted.ToStringArray;
+    finally
+      Muted.Free;
+      Tracks.Free;
+    end;
+    if Length(Result.Muted) > 0 then
+      Result.Source := 'm' + MixTag(string.Join(',', Result.Muted)) + '.' + csListenExtension;
+  end;
+  Result.SectionPos := -1;
+  Result.Extension := Result.Source;
+  SectionName := TextOf(RequestObject, 'section', IsSectionGiven);
+  if IsSectionGiven then
+  begin
+    Names := '';
+    for SectionPos := 0 to High(Score.Sections) do
+    begin
+      if Score.Sections[SectionPos].Name = SectionName then Result.SectionPos := SectionPos;
+      if Names <> '' then Names := Names + ', ';
+      Names := Names + Score.Sections[SectionPos].Name;
+    end;
+    if Result.SectionPos < 0 then
+      raise Refused(400, 'section_unknown', Format('%s has no section' +
+        ' "%s" (sections: %s). Pick one of them.', [Played, WebUIOneLineStart(
+        SectionName, csSynthStudioQuotedBytes), WebUIOneLineStart(Names, 400)]));
+    Result.Extension := StringReplace(Result.Source, csListenExtension, Format('s%d.%s',
+      [Result.SectionPos + 1, csListenExtension]), []);
+  end;
+  if ForExport and (Result.Extension = csListenExtension) then
+    raise Refused(400, 'mix_invalid', 'Mute or solo tracks or loop a section to download a listening mix.');
+end;
+
+// The final section runs to the end of the render, including any tails.
+function ListeningSectionJSON(const Score: TSynthScore; SectionPos: integer; Info: TJSONObject;
+  out FirstSample, SampleCount: Int64): TJSONObject;
+begin
+  FirstSample := Int64(Score.Sections[SectionPos].FirstBar) * Score.Bar;
+  if SectionPos = High(Score.Sections) then
+    SampleCount := Info.Get('samples', int64(0)) + Info.Get('first_sample', int64(0)) - FirstSample
+  else SampleCount := Int64(Score.Sections[SectionPos].Bars) * Score.Bar;
+  Result := TJSONObject.Create(['name', Score.Sections[SectionPos].Name]);
+  Result.Add('start', SynthNumberJSON(FirstSample / csSynthRate));
+  Result.Add('seconds', SynthNumberJSON(SampleCount / csSynthRate));
+end;
+
 function TWebUISynthStudioFeature.Render(RequestObject: TJSONObject): TJSONObject;
 var
-  SessionId, Text, Key, SectionName, Names, Listening, Joined, VariationId, Played: string;
-  Version, Number, SectionPos, FoundPos, TrackPos, NamePos: integer;
+  SessionId, Text, Key, VariationId, Played: string;
+  Version, Number: integer;
   Score: TSynthScore;
-  Problems, MutedJSON: TJSONArray;
+  Problems: TJSONArray;
   Node, VariationJSON: TJSONData;
-  IsSectionGiven, IsVariation: boolean;
-  Item, Info, Settings, Section, Timing: TJSONObject;
+  IsVariation: boolean;
+  Item, Info, Settings, Timing: TJSONObject;
   Job: TWebUIJob;
   FirstSample, SampleCount: Int64;
-  Asked: TStringList;
-  Muted: TStringArray;
+  Mix: TSynthListeningMix;
   MixSeconds: double;
   Pending: TWebUISynthStudioMixJob;
   IsBeingMixed: boolean;
 begin
   SessionId := RequiredTextOf(RequestObject, 'session');
   Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
-  SectionName := TextOf(RequestObject, 'section', IsSectionGiven);
-  Asked := TStringList.Create;
-  try
-    Node := FindRequestValue(RequestObject, 'mute');
-    if Node <> nil then
-    begin
-      if not (Node is TJSONArray) then Node := nil
-      else
-        for NamePos := 0 to Node.Count - 1 do
-          if Node.Items[NamePos].JSONType = jtString then
-            Asked.Add(Node.Items[NamePos].AsString)
-          else Node := nil;
-      if Node = nil then
-        raise Refused(400, 'mute_invalid', 'Send "mute" as a list of track names,' +
-          ' such as ["kick"].');
-    end;
-    Node := FindRequestValue(RequestObject, 'narration');
-    if (Node <> nil) and not ((Node.JSONType = jtBoolean) and not Node.AsBoolean) then
-      raise Refused(400, 'narration_not_available', 'Playing under narration is' +
-        ' not available. Send "narration": false or leave it out.');
-    // app.render's variation: "<batch>/<letter>", a batch's candidate in place of a version.
-    VariationId := TextOf(RequestObject, 'variation', IsVariation);
-    if IsVariation then
-    begin
-      if Pos('/', VariationId) = 0 then
-        raise Refused(400, 'variation_invalid', 'variation: expected <batch>/<letter> like b0001/a, got ' +
-          SynthTextRepr(WebUIOneLineStart(VariationId, csSynthStudioQuotedBytes)));
-      Text := FSessions.CandidateText(SessionId, Copy(VariationId, 1, Pos('/', VariationId) - 1),
-        Copy(VariationId, Pos('/', VariationId) + 1, MaxInt));
-      Number := 0;
-      Played := 'Variation ' + VariationId;
-    end
-    else
-    begin
-      Text := FSessions.RenderSource(SessionId, Version, Number);
-      Played := Format('Version %d', [Number]);
-    end;
-    if not SynthStudioCheckScore(Text, Score, Problems) then
-      raise Refused(400, 'score_problems', Played + ' has problems; fix them before' +
-        ' playing it.', Problems);
-    // app.render: names that are not tracks are ignored; each once, sorted.
-    Muted := nil;
-    for TrackPos := 0 to High(Score.Tracks) do
-      if Asked.IndexOf(Score.Tracks[TrackPos].Name) >= 0 then
-        Muted := Concat(Muted, [Score.Tracks[TrackPos].Name]);
-  finally
-    Asked.Free;
-  end;
-  Asked := TStringList.Create;
-  try
-    Asked.UseLocale := false;
-    Asked.CaseSensitive := true;
-    Asked.AddStrings(Muted);
-    Asked.Sort;
-    for NamePos := 0 to Asked.Count - 1 do Muted[NamePos] := Asked[NamePos];
-  finally
-    Asked.Free;
-  end;
-  Listening := csListenExtension;
-  if Length(Muted) > 0 then
+  Node := FindRequestValue(RequestObject, 'narration');
+  if (Node <> nil) and not ((Node.JSONType = jtBoolean) and not Node.AsBoolean) then
+    raise Refused(400, 'narration_not_available', 'Playing under narration is' +
+      ' not available. Send "narration": false or leave it out.');
+  // app.render's variation: "<batch>/<letter>", a batch's candidate in place of a version.
+  VariationId := TextOf(RequestObject, 'variation', IsVariation);
+  if IsVariation then
   begin
-    // app.mute_tag: <id>.m<10 hex digits of the names>.listen.wav.
-    Joined := '';
-    for NamePos := 0 to High(Muted) do
-    begin
-      if NamePos > 0 then Joined := Joined + ',';
-      Joined := Joined + Muted[NamePos];
-    end;
-    Listening := 'm' + Copy(LowerCase(SHA1Print(SHA1String(Joined))), 1, 10) + '.' +
-      csListenExtension;
+    if Pos('/', VariationId) = 0 then
+      raise Refused(400, 'variation_invalid', 'variation: expected <batch>/<letter> like b0001/a, got ' +
+        SynthTextRepr(WebUIOneLineStart(VariationId, csSynthStudioQuotedBytes)));
+    Text := FSessions.CandidateText(SessionId, Copy(VariationId, 1, Pos('/', VariationId) - 1),
+      Copy(VariationId, Pos('/', VariationId) + 1, MaxInt));
+    Number := 0;
+    Played := 'Variation ' + VariationId;
+  end
+  else
+  begin
+    Text := FSessions.RenderSource(SessionId, Version, Number);
+    Played := Format('Version %d', [Number]);
   end;
+  if not SynthStudioCheckScore(Text, Score, Problems) then
+    raise Refused(400, 'score_problems', Played + ' has problems; fix them before' +
+      ' playing it.', Problems);
+  Mix := ListeningMixOf(RequestObject, Score, Played, false);
   Key := SynthStudioRenderKey(Text);
-  FoundPos := -1;
-  if IsSectionGiven then
-  begin
-    Names := '';
-    for SectionPos := 0 to High(Score.Sections) do
-    begin
-      if Score.Sections[SectionPos].Name = SectionName then FoundPos := SectionPos;
-      if Names <> '' then Names := Names + ', ';
-      Names := Names + Score.Sections[SectionPos].Name;
-    end;
-    if FoundPos < 0 then
-      raise Refused(400, 'section_unknown', Format('%s has no section' +
-        ' "%s" (sections: %s). Pick one of them.', [Played, WebUIOneLineStart(
-        SectionName, csSynthStudioQuotedBytes), WebUIOneLineStart(Names, 400)]));
-  end;
-  MutedJSON := TJSONArray.Create();
-  for NamePos := 0 to High(Muted) do MutedJSON.Add(Muted[NamePos]);
   if IsVariation then VariationJSON := TJSONString.Create(VariationId)
   else VariationJSON := TJSONNull.Create();
   Result := TJSONObject.Create(['version', VersionNumberJSON(Number), 'variation', VariationJSON,
-    'key', Key, 'muted', MutedJSON, 'narration', false]);
+    'key', Key, 'muted', SynthStringsJSON(Mix.Muted), 'narration', false]);
   MixSeconds := -1;
   try
    repeat
@@ -3480,14 +3877,15 @@ begin
     IsBeingMixed := false;
     FRenderLock.Enter;
     try
+      FSessions.CheckActive(SessionId);
       FKeyJobs.ReleaseFinished(@KeyJobReleased);
       FSessionJobs.ReleaseFinished(nil);
       Item := FindRender(Key);
       Job := nil;
-      if (Item <> nil) and (Length(Muted) > 0) then
+      if (Item <> nil) and (Length(Mix.Muted) > 0) then
       begin
         try
-          Job := MutedMixJob(Item, Score, Text, Muted, Listening, Pending, IsBeingMixed);
+          Job := MutedMixJob(Item, Score, Text, Mix.Muted, Mix.Source, Pending, IsBeingMixed);
         except
           Item.Free;
           raise;
@@ -3498,11 +3896,12 @@ begin
       begin
         // Result owns it from here, so an exception below leaks nothing.
         Result.Add('output', Item);
+        FPreviewUses.Values[Item.Get('id', '')] := IntToStr(WebUIUnixMs());
         LeaveOlderRender(SessionId, nil);
         Info := Item.Objects['info'];
         Result.Add('cached', true);
         Result.Add('url', csWebUIFilesURL + csWebUISynthRenderKind + '/' +
-          Item.Get('id', '') + '.' + Listening);
+          Item.Get('id', '') + '.' + Mix.Extension);
         Result.Add('seconds', Info.Find('seconds').Clone);
         Result.Add('samples', Info.Find('samples').Clone);
         Result.Add('loop', Info.Get('loop', true));
@@ -3523,20 +3922,10 @@ begin
             MixSeconds, -3)), 'total', SynthNumberJSON(RoundTo(MixSeconds, -3))]);
           Result.Add('timing', Timing);
         end;
-        if FoundPos >= 0 then
+        if Mix.SectionPos >= 0 then
         begin
-          FirstSample := Int64(Score.Sections[FoundPos].FirstBar) * Score.Bar;
-          if FoundPos = High(Score.Sections) then
-            SampleCount := Info.Get('samples', int64(0)) + Info.Get('first_sample',
-              int64(0)) - FirstSample
-          else SampleCount := Int64(Score.Sections[FoundPos].Bars) * Score.Bar;
-          Result.Delete('url');
-          Result.Add('url', SectionURL(Item, FoundPos, FirstSample, SampleCount,
-            Listening));
-          Section := TJSONObject.Create(['name', SectionName]);
-          Section.Add('start', SynthNumberJSON(FirstSample / csSynthRate));
-          Section.Add('seconds', SynthNumberJSON(SampleCount / csSynthRate));
-          Result.Add('section', Section);
+          Result.Add('section', ListeningSectionJSON(Score, Mix.SectionPos, Info, FirstSample, SampleCount));
+          CutListeningSection(Item, FirstSample, SampleCount, Mix.Source, Mix.Extension);
         end
         else Result.Add('section', TJSONNull.Create());
         Result.Add('job', TJSONNull.Create());
@@ -3545,8 +3934,8 @@ begin
       // A listening mix to make (or made by another request) outside the lock: then asked again.
       if (Pending <> nil) or IsBeingMixed then continue;
       Result.Add('cached', false);
-      if FoundPos >= 0 then
-        Result.Add('section', TJSONObject.Create(['name', SectionName]))
+      if Mix.SectionPos >= 0 then
+        Result.Add('section', TJSONObject.Create(['name', Score.Sections[Mix.SectionPos].Name]))
       else Result.Add('section', TJSONNull.Create());
       if Job = nil then
       begin
@@ -3645,6 +4034,7 @@ begin
   Key := SynthStudioRenderKey(Text);
   FRenderLock.Enter;
   try
+    FSessions.CheckActive(SessionId);
     Result := KeptCheck(SessionId, Key);
     if Result <> nil then
     begin
@@ -3800,6 +4190,619 @@ begin
   Result := StrToInt64(Text);
 end;
 
+{ Library. Each session is a project. Each take keeps a score version and one whole listening WAV. }
+
+function TWebUISynthSessionStore.ReadProject(RequestObject: TJSONObject; IncludeTrash: boolean): TJSONObject;
+var
+  Revision: TJSONData;
+begin
+  Revision := RequestObject.Find('revision');
+  if (Revision <> nil) and not IsVersionNumberNode(Revision) and
+    not ((Revision is TJSONNumber) and (Revision.AsFloat = 0)) then
+    raise Refused(400, 'revision_invalid', 'Send the project revision as a whole number from zero.');
+  Result := ReadSession(RequiredTextOf(RequestObject, 'session'), IncludeTrash);
+  if (Revision <> nil) and (Result.Get('revision', 0) <> Revision.AsInteger) then
+  begin
+    Result.Free;
+    raise Refused(409, 'project_changed', 'The project changed. Refresh the Library and try again.');
+  end;
+end;
+
+function TakeEntry(Data: TJSONObject; TakeId: integer; IncludeTrash: boolean = false): TJSONObject;
+var
+  Takes: TJSONArray;
+  TakePos: integer;
+begin
+  Takes := TJSONArray(Data.Find('takes'));
+  if Takes <> nil then
+    for TakePos := 0 to Takes.Count - 1 do
+      if (Takes.Objects[TakePos].Get('id', 0) = TakeId) and
+        (IncludeTrash or not Takes.Objects[TakePos].Get('trashed', false)) then Exit(Takes.Objects[TakePos]);
+  raise Refused(404, 'take_unknown', 'Choose a saved take in this project.');
+end;
+
+function TWebUISynthSessionStore.MasterFileName(const Id, Key: string): string;
+begin
+  if not IsSynthSessionId(Id) or not IsRenderKeyText(Key) then
+    raise Refused(404, 'master_unknown', 'This take has no playable master.');
+  Result := SessionDir(Id) + csMastersFolder + DirectorySeparator + Key + '.wav';
+end;
+
+// Test the exact header and length SynthWriteWav produces without loading the audio into memory.
+function IsMasterFile(const FileName: string; Info: TJSONObject; Samples: Int64): boolean;
+var
+  Expected: TMemoryStream;
+  Source: TFileStream;
+  Header: array[0..csWavHeaderBytes - 1] of byte;
+  Channels: integer;
+begin
+  Result := false;
+  if not IsPlainDir(ExtractFileDir(FileName)) or not IsRegularFile(FileName) or not IsMasterInfo(Info) then exit;
+  if Samples = -1 then Samples := Info.Get('samples', 0);
+  if (Samples <= 0) or (Samples > Info.Get('samples', 0)) then exit;
+  Channels := Info.Get('channels', 0);
+  Expected := TMemoryStream.Create;
+  try
+    WriteWav16Header(Expected, Channels, csSynthRate, Samples);
+    try
+      Source := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+      try
+        Result := (Source.Size = SizeOf(Header) + int64(Samples) * Channels * 2) and
+          (Source.Read(Header, SizeOf(Header)) = SizeOf(Header)) and
+          CompareMem(@Header[0], Expected.Memory, SizeOf(Header));
+      finally
+        Source.Free;
+      end;
+    except
+      on EStreamError do Result := false;
+    end;
+  finally
+    Expected.Free;
+  end;
+end;
+
+procedure TWebUISynthSessionStore.ProjectFileUse(const FileName: string; IsOpen: boolean);
+var
+  ReaderPos: integer;
+begin
+  FLock.Enter;
+  try
+    if IsOpen then FReaders.Add(FileName)
+    else
+    begin
+      ReaderPos := FReaders.IndexOf(FileName);
+      if ReaderPos >= 0 then FReaders.Delete(ReaderPos);
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUISynthSessionStore.SendMaster(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse);
+var
+  Id, FileName: string;
+  Data, Take: TJSONObject;
+begin
+  Id := ARequest.QueryFields.Values['session'];
+  FLock.Enter;
+  try
+    Data := ReadSession(Id, true);
+    try
+      Take := TakeEntry(Data, QueryNumber(ARequest, 'take', 0, 1), true);
+      FileName := MasterFileName(Id, Take.Get('key', ''));
+      if not IsMasterFile(FileName, Take) then
+        raise Refused(404, 'master_unknown', 'This take has no playable master.');
+      ServeResolvedFile(FileName, ARequest, AResponse, @ProjectFileUse);
+    finally
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function CurrentTake(Data: TJSONObject): TJSONObject;
+var
+  Takes: TJSONArray;
+  TakePos, Current: integer;
+begin
+  Result := nil;
+  Takes := TJSONArray(Data.Find('takes'));
+  if Takes = nil then exit;
+  Current := VersionNumberOf(Data.Find('current'));
+  for TakePos := Takes.Count - 1 downto 0 do
+    if (Takes.Objects[TakePos].Get('version', 0) = Current) and
+      not Takes.Objects[TakePos].Get('trashed', false) then Exit(Takes.Objects[TakePos]);
+end;
+
+function ProjectUpdated(Data: TJSONObject): string;
+var
+  Versions: TJSONArray;
+begin
+  Result := Data.Get('updated', '');
+  if Result <> '' then exit;
+  Versions := Data.Arrays['versions'];
+  if Versions.Count > 0 then Result := Versions.Objects[Versions.Count - 1].Get('created', '')
+  else Result := Data.Get('created', '');
+end;
+
+function TWebUISynthSessionStore.ProjectJSON(Data: TJSONObject; TrashView: boolean): TJSONObject;
+var
+  Id: string;
+  Current, TakePos: integer;
+  Takes, Shown: TJSONArray;
+  Take, Item: TJSONObject;
+  Problems: TJSONArray;
+  ReadScore: TSynthScore;
+  Seconds: double;
+begin
+  Id := Data.Get('id', '');
+  Current := VersionNumberOf(Data.Find('current'));
+  Take := CurrentTake(Data);
+  Shown := TJSONArray.Create;
+  Result := TJSONObject.Create(['id', Id, 'title', Data.Get('title', ''), 'created', Data.Get('created', ''),
+    'updated', ProjectUpdated(Data), 'revision', Data.Get('revision', 0), 'current', VersionNumberJSON(Current),
+    'versions', Data.Arrays['versions'].Count, 'draft', Take = nil, 'favorite', Data.Get('favorite', false),
+    'trashed', Data.Get('trashed', false), 'takes', Shown]);
+  try
+    if Data.Find('preset') <> nil then Result.Add('preset', Data.Find('preset').Clone)
+    else Result.Add('preset', TJSONNull.Create);
+    if Data.Find('collections') <> nil then Result.Add('collections', Data.Find('collections').Clone)
+    else Result.Add('collections', TJSONArray.Create);
+    Seconds := 0;
+    if Take <> nil then Seconds := Take.Get('samples', 0) / csSynthRate
+    else if Current <> 0 then
+      try
+        if SynthStudioCheckScore(VersionText(Data, Current), ReadScore, Problems) then
+          Seconds := SynthScoreSamples(ReadScore) / csSynthRate;
+        Problems.Free;
+      except
+        on ESynthStudioRefused do Seconds := 0;
+      end;
+    if Seconds > 0 then Result.Add('seconds', SynthRoundedJSON(Seconds, 3))
+    else Result.Add('seconds', TJSONNull.Create);
+    Takes := TJSONArray(Data.Find('takes'));
+    if Takes <> nil then
+      for TakePos := Takes.Count - 1 downto 0 do
+      begin
+        Take := Takes.Objects[TakePos];
+        if not Data.Get('trashed', false) and (Take.Get('trashed', false) <> TrashView) then continue;
+        Item := TJSONObject.Create(['id', Take.Get('id', 0), 'title', Take.Get('title', ''),
+          'trashed', Take.Get('trashed', false),
+          'version', Take.Get('version', 0), 'key', Take.Get('key', ''), 'created', Take.Get('created', ''),
+          'channels', Take.Get('channels', 0), 'samples', Take.Get('samples', 0)]);
+        Shown.Add(Item);
+        Item.Add('seconds', SynthRoundedJSON(Take.Get('samples', 0) / csSynthRate, 3));
+        Item.Add('available', IsMasterFile(MasterFileName(Id, Take.Get('key', '')), Take));
+        Item.Add('url', csWebUISynthStudioPrefix + 'library/master?session=' + Id + '&take=' +
+          Take.Find('id').AsString);
+      end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function TWebUISynthSessionStore.LibraryJSON(ARequest: TFPHTTPConnectionRequest): TJSONObject;
+var
+  Query, View, Sort, Collection, Favorite, SessionId, SortKey, Id: string;
+  Offset, Limit, IdPos, PagePos: integer;
+  Ids, Matches, Collections: TStringList;
+  Projects: TJSONArray;
+  Data: TJSONObject;
+
+  function MatchesFilter(Project: TJSONObject): boolean;
+  var
+    Takes, Names: TJSONArray;
+    ItemPos: integer;
+    HasCollection, HasText, HasTake, Trashed: boolean;
+  begin
+    Result := false;
+    Trashed := Project.Get('trashed', false);
+    if Trashed and (View <> 'trash') then exit;
+    HasCollection := Collection = '';
+    HasText := (Query = '') or (Pos(Query, UTF8LowerCase(Project.Get('title', ''))) > 0) or
+      (Pos(Query, UTF8LowerCase(Project.Get('preset', ''))) > 0);
+    Takes := TJSONArray(Project.Find('takes'));
+    HasTake := false;
+    if Takes <> nil then
+      for ItemPos := 0 to Takes.Count - 1 do
+      begin
+        if not Trashed and (Takes.Objects[ItemPos].Get('trashed', false) <> (View = 'trash')) then continue;
+        HasTake := true;
+        HasText := HasText or (Pos(Query, UTF8LowerCase(Takes.Objects[ItemPos].Get('title', ''))) > 0);
+      end;
+    if (View = 'trash') and not Trashed and not HasTake then exit;
+    Names := TJSONArray(Project.Find('collections'));
+    if Names <> nil then
+      for ItemPos := 0 to Names.Count - 1 do
+      begin
+        Collections.Add(Names.Strings[ItemPos]);
+        HasCollection := HasCollection or (Collection = Names.Strings[ItemPos]);
+        HasText := HasText or (Pos(Query, UTF8LowerCase(Names.Strings[ItemPos])) > 0);
+      end;
+    if not HasCollection or ((Favorite = 'true') and not Project.Get('favorite', false)) then exit;
+    if (View = 'saved') and not HasTake then exit;
+    if (View = 'drafts') and (CurrentTake(Project) <> nil) then exit;
+    Result := HasText;
+  end;
+
+begin
+  Offset := QueryNumber(ARequest, 'offset', 0, 0);
+  Limit := QueryNumber(ARequest, 'limit', 20, 1);
+  if Limit > csSynthLibraryMaxPage then
+    raise Refused(400, 'limit_invalid', Format('Choose at most %d projects per page.', [csSynthLibraryMaxPage]));
+  Query := UTF8LowerCase(Trim(ARequest.QueryFields.Values['q']));
+  SessionId := ARequest.QueryFields.Values['session'];
+  Collection := ARequest.QueryFields.Values['collection'];
+  Favorite := ARequest.QueryFields.Values['favorite'];
+  Sort := ARequest.QueryFields.Values['sort'];
+  View := ARequest.QueryFields.Values['view'];
+  if not IsStringInList(Sort, ['', 'newest', 'title']) then
+    raise Refused(400, 'sort_invalid', 'Sort by newest or title.');
+  if not IsStringInList(View, ['', 'all', 'saved', 'drafts', 'trash']) then
+    raise Refused(400, 'view_invalid', 'Choose all, saved, drafts or trash.');
+  if not IsStringInList(Favorite, ['', 'true', 'false']) then
+    raise Refused(400, 'favorite_invalid', 'Use true or false for favorite.');
+  Ids := nil;
+  Matches := TStringList.Create;
+  Collections := TStringList.Create;
+  Projects := TJSONArray.Create;
+  FLock.Enter;
+  try
+    Matches.UseLocale := false;
+    Matches.CaseSensitive := true;
+    Matches.OwnsObjects := true;
+    Collections.CaseSensitive := true;
+    Collections.Duplicates := dupIgnore;
+    Collections.Sorted := true;
+    Ids := SessionIds();
+    for IdPos := 0 to Ids.Count - 1 do
+    begin
+      Id := Ids[IdPos];
+      if (SessionId <> '') and (SessionId <> Id) then continue;
+      try
+        Data := ReadSession(Id, true);
+      except
+        on ESynthStudioRefused do continue;
+      end;
+      try
+        if not MatchesFilter(Data) then continue;
+        if Sort = 'title' then SortKey := UTF8LowerCase(Data.Get('title', ''))
+        else SortKey := ProjectUpdated(Data);
+        Matches.AddObject(SortKey + #1 + Id, TJSONString.Create(Id));
+      finally
+        Data.Free;
+      end;
+    end;
+    // Keep only sort keys and ids for the full list. Read scores and check masters on this page only.
+    Matches.Sort;
+    for PagePos := Offset to Min(Offset + Limit, Matches.Count) - 1 do
+    begin
+      if Sort = 'title' then IdPos := PagePos else IdPos := Matches.Count - 1 - PagePos;
+      Data := ReadSession(TJSONString(Matches.Objects[IdPos]).AsString, true);
+      try
+        Projects.Add(ProjectJSON(Data, View = 'trash'));
+      finally
+        Data.Free;
+      end;
+    end;
+    Result := TJSONObject.Create(['total', Matches.Count, 'offset', Offset, 'limit', Limit,
+      'collections', SynthStringsJSON(Collections.ToStringArray), 'projects', Projects]);
+    Projects := nil;
+  finally
+    FLock.Leave;
+    Projects.Free;
+    Collections.Free;
+    Matches.Free;
+    Ids.Free;
+  end;
+end;
+
+function TrashTakeId(RequestObject: TJSONObject): integer;
+begin
+  if RequestObject.Find('take') = nil then Exit(0);
+  if not IsVersionNumberNode(RequestObject.Find('take')) then
+    raise Refused(400, 'take_invalid', 'Choose a whole take number from 1 or omit take for a project.');
+  Result := RequestObject.Get('take', 0);
+end;
+
+function TWebUISynthSessionStore.SetTrashed(RequestObject: TJSONObject; Trashed: boolean): TJSONObject;
+var
+  Data, Item: TJSONObject;
+  TakeId: integer;
+begin
+  TakeId := TrashTakeId(RequestObject);
+  Data := ReadProject(RequestObject, true);
+  try
+    Item := Data;
+    if TakeId <> 0 then
+    begin
+      if Data.Get('trashed', false) then
+        raise Refused(409, 'project_trashed', 'Restore the project before changing an individual take.');
+      Item := TakeEntry(Data, TakeId, true);
+    end;
+    if Item.Get('trashed', false) = Trashed then
+      raise Refused(409, 'trash_changed', 'The item has already moved. Refresh the Library.');
+    if Trashed then Item.Booleans['trashed'] := true else Item.Delete('trashed');
+    SaveSession(Data);
+    Result := TJSONObject.Create(['project', ProjectJSON(Data)]);
+  finally
+    Data.Free;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.CheckProjectIdle(const Id: string);
+var
+  Keys: TStringArray;
+  KeyPos: integer;
+begin
+  if (FVariationRuns.IndexOf(Id) >= 0) or (FSessionJobs.Active(Id, false) <> nil) then
+    raise Refused(409, 'project_busy', 'Wait for the render or variation batch to finish and try again.');
+  Keys := FCheckJobs.ActiveKeys();
+  for KeyPos := 0 to High(Keys) do
+    if Pos(Id + '/', Keys[KeyPos]) = 1 then
+      raise Refused(409, 'project_busy', 'Wait for the check to finish and try again.');
+end;
+
+function TWebUISynthStudioFeature.ChangeTrash(const Action: string; RequestObject: TJSONObject): TJSONObject;
+begin
+  // Match cleanup's lock order. No new export, check, batch or session write can race a purge.
+  FExportLock.Enter;
+  FRenderLock.Enter;
+  FSessions.FLock.Enter;
+  try
+    if Action = 'library/purge' then Exit(PurgeTrash(RequestObject));
+    if Action = 'library/trash' then CheckProjectIdle(RequiredTextOf(RequestObject, 'session'));
+    Result := FSessions.SetTrashed(RequestObject, Action = 'library/trash');
+  finally
+    FSessions.FLock.Leave;
+    FRenderLock.Leave;
+    FExportLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.UpdateProject(RequestObject: TJSONObject): TJSONObject;
+var
+  Data: TJSONObject;
+  Favorite, Collections: TJSONData;
+  Names: TStringList;
+  ItemPos, TakeId: integer;
+  Title, Name: string;
+  HasTitle: boolean;
+begin
+  Title := TextOf(RequestObject, 'title', HasTitle);
+  if HasTitle then Title := StudioLabel(Title, 'title');
+  TakeId := WholeNumberOf(RequestObject.Find('take'), 'take', 0);
+  Favorite := RequestObject.Find('favorite');
+  Collections := RequestObject.Find('collections');
+  if (RequestObject.Find('take') <> nil) and
+    ((TakeId = 0) or not HasTitle or (Favorite <> nil) or (Collections <> nil)) then
+    raise Refused(400, 'take_invalid', 'To rename a take, send only its title along with the project and take.');
+  if not HasTitle and (Favorite = nil) and (Collections = nil) then
+    raise Refused(400, 'change_missing', 'Send a title, favorite or collections.');
+  if (Favorite <> nil) and not (Favorite is TJSONBoolean) then
+    raise Refused(400, 'favorite_invalid', 'Use true or false for favorite.');
+  Names := TStringList.Create;
+  Data := nil;
+  try
+    if Collections <> nil then
+    begin
+      if not (Collections is TJSONArray) or (Collections.Count > csSynthLibraryMaxCollections) then
+        raise Refused(400, 'collections_invalid', Format('Send a list of at most %d collection names.',
+          [csSynthLibraryMaxCollections]));
+      Names.CaseSensitive := true;
+      for ItemPos := 0 to Collections.Count - 1 do
+      begin
+        if not (Collections.Items[ItemPos] is TJSONString) then
+          raise Refused(400, 'collections_invalid', 'Send each collection name as text.');
+        Name := StudioLabel(Collections.Items[ItemPos].AsString, 'collection');
+        if Names.IndexOf(Name) < 0 then Names.Add(Name);
+      end;
+    end;
+    FLock.Enter;
+    try
+      Data := ReadProject(RequestObject);
+      if TakeId > 0 then TakeEntry(Data, TakeId).Strings['title'] := Title
+      else if HasTitle then Data.Strings['title'] := Title;
+      if Favorite <> nil then Data.Booleans['favorite'] := Favorite.AsBoolean;
+      if Collections <> nil then Data.Elements['collections'] := SynthStringsJSON(Names.ToStringArray);
+      SaveSession(Data);
+      Result := TJSONObject.Create(['project', ProjectJSON(Data)]);
+    finally
+      FLock.Leave;
+    end;
+  finally
+    Data.Free;
+    Names.Free;
+  end;
+end;
+
+function TWebUISynthSessionStore.DuplicateProject(RequestObject: TJSONObject): TJSONObject;
+var
+  Data: TJSONObject;
+  Text, Title: string;
+  Version: integer;
+  HasTitle: boolean;
+begin
+  Title := TextOf(RequestObject, 'title', HasTitle);
+  if HasTitle then Title := StudioLabel(Title, 'title');
+  Version := WholeNumberOf(RequestObject.Find('version'), 'version', 0);
+  FLock.Enter;
+  try
+    Data := ReadProject(RequestObject);
+    try
+      Text := VersionText(Data, ChosenVersion(Data, Version));
+      if not HasTitle then Title := UTF8Copy(Data.Get('title', ''), 1, csSynthStudioLabelMaxChars - 7) + ' (copy)';
+    finally
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+  Result := Load('', Text, false, true, Title);
+end;
+
+function TWebUISynthStudioFeature.SaveTake(RequestObject: TJSONObject): TJSONObject;
+var
+  Id, Title, Key, Text, Target, VersionFile: string;
+  Version, TakeId: integer;
+  Take, Data, Project, Entry: TJSONObject;
+  Score: TSynthScore;
+  Problems: TJSONArray;
+  IsNewMaster, IsNewScore: boolean;
+
+  function CopyMasterIfMissing(const Source: string; Info: TJSONObject): boolean;
+  var
+    Input, Output: TFileStream;
+
+    // A previous save may have stopped between the WAV rename and the session.json rename.
+    function MatchesPreview(): boolean;
+    var
+      Master, Preview: TFileStream;
+      FromMaster, FromPreview: array[0..8191] of byte;
+      Bytes: integer;
+      Remaining: int64;
+    begin
+      if not IsMasterFile(Target, Info) then Exit(false);
+      Master := nil;
+      Preview := nil;
+      try
+        Master := TFileStream.Create(Target, fmOpenRead or fmShareDenyWrite);
+        Preview := TFileStream.Create(Source, fmOpenRead or fmShareDenyWrite);
+        Remaining := Preview.Size;
+        if Master.Size <> Remaining then Exit(false);
+        while Remaining > 0 do
+        begin
+          Bytes := Min(Remaining, SizeOf(FromPreview));
+          Preview.ReadBuffer(FromPreview, Bytes);
+          Master.ReadBuffer(FromMaster, Bytes);
+          if not CompareMem(@FromMaster[0], @FromPreview[0], Bytes) then Exit(false);
+          Dec(Remaining, Bytes);
+        end;
+        Result := true;
+      finally
+        Preview.Free;
+        Master.Free;
+      end;
+    end;
+
+  begin
+    if not ForceDirectories(ExtractFileDir(Target)) or not IsPlainDir(ExtractFileDir(Target)) then
+      raise Refused(500, 'master_not_saved', 'Check the masters folder before saving the take.');
+    if FileGetAttr(Target) <> -1 then
+    begin
+      try
+        if MatchesPreview() then Exit(false);
+      except
+        on EStreamError do ; // An unreadable master cannot be reused or replaced.
+      end;
+      raise Refused(500, 'master_not_saved', 'The server cannot verify the existing master against this preview.' +
+        ' Check the masters folder before saving the take.');
+    end;
+    if not PrepareTempFile(Target + '.part') then
+      raise Refused(500, 'master_not_saved', 'Check the temporary file in the masters folder before saving the take.');
+    Output := nil;
+    try
+      Input := TFileStream.Create(Source, fmOpenRead or fmShareDenyWrite);
+      try
+        Output := SynthCreatePartFile(Target);
+        Output.CopyFrom(Input, Input.Size);
+      finally
+        Input.Free;
+      end;
+      FreeAndNil(Output);
+      if not IsMasterFile(Target + '.part', Info) or not RenameFile(Target + '.part', Target) then
+        raise EWriteError.Create('Incomplete master.');
+      Result := true;
+    except
+      SynthDropPartFile(Output, Target);
+      raise Refused(500, 'master_not_saved', 'Cannot save the master. Check the data folder and free space.');
+    end;
+  end;
+
+  function KeepMaster(): boolean;
+  var
+    Source: string;
+    Item, Info: TJSONObject;
+    Takes: TJSONArray;
+    TakePos: integer;
+  begin
+    Takes := Data.Arrays['takes'];
+    for TakePos := 0 to Takes.Count - 1 do
+    begin
+      Info := Takes.Objects[TakePos];
+      if (Info.Get('key', '') <> Key) or not IsMasterFile(Target, Info) then continue;
+      Take.Add('samples', Info.Get('samples', 0));
+      Take.Add('channels', Info.Get('channels', 0));
+      Exit(false);
+    end;
+    FKeyJobs.ReleaseFinished(@KeyJobReleased);
+    Item := FindRender(Key);
+    if Item = nil then
+      raise Refused(409, 'render_missing', 'Render this version before saving it to the Library.');
+    try
+      Info := Item.Objects['info'];
+      Source := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('id', '') + '.' + csListenExtension;
+      Take.Add('samples', Info.Get('samples', 0));
+      Take.Add('channels', Info.Get('channels', 0));
+      Result := CopyMasterIfMissing(Source, Info);
+    finally
+      Item.Free;
+    end;
+  end;
+
+begin
+  Title := StudioLabel(RequiredTextOf(RequestObject, 'title'), 'title');
+  Version := WholeNumberOf(RequestObject.Find('version'), 'version', 0);
+  if Version = 0 then raise Refused(400, 'version_missing', 'Choose the version to save.');
+  Data := nil;
+  Take := nil;
+  // Match cleanup's lock order. Neither the preview nor the score can disappear during the copy.
+  FRenderLock.Enter;
+  FSessions.FLock.Enter;
+  try
+    Data := FSessions.ReadProject(RequestObject);
+    Id := Data.Get('id', '');
+    Entry := FSessions.VersionEntry(Data, Version);
+    Text := FSessions.VersionText(Data, Version);
+    if not SynthStudioCheckScore(Text, Score, Problems) then
+      raise Refused(400, 'score_problems', 'Fix this score before saving a take.', Problems);
+    Key := SynthStudioRenderKey(Text);
+    if (RequestObject.Find('key') <> nil) and (RequiredTextOf(RequestObject, 'key') <> Key) then
+      raise Refused(409, 'project_changed', 'The score or renderer changed. Render this version again.');
+    Target := FSessions.MasterFileName(Id, Key);
+    TakeId := Data.Get('last_take', 0);
+    if TakeId = MaxInt then raise Refused(409, 'takes_full', 'This project has used its last take number.');
+    Inc(TakeId);
+    if Data.Find('takes') = nil then Data.Add('takes', TJSONArray.Create);
+    Take := TJSONObject.Create(['id', TakeId, 'title', Title, 'version', Version, 'key', Key, 'created', NowText()]);
+    VersionFile := FSessions.VersionFileName(Id, Version);
+    IsNewScore := Entry.Get('draft', false) and not FileExists(VersionFile);
+    IsNewMaster := KeepMaster();
+    try
+      FSessions.KeepVersion(Data, Version);
+      Entry.Booleans['kept'] := true;
+      Data.Integers['last_take'] := TakeId;
+      Data.Arrays['takes'].Add(Take);
+      Take := nil;
+      FSessions.SaveSession(Data);
+    except
+      if IsNewMaster then DeleteFile(Target);
+      if IsNewScore and not Entry.Get('draft', false) then DeleteFile(VersionFile);
+      raise;
+    end;
+    Project := FSessions.ProjectJSON(Data);
+    Result := TJSONObject.Create(['project', Project, 'take', Project.Arrays['takes'].Objects[0].Clone]);
+  finally
+    FSessions.FLock.Leave;
+    FRenderLock.Leave;
+    Take.Free;
+    Data.Free;
+  end;
+end;
+
 { exports }
 
 // exports.EXPORT_NAME: a name the studio writes (json in place of yaml).
@@ -3836,20 +4839,31 @@ end;
 function TWebUISynthStudioFeature.ExportFile(RequestObject: TJSONObject): TJSONObject;
 var
   SessionId, Text, SessionTitle, Title, FormatName, Name, Target, WavName, TempWav, FailureText,
-    Problem, ErrorCode, ErrorText: string;
-  Number, SampleRate, Status: integer;
+    ErrorCode, ErrorText: string;
+  Version, Number, SampleRate, Status: integer;
   Score: TSynthScore;
   Problems: TJSONArray;
-  IsGiven, IsLoop: boolean;
+  IsGiven, IsLoop, IsListening: boolean;
+  Mix: TSynthListeningMix;
+  FirstSample, SampleCount: Int64;
   LengthKind, LengthPos: TSynthExportLength;
   Level, LevelPos: TSynthExportLevel;
-  Count: double;
+  Count, Int16Scale: double;
   Node: TJSONData;
-  Item: TJSONObject;
+  Item, Info: TJSONObject;
   Warnings: TJSONData;
   Piece, Audio: TSynthChannels;
   Facts: TSynthExportFacts;
   StartTick: QWord;
+
+  procedure CheckLength(PassSamples: Int64);
+  var
+    Problem: string;
+  begin
+    Problem := SynthExportLengthProblem(LengthKind, Count, IsLoop, PassSamples);
+    if Problem <> '' then raise Refused(400, 'export_refused', Problem);
+  end;
+
 begin
   StartTick := GetTickCount64;
   SessionId := RequiredTextOf(RequestObject, 'session');
@@ -3857,8 +4871,23 @@ begin
   if not IsStringInList(FormatName, ['json', 'wav', 'mp3']) then
     raise Refused(400, 'format_invalid', Format('"format" is one of json, wav, mp3; got' +
       ' "%s".', [WebUIOneLineStart(FormatName, csSynthStudioQuotedBytes)]));
-  Text := FSessions.RenderSource(SessionId, WholeNumberOf(FindRequestValue(RequestObject,
-    'version'), 'version', 0), Number, SessionTitle);
+  Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
+  Name := TextOf(RequestObject, 'mix', IsGiven);
+  if (RequestObject.Find('mix') <> nil) and not IsStringInList(Name, ['full', 'listening']) then
+    raise Refused(400, 'mix_invalid', 'Choose "full" or "listening" for "mix".');
+  IsListening := Name = 'listening';
+  if IsListening then
+  begin
+    if FormatName = 'json' then
+      raise Refused(400, 'mix_invalid', 'Choose WAV or MP3 to download a listening mix.');
+    if FindRequestValue(RequestObject, 'variation') <> nil then
+      raise Refused(400, 'variation_invalid', 'Keep the variation before downloading its listening mix.');
+    if Version = 0 then
+      raise Refused(400, 'version_missing', 'Choose the current version to download its listening mix.');
+  end;
+  Text := FSessions.RenderSource(SessionId, IfThen(IsListening, 0, Version), Number, SessionTitle);
+  if IsListening and (Version <> Number) then
+    raise Refused(409, 'project_changed', 'Play the current version before downloading its listening mix.');
   if not SynthStudioCheckScore(Text, Score, Problems) then
   begin
     if FormatName <> 'json' then
@@ -3877,6 +4906,7 @@ begin
     Target := FSessions.ExportFileName(SessionId, Name);
     FExportLock.Enter;
     try
+      FSessions.CheckActive(SessionId);
       if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
       try
         ForceDirectories(ExtractFilePath(Target));
@@ -3930,39 +4960,63 @@ begin
         [WebUIJSONTypeWords(Node)]));
     Count := Node.AsFloat;
   end;
-  Problem := SynthExportLengthProblem(LengthKind, Count, Score.Loop, SynthScoreSamples(Score));
-  if Problem <> '' then raise Refused(400, 'export_refused', Problem);
+  Mix.SectionPos := -1;
+  if IsListening then Mix := ListeningMixOf(RequestObject, Score, Format('Version %d', [Number]), true);
+  IsLoop := Score.Loop or (Mix.SectionPos >= 0);
+  // For a section, check the exact length with tails below.
+  if Mix.SectionPos < 0 then CheckLength(SynthScoreSamples(Score));
   if (FormatName = 'mp3') and not WebUIMp3Possible(FFfmpeg, Status, ErrorCode, ErrorText) then
     raise Refused(Status, ErrorCode, ErrorText);
-  // The render's WAV at the score's level: the samples a video plays (S13: exports read the render).
-  FRenderLock.Enter;
+  Result := TJSONObject.Create;
   try
-    Item := FindRender(SynthStudioRenderKey(Text));
-  finally
-    FRenderLock.Leave;
-  end;
-  if Item = nil then
-    raise Refused(409, 'render_missing', Format('Version %d has no render yet: play it,' +
-      ' then save it.', [Number]));
-  try
-    WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
-    IsLoop := Item.Objects['info'].Get('loop', Score.Loop);
-    Warnings := Item.Objects['info'].Find('warnings');
-    if Warnings = nil then Warnings := TJSONArray.Create else Warnings := Warnings.Clone;
-  finally
-    Item.Free;
-  end;
-  Name := SynthExportFileName(Title, Number, FormatName, false, LengthKind, Count, Level);
-  Target := FSessions.ExportFileName(SessionId, Name);
-  Result := TJSONObject.Create(['name', Name]);
-  try
-    Result.Add('warnings', Warnings);
+    // Keep the preview from lookup until the export has finished reading its WAV.
+    FRenderLock.Enter;
+    try
+      Item := FindRender(SynthStudioRenderKey(Text));
+      if Item = nil then
+        raise Refused(409, 'render_missing', Format('Version %d has no render yet: play it,' +
+          ' then save it.', [Number]));
+      try
+        Info := Item.Objects['info'];
+        Int16Scale := 32767;
+        if IsListening then
+        begin
+          WavName := FOutputs.ItemFileName(csWebUISynthRenderKind, Item.Get('id', ''), Mix.Extension);
+          Result.Add('mix', 'listening');
+          Result.Add('muted', SynthStringsJSON(Mix.Muted));
+          SampleCount := Info.Get('samples', int64(0));
+          if Mix.SectionPos >= 0 then
+          begin
+            Result.Add('section', ListeningSectionJSON(Score, Mix.SectionPos, Info, FirstSample, SampleCount));
+            CheckLength(SampleCount);
+          end
+          else Result.Add('section', TJSONNull.Create());
+          if not IsMasterFile(WavName, Info, SampleCount) then
+            raise Refused(409, 'render_missing', 'Play this listening mix again before downloading it.');
+          // Undo WriteListeningWav's gain before SynthExportAudio applies the requested level.
+          Int16Scale := Int16Scale * Power(10, csSynthStudioAuditionGainDb / 20);
+        end
+        else WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
+        Name := SynthExportFileName(Title, Number, FormatName, false, LengthKind, Count, Level);
+        if IsListening then Name := ChangeFileExt(Name, '-mix' + MixTag(Mix.Extension) + '.' + FormatName);
+        Target := FSessions.ExportFileName(SessionId, Name);
+        Result.Add('name', Name);
+        Warnings := Info.Find('warnings');
+        if Warnings = nil then Warnings := TJSONArray.Create else Warnings := Warnings.Clone;
+        Result.Add('warnings', Warnings);
+        PreviewFileUse(WavName, true);
+      finally
+        Item.Free;
+      end;
+    finally
+      FRenderLock.Leave;
+    end;
     FExportLock.Enter;
     try
+      FSessions.CheckActive(SessionId);
       if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
       try
-        // The inverse of SynthWavSample: the same file again at a gain of 1.
-        Piece := SynthReadWav(WavName, SampleRate, 32767);
+        Piece := SynthReadWav(WavName, SampleRate, Int16Scale);
       except
         // Gone, or cut short (a 0-byte or truncated file): made again by playing it.
         on E: Exception do
@@ -4001,6 +5055,7 @@ begin
       end;
     finally
       FExportLock.Leave;
+      PreviewFileUse(WavName, false);
     end;
     Result.Add('url', csWebUISynthStudioPrefix + 'download?session=' + SessionId +
       '&name=' + Name);
@@ -4026,18 +5081,24 @@ end;
 procedure TWebUISynthStudioFeature.SendExport(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse);
 var
-  SessionId, Name: string;
+  SessionId, Name, FileName: string;
 begin
   if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
     raise Refused(400, 'session_missing', 'The request has no "session". Send the' +
       ' session''s id.');
-  // The session read first: an id that is not the store's never reaches a file name.
-  FSessions.Score(SessionId, 0).Free;
   Name := ARequest.QueryFields.Values['name'];
-  if not IsExportName(Name) then
-    raise Refused(404, 'export_unknown', 'There is no such saved file; save it again.');
-  ServeStaticFile(ExtractFilePath(FSessions.ExportFileName(SessionId, Name)), Name,
-    ARequest, AResponse);
+  FSessions.FLock.Enter;
+  try
+    FSessions.ReadSession(SessionId).Free;
+    if not IsExportName(Name) then
+      raise Refused(404, 'export_unknown', 'There is no such saved file; save it again.');
+    FileName := FSessions.ExportFileName(SessionId, Name);
+    if not IsPlainDir(ExtractFileDir(FileName)) or not IsRegularFile(FileName) then
+      raise Refused(404, 'export_unknown', 'There is no such saved file; save it again.');
+    ServeResolvedFile(FileName, ARequest, AResponse, @FSessions.ProjectFileUse);
+  finally
+    FSessions.FLock.Leave;
+  end;
   if AResponse.Code in [200, 206] then
     AResponse.SetCustomHeader('Content-Disposition', 'attachment; filename="' + Name + '"');
 end;
@@ -4045,15 +5106,23 @@ end;
 { disk clean-up (cleanup.py) }
 
 type
+  TSynthMixFile = record
+    Extension: string;
+    Bytes, Modified: int64;
+  end;
+
   // A render output of a session (cleanup._files_by_key's group): its files' bytes, its mixes apart.
   TSynthRenderOutput = record
     Id, Session, Key: string;
     RenderBytes, MixBytes: int64;
-    MixExtensions: TStringArray;
-    MixSizes: array of int64;
+    Mixes: array of TSynthMixFile;
     Files: integer;
-    IsBusy: boolean;  // a file being written beside it (.tmp)
+    IsBusy: boolean;  // a file being written beside it (.tmp) or unsafe to delete
+    IsTemporary: boolean;
+    LastUseMs: int64;
+    FileNames: TStringArray;
   end;
+  PSynthRenderOutput = ^TSynthRenderOutput;
   TSynthRenderOutputs = array of TSynthRenderOutput;
 
   // One line of a clean-up's list: a whole render output (OutputId, no Extension), a file beside one
@@ -4064,19 +5133,26 @@ type
     Files: integer;
   end;
 
-// lstat: FileName is a regular file itself (not a link, a FIFO or a device), its size in Bytes.
-function PlainFileBytes(const FileName: string; out Bytes: int64): boolean;
+// Return the size of a plain file. Trash also requests a file stamp and excludes Unix hard links.
+function PlainFileBytes(const FileName: string; out Bytes: int64; Stamp: PString = nil): boolean;
 {$IFDEF UNIX}
 var
   Info: Stat;
 begin
   Result := (FpLStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
   if Result then Bytes := Info.st_size else Bytes := 0;
+  if Result and (Stamp <> nil) then
+  begin
+    Result := Info.st_nlink = 1;
+    Stamp^ := IntToStr(Bytes) + '/' + UIntToStr(Info.st_ino) + '/' + IntToStr(Info.st_ctime)
+      {$IFDEF LINUX} + '/' + UIntToStr(Info.st_ctime_nsec){$ENDIF};
+  end;
 end;
 {$ELSE}
 begin
   Result := IsRegularFile(FileName);
   if Result then Bytes := FileByteSize(FileName) else Bytes := 0;
+  if Result and (Stamp <> nil) then Stamp^ := IntToStr(Bytes) + '/' + IntToStr(FileAge(FileName));
 end;
 {$ENDIF}
 
@@ -4094,6 +5170,755 @@ begin
     ((FileGetAttr(ExcludeTrailingPathDelimiter(DirName)) and faSymLink) = 0);
 end;
 {$ENDIF}
+
+procedure TWebUISynthSessionStore.HistoryReferences(const Id: string; Reasons: TJSONObject; InboxOnly: boolean);
+var
+  Names: TStringList;
+  NamePos, ItemPos, AnswerPos, NoteVersion: integer;
+  Doc, Item: TJSONObject;
+  Pending: TJSONData;
+  Folder, Text: string;
+
+  procedure Protect(Node: TJSONData; const Reason: string);
+  begin
+    if (Node = nil) or (Node.JSONType = jtNull) then exit;
+    if not IsVersionNumberNode(Node) then
+      raise Refused(409, 'history_unreadable', 'A version reference is invalid. The history cannot be cleared.');
+    Reasons.Strings[Node.AsString] := Reason;
+  end;
+
+begin
+  // Synth propose can write an inbox reply before the server sees it on the next poll.
+  Folder := SessionDir(Id) + csInboxFolder + DirectorySeparator;
+  if IsPlainDir(Folder) then
+  begin
+    Names := InboxNames(Folder);
+    try
+      for NamePos := 0 to Names.Count - 1 do
+      begin
+        try
+          Text := ReadRegularText(Folder + Names[NamePos], csSynthStudioMaxInboxBytes);
+          if not IsJSONNestingWithin(Text, csWebUIMaxJSONDepth) then continue;
+          Pending := GetJSON(Text);
+        except
+          // IngestInbox records an invalid reply against the current version.
+          continue;
+        end;
+        try
+          if (Pending is TJSONObject) and IsVersionNumberNode(TJSONObject(Pending).Find('base')) then
+            Protect(TJSONObject(Pending).Find('base'), 'inbox');
+        finally
+          Pending.Free;
+        end;
+      end;
+    finally
+      Names.Free;
+    end;
+  end;
+  if InboxOnly then exit;
+  Doc := ReadNotes(Id);
+  try
+    for ItemPos := 0 to Doc.Arrays['notes'].Count - 1 do
+    begin
+      Item := Doc.Arrays['notes'].Objects[ItemPos];
+      Protect(Item.Find('version'), 'note');
+      for AnswerPos := 0 to Item.Arrays['answers'].Count - 1 do
+        Protect(Item.Arrays['answers'].Objects[AnswerPos].Find('version'), 'note');
+    end;
+  finally
+    Doc.Free;
+  end;
+  Doc := ReadProposals(Id);
+  try
+    for ItemPos := 0 to Doc.Arrays['proposals'].Count - 1 do
+    begin
+      Item := Doc.Arrays['proposals'].Objects[ItemPos];
+      Protect(Item.Find('base'), 'proposal');
+      Protect(Item.Find('version'), 'proposal');
+    end;
+  finally
+    Doc.Free;
+  end;
+  Doc := ReadRequest(Id);
+  if Doc <> nil then
+  try
+    Protect(Doc.Find('base'), 'request');
+    if Doc.Find('diff') is TJSONObject then Protect(Doc.Objects['diff'].Find('parent'), 'request');
+    // The hand-off keeps each note's "made_on" even after the user deletes the note.
+    if Doc.Find('notes') is TJSONArray then
+      for ItemPos := 0 to Doc.Arrays['notes'].Count - 1 do
+      begin
+        Text := '';
+        if Doc.Arrays['notes'].Items[ItemPos] is TJSONObject then
+          Text := Doc.Arrays['notes'].Objects[ItemPos].Get('made_on', '');
+        if not TryStrToInt(Copy(Text, 2, MaxInt), NoteVersion) or (NoteVersion < 1) or
+          (Text <> 'v' + IntToStr(NoteVersion)) then
+          raise Refused(409, 'history_unreadable', 'A note in the last hand-off has no version.');
+        Reasons.Strings[IntToStr(NoteVersion)] := 'request';
+      end;
+  finally
+    Doc.Free;
+  end
+  else if FileExists(SessionDir(Id) + csRequestFile) then
+    raise Refused(409, 'history_unreadable', 'The last hand-off cannot be read. The history cannot be cleared.');
+  Names := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
+  try
+    for NamePos := 0 to Names.Count - 1 do
+    begin
+      Doc := ReadBatchDoc(Id, Names[NamePos]);
+      try
+        Protect(Doc.Find('root'), 'batch');
+        if Doc.Find('base') is TJSONObject then Protect(Doc.Objects['base'].Find('version'), 'batch');
+        for ItemPos := 0 to Doc.Arrays['items'].Count - 1 do
+          Protect(Doc.Arrays['items'].Objects[ItemPos].Find('kept'), 'batch');
+      finally
+        Doc.Free;
+      end;
+    end;
+  finally
+    Names.Free;
+  end;
+end;
+
+procedure CleanupOptions(RequestObject: TJSONObject; out IsDryRun: boolean; out Plan: string);
+var
+  Node: TJSONData;
+  HasPlan: boolean;
+begin
+  Node := FindRequestValue(RequestObject, 'dry_run');
+  if (Node <> nil) and (Node.JSONType <> jtBoolean) then
+    raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true or false, not %s.',
+      [WebUIJSONTypeWords(Node)]));
+  IsDryRun := (Node <> nil) and Node.AsBoolean;
+  Plan := TextOf(RequestObject, 'plan', HasPlan);
+  if not IsDryRun and not HasPlan then
+    raise Refused(400, 'plan_missing', 'Ask for the list first ("dry_run": true), then send its "plan"' +
+      ' to remove what it names.');
+end;
+
+{ Project storage and Trash }
+
+type
+  TSynthFileKind = (sfSaved, sfSession, sfCheck, sfExport, sfTrash);
+  TSynthStudioStorage = class
+    Sizes: array[TSynthFileKind] of int64;
+    Files, Folders: TStringList;
+    Rows: TJSONArray;
+    Projects, Takes: integer;
+    constructor Create(ForPurge: boolean);
+    destructor Destroy; override;
+    procedure AddProject(Store: TWebUISynthSessionStore; Data: TJSONObject; TakeId: integer);
+    function RemoveFiles(Store: TWebUISynthSessionStore; TakeId: integer): integer;
+  end;
+
+constructor TSynthStudioStorage.Create(ForPurge: boolean);
+begin
+  inherited Create;
+  if not ForPurge then exit;
+  Files := TStringList.Create;
+  Folders := TStringList.Create;
+  Rows := TJSONArray.Create;
+end;
+
+destructor TSynthStudioStorage.Destroy;
+begin
+  Files.Free;
+  Folders.Free;
+  Rows.Free;
+  inherited Destroy;
+end;
+
+function IsCheckName(const Name: string): boolean;
+begin
+  Result := IsStringInList(Copy(Name, 21, MaxInt), ['.json', '.spectrogram']) and
+    IsRenderKeyText(Copy(Name, 1, 20));
+end;
+
+// Download accepts more names than the export writer generates. Only remove the latter.
+function IsStudioExport(const Name: string): boolean;
+var
+  Stem, Extension, Part, BaseName: string;
+  Version: integer;
+  Level: TSynthExportLevel;
+  LengthKind: TSynthExportLength;
+  Count: double;
+
+  function PopPart(): string;
+  var
+    Separator: integer;
+  begin
+    Separator := LastDelimiter('-', Stem);
+    Result := Copy(Stem, Separator + 1, MaxInt);
+    SetLength(Stem, Max(0, Separator - 1));
+  end;
+
+begin
+  Result := false;
+  if not IsExportName(Name) then exit;
+  BaseName := Name;
+  Extension := Copy(ExtractFileExt(Name), 2, MaxInt);
+  Stem := ChangeFileExt(Name, '');
+  Level := sxvVideo;
+  LengthKind := sxlOnce;
+  Count := 0;
+  if Extension <> 'json' then
+  begin
+    Part := PopPart();
+    if (Copy(Part, 1, 3) = 'mix') and IsLowerHex(Copy(Part, 4, MaxInt), 10) then
+    begin
+      BaseName := Stem + '.' + Extension;
+      Part := PopPart();
+    end;
+    if Part = 'listening' then Level := sxvListening;
+    Part := PopPart();
+    if Copy(Part, Length(Part) - 4, 5) = 'loops' then
+    begin
+      LengthKind := sxlLoops;
+      Count := StrToIntDef(Copy(Part, 1, Length(Part) - 5), 0);
+    end
+    else if Part <> 'once' then
+    begin
+      LengthKind := sxlSeconds;
+      Count := StrToFloatDef(StringReplace(Copy(Part, 1, Length(Part) - 1), '_',
+        DefaultFormatSettings.DecimalSeparator, []), 0);
+    end;
+    if SynthExportLengthProblem(LengthKind, Count, true, 1) <> '' then exit;
+  end;
+  Version := StrToIntDef(Copy(PopPart(), 2, MaxInt), 0);
+  Result := (Version > 0) and
+    (BaseName = SynthExportFileName(Stem, Version, Extension, Extension = 'json', LengthKind, Count, Level));
+end;
+
+// The same inventory supplies storage totals, the removal preview and the confirmed file names.
+procedure TSynthStudioStorage.AddProject(Store: TWebUISynthSessionStore; Data: TJSONObject; TakeId: integer);
+var
+  Id, Dir, Key, Folder, Batch: string;
+  Entries, Versions: TJSONArray;
+  Take: TJSONObject;
+  ItemPos, BatchPos, LetterPos, FirstFile: integer;
+  IsProject: boolean;
+  Masters, Batches: TStringList;
+  FirstBytes: int64;
+
+  function Selected(Item: TJSONObject): boolean;
+  begin
+    Result := IsProject or (Item.Get('trashed', false) and
+      ((TakeId = 0) or (TakeId = Item.Get('id', 0))));
+  end;
+
+  procedure AddFile(const Name: string; Kind: TSynthFileKind);
+  var
+    Bytes: int64;
+    Stamp: string;
+  begin
+    if IsProject then Kind := sfTrash;
+    if (Rows <> nil) and (Kind <> sfTrash) then exit;
+    if not PlainFileBytes(Dir + Name, Bytes, @Stamp) then exit;
+    Inc(Sizes[Kind], Bytes);
+    if Rows = nil then exit;
+    if Store.FReaders.IndexOf(Dir + Name) >= 0 then
+      raise Refused(409, 'project_busy', 'A master or export is still open. Finish playback or download first.');
+    Files.Add(Id + DirectorySeparator + Name + '=' + Stamp);
+  end;
+
+  function HasFolder(const Name: string): boolean;
+  begin
+    Result := IsPlainDir(Dir + Name);
+    if Result and IsProject and (Rows <> nil) then Folders.Add(Id + DirectorySeparator + Name);
+  end;
+
+  procedure AddFolder(const Name: string; Kind: TSynthFileKind);
+  var
+    Info: TSearchRec;
+    Path: string;
+  begin
+    if not HasFolder(Name) then exit;
+    Path := Name + DirectorySeparator;
+    if FindFirst(Dir + Path + '*', faAnyFile, Info) = 0 then
+    try
+      repeat
+        if ((Kind = sfCheck) and IsCheckName(Info.Name)) or
+          ((Kind = sfExport) and IsStudioExport(Info.Name)) or
+          ((Kind = sfSession) and SynthIsAgentInboxName(Info.Name)) then AddFile(Path + Info.Name, Kind);
+      until FindNext(Info) <> 0;
+    finally
+      FindClose(Info);
+    end;
+  end;
+
+  procedure AddRow(Item: TJSONObject);
+  var
+    Row: TJSONObject;
+  begin
+    Row := TJSONObject.Create(['session', Id, 'title', Item.Get('title', ''),
+      'revision', Data.Get('revision', 0), 'files', Files.Count - FirstFile,
+      'bytes', TJSONInt64Number.Create(Sizes[sfTrash] - FirstBytes)]);
+    if Item <> Data then Row.Add('take', Item.Get('id', 0));
+    Rows.Add(Row);
+    FirstFile := Files.Count;
+    FirstBytes := Sizes[sfTrash];
+  end;
+
+begin
+  Id := Data.Get('id', '');
+  Dir := Store.SessionDir(Id);
+  IsProject := Data.Get('trashed', false);
+  Entries := TJSONArray(Data.Find('takes'));
+  if Rows <> nil then
+  begin
+    FirstFile := Files.Count;
+    FirstBytes := Sizes[sfTrash];
+    if IsProject then Folders.Add(Id);
+  end;
+  Masters := TStringList.Create;
+  try
+    Masters.Sorted := true;
+    Masters.Duplicates := dupIgnore;
+    // Count each shared master once. A take outside this selection keeps its master.
+    if Entries <> nil then
+    begin
+      if HasFolder(csMastersFolder) then Folder := csMastersFolder + DirectorySeparator else Folder := '';
+      for ItemPos := 0 to Entries.Count - 1 do
+      begin
+        Take := Entries.Objects[ItemPos];
+        if Selected(Take) then continue;
+        Key := Take.Get('key', '');
+        if Masters.IndexOf(Key) >= 0 then continue;
+        Masters.Add(Key);
+        if (Rows = nil) and (Folder <> '') then AddFile(Folder + Key + '.wav', sfSaved);
+      end;
+      for ItemPos := 0 to Entries.Count - 1 do
+      begin
+        Take := Entries.Objects[ItemPos];
+        if not Selected(Take) then continue;
+        Inc(Takes);
+        Key := Take.Get('key', '');
+        if (Folder <> '') and (Masters.IndexOf(Key) < 0) then
+        begin
+          Masters.Add(Key);
+          AddFile(Folder + Key + '.wav', sfTrash);
+        end;
+        if not IsProject and (Rows <> nil) then AddRow(Take);
+      end;
+    end;
+  finally
+    Masters.Free;
+  end;
+  if (Rows <> nil) and not IsProject then exit;
+  Versions := Data.Arrays['versions'];
+  if HasFolder(csVersionsFolder) then
+    for ItemPos := 0 to Versions.Count - 1 do
+      if not Versions.Objects[ItemPos].Get('draft', false) then
+        AddFile(csVersionsFolder + DirectorySeparator + ExtractFileName(Store.VersionFileName(Id,
+          Versions.Objects[ItemPos].Get('number', 0))), sfSession);
+  AddFolder('checks', sfCheck);
+  AddFolder(csExportsFolder, sfExport);
+  AddFolder(csInboxFolder, sfSession);
+  if HasFolder(csVariationsFolder) then
+  begin
+    Batches := BatchNumbers(Dir + csVariationsFolder + DirectorySeparator);
+    try
+      for BatchPos := 0 to Batches.Count - 1 do
+      begin
+        Batch := csVariationsFolder + DirectorySeparator + Batches[BatchPos];
+        if not HasFolder(Batch) then continue;
+        AddFile(Batch + DirectorySeparator + csBatchFile, sfSession);
+        for LetterPos := 1 to Length(csSynthStudioVariationLetters) do
+          AddFile(Batch + DirectorySeparator + csSynthStudioVariationLetters[LetterPos] + '.json', sfSession);
+      end;
+    finally
+      Batches.Free;
+    end;
+  end;
+  AddFile(csNotesFile, sfSession);
+  AddFile(csRequestFile, sfSession);
+  AddFile(csProposalsFile, sfSession);
+  // Keep the project discoverable in Trash if any preceding unlink fails.
+  AddFile(csSessionFile, sfSession);
+  if IsProject and (Rows <> nil) then
+  begin
+    if (Files.Count = FirstFile) or (ExtractFileName(Files.Names[Files.Count - 1]) <> csSessionFile) then
+      raise Refused(409, 'trash_changed', 'Check the session file before deleting this project.');
+    Inc(Projects);
+    AddRow(Data);
+  end;
+end;
+
+function TWebUISynthSessionStore.StorageJSON(): TJSONObject;
+const
+  Fields: array[TSynthFileKind] of string =
+    ('saved_bytes', 'session_bytes', 'check_bytes', 'export_bytes', 'trash_bytes');
+var
+  Inventory: TSynthStudioStorage;
+  Ids: TStringList;
+  IdPos: integer;
+  Data: TJSONObject;
+  Kind: TSynthFileKind;
+  Total: int64;
+begin
+  Inventory := TSynthStudioStorage.Create(false);
+  Ids := nil;
+  FLock.Enter;
+  try
+    Ids := SessionIds();
+    for IdPos := 0 to Ids.Count - 1 do
+    begin
+      try
+        Data := ReadSession(Ids[IdPos], true);
+      except
+        on ESynthStudioRefused do continue;
+      end;
+      try
+        Inventory.AddProject(Self, Data, 0);
+      finally
+        Data.Free;
+      end;
+    end;
+    Result := TJSONObject.Create;
+    Total := 0;
+    for Kind := Low(Kind) to High(Kind) do
+    begin
+      Result.Add(Fields[Kind], TJSONInt64Number.Create(Inventory.Sizes[Kind]));
+      Inc(Total, Inventory.Sizes[Kind]);
+    end;
+    Result.Add('total_bytes', TJSONInt64Number.Create(Total));
+  finally
+    FLock.Leave;
+    Ids.Free;
+    Inventory.Free;
+  end;
+end;
+
+// Confirmed names come only from AddProject. Recheck each parent and file before removal.
+function TSynthStudioStorage.RemoveFiles(Store: TWebUISynthSessionStore; TakeId: integer): integer;
+var
+  RowPos, FilePos, SessionPos: integer;
+  Name, Id, LastId, Stamp: string;
+  Bytes: int64;
+  Staged, Failed: TStringList;
+
+  function PlainParents(const Path: string): boolean;
+  var
+    CharPos: integer;
+  begin
+    Result := false;
+    if not IsPlainDir(Store.FSessionsDir) then exit;
+    for CharPos := 1 to Length(Path) do
+      if (Path[CharPos] = DirectorySeparator) and
+        not IsPlainDir(Store.FSessionsDir + Copy(Path, 1, CharPos - 1)) then exit;
+    Result := true;
+  end;
+
+  procedure StageTakeRemoval(const SessionId: string);
+  var
+    Data, Take: TJSONObject;
+    Entries: TJSONArray;
+    TakePos: integer;
+  begin
+    Data := Store.ReadSession(SessionId);
+    try
+      Entries := Data.Arrays['takes'];
+      for TakePos := Entries.Count - 1 downto 0 do
+      begin
+        Take := Entries.Objects[TakePos];
+        if Take.Get('trashed', false) and ((TakeId = 0) or (TakeId = Take.Get('id', 0))) then
+          Entries.Delete(TakePos);
+      end;
+      Store.StageSession(Data);
+      Staged.Add(SessionId);
+    finally
+      Data.Free;
+    end;
+  end;
+
+begin
+  Result := 0;
+  Staged := TStringList.Create;
+  Failed := TStringList.Create;
+  try
+    Failed.Sorted := true;
+    // Prepare all take edits first. A failed write must leave every master and take together.
+    LastId := '';
+    for RowPos := 0 to Rows.Count - 1 do
+    begin
+      Id := Rows.Objects[RowPos].Get('session', '');
+      if (Rows.Objects[RowPos].Find('take') = nil) or (Id = LastId) then continue;
+      LastId := Id;
+      StageTakeRemoval(Id);
+    end;
+    for FilePos := 0 to Files.Count - 1 do
+    begin
+      Name := Files.Names[FilePos];
+      Id := Copy(Name, 1, Pos(DirectorySeparator, Name) - 1);
+      if Failed.IndexOf(Id) >= 0 then Inc(Result)
+      else if not PlainParents(Name) or not PlainFileBytes(Store.FSessionsDir + Name, Bytes, @Stamp) or
+        (Stamp <> Files.ValueFromIndex[FilePos]) or not DeleteFile(Store.FSessionsDir + Name) then
+      begin
+        Inc(Result);
+        Failed.Add(Id);
+      end;
+    end;
+    // Keep failed groups in Trash, including their references to WAVs the user can retry removing.
+    for SessionPos := 0 to Staged.Count - 1 do
+    begin
+      Id := Staged[SessionPos];
+      if Failed.IndexOf(Id) >= 0 then continue;
+      Name := Id + DirectorySeparator + csSessionFile;
+      if not PlainParents(Name) then raise SessionWriteFailure(Store.FSessionsDir + Name);
+      CommitSession(Store.FSessionsDir + Name);
+      Staged[SessionPos] := '';
+    end;
+  finally
+    for SessionPos := 0 to Staged.Count - 1 do
+      if Staged[SessionPos] <> '' then
+      begin
+        Name := Staged[SessionPos] + DirectorySeparator + csSessionFile + '.tmp';
+        if PlainParents(Name) then DeleteFile(Store.FSessionsDir + Name);
+      end;
+    Failed.Free;
+    Staged.Free;
+  end;
+  for FilePos := Folders.Count - 1 downto 0 do
+  begin
+    Name := Folders[FilePos];
+    if PlainParents(Name) and IsPlainDir(Store.FSessionsDir + Name) then RemoveDir(Store.FSessionsDir + Name);
+  end;
+end;
+
+function TWebUISynthStudioFeature.PurgeTrash(RequestObject: TJSONObject): TJSONObject;
+var
+  Inventory: TSynthStudioStorage;
+  Ids, Snapshot: TStringList;
+  IdPos, TakeId, RowCount: integer;
+  Plan, Fingerprint, Target: string;
+  DryRun, EmptyAll: boolean;
+  Data: TJSONObject;
+  Node: TJSONData;
+begin
+  CleanupOptions(RequestObject, DryRun, Plan);
+  if not DryRun and (not (RequestObject.Find('confirm') is TJSONBoolean) or
+    not RequestObject.Get('confirm', false)) then
+    raise Refused(400, 'confirm_missing', 'To permanently delete these items, send confirm: true with the plan.');
+  TakeId := TrashTakeId(RequestObject);
+  Node := RequestObject.Find('all');
+  EmptyAll := Node <> nil;
+  if EmptyAll and (not (Node is TJSONBoolean) or not Node.AsBoolean or
+    (RequestObject.Find('session') <> nil) or (TakeId <> 0) or (RequestObject.Find('revision') <> nil)) then
+    raise Refused(400, 'selection_invalid', 'Choose one project or take, or send all: true alone for all Trash.');
+  Inventory := TSynthStudioStorage.Create(true);
+  Ids := nil;
+  Snapshot := TStringList.Create;
+  try
+    if EmptyAll then
+    begin
+      Target := 'all';
+      Ids := FSessions.SessionIds();
+      Ids.Sort;
+    end
+    else
+    begin
+      Ids := TStringList.Create;
+      Ids.Add(RequiredTextOf(RequestObject, 'session'));
+      Target := Ids[0] + '/' + IntToStr(TakeId);
+    end;
+    for IdPos := 0 to Ids.Count - 1 do
+    begin
+      if EmptyAll then
+      begin
+        try
+          Data := FSessions.ReadSession(Ids[IdPos], true);
+        except
+          on ESynthStudioRefused do continue;
+        end;
+      end
+      else Data := FSessions.ReadProject(RequestObject, true);
+      try
+        if not EmptyAll then
+        begin
+          if (TakeId = 0) <> Data.Get('trashed', false) then
+            raise Refused(409, 'trash_changed', 'Select a project in Trash or a trashed take of an active project.');
+          if (TakeId <> 0) and not TakeEntry(Data, TakeId, true).Get('trashed', false) then
+            raise Refused(409, 'trash_changed', 'Only a take in Trash can be deleted permanently.');
+        end;
+        RowCount := Inventory.Rows.Count;
+        Inventory.AddProject(FSessions, Data, TakeId);
+        if RowCount = Inventory.Rows.Count then continue;
+        CheckProjectIdle(Ids[IdPos]);
+        Snapshot.Add(SHA1Print(SHA1String(Data.AsJSON)));
+      finally
+        Data.Free;
+      end;
+    end;
+    Snapshot.AddStrings(Inventory.Files);
+    Snapshot.AddStrings(Inventory.Folders);
+    Snapshot.Sort;
+    Fingerprint := LowerCase(SHA1Print(SHA1String(Target + '/' + Inventory.Rows.AsJSON + '/' + Snapshot.Text)));
+    if not DryRun and (Plan <> Fingerprint) then
+      raise Refused(409, 'trash_changed', 'Trash changed. Review the removal list again before confirming.');
+    Result := TJSONObject.Create(['dry_run', DryRun, 'plan', Fingerprint, 'projects', Inventory.Projects,
+      'takes', Inventory.Takes, 'bytes', TJSONInt64Number.Create(Inventory.Sizes[sfTrash]),
+      'files', Inventory.Files.Count]);
+    try
+      if not DryRun then Result.Add('files_left', Inventory.RemoveFiles(FSessions, TakeId));
+      Result.Add('remove', Inventory.Rows);
+      Inventory.Rows := nil;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    Inventory.Free;
+    Ids.Free;
+    Snapshot.Free;
+  end;
+end;
+
+function TWebUISynthSessionStore.CleanUpHistory(RequestObject: TJSONObject): TJSONObject;
+var
+  Id, Plan, Fingerprint, Key, Reason, FileName, Folder, ScoreText: string;
+  IsDryRun, IsDraft, IsSelected: boolean;
+  Data, Reasons, Selected, Removed, Entry, Row, Facts: TJSONObject;
+  Versions, Rows, ProtectedRows, ScoreHashes: TJSONArray;
+  Selection: TJSONData;
+  Number, VersionPos, Current, FilesLeft: integer;
+  Bytes, TotalBytes: int64;
+
+  procedure SelectVersion(Node: TJSONData);
+  begin
+    if not IsVersionNumberNode(Node) then
+      raise Refused(400, 'version_invalid', 'Select a whole version number from 1.');
+    Selected.Booleans[Node.AsString] := true;
+  end;
+
+  function ReadHistoryScore(Version: TJSONObject; out Text: string): boolean;
+  var
+    ScoreFile: string;
+  begin
+    if Version.Get('draft', false) then Text := Version.Get('text', '')
+    else
+    begin
+      ScoreFile := VersionFileName(Id, Version.Get('number', 0));
+      if not IsRegularFile(ScoreFile) then Exit(false);
+      try
+        Text := ReadRegularText(ScoreFile, csSynthMaxScoreBytes);
+      except
+        Exit(false);
+      end;
+    end;
+    Result := true;
+  end;
+
+begin
+  Id := RequiredTextOf(RequestObject, 'session');
+  CleanupOptions(RequestObject, IsDryRun, Plan);
+  Data := nil;
+  Reasons := TJSONObject.Create;
+  Selected := TJSONObject.Create;
+  Removed := TJSONObject.Create;
+  ScoreHashes := TJSONArray.Create;
+  Rows := TJSONArray.Create;
+  ProtectedRows := TJSONArray.Create;
+  Result := TJSONObject.Create(['dry_run', IsDryRun, 'remove', Rows, 'protected', ProtectedRows]);
+  FLock.Enter;
+  try
+    try
+      Selection := RequestObject.Find('versions');
+      if Selection <> nil then
+      begin
+        if (RequestObject.Find('version') <> nil) or not (Selection is TJSONArray) or (Selection.Count = 0) then
+          raise Refused(400, 'versions_invalid', 'Send one "version" or a non-empty list of "versions".');
+        for VersionPos := 0 to Selection.Count - 1 do SelectVersion(Selection.Items[VersionPos]);
+      end
+      else if RequestObject.Find('version') <> nil then SelectVersion(RequestObject.Find('version'));
+      IsSelected := Selected.Count > 0;
+      Data := ReadSession(Id);
+      Folder := SessionDir(Id) + csVersionsFolder;
+      if not IsPlainDir(SessionDir(Id)) or not IsRegularFile(SessionDir(Id) + csSessionFile) or
+        not IsPlainDir(Folder) then
+        raise Refused(409, 'history_unreadable', 'The history needs a regular session file and versions folder.');
+      HistoryReferences(Id, Reasons, false);
+      Versions := Data.Arrays['versions'];
+      Current := VersionNumberOf(Data.Find('current'));
+      if (Current = 0) or not ReadHistoryScore(VersionEntry(Data, Current), ScoreText) then
+        raise Refused(409, 'history_unreadable', 'Choose a readable current score before clearing history.');
+      Facts := KeptFacts(ScoreText);
+      try
+        if not (Facts.Find('outline') is TJSONObject) then
+          raise Refused(409, 'history_unreadable', 'Fix the current score before clearing history.');
+      finally
+        Facts.Free;
+      end;
+      ScoreHashes.Add(SHA1Print(SHA1String(ScoreText)));
+      TotalBytes := 0;
+      for VersionPos := 0 to Versions.Count - 1 do
+      begin
+        Entry := Versions.Objects[VersionPos];
+        Key := Entry.Find('number').AsString;
+        if IsSelected and (Selected.Find(Key) = nil) then continue;
+        Selected.Delete(Key);
+        Number := Entry.Get('number', 0);
+        IsDraft := Entry.Get('draft', false);
+        Reason := Reasons.Get(Key, '');
+        if Number = Current then Reason := 'current'
+        else if Number = 1 then Reason := 'original'
+        else if Entry.Get('kept', false) then Reason := 'kept'
+        else if Entry.Get('starred', false) then Reason := 'starred'
+        // The older writer moved label after created when the user renamed a version.
+        else if Entry.Get('renamed', Entry.IndexOfName('label') > Entry.IndexOfName('created')) then
+          Reason := 'renamed'
+        else if (Reason = '') and not IsStringInList(Entry.Get('origin', ''), ['edit', 'check']) then
+          Reason := 'kept';
+        if (Reason = '') and not ReadHistoryScore(Entry, ScoreText) then Reason := 'unreadable';
+        if Reason <> '' then
+        begin
+          ProtectedRows.Add(TJSONObject.Create(['number', Number, 'reason', Reason]));
+          continue;
+        end;
+        Bytes := Length(ScoreText);
+        ScoreHashes.Add(SHA1Print(SHA1String(ScoreText)));
+        Removed.Add(Key, 0);
+        Rows.Add(TJSONObject.Create(['number', Number, 'label', Entry.Get('label', ''),
+          'draft', IsDraft, 'bytes', TJSONInt64Number.Create(Bytes)]));
+        Inc(TotalBytes, Bytes);
+      end;
+      if Selected.Count > 0 then raise Refused(404, 'version_unknown', 'A selected version no longer exists.');
+      Fingerprint := LowerCase(SHA1Print(SHA1String(Id + '/' + IntToStr(Data.Get('revision', int64(0))) +
+        '/' + Rows.AsJSON + '/' + ProtectedRows.AsJSON + '/' + ScoreHashes.AsJSON)));
+      Result.Add('plan', Fingerprint);
+      Result.Add('bytes', TJSONInt64Number.Create(TotalBytes));
+      if IsDryRun then exit;
+      if Plan <> Fingerprint then
+        raise Refused(409, 'history_changed', 'The history changed. Review the list again before removing it.');
+      if Removed.Count > 0 then
+      begin
+        RemoveHistory(Data, Removed, false);
+        SaveSession(Data);
+      end;
+      // Commit the new history before unlinking files. A write failure leaves every listed score intact.
+      FilesLeft := 0;
+      for VersionPos := 0 to Rows.Count - 1 do
+      begin
+        Row := Rows.Objects[VersionPos];
+        if Row.Get('draft', false) then continue;
+        FileName := VersionFileName(Id, Row.Get('number', 0));
+        if not (IsPlainDir(SessionDir(Id)) and IsPlainDir(Folder) and IsRegularFile(FileName) and
+          DeleteFile(FileName)) then Inc(FilesLeft);
+      end;
+      Result.Add('files_left', FilesLeft);
+      Result.Add('state', StateJSON(Data));
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    FLock.Leave;
+    Data.Free;
+    ScoreHashes.Free;
+    Removed.Free;
+    Selected.Free;
+    Reasons.Free;
+  end;
+end;
 
 // Bytes of the regular files below the folder Dir (ending in a separator); links are neither counted nor followed.
 function PlainFolderBytes(const Dir: string): int64;
@@ -4128,8 +5953,7 @@ begin
   Rest := Copy(Extension, 1, Length(Extension) - Length(csListenExtension));
   if (Length(Rest) >= 12) and (Rest[1] = 'm') and (Rest[12] = '.') then
   begin
-    for CharPos := 2 to 11 do
-      if not (Rest[CharPos] in ['0'..'9', 'a'..'f']) then exit;
+    if not IsLowerHex(Copy(Rest, 2, 10), 10) then exit;
     Rest := Copy(Rest, 13, MaxInt);
     if Rest = '' then Exit(true);
   end;
@@ -4140,42 +5964,68 @@ begin
 end;
 
 // The render outputs that name a studio session (OnlySession: that one only), each with its files' bytes.
-function SessionRenderOutputs(Outputs: TWebUIOutputStore; const OnlySession: string): TSynthRenderOutputs;
+function SessionRenderOutputs(Outputs: TWebUIOutputStore; const OnlySession: string;
+  PreviewFiles: TStrings = nil): TSynthRenderOutputs;
 var
   Items: TJSONArray;
   Total, ItemPos: integer;
-  Settings: TJSONData;
+  Settings, Marker: TJSONData;
+  Item: TJSONObject;
   Info: TSearchRec;
   Dir, Extension: string;
   Bytes: int64;
   Output: TSynthRenderOutput;
+  Mix: TSynthMixFile;
+  MixPos: integer;
 begin
   Result := nil;
   Dir := Outputs.KindDir(csWebUISynthRenderKind);
+  if not IsPlainDir(Outputs.OutputsDir) or not IsPlainDir(Dir) then exit;
   Items := Outputs.ListJSON(csWebUISynthRenderKind, 0, MaxInt, Total);
   try
     for ItemPos := 0 to Items.Count - 1 do
     begin
-      Settings := Items.Objects[ItemPos].Find('settings');
+      Item := Items.Objects[ItemPos];
+      Settings := Item.Find('settings');
       if not (Settings is TJSONObject) then continue;
       Output := Default(TSynthRenderOutput);
-      Output.Id := Items.Objects[ItemPos].Get('id', '');
+      Output.Id := Item.Get('id', '');
       Output.Session := TJSONObject(Settings).Get('session', '');
       Output.Key := TJSONObject(Settings).Get('render_key', '');
       if not IsWebUIOutputId(Output.Id) or not IsSynthSessionId(Output.Session) or
         ((OnlySession <> '') and (Output.Session <> OnlySession)) then continue;
+      Marker := TJSONObject(Settings).Find('temporary_preview');
+      Output.IsTemporary := (PreviewFiles <> nil) and (Marker is TJSONBoolean) and Marker.AsBoolean and
+        IsWebUITimeId(Output.Id) and IsRenderKeyText(Output.Key) and
+        (Item.Get('kind', '') = csWebUISynthRenderKind) and (Item.Get('file', '') = Output.Id + '.wav');
+      Output.LastUseMs := Item.Get('created_ms', int64(0));
       if FindFirst(Dir + Output.Id + '.*', faAnyFile, Info) = 0 then
       try
         repeat
-          if not PlainFileBytes(Dir + Info.Name, Bytes) then continue;
+          if not PlainFileBytes(Dir + Info.Name, Bytes) then
+          begin
+            Output.IsBusy := true;
+            continue;
+          end;
           Extension := Copy(Info.Name, Length(Output.Id) + 2, MaxInt);
+          if Output.IsTemporary then
+          begin
+            // A file outside the studio's own set makes the entire output ineligible.
+            if not IsStringInList(Extension, ['wav', 'json', 'score.json', csListenExtension]) and
+              not IsMixExtension(Extension) then Output.IsBusy := true;
+            Output.FileNames := Concat(Output.FileNames, [Info.Name]);
+            PreviewFiles.Add(Info.Name + ' ' + IntToStr(Bytes) + ' ' + IntToStr(Info.Time));
+          end;
           Inc(Output.Files);
           if Copy(Extension, Length(Extension) - 3, 4) = '.tmp' then Output.IsBusy := true;
           if IsMixExtension(Extension) then
           begin
-            Output.MixExtensions := Concat(Output.MixExtensions, [Extension]);
-            SetLength(Output.MixSizes, Length(Output.MixSizes) + 1);
-            Output.MixSizes[High(Output.MixSizes)] := Bytes;
+            Mix.Extension := Extension;
+            Mix.Bytes := Bytes;
+            Mix.Modified := Info.Time;
+            MixPos := Length(Output.Mixes);
+            while (MixPos > 0) and (Output.Mixes[MixPos - 1].Modified > Mix.Modified) do Dec(MixPos);
+            Insert(Mix, Output.Mixes, MixPos);
             Inc(Output.MixBytes, Bytes);
           end
           else Inc(Output.RenderBytes, Bytes);
@@ -4304,8 +6154,7 @@ var
       repeat
         Name := Info.Name;
         if Kind = 'check' then
-          IsListed := ((Copy(Name, 21, MaxInt) = '.json') or (Copy(Name, 21, MaxInt) = '.spectrogram')) and
-            IsRenderKeyText(Copy(Name, 1, 20)) and (KeptChecks.IndexOf(Copy(Name, 1, 20)) < 0)
+          IsListed := IsCheckName(Name) and (KeptChecks.IndexOf(Copy(Name, 1, 20)) < 0)
         else if Kind = 'export' then
         begin
           // A saved file or one left half written (.part), older than an hour (cleanup.ASKED_EXPORT_AGE).
@@ -4457,13 +6306,13 @@ begin
           else AddEntry('render', Id, Id, '', '', RenderBytes + MixBytes, Files);
         end
         // This port's: the muted mixes and section cuts of a kept render, but the current version's.
-        else if (Key <> CurrentKey) and (OtherKept.IndexOf(Key) < 0) and (Length(MixExtensions) > 0) then
+        else if (Key <> CurrentKey) and (OtherKept.IndexOf(Key) < 0) and (Length(Mixes) > 0) then
         begin
           if IsBusy then Inc(Busy)
           else
-            for MixPos := 0 to High(MixExtensions) do
-              AddEntry('mix', Id + '.' + MixExtensions[MixPos], Id, MixExtensions[MixPos], '',
-                MixSizes[MixPos], 1);
+            for MixPos := 0 to High(Mixes) do
+              AddEntry('mix', Id + '.' + Mixes[MixPos].Extension, Id, Mixes[MixPos].Extension, '',
+                Mixes[MixPos].Bytes, 1);
         end;
     // Checks no version and no batch names (cleanup.py keeps every check; this port's).
     Numbers := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
@@ -4625,24 +6474,201 @@ begin
     'kinds', Kinds, 'total', TJSONInt64Number.Create(Total)]);
 end;
 
+procedure TWebUISynthStudioFeature.BusyRenders(out Keys, Ids: TStringArray);
+var
+  RunPos, MixPos, ReaderPos: integer;
+  JobKeys: TStringArray;
+begin
+  Keys := nil;
+  Ids := nil;
+  for RunPos := 0 to FVariationRuns.Count - 1 do
+    Keys := Concat(Keys, Copy(TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Keys, 0, MaxInt));
+  for ReaderPos := 0 to FPreviewReaders.Count - 1 do
+    Ids := Concat(Ids, [FPreviewReaders[ReaderPos]]);
+  for MixPos := 0 to FMixing.Count - 1 do
+    Ids := Concat(Ids, [Copy(FMixing[MixPos], 1, Pos('.', FMixing[MixPos]) - 1)]);
+  JobKeys := FKeyJobs.ActiveKeys();
+  for MixPos := 0 to High(JobKeys) do
+    if Pos('.', JobKeys[MixPos]) > 0 then
+      Ids := Concat(Ids, [Copy(JobKeys[MixPos], 1, Pos('.', JobKeys[MixPos]) - 1)])
+    else Keys := Concat(Keys, [JobKeys[MixPos]]);
+end;
+
+function ComparePreviewUse(Left, Right: Pointer): integer;
+begin
+  if PSynthRenderOutput(Left)^.LastUseMs < PSynthRenderOutput(Right)^.LastUseMs then Result := -1
+  else if PSynthRenderOutput(Left)^.LastUseMs > PSynthRenderOutput(Right)^.LastUseMs then Result := 1
+  else Result := CompareStr(PSynthRenderOutput(Left)^.Id, PSynthRenderOutput(Right)^.Id);
+end;
+
+function TWebUISynthStudioFeature.PreviewStorage(Action: TSynthPreviewAction; RequestObject: TJSONObject;
+  const KeepId: string; const KeepMix: string): TJSONObject;
+var
+  Renders: TSynthRenderOutputs;
+  BusyKeys, BusyIds: TStringArray;
+  Candidates: TFPList;
+  Lines: TStringList;
+  RenderPos, CandidatePos, MixPos, FileCount, PreviewCount, Busy, LegacyCount, ChangeCount, ChangeFiles: integer;
+  Bytes, BusyBytes, LegacyBytes, LimitBytes, TotalBytes, ChangeBytes: int64;
+  Plan, Fingerprint, LimitFile, TempName: string;
+  IsDryRun: boolean;
+  Node: TJSONData;
+  Disk: TJSONObject;
+begin
+  IsDryRun := false;
+  if Action = spaClear then CleanupOptions(RequestObject, IsDryRun, Plan);
+  if Action = spaLimit then
+  begin
+    Node := FindRequestValue(RequestObject, 'limit_bytes');
+    if not (Node is TJSONNumber) or not ValidPreviewLimit(Node.AsString, LimitBytes) then
+      raise Refused(400, 'limit_bytes_invalid', 'Choose a whole number of bytes from 1 to 9007199254740991.');
+  end;
+  Candidates := TFPList.Create;
+  Lines := TStringList.Create;
+  FRenderLock.Enter;
+  try
+    if Action = spaLimit then
+    begin
+      LimitFile := FSessions.FSessionsDir + csPreviewLimitFile;
+      TempName := LimitFile + '.tmp';
+      // Do not open a stale temporary path for writing. It may name a pipe or link.
+      if not ForceDirectories(FSessions.FSessionsDir) or not IsPlainDir(FSessions.FSessionsDir) or
+        ((FileGetAttr(LimitFile) <> -1) and not IsRegularFile(LimitFile)) or
+        not PrepareTempFile(TempName) or
+        not WriteFileReplacing(LimitFile, IntToStr(LimitBytes)) then
+        raise Refused(500, 'preview_limit_not_saved', 'Cannot save the preview limit. Check the data folder.');
+      FPreviewLimitBytes := LimitBytes;
+    end;
+    BusyRenders(BusyKeys, BusyIds);
+    if Action in [spaTrim, spaLimit] then
+    begin
+      FNewestPreviewId := KeepId;
+      FNewestMix := KeepMix;
+      if KeepId <> '' then FPreviewUses.Values[KeepId] := IntToStr(WebUIUnixMs());
+    end;
+    Renders := SessionRenderOutputs(FOutputs, '', Lines);
+    TotalBytes := 0;
+    FileCount := 0;
+    PreviewCount := 0;
+    Busy := 0;
+    BusyBytes := 0;
+    LegacyBytes := 0;
+    LegacyCount := 0;
+    for RenderPos := 0 to High(Renders) do
+      with Renders[RenderPos] do
+      begin
+        Bytes := RenderBytes + MixBytes;
+        if not IsTemporary then
+        begin
+          Inc(LegacyBytes, Bytes);
+          Inc(LegacyCount);
+          continue;
+        end;
+        Inc(TotalBytes, Bytes);
+        Inc(FileCount, Files);
+        Inc(PreviewCount);
+        if IsBusy or IsStringInList(Id, BusyIds) or IsStringInList(Key, BusyKeys) then
+        begin
+          Inc(Busy);
+          Inc(BusyBytes, Bytes);
+          continue;
+        end;
+        LastUseMs := StrToInt64Def(FPreviewUses.Values[Id], LastUseMs);
+        Candidates.Add(@Renders[RenderPos]);
+        if Action = spaClear then Lines.Add('remove ' + Id + ' ' + Key);
+      end;
+    if Action = spaClear then
+    begin
+      Lines.Sort;
+      Fingerprint := Copy(LowerCase(SHA1Print(SHA1String(Lines.Text))), 1, 20);
+      if not IsDryRun and (Plan <> Fingerprint) then
+        raise Refused(409, 'previews_changed', 'The previews changed. Review the list again before clearing.');
+    end;
+    ChangeCount := 0;
+    ChangeBytes := 0;
+    ChangeFiles := 0;
+    if Action <> spaReport then
+    begin
+      Candidates.Sort(@ComparePreviewUse);
+      for CandidatePos := 0 to Candidates.Count - 1 do
+      begin
+        if (Action <> spaClear) and (TotalBytes - ChangeBytes <= FPreviewLimitBytes) then break;
+        with PSynthRenderOutput(Candidates[CandidatePos])^ do
+        begin
+          if Id = KeepId then
+          begin
+            // Many different mutes of one score can fill the budget on their own.
+            for MixPos := 0 to High(Mixes) do
+            begin
+              if TotalBytes - ChangeBytes <= FPreviewLimitBytes then break;
+              if (Mixes[MixPos].Extension <> KeepMix) and
+                FOutputs.DeleteItemFile(csWebUISynthRenderKind, Id, Mixes[MixPos].Extension) then
+              begin
+                Inc(ChangeBytes, Mixes[MixPos].Bytes);
+                Inc(ChangeFiles);
+              end;
+            end;
+            continue;
+          end;
+          if not IsDryRun then
+          begin
+            if (FileNames = nil) or not FOutputs.Delete(csWebUISynthRenderKind, Id, FileNames) then
+            begin
+              Inc(Busy);
+              Inc(BusyBytes, RenderBytes + MixBytes);
+              continue;
+            end;
+            FPreviewUses.Values[Id] := '';
+            if FRenderIds.Values[Key] = Id then FRenderIds.Values[Key] := '';
+          end;
+          Inc(ChangeCount);
+          Inc(ChangeBytes, RenderBytes + MixBytes);
+          Inc(ChangeFiles, Files);
+        end;
+      end;
+    end;
+    if not IsDryRun then
+    begin
+      Dec(TotalBytes, ChangeBytes);
+      Dec(FileCount, ChangeFiles);
+      Dec(PreviewCount, ChangeCount);
+    end;
+    if Action in [spaTrim, spaLimit] then
+      FPreviewTrimPending := (Busy > 0) and (TotalBytes > FPreviewLimitBytes);
+    Disk := TJSONObject.Create(['limit_bytes', TJSONInt64Number.Create(FPreviewLimitBytes),
+      'bytes', TJSONInt64Number.Create(TotalBytes), 'files', FileCount, 'previews', PreviewCount,
+      'busy', Busy, 'busy_bytes', TJSONInt64Number.Create(BusyBytes), 'legacy_previews', LegacyCount,
+      'legacy_bytes', TJSONInt64Number.Create(LegacyBytes)]);
+    if Action = spaClear then
+      Result := TJSONObject.Create(['dry_run', IsDryRun, 'plan', Fingerprint, 'bytes',
+        TJSONInt64Number.Create(ChangeBytes), 'previews', ChangeCount, 'files', ChangeFiles, 'busy', Busy,
+        'disk', Disk])
+    else Result := Disk;
+  finally
+    FRenderLock.Leave;
+    Lines.Free;
+    Candidates.Free;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.TrimPreviews(const KeepId: string; const KeepMix: string);
+begin
+  try
+    PreviewStorage(spaTrim, nil, KeepId, KeepMix).Free;
+  except
+    // A maintenance failure must not invalidate a finished render or interrupt a variation run.
+    on E: Exception do WriteLn('Cannot trim studio previews: ', E.Message);
+  end;
+end;
+
 function TWebUISynthStudioFeature.CleanUpSession(RequestObject: TJSONObject): TJSONObject;
 var
   SessionId, Plan: string;
-  Node: TJSONData;
-  IsDryRun, HasPlan: boolean;
-  Extra, BusyIds, MixKeys: TStringArray;
-  RunPos, MixPos: integer;
+  IsDryRun: boolean;
+  Extra, BusyIds: TStringArray;
 begin
   SessionId := RequiredTextOf(RequestObject, 'session');
-  Node := FindRequestValue(RequestObject, 'dry_run');
-  if (Node <> nil) and (Node.JSONType <> jtBoolean) then
-    raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true or false, not %s.',
-      [WebUIJSONTypeWords(Node)]));
-  IsDryRun := (Node <> nil) and Node.AsBoolean;
-  Plan := TextOf(RequestObject, 'plan', HasPlan);
-  if not IsDryRun and not HasPlan then
-    raise Refused(400, 'plan_missing', 'Ask for the list first ("dry_run": true), then send its "plan"' +
-      ' to remove what it names.');
+  CleanupOptions(RequestObject, IsDryRun, Plan);
   // No export reads a render and no render is found or cut meanwhile (app.clean_up's locks); a dry run
   // does not wait for a save: the real run's plan check sees any change.
   if not IsDryRun then FExportLock.Enter;
@@ -4650,18 +6676,7 @@ begin
     FRenderLock.Enter;
     try
       FKeyJobs.ReleaseFinished(@KeyJobReleased);
-      // Every batch under way keeps its candidates' renders (kept_keys' extra; other sessions' too).
-      Extra := nil;
-      for RunPos := 0 to FVariationRuns.Count - 1 do
-        Extra := Concat(Extra, Copy(TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Keys, 0, MaxInt));
-      // A listening mix being made, on a request thread or as a lane task (key <output id>.<extension>): its render.
-      BusyIds := nil;
-      for MixPos := 0 to FMixing.Count - 1 do
-        BusyIds := Concat(BusyIds, [Copy(FMixing[MixPos], 1, Pos('.', FMixing[MixPos]) - 1)]);
-      MixKeys := FKeyJobs.ActiveKeys();
-      for MixPos := 0 to High(MixKeys) do
-        if Pos('.', MixKeys[MixPos]) > 0 then
-          BusyIds := Concat(BusyIds, [Copy(MixKeys[MixPos], 1, Pos('.', MixKeys[MixPos]) - 1)]);
+      BusyRenders(Extra, BusyIds);
       Result := FSessions.CleanUp(SessionId, FOutputs, Extra, BusyIds, IsDryRun, Plan);
     finally
       FRenderLock.Leave;
@@ -5009,6 +7024,7 @@ begin
     Change.Free;
     RunPos := FVariationRuns.IndexOfObject(Run);
     if RunPos >= 0 then FVariationRuns.Delete(RunPos);
+    if FPreviewTrimPending then TrimPreviews(FNewestPreviewId, FNewestMix);
   end;
 end;
 
@@ -5053,6 +7069,13 @@ var
 begin
   FRenderLock.Enter;
   try
+    if Job.State = wjsDone then
+    begin
+      if Job is TWebUISynthStudioRenderJob then TrimPreviews(TWebUISynthStudioRenderJob(Job).OutputId)
+      else if Job is TWebUISynthStudioMixJob then
+        TrimPreviews(TWebUISynthStudioMixJob(Job).OutputId, TWebUISynthStudioMixJob(Job).Extension);
+    end
+    else if FPreviewTrimPending then TrimPreviews(FNewestPreviewId, FNewestMix);
     Run := nil;
     for RunPos := 0 to FVariationRuns.Count - 1 do
       if TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Job = Job then
@@ -5229,6 +7252,13 @@ begin
     else if PathRest = 'presets' then Answer := PresetsJSON()
     else if PathRest = 'patches' then Answer := SynthStudioCatalogJSON()
     else if PathRest = 'sessions' then Answer := FSessions.ListJSON()
+    else if PathRest = 'storage' then Answer := FSessions.StorageJSON()
+    else if PathRest = 'library' then Answer := FSessions.LibraryJSON(ARequest)
+    else if PathRest = 'library/master' then
+    begin
+      FSessions.SendMaster(ARequest, AResponse);
+      exit;
+    end
     else if PathRest = 'session' then
     begin
       if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
@@ -5272,6 +7302,7 @@ begin
       Answer := VariationsJSON(SessionId, ARequest.QueryFields.Values['batch'],
         ARequest.QueryFields.Values['batch'] <> '');
     end
+    else if PathRest = 'previews' then Answer := PreviewStorage(spaReport)
     else if PathRest = 'disk' then
     begin
       if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
@@ -5281,7 +7312,8 @@ begin
     end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
       'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update',
-      'proposal/paste', 'proposal/decide', 'variations/keep', 'cleanup']) then
+      'proposal/paste', 'proposal/decide', 'variations/keep', 'cleanup', 'history/cleanup', 'previews/clear', 'previews/limit',
+      'library/save', 'library/update', 'library/duplicate', 'library/trash', 'library/restore', 'library/purge']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -5313,7 +7345,7 @@ var
   Facts: TJSONObject;
 begin
   if IsStringInList(PathRest, ['info', 'presets', 'patches', 'sessions',
-    'session', 'score', 'spectrogram', 'download', 'disk']) then
+    'session', 'score', 'spectrogram', 'download', 'disk', 'previews', 'storage', 'library', 'library/master']) then
   begin
     SendMethodNotAllowed(ARequest, AResponse, 'GET');
     exit;
@@ -5321,7 +7353,8 @@ begin
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
     'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export',
     'notes', 'notes/update', 'ask', 'proposal/paste', 'proposal/decide', 'variations', 'variations/keep',
-    'cleanup']) then
+    'cleanup', 'history/cleanup', 'previews/clear', 'previews/limit', 'library/save', 'library/update',
+    'library/duplicate', 'library/trash', 'library/restore', 'library/purge']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -5338,6 +7371,11 @@ begin
       end
       else if PathRest = 'open' then
         Answer := FSessions.State(RequiredTextOf(RequestObject, 'session'), -1)
+      else if PathRest = 'library/save' then Answer := SaveTake(RequestObject)
+      else if PathRest = 'library/update' then Answer := FSessions.UpdateProject(RequestObject)
+      else if PathRest = 'library/duplicate' then Answer := FSessions.DuplicateProject(RequestObject)
+      else if IsStringInList(PathRest, ['library/trash', 'library/restore', 'library/purge']) then
+        Answer := ChangeTrash(PathRest, RequestObject)
       else if PathRest = 'validate' then
       begin
         Facts := SynthStudioScoreFacts(RequiredTextOf(RequestObject, 'text'));
@@ -5388,7 +7426,7 @@ begin
         if FindRequestValue(RequestObject, 'version') = nil then
           raise Refused(400, 'version_missing', 'The request has no "version".' +
             ' Send the number of the version to make current.');
-        Answer := FSessions.SetCurrent(RequiredTextOf(RequestObject, 'session'),
+        Answer := FSessions.SetCurrent(RequestObject,
           WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0));
       end
       else if PathRest = 'version' then
@@ -5438,7 +7476,10 @@ begin
       end
       else if PathRest = 'ask' then Answer := AskAgent(RequestObject)
       else if PathRest = 'variations' then Answer := StartVariations(RequestObject)
+      else if PathRest = 'previews/clear' then Answer := PreviewStorage(spaClear, RequestObject)
+      else if PathRest = 'previews/limit' then Answer := PreviewStorage(spaLimit, RequestObject)
       else if PathRest = 'cleanup' then Answer := CleanUpSession(RequestObject)
+      else if PathRest = 'history/cleanup' then Answer := FSessions.CleanUpHistory(RequestObject)
       else if PathRest = 'variations/keep' then
         Answer := FSessions.KeepVariation(RequiredTextOf(RequestObject, 'session'),
           RequiredTextOf(RequestObject, 'batch'), RequiredTextOf(RequestObject, 'letter'))

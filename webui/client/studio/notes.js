@@ -11,7 +11,7 @@
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
-import { abWith, showVersions } from "./versions.js";
+import { abWith, showVersions, versionName } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
 const LEAD_SECONDS = 1.5;   // a note plays from this long before its moment
@@ -156,7 +156,7 @@ function openEditor(id, seconds) {
   editor = { id, seconds, version: note ? note.version : playing, saving: false };
   const box = $("note-editor");
   box.hidden = false;
-  const made = note ? ` · made on v${note.version}` : ` · v${playing ?? "–"}`;
+  const made = note ? ` · made on ${versionName(note.version)}` : "";
   box.replaceChildren(html`
     <div class="ne-head"><b>${note ? note.id : "New note"}</b>
       <span class="dim">${where ? `${placeText(where)} · ` : ""}${ctx.clock(seconds)}${made}</span>
@@ -180,6 +180,12 @@ function openEditor(id, seconds) {
   text.value = note?.text || ""; // the user's words as the field's value, never as markup
   text.focus();
   text.setSelectionRange(text.value.length, text.value.length);
+}
+
+export function finishNote() {
+  if (!editor) return;
+  if (editor.saving || hasUnsavedWords()) throw new Error("Save or close the listening note first.");
+  closeEditor();
 }
 
 function closeEditor() {
@@ -251,7 +257,7 @@ function highlight(id) {
 // ----- the Notes tab -----------------------------------------------------------------------------
 
 function answerLine(a) {
-  const words = { pending: `proposed in v${a.version}`, kept: `kept in v${a.version}`, discarded: "discarded" }[a.status] || a.status;
+  const words = { pending: "proposed", kept: "kept", discarded: "discarded" }[a.status] || a.status;
   return html`<li class="ans ${a.status}"><span class="badge">${words}</span>
     <span class="by">${a.by || "agent"}:</span> ${a.text}</li>`;
 }
@@ -266,7 +272,7 @@ function drawList() {
     <li class="note ${n.status}" data-id="${n.id}">
       <button type="button" class="n-time" data-act="play" title="Play from ${LEAD_SECONDS} s before">▶ ${ctx.clock(n.at.seconds)}</button>
       <div class="n-body">
-        <div class="n-where"><i class="dot"></i>${n.id} · ${placeText(n.at)} <span class="dim">· made on v${n.version}</span></div>
+        <div class="n-where"><i class="dot"></i>${n.id} · ${placeText(n.at)} <span class="dim">· made on ${versionName(n.version)}</span></div>
         <div class="n-text" data-act="edit" title="Edit the note">${n.text}</div>
         ${n.at.moved ? html`<div class="n-moved">${n.at.moved}</div>` : ""}
         ${n.answers?.length ? html`<ul class="answers">${n.answers.map(answerLine)}</ul>` : ""}
@@ -288,13 +294,11 @@ export function showTab(name) {
   const notesTab = name === "notes";
   $("tab-yaml").setAttribute("aria-selected", String(!notesTab));
   $("tab-notes").setAttribute("aria-selected", String(notesTab));
+  $("tab-yaml").tabIndex = notesTab ? -1 : 0;
+  $("tab-notes").tabIndex = notesTab ? 0 : -1;
   $("yaml-panel").classList.toggle("on-notes", notesTab);
   $("notes-panel").hidden = !notesTab;
-  ctx.showPane?.(notesTab ? "notes" : "yaml"); // narrow windows: the tab below the tracks
-  if (notesTab) {
-    $("work").classList.remove("no-yaml");
-    $("yaml-toggle").setAttribute("aria-pressed", "true");
-  }
+  ctx.showPane?.(name);
   ctx.storage(TAB_KEY, name);
 }
 
@@ -307,7 +311,7 @@ async function ask() {
     handoff = answer;
     drawHandoff();
     const n = handoff.request.notes.length;
-    ctx.status(`hand-off ready for v${handoff.request.base} with ${n} note${n === 1 ? "" : "s"}: copy the prompt into an assistant, then paste its reply`);
+    ctx.status(`Hand-off ready with ${n} note${n === 1 ? "" : "s"}: copy the prompt into an assistant, then paste its reply`);
   } catch (err) {
     ctx.status(err.message, "error");
   }
@@ -341,8 +345,8 @@ function drawHandoff() {
   const command = `Synth propose ${handoff.folder} --reply reply.txt`;
   box.hidden = false;
   box.replaceChildren(html`
-    <p class="ho-line">Hand-off for <b>v${r.base}</b>${made ? html` <span class="dim">made at ${made}</span>` : ""}: ${notes},
-      ${r.check ? "the check" : "no check yet"}${r.diff ? `, the change from v${r.diff.parent}` : ""}.
+    <p class="ho-line">Hand-off for <b>${versionName(r.base)}</b>${made ? html` <span class="dim">made at ${made}</span>` : ""}: ${notes},
+      ${r.check ? "the check" : "no check yet"}${r.diff ? ", the last change" : ""}.
       <button type="button" class="btn small" id="ask-again"></button>
       Answer it with:</p>
     <ol class="ways">
@@ -364,8 +368,8 @@ function askAgainLabel() {
   const button = $("ask-again");
   if (!button || !handoff) return;
   const now = ctx.state.score?.version ?? "–";
-  button.textContent = handoff.request.base !== now ? `Ask again about v${now}` : "Ask again";
-  button.title = `Make the hand-off again from v${now} with the notes open now`;
+  button.textContent = handoff.request.base !== now ? "Ask about the draft" : "Ask again";
+  button.title = "Include the current draft and open notes";
 }
 
 // The prompt to the clipboard; where the browser refuses, the prompt is shown selected for Ctrl+C.
@@ -393,7 +397,7 @@ async function makeFrom(call, words) {
     if (doc.stale) return false;
     applyState(doc);
     const made = (doc.proposals || []).find((x) => x.id === doc.proposal);
-    if (made) ctx.status(`proposal v${made.version} made: A/B it, then keep or discard it`);
+    if (made) ctx.status("Compare the proposal with A/B, then keep or discard it");
     return true;
   } catch (err) {
     const first = err.problems?.[0];
@@ -431,7 +435,6 @@ function drawProposals() {
   const bar = $("proposal-bar");
   const shown = (ctx.state.proposals || []).filter((p) => p.status === "pending" || p.status === "invalid").slice(-3).reverse();
   bar.hidden = shown.length === 0;
-  const current = ctx.state.session?.current;
   const ab = ctx.state.ab || {};
   bar.replaceChildren(...shown.map((p) => {
     if (p.status === "invalid") {
@@ -450,10 +453,10 @@ function drawProposals() {
     const missing = notes().filter((n) => n.status === "open" && !(n.id in (p.explanations || {})) && n.created <= p.created).map((n) => n.id);
     return html`<div class="proposal pending" data-id="${p.id}" data-version="${p.version}">
       <div class="p-head"><span class="p-icon" aria-hidden="true">✦</span>
-        <b>An agent proposed v${p.version}</b><span class="dim">from v${p.base} · ${sourceWords(p)}${p.summary ? ` · “${p.summary}”` : ""}</span>
+        <b>Agent proposal</b><span class="dim">from ${versionName(p.base)} · ${sourceWords(p)}${p.summary ? ` · “${p.summary}”` : ""}</span>
         <span class="spacer"></span>
-        <button type="button" class="btn small${playing ? " on" : ""}" data-act="ab" aria-pressed="${playing}" title="Hear v${p.version} (A) against v${current} (B) at the same moment; click again for v${current}">${playing ? `▶ hearing v${p.version} · back to v${current}` : `▶ A/B v${p.version} vs v${current}`}</button>
-        <button type="button" class="btn small primary" data-act="keep">Keep v${p.version}</button>
+        <button type="button" class="btn small${playing ? " on" : ""}" data-act="ab" aria-pressed="${playing}" title="Compare the proposal (A) with the draft (B) at the same moment">${playing ? "Back to draft" : "▶ A/B with draft"}</button>
+        <button type="button" class="btn small primary" data-act="keep">Keep proposal</button>
         <button type="button" class="btn small danger" data-act="discard">Discard</button></div>
       ${lines.length ? html`<ul class="p-lines">${lines}</ul>` : html`<p class="dim p-none">No line per note came with it.</p>`}
       ${missing.length ? html`<p class="dim p-none">No line for ${missing.join(", ")}.</p>` : ""}
@@ -485,11 +488,10 @@ async function onProposalClick(e) {
     if (act === "keep") {
       ctx.state.ab.on = false;
       ctx.show(doc);
-      ctx.status(`kept v${proposal.version}: the notes it answered are resolved (reopen one if it is not)`);
-      ctx.refreshAudio();
+      ctx.status("Kept the proposal and resolved its notes");
     } else {
       applyState(doc);
-      ctx.status(proposal.status === "invalid" ? "dismissed" : `discarded v${proposal.version} (it stays in the version list)`);
+      ctx.status(proposal.status === "invalid" ? "dismissed" : "Discarded proposal");
       if (wasA) ctx.refreshAudio();
     }
   } catch (err) {
@@ -524,11 +526,11 @@ async function poll() {
   polling = true;
   try {
     const doc = await api.poll(ctx.state.revision);
-    if (doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
+    if (!ctx.isShown() || ctx.state.typing || doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
     applyState(doc);
     const made = (doc.proposals || []).filter((p) => (doc.made || []).includes(p.id));
     const fresh = made.find((p) => p.status === "pending");
-    if (fresh) ctx.status(`an agent proposed v${fresh.version} (from v${fresh.base}): A/B it, then keep or discard it`);
+    if (fresh) ctx.status("An agent proposed a change. Compare it with A/B, then keep or discard it.");
     else if (made.length) ctx.status("an agent's proposal has problems: see above the tracks", "error");
   } catch {
     // the next poll tries again
@@ -537,19 +539,25 @@ async function poll() {
   }
 }
 
-// A session state from the server: the same version stays shown (only the version list, notes and
-// proposals change); another current version is shown and rendered.
-function applyState(doc) {
-  if (!doc?.session || doc.stale) return;
+// Both a local cleanup and a poll after cleanup in another tab can remove the version playing as A.
+export function applyState(doc) {
+  if (!doc?.session || doc.stale || doc.revision < ctx.state.revision) return;
+  const { ab } = ctx.state;
+  const before = ctx.playingVersion();
+  if (ab.version !== null && !doc.session.versions.some((v) => v.number === ab.version)) {
+    ab.on = false;
+    ab.version = null;
+  }
   if (doc.score && doc.score.version !== ctx.state.score?.version) {
     ctx.show(doc);
-    ctx.refreshAudio();
     return;
   }
   ctx.state.session = doc.session;
+  $("studio-project").textContent = doc.session.title;
   setNotes(doc);
   showVersions();
   showNotes();
+  if (before !== ctx.playingVersion()) ctx.refreshAudio();
 }
 
 // ----- wiring ------------------------------------------------------------------------------------

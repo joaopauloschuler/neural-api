@@ -8,10 +8,13 @@
 
 import { cellKind, gridHtml, readSteps, replaceCell, resample, writeBars } from "./stepgrid.js";
 import { html } from "./dom.js";
+import { revealSection } from "./timeline.js";
 
 let ctx = null;
 const ui = {
-  scope: null,        // the section edited, or null: the whole track
+  get scope() { return ctx.state.selectedSection; },
+  track: null,        // the track currently shown in this project
+  tab: null,
   effect: null,       // the effect chip opened
   brush: "x",         // what a click on a step writes
   steps: null,        // {key, text}: the steps being edited (before they are a version)
@@ -54,7 +57,10 @@ export function initInspector(context) {
 
 const current = () => ctx.outline()?.tracks.find((t) => t.name === ctx.state.selected) || null;
 const specOf = (t) => (isMap(t?.spec) ? t.spec : {});
-const patchOf = (t) => ctx.state.patches?.instruments.find((p) => p.name === t.instrument) || null;
+function patchOf(t, section = ui.scope) {
+  const instrument = section ? t.instruments?.[section] ?? t.instrument : t.instrument;
+  return ctx.state.patches?.instruments.find((p) => p.name === instrument) || null;
+}
 const effectOf = (name) => ctx.state.patches?.effects.find((e) => e.name === name) || null;
 
 function overrideOf(t, section) {
@@ -74,20 +80,6 @@ function value(t, key) {
 }
 
 const isOwn = (t, key) => key in own(t);
-
-function settingValue(t, key, fallback) {
-  const o = ui.scope ? overrideOf(t, ui.scope) : null;
-  if (o && isMap(o.settings) && key in o.settings) return o.settings[key];
-  const s = specOf(t).settings;
-  return isMap(s) && key in s ? s[key] : fallback;
-}
-
-function trackSetting(t, key, fallback) {
-  const s = specOf(t).settings;
-  return isMap(s) && key in s ? s[key] : fallback;
-}
-
-const settingOwn = (t, key) => isMap(own(t).settings) && key in own(t).settings;
 
 function stepsText(v) {
   if (Array.isArray(v)) return v.map(String).join(" | ");
@@ -172,26 +164,54 @@ function register(id, entry) {
 export function showInspector() {
   const box = $("inspector");
   const t = current();
-  $("inspector-track").textContent = t ? `· ${t.name} (${t.instrument})` : "";
+  const heading = t ? `${t.name} · ${ui.scope ? ui.scope + " only" : "Whole track"}` : "";
+  const changed = $("inspector-track").textContent !== heading;
+  if (changed) $("inspector-track").textContent = heading;
   sliders.clear();
   if (!t) {
     box.replaceChildren(html`<p class="empty-text">Select a track to see its instrument and settings.</p>`);
     return;
   }
   const o = ctx.outline();
-  if (ui.scope && !o.sections.some((s) => s.name === ui.scope)) ui.scope = null;
+  const track = `${ctx.state.session.id}:${t.name}`;
+  if (track !== ui.track) {
+    ui.track = track;
+    ui.tab = defaultTab(t);
+    ui.effect = ui.change = ui.steps = null;
+    ui.brush = "x";
+  }
   if (ui.steps && ui.steps.key !== stepsKey(t)) ui.steps = null;
-  const focused = document.activeElement?.id;
+  const scopeFocused = document.activeElement?.matches("#inspector .scope-tab");
+  const focused = box.contains(document.activeElement) && document.activeElement.id;
+  const scroll = !changed && $("insp-grid")?.scrollLeft;
+  if (changed) $("inspector-panel").scrollTop = 0;
   box.style.setProperty("--tc", ctx.colour(o.tracks.indexOf(t)));
   const rests = ui.scope && !t.sections.includes(ui.scope);
-  box.replaceChildren(...[
-    headHtml(t),
-    scopeHtml(t, o),
-    rests ? restHtml(t) : [soundHtml(t), notesHtml(t), stepsHtml(t), effectsHtml(t)],
-    sectionsHtml(t, o),
-  ].flat());
+  box.replaceChildren(scopeHtml(t, o), rests ? html`${restHtml(t)}${sectionsHtml(t, o)}` : inspectorTabs(t, o));
   dress(box, o);
-  if (focused && $(focused) && box.contains($(focused))) $(focused).focus();
+  if (scroll && $("insp-grid")) $("insp-grid").scrollLeft = scroll;
+  const cell = focused && $(focused)?.matches("#insp-grid .cell") ? $(focused) : box.querySelector("#insp-grid .cell");
+  rove(cell);
+  if (scopeFocused) box.querySelector('.scope-tab[aria-selected="true"]')?.focus({ preventScroll: true });
+  if (focused && $(focused) && box.contains($(focused))) $(focused).focus({ preventScroll: true });
+}
+
+function defaultTab(t) {
+  return t.plays === "chords" ? "sound" : "steps";
+}
+
+function inspectorTabs(t, o) {
+  const tabs = [
+    ["steps", "Steps", [stepsHtml(t), notesHtml(t)]],
+    ["sound", "Sound", [ui.scope ? "" : headHtml(t), soundHtml(t)]],
+    ["effects", "Effects", effectsHtml(t)],
+    ["sections", "Sections", sectionsHtml(t, o)],
+  ];
+  return html`<div class="inspector-tabs" role="tablist" aria-label="Track controls">
+    ${tabs.map(([id, title]) => html`<button type="button" class="pane-tab" role="tab" id="insp-tab-${id}" data-tab="${id}"
+      aria-controls="insp-panel-${id}" aria-selected="${ui.tab === id}" tabindex="${ui.tab === id ? 0 : -1}">${title}</button>`)}
+    </div>
+    ${tabs.map(([id, , content]) => html`<div role="tabpanel" id="insp-panel-${id}" aria-labelledby="insp-tab-${id}" hidden="${ui.tab !== id}">${content}</div>`)}`;
 }
 
 function headHtml(t) {
@@ -223,15 +243,15 @@ function changeHtml(t) {
 }
 
 function scopeHtml(t, o) {
-  const tabs = [html`<button type="button" role="tab" class="scope-tab" data-scope="" aria-selected="${!ui.scope}">Whole track</button>`];
+  const tabs = [html`<button type="button" role="tab" class="scope-tab" data-scope="" aria-selected="${!ui.scope}" tabindex="${ui.scope ? -1 : 0}">Whole track</button>`];
   o.sections.forEach((s, i) => {
     const rests = !t.sections.includes(s.name);
     const changed = overrideOf(t, s.name) ? " changed" : "";
-    tabs.push(html`<button type="button" role="tab" class="scope-tab sec${rests ? " rests" : ""}${changed}" data-scope="${s.name}" data-index="${i}" aria-selected="${ui.scope === s.name}"
+    tabs.push(html`<button type="button" role="tab" class="scope-tab sec${rests ? " rests" : ""}${changed}" data-scope="${s.name}" data-index="${i}" aria-selected="${ui.scope === s.name}" tabindex="${ui.scope === s.name ? 0 : -1}"
       title="${rests ? `${t.name} rests in ${s.name}` : `Change ${t.name} in ${s.name} only`}${changed ? " (has changes here)" : ""}">${s.name}</button>`);
   });
-  const banner = ui.scope
-    ? html`<p class="scope-banner" data-index="${o.sections.findIndex((s) => s.name === ui.scope)}"><b>${ui.scope} only</b> — what you change here is written as ${ui.scope}'s change (<code>"sections": {"${ui.scope}": …}</code>); values in colour are ${ui.scope}'s own, the others the track's (↺ goes back to them).</p>`
+  const banner = ui.scope && t.sections.includes(ui.scope)
+    ? html`<p class="scope-banner" data-index="${o.sections.findIndex((s) => s.name === ui.scope)}">Highlighted settings apply to ${ui.scope} only. Use ↺ to clear a section setting.</p>`
     : "";
   return html`<div class="scope" role="tablist" aria-label="Edit for">${tabs}</div>${banner}`;
 }
@@ -250,27 +270,33 @@ function group(id, title, body, extra = "") {
 function soundHtml(t) {
   const patch = patchOf(t);
   if (!patch) return "";
+  // ReadPart starts a different instrument with its own defaults, even for shared setting names.
+  const inherits = ui.scope && patch.name === t.instrument;
+  const fallback = inherits ? specOf(t).settings : null;
+  const resetSource = inherits ? "the track's" : "the default";
+  const settings = own(t).settings;
   const rows = Object.entries(patch.settings).map(([key, f]) => {
     const id = `set-${key}`;
-    const v = settingValue(t, key, f.default);
-    const written = settingOwn(t, key);
+    const resetValue = fallback?.[key] ?? f.default;
+    const written = isMap(settings) && key in settings;
+    const v = written ? settings[key] : resetValue;
     const path = `${base(t)}.settings.${key}`;
     register(id, {
       field: f,
       commit: (x) => [[{ op: "set", path, value: x }], `${t.name}${ui.scope ? " in " + ui.scope : ""}: ${key} ${x}${f.unit ? " " + f.unit : ""}`],
-      reset: () => [[{ op: "unset", path, keep: baseDepth() }], `${t.name}${ui.scope ? " in " + ui.scope : ""}: ${key} back to ${ui.scope ? "the track's" : "the default"}`],
+      reset: () => [[{ op: "unset", path, keep: baseDepth() }], `${t.name}${ui.scope ? " in " + ui.scope : ""}: ${key} back to ${resetSource}`],
     });
     if (Array.isArray(f.choices)) {
       const named = (x) => (typeof x === "string" ? x : f.choices[Math.round(x)] ?? x);
-      const resetTitle = ui.scope ? `back to the track's (${named(trackSetting(t, key, f.default))})` : `back to the default (${named(f.default)})`;
+      const resetTitle = `back to ${resetSource} (${named(resetValue)})`;
       return choiceHtml(id, key, f, v, { written, help: f.words, resetTitle });
     }
-    const resetTitle = ui.scope ? `back to the track's (${withUnit(trackSetting(t, key, f.default), f.unit)})` : `back to the default (${withUnit(f.default, f.unit)})`;
+    const resetTitle = `back to ${resetSource} (${withUnit(resetValue, f.unit)})`;
     return sliderHtml(id, key, f, v, { written, help: f.words, resetTitle });
   });
   const mix = mixRows(t);
   return group("sound", "Sound", html`${rows}<div class="divider"></div>${mix}<p class="help" id="help-sound">Hover a setting to see what it does.</p>`,
-    html` <small>${t.instrument}</small>`);
+    html` <small>${patch.name}</small>`);
 }
 
 function mixRows(t) {
@@ -300,7 +326,7 @@ function mixRows(t) {
 }
 
 function notesHtml(t) {
-  const patch = patchOf(t);
+  const patch = patchOf(t, null);
   const drum = t.kind === "drum";
   const parts = [];
   if (!drum) {
@@ -657,8 +683,6 @@ async function send(ops, label, from) {
   return r;
 }
 
-const timers = new Map();
-
 function onInput(e) {
   const el = e.target;
   if (el.type === "range" && sliders.has(el.id)) {
@@ -679,9 +703,8 @@ function onChange(e) {
   if (el.dataset.choice && sliders.has(el.id)) return commitSlider(el.id, el.value, el);
   if (el.type === "range" && sliders.has(el.id)) {
     // one version per drag (the release), and keyboard steps a moment after the last one
-    clearTimeout(timers.get(el.id));
-    timers.set(el.id, setTimeout(() => commitSlider(el.id, fromPos(sliders.get(el.id).shown || sliders.get(el.id).field, Number(el.value)), el), 350));
-    return;
+    const slider = sliders.get(el.id);
+    return commitSlider(el.id, fromPos(slider.shown || slider.field, Number(el.value)), el, 350);
   }
   if (el.classList.contains("num") && el.id.endsWith("-num") && sliders.has(el.id.slice(0, -4))) {
     const v = Number(el.value.replace(",", "."));
@@ -746,11 +769,11 @@ function onChange(e) {
   if (el.classList.contains("count")) return resizeBar(t, Number(el.dataset.bar), Number(el.value), el);
 }
 
-function commitSlider(id, v, el) {
+function commitSlider(id, v, el, delay = 0) {
   const s = sliders.get(id);
   if (!s) return;
   const [ops, label] = s.commit(v);
-  send(ops, label, el);
+  return ctx.delayEdit($(id), delay, () => send(ops, label, el));
 }
 
 function onClick(e) {
@@ -758,15 +781,32 @@ function onClick(e) {
   if (!t) return;
   const el = e.target.closest("button");
   if (!el || el.disabled) return;
+  if (el.matches(".cell[data-bar]")) {
+    const cell = cellAt(t, el);
+    if (!cell) return;
+    setWorking(t, replaceCell(workingText(t), cell, cell.text === ui.brush ? "." : ui.brush));
+    return commitSteps(t, workingText(t), $("insp-grid"));
+  }
+  if (el.dataset.tab) {
+    ui.tab = el.dataset.tab;
+    for (const tab of $("inspector").querySelectorAll(".inspector-tabs button")) {
+      const active = tab === el;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(tab.getAttribute("aria-controls")).hidden = !active;
+    }
+    return;
+  }
   if (el.dataset.reset && sliders.get(el.dataset.reset)?.reset) {
     const [ops, label] = sliders.get(el.dataset.reset).reset();
     return send(ops, label, el);
   }
-  if (el.dataset.scope !== undefined && el.dataset.scope !== null && (el.classList.contains("scope-tab") || el.closest(".sec-table"))) {
-    ui.scope = el.dataset.scope || null;
-    ui.steps = null;
-    showInspector();
-    if (ui.scope && ctx.state.loop !== ui.scope) ctx.status(`editing ${t.name} in ${ui.scope} only · click ${ui.scope} on the timeline to loop it`);
+  if (el.dataset.scope !== undefined) {
+    const fromTable = el.closest(".sec-table");
+    if (fromTable) ui.tab = defaultTab(t);
+    ctx.selectTrack(t.name, el.dataset.scope || null);
+    if (el.dataset.scope) revealSection(el.dataset.scope);
+    $("inspector").querySelector('.scope-tab[aria-selected="true"]')?.focus({ preventScroll: !fromTable });
     return;
   }
   if (el.id === "insp-change-ok") {
@@ -885,18 +925,23 @@ function previewSteps(text) {
   setWorking(t, text.trim());
 }
 
-async function commitSteps(t, text, el) {
+function commitSteps(t, text, el, delay = 0) {
   const before = stepsText(value(t, "steps"));
-  if (text === before && (!ui.scope || isOwn(t, "steps"))) {
-    ui.steps = null;
-    return;
-  }
-  const r = await send([{ op: "set", path: `${base(t)}.steps`, value: text }], `${t.name}${scopeWords()}: steps`, el);
-  if (!r.ok) {
-    ui.steps = null;
-    showInspector();
-    problemAt("steps", r);
-  }
+  const unchanged = text === before && (!ui.scope || isOwn(t, "steps"));
+  const path = `${base(t)}.steps`;
+  const label = `${t.name}${scopeWords()}: steps`;
+  return ctx.delayEdit(el, delay, async () => {
+    if (unchanged) {
+      ui.steps = null;
+      return;
+    }
+    const r = await send([{ op: "set", path, value: text }], label, el);
+    if (!r.ok) {
+      ui.steps = null;
+      showInspector();
+      problemAt("steps", r);
+    }
+  });
 }
 
 function cellAt(t, el) {
@@ -906,6 +951,8 @@ function cellAt(t, el) {
 }
 
 function onPointerDown(e) {
+  // Touch scrolls the grid. A tap commits through the button's click.
+  if (e.pointerType === "touch") return;
   const el = e.target.closest(".cell[data-bar]");
   const t = current();
   if (!el || !t || e.button !== 0) return;
@@ -943,7 +990,6 @@ function endPaint() {
 
 // Arrow keys move between cells (one tab stop: the grid), a symbol key writes it; the edits of a
 // burst of keys become one version 0.7 s after the last.
-let keyTimer = 0;
 function onKey(e) {
   const el = e.target;
   if (!el.classList?.contains("cell") || !el.dataset.bar) return;
@@ -970,8 +1016,7 @@ function onKey(e) {
   setWorking(t, replaceCell(workingText(t), cell, symbol));
   const next = $(`cell-${b}-${k + 1}`) || $(`cell-${b + 1}-0`);
   if (next && symbol !== ui.brush) rove(next, true);
-  clearTimeout(keyTimer);
-  keyTimer = setTimeout(() => commitSteps(t, workingText(t), $("insp-grid")), 700);
+  commitSteps(t, workingText(t), $("insp-grid"), 700);
 }
 
 function rove(cell, focus = false) {
@@ -1002,7 +1047,7 @@ function changeBars(t, add, el) {
 function resizeBar(t, b, count, el) {
   const bars = barsOf(t);
   if (!bars || !bars[b] || bars[b].length === count) return;
-  const sustain = t.kind !== "drum" || ["riser", "static"].includes(t.instrument);
+  const sustain = t.kind !== "drum" || ["riser", "static"].includes(patchOf(t)?.name);
   const beats = Number(String(ctx.outline().time).split("/")[0]) || 4;
   const read = readSteps(workingText(t));
   const text = workingText(t);

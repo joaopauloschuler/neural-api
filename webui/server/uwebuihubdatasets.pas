@@ -114,6 +114,9 @@ function HubDatasetFactsJSON(const Facts: TWebUIHubDatasetFacts): TJSONObject;
 // huggingface.co/api/datasets/: the only places this unit fetches from.
 function IsAllowedHubDatasetURL(const URL: string): boolean;
 
+function InspectHubDataset(const Text, ConfigText, TestEndpoint: string;
+  out Files: TWebUIHubFileArray): TJSONObject;
+
 implementation
 
 uses
@@ -455,6 +458,225 @@ begin
 end;
 
 { The look-up }
+
+function InferDatasetKind(Features: TJSONData): string;
+var
+  Index: integer;
+  Field: TJSONData;
+  Name, Description: string;
+  HasImage, HasLabel, HasText, HasPrompt, HasReply: boolean;
+begin
+  Result := '';
+  if not ((Features is TJSONObject) or (Features is TJSONArray)) then exit;
+  HasImage := false;
+  HasLabel := false;
+  HasText := false;
+  HasPrompt := false;
+  HasReply := false;
+  for Index := 0 to Features.Count - 1 do
+  begin
+    Field := Features.Items[Index];
+    if Features is TJSONObject then Name := TJSONObject(Features).Names[Index]
+    else if Field is TJSONObject then Name := TJSONObject(Field).Get('name', '')
+    else continue;
+    Name := LowerCase(Name);
+    Description := LowerCase(Field.AsJSON);
+    if ((Name = 'messages') or (Name = 'conversations')) and
+      (((Pos('"role"', Description) > 0) and (Pos('"content"', Description) > 0)) or
+       ((Pos('"from"', Description) > 0) and (Pos('"value"', Description) > 0))) then
+      exit('chat');
+    if (Name = 'image') or (Name = 'img') or (Pos('"image"', Description) > 0) then HasImage := true;
+    if (Name = 'label') or (Pos('"classlabel"', Description) > 0) or
+      (Pos('"class_label"', Description) > 0) then HasLabel := true;
+    if (Name = 'text') or (Name = 'document') or (Name = 'content') then HasText := true;
+    if (Name = 'instruction') or (Name = 'question') or (Name = 'prompt') then HasPrompt := true;
+    if (Name = 'output') or (Name = 'answer') or (Name = 'response') then HasReply := true;
+  end;
+  if HasImage and HasLabel then Result := 'image'
+  else if HasPrompt and HasReply then Result := 'chat'
+  else if HasText and not HasImage then Result := 'text';
+end;
+
+function MatchesDataFile(Paths: TJSONData; const FileName: string): boolean;
+var
+  Index, Star: integer;
+  Pattern: string;
+begin
+  Result := false;
+  if Paths is TJSONObject then exit(MatchesDataFile(Member(Paths, 'path'), FileName));
+  if Paths is TJSONArray then
+    for Index := 0 to Paths.Count - 1 do
+      if MatchesDataFile(Paths.Items[Index], FileName) then exit(true);
+  if not (Paths is TJSONString) then exit;
+  Pattern := Paths.AsString;
+  if Copy(Pattern, 1, 2) = './' then Delete(Pattern, 1, 2);
+  Star := Pos('*', Pattern);
+  if Star = 0 then exit(Pattern = FileName);
+  if Length(FileName) < Length(Pattern) - 1 then exit;
+  if Pos('/', Copy(FileName, Star, Length(FileName) - Length(Pattern) + 1)) > 0 then exit;
+  Result := (Copy(FileName, 1, Star - 1) = Copy(Pattern, 1, Star - 1)) and
+    (Copy(FileName, Length(FileName) - (Length(Pattern) - Star) + 1, MaxInt) =
+      Copy(Pattern, Star + 1, MaxInt));
+end;
+
+function InspectHubDataset(const Text, ConfigText, TestEndpoint: string;
+  out Files: TWebUIHubFileArray): TJSONObject;
+var
+  Client: TWebUIHubDatasetClient;
+  Address: TWebUIHubAddress;
+  Root, Viewer, Item, Selected: TJSONObject;
+  Configs, Info, Paths, Siblings, Rows: TJSONData;
+  Names: TJSONArray;
+  Problem, Body, Config, Name, Revision, Kind, Ext, DataDir: string;
+  Index, FileCount, CharPos: integer;
+  Bytes, Size: int64;
+  TextOnly: boolean;
+
+  function ViewerObject(const Route: string): TJSONObject;
+  var
+    Query: string;
+  begin
+    Result := nil;
+    if Route = 'first-rows' then Query := '&split=train' else Query := '';
+    if Client.Get(csWebUIHubViewerEndpoint + '/' + Route + '?' +
+      EncodedQuery(['dataset','config'], [Address.RepoId, Config]) + Query,
+      csMaxViewerJSONBytes, Body) = 200 then Result := ParsedObject(Body);
+  end;
+
+begin
+  Files := nil;
+  if not ParseHubAddress(Text, whkDataset, Address, Problem) then
+    Refuse(400, 'invalid_dataset', Problem);
+  Config := ConfigText;
+  if Config = '' then Config := Address.Config;
+  Root := nil;
+  Names := TJSONArray.Create;
+  Client := TWebUIHubDatasetClient.Create(TestEndpoint, Address.RepoId, nil,
+    csMaxLookUpRequests, csMaxLookUpBytes);
+  try
+    if Client.Get(csHubApiDatasetsPrefix + Address.RepoId + '?blobs=true',
+      csMaxHubInfoBytes, Body) = 200 then Root := ParsedObject(Body);
+    if Root = nil then Refuse(502, 'hub_error', 'Cannot read this public Hugging Face dataset.');
+    Revision := Root.Get('sha', '');
+    if (Length(Revision) <> 40) or not IsHubNamePart(Revision) then
+      Refuse(502, 'hub_error', 'Hugging Face did not supply a dataset revision.');
+    if (Address.Revision <> 'main') and not SameText(Address.Revision, Revision) then
+      Refuse(400, 'revision_not_current', 'Use the current dataset revision.');
+    Configs := Root.FindPath('cardData.configs');
+    Selected := nil;
+    Paths := nil;
+    DataDir := '';
+    if Configs is TJSONArray then
+      for Index := 0 to Configs.Count - 1 do
+        if Configs.Items[Index] is TJSONObject then
+        begin
+          Item := TJSONObject(Configs.Items[Index]);
+          Name := Item.Get('config_name', '');
+          if not IsWebUIDisplayText(Name, csWebUIMaxCategoryNameChars) then
+            Refuse(422, 'invalid_config', 'Unsupported dataset configuration name.');
+          Names.Add(Name);
+          if Config <> '' then
+          begin
+            if Config = Name then Selected := Item;
+          end
+          else if (Selected = nil) or Item.Get('default', false) or
+            ((Name = 'default') and not Selected.Get('default', false)) then
+            Selected := Item;
+        end;
+    if Names.Count = 0 then
+    begin
+      Names.Add('default');
+      if Config = '' then Config := 'default';
+      if Config <> 'default' then Refuse(400, 'invalid_config', 'Choose a listed configuration.');
+    end
+    else
+    begin
+      if Selected = nil then Refuse(400, 'invalid_config', 'Choose a listed configuration.');
+      Config := Selected.Get('config_name', '');
+      Paths := Selected.Find('data_files');
+      DataDir := Selected.Get('data_dir', '');
+      if Copy(DataDir, 1, 2) = './' then Delete(DataDir, 1, 2);
+      if (DataDir <> '') and (DataDir[Length(DataDir)] <> '/') then DataDir := DataDir + '/';
+    end;
+    Info := Root.FindPath('cardData.dataset_info');
+    Kind := '';
+    if Info is TJSONArray then
+    begin
+      for Index := 0 to Info.Count - 1 do
+        if (Info.Items[Index] is TJSONObject) and
+          (TJSONObject(Info.Items[Index]).Get('config_name', '') = Config) then
+          Kind := InferDatasetKind(Member(Info.Items[Index], 'features'));
+    end
+    else if Names.Count = 1 then Kind := InferDatasetKind(Member(Info, 'features'));
+    if Kind = '' then
+    begin
+      Viewer := ViewerObject('info');
+      try
+        Kind := InferDatasetKind(Member(Member(Viewer, 'dataset_info'), 'features'));
+      finally
+        Viewer.Free;
+      end;
+    end;
+    if Kind = '' then
+    begin
+      Viewer := ViewerObject('first-rows');
+      try
+        Rows := Member(Viewer, 'rows');
+        if (Rows is TJSONArray) and (Rows.Count > 0) then
+          Kind := InferDatasetKind(Member(Rows.Items[0], 'row'));
+      finally
+        Viewer.Free;
+      end;
+    end;
+    Bytes := 0;
+    FileCount := 0;
+    TextOnly := true;
+    Siblings := Root.Find('siblings');
+    if (Siblings is TJSONArray) and ((Names.Count = 1) or (Paths <> nil) or
+      (DataDir <> '')) then
+    begin
+      SetLength(Files, Siblings.Count);
+      for Index := 0 to Siblings.Count - 1 do
+      begin
+        if not (Siblings.Items[Index] is TJSONObject) then continue;
+        Item := TJSONObject(Siblings.Items[Index]);
+        Name := Item.Get('rfilename', '');
+        if Copy(Name, 1, Length(DataDir)) <> DataDir then continue;
+        if (Paths <> nil) and not MatchesDataFile(Paths,
+          Copy(Name, Length(DataDir) + 1, MaxInt)) then continue;
+        Ext := LowerCase(ExtractFileExt(Name));
+        if (Ext <> '.txt') and (Ext <> '.parquet') and (Ext <> '.jsonl') and
+          (Ext <> '.json') and (Ext <> '.csv') and (Ext <> '.zip') and
+          (Ext <> '.gz') and (Ext <> '.zst') then continue;
+        if (Length(Name) > 1024) or (Pos('..', Name) > 0) or
+          (Pos('/./', '/' + Name + '/') > 0) or (Name[1] = '/') then
+          Refuse(422, 'invalid_file', 'Unsupported dataset file path.');
+        for CharPos := 1 to Length(Name) do
+          if not (Name[CharPos] in ['a'..'z','A'..'Z','0'..'9','/','_','-','.']) then
+            Refuse(422, 'invalid_file', 'Unsupported dataset file path.');
+        Size := Item.Get('size', int64(-1));
+        if Size = 0 then continue;
+        if (Size < 0) or (Size > High(int64) - Bytes) then
+          Refuse(422, 'invalid_size', 'Cannot determine dataset size.');
+        Files[FileCount].Name := Name;
+        Files[FileCount].SizeBytes := Size;
+        Inc(FileCount);
+        Inc(Bytes, Size);
+        TextOnly := TextOnly and ((Ext = '.txt') or (Pos('.txt.', LowerCase(Name)) > 0));
+      end;
+      SetLength(Files, FileCount);
+    end;
+    if (Kind = '') and TextOnly and (FileCount > 0) then Kind := 'text';
+    Result := TJSONObject.Create(['repo', Address.RepoId, 'revision', Revision,
+      'config', Config, 'kind', Kind, 'download_bytes', Bytes, 'file_count', FileCount]);
+    Result.Add('configs', Names);
+    Names := nil;
+  finally
+    Names.Free;
+    Root.Free;
+    Client.Free;
+  end;
+end;
 
 function LookUpHubDataset(const Text, ConfigText, TestEndpoint: string):
   TWebUIHubDatasetFacts;

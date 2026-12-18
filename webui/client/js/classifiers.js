@@ -1,28 +1,17 @@
-/*
- * classifiers.js -- the Classifiers screen (#classifiers): the Datasets list
- * (GET /api/datasets, Delete), and step 1 "Pictures" of a new classifier
- * (#classifiers/new): a folder of the user's read in the page (one subfolder
- * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
- * sent one at a time into a new dataset, then finished by the server. The other source of
- * step 1, a dataset from Hugging Face, is classifiers-hub.js. The routes
- * pick the view; step 2 "Network" is classifiers-network.js, step 3 "Train" and the Trainings list
- * classifiers-train.js,
- * the Classify view and the Trained models list classifiers-classify.js.
- * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
- */
-(function () {
+// Classifiers selects an existing dataset. Only Datasets creates image import dialogs.
+window.webui.createImageDatasetForm = function (dialog) {
   'use strict';
 
   var webui = window.webui;
-  var byId = webui.byId;
+  var byId = dialog ? dialog.byId : webui.byId;
+  var dialogHub;
+
   var imageChoice = webui.imageChoice;
 
   var NEW_ROUTE = 'new';
   var NETWORK_ROUTE = 'network';
   var TRAIN_ROUTE = 'train';
   var CLASSIFY_ROUTE = 'classify';
-  // #classifiers/new/download/<job id>: step 1 showing a download from Hugging Face.
-  var DOWNLOAD_ROUTE = 'download';
   // Owner's decision for the first version: every picture is 64 x 64 for training.
   var PICTURE_SIDE = 64;
   var MIN_CLASS_PICTURES = 2;
@@ -45,9 +34,8 @@
   var NO_FOLDER_DROP_TEXT = 'This browser does not give the page a dropped folder. Press "Choose a folder" instead.';
   var ONE_FOLDER_TEXT = 'Drop one folder: the folder that holds a folder for each class.';
   var NO_FILES_TEXT = 'The folder holds no files. Choose the folder that holds a folder for each class.';
-  var SOURCE_WORDS = { folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
-  var SOURCE_STORAGE_KEY = 'webui.classifiers.source';
-  // The step 1 state with nothing chosen yet, by source.
+  var SOURCE_WORDS = { server: 'Server folder', folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
+  // The import state with nothing chosen yet, by source.
   var IDLE_STATES = { folder: 'empty', huggingface: 'hub' };
 
   var screen = null;
@@ -296,7 +284,7 @@
     return result;
   }
 
-  // ---------------------------------------------------------------- step 1: render
+  // ---------------------------------------------------------------- image import: render
 
   function pictures() {
     return byId('classifiers-pictures');
@@ -374,7 +362,7 @@
     }
     if (listReply.datasets.length >= datasetLimits.datasets_max) {
       return 'This program keeps at most ' + datasetLimits.datasets_max + ' datasets, and there are ' +
-        listReply.datasets.length + '. Delete a dataset you no longer need on the Train Image Classifiers screen, then try again.';
+        listReply.datasets.length + '. Delete a dataset you no longer need on the Datasets screen, then try again.';
     }
     var problem = nameProblem(name, datasetLimits.name_chars_max);
     if (problem === 'empty') {
@@ -475,26 +463,21 @@
     renderSaveReason();
   }
 
-  // ---------------------------------------------------------------- step 1: the source
+  // ---------------------------------------------------------------- image import: the source
 
   function source() {
     return byId('classifiers-source-hub').checked ? 'huggingface' : 'folder';
   }
 
-  // Shows the source's part of step 1 and keeps the choice for the next load; a folder read stays.
   function chooseSource(sourceName) {
     byId(sourceName === 'huggingface' ? 'classifiers-source-hub' : 'classifiers-source-folder').checked = true;
-    webui.storage.set(SOURCE_STORAGE_KEY, sourceName);
     if (send || step() === 'reading' || step() === 'saved' || step() === 'downloading') {
       return;
     }
     setStep(sourceName === 'huggingface' ? 'hub' : folder ? 'chosen' : 'empty');
-    if (sourceName === 'huggingface') {
-      webui.classifierHub.showRunningDownload();
-    }
   }
 
-  // ---------------------------------------------------------------- step 1: sending
+  // ---------------------------------------------------------------- image import: sending
 
   function datasetPath(datasetId) {
     return '/api/datasets/' + encodeURIComponent(datasetId);
@@ -608,11 +591,11 @@
       MIN_CLASS_PICTURES + '.';
   }
 
-  // The saved state of step 1 for a ready dataset of either source: leftOut, the page's sentences
+  // The saved state of the import dialog for a ready dataset of either source: leftOut, the page's sentences
   // before the server's left-out classes; refused, the pictures not taken; againLabel, the button's.
   function showSaved(dataset, leftOut, refused, againLabel) {
     webui.setTextIfChanged(byId('classifiers-saved-heading'), 'The dataset ' + quoted(dataset.name) + ' is saved.');
-    byId('classifiers-saved-train').setAttribute('href', networkHash(dataset.id));
+    dialog.refresh();
     webui.setTextIfChanged(byId('classifiers-again'), againLabel);
     fillRows('classifiers-result-list', (dataset.categories || []).map(function (category) {
       return [category.name, category.training.toLocaleString('en-US'), category.held_out.toLocaleString('en-US')];
@@ -676,7 +659,7 @@
     });
   }
 
-  // A failure or a Stop on step 1: the choice stays for another try.
+  // A failure or a Stop on image import: the choice stays for another try.
   function abandonSend(title, text) {
     var abandoned = send;
     return cutSend(abandoned).then(function (outcome) {
@@ -707,9 +690,8 @@
   function settleLeftSend(current, dataset, error) {
     endSend();
     clearFolder();
-    var text = dataset ? 'The dataset ' + quoted(current.name) + ' was saved after you left the step; it is in the' +
-      ' list below.' : 'The pictures of ' + quoted(current.name) + ' were not saved. ' + failureText(error);
-    showListsNote(text);
+    var text = dataset ? 'The dataset ' + quoted(current.name) + ' was saved in Datasets after you closed the dialog.' : 'The pictures of ' + quoted(current.name) + ' were not saved. ' + failureText(error);
+    dialog.refresh();
     webui.announce(text);
   }
 
@@ -802,16 +784,16 @@
   function deleteDataset(dataset, button) {
     var pictureText = count(dataset.picture_count, 'picture');
     webui.confirm({
-      title: 'Delete this dataset?',
-      text: 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from the server.',
-      acceptLabel: 'Delete'
+      title: dataset.external ? 'Remove from library?' : 'Delete this dataset?',
+      text: dataset.external ? 'The original files will stay in their folder.' : 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from the server.',
+      acceptLabel: dataset.external ? 'Remove' : 'Delete'
     }).then(function (isAccepted) {
       if (!isAccepted) {
         return null;
       }
-      webui.setDisabledReason(button, 'deleting', 'Deleting this dataset…');
+      webui.setDisabledReason(button, 'deleting', 'Removing this dataset…');
       return webui.api.del(datasetPath(dataset.id)).then(function () {
-        webui.announce('Dataset ' + quoted(dataset.name) + ' deleted.');
+        webui.announce('Dataset ' + quoted(dataset.name) + (dataset.external ? ' removed.' : ' deleted.'));
         return refreshList().then(focusAfterRowDelete(button.closest('tr'), 'data-dataset-id',
           byId('classifiers-datasets-heading')));
       }, function (error) {
@@ -840,7 +822,9 @@
   }
 
   function showListError(text) {
-    showListAlert(byId('classifiers-datasets-error'), text);
+    if (!dialog) {
+      showListAlert(byId('classifiers-datasets-error'), text);
+    }
   }
 
   function renderDatasetRow(dataset, nowMs) {
@@ -862,6 +846,9 @@
     trainLink.hidden = dataset.state !== 'ready';
     trainLink.setAttribute('href', networkHash(dataset.id));
     var button = row.querySelector('[data-action="delete"]');
+    if (dataset.external) {
+      button.textContent = 'Remove from library';
+    }
     var reason = webui.field(row, 'delete-reason');
     reason.id = 'classifiers-dataset-' + dataset.id + '-delete-reason';
     button.setAttribute('aria-describedby', reason.id);
@@ -873,8 +860,28 @@
     return row;
   }
 
+  function renderDatasetChoices(datasets) {
+    var choices = byId('classifiers-ready-datasets');
+    choices.textContent = '';
+    datasets.forEach(function (dataset) {
+      if (dataset.state !== 'ready') {
+        return;
+      }
+      var link = document.createElement('a');
+      link.className = 'list-group-item list-group-item-action text-break';
+      link.href = networkHash(dataset.id);
+      link.textContent = dataset.name + ' · ' + count(dataset.category_count, 'class', 'classes') +
+        ' · ' + count(dataset.picture_count, 'picture');
+      choices.appendChild(link);
+    });
+    var status = byId('classifiers-choice-status');
+    status.textContent = listError || (choices.childElementCount ? '' : 'No image datasets are ready for training.');
+    status.hidden = !status.textContent;
+  }
+
   function renderList() {
     var datasets = listReply ? listReply.datasets : [];
+    renderDatasetChoices(listError ? [] : datasets);
     var body = byId('classifiers-dataset-list');
     body.textContent = '';
     datasets.forEach(function (dataset) {
@@ -911,14 +918,17 @@
       if (!listRetryTimer && !listReply) {
         listRetryTimer = window.setTimeout(function () {
           listRetryTimer = 0;
-          if (!screen.hidden) {
+          if (dialog ? dialog.isOpen() : !screen.hidden) {
             refreshList();
           }
         }, LIST_RETRY_MS);
       }
     }).then(function () {
-      renderList();
-      renderPlan();
+      if (!dialog) {
+        renderList();
+      } else {
+        renderPlan();
+      }
       listListeners.forEach(function (listener) {
         webui.callListener('datasets', listener, []);
       });
@@ -933,14 +943,7 @@
 
   // ---------------------------------------------------------------- route and wiring
 
-  // The outcome of a send the user left, shown above the lists.
-  function showListsNote(text) {
-    var note = byId('classifiers-lists-note');
-    note.hidden = !text;
-    webui.setTextIfChanged(note, text);
-  }
-
-  // Leaving step 1 during a send ends it and deletes the unfinished dataset; a finish under way
+  // Closing the dialog during a send ends it and deletes the unfinished dataset; a finish under way
   // cannot be taken back, so it ends by itself and its outcome is told on the lists.
   function leaveSend() {
     var current = send;
@@ -955,9 +958,9 @@
     setStep('chosen');
     renderPlan();
     cutSend(current).then(function (outcome) {
-      var text = 'Sending the pictures of ' + quoted(current.name) + ' stopped when you left the step. ' +
+      var text = 'Sending the pictures of ' + quoted(current.name) + ' stopped when you closed the dialog. ' +
         (!outcome.isMade || outcome.isDeleted ? 'Nothing of it was kept.' : IDLE_DELETE_TEXT);
-      showListsNote(text);
+      dialog.refresh();
       webui.announce(text);
       refreshList();
     });
@@ -976,7 +979,7 @@
   // The view of a route: 'lists', 'new' (step 1), 'network' (step 2, #classifiers/network/<dataset id>),
   // 'train' (step 3, #classifiers/train/<dataset id>[/<job id>]) or 'classify' (#classifiers/classify[/<model id>]).
   function routeView(subPath) {
-    if (subPath[0] === NEW_ROUTE) {
+    if (subPath[0] === NEW_ROUTE && subPath.length === 1) {
       return 'new';
     }
     if (routeId(subPath, NETWORK_ROUTE)) {
@@ -1005,6 +1008,10 @@
     network: 'Train a new classifier', train: 'Train a new classifier', classify: 'Classify pictures' };
 
   function applyRoute(subPath, isScreenChange) {
+    if (subPath[0] === NEW_ROUTE && subPath[1]) {
+      window.location.replace('#datasets');
+      return;
+    }
     var view = routeView(subPath);
     var isNew = view === 'new';
     var isStep = isNew || view === 'network' || view === 'train';
@@ -1035,20 +1042,6 @@
     } else {
       webui.classifyView.close(view === 'lists');
     }
-    if (isNew && step() === 'saved' && !(subPath[1] === DOWNLOAD_ROUTE && subPath[2])) {
-      clearFolder();
-    }
-    if (isNew) {
-      webui.classifierHub.open(subPath[1] === DOWNLOAD_ROUTE ? subPath[2] || '' : '');
-    } else {
-      webui.classifierHub.close();
-    }
-    if (isNew) {
-      showListsNote('');
-      if (send) {
-        send.isLeft = false;
-      }
-    }
     if (view !== wasView && !isScreenChange) {
       byId('classifiers-heading').focus({ preventScroll: true });
     }
@@ -1074,13 +1067,13 @@
   }
 
   function isTakingDrops() {
-    return !byId('classifiers-new').hidden && !send && (step() === 'empty' || step() === 'chosen' || step() === 'hub');
+    return !byId('classifiers-image-import').hidden && !send && (step() === 'empty' || step() === 'chosen' || step() === 'hub');
   }
 
   // Why a folder dropped now is not taken.
   function refusedDropText() {
-    if (byId('classifiers-new').hidden) {
-      return 'To use a folder of pictures, press "Train a new classifier" first.';
+    if (byId('classifiers-image-import').hidden) {
+      return 'Choose a folder on this computer and Image classification first.';
     }
     if (send) {
       return 'Wait until the pictures have been sent.';
@@ -1114,7 +1107,7 @@
       }));
     }, function () {
       // The Classify view's picture choice takes a drop while the view can classify; else it is refused here.
-      if (byId('screen-classify').hidden) {
+      if (dialog || byId('screen-classify').hidden) {
         webui.announce(refusedDropText());
       } else if (byId('classify-main').hidden) {
         webui.announce('No picture can be classified here. ' + (byId('classify-unavailable-text').textContent ||
@@ -1123,8 +1116,8 @@
     });
   }
 
-  function start() {
-    screen = byId('screen-classifiers');
+  function startImageImport() {
+    screen = dialog.element;
     var folderInput = byId('classifiers-folder');
     var chooseButton = byId('classifiers-choose');
     if (!('webkitdirectory' in folderInput)) {
@@ -1146,7 +1139,9 @@
       }
       folderInput.value = '';
     });
-    wireDrop();
+    if (!dialog.catalogue) {
+      wireDrop();
+    }
     byId('classifiers-name').addEventListener('input', renderSaveReason);
     byId('classifiers-save').addEventListener('click', startSend);
     byId('classifiers-stop').addEventListener('click', function () {
@@ -1158,7 +1153,7 @@
     byId('classifiers-again').addEventListener('click', function () {
       clearFolder();
       if (source() === 'huggingface') {
-        webui.classifierHub.startAgain();
+        dialogHub.startAgain();
       } else {
         chooseButton.focus();
       }
@@ -1168,9 +1163,6 @@
         chooseSource(byId(radioId).value);
       });
     });
-    if (webui.storage.get(SOURCE_STORAGE_KEY) === 'huggingface') {
-      chooseSource('huggingface');
-    }
     renderSaveReason();
     // Best effort: a reload or a closed tab deletes the unfinished dataset; a finish under way
     // ends by itself. Whatever is left shows as "Not finished" in the list.
@@ -1181,18 +1173,18 @@
         }).catch(function () {});
       }
     });
+  }
+
+  function start() {
+    screen = byId('screen-classifiers');
     document.addEventListener('webui:route', function (event) {
       var isHere = event.detail.screenName === 'classifiers';
-      if (!(isHere && event.detail.subPath[0] === NEW_ROUTE)) {
-        leaveSend();
-      }
       if (isHere) {
         applyRoute(event.detail.subPath, event.detail.isScreenChange);
       } else {
         webui.classifierTraining.close();
         webui.classifierNetwork.close();
         webui.classifyView.close(false);
-        webui.classifierHub.close();
       }
     });
     document.addEventListener('webui:server-restart', function () {
@@ -1206,7 +1198,7 @@
   }
 
   // The parts step 3 and the Trainings list (classifiers-train.js) share.
-  webui.classifiers = {
+  var form = {
     count: count,
     quoted: quoted,
     percentText: percentText,
@@ -1227,16 +1219,9 @@
     newDatasetReason: newDatasetReason,
     showSaved: showSaved,
     chooseSource: chooseSource,
-    // True while a folder is being read, is chosen or is being sent: a download does not take step 1 then.
+    // True while a folder is being read, is chosen or is being sent: a download does not take over the dialog then.
     isFolderBusy: function () {
       return Boolean(send) || step() === 'reading' || step() === 'chosen' || step() === 'sending';
-    },
-    showFolderNote: function (text) {
-      showSendNote(text);
-      webui.announce(text);
-    },
-    downloadHash: function (jobId) {
-      return '#classifiers/' + NEW_ROUTE + '/' + DOWNLOAD_ROUTE + '/' + jobId;
     },
     // listener() after every read of GET /api/datasets (the limits and the count of datasets).
     onList: function (listener) {
@@ -1255,9 +1240,33 @@
     }
   };
 
+  if (dialog) {
+    dialogHub = webui.createClassifierHub(form, dialog);
+    startImageImport();
+    return {
+      open: function (repo, config) {
+        if (!send) {
+          clearFolder();
+          chooseSource(repo ? 'huggingface' : 'folder');
+        }
+        refreshList();
+        dialogHub.open(repo, config);
+      },
+      close: function () {
+        dialogHub.close();
+        leaveSend();
+        if (!send && (step() === 'reading' || step() === 'saved')) {
+          clearFolder();
+        }
+      }
+    };
+  }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', start);
   } else {
     start();
   }
-})();
+  return form;
+};
+
+window.webui.classifiers = window.webui.createImageDatasetForm();

@@ -48,7 +48,7 @@ export function stopAudition(refresh = false) {
 
 function baseWords(doc) {
   if (doc.base?.batch) return `more like ${doc.base.letter} of ${doc.base.batch}`;
-  return `of v${doc.root}`;
+  return `of ${ctx.versionName(doc.root)}`;
 }
 
 function stateNode(item) {
@@ -67,6 +67,10 @@ function madeWords(render) {
   return render.tracks?.length ? `${render.tracks.join(", ")} rendered${scaled}, mixed: ${secs}` : `stems kept${scaled}, mixed in ${secs}`;
 }
 
+function keepLabel(item) {
+  return item.kept == null ? "Keep" : "Open";
+}
+
 function cardNode(item) {
   const id = `${batch.id}/${item.letter}`;
   const playing = ctx.state.variation === id;
@@ -80,7 +84,7 @@ function cardNode(item) {
   // the kind's colour comes from a class (the page's CSP allows no inline styles)
   const kind = KINDS.includes(item.kind) ? item.kind : "pattern";
   const card = html`<article class="v-card kind-${kind}${playing ? " playing" : ""}${kept ? " kept" : ""}" data-letter="${item.letter}" data-status="${item.status}">
-    <header><span class="v-letter">${item.letter}</span><span class="v-kind">${item.kind}</span>${kept ? html`<span class="v-kept">kept as v${item.kept}</span>` : ""}</header>
+    <header><span class="v-letter">${item.letter}</span><span class="v-kind">${item.kind}</span>${kept ? html`<span class="v-kept">Kept</span>` : ""}</header>
     <p class="var-label" title="${item.label}">${item.label}</p>
     <div class="v-state">${stateNode(item)}</div>
     <div class="v-nums">${nums}</div>
@@ -89,7 +93,7 @@ function cardNode(item) {
     <div class="v-acts">
       <button type="button" class="btn small v-play" data-act="play" aria-pressed="${playing}" disabled="${!ready}"
         title="${!ready ? why : playing ? "Back to the current version, at the same moment" : "Play this variation at the same moment (click again: back to the current version)"}">${playing ? "■ back" : "▶ Play"}</button>
-      <button type="button" class="btn small primary v-keep" data-act="keep" disabled="${!ready}" title="${!ready ? why : kept ? `It is v${item.kept}: make that the current version` : `Make it the next version (its parent: v${batch.root})`}">${kept ? `Go to v${item.kept}` : "Keep"}</button>
+      <button type="button" class="btn small primary v-keep" data-act="keep" disabled="${!ready}" title="${!ready ? why : kept ? "Open this saved variation" : "Save this variation and open it"}">${keepLabel(item)}</button>
       <button type="button" class="btn small v-more" data-act="more" title="Four new variations of this one">More like this</button>
     </div>
   </article>`;
@@ -199,16 +203,15 @@ function play(item) {
   const id = `${batch.id}/${item.letter}`;
   if (ctx.state.variation === id) {
     stopAudition(true);
-    ctx.status(`back to v${ctx.state.score?.version}`);
+    ctx.status("Back to the draft");
     return;
   }
   ctx.state.ab.on = false;
   ctx.state.variation = id;
+  ctx.state.variationKeepLabel = keepLabel(item);
   ctx.state.variationLabel = `${item.letter} · ${item.label}`;
   draw();
-  ctx.refreshAudio().then(() => {
-    if (!ctx.player.playing) ctx.play();
-  });
+  ctx.refreshAudio({ play: true });
 }
 
 async function keep(item) {
@@ -220,8 +223,7 @@ async function keep(item) {
     ctx.state.variationLabel = null;
     ctx.state.ab.on = false;
     ctx.show(doc, before);
-    ctx.status(`kept variation ${item.letter} as v${doc.score.version}`, "busy");
-    ctx.refreshAudio();
+    ctx.status(`Kept variation ${item.letter}`);
     await poll(batch.id);
   } catch (err) {
     ctx.status(err.message, "error");
@@ -245,7 +247,7 @@ function blockedWhy() {
   if (!s.session || !s.score) return "Load a score first";
   if (starting) return "Making the variations…";
   if (document.body.dataset.draft) return "The score file has typed text with problems: fix or revert it first";
-  if (s.score.problems?.length) return `v${s.score.version} has problems: fix them first`;
+  if (s.score.problems?.length) return "Fix the score first";
   if (refused && refused.session === s.session.id && refused.version === s.score.version) return refused.message;
   return "";
 }
@@ -270,6 +272,7 @@ export async function openBatch(id) {
   try {
     const doc = await api.variationBatch(id);
     clearTimeout(polling);
+    if (batch?.id !== doc.id) stopAudition(true);
     batch = doc;
     batchSession = ctx.state.session?.id ?? null;
     remember();
@@ -293,8 +296,8 @@ export function restoreVariations() {
 
 // One line per batch: what it varied, its candidates, which was kept.
 export function batchLine(b) {
-  const what = b.base?.batch ? `more like ${b.base.letter} of ${b.base.batch}` : `of v${b.root}`;
-  const kept = b.items.filter((i) => i.kept != null).map((i) => `${i.letter} → v${i.kept}`);
+  const what = b.base?.batch ? `more like ${b.base.letter} of ${b.base.batch}` : `of ${ctx.versionName(b.root)}`;
+  const kept = b.items.filter((i) => i.kept != null).map((i) => i.letter);
   const kinds = b.items.map((i) => i.kind).join(", ");
   return { what: `${what}${b.shuffle ? ` · shuffle ${b.shuffle}` : ""}`, more: `${kinds}${kept.length ? ` · kept ${kept.join(", ")}` : " · none kept"}` };
 }
@@ -356,7 +359,7 @@ export function initVariations(c) {
   });
   $("variations-btn").addEventListener("click", () => {
     const version = ctx.state.score?.version;
-    if (version != null) start({ version }, `variations of v${version}`);
+    if (version != null) start({ version }, "Variations of the draft");
   });
   $("variations-shuffle").addEventListener("click", () => {
     if (!batch) return;

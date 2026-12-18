@@ -46,6 +46,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuidatasetcatalogue, uwebuidatasetimports,
   uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -671,6 +672,16 @@ begin
     Dataset := LowerCase(Copy(Path, Length(csFakeHubDatasetsPrefix) + 1, MaxInt));
     if Dataset = 'hubdata/colours' then
       Result := '{"id":"hubdata/Colours","cardData":{"license":"mit"}}'
+    else if Dataset = 'hubdata/corpora' then
+      Result := '{"sha":"' + csFakeRevision + '","cardData":{"configs":[' +
+        '{"config_name":"books","data_dir":"books"},' +
+        '{"config_name":"talk","default":true,"data_dir":"talk","data_files":"*.jsonl"}],' +
+        '"dataset_info":[{"config_name":"books","features":[{"name":"text"}]},' +
+        '{"config_name":"talk","features":[{"name":"messages","list":[' +
+        '{"name":"role"},{"name":"content"}]}]}]},"siblings":[' +
+        '{"rfilename":"books/train.txt","size":20},' +
+        '{"rfilename":"talk/train.jsonl","size":3},' +
+        '{"rfilename":"talk/other/train.jsonl","size":10}]}'
     else if Dataset = 'hubdata/old' then
     begin
       Code := 307;
@@ -683,6 +694,10 @@ begin
     end;
     exit;
   end;
+  if Path = '/__url/huggingface.co/datasets/hubdata/corpora/resolve/' +
+    csFakeRevision + '/talk/train.jsonl' then exit('{}' + #10);
+  if Path = '/__url/huggingface.co/datasets/hubdata/corpora/resolve/' +
+    csFakeRevision + '/books/train.txt' then exit('short');
   if Copy(Path, 1, Length(csFakeViewerPrefix)) <> csFakeViewerPrefix then
   begin
     Code := 0;
@@ -6305,6 +6320,221 @@ function RunWebUISelfTest(): integer;
         IntToStr(Tempo), [])) + '}');
     end;
 
+    procedure LibraryChecks;
+    var
+      State: TJSONObject;
+      Request, SaveRequest, Audio, MasterURL, Plan, PreviewFile, RenderKey: string;
+      RenderId, SavedRevision: integer;
+      IsGood: boolean;
+
+      procedure RetrySave;
+      var
+        CopyId, CopySave, MasterFile, OtherAudio: string;
+        Reply: TJSONObject;
+      begin
+        Reply := Post('library/duplicate', Request + '}');
+        CopyId := SessionOf(Reply).Get('id', '');
+        CopySave := '{"session": "' + CopyId + '", "version": 1, "title": "Retry"}';
+        MasterFile := SessionsDir + '/' + CopyId + '/masters/' + RenderKey + '.wav';
+        ForceDirectories(ExtractFileDir(MasterFile));
+        OtherAudio := Audio;
+        OtherAudio[Length(OtherAudio)] := Chr(Ord(OtherAudio[Length(OtherAudio)]) xor 1);
+        SaveTextFile(MasterFile, OtherAudio);
+        Check((Server.Refusal(csStudio + 'library/save', CopySave) = '500 master_not_saved') and
+          (ReadFileBytes(MasterFile) = OtherAudio), 'studio: save leaves a different WAV with the same header intact');
+        SaveTextFile(MasterFile, Audio);
+        Reply := Post('library/save', CopySave);
+        Check((Reply <> nil) and (Reply.Objects['take'].Get('id', 0) = 1) and
+          (Server.Call('GET', Reply.Objects['take'].Get('url', ''), '') = Audio),
+          'studio: retry uses the exact WAV left by an interrupted save and the preview shared by two projects');
+        SaveTextFile(PreviewFile, 'incomplete');
+        RenderId := RenderJobId(Post('render', Request + '}'));
+        Check((RenderId > 0) and Server.WaitJob(RenderId, 'done', 120000),
+          'studio: render replaces a damaged listening preview');
+      end;
+
+      procedure TrashChecks;
+      const
+        csRetry = 'studio: a failed master deletion leaves its take in Trash for retry';
+      var
+        Selection, Folder, SharedURL, EmptyPlan: string;
+        Snapshot: TJSONObject;
+        Passed: boolean;
+      begin
+        Folder := SessionsDir + '/' + Id + '/';
+        Selection := Request + ', "take": 1';
+        Snapshot := Post('library/trash', Selection + '}');
+        SharedURL := Snapshot.Objects['project'].Arrays['takes'].Objects[0].Get('url', '');
+        Snapshot := Get('library?view=trash&session=' + Id);
+        Passed := (Snapshot.Get('total', 0) = 1) and
+          (Snapshot.Arrays['projects'].Objects[0].Arrays['takes'].Count = 1);
+        Snapshot := Post('library/purge', Selection + ', "dry_run": true}');
+        Plan := Snapshot.Get('plan', '');
+        Passed := Passed and (Snapshot.Get('bytes', -1) = 0) and
+          (Server.Refusal(csStudio + 'library/purge', Selection + ', "plan":' + Quoted(Plan) + '}') =
+            '400 confirm_missing');
+        Post('library/purge', Selection + ', "confirm":true, "plan":' + Quoted(Plan) + '}');
+        Check(Passed and (Server.Call('GET', SharedURL, '') = Audio) and
+          FileExists(Folder + 'versions/v0002.json'),
+          'studio: deleting one take requires confirmation and leaves the shared master and score intact');
+        Post('library/trash', Request + ', "take": 2}');
+        Snapshot := Get('storage');
+        Passed := (Snapshot.Get('trash_bytes', -1) = Length(Audio)) and
+          (Snapshot.Get('saved_bytes', -1) >= Length(Audio));
+        Snapshot := Post('library/purge', '{"all":true,"dry_run":true}');
+        EmptyPlan := Snapshot.Get('plan', '');
+        if CanDenyFileAccess(csRetry) then
+        begin
+          SetFileMode(Folder + 'masters', &555);
+          try
+            Snapshot := Post('library/purge', '{"all":true,"confirm":true,"plan":' + Quoted(EmptyPlan) + '}');
+          finally
+            SetFileMode(Folder + 'masters', &755);
+          end;
+          IsGood := (Snapshot <> nil) and (Snapshot.Get('files_left', -1) = 1);
+          Snapshot := Post('library/purge', '{"all":true,"dry_run":true}');
+          Check(IsGood and (Snapshot.Get('takes', -1) = 1) and (Snapshot.Get('bytes', -1) = Length(Audio)) and
+            not FileExists(Folder + 'session.json.tmp') and (Server.Call('GET', SharedURL, '') = Audio), csRetry);
+        end;
+        Post('library/restore', Request + ', "take": 2}');
+        Check(Passed and (Server.Refusal(csStudio + 'library/purge',
+          '{"all":true,"confirm":true,"plan":' + Quoted(EmptyPlan) + '}') = '409 trash_changed') and
+          (Server.Call('GET', SharedURL, '') = Audio),
+          'studio: Storage counts one master in Trash and restoring a take invalidates Empty Trash');
+        Post('library/trash', Request + '}');
+        Snapshot := Get('library?session=' + Id);
+        Passed := (Snapshot.Get('total', -1) = 0) and
+          (Server.Refusal(csStudio + 'open', Request + '}') = '404 session_unknown');
+        Post('library/restore', Request + '}');
+        Snapshot := Post('open', Request + '}');
+        Passed := Passed and (CurrentOf(Snapshot) = 3);
+        SaveTextFile(Folder + 'unrelated.txt', 'keep');
+        Post('library/trash', Request + '}');
+        Snapshot := Post('library/purge', '{"all":true,"dry_run":true}');
+        EmptyPlan := Snapshot.Get('plan', '');
+        Passed := Passed and (Snapshot.Get('projects', -1) = 1) and (Snapshot.Get('bytes', 0) > Length(Audio));
+        Snapshot := Post('library/purge', '{"all":true,"confirm":true,"plan":' + Quoted(EmptyPlan) + '}');
+        Check(Passed and (Snapshot.Get('files_left', -1) = 0) and not FileExists(Folder + 'session.json') and
+          not FileExists(Folder + 'masters/' + RenderKey + '.wav') and FileExists(Folder + 'unrelated.txt'),
+          'studio: Trash restores the current draft and Empty Trash removes only project files');
+      end;
+
+    begin
+      State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Id := SessionOf(State).Get('id', '');
+      Request := '{"session": "' + Id + '"';
+      TypeTempo(143);
+      SaveRequest := Request + ', "version": 2, "title": "Short beat"}';
+      State := Post('render', Request + '}');
+      RenderId := RenderJobId(State);
+      if RenderId > 0 then
+      begin
+        Check(Server.WaitJob(RenderId, 'done', 120000), 'studio: render the Library test score');
+        State := Post('render', Request + '}');
+      end;
+      Audio := Server.Call('GET', State.Get('url', ''), '');
+      PreviewFile := Server.Store.KindDir(csWebUISynthRenderKind) + ExtractFileName(State.Get('url', ''));
+      RenderKey := State.Get('key', '');
+      State := Post('library/save', SaveRequest);
+      MasterURL := State.Objects['take'].Get('url', '');
+      IsGood := (Copy(Audio, 1, 4) = 'RIFF') and (State.Objects['take'].Get('version', 0) = 2) and
+        not State.Objects['project'].Get('draft', true) and
+        FileExists(SessionsDir + '/' + Id + '/versions/v0002.json');
+      if IsGood then RetrySave;
+      State := Post('previews/clear', '{"dry_run":true}');
+      Plan := State.Get('plan', '');
+      Post('previews/clear', '{"plan":' + Quoted(Plan) + '}');
+      State := Post('library/save', SaveRequest);
+      Check(IsGood and (State.Objects['project'].Arrays['takes'].Count = 2) and
+        (Server.Call('GET', MasterURL, '') = Audio),
+        'studio: the Library keeps a draft score and reuses its exact listening WAV after clearing previews');
+      SavedRevision := State.Objects['project'].Get('revision', -1);
+      TypeTempo(144);
+      Check((Server.Refusal(csStudio + 'current', Request + ', "version": 2, "revision": ' +
+        IntToStr(SavedRevision) + '}') = '409 project_changed') and
+        (CurrentOf(Post('open', Request + '}')) = 3),
+        'studio: Edit take with a stale Library revision leaves the newer draft current');
+      State := Post('history/cleanup', Request + ', "dry_run": true, "version": 2}');
+      IsGood := (State.Arrays['protected'].Objects[0].Get('reason', '') = 'kept') and
+        (Server.Refusal(csStudio + 'library/update', Request + ', "revision": 1, "title": "old"}') =
+          '409 project_changed');
+      Post('library/update', Request + ', "title": "A test", "favorite": true, "collections": ["Sketches"]}');
+      State := Get('library?view=saved&q=beat&favorite=true&collection=Sketches&limit=1');
+      IsGood := IsGood and (State.Get('total', 0) = 1) and
+        (State.Arrays['projects'].Objects[0].Get('title', '') = 'A test') and
+        State.Arrays['projects'].Objects[0].Get('draft', false);
+      State := Post('library/duplicate', Request + ', "version": 2}');
+      Check(IsGood and (CurrentOf(State) = 1) and (SessionOf(State).Get('id', '') <> Id) and
+        (Pos('"tempo": 143', State.Objects['score'].Get('text', '')) > 0),
+        'studio: Library search finds a saved take with a newer draft, protects its score and copies it');
+      TrashChecks;
+    end;
+
+    procedure HistoryChecks;
+    var
+      State: TJSONObject;
+      Step: integer;
+      Request, Plan, Folder, PreviousScore, CurrentScore: string;
+      IsGood: boolean;
+    begin
+      State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Id := SessionOf(State).Get('id', '');
+      Request := '{"session": "' + Id + '"';
+      for Step := 1 to csSynthStudioUndoLimit + 2 do TypeTempo(60 + Step);
+      State := Post('open', Request + '}');
+      IsGood := (CurrentOf(State) = csSynthStudioUndoLimit + 3) and
+        (SessionOf(State).Arrays['versions'].Count = csSynthStudioUndoLimit + 2) and
+        not FileExists(SessionsDir + '/' + Id + '/versions/v0003.json');
+      for Step := 1 to csSynthStudioUndoLimit do State := Post('undo', Request + '}');
+      Check(IsGood and (CurrentOf(State) = 3) and not SessionOf(State).Get('can_undo', true) and
+        SessionOf(State).Get('can_redo', false), 'studio: reopening preserves the draft and 50 undo steps');
+      State := Post('history/cleanup', Request + ', "dry_run": true}');
+      Plan := State.Get('plan', '');
+      IsGood := (State.Arrays['remove'].Count = csSynthStudioUndoLimit) and
+        (CurrentOf(Post('redo', Request + '}')) = 4) and
+        (Server.Refusal(csStudio + 'history/cleanup', Request + ', "plan": "' + Plan + '"}') = '409 history_changed');
+      State := Post('history/cleanup', Request + ', "dry_run": true}');
+      Plan := State.Get('plan', '');
+      State := Post('history/cleanup', Request + ', "plan": "' + Plan + '"}');
+      IsGood := IsGood and (CurrentOf(State.Objects['state']) = 4) and
+        (SessionOf(State.Objects['state']).Arrays['versions'].Count = 2) and
+        not SessionOf(State.Objects['state']).Get('can_redo', true);
+      Check(IsGood and (CurrentOf(TypeTempo(130)) = csSynthStudioUndoLimit + 4),
+        'studio: history cleanup rejects stale plans, keeps the original and current scores and preserves numbering');
+
+      State := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Id := SessionOf(State).Get('id', '');
+      Request := '{"session": "' + Id + '"';
+      Folder := SessionsDir + '/' + Id + '/versions/';
+      TypeTempo(110);
+      Post('version', Request + ', "version": 2, "starred": true}');
+      Post('version', Request + ', "version": 2, "starred": false}');
+      TypeTempo(115);
+      Post('version', Request + ', "version": 3, "starred": true}');
+      State := Post('history/cleanup', Request + ', "dry_run": true}');
+      Plan := State.Get('plan', '');
+      PreviousScore := FileBytes(Folder + 'v0002.json');
+      CurrentScore := FileBytes(Folder + 'v0003.json');
+      SaveTextFile(Folder + 'v0002.json', StringReplace(PreviousScore, '110', '112', []));
+      IsGood := (State.Arrays['remove'].Count = 1) and
+        (Server.Refusal(csStudio + 'history/cleanup', Request + ', "plan": "' + Plan + '"}') = '409 history_changed')
+        and FileExists(Folder + 'v0002.json');
+      SaveTextFile(Folder + 'v0002.json', PreviousScore);
+      DeleteFile(Folder + 'v0003.json');
+      Check(IsGood and
+        (Server.Refusal(csStudio + 'history/cleanup', Request + ', "plan": "' + Plan + '"}') = '409 history_unreadable')
+        and FileExists(Folder + 'v0002.json'),
+        'studio: history cleanup refuses a same-size score change or a missing current score before deleting files');
+      SaveTextFile(Folder + 'v0003.json', CurrentScore);
+      Post('notes', Request + ', "version": 2, "seconds": 0, "text": "Change the tempo"}');
+      TypeTempo(119);
+      Post('ask', Request + '}');
+      Post('notes/update', Request + ', "id": "n1", "delete": true}');
+      State := Post('history/cleanup', Request + ', "version": 2, "dry_run": true}');
+      Check((State.Arrays['remove'].Count = 0) and (State.Arrays['protected'].Count = 1) and
+        (State.Arrays['protected'].Objects[0].Get('reason', '') = 'request'),
+        'studio: the last hand-off still refers to a deleted note''s score');
+    end;
 
     // Task S17: variations of the original test's VARI score: a batch of four rendered and checked
     // as tasks in the lane, one kept and undone, "more like this", newest batch wins, refusals.
@@ -7128,10 +7358,12 @@ function RunWebUISelfTest(): integer;
       // Files left by a failed write and session.json files this server did not write.
       SaveTextFile(SessionsDir + '/' + Id + '/versions/v0006.json', 'left over');
       Reply := TypeTempo(130);
-      IsRight := (CurrentOf(Reply) = 6) and (Pos('"tempo": 130', FileBytes(
+      IsRight := (CurrentOf(Reply) = 6) and (Pos('"tempo": 130', Reply.Objects['score'].Get('text', '')) > 0) and
+        (FileBytes(SessionsDir + '/' + Id + '/versions/v0006.json') = 'left over');
+      Post('version', '{"session": "' + Id + '", "version": 6, "starred": true}');
+      IsRight := IsRight and (Pos('"tempo": 130', FileBytes(
         SessionsDir + '/' + Id + '/versions/v0006.json')) > 0);
-      Check(IsRight, 'studio: a version file session.json does not list is' +
-        ' replaced by the next version, not a lasting refusal');
+      Check(IsRight, 'studio: the draft ignores a leftover file and starring the draft writes its score');
       PlantSession('20260101-000000-aaa1', 'not json');
       PlantSession('20260101-000000-aaa2', '{"format": 1, "id":' +
         ' "20260101-000000-aaa2", "created": "x", "preset": null, "title": "t",' +
@@ -7192,10 +7424,12 @@ function RunWebUISelfTest(): integer;
         (Session.Arrays['versions'].Objects[1].Get('label', '') = 'tempo 100') and
         (Session.Arrays['versions'].Objects[1].Get('parent', 0) = 1) and
         (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 100) and
-        (Pos('"tempo": 100,', FileBytes(SessionsDir + '/' + EditId +
-        '/versions/v0002.json')) > 0);
-      Check(IsRight, 'studio: edit set tempo is version 2 (origin edit, parent 1,' +
-        ' label "tempo 100"), written with the score''s layout');
+        (Pos('"tempo": 100,', Reply.Objects['score'].Get('text', '')) > 0) and
+        Session.Arrays['versions'].Objects[1].Get('draft', false) and
+        (Session.Arrays['versions'].Objects[1].Find('text') = nil) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0002.json');
+      Check(IsRight, 'studio: edit set tempo saves a draft with the score''s layout and returns only metadata' +
+        ' in session.versions');
       Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op":' +
         ' "add_track", "instrument": "hat"}, {"op": "delete_track", "name": "riser"},' +
         ' {"op": "rename_section", "name": "turn", "to": "ending"}, {"op":' +
@@ -7251,8 +7485,8 @@ function RunWebUISelfTest(): integer;
       Check((CurrentOf(Reply) = 5) and (Session <> nil) and
         (Session.Arrays['versions'].Objects[4].Get('parent', 0) = 2) and
         (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 110) and
-        (Pos('"tempo": 110,', FileBytes(SessionsDir + '/' + EditId +
-        '/versions/v0005.json')) > 0), 'studio: edit of version 2 while 4 is' +
+        (Pos('"tempo": 110,', Reply.Objects['score'].Get('text', '')) > 0) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0005.json'), 'studio: edit of version 2 while 4 is' +
         ' current makes version 5, a child of 2, and current');
       ErrorCodes := Server.Refusal(csStudio + 'edit', '{"session": "' + EditId +
         '", "ops": [{"op": "delete", "path": "tracks.nope"}]}') + ', ' +
@@ -7591,6 +7825,8 @@ function RunWebUISelfTest(): integer;
         ' answers; a link to /dev/zero in inbox/ is skipped and left alone');
       VariationChecks;
       CheckBriefChecks;
+      HistoryChecks;
+      LibraryChecks;
     finally
       FreeAndNil(Answer);
       Server.Free;
@@ -13478,7 +13714,8 @@ function RunWebUISelfTest(): integer;
     SafeNames: TStringArray;
 
     // POST look-up of DatasetText (and Config); Facts is the reply's "dataset".
-    procedure LookUp(const DatasetText, Config: string);
+    procedure LookUp(const DatasetText, Config: string;
+      const Path: string = csWebUIHubLookUpPath);
     var
       Body: string;
     begin
@@ -13486,7 +13723,7 @@ function RunWebUISelfTest(): integer;
       Facts := nil;
       Body := '{"dataset": "' + DatasetText + '"';
       if Config <> '' then Body := Body + ', "config": "' + Config + '"';
-      Reply := ParseJSONObject(Server.Call('POST', csWebUIHubLookUpPath, Body + '}'));
+      Reply := ParseJSONObject(Server.Call('POST', Path, Body + '}'));
       if (Server.Code = 200) and (Reply <> nil) and
         (Reply.Find('dataset') is TJSONObject) then
         Facts := Reply.Objects['dataset'];
@@ -13588,7 +13825,34 @@ function RunWebUISelfTest(): integer;
       Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIHubDatasetsFeature.Create(Store, HubURL));
+      Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot, HubURL));
       Server.Start('image');
+
+      LookUp('hubdata/corpora', '', '/api/dataset-hub/look-up');
+      Check((Facts <> nil) and (Facts.Get('config', '') = 'talk')
+        and (Facts.Get('kind', '') = 'chat')
+        and (Facts.Get('file_count', 0) = 1) and (Facts.Get('download_bytes', 0) = 3),
+        'hub datasets: the default config limits the wildcard to one directory');
+      LookUp('hubdata/corpora', 'books', '/api/dataset-hub/look-up');
+      Check((Facts <> nil) and (Facts.Get('kind', '') = 'text')
+        and (Facts.Get('download_bytes', 0) = 20),
+        'hub datasets: an explicit config uses its own directory and features');
+      Check(Server.Refusal('/api/dataset-hub/look-up',
+        '{"dataset":"https://huggingface.co/datasets/hubdata/corpora/tree/v1"}') =
+        '400 revision_not_current', 'hub datasets: refuse stale corpus revisions');
+      JobId := Server.Submit('/api/dataset-hub/download',
+        '{"dataset":"hubdata/corpora","config":"talk","kind":"chat","name":"Talk",' +
+        '"revision":"' + csFakeRevision + '"}');
+      Check((JobId >= 0) and Server.WaitJob(JobId, 'done', 10000) and
+        (Server.JobObject.FindPath('result.import_id') <> nil),
+        'hub datasets: the corpus job publishes an import');
+      JobId := Server.Submit('/api/dataset-hub/download',
+        '{"dataset":"hubdata/corpora","config":"books","kind":"text","name":"Books",' +
+        '"revision":"' + csFakeRevision + '"}');
+      Check((JobId >= 0) and Server.WaitJob(JobId, 'failed', 10000) and
+        (Server.JobObject.FindPath('result.import_id') = nil) and
+        not DirectoryExists(DatasetImportsRoot(TempRoot) + PathDelim + 'hub.partial'),
+        'hub datasets: a short file fails the job and leaves no partial folder');
 
       // A good dataset: the facts the page needs.
       LookUp('https://huggingface.co/datasets/hubdata/colours/viewer/default/train', '');

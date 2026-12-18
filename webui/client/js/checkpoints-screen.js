@@ -151,7 +151,7 @@
       }));
       // One text per size: the group's name and maker with that size's own fields.
       group.searchTexts = group.entries.map(function (entry) {
-        return [group.name, group.maker, entry.name, entry.variant || '', entry.repo || '', entry.description || ''].join('\n').toLowerCase();
+        return [group.name, group.maker, entry.name, entry.variant || '', entry.repo || entry.model_folder || '', entry.description || ''].join('\n').toLowerCase();
       });
       if (group.maker) {
         makers[group.maker] = true;
@@ -730,17 +730,17 @@
   // A model that comes with the program (bundled) or was trained here has no Download or Delete here
   // (a trained one is deleted with the pane's Delete): state "bundled", or "unusable" with the server's sentence.
   function fillVariantItem(item, entry, group, groupLicence) {
-    var isOwnFile = entry.bundled || entry.trained_by_user;
+    var isOwnFile = entry.bundled || entry.trained_by_user || entry.model_folder;
     var isUnusable = isOwnFile && entry.state === 'unusable';
     item.setAttribute('data-state', isOwnFile ? (isUnusable ? 'unusable' : 'bundled')
       : DESIGN_ENTRY_STATE[entry.state] || 'not-downloaded');
     webui.fillFields(item, {
       name: entry.name,
-      size: entry.bundled ? BUNDLED_TEXT : entry.trained_by_user ? TRAINED_TEXT + ' · ' +
+      size: entry.model_folder ? parts.diskBytesText(entry.size_bytes) : entry.bundled ? BUNDLED_TEXT : entry.trained_by_user ? TRAINED_TEXT + ' · ' +
         parts.diskBytesText(entry.size_bytes) : webui.formatBytes(entry.size_bytes) + ' download',
       'memory-need': memoryNeedText(entry),
       description: entry.description && entry.description !== group.description ? entry.description : '',
-      details: detailsText(entry),
+      details: entry.model_folder ? (entry.external ? 'Server folder · ' : 'Uploaded copy · ') + entry.model_folder : detailsText(entry),
       'state-text': store.stateText(entry),
       error: isUnusable ? store.unusableText(entry) : entry.state === 'downloading' ? '' : store.errorText(entry),
       note: store.notes[entry.id] || ''
@@ -893,7 +893,8 @@
     }
     block.setAttribute('data-state', paneRename.renamingId() === entry.id ? 'renaming' : 'idle');
     var removeButton = byId('checkpoint-pane-remove');
-    var removeLabel = entry.trained_by_user ? 'Delete' : 'Remove from list';
+    var removeLabel = entry.model_folder ? (entry.external ? 'Remove from library' : 'Delete uploaded copy')
+      : entry.trained_by_user ? 'Delete' : 'Remove from list';
     webui.setTextIfChanged(byId('checkpoint-pane-remove-label'), removeLabel);
     webui.setDisabledReason(removeButton, 'state', parts.removeBlockedReason(entry));
     [[byId('checkpoint-pane-rename'), 'Rename'], [removeButton, removeLabel]].forEach(function (pair) {
@@ -1037,12 +1038,6 @@
 
   // ---------------------------------------------------------------- controls
 
-  function isTextField(element) {
-    var tag = element && element.tagName;
-    return tag === 'TEXTAREA' || tag === 'SELECT' || (element && element.isContentEditable) ||
-      (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].indexOf(element.type) < 0);
-  }
-
   function setFilter(name, value) {
     filters[name] = value;
     if (SAVED_FILTERS.indexOf(name) >= 0) {
@@ -1135,17 +1130,7 @@
       cancel: byId('checkpoint-pane-rename-cancel'),
       renameButton: byId('checkpoint-pane-rename')
     });
-    // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
-    document.addEventListener('keydown', function (event) {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
-          screen().hidden || search.offsetParent === null || isTextField(event.target) ||
-          (event.target.closest && event.target.closest('.modal, .offcanvas'))) {
-        return;
-      }
-      event.preventDefault();
-      search.focus();
-      search.select();
-    });
+    webui.bindSearchShortcut(screen(), search);
     // Escape empties the search box when it holds text, else closes the pane.
     screen().addEventListener('keydown', function (event) {
       if (event.key !== 'Escape' || event.defaultPrevented) {

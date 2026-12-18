@@ -27,6 +27,7 @@ folder.
 - [Image Enlarge](#image-enlarge)
 - [Cut Out](#cut-out)
 - [Transcribe](#transcribe)
+- [Datasets](#datasets)
 - [Classifiers](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
@@ -66,7 +67,7 @@ scripts loaded after it.
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Job texts used by the Activity panel ("Starts after Image · cat (about 40 s left)" for a queued job), and the screen a row links to (`#checkpoints` for downloads and freeing memory) |
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)`, `webui.jobs.unfollow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out. `unfollow`: the screen let it go, Activity announces it again |
-| Synth jobs | A sound (kind `synth_sound`) links to `#synth-sound`; a score (kind `synth`) and a studio render (kind `synth_render`) link to `#synth-music`. Studio renders are never announced (the studio renders at every edit). A render dropped because a newer request of its session came (`result.superseded` true) reads "Replaced by a newer request", not "Stopped" |
+| Synth jobs | A sound (`synth_sound`) links to `#synth-sound`. A score (`synth`) and a Studio render (`synth_render`) link to the Library at `#synth-music`. Activity lists Studio renders without announcing them. A render with `result.superseded` true reads "Replaced by a newer request". |
 | `webui.placeRows(list, rows)` | Puts the rows into the list in this order with the fewest moves (a row already in place keeps its focus) and removes the rows after them; the Models screen's lists and the Trainings list |
 
 ## Model store (`client/js/checkpoints.js`)
@@ -137,15 +138,17 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
-takes the focus and the page scrolls to the top. `#synth-music` and `#synth-sound` are the Synth Music and Synth Sound screens. `#checkpoints/chat`,
+takes the focus and the page scrolls to the top. `#synth-music` opens the
+Library, `#synth-music/studio/<id>` opens a project and `#synth-sound` opens
+Synth Sound. `#checkpoints/chat`,
 `/speech`, `/music`, `/image`, `/upscale`, `/cutout` and `/transcribe` open the Models screen with that task chosen
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
 that hash, so Back closes the pane); `#checkpoints/add` opens the dialog "Add
-a model from Hugging Face" over the list as it is (task, search and pane
+a model" over the list as it is (task, search and pane
 stay); another sub-path is the plain Models screen with the task All.
-`#classifiers/new[/download/<job id>]`, `#classifiers/train/<dataset id>[/<job id>]` and
+`#classifiers/new`, `#classifiers/train/<dataset id>[/<job id>]` and
 `#classifiers/classify[/<model id>]` pick the views of the Classifiers screen
 (below).
 
@@ -172,7 +175,14 @@ from list ([`DESIGN.md`](../DESIGN.md)).
 `client/js/checkpoints-add.js` (loaded after `checkpoints-screen.js`) runs the
 dialog `#add-model-dialog` ([`DESIGN.md`](../DESIGN.md), "Add a model from Hugging Face"). The
 route `#checkpoints/add` opens it, any other route closes it, so Back closes it
-on a phone. Step 1 sends the text as typed to `POST /api/hub/inspect`; step 2
+on a phone. For chat models, choose a folder on the server, a folder on this
+computer or Hugging Face. WebUI registers absolute server paths in place.
+For browser folders it sends the supported files at the top level in chunks to
+`/api/model-imports`. Closing the dialog cancels an active upload. Removing
+a server reference leaves its files intact. Removing an uploaded model deletes
+its server copy.
+
+For Hugging Face, step 1 sends the text as typed to `POST /api/hub/inspect`; step 2
 sends it again with the name to `.addModel` (`"download": true` for "Add and
 download"; the job is followed as a download started in the pane, so it
 becomes Chat's model when it ends). Neither request has the page's 10 s time
@@ -513,10 +523,58 @@ name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 
 ## Synth Music
 
-Synth Music: the screen `#synth-music`, with no model, holds only the
-studio (`#synth-music-studio`, below), in a screen wider than the others
-(`#screen-synth-music .screen-wide` has no width limit). Its renders are
-outputs of kind `synth_render`.
+The [Synth Music screen](../DESIGN.md#synth-music-screen-synth-music) has
+two views. `#synth-music` opens the Library. `#synth-music/studio/<id>`
+opens an existing project. The server calls a project a session. See the
+[workflow](../README.md#synth-music) and
+[studio API](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).
+
+### Synth studio (`client/studio/`)
+
+Studio adapts schu-video-generator's `src/vidgen/studio_app/static/`
+(commit `d809763`). The page loads `studio/app.js` as an ES module after the
+plain scripts, plus `studio.css` and `library.css`. The same CSP applies
+(`script-src 'self'`). The modules build markup with `dom.js`, which inserts
+dynamic strings as text nodes or attribute values.
+
+`app.js` handles `webui:route` and the initial hash. A Library action can
+pass the project state directly to `route()`. Reload and browser history
+use `POST open`. Only the latest navigation can select the session through
+`api.useSession(id)`. A failed open returns to the Library with the reason.
+When the server reconnects, the visible Library refreshes or Studio reopens
+its project if the user has no pending score text.
+
+| File | Responsibility |
+| --- | --- |
+| `api.js` | Calls `window.webui.api` under `/api/synth/studio/`. Library requests name their project explicitly. `adapt` marks late replies for an old session stale. `problemsOf` uses `json_view.lineOf` to map `{place, sentence}` to `{where, message, line}`. `follow` watches render and check jobs through `webui.watchJob`. Completion triggers another request for the result. Supersession returns `stale`, while Stop in Activity raises an error. |
+| `library.js` | Filters, sorts and pages through `GET library` (12 projects per page). Opens presets, JSON files, drafts and takes. Sends the last seen revision for project updates, duplication, Trash, restore and permanent deletion of one project or take. Edit take sends the session, version and revision to `POST current`. On `project_changed` the Library refreshes and asks the user to review the project. |
+| `library-dialog.js` | Owns the shared modal form. Checks that a reply still belongs to this opening. Save captures the draft version, revision and render key. On `render_missing`, `ensureRender` requests the full score and Save retries. |
+| `library-player.js`, `player.js` | The Library player streams a take's master directly or requests a draft preview. Both views use `Player` with two audio elements for switching sources. It tracks time relative to the piece, including the offset of a section cut. |
+| `storage.js` | Combines `GET storage` and `GET previews` with optional project totals from `GET disk`. `reviewRemoval` requests a dry run, shows the selection and sends its plan only on confirmation. Permanent deletion from Trash also requires `confirm: true`. History cleanup applies the returned state in Studio. |
+| `download.js` | Captures a draft or take and its version. Fetches Saved WAV directly. For new audio, requests a matching render if needed and retries once on `render_missing`. Checks the export's version, format, mix, muted tracks and section before calling `webui.taskScreen.saveUrl`. Uses `mp3UnavailableText()` for MP3 availability. |
+| `strip.js`, `timeline.js` | Song settings and chords, section selection and resizing, looping, seeking and the energy curve. `sizeSections` sets the shared column widths. `revealSection` scrolls the arrangement independently of the playhead. |
+| `tracks.js`, `inspector.js`, `stepgrid.js` | Track rows and meters, selection by track and section, instrument settings, effects and step editing. The Inspector writes section changes under `tracks.<name>.sections.<section>`. `mutedTracks()` combines mute and solo for the listening mix. |
+| `json_edit.js`, `json_view.js` | Highlight score text, changes and problems by line. Validate after 300 ms of inactivity, then commit valid text after another 500 ms. New typing takes precedence over an earlier reply. |
+| `versions.js` | History, undo, redo and A/B. The browser remembers the previous draft's number per project after Edit take. History shows up to six recent variation batches. |
+| `check.js` | Requests a check on demand or 500 ms after Studio loads a draft preview. Clears another version's report. Uses `facts.bar_lufs` for the timeline and draws spectrogram levels on a canvas in theme colours. Apply sends the checked version, key and edit id. |
+| `notes.js` | Pins and edits listening notes. Builds the Ask an agent hand-off, accepts pasted replies and shows proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
+| `variations.js` | Follows a batch of four candidates using `GET variations`. Play passes `variation` to the render request. Keep and Open use `POST variations/keep` to make the candidate current. |
+
+**Pending edits.** `app.js` groups rapid changes per control with
+`delayEdit`. `serial` queues commits and history moves. `draftVersion`
+flushes delayed controls and typed score text and waits for the queue
+before a check, save or download reads the draft. Back to Library also
+calls `finishNote`, which requires the user to save or close an unfinished
+note. The server stores project data. The browser uses
+`webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,
+open variation batch and previous draft number.
+
+**Playback.** `refreshAudio` invalidates the preview after an edit or a
+listening change. While stopped, Studio updates the outline without requesting
+audio. During playback it keeps the previous audio until the new source is
+ready. `renderPreview` ignores obsolete replies. Both views can retry a
+failed draft media request once to recover a missing preview. A browser
+that blocks playback needs another Play gesture.
 
 ## Synth Sound
 
@@ -533,46 +591,6 @@ length and the seed, Save, Save as MP3, "Use these settings" and Delete. A
 row shows the sound's name, the pitch and the length; the saved file is
 `sound-<id>.wav`. Scores rendered through `POST /api/synth` (kind
 `synth`) are not shown on any screen.
-
-### Synth studio (`client/studio/`)
-
-The studio is schu-video-generator's studio page (commit d809763,
-`src/vidgen/studio_app/static/`) copied whole into `client/studio/` with the
-original file names, then adapted. Its scripts are **ES modules**, the only
-modules of the client (no build step): `index.html` loads
-`<script type="module" src="studio/app.js">` after the plain scripts (a
-module runs deferred, so `window.webui` is there) and
-`<link rel="stylesheet" href="studio/studio.css">`. They load under the
-same CSP (`script-src 'self'`; no inline script, no `blob:`, no `eval`)
-from the server's static file handler, which serves `.js` as
-`text/javascript` in subfolders; the server needed no change for them. The
-original `index.html` is not a file here: its body, adapted, is the section
-`#synth-music-studio` of `client/index.html` (the original ids kept; none collides).
-
-| File | Copy? | What changed |
-| --- | --- | --- |
-| `app.js` | copy, adapted | Wires once and starts the first time the studio is on screen (a MutationObserver on `#screen-synth-music`); the keys act only while it is shown (`ctx.isShown`); render progress beside "rendering…" from the task (`webui.jobProgressText`); Save in place of the export; variations.js loaded, its V key (S17); notes.js loaded, its N key in `letterKey` and the `?` list (S15); no theme switch (the web UI's), the connection from `webui.connection`; storage keys `webui.synth.studio.*`; preset list built with `dom.js` |
-| `api.js` | rewritten | `window.webui.api` on `/api/synth/studio/` with the `{now_ms, result}` envelope; `session` on every call, remembered in `localStorage` (a reload reopens it; an unknown one falls back to the newest, then to the empty state); a render is a task followed with `webui.watchJob`, then asked again for the cached answer (a task cancelled with `superseded` means "ask again"; one stopped in Activity is an error); `mute`, `narration`, `variation` and `section` are sent only when set; problems `{place, sentence}` become `{where, message, line}` here, the one place they are received, the line computed from the place over the JSON text (`json_view.lineOf`); `check(version)` asks `POST check` and follows its task the same way (no `/api/check` polling); `applyCheck`, `spectrogram`; `exportFile` (`POST export` without the 10 s time limit of other calls); `disk`, `cleanUpList` (the dry run), `cleanUp(plan)` |
-| `check.js` | copy, adapted | Asks the check of a version 500 ms after its render plays (the original's `CHECK_DELAY_MS`); "checking vN…" and the last check dimmed meanwhile; verdict, the headline numbers ported from the original's `checks.headline` (voice, bass, highs, lift / build, loudness from `facts` and `sections`), the findings, advice with Apply (disabled with its reason on another version or a draft), the full report; the energy curve from the check's `facts.bar_lufs`. The spectrogram is drawn on a `<canvas>` from `GET spectrogram`'s levels (the original serves a PNG) in colours read from the theme's variables (`--surface` through `--text`, never black), drawn again when the theme changes; the voice band's edges, seconds, section marks and the voice lane against the limit as the original's picture; the playhead and click-to-play as the original |
-| `dom.js` | ours | `` html`…` ``: the page's own markup parsed once through a `<template>`; every value goes in as a text node or by `setAttribute`, never as markup. Every copied file that built HTML from strings uses it |
-| `inspector.js` | copy, adapted | Markup through `dom.js`; reasons on disabled buttons; the per-section wording in JSON (`"sections"`, `"only"`, `"rest"`) |
-| `json_edit.js` | from `yaml_edit.js` | A JSON editor: highlighting, line numbers, problems marked by line, validate as you type with the original's debounce; the last good version keeps playing, the draft is kept; markup through `dom.js` |
-| `json_view.js` | from `yaml_view.js` | JSON highlighting by line (DOM spans), the changed lines, and `lineOf(text, place)`: the line of `line N, column M`, or of a path (`tracks.kick.steps`, `sections[1].bars`), its nearest written parent when the path is not written |
-| `player.js` | copy, unchanged | |
-| `save.js` | ours, with `exports.js`'s choices | Length (once, N loops, N seconds faded out) and level (video -28 LUFS, listening -16 LUFS) as the original's export popover, beside Save (WAV), Save as MP3 and Save score (JSON), all through `POST export` (`api.exportFile`, no time limit) and saved under the original's file name (`webui.taskScreen.saveUrl`); "N loops" of a one-pass piece is shown disabled with "(this piece plays once)"; each button disabled with its reason (no score, A/B on A, a render running, no render yet, a count outside 1 to 64 loops or 1 to 600 s or over 600 s in all, MP3 without ffmpeg); the result or the refusal in `#save-note` as text |
-| `stepgrid.js`, `strip.js`, `timeline.js`, `tracks.js`, `versions.js` | copy, adapted | Markup through `dom.js`; reasons on disabled buttons. `tracks.js`: each row has the original's meter (the render's `meters`) and M / S buttons (mute / solo: the page sends `mute`, the tracks not heard; the score keeps them), as `app.js`'s M / S keys (S12). `versions.js`: the session list stays; the session's batches (up to 6, S17) open their cards; the original's disk row last (S18): renders here and in all sessions, saved files, and a line by kind (`GET disk`, read when the menu opens), and "Clean up…" (disabled with its reason while one runs): `POST cleanup` with `dry_run` first, its list by kind and the first 12 names in `webui.confirm` (Remove / Keep, the web UI's way to ask before deleting; the original removes at once), then the plan sent back; the status line says what went |
-| `studio.css` | copy, adapted | Every rule scoped to `.studio`; the colours are Bootstrap variables (theme switch, no true black), the fonts the web UI's, `.btn.icon` renamed `.icon-only` and `.placeholder` `.empty-text` (Bootstrap has both), a disabled `.btn` keeps its title; the window-width rules became container queries on `#screen-synth-music` (`container: studio`); the work band's height follows the window; rows without meter and mute / solo |
-| `notes.js` | copy, adapted (S15) | The listening notes: the lane under the timeline (pins in the section's colour; a click pins a note there), "+ note" (disabled with its reason while no score reads), the N key (in `app.js`), the editor (pin, save, play from here, resolve, delete; Enter keeps, Esc closes) and the Notes tab beside the score file and as a pane tab (in the piece's order, click the time to play from 1.5 s before; the "moved" words when a version moved a note). Markup through `dom.js`; a note's words go in as text nodes and as the textarea's value, never as markup. Calls `POST notes` and `notes/update`. S16: "Ask an agent" in the Notes tab (the hand-off card: Copy prompt through `navigator.clipboard`, else the prompt shown selected in a read-only box; Paste reply; the `Synth propose` line with "waiting for a proposal…"), the proposal bar above the tracks (A/B through `versions.js` `abWith`, Keep, Discard; one with problems: Dismiss) and the poll of `GET session?since=` every 1.5 s while the studio is shown and the tab visible, for what `Synth propose` adds. Replies, prompts and lines go in as text only. No key for Ask (the original has none). Calls `POST ask`, `GET ask`, `POST proposal/paste`, `proposal/decide`; storage key `webui.synth.studio.tab` |
-| `variations.js` | copy, adapted (S17) | The Variations button in the top bar (disabled with its reason: no score, a draft open, a version with problems, a batch being made, nothing to vary in that version), its V key (in `app.js`) and the panel above the tracks: the batch's chain and progress, Batches (every batch of the session), Shuffle (disabled at 999 with its reason) and four cards, each with its label, what changed, the check's brief (verdict, headline numbers, fix and note counts, the spectrogram drawn on a `<canvas>` with `check.js`'s `fetchLevels` / `levelPicture`), Play (A/B against the version shown through the studio's player: `POST render` with `variation`), Keep (the candidate becomes the current version; undo goes back) and More like this. The panel polls `GET variations` every second while a batch runs. Markup through `dom.js`, labels as text nodes. No agent row (the original's `/api/variations/agent` is not ported). Calls `POST variations`, `GET variations`, `POST variations/keep`; storage key `webui.synth.studio.variations` (the batch open per session) |
-| `favicon.svg` | copy, unchanged | Not used. `exports.js` was removed in S14: its choices are in `save.js` (one mechanism for Save); its "save into the project" part is not queued |
-
-Left out of the page (not shown disabled): the export popover
-(its length and level choices are in the Save row; "save into the project" is not queued), Ask an agent, narration, mute / solo and the meters, the
-spectrogram and full report, disk use and cleanup, the theme button, the
-server-gone banner (the web UI's connection banner does it) and the brand.
-`webui.taskScreen` gained `saveUrl(url, fileName)`, `saveMp3File(kind,
-outputId, fileName)` and `mp3UnavailableText()`, taken out of
-`createTaskScreen` so the studio uses the same code.
 
 ## Picture screens (`client/js/picture-screen.js`)
 
@@ -775,10 +793,32 @@ settings writes the language and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
 (`tpl-transcript-row`) shows the name, `info.preview` and the length.
 
+## Datasets
+
+`#datasets` loads `client/js/datasets.js` with the shared WebUI scripts.
+The screen combines the [catalogue](API.md#dataset-catalogue),
+`GET /api/datasets` and `GET /api/dataset-imports`. Search checks the name and Hugging Face repository.
+The counts and stored bytes describe the filtered list. The image suggestions
+stay available because each import may save a different subset.
+
+Add a dataset opens a dialog for a server path, a client folder or a
+public Hugging Face repository. Server folders stay in place. The client
+uploads Text and Chat files in chunks. Hub lookup suggests a type per
+configuration and the user can change it. Image imports from a client
+folder or Hugging Face continue to the image controls inside the dialog.
+Download… opens a separate dialog and looks up the selected repository.
+Both stay on Datasets. Each dialog has its own copy of the image import
+controls, form state and download watcher. The dialogs use the shared
+`tpl-image-import-controls` template.
+Train with it opens
+`#classifiers/network/<dataset id>` for a ready image dataset.
+Activity links all dataset downloads to Datasets. The page reads progress from
+`webui.jobs` and refreshes the list on job state changes.
+
 ## Classifiers
 
 `client/js/classifiers.js` ([`DESIGN.md`](../DESIGN.md) "Classifiers") runs
-`#classifiers` (the lists) and `#classifiers/new` (step 1 "Pictures"), and
+`#classifiers` (the lists) and `#classifiers/new` (step 1 "Dataset"), and
 picks the view on `webui:route`; `client/js/classifiers-network.js` runs step 2
 "Network" (`#classifiers/network/<dataset id>`, `webui.classifierNetwork.open(datasetId)`
 / `.close()`); `client/js/classifiers-train.js` (loaded
@@ -792,7 +832,7 @@ neither): step 3 uses `webui.watchJob` directly.
 
 | Part | Does |
 | --- | --- |
-| Datasets list | `GET /api/datasets` when the screen or a view shows, after a save, a Delete or a cut send, and after `webui:server-restart` while the screen shows; each call queues one more request after the one on its way, so a list asked for after a change never comes from a request sent before it (no polling; a failure before the first answer is asked again every 5 s while the screen shows). Rows `tpl-dataset-row`; Delete asks through `webui.confirm`, then `DELETE /api/datasets/<id>`; `in_use` disables it through `webui.setDisabledReason` (key `in-use`, the row's own reason element). The reply's `limits` serve step 1 |
+| Datasets list | `GET /api/datasets` when the screen or a view shows, after a save, a Delete or a cut send, and after `webui:server-restart` while the screen shows; each call queues one more request after the one on its way, so a list asked for after a change never comes from a request sent before it (no polling; a failure before the first answer is asked again every 5 s while the screen shows). Rows `tpl-dataset-row`; Delete asks through `webui.confirm`, then `DELETE /api/datasets/<id>`; `in_use` disables it through `webui.setDisabledReason` (key `in-use`, the row's own reason element). Step 1 lists only ready datasets. Choosing one opens its network settings. A link to Datasets lets the user add a dataset |
 | Reading a folder | `<input webkitdirectory>`: each file's `webkitRelativePath` ("folder/class/file") gives its place. A drop: `DataTransferItem.webkitGetAsEntry()` during the drop event (the one dropped item must be a directory), then `createReader().readEntries` until an empty batch, through every level; a file entry's `File` is read only when it is sent. `getAsFileSystemHandle` (Chromium only) is not used: `webkitGetAsEntry` reads the same folder in Chromium, Firefox and Safari. `sortFolder` sorts the files into classes (subfolders, by name in code-unit order), pictures directly in the folder, deeper pictures and files that are not pictures (by name ending) |
 | The plan | `planFolder(folder, limits)`: the classes to send, the left-out sentences and the refusal of the whole folder from the server's `limits` (with `limits` null, before the first answer, only the page's own rules; Save then waits with its reason); the class and dataset name rule is the server's (`webui.fileChoice.displayName` for the forbidden characters, characters counted as code points) |
 | Sending | `POST /api/datasets` (name, class names in table order; never aborted, so a Stop meanwhile deletes the dataset once its id arrives), then one picture at a time `POST /api/datasets/pictures/<id>/<class pos>?max_side=64` with `webui.api.postFile` (the server has one picture slot; a 429 is tried again 3 times, 1 s apart). Each picture: `webui.imageChoice.readPicture(file, false)` (upright bitmap, without the read of the first bytes) and `webui.imageChoice.shrunkPng(bitmap, 64)` (a PNG at most 64 on its long side, never enlarged); the next picture is shrunk while one is on its way. A picture the browser cannot open, or a 400 refusal of the upload kind (`not_an_image`, ...), is counted and named; `dataset_full` ends the sending and finishes with the pictures sent; any other failure ends it. The stop flag is checked before each picture request, after the picture is shrunk and after a 429 wait. Then `POST /api/datasets/<id>/finish` (no time limit, not abortable: Stop is disabled meanwhile) and the result from its reply. Stop and failures abort the picture request on its way (`AbortController`) and `DELETE` the unfinished dataset, asked again on 409 `dataset_busy` up to 6 times, 0.5 s apart |
@@ -800,8 +840,7 @@ neither): step 3 uses `webui.watchJob` directly.
 | Step 3 job | Start posts, keeps the answer's job and, while the form still shows, `location.replace`s the address with the job id, so the route shows the job at once and a reload re-attaches. `attach(datasetId, jobId, ...)`: `webui.watchJob`; the first answer must be `kind` `training` with `result.dataset.id` equal to the route's, else the watch stops and the view shows the `unusable` sentence; only then `webui.jobs.follow`. The progress from `job.detail`, `step`, `step_count`, `fraction` and `webui.jobElapsedText` / `jobEtaText`; the epochs from `result.epochs`; Stop through `webui.jobs.cancel`, then `pollNow` (`tracked.isStopping` keeps Stop disabled until the job ends; `tracked.stopError` keeps a failure's sentence). A 404 (pruned or restarted) shows the `unusable` sentence. Leaving the view keeps the watch (as `taskscreen.js` does), so the end is announced on any screen; opening another address calls `release()`: the watch stops and `webui.jobs.unfollow(id)` (new) gives the job back to Activity. The end is announced only when the page saw the job waiting or running |
 | Chart | `renderChart`: an `svg` of `document.createElementNS` elements (no library, nothing inline that the CSP refuses: colours are CSS classes and `data-series`), as wide as its box. `renderEpochs` keeps `drawn` {job, rows, best epoch, width}: a poll appends the new rows (`webui.classifiers.appendTableRow`, shared with the dataset tables' `fillRows`), all rows again when the best mark changes; the chart is drawn again only when the epoch count or the width changed (`resize`) |
 | Trainings list | `webui.jobs.subscribe`: rows by job id of kind `training` (store order for waiting and running, then ended by `finished_ms`), updated in place and placed with `webui.placeRows` (moved from `checkpoints-screen.js` to `webui.js` and shared), so a focused button keeps the focus. A change of a training's state reads the Datasets list again while it shows. Stop / Remove from the queue: `webui.jobs.cancel`; a failure goes to `#classifiers-trainings-error` |
-| Sources | `#classifiers-source-folder` / `-hub` (radio buttons as cards): `chooseSource(name)` checks the radio, keeps the name in `localStorage` (`webui.classifiers.source`, read at start) and sets the state `empty` / `chosen` (folder) or `hub`, except while reading, sending, downloading or saved. `clearFolder` goes back to the source's own idle state (`IDLE_STATES`). A folder drop is taken in `hub` too and switches to the folder card |
-| A cut send | A `webui:route` away from `#classifiers/new` during a send ends it and deletes the dataset; during the finish the send goes on and its outcome goes to `#classifiers-lists-note`. `pagehide` sends the `DELETE` with `keepalive` (not during the finish). Nothing is kept for the next load: what a reload leaves is the list's "Not finished" row, which the server removes after an hour |
+| A cut send | Closing the import dialog stops an upload and deletes the unfinished dataset. If the server is already finishing the dataset, the dialog lets it finish and refreshes Datasets. `pagehide` sends the `DELETE` with `keepalive` (not during the finish). Nothing is kept for the next load: what a reload leaves is the list's "Not finished" row, which the server removes after an hour |
 
 `client/js/classifiers-network.js` (loaded after `classifiers-hub.js`, before
 `classifiers-train.js`) runs step 2. It keeps the choice in module state
@@ -845,24 +884,17 @@ server.
 | Train more | `tpl-trained-row`'s `train-more` button beside Rename: `askTrainMore(id)` reads `GET ?start_from=<id>` once per model (`trainMoreAnswers`; they are marked stale and asked again, the old answer staying shown, only when a read of the Datasets list, `webui.classifiers.onList`, changes `readyDatasetsKey()`: the ready datasets' ids, class counts and finish times); the button waits with its reason while asking, and stays disabled with "No dataset has the classes of this model (the same names in the same order), so it cannot be trained more." when the list is empty. A press keeps `{datasetId: datasets[0].id, modelId}` and opens that dataset's step 3 (the server lists the dataset it was trained on first) |
 | Facts | `originText(facts)`: `networkWords(facts.network)` (it takes `layer_count` as well as `layers`) and "continued from \"X\" after its epoch N", in the row's `facts` field and in the Classify view's facts line (which also gives the epoch count); absent fields give nothing |
 
-`client/js/classifiers-hub.js` (loaded after `classifiers.js`) runs the Hugging
-Face source. `classifiers.js` calls `webui.classifierHub.open(jobId)` whenever
-step 1 shows (`jobId` from `#classifiers/new/download/<job id>`, else ''),
-`.close()` when another view or screen shows, and `.startAgain()` for "Download
-another dataset"; it shares `fillRows`, `setStep`, `step`, `limits`,
-`newDatasetReason` (the store's limits and the name rule, split out of
-Save's reason so both sources use it), `showSaved(dataset, leftOut, refused,
-againLabel)` (the saved state, now for both sources), `chooseSource`,
-`downloadHash(jobId)` and `onList(listener)` (called after every read of
-`GET /api/datasets`).
+Each image import dialog creates its own `client/js/classifiers-hub.js` controller
+through `webui.createClassifierHub(form, dialog)`. The form shares the folder
+import controls and dataset limits. The controller watches the job while the
+dialog stays open and hands progress back to Activity when it closes.
 
 | Part | Does |
 | --- | --- |
 | Look-up | `POST /api/hub-datasets/look-up` `{dataset, config?}` with no time limit (the server bounds it). A newer look-up drops an older answer (`lookUpSerial`). The answer is `facts`; `showFacts` writes the parts that change only with it (heading, licence, revision with the whole SHA as `title`, the config and column selects as `option` text nodes), `render` the rest on every change. A look-up of another dataset sets the boxes to `defaults` and the name to `suggested_name`; one of the same dataset (a config change) keeps them. A refusal clears `facts` and shows `error.message` |
 | Plan and estimate | `chosenColumn()`: `facts.column`, else the column select. Per part the cap is a whole number from 1 to `pictures_max` or "all" (`isAllOffered`: every count known and the whole set within `pictures_max`); planned = sum over classes of min(cap, count), the cap where the count is null; seconds = planned × `seconds_per_picture` + (ceil(training / `rows_per_page`) + ceil(held-out / `rows_per_page`)) × `seconds_per_rows_page`, shown with `webui.formatDuration` as "at least" (the server's rule in API.md) |
-| Download | `POST /api/hub-datasets/download` with the look-up's `dataset` (the Hub's spelling), `revision`, `column`, `config` (when not null), the caps (`held_out_per_category` only with a test part) and the trimmed name; then `webui.jobs.refresh()` and `location.replace` of the address with the job id. A 409 `dataset_changed` (or a failed task whose `result.error_code` is `dataset_changed`) sets `changedText`, which keeps Download disabled until a new look-up |
-| The task | `attach(jobId)`: `webui.watchJob` as step 3 does; the first answer must be `kind` `dataset_download`, else the watch stops and the refusal shows; only then `webui.jobs.follow`. Progress from `job.detail` ("Saving picture N of M"), `webui.jobProgressText` while queued, `webui.jobEtaText`, `job.fraction` through `webui.setProgress`; Stop is `webui.jobs.cancel`, then `pollNow`. Done: `GET /api/datasets/<result.dataset.id>`, then `showSaved` with the `pictures_skipped` sentence; failed: back to `hub` with `job.error`; cancelled: the note; 404: the "no longer knows" sentence. `close()` stops the watch and `unfollow`s, so Activity announces an end the page does not show |
-| Finding it again | The address holds the job id, so a reload attaches again (a done download shows its saved state again). `showRunningDownload` (a `webui.jobs` listener, and on `open('')`) sends step 1 in state `hub` (never with the folder card) to the newest waiting or running `dataset_download` by `location.replace`, as the Models screen shows a running download from the jobs list. The form (address, `facts`, the column, the boxes, the name, whether the dataset changed) is kept in `localStorage` `webui.classifiers.hub` and written back at start, after the listeners are wired; a kept value whose fields are not all of their type (`isFactsShape`), or whose restore throws, is dropped. `attach` leaves step 1 alone while `webui.classifiers.isFolderBusy()` (a folder read, chosen or sent): the address goes back to `#classifiers/new` and `showFolderNote` says a download runs. A config change looks up `facts.dataset` (not the box); its refusal keeps `facts` and the select's old value. "Look it up" on the name of `facts.dataset` sends `facts.config` |
+| Download | `POST /api/hub-datasets/download` with the look-up's `dataset` (the Hub's spelling), `revision`, `column`, `config` (when not null), the caps (`held_out_per_category` only with a test part) and the trimmed name; then `webui.jobs.refresh()` and `attach(jobId)`. A 409 `dataset_changed` (or a failed task whose `result.error_code` is `dataset_changed`) sets `changedText`, which keeps Download disabled until a new look-up |
+| The task | `attach(jobId)`: `webui.watchJob` as step 3 does; the first answer must have `kind` `dataset_download` and `result.source`, else the watch stops and the refusal shows; only then `webui.jobs.follow`. Progress from `job.detail` ("Saving picture N of M"), `webui.jobProgressText` while queued, `webui.jobEtaText`, `job.fraction` through `webui.setProgress`; Stop is `webui.jobs.cancel`, then `pollNow`. Done: `GET /api/datasets/<result.dataset.id>`, then `showSaved` with the `pictures_skipped` sentence; failed: back to `hub` with `job.error`; cancelled: the note; 404: the "no longer knows" sentence. `close()` stops the watch and `unfollow`s, so Activity announces an end the page does not show |
 
 Reused, not copied: `webui.watchJob`, `webui.jobs` (`refresh`, `follow`,
 `unfollow`, `cancel`, the job list), `jobProgressText`, `jobEtaText`,
@@ -877,7 +909,7 @@ have.
 `jobProgressText` "Epoch 2 of 5, batch 3 of 6" (the job's `detail` and steps).
 It knows the kind `classify` too: `#classifiers/classify/<result.checkpoint.id>`
 (the server names the model from the submit on, so a waiting job links to it).
-And `dataset_download`: `#classifiers/new/download/<id>`.
+For `dataset_download`, Activity links to `#datasets`.
 
 `client/js/classifiers-classify.js` (loaded after `classifiers-train.js`) runs
 the Classify view and the Trained models list; `classifiers.js` calls

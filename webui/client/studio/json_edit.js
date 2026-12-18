@@ -13,7 +13,7 @@ const KEEP_MS = 500;    // then, valid: keep it (0.8 s in all)
 const LINE_PX = 18;     // .code line height (12px × 1.5)
 
 let ctx = null;
-const ed = { base: "", draft: false, seq: 0, checkTimer: 0, keepTimer: 0 };
+const ed = { base: "", draft: false, seq: 0, checkTimer: 0, keepTimer: 0, saving: null };
 const $ = (id) => document.getElementById(id);
 
 export function initYamlEditor(context) {
@@ -38,11 +38,10 @@ export function initYamlEditor(context) {
 }
 
 // Show version text `text` (`before`: the text before an edit, its changed lines flash). A
-// person's text in the focused editor is kept, and a draft with problems is kept wherever the
-// focus is (a reconnect or a control reached by keyboard does not replace it; Revert does).
+// newer edit survives an older reply even when Save or Back has taken focus.
 export function showScoreText(text, problems = [], before = null) {
   const input = $("yaml-input");
-  const typing = document.activeElement === input && input.value !== ed.base && input.value !== text;
+  const typing = ctx.state.typing && input.value !== ed.base && input.value !== text;
   ed.base = text;
   if (typing || ed.draft) return;
   clearTimeout(ed.checkTimer);
@@ -51,6 +50,7 @@ export function showScoreText(text, problems = [], before = null) {
   draw(text, badLines(problems), changedLines(before, text));
   showProblems(problems, false);
   setDraft(false);
+  setState("");
 }
 
 function badLines(problems) {
@@ -65,16 +65,18 @@ function draw(text, bad = new Map(), changed = new Set()) {
 
 function onInput() {
   const text = $("yaml-input").value;
+  ed.saving = null;
   draw(text);
   clearTimeout(ed.checkTimer);
   clearTimeout(ed.keepTimer);
   ed.seq++;
-  setState(text === ed.base ? "" : "typing…");
   if (text === ed.base) {
     showProblems([], false);
     setDraft(false);
+    setState("");
     return;
   }
+  setState("typing…");
   ed.checkTimer = setTimeout(() => check(text), CHECK_MS);
 }
 
@@ -98,15 +100,29 @@ async function check(text) {
   }
 }
 
-async function keep(text, seq) {
+// An explicit request for the draft can arrive before either timer. POST text validates too.
+export function flushScoreText() {
+  if (!ctx.state.typing || ed.draft) return;
+  if (ed.saving) return ed.saving;
+  clearTimeout(ed.checkTimer);
+  clearTimeout(ed.keepTimer);
+  return keep($("yaml-input").value, ++ed.seq);
+}
+
+function keep(text, seq) {
   if (seq !== ed.seq || $("yaml-input").value !== text) return;
-  const r = await ctx.commitText(text);
-  if (!r.ok) {
-    showProblems(r.problems || [], true);
-    setDraft(true);
-  } else {
-    setState("");
-  }
+  ed.saving = ctx.commitText(text).then((r) => {
+    if (seq !== ed.seq || r.stale) return;
+    if (!r.ok) {
+      draw(text, badLines(r.problems || []));
+      showProblems(r.problems || [], true);
+      setDraft(true);
+      setState("Text not saved");
+    } else {
+      setState("");
+    }
+  });
+  return ed.saving;
 }
 
 function revert() {
@@ -120,11 +136,13 @@ function revert() {
   showProblems(problems, false);
   setDraft(false);
   setState("");
-  ctx.status(`back to v${ctx.state.score?.version ?? "–"} as it is`);
+  ctx.status("Back to the autosaved draft");
 }
 
 function setState(text) {
   $("yaml-state").textContent = text;
+  ctx.state.typing = !!text;
+  ctx.showDraftState();
 }
 
 // The draft mark: the controls wait while the typed text has problems.
@@ -141,7 +159,6 @@ function showProblems(problems, typed) {
     box.replaceChildren();
     return;
   }
-  const version = ctx.state.score?.version;
   const items = problems.map((p) => {
     const where = p.where && !p.where.startsWith("line ") ? html`<code>${p.where}</code> ` : "";
     const line = p.line ? html`<button type="button" class="line-link" data-line="${p.line}">line ${p.line}</button>` : html`<span class="line-link none">—</span>`;
@@ -149,7 +166,7 @@ function showProblems(problems, typed) {
   });
   const count = `${problems.length} problem${problems.length > 1 ? "s" : ""}`;
   const head = typed
-    ? html`<b>${count}</b> in the typed text · v${version} keeps playing <button type="button" class="btn small" id="yaml-revert">Revert to v${version}</button>`
+    ? html`<b>${count}</b> in the typed text <button type="button" class="btn small" id="yaml-revert">Revert to draft</button>`
     : html`<b>${count}</b> in this version`;
   box.replaceChildren(html`<div class="head">${head}</div><ul>${items}</ul>`);
   box.hidden = false;

@@ -1,18 +1,10 @@
-/*
- * classifiers-hub.js -- the source "A dataset from Hugging Face" of step 1 "Pictures" on the
- * Classifiers screen: "Look it up" (POST /api/hub-datasets/look-up) shows the dataset's classes in
- * the table the other sources use, the choices, the pictures per class with the expected time and
- * the name; "Download and convert" (POST /api/hub-datasets/download) starts a dataset_download task,
- * shown at #classifiers/new/download/<id> (webui.watchJob) until the dataset is saved.
- * classifiers.js picks the view and calls open / close. See docs/CLIENT.md "Classifiers".
- */
-(function () {
+// Image import dialogs on Datasets look up a Hub source and follow its download.
+window.webui.createClassifierHub = function (form, dialog) {
   'use strict';
 
   var webui = window.webui;
-  var byId = webui.byId;
+  var byId = dialog.byId;
 
-  var STORAGE_KEY = 'webui.classifiers.hub';
   var REVISION_DIGITS = 12;
   var NOT_GIVEN_TEXT = 'not given';
   var WHOLE_NUMBER = /^\d+$/;
@@ -25,11 +17,12 @@
   var changedText = '';      // the dataset changed on the Hub since that look-up: Download waits for a new one
   var lookUpSerial = 0;
   var isLookingUp = false;
+  var dialogSerial = 0;
   var isStarting = false;    // the download request is on its way
   var tracked = null;        // the download shown: {id, job, watcher, isConfirmed, isStopping}
 
   function parts() {
-    return webui.classifiers;
+    return form;
   }
 
   function numberText(number) {
@@ -135,90 +128,10 @@
     return isStarting ? 'Starting the download…' : '';
   }
 
-  // ---------------------------------------------------------------- kept for the next load
-
-  function saveForm() {
-    webui.storage.set(STORAGE_KEY, JSON.stringify({
-      address: byId('classifiers-hub-address').value,
-      facts: facts,
-      isChanged: Boolean(changedText),
-      column: byId('classifiers-hub-column').value,
-      training: byId('classifiers-hub-training').value,
-      trainingAll: byId('classifiers-hub-training-all').checked,
-      heldOut: byId('classifiers-hub-held-out').value,
-      heldOutAll: byId('classifiers-hub-held-out-all').checked,
-      name: byId('classifiers-hub-name').value
-    }));
-  }
-
-  function isCount(value) {
-    return value === null || (typeof value === 'number' && isFinite(value) && value >= 0);
-  }
-
-  function isText(value) {
-    return typeof value === 'string';
-  }
-
-  // True when a kept look-up answer has every field the page reads, of its type.
-  function isFactsShape(kept) {
-    return Boolean(kept) && typeof kept === 'object' && isText(kept.dataset) && isText(kept.revision) &&
-      (kept.licence === null || isText(kept.licence)) && Array.isArray(kept.configs) && kept.configs.every(isText) &&
-      (kept.config === null || isText(kept.config)) && (kept.column === null || isText(kept.column)) &&
-      Boolean(kept.parts) && typeof kept.parts === 'object' && isText(kept.parts.training) &&
-      (kept.parts.held_out === null || isText(kept.parts.held_out)) && isText(kept.suggested_name) &&
-      Boolean(kept.defaults) && typeof kept.defaults === 'object' &&
-      ['pictures_max', 'rows_per_page', 'seconds_per_picture', 'seconds_per_rows_page'].every(function (key) {
-        return typeof kept[key] === 'number' && isFinite(kept[key]) && kept[key] > 0;
-      }) && Array.isArray(kept.columns) && kept.columns.every(function (column) {
-        return Boolean(column) && isText(column.name) && isCount(column.category_count) &&
-          isCount(column.training_pictures) && isCount(column.held_out_pictures) && Array.isArray(column.categories) &&
-          column.categories.every(function (category) {
-            return Boolean(category) && isText(category.name) && isCount(category.training) &&
-              isCount(category.held_out);
-          });
-      });
-  }
-
-  // The form as the last load left it; a kept value the page cannot read is dropped.
-  function restoreForm() {
-    try {
-      restoreKeptForm();
-    } catch (restoreError) {
-      window.console.warn('Classifiers: the kept Hugging Face form was dropped', restoreError);
-      facts = null;
-      changedText = '';
-      showFacts();
-      webui.storage.set(STORAGE_KEY, 'null');
-    }
-  }
-
-  function restoreKeptForm() {
-    var kept = webui.storage.getJSON(STORAGE_KEY);
-    if (!kept || typeof kept !== 'object') {
-      return;
-    }
-    if (kept.facts !== null && kept.facts !== undefined && !isFactsShape(kept.facts)) {
-      throw new Error('the kept look-up answer has another shape');
-    }
-    byId('classifiers-hub-address').value = String(kept.address || '');
-    if (kept.facts) {
-      facts = kept.facts;
-      showFacts();
-      byId('classifiers-hub-column').value = String(kept.column || '');
-      byId('classifiers-hub-training').value = String(kept.training || '');
-      byId('classifiers-hub-training-all').checked = kept.trainingAll === true;
-      byId('classifiers-hub-held-out').value = String(kept.heldOut || '');
-      byId('classifiers-hub-held-out-all').checked = kept.heldOutAll === true;
-      byId('classifiers-hub-name').value = String(kept.name || '');
-      if (kept.isChanged) {
-        changedText = facts.dataset + ' changed on Hugging Face since the look-up; look it up again.';
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------- render
-
   function showError(text) {
+    if (dialog.catalogue) {
+      byId('classifiers-hub-form').hidden = !text || Boolean(facts && !changedText);
+    }
     byId('classifiers-hub-error').hidden = !text;
     webui.setAlertText(byId('classifiers-hub-error-text'), text);
   }
@@ -378,7 +291,6 @@
         isLookingUp = false;
         setStatus('');
         render();
-        saveForm();
       }
     });
   }
@@ -399,20 +311,24 @@
     if (hasHeldOutPart()) {
       body.held_out_per_category = plan.heldOutCap;
     }
+    var serial = dialogSerial;
     isStarting = true;
     showError('');
     showNote('');
     render();
-    saveForm();
     webui.api.post('/api/hub-datasets/download', body, { timeoutMs: 0 }).then(function (reply) {
       webui.jobs.refresh().catch(function () {});
-      if (isOpen) {
-        window.location.replace(parts().downloadHash(reply.job.id));
+      if (isOpen && serial === dialogSerial) {
+        if (!parts().isFolderBusy()) {
+          attach(String(reply.job.id));
+        }
       }
     }, function (error) {
+      if (serial !== dialogSerial) {
+        return;
+      }
       if (error.code === 'dataset_changed') {
         changedText = error.message;
-        saveForm();
       }
       showError(parts().failureText(error));
     }).then(function () {
@@ -457,7 +373,6 @@
     if (job.state === 'failed') {
       if (job.result && job.result.error_code === 'dataset_changed') {
         changedText = job.error;
-        saveForm();
       }
       backToForm(job.error || webui.api.INTERNAL_ERROR_TEXT, '');
       return;
@@ -488,14 +403,6 @@
       backToForm('This address names no download of a dataset. Look up a dataset to download one.', '');
       return;
     }
-    // A folder being read, chosen or sent keeps step 1: the download shows once the Hugging Face card
-    // is chosen again (showRunningDownload).
-    if (parts().isFolderBusy()) {
-      window.location.replace('#classifiers/new');
-      parts().showFolderNote('A download from Hugging Face is running. To see it, choose "A dataset from Hugging' +
-        ' Face" once you are done with this folder; Activity shows its progress meanwhile.');
-      return;
-    }
     var current = { id: Number(jobId), job: null, watcher: null, isConfirmed: false, isStopping: false };
     tracked = current;
     parts().chooseSource('huggingface');
@@ -508,7 +415,7 @@
       if (current.isConfirmed) {
         return true;
       }
-      if (job.kind === JOB_KIND) {
+      if (job.kind === JOB_KIND && job.result && job.result.source) {
         current.isConfirmed = true;
         webui.jobs.follow(current.id);
         return true;
@@ -566,26 +473,10 @@
     });
   }
 
-  // A download running or waiting on the server (started in another tab, or before a reload) shows
-  // while the Hugging Face card is chosen and step 1 shows its form.
-  function showRunningDownload() {
-    var step = parts().step();
-    if (!isOpen || tracked || isStarting || step !== 'hub') {
-      return;
-    }
-    var running = webui.jobs.jobs.filter(function (job) {
-      return job.kind === JOB_KIND && webui.isActiveJob(job);
-    })[0];
-    if (running) {
-      window.location.replace(parts().downloadHash(running.id));
-    }
-  }
-
   // ---------------------------------------------------------------- wiring
 
   function onFormChange() {
     render();
-    saveForm();
   }
 
   function start() {
@@ -614,51 +505,53 @@
     byId('classifiers-hub-download').addEventListener('click', startDownload);
     byId('classifiers-hub-stop').addEventListener('click', stopDownload);
     parts().onList(render);
-    webui.jobs.subscribe(showRunningDownload);
-    restoreForm();
     render();
   }
 
-  webui.classifierHub = {
-    // Step 1 shows; jobId: the download of the address ('' for none).
-    open: function (jobId) {
+  return {
+    open: function (suggestion, config) {
       start();
       isOpen = true;
-      if (jobId) {
-        if (!tracked || String(tracked.id) !== jobId) {
-          attach(jobId);
-        }
-        return;
-      }
-      if (tracked && tracked.job && webui.isActiveJob(tracked.job)) {
-        window.location.replace(parts().downloadHash(tracked.id));
-        return;
-      }
       release();
       if (parts().step() === 'downloading') {
         parts().setStep('hub');
       }
-      showRunningDownload();
-    },
-    // The Hugging Face card was chosen: a running download shows at once, not at the next tasks poll.
-    showRunningDownload: function () {
-      if (isStarted) {
-        showRunningDownload();
+      if (suggestion) {
+        // Switching cards keeps a chosen folder. Leave a read or upload in progress alone.
+        if (parts().step() === 'chosen' || !parts().isFolderBusy()) {
+          parts().chooseSource('huggingface');
+        }
+        lookUpSerial += 1;
+        isLookingUp = false;
+        facts = null;
+        changedText = '';
+        byId('classifiers-hub-address').value = suggestion;
+        showFacts();
+        showError('');
+        showNote('');
+        setStatus('');
+        onFormChange();
+        lookUp(suggestion, config || '');
       }
     },
     close: function () {
       if (isStarted) {
         isOpen = false;
+        if (dialog) {
+          dialogSerial += 1;
+          lookUpSerial += 1;
+          isLookingUp = false;
+          setStatus('');
+          render();
+        }
         release();
       }
     },
-    // "Download another dataset" after a saved one: the form again, at #classifiers/new.
     startAgain: function () {
       release();
       showNote('');
       showError('');
-      window.location.hash = '#classifiers/new';
       byId('classifiers-hub-address').focus();
     }
   };
-})();
+};

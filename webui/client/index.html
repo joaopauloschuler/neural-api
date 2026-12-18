@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="vendor/bootstrap-5.3.9/css/bootstrap.min.css">
 <link rel="stylesheet" href="css/webui.css">
 <link rel="stylesheet" href="studio/studio.css">
+<link rel="stylesheet" href="studio/library.css">
 <script src="js/webui-theme.js"></script>
 </head>
 <body>
@@ -22,6 +23,7 @@
   <symbol id="icon-synth-music" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M3 13h18"/></symbol>
   <symbol id="icon-synth-sound" viewBox="0 0 24 24"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 8v8"/><path d="M20 11v2"/></symbol>
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></symbol>
+  <symbol id="icon-datasets" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></symbol>
   <symbol id="icon-checkpoint" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></symbol>
   <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></symbol>
   <symbol id="icon-delete" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
@@ -67,6 +69,7 @@
     <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
     <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
     <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
+    <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span class="d-none d-md-inline">Datasets</span><span class="d-md-none" aria-label="Datasets">Data</span></a>
   </nav>
 
   <div class="app-jobs">
@@ -218,8 +221,68 @@
               <span class="home-tile-description">Browse, download and delete models.</span>
             </span>
           </a>
+          <a class="home-tile" id="home-tile-datasets" href="#datasets">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Datasets</span>
+              <span class="home-tile-description">Manage image classification, text and chat datasets.</span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-dependencies" href="#dependencies">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">System Dependencies</span>
+              <span class="home-tile-description">Check FFmpeg and OpenSSL and see how to install them.</span>
+              <span class="home-tile-status dependency-status" id="dependencies-summary">Checking…</span>
+            </span>
+          </a>
         </div>
         <p class="home-note">Each task downloads its model once.</p>
+      </div>
+    </section>
+
+    <section class="screen" id="screen-dependencies" data-screen="dependencies" data-screen-title="System Dependencies" aria-labelledby="dependencies-heading" hidden>
+      <div class="screen-narrow">
+        <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+          <h1 tabindex="-1" class="screen-heading mb-0" id="dependencies-heading">System Dependencies</h1>
+          <button type="button" class="btn btn-primary" id="dependencies-check">Check again</button>
+        </div>
+        <p role="status" id="dependencies-message">Checking…</p>
+        <div class="list-group mb-4 text-break">
+          <div class="list-group-item py-3" id="dependency-ffmpeg">
+            <h2 class="h5">FFmpeg</h2>
+            <p class="mb-2">WebUIServer uses FFmpeg to save MP3 audio and process video.</p>
+            <strong class="dependency-status"></strong>
+            <span class="dependency-version ms-2"></span>
+            <div class="dependency-detail text-body-secondary"></div>
+          </div>
+          <div class="list-group-item py-3" id="dependency-openssl">
+            <h2 class="h5">OpenSSL</h2>
+            <p class="mb-2">WebUIServer uses OpenSSL to download models over HTTPS.</p>
+            <strong class="dependency-status"></strong>
+            <span class="dependency-version ms-2"></span>
+            <div class="dependency-detail text-body-secondary"></div>
+          </div>
+        </div>
+        <div id="dependencies-install" hidden>
+          <h2 class="h5">Installation on the server</h2>
+          <div data-server-os="linux" hidden>
+            <p>On Debian or Ubuntu, run <code>sudo apt install ffmpeg openssl</code>.</p>
+            <p>On other Linux distributions, use your package manager to install FFmpeg with ffprobe and the OpenSSL libraries.</p>
+          </div>
+          <div data-server-os="windows" hidden>
+            <p>Download a <a href="https://ffmpeg.org/download.html#build-windows" target="_blank" rel="noopener noreferrer">Windows build of FFmpeg</a>.
+              Extract it and add the folder containing <code>ffmpeg.exe</code> and <code>ffprobe.exe</code> to <code>PATH</code>.</p>
+            <p>On 64-bit Windows, Free Pascal 3.2.2 requires the OpenSSL 1.1 libraries.
+              The OpenSSL project <a href="https://openssl-library.org/post/2023-09-11-eol-111/" target="_blank" rel="noopener noreferrer">no longer provides public security updates for OpenSSL 1.1.1</a>.</p>
+            <p>From the <a href="https://anaconda.org/conda-forge/openssl/files/manage?channel=main&amp;sort=basename&amp;sort_order=desc&amp;type=&amp;version=1.1.1w" target="_blank" rel="noopener noreferrer">conda-forge OpenSSL 1.1.1w packages</a>,
+              choose <code>win-64</code>. Copy <code>libssl-1_1-x64.dll</code> and <code>libcrypto-1_1-x64.dll</code>
+              from <code>Library/bin</code> in the package to the folder containing <code>WebUIServer.exe</code>.</p>
+          </div>
+          <p data-server-os="macos" hidden>On macOS with Homebrew, run <code>brew install ffmpeg openssl</code>.</p>
+          <p data-server-os="other" hidden>Use your system’s package manager to install FFmpeg with ffprobe and the OpenSSL libraries.</p>
+          <p>Restart WebUIServer after installation so it can use the new programs and libraries. Then choose <strong>Check again</strong>.</p>
+        </div>
       </div>
     </section>
 
@@ -530,28 +593,81 @@
       <div class="screen-wide">
         <h1 tabindex="-1" id="synth-music-heading" class="screen-heading">Synth Music</h1>
 
-        <!-- The studio: the body of schu-video-generator's studio page
-             (studio_app/static/index.html), adapted; its scripts and styles are webui/client/studio/. -->
-        <div class="studio" id="synth-music-studio">
+        <section id="synth-music-library" aria-labelledby="library-title">
+          <div class="library-head">
+            <h2 tabindex="-1" id="library-title">Library</h2>
+            <button type="button" class="btn btn-outline-secondary" id="library-storage" aria-haspopup="dialog">Storage</button>
+            <button type="button" class="btn btn-outline-secondary" id="library-import" title="Open a JSON score as a new project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Open score</button>
+            <input id="library-file" type="file" accept=".json,application/json" hidden>
+            <button type="button" class="btn btn-primary" id="library-create" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Create music</button>
+          </div>
+          <div class="library-filters">
+            <div class="nav nav-underline" id="library-views" role="group" aria-label="Show projects">
+              <button type="button" class="nav-link" data-view="all" aria-pressed="true">All projects</button>
+              <button type="button" class="nav-link" data-view="saved" aria-pressed="false">Saved</button>
+              <button type="button" class="nav-link" data-view="drafts" aria-pressed="false">Drafts</button>
+              <button type="button" class="nav-link" data-view="favorite" aria-pressed="false">Favorites</button>
+              <button type="button" class="nav-link" data-view="trash" aria-pressed="false">Trash</button>
+            </div>
+            <input class="form-control form-control-sm" id="library-search" type="search" aria-label="Search projects" placeholder="Search projects, takes or presets">
+            <select class="form-select form-select-sm" id="library-collection" aria-label="Collection"><option value="">All collections</option></select>
+            <select class="form-select form-select-sm" id="library-sort" aria-label="Sort projects"><option value="newest">Recent first</option><option value="title">Title A–Z</option></select>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-refresh" aria-label="Refresh Library" title="Refresh Library"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg></button>
+          </div>
+          <div class="library-head mb-3" id="library-trash" hidden>
+            <span class="me-auto text-body-secondary small">Trash keeps files until you delete them permanently. <strong id="trash-size"></strong></span>
+            <button type="button" class="btn btn-sm btn-outline-danger" id="empty-trash" aria-haspopup="dialog">Empty Trash…</button>
+          </div>
+          <div id="library-status" role="status"></div>
+          <div id="library-list"></div>
+          <div id="library-pages" hidden>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-previous">Previous</button>
+            <span id="library-count"></span>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-next">Next</button>
+          </div>
+          <div id="library-player" role="group" aria-label="Library player" hidden>
+            <button type="button" class="btn btn-primary" id="library-play" aria-label="Play"></button>
+            <div class="library-now">
+              <strong id="library-track"></strong>
+              <span id="library-playback" role="status"></span>
+            </div>
+            <input type="range" class="form-range" id="library-seek" min="0" max="1000" value="0" aria-label="Library position">
+            <span id="library-time"></span>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="library-stop" title="Stop and close player" aria-label="Stop and close player"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+            <audio id="library-audio" preload="none"></audio>
+          </div>
+        </section>
+
+        <dialog id="library-dialog" aria-labelledby="library-dialog-title">
+          <div class="library-head">
+            <h2 id="library-dialog-title"></h2>
+            <button type="button" class="btn-close" aria-label="Close" id="library-close"></button>
+          </div>
+          <form id="library-form"></form>
+          <div id="library-message" role="status"></div>
+        </dialog>
+
+        <div class="studio" id="synth-music-studio" hidden>
           <div class="topbar">
-            <div class="picker">
-              <button type="button" class="btn select" id="preset-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="preset-list">
-                <span class="dim">Preset</span> <span id="preset-name">…</span> <span class="caret" aria-hidden="true">▾</span>
-              </button>
-              <ul class="menu" id="preset-list" role="listbox" aria-label="Presets: the built-in scores" tabindex="-1" hidden></ul>
+            <div class="project-bar">
+              <button type="button" class="btn" id="back-library">‹ Back to Library</button>
+              <strong id="studio-project"></strong>
+              <span class="draft-state" id="draft-state" role="status"></span>
+              <button type="button" class="btn" id="studio-storage" aria-haspopup="dialog">Storage</button>
+              <button type="button" class="btn primary" id="library-save" aria-haspopup="dialog">Save to Library</button>
+              <button type="button" class="btn" id="studio-download" aria-haspopup="dialog">Download</button>
             </div>
-            <button type="button" class="btn ab" id="ab" disabled aria-pressed="false" title="Load a score first"><span id="ab-label">A/B original</span></button>
-            <span class="ab-state" id="ab-state" role="status" aria-live="polite" hidden></span>
-            <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
-            <span class="spacer"></span>
-            <div class="versions-wrap">
-              <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">v–</span> <span class="caret" aria-hidden="true">▾</span></button>
-              <ul class="menu versions-menu" id="version-list" role="menu" aria-label="Versions" hidden></ul>
+            <div class="history-bar">
+              <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
+              <div class="versions-wrap">
+                <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">History</span> <span class="caret" aria-hidden="true">▾</span></button>
+                <ul class="menu versions-menu" id="version-list" role="menu" aria-label="Draft history and saved versions" hidden></ul>
+              </div>
+              <button type="button" class="btn icon-only" id="undo" disabled aria-label="Undo" title="Nothing to undo">↶</button>
+              <button type="button" class="btn icon-only" id="redo" disabled aria-label="Redo" title="Nothing to redo">↷</button>
+              <button type="button" class="btn" id="yaml-toggle" aria-pressed="false" aria-controls="yaml-panel" title="Show Score file and Notes beside the Inspector">Split view</button>
+              <button type="button" class="btn icon-only" id="help-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcuts" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
             </div>
-            <button type="button" class="btn icon-only" id="undo" disabled aria-label="Undo" title="Nothing to undo">↶</button>
-            <button type="button" class="btn icon-only" id="redo" disabled aria-label="Redo" title="Nothing to redo">↷</button>
-            <button type="button" class="btn" id="yaml-toggle" aria-pressed="true" title="Show or hide the score file">Score file</button>
-            <button type="button" class="btn icon-only" id="help-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcuts" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
           </div>
           <section class="shortcuts" id="shortcuts" role="dialog" aria-labelledby="shortcuts-title" hidden>
             <div class="ex-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2><button type="button" class="btn icon-only small" id="shortcuts-close" aria-label="Close the shortcuts">×</button></div>
@@ -561,7 +677,7 @@
               <dt><kbd>M</kbd> · <kbd>S</kbd></dt><dd>mute / solo the selected track (what plays, not the score)</dd>
               <dt><kbd>N</kbd></dt><dd>pin a listening note at the moment playing</dd>
               <dt><kbd>V</kbd></dt><dd>four variations of the version shown</dd>
-              <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo: back to the version before</dd>
+              <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo the last edit (up to 50 steps)</dd>
               <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>redo</dd>
               <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>move in the step grid; a symbol key writes it, <kbd>Backspace</kbd> a rest</dd>
               <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>on a section's edge: one bar shorter / longer; on a volume bar or pan knob: a step</dd>
@@ -570,90 +686,108 @@
             </dl>
             <p class="dim small">On a Mac, <kbd>⌘</kbd> works for <kbd>Ctrl</kbd>.</p>
           </section>
-          <aside class="first-hint" id="hint" aria-labelledby="hint-title" hidden>
-            <h2 id="hint-title">Music from a score</h2>
-            <ol>
-              <li>Pick a <b>preset</b> (a built-in score) and press <kbd>Space</kbd> to listen.</li>
-              <li>Change <b>one thing</b>: a track's pattern, a slider, the tempo. Each change is a new version, rendered on the server.</li>
-              <li>Read the <b>Check</b> at the bottom, then <b>A/B</b> it against the original.</li>
-              <li>Keep what you like with <b>Save</b>, <b>Save as MP3</b> or <b>Save score</b>.</li>
-            </ol>
-            <div class="hint-acts"><span class="dim small">Shortcuts: <kbd>?</kbd></span><button type="button" class="btn small primary" id="hint-close">Got it</button></div>
+          <aside class="first-hint" id="hint" aria-label="Getting started" hidden>
+            <span>Press <kbd>Space</kbd> to play. Edits autosave to your draft. <b>Save to Library</b> keeps a named take with the full mix.</span>
+            <button type="button" class="btn small" id="hint-close">Got it</button>
           </aside>
 
           <section class="strip" aria-label="Song">
-            <div class="facts">
-              <span class="fact"><label class="label" for="f-tonic">Key</label>
-                <select id="f-tonic" class="field" aria-label="Key: tonic"></select><select id="f-mode" class="field" aria-label="Key: mode"></select></span>
-              <span class="fact"><label class="label" for="f-tempo">Tempo</label>
-                <input id="f-tempo" class="field num" type="number" min="40" max="240" step="1" inputmode="decimal"><span class="unit">BPM</span></span>
-              <span class="fact"><span class="label">Time</span> <span class="value" id="f-time">–</span></span>
-              <span class="fact"><label class="label" for="f-seed">Seed</label>
-                <input id="f-seed" class="field num seed" type="number" min="0" step="1" inputmode="numeric" title="The pads' phases and the noises: another seed, another take of the same notes"></span>
-              <span class="fact"><span class="label">Bars</span> <span class="value" id="f-bars">–</span></span>
-              <span class="fact problem" id="strip-problem" role="alert" hidden></span>
-            </div>
-            <div class="chords-row">
-              <span class="label" id="chords-label">Chords</span>
-              <div class="chords" id="chords" role="button" tabindex="0" aria-describedby="chords-hint" title="Click to edit the chords (Roman numerals of the key, or chord names)"></div>
-              <input class="field chords-input" id="chords-input" type="text" spellcheck="false" autocomplete="off" aria-label="Chord progression" hidden>
-              <span class="hint" id="chords-hint"></span>
-            </div>
-            <div class="transport">
-              <button type="button" class="btn play" id="play" aria-label="Play" title="Play / pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5v14l11-7z"/><path class="i-pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
-              <button type="button" class="btn icon-only" id="stop" aria-label="Stop" title="Stop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button>
-              <label class="loop"><span aria-hidden="true">⟳</span> loop
-                <select id="loop" aria-label="Loop"><option value="">whole</option></select>
-              </label>
-              <button type="button" class="btn add-note" id="add-note" disabled title="Load a score that reads first: a note is pinned to its bars">+ note <kbd>N</kbd></button>
-              <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position">
-              <span class="time" id="time">0:00 / 0:00</span>
-              <span class="render-badge" id="render-badge" hidden>rendering…</span>
+            <button class="btn" id="song-toggle" type="button" aria-controls="song-settings" aria-expanded="false">Song settings <span id="song-summary"></span></button>
+            <span class="fact problem" id="strip-problem" role="alert" hidden></span>
+            <div id="song-settings">
+              <div class="facts">
+                <span class="fact"><label class="label" for="f-tonic">Key</label>
+                  <select id="f-tonic" class="field" aria-label="Key: tonic"></select><select id="f-mode" class="field" aria-label="Key: mode"></select></span>
+                <span class="fact"><label class="label" for="f-tempo">Tempo</label>
+                  <input id="f-tempo" class="field num" type="number" min="40" max="240" step="1" inputmode="decimal"><span class="unit">BPM</span></span>
+                <span class="fact"><span class="label">Time</span> <span class="value" id="f-time">–</span></span>
+                <span class="fact"><label class="label" for="f-seed">Seed</label>
+                  <input id="f-seed" class="field num seed" type="number" min="0" step="1" inputmode="numeric" title="The pads' phases and the noises: another seed, another take of the same notes"></span>
+                <span class="fact"><span class="label">Bars</span> <span class="value" id="f-bars">–</span></span>
+              </div>
+              <div class="chords-row">
+                <span class="label" id="chords-label">Chords</span>
+                <div class="chords" id="chords" role="button" tabindex="0" aria-describedby="chords-hint" title="Click to edit the chords (Roman numerals of the key, or chord names)"></div>
+                <input class="field chords-input" id="chords-input" type="text" spellcheck="false" autocomplete="off" aria-label="Chord progression" hidden>
+                <span class="hint" id="chords-hint"></span>
+              </div>
             </div>
           </section>
 
-          <section class="timeline-wrap" aria-label="Timeline">
-            <div class="timeline" id="timeline">
-              <svg class="energy" id="energy" aria-hidden="true" preserveAspectRatio="none"></svg>
-              <div class="playhead" id="playhead" aria-hidden="true"></div>
+          <div class="transport" role="group" aria-label="Playback">
+            <button type="button" class="btn play" id="play" disabled aria-label="Play" title="Play / pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5v14l11-7z"/><path class="i-pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+            <button type="button" class="btn icon-only" id="stop" aria-label="Stop" title="Stop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button>
+            <label class="loop"><span aria-hidden="true">⟳</span> Loop
+              <select id="loop" aria-label="Loop"><option value="">whole</option></select>
+            </label>
+            <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position">
+            <span class="time" id="time">0:00 / 0:00</span>
+            <button type="button" class="btn ab" id="ab" disabled aria-pressed="false" title="Load a score first"><span id="ab-label">A/B original</span></button>
+            <span class="ab-state" id="ab-state" role="status" aria-live="polite" hidden></span>
+            <button type="button" class="btn add-note" id="add-note" disabled title="Load a score that reads first: a note is pinned to its bars">+ note <kbd>N</kbd></button>
+            <div class="playback-state">
+              <span class="render-badge" id="render-badge" role="status"></span>
+              <button type="button" class="btn small" id="retry-render" hidden>Retry</button>
             </div>
-            <div class="note-lane" id="note-lane" title="Click to pin a listening note at that moment (or press N while listening)" aria-label="Listening notes: click to pin one"></div>
-            <div class="note-editor" id="note-editor" role="dialog" aria-label="Listening note" hidden></div>
-            <div class="section-bar" id="section-bar" aria-label="Section"></div>
-            <div class="proposal-bar" id="proposal-bar" aria-live="polite" hidden></div>
-            <section class="variations-panel" id="variations-panel" aria-labelledby="variations-title" hidden>
-              <div class="v-head">
-                <h2 id="variations-title">Variations</h2>
-                <span class="v-chain dim" id="variations-chain"></span>
-                <span class="v-progress" id="variations-progress" role="status" aria-live="polite"></span>
-                <span class="spacer"></span>
-                <div class="batches-wrap">
-                  <button type="button" class="btn small" id="variations-earlier" aria-haspopup="menu" aria-expanded="false" aria-controls="variations-list" title="Every batch of this session: candidates not kept can still be played and kept">Batches <span class="caret" aria-hidden="true">▾</span></button>
-                  <ul class="menu batches-menu" id="variations-list" role="menu" aria-label="Variation batches" hidden></ul>
-                </div>
-                <button type="button" class="btn small" id="variations-shuffle" title="Four other variations of the same version (the same shuffle always gives the same four)">⤮ Shuffle</button>
-                <button type="button" class="btn icon-only small" id="variations-close" aria-label="Close the variations" title="Close the variations">×</button>
+            <span class="status" id="status" role="status"></span>
+          </div>
+
+          <div class="proposal-bar" id="proposal-bar" aria-live="polite" hidden></div>
+          <section class="variations-panel" id="variations-panel" aria-labelledby="variations-title" hidden>
+            <div class="v-head">
+              <h2 id="variations-title">Variations</h2>
+              <span class="v-chain dim" id="variations-chain"></span>
+              <span class="v-progress" id="variations-progress" role="status" aria-live="polite"></span>
+              <span class="spacer"></span>
+              <div class="batches-wrap">
+                <button type="button" class="btn small" id="variations-earlier" aria-haspopup="menu" aria-expanded="false" aria-controls="variations-list" title="Every batch of this session: candidates not kept can still be played and kept">Batches <span class="caret" aria-hidden="true">▾</span></button>
+                <ul class="menu batches-menu" id="variations-list" role="menu" aria-label="Variation batches" hidden></ul>
               </div>
-              <div class="v-cards" id="variations-cards"></div>
-            </section>
+              <button type="button" class="btn small" id="variations-shuffle" title="Four other variations of the same version (the same shuffle always gives the same four)">⤮ Shuffle</button>
+              <button type="button" class="btn icon-only small" id="variations-close" aria-label="Close the variations" title="Close the variations">×</button>
+            </div>
+            <div class="v-cards" id="variations-cards"></div>
           </section>
 
           <div class="work" id="work" data-pane="inspector">
-            <div class="pane-tabs" id="pane-tabs" role="tablist" aria-label="Inspector, score file or notes">
-              <button type="button" class="pane-tab" role="tab" id="pane-inspector" data-pane="inspector" aria-selected="true" aria-controls="inspector-panel">Inspector</button>
-              <button type="button" class="pane-tab" role="tab" id="pane-yaml" data-pane="yaml" aria-selected="false" aria-controls="yaml-panel">Score file</button>
-              <button type="button" class="pane-tab" role="tab" id="pane-notes" data-pane="notes" aria-selected="false" aria-controls="yaml-panel">Notes <span class="count" id="pane-notes-count"></span></button>
-            </div>
             <section class="panel tracks" aria-labelledby="tracks-title">
-              <h2 id="tracks-title">Tracks <span class="dim" id="mute-note"></span></h2>
-              <div class="track-list" id="tracks" role="list"></div>
-              <div class="add-wrap">
-                <button type="button" class="btn add" id="add-track" aria-haspopup="listbox" aria-expanded="false" aria-controls="instrument-list">+ track</button>
-                <ul class="menu instruments" id="instrument-list" role="listbox" aria-label="Instrument of the new track" tabindex="-1" hidden></ul>
+              <div id="section-nav" role="group" aria-label="Show section in tracks" hidden></div>
+              <div class="arrangement" id="arrangement">
+                <div class="arrangement-grid" id="arrangement-grid">
+                  <div class="timeline-head">
+                    <div class="track-heading">
+                      <h2 id="tracks-title">Tracks</h2>
+                      <div class="add-wrap">
+                        <button type="button" class="btn add" id="add-track" aria-haspopup="listbox" aria-expanded="false" aria-controls="instrument-list">+ Track</button>
+                        <ul class="menu instruments" id="instrument-list" role="listbox" aria-label="Instrument of the new track" tabindex="-1" hidden></ul>
+                      </div>
+                      <span class="dim"><b aria-hidden="true">◆</b> Own settings</span>
+                    </div>
+                    <div>
+                      <div class="timeline" id="timeline" aria-label="Timeline">
+                        <svg class="energy" id="energy" aria-hidden="true" preserveAspectRatio="none"></svg>
+                        <div class="playhead" id="playhead" aria-hidden="true"></div>
+                      </div>
+                      <div class="note-lane" id="note-lane" title="Click to pin a listening note at that moment (or press N while listening)" aria-label="Listening notes: click to pin one"></div>
+                    </div>
+                  </div>
+                  <div class="track-list" id="tracks" role="list"></div>
+                </div>
               </div>
+              <span class="dim" id="mute-note"></span>
+              <div class="section-bar" id="section-bar" aria-label="Section"></div>
             </section>
+            <div class="note-editor" id="note-editor" role="dialog" aria-label="Listening note" hidden></div>
+            <div class="pane-head">
+              <button type="button" class="btn" id="back-tracks" aria-controls="tracks">‹ Back to tracks</button>
+              <div class="pane-tabs" id="pane-tabs" role="tablist" aria-label="Inspector, score file or notes">
+                <button type="button" class="pane-tab" role="tab" id="pane-inspector" data-pane="inspector" aria-selected="true" aria-controls="inspector-panel">Inspector</button>
+                <button type="button" class="pane-tab" role="tab" id="pane-yaml" data-pane="yaml" aria-selected="false" aria-controls="yaml-panel">Score file</button>
+                <button type="button" class="pane-tab" role="tab" id="pane-notes" data-pane="notes" aria-selected="false" aria-controls="yaml-panel">Notes <span class="count" id="pane-notes-count"></span></button>
+              </div>
+            </div>
             <section class="panel inspector" id="inspector-panel" aria-labelledby="inspector-title">
-              <h2 id="inspector-title">Inspector <span class="dim" id="inspector-track"></span></h2>
+              <h2 id="inspector-title"><span class="visually-hidden">Inspector</span> <span id="inspector-track" aria-live="polite"></span></h2>
               <p class="draft-note" role="status">The score file has typed text with problems: fix it or revert it there, then the controls follow again.</p>
               <div id="inspector"><p class="empty-text">Select a track to see its instrument and settings.</p></div>
             </section>
@@ -677,21 +811,24 @@
               <div class="code-wrap">
                 <pre class="code" id="yaml" aria-hidden="true"></pre>
                 <textarea class="code-input" id="yaml-input" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
-                  aria-label="The score file (JSON): type to change it; valid text becomes the next version"></textarea>
+                  aria-label="The score file (JSON): type to change it; valid text autosaves to the draft"></textarea>
               </div>
             </section>
           </div>
 
           <div class="check" id="check-panel" role="region" aria-labelledby="check-title">
             <div class="check-head">
-              <h2 id="check-title">Check <span class="dim" id="check-for"></span></h2>
-              <span class="verdict" id="check-verdict"><span class="dim">the check follows each render</span></span>
-              <span class="headline" id="check-headline"></span>
+              <h2 id="check-title">Audio check</h2>
+              <button type="button" class="btn small" id="run-check" disabled>Check</button>
+              <span class="verdict" id="check-verdict" role="status"></span>
               <span class="check-state" id="check-state" aria-live="polite"></span>
-              <button type="button" class="btn small" id="check-toggle" aria-expanded="false" aria-controls="check-body">details<span id="check-toggle-count"></span> <span class="caret" aria-hidden="true">▾</span></button>
-              <span class="status" id="status" role="status" aria-live="polite"></span>
+              <button type="button" class="btn small" id="check-toggle" aria-expanded="false" aria-controls="check-body" disabled>Details<span id="check-toggle-count"></span> <span class="caret" aria-hidden="true">▾</span></button>
             </div>
             <div class="check-body" id="check-body" hidden>
+              <div class="check-summary">
+                <span class="headline" id="check-headline"></span>
+                <span class="dim" id="render-details"></span>
+              </div>
               <figure class="spectro" id="check-spectro" title="Click to play from that moment" hidden>
                 <canvas id="check-canvas" role="img" aria-label="Spectrogram"></canvas>
                 <span class="spectro-head" id="check-playhead" hidden></span>
@@ -704,21 +841,6 @@
             </div>
           </div>
 
-          <div class="save-row">
-            <label for="save-length">Length</label>
-            <span class="save-len"><select id="save-length" class="field"><option value="once">once</option><option value="loops">N loops</option><option value="seconds">N seconds (faded out)</option></select>
-              <input id="save-count" class="field num" type="number" min="1" step="1" aria-label="How many" hidden><span class="dim" id="save-count-unit" hidden></span></span>
-            <label for="save-level">Level</label>
-            <select id="save-level" class="field">
-              <option value="video">video level: &minus;28 LUFS (for a video or another editor)</option>
-              <option value="listening">listening level: &minus;16 LUFS (as heard here)</option>
-            </select>
-            <button type="button" class="btn" id="save-wav" title="The current version as a WAV file (16-bit, 48 kHz)" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</button>
-            <button type="button" class="btn" id="save-mp3" title="The current version as an MP3 file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as MP3</button>
-            <button type="button" class="btn" id="save-score" title="The current version's score as a JSON file, as written" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save score</button>
-            <span class="disabled-reason" id="save-reason"></span>
-            <span class="save-note" id="save-note" role="status"></span>
-          </div>
           <audio id="audio" preload="none"></audio>
         </div>
       </div>
@@ -1517,7 +1639,6 @@
         </div>
 
         <div id="classifiers-lists">
-          <p class="alert alert-secondary" id="classifiers-lists-note" role="status" hidden></p>
           <section class="classifiers-block" id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
             <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Datasets <span class="classifiers-block-count" id="classifiers-datasets-count"></span></h2>
             <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
@@ -1527,7 +1648,7 @@
                 <tbody id="classifiers-dataset-list"></tbody>
               </table>
             </div>
-            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures or a dataset from Hugging Face.</p>
+            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Add an image dataset in <a href="#datasets">Datasets</a>.</p>
             <p class="recent-note">Every dataset is kept on the server until you delete it.</p>
           </section>
           <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
@@ -1558,176 +1679,17 @@
 
         <div id="classifiers-steps" hidden>
           <ol class="classifiers-steps" aria-label="Steps">
-            <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
+            <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Dataset</li>
             <li id="classifiers-step-network"><span class="classifiers-step-number" aria-hidden="true">2</span> Network<span class="classifiers-step-note" id="classifiers-step-network-note"></span></li>
             <li id="classifiers-step-train"><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
           </ol>
         </div>
 
         <div id="classifiers-new" hidden>
-          <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
-            <fieldset class="classifiers-source" data-show-when="empty chosen hub">
-              <legend class="form-label">Where the pictures come from</legend>
-              <div class="classifiers-choice-cards">
-                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-folder" value="folder" checked>
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="classifiers-choice-name">A folder of yours</span><span class="classifiers-choice-text">One folder inside it for each class</span></label>
-                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-hub" value="huggingface">
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-hub"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg><span class="classifiers-choice-name">A dataset from Hugging Face</span><span class="classifiers-choice-text">A public picture dataset with a class column</span></label>
-              </div>
-            </fieldset>
-
-            <div data-show-when="empty reading">
-              <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
-              <div class="file-choice-drop" id="classifiers-drop" role="group" aria-labelledby="classifiers-folder-label" aria-describedby="classifiers-folder-hint">
-                <input type="file" id="classifiers-folder" webkitdirectory multiple hidden>
-                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-folder"/></svg>
-                <p class="file-choice-text" id="classifiers-folder-hint">Choose a folder on the computer you are browsing from. Its pictures are sent to the server. Each subfolder is one class; the subfolder name is the class name. You can also drop the folder here.</p>
-                <button type="button" class="btn btn-outline-primary" id="classifiers-choose" aria-describedby="classifiers-choose-reason">Choose a folder</button>
-                <div class="disabled-reason" id="classifiers-choose-reason"></div>
-              </div>
-              <p class="file-choice-status" id="classifiers-read-status" role="status"></p>
-              <div class="form-error" id="classifiers-drop-error" role="alert"></div>
-            </div>
-
-            <div data-show-when="chosen sending">
-              <h2 class="classifiers-found" id="classifiers-found-heading" tabindex="-1"></h2>
-              <p class="classifiers-found-summary" id="classifiers-found-summary"></p>
-              <div class="table-responsive classifiers-table-box">
-                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-found-heading">
-                  <thead><tr><th scope="col">Class (folder name)</th><th scope="col" class="text-end">Pictures</th></tr></thead>
-                  <tbody id="classifiers-class-list"></tbody>
-                </table>
-              </div>
-              <ul class="classifiers-left-out" id="classifiers-left-out" aria-label="Left out"></ul>
-              <button type="button" class="text-button" id="classifiers-choose-other" data-show-when="chosen">Choose another folder</button>
-              <div class="mb-3 mt-3">
-                <label class="form-label" for="classifiers-name">Dataset name</label>
-                <input type="text" class="form-control" id="classifiers-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-name-hint">
-                <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
-              </div>
-              <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
-              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
-              <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-                <div>
-                  <strong id="classifiers-send-error-title"></strong>
-                  <span id="classifiers-send-error-text"></span>
-                </div>
-              </div>
-              <p class="alert alert-secondary" id="classifiers-send-note" role="status" hidden></p>
-              <div data-show-when="chosen">
-                <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-save" aria-describedby="classifiers-save-reason">Save the pictures</button>
-                <div class="disabled-reason" id="classifiers-save-reason"></div>
-              </div>
-              <div class="progress-panel" data-show-when="sending">
-                <div class="progress-caption"><span id="classifiers-send-text"></span><span id="classifiers-send-eta"></span></div>
-                <div class="progress" role="progressbar" aria-label="Sending progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-send-bar"><div class="progress-bar" style="width: 0%"></div></div>
-                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-stop" aria-describedby="classifiers-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
-                <div class="disabled-reason" id="classifiers-stop-reason"></div>
-              </div>
-            </div>
-
-            <div class="classifiers-hub" data-show-when="hub">
-              <form class="classifiers-hub-look-up" id="classifiers-hub-form" novalidate>
-                <label class="form-label" for="classifiers-hub-address">Dataset name or address</label>
-                <div class="classifiers-hub-address-row">
-                  <input type="text" class="form-control" id="classifiers-hub-address" autocomplete="off" spellcheck="false" placeholder="owner/name" aria-describedby="classifiers-hub-address-hint">
-                  <button type="submit" class="btn btn-outline-primary" id="classifiers-hub-look-up" aria-describedby="classifiers-hub-look-up-reason">Look it up</button>
-                </div>
-                <div class="form-text" id="classifiers-hub-address-hint">As owner/name, such as uoft-cs/cifar10, or the address of its page on huggingface.co. The program reads only public datasets, without an account.</div>
-                <div class="disabled-reason" id="classifiers-hub-look-up-reason"></div>
-              </form>
-              <p class="file-choice-status" id="classifiers-hub-status" role="status"></p>
-              <div class="alert alert-danger screen-error" id="classifiers-hub-error" role="alert" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-                <div id="classifiers-hub-error-text"></div>
-              </div>
-              <p class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden></p>
-
-              <div id="classifiers-hub-facts" hidden>
-                <h2 class="classifiers-found" id="classifiers-hub-heading" tabindex="-1"></h2>
-                <p class="classifiers-found-summary" id="classifiers-hub-summary"></p>
-                <p class="result-note mb-1" id="classifiers-hub-licence"></p>
-                <p class="result-note" id="classifiers-hub-revision"></p>
-                <div class="classifiers-hub-choices">
-                  <div id="classifiers-hub-config-box" hidden>
-                    <label class="form-label" for="classifiers-hub-config">Config</label>
-                    <select class="form-select" id="classifiers-hub-config" aria-describedby="classifiers-hub-config-hint classifiers-hub-config-reason"></select>
-                    <div class="form-text" id="classifiers-hub-config-hint">This dataset comes in several versions; each has its own classes.</div>
-                    <div class="disabled-reason" id="classifiers-hub-config-reason"></div>
-                  </div>
-                  <div id="classifiers-hub-column-box" hidden>
-                    <label class="form-label" for="classifiers-hub-column">Class column</label>
-                    <select class="form-select" id="classifiers-hub-column" aria-describedby="classifiers-hub-column-hint classifiers-hub-column-reason"></select>
-                    <div class="form-text" id="classifiers-hub-column-hint">This dataset sorts its pictures in more than one way; choose the classes to train on.</div>
-                    <div class="disabled-reason" id="classifiers-hub-column-reason"></div>
-                  </div>
-                </div>
-                <p class="result-note" id="classifiers-hub-choice-note" hidden></p>
-                <div id="classifiers-hub-classes">
-                  <div class="table-responsive classifiers-table-box">
-                    <table class="table table-sm classifiers-table" aria-labelledby="classifiers-hub-heading">
-                      <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
-                      <tbody id="classifiers-hub-class-list"></tbody>
-                    </table>
-                  </div>
-                  <p class="result-note mt-2" id="classifiers-hub-parts"></p>
-                  <div class="classifiers-hub-caps">
-                    <div>
-                      <label class="form-label" for="classifiers-hub-training">Pictures per class for training</label>
-                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-training" autocomplete="off" aria-describedby="classifiers-hub-training-reason">
-                      <div class="form-check" id="classifiers-hub-training-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-training-all"><label class="form-check-label" for="classifiers-hub-training-all">All of them</label></div>
-                      <div class="disabled-reason" id="classifiers-hub-training-reason"></div>
-                    </div>
-                    <div id="classifiers-hub-held-out-box">
-                      <label class="form-label" for="classifiers-hub-held-out">Pictures per class held out</label>
-                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-held-out" autocomplete="off" aria-describedby="classifiers-hub-held-out-reason">
-                      <div class="form-check" id="classifiers-hub-held-out-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-held-out-all"><label class="form-check-label" for="classifiers-hub-held-out-all">All of them</label></div>
-                      <div class="disabled-reason" id="classifiers-hub-held-out-reason"></div>
-                    </div>
-                  </div>
-                  <p class="classifiers-hub-estimate" id="classifiers-hub-estimate" aria-live="polite"></p>
-                  <div class="mb-3 mt-3">
-                    <label class="form-label" for="classifiers-hub-name">Dataset name</label>
-                    <input type="text" class="form-control" id="classifiers-hub-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-hub-name-hint">
-                    <div class="form-text" id="classifiers-hub-name-hint">The name in the list of datasets.</div>
-                  </div>
-                  <p class="result-note mb-3">The program stores every picture at 64 pixels on its longest side, enlarged or shrunk.</p>
-                  <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-hub-download" aria-describedby="classifiers-hub-download-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download and convert</button>
-                  <div class="disabled-reason" id="classifiers-hub-download-reason"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="classifiers-hub" data-show-when="downloading">
-              <h2 class="classifiers-found" id="classifiers-hub-task-title" tabindex="-1"></h2>
-              <div class="progress-panel">
-                <div class="progress-caption"><span id="classifiers-hub-progress-text"></span><span id="classifiers-hub-progress-eta"></span></div>
-                <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-hub-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
-                <p class="result-note mt-2 mb-0">You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far.</p>
-                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-hub-stop" aria-describedby="classifiers-hub-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
-                <div class="disabled-reason" id="classifiers-hub-stop-reason"></div>
-              </div>
-            </div>
-
-            <div data-show-when="saved">
-              <h2 class="classifiers-found" id="classifiers-saved-heading" tabindex="-1"></h2>
-              <div class="table-responsive classifiers-table-box">
-                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-saved-heading">
-                  <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
-                  <tbody id="classifiers-result-list"></tbody>
-                </table>
-              </div>
-              <ul class="classifiers-left-out" id="classifiers-result-left-out" aria-label="Left out"></ul>
-              <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
-              <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
-              <div class="result-actions">
-                <a class="btn btn-primary" id="classifiers-saved-train" href="#classifiers">Next: network</a>
-                <a class="btn btn-outline-secondary" id="classifiers-saved-back" href="#classifiers">Back to classifiers</a>
-                <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
-              </div>
-            </div>
-          </div>
+          <h2 class="classifiers-found">Choose an image dataset</h2>
+          <p id="classifiers-choice-status" role="status">Reading datasets…</p>
+          <div class="list-group mb-3" id="classifiers-ready-datasets"></div>
+          <p>To add an image dataset, open <a href="#datasets">Datasets</a>.</p>
         </div>
 
         <div class="classifiers-network" id="classifiers-network" data-state="loading" hidden>
@@ -2005,12 +1967,67 @@
     </section>
 
     <!-- ============================== Checkpoints ============================== -->
+    <section class="screen screen-datasets" id="screen-datasets" data-screen="datasets" data-screen-title="Datasets" data-pane="closed" aria-labelledby="datasets-heading" hidden>
+      <div class="checkpoints-layout">
+        <div class="checkpoints-main">
+          <div class="checkpoints-head">
+            <h1 tabindex="-1" id="datasets-heading" class="screen-heading">Datasets</h1>
+            <button type="button" class="btn btn-outline-primary checkpoints-add" id="datasets-add" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a dataset</button>
+          </div>
+
+          <div class="checkpoints-search-row">
+            <div class="checkpoints-search">
+              <label class="visually-hidden" for="datasets-search">Search datasets</label>
+              <input type="search" class="form-control" id="datasets-search" placeholder="Search datasets" autocomplete="off" spellcheck="false" aria-keyshortcuts="/">
+            </div>
+            <div class="checkpoints-sort">
+              <label for="datasets-sort">Sort:</label>
+              <select class="form-select" id="datasets-sort">
+                <option value="recommended">Catalogue order</option>
+                <option value="name">Name</option>
+                <option value="size">Smallest first</option>
+              </select>
+            </div>
+          </div>
+
+          <fieldset class="checkpoints-tasks">
+            <legend>Type:</legend>
+            <div class="checkpoints-task-options">
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-all" value="all" checked><label class="btn btn-sm btn-outline-secondary" for="datasets-type-all">All <span class="checkpoints-task-count" data-field="count-all"></span></label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-image" value="image"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-image">Image classification <span class="checkpoints-task-count" data-field="count-image"></span></label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-text" value="text"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-text">Text <span class="checkpoints-task-count" data-field="count-text"></span></label>
+              <input type="radio" class="btn-check" name="datasets-type" id="datasets-type-chat" value="chat"><label class="btn btn-sm btn-outline-secondary" for="datasets-type-chat">Chat <span class="checkpoints-task-count" data-field="count-chat"></span></label>
+            </div>
+          </fieldset>
+          <div class="checkpoints-filter-row">
+            <div class="checkpoints-filters">
+              <div class="form-check"><input class="form-check-input" type="checkbox" id="datasets-downloaded"><label class="form-check-label" for="datasets-downloaded">Downloaded only</label></div>
+            </div>
+            <span class="checkpoints-summary" id="datasets-summary" role="status">Reading datasets…</span>
+          </div>
+          <div class="alert alert-danger" id="datasets-error" role="alert" hidden></div>
+          <section class="checkpoints-block" id="datasets-installed" aria-labelledby="datasets-installed-heading" hidden>
+            <h2 id="datasets-installed-heading" class="checkpoints-block-heading">On the server <span class="checkpoints-block-count" id="datasets-installed-count"></span></h2>
+            <ul class="checkpoint-row-list" id="datasets-installed-list"></ul>
+          </section>
+          <section class="checkpoints-block" id="datasets-available" aria-labelledby="datasets-available-heading" hidden>
+            <h2 id="datasets-available-heading" class="checkpoints-block-heading">Available on Hugging Face <span class="checkpoints-block-count" id="datasets-available-count"></span></h2>
+            <ul class="checkpoint-row-list" id="datasets-available-list"></ul>
+          </section>
+          <div class="checkpoints-empty" id="datasets-empty" hidden>
+            <p>No datasets match these filters.</p>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="datasets-clear">Clear filters</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
       <div class="checkpoints-layout">
         <div class="checkpoints-main">
           <div class="checkpoints-head">
             <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
-            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a model from Hugging Face</a>
+            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a model</a>
           </div>
 
           <div class="checkpoints-search-row">
@@ -2076,7 +2093,7 @@
           <div class="checkpoints-empty" id="checkpoints-empty" hidden>
             <p id="checkpoints-empty-text"></p>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="checkpoints-empty-action" hidden></button>
-            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a model from Hugging Face</a></p>
+            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a model</a></p>
           </div>
 
           <section class="checkpoints-block" id="checkpoints-all" aria-labelledby="checkpoints-all-heading">
@@ -2261,15 +2278,43 @@
   <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
     <div class="modal-content" id="add-model-content" data-state="ask">
       <div class="modal-header">
-        <h2 class="modal-title h5" id="add-model-title">Add a model from Hugging Face</h2>
+        <h2 class="modal-title h5" id="add-model-title">Add a model</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
         <form id="add-model-form" data-show-when="ask checking" novalidate>
-          <label class="form-label" for="add-model-input">Hugging Face model</label>
-          <input type="text" class="form-control" id="add-model-input" placeholder="Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B" data-narrow-placeholder="Qwen/Qwen3-0.6B or its address" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="add-model-input-error add-model-input-help">
-          <div class="form-error" id="add-model-input-error" role="alert"></div>
-          <div class="form-text" id="add-model-input-help">Paste the name shown at the top of the model's Hugging Face page. Only chat models can be added for now.</div>
+          <fieldset id="add-model-fields">
+            <label class="form-label" for="add-model-source">Source</label>
+            <select class="form-select" id="add-model-source">
+              <option value="">Choose a source</option>
+              <option value="server">Folder on the server</option>
+              <option value="client">Folder on this computer</option>
+              <option value="hub">Hugging Face</option>
+            </select>
+            <p class="form-text">WebUI supports adding chat models.</p>
+            <div id="add-model-folder" hidden>
+              <div id="add-model-server">
+                <label class="form-label" for="add-model-path">Folder on the server</label>
+                <input class="form-control" id="add-model-path" autocomplete="off" spellcheck="false" placeholder="/home/user/models/my-model">
+                <p class="form-text">Enter an absolute path. WebUI reads the files in place and leaves them there when you remove the model.</p>
+              </div>
+              <div id="add-model-client">
+                <label class="form-label" for="add-model-upload">Folder on this computer</label>
+                <input type="file" class="form-control" id="add-model-upload" webkitdirectory multiple>
+                <p class="form-text" id="add-model-selection"></p>
+              </div>
+              <p class="form-text">Choose the folder containing config.json, tokenizer.json and SafeTensors or PyTorch weights.</p>
+              <label class="form-label" for="add-model-folder-name">Model name</label>
+              <input class="form-control" id="add-model-folder-name" autocomplete="off">
+            </div>
+            <div id="add-model-hub" hidden>
+              <label class="form-label" for="add-model-input">Hugging Face model</label>
+              <input type="text" class="form-control" id="add-model-input" placeholder="Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B" data-narrow-placeholder="Qwen/Qwen3-0.6B or its address" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="add-model-input-error add-model-input-help">
+              <div class="form-error" id="add-model-input-error" role="alert"></div>
+              <div class="form-text" id="add-model-input-help">Paste the name shown at the top of the model's Hugging Face page.</div>
+            </div>
+          </fieldset>
+          <div class="form-error" id="add-model-folder-error" role="alert"></div>
         </form>
         <div class="add-model-found" data-show-when="found adding listed">
           <h3 class="add-model-repo" id="add-model-repo" tabindex="-1"></h3>
@@ -2532,6 +2577,264 @@
   </li>
 </template>
 
+<template id="tpl-image-import-controls">
+        <div id="classifiers-image-import" hidden>
+          <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
+            <fieldset class="classifiers-source" data-show-when="empty chosen hub">
+              <legend class="form-label">Where the pictures come from</legend>
+              <div class="classifiers-choice-cards">
+                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-folder" value="folder" checked>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="classifiers-choice-name">A folder of yours</span><span class="classifiers-choice-text">One folder inside it for each class</span></label>
+                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-hub" value="huggingface">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-hub"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg><span class="classifiers-choice-name">A dataset from Hugging Face</span><span class="classifiers-choice-text">A public picture dataset with a class column</span></label>
+              </div>
+            </fieldset>
+
+            <div data-show-when="empty reading">
+              <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
+              <div class="file-choice-drop" id="classifiers-drop" role="group" aria-labelledby="classifiers-folder-label" aria-describedby="classifiers-folder-hint">
+                <input type="file" id="classifiers-folder" webkitdirectory multiple hidden>
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+                <p class="file-choice-text" id="classifiers-folder-hint">Choose a folder on the computer you are browsing from. Its pictures are sent to the server. Each subfolder is one class; the subfolder name is the class name. You can also drop the folder here.</p>
+                <button type="button" class="btn btn-outline-primary" id="classifiers-choose" aria-describedby="classifiers-choose-reason">Choose a folder</button>
+                <div class="disabled-reason" id="classifiers-choose-reason"></div>
+              </div>
+              <p class="file-choice-status" id="classifiers-read-status" role="status"></p>
+              <div class="form-error" id="classifiers-drop-error" role="alert"></div>
+            </div>
+
+            <div data-show-when="chosen sending">
+              <h2 class="classifiers-found" id="classifiers-found-heading" tabindex="-1"></h2>
+              <p class="classifiers-found-summary" id="classifiers-found-summary"></p>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-found-heading">
+                  <thead><tr><th scope="col">Class (folder name)</th><th scope="col" class="text-end">Pictures</th></tr></thead>
+                  <tbody id="classifiers-class-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-left-out" aria-label="Left out"></ul>
+              <button type="button" class="text-button" id="classifiers-choose-other" data-show-when="chosen">Choose another folder</button>
+              <div class="mb-3 mt-3">
+                <label class="form-label" for="classifiers-name">Dataset name</label>
+                <input type="text" class="form-control" id="classifiers-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-name-hint">
+                <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
+              </div>
+              <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
+              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
+              <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div>
+                  <strong id="classifiers-send-error-title"></strong>
+                  <span id="classifiers-send-error-text"></span>
+                </div>
+              </div>
+              <p class="alert alert-secondary" id="classifiers-send-note" role="status" hidden></p>
+              <div data-show-when="chosen">
+                <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-save" aria-describedby="classifiers-save-reason">Save the pictures</button>
+                <div class="disabled-reason" id="classifiers-save-reason"></div>
+              </div>
+              <div class="progress-panel" data-show-when="sending">
+                <div class="progress-caption"><span id="classifiers-send-text"></span><span id="classifiers-send-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Sending progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-send-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-stop" aria-describedby="classifiers-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <div class="disabled-reason" id="classifiers-stop-reason"></div>
+              </div>
+            </div>
+
+            <div class="classifiers-hub" data-show-when="hub">
+              <form class="classifiers-hub-look-up" id="classifiers-hub-form" novalidate>
+                <label class="form-label" for="classifiers-hub-address">Dataset name or address</label>
+                <div class="classifiers-hub-address-row">
+                  <input type="text" class="form-control" id="classifiers-hub-address" autocomplete="off" spellcheck="false" placeholder="owner/name" aria-describedby="classifiers-hub-address-hint">
+                  <button type="submit" class="btn btn-outline-primary" id="classifiers-hub-look-up" aria-describedby="classifiers-hub-look-up-reason">Look it up</button>
+                </div>
+                <div class="form-text" id="classifiers-hub-address-hint">As owner/name, such as uoft-cs/cifar10, or the address of its page on huggingface.co. The program reads only public datasets, without an account.</div>
+                <div class="disabled-reason" id="classifiers-hub-look-up-reason"></div>
+              </form>
+              <p class="file-choice-status" id="classifiers-hub-status" role="status"></p>
+              <div class="alert alert-danger screen-error" id="classifiers-hub-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div id="classifiers-hub-error-text"></div>
+              </div>
+              <p class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden></p>
+
+              <div id="classifiers-hub-facts" class="classifiers-hub-facts" hidden>
+                <h2 class="classifiers-found" id="classifiers-hub-heading" tabindex="-1"></h2>
+                <p class="classifiers-found-summary" id="classifiers-hub-summary"></p>
+                <p class="result-note mb-1" id="classifiers-hub-licence"></p>
+                <p class="result-note" id="classifiers-hub-revision"></p>
+                <div class="classifiers-hub-choices">
+                  <div id="classifiers-hub-config-box" hidden>
+                    <label class="form-label" for="classifiers-hub-config">Config</label>
+                    <select class="form-select" id="classifiers-hub-config" aria-describedby="classifiers-hub-config-hint classifiers-hub-config-reason"></select>
+                    <div class="form-text" id="classifiers-hub-config-hint">This dataset comes in several versions; each has its own classes.</div>
+                    <div class="disabled-reason" id="classifiers-hub-config-reason"></div>
+                  </div>
+                  <div id="classifiers-hub-column-box" hidden>
+                    <label class="form-label" for="classifiers-hub-column">Class column</label>
+                    <select class="form-select" id="classifiers-hub-column" aria-describedby="classifiers-hub-column-hint classifiers-hub-column-reason"></select>
+                    <div class="form-text" id="classifiers-hub-column-hint">This dataset sorts its pictures in more than one way; choose the classes to train on.</div>
+                    <div class="disabled-reason" id="classifiers-hub-column-reason"></div>
+                  </div>
+                </div>
+                <p class="result-note" id="classifiers-hub-choice-note" hidden></p>
+                <div id="classifiers-hub-classes">
+                  <div class="table-responsive classifiers-table-box">
+                    <table class="table table-sm classifiers-table" aria-labelledby="classifiers-hub-heading">
+                      <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+                      <tbody id="classifiers-hub-class-list"></tbody>
+                    </table>
+                  </div>
+                  <p class="result-note mt-2" id="classifiers-hub-parts"></p>
+                  <div class="classifiers-hub-caps">
+                    <div>
+                      <label class="form-label" for="classifiers-hub-training">Pictures per class for training</label>
+                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-training" autocomplete="off" aria-describedby="classifiers-hub-training-reason">
+                      <div class="form-check" id="classifiers-hub-training-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-training-all"><label class="form-check-label" for="classifiers-hub-training-all">All of them</label></div>
+                      <div class="disabled-reason" id="classifiers-hub-training-reason"></div>
+                    </div>
+                    <div id="classifiers-hub-held-out-box">
+                      <label class="form-label" for="classifiers-hub-held-out">Pictures per class held out</label>
+                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-held-out" autocomplete="off" aria-describedby="classifiers-hub-held-out-reason">
+                      <div class="form-check" id="classifiers-hub-held-out-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-held-out-all"><label class="form-check-label" for="classifiers-hub-held-out-all">All of them</label></div>
+                      <div class="disabled-reason" id="classifiers-hub-held-out-reason"></div>
+                    </div>
+                  </div>
+                  <p class="classifiers-hub-estimate" id="classifiers-hub-estimate" aria-live="polite"></p>
+                  <div class="mb-3 mt-3">
+                    <label class="form-label" for="classifiers-hub-name">Dataset name</label>
+                    <input type="text" class="form-control" id="classifiers-hub-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-hub-name-hint">
+                    <div class="form-text" id="classifiers-hub-name-hint">The name in the list of datasets.</div>
+                  </div>
+                  <p class="result-note mb-3">The program stores every picture at 64 pixels on its longest side, enlarged or shrunk.</p>
+                  <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-hub-download" aria-describedby="classifiers-hub-download-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download and convert</button>
+                  <div class="disabled-reason" id="classifiers-hub-download-reason"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="classifiers-hub" data-show-when="downloading">
+              <h2 class="classifiers-found" id="classifiers-hub-task-title" tabindex="-1"></h2>
+              <div class="progress-panel">
+                <div class="progress-caption"><span id="classifiers-hub-progress-text"></span><span id="classifiers-hub-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-hub-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                <p class="result-note mt-2 mb-0">You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far.</p>
+                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-hub-stop" aria-describedby="classifiers-hub-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <div class="disabled-reason" id="classifiers-hub-stop-reason"></div>
+              </div>
+            </div>
+
+            <div data-show-when="saved">
+              <h2 class="classifiers-found" id="classifiers-saved-heading" tabindex="-1"></h2>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-saved-heading">
+                  <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+                  <tbody id="classifiers-result-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-result-left-out" aria-label="Left out"></ul>
+              <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
+              <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
+              <div class="result-actions">
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
+              </div>
+            </div>
+          </div>
+        </div>
+</template>
+
+<template id="tpl-dataset-import">
+  <div>
+    <fieldset id="dataset-inputs">
+      <label class="form-label" for="dataset-source">Source</label>
+      <select class="form-select" id="dataset-source">
+        <option value="">Choose a source</option>
+        <option value="server">Folder on the server</option>
+        <option value="client">Folder on this computer</option>
+        <option value="hub">Hugging Face</option>
+      </select>
+      <form class="mt-3" id="dataset-lookup" hidden>
+        <label class="form-label" for="dataset-address">Public dataset name or URL</label>
+        <div class="input-group">
+          <input class="form-control" id="dataset-address" placeholder="owner/name" spellcheck="false" required>
+          <button type="submit" class="btn btn-outline-primary">Look up</button>
+        </div>
+      </form>
+      <div class="mt-3" id="dataset-options" hidden>
+        <div id="dataset-config-box" class="mb-3" hidden>
+          <label class="form-label" for="dataset-config">Configuration</label>
+          <select class="form-select" id="dataset-config"></select>
+        </div>
+        <label class="form-label" for="dataset-kind">Dataset type</label>
+        <select class="form-select" id="dataset-kind">
+          <option value="">Choose a type</option>
+          <option value="image">Image classification</option>
+          <option value="text">Text</option>
+          <option value="chat">Chat</option>
+        </select>
+        <div class="form-text" id="dataset-detection"></div>
+        <div class="mt-3" id="dataset-path-box" hidden>
+          <label class="form-label" for="dataset-path">Folder on the server</label>
+          <input class="form-control" id="dataset-path" placeholder="/path/to/dataset" spellcheck="false">
+          <div class="form-text">Use an absolute path. WebUI reads the original files in place. Keep the folder unchanged.</div>
+        </div>
+        <div class="mt-3" id="dataset-files-box" hidden>
+          <label class="form-label" for="dataset-files">Folder on this computer</label>
+          <input class="form-control" type="file" id="dataset-files" webkitdirectory multiple>
+        </div>
+        <div class="mt-3" id="dataset-name-box">
+          <label class="form-label" for="dataset-name">Dataset name</label>
+          <input class="form-control" id="dataset-name">
+        </div>
+        <div class="form-text" id="dataset-details"></div>
+        <button type="button" class="btn btn-primary mt-3" id="dataset-submit">Add dataset</button>
+      </div>
+    </fieldset>
+    <button type="button" class="btn btn-outline-secondary mb-3" id="dataset-back" hidden>Back to source</button>
+    <div role="status" class="mt-2" id="dataset-status"></div>
+    <button type="button" class="btn btn-outline-secondary mt-2" id="dataset-stop" hidden>Cancel</button>
+    <div class="alert alert-danger mt-2" role="alert" id="dataset-error" hidden></div>
+  </div>
+</template>
+
+<template id="tpl-image-dataset-dialog">
+  <div class="modal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5" data-field="title"></h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body" data-field="body"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-dataset-entry">
+  <li class="checkpoint-row">
+    <div class="checkpoint-row-open dataset-row">
+      <span class="checkpoint-row-title text-break"><span class="checkpoint-row-name" data-field="name"></span>
+        <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+      </span>
+      <span class="checkpoint-row-task" data-field="type"></span>
+      <span class="checkpoint-row-size" data-field="size"></span>
+      <span class="checkpoint-row-description text-break" data-field="description"></span>
+      <a class="checkpoint-row-variants text-break" data-field="hub" target="_blank" rel="noopener noreferrer" hidden></a>
+      <div class="checkpoint-row-states">
+        <span data-field="progress"></span>
+        <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden></a>
+        <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
+        <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
+        <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
+      </div>
+    </div>
+  </li>
+</template>
+
 <template id="tpl-dataset-row">
   <tr data-dataset-id="" data-dataset-state="">
     <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="state"></span></th>
@@ -2651,6 +2954,7 @@
 <script src="vendor/bootstrap-5.3.9/js/bootstrap.bundle.min.js"></script>
 <script src="js/webui-shell.js"></script>
 <script src="js/webui.js"></script>
+<script src="js/dependencies.js"></script>
 <script src="js/checkpoints.js"></script>
 <script src="js/checkpoints-screen.js"></script>
 <script src="js/checkpoints-add.js"></script>
@@ -2679,5 +2983,6 @@
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/datasets.js"></script>
 </body>
 </html>

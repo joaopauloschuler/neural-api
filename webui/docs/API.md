@@ -107,6 +107,34 @@ Install an ffmpeg that has libvpx-vp9 (most packages do), then start this
 program again.", the same for `libopus`, or the video sentence); the MP4 is
 made either way.
 
+### `POST /api/system/dependencies`
+
+Send `{}` to check the server again. The response has the same fields as
+`dependencies` in `GET /api/system`, which always reports the startup checks.
+
+```json
+{
+  "os": "linux",
+  "ffmpeg": {"available": true, "version": "6.1.1-3ubuntu5",
+    "detail": "FFmpeg, ffprobe and the required audio and video encoders are available."},
+  "openssl": {"available": true, "version": "OpenSSL 3.0.13 30 Jan 2024",
+    "detail": "The server can load the OpenSSL libraries for HTTPS."}
+}
+```
+
+`os` identifies the server platform (`linux`, `windows`, `macos` or `other`).
+An empty `version` means the server has no displayable version.
+The server repeats the startup FFmpeg search and checks described above.
+FFmpeg availability requires a version response. Missing encoders or ffprobe
+affect individual features. The OpenSSL check calls Free Pascal's
+`InitSSLInterface` for the HTTPS libraries, without running a command or
+contacting a remote server. It reuses libraries already in memory.
+Restart WebUIServer after changing dependencies to update media features,
+the process environment and loaded libraries.
+
+A simultaneous check returns 429 `busy`. For two seconds after a check,
+the server returns its result without starting more processes.
+
 ### `GET /api/settings`, `POST /api/settings`
 
 ```json
@@ -167,7 +195,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_download` (a Hugging Face dataset written into the dataset store, on the download lane), `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -414,6 +442,32 @@ Errors (`error.code`, the HTTP status, the sentence):
 | `hub_error` | 502 | Another status, a reply that is not JSON, nests too deep or is too large, too many files, or a redirect the client cannot follow (a loop, another scheme): "Hugging Face (<hub>) sent the request for the <what> of <repo> on in a way this program cannot follow (<words>). Try again in a few minutes; if it keeps happening, report it to the program's authors." Else "Hugging Face answered <status> when asked for the <what> of <repo>. Try again in a few minutes." An add whose entry breaks a rule of the model list: "Hugging Face sent details of <repo> that this program cannot list (<reason>). Choose another model or revision." |
 | `hub_busy` | 429 | Two checks run already. "2 Hugging Face checks are running already. Wait until one has finished, then try again." |
 | `unknown_field`, `invalid_field` | 400 | A field outside the request's list, or of the wrong type |
+
+### `POST /api/model-imports`
+
+Register a chat model folder with `{"name":"Local model","path":"/absolute/path"}`.
+WebUI reads the server folder in place. Keep its files unchanged. WebUI checks
+the model type in config.json, requires tokenizer.json and SafeTensors or
+PyTorch weights, and checks indexed shards. Loading checks the actual tensor
+and tokenizer contents. Select a folder without symbolic links.
+
+To upload from a browser, send `{"name":"Local model","files":[{"name":"config.json","size":123},...]}`.
+List only root files with extensions `.json`, `.bin`, `.safetensors` or `.jinja`.
+Use ASCII letters, digits, dot, underscore and hyphen, up to 240 characters for
+each file name, no leading dot. Include at most 4096 nonempty files. The
+reply gives `upload.id` and `upload.chunk_bytes`. Send sequential binary chunks
+as `application/octet-stream` to `POST /api/model-imports/<id>?index=0&offset=0`
+using zero-based file indexes and byte offsets. Each intermediate reply
+includes `received: true`. Cancel with `DELETE /api/model-imports/<id>`.
+The server discards unfinished uploads on restart or after one hour of
+inactivity on the next import request.
+
+Registration or the final chunk returns `checkpoint` as in the catalogue.
+These entries have `repo: null`, `model_folder` and `external`. Refresh the
+catalogue and checkpoint states. Omit download and direct checkpoint deletion
+actions. Remove via `DELETE /api/added-models/<id>` with `{}`. For
+`external: true` this only removes the registration. Otherwise the server
+also deletes the upload under `<data>/model-uploads/<id>`.
 
 ### `POST /api/added-models`
 
@@ -749,7 +803,8 @@ One route set for the kinds `speech`, `music`, `image`, `upscale`,
 
 Newest first (`created_ms`, then id), at most `?limit=N` (1 to 200, default
 50) from position `?offset=N` (default 0); another value is 400. `total` is
-the number of outputs kept. Speech `info`: `truncated` (a part was cut to the
+the number of outputs kept. For `synth_render`, `max_kept` is null because
+the studio limits temporary previews by bytes. Speech `info`: `truncated` (a part was cut to the
 chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
 `unknown_word_count` (tokens with letters or digits the G2P left unknown;
 counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
@@ -1952,12 +2007,105 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 
 ## Datasets
 
-A **dataset** is a set of pictures sorted into categories, kept by the server
+### Folder imports
+
+- `POST /api/dataset-imports` with `{"name":"Example","kind":"image","path":"/srv/images"}`
+  registers an absolute server folder by reference. Use `image`, `text` or
+  `chat`. The server scans regular files recursively (32 levels, 120,000
+  files maximum), rejects symbolic links and skips empty files. It returns
+  `{now_ms,dataset}`. An external entry has `external:true` and
+  `stored_bytes` counts the original files at registration. Removing the
+  entry leaves those files untouched. Only allow trusted users to access
+  WebUI. Anyone with access can register folders readable by the server
+  and see their paths, class names and sizes.
+- Image folders have one subfolder per class with at least two PNG, JPEG
+  or BMP pictures each. The server stores the path in `source.address`
+  with `source.kind="server"`. Training scans the folder again, checks
+  class names and counts, and uses the saved seed to split the sorted
+  filenames in memory. Keep the files unchanged, including during training.
+  Use the existing `/api/datasets` routes to list and remove these entries.
+  Client image uploads still use those routes.
+- Text and Chat accept TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV,
+  ZIP and GZ. The server keeps their bytes without parsing the contents.
+  For a client folder, POST `{"name":"Example","kind":"text","files":[{"name":"sample.txt","size":12}]}`
+  to `/api/dataset-imports` (manifest up to 1 MiB, positive sizes).
+  The response includes `upload.id` and `upload.chunk_bytes` (8 MiB).
+  POST the file bytes in manifest order as `application/octet-stream` to
+  `/api/dataset-imports/<id>?index=0&offset=0`, with zero-based file index
+  and byte offset within that file. The server returns `received:true`
+  until the last byte, then `dataset`. The server stores files by index
+  and extension under `<data>/imported-datasets/<id>/`. One upload at a
+  time. The server drops unfinished uploads on restart or after one idle
+  hour at the next request.
+- `GET /api/dataset-imports` returns `{now_ms,datasets}` for imported Text
+  and Chat. Fields include `id,name,kind,source,external,stored_bytes,file_count,added_ms`
+  and `path` for server references. `DELETE /api/dataset-imports/<id>`
+  cancels the upload or removes the saved entry and any uploaded files.
+
+
+### Dataset catalogue
+
+**Public Hub imports.** POST `/api/dataset-hub/look-up` with
+`{"dataset":"owner/name"}` or the dataset URL. Pass optional `config` to
+choose a different configuration. The server honors a viewer URL’s config
+unless the request supplies one. Otherwise it selects the card’s marked
+default, a config named `default`, or the first config, in that order.
+The server rejects URLs that specify a revision other than `main` or the
+current commit. The response includes `now_ms` and
+`dataset` with `repo`, `revision`, `configs`, selected `config`, suggested
+`kind` (`image`, `text`, `chat`, or empty when unknown), `file_count` and
+`download_bytes`. The latter two describe original data files, independently
+of the image importer's per-class limits. The client can use `catalogue_id`
+when present to offer the corresponding catalogue entry. The server checks
+card features, viewer metadata and optionally the first training row.
+Let the user correct the suggestion or choose a missing type.
+
+For images, use the existing `/api/hub-datasets/look-up` and download routes.
+For Text or Chat, POST `/api/dataset-hub/download` with `dataset` (the repo),
+`config`, `revision`, `name` and `kind`. The server checks the revision,
+submits a cancellable `dataset_download` job and returns `job` and `now_ms`.
+The job stores the original bytes with numbered filenames and returns
+`result.import_id`. List and remove these imports via `/api/dataset-imports`.
+The server uses card configurations and exact or single-wildcard file
+patterns relative to the selected configuration’s `data_dir`. A single
+`*` matches within one directory. Supported extensions are txt, parquet,
+jsonl, json, csv, zip,
+gz and zst. A zero file count disables Text and Chat downloads.
+The server accepts letters and digits in ASCII, dots, underscores, hyphens
+and slashes in repository file paths.
+
+`GET /api/dataset-catalogue` returns `now_ms` and `entries`. Each entry has
+`id`, `name`, `kind` (`image`, `text`, or `chat`) and `repo` (Hugging Face
+owner/name). For an image suggestion, pass `repo` to the existing
+`/api/hub-datasets/look-up` and download routes. List the user's actual
+image datasets through `GET /api/datasets`, including uploads and subsets.
+
+Text and chat entries also have a pinned Hub `revision`, `download_bytes`,
+`job_id` (zero when idle), and `stored_bytes` only when on the server.
+The server keeps the original ZIP, Parquet or JSONL files under
+`<data>/corpora/<id>/`. The two SmolTalk entries include train and test
+files. SmolTalk uses the all configuration. The server does no extraction
+or tokenization.
+
+- `POST /api/dataset-catalogue/<id>/download` with `{}` returns `job` and
+  `now_ms`. The server reuses a queued or running download for that id.
+  The download lane runs a `dataset_download` job. Cancel through
+  `POST /api/jobs/<job_id>/cancel`. The server checks the total size before
+  renaming the partial folder. It discards partial downloads on cancellation,
+  failure and restart. Success returns `result.catalogue_id` in the job.
+- `DELETE /api/dataset-catalogue/<id>` removes the folder and returns
+  `deleted: true` and `now_ms`. The server refuses deletion during download
+  and download of an installed entry with HTTP 409. Both routes accept only
+  catalogue text and chat ids.
+
+### Image classification datasets
+
+An **image classification dataset** is a set of pictures sorted into categories, kept by the server
 for training an image classifier. The page calls a category a **class**; the
 code and this document say **category** (`categories` in JSON), so it is never
-read as a Pascal class. Every source of pictures (a folder of the user's now;
-later a Hugging Face dataset or a well-known set) is stored the same way, so
-there is one training procedure. Code: `server/uwebuidatasets.pas`
+read as a Pascal class. Client uploads and Hugging Face imports use the
+same on-disk layout. External server folders keep their original layout.
+WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 (`TWebUIDatasetStore`, `TWebUIDatasetsFeature`).
 
 **On disk** (`<data>/datasets/<id>/`; `<data>` is `--data-dir`, as for
@@ -3062,22 +3210,22 @@ music was not made (<reason>). Change the score and press Render again.",
 
 ### Synth studio: sessions, versions and renders (`/api/synth/studio/...`)
 
-The server side of the studio screen of schu-video-generator
-(`src/vidgen/studio_app`, commit `d809763`), ported in
-`server/uwebuisynthstudio.pas`. The routes keep the original's names after
-the prefix (`/api/presets` there is `/api/synth/studio/presets` here) and its
-JSON fields; the differences are listed at the end. Every answer is
-`{"now_ms", "result": ...}`, where `result` is what the original's `result`
-holds; a refusal is the usual error envelope with `error.code` (the original
-answers `{"ok": false, "error": "<sentence>"}`). Bodies are JSON of at most
-1 MiB (the route's body rule; the original takes 2,000,000 bytes).
+`server/uwebuisynthstudio.pas` serves the [Synth Music Library and
+Studio](../README.md#synth-music). It adapts the studio from
+schu-video-generator (`src/vidgen/studio_app`, commit `d809763`).
+The port uses the prefix `/api/synth/studio/`, so the original
+`/api/presets` becomes `/api/synth/studio/presets`. The server accepts JSON
+request bodies up to 1 MiB. Successful JSON replies contain `now_ms` and
+`result`. `GET library/master` and `GET download` stream files. Refusals
+use the usual error envelope with `error.code`.
 
-A **session** is one piece being worked on: a folder of the session store
-(`<data>/synth-sessions/<id>/`, [`ARCHITECTURE.md`](ARCHITECTURE.md)) with
-`session.json` and one file per **version** of the score
-(`versions/v0001.json`, ...), written once and never changed. A file of the
-next number that `session.json` does not list (left by a write whose
-`session.json` was not saved) is replaced, so it never blocks the session.
+A **session** holds one piece in
+`<data>/synth-sessions/<id>/` ([`ARCHITECTURE.md`](ARCHITECTURE.md)).
+The server saves the working draft and its undo history together in
+`session.json`. The original score and scores the user keeps have their own
+files in `versions/` (`v0001.json`, ...). The server also reads existing
+sessions with a separate file for every version. It never reuses a version
+number, even after the user removes the highest version.
 A `session.json` this server did not write as it is (a field missing or of
 another type, a version number that is not a whole number from 1, `current`
 or a `parent` naming a version not listed) is 500 `session_unreadable`. Session ids are
@@ -3087,8 +3235,10 @@ Version numbers are whole numbers from 1. Every request about a session
 names it: `"session": "<id>"` in a POST body, `?session=<id>` in a GET (the
 original keeps one open session in the server instead).
 
-**The session object** (`result.session` of the state below), as
-`session.json` holds it plus two fields:
+**The session object** (`result.session` of the state below) includes undo
+and redo availability. After a save, `takes` lists the project's active
+takes in creation order. The server omits the private `last_version` and
+`last_take` counters and draft texts from this object.
 
 ```json
 {"format": 1, "id": "20261216-061502-3fa0", "created": "2026-12-16T06:15:02",
@@ -3096,25 +3246,25 @@ original keeps one open session in the server instead).
  "versions": [{"number": 1, "parent": null, "origin": "preset", "label": "the calm template",
                "created": "2026-12-16T06:15:02", "starred": false},
               {"number": 2, "parent": 1, "origin": "edit", "label": "typed in the score file",
-               "created": "2026-12-16T06:16:40", "starred": false}],
+               "created": "2026-12-16T06:16:40", "starred": false, "draft": true}],
  "redo": [], "revision": 3, "can_undo": true, "can_redo": false}
 ```
 
 `preset` is the template's name, null for a session loaded from text.
 `origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
 (`POST check/apply`), `agent` (a pasted reply, below) and `variation` (a kept
-variation, below). `redo` is the
-stack of versions undo left, the last one first to come back; `revision`
-grows with every change of the session (the page polls it). `can_undo`: the
-current version has a parent; `can_redo`: the last of `redo` is a child of
-the current version.
+variation, below). `draft: true` marks a temporary step in the draft history.
+`redo` lists the versions undo left, with the next one to restore last.
+The server increments `revision` whenever the session changes.
+`can_undo` requires a parent and fewer than 50 steps on the redo stack.
+`can_redo` requires the last entry in `redo` to be a child of the current version.
 
 **The state** (`result` of load, open, text, edit, undo, redo, current, the
 note routes and of `GET session`): `{"session", "score", "notes",
 "proposals": [], "revision"}`; `score` is the current version as `GET score`
 gives it; `notes` are the session's listening notes placed in it (below);
-`proposals` stay empty until task S16; `notes_problem` is present only when
-`notes.json` cannot be read (below).
+`proposals` lists the project's proposals oldest first. The server includes
+`notes_problem` only when it cannot read `notes.json` (below).
 
 **A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
 as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
@@ -3145,6 +3295,14 @@ does not read. The outline of all 17 templates equals the original's
 | `GET patches` | The original's `/api/patches` (`patches.patch_catalog` with `inspector.studio_catalog`): `{"instruments": [{"name", "group", "kind", "plays", "words", "level", "octave" (null: no pitch), "settings": {NAME: {"default", "low", "high", "words", "choices"?, "unit": "Hz" \| "cents" \| "s" \| "bars" \| "beats" \| "dB" \| "", "scale": "log" \| "linear", "integer"}}, "range"?: [low, high], "dynamics"?: true, "slurs"?: true}], "effects": [{"name", "words", "example", "fields": {NAME: {"default", "low", "high", "words", "unit"?, "scale"?, "integer"?}}}]}`; instruments in the original's group order (drums, noises, basses, plucks and keys, leads, brass, organ, strings, percussion, choir, pads); `scale` is `log` for a range in Hz whose top is at least 4 times its bottom; a setting with `choices` has `default` as the index of its choice |
 | `GET presets` | The templates as `GET /api/synth/catalogue` lists them, each with `one_line`: the description's first clause (to `:` or a sentence end), cut at a comma to at most 110 characters (`app.one_line`) |
 | `GET sessions` | The newest 50 sessions, newest first: `[{"id", "title", "preset", "created", "versions": <count>}]`; a session whose `session.json` cannot be read is left out |
+| `GET library` | Search and page through all readable projects, including older sessions |
+| `POST library/save` `{"session", "version", "title", "key"?, "revision"?}` | Save a take and return `{"project", "take"}` |
+| `GET library/master?session=ID&take=N` | Play the full saved listening WAV, with byte ranges |
+| `POST library/update` `{"session", "title"?, "favorite"?, "collections"?, "revision"?}` or `{"session", "take", "title", "revision"?}` | Update a project or rename a take and return `{"project"}` |
+| `POST library/duplicate` `{"session", "version"?, "title"?, "revision"?}` | Load a copy of the score as version 1 of a new project and return its state |
+| `POST library/trash` or `POST library/restore` `{"session", "take"?, "revision"?}` | Move a project or a single take to Trash or restore it. Both return `{"project"}`. |
+| `POST library/purge` | Preview or confirm permanent deletion of one project, one take or all Trash |
+| `GET storage` | Read storage totals in bytes across projects, including Trash. See `GET previews` for render outputs. |
 | `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
 | `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
 | `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
@@ -3154,13 +3312,14 @@ does not read. The outline of all 17 templates equals the original's
 | `POST edit` `{"session", "version"?, "ops", "label"?, "dry_run"?}` | Below |
 | `POST undo` `{"session"}` | Back to the current version's parent, which then is current (the version left goes on `redo`); at the first version nothing changes |
 | `POST redo` `{"session"}` | Forward to the last version of `redo` when it is a child of the current one; else nothing changes |
-| `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
+| `POST current` `{"session", "version", "revision"?}` | The server checks an optional project `revision` before switching versions. On mismatch it returns 409 `project_changed` and leaves the current version and `redo` unchanged. Switching clears `redo` unless the target is the next redo step, in which case the server removes just that step. |
 | `POST version` `{"session", "version", "label"?, "starred"?}` | Renames (runs of white space become one space; 1 to 120 characters) and / or stars a version: `{"session"}` |
+| `POST history/cleanup` `{"session", "dry_run": true, "versions"?}` or `{"session", "plan", "versions"?}` | Preview or confirm removal of history, as described below |
 | `POST render` `{"session", "version"?, "section"?, "mute"?, "narration"?, "variation"?}` | Below |
 | `POST check` `{"session", "version"?}` | Below |
 | `POST check/apply` `{"session", "version", "key", "edit"}` | Below |
 | `GET spectrogram?session=ID&key=KEY` | Below |
-| `POST export` `{"session", "version"?, "format", "length"?, "count"?, "level"?}` | Below |
+| `POST export` `{"session", "version"?, "format", "mix"?, "mute"?, "section"?, "length"?, "count"?, "level"?}` | Download the score, full mix or listening mix as described below |
 | `GET download?session=ID&name=NAME` | Below |
 | `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
 | `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
@@ -3169,14 +3328,173 @@ does not read. The outline of all 17 templates equals the original's
 | `POST proposal/decide` `{"session", "id", "keep"}` | Below |
 | `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
 | `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
+| `GET previews` | Storage for temporary previews across all sessions |
+| `POST previews/limit` `{"limit_bytes": 262144000}` | Save the byte limit, trim temporary previews and return the new storage totals |
+| `POST previews/clear` `{"dry_run": true}` or `{"plan": "..."}` | Preview or confirm removal of all idle temporary previews |
 | `GET disk?session=ID` | Below (Clean-up) |
 | `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
 
-A text a session stores is the text as sent with its line ends made `\n`;
-the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
-version after an undo starts a branch: the versions after it stay, `redo` is
-emptied. There is no limit on the versions of a session or on the sessions
-kept (the original has none, and its clean-up removes no version: below).
+**Library.** Each session is a project. `GET library` reads existing sessions
+without changing them. The server skips unreadable sessions. It filters and
+sorts the whole list before returning a page. For example, a request to
+`GET library?q=beat&view=saved&sort=title&offset=0&limit=10` can return this
+`result`.
+
+```json
+{"offset":0,"limit":10,"total":1,"collections":["Sketches"],
+ "projects":[{"id":"20261216-061502-3fa0","title":"Beat","preset":null,
+  "created":"2026-12-16T06:15:02","updated":"2026-12-16T06:18:00",
+  "revision":4,"current":3,"versions":3,"draft":true,"seconds":4.0,
+  "favorite":true,"collections":["Sketches"],"trashed":false,
+  "takes":[{"id":1,"version":2,"title":"First mix","created":"2026-12-16T06:16:00","trashed":false,
+   "key":"0123456789abcdef0123","seconds":4.0,"samples":192000,"channels":2,
+   "available":true,"url":"/api/synth/studio/library/master?session=20261216-061502-3fa0&take=1"}]}]}
+```
+
+| Query field | Meaning |
+| --- | --- |
+| `q` | Case-insensitive substring in a project title, preset name, collection or take title |
+| `view` | `all` (default), `saved` (at least one active take), `drafts` (no active take of the current version), or `trash`. A project with a saved take and a newer draft appears in both `saved` and `drafts`. |
+| `favorite`, `collection` | `favorite=true` selects favorites. Omit it or use `false` for all. `collection` matches one exact name. |
+| `session` | Restrict the list to one project id |
+| `sort` | `newest` (default, latest update first) or `title` (ascending), with project id as the tie-breaker |
+| `offset`, `limit` | Skip `offset` matches (default 0), return up to `limit` projects (1–100, default 20) |
+
+`total` counts all matches. The top-level `collections` lists distinct names
+across projects before text and category filters. Dates use server local time.
+For older sessions the server uses the last version date as `updated`.
+`seconds` gives the current take's duration or the current score's duration
+in bars converted to seconds, or null if the server cannot read the score.
+`draft` here describes whether the user saved the current version as a take.
+The version's own `draft` flag describes where the server stores the score.
+
+Each save creates a named take with a permanent version number and a positive
+integer take id within the project. The server lists the newest take first.
+It writes the editable score to `versions/`, marks its entry `kept: true`,
+and keeps one full listening WAV per render key in the project's `masters/`
+folder. It reuses that master across versions with the same key. Preview
+eviction and history cleanup leave both files intact. A take always plays
+the whole mix even if the last preview played a section or muted a track.
+The server returns 409 `render_missing` when it needs a preview. Call
+`POST render` for that version, wait for the job to finish and retry the save.
+Play `take.url` directly. The server checks the stored take id, key, WAV header
+and size. It reports `available: false` and playback returns 404 `master_unknown`
+if the master is missing or damaged. An unknown take gives 404 `take_unknown`.
+After an interrupted save, check the project for the take before retrying.
+The server reuses an unreferenced master only if it matches the full
+listening preview byte for byte. Otherwise it leaves the file in place
+and returns 500 `master_not_saved`.
+
+Library POST requests accept the project's last seen `revision`. Save also
+accepts the render `key`. A mismatch returns 409 `project_changed`. Refresh
+the project before retrying. Save requires an explicit `version`. Duplicate
+uses the current version by default and copies only its score through `load`.
+Update accepts a boolean `favorite` and replaces the project's `collections`
+with up to 32 names (`[]` clears them). Titles and collection names contain
+1–120 characters after whitespace normalization. Renaming a take changes
+only its title. To read a take's score, use `GET score` with its `version`.
+To edit it, send the take's `version` and the project's last seen `revision`
+to `POST current`. Further edits create new versions.
+
+**Trash.** The server keeps a project or take in Trash until the user restores
+it or confirms permanent deletion. Moving it updates the project's revision
+and leaves its files in place. Omit `take` to move the project with all its
+takes. Supply a positive integer `take` (1–2147483647) to move a single take
+in an active project. The response shows the updated project with its active
+takes, or all its takes if the whole project is in Trash.
+
+`GET sessions` and the normal Library views omit projects in Trash. Session
+and edit requests for those projects return 404 `session_unknown`. Normal
+views, search and session state also omit individual takes in Trash.
+`GET library?view=trash` lists each affected project once, with the same
+filters and page limits as the other views. A project with `trashed: true`
+includes all its takes. A project with `trashed: false` here lists only
+its individually trashed takes. The take's own `trashed` flag persists
+across project moves. Restore the whole project first to manage individual
+takes. The user can play a master in Trash through its existing URL.
+
+**Permanent deletion.** Send `POST library/purge` with `"dry_run": true` and
+one selection. Use `{"session":"ID"}` for a project in Trash,
+`{"session":"ID","take":2}` for a trashed take of an active project, or
+`{"all":true}` for all Trash across all pages. Both single selections also
+accept `revision`. Supply either `session` or `"all":true`. With `"all":true`
+the server skips unreadable projects and returns an empty `remove` list
+if it finds nothing in Trash. The preview returns the following fields in
+`result`.
+
+```json
+{"dry_run":true,"plan":"…","projects":0,"takes":1,"bytes":0,"files":0,
+ "remove":[{"session":"20261216-061502-3fa0","title":"First mix",
+            "take":2,"revision":7,"files":0,"bytes":0}]}
+```
+
+Each `remove` entry names one project (no `take` field) or one take.
+`takes` includes the takes within whole projects. The server counts each
+master once. A take contributes no file bytes if another take outside the
+selection still uses the master. Removing an individual take preserves its
+score and history. Removing a project also removes its session record, scores,
+drafts, notes, proposals, hand-off, inbox proposals, variations, checks and
+server exports. The server leaves unrelated files, temporary files, links,
+render outputs and browser downloads alone. A render can include both
+audio and a score copy. See [Temporary previews](#temporary-previews).
+
+To confirm, send the same selection with `"confirm":true` and the returned
+`plan` in place of `dry_run`. The server checks the selection, project data
+and file list again. A successful response repeats the preview with
+`dry_run: false` and adds `files_left`, the count of listed files the server
+left in place. If a file removal fails, the server stops removing files
+from that project and keeps the project or selected takes in Trash for
+retry. Other projects can still complete. The server cannot recover files
+it already removed. Refresh the Library and storage totals after a failure
+and preview the remaining items again. The byte estimate sums file lengths
+and excludes filesystem overhead and changes to a surviving session record.
+
+**Project storage.** `GET storage` reads all readable projects without
+changing them. It returns six integer fields in bytes. `total_bytes` sums
+the other five. The server counts each recognized regular file once and
+skips links, unknown names, unreferenced masters and unlisted version files.
+
+| Field | Files |
+| --- | --- |
+| `saved_bytes` | Listening WAV masters with at least one active take |
+| `session_bytes` | Session records including drafts and metadata, version scores, notes, hand-offs, proposals, inbox entries and variations |
+| `check_bytes` | Check reports and spectrograms |
+| `export_bytes` | Server copies of exported scores and audio |
+| `trash_bytes` | All recognized files of projects in Trash, plus masters used only by individually trashed takes |
+
+Use `GET previews` separately for temporary previews and legacy renders.
+The server applies no automatic size or retention limit to project files
+or Trash. The 1 MiB request limit also applies to the Trash routes.
+
+**Draft history.** The server normalises score line endings to `\n` and
+accepts JSON scores (`examples/Synth/SCORE-FORMAT.md`). Each successful
+change through `text`, `edit` or `check/apply` saves one working draft with
+up to 50 steps of undo or redo. Editing after an undo clears redo and starts
+a branch. The server retains recent drafts on other branches within the same
+limit and favours the active branch. Starring or renaming a draft, pinning
+a note, asking for changes, creating a proposal or starting a variation batch
+keeps the referenced score in `versions/`. Automatic trimming only drops
+temporary draft steps. Existing files stay until the user confirms removal.
+
+**Removing history.** Send `POST history/cleanup` with `session` and
+`"dry_run": true`. Add `"version": 4` or `"versions": [3, 4]` to select
+specific versions. Omitting both selects the whole history, including
+older sessions' separate score files. The server returns
+`{dry_run, plan, remove: [{number, label, draft, bytes}], protected: [{number, reason}], bytes}`.
+The byte counts measure score text, excluding session metadata. The server
+protects the original and current scores, starred, renamed and kept scores,
+and references in notes, proposals, the last hand-off, the inbox and
+variation batches. It skips missing files and links.
+
+To confirm, send the same selection and `plan` without `dry_run`.
+The server checks the revision and the preview again under the session lock,
+including the contents of the current score and every score it would remove.
+If the server cannot read or validate the current score, it refuses cleanup
+with 409 `history_unreadable` so you can recover an earlier score.
+On success it updates parents and redo, saves the new history, then deletes the listed
+score files. The response adds the new `state` and `files_left`, the count
+of files the server could not delete. This operation permanently removes
+the selected history. It leaves renders, exports and other sessions alone.
 
 **`POST edit`** applies `ops`, a list of operations (`app._apply_ops`, in
 order), to version `version` (default: the current one). The operations are
@@ -3288,15 +3606,15 @@ studio render (linking to `#synth-music`) and announces none of them.
 
 The output (`GET /api/outputs/synth_render/<id>`) is that of `POST
 /api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always false),
-`session`, `version`, `render_key`, and two files: `url`, the WAV at the
-score's level (-28 LUFS, the level `POST /api/synth` writes; what a later
-Save gives), and the companion `listen_url`, the same 12 dB louder and
-clipped at full scale, which the page plays (the original's audition WAV,
--16 LUFS, the same for every version so A/B is level-matched; the original
-has no true-peak guard there, nor here). `info` adds `render_key`, `seconds`,
+`session`, `version`, `render_key`. The output has two WAVs. `url` points
+to the full piece at the Video level (−28 LUFS). `listen_url` points to
+the listening WAV that Studio plays and Save to Library keeps. The server
+adds 12 dB for level-matched A/B playback and clips at full scale. Only
+new Listening downloads apply the −1 dBTP ceiling.
+`info` adds `render_key`, `seconds`,
 `samples`, `first_sample`, `loop`, `audition_gain_db`, `pass_samples`,
-`bar_samples`, `render_seconds`. The outputs of this kind are kept as every
-kind's: the newest 200, the older deleted; a deleted render is made again.
+`bar_samples`, `render_seconds`. The studio sets `settings.temporary_preview`
+to true on new renders. Playing the score again recreates a missing preview.
 
 `section` (a section's name) answers, from a kept render, `url` of that
 section's cut of the listening WAV (`<id>.s<N>.listen.wav`, N its position
@@ -3348,10 +3666,12 @@ colours. 404 `check_not_kept` for a key with no kept check, 400
 
 **`POST export`** (`exports.py`, `app.export`; `neural/neuralsynthexports.pas`)
 makes a file of version `version` (default: the current one) in the
-session's `exports/` folder, for the page's Save buttons. `format`:
+session's `exports/` folder. Choose a `format` of
 `json` (the version's text as stored; the original's `yaml`), `wav`
 (16-bit, 48 kHz) or `mp3` (the WAV through ffmpeg, LAME VBR quality 2, as
-every "Save as MP3"). Audio is made from the version's kept render (the WAV
+every "Save as MP3"). Omitting `mix` or sending `"mix":"full"` exports the
+whole piece with every track, regardless of `mute` and `section`.
+The server reads full audio from the version's kept render (the WAV
 at -28 LUFS, read back from its 16 bits): `length` `once` (default: the
 render as it is, a loop's one pass or a one-pass piece with its tails),
 `loops` (`count` passes of a loop, joined without a seam: a loop's render
@@ -3377,15 +3697,54 @@ takes some seconds. The answer: `{"url":
 "version"}` for `json`; for audio also `"seconds", "samples", "length",
 "count" (null for once), "level", "level_words", "gain"` (the linear gain
 applied to the render) `, "loudness"` (LUFS, integrated) `, "true_peak"`
-(dBTP) `, "warnings"` (the render's) `, "export_seconds"`. Mute does not
-reach an export: it is always every track (the original's exports read no
-mute). Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
+(dBTP) `, "warnings"` (the render's) `, "export_seconds"`.
+Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
 `count_invalid` (not a number); 400 `export_refused` (loops of a one-pass
 piece, a count outside its range, more than 600 s; the original's
 sentences, "save" for "export"); 400 `score_problems` (audio of a version
 with problems); 409 `render_missing` (no kept render of the version: play
 it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
 /api/outputs/<kind>/<id>/mp3`); 500 `mp3_failed`; 500 `export_not_saved` (the file could not be written: the sentence names the folder and the cause); 503 `stopping` (the server is stopping).
+
+**Listening mix downloads.** To download what Studio plays, call `POST render`
+with the current `version`, `mute` and/or `section`. Wait for `cached: true`,
+then send the same selection to `POST export` with `"mix":"listening"`.
+This request creates a WAV with two passes of the entire intro without the kick.
+
+```json
+{"session":"20261216-061502-3fa0","version":2,"format":"wav","mix":"listening",
+ "mute":["kick"],"section":"intro","length":"loops","count":2,"level":"listening"}
+```
+
+- Send the track names Studio leaves out in `mute`. For solo, include every
+  track outside the solo group and any muted tracks. Muting all tracks gives
+  silence. The server keeps the gain of the original piece.
+- Send the name of the looped section in `section`. The download starts at
+  the first sample of that section, regardless of the playhead. The last
+  section includes the render's tails. `once` gives one pass. `loops` and
+  `seconds` repeat the exact cut even for a one-pass score, with no crossfade
+  at the join. The same count limits and final fade for `seconds` apply.
+  Without a section the score's loop setting controls repetition.
+- `mix` selects the audio. `level` controls its gain. The server reads the
+  exact 16-bit preview WAV, including any clipping. It removes the preview's
+  12 dB boost before applying the usual export gain (`gain` in the reply).
+  The `video` level is 12 dB quieter than the preview. The `listening` level
+  matches the preview up to the −1 dBTP ceiling before encoding. The server
+  does not normalize the selection to a new loudness target.
+- The reply adds `"mix":"listening"`, sorted `muted` names and `section`
+  (`null` or the render's `{"name","start","seconds"}`). The filename adds
+  `-mix<10 hex digits>` before the extension to distinguish the selection.
+  Exports leave the score, full download and Library masters unchanged.
+
+The server requires an explicit current version (400 `version_missing`,
+409 `project_changed` for another version). Keep a variation first
+(400 `variation_invalid`). It rejects an unknown mix, a listening mix
+with JSON, or a listening mix with neither muted tracks nor a section
+(400 `mix_invalid`). It also rejects unknown track names (400 `mute_invalid`)
+and unknown sections (400 `section_unknown`). If the exact preview is
+missing or fails its WAV header or length check, the server returns
+409 `render_missing`. Render the same
+selection again and retry. The server never substitutes the full mix.
 
 **`GET download`** sends a file of the session's `exports/` with
 `Content-Disposition: attachment` (also on a 206 range answer) (the original's `/download/<name>`);
@@ -3456,20 +3815,25 @@ notes.
 | 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
 | 400 `dry_run_invalid` | `dry_run` is not true or false |
 | 409 `session_busy` | an edit of the current version found it moved three times |
+| 400 `revision_invalid`, 409 `project_changed` | Send a nonnegative integer for the revision. Refresh the project before retrying a change after a revision or render key mismatch. |
+| 409 `takes_full`, 500 `master_not_saved` | The project ran out of take ids, or the server could not verify or store a master. |
+| 400 `take_invalid`, `selection_invalid`, `plan_missing`, `confirm_missing` | Choose a project or take, or use `all: true` alone for Empty Trash. Permanent deletion needs a plan and explicit confirmation. |
+| 409 `project_trashed`, `trash_changed`, `project_busy` | Restore the whole project before changing an individual take. Refresh a stale selection or preview. Wait for active renders, checks, variation batches or file streams to finish. |
 | 400 `starred_invalid` | `starred` is not true or false |
 | 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
-| 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
-| 400 `mute_invalid` | `mute` is not a list of texts |
+| 400 `section_unknown` | The requested version has no such section for playback or export. |
+| 400 `mute_invalid` | `mute` must list track names. Listening mix downloads require every name to match a track. |
 | 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
 | 400 `narration_not_available` | `narration` other than false: narration is not queued |
-| 400 `variation_invalid` | render with `variation` not `<batch>/<letter>` like `b0001/a` (the original's sentence) |
+| 400 `variation_invalid` | Render expects `<batch>/<letter>` like `b0001/a`. Listening mix downloads require a score version. |
 | 400 `shuffle_invalid`, `batch_invalid`, `letter_missing`, `letter_invalid`, `variations_refused`, `nothing_to_vary`, `candidate_problems`; 404 `batch_unknown`, `candidate_unknown`; 409 `batches_full`; 500 `batch_not_saved` | variations, variations/keep, render of a variation: below |
 | 400 `since_invalid` | `since` is not a whole number from 0 |
 | 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
 | 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
-| 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
+| 400 `format_invalid`, `mix_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `project_changed`, `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
 | 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
+| 400 `plan_missing`, `dry_run_invalid`, `version_invalid`, `versions_invalid`, 404 `version_unknown`, 409 `history_changed`, `history_unreadable` | `history/cleanup` needs a valid selection and a current preview. If a reference file fails to load, the server refuses cleanup. |
 | 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
@@ -3579,17 +3943,24 @@ ported; candidates are JSON; the batch's tasks are queued one at a time in
 the shared lane (the original's worker thread holds its render lock), so a
 page's render waits for one batch task at most.
 
-**Clean-up** (`cleanup.py`, `app.disk`, `app.clean_up`). `GET disk` answers
-the bytes of the files there now (regular files; links are not counted):
-`{"session_renders", "session_exports", "studio_renders", "studio_exports"`
-(the original's four: this session's renders with their listening mixes and
-section cuts, its saved files, and the same for every session), `"kinds":
-{"versions", "renders", "mixes", "checks", "exports", "variations", "notes",
-"other"}`, `"total"}` (`versions`: `session.json` and `versions/`; `renders`:
-the session's render outputs without `mixes`, its muted listening mixes and
-section cuts; `notes`: `notes.json`, `request.json`, `proposals.json`,
-`inbox/`; `other`: anything else in the session folder). `POST cleanup` with
-`"dry_run": true` lists what would go, removing nothing: `{"dry_run": true,
+**Clean-up** (`cleanup.py`, `app.disk`, `app.clean_up`). `GET disk` counts
+regular files in the session folder, including unrecognized files, and
+skips links. It attributes shared renders to the session in
+`settings.session`. The server reports all sizes in bytes.
+
+| Field | Files |
+| --- | --- |
+| `session_renders`, `studio_renders` | Renders, listening mixes and section cuts for this session and across all sessions, respectively |
+| `session_exports`, `studio_exports` | Files in `exports/` for this session and across all sessions, respectively |
+| `kinds.versions` | This session's `session.json` and `versions/` |
+| `kinds.renders`, `kinds.mixes` | This session's renders and, separately, its muted listening mixes and section cuts |
+| `kinds.checks`, `kinds.exports`, `kinds.variations` | This session's `checks/`, `exports/` and `variations/` |
+| `kinds.notes` | This session's `notes.json`, `request.json`, `proposals.json` and `inbox/` |
+| `kinds.other` | Library masters and all remaining files in the session folder |
+| `total` | Sum of all `kinds` values for this session |
+
+`POST cleanup` with `"dry_run": true` lists what the server would remove.
+It returns `{"dry_run": true,
 "plan", "remove": [{"kind", "name", "bytes", "files"}], "files", "bytes",
 "busy", "kept_bytes", "disk"}`; with `"plan"` (the list's fingerprint, 20 hex
 digits) it removes what the list names: the same fields with each row's
@@ -3703,6 +4074,49 @@ server:
   original has no limit.
 - Sentences quote at most 80 bytes of a request's text (session id,
   template or section name), on one line.
+
+#### Temporary previews
+
+`GET previews`, `POST previews/limit` and `POST previews/clear` use the
+prefix `/api/synth/studio/` and the usual `{"now_ms", "result"}` envelope.
+They cover all sessions together. `GET previews` returns the following
+fields in `result`.
+
+```json
+{"limit_bytes":262144000,"bytes":3074696,"previews":1,"files":7,
+ "busy":0,"busy_bytes":0,"legacy_previews":0,"legacy_bytes":0}
+```
+
+The studio counts each marked `synth_render` output once, even when sessions
+share it. The totals include its WAV, listening WAV, score copy, sidecar,
+muted mixes and section cuts. `busy` and `busy_bytes` describe the subset
+the server skips because a stream, export, job or variation batch uses it,
+or because it has an unfinished, unexpected or unsafe file. The server
+reports older unmarked renders separately in `legacy_previews` and
+`legacy_bytes`. These routes leave them alone. They never remove session
+scores, history, saved exports or outputs of other kinds.
+
+The default limit is 250 MiB (262144000 bytes). `POST previews/limit`
+accepts `limit_bytes` as a positive integer through 9007199254740991.
+The server stores it in `<data>/synth-sessions/preview-limit-bytes` across
+restarts. An invalid limit returns 400 `limit_bytes_invalid`. A write failure
+returns 500 `preview_limit_not_saved` and keeps the previous limit.
+
+The studio trims at startup, when the limit changes and after creating a
+render, mix or section cut. It removes the least recently used idle previews
+first. After a restart it uses creation times until a client requests a
+preview again. The studio keeps the preview it just wrote and can remove
+its older mixes first if that preview alone exceeds the limit. A new
+preview or busy files can temporarily put the total above the limit.
+
+`POST previews/clear` with `{"dry_run": true}` returns
+`{"dry_run", "plan", "bytes", "files", "previews", "busy", "disk"}`.
+The counts describe the idle previews the server would remove. Send the
+returned `plan` as `{"plan":"..."}` to confirm. The counts then describe
+what the server removed. In both replies `disk` has the same fields as
+`GET previews` and reflects the files that remain. The server rejects a
+missing plan with 400 `plan_missing` and a changed file list or selection
+with 409 `previews_changed`. Request a fresh preview before confirming again.
 
 ## Debug
 

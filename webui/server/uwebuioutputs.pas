@@ -53,10 +53,11 @@ uses
   uwebuisettings;
 
 const
+  csWebUISynthRenderKind = 'synth_render';
   csWebUIOutputKinds: array[0..11] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'classify', 'video_upscale',
-    'video_cutout', 'synth', 'synth_sound', 'synth_render');
-  // Publish keeps the newest this many outputs of a kind; older ones are deleted.
+    'video_cutout', 'synth', 'synth_sound', csWebUISynthRenderKind);
+  // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
   csWebUIOutputListDefault = 50;
@@ -97,7 +98,7 @@ type
     function ReadSidecar(const Kind, Id: string): TJSONObject;
     // Adds "<name>_url" for each present file of the sidecar's "companions".
     procedure AddCompanionURLs(Sidecar: TJSONObject; const Kind, Id: string);
-    function DeleteItemFiles(const Kind, Id: string): boolean;
+    function DeleteItemFiles(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean;
     // The readable sidecars of Kind, newest first; the caller frees the list
     // and its objects. Caller holds FLock.
     function ReadAllSidecars(const Kind: string): TFPList;
@@ -133,7 +134,8 @@ type
     // One published item (its "file" a plain name "<id>.*"), or nil.
     function ItemJSON(const Kind, Id: string): TJSONObject;
     // Deletes the file and the sidecar; false when no such published item.
-    function Delete(const Kind, Id: string): boolean;
+    // With ExpectedFiles, skip the output if it has gained or lost files.
+    function Delete(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean;
     // Deletes <id>.<Extension> of a published item (not its main file nor its sidecar); false when not deleted.
     function DeleteItemFile(const Kind, Id, Extension: string): boolean;
     // Deletes every *.tmp file of every kind (left by a stopped program);
@@ -443,10 +445,26 @@ function NewWebUITimeId(IsTaken: TWebUIIsIdTaken): string;
 // True for an id NewWebUITimeId can return: yyyymmdd-hhnnss-zzz[-n].
 function IsWebUITimeId(const Id: string): boolean;
 
+function IsRegularFile(const FileName: string): boolean;
+
 implementation
 
 uses
-  neuralhftokenizer;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralhftokenizer;
+
+// Whether FileName is a regular file itself (a link, a FIFO or a device is not).
+function IsRegularFile(const FileName: string): boolean;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  Result := (FpLStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := FileExists(FileName) and ((FileGetAttr(FileName) and faSymLink) = 0);
+end;
+{$ENDIF}
 
 { TWebUIOpenCLSession }
 
@@ -942,7 +960,7 @@ var
 begin
   Result := nil;
   FileName := KindDir(Kind) + Id + csSidecarExtension;
-  if not FileExists(FileName) then exit;
+  if not FileExists(FileName) or ((Kind = csWebUISynthRenderKind) and not IsRegularFile(FileName)) then exit;
   Parsed := nil;
   Lines := TStringList.Create;
   try
@@ -989,7 +1007,7 @@ begin
   Result.Sort(@CompareSidecarsNewestFirst);
 end;
 
-function TWebUIOutputStore.DeleteItemFiles(const Kind, Id: string): boolean;
+function TWebUIOutputStore.DeleteItemFiles(const Kind, Id: string; const ExpectedFiles: TStringArray): boolean;
 var
   Info: TSearchRec;
   Names: TStringList;
@@ -1001,13 +1019,22 @@ begin
     if FindFirst(KindDir(Kind) + Id + '.*', faAnyFile, Info) = 0 then
     try
       repeat
+        if (ExpectedFiles <> nil) and (not IsStringInList(Info.Name, ExpectedFiles) or
+          not IsRegularFile(KindDir(Kind) + Info.Name)) then exit;
         if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name);
       until FindNext(Info) <> 0;
     finally
       FindClose(Info);
     end;
+    if ExpectedFiles <> nil then
+    begin
+      if (Names.Count <> Length(ExpectedFiles)) or (Names.IndexOf(Id + csSidecarExtension) < 0) then exit;
+      // Remove the sidecar last. A failed deletion leaves the other files with their owner.
+      Names.Exchange(Names.IndexOf(Id + csSidecarExtension), Names.Count - 1);
+    end;
     for NamePos := 0 to Names.Count - 1 do
-      if DeleteFile(KindDir(Kind) + Names[NamePos]) then Result := true;
+      if DeleteFile(KindDir(Kind) + Names[NamePos]) then Result := true
+      else if ExpectedFiles <> nil then Exit(false);
   finally
     Names.Free;
   end;
@@ -1095,7 +1122,7 @@ begin
       raise;
     end;
     FPendingIds.Delete(FPendingIds.IndexOf(Kind + '/' + Id));
-    DeleteBeyondCap(Kind, Id);
+    if Kind <> csWebUISynthRenderKind then DeleteBeyondCap(Kind, Id);
     Result := Sidecar;
   finally
     FLock.Leave;
@@ -1167,7 +1194,7 @@ begin
   end;
 end;
 
-function TWebUIOutputStore.Delete(const Kind, Id: string): boolean;
+function TWebUIOutputStore.Delete(const Kind, Id: string; const ExpectedFiles: TStringArray): boolean;
 begin
   Result := false;
   if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then exit;
@@ -1176,7 +1203,7 @@ begin
     // A job still writes a pending id: only its .tmp files exist.
     if FPendingIds.IndexOf(Kind + '/' + Id) >= 0 then exit;
     Result := FileExists(KindDir(Kind) + Id + csSidecarExtension) and
-      DeleteItemFiles(Kind, Id);
+      DeleteItemFiles(Kind, Id, ExpectedFiles);
   finally
     FLock.Leave;
   end;
@@ -1356,6 +1383,11 @@ begin
   Outputs := FStore.ListJSON(Kind, Offset, MaxCount, Total);
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'kind', Kind,
     'max_kept', FStore.MaxItemsPerKind, 'total', Total, 'offset', Offset]);
+  if Kind = csWebUISynthRenderKind then
+  begin
+    Reply.Delete('max_kept');
+    Reply.Add('max_kept', TJSONNull.Create());
+  end;
   Reply.Add('outputs', Outputs);
   SendJSON(AResponse, 200, Reply);
 end;

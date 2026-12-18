@@ -25,7 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/classifiers.js`, `client/js/classifiers-hub.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset; or a dataset from Hugging Face, looked up and downloaded by the server); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
-| `client/studio/` | The studio, the Synth Music screen: schu-video-generator's studio page (`studio_app/static/`) copied and adapted. Its scripts are ES modules (`<script type="module" src="studio/app.js">`), the one place in the client that uses modules: they load under the same CSP (`script-src 'self'`, no inline script, no `blob:`) from the server's static file handler; see `docs/CLIENT.md` "Synth studio" |
+| `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -550,16 +550,42 @@ Same structure as Speak with the prefix `music-`. Differences:
 
 ## Synth Music (`#screen-synth-music`)
 
-Music from a written score, with no model: the studio (below) in a screen
-wider than the others (`#screen-synth-music .screen-wide` has no width
-limit). Nothing to download, so the screen has no checkpoint panel, no model
-choice and no "Speed and memory" link, and its `data-screen-state` is
-`ready`. Navigation link "Synth" (an icon of keys) after Music; Home tile
-`#home-tile-synth-music`.
+The **Synth** link and Home tile `#home-tile-synth-music` open the Library.
+The Library spans up to 72 rem. Studio uses the full available width.
+Both views stay `ready` without a model.
+See the [workflow and shortcuts](README.md#synth-music) and
+[client modules](docs/CLIENT.md#synth-music).
 
-| Element | Shows / sends |
+| Element | Behaviour |
 | --- | --- |
-| `#synth-music-studio` | The studio (below): preset picker, versions with undo / redo, A/B, the song strip, transport, timeline, tracks, inspector, score file, check, Save |
+| `#synth-music-library` | `#synth-music` focuses `#library-title`. Create music offers presets. Open score accepts a JSON file. Both start new projects. Continue opens the project's current score. |
+| `#library-views`, `#library-list`, `#library-pages` | All projects, Saved, Drafts, Favorites and Trash. Search the whole Library view by project, preset, collection or take. Filter by collection and sort by recent update or title. Show 12 projects per page with takes newest first. |
+| `#library-player` | Play a draft or a take, pause, seek or stop. Keep the player visible while browsing. Show “Audio unavailable” in place of Play for a missing take WAV. |
+| `#library-trash` | Show total Trash size across pages. Offer Restore and Delete permanently per item. Empty Trash covers all pages and filters. |
+| `#library-dialog` | Shared modal for create, details, switching from a draft to a take, Save to Library, Download, Storage and permanent deletion. Show errors in `#library-message`. Preview the affected items before confirming deletion. |
+| `#synth-music-studio` | `#synth-music/studio/<id>` focuses Back to Library. Show the project name, draft state, Storage, Save to Library and Download. |
+
+### The studio (`#synth-music-studio`)
+
+| Element | Behaviour |
+| --- | --- |
+| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
+| `.transport`, `#render-badge`, `#retry-render` | Keep playback controls visible when scrolling. Show when previous audio still plays during an update. Offer Retry on failure. A/B names the comparison score (A) or draft (B). A variation has its own indicator. |
+| `#arrangement`, `#section-nav` | Scroll the timeline, note lane and track cells together. Keep track controls on the left and the timeline at the top. Size columns by bar count. Show section buttons when columns overflow. These buttons only scroll. |
+| `#timeline`, `#section-bar` | A click seeks, a name toggles the editing selection and a right edge resizes a section (1–64 bars). Distinguish the selected, playing and looped sections. Show name, bars, chord options, loop, add and remove controls for the selection. |
+| `#tracks`, `#inspector-panel` | Show track meters, mute, solo, volume, pan and pattern. Arrow keys move focus between section cells. Activating a name or cell opens the whole track or that section in the Inspector. Show Steps, Sound, Effects and Sections for a playing part, or the option to enable a resting part. |
+| `#pane-tabs`, `#yaml-panel` | Inspector, Score file and Notes. Arrow keys, Home and End switch tabs. Link each score problem to its line when known. Show Revert to draft for invalid edits. |
+| `#note-lane`, `#notes-panel`, `#proposal-bar` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. Notes offers Ask an agent. Compare a proposal with A/B, Keep or Discard it, or Dismiss a proposal with problems. |
+| `#variations-panel` | Four cards show changes, render and check progress, Play or Back, Keep or Open, and More like this. Batches lists earlier groups. Shuffle requests four more. |
+| `#check-panel` | Check works before playback. Details shows measurements, a spectrogram with click-to-seek, advice and the full report. Apply updates the checked draft. |
+
+The **?** button opens `#shortcuts`. Studio shortcuts apply only in the
+visible editor outside fields and the Library dialog. The first-use hint
+stays dismissed once the user closes it. At 1320 px of screen container
+width or more, **Split view** shows Score file or Notes beside the Inspector.
+At 980 px or less the editor sits below the tracks. **Back to tracks**
+returns focus to the selected cell or track. At 560 px or less, **Song
+settings** expands to show the key, tempo, seed and chords.
 
 ## Synth Sound (`#screen-synth-sound`)
 
@@ -581,36 +607,6 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#synth-sound-result-text` | "chime · +2 semitones · 1.2 s · seed 4" |
 | `#synth-sound-download`, `#synth-sound-save-mp3`, `#synth-sound-reuse`, `#synth-sound-delete` | Save, Save as MP3, "Use these settings" (the focus goes to `#synth-sound-select`), Delete |
 | `#synth-sound-recent` | "Recent sounds"; a row: sound name, pitch ("+2 semitones"), length; "The server keeps your newest 200 sounds; older ones are deleted automatically." |
-
-### The studio (`#synth-music-studio`)
-
-The original's page (a "mini DAW": strip, timeline, tracks, inspector, score
-file, check) inside the web UI's frame (navigation, status bar, Activity,
-theme switch, connection-lost banner), with the web UI's colours: every
-studio colour is a Bootstrap variable, so the theme switch changes them and
-nothing is true black. It opens the session it had (the id in
-`localStorage`, `webui.synth.studio.session`), else the newest, else the
-default preset. Rules as on every screen: no "job" in visible text; "Save",
-"Save as MP3" and "Save score" (the current version's whole render as WAV at
-the score's level, its MP3, its JSON text; disabled with the reason while it
-renders, while a section is looped, while A/B plays A, or without ffmpeg's MP3 encoder); every
-disabled control has its reason in its title; no memory estimates; the
-keyboard shortcuts of the original (Space, L, M / S, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y,
-the arrows in the step grid and on edges, Enter / Esc, `?` for the list) act
-only while the studio is on screen and not while typing in a field; the
-first-run hint shows once (`webui.synth.studio.hint-seen`). From 980 px of
-studio width down the panels stack in one column and the page scrolls; the
-timeline and the step grid are the only parts that scroll sideways. Each
-track row has a level meter and the M / S buttons (mute / solo: what plays,
-never the score; the line after "Tracks" names the tracks left out). The
-check panel (`#check-panel`) follows each render: "checking vN…" while the
-check is made, the last one dimmed meanwhile; the verdict, the headline
-numbers, and under "details" the spectrogram (`#check-canvas`, drawn in the
-theme's colours, the playhead `#check-playhead`, a click plays from there),
-the advice with "Apply: …" buttons (a new version labelled `check: …`;
-disabled with the reason on a version other than the one checked or with a
-draft) and the full report. The controls of later tasks (variations, listening notes, Ask an agent,
-narration, the export choices, disk use) are not on the page.
 
 ## Image (`#screen-image`)
 

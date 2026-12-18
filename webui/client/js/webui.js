@@ -214,6 +214,26 @@
     }
   }
 
+  function isTextField(element) {
+    var tag = element && element.tagName;
+    return tag === 'TEXTAREA' || tag === 'SELECT' || (element && element.isContentEditable) ||
+      (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].indexOf(element.type) < 0);
+  }
+
+  function bindSearchShortcut(screen, search) {
+    // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
+          screen.hidden || search.offsetParent === null || isTextField(event.target) ||
+          (event.target.closest && event.target.closest('.modal, .offcanvas'))) {
+        return;
+      }
+      event.preventDefault();
+      search.focus();
+      search.select();
+    });
+  }
+
   // Sets the text of every [data-field] named by a key of values; undefined keys are skipped.
   function fillFields(root, values) {
     Object.keys(values).forEach(function (name) {
@@ -504,6 +524,7 @@
   webui.cloneTemplate = cloneTemplate;
   webui.cloneTemplateElements = cloneTemplateElements;
   webui.field = field;
+  webui.bindSearchShortcut = bindSearchShortcut;
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
@@ -704,6 +725,59 @@
     INTERNAL_ERROR_TEXT: INTERNAL_ERROR_TEXT
   };
 
+  webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent) {
+    body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
+    var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
+    var target = imports + '/' + encodeURIComponent(upload.id);
+    operation.controller = new AbortController();
+    // A stale upload blocks every other folder upload until the server expires it.
+    function cancelOnLeave() {
+      operation.cancelled = true;
+      operation.controller.abort();
+      operation.cleanup = window.fetch(target, {
+        method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
+      }).catch(function () {});
+    }
+    window.addEventListener('pagehide', cancelOnLeave);
+    var complete = false;
+    var failed = false;
+    try {
+      for (var index = 0; index < folder.length; index += 1) {
+        var file = folder[index];
+        for (var offset = 0; offset < file.size; offset += upload.chunk_bytes) {
+          if (!isCurrent() || operation.cancelled) {
+            return;
+          }
+          status.textContent = 'Uploading file ' + (index + 1) + ' of ' + folder.length + ' · ' +
+            webui.formatBytes(offset) + ' of ' + webui.formatBytes(file.size);
+          var chunk = file.slice(offset, offset + upload.chunk_bytes);
+          var reply = await webui.api.postFile(target + '?index=' + index + '&offset=' + offset, chunk,
+            { signal: operation.controller.signal, timeoutMs: 0 });
+          complete = Boolean(reply.dataset || reply.checkpoint);
+        }
+      }
+    } catch (problem) {
+      if (!problem.isAborted) {
+        failed = true;
+        throw problem;
+      }
+      return;
+    } finally {
+      window.removeEventListener('pagehide', cancelOnLeave);
+      if (!complete) {
+        // The server may already have cleared a failed upload. Preserve its validation error.
+        try {
+          await (operation.cleanup || webui.api.del(target));
+        } catch (cleanupError) {
+          if (!failed) {
+            throw cleanupError;
+          }
+        }
+      }
+    }
+    return reply;
+  };
+
   // ---------------------------------------------------------------- jobs store
 
   var FINISHED_STATES = { done: true, failed: true, cancelled: true };
@@ -714,6 +788,9 @@
 
   // The design's three row kinds: download, load (freeing memory too), generation.
   function jobDisplayKind(job) {
+    if (job.kind === 'dataset_download') {
+      return 'download';
+    }
     if (job.kind === 'download' || job.kind === 'load') {
       return job.kind;
     }
@@ -730,7 +807,7 @@
   };
 
   // A download goes to its model's pane once the store knows the entry, a training to its step 3
-  // view, a classification to the Classify view of its model, a dataset's download to step 1
+  // view, a classification to the Classify view of its model, an image dataset's download to step 1
   // (docs/CLIENT.md "Classifiers").
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
@@ -741,14 +818,14 @@
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     if (job.kind === 'dataset_download') {
-      return '#classifiers/new/download/' + job.id;
+      return '#datasets';
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
 
   // "Stop" for generation and load, "Cancel download" for downloads.
   function jobStopLabel(job) {
-    return job.kind === 'download' ? 'Cancel download' : 'Stop';
+    return jobDisplayKind(job) === 'download' ? 'Cancel download' : 'Stop';
   }
 
   var jobsStore = {
@@ -1208,7 +1285,7 @@
     if (job.result && job.result.superseded === true) {
       return 'Replaced by a newer request';
     }
-    return job.kind === 'download' ? 'Cancelled' : 'Stopped';
+    return jobDisplayKind(job) === 'download' ? 'Cancelled' : 'Stopped';
   }
 
   // Kinds whose tasks keep their Activity row but are never announced: the
@@ -1230,7 +1307,7 @@
       } else if (job.state === 'failed') {
         sentences.push(job.title + ' failed. ' + job.error);
       } else if (job.state === 'cancelled') {
-        sentences.push(job.title + (job.kind === 'download' ? ' was cancelled.' : ' was stopped.'));
+        sentences.push(job.title + (jobDisplayKind(job) === 'download' ? ' was cancelled.' : ' was stopped.'));
       }
     });
     if (sentences.length > 0) {

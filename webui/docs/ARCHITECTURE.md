@@ -385,23 +385,66 @@ the tests read.
 
 **Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
 of the studio screen, ported from `session.py` and the session part of
-`app.py` of schu-video-generator. `TWebUISynthSessionStore` keeps
-`<data>/synth-sessions/<id>/session.json` (format, id, created, preset,
-title, current, versions [{number, parent, origin, label, created,
-starred}], redo, revision) and `versions/v0001.json`, ... (the score's text
-as given, line ends made `\n`; written as `.tmp` and renamed, never
-replaced) and `checks/<render key>.json` with `checks/<render key>.spectrogram`
-(the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`), `notes.json` (the listening notes, `notes.py`'s `NoteBook`: written as `notes.json.part` and renamed under the store's lock; where a note sits in a version is `neural/neuralsynthnotes.pas`), `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`) and `variations/bNNNN/` (a batch of four variations, `POST variations`: `batch.json`, its state, written as `batch.json.part` and renamed under the store's lock, and `a.json` to `d.json`, the candidates' texts; the kinds are `neural/neuralsynthvariations.pas`; the batch's renders and checks are tasks of the compute lane queued one after another by `TWebUISynthVariationRun` through the job's `OnEnded`, never under the store's lock). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
-the compute lane owns `RandSeed`) and checks an id's shape before it builds a
+`app.py` of schu-video-generator. `TWebUISynthSessionStore` saves one working
+draft and up to 50 undo or redo steps in
+`<data>/synth-sessions/<id>/session.json`. Every edit gets a version number.
+The store records `last_version` so history removal cannot reuse a number.
+Draft entries carry `draft: true` and `text`. `SessionJSON` omits their texts.
+`KeepVersion` saves the score to `versions/v0001.json`, ... before a note,
+proposal, hand-off or variation batch refers to it. `VersionText` reads either
+representation, including scores from older sessions.
+
+The Library treats each session as a project. `SaveSession` records the
+update time. A project can also carry `favorite`, `collections`, `last_take`
+and `takes` in the same file. Each take stores a version number, a render
+key, a title and the listening WAV's sample and channel counts.
+`TWebUISynthStudioFeature.SaveTake` takes the render lock followed by the
+session lock, copies the full listening WAV to `masters/<render key>.wav`
+through a temporary file if needed, calls `KeepVersion`, and commits the
+take and the version's `kept` flag together. The Library uses this master
+even after the preview cache evicts the render or a new build changes the
+render key. Listing existing projects requires no migration.
+
+The project and each take can carry a `trashed` boolean in `session.json`.
+The store treats a missing flag as false. Restoring a project preserves
+individual take flags. `TSynthStudioStorage.AddProject` groups masters by
+render key within a project and counts each file once for both `GET storage`
+and `POST library/purge`. `ChangeTrash` takes the export, render and session
+locks in that order. The server checks the removal plan again under those
+locks. A take purge writes all new session records to temporary files
+before removing any masters. It replaces a project's session record only
+after removing its selected masters. A project purge keeps the record
+until the other files have gone. Both operations keep a failed removal
+visible in Trash for retry.
+
+The store also keeps these project files.
+
+- `TWebUISynthStudioCheckJob` writes `checks/<render key>.json` and
+  `checks/<render key>.spectrogram`.
+- The store writes listening notes to `notes.json.part` and renames it to
+  `notes.json` under the store's lock. `neural/neuralsynthnotes.pas` places
+  each note in the current version.
+- **Ask an agent** writes the latest hand-off to `request.json`. The store
+  records proposals from pasted replies and `inbox/` in `proposals.json`.
+- `POST export` writes new downloads to `exports/<name>` using
+  `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
+- `POST variations` creates a batch in `variations/bNNNN/` with candidate
+  scores `a.json` through `d.json` from `neural/neuralsynthvariations.pas`.
+  The store writes `batch.json.part` and renames it to `batch.json` under
+  its lock. `TWebUISynthVariationRun` queues each render or check in the
+  compute lane through the previous job's `OnEnded`, outside the store's lock.
+
+The server generates session ids (`YYYYMMDD-HHMMSS-xxxx`) without using the
+compute lane's `RandSeed` and checks each id's shape before it builds a
 path; version files are named from the number only. One lock serialises
 every read-modify-write of `session.json` (the original's `RLock`);
 `session.json` is replaced with `ReplaceFileWith`. A refusal is
-`ESynthStudioRefused` (status, code, sentence, problems). The renders are
-not in the session folder (the original's `renders/`) but outputs of kind
+`ESynthStudioRefused` (status, code, sentence, problems). The studio stores
+temporary renders as outputs of kind
 `synth_render` in the output store: `TWebUISynthStudioRenderJob` is a
 `TWebUISynthJob` of that kind (its `ScoreWritten` hook adds the listening
-WAV companion and the render's numbers), so Stop, progress, the check and
-the cap of 200 are those of every output. `TWebUISynthStudioFeature` keeps,
+WAV companion and the render's numbers). The studio limits temporary
+previews by bytes. `TWebUISynthStudioFeature` keeps,
 under its own lock, the map render key -> output id (read once from the
 outputs at the first render, then taken from each finished task), the
 active task per key and the newest task per session (`TWebUIHeldJobs`); a
@@ -429,7 +472,7 @@ removal. `CleanUp` reads the render key of every version, ports
 8 versions; the keys of the batch under way as `extra`) and the 1 GB cap,
 groups the session's `synth_render` outputs by `settings.render_key`, and
 lists the kinds this port adds (mixes and section cuts beside a kept render
-but the current version's, checks no version or batch names, saved files
+but the current version's, checks no version or batch names, server exports
 older than an hour, `inbox/*.read`). The list's fingerprint (`plan`, SHA-1 of
 its sorted lines) must come back for the removal, which is computed again
 under the same locks and refused (409) when it differs. A render output with

@@ -1,11 +1,12 @@
 // The timeline: the sections coloured and sized by their bars, the playhead,
 // the energy curve (the render's loudness bar by bar), a section's right edge dragged to change
-// its bars, a section's name clicked to loop it, and the section bar below it (rename, bars,
+// its bars, a section's name clicked to select it, and the section bar below it (rename, bars,
 // its own chords, add, remove).
 
 import { html } from "./dom.js";
 
 const MAX_BARS = 64; // the most bars a drag or the bars field gives one section
+const barLabel = (bars) => `${bars} bar${bars > 1 ? "s" : ""}`;
 
 let ctx = null;
 let drag = null; // {section, index, startX, startBars, pxPerBar, bars}
@@ -13,14 +14,25 @@ let drag = null; // {section, index, startX, startBars, pxPerBar, bars}
 export function initTimeline(context) {
   ctx = context;
   const timeline = document.getElementById("timeline");
+  const arrangement = document.getElementById("arrangement");
+  const grid = document.getElementById("arrangement-grid");
+  const nav = document.getElementById("section-nav");
+  const resize = new ResizeObserver(() => {
+    // Showing the buttons changes the arrangement's height. Wait for the next frame.
+    requestAnimationFrame(() => { nav.hidden = grid.offsetWidth <= arrangement.clientWidth; });
+  });
+  resize.observe(arrangement);
+  resize.observe(grid);
+  nav.addEventListener("click", (e) => {
+    const button = e.target.closest("button");
+    if (button) revealSection(button.value);
+  });
   timeline.addEventListener("click", (e) => {
     if (drag || e.target.closest(".edge")) return;
     const name = e.target.closest(".sec-name");
     if (name) {
       const section = name.closest(".section").dataset.name;
-      ctx.state.selectedSection = section;
-      ctx.setLoop(ctx.state.loop === section ? null : section);
-      showSectionBar();
+      ctx.selectSection(ctx.state.selectedSection === section ? null : section);
       return;
     }
     const box = timeline.getBoundingClientRect();
@@ -36,6 +48,18 @@ export function initTimeline(context) {
   });
   document.getElementById("section-bar").addEventListener("change", onSectionBarChange);
   document.getElementById("section-bar").addEventListener("click", onSectionBarClick);
+}
+
+// Pan only the arrangement, leaving the page, the selected track and playback in place.
+export function revealSection(name) {
+  const section = [...document.querySelectorAll("#timeline .section")].find((el) => el.dataset.name === name);
+  if (!section) return;
+  const arrangement = document.getElementById("arrangement");
+  const width = arrangement.clientWidth - arrangement.querySelector(".track-heading").offsetWidth;
+  const left = section.offsetLeft;
+  const right = left + Math.min(width, section.offsetWidth);
+  if (left < arrangement.scrollLeft) arrangement.scrollLeft = left;
+  else if (right > arrangement.scrollLeft + width) arrangement.scrollLeft = right - width;
 }
 
 function sectionOf(el) {
@@ -79,9 +103,9 @@ function moveDrag(e) {
   const bars = Math.max(1, Math.min(MAX_BARS, Math.round(drag.startBars + (e.clientX - drag.startX) / drag.pxPerBar)));
   if (bars === drag.bars) return;
   drag.bars = bars;
-  drag.el.style.flexGrow = String(bars);
-  drag.el.querySelector(".bars").textContent = `${bars} bars`;
-  drag.el.dataset.drag = `${bars} bars`;
+  sizeSections(ctx.outline().sections, drag);
+  drag.el.querySelector(".bars").textContent = barLabel(bars);
+  drag.el.dataset.drag = barLabel(bars);
 }
 
 function endDrag(e) {
@@ -92,68 +116,89 @@ function endDrag(e) {
   setTimeout(() => { drag = null; }, 0); // the click that ends a drag is not a seek
   if (!done) return;
   delete done.el.dataset.drag;
-  if (done.bars !== done.startBars) setBars(done.index, done.bars);
+  if (done.bars !== done.startBars) {
+    sizeSections(ctx.outline().sections);
+    setBars(done.index, done.bars);
+  }
 }
 
 // ----- drawing -------------------------------------------------------------------------------
 
+// The timeline, listening notes and track cells share one scale even while dragging an edge.
+function sizeSections(sections, preview = null) {
+  const grid = document.getElementById("arrangement-grid");
+  const bars = sections.map((section, index) => index === preview?.index ? preview.bars : section.bars);
+  grid.style.setProperty("--section-columns", bars.map((count) => `minmax(0, ${count}fr)`).join(" "));
+  if (preview) return;
+  const total = bars.reduce((sum, count) => sum + count, 0);
+  grid.style.setProperty("--song-width", `calc(var(--min-section-width) * ${total / Math.min(...bars)})`);
+}
+
 export function showTimeline() {
   const outline = ctx.outline();
   const timeline = document.getElementById("timeline");
+  const edge = document.activeElement?.closest("#timeline .edge")?.closest(".section").dataset.name;
   for (const el of timeline.querySelectorAll(".section, .empty")) el.remove();
   const loop = document.getElementById("loop");
   loop.replaceChildren(new Option("whole", ""));
+  const nav = document.getElementById("section-nav");
+  nav.replaceChildren();
   if (!outline) {
+    document.getElementById("arrangement-grid").style.removeProperty("--song-width");
     timeline.prepend(html`<span class="empty">pick a preset</span>`);
     showSectionBar();
     return;
   }
   const names = outline.sections.map((s) => s.name);
+  sizeSections(outline.sections);
+  nav.append(html`<span class="dim">Show section</span>`);
   if (ctx.state.loop && !names.includes(ctx.state.loop)) ctx.state.loop = null;
   if (ctx.state.selectedSection && !names.includes(ctx.state.selectedSection)) ctx.state.selectedSection = null;
   outline.sections.forEach((s, i) => {
     const el = document.createElement("div");
     el.className = i === outline.sections.length - 1 ? "section last" : "section";
     el.dataset.name = s.name;
-    el.style.flexGrow = String(s.bars);
     el.style.setProperty("--sec", ctx.colour(i));
     const own = s.own_progression && s.progression ? html`<span class="own" title="This section's own chords">${s.progression.chords.map((c) => c.numeral).join(" ")}</span>` : "";
     el.replaceChildren(html`
-      <div class="sec-head"><button class="sec-name" aria-pressed="false" title="Loop ${s.name} (bars ${s.first_bar}–${s.first_bar + s.bars - 1}); click again for the whole piece">${s.name}</button>
-      <span class="bars">${s.bars} bars${s.key !== outline.key ? ` · ${s.key}` : ""}</span></div>${own}
+      <div class="sec-head"><button class="sec-name" aria-controls="section-bar" title="Edit ${s.name} (bars ${s.first_bar}–${s.first_bar + s.bars - 1}). Click again to follow playback.">${s.name}</button>
+      <span class="bars">${barLabel(s.bars)}${s.key !== outline.key ? ` · ${s.key}` : ""}</span></div>${own}
       <span class="edge" tabindex="0" role="slider" aria-label="Length of ${s.name} in bars: drag, or arrow keys"
         aria-valuemin="1" aria-valuemax="${MAX_BARS}" aria-valuenow="${s.bars}" title="Drag to change the length of ${s.name} (bars)"></span>`);
     timeline.insertBefore(el, document.getElementById("energy"));
+    if (edge === s.name) el.querySelector(".edge").focus({ preventScroll: true });
     loop.append(new Option(s.name, s.name));
+    nav.append(html`<button type="button" class="btn" value="${s.name}" aria-controls="arrangement">${s.name}</button>`);
   });
-  loop.value = ctx.state.loop || "";
-  showLoop();
   showEnergy();
   showSectionBar();
+  showLoop();
 }
 
 export function showLoop() {
   const timeline = document.getElementById("timeline");
   timeline.classList.toggle("looping", Boolean(ctx.state.loop));
   for (const el of timeline.querySelectorAll(".section")) {
-    const looped = el.dataset.name === ctx.state.loop;
-    el.classList.toggle("looped", looped);
-    el.querySelector(".sec-name").setAttribute("aria-pressed", String(looped));
-    el.classList.toggle("selected", el.dataset.name === ctx.state.selectedSection);
+    el.classList.toggle("looped", el.dataset.name === ctx.state.loop);
   }
   document.getElementById("loop").value = ctx.state.loop || "";
+  document.querySelector('#section-bar [data-act="loop"]')?.setAttribute("aria-pressed", String(ctx.state.loop === ctx.state.selectedSection));
 }
 
 // The energy curve: the render's loudness bar by bar (LUFS), the loudest bar at the top and
 // 30 LU below it at the bottom of the curve's band.
 export function showEnergy() {
   const svg = document.getElementById("energy");
-  const energy = ctx.state.render?.energy;
+  const energy = ctx.state.render ? ctx.state.render.energy : ctx.state.score?.energy;
   const outline = ctx.outline();
   const pending = Boolean(ctx.state.render?.facts_pending);
   svg.classList.toggle("stale", pending && !energy?.length);
   if (!energy?.length || !outline) {
-    if (!pending) svg.replaceChildren(); // a new render's curve comes a moment later: the last one stays, dimmed
+    if (!pending) {
+      svg.replaceChildren();
+      delete svg.dataset.bars;
+      document.getElementById("timeline").removeAttribute("title");
+    }
     return;
   }
   const bars = Math.min(energy.length, outline.bars);
@@ -187,7 +232,11 @@ export function setRendering(on) {
 export function showSectionBar() {
   const bar = document.getElementById("section-bar");
   const outline = ctx.outline();
-  if (bar.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  for (const el of document.querySelectorAll("#timeline .section")) {
+    const selected = el.dataset.name === ctx.state.selectedSection;
+    el.classList.toggle("selected", selected);
+    el.querySelector(".sec-name").setAttribute("aria-pressed", String(selected));
+  }
   const index = outline ? outline.sections.findIndex((s) => s.name === ctx.state.selectedSection) : -1;
   if (!outline) {
     bar.replaceChildren();
@@ -196,7 +245,7 @@ export function showSectionBar() {
   const written = outline.sections_written;
   const noList = written ? null : "This score gives its length as bars, not a list of sections";
   if (index < 0) {
-    bar.replaceChildren(html`<span class="hint">Click a section's name to loop it and edit it here · drag a section's right edge to change its length</span>
+    bar.replaceChildren(html`<span class="hint">Choose a cell to edit. Click the timeline to seek or drag a section edge to resize.</span>
       <span class="spacer"></span><button class="btn small" data-act="add" disabled="${!written}" title="${noList}">+ section</button>`);
     return;
   }
@@ -212,10 +261,22 @@ export function showSectionBar() {
       <button class="btn small" data-act="own" disabled="${!(written && s.progression)}" title="${ownReason}">own chords</button>`;
   }
   const removable = written && outline.sections.length > 1;
-  bar.replaceChildren(html`
-    <span class="sec-dot" aria-hidden="true"></span>
-    <label class="sec-field">name <input class="field" id="sec-name" value="${s.name}" spellcheck="false" autocomplete="off" disabled="${!written}" title="${written ? null : noList}"></label>
-    <label class="sec-field">bars <input class="field num" id="sec-bars" type="number" min="1" max="${MAX_BARS}" step="1" value="${s.bars}"></label>
+  const name = bar.querySelector("#sec-name");
+  const bars = bar.querySelector("#sec-bars");
+  const focused = document.activeElement;
+  // A commit can return after Tab has moved to the next field. Keep that input and its pending change.
+  if (name && (focused === name || focused === bars) && name.disabled === !written &&
+      (name.defaultValue === s.name || name.value.trim() === s.name)) {
+    if (focused !== name) name.value = name.defaultValue = s.name;
+    if (focused !== bars) bars.value = String(s.bars);
+  } else {
+    bar.replaceChildren(html`
+      <span class="sec-dot" aria-hidden="true"></span>
+      <label class="sec-field">name <input class="field" id="sec-name" value="${s.name}" spellcheck="false" autocomplete="off" disabled="${!written}" title="${written ? null : noList}"></label>
+      <label class="sec-field">bars <input class="field num" id="sec-bars" type="number" min="1" max="${MAX_BARS}" step="1" value="${s.bars}"></label>
+      <span class="sec-details"></span>`);
+  }
+  bar.querySelector(".sec-details").replaceChildren(html`
     <span class="sec-facts dim">bars ${s.first_bar}–${s.first_bar + s.bars - 1} · ${ctx.clock(s.start)}–${ctx.clock(s.start + s.bars * outline.bar_seconds)}</span>
     <span class="sec-chords">${chords}</span>
     <span class="spacer"></span>
@@ -241,15 +302,11 @@ function onSectionBarChange(e) {
   } else if (e.target.id === "sec-name") {
     const to = e.target.value.trim();
     if (to === s.name) return;
-    const looped = ctx.state.loop === s.name;
-    ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`).then((r) => {
-      if (r.ok) {
-        ctx.state.selectedSection = to;
-        if (looped) ctx.setLoop(to);
-        showTimeline();
-      } else {
-        e.target.value = s.name;
-      }
+    ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`, () => {
+      if (ctx.state.selectedSection === s.name) ctx.state.selectedSection = to;
+      if (ctx.state.loop === s.name) ctx.state.loop = to;
+    }).then((r) => {
+      if (!r.ok) e.target.value = s.name;
     });
   }
 }
@@ -263,22 +320,13 @@ function onSectionBarClick(e) {
   const act = button.dataset.act;
   if (act === "loop" && s) {
     ctx.setLoop(ctx.state.loop === s.name ? null : s.name);
-    showSectionBar();
   } else if (act === "add") {
     const after = index < 0 ? outline.sections.length - 1 : index;
-    ctx.commit([{ op: "add_section", after, bars: 4 }]).then((r) => {
-      if (r.ok) {
-        ctx.state.selectedSection = r.score.outline.sections[after + 1]?.name ?? null;
-        showTimeline();
-      }
+    ctx.commit([{ op: "add_section", after, bars: 4 }], null, (next) => {
+      if (ctx.state.selectedSection === (s?.name ?? null)) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
     });
   } else if (act === "remove" && s) {
-    ctx.commit([{ op: "remove_section", name: s.name }]).then((r) => {
-      if (r.ok) {
-        ctx.state.selectedSection = null;
-        showTimeline();
-      }
-    });
+    ctx.commit([{ op: "remove_section", name: s.name }]);
   } else if (act === "own" && s) {
     ctx.commit([{ op: "set", path: `sections[${index}].progression`, value: s.progression.text }], `${s.name} gets its own chords`);
   } else if (act === "shared" && s) {

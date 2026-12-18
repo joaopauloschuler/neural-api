@@ -49,7 +49,8 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuinetworks,
+  uwebuidatasetcatalogue, uwebuidatasetimports,
+  uwebuinetworks, uwebuidependencies,
   uwebuiselftest;
 
 // ---------------------------------------------------------------------------
@@ -229,6 +230,10 @@ begin
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
+  Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, DatasetStore));
+  Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, nil, Catalogue));
+  Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(Opt.DataDir,
+    Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIHubDatasetsFeature.Create(DatasetStore,
     Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
@@ -237,6 +242,7 @@ begin
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
+  Handler.AddFeature(TWebUIDependencies.Create(Ffmpeg));
   Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));
   Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,

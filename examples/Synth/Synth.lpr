@@ -942,11 +942,18 @@ end;
 function ReadJSONObjectFile(const FileName: string): TJSONObject;
 var
   Data: TJSONData;
+  Source: TFileStream;
 begin
   Result := nil;
   if not FileExists(FileName) then Exit;
   try
-    Data := GetJSON(SynthLoadScoreText(FileName));
+    // Session metadata may include several draft scores, each within the score reader's size limit.
+    Source := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+    try
+      Data := GetJSON(Source);
+    finally
+      Source.Free;
+    end;
   except
     Exit;
   end;
@@ -955,14 +962,13 @@ end;
 
 procedure TSynthCommandRunner.RunPropose;
 var
-  Folder, ReplyText, Text, Summary, InboxFile, Name, RequestId: string;
-  Session, Request, Notes, Doc: TJSONObject;
+  Folder, ReplyText, Text, Summary, InboxFile, Name, RequestId, BaseText: string;
+  Session, Request, Notes, Doc, BaseEntry: TJSONObject;
   Versions: TJSONArray;
   Parsed: TSynthAgentReply;
   Explanations: TJSONObject;
   Sorted, OpenIds, Missing, Unknown: TStringArray;
   Base, Current, ItemPos, SortPos: integer;
-  IsListed: boolean;
   Swap: string;
   Stream: TStringStream;
 
@@ -999,11 +1005,11 @@ begin
     if HasValue('--base') then Base := Round(NumberOf('--base', 0, 1, MaxInt, True))
     else if (Request <> nil) and (Request.Find('base') is TJSONIntegerNumber) then Base := Request.Get('base', 0)
     else Base := Current;
-    IsListed := false;
+    BaseEntry := nil;
     for ItemPos := 0 to Versions.Count - 1 do
       if (Versions[ItemPos] is TJSONObject) and (Versions.Objects[ItemPos].Get('number', 0) = Base) then
-        IsListed := true;
-    if not IsListed then
+        BaseEntry := Versions.Objects[ItemPos];
+    if BaseEntry = nil then
       raise ESynthCommandProblem.CreatePlace('--base', Format('session %s has no version %d',
         [Session.Get('id', ''), Base]));
     RequestId := '';
@@ -1032,8 +1038,10 @@ begin
       Parsed.Block := ValueOf('--ops');
     end;
     Explanations := SynthAgentExplanationsJSON(Parsed.NoteIds, Parsed.Lines);
-    Text := SynthAgentProposalText(SynthLoadScoreText(Folder + DirectorySeparator + 'versions' +
-      DirectorySeparator + Format('v%.4d.json', [Base])), Base, Parsed.HasBlock, Parsed.Block);
+    if BaseEntry.Get('draft', false) then BaseText := BaseEntry.Get('text', '')
+    else BaseText := SynthLoadScoreText(Folder + DirectorySeparator + 'versions' +
+      DirectorySeparator + Format('v%.4d.json', [Base]));
+    Text := SynthAgentProposalText(BaseText, Base, Parsed.HasBlock, Parsed.Block);
     OpenIds := nil;
     Notes := ReadJSONObjectFile(Folder + DirectorySeparator + 'notes.json');
     if (Notes <> nil) and (Notes.Find('notes') is TJSONArray) then

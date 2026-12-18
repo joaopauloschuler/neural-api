@@ -1,6 +1,6 @@
 // The song strip: key, tempo and seed edited in place, the chord progression
-// as Roman numerals with each chord's name (the chord playing lit), for the section looped or
-// under the playhead: its own progression when it has one, else the score's. Clicking the
+// as Roman numerals with each chord's name (the chord playing lit), for the selected section
+// or the one playing: its own progression when it has one, else the score's. Clicking the
 // chords edits them as text, with the names shown live while typing.
 
 import { html } from "./dom.js";
@@ -14,6 +14,8 @@ let editing = false;
 
 export function initStrip(context) {
   ctx = context;
+  const song = document.getElementById("song-toggle");
+  song.addEventListener("click", () => song.setAttribute("aria-expanded", String(song.getAttribute("aria-expanded") !== "true")));
   const tonic = document.getElementById("f-tonic");
   const mode = document.getElementById("f-mode");
   tonic.replaceChildren(...TONICS.map((t) => new Option(t)));
@@ -59,6 +61,8 @@ export function showFacts() {
   for (const el of [tonic, mode, document.getElementById("f-tempo"), document.getElementById("f-seed")]) el.disabled = !outline;
   document.getElementById("f-time").textContent = outline ? outline.time : "–";
   document.getElementById("f-bars").textContent = outline ? `${outline.bars} · ${ctx.clock(outline.seconds)}` : "–";
+  document.getElementById("song-summary").textContent = outline ? `${outline.key} · ${outline.tempo} BPM · ${outline.bars} bars` : "";
+  showChords(ctx.chordSection(), true);
   if (!outline) return;
   const [t, m] = outline.key.split(" ");
   if (![...tonic.options].some((o) => o.value === t)) tonic.append(new Option(t));
@@ -68,8 +72,6 @@ export function showFacts() {
   if (document.activeElement !== tempo) tempo.value = String(outline.tempo);
   const seed = document.getElementById("f-seed");
   if (document.activeElement !== seed) seed.value = String(outline.seed);
-  shownSection = null;
-  showChords(ctx.activeSection(), true);
 }
 
 // ----- the chords ------------------------------------------------------------------------------
@@ -87,7 +89,7 @@ function chips(progression) {
 }
 
 // Show the chords of `section` (when it changed, or `force`).
-export function showChords(section, force = false) {
+function showChords(section, force = false) {
   if (editing || (!force && section?.name === shownSection)) return;
   shownSection = section?.name ?? null;
   const outline = ctx.outline();
@@ -101,15 +103,12 @@ export function showChords(section, force = false) {
     return;
   }
   const own = Boolean(section?.own_progression);
-  label.replaceChildren(own ? html`Chords <span class="sec-tag">${section.name}</span>` : "Chords");
+  const scope = own ? `${section.name} only` : "shared score";
+  label.replaceChildren(html`Chords <span class="sec-tag">${scope}</span>`);
+  document.getElementById("chords-input").setAttribute("aria-label", `Chords for ${scope}`);
   box.replaceChildren(...[chips(progressionOf(section))].flat());
   box.classList.toggle("own", own);
-  if (own) {
-    hint.textContent = `${section.name}'s own chords`;
-  } else {
-    const others = outline.sections.filter((s) => s.own_progression).map((s) => s.name);
-    hint.textContent = others.length ? `${others.join(", ")} ${others.length > 1 ? "have their own — loop one" : "has its own — loop it"} to see` : "";
-  }
+  hint.textContent = own ? "Click a chord to edit this section" : "Edits affect all sections that use the score’s chords";
   hint.classList.remove("error");
 }
 
@@ -126,14 +125,15 @@ export function tickChords(section, seconds) {
     into -= length;
     slot += 1;
   }
-  const now = slot % progression.chords.length;
+  const playingHere = seconds >= section.start && seconds < section.start + section.bars * ctx.outline().bar_seconds;
+  const now = playingHere ? slot % progression.chords.length : -1;
   for (const chip of document.getElementById("chords").children) chip.classList.toggle("now", Number(chip.dataset.i) === now);
 }
 
 function editChords() {
   const outline = ctx.outline();
   if (!outline || editing) return;
-  const section = ctx.activeSection();
+  const section = ctx.chordSection();
   const own = Boolean(section?.own_progression);
   const index = outline.sections.indexOf(section);
   const path = own && outline.sections_written ? `sections[${index}].progression` : "progression";
@@ -144,16 +144,19 @@ function editChords() {
   editing = true;
   box.hidden = true;
   input.hidden = false;
+  input.removeAttribute("aria-invalid");
   input.value = progression?.text || "";
   input.focus();
   const voicings = progression?.written === "voicings";
   const baseHint = voicings ? "typing replaces the written voicings (notes, bass) with plain chords" : "Roman numerals of the key (i VI III VII) or chord names (Am F C G)";
   hint.textContent = baseHint;
+  let done = false;
   let valid = true;
   let timer = 0;
   let check = Promise.resolve();
   const ops = () => (input.value.trim() ? [{ op: "set", path, value: input.value.trim() }] : [{ op: "delete", path }]);
   const preview = (r) => {
+    if (done) return;
     valid = r.ok;
     input.setAttribute("aria-invalid", String(!r.ok));
     hint.classList.toggle("error", !r.ok);
@@ -167,31 +170,34 @@ function editChords() {
     hint.textContent = p ? `→ ${p.chords.map((c) => c.name).join("  ")}` : baseHint;
   };
   const onInput = () => {
+    valid = true;
     clearTimeout(timer);
-    timer = setTimeout(() => { check = ctx.check(ops()).then(preview); }, 200);
+    const text = input.value;
+    timer = setTimeout(() => {
+      check = ctx.check(ops()).then((r) => { if (text === input.value) preview(r); });
+    }, 200);
   };
-  let done = false;
   const finish = async (keep) => {
     if (done) return;
     done = true;
     clearTimeout(timer);
     if (keep && input.value.trim() !== (progression?.text || "")) {
       const r = await ctx.commit(ops(), own ? `${section.name}: chords ${input.value.trim()}` : `chords ${input.value.trim()}`);
-      if (!r.ok) {
+      if (!r.ok && document.activeElement === input) {
         done = false;
         preview(r);
-        input.focus();
         return;
       }
     }
     input.removeEventListener("input", onInput);
     input.removeEventListener("keydown", onKey);
     input.removeEventListener("blur", onBlur);
+    const returnFocus = document.activeElement === input;
     input.hidden = true;
     box.hidden = false;
     editing = false;
-    showChords(ctx.activeSection(), true);
-    box.focus();
+    showChords(ctx.chordSection(), true);
+    if (returnFocus) box.focus();
   };
   const onKey = (e) => {
     if (e.key === "Enter") {
@@ -202,11 +208,11 @@ function editChords() {
       finish(false);
     }
   };
-  const onBlur = () => setTimeout(() => {
-    if (done || document.activeElement === input) return;
+  const onBlur = () => {
+    if (done) return;
     if (!valid) ctx.status("the chords were not kept (they have a problem); the last good ones play", "error");
     finish(valid);
-  }, 120);
+  };
   input.addEventListener("input", onInput);
   input.addEventListener("keydown", onKey);
   input.addEventListener("blur", onBlur);
