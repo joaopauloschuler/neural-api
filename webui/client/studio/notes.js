@@ -541,10 +541,15 @@ async function poll() {
   }
 }
 
-// A session state from the server: the same version stays shown (only the version list, notes and
-// proposals change). A new draft also changes the controls and any playing audio.
+// Both a local cleanup and a poll after cleanup in another tab can remove the version playing as A.
 export function applyState(doc) {
-  if (!doc?.session || doc.stale) return;
+  if (!doc?.session || doc.stale || doc.revision < ctx.state.revision) return;
+  const { ab } = ctx.state;
+  const before = ctx.playingVersion();
+  if (ab.version !== null && !doc.session.versions.some((v) => v.number === ab.version)) {
+    ab.on = false;
+    ab.version = null;
+  }
   if (doc.score && doc.score.version !== ctx.state.score?.version) {
     ctx.show(doc);
     return;
@@ -554,6 +559,7 @@ export function applyState(doc) {
   setNotes(doc);
   showVersions();
   showNotes();
+  if (before !== ctx.playingVersion()) ctx.refreshAudio();
 }
 
 // ----- wiring ------------------------------------------------------------------------------------

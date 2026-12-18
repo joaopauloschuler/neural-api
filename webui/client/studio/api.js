@@ -54,6 +54,12 @@ const withSession = (body = {}) => ({ session, ...body });
 const query = (fields) => Object.entries(fields).filter(([, v]) => v !== null && v !== undefined)
   .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
+// A storage change can wait for an export or a large file scan. A client timeout cannot cancel it.
+function postStorage(path, body) {
+  const useDefaultTimeout = body.dry_run && path !== "library/purge";
+  return call("POST", path, body, undefined, false, useDefaultTimeout ? undefined : { timeoutMs: 0 });
+}
+
 // Follow render or check task `job` to its end: "done" (ask again), else an Error. `stale()` true: this
 // page has a newer wish, stop following ("stale"). A task superseded by a newer request of the
 // session asks again only when this page has a newer wish; otherwise the newer request came from
@@ -132,10 +138,10 @@ export const api = {
   library: (filters) => call("GET", `library?${query(filters)}`),
   updateProject: (body) => call("POST", "library/update", body),
   duplicate: (body) => call("POST", "library/duplicate", body, undefined, true),
-  trash: (body) => call("POST", "library/trash", body),
-  restore: (body) => call("POST", "library/restore", body),
-  purge: (body) => call("POST", "library/purge", body, undefined, false, { timeoutMs: 0 }),
-  saveTake: (body) => call("POST", "library/save", body, undefined, false, { timeoutMs: 0 }),
+  trash: (body) => postStorage("library/trash", body),
+  restore: (body) => postStorage("library/restore", body),
+  purge: (body) => postStorage("library/purge", body),
+  saveTake: (body) => postStorage("library/save", body),
   loadText: (text) => call("POST", "load", { text }, text, true),
   openSession: (id, version) => call("POST", version ? "current" : "open", { session: id, version }, undefined, true),
   score: (version) => call("GET", `score?${query({ session, version })}`),
@@ -171,12 +177,12 @@ export const api = {
   variationBatches: () => call("GET", `variations?${query({ session })}`),
   storage: () => call("GET", "storage"),
   previews: () => call("GET", "previews"),
-  previewLimit: (bytes) => call("POST", "previews/limit", { limit_bytes: bytes }),
-  clearPreviews: (body) => call("POST", "previews/clear", body),
+  previewLimit: (bytes) => postStorage("previews/limit", { limit_bytes: bytes }),
+  clearPreviews: (body) => postStorage("previews/clear", body),
   disk: (session) => call("GET", `disk?${query({ session })}`),
-  cleanUp: (body) => call("POST", "cleanup", body),
+  cleanUp: (body) => postStorage("cleanup", body),
   cleanHistory: async (body) => {
-    const result = await call("POST", "history/cleanup", body);
+    const result = await postStorage("history/cleanup", body);
     if (result.state) adapt(result.state);
     return result;
   },

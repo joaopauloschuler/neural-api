@@ -191,18 +191,6 @@ function historyReview(project, preview) {
     <p>Deleting a version removes it from History, Undo and Redo. Studio keeps saved takes, renders and exports.</p>`;
 }
 
-function updateHistory(ctx, result) {
-  const { state } = ctx;
-  if (state.typing || result.state.stale || result.state.revision < state.revision) return;
-  const before = ctx.playingVersion();
-  if (result.remove.some((row) => row.number === state.ab.version)) {
-    state.ab.on = false;
-    state.ab.version = null;
-  }
-  applyState(result.state);
-  if (before !== ctx.playingVersion()) ctx.refreshAudio();
-}
-
 export function showStorage({ project, ctx, refresh } = {}, section) {
   const session = project?.id;
 
@@ -254,7 +242,7 @@ export function showStorage({ project, ctx, refresh } = {}, section) {
   function finishHistory(result, error) {
     refresh?.();
     if (error) return overview(error.message, true);
-    if (ctx) updateHistory(ctx, result);
+    if (ctx && !ctx.state.typing) applyState(result.state);
     const left = result.files_left ? ` The server could not delete ${count(result.files_left, "score file")}.` : "";
     return overview(`Studio removed ${count(result.remove.length, "version")} from History.${left}`, !!left);
   }
