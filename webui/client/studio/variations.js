@@ -275,6 +275,7 @@ export async function openBatch(id) {
   try {
     const doc = await api.variationBatch(id);
     clearTimeout(polling);
+    if (batch?.id !== doc.id) stopAudition(true);
     batch = doc;
     batchSession = ctx.state.session?.id ?? null;
     remember();

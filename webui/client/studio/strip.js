@@ -167,8 +167,12 @@ function editChords() {
     hint.textContent = p ? `→ ${p.chords.map((c) => c.name).join("  ")}` : baseHint;
   };
   const onInput = () => {
+    valid = true;
     clearTimeout(timer);
-    timer = setTimeout(() => { check = ctx.check(ops()).then(preview); }, 200);
+    const text = input.value;
+    timer = setTimeout(() => {
+      check = ctx.check(ops()).then((r) => { if (text === input.value) preview(r); });
+    }, 200);
   };
   const finish = async (keep) => {
     if (done) return;
@@ -176,10 +180,9 @@ function editChords() {
     clearTimeout(timer);
     if (keep && input.value.trim() !== (progression?.text || "")) {
       const r = await ctx.commit(ops(), own ? `${section.name}: chords ${input.value.trim()}` : `chords ${input.value.trim()}`);
-      if (!r.ok) {
+      if (!r.ok && document.activeElement === input) {
         done = false;
         preview(r);
-        input.focus();
         return;
       }
     }

@@ -211,10 +211,22 @@ export function showSectionBar() {
       <button class="btn small" data-act="own" disabled="${!(written && s.progression)}" title="${ownReason}">own chords</button>`;
   }
   const removable = written && outline.sections.length > 1;
-  bar.replaceChildren(html`
-    <span class="sec-dot" aria-hidden="true"></span>
-    <label class="sec-field">name <input class="field" id="sec-name" value="${s.name}" spellcheck="false" autocomplete="off" disabled="${!written}" title="${written ? null : noList}"></label>
-    <label class="sec-field">bars <input class="field num" id="sec-bars" type="number" min="1" max="${MAX_BARS}" step="1" value="${s.bars}"></label>
+  const name = bar.querySelector("#sec-name");
+  const bars = bar.querySelector("#sec-bars");
+  const focused = document.activeElement;
+  // A commit can return after Tab has moved to the next field. Keep that input and its pending change.
+  if (name && (focused === name || focused === bars) && name.disabled === !written &&
+      (name.defaultValue === s.name || name.value.trim() === s.name)) {
+    if (focused !== name) name.value = name.defaultValue = s.name;
+    if (focused !== bars) bars.value = String(s.bars);
+  } else {
+    bar.replaceChildren(html`
+      <span class="sec-dot" aria-hidden="true"></span>
+      <label class="sec-field">name <input class="field" id="sec-name" value="${s.name}" spellcheck="false" autocomplete="off" disabled="${!written}" title="${written ? null : noList}"></label>
+      <label class="sec-field">bars <input class="field num" id="sec-bars" type="number" min="1" max="${MAX_BARS}" step="1" value="${s.bars}"></label>
+      <span class="sec-details"></span>`);
+  }
+  bar.querySelector(".sec-details").replaceChildren(html`
     <span class="sec-facts dim">bars ${s.first_bar}–${s.first_bar + s.bars - 1} · ${ctx.clock(s.start)}–${ctx.clock(s.start + s.bars * outline.bar_seconds)}</span>
     <span class="sec-chords">${chords}</span>
     <span class="spacer"></span>

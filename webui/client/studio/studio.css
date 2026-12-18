@@ -186,6 +186,7 @@
 
 .studio .section-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 38px; padding-top: 7px; }
 .studio .section-bar .spacer { flex: 1 1 auto; }
+.studio .sec-details { display: contents; }
 .studio .sec-dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .studio .sec-field { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
 .studio #sec-name { width: 110px; }
