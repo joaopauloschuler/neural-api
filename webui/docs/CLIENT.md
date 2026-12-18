@@ -848,10 +848,11 @@ and the Trainings list. It uses `webui.watchJob` directly.
 `client/js/classifiers-network.js` (loaded after `classifiers-hub.js`, before
 `classifiers-train.js`) runs step 2. It keeps the choice in module state
 (`mode` `ready_made` / `own`, `layers` = `[{kind, values: {setting: box text}, uid,
-card}]`). Step 3 uses `captureChoice()` to keep a copy in this form’s browser
-history entry and restore it on Back or reload, including when the browser
-blocks local storage. The form uses the same network for its summary and
-request. The editor restores the same layer settings for Change the network.
+card}]`). Next saves the network in the editor’s browser history entry.
+Step 3 uses `captureChoice()` to keep a separate copy in the form’s history
+entry for its summary and request. Back and reload can restore these choices
+even when the browser blocks local storage. Opening an older form leaves a
+newer edit available on Forward. Change the network opens the form’s network.
 
 | Part | Does |
 | --- | --- |
@@ -872,7 +873,7 @@ Train more cannot change a fresh run.
 | Train more | `webui.classifierTraining.trainMore(modelId)` opens the shortcut. `loadContinuation(modelId)` asks `GET /api/classifier-training?start_from=<id>` for the model and compatible datasets. The shortcut takes the first dataset, the original one when available. `classifiers-classify.js` also uses the helper for the button’s disabled reason. |
 | Continued training | On every open the page verifies the model and the exact dataset against the server’s reply. It offers other compatible datasets when available. Choosing one keeps the model id. A missing or incompatible choice blocks training. The form names the saved epoch, shows More epochs, and checks `more_epochs_max`. |
 | Submission | `requestBody` sends `layers` for a custom fresh network, neither field for ready-made, or only `start_from` for continuation. A model or class refusal stops the form. |
-| Train again | The form reuses the settings above. `result.start_from.id` goes through the same continuation check. For a fresh run, the page waits for `takeNetwork(result.network)` before opening the form. |
+| Train again | The form reuses the settings above. On server restart the page keeps the displayed job’s settings and clears the other saved forms because the server reuses job ids. `result.start_from.id` goes through the same continuation check. For a fresh run, the page waits for `takeNetwork(result.network)` before opening the form. |
 | Result | `result.start_from` names the model in the settings line ("continued from \"X\" after its epoch 1", "1 more epoch"); `renderEpochs` marks the first new epoch "(continued here)", `#classifiers-train-continued-note` says which epochs are carried, and `renderChart` draws a dashed line `training-chart-continued` between the carried and the new epochs. The Trainings list counts more epochs only |
 | Facts | `originText(facts)`: `networkWords(facts.network)` (it takes `layer_count` as well as `layers`) and "continued from \"X\" after its epoch N", in the row's `facts` field and in the Classify view's facts line (which also gives the epoch count); absent fields give nothing |
 

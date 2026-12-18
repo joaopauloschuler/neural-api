@@ -158,6 +158,12 @@
     webui.storage.set(STORAGE_KEY, JSON.stringify(editorState()));
   }
 
+  function rememberChoice() {
+    var choice = editorState();
+    window.history.replaceState({ trainingNetwork: choice }, '');
+    return choice;
+  }
+
   // The kept choice when each part has its type (and, once the vocabulary is known, its kinds and
   // settings are the server's); null otherwise, so a bad kept value is dropped, not shown.
   function readKept(kept) {
@@ -211,6 +217,14 @@
       });
       return newLayer(layer.kind, values);
     });
+  }
+
+  function restoreHistoryChoice() {
+    var state = window.history.state;
+    var choice = state && readKept(state.trainingNetwork);
+    if (choice) {
+      restoreEditor(choice);
+    }
   }
 
   // ---------------------------------------------------------------- render
@@ -516,6 +530,10 @@
   // ---------------------------------------------------------------- changes
 
   function changed(delayMs) {
+    // The last Next on this editor entry no longer represents the draft.
+    if (window.history.state && window.history.state.trainingNetwork) {
+      window.history.replaceState(null, '');
+    }
     save();
     scheduleCheck(delayMs);
   }
@@ -675,6 +693,7 @@
         return;
       }
       view.dataset = dataset;
+      restoreHistoryChoice();
       renderHeader(dataset);
       renderPalette();
       renderMode();
@@ -700,19 +719,11 @@
 
   // ---------------------------------------------------------------- for step 3
 
-  // Keep the exact choice for this form and its Change the network link through Back and reload.
+  // Reading an older form must leave a newer edit available on Forward.
   function captureChoice() {
     var state = window.history.state;
-    if (state && state.trainingNetwork) {
-      var kept = readKept(state.trainingNetwork);
-      if (!kept) {
-        return null;
-      }
-      restoreEditor(kept);
-    } else {
-      window.history.replaceState({ trainingNetwork: editorState() }, '');
-    }
-    return { kind: mode, layers: mode === OWN ? layers.map(layerRequest) : null };
+    var choice = state && state.trainingNetwork ? readKept(state.trainingNetwork) : rememberChoice();
+    return choice && { kind: choice.mode, layers: choice.mode === OWN ? choice.layers.map(layerRequest) : null };
   }
 
   // "the ready-made network", "your own network of 4 layers", for a choice or a training's network.
@@ -795,8 +806,14 @@
     byId('classifiers-network-check-again').addEventListener('click', function () {
       scheduleCheck(0);
     });
+    byId('classifiers-train-network-link').addEventListener('click', function (event) {
+      if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+        restoreHistoryChoice();
+      }
+    });
     byId('classifiers-network-next').addEventListener('click', function () {
       if (view && view.dataset && !nextReason()) {
+        rememberChoice();
         window.location.hash = parts().trainHash(view.datasetId);
       }
     });

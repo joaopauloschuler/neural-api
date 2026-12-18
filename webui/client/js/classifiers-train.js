@@ -841,11 +841,12 @@
   function trainAgain() {
     var current = view;
     var job = tracked && tracked.job || current.lastJob;
-    if (!job || !job.result || (!job.result.settings && !sentForms[job.id])) {
+    var snapshot = job && (current.lastForm || sentForms[job.id]);
+    if (!job || !job.result || (!job.result.settings && !snapshot)) {
       showUnavailable('The program no longer has the settings for this training.');
       return;
     }
-    var snapshot = sentForms[job.id] || snapshotOfSettings(job);
+    snapshot = snapshot || snapshotOfSettings(job);
     var datasetId = current.datasetId;
     var start = job.result.start_from;
     var taken = start ? Promise.resolve(true) : webui.classifierNetwork.takeNetwork(job.result.network);
@@ -1148,7 +1149,11 @@
     var job = tracked ? tracked.job : null;
     if (view && view.jobId && job) {
       view.lastJob = job;
+      view.lastForm = sentForms[job.id];
     }
+    // The restarted server assigns job ids from 1 again.
+    sentForms = {};
+    startedJob = null;
     release();
     if (!job || !webui.isActiveJob(job)) {
       return;
