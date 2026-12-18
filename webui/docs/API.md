@@ -3416,8 +3416,10 @@ takes. The user can play a master in Trash through its existing URL.
 one selection. Use `{"session":"ID"}` for a project in Trash,
 `{"session":"ID","take":2}` for a trashed take of an active project, or
 `{"all":true}` for all Trash across all pages. Both single selections also
-accept `revision`. The server refuses an empty selection. The preview
-returns the following fields in `result`.
+accept `revision`. Supply either `session` or `"all":true`. With `"all":true`
+the server skips unreadable projects and returns an empty `remove` list
+if it finds nothing in Trash. The preview returns the following fields in
+`result`.
 
 ```json
 {"dry_run":true,"plan":"…","projects":0,"takes":1,"bytes":0,"files":0,
@@ -3432,7 +3434,8 @@ selection still uses the master. Removing an individual take preserves its
 score and history. Removing a project also removes its session record, scores,
 drafts, notes, proposals, hand-off, inbox proposals, variations, checks and
 server exports. The server leaves unrelated files, temporary files, links,
-preview outputs and browser downloads alone.
+render outputs and browser downloads alone. A render can include both
+audio and a score copy. See [Temporary previews](#temporary-previews).
 
 To confirm, send the same selection with `"confirm":true` and the returned
 `plan` in place of `dry_run`. The server checks the selection, project data
@@ -3939,17 +3942,24 @@ ported; candidates are JSON; the batch's tasks are queued one at a time in
 the shared lane (the original's worker thread holds its render lock), so a
 page's render waits for one batch task at most.
 
-**Clean-up** (`cleanup.py`, `app.disk`, `app.clean_up`). `GET disk` answers
-the bytes of the files there now (regular files; links are not counted):
-`{"session_renders", "session_exports", "studio_renders", "studio_exports"`
-(the original's four: this session's renders with their listening mixes and
-section cuts, its saved files, and the same for every session), `"kinds":
-{"versions", "renders", "mixes", "checks", "exports", "variations", "notes",
-"other"}`, `"total"}` (`versions`: `session.json` and `versions/`; `renders`:
-the session's render outputs without `mixes`, its muted listening mixes and
-section cuts; `notes`: `notes.json`, `request.json`, `proposals.json`,
-`inbox/`; `other`: anything else in the session folder). `POST cleanup` with
-`"dry_run": true` lists what would go, removing nothing: `{"dry_run": true,
+**Clean-up** (`cleanup.py`, `app.disk`, `app.clean_up`). `GET disk` counts
+regular files in the session folder, including unrecognized files, and
+skips links. It attributes shared renders to the session in
+`settings.session`. The server reports all sizes in bytes.
+
+| Field | Files |
+| --- | --- |
+| `session_renders`, `studio_renders` | Renders, listening mixes and section cuts for this session and across all sessions, respectively |
+| `session_exports`, `studio_exports` | Files in `exports/` for this session and across all sessions, respectively |
+| `kinds.versions` | This session's `session.json` and `versions/` |
+| `kinds.renders`, `kinds.mixes` | This session's renders and, separately, its muted listening mixes and section cuts |
+| `kinds.checks`, `kinds.exports`, `kinds.variations` | This session's `checks/`, `exports/` and `variations/` |
+| `kinds.notes` | This session's `notes.json`, `request.json`, `proposals.json` and `inbox/` |
+| `kinds.other` | Library masters and all remaining files in the session folder |
+| `total` | Sum of all `kinds` values for this session |
+
+`POST cleanup` with `"dry_run": true` lists what the server would remove.
+It returns `{"dry_run": true,
 "plan", "remove": [{"kind", "name", "bytes", "files"}], "files", "bytes",
 "busy", "kept_bytes", "disk"}`; with `"plan"` (the list's fingerprint, 20 hex
 digits) it removes what the list names: the same fields with each row's

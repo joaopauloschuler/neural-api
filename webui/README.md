@@ -166,8 +166,10 @@ invalid JSON or choose **Revert to draft**. The server keeps the last valid
 score. Reloading loses unsaved text.
 
 Open **History** to revisit earlier scores. Star or rename a version to
-keep a score snapshot beyond the 50 undo steps. Use Ctrl+Z to undo and
-Ctrl+Shift+Z or Ctrl+Y to redo (⌘ on Mac). Editing after Undo clears Redo.
+keep a score snapshot beyond the 50 undo steps. History lists these
+snapshots under **Saved versions**. Use **Save to Library** when you also
+want to keep the audio. Use Ctrl+Z to undo and Ctrl+Shift+Z or Ctrl+Y to
+redo (⌘ on Mac). Editing after Undo clears Redo.
 **A/B** compares two scores at the same position and level. B is the
 draft. A is the original or another version you choose in History.
 
@@ -182,8 +184,10 @@ listening WAV of all tracks and sections. Later edits leave that take intact.
 current score has no active take, so a project can appear in both.
 
 Play a draft or take from the Library. **Edit take** makes its score
-current. If you have a draft, choose **Duplicate score** to copy just the
-score into a new project or **Use this score** to switch within the project.
+current. If you edited the project in another tab, refresh the Library
+first so it can show the latest draft. If you have a draft, choose
+**Duplicate score** to copy just the score into a new project or
+**Use this score** to switch within the project.
 This browser marks **Previous draft** in History while that version remains
 available.
 
@@ -194,12 +198,15 @@ before deleting files.
 
 ### Download a score or audio
 
-**Download** in Studio uses the draft. The download button beside a Library
-take uses that take. **Score JSON** gives the full editable score, even
-when Studio previews A or a variation. Reopen the JSON with **Open score**
-to start a project without the history or notes. **Saved WAV** retrieves the take's
-original audio. For a new WAV (16-bit, 48 kHz) or MP3 (requires ffmpeg
-with an MP3 encoder), choose the following settings.
+**Download** in Studio uses the draft. The download button beside an active
+Library take uses that take. In **Trash**, the download button saves the
+take's WAV directly. Restore the take to choose other formats.
+
+**Score JSON** gives the full editable score, even when Studio previews A
+or a variation. Reopen the JSON with **Open score** to start a project
+without the history or notes. **Saved WAV** retrieves the take's original
+audio. For a new WAV (16-bit, 48 kHz) or MP3 (requires ffmpeg with an MP3
+encoder), choose the following settings.
 
 | Setting | What the file contains |
 | --- | --- |

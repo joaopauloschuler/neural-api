@@ -417,13 +417,15 @@ after removing its selected masters. A project purge keeps the record
 until the other files have gone. Both operations keep a failed removal
 visible in Trash for retry.
 
-The store keeps four other kinds of project files.
+The store also keeps these project files.
 
 - `TWebUISynthStudioCheckJob` writes `checks/<render key>.json` and
   `checks/<render key>.spectrogram`.
 - The store writes listening notes to `notes.json.part` and renames it to
   `notes.json` under the store's lock. `neural/neuralsynthnotes.pas` places
   each note in the current version.
+- **Ask an agent** writes the latest hand-off to `request.json`. The store
+  records proposals from pasted replies and `inbox/` in `proposals.json`.
 - `POST export` writes new downloads to `exports/<name>` using
   `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
 - `POST variations` creates a batch in `variations/bNNNN/` with candidate

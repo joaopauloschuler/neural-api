@@ -222,8 +222,12 @@ full listening WAVs in `masters/` and copies of new audio and score exports in
 `exports/`. Takes with the same render key share a WAV within the project.
 The server sets no automatic expiry or size limit on saved takes or Trash.
 
-Open **Storage** in the Library for totals across all projects. Open
-**Storage** beside a project or in Studio for that project's files too.
+Open **Storage** in the Library for totals across all readable projects,
+including Trash, temporary previews and legacy renders. Open **Storage**
+beside a project or in Studio for that project's files too. The project
+total includes other files in its folder. The Library total counts only
+files the server recognizes. When projects share a render, the server
+counts it once, under the project that first requested it.
 
 | Action | Scope and effect |
 | --- | --- |
@@ -241,9 +245,13 @@ The shared preview limit still applies to temporary audio.
 Restore a project first, then restore any takes you moved to Trash separately.
 Deleting a take permanently keeps its score, history and any WAV another
 take uses. Deleting a project permanently removes its drafts, history, takes,
-notes, proposals, variations, checks and server exports. Browser downloads
-stay on your computer. **Empty Trash** covers every page, even items outside
-the current filters.
+notes, proposals, variations, checks and server exports. **Empty Trash**
+covers every page, even items outside the current filters.
+
+Deleting a project leaves browser downloads and shared render storage
+alone. A render in `outputs/synth_render/` can still contain the audio and
+a copy of the score. **Clear temporary audio** removes idle temporary
+previews across all projects. It leaves legacy renders in place.
 
 Review the list before confirming cleanup or permanent deletion. If the
 list changes, refresh and review it again. If a file is busy, stop playback
