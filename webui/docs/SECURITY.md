@@ -492,12 +492,16 @@ Music includes the description, clip length and requested changes.
 Both dialogs check replies in the browser and save accepted form values
 in `localStorage`.
 
-Studio prompts include the project title, score and open notes with their
-positions. They can also include changes from the previous score and a
-saved audio check. Check the preview before sharing it.
-Studio keeps an unfinished reply in this tab's `sessionStorage`
-when possible. **Review proposal** sends it to the WebUI server. Anyone
-with WebUI access can read the project's saved prompt and proposals.
+Studio sends your description to the WebUI server as you type to preview
+the prompt. The preview leaves project files unchanged. It includes the
+project title, score, requested change, open notes with their positions
+and any parent diff and saved audio check. Read it before sharing.
+
+Studio keeps the description and unfinished reply in this tab's
+`sessionStorage` when possible. Opening **Advanced · Synth propose** or
+choosing **Review proposal** saves the matching request on the server.
+**Review proposal** also sends the reply. Anyone with WebUI access can
+read the project's saved prompt and proposals.
 
 ## Synth studio sessions
 
@@ -544,9 +548,9 @@ What a page can make the server write and read there:
   or export has an open HTTP stream. The locks coordinate server requests.
   Keep the data folder private so other processes cannot swap paths during
   a filesystem operation.
-- **Ask an AI agent** uses `request.json` for the latest prompt and
+- **Ask an AI agent** uses `request.json` for the latest saved request and
   `proposals.json` for proposals. The server writes both through `.part`
-  files. Project revisions and prompt ids protect against stale edits.
+  files. Project revisions, prompt keys and request ids detect stale edits.
   They grant no access rights. The server reads and deletes
   `inbox/*.json` files whose names have the shape `YYYYMMDD-HHMMSS-xxxxxx.json`
   (other names are left alone). Trust assumption: any process of the same

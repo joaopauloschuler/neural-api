@@ -400,8 +400,8 @@ draft and up to 50 undo or redo steps in
 The store records `last_version` so history removal cannot reuse a number.
 Draft entries carry `draft: true` and `text`. `SessionJSON` omits their texts.
 `KeepVersion` saves the score to `versions/v0001.json`, ... before a note,
-proposal, hand-off or variation batch refers to it. `VersionText` reads either
-representation, including scores from older sessions.
+proposal, saved hand-off or variation batch refers to it. `VersionText`
+reads either representation, including scores from older sessions.
 
 The Library treats each session as a project. `SaveSession` records the
 update time. A project can also carry `favorite`, `collections`, `last_take`
@@ -433,14 +433,18 @@ The store also keeps these project files.
 - The store writes listening notes to `notes.json.part` and renames it to
   `notes.json` under the store's lock. `neural/neuralsynthnotes.pas` places
   each note in the current version.
-- When the user opens **Ask an AI agent**, Studio reads the latest
-  prompt from `request.json`. **Prepare prompt** calls
-  `TWebUISynthSessionStore.Ask`, which keeps the base score and its parent
-  and replaces `request.json`.
-  `ReadProject` checks the supplied revision under the session lock both
-  before and after `Ask` computes the diff outside the lock. `PasteReply`
-  and `DecideProposal` use the same revision check. `PasteReply` also
-  checks the supplied request id against `request.json`. The store
+- **Ask an AI agent** calls `TWebUISynthSessionStore.Ask` with
+  `dry_run: true` to preview a prompt without writing project files.
+  `ReadProject` checks the supplied revision under the session lock before
+  and after `Ask` computes the parent diff outside the lock. `Ask` reads
+  the latest check for the score and computes `prompt_key` from the prompt
+  text. A new audio check can change the key without changing the revision.
+  **Review proposal** and **Advanced · Synth propose** send the key back.
+  After verifying the revision and key, `Ask` reuses an identical saved
+  request or keeps the base score and its parent, writes `request.json`
+  and advances the revision.
+- `PasteReply` and `DecideProposal` check the supplied revision. `PasteReply`
+  also checks the supplied request id against `request.json`. The store
   records proposals from the reply field and the `Synth propose` inbox
   in `proposals.json`. The [client](CLIENT.md#agent-prompts-and-replies)
   handles local Chat separately. Only **Review proposal** sends the

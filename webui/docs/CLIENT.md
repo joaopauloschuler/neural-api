@@ -659,27 +659,34 @@ note. The server stores project data. The browser uses
 open variation batch and previous draft number.
 
 **Ask an AI agent.** The Library can pass `ctx.openAgent` to `openProject`
-after a preset choice. Both Studio buttons call the same function.
-Opening the panel reads `GET ask`. Preparing a prompt calls `POST ask`.
-`currentKey()` ties a local answer to the project, prompt id, base version
-and project revision. It blocks local requests while a note editor is
-open, edits are pending, or the prompt's base differs from the displayed
-or current score. When a note or History change advances the revision
-without changing the displayed base, the open panel checks `GET ask`
-again in case another prompt replaced this one.
+after a preset choice. Both Studio buttons open the same panel.
+**Describe a change** reveals an optional field. `syncPrompt` cancels
+superseded previews and waits 250 ms before calling `POST ask` with
+`dry_run: true`, the session, version, revision and change. **Prompt preview**
+starts collapsed. A blocked copy expands it and selects the prompt.
 
-`rememberReply` keeps the reply and prompt id in `sessionStorage` under
-`webui.synth.studio.reply.<session>` until the user clears the text or
-review succeeds. It warns if storage fails or the reply exceeds 250,000
-UTF-16 code units. A reply tied to another prompt blocks review.
+`currentKey()` returns the preview's `prompt_key` only for the current
+project, displayed draft, revision and description. An open note editor
+or pending edits block the preview. Studio refreshes it after autosave,
+note and History changes, and checks for new audio reports even when the
+revision stays the same. It rechecks when the tab becomes visible.
 
-Before preparing a prompt, reviewing a reply or deciding a proposal,
-`agentAction` calls `finishDraft` and joins the edit queue. It checks the
-displayed version again, including any newer current version that History
-reported. Studio sends the project revision and, on **Review proposal**,
-the prompt id for either a pasted or local reply.
-On `project_changed` it polls the project. On either `project_changed` or
-`request_changed` it reloads the latest prompt and preserves the reply.
+`rememberFields` keeps the description, unfinished reply and its
+`prompt_key` in this tab's `sessionStorage` under
+`webui.synth.studio.reply.<session>`. It warns if storage fails or the
+reply exceeds 250,000 UTF-16 code units. `restoreReply` uses `GET ask` only
+to recover the key of an older reply with a matching saved request id.
+Studio blocks review if the keys differ. Clearing the reply or completing
+review leaves the description in place.
+
+Before saving a request or deciding a proposal, `agentAction` calls
+`finishDraft`, joins the edit queue and rechecks the displayed version.
+Only **Review proposal** and opening **Advanced · Synth propose** call
+`saveHandoff` with the preview's revision and key. Review then sends the
+saved request id, returned revision and pasted or local reply to
+`POST proposal/paste`. On `project_changed` Studio polls the project.
+On that error, `prompt_changed` or `request_changed`, Studio refreshes the
+preview and preserves the reply.
 
 **Playback.** `refreshAudio` invalidates the preview after an edit or a
 listening change. While stopped, Studio updates the outline without requesting

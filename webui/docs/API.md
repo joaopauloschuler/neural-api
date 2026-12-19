@@ -3471,7 +3471,8 @@ does not read. The outline of all 17 templates equals the original's
 | `GET download?session=ID&name=NAME` | Below |
 | `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
 | `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
-| `POST ask` `{"session", "version"?, "revision"?}`, `GET ask?session=ID` | Below (Ask an AI agent) |
+| `POST ask` `{"session", "version"?, "revision"?, "change"?, "dry_run"?, "prompt_key"?}` | Preview or save a prompt (Ask an AI agent below) |
+| `GET ask?session=ID` | Latest saved request and prompt, or null |
 | `POST proposal/paste` `{"session", "reply", "request"?, "revision"?}` | Below |
 | `POST proposal/decide` `{"session", "id", "keep", "revision"?}` | Below |
 | `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
@@ -3620,7 +3621,7 @@ change through `text`, `edit` or `check/apply` saves one working draft with
 up to 50 steps of undo or redo. Editing after an undo clears redo and starts
 a branch. The server retains recent drafts on other branches within the same
 limit and favours the active branch. Starring or renaming a draft, pinning
-a note, asking for changes, creating a proposal or starting a variation batch
+a note, saving an agent request, creating a proposal or starting a variation batch
 keeps the referenced score in `versions/`. Automatic trimming only drops
 temporary draft steps. Existing files stay until the user confirms removal.
 
@@ -3962,6 +3963,8 @@ notes.
 | 400 `ops_invalid` | edit whose `ops` is missing, not a list, or empty |
 | 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
 | 400 `dry_run_invalid` | `dry_run` is not true or false |
+| 400 `change_invalid`, `prompt_key_invalid` | `ask` expects strings for `change` and `prompt_key` when present. The change can have up to 4,000 Unicode code points after trimming. |
+| 409 `prompt_changed` | The supplied `prompt_key` differs from the current prompt's key. Preview again before saving. |
 | 409 `session_busy` | an edit of the current version found it moved three times |
 | 400 `revision_invalid`, 409 `project_changed` | Send a nonnegative integer for the revision. Refresh the project before retrying a change after a revision or render key mismatch. |
 | 409 `takes_full`, 500 `master_not_saved` | The project ran out of take ids, or the server could not verify or store a master. |
@@ -3986,36 +3989,63 @@ notes.
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
-**[Ask an AI agent](../README.md#review-a-score-proposal)** prepares the
-prompt with `POST ask`. Only an explicit local request uses the separate
-[Chat routes](#chat). Studio and Synth Sound send the preview to
-`POST /v1/chat/completions` with `require_loaded: true`. In Studio,
-**Review proposal** sends either a pasted or local reply to
-`POST proposal/paste` (source `paste` for both). Synth Sound and Music
-review replies in the browser without calling the Studio routes.
+**[Ask an AI agent](../README.md#review-a-score-proposal)** uses `POST ask`
+to preview or save a prompt for `version` (default current). Only an
+explicit local request uses the separate [Chat routes](#chat). Studio and
+Synth Sound send the preview to `POST /v1/chat/completions` with
+`require_loaded: true`. Synth Sound and Music review replies in the browser.
 
-Studio sends the latest project `revision` with `POST ask`, `POST proposal/paste`
-and `POST proposal/decide`. When a client supplies this optional field, the
-server refuses a stale revision with 409 `project_changed`. On review, Studio
-also sends `request.id` as `request`. The server checks the revision first,
-then returns 409 `request_changed` if the prompt id differs. Without
-`request`, the server reads the reply against the latest prompt. After a
-conflict, read `GET session` and `GET ask` and check the current score and
-prompt before retrying.
+**Preview.** Send `dry_run: true` to leave the project, revision and any
+saved request unchanged. If the score has no valid outline, `POST ask`
+returns 400 `score_problems`.
 
-`POST ask` prepares a prompt for `version`, which defaults to the current
-score. The server returns 400 `score_problems` if it cannot read the score.
-On success it writes `request.json` in the session folder and returns
-`{prompt, file, folder, revision, request}` with the new project revision.
-The `prompt` includes the project title, score in a JSON code block,
-open notes with their positions, and any saved check and parent diff.
-The `request` object contains the other fields of `request.json`, including
-`id`, `created`, `session`, `base`, `title`, `notes`, `check` (the saved check
-for that score or null), `diff`, `instruction` and `reply_format`.
+```json
+{"session":"20261216-061502-3fa0","version":2,"revision":3,
+ "change":"Soften the drums in the chorus.","dry_run":true}
+```
+
+The server returns `{dry_run: true, prompt, prompt_key, revision, request}`.
+`prompt_key` identifies the exact prompt text. The prompt includes the
+project title, JSON score, open notes with their positions and any saved
+audio check and parent diff. The server normalizes line endings in `change`
+to `\n`, trims surrounding whitespace and gives a nonempty change priority
+over notes. It omits a blank change. The server rejects explicit nulls for
+`change`, `prompt_key` and `dry_run` with the corresponding 400 error above.
+
+The preview's `request` contains `format`, `session`, `base`, `title`,
+`notes`, `check` (summary or null), `diff` (null without a parent),
+`instruction`, `reply_format` and any `change`. The response omits the
+separate `score` field, request id, creation time and file paths.
 The server limits the unified diff from the parent score to 80 lines.
 When the two line counts multiplied exceed 4,000,000, `diff` reports that
-the comparison is too large and `changed_lines` is null. `GET ask` returns
-the latest hand-off without `revision`, or null.
+the comparison is too large and `changed_lines` is null.
+
+**Save.** Repeat `POST ask` with the same session, version and change,
+the returned `revision` and `prompt_key`, and omit `dry_run` or set it to
+false. The server checks the revision and key before writing. If the client
+supplies a key and the full request matches the last save, the server reuses
+the request id and creation time without advancing the revision. Otherwise
+it keeps the base score and its parent, writes a new `request.json` and
+advances the revision.
+
+The server returns `{prompt, prompt_key, revision, request, file, folder}`.
+`request` now includes `id` and `created` and still omits `score`.
+`GET ask?session=ID` returns the latest saved result without
+`revision`, or null if no readable request exists.
+
+**Review.** Studio saves the request when the user opens **Advanced · Synth
+propose** or selects **Review proposal**. Review then sends the saved
+`request.id` as `request`, the returned `revision` and the pasted or local
+reply to `POST proposal/paste` (source `paste` for both).
+
+**Conflicts.** Studio sends the optional project `revision` with `POST ask`,
+`POST proposal/paste` and `POST proposal/decide`. The server checks this
+first and returns 409 `project_changed` for a stale revision. A new audio
+check can change the prompt without changing that revision. In that case
+`POST ask` rejects the old key with 409 `prompt_changed`. If another save
+replaces the request, `POST proposal/paste` rejects a stale request id with
+409 `request_changed`. Omitting `request` uses the latest saved request.
+After a conflict, read `GET session` and preview again before retrying.
 
 `POST proposal/paste` reads
 `reply`, the text an assistant answered (untrusted; at most the 1 MiB body):

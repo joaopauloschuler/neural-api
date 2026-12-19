@@ -287,41 +287,46 @@ escaping around the score text.
 - Press **?** for shortcuts. Outside fields, **Space** plays or pauses
   (a keyboard-focused button keeps Space), **L** toggles the current
   section loop, **M** and **S** mute and solo the selected track, and **N**
-  opens a listening note. Press Enter to pin it or Esc to close. Open
-  **Notes** to review notes.
+  opens a listening note. You can also click the note lane under the
+  timeline or choose **+ note**. Press Enter to pin it or Esc to close.
+  Open **Notes** to review notes.
 - **Audio check** checks the full draft after playback starts. Press
   **Check** to run it without playing. Open **Details** for the spectrogram,
   advice and full report. **Apply** edits the draft.
 
 ### Review a score proposal
 
-1. Choose **Ask an AI agent** in Studio or **Notes**. Opening the panel
-   shows the last prompt. Use **Add a note** to request a change, then pin
-   it. **Prepare prompt** saves the prompt on the server. It includes the
-   project title, draft score, open notes and their positions, plus the
-   last change and audio check when available. **Prepare new prompt**
-   replaces the previous prompt once you review or clear any reply.
-2. [Ask a local Chat model or copy the prompt](#ask-an-ai-agent). If you
+1. Choose **Ask an AI agent** in the Studio toolbar or **Notes**. Select
+   **Describe a change** and type up to 4,000 characters in the panel.
+   Try “Soften the drums in the chorus and bring out the bass.” The prompt
+   gives your change priority. Leave the field blank to focus on open
+   listening notes. You can ask without pinning a note.
+2. Expand **Prompt preview** to read it. Studio updates it automatically as
+   you type, without saving a request or contacting a model. It includes the
+   project title, draft score, open notes and their positions, plus the last
+   change and audio check when available. If Studio is waiting, save or close
+   any open note and let the draft finish saving.
+3. [Ask a local Chat model or copy the prompt](#ask-an-ai-agent). If you
    copied it, paste the entire reply, including the JSON score or edits and
-   any answers to notes. In either case, check the reply and choose **Review
-   proposal** to save a separate version on the server.
-3. Use **A/B with draft** to hear the proposal (A) and your draft (B).
+   any answers to notes. Check the reply and choose **Review proposal**.
+   Studio saves the matching request and creates a separate version.
+4. Use **A/B with draft** to hear the proposal (A) and your draft (B).
    **Keep proposal** makes it current and resolves the notes it answers.
    **Discard** leaves the draft unchanged and marks the version in History.
    Use **Dismiss** for an invalid proposal.
 
-For the command-line option in step 2, save the reply as `reply.txt`.
-Reopen the panel to check that the latest prompt still matches the one
-you shared. Run the command under **Advanced · Synth propose** on the
-server. It uses the score version from the latest prompt. Studio checks
-for proposals while the tab and project are visible.
+For the command-line option in step 3, save the reply as `reply.txt`. Check
+that the preview still matches what you shared. Open **Advanced · Synth propose**
+to save the request and show the command. Run it on the server. It uses the
+latest saved request's score version. Studio checks for proposals while the
+tab and project are visible.
 
-Studio remembers unfinished replies per project in this tab until you
-clear them or review succeeds. Copy your reply before leaving if Studio
-warns it cannot save it. If another tab changes the project, review the
-current draft and prompt before retrying. For a changed draft, return to
-the prompt's version in **History** or ask again. If another prompt has
-replaced yours, copy and clear the old reply before continuing.
+Studio remembers your description and unfinished reply per project in this
+tab when browser storage allows. Copy your work before leaving if Studio
+shows a storage warning. If the prompt changes, Studio keeps the reply but
+blocks review until the prompt matches again. Try retyping your original
+description or returning to the earlier draft in **History**. To start over,
+copy and clear the old reply and ask again.
 
 ### Keep and compare versions
 
