@@ -2990,7 +2990,7 @@
             <label class="form-label" for="transform-size">2. Resolution</label>
             <select class="form-select" id="transform-size">
               <option value="keep">Keep the size after step 1</option>
-              <option value="resize">Resize all pictures to one resolution</option>
+              <option value="resize">Resize all pictures</option>
               <option value="model_2x">AI image resize (2×)</option>
             </select>
           </div>
@@ -3030,17 +3030,17 @@
         <div class="alert alert-danger mt-3 mb-0" id="transform-error" role="alert" hidden></div>
         <div class="form-text" id="transform-note" role="status"></div>
         <button class="btn btn-sm btn-outline-secondary mt-2" type="button" id="transform-retry" hidden>Check again</button>
-      </div>
-      <div class="modal-footer">
-        <div id="transform-running" class="w-100 small text-break" hidden>
-          <div role="status" id="transform-status"></div>
-          <div class="progress my-1" role="progressbar" id="transform-progress" aria-label="Transform progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
-          You can close this dialog and follow the transform in Activity.
+        <div class="modal-footer px-0 pb-0 mt-3">
+          <div id="transform-running" class="w-100 small text-break" hidden>
+            <div role="status" id="transform-status"></div>
+            <div class="progress my-1" role="progressbar" id="transform-progress" aria-label="Transform progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
+            You can close this dialog and follow the transform in Activity.
+          </div>
+          <div class="disabled-reason w-100 text-start" id="transform-reason" role="status"></div>
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+          <button class="btn btn-outline-danger" id="transform-cancel" type="button" hidden>Cancel transform</button>
+          <button class="btn btn-primary" id="transform-submit" type="submit" aria-describedby="transform-reason" disabled>Create dataset</button>
         </div>
-        <div class="disabled-reason w-100 text-start" id="transform-reason" role="status"></div>
-        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
-        <button class="btn btn-outline-danger" id="transform-cancel" type="button" hidden>Cancel transform</button>
-        <button class="btn btn-primary" id="transform-submit" type="submit" aria-describedby="transform-reason" disabled>Create dataset</button>
       </div>
     </form>
   </div>

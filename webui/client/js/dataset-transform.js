@@ -19,6 +19,7 @@ window.webui.createDatasetTransform = function (dialog) {
   var status = byId('transform-status');
   var progress = byId('transform-progress');
   var source, imageList, path, previewTimer, request, settings, operation;
+  var nameEdited;
 
   function error(message) {
     byId('transform-note').textContent = '';
@@ -95,6 +96,13 @@ window.webui.createDatasetTransform = function (dialog) {
     }
   }
 
+  function showFailure(problem) {
+    error(classifiers.failureText(problem));
+    preview.hidden = true;
+    retry.hidden = false;
+    webui.setDisabledReason(submit, 'plan', true);
+  }
+
   // A dry run scans the pictures. Editing the name alone does not need another scan.
   function checkSettings() {
     stopPreview();
@@ -104,6 +112,12 @@ window.webui.createDatasetTransform = function (dialog) {
     byId('transform-resize').hidden = width.disabled = height.disabled = size.value !== 'resize';
     byId('transform-model-box').hidden = size.value !== 'model_2x';
     var reason = changeReason();
+    if (!nameEdited) {
+      var suffix = !reason && size.value === 'resize' ?
+        ' ' + webui.imageChoice.sizeText(width.valueAsNumber, height.valueAsNumber) : ' copy';
+      name.value = Array.from(source.name).slice(0, imageList.limits.name_chars_max - suffix.length).join('') + suffix;
+      checkName();
+    }
     webui.setDisabledReason(submit, 'plan', reason || 'Checking picture sizes and disk space…');
     if (reason) {
       return;
@@ -120,9 +134,7 @@ window.webui.createDatasetTransform = function (dialog) {
         }
       }, function (problem) {
         if (request === controller) {
-          error(classifiers.failureText(problem));
-          retry.hidden = false;
-          webui.setDisabledReason(submit, 'plan', true);
+          showFailure(problem);
         }
       });
     }, 300);
@@ -143,7 +155,12 @@ window.webui.createDatasetTransform = function (dialog) {
     }
     operation = null;
     setRunning(false);
-    error(problem ? classifiers.failureText(problem) : '');
+    if (problem) {
+      showFailure(problem);
+      retry.focus();
+    } else {
+      error('');
+    }
   }
 
   function updateProgress(job) {
@@ -160,10 +177,10 @@ window.webui.createDatasetTransform = function (dialog) {
     if (job.state === 'cancelled') {
       finish();
       byId('transform-note').textContent = 'Transform cancelled. WebUI discarded the copy.';
+      submit.focus();
     } else {
       finish(new Error(job.error || webui.api.INTERNAL_ERROR_TEXT));
     }
-    submit.focus();
   }
 
   form.onsubmit = function (event) {
@@ -174,6 +191,7 @@ window.webui.createDatasetTransform = function (dialog) {
     error('');
     setRunning(true);
     status.textContent = 'Starting transform…';
+    status.scrollIntoView({ block: 'nearest' });
     webui.setProgress(progress, null);
     var current = {};
     operation = current;
@@ -183,12 +201,12 @@ window.webui.createDatasetTransform = function (dialog) {
         return;
       }
       var job = reply.job;
+      dialog.watchJob(job.id);
       if (!webui.isActiveJob(job)) {
         completed(job);
         return;
       }
       current.jobId = job.id;
-      dialog.watchJob(job.id);
       updateProgress(job);
       cancel.hidden = false;
       cancel.focus();
@@ -213,6 +231,7 @@ window.webui.createDatasetTransform = function (dialog) {
 
   inputs.oninput = function (event) {
     if (event.target === name) {
+      nameEdited = true;
       checkName();
     } else {
       checkSettings();
@@ -232,8 +251,7 @@ window.webui.createDatasetTransform = function (dialog) {
       path = classifiers.datasetPath(source.id) + '/transform';
       form.reset();
       inputs.disabled = !source.resolution || source.resolution.kind === 'unknown';
-      var suffix = target && target.width ? ' ' + webui.imageChoice.sizeText(target.width, target.height) : ' copy';
-      name.value = Array.from(source.name).slice(0, reply.limits.name_chars_max - suffix.length).join('') + suffix;
+      nameEdited = false;
       width.max = height.max = reply.limits.side_max;
       width.value = (target && target.width) || (source.resolution && source.resolution.width) || '';
       height.value = (target && target.height) || (source.resolution && source.resolution.height) || '';
@@ -252,7 +270,6 @@ window.webui.createDatasetTransform = function (dialog) {
       }
       byId('transform-source').textContent = [source.name, classifiers.count(source.picture_count, 'picture'),
         classifiers.datasetResolutionText(source), classifiers.datasetResolutionDetails(source)].filter(Boolean).join(' · ');
-      checkName();
       checkSettings();
       dialog.show(button);
       name.focus();
