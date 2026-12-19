@@ -757,6 +757,11 @@
                 </div>
                 <textarea id="ask-change" class="form-control mb-2" rows="3" hidden aria-labelledby="describe-change"
                   aria-describedby="ask-help handoff-summary"></textarea>
+                <div class="form-check mb-2">
+                  <input class="form-check-input" type="checkbox" id="ask-for-narration" aria-describedby="ask-narration-help">
+                  <label class="form-check-label" for="ask-for-narration">Leave room for narration</label>
+                  <div class="dim" id="ask-narration-help">Ask the agent for music that fits under a speaking voice. Studio won’t add narration or change playback.</div>
+                </div>
                 <p id="ask-help"><span id="compose-hint">Try a mood, instruments or a rhythm. </span>Studio updates the prompt as you type. Copy it and paste a reply, or ask a local Chat model.</p>
                 <p class="dim" id="handoff-summary" role="status"></p>
                 <details id="handoff" hidden>

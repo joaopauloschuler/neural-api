@@ -51,6 +51,8 @@ async function call(method, tail, body, text, switching = false, options = undef
 }
 
 const withSession = (body = {}) => ({ session, ...body });
+const promptBody = ({ version, revision, change, forNarration }) =>
+  withSession({ version, revision, change, for_narration: forNarration });
 const query = (fields) => Object.entries(fields).filter(([, v]) => v !== null && v !== undefined)
   .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
@@ -165,9 +167,9 @@ export const api = {
   // what the page polls (app.poll): {revision, unchanged: true}, or the state with `made` (proposals just picked up)
   poll: (since) => call("GET", `session?${query({ session, since: since ?? 0 })}`),
   // Only review and the CLI save a request. The key checks that the preview still matches.
-  previewPrompt: (version, revision, change, signal) =>
-    call("POST", "ask", withSession({ version, revision, change, dry_run: true }), undefined, false, { signal }),
-  saveHandoff: (version, revision, change, prompt_key) => call("POST", "ask", withSession({ version, revision, change, prompt_key })),
+  previewPrompt: (preview, signal) =>
+    call("POST", "ask", { ...promptBody(preview), dry_run: true }, undefined, false, { signal }),
+  saveHandoff: (preview) => call("POST", "ask", { ...promptBody(preview), prompt_key: preview.key }),
   lastHandoff: () => call("GET", `ask?${query({ session })}`),
   pasteReply: (reply, request, revision) => call("POST", "proposal/paste", withSession({ reply, request, revision })),
   decideProposal: (id, keep, revision) => call("POST", "proposal/decide", withSession({ id, keep, revision })),

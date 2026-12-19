@@ -338,8 +338,10 @@ function resetAgent(session) {
   $("studio-agent-fields").replaceChildren(exchange.element);
   agent = { session, key: `webui.synth.studio.reply.${session}`, exchange, preview: null, replyTo: null, busy: false };
   agent.descriptions = { music: "", change: "" };
+  $("ask-for-narration").checked = false;
   try {
     const saved = JSON.parse(sessionStorage.getItem(agent.key));
+    $("ask-for-narration").checked = saved?.forNarration === true;
     for (const mode of Object.keys(agent.descriptions)) {
       if (typeof saved?.[mode] === "string") agent.descriptions[mode] = saved[mode];
     }
@@ -357,13 +359,14 @@ function resetAgent(session) {
 
 function rememberFields() {
   const { music, change } = agent.descriptions;
+  const forNarration = $("ask-for-narration").checked;
   const reply = agent.exchange.reply.value;
   const tooLong = reply.length > MAX_SAVED_REPLY;
   const text = tooLong || !reply.trim() ? "" : reply;
   try {
-    if (!text && !music && !change) sessionStorage.removeItem(agent.key);
+    if (!text && !music && !change && !forNarration) sessionStorage.removeItem(agent.key);
     else sessionStorage.setItem(agent.key, JSON.stringify({
-      music, change, text, prompt_key: agent.replyTo, request: agent.legacyRequest,
+      music, change, forNarration, text, prompt_key: agent.replyTo, request: agent.legacyRequest,
     }));
     $("reply-storage").textContent = tooLong ? "Copy this long reply before leaving the project." : "";
   } catch {
@@ -398,12 +401,17 @@ async function restoreReply(owner) {
   }
 }
 
-function currentKey() {
+function matchesPrompt(preview) {
   const { session, score } = ctx.state;
+  return preview && preview.revision === session.revision && preview.version === score?.version &&
+    preview.version === session.current && preview.change === $("ask-change").value.trim() &&
+    preview.forNarration === $("ask-for-narration").checked;
+}
+
+function currentKey() {
   const preview = agent.preview;
   if (!preview?.key || agent.busy || editor || ctx.hasPendingEdits() || $("studio-agent-panel").hidden || !ctx.isShown() ||
-      session.id !== agent.session || preview.revision !== session.revision || preview.version !== score?.version ||
-      preview.version !== session.current || preview.change !== $("ask-change").value.trim()) return null;
+      ctx.state.session.id !== agent.session || !matchesPrompt(preview)) return null;
   return preview.key;
 }
 
@@ -413,6 +421,7 @@ function updateAgent() {
   const hasReply = Boolean(exchange.reply.value.trim());
   const wrongPrompt = hasReply && preview?.key && replyTo !== preview.key;
   $("ask-change").readOnly = busy;
+  $("ask-for-narration").disabled = busy;
   exchange.reply.readOnly = busy || (!preview?.key && !exchange.reply.value);
   exchange.setLocalEnabled(Boolean(key));
   $("handoff").hidden = !preview?.key || (busy && !$("handoff").open);
@@ -449,8 +458,7 @@ function syncPrompt(force = false) {
     : !ctx.outline() ? "Fix the score before asking an agent."
     : session.current !== score.version ? "Waiting for the current draft." : "";
   const { revision } = session;
-  const previous = agent.preview;
-  if (!wait && !force && previous?.revision === revision && previous.version === score.version && previous.change === change) {
+  if (!wait && !force && matchesPrompt(agent.preview)) {
     updateAgent();
     return;
   }
@@ -459,7 +467,8 @@ function syncPrompt(force = false) {
   $("handoff-summary").classList.toggle("text-danger", tooLong);
   $("handoff-summary").textContent = wait || "Updating prompt…";
   if (!wait) {
-    const preview = { version: score.version, revision, change, controller: new AbortController() };
+    const forNarration = $("ask-for-narration").checked;
+    const preview = { version: score.version, revision, change, forNarration, controller: new AbortController() };
     agent.preview = preview;
     preview.timer = setTimeout(loadPrompt, PREVIEW_DELAY_MS, preview);
   }
@@ -467,13 +476,15 @@ function syncPrompt(force = false) {
 }
 
 async function loadPrompt(preview) {
-  const { version, revision, change, controller } = preview;
+  const { version, revision, controller } = preview;
   try {
-    const answer = await api.previewPrompt(version, revision, change, controller.signal);
+    const answer = await api.previewPrompt(preview, controller.signal);
     if (controller.signal.aborted || preview.revision !== revision) return;
     const { request } = answer;
     if (request.session !== agent.session || request.base !== version || answer.revision !== revision ||
-        !answer.prompt || !answer.prompt_key) throw new Error("The project changed. Check the draft and try again.");
+        request.for_narration !== preview.forNarration || !answer.prompt || !answer.prompt_key) {
+      throw new Error("The project changed. Check the draft and try again.");
+    }
     if (preview.key === answer.prompt_key) return;
     closeHandoff();
     agent.preview = { ...preview, key: answer.prompt_key, hasCheck: Boolean(request.check) };
@@ -482,7 +493,7 @@ async function loadPrompt(preview) {
     field.setSelectionRange(0, 0);
     field.scrollTop = 0;
     const summary = [`Draft v${request.base} (${versionName(request.base)})`, noteCount(request.notes.length),
-      request.check ? "audio check" : "no audio check", request.diff ? "last change" : ""];
+      request.check ? "audio check" : "", request.diff ? "last change" : ""];
     $("handoff-summary").textContent = summary.filter(Boolean).join(" · ");
   } catch (err) {
     if (controller.signal.aborted || preview.revision !== revision) return;
@@ -568,7 +579,7 @@ async function saveHandoff(preview, version, revision) {
   if (agent.preview !== preview || version !== preview.version || revision !== preview.revision) {
     throw new Error("The prompt changed. Check the current prompt and try again.");
   }
-  const answer = await api.saveHandoff(version, revision, preview.change, preview.key);
+  const answer = await api.saveHandoff(preview);
   if (agent.preview !== preview || answer.request.session !== agent.session || answer.prompt_key !== preview.key || !answer.request.id) {
     throw new Error("The prompt changed. Check the current prompt and try again.");
   }
@@ -825,12 +836,14 @@ export function initNotes(context) {
     showChange(true);
     $("ask-change").focus();
   });
-  $("ask-change").addEventListener("input", () => {
+  function onPromptInput() {
     agent.descriptions[agent.mode] = $("ask-change").value;
     agentStatus("");
     syncPrompt();
     rememberFields();
-  });
+  }
+  $("ask-change").addEventListener("input", onPromptInput);
+  $("ask-for-narration").addEventListener("change", onPromptInput);
   $("handoff").addEventListener("toggle", openHandoff);
   $("paste-make").addEventListener("click", pasteReply);
   $("proposal-bar").addEventListener("click", onProposalClick);
