@@ -310,7 +310,7 @@ function currentKey() {
   const { session, score } = ctx.state;
   const { request } = agent;
   if (!request || agent.busy || editor || ctx.hasPendingEdits() || $("studio-agent-panel").hidden || !ctx.isShown() ||
-      request.session !== session.id || session.id !== agent.session ||
+      request.session !== session.id || session.id !== agent.session || agent.requestRevision !== session.revision ||
       request.base !== score?.version || request.base !== session.current) return null;
   return `${session.id}/${request.id}/${request.base}/${session.revision}`;
 }
@@ -360,6 +360,11 @@ function updateAgent() {
   const { request, replyTo, busy, exchange } = agent;
   const hasReply = Boolean(exchange.reply.value.trim());
   const stale = request && request.base !== ctx.state.score?.version;
+  // A note save or a history action can advance the revision before polling sees a replacement prompt.
+  if (!busy && request && !stale && agent.requestRevision !== ctx.state.session.revision && !$("studio-agent-panel").hidden) {
+    refreshHandoff();
+    return;
+  }
   const wrongPrompt = replyTo && replyTo !== request?.id;
   $("ask").disabled = busy || hasReply || !ctx.outline();
   $("ask").textContent = request ? "Prepare new prompt" : "Prepare prompt";
@@ -379,7 +384,8 @@ function updateAgent() {
   window.webui.setTextIfChanged($("handoff-summary"), summary.filter(Boolean).join(" · "));
 }
 
-function showHandoff(answer) {
+function showHandoff(answer, revision = answer?.revision) {
+  agent.requestRevision = revision;
   agent.request = answer?.request ?? null;
   agent.exchange.setPrompt(answer?.prompt || "");
   const preview = window.webui.field(agent.exchange.element, "prompt");
@@ -389,8 +395,9 @@ function showHandoff(answer) {
 }
 
 async function loadHandoff(owner) {
+  const revision = ctx.state.session.revision;
   const found = await api.lastHandoff();
-  if (owner === agent && (!found || found.request.session === owner.session)) showHandoff(found);
+  if (owner === agent) showHandoff(found?.request.session === owner.session ? found : null, revision);
 }
 
 // Reading the latest saved prompt never replaces request.json or the text the user is editing.
@@ -498,6 +505,7 @@ function pasteReply() {
     if (request.base !== version) throw new Error("The draft changed. Prepare a new prompt.");
     const doc = await api.pasteReply(reply, request.id, revision);
     if (doc.stale) return;
+    agent.requestRevision = doc.revision;
     applyState(doc);
     if (exchange.reply.value === reply) {
       exchange.reply.value = "";
@@ -623,10 +631,7 @@ async function poll() {
   try {
     const doc = await api.poll(ctx.state.revision);
     if (!ctx.isShown() || ctx.state.typing || doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
-    // Another tab can replace the prompt without changing the score. Our own Prepare also advances the revision.
-    const changed = doc.revision > ctx.state.session.revision;
     applyState(doc);
-    if (changed && agent.request && !$("studio-agent-panel").hidden && agent.request.base === doc.score?.version) refreshHandoff();
     const made = (doc.proposals || []).filter((p) => (doc.made || []).includes(p.id));
     const fresh = made.find((p) => p.status === "pending");
     if (fresh) ctx.status("An agent proposed a change. Compare it with A/B, then keep or discard it.");
