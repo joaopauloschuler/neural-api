@@ -213,7 +213,7 @@ the program at start with a sentence that names the allowed ones:
 | `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 | `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
-| `classify` | `cai-image-classifier` | `server/uwebuiclassify.pas` (`TWebUIImageClassifier`, through `LoadTrainedClassifier` of `server/uwebuiclassifiers.pas`); one `trained_classifier` source, only in `added-models.json` (see there) |
+| `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)
 

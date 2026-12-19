@@ -142,14 +142,17 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    or double both sides with **AI image resize (2×)**. Check the output
    resolution and disk estimate before selecting **Create dataset**.
    The copy keeps the classes and the training and held-out split. The
-   original stays unchanged.
+   original stays unchanged. Cropping, padding or doubling alone can
+   still leave mixed sizes. For training, check that the preview shows
+   one width and height.
 4. Select **Train with it** on a dataset with one resolution, or choose it
    from **Train** → **Train a new classifier**. Choose a starting point.
    - **Start from scratch** → **Next: network**. Use **Ready-made**
      or build a network with **My own**. Both start at the dataset size.
      Preview other dimensions to check the layers and memory estimate.
-     Training requires an exact match, so choose **Use dataset size** or
-     **Transform a copy** and train on the new dataset.
+     Training requires an exact match. **Use dataset size** restores
+     the original dimensions. To train at a different resolution, choose
+     **Transform a copy**, then **Train with it** on the new dataset.
      When the network passes the check, choose **Next: train**.
    - **Continue a trained model** reuses its network and saved weights.
      Select a model with the same input width and height and the same
@@ -161,7 +164,7 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    for **More epochs** to the number of epochs left before the model reaches
    its limit. Select **Start training**.
    Follow progress under **Train** → **Training runs** or in **Activity**.
-   WebUI saves the model with the best held-out accuracy.
+   WebUI saves the model with the best held-out accuracy in this run.
 6. Choose **Classify pictures** to try the model. The browser sends the
    picture at full resolution and the server resizes it for prediction.
    **View in Models** opens the model details. Later, open **Models** →

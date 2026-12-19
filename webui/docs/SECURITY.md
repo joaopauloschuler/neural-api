@@ -17,6 +17,7 @@ are relative to the `webui/` folder.
 - [Datasets](#datasets)
 - [Hugging Face datasets](#hugging-face-datasets)
 - [Trained classifiers](#trained-classifiers)
+- [Networks built by hand](#networks-built-by-hand)
 - [Audio prompts and replies](#audio-prompts-and-replies)
 - [Synth studio sessions](#synth-studio-sessions)
 - [Hugging Face token](#hugging-face-token)
@@ -267,16 +268,16 @@ server write and read there:
   (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
   characters or text-direction marks) and kept as data in `dataset.json`;
   none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
-  a class name changes nothing on disk (the selftest checks it). The server
-  checks each picture with `DecodeUploadedImage` (see "Uploaded images") and
-  writes its own PNG. It keeps both dimensions unless the client requests
+  a class name changes nothing on disk (the selftest checks it). For uploads
+  the server checks each picture with `DecodeUploadedImage` (see "Uploaded
+  images") and writes its own PNG. It keeps both dimensions unless the client requests
   a smaller `max_side`. It discards the original file bytes.
-- **How much**: at most 20 datasets, 1,000 classes and 120,000 pictures or
-  4 GiB of PNGs per dataset, 32 MiB per picture body; one picture is
-  received at a time. These are fixed rules of the program, not measured
-  from a machine, so the worst case of the store is 20 × 4 GiB of PNG files:
-  a page on this computer can fill that much disk, as it can fill
-  `outputs/` with generated files.
+- **Storage limits.** The server keeps up to 20 image datasets with at most
+  1,000 classes and 120,000 pictures each. It accepts one picture upload
+  at a time, up to 32 MiB. The server may write up to 4 GiB of PNGs per
+  dataset. This limit also applies to transformed copies. For a registered
+  folder, the server writes only the registration record and reads the
+  original pictures in place.
 - **Cleanup**: a ready dataset stays until the user deletes it. A dataset
   still being sent is deleted after 1 hour without a request addressed to it,
   and at every start; so is a broken one (a finish that failed after it began
@@ -425,17 +426,22 @@ The routes are in [`API.md`](API.md#classifier-training).
   is ever opened for writing, on success, Stop or failure. The records it
   copies (`epochs`, `stretches`, `network`) are the server's own JSON, read
   back as data; their size grows by one stretch per continuation and one item
-  per epoch. `GET /api/classifier-training?dataset=&start_from=` read the same
-  files of every trained classifier (the catalogue's own entries) per request.
-- **Classify** ([`API.md`](API.md#classify)): the request reads
-  `categories.json` and `training.json` of a listed trained entry only (the
-  folder comes from the entry, never from the request; the catalogue reads
-  the same two when it reads the entry's disk state), and the job reads its
-  `classifier.nn`; the picture comes through the upload store or an output as
-  for Image Enlarge (the server's own PNGs, decoded in memory; the library
-  opens no file the request names), and it is kept as the output file in
-  `<data>/outputs/classify/` (the newest 200). A network file changed by hand
-  is read by the library's loader, as for any model file.
+  per epoch. For a ready dataset with a uniform resolution,
+  `GET /api/classifier-training?dataset=<id>` checks the saved records of
+  trained classifiers. With `start_from=<id>` alone the server checks the
+  selected model and compares it with the ready datasets.
+- **[Classify](API.md#classify).** The server looks up the model folder
+  in the catalogue and reads `categories.json` and `training.json`.
+  The job loads `classifier.nn` from that folder. The library reads the
+  network file even if someone has edited it by hand. The request names
+  a picture in the upload store or an existing output by id.
+  The job decodes the original picture
+  within the upload limits (4,096 pixels per side, 4,194,304 pixels total)
+  and prepares the RGB input at the dimensions in `training.json`.
+  The loader checks both dimensions and the output count against the model
+  files. `top` cannot exceed the category count (at most 1,000). The server
+  keeps the original pictures for the newest 200 results in
+  `<data>/outputs/classify/`.
 - **Memory.** The compute lane runs one training at a time, at most 500
   epochs per run and a batch of at most 1,024. `ClassifierTrainingThreadLimit`
   budgets half of available memory, taking the smaller of `MemAvailable`
@@ -445,11 +451,6 @@ The routes are in [`API.md`](API.md#classifier-training).
   neuron allocations, weights, gradients, optimizer state and layer buffers.
   The job fails if one worker would exceed the budget. This estimate cannot
   guarantee that all allocations will succeed.
-- **Classify.** The job decodes the original picture within the upload limits
-  (4,096 pixels per side, 4,194,304 pixels total), then prepares the model's
-  RGB input at the dimensions in `training.json`. The loader checks both
-  dimensions and the output count against the model files. `top` cannot
-  exceed the category count (at most 1,000).
 
 ## Networks built by hand
 

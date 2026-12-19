@@ -26,6 +26,8 @@ them too. The request checks every route passes are in
 - [Datasets](#datasets)
   - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
+- [Networks built by hand](#networks-built-by-hand)
+- [Classify](#classify)
 - [Synth](#synth)
 - [Debug](#debug)
 
@@ -2018,8 +2020,8 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 - `POST /api/dataset-imports` with `{"name":"Example","kind":"image","path":"/srv/images"}`
   registers an absolute server folder by reference. Use `image`, `text` or
   `chat`. The server scans regular files recursively (32 levels, 120,000
-  files maximum), rejects symbolic links and skips empty files. It returns
-  `{now_ms,dataset}`. An external entry has `external:true` and
+  files maximum), rejects symbolic links and skips empty Text and Chat
+  files. It returns `{now_ms,dataset}`. An external entry has `external:true` and
   `stored_bytes` counts the original files at registration. Removing the
   entry leaves those files untouched. Only allow trusted users to access
   WebUI. Anyone with access can register folders readable by the server
@@ -2033,7 +2035,7 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   a dataset, the server checks the class names, split counts and a fingerprint
   of the relative paths, dimensions, file sizes and modification times.
   It uses the saved seed to split the sorted filenames in memory. Keep the
-  files unchanged, including during training.
+  files unchanged, including during training and transforms.
   Use the existing `/api/datasets` routes to list and remove these entries.
   Client image uploads still use those routes.
 - Text and Chat accept TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV,
@@ -2145,7 +2147,7 @@ Record:
 {"version": 1, "id": "20261215-120501-123", "name": "Leaves", "state": "ready",
  "source": {"kind": "folder", "address": ""},
  "added_ms": 1797300301000, "finished_ms": 1797300399000, "split_seed": 1234567,
- "stored_bytes": 81234567,
+ "stored_bytes": 1123456,
  "resolution": {"kind": "uniform", "width": 64, "height": 48,
                 "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
                 "landscape": 150, "portrait": 0, "square": 0},
@@ -2217,7 +2219,7 @@ A dataset in the list:
 ```json
 {"id": "20261215-120501-123", "name": "Leaves", "state": "ready",
  "source": {"kind": "folder", "address": null}, "added_ms": 1797300301000,
- "category_count": 2, "picture_count": 150, "external": false, "stored_bytes": 81234567,
+ "category_count": 2, "picture_count": 150, "external": false, "stored_bytes": 1123456,
  "resolution": {"kind": "uniform", "width": 64, "height": 48,
                 "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
                 "landscape": 150, "portrait": 0, "square": 0},
@@ -2225,9 +2227,10 @@ A dataset in the list:
  "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
-`in_use` is true while a job reserved the dataset (`Reserve`); `finished_ms`
-and `split_seed` are `null` while receiving. The list excludes unfinished
-transform copies, which count toward `datasets_max`.
+`in_use` is true while a training job, transform job or transform preview
+reserves the dataset. While receiving, `finished_ms` and `split_seed` are
+`null`. The list excludes unfinished transform copies, which count toward
+`datasets_max`.
 
 Every image dataset summary and detail includes `resolution`. The server
 counts successful writes across training and held-out pictures. Finish
@@ -2360,7 +2363,7 @@ false` when there is no such dataset. A receiving dataset may be deleted
 
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
-| 409 `dataset_in_use` | A queued or running training or transform job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
+| 409 `dataset_in_use` | A transform preview or a queued or running training or transform job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
 ### `POST /api/datasets/<id>/transform`
@@ -2381,11 +2384,13 @@ that do not apply to the selected operation.
 
 Every stage must fit 1–4,096 pixels per side and 4,194,304 pixels total.
 This includes the square and the resize buffer at the new width and
-previous height. An invalid choice returns 400 `invalid_transform` or
-`transform_size_invalid`. Unknown dimensions return 409 `dataset_unavailable`.
+previous height. Invalid operations return 400 `invalid_transform`.
+Unknown source dimensions return 409 `dataset_unavailable`.
 
-**Preview** with `dry_run: true`. The server scans both splits without
-writing a dataset or loading the model. The preview can omit `name`.
+**Preview** with `dry_run: true`. The server reserves the source while it
+scans both splits. It returns 400 `transform_size_invalid` if any picture
+would exceed the limits. It writes no dataset and loads no model. The
+preview can omit `name`.
 
 ```json
 {"dry_run":true,"aspect":"make_square","padding":"gray",
@@ -2413,8 +2418,13 @@ submission until it ends. Poll `GET /api/jobs/<id>` for progress, including
 tiles during model enlargement. The job's `result` contains `name`,
 `source_id`, `settings`, `checkpoint`, `backend` (null until selected),
 `pictures_planned`, `pictures_saved`, `error_code` and `dataset` (null until
-success, then the new dataset with categories). A failure can report
-`disk_full`, `dataset_full` or `dataset_changed`.
+success, then the new dataset with categories).
+
+The server checks requested dimensions and uniform source sizes before
+queuing the job. For mixed sizes, the job checks each picture when it
+starts. A job can therefore fail with `result.error_code` set to
+`transform_size_invalid` after the request returns 200. Other failures
+include `disk_full`, `dataset_full` and `dataset_changed`.
 
 The job writes a separate RGB PNG dataset with the same ordered classes,
 picture membership in each split and split seed. The copy's `source`
@@ -2458,15 +2468,16 @@ renamed dataset: 2, `/is-valid` and the Hub's redirect; it is cut at 16 and
 run at a time (429 `hub_busy`).
 Nothing is stored.
 
-Reply `{"now_ms", "dataset"}`:
+The reply contains `now_ms` and `dataset`. This example shows the
+`dataset` object with an abbreviated `categories` list.
 
-```json
+```jsonc
 {"dataset": "uoft-cs/cifar10", "revision": "<commit SHA>",
  "licence_tag": "unknown", "licence": "Licence on Hugging Face: unknown.",
  "configs": ["plain_text"], "config": "plain_text", "image_column": "img",
  "parts": {"training": "train", "held_out": "test"},
  "columns": [{"name": "label", "category_count": 10,
-   "categories": [{"name": "airplane", "training": 5000, "held_out": 1000}, ...],
+   "categories": [{"name": "airplane", "training": 5000, "held_out": 1000} /* 9 more */],
    "training_pictures": 50000, "held_out_pictures": 10000}],
  "column": "label", "choices": [], "suggested_name": "cifar10",
  "defaults": {"training_per_category": 500, "held_out_per_category": 100},
@@ -2658,7 +2669,7 @@ For square inputs the server also includes `input_side` for older clients.
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
    "momentum": 0.9, "flip": true},
  "limits": {"learning_rate_min": 0.000001, "learning_rate_max": 1,
-   "epochs_min": 1, "epochs_max": 500, "batch_size_min": 1,
+   "epochs_min": 1, "epochs_max": 500, "chain_epochs_max": 5000, "batch_size_min": 1,
    "batch_size_max": 1024, "learning_rate_decay_min": 0,
    "learning_rate_decay_max": 0.49, "l2_decay_min": 0, "l2_decay_max": 0.1,
    "momentum_min": 0, "momentum_max": 0.99},
@@ -2691,7 +2702,9 @@ the model's width, height and category names in the same order. You can
 combine both query parameters.
 
 - `?dataset=<id>` adds `starting_points`, the compatible trained classifiers
-  newest first. Each has `id`, `name`, `input_width`, `input_height`,
+  newest first. Check `more_epochs_max` before offering to train a model
+  further. A model at the epoch limit can appear with a value of 0.
+  Each has `id`, `name`, `input_width`, `input_height`,
   `epochs_done`, `start_epoch` (the best epoch), `more_epochs_max`,
   `dataset_name` and optional `network`. An unknown id returns 404
   `dataset_not_found`. Mixed and unknown dimensions give an empty list.
@@ -2786,15 +2799,15 @@ This example abbreviates the layer list.
 {"dataset": {"id": "20261215-120501-123", "name": "Shapes"}, "name": "Shapes",
  "input_width": 64, "input_height": 48,
  "epoch_count": 6, "network": {"kind": "ready_made", "layers": [/* 11 layers */]},
- "threads": 8, "held_out_counted": 24,
- "held_out_pictures": 24,
+ "threads": 8, "held_out_counted": 32,
+ "held_out_pictures": 32,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
    "momentum": null, "flip": true, "staircase_epochs": 10},
- "epochs": [{"epoch": 1, "training_accuracy": 0.41, "held_out_accuracy": 0.5625,
+ "epochs": [{"epoch": 1, "training_accuracy": 0.4375, "held_out_accuracy": 0.5625,
    "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
  "best_epoch": 1, "best_held_out_accuracy": 0.5625,
- "classifier": null, "stopped": false, "summary": "..."}
+ "classifier": null, "stopped": false}
 ```
 
 `name` is the model name the job keeps a network under (the request's, or
@@ -2809,20 +2822,20 @@ again" can send `layers` back. At submission the job reports `input_width`,
 `training_accuracy` is the share of the epoch's training
 pictures the network answered right while it trained on them: the hits of each
 batch (the fit's counters after the batch, read by `TWebUIClassifierFit`)
-summed over the epoch. Training can turn pictures grey or flip them and
-uses dropout, so its accuracy is often lower than held-out accuracy early
-on. The job skips the library's `TrainingAccuracy`, a running average
+summed over the epoch. Training can turn pictures grey or flip them.
+Dropout layers are active only during training. These changes can lower
+training accuracy relative to held-out accuracy. The job skips the
+library's `TrainingAccuracy`, a running average
 over batches (0.99 × the last value + 0.01 × the batch's), which on a
-small dataset stays near the first batch for many epochs. The training loss is
-not given. `held_out_loss` and the
-accuracies are rates 0..1 rounded to 4 decimals; `seconds` is the epoch's
-time with its held-out pass. The settings' `learning_rate`,
-`learning_rate_decay`, `l2_decay`, `momentum` and each epoch's `learning_rate`
-are not rounded: they are given to 7 significant digits, all the library's
-single-precision values hold (0.00004 stays 0.00004). `classifier` is
-`{"id", "name"}` of the listed model once the job kept one, else null;
-`summary` is one sentence for the page: "Trained 6 epochs. Kept the network
-of epoch 5 (held-out accuracy 95.8% on 24 of 24 pictures) as \"Shapes\"."
+small dataset stays near the first batch for many epochs. The job reports
+both accuracies as fractions from 0 to 1. It reports mean `held_out_loss`,
+which can exceed 1, and omits training loss. The job rounds the accuracies
+and loss to four decimals. `seconds` includes the held-out pass.
+The job reports `learning_rate`, `learning_rate_decay`, `l2_decay`, `momentum`
+and each epoch's `learning_rate` to seven significant digits.
+`classifier` starts as null. When the job saves the model, it adds the
+model's `id` and `name` to `classifier`. At the end of the run, `summary`
+describes the outcome and, when available, the best epoch.
 
 ### Continuing a trained model
 
@@ -2875,11 +2888,11 @@ epochs."). `best_epoch` is the best of the new epochs: the first new epoch is
 always kept, as the first epoch of any training. The catalogue description
 ends "Continued from <name> after its epoch 6.".
 
-**The kept network.** After each held-out pass the network as it is then
-(`AvgWeightEpochCount` 1: no average over epochs) is written when it is the
-first or its held-out accuracy is higher than every earlier one; a tie keeps
-the earlier. Training always runs all its epochs (`TargetAccuracy` 2: 100%
-held-out accuracy does not end it early).
+**The kept network.** The job saves the first epoch of this run and
+replaces it only when a later epoch achieves higher held-out accuracy.
+It keeps the earlier epoch on a tie. The job uses each epoch's own network
+(`AvgWeightEpochCount` 1) and continues training even at 100% held-out
+accuracy (`TargetAccuracy` 2).
 
 **Stop** (`POST /api/jobs/<id>/cancel`): the job leaves training before its
 next batch, or, once an epoch's last batch is done, after that epoch's
@@ -3103,18 +3116,24 @@ for the whole request.
 
 ### `POST /api/classify`
 
-Classify: the trained classifier (task `classify`, family
-`cai-image-classifier`, `trained_by_user`) answers which categories a picture
-shows (`server/uwebuiclassify.pas`), inference only (`SetTrainable(false)`),
-on the graphics card or the CPU as `use_graphics_card` says. Body: the
-classifier and one
-source, the source exactly as Image Enlarge and Cut Out:
+The trained classifier (task `classify`, family `cai-image-classifier`,
+`trained_by_user`) predicts the picture's category. The server runs
+inference on the CPU or via OpenCL according to `use_graphics_card` and
+availability. Supply the classifier id and one source. For an upload,
+use the id from [`POST /api/uploads`](#post-apiuploads). The file name is
+optional.
 
-```jsonc
+```json
 {"model": "added.trained-20261215-141500-500",
- "upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
- "top": 3}                                                      // optional
-{"model": "...", "output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}}
+ "upload": "<upload id>", "name": "photo.jpg", "top": 3}
+```
+
+For an existing output, use `output` with its `kind` (`image`, `upscale`
+or `cutout`) and `id`.
+
+```json
+{"model": "added.trained-20261215-141500-500",
+ "output": {"kind": "image", "id": "<output id>"}}
 ```
 
 `model` is required (no classifier is recommended). `top`: how many
