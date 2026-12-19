@@ -109,8 +109,9 @@ Synth help
   line breaks) comes back in this one, so only the values are kept, not the
   layout.
 - `propose SESSION_FOLDER (--reply FILE | --ops JSON) [--agent NAME] [--base N]`
-  answers the web UI studio's "Ask an agent" (the original's `studio_propose`
-  MCP tool): `--reply` is an assistant's reply as text (the score in a
+  answers Studio's [Ask an AI agent](../../webui/README.md#review-a-score-proposal)
+  (the original's `studio_propose` MCP tool). `--reply` is an assistant's
+  reply as text (the score in a
   ```json block, or a list of edit operations there; `n1: ...` lines for the
   notes; `summary: ...`), `--ops` edit operations as `edit` takes them. The
   base is `--base`, else the hand-off's (`request.json`), else the current

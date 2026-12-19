@@ -424,8 +424,16 @@ The store also keeps these project files.
 - The store writes listening notes to `notes.json.part` and renames it to
   `notes.json` under the store's lock. `neural/neuralsynthnotes.pas` places
   each note in the current version.
-- **Ask an agent** writes the latest hand-off to `request.json`. The store
-  records proposals from pasted replies and `inbox/` in `proposals.json`.
+- When the user opens **Ask an AI agent**, Studio reads the latest
+  prompt from `request.json`. **Prepare prompt** calls
+  `TWebUISynthSessionStore.Ask`, which keeps the base score and its parent
+  and replaces `request.json`.
+  `ReadProject` checks the supplied revision under the session lock both
+  before and after `Ask` computes the diff outside the lock. `PasteReply`
+  and `DecideProposal` use the same revision check. `PasteReply` also
+  checks the supplied request id against `request.json`. The store
+  records proposals from pasted replies and the `Synth propose` inbox
+  in `proposals.json`.
 - `POST export` writes new downloads to `exports/<name>` using
   `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
 - `POST variations` creates a batch in `variations/bNNNN/` with candidate

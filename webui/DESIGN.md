@@ -19,7 +19,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those screens (`video-mode.js`: the Video mode of Image Enlarge and Cut Out); see `docs/CLIENT.md` "Task screens" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/agent.js` | Prompt and reply fields for Synth Sound, Music and Synth Music. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/datasets.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including the folder and Hugging Face image import controls |
@@ -52,7 +53,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -79,7 +80,9 @@ The item id goes in the attribute named in the table.
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
-| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
+| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
+| `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
+| `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
@@ -100,7 +103,7 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 ### Disabled buttons
 
 A disabled submit button always has a sentence in its reason element
-(`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
+(`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
 `#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#transcribe-submit-reason`; "Copy text" has
 `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
@@ -109,8 +112,9 @@ A disabled submit button always has a sentence in its reason element
 `#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`,
 Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
 and `#classifiers-train-start-reason`, each image import dialog’s own reasons
-and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak and
-Music `#speak-mp3-reason` and `#music-mp3-reason`, which the rows' MP3 buttons name too).
+and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
+Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
+`#synth-sound-mp3-reason`, which the rows' MP3 buttons name too).
 "Making the MP3…" disables without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
@@ -532,10 +536,27 @@ Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"
 clip in `#speak-player` and plays it), `data-action="download"` (an `<a>`
 labelled "Save clip": set `href` and `download`), `data-action="save-mp3"`
 (a button showing "MP3", labelled "Save clip as MP3", "Making the MP3…" while
-it is made; `hidden` in the template, shown on Speak and Music; disabled with
+it is made; `hidden` in the template, shown on Speak, Music and Synth Sound; disabled with
 the reason as its tooltip and `aria-describedby` on `#speak-mp3-reason` when
 MP3 files cannot be made), `data-action="delete"`. "Save" stays the word for
 saving a result file; "Download" is kept for models and Hugging Face datasets.
+
+## Shared controls for Music and Synth Sound
+
+Both screens offer **Use these settings** under the player and **Reuse
+settings** (`data-action="reuse-settings"`) on each row. With at least two
+clips, **Compare A/B** sets the current clip as B and the next older clip
+as A (the newest if B is the oldest). A different row's **A/B** button
+selects that clip as A. The side buttons show the excerpt and duration.
+Use `aria-pressed` on both the side and row buttons to identify the current
+clip. Keep the player and result actions on that clip. Leave the form
+unchanged when switching sides. See [playback and reuse](README.md#synth-sound-and-music-clips).
+
+The [agent dialog](README.md#ask-an-ai-agent) (`#agent-dialog`) shows
+`#agent-request`, Prompt preview, Copy prompt and a reply field. On valid
+input, show **Current** and **Proposed** in `#agent-review` and enable
+`#agent-apply`. Keep the reply and the start of the comparison in view.
+Show errors in `#agent-error`. Cancel leaves the form unchanged.
 
 ## Music (`#screen-music`)
 
@@ -543,6 +564,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 
 | Element | Shows / sends |
 | --- | --- |
+| `#music-agent` | Enable **Improve description** when the model's description limit arrives. **Use description** changes only the description. |
 | `#music-prompt` | Description of the music; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#music-length`, `#music-length-value` | Range and default from the server's `limits` and `defaults` (5 to 30 seconds), shown as "10 seconds"; `#music-length-min`, `#music-length-max` show the ends ("5 s") |
 | `#music-length-hint` | "A longer clip takes longer to make." |
@@ -552,6 +574,8 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-progress-text` | "6 of 10 seconds of music made"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
 | `#music-result-seed` | One line under the caption: "Seed 123456" (`#music-result-seed-text`, the seed the clip was made with) and the text button "Use this seed", which opens Advanced, chooses Fixed and puts that number in `#music-seed`; `hidden` when the clip has no recorded seed. The shared task-screen component drives it (`seedLineId`), so Image can use the same line |
 | An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default.". The number boxes of Chat, Music and Image are text boxes (`inputmode="decimal"`, `"numeric"` for whole numbers) read by one rule: optional sign, digits, at most one "." or one "," as the decimal mark ("1,5" is 1.5); anything else, and a decimal mark in a whole-number box, counts as invalid, never as empty |
+| `#music-result`, `#music-result-detail` | Keep saved clips playable when the model is missing, downloading or unusable. Show the model, length, guidance, top-k and temperature when available. |
+| `#music-reuse`, `#music-reuse-note` | **Use these settings** restores the original model and clip settings. If that model is unavailable, explain that only the description and seed settings changed. |
 | `#music-download`, `#music-delete` | "Save" and "Delete" for the clip shown |
 | `#music-save-mp3`, `#music-mp3-reason`, `#music-mp3-error` | As in Speak; the file is `music-<id>.mp3` |
 | `#music-recent-note`, `#music-recent-more` | As in Speak: "The server keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
@@ -568,11 +592,12 @@ See the [workflow and shortcuts](README.md#synth-music) and
 | Element | Behaviour |
 | --- | --- |
 | `#synth-music-library` | `#synth-music` focuses `#library-title`. Create music offers presets. Open score accepts a JSON file. Both start new projects. Continue opens the project's current score. |
+| `#library-agent` | **Ask an AI agent** offers presets that open Studio with the agent panel focused. **Find a draft** clears the search and collection filter and focuses Drafts. |
 | `#library-views`, `#library-list`, `#library-pages` | All projects, Saved, Drafts, Favorites and Trash. Search the whole Library view by project, preset, collection or take. Filter by collection and sort by recent update or title. Show 12 projects per page with takes newest first. |
 | `#library-player` | Play a draft or a take, pause, seek or stop. Keep the player visible while browsing. Show “Audio unavailable” in place of Play for a missing take WAV. |
 | `#library-trash` | Show total Trash size across pages. Offer Restore and Delete permanently per item. Empty Trash covers all pages and filters. |
 | `#library-dialog` | Shared modal for create, details, switching from a draft to a take, Save to Library, Download, Storage and permanent deletion. Show errors in `#library-message`. Preview the affected items before confirming deletion. |
-| `#synth-music-studio` | `#synth-music/studio/<id>` focuses Back to Library. Show the project name, draft state, Storage, Save to Library and Download. |
+| `#synth-music-studio` | Opening `#synth-music/studio/<id>` directly focuses Back to Library. Show the project name, draft state, Storage, Save to Library and Download. |
 
 ### The studio (`#synth-music-studio`)
 
@@ -584,7 +609,9 @@ See the [workflow and shortcuts](README.md#synth-music) and
 | `#timeline`, `#section-bar` | A click seeks, a name toggles the editing selection and a right edge resizes a section (1–64 bars). Distinguish the selected, playing and looped sections. Show name, bars, chord options, loop, add and remove controls for the selection. |
 | `#tracks`, `#inspector-panel` | Show track meters, mute, solo, volume, pan and pattern. Arrow keys move focus between section cells. Activating a name or cell opens the whole track or that section in the Inspector. Show Steps, Sound, Effects and Sections for a playing part, or the option to enable a resting part. |
 | `#pane-tabs`, `#yaml-panel` | Inspector, Score file and Notes. Arrow keys, Home and End switch tabs. Link each score problem to its line when known. Show Revert to draft for invalid edits. |
-| `#note-lane`, `#notes-panel`, `#proposal-bar` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. Notes offers Ask an agent. Compare a proposal with A/B, Keep or Discard it, or Dismiss a proposal with problems. |
+| `#note-lane`, `#notes-panel` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. |
+| `#studio-agent`, `#notes-agent`, `#studio-agent-panel` | **Ask an AI agent** in the toolbar or Notes opens the same panel above the tracks. Focus its heading. Show the last prompt, Add a note, Prepare prompt, the shared copy and reply fields, Advanced · Synth propose and Review proposal. Esc closes the panel. |
+| `#proposal-bar` | Show up to three pending or invalid proposals, newest first. Offer **A/B with draft**, **Keep proposal** and **Discard**. If the draft has changed, disable Keep and name the version to restore. Offer only **Dismiss** for an invalid proposal. |
 | `#variations-panel` | Four cards show changes, render and check progress, Play or Back, Keep or Open, and More like this. Batches lists earlier groups. Shuffle requests four more. |
 | `#check-panel` | Check works before playback. Details shows measurements, a spectrogram with click-to-seek, advice and the full report. Apply updates the checked draft. |
 
@@ -608,14 +635,16 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | Element | Shows / sends |
 | --- | --- |
 | `#synth-sound-catalogue-problem`, `#synth-sound-catalogue-retry` | When the catalogue did not load: "The list of sounds could not be loaded: <reason>" and "Try again" (loads it again; the focus goes to the sound picker) |
-| `#synth-sound-select`, `#synth-sound-description` | "Sound": the 41 sounds by name; under it the description and "Use: ..." |
-| `#synth-sound-duration`, `#synth-sound-pitch`, `#synth-sound-intensity` | Sliders with their values ("1.2 s", "+2 semitones", "0.7") and ends; ranges and defaults are the sound's; another sound resets them |
-| `#synth-sound-advanced` | Seed (placeholder: the sound's default), with one hint |
+| `#synth-sound-agent` | Enable **Ask an AI agent** when the catalogue loads. **Use settings** fills the form and focuses the sound picker. |
+| `#synth-sound-search`, `#synth-sound-match-count`, `#synth-sound-matches` | **/** focuses search. Count matches by name, description or use and show a button for each. Enter selects the sole match or focuses the first. Esc clears the search. |
+| `#synth-sound-select`, `#synth-sound-description`, `#synth-sound-reset` | Show the 41 sounds by name, the description and "Try it for …". A different sound or **Reset to defaults** restores the sliders and seed. |
+| `#synth-sound-duration`, `#synth-sound-pitch`, `#synth-sound-intensity` | Show the range and value of each slider, including `aria-valuetext`. Use steps of 10 ms, 1 semitone and 0.05. Show duration to the nearest millisecond ("30 ms", "1.235 s"). |
+| `#synth-sound-advanced`, `#synth-sound-seed-value` | Show the seed, its default or "Invalid seed" even when Advanced is closed. |
 | `#synth-sound-submit` | "Render"; disabled with its reason: "The list of sounds is loading.", "The list of sounds could not be loaded; press Try again in the warning above.", or the seed box's reason |
 | `#synth-sound-progress-text` | "Making the sound", "Writing the WAV" |
-| `#synth-sound-result-text` | "chime · +2 semitones · 1.2 s · seed 4" |
+| `#synth-sound-result-text` | "chime · 1.2 s · +2 semitones · intensity 0.7 · seed 4" |
 | `#synth-sound-download`, `#synth-sound-save-mp3`, `#synth-sound-reuse`, `#synth-sound-delete` | Save, Save as MP3, "Use these settings" (the focus goes to `#synth-sound-select`), Delete |
-| `#synth-sound-recent` | "Recent sounds"; a row: sound name, pitch ("+2 semitones"), length; "The server keeps your newest 200 sounds; older ones are deleted automatically." |
+| `#synth-sound-recent` | Recent sounds lists the sound name, pitch, intensity, seed and duration. The server keeps the newest 200 sounds. |
 
 ## Image (`#screen-image`)
 

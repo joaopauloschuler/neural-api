@@ -930,7 +930,12 @@ the prompt>`, and answers `{"now_ms", "job"}`. `result` holds `checkpoint`,
 `settings` are the checked request (`prompt`, `seconds`, and the advanced
 fields that were sent); `info` is `{"duration_seconds", "sample_rate",
 "frame_count", "step_count", "token_count", "seed", "guidance", "top_k",
-"temperature"}` with the values the session used. Progress: one step per
+"temperature"}` with the values the session used. The server rounds
+`info.guidance` and `info.temperature` to four decimal places. To reuse a
+clip, prefer the values in `settings` for numbers the caller supplied and
+`info` for omitted defaults and the actual seed.
+
+The job reports one step per
 MusicGen decode step (frames + codebooks - 1), detail `6 of 10 seconds of
 music made` (both numbers rounded), and after the last decode step `Finishing
 the clip` (EnCodec decode and the WAV). `generating_started_ms` is set again
@@ -3210,7 +3215,8 @@ holds `stage` (`generating`) and at the end `output`: a WAV (stereo for a
 score, mono for a sound, 48 kHz, 16-bit). `settings`: `mode` (`score` or
 `sound`); a score's `title`, `seed`, `check` and `bars` (`FIRST-LAST`, only when sent),
 or a sound's `sound`, `duration`, `pitch`, `intensity`, `seed`. `info`:
-`duration_seconds`, `sample_rate`, `channels`, `peak_dbfs`; a score's also
+`duration_seconds` (the server rounds the WAV length to the nearest
+millisecond), `sample_rate`, `channels`, `peak_dbfs`; a score's also
 `loudness_lufs` (-28: the piece is set to it) and `warnings` (sentences:
 notes left out, notes outside an instrument's range), and with `check` the
 report `check`: the report object (`SynthCheckJSON`; the same members as the
@@ -3853,27 +3859,32 @@ notes.
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
 | 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
 | 400 `plan_missing`, `dry_run_invalid`, `version_invalid`, `versions_invalid`, 404 `version_unknown`, 409 `history_changed`, `history_unreadable` | `history/cleanup` needs a valid selection and a current preview. If a reference file fails to load, the server refuses cleanup. |
-| 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
+| 400 `ask_first`, `request_invalid`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`, 404 `proposal_unknown`, 409 `request_changed`, 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | See ask, proposal/paste and proposal/decide below. |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
-**Ask an AI agent** uses a local hand-off. The server never runs an agent
-program or calls a model for this operation.
+**[Ask an AI agent](../README.md#review-a-score-proposal)** uses a local
+hand-off. The server never runs an agent program or calls a model for
+this operation. Synth Sound and Music review replies in the browser
+without calling these Studio routes.
 Studio sends the latest project `revision` with `POST ask`, `POST proposal/paste`
 and `POST proposal/decide`. When a client supplies this optional field, the
 server refuses a stale revision with 409 `project_changed`. On paste, Studio
 also sends `request.id` as `request`. If another prompt has replaced that
 request, the server refuses the reply with 409 `request_changed`. Without
-`request`, the server reads the reply against the latest prompt.
+`request`, the server reads the reply against the latest prompt. After a
+conflict, read `GET session` and `GET ask` and check the current score and
+prompt before retrying.
 
 `POST ask` prepares a prompt for `version`, which defaults to the current
 score. The server returns 400 `score_problems` if it cannot read the score.
 On success it writes `request.json` in the session folder and returns
 `{prompt, file, folder, revision, request}` with the new project revision.
-The `prompt` includes the score in a JSON code block. The `request` object
-contains the other fields of `request.json`, including `id`, `created`,
-`session`, `base`, `title`, `notes` with their positions, `check` (the saved
-check for that score or null), `diff`, `instruction` and `reply_format`.
+The `prompt` includes the project title, score in a JSON code block,
+open notes with their positions, and any saved check and parent diff.
+The `request` object contains the other fields of `request.json`, including
+`id`, `created`, `session`, `base`, `title`, `notes`, `check` (the saved check
+for that score or null), `diff`, `instruction` and `reply_format`.
 The server limits the unified diff from the parent score to 80 lines.
 When the two line counts multiplied exceed 4,000,000, `diff` reports that
 the comparison is too large and `changed_lines` is null. `GET ask` returns

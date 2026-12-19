@@ -17,6 +17,7 @@ are relative to the `webui/` folder.
 - [Datasets](#datasets)
 - [Hugging Face datasets](#hugging-face-datasets)
 - [Trained classifiers](#trained-classifiers)
+- [Audio prompts and replies](#audio-prompts-and-replies)
 - [Synth studio sessions](#synth-studio-sessions)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
@@ -466,6 +467,21 @@ The routes are in [`API.md`](API.md#networks-built-by-hand).
   and the job builds with the same routine, so a list the check refuses never
   trains. The list is stored in `training.json` and the job result as data.
 
+## Audio prompts and replies
+
+[Ask an AI agent](../README.md#ask-an-ai-agent) never contacts a provider.
+The user decides whether to share the prompt. Synth Sound includes the
+request, settings and catalogue. Music includes the description, clip
+length and requested changes. Both dialogs check replies in the browser
+and save accepted form values in `localStorage`.
+
+Studio prompts include the project title, score and open notes with their
+positions. They can also include changes from the previous score and a
+saved audio check. Check the preview before sharing it.
+Studio keeps an unfinished reply in this tab's `sessionStorage`
+when possible. **Review proposal** sends it to the WebUI server. Anyone
+with WebUI access can read the project's saved prompt and proposals.
+
 ## Synth studio sessions
 
 The routes are in [`API.md`](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).
@@ -511,8 +527,10 @@ What a page can make the server write and read there:
   or export has an open HTTP stream. The locks coordinate server requests.
   Keep the data folder private so other processes cannot swap paths during
   a filesystem operation.
-- **Ask an agent**: the server writes `request.json` (the last hand-off),
-  `proposals.json` (with `.part` files while writing) and reads and deletes
+- **Ask an AI agent** uses `request.json` for the latest prompt and
+  `proposals.json` for proposals. The server writes both through `.part`
+  files. Project revisions and prompt ids protect against stale edits.
+  They grant no access rights. The server reads and deletes
   `inbox/*.json` files whose names have the shape `YYYYMMDD-HHMMSS-xxxxxx.json`
   (other names are left alone). Trust assumption: any process of the same
   user can write `inbox/` (that is how `Synth propose` hands a proposal over),

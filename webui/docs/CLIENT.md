@@ -4,7 +4,8 @@ The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
-Music, Image Enlarge, Cut Out, Transcribe, Train and Datasets screens.
+Music, Synth Sound, Image Enlarge, Cut Out, Transcribe, Train and Datasets
+screens. Synth Music uses ES modules in `client/studio/`.
 What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
 [`API.md`](API.md). Paths such as `client/` are relative to the `webui/`
@@ -20,6 +21,7 @@ folder.
 - [Chat](#chat)
 - [Speed and memory](#speed-and-memory)
 - [Task screens (`client/js/taskscreen.js`)](#task-screens-clientjstaskscreenjs)
+- [Agent prompts and replies](#agent-prompts-and-replies)
 - [Speak](#speak)
 - [Image](#image)
 - [Music](#music)
@@ -58,10 +60,10 @@ scripts loaded after it.
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
 | `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where, emptyMeaning)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; `emptyMeaning` replaces "the model's default"). Chat's settings, Speed and memory and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Speak, Music and Image) |
-| `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
+| `webui.defaultedSlider(slider, onInput, preservePrecision)` | `.setDefault(v)` moves the slider until the user moves it or `.setChosen(v)` restores a value. Music and Synth Sound pass `true` for `preservePrecision`. If the browser rounds the value to a step, the helper sets `step="any"` until the next slider input. |
 | `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
 | `webui.announce(text)` | Sentence for `#job-announcer`; sentences that come within its 50 ms wait are read together, in order (a classify result and the end of the training it waited for arrive in one poll) |
-| `webui.copyText(button, text)` | Copies text to the clipboard (a hidden text box with `execCommand('copy')` where the Clipboard API refuses); the button's text label reads "Copied" for 1.5 s, then its own label again; announces "Copied.". Chat's Copy buttons and Transcribe's "Copy text" use it |
+| `webui.copyText(button, text, manualCopy)` | On success, announces “Copied” and changes the button label for 1.5 s. On clipboard refusal, calls the optional `manualCopy` callback or tries `execCommand('copy')` with a hidden text box. |
 | `webui.setAlertText(element, text)` | Text of a `role="alert"` element, spoken on every call (emptied, the sentence 50 ms later; a newer call cancels the one on its way). The add dialog and the rename field of the Models pane use it |
 | `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
 | `webui.GB` | 1024³, the unit `formatBytes` writes as GB |
@@ -283,21 +285,22 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | `requestBody(values)` | The POST body, or a promise of it (Image Enlarge uploads the image first; a rejection shows its message in the error area); the component adds `model` (the selected checkpoint) |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
-| Optional: `playerId` | The `<audio>` of an audio screen (`speak-player`, `music-player`): the component sets its source for the output shown, plays a new output once, plays a row's clip on `data-action="play"`, and empties it when its clip is deleted |
+| Optional: `playerId` | The `<audio>` element on Speak, Music or Synth Sound. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
+| Optional: `compareClips` | Music and Synth Sound use `tpl-clip-comparison` and the row's `data-action="compare"` with the result player. Both pause playback on leaving the screen and only autoplay a new result on the visible screen. |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`) |
 | Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("The server keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
-| Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
+| Optional: `settingsFromOutput(output)` | Music and Image restore the checkpoint and resolved seed alongside the form values. Other screens use `output.settings`. |
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
-| Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
+| Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Music and Synth Sound set both keys, Speak only `remove`. The component sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body)`, `onRefused(body, error)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
-sendBody(body), showResult(output, isNew), reuseSettings(output),
-deleteOutput(output, button), refreshRecent(), currentOutput(), outputs(),
+sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output),
+deleteOutput(output, button), refreshRecent(showMore), currentOutput(), outputs(),
 isBusy()}`. `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
@@ -334,12 +337,26 @@ kind in `webui.jobs` and follows it; a job of its kind that another tab
 finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at
 a time: "Show more" (`#<screen>-recent-more`) loads the next 20 until every
 kept output is listed; `#<screen>-recent-note` holds `keptText(max_kept)`.
-Delete asks through `webui.confirm`. Reuse settings moves the focus to the
-form's first field (a file input or a `hidden` input does not count).
+Delete asks through `webui.confirm`. `reuseSettings` passes the output's
+settings to `applySettings`, which writes, saves and validates the form,
+then focuses `reuseFocus()` or the first editable field.
+
+**Clip comparison.** `pair` holds two output ids. `selectSide` updates
+`currentId` and the player through `showResult`, so all result actions
+follow the selected clip. On `loadedmetadata` the player seeks to the old
+position if the new clip lasts at least one second and extends past it.
+Finishing a job keeps A and selects the new clip as B. During comparison,
+`refreshRecent` requests up to 200 rows and displays enough to include
+both clips. It ignores superseded responses and combines overlapping
+refresh and Show more requests. If one clip disappears, the player
+keeps the other and exits comparison.
+
 `webui.taskScreen.audioClipRow(output, {excerpt, detail, duration})`,
-`.clipDuration(seconds)` ("0:06", at least 0:01), `.excerpt(text, maxChars)`
+`.clipDuration(seconds, withMilliseconds)`, `.excerpt(text, maxChars)`
 (one line, at most 80 characters with "…") and `.playQuietly(player)` (a
-refused autoplay is ignored) serve the two audio screens.
+refused autoplay is ignored) serve Speak, Music and Synth Sound.
+`clipDuration` uses clock time ("0:06", at least 0:01) by default.
+Synth Sound passes `true` for millisecond precision ("32 ms", "1.235 s").
 `.outputSource(output)` (`settings.source`, `{}` without one),
 `.baseName(fileName)` ("photo.jpg" → "photo") and `.jobDetailText(job)` (the
 job's `detail` while it runs, the `progressText` of Music, Image Enlarge and
@@ -362,7 +379,8 @@ var musicScreen = webui.createTaskScreen({
   fileName: function (output) { return 'music-' + output.id + '.wav'; },
   readForm: ..., writeForm: ..., validate: ..., requestBody: ...,
   progressText: function (job) { return job.state === 'running' ? job.detail || '' : ''; },
-  playerId: 'music-player',
+  playerId: 'music-player', compareClips: true, settingsFromOutput: settingsFromOutput,
+  resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
   renderResult: function (output) { /* the caption; the component fills the player */ },
   renderItem: function (output) {
     return webui.taskScreen.audioClipRow(output, {excerpt: webui.taskScreen.excerpt(output.settings.prompt),
@@ -380,6 +398,20 @@ webui.createTaskScreen({
   renderItem: function (output) { var card = webui.cloneTemplate('tpl-image-card'); ...; return card; }
 });
 ```
+
+## Agent prompts and replies
+
+`client/js/agent.js` supplies `webui.createAgentExchange(onReply)` for the
+three [audio workflows](../README.md#ask-an-ai-agent). It clones
+`tpl-agent-exchange`, fills the read-only preview through `setPrompt` and
+selects the prompt for manual copying if the browser blocks Copy prompt.
+The user chooses where to paste it. WebUI makes no agent request.
+
+Music and Synth Sound call `webui.openAgentDialog(opener, options)`.
+`options.prompt` builds the preview as the user types. `options.review`
+returns `{error}` or `{current, proposed, settings}`. Only explicit
+acceptance calls `applySettings`. Closing the dialog drops the reply.
+Studio uses the shared fields in its own [panel](#synth-music).
 
 ## Speak
 
@@ -540,7 +572,16 @@ request" whenever the prompt's token count or the length changes, "Finishing
 the clip"); the result shows "Seed 123456" with "Use this seed" (Advanced
 opens, Fixed is chosen, the seed box gets the number and the focus); a row
 shows the excerpt, the checkpoint name and the duration; the saved file's
-name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
+name is `music-<id>.wav`.
+
+**Improve description** asks for plain text. `reviewDescription` checks
+the trimmed reply against `limits.max_prompt_chars`. Applying it writes
+only `prompt`. For **Reuse settings**, `settingsFromOutput` selects the
+original checkpoint on disk. `recordedNumber` prefers `settings` for the
+requested length and Advanced values, since `info` rounds guidance and
+temperature. It uses `info` for omitted defaults and the actual seed.
+Without that checkpoint, reuse updates only description and seed settings
+and displays `#music-reuse-note`. Playback still works.
 
 ## Synth Music
 
@@ -578,7 +619,7 @@ its project if the user has no pending score text.
 | `json_edit.js`, `json_view.js` | Highlight score text, changes and problems by line. Validate after 300 ms of inactivity, then commit valid text after another 500 ms. New typing takes precedence over an earlier reply. |
 | `versions.js` | History, undo, redo and A/B. The browser remembers the previous draft's number per project after Edit take. History shows up to six recent variation batches. |
 | `check.js` | Requests a check on demand or 500 ms after Studio loads a draft preview. Clears another version's report. Uses `facts.bar_lufs` for the timeline and draws spectrogram levels on a canvas in theme colours. Apply sends the checked version, key and edit id. |
-| `notes.js` | Pins and edits listening notes. Builds the Ask an agent hand-off, accepts pasted replies and shows proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
+| `notes.js` | Pins and edits listening notes. Manages the **Ask an AI agent** panel and proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
 | `variations.js` | Follows a batch of four candidates using `GET variations`. Play passes `variation` to the render request. Keep and Open use `POST variations/keep` to make the candidate current. |
 
 **Pending edits.** `app.js` groups rapid changes per control with
@@ -589,6 +630,21 @@ calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses
 `webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,
 open variation batch and previous draft number.
+
+**Ask an AI agent.** The Library can pass `ctx.openAgent` to `openProject`
+after a preset choice. Both Studio buttons call the same function.
+Opening the panel reads `GET ask`. Preparing a prompt calls `POST ask`.
+`rememberReply` keeps the reply and prompt id in `sessionStorage` under
+`webui.synth.studio.reply.<session>` until the user clears the text or
+review succeeds. It warns if storage fails or the reply exceeds 250,000
+UTF-16 code units. A reply tied to another prompt blocks review.
+
+Before preparing a prompt, reviewing a reply or deciding a proposal,
+`agentAction` calls `finishDraft` and joins the edit queue. It checks the
+displayed version again, including any newer current version that History
+reported. Studio sends the project revision and, on paste, the prompt id.
+On `project_changed` it polls the project. On either `project_changed` or
+`request_changed` it reloads the latest prompt and preserves the reply.
 
 **Playback.** `refreshAudio` invalidates the preview after an edit or a
 listening change. While stopped, Studio updates the outline without requesting
@@ -607,10 +663,19 @@ the screen shows the sound's description and use, and three sliders whose
 ranges and defaults are the sound's `settings` (choosing another sound
 resets them). Advanced holds Seed (empty: the sound's default). Render is
 disabled with its reason while the sound list is loading or the seed is not
-a whole number in range. The result shows the sound's name, the pitch, the
-length and the seed, Save, Save as MP3, "Use these settings" and Delete. A
-row shows the sound's name, the pitch and the length; the saved file is
-`sound-<id>.wav`. Scores rendered through `POST /api/synth` (kind
+a whole number in range. Search matches every word across the name,
+description and use without changing the selection. Choosing another
+match, resetting defaults and reusing a clip call `applySettings`. Both
+the result and recent rows show the name, duration, pitch, intensity and
+seed. The saved file is `sound-<id>.wav`.
+
+`reviewSound` accepts one JSON object, optionally inside a code fence.
+It requires an exact catalogue `sound` name and checks optional numeric
+`duration`, `pitch`, `intensity` and integer `seed` against that sound's
+ranges. It rejects duplicate and unknown fields. `applySound` supplies
+catalogue defaults for missing values.
+
+Scores rendered through `POST /api/synth` (kind
 `synth`) are not shown on any screen.
 
 ## Picture screens (`client/js/picture-screen.js`)

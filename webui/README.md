@@ -13,13 +13,16 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   conversations stay in the browser. With Gemma 4 E2B or E4B a message can
   carry pictures and sounds (add, drop or paste them).
 - **Speak**: English text to speech with Kokoro 82M and its voices.
-- **Music**: a clip of 5 to 30 seconds from a description, with MusicGen.
+- [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
+  from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you compose a JSON score with 17
   presets, 44 built-in instruments and track effects. Keep drafts and named
-  takes in the Library. Synth Music needs no model download.
-- **Synth Sound**: makes one of 41 sound effects with its duration, pitch and
-  intensity. No model and no download. Both use the engine of the
-  command-line program [Synth](../examples/Synth/README.md).
+  takes in the Library.
+- [**Synth Sound**](#synth-sound-and-music-clips) makes one of 41 sound effects
+  with its duration, pitch and intensity. Both Synth screens use the
+  [Synth](../examples/Synth/README.md) engine and need no model download.
+- [**Ask an AI agent**](#ask-an-ai-agent) lets you copy a prompt and review
+  a reply on Synth Sound, Music and Synth Music.
 - **Image**: a picture from a description, with Stable Diffusion 1.5 or
   Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
   an instruction ("Make the red ball blue"): choose, drop or paste one, or
@@ -148,6 +151,59 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    model and select **Train more** to continue from its best epoch.
    Continued training saves a new model and leaves the original unchanged.
 
+## Synth Sound and Music clips
+
+On **Synth Sound** (`#synth-sound`), press **/** outside a field to search by
+name, description or use. Typing leaves the sound unchanged. **Enter** picks
+the only match or focuses the first of several. **Esc** clears the search.
+Choosing a different sound or pressing **Reset to defaults** restores that
+sound's duration, pitch, intensity and seed. Press **Render** to hear it.
+
+On **Music** (`#music`), describe the clip, set **Length** and press
+**Generate**. Generation requires a MusicGen download. You can still
+play saved clips without the original model.
+
+On either screen, choose **Use these settings** under the player or
+**Reuse settings** on a recent clip. Music restores the model, description,
+length, Advanced settings and recorded seed. If the model is unavailable,
+Music restores only the description and seed settings. Both screens keep
+values between slider steps until you move that slider. Synth Sound shows
+durations to the nearest millisecond.
+
+With at least two clips on the same screen, choose **Compare A/B**.
+The player sets the current clip as **B** and the next older clip as **A**
+(the newest if B is the oldest). Choose **A/B** on a different row to
+replace A. Each new clip you make replaces B. Switching between **A** and
+**B** in the player keeps the playback position when possible. A clip
+starts from the beginning if it lasts under a second or ends at or before
+that position. The player's Save, reuse and delete actions follow the
+selected side. **Exit A/B** ends the comparison. Deleting either clip
+leaves the other in the player.
+
+## Ask an AI agent
+
+WebUI never contacts an agent. Read **Prompt preview** before sharing it.
+Choose **Copy prompt**, paste it into an agent of your choice and paste the
+reply back into WebUI. If the browser blocks copying, press **Ctrl+C** or
+**⌘C** on the selected text.
+
+- **Synth Sound** → **Ask an AI agent**. Describe the effect. The prompt
+  includes your request, current settings and sound catalogue. Paste one
+  JSON object such as `{"sound":"click","duration":0.032}`. Omitted numbers
+  use that sound's defaults. Compare **Current** and **Proposed**, then
+  choose **Use settings** and **Render**.
+- **Music** → **Improve description**. The prompt includes the clip length,
+  current description and any changes you request. Paste just the new
+  description (up to 500 characters). **Use description** changes only that
+  field. Press **Generate** when ready.
+- **Synth Music** (`#synth-music`) → **Ask an AI agent**. Choose a preset to
+  open the panel in Studio, or choose **Find a draft** → **Continue**, then
+  **Ask an AI agent** in Studio. You can
+  [review the proposal](#review-a-score-proposal) before changing your draft.
+
+Synth Sound and Music remember the form values you accept. Closing either
+dialog loses any unfinished reply.
+
 ## Synth Music
 
 Open **Synth Music** on Home or **Synth** in the navigation bar. In the
@@ -181,11 +237,36 @@ escaping around the score text.
   (a keyboard-focused button keeps Space), **L** toggles the current
   section loop, **M** and **S** mute and solo the selected track, and **N**
   opens a listening note. Press Enter to pin it or Esc to close. Open
-  **Notes** to review notes or copy a prompt with **Ask an agent**.
-  You choose where to send it and paste the reply.
+  **Notes** to review notes.
 - **Audio check** checks the full draft after playback starts. Press
   **Check** to run it without playing. Open **Details** for the spectrogram,
   advice and full report. **Apply** edits the draft.
+
+### Review a score proposal
+
+1. Choose **Ask an AI agent** in Studio or **Notes**. Opening the panel
+   shows the last prompt. Use **Add a note** to request a change, then pin
+   it. **Prepare prompt** saves the prompt on the server. It includes the
+   project title, draft score, open notes and their positions, plus the
+   last change and audio check when available. **Prepare new prompt**
+   replaces the previous prompt once you review or clear any reply.
+2. [Copy the prompt](#ask-an-ai-agent), then paste the entire reply,
+   including the JSON score or edits and any answers to notes. **Review
+   proposal** saves a separate version on the server. For the command-line
+   option, save the reply as `reply.txt` and run the command shown under
+   **Advanced · Synth propose** on the server. Studio checks for proposals
+   while the tab and project are visible.
+3. Use **A/B with draft** to hear the proposal (A) and your draft (B).
+   **Keep proposal** makes it current and resolves the notes it answers.
+   **Discard** leaves the draft unchanged and marks the version in History.
+   Use **Dismiss** for an invalid proposal.
+
+Studio remembers unfinished replies per project in this tab until you
+clear them or review succeeds. Copy your reply before leaving if Studio
+warns it cannot save it. If another tab changes the project, review the
+current draft and prompt before retrying. For a changed draft, return to
+the prompt's version in **History** or ask again. If another prompt has
+replaced yours, copy and clear the old reply before continuing.
 
 ### Keep and compare versions
 
