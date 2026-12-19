@@ -188,8 +188,8 @@
   }
 
   function reviewSound(text) {
-    var fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text);
-    var json = fenced ? fenced[1] : text;
+    var fenced = /^```(?:json)?([\s\S]*)```$/i.exec(text);
+    var json = fenced ? fenced[1].trim() : text;
     var values;
     try {
       values = JSON.parse(json);

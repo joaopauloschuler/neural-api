@@ -51,7 +51,8 @@
       var firstReview = review.hidden;
       showReview(text);
       if (firstReview && !review.hidden) {
-        apply.scrollIntoView({ block: 'nearest' });
+        // Keep the reply and the start of a long comparison in view.
+        exchange.reply.labels[0].scrollIntoView({ block: 'start' });
       }
     });
     var accepted = null;
