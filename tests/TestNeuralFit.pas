@@ -2577,7 +2577,7 @@ var
   end;
 
 begin
-  Base := GetTempFileName(GetTempDir(false), 'fit');
+  Base := GetTempFileName(GetTempDir(false), 'fit-dimensions-' + IntToStr(System.GetProcessID) + '-');
   PictureFile := Base + '.png';
   Picture := TNNetVolume.Create(3, 2, 3);
   PictureInput := TNNetVolume.Create();
@@ -2656,6 +2656,7 @@ end;
 procedure TTestNeuralFit.TestImageLoadingFitWorkerFailure;
 var
   Base, GoodFile, BadFile: string;
+  GoodFileReader: TFileStream;
   Picture: TNNetVolume;
   Training, HeldOut, TestFiles: TFileNameList;
   Net: TNNet;
@@ -2683,7 +2684,7 @@ var
   end;
 
 begin
-  Base := GetTempFileName(GetTempDir(false), 'fit');
+  Base := GetTempFileName(GetTempDir(false), 'fit-worker-' + IntToStr(System.GetProcessID) + '-');
   GoodFile := Base + '.png';
   BadFile := Base + '-corrupt.png';
   Picture := TNNetVolume.Create(3, 2, 3);
@@ -2714,9 +2715,15 @@ begin
     Training[1] := GoodFile;
     Fit.TrainingVolumeCacheEnabled := true;
     Fit.TrainingVolumeCacheSize := 1;
-    RunFit(true);
-    HeldOut[0] := GoodFile;
-    RunFit(false);
+    // Keep a reader open so the test covers overlapping reads on every run.
+    GoodFileReader := TFileStream.Create(GoodFile, fmOpenRead or fmShareDenyWrite);
+    try
+      RunFit(true);
+      HeldOut[0] := GoodFile;
+      RunFit(false);
+    finally
+      GoodFileReader.Free;
+    end;
   finally
     Fit.Free;
     Net.Free;

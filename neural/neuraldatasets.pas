@@ -192,8 +192,8 @@ type
   procedure ListImageFilesInFolder(const Dir: string; FileNames: TStringList);
 
   {$IFDEF FPC}
-  // M.LoadFromFile, but netpbm via a reader fixing the FPC 3.2 raw-PNM bug, and
-  // JPEG via the accurate IDCT without grayscale dithering: pixels equal PIL's.
+  // Allows concurrent readers. The PNM reader fixes FPC 3.2 raw raster loading.
+  // The JPEG reader uses accurate IDCT without grayscale dithering to match PIL.
   function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
   // Vol becomes (W,H,3) RGB, or (W,H,4) RGBA with pWithAlpha; 0..255 each. With
   // pFullPrecision a 16-bit image loads as sample / 257; 8-bit ones load the same.
@@ -3039,34 +3039,40 @@ end;
 
 function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
 var
-  Reader: TNNetReaderPNM;
-  JpegReader: TNNetReaderJPEG;
+  ImageStream: TFileStream;
+  ReaderClass: TFPCustomImageReaderClass;
+  Reader: TFPCustomImageReader;
   Ext: string;
 begin
   Ext := LowerCase(ExtractFileExt(ImageFileName));
   if (Ext = '.ppm') or (Ext = '.pgm') or (Ext = '.pbm') or (Ext = '.pnm') then
-  begin
-    Reader := TNNetReaderPNM.Create;
+    ReaderClass := TNNetReaderPNM
+  else if IsJpegFileExtension(Ext) then
+    ReaderClass := TNNetReaderJPEG
+  else
+    ReaderClass := M.FindReaderFromExtension(Ext);
+
+  // FPImage.LoadFromFile opens the file exclusively, even for reading.
+  ImageStream := TFileStream.Create(ImageFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    Result := Assigned(ReaderClass);
+    if not Result then
+    begin
+      // FPC 3.2 probes the stream but returns false for an unknown extension.
+      M.LoadFromStream(ImageStream);
+      exit;
+    end;
+    Reader := ReaderClass.Create;
     try
-      M.LoadFromFile(ImageFileName, Reader);
-      Result := true;
+      if Reader is TNNetReaderJPEG then
+        TNNetReaderJPEG(Reader).Performance := jpBestQuality;
+      M.LoadFromStream(ImageStream, Reader);
     finally
       Reader.Free;
     end;
-  end
-  else if IsJpegFileExtension(Ext) then
-  begin
-    JpegReader := TNNetReaderJPEG.Create;
-    try
-      JpegReader.Performance := jpBestQuality;
-      M.LoadFromFile(ImageFileName, JpegReader);
-      Result := true;
-    finally
-      JpegReader.Free;
-    end;
-  end
-  else
-    Result := M.LoadFromFile(ImageFileName);
+  finally
+    ImageStream.Free;
+  end;
 end;
 
 function TFileNameList.ThreadSafeLoadImageFromFileIntoVolume(
