@@ -91,7 +91,7 @@ export function createMusic(ctx, findDraft = null, name = "") {
         Choose Continue on a draft, then Ask an AI agent in Studio.
       </button>` : ai}
     </div>`, (action) => {
-    const title = $("library-name").value.trim() || "Untitled music";
+    const title = $("library-name").value.trim() || undefined;
     return ctx.openProject(() => api.load({ blank: true, title }), action === "ai" ? ctx.openAgent : ctx.focusSteps);
   });
   // Enter in the name field moves to the choices without creating a project.

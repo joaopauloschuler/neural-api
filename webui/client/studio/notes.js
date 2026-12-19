@@ -77,10 +77,17 @@ export function showNotes() {
   add.title = why || "Pin a listening note at this moment (N)";
   if (agent?.session !== ctx.state.session.id) resetAgent(ctx.state.session.id);
   const blank = ctx.state.score?.blank;
-  window.webui.setTextIfChanged($("describe-change"), blank ? "Describe your music" : "Describe a change");
-  $("compose-hint").hidden = !blank;
-  $("ask-change").placeholder = blank ? "A gentle piano melody with a warm bass line and soft drums."
-    : "Soften the drums in the chorus and bring out the bass.";
+  const mode = blank ? "music" : "change";
+  if (agent.mode !== mode) {
+    agent.mode = mode;
+    const field = $("ask-change");
+    field.value = agent.descriptions[mode];
+    field.placeholder = blank ? "A gentle piano melody with a warm bass line and soft drums."
+      : "Soften the drums in the chorus and bring out the bass.";
+    $("describe-change").textContent = blank ? "Describe your music" : "Describe a change";
+    $("compose-hint").hidden = !blank;
+    showChange(blank || Boolean(field.value));
+  }
   syncPrompt();
 }
 
@@ -330,10 +337,12 @@ function resetAgent(session) {
   exchange.reply.setAttribute("aria-describedby", "reply-hint ask-status");
   $("studio-agent-fields").replaceChildren(exchange.element);
   agent = { session, key: `webui.synth.studio.reply.${session}`, exchange, preview: null, replyTo: null, busy: false };
-  $("ask-change").value = "";
+  agent.descriptions = { music: "", change: "" };
   try {
     const saved = JSON.parse(sessionStorage.getItem(agent.key));
-    if (typeof saved?.change === "string") $("ask-change").value = saved.change;
+    for (const mode of Object.keys(agent.descriptions)) {
+      if (typeof saved?.[mode] === "string") agent.descriptions[mode] = saved[mode];
+    }
     if (typeof saved?.text === "string" && saved.text.trim()) {
       exchange.reply.value = saved.text;
       agent.replyTo = saved.prompt_key;
@@ -342,20 +351,19 @@ function resetAgent(session) {
   } catch {
     // Storage can be unavailable. Editing still works in the open project.
   }
-  showChange(Boolean($("ask-change").value));
   exchange.setLocalEnabled(true);
   updateAgent();
 }
 
 function rememberFields() {
-  const change = $("ask-change").value;
+  const { music, change } = agent.descriptions;
   const reply = agent.exchange.reply.value;
   const tooLong = reply.length > MAX_SAVED_REPLY;
   const text = tooLong || !reply.trim() ? "" : reply;
   try {
-    if (!text && !change) sessionStorage.removeItem(agent.key);
+    if (!text && !music && !change) sessionStorage.removeItem(agent.key);
     else sessionStorage.setItem(agent.key, JSON.stringify({
-      change, text, prompt_key: agent.replyTo, request: agent.legacyRequest,
+      music, change, text, prompt_key: agent.replyTo, request: agent.legacyRequest,
     }));
     $("reply-storage").textContent = tooLong ? "Copy this long reply before leaving the project." : "";
   } catch {
@@ -499,7 +507,6 @@ function openAgent(opener = $("studio-agent")) {
   agent.opener = opener;
   setPanel(true);
   const blank = ctx.state.score?.blank;
-  if (blank) showChange(true);
   $(blank ? "ask-change" : "ask-title").focus({ preventScroll: true });
   ctx.scrollBelowTransport($("studio-agent-panel"));
   if (agent.legacyRequest) restoreReply(agent);
@@ -819,6 +826,7 @@ export function initNotes(context) {
     $("ask-change").focus();
   });
   $("ask-change").addEventListener("input", () => {
+    agent.descriptions[agent.mode] = $("ask-change").value;
     agentStatus("");
     syncPrompt();
     rememberFields();
