@@ -485,7 +485,10 @@
     <!-- ============================== Music ============================== -->
     <section class="screen screen-task" id="screen-music" data-screen="music" data-screen-title="Music" data-screen-state="missing" aria-labelledby="music-heading" hidden>
       <div class="screen-wide">
-        <h1 tabindex="-1" id="music-heading" class="screen-heading">Music</h1>
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+          <h1 tabindex="-1" id="music-heading" class="screen-heading mb-0">Music</h1>
+          <button type="button" class="btn btn-sm btn-outline-primary" id="music-agent" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Improve description<span class="visually-hidden"> with an AI agent</span></button>
+        </div>
 
         <div id="music-checkpoint-panel" data-show-in="missing downloading"></div>
 
@@ -856,7 +859,10 @@
     <!-- ============================== Synth Sound ============================== -->
     <section class="screen screen-task" id="screen-synth-sound" data-screen="synth-sound" data-screen-title="Synth Sound" data-screen-state="ready" aria-labelledby="synth-sound-heading" hidden>
       <div class="screen-wide">
-        <h1 tabindex="-1" id="synth-sound-heading" class="screen-heading">Synth Sound</h1>
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+          <h1 tabindex="-1" id="synth-sound-heading" class="screen-heading mb-0">Synth Sound</h1>
+          <button type="button" class="btn btn-sm btn-outline-primary" id="synth-sound-agent" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask an AI agent</button>
+        </div>
 
         <div class="task-layout">
           <form class="task-form" id="synth-sound-form">
@@ -2297,6 +2303,53 @@
   </div>
 </div>
 
+<!-- ============================== Ask an AI agent ============================== -->
+<template id="tpl-agent-exchange">
+  <div class="agent-exchange">
+    <label class="d-block mb-2">
+      <span class="form-label d-block">Prompt preview</span>
+      <textarea class="form-control form-control-sm font-monospace" data-field="prompt" rows="4" readonly spellcheck="false" placeholder="Describe what you want to prepare a prompt."></textarea>
+    </label>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <button type="button" class="btn btn-sm btn-outline-primary" data-action="copy" disabled><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy prompt</button>
+      <span class="form-text mt-0" data-field="copy-status" role="status"></span>
+    </div>
+    <label class="d-block">
+      <span class="form-label d-block">Paste the agent’s reply</span>
+      <textarea class="form-control" data-field="reply" rows="3" spellcheck="false"></textarea>
+    </label>
+  </div>
+</template>
+
+<div class="modal" id="agent-dialog" tabindex="-1" aria-labelledby="agent-title" aria-describedby="agent-help" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="agent-title"></h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p id="agent-help">Copy the prompt into an AI agent of your choice. WebUI sends nothing to the agent. Review the reply before using it.</p>
+        <label class="form-label" for="agent-request" id="agent-request-label"></label>
+        <textarea class="form-control mb-3" id="agent-request" rows="2"></textarea>
+        <div id="agent-exchange"></div>
+        <div class="form-error text-break" id="agent-error" role="alert"></div>
+        <div id="agent-review" hidden>
+          <h3 class="h6 mt-3">Review changes</h3>
+          <dl class="row g-2 mb-0">
+            <div class="col-sm-6"><dt>Current</dt><dd id="agent-current"></dd></div>
+            <div class="col-sm-6"><dt>Proposed</dt><dd id="agent-proposed"></dd></div>
+          </dl>
+        </div>
+        <div class="modal-footer px-0 pb-0 mt-3">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-primary" id="agent-apply" aria-describedby="agent-review" disabled>Use settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ============================== Confirm dialog ============================== -->
 <div class="modal fade" id="confirm-dialog" tabindex="-1" aria-labelledby="confirm-dialog-title" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
@@ -3023,6 +3076,7 @@
 <script src="js/chat.js"></script>
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
+<script src="js/agent.js"></script>
 <script src="js/picture-screen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>

@@ -14,11 +14,13 @@
   var soundSelect = byId('synth-sound-select');
   var soundDescription = byId('synth-sound-description');
   var resetButton = byId('synth-sound-reset');
+  var agentButton = byId('synth-sound-agent');
   var seedBox = byId('synth-sound-seed');
   var catalogueProblem = byId('synth-sound-catalogue-problem');
   var catalogueProblemText = byId('synth-sound-catalogue-problem-text');
   var catalogueRetry = byId('synth-sound-catalogue-retry');
   var SLIDERS = ['duration', 'pitch', 'intensity'];
+  var SOUND_NUMBERS = SLIDERS.concat('seed');
   var sliderControls = {};
 
   var catalogue = null;          // GET /api/synth/catalogue
@@ -37,6 +39,9 @@
   }
 
   function settingOf(sound, name) {
+    if (name === 'seed') {
+      return sound.seed;
+    }
     return sound.settings.filter(function (setting) {
       return setting.name === name;
     })[0];
@@ -138,6 +143,90 @@
     return body;
   }
 
+  // ------------------------------------------------------------ ask an agent
+
+  function catalogueLine(sound) {
+    var columns = SOUND_NUMBERS.map(function (name) {
+      var setting = settingOf(sound, name);
+      return setting.default + ' [' + setting.low + ', ' + setting.high + ']';
+    });
+    return [sound.name, sound.use || sound.description].concat(columns).join(' | ');
+  }
+
+  function soundPrompt(request) {
+    if (!request) {
+      return '';
+    }
+    var current = readForm();
+    if (seedBox.classList.contains('is-invalid')) {
+      delete current.seed;
+    } else {
+      current.seed = current.seed === '' ? soundOf(current.sound).seed.default : Number(current.seed);
+    }
+    return [
+      'Choose one sound effect from the catalogue for this request: ' + JSON.stringify(request),
+      'Current settings: ' + JSON.stringify(current),
+      'Return only one flat JSON object. Use "sound" with an exact catalogue name and numbers for ' +
+        '"duration" (seconds), "pitch" (semitones), "intensity" (higher is brighter) and "seed" (integer).',
+      'Keep each number in range. Omitted numbers use that sound’s defaults. Include no other fields.',
+      'Each number below shows the default followed by [minimum, maximum].',
+      'sound | use | ' + SOUND_NUMBERS.join(' | '),
+      catalogue.sounds.map(catalogueLine).join('\n')
+    ].join('\n');
+  }
+
+  function soundSummary(values) {
+    var sound = soundOf(values.sound);
+    var lines = [soundName(sound.name)];
+    SOUND_NUMBERS.forEach(function (name) {
+      var useDefault = values[name] === undefined || values[name] === '';
+      var value = useDefault ? settingOf(sound, name).default : values[name];
+      var text = name === 'duration' ? value + ' s' : valueText(name, value);
+      lines.push(name.charAt(0).toUpperCase() + name.slice(1) + ' ' + text + (useDefault ? ' (default)' : ''));
+    });
+    return lines.join('\n');
+  }
+
+  function reviewSound(text) {
+    var fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text);
+    var json = fenced ? fenced[1] : text;
+    var values;
+    try {
+      values = JSON.parse(json);
+    } catch (error) {
+      return { error: 'Paste one JSON object with the sound settings, without any explanation.' };
+    }
+    if (!values || typeof values !== 'object' || Array.isArray(values)) {
+      return { error: 'Paste one JSON object with the sound settings.' };
+    }
+    var sound = soundOf(values.sound);
+    if (!sound) {
+      return { error: 'Set “sound” to an exact sound name from the catalogue.' };
+    }
+    var keys = Object.keys(values);
+    for (var index = 0; index < keys.length; index += 1) {
+      var name = keys[index];
+      if (name === 'sound') {
+        continue;
+      }
+      if (!SOUND_NUMBERS.includes(name)) {
+        return { error: 'Remove “' + name + '”. Use only sound, ' + SOUND_NUMBERS.join(', ') + '.' };
+      }
+      var setting = settingOf(sound, name);
+      var value = values[name];
+      if (!Number.isFinite(value) || value < setting.low || value > setting.high ||
+          (name === 'seed' && !Number.isInteger(value))) {
+        return { error: 'For ' + soundName(sound.name) + ', set ' + name + ' to a ' +
+          (name === 'seed' ? 'whole ' : '') + 'number from ' + setting.low + ' to ' + setting.high + '.' };
+      }
+    }
+    // JSON.parse keeps just the last duplicate. Only field separators can contain a colon here.
+    if (json.split(':').length !== keys.length + 1) {
+      return { error: 'Use each setting only once.' };
+    }
+    return { current: soundSummary(readForm()), proposed: soundSummary(values), settings: values };
+  }
+
   // ------------------------------------------------------------ outputs
 
   function outputName(output) {
@@ -231,6 +320,7 @@
     pendingSound = null;
     soundSearch.disabled = !reply.sounds.length;
     resetButton.disabled = !reply.sounds.length;
+    agentButton.disabled = !reply.sounds.length;
     seedBox.disabled = !reply.sounds.length;
     SLIDERS.forEach(function (name) {
       sliderOf(name).disabled = !reply.sounds.length;
@@ -303,6 +393,18 @@
   resetButton.addEventListener('click', function () {
     taskScreen.applySettings({ sound: soundSelect.value });
     webui.announce('Restored the defaults for ' + soundName(soundSelect.value) + '.');
+  });
+  agentButton.addEventListener('click', function () {
+    webui.openAgentDialog(agentButton, {
+      title: 'Ask an AI agent for a sound',
+      requestLabel: 'Describe the sound or what you want to change',
+      requestHint: 'A short, soft click when a menu closes',
+      prompt: soundPrompt,
+      replyHint: 'One JSON object with the sound settings',
+      review: reviewSound,
+      applyLabel: 'Use settings',
+      apply: taskScreen.applySettings
+    });
   });
   webui.bindSearchShortcut(byId('screen-synth-sound'), soundSearch);
   soundSearch.addEventListener('input', searchSounds);

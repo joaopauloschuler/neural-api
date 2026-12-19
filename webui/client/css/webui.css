@@ -1416,6 +1416,11 @@ h3[tabindex="-1"]:focus {
   padding: 0.25rem;
 }
 
+#agent-review dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .result-panel {
   margin-bottom: 2rem;
 }

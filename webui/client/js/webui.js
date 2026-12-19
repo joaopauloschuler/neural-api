@@ -366,13 +366,9 @@
 
   var COPIED_LABEL_MS = 1500;
 
-  // Copies text to the clipboard (a hidden text box where the Clipboard API refuses); the
-  // button's text label reads "Copied" for a moment and "Copied." is announced.
-  function copyText(button, text) {
-    var copied = window.navigator.clipboard && window.navigator.clipboard.writeText
-      ? window.navigator.clipboard.writeText(text)
-      : Promise.reject(new Error('no clipboard'));
-    return copied.catch(function () {
+  // On refusal a caller can offer a visible selection instead of the hidden text box.
+  function copyText(button, text, manualCopy) {
+    function hiddenCopy() {
       var helper = document.createElement('textarea');
       helper.value = text;
       helper.setAttribute('readonly', '');
@@ -382,7 +378,8 @@
       helper.select();
       document.execCommand('copy');
       helper.remove();
-    }).then(function () {
+    }
+    function showCopied() {
       var label = Array.prototype.filter.call(button.childNodes, function (node) {
         return node.nodeType === window.Node.TEXT_NODE && node.textContent.trim();
       })[0];
@@ -396,7 +393,11 @@
         }, COPIED_LABEL_MS);
       }
       announce('Copied.');
-    });
+    }
+    var copied = window.navigator.clipboard && window.navigator.clipboard.writeText
+      ? window.navigator.clipboard.writeText(text)
+      : Promise.reject(new Error('no clipboard'));
+    return manualCopy ? copied.then(showCopied, manualCopy) : copied.catch(hiddenCopy).then(showCopied);
   }
 
   var alertTimers = new WeakMap();

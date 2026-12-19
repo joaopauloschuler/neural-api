@@ -26,6 +26,7 @@
   ];
 
   var promptBox = byId('music-prompt');
+  var agentButton = byId('music-agent');
   var reuseNote = byId('music-reuse-note');
   var lengthSlider = byId('music-length');
   // The model's default length until the user or the remembered form sets one.
@@ -50,6 +51,7 @@
       return;
     }
     limits = entry.limits;
+    agentButton.disabled = !limits.max_prompt_chars;
     var defaults = entry.defaults || {};
     lengthSlider.min = String(limits.seconds_min);
     lengthSlider.max = String(limits.seconds_max);
@@ -76,19 +78,50 @@
     if (typeof values.seconds === 'number' && values.seconds > 0) {
       lengthDefault.setChosen(values.seconds);
     }
-    advanced.write(values, false);
+    if (values.seedMode || values.seed !== undefined || ADVANCED_FIELDS.some(function (field) {
+      return values[field.key] !== undefined;
+    })) {
+      advanced.write(values, false);
+    }
     showLength();
   }
 
-  function validate(values) {
-    if (values.prompt.trim() === '') {
+  function descriptionProblem(description) {
+    if (description.trim() === '') {
       return 'Describe the music first.';
     }
-    var charCount = Array.from(values.prompt).length;
+    var charCount = Array.from(description).length;
     if (limits && charCount > limits.max_prompt_chars) {
       return webui.tooLongReason('The description', charCount, limits.max_prompt_chars);
     }
-    return advanced.reason(values);
+    return '';
+  }
+
+  function validate(values) {
+    return descriptionProblem(values.prompt) || advanced.reason(values);
+  }
+
+  function descriptionPrompt(request) {
+    var current = promptBox.value.trim();
+    if (!current && !request) {
+      return '';
+    }
+    return [
+      'Write a clear instrumental music description for a ' + lengthSlider.value + '-second clip.',
+      'Keep the original intent. Describe the instruments, mood and rhythm in concrete words.',
+      'Return only the revised description as plain text, at most ' + limits.max_prompt_chars + ' characters.',
+      current && 'Current description: ' + JSON.stringify(current),
+      request && 'Requested changes: ' + JSON.stringify(request)
+    ].filter(Boolean).join('\n');
+  }
+
+  function reviewDescription(text) {
+    var error = descriptionProblem(text);
+    return error ? { error: error } : {
+      current: promptBox.value || 'No description yet',
+      proposed: text,
+      settings: { prompt: text }
+    };
   }
 
   function requestBody(values) {
@@ -198,6 +231,18 @@
     renderItem: renderItem
   });
 
+  agentButton.addEventListener('click', function () {
+    webui.openAgentDialog(agentButton, {
+      title: 'Improve description with an AI agent',
+      requestLabel: promptBox.value.trim() ? 'What would you like to change? (optional)' : 'Describe the music',
+      requestHint: 'Add a slow beat and bring out the piano',
+      prompt: descriptionPrompt,
+      replyHint: 'The new description only, up to ' + limits.max_prompt_chars + ' characters',
+      review: reviewDescription,
+      applyLabel: 'Use description',
+      apply: taskScreen.applySettings
+    });
+  });
   byId('screen-music').addEventListener('webui:checkpoint', function (event) {
     applyLimits(event.detail.entry);
     taskScreen.validate();
