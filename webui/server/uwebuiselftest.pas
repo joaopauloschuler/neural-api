@@ -4535,6 +4535,8 @@ function RunWebUISelfTest(): integer;
     csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
       'tokenizer.json');
     csChatRepos: array[0..1] of string = ('test/tiny-chat', 'test/tiny-chat-2');
+    csRequireTinyChat = '"model": "tiny-chat", "require_loaded": true,';
+    csNotLoadedCode = '"code" : "chat_model_not_loaded"';
     // The pico Gemma 4 with both towers (tests/fixtures), a text tokenizer.
     csMMFiles: array[0..2] of string = ('tiny_gemma4mm.safetensors',
       'tiny_gemma4mm_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
@@ -4708,16 +4710,16 @@ function RunWebUISelfTest(): integer;
         Result := StrToIntDef(Copy(Detail, 1, Pos(' ', Detail) - 1), -1);
     end;
 
-    // Waits for the newest chat job whose title holds UserText to reach a
+    // Waits for the newest chat job whose title holds TitleText to reach a
     // state, detail and token count; it stays in JobObject.
-    function WaitChatJob(const UserText, State, Detail: string;
+    function WaitChatJob(const TitleText, State, Detail: string;
       MinTokens, TimeoutMs: integer): boolean;
     begin
       StartTick := GetTickCount64();
       repeat
         FreeAndNil(JobObject);
         JobObject := NewestJob('chat');
-        if (JobObject <> nil) and (Pos(UserText, JobObject.Get('title', '')) > 0) and
+        if (JobObject <> nil) and (Pos(TitleText, JobObject.Get('title', '')) > 0) and
           ((State = '') or (JobObject.Get('state', '') = State)) and
           ((Detail = '') or (JobObject.Get('detail', '') = Detail)) and
           (DetailTokens(JobObject) >= MinTokens) then Exit(true);
@@ -4747,6 +4749,77 @@ function RunWebUISelfTest(): integer;
     begin
       if ProbeId > 0 then JobSystem.Jobs.RequestCancel(ProbeId, WasActive);
       ProbeId := 0;
+    end;
+
+    procedure CheckLoadedRefusal(const Fields: string; Status: integer);
+    var
+      JobCount: integer;
+      Response: string;
+    begin
+      JobCount := JobSystem.Jobs.Count();
+      Response := PostJSON('/v1/chat/completions',
+        ChatBody(Fields + ' "max_tokens": 2,', 'Private draft'));
+      Check((Code = Status) and (JobCount = JobSystem.Jobs.Count()) and
+        ((Status <> 409) or (Pos(csNotLoadedCode, Response) > 0)),
+        Format('chat: %s returns %d without a job: %s', [Fields, Status, Response]));
+    end;
+
+    procedure CheckReplyStop(const Fields, TitleText, ExpectedError: string;
+      Status: integer);
+    var
+      ReplyCall: THttpCallThread;
+      IsRunning: boolean;
+      StopReply: string;
+    begin
+      ReplyCall := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody(Fields + ' "max_tokens": 400, "top_k": 1,' +
+        ' "request_id": "rq-story",', 'Tell me a story'));
+      try
+        IsRunning := WaitChatJob(TitleText, 'running', '', 3, 20000);
+        StopReply := PostJSON('/api/chat/stop', '{"request_id": "rq-story"}');
+        ReplyCall.WaitFor;
+        Check(IsRunning and (Pos('"stopped" : true', StopReply) > 0) and
+          (ReplyCall.Code = Status) and (Pos(ExpectedError, ReplyCall.ReplyText) > 0),
+          'chat: POST /api/chat/stop stops generation with ' + Fields +
+          ' and returns ' + ExpectedError);
+      finally
+        ReplyCall.Free;
+        FreeAndNil(JobObject);
+      end;
+    end;
+
+    // The probe holds the lane while a model switch waits ahead of this
+    // reply, or while the HTTP thread changes the engine settings.
+    procedure CheckQueuedLoadedReply(ChangePrecision: boolean);
+    var
+      ReplyJobId: integer;
+      QueuedCall: THttpCallThread;
+    begin
+      QueuedCall := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody(csRequireTinyChat + ' "max_tokens": 2,', 'Private draft'));
+      try
+        ReplyJobId := -1;
+        if WaitChatJob('Chat', 'queued', '', -1, 20000) then
+          ReplyJobId := JobObject.Get('id', -1);
+        if ChangePrecision then
+        begin
+          Body := PostJSON('/api/settings', '{"precision": "int8"}');
+          Check((Code = 200) and (Pos('"reload_pending" : true', Body) > 0),
+            'chat: after a precision change the model in memory is pending a reload');
+        end;
+        EndProbe();
+        QueuedCall.WaitFor;
+        Check((ReplyJobId > 0) and (QueuedCall.Code = 409) and
+          (Pos(csNotLoadedCode, QueuedCall.ReplyText) > 0) and
+          WaitJobState(ReplyJobId, 'failed', 3000) and
+          (Pos('Loading ', PhaseLog()) = 0) and (Pos('Unloaded ', PhaseLog()) = 0),
+          'chat: require_loaded rechecks the model and settings after waiting' +
+          ' and refuses without reloading: ' + QueuedCall.ReplyText);
+      finally
+        EndProbe();
+        QueuedCall.Free;
+        FreeAndNil(JobObject);
+      end;
     end;
 
   begin
@@ -5045,6 +5118,13 @@ function RunWebUISelfTest(): integer;
         '', Code, Headers);
       Check(Code = 404, 'chat: DELETE /api/uploads/<not an id> is 404');
 
+      CheckLoadedRefusal('"require_loaded": "true", "model": "tiny-chat",', 400);
+      CheckLoadedRefusal('"require_loaded": null, "model": "tiny-chat",', 400);
+      CheckLoadedRefusal('"require_loaded": true,', 400);
+      CheckLoadedRefusal('"require_loaded": true, "model": "",', 400);
+      CheckLoadedRefusal('"require_loaded": true, "model": "  ",', 400);
+      CheckLoadedRefusal(csRequireTinyChat, 409);
+
       // Load, then the same load again.
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
       JobId := -1;
@@ -5059,11 +5139,36 @@ function RunWebUISelfTest(): integer;
         (Pos('Model: qwen3_5', PhaseLog()) > 0),
         'chat: POST /api/chat/load runs a load job whose phases hold the engine' +
         ' notices: ' + PhaseLog());
+      FreeAndNil(JobObject);
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
       Check((Code = 200) and (Reply <> nil) and Reply.Get('loaded', false) and
         (Reply.Find('job') is TJSONNull),
         'chat: POST /api/chat/load of the loaded model answers loaded: true');
       FreeAndNil(Reply);
+
+      CheckLoadedRefusal('"require_loaded": true, "model": "tiny-chat-2",', 409);
+      CheckLoadedRefusal('"require_loaded": true, "model": "TINY-CHAT",', 409);
+      CheckLoadedRefusal('"require_loaded": true, "model": "tiny-music",', 409);
+      Body := PostJSON('/v1/chat/completions',
+        ChatBody(csRequireTinyChat + ' "max_tokens": 4,', 'Private draft'));
+      Check((Code = 200) and (Pos('"model" : "tiny-chat"', Body) > 0) and
+        (Pos('"role" : "assistant"', Body) > 0),
+        'chat: require_loaded reuses Tiny Chat: ' + Body);
+      JobObject := NewestJob('chat');
+      Check((JobObject <> nil) and (JobObject.Get('title', '') = 'Chat') and
+        (Pos('Private draft', JobObject.AsJSON) = 0) and
+        (Pos('Loading ', PhaseLog()) = 0) and (Pos('Unloaded ', PhaseLog()) = 0),
+        'chat: require_loaded keeps the draft out of Activity and skips loading');
+      FreeAndNil(JobObject);
+      Body := PostJSON('/v1/completions', '{' + csRequireTinyChat +
+        ' "prompt": "Private text", "max_tokens": 2}');
+      Check((Code = 200) and (Pos('"text_completion"', Body) > 0),
+        'chat: require_loaded also accepts text completions: ' + Body);
+      JobObject := NewestJob('chat');
+      Check((JobObject <> nil) and (JobObject.Get('title', '') = 'Complete') and
+        (Pos('Private text', JobObject.AsJSON) = 0),
+        'chat: require_loaded keeps the text prompt out of Activity');
+      FreeAndNil(JobObject);
 
       // A streamed round trip with the usage chunk.
       StreamText := HttpCall('POST', BaseURL + '/v1/chat/completions',
@@ -5188,10 +5293,10 @@ function RunWebUISelfTest(): integer;
       // POST /api/chat/stop of a queued reply, and of one not yet arrived.
       ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
       CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
-        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 4,' +
+        ChatBody(csRequireTinyChat + ' "stream": true, "max_tokens": 4,' +
         ' "request_id": "rq-queued",', 'Stopped in the queue'));
       try
-        IsSeen := WaitChatJob('Stopped in the queue', 'queued', '', -1, 20000);
+        IsSeen := WaitChatJob('Chat', 'queued', '', -1, 20000);
         JobId := -1;
         if IsSeen then JobId := JobObject.Get('id', -1);
         Body := PostJSON('/api/chat/stop', '{"request_id": "rq-queued"}');
@@ -5203,7 +5308,7 @@ function RunWebUISelfTest(): integer;
         Check(IsSeen and (Pos('"stopped" : true', Body) > 0) and
           (CallThread.Code = 409) and WaitJobState(JobId, 'cancelled', 3000) and
           (JobObject.Find('started_ms') is TJSONNull),
-          'chat: POST /api/chat/stop cancels a queued reply, which never runs: ' +
+          'chat: POST /api/chat/stop cancels a queued require_loaded reply: ' +
           Body);
       finally
         EndProbe();
@@ -5313,14 +5418,18 @@ function RunWebUISelfTest(): integer;
       FreeAndNil(JobObject);
 
       // Another chat model: its load unloads the first one.
+      ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat-2"}'));
       JobId := -1;
       if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
         JobId := Reply.Objects['job'].Get('id', -1);
       FreeAndNil(Reply);
-      Check(WaitJobState(JobId, 'done', 30000) and
+      CheckQueuedLoadedReply(false);
+      JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
+      Check((SlotId = 'tiny-chat-2') and WaitJobState(JobId, 'done', 30000) and
         (Pos('"Unloaded Tiny Chat", "Loading Tiny Chat Two"', PhaseLog()) > 0),
-        'chat: loading another model starts with "Unloaded Tiny Chat"');
+        'chat: loading another model starts with "Unloaded Tiny Chat" and' +
+        ' the queued reply leaves Tiny Chat Two in memory');
       FreeAndNil(JobObject);
       // On a fresh engine: the greedy reference reply.
       GreedyBody := ChatBody('"model": "tiny-chat", "max_tokens": 8,' +
@@ -5353,21 +5462,10 @@ function RunWebUISelfTest(): integer;
         FreeAndNil(JobObject);
       end;
 
-      // Stopped mid-stream, then the same greedy request: the same text.
-      CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
-        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 400,' +
-        ' "top_k": 1, "request_id": "rq-story",', 'Tell me a story'));
-      try
-        IsSeen := WaitChatJob('Tell me a story', 'running', '', 3, 20000);
-        Body := PostJSON('/api/chat/stop', '{"request_id": "rq-story"}');
-        CallThread.WaitFor;
-        Check(IsSeen and (Pos('"stopped" : true', Body) > 0) and
-          (Pos('EWebUIJobCancelled', CallThread.ReplyText) > 0),
-          'chat: POST /api/chat/stop ends a streaming reply with the error frame');
-      finally
-        CallThread.Free;
-        FreeAndNil(JobObject);
-      end;
+      // Stop during generation, then repeat the greedy request: the same text.
+      CheckReplyStop('"model": "tiny-chat", "stream": true,', 'Tell me a story',
+        'EWebUIJobCancelled', 200);
+      CheckReplyStop(csRequireTinyChat, 'Chat', 'The answer was stopped', 409);
       Body := PostJSON('/v1/chat/completions', GreedyBody);
       Check((Code = 200) and (ReplyContent(Body) = FreshReply),
         'chat: after stopped replies the greedy reply equals the fresh engine''s: "' +
@@ -5375,9 +5473,9 @@ function RunWebUISelfTest(): integer;
 
       // A changed engine setting: the model in memory loads again before
       // the next job, through the same unload/load path.
-      Body := PostJSON('/api/settings', '{"precision": "int8"}');
-      Check((Code = 200) and (Pos('"reload_pending" : true', Body) > 0),
-        'chat: after a precision change the model in memory is pending a reload');
+      ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
+      CheckQueuedLoadedReply(true);
+      CheckLoadedRefusal(csRequireTinyChat, 409);
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
       JobId := -1;
       if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
@@ -5395,7 +5493,7 @@ function RunWebUISelfTest(): integer;
         'chat: after the reload no reload is pending');
       PostJSON('/api/settings', '{"prefill_window": 8, "prefill_tail_window": 4}');
       Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
-        ' "max_tokens": 3,', 'Windows changed'));
+        ' "require_loaded": false, "max_tokens": 3,', 'Windows changed'));
       JobObject := NewestJob('chat');
       Check((Code = 200) and (ReplyContent(Body) <> '') and (JobObject <> nil) and
         (Pos('"Unloaded Tiny Chat", "Loading Tiny Chat"', PhaseLog()) > 0) and

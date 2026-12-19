@@ -160,7 +160,7 @@ type
     // sent 400, 404 or 409.
     function FindChatEntry(const ModelId: string;
       AResponse: TFPHTTPConnectionResponse;
-      out Entry: TWebUICheckpointEntry): boolean;
+      out Entry: TWebUICheckpointEntry; RequireLoaded: boolean = false): boolean;
     // The launch options of the engine settings in force.
     function LaunchOptions(): TChatOptions;
     // Checks everything the endpoint reads before a job may unload or load a
@@ -239,6 +239,9 @@ const
   // A cancel from the jobs list or the program stopping; also before the reply started.
   csCancelledReplyText = 'The answer was stopped before it was finished.' +
     ' Send the message again to get a whole answer.';
+  csChatModelNotLoaded = 'chat_model_not_loaded';
+  csChatModelNotLoadedText = 'The requested model is not loaded with the' +
+    ' current settings. Load it in Chat, then try again.';
   // Format argument: the model's name.
   csNoAttachmentsText = '%s cannot read pictures or sounds. Remove them from' +
     ' the message, or choose a model that can read them.';
@@ -254,6 +257,22 @@ function IsWebUIChatEntry(Entry: TWebUICheckpointEntry): boolean;
 begin
   Result := (Entry <> nil) and (Entry.Task = 'chat') and
     (Entry.Family = csWebUIChatFamily);
+end;
+
+// Both threads check the catalogue and the slot snapshot. Only the compute
+// thread can read the engine, which may change while a job waits.
+function LoadedChatEntry(Catalogue: TWebUICheckpointCatalogue;
+  Slot: TWebUICheckpointSlot; EngineSettings: TWebUIEngineSettings;
+  const ModelId: string): TWebUICheckpointEntry;
+var
+  Local: TWebUICheckpointLocal;
+  ErrorText: string;
+begin
+  Result := nil;
+  if not Catalogue.ResolveLocal(ModelId, Local, ErrorText) then exit;
+  if IsWebUIChatEntry(Local.Entry) and
+    Slot.IsLoadedWith(ModelId, EngineSettings.Values()) then
+    Result := Local.Entry;
 end;
 
 function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
@@ -795,10 +814,24 @@ end;
 
 procedure TWebUIChatJob.Execute();
 var
+  Loaded: TWebUILoadedCheckpoint;
   Engine: TChatEngine;
   ChatHandler: TWebUIChatHTTPHandler;
 begin
-  Engine := EnsureEngine();
+  if FRequestObject.Get('require_loaded', false) then
+  begin
+    Engine := nil;
+    Loaded := FSlot.Current;
+    if (Loaded is TWebUIChatCheckpoint) and
+      (LoadedChatEntry(FCatalogue, FSlot, FEngineSettings, FEntry.Id) = FEntry)
+    then Engine := TWebUIChatCheckpoint(Loaded).Engine;
+    if (Engine = nil) or not Engine.Loaded then
+    begin
+      SendError(FResponse, 409, csChatModelNotLoadedText, csChatModelNotLoaded);
+      raise Exception.Create(csChatModelNotLoadedText);
+    end;
+  end
+  else Engine := EnsureEngine();
   CheckCancelled();
   SetResultValue('stage', TJSONString.Create('generating'));
   ReportProgress(-1, 0, 0, '0 tokens');
@@ -868,11 +901,19 @@ end;
 
 function TWebUIChatFeature.FindChatEntry(const ModelId: string;
   AResponse: TFPHTTPConnectionResponse;
-  out Entry: TWebUICheckpointEntry): boolean;
+  out Entry: TWebUICheckpointEntry; RequireLoaded: boolean): boolean;
 var
   Local: TWebUICheckpointLocal;
   SlotState, SlotId, ErrorText: string;
 begin
+  if RequireLoaded then
+  begin
+    Entry := LoadedChatEntry(FCatalogue, Handler.JobSystem.CheckpointSlot,
+      Handler.EngineSettings, ModelId);
+    if Entry = nil then
+      SendError(AResponse, 409, csChatModelNotLoadedText, csChatModelNotLoaded);
+    exit(Entry <> nil);
+  end;
   Result := false;
   Entry := nil;
   if ModelId <> '' then Entry := FCatalogue.FindById(ModelId)
@@ -1011,6 +1052,18 @@ begin
   Node := RequestObject.Find('model');
   Result := (Node = nil) or (Node is TJSONString);
   if not Result then ErrMsg := '"model" must be a string';
+  if Result then
+  begin
+    Node := RequestObject.Find('require_loaded');
+    Result := (Node = nil) or (Node.JSONType = jtBoolean);
+    if not Result then ErrMsg := '"require_loaded" must be a JSON boolean'
+    else if (Node <> nil) and Node.AsBoolean and
+      (Trim(RequestObject.Get('model', '')) = '') then
+    begin
+      Result := false;
+      ErrMsg := '"require_loaded": true requires a nonempty "model" id';
+    end;
+  end;
   if Result then
   begin
     Node := RequestObject.Find('request_id');
@@ -1195,7 +1248,7 @@ var
   RequestObject: TJSONObject;
   Entry: TWebUICheckpointEntry;
   Job: TWebUIJob;
-  ErrMsg, TitlePrefix, Title, RequestId: string;
+  ErrMsg, Title, RequestId: string;
   StopPos: integer;
   IsAccepted, IsBorrowed: boolean;
   Attachments: TWebUIChatAttachments;
@@ -1211,7 +1264,8 @@ begin
     // The uploads are borrowed last: every refusal leaves them as they were.
     IsAccepted := IsValidCompletionRequest(RequestObject, ChatMode, AResponse,
       Attachments) and FindChatEntry(RequestObject.Get('model', ''), AResponse,
-      Entry) and IsAttachmentKindReadable(Entry, Attachments, AResponse);
+      Entry, RequestObject.Get('require_loaded', false)) and
+      IsAttachmentKindReadable(Entry, Attachments, AResponse);
     if IsAccepted then
     begin
       IsAccepted := BorrowAttachmentUploads(Entry, Attachments, AResponse);
@@ -1220,8 +1274,9 @@ begin
     if IsAccepted then
     begin
       RequestId := RequestObject.Get('request_id', '');
-      if ChatMode then TitlePrefix := 'Chat' else TitlePrefix := 'Complete';
-      Title := WebUIJobTitle(TitlePrefix, ChatRequestTopic(RequestObject));
+      if ChatMode then Title := 'Chat' else Title := 'Complete';
+      if not RequestObject.Get('require_loaded', false) then
+        Title := WebUIJobTitle(Title, ChatRequestTopic(RequestObject));
     end;
   except
     RequestObject.Free;
