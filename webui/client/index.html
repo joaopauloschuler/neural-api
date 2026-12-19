@@ -1977,7 +1977,7 @@
                   </figure>
                   <div class="disabled-reason" id="classify-choose-reason"></div>
                 </div>
-                <p class="result-note">The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were.</p>
+                <p class="result-note">The browser sends the picture at its original size. The server resizes it to the model’s input size for classification.</p>
                 <p class="file-choice-status" id="classify-send-status" role="status"></p>
                 <button type="submit" class="btn btn-primary btn-lg w-100" id="classify-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="classify-submit-reason">
                   <svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify
@@ -2030,7 +2030,7 @@
                       <span class="result-caption" id="classify-result-name"></span>
                       <span class="result-detail" id="classify-result-detail"></span>
                     </figcaption>
-                    <p class="result-note">The picture as it was sent, shrunk to fit in 64 × 64 pixels; the model stretches it to 64 × 64. It always answers with one of its own classes, also for a picture that shows none of them.</p>
+                    <p class="result-note">The model always picks one of its classes, even when none match the picture.</p>
                     <div class="result-actions">
                       <button type="button" class="btn btn-primary" id="classify-again">Classify another picture</button>
                       <button type="button" class="btn btn-outline-secondary" id="classify-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
@@ -2219,6 +2219,7 @@
               <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-train-more" aria-describedby="checkpoint-pane-train-more-reason">Train more</button>
             </div>
             <div class="disabled-reason text-start" id="checkpoint-pane-train-more-reason"></div>
+            <div><a class="small" id="checkpoint-pane-transform" hidden></a></div>
             <a class="small text-break" id="checkpoint-pane-dataset" href="#datasets/image" hidden></a>
           </div>
           <button type="button" class="btn btn-sm btn-primary" id="checkpoint-pane-chat" hidden>Use in Chat</button>
@@ -3180,6 +3181,7 @@
       <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
     </div>
     <div class="disabled-reason" data-field="train-more-reason"></div>
+    <a class="small" data-field="transform" hidden></a>
     <div class="disabled-reason" data-field="delete-reason"></div>
   </li>
 </template>

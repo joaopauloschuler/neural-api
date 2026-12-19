@@ -1,6 +1,6 @@
 /*
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
- * Cut Out and the Image screen's editing: the file choice of file-choice.js for an
+ * Cut Out, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
  * needed, sent with POST /api/uploads); and the before / after view of a
  * result with its original; the picture reading, checks, thumbnail and conversion
@@ -189,13 +189,6 @@
     });
   }
 
-  // A promise of a PNG of the bitmap shrunk to at most sideMax pixels on its long side (never enlarged).
-  function shrunkPng(bitmap, sideMax) {
-    return Promise.resolve().then(function () {
-      return canvasToPng(scaledCanvas(bitmap, sideMax));
-    });
-  }
-
   // ------------------------------------------------------------ the choice
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
@@ -239,8 +232,7 @@
       read: readPicture,
       take: function (item, picture) {
         var bitmap = picture.bitmap;
-        // With config.sendSideMax every picture is sent shrunk to it (as PNG), so its bitmap is kept.
-        item.isSentAsIs = picture.isSentAsIs && !config.sendSideMax;
+        item.isSentAsIs = picture.isSentAsIs;
         item.width = bitmap.width;
         item.height = bitmap.height;
         choiceImage.src = previewUrl(bitmap);
@@ -290,9 +282,7 @@
       isConverted: function (item) {
         return !item.isSentAsIs;
       },
-      fileToSend: function (item) {
-        return config.sendSideMax ? shrunkPng(item.bitmap, config.sendSideMax) : fileToSend(item);
-      },
+      fileToSend: fileToSend,
       sentProblemText: function (blob) {
         return tooManyBytesText(blob.size, config.limits());
       }
@@ -346,7 +336,6 @@
     readPicture: readPicture,
     thumbnailUrl: thumbnailUrl,
     fileToSend: fileToSend,
-    shrunkPng: shrunkPng,
     unreadableText: unreadableText
   };
 })();

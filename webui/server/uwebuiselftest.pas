@@ -13608,6 +13608,22 @@ function RunWebUISelfTest(): integer;
           then Result := JobResult().Objects['classifier'].Get('id', '');
       end;
 
+      procedure CheckResizeOffer(const OriginalId: string; Expected: boolean);
+      begin
+        RecordObject.Objects['dataset'].Strings['id'] := OriginalId;
+        WriteTextFile(IncludeTrailingPathDelimiter(Folder) +
+          csWebUIClassifierRecordFile, RecordObject.FormatJSON());
+        Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+          '?start_from=' + ModelId, ''));
+        Check(((Reply.Find('resize_dataset') is TJSONObject) = Expected) and
+          (not Expected or ((Reply.Objects['resize_dataset'].Get('id', '') =
+          OriginalId) and (Reply.Objects['resize_dataset'].Objects['resolution'].
+          Get('kind', '') = 'mixed'))) and (Reply.Arrays['datasets'].Count = 1),
+          'classifiers: offer to resize the mixed original only for the same' +
+          ' classes in the same order, expected ' + BoolToStr(Expected, true));
+        FreeAndNil(Reply);
+      end;
+
     begin
       RectangleId := SmallDataset('Landscape', ['red', 'blue'], 32, 20);
       MixedId := SmallDataset('Mixed', ['red', 'blue'], 32, 20, true);
@@ -13656,7 +13672,12 @@ function RunWebUISelfTest(): integer;
           and (RecordObject.Objects['input'].Get('resizing', '') = 'none') and
           (RecordObject.Objects['held_out_pass'].Get('crop_size', -1) = 0),
           'classifiers: training.json keeps the native size and flip without a crop');
+        CheckResizeOffer(MixedId, true);
+        CheckResizeOffer(SmallDataset('Other order', ['blue', 'red'], 32, 20, true), false);
       finally
+        RecordObject.Objects['dataset'].Strings['id'] := RectangleId;
+        WriteTextFile(IncludeTrailingPathDelimiter(Folder) +
+          csWebUIClassifierRecordFile, RecordObject.FormatJSON());
         RecordObject.Free;
       end;
       Facts.InputWidth := 20;
@@ -13673,6 +13694,7 @@ function RunWebUISelfTest(): integer;
         '?dataset=' + RectangleId, ''));
       Check((Reply.Get('input_width', 0) = 32) and
         (Reply.Get('input_height', 0) = 20) and
+        (Reply.Find('input_side') = nil) and
         (Reply.Arrays['starting_points'].Count = 1) and
         (Reply.Arrays['starting_points'].Objects[0].Get('id', '') = ModelId),
         'classifiers: only the 32 x 20 model matches the landscape dataset');
@@ -13681,6 +13703,7 @@ function RunWebUISelfTest(): integer;
         '?start_from=' + ModelId, ''));
       Check((Reply.Objects['start_from'].Get('input_width', 0) = 32) and
         (Reply.Objects['start_from'].Get('input_height', 0) = 20) and
+        (Reply.Find('resize_dataset') = nil) and
         (Reply.Arrays['datasets'].Count = 1) and
         (Reply.Arrays['datasets'].Objects[0].Get('id', '') = RectangleId),
         'classifiers: only the uniform 32 x 20 dataset matches the model');
@@ -13692,8 +13715,9 @@ function RunWebUISelfTest(): integer;
       Info := nil;
       if IsDone then Info := Server.OutputOfJob().Objects['info'];
       Check(IsDone and (Info.Get('width', 0) = 8) and (Info.Get('height', 0) = 8)
+        and (Info.Get('input_width', 0) = 32) and (Info.Get('input_height', 0) = 20)
         and (Info.Arrays['categories'].Count = 2), 'classify: a 32 x 20 model' +
-        ' classifies an 8 x 8 upload and keeps its original size');
+        ' classifies an 8 x 8 upload and keeps both sizes');
       ModelId := TrainEpoch(', "start_from": "' + ModelId + '", "input_width":' +
         ' 32, "input_height": 20');
       Check((ModelId <> '') and (JobResult().Arrays['epochs'].Count = 2) and
@@ -14130,6 +14154,7 @@ function RunWebUISelfTest(): integer;
           (Facts.Arrays['categories'].AsJSON = '["red", "blue"]') and
           (Facts.Get('input_width', 0) = 64) and
           (Facts.Get('input_height', 0) = 64) and
+          (Facts.Get('input_side', 0) = 64) and
           (Facts.Get('dataset_name', '') = 'Colours') and
           (Facts.Get('held_out_pictures', 0) >= 2) and
           (Facts.Get('epochs_done', 0) = 1) and
@@ -14292,6 +14317,7 @@ function RunWebUISelfTest(): integer;
         0.0), 0.0001, 1e-9) and
         Reply.Arrays['optimizers'].Objects[0].Get('uses_momentum', false) and
         (Reply.Get('input_width', 0) = 64) and
+        (Reply.Get('input_side', 0) = 64) and
         (Reply.Get('input_height', 0) = 64), 'classifiers: GET' +
         ' /api/classifier-training gives the defaults, the 4 optimizers (Lion' +
         ' with its own rate, momentum only for SGD) and the default input size');

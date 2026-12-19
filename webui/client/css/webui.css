@@ -3548,12 +3548,10 @@ h3[tabindex="-1"]:focus {
   margin-bottom: 0.75rem;
 }
 
-/* The picture as the model saw it (at most 64 pixels on a side), drawn larger with visible pixels. */
 .classify-picture {
   width: 8rem;
-  height: auto;
+  height: 8rem;
   border-radius: 0.5rem;
-  image-rendering: pixelated;
 }
 
 .classify-answer-text {
@@ -3613,8 +3611,7 @@ h3[tabindex="-1"]:focus {
   margin-top: 0.4rem;
 }
 
-/* A card shows the small picture whole, with visible pixels, as the result does. */
+.classify-picture,
 .classify-gallery .image-card-open img {
   object-fit: contain;
-  image-rendering: pixelated;
 }

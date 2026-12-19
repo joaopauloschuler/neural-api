@@ -136,14 +136,13 @@ begin
   Result := TJSONObject.Create([
     'category_count', Length(Facts.CategoryNames),
     'categories', StringArrayJSON(Facts.CategoryNames),
-    'input_width', Facts.InputWidth,
-    'input_height', Facts.InputHeight,
     'dataset_name', Facts.DatasetName,
     'held_out_accuracy', TWebUIPlainNumber.Create(Facts.HeldOutAccuracy),
     'held_out_counted', Facts.HeldOutCounted,
     'held_out_pictures', Facts.HeldOutPictures,
     'epochs_done', Facts.EpochsDone,
     'top_default', Min(csWebUIClassifyDefaultTop, Length(Facts.CategoryNames))]);
+  AddClassifierInputSize(Result, Facts.InputWidth, Facts.InputHeight);
   Result.Add('trained_ms', TJSONInt64Number.Create(Facts.TrainedMs));
   // Absent for a model whose record does not say (trained before it did).
   Network := TrainedNetworkFactsJSON(Facts);
@@ -255,6 +254,8 @@ begin
     ReadSplitImageSource(Color, Alpha, HasAlpha, FileName);
     Info.Add('width', Color.SizeX);
     Info.Add('height', Color.SizeY);
+    Info.Add('input_width', Classifier.FInput.SizeX);
+    Info.Add('input_height', Classifier.FInput.SizeY);
     RestartGeneratingClock();
     ReportStep(-1, 0, 1, 'Classifying');
     Classifier.Classify(Color, Probabilities);

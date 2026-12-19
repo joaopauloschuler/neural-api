@@ -193,14 +193,18 @@
       if (!reply.start_from || reply.start_from.id !== modelId) {
         return { error: 'The program could not verify the selected model.' };
       }
-      if (!reply.datasets || !reply.datasets.length) {
-        return { point: reply.start_from, datasets: [], error: 'No ready dataset has ' +
-          designer.inputText(reply.start_from) + ' pictures and the same class names in the same order as this model.' };
-      }
       if (!reply.start_from.more_epochs_max) {
         return { error: 'This model has reached the training epoch limit.', datasets: reply.datasets };
       }
-      return { point: reply.start_from, datasets: reply.datasets };
+      var answer = { point: reply.start_from, datasets: reply.datasets || [], resizeDataset: reply.resize_dataset };
+      if (!answer.datasets.length) {
+        var size = designer.inputText(answer.point);
+        answer.error = answer.resizeDataset
+          ? parts().quoted(answer.resizeDataset.name) + ' has the right classes. This model needs every picture to be ' +
+            size + ' px.'
+          : 'No ready dataset has ' + size + ' px pictures and the same class names in the same order as this model.';
+      }
+      return answer;
     }, function (error) {
       return { error: parts().failureText(error) };
     });
@@ -1011,7 +1015,7 @@
         return;
       }
       if (answer.error && (!answer.point || !current.datasetId)) {
-        showUnavailable(answer.error);
+        showUnavailable(answer.error, answer.resizeDataset, answer.point);
         return;
       }
       if (!current.datasetId) {

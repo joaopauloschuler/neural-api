@@ -1433,12 +1433,12 @@ window.webui.createImageDatasetForm = function (dialog) {
     onList: function (listener) {
       listListeners.push(listener);
     },
-    // The ready datasets as one text (ids, class counts, finish times): changes only when one comes, goes or is redone.
+    // Refresh continuation choices if a dataset changes, including a rescan of picture sizes.
     readyDatasetsKey: function () {
       return (listReply ? listReply.datasets : []).filter(function (dataset) {
         return dataset.state === 'ready';
       }).map(function (dataset) {
-        return dataset.id + ':' + dataset.category_count + ':' + dataset.finished_ms;
+        return [dataset.id, dataset.category_count, dataset.finished_ms, datasetResolutionText(dataset)].join(':');
       }).join(',');
     },
     isDatasetListShown: function () {

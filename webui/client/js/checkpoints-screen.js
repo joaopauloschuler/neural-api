@@ -645,6 +645,9 @@
 
   // From GET /api/checkpoints/<id>: "12 voices", "Image sizes: 512 × 512, 768 × 512".
   function detailsText(entry) {
+    if (entry.classifier) {
+      return 'Model input ' + webui.classifierNetwork.inputText(entry.classifier) + ' px';
+    }
     if (entry.voices && entry.voices.length > 0) {
       return entry.voices.length === 1 ? '1 voice' : entry.voices.length + ' voices';
     }

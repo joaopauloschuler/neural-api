@@ -137,9 +137,9 @@ type
       out ErrorCode, ErrorText: string): boolean;
     // The classifiers that match Dataset's classes and size, newest first.
     function StartingPointsJSON(const Dataset: TWebUIDataset): TJSONArray;
-    // Matching ready datasets, the one it trained on first.
-    function MatchingDatasetsJSON(const Facts: TWebUITrainedClassifierFacts):
-      TJSONArray;
+    // Matching ready datasets, plus the original dataset if it needs resizing.
+    procedure AddMatchingDatasets(Reply: TJSONObject;
+      const Facts: TWebUITrainedClassifierFacts);
   public
     // Not owned; both must outlive the job system. DataDir: <data>.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -166,6 +166,8 @@ function ReadTrainedClassifierFacts(const Folder: string):
 function CategoryMismatchText(const ModelName: string;
   const CategoryNames: SysUtils.TStringArray;
   const Dataset: TWebUIDataset): string;
+// Keep input_side for older clients when both dimensions are equal.
+procedure AddClassifierInputSize(Reply: TJSONObject; Width, Height: integer);
 // {"kind", "layer_count"} of the network of Facts; nil when the record has none.
 function TrainedNetworkFactsJSON(const Facts: TWebUITrainedClassifierFacts):
   TJSONObject;
@@ -526,6 +528,13 @@ begin
         ' "%s".', [CategoryPos + 1, ModelName, CategoryNames[CategoryPos],
         CategoryPos + 1, Dataset.Name, Dataset.Categories[CategoryPos].Name]) +
         csSameRule);
+end;
+
+procedure AddClassifierInputSize(Reply: TJSONObject; Width, Height: integer);
+begin
+  Reply.Add('input_width', Width);
+  Reply.Add('input_height', Height);
+  if Width = Height then Reply.Add('input_side', Width);
 end;
 
 function TrainedNetworkFactsJSON(const Facts: TWebUITrainedClassifierFacts):
@@ -1507,27 +1516,33 @@ begin
       Result.Add(StartPointJSON(Entry, Facts));
 end;
 
-function TWebUIClassifierTrainingFeature.MatchingDatasetsJSON(
-  const Facts: TWebUITrainedClassifierFacts): TJSONArray;
+procedure TWebUIClassifierTrainingFeature.AddMatchingDatasets(
+  Reply: TJSONObject; const Facts: TWebUITrainedClassifierFacts);
 var
   Datasets: TWebUIDatasetArray;
-  DatasetPos, Status: integer;
+  Dataset: TWebUIDataset;
+  Matches: TJSONArray;
+  Status: integer;
   ErrorCode, ErrorText: string;
   Item: TJSONObject;
 begin
-  Result := TJSONArray.Create;
+  Matches := TJSONArray.Create;
+  Reply.Add('datasets', Matches);
   Datasets := FDatasets.ReadyDatasets();
-  for DatasetPos := 0 to High(Datasets) do
-    if CanContinue('The model', Facts, Datasets[DatasetPos], Status,
-      ErrorCode, ErrorText) then
+  for Dataset in Datasets do
+    if CanContinue('The model', Facts, Dataset, Status, ErrorCode, ErrorText) then
     begin
-      Item := TJSONObject.Create(['id', Datasets[DatasetPos].Id, 'name',
-        Datasets[DatasetPos].Name, 'is_trained_on', Datasets[DatasetPos].Id =
-        Facts.DatasetId, 'input_width', Facts.InputWidth, 'input_height',
-        Facts.InputHeight]);
-      if Datasets[DatasetPos].Id = Facts.DatasetId then Result.Insert(0, Item)
-      else Result.Add(Item);
-    end;
+      Item := TJSONObject.Create(['id', Dataset.Id, 'name', Dataset.Name,
+        'is_trained_on', Dataset.Id = Facts.DatasetId, 'input_width',
+        Facts.InputWidth, 'input_height', Facts.InputHeight]);
+      if Dataset.Id = Facts.DatasetId then Matches.Insert(0, Item)
+      else Matches.Add(Item);
+    end
+    else if (Dataset.Id = Facts.DatasetId) and Dataset.Resolution.IsKnown() and
+      (CategoryMismatchText('The model', Facts.CategoryNames, Dataset) = '') then
+      Reply.Add('resize_dataset', TJSONObject.Create(['id', Dataset.Id,
+        'name', Dataset.Name, 'state', csWebUIDatasetStateNames[Dataset.State],
+        'resolution', Dataset.Resolution.AsJSON()]));
 end;
 
 procedure TWebUIClassifierTrainingFeature.HandleSettings(
@@ -1567,21 +1582,14 @@ begin
     Reply.Add('starting_points', StartingPointsJSON(Dataset));
   if Entry <> nil then
   begin
-    Reply.Add('input_width', Facts.InputWidth);
-    Reply.Add('input_height', Facts.InputHeight);
+    AddClassifierInputSize(Reply, Facts.InputWidth, Facts.InputHeight);
     Reply.Add('start_from', StartPointJSON(Entry, Facts));
-    Reply.Add('datasets', MatchingDatasetsJSON(Facts));
+    AddMatchingDatasets(Reply, Facts);
   end
   else if DatasetId = '' then
-  begin
-    Reply.Add('input_width', csWebUIClassifierInputSide);
-    Reply.Add('input_height', csWebUIClassifierInputSide);
-  end
+    AddClassifierInputSize(Reply, csWebUIClassifierInputSide, csWebUIClassifierInputSide)
   else if Dataset.Resolution.IsUniform() then
-  begin
-    Reply.Add('input_width', Dataset.Resolution.MinWidth);
-    Reply.Add('input_height', Dataset.Resolution.MinHeight);
-  end;
+    AddClassifierInputSize(Reply, Dataset.Resolution.MinWidth, Dataset.Resolution.MinHeight);
   Reply.Add('now_ms', TJSONInt64Number.Create(WebUIUnixMs()));
   SendJSON(AResponse, 200, Reply);
 end;
