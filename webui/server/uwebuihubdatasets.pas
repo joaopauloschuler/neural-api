@@ -133,6 +133,8 @@ const
   csMaxViewerJSONBytes = 1024 * 1024;
   csMaxHubInfoBytes = 4 * 1024 * 1024;
   csMaxPictureBytes = 4 * 1024 * 1024;
+  // The full-size FPImage and RGB volume together use 20 bytes per pixel.
+  csMaxDecodingPixels = 4 * csWebUIMaxUploadPixels;
   // A look-up makes 7 requests (8 for a renamed dataset).
   csMaxLookUpRequests = 16;
   csMaxLookUpBytes = int64(16) * 1024 * 1024;
@@ -225,6 +227,7 @@ type
     FWorkers: TNeuralThreadList;
     FBatch: array of TWebUIHubPictureSlot;
     FPictureWorkerCount, FBatchCount: integer;
+    FDecodingPixels: LongInt;
     procedure FetchPicture(Index, WorkerCount: integer);
     procedure FetchBatch();
     procedure FetchPictures();
@@ -1200,6 +1203,28 @@ var
   Slot: ^TWebUIHubPictureSlot;
   Stream: TStringBodyStream;
   Bytes, PictureFormat: string;
+  ReservedPixels: integer;
+
+  procedure ReservePixels(PixelCount: integer);
+  var
+    InUse: LongInt;
+  begin
+    repeat
+      InUse := NeuralAtomicRead(FDecodingPixels);
+      if InUse + PixelCount <= csMaxDecodingPixels then
+      begin
+        if NeuralAtomicCmpExchange(FDecodingPixels, InUse + PixelCount, InUse) =
+          InUse then break;
+      end
+      else
+      begin
+        Sleep(10);
+        CheckCancelled();
+      end;
+    until false;
+    ReservedPixels := PixelCount;
+  end;
+
 begin
   if Index >= FBatchCount then exit;
   Slot := @FBatch[Index];
@@ -1210,15 +1235,17 @@ begin
   CheckCancelled();
   if Slot^.Picture = nil then Slot^.Picture := TNNetVolume.Create;
   Slot^.IsReadable := false;
+  ReservedPixels := 0;
   Stream := TStringBodyStream.Create(Bytes);
   try
     try
       ReadDatasetPicture(Stream, csWebUIClassifierInputSide, Slot^.Picture,
-        PictureFormat);
+        PictureFormat, @ReservePixels);
     except
       on E: EWebUIUploadRefused do exit;
     end;
   finally
+    if ReservedPixels > 0 then InterlockedExchangeAdd(FDecodingPixels, -ReservedPixels);
     Stream.Free;
   end;
   FitDatasetPicture(Slot^.Picture, csWebUIClassifierInputSide);

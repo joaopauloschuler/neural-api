@@ -2473,6 +2473,7 @@ Download as for models: it is a download from the Hub). The task:
    with `IsAllowedHubDatasetURL`, fetches up to 4 MiB over its own reusable
    connection, decodes the picture (`ReadDatasetPicture`) and uses the store's
    bilinear filter (`FitDatasetPicture`) to make the longest side exactly 64.
+   The job allows up to 16,777,216 source pixels in simultaneous decodes.
    This enlarges CIFAR-10 and MNIST pictures to 64 × 64. The job refreshes a
    page older than 50 minutes. On a picture's first 403 it requests the page
    again, checks the revision and resumes at that row. The remaining rows of

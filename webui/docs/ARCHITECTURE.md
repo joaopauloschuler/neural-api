@@ -794,6 +794,10 @@ Each worker creates its own `TWebUIHubReader` on first use, fetches one
 picture and decodes the response directly through `TStringBodyStream` and
 `ReadDatasetPicture`. The worker frees the stream after decoding and fits
 the longest side to 64 pixels with `FitDatasetPicture`.
+After checking the file header, `DecodeUploadedImage` passes the source
+pixel count to the job's `ReservePixels`. Workers can decode up to
+16,777,216 source pixels at once. All 100 CIFAR-10 pictures on a page fit
+at once. A worker waiting for space checks for Stop every 10 ms.
 The download lane waits for the batch, then calls
 `AddPicture` in row order. It owns the per-class counts and duplicate checks
 and reuses the first reader for pages between batches. A pending picture

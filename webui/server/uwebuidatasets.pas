@@ -40,7 +40,7 @@ interface
 
 uses
   Types, Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuralvolume,
-  uwebuihttp;
+  uwebuihttp, uwebuiuploads;
 
 const
   csWebUIDatasetsFolder = 'datasets';
@@ -255,7 +255,8 @@ function DatasetCategoryNames(const Names: array of string): TStringArray;
 // Decodes Data (an image file) through DecodeUploadedImage into Picture
 // (W, H, 3 of 0..255), shrunk to a longest side of MaxSide when larger.
 procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
-  Picture: TNNetVolume; out Format: string);
+  Picture: TNNetVolume; out Format: string;
+  ReservePixels: TWebUIReserveImagePixels = nil);
 // Picture (W, H, 3 of 0..255) shrunk as the store keeps it: bilinear into
 // whole values, aspect kept, a longest side of at most MaxSide.
 procedure ShrinkDatasetPicture(Picture: TNNetVolume; MaxSide: integer);
@@ -272,7 +273,7 @@ implementation
 uses
   Math, jsonparser, FPImage, neuralchathttp, neuraldatasets,
   neuralimageresize, neuraldecode, uwebuijobs, uwebuisettings,
-  uwebuicheckpoints, uwebuioutputs, uwebuiuploads;
+  uwebuicheckpoints, uwebuioutputs;
 
 const
   csPictureExtension = '.png';
@@ -522,13 +523,14 @@ begin
 end;
 
 procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
-  Picture: TNNetVolume; out Format: string);
+  Picture: TNNetVolume; out Format: string;
+  ReservePixels: TWebUIReserveImagePixels);
 var
   Image: TFPMemoryImage;
   ImageFormat: TWebUIImageFormat;
 begin
   Image := DecodeUploadedImage(Data, csWebUIMaxUploadSide,
-    csWebUIMaxUploadPixels, ImageFormat);
+    csWebUIMaxUploadPixels, ImageFormat, ReservePixels);
   try
     Format := csWebUIImageFormatNames[ImageFormat];
     LoadImageIntoVolume(Image, Picture);

@@ -99,6 +99,7 @@ const
 
 type
   TWebUIImageFormat = (wifPNG, wifJPEG, wifBMP, wifPNM, wifPCX);
+  TWebUIReserveImagePixels = procedure(PixelCount: integer) is nested;
 
 const
   csWebUIImageFormatNames: array[TWebUIImageFormat] of string =
@@ -296,10 +297,11 @@ function UploadRequestBody(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind): TMemoryStream;
 // True for an id the store gives: a NewWebUITimeId, '-', 32 random hex digits.
 function IsWebUIUploadId(const Id: string): boolean;
-// Checks Data (a whole image file) for a format this program reads, a sound
-// structure and the limits, then decodes it; raises EWebUIUploadRefused.
+// Checks Data before decoding it. ReservePixels, if given, runs once after
+// validation and before allocation. The caller releases its reservation.
 function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
-  out Format: TWebUIImageFormat): TFPMemoryImage;
+  out Format: TWebUIImageFormat; ReservePixels: TWebUIReserveImagePixels = nil):
+  TFPMemoryImage;
 // Checks Bytes (a whole file) for a RIFF/WAVE file of 16-bit PCM in the
 // limits, every chunk inside it; raises EWebUIUploadRefused.
 function CheckUploadedWav(Bytes: PByte; ByteCount: int64;
@@ -324,9 +326,9 @@ function GroupedNumber(Value: int64): string;
 function StoredFileBytes(const FileName: string): int64;
 // Seconds as "1 minute 5 seconds", "45 seconds", "10 minutes".
 function SpokenDuration(Seconds: int64): string;
-// Raises EWebUIUploadRefused too_many_pixels (two sentences naming the size and
-// the limit) for a Width x Height beyond the limits; negative ones: damaged.
-procedure CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer);
+// Returns the checked pixel count. Raises EWebUIUploadRefused for a size
+// beyond the limits or a negative dimension.
+function CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer): integer;
 // Width and height from the header of the PNG FileName; false when it is not
 // a PNG or cannot be read.
 function ReadPNGSize(const FileName: string; out Width, Height: int64): boolean;
@@ -533,7 +535,7 @@ begin
   end;
 end;
 
-procedure CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer);
+function CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer): integer;
 var
   SquareSide: integer;
   LimitText: string;
@@ -555,6 +557,7 @@ begin
       ' one smaller first.', [GroupedNumber(Width), GroupedNumber(Height),
       LimitText]));
   end;
+  Result := Width * Height;
 end;
 
 procedure TWebUIReaderPCX.InternalRead(Stream: TStream; Img: TFPCustomImage);
@@ -662,7 +665,7 @@ end;
 
 // Chunks inside the file in the order of the specification, one IHDR, PLTE
 // and tRNS each, and zlib data that inflates to exactly the image's rows.
-procedure CheckPNG(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer);
+function CheckPNG(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer): integer;
 const
   csChannels: array[0..6] of integer = (1, 0, 3, 1, 2, 0, 4);
   // libpng writes 8 KiB IDAT chunks: 4,096 for 32 MiB. TFPReaderPNG grows its
@@ -738,8 +741,8 @@ begin
           (Bytes[DataPos + 12] > 1) then RefuseDamaged();
         if (ReadBE32(Bytes, DataPos) = 0) or (ReadBE32(Bytes, DataPos + 4) = 0) then
           RefuseDamaged();
-        CheckImageSize(ReadBE32(Bytes, DataPos), ReadBE32(Bytes, DataPos + 4),
-          MaxSide, MaxPixels);
+        Result := CheckImageSize(ReadBE32(Bytes, DataPos),
+          ReadBE32(Bytes, DataPos + 4), MaxSide, MaxPixels);
         RawBytes := PNGRawBytes(ReadBE32(Bytes, DataPos), ReadBE32(Bytes,
           DataPos + 4), csChannels[ColorType] * BitDepth, Bytes[DataPos + 12] = 1);
       end
@@ -784,7 +787,7 @@ end;
 
 // One baseline, extended or progressive frame of 8-bit samples, scans that
 // name its components once each, at most csWebUIMaxJPEGScans scans, an EOI.
-procedure CheckJPEG(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer);
+function CheckJPEG(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer): integer;
 const
   csJPEGKindText = 'This kind of JPEG image (lossless, arithmetic-coded or' +
     ' hierarchical)';
@@ -799,6 +802,7 @@ var
   ScanIds: array[0..3] of byte;
   IsKnownId: boolean;
 begin
+  Result := 0;
   Pos := 2;
   HasFrame := false;
   ScanCount := 0;
@@ -840,7 +844,7 @@ begin
         for OtherPos := 0 to ComponentPos - 1 do
           if FrameIds[OtherPos] = FrameIds[ComponentPos] then RefuseDamaged();
       end;
-      CheckImageSize(FrameWidth, FrameHeight, MaxSide, MaxPixels);
+      Result := CheckImageSize(FrameWidth, FrameHeight, MaxSide, MaxPixels);
       HasFrame := true;
     end;
     if Marker = $DA then
@@ -883,7 +887,7 @@ end;
 
 // Uncompressed 16, 24 and 32 bits per pixel, a header of at least 40 bytes,
 // and all pixels present where TFPReaderBMP reads them.
-procedure CheckBMP(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer);
+function CheckBMP(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer): integer;
 const
   csBMPKindText = 'This kind of BMP image (with a palette, compression or' +
     ' an old header)';
@@ -907,7 +911,7 @@ begin
   // Masks inside a longer header: the reader looks for them after it.
   if (Compression = 3) and (HeaderBytes <> 40) then RefuseFormat(csBMPKindText);
   if (Width <= 0) or (Height = 0) then RefuseDamaged();
-  CheckImageSize(Width, Height, MaxSide, MaxPixels);
+  Result := CheckImageSize(Width, Height, MaxSide, MaxPixels);
   PixelStart := 14 + HeaderBytes;
   if Compression = 3 then Inc(PixelStart, 12)
   else Inc(PixelStart, ColourCount * 4);
@@ -918,7 +922,7 @@ end;
 
 // P1 to P3 (text) with every number at most 6 characters long; P4 to P6
 // (binary) are refused.
-procedure CheckPNM(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer);
+function CheckPNM(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer): integer;
 const
   csWhiteSpace = [9, 10, 13, 32];
 var
@@ -964,14 +968,14 @@ begin
   Pos := 2;
   Width := NextHeaderNumber();
   Height := NextHeaderNumber();
-  CheckImageSize(Width, Height, MaxSide, MaxPixels);
+  Result := CheckImageSize(Width, Height, MaxSide, MaxPixels);
   if Bytes[1] <> Ord('1') then NextHeaderNumber();
   while Pos < ByteCount do NextToken();
 end;
 
 // 1 bit in 1 or 4 planes, 8 bits in 1 plane (palette at the end) or 3 planes,
 // lines long enough for the width, and uncompressed pixels all present.
-procedure CheckPCX(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer);
+function CheckPCX(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer): integer;
 var
   BitsPerPixel, Planes, Encoding: byte;
   PaletteType, LineBytes: longword;
@@ -995,7 +999,7 @@ begin
   Width := int64(ReadLE16(Bytes, 8)) - ReadLE16(Bytes, 4) + 1;
   Height := int64(ReadLE16(Bytes, 10)) - ReadLE16(Bytes, 6) + 1;
   if (Width <= 0) or (Height <= 0) then RefuseDamaged();
-  CheckImageSize(Width, Height, MaxSide, MaxPixels);
+  Result := CheckImageSize(Width, Height, MaxSide, MaxPixels);
   NeededLineBytes := (Width * BitsPerPixel + 7) div 8;
   if (LineBytes < NeededLineBytes) or (LineBytes > NeededLineBytes + 4) then
     RefuseDamaged();
@@ -1034,35 +1038,35 @@ end;
 
 // The format of Bytes after its structure check; raises EWebUIUploadRefused.
 function CheckImageStructure(Bytes: PByte; ByteCount: int64;
-  MaxSide, MaxPixels: integer): TWebUIImageFormat;
+  MaxSide, MaxPixels: integer; out PixelCount: integer): TWebUIImageFormat;
 var
   RefusedName: string;
 begin
   if (ByteCount >= Length(csPNGSignature)) and
     CompareMem(Bytes, @csPNGSignature[0], Length(csPNGSignature)) then
   begin
-    CheckPNG(Bytes, ByteCount, MaxSide, MaxPixels);
+    PixelCount := CheckPNG(Bytes, ByteCount, MaxSide, MaxPixels);
     Exit(wifPNG);
   end;
   if HasBytesAt(Bytes, ByteCount, 0, #$FF#$D8#$FF) then
   begin
-    CheckJPEG(Bytes, ByteCount, MaxSide, MaxPixels);
+    PixelCount := CheckJPEG(Bytes, ByteCount, MaxSide, MaxPixels);
     Exit(wifJPEG);
   end;
   if HasBytesAt(Bytes, ByteCount, 0, 'BM') then
   begin
-    CheckBMP(Bytes, ByteCount, MaxSide, MaxPixels);
+    PixelCount := CheckBMP(Bytes, ByteCount, MaxSide, MaxPixels);
     Exit(wifBMP);
   end;
   if (ByteCount >= 3) and (Bytes[0] = Ord('P')) and
     (Bytes[1] in [Ord('1')..Ord('6')]) and (Bytes[2] in [9, 10, 13, 32]) then
   begin
-    CheckPNM(Bytes, ByteCount, MaxSide, MaxPixels);
+    PixelCount := CheckPNM(Bytes, ByteCount, MaxSide, MaxPixels);
     Exit(wifPNM);
   end;
   if (ByteCount >= 1) and (Bytes[0] = $0A) then
   begin
-    CheckPCX(Bytes, ByteCount, MaxSide, MaxPixels);
+    PixelCount := CheckPCX(Bytes, ByteCount, MaxSide, MaxPixels);
     Exit(wifPCX);
   end;
   RefusedName := RefusedFormatName(Bytes, ByteCount);
@@ -1263,13 +1267,20 @@ begin
 end;
 
 function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
-  out Format: TWebUIImageFormat): TFPMemoryImage;
+  out Format: TWebUIImageFormat; ReservePixels: TWebUIReserveImagePixels):
+  TFPMemoryImage;
 var
   Reader: TFPCustomImageReader;
   Image: TWebUIBoundedImage;
+  PixelCount: integer;
 begin
   Format := CheckImageStructure(PByte(Data.Memory), Data.Size, MaxSide,
-    MaxPixels);
+    MaxPixels, PixelCount);
+  if Assigned(ReservePixels) then
+  begin
+    ReservePixels(PixelCount);
+    MaxPixels := PixelCount;
+  end;
   Reader := nil;
   Image := TWebUIBoundedImage.Create(0, 0);
   try

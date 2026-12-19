@@ -360,6 +360,10 @@ answers, can make the server do:
   the server's own PNG with a longest side of exactly 64 pixels
   (`FitDatasetPicture`: a smaller picture is enlarged, bilinear); the bytes
   as received are never stored. A picture the decoder refuses is skipped.
+  The workers reserve up to 16,777,216 source pixels in total before
+  decoding. The job uses the dimensions from each checked file header.
+  This bounds the full-size FPImage and RGB volume buffers together to
+  320 MiB, excluding compressed replies and decoder scratch space.
 - **Revision.** The look-up pins the commit of `/splits`' `x-revision`; any
   later viewer answer (look-up or download page) with another commit or
   none stops with a sentence, so a download never mixes two versions.
