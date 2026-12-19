@@ -260,7 +260,7 @@
       return '';
     }
     return 'The network input is ' + inputText(input) + ' px. The dataset uses ' +
-      parts().datasetResolutionText(dataset) + ' px. Training needs the same width and height.';
+      parts().datasetResolutionText(dataset) + ' px. Both dimensions must match the network input before training.';
   }
 
   function setTransformLink(link, dataset, input) {
@@ -299,7 +299,7 @@
     view.inputProblem = problem || mismatch;
     var note = byId('classifiers-network-size-note');
     note.textContent = view.inputProblem || 'The input matches the dataset.';
-    note.classList.toggle('text-danger', Boolean(view.inputProblem));
+    note.classList.toggle('text-danger-emphasis', Boolean(view.inputProblem));
     setTransformLink(byId('classifiers-network-transform'), mismatch && view.dataset, view.input);
     ['classifiers-network-width', 'classifiers-network-height'].forEach(function (id) {
       var box = byId(id);
