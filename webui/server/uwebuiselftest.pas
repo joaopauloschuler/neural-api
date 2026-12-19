@@ -726,6 +726,8 @@ begin
       ((Pos('/train/c0-2/', Route) > 0) or
       ((Pos('/train/c1-1/', Route) > 0) and (Query.Values['Signature'] = 'x'))) then
       Code := 403
+    else if (Pos('/hubdata/wide/', Route) > 0) and (Pos('/train/', Route) > 0) then
+      Result := SampleJpeg(1301, 11, Ord(Pos('/c1-', Route) > 0))
     // The two red pictures differ in shape so the test can check their order.
     else if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c0-2/', Route) > 0) then
       Result := SampleJpeg(80, 40, 0)
@@ -12560,7 +12562,9 @@ function RunWebUISelfTest(): integer;
         (Reply.Find('datasets') is TJSONArray) and
         (Reply.Arrays['datasets'].Count = 0) and
         (Reply.Find('limits') is TJSONObject) and
-        (Reply.Objects['limits'].Get('categories_max', 0) = 1000),
+        (Reply.Objects['limits'].Get('categories_max', 0) = 1000) and
+        (Reply.Objects['limits'].Get('side_max', 0) = csWebUIMaxUploadSide) and
+        (Reply.Objects['limits'].Get('pixels_max', 0) = csWebUIMaxUploadPixels),
         'datasets: GET /api/datasets lists none, with the limits');
       FreeAndNil(Reply);
       Check((Server.Refusal(csWebUIDatasetsPath, '{"name": "x", "categories":' +
@@ -12608,9 +12612,13 @@ function RunWebUISelfTest(): integer;
         ' not_an_image,415,404 dataset_not_found,404', 'datasets: picture' +
         ' refusals: unknown class, max_side, not an image, wrong type, unknown' +
         ' dataset, a class that is not a number: ' + Answer);
-      for Position := 1 to 2 do
-        PostPicture(csWebUIDatasetPicturesPath + Id + '/0', SamplePng(8, 8,
-          false), 'application/octet-stream');
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/0',
+        SamplePng(1101, 17, false), 'application/octet-stream');
+      Check((Answer = '200') and (Reply.Objects['picture'].Get('width', 0) = 1101)
+        and (Reply.Objects['picture'].Get('height', 0) = 17),
+        'datasets: without max_side the server keeps 1101 x 17 pixels');
+      PostPicture(csWebUIDatasetPicturesPath + Id + '/0', SamplePng(8, 8, false),
+        'application/octet-stream');
       PostPicture(csWebUIDatasetPicturesPath + Id + '/1', SamplePng(8, 8, false),
         'application/octet-stream');
       Check(Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/finish', '') =
@@ -12638,8 +12646,9 @@ function RunWebUISelfTest(): integer;
       Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath + '/' + Id, ''));
       Check((Server.Code = 200) and (Reply <> nil) and
         (Reply.Find('dataset') is TJSONObject) and
-        (Reply.Objects['dataset'].Get('picture_count', 0) = 5),
-        'datasets: GET /api/datasets/<id> answers the counts');
+        (Reply.Objects['dataset'].Get('picture_count', 0) = 5) and
+        (Reply.FindPath('dataset.resolution.max_width').AsInteger = 1101),
+        'datasets: GET /api/datasets/<id> answers the counts and stored sizes');
       FreeAndNil(Reply);
       Store.Reserve(Id);
       Answer := Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
@@ -14228,12 +14237,17 @@ function RunWebUISelfTest(): integer;
         Source := TJSONObject(Reply.FindPath('dataset.source'));
       Folder := Store.PartFolder(Id, wdpTraining) + '000';
       // The viewer sent the second red picture before the first.
-      IsSized := (PictureSize(Folder + PathDelim + '000001.png') = '64x64') and
-        (PictureSize(Folder + PathDelim + '000002.png') = '64x32') and
+      IsSized := (PictureSize(Folder + PathDelim + '000001.png') = '80x80') and
+        (PictureSize(Folder + PathDelim + '000002.png') = '80x40') and
         (PictureSize(Store.PartFolder(Id, wdpTraining) + '001' + PathDelim +
-        '000001.png') = '64x48');
+        '000001.png') = '32x24') and
+        (PictureSize(Store.PartFolder(Id, wdpHeldOut) + '001' + PathDelim +
+        '000003.png') = '32x24');
       Check((State = 'done') and (Id <> '') and (Source <> nil) and
         (Reply.FindPath('dataset.state').AsString = 'ready') and
+        (Reply.FindPath('dataset.resolution.kind').AsString = 'mixed') and
+        (Reply.FindPath('dataset.resolution.min_width').AsInteger = 32) and
+        (Reply.FindPath('dataset.resolution.max_width').AsInteger = 80) and
         (Reply.FindPath('dataset.categories').AsJSON = '[{ "name" : "red",' +
         ' "folder" : "000", "training" : 2, "held_out" : 1 }, { "name" : "blue",' +
         ' "folder" : "001", "training" : 2, "held_out" : 1 }]') and
@@ -14258,8 +14272,8 @@ function RunWebUISelfTest(): integer;
         (Server.JobObject.FindPath('result.retries').AsInteger = 0) and
         (Server.JobObject.FindPath('result.error_code') is TJSONNull),
         'hub datasets: a download reads one /rows page per part (no /filter),' +
-        ' writes 2 training and 1 test picture per class at a longest side of' +
-        ' 64 in row order despite reversed red replies, and the source (name, config, column, revision,' +
+        ' writes 2 training and 1 test picture per class at original size in' +
+        ' row order despite reversed red replies, and the source (name, config, column, revision,' +
         ' caps, licence) in the record (a class numbers its pictures across' +
         ' both parts): ' + FilesIn(Folder, '.png') + ' ' + FilesIn(
         Store.PartFolder(Id, wdpHeldOut) + '001', '.png') + ' ' + BoolToStr(
@@ -14295,9 +14309,11 @@ function RunWebUISelfTest(): integer;
       Id := JobDatasetId();
       Check((State = 'done') and
         (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
-        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 7),
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 7) and
+        Store.Find(Id, Dataset) and (Dataset.Resolution.MaxWidth = 1301) and
+        (Dataset.Resolution.MinHeight = 11) and (Dataset.Resolution.Landscape = 5),
         'hub datasets: five workers fetch all five training pictures' +
-        ' concurrently: ' + JSONText(Server.JobObject));
+        ' concurrently and keep 1301 x 11 pixels: ' + JSONText(Server.JobObject));
       Store.Delete(Id);
       HubFeature.TestPictureWorkers := 4;
 

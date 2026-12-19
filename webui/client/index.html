@@ -2760,7 +2760,7 @@
                 <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
               </div>
               <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
-              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
+              <p class="result-note mb-3">The program saves each picture as a PNG at its original resolution.</p>
               <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
                 <div>
@@ -2846,7 +2846,7 @@
                     <input type="text" class="form-control" id="classifiers-hub-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-hub-name-hint">
                     <div class="form-text" id="classifiers-hub-name-hint">The name in the list of datasets.</div>
                   </div>
-                  <p class="result-note mb-3">The program stores every picture at 64 pixels on its longest side, enlarged or shrunk.</p>
+                  <p class="result-note mb-3">The program saves each picture as a PNG at the resolution Hugging Face supplies.</p>
                   <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-hub-download" aria-describedby="classifiers-hub-download-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download and convert</button>
                   <div class="disabled-reason" id="classifiers-hub-download-reason"></div>
                 </div>

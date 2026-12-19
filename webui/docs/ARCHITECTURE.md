@@ -39,7 +39,7 @@ reach it.
 4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
-7. Dataset routes (`server/uwebuidatasets.pas`) decode, shrink and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
+7. Dataset routes (`server/uwebuidatasets.pas`) decode and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
 
 ## The model list while the server runs
 
@@ -770,7 +770,9 @@ loaders (`TClassesAndElements.LoadFoldersAsClasses`, through
 `CreateFileNameListsFromImagesFromFolder`) sort folder names and number the
 classes in that order. `TWebUIDatasetsFeature` serves the routes; its picture
 route reuses `UploadBodyRule`, `UploadRequestBody` and `DecodeUploadedImage`
-of `uwebuiuploads` and `ResizeImagePIL` of `neural/neuralimageresize.pas`.
+of `uwebuiuploads`. It keeps both dimensions unless the caller supplies
+`max_side`, in which case `ShrinkDatasetPicture` uses `ResizeImagePIL` of
+`neural/neuralimageresize.pas` to shrink larger pictures.
 `WebUIServer.lpr` calls `LoadAll` at start (receiving and broken datasets and
 record-less folders are deleted; a linked `datasets` folder disables the store). A later training job (C3) calls `Reserve`, reads
 `PartFolder(Id, wdpTraining)` and `PartFolder(Id, wdpHeldOut)`, and calls
@@ -800,14 +802,18 @@ picture and per row of one viewer page (100 rows). The download lane handles
 single-row batches itself, including every batch on a single CPU thread.
 Each worker creates its own `TWebUIHubReader` on first use, fetches one
 picture and decodes the response directly through `TStringBodyStream` and
-`ReadDatasetPicture`. The worker frees the stream after decoding and fits
-the longest side to 64 pixels with `FitDatasetPicture`.
+`ReadDatasetPicture` at the resolution the viewer supplies.
 After checking the file header, `DecodeUploadedImage` passes the source
-pixel count to the job's `ReservePixels`. Workers can decode up to
-16,777,216 source pixels at once. All 100 CIFAR-10 pictures on a page fit
-at once. A worker waiting for space checks for Stop every 10 ms.
-The download lane waits for the batch, then calls
-`AddPicture` in row order. It owns the per-class counts and duplicate checks
+pixel count to the job's `TryReservePixels`. The job limits a batch to
+16,777,216 pixels and holds reservations until the end of the batch.
+Batches with more than four rows leave 4,194,304 pixels for one serial
+decode. If the remaining space cannot hold another picture, the worker
+keeps only the compressed response and returns. All 100 CIFAR-10 pictures
+on a page fit at once.
+The download lane waits for the workers, then `SaveRow` decodes any
+deferred picture, calls `AddPicture` in row order and frees the volume.
+The job frees all remaining volumes and replies when it finishes or abandons
+a batch, including after a 403 or Stop. It owns the per-class counts and duplicate checks
 and reuses the first reader for pages between batches. A pending picture
 can fill a class only if the decoder accepts it. The download lane revisits
 the next row for that class after the batch when the cap depends on that
@@ -823,8 +829,8 @@ answer's headers), the licence helpers and `HubAnswerRefusalText`; from
 elsewhere made to pass the class-name rule) and the source details kept in
 the record. The selftest's fake Hub (`FakeHubDatasetAnswer`) serves a canned
 viewer for `hubdata/*`: a look-up, each refusal, the config and column
-choices, hostile names, a download (folders, counts, shrunk and enlarged to
-64, the record's source, the pages it read), a split ordered by class (the
+choices, hostile names, a download (folders, counts, original dimensions,
+the record's source, the pages it read), a split ordered by class (the
 `/filter` top-up and its length), a long name cut to 80, out-of-order
 picture responses, duplicate links with different signatures, a replacement
 for an unreadable picture, batches with one, four and five workers,
@@ -945,9 +951,8 @@ output's own file name, so the picture is the output file and the answer is
 its `info` (the page's result area and Recent list read outputs). The load
 puts a `TWebUIImageClassifier` in the slot: `LoadTrainedClassifier`'s network
 with dropouts off and `SetTrainable(false)`, the names, and a `TNeuralImageLoadingFit` set from the
-record's `held_out_pass`. `Classify` shrinks the picture as the dataset store
-does (`ShrinkDatasetPicture` of `uwebuidatasets`, now shared with
-`ReadDatasetPicture`), stretches and encodes it as the training loader
+record's `held_out_pass`. `Classify` shrinks the picture with
+`ShrinkDatasetPicture` of `uwebuidatasets`, stretches and encodes it as the training loader
 (`CopyResizing`, `RgbImgToNeuronalInput(csEncodeRGB)`) and calls
 `ClassifyImage`; the job fails with a sentence when an output is not a
 number, lists the top outputs highest first (equal ones in category order)

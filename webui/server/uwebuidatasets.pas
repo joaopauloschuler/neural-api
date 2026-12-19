@@ -54,14 +54,11 @@ const
   csWebUIMinDatasetCategories = 2;
   // Folder names 000..999; Tiny ImageNet has 200 categories.
   csWebUIMaxDatasetCategories = 1000;
-  // Tiny ImageNet with its validation part (110,000) fits; so do CIFAR-10
-  // (60,000), MNIST (70,000) and the plant leaf set (about 61,000).
+  // Picture count and stored bytes are independent limits.
   csWebUIMaxDatasetPictures = 120000;
-  // Stored PNG bytes of one dataset: the plant leaf set at 128 x 128 is about
-  // 2 GB. Stored pictures are at most csWebUIMaxDatasetPictureSide.
+  // Total PNG bytes of one dataset, including both parts.
   csWebUIMaxDatasetBytes = int64(4) * 1024 * 1024 * 1024;
-  // The longest side of a stored picture (larger ones are shrunk to it) and
-  // the range of the "max_side" a request may name.
+  // Range of an explicit "max_side" request. No limit beyond the upload rules by default.
   csWebUIMaxDatasetPictureSide = 1024;
   csWebUIMinDatasetPictureSide = 16;
   csWebUIMaxDatasetNameChars = 80;
@@ -277,18 +274,12 @@ function DatasetCategoryNames(const Names: array of string): TStringArray;
 procedure ReadDatasetPictureSize(const FileName: string; out Width, Height: integer);
 // Bounded decode of a file from ListPictures at its original size.
 procedure ReadDatasetPictureFile(const FileName: string; Picture: TNNetVolume);
-// Decodes Data (an image file) through DecodeUploadedImage into Picture
-// (W, H, 3 of 0..255), shrunk to a longest side of MaxSide when larger.
-procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
-  Picture: TNNetVolume; out Format: string;
-  ReservePixels: TWebUIReserveImagePixels = nil);
-// Picture (W, H, 3 of 0..255) shrunk as the store keeps it: bilinear into
-// whole values, aspect kept, a longest side of at most MaxSide.
+// Decodes an image at its original size. False if the caller deferred decoding.
+function ReadDatasetPicture(Data: TMemoryStream; Picture: TNNetVolume;
+  out ImageFormat: TWebUIImageFormat;
+  TryReservePixels: TWebUITryReserveImagePixels = nil): boolean;
+// Bilinear shrink to fit MaxSide, preserving aspect ratio and rounding to whole values.
 procedure ShrinkDatasetPicture(Picture: TNNetVolume; MaxSide: integer);
-// Picture resized, larger or smaller, to a longest side of exactly Side with
-// the same bilinear filter (aspect kept): for pictures the server fetches
-// itself (a Hugging Face dataset), which classify will meet at that side.
-procedure FitDatasetPicture(Picture: TNNetVolume; Side: integer);
 // Positions 0..Count-1 in an order that depends on Seed only.
 function ShuffledPositions(Count: integer; Seed: int64): TIntegerDynArray;
 function DatasetHeldOutCount(TrainingCount: integer): integer;
@@ -532,18 +523,17 @@ end;
 
 function DatasetLimitsJSON(): TJSONObject;
 begin
-  Result := TJSONObject.Create([
-    'datasets_max', csWebUIMaxDatasets,
-    'categories_min', csWebUIMinDatasetCategories,
-    'categories_max', csWebUIMaxDatasetCategories,
-    'pictures_max', csWebUIMaxDatasetPictures,
-    'stored_bytes_max', TJSONInt64Number.Create(csWebUIMaxDatasetBytes),
-    'name_chars_max', csWebUIMaxDatasetNameChars,
-    'category_name_chars_max', csWebUIMaxCategoryNameChars,
-    'picture_side_min', csWebUIMinDatasetPictureSide,
-    'picture_side_max', csWebUIMaxDatasetPictureSide,
-    'upload_bytes_max', csWebUIMaxUploadBytes,
-    'idle_seconds_max', csWebUIDatasetIdleMs div 1000]);
+  Result := UploadedImageLimitsJSON();
+  Result.Add('datasets_max', csWebUIMaxDatasets);
+  Result.Add('categories_min', csWebUIMinDatasetCategories);
+  Result.Add('categories_max', csWebUIMaxDatasetCategories);
+  Result.Add('pictures_max', csWebUIMaxDatasetPictures);
+  Result.Add('stored_bytes_max', csWebUIMaxDatasetBytes);
+  Result.Add('name_chars_max', csWebUIMaxDatasetNameChars);
+  Result.Add('category_name_chars_max', csWebUIMaxCategoryNameChars);
+  Result.Add('picture_side_min', csWebUIMinDatasetPictureSide);
+  Result.Add('picture_side_max', csWebUIMaxDatasetPictureSide);
+  Result.Add('idle_seconds_max', csWebUIDatasetIdleMs div 1000);
 end;
 
 function DatasetNameProblem(const Name: string): string;
@@ -612,7 +602,6 @@ procedure InspectDatasetPicture(const FileName: string; out Width, Height: integ
 var
   Data: TMemoryStream;
   FileStream: TFileStream;
-  Image: TFPMemoryImage;
   ImageFormat: TWebUIImageFormat;
   Extension: string;
   ImageWidth, ImageHeight, ByteCount: int64;
@@ -648,15 +637,9 @@ begin
           ImageFormat := CheckJPEGOrBMPSize(Data, ImageWidth, ImageHeight)
         else
         begin
-          Image := DecodeUploadedImage(Data, csWebUIMaxUploadSide,
-            csWebUIMaxUploadPixels, ImageFormat);
-          try
-            ImageWidth := Image.Width;
-            ImageHeight := Image.Height;
-            LoadImageIntoVolume(Image, Picture);
-          finally
-            Image.Free;
-          end;
+          ReadDatasetPicture(Data, Picture, ImageFormat);
+          ImageWidth := Picture.SizeX;
+          ImageHeight := Picture.SizeY;
         end;
       end;
       if Extension = '.jpg' then Extension := '.jpeg';
@@ -687,22 +670,21 @@ begin
   InspectDatasetPicture(FileName, Width, Height, Picture);
 end;
 
-procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
-  Picture: TNNetVolume; out Format: string;
-  ReservePixels: TWebUIReserveImagePixels);
+function ReadDatasetPicture(Data: TMemoryStream; Picture: TNNetVolume;
+  out ImageFormat: TWebUIImageFormat;
+  TryReservePixels: TWebUITryReserveImagePixels): boolean;
 var
   Image: TFPMemoryImage;
-  ImageFormat: TWebUIImageFormat;
 begin
   Image := DecodeUploadedImage(Data, csWebUIMaxUploadSide,
-    csWebUIMaxUploadPixels, ImageFormat, ReservePixels);
+    csWebUIMaxUploadPixels, ImageFormat, TryReservePixels);
+  Result := Image <> nil;
+  if not Result then exit;
   try
-    Format := csWebUIImageFormatNames[ImageFormat];
     LoadImageIntoVolume(Image, Picture);
   finally
     Image.Free;
   end;
-  ShrinkDatasetPicture(Picture, Min(MaxSide, csWebUIMaxDatasetPictureSide));
 end;
 
 procedure ShrinkDatasetPicture(Picture: TNNetVolume; MaxSide: integer);
@@ -714,17 +696,6 @@ begin
     ResizeImagePIL(Picture, Picture,
       Max(1, Round(Picture.SizeX * MaxSide / LongSide)),
       Max(1, Round(Picture.SizeY * MaxSide / LongSide)), irfBilinear, true);
-end;
-
-procedure FitDatasetPicture(Picture: TNNetVolume; Side: integer);
-var
-  LongSide: integer;
-begin
-  LongSide := Max(Picture.SizeX, Picture.SizeY);
-  if (LongSide > 0) and (LongSide <> Side) then
-    ResizeImagePIL(Picture, Picture,
-      Max(1, Round(Picture.SizeX * Side / LongSide)),
-      Max(1, Round(Picture.SizeY * Side / LongSide)), irfBilinear, true);
 end;
 
 // The most bytes the PNG of Picture can take: raw RGB rows with their filter
@@ -1953,7 +1924,8 @@ procedure TWebUIDatasetsFeature.HandleAddPicture(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
 var
-  Id, CategoryText, MaxSideText, SentFormat: string;
+  Id, CategoryText, MaxSideText: string;
+  SentFormat: TWebUIImageFormat;
   CategoryIndex, MaxSide, CategoryPictures: integer;
   Body: TMemoryStream;
   Picture: TNNetVolume;
@@ -1968,7 +1940,7 @@ begin
     exit;
   end;
   CategoryIndex := StrToInt(CategoryText);
-  MaxSide := csWebUIMaxDatasetPictureSide;
+  MaxSide := 0;
   MaxSideText := ARequest.QueryFields.Values['max_side'];
   if MaxSideText <> '' then
   begin
@@ -1992,7 +1964,8 @@ begin
       FStore.CheckReceiving(Id);
       Body := UploadRequestBody(ARequest, AResponse, wukImage);
       if Body = nil then exit;
-      ReadDatasetPicture(Body, MaxSide, Picture, SentFormat);
+      ReadDatasetPicture(Body, Picture, SentFormat);
+      if MaxSide > 0 then ShrinkDatasetPicture(Picture, MaxSide);
       CategoryPictures := FStore.AddPicture(Id, CategoryIndex, wdpTraining,
         Picture);
     except
@@ -2016,7 +1989,7 @@ begin
       'category', CategoryIndex,
       'width', Picture.SizeX,
       'height', Picture.SizeY,
-      'format', SentFormat,
+      'format', csWebUIImageFormatNames[SentFormat],
       'category_pictures', CategoryPictures]));
   finally
     Picture.Free;

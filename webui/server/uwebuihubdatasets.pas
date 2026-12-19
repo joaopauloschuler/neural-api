@@ -124,7 +124,7 @@ implementation
 uses
   Math, SyncObjs, jsonparser, fphttpclient, neuralhfhub, neuralchathttp,
   neuralvolume, neuralthread,
-  uwebuicheckpoints, uwebuioutputs, uwebuiuploads, uwebuiclassifiers;
+  uwebuicheckpoints, uwebuioutputs, uwebuiuploads;
 
 const
   csHubApiDatasetsPrefix = 'https://huggingface.co/api/datasets/';
@@ -207,8 +207,8 @@ type
   TWebUIHubPictureSlot = record
     Action: TWebUIHubRowAction;
     Category, Status: integer;
-    URL, Link: string;
-    IsReadable, IsFetched: boolean;
+    URL, Link, Bytes: string;
+    IsFetched: boolean;
     Picture: TNNetVolume;
   end;
 
@@ -227,7 +227,7 @@ type
     FWorkers: TNeuralThreadList;
     FBatch: array of TWebUIHubPictureSlot;
     FPictureWorkerCount, FBatchCount: integer;
-    FDecodingPixels: LongInt;
+    FReservedPixels: LongInt;
     procedure FetchPicture(Index, WorkerCount: integer);
     procedure FetchBatch();
     procedure FetchPictures();
@@ -1198,58 +1198,60 @@ begin
   SetResultValue('error_code', TJSONNull.Create);
 end;
 
+// Keep only the compressed response when the batch cannot hold another volume.
+procedure DecodeHubPicture(var Slot: TWebUIHubPictureSlot;
+  TryReservePixels: TWebUITryReserveImagePixels = nil);
+var
+  Stream: TStringBodyStream;
+  PictureFormat: TWebUIImageFormat;
+begin
+  Stream := TStringBodyStream.Create(Slot.Bytes);
+  try
+    Slot.Picture := TNNetVolume.Create;
+    try
+      if not ReadDatasetPicture(Stream, Slot.Picture, PictureFormat,
+        TryReservePixels) then
+      begin
+        FreeAndNil(Slot.Picture);
+        exit;
+      end;
+    except
+      on E: EWebUIUploadRefused do FreeAndNil(Slot.Picture);
+    end;
+    Slot.Bytes := '';
+  finally
+    Stream.Free;
+  end;
+end;
+
 procedure TWebUIHubDatasetDownloadJob.FetchPicture(Index, WorkerCount: integer);
 var
   Slot: ^TWebUIHubPictureSlot;
-  Stream: TStringBodyStream;
-  Bytes, PictureFormat: string;
-  ReservedPixels: integer;
 
-  procedure ReservePixels(PixelCount: integer);
+  function TryReservePixels(PixelCount: integer): boolean;
   var
-    InUse: LongInt;
+    InUse, WorkerLimit: LongInt;
   begin
+    // SaveRow may need to decode the first row while later rows still hold volumes.
+    WorkerLimit := csMaxDecodingPixels;
+    if FBatchCount > csMaxDecodingPixels div csWebUIMaxUploadPixels then
+      Dec(WorkerLimit, csWebUIMaxUploadPixels);
     repeat
-      InUse := NeuralAtomicRead(FDecodingPixels);
-      if InUse + PixelCount <= csMaxDecodingPixels then
-      begin
-        if NeuralAtomicCmpExchange(FDecodingPixels, InUse + PixelCount, InUse) =
-          InUse then break;
-      end
-      else
-      begin
-        Sleep(10);
-        CheckCancelled();
-      end;
-    until false;
-    ReservedPixels := PixelCount;
+      InUse := NeuralAtomicRead(FReservedPixels);
+      if InUse + PixelCount > WorkerLimit then Exit(false);
+    until NeuralAtomicCmpExchange(FReservedPixels, InUse + PixelCount, InUse) = InUse;
+    Result := true;
   end;
 
 begin
   if Index >= FBatchCount then exit;
   Slot := @FBatch[Index];
   if Slot^.Action <> hraFetch then exit;
-  Slot^.Status := FClient.Get(Slot^.URL, csMaxPictureBytes, Bytes, Index);
+  Slot^.Status := FClient.Get(Slot^.URL, csMaxPictureBytes, Slot^.Bytes, Index);
   Slot^.IsFetched := true;
   if Slot^.Status <> 200 then exit;
   CheckCancelled();
-  if Slot^.Picture = nil then Slot^.Picture := TNNetVolume.Create;
-  Slot^.IsReadable := false;
-  ReservedPixels := 0;
-  Stream := TStringBodyStream.Create(Bytes);
-  try
-    try
-      ReadDatasetPicture(Stream, csWebUIClassifierInputSide, Slot^.Picture,
-        PictureFormat, @ReservePixels);
-    except
-      on E: EWebUIUploadRefused do exit;
-    end;
-  finally
-    if ReservedPixels > 0 then InterlockedExchangeAdd(FDecodingPixels, -ReservedPixels);
-    Stream.Free;
-  end;
-  FitDatasetPicture(Slot^.Picture, csWebUIClassifierInputSide);
-  Slot^.IsReadable := true;
+  DecodeHubPicture(Slot^, @TryReservePixels);
 end;
 
 procedure TWebUIHubDatasetDownloadJob.FetchBatch();
@@ -1280,7 +1282,6 @@ end;
 
 procedure TWebUIHubDatasetDownloadJob.FetchPictures();
 var
-  SlotPos: integer;
   Part: TWebUIDatasetPart;
 begin
   SetLength(FBatch, FPictureWorkerCount);
@@ -1289,7 +1290,6 @@ begin
       if FFacts.PartSplits[Part] <> '' then FetchPart(Part);
   finally
     FreeAndNil(FWorkers);
-    for SlotPos := 0 to High(FBatch) do FBatch[SlotPos].Picture.Free;
     FBatch := nil;
   end;
 end;
@@ -1380,8 +1380,10 @@ var
     Slot.Action := hraFetch;
   end;
 
-  procedure SaveRow(const Slot: TWebUIHubPictureSlot; SlotPos: integer;
+  procedure SaveRow(var Slot: TWebUIHubPictureSlot; SlotPos: integer;
     IsFilter: boolean);
+  var
+    StartTick: QWord;
   begin
     if not IsFilter and (Slot.Category >= 0) then Inc(Seen[Slot.Category]);
     case Slot.Action of
@@ -1402,12 +1404,20 @@ var
         Slot.Status, csWebUIHubViewerEndpoint, 'picture', FFacts.RepoId, Code));
     end;
     Taken.Add(Slot.Link);
-    if not Slot.IsReadable then
+    if Slot.Bytes <> '' then
+    begin
+      StartTick := GetTickCount64();
+      DecodeHubPicture(Slot);
+      Inc(FPictureMs, GetTickCount64() - StartTick);
+      CheckCancelled();
+    end;
+    if Slot.Picture = nil then
     begin
       Skip();
       exit;
     end;
     FStore.AddPicture(FDatasetId, Slot.Category, Part, Slot.Picture);
+    FreeAndNil(Slot.Picture);
     Inc(Saved[Slot.Category]);
     Inc(FSavedCount);
     SetResultValue('pictures_saved', TJSONIntegerNumber.Create(FSavedCount));
@@ -1441,22 +1451,32 @@ var
         if FBatch[FBatchCount].Action = hraFetch then HasPictures := true;
         Inc(FBatchCount);
       end;
-      if HasPictures then FetchBatch();
       MaxSlotPos := FBatchCount - 1;
-      for SlotPos := 0 to MaxSlotPos do
-      begin
-        CheckCancelled();
-        // Keep earlier rows. All remaining rows of this batch share one
-        // refresh, even if several signatures failed together.
-        if (FBatch[SlotPos].Action = hraFetch) and
-          (FBatch[SlotPos].Status = 403) and (RowPos > MaxRefreshedRowPos) then
+      try
+        if HasPictures then FetchBatch();
+        for SlotPos := 0 to MaxSlotPos do
         begin
-          FetchPage(IsFilter);
-          MaxRefreshedRowPos := RowPos + MaxSlotPos - SlotPos;
-          break;
+          CheckCancelled();
+          // Keep earlier rows. All remaining rows of this batch share one
+          // refresh, even if several signatures failed together.
+          if (FBatch[SlotPos].Action = hraFetch) and
+            (FBatch[SlotPos].Status = 403) and (RowPos > MaxRefreshedRowPos) then
+          begin
+            FetchPage(IsFilter);
+            MaxRefreshedRowPos := RowPos + MaxSlotPos - SlotPos;
+            break;
+          end;
+          SaveRow(FBatch[SlotPos], SlotPos, IsFilter);
+          Inc(RowPos);
         end;
-        SaveRow(FBatch[SlotPos], SlotPos, IsFilter);
-        Inc(RowPos);
+      finally
+        // Workers have joined. Also release rows skipped on cancellation, failure or refresh.
+        for SlotPos := 0 to MaxSlotPos do
+        begin
+          FreeAndNil(FBatch[SlotPos].Picture);
+          FBatch[SlotPos].Bytes := '';
+        end;
+        FReservedPixels := 0;
       end;
     end;
     Result := FSavedCount - SavedBefore;

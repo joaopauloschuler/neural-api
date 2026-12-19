@@ -13,8 +13,6 @@ window.webui.createImageDatasetForm = function (dialog) {
   var NETWORK_ROUTE = 'network';
   var TRAIN_ROUTE = 'train';
   var CLASSIFY_ROUTE = 'classify';
-  // Owner's decision for the first version: every picture is 64 x 64 for training.
-  var PICTURE_SIDE = 64;
   var MIN_CLASS_PICTURES = 2;
   // The server's categories_min, for the plan shown before GET /api/datasets has answered.
   var MIN_CLASSES = 2;
@@ -485,19 +483,29 @@ window.webui.createImageDatasetForm = function (dialog) {
     return '/api/datasets/' + encodeURIComponent(datasetId);
   }
 
-  // A promise of {blob} or {problem}: the picture shrunk in the page; never rejects.
-  function preparePicture(item) {
-    return item.record.getFile().then(function (file) {
-      return imageChoice.readPicture(file, false);
-    }).then(function (picture) {
-      return imageChoice.shrunkPng(picture.bitmap, PICTURE_SIDE).finally(function () {
-        picture.bitmap.close();
+  // Keep the original dimensions, converting only when the server needs an upright PNG.
+  async function preparePicture(item) {
+    var picture;
+    try {
+      var file = await item.record.getFile();
+      var imageLimits = Object.assign({ taker: 'this program' }, limits());
+      picture = await imageChoice.readPicture(file);
+      var bitmap = picture.bitmap;
+      var problem = imageChoice.tooLargeText(bitmap.width, bitmap.height, imageLimits);
+      if (problem) {
+        return { problem: problem };
+      }
+      var blob = await imageChoice.fileToSend({
+        file: file, isSentAsIs: picture.isSentAsIs, bitmap: bitmap, width: bitmap.width, height: bitmap.height
       });
-    }).then(function (blob) {
-      return { blob: blob };
-    }, function () {
+      return { blob: blob, problem: imageChoice.tooManyBytesText(blob.size, imageLimits) };
+    } catch (error) {
       return { problem: 'this browser cannot open it as a picture.' };
-    });
+    } finally {
+      if (picture) {
+        picture.bitmap.close();
+      }
+    }
   }
 
   function wait(milliseconds) {
@@ -515,8 +523,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (current.isStopped) {
       return Promise.reject(stoppedError());
     }
-    var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos +
-      '?max_side=' + PICTURE_SIDE;
+    var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos;
     return webui.api.postFile(path, blob, { signal: current.controller.signal }).then(function () {
       return 'sent';
     }, function (error) {
@@ -553,7 +560,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       : 'Every picture has arrived; the program is putting the dataset in order.');
   }
 
-  // Sends the queue from pos; the next picture is shrunk while this one is on its way.
+  // Sends the queue from pos; the browser reads the next picture while this one is on its way.
   function sendFrom(current, pos, prepared) {
     if (current.isStopped) {
       return Promise.reject(stoppedError());

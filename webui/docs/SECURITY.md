@@ -267,10 +267,10 @@ server write and read there:
   (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
   characters or text-direction marks) and kept as data in `dataset.json`;
   none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
-  a class name changes nothing on disk (the selftest checks it). Each picture
-  passes `DecodeUploadedImage` (the checks under "Uploaded images") and is
-  stored as a PNG the server wrote, shrunk to at most 1024 pixels on its
-  longest side; the bytes as sent are never stored.
+  a class name changes nothing on disk (the selftest checks it). The server
+  checks each picture with `DecodeUploadedImage` (see "Uploaded images") and
+  writes its own PNG. It keeps both dimensions unless the client requests
+  a smaller `max_side`. It discards the original file bytes.
 - **How much**: at most 20 datasets, 1,000 classes and 120,000 pictures or
   4 GiB of PNGs per dataset, 32 MiB per picture body; one picture is
   received at a time. These are fixed rules of the program, not measured
@@ -356,15 +356,16 @@ answers, can make the server do:
   filter. Every value put into a query is percent-encoded
   (`EncodeURLElement`). Hub text in a sentence goes through `QuotedHubText`
   (64 characters, control characters as `?`).
-- **Pictures.** Each picture passes `ReadDatasetPicture`, that is
-  `DecodeUploadedImage` (the checks under "Uploaded images"), and is stored as
-  the server's own PNG with a longest side of exactly 64 pixels
-  (`FitDatasetPicture`: a smaller picture is enlarged, bilinear); the bytes
-  as received are never stored. A picture the decoder refuses is skipped.
-  The workers reserve up to 16,777,216 source pixels in total before
-  decoding. The job uses the dimensions from each checked file header.
-  This bounds the full-size FPImage and RGB volume buffers together to
-  320 MiB, excluding compressed replies and decoder scratch space.
+- **Pictures.** The job uses `ReadDatasetPicture` and `DecodeUploadedImage`
+  (see "Uploaded images"). It skips unreadable pictures and writes each
+  accepted picture as a new PNG at the resolution the viewer supplies.
+  Workers reserve pixels from checked file headers before decoding, and
+  the job holds the reservations until it finishes the batch. The limit
+  of 16,777,216 pixels includes retained volumes and a slot for one deferred
+  decode when a batch has more than four rows. If a worker cannot reserve
+  space, it keeps only the compressed reply (at most 4 MiB) until the job
+  reaches that row. This bounds the full-size FPImage and RGB volume buffers
+  together to 320 MiB, excluding compressed replies and decoder scratch space.
 - **Revision.** The look-up pins the commit of `/splits`' `x-revision`; any
   later viewer answer (look-up or download page) with another commit or
   none stops with a sentence, so a download never mixes two versions.

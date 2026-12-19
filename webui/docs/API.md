@@ -2133,8 +2133,9 @@ Every folder and file name is made by the server: `<id>` is a time id
 record only and never reaches a path. `TWebUIDatasetStore.ListPictures`
 checks the numbered folders and file names, counts in each split, byte
 total and dimensions. Each folder number is the index in `categories`.
-Every picture is a PNG the server wrote: 8-bit RGB (an alpha
-channel is dropped), at most 1024 pixels on its longest side.
+The server writes each picture as an 8-bit RGB PNG and drops the alpha
+channel. By default it keeps the original width and height, including when
+pictures in a dataset have different sizes.
 
 Record:
 
@@ -2189,9 +2190,10 @@ routes find no dataset (404).
 | `csWebUIMaxDatasets` | 20 | Datasets kept, receiving ones included: the list stays one screen, and with the byte limit it bounds the store |
 | `csWebUIMinDatasetCategories` | 2 | A classifier needs two classes |
 | `csWebUIMaxDatasetCategories` | 1,000 | Three-digit folder names; Tiny ImageNet has 200 |
-| `csWebUIMaxDatasetPictures` | 120,000 | Per dataset: Tiny ImageNet with its validation part (110,000), CIFAR-10 (60,000), MNIST (70,000) and the plant leaf set (about 61,000) fit |
-| `csWebUIMaxDatasetBytes` | 4 GiB | Stored PNG bytes per dataset; the plant leaf set at 128 × 128 is about 2 GB |
-| `csWebUIMaxDatasetPictureSide` | 1,024 | Longest side of a stored picture (a larger one is shrunk to it): the bytes of one picture stay at a few MB; classifiers here train on 32 to 256 pixels |
+| `csWebUIMaxDatasetPictures` | 120,000 | Maximum picture count, subject to the separate storage limit |
+| `csWebUIMaxDatasetBytes` | 4 GiB | Total PNG bytes per dataset. One 2,048 × 2,048 RGB image takes 12 MiB before PNG compression. |
+| `csWebUIMaxUploadSide`, `csWebUIMaxUploadPixels` | 4,096 and 4,194,304 | Maximum side and pixel count of an incoming picture |
+| `csWebUIMaxDatasetPictureSide` | 1,024 | Largest explicit `max_side` value |
 | `csWebUIMinDatasetPictureSide` | 16 | Smallest `max_side` a request may name |
 | `csWebUIMaxDatasetNameChars`, `csWebUIMaxCategoryNameChars` | 80, 100 | Characters of a dataset name and of a class name |
 | `csWebUIDatasetIdleMs` | 1 hour | A receiving dataset with no picture for this long is deleted |
@@ -2203,7 +2205,10 @@ routes find no dataset (404).
 "categories_min": 2, "categories_max": 1000, "pictures_max": 120000,
 "stored_bytes_max": 4294967296, "name_chars_max": 80,
 "category_name_chars_max": 100, "picture_side_min": 16, "picture_side_max":
-1024, "upload_bytes_max": 33554432, "idle_seconds_max": 3600}}`, newest first.
+1024, "side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432,
+"idle_seconds_max": 3600}}`, newest first. The upload checks use `side_max`
+and `pixels_max`. The two `picture_side_*` fields apply only to the optional
+`max_side` parameter.
 A dataset in the list:
 
 ```json
@@ -2268,13 +2273,13 @@ body rule of `POST /api/uploads` (`UploadBodyRule`: `application/octet-stream`
 or `image/...`, a `Content-Length`, at most 32 MiB, within 120 s, one picture
 received at a time; this route has its own body slot, so a chat upload never
 waits for it). The server decodes it with `DecodeUploadedImage` (the checks of
-[`SECURITY.md`](SECURITY.md#uploaded-images)), shrinks it to a longest side of
-`max_side` (16 to 1024; default and ceiling 1024) with `ResizeImagePIL`
-(bilinear, PIL's rounding) when it is larger, and writes its own PNG as
-`training/<nnn>/<next number>.png`. The Classifiers page shrinks each picture
-to fit 64 × 64 itself and sends `max_side=64` too, so the server never stores a
-side above 64 for it. An unknown, ready or broken dataset is refused before
-the picture is decoded.
+[`SECURITY.md`](SECURITY.md#uploaded-images)) and writes its own PNG as
+`training/<nnn>/<next number>.png`. The Datasets page sends pictures upright
+at their original resolution. The server keeps both dimensions by default.
+An API client can explicitly request `max_side` (16 to 1024) to shrink larger
+pictures proportionally with `ResizeImagePIL` (bilinear, PIL's rounding).
+The upload limits apply before resizing. The server refuses an unknown,
+ready or broken dataset before decoding the picture.
 
 Reply `{"now_ms": ..., "picture": {"category": 0, "width": 256, "height": 192,
 "format": "jpeg", "category_pictures": 17}}`: the stored size, the format of
@@ -2423,7 +2428,7 @@ Reply `{"now_ms", "dataset"}`:
 | `column`, `choices` | `column` is the only column, else null and `choices` is `["column"]` |
 | `suggested_name` | The name part of `dataset`, cut to the store's 80 characters; the download's default name |
 | `defaults`, `pictures_max` | The pictures per class the page offers first, and the store's limit on the total |
-| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | Before submission the dialog estimates pictures × `seconds_per_picture` plus the sum over parts of ceil(the part's pictures / `rows_per_page`) × `seconds_per_rows_page`. It omits extra `/filter` pages and retries. The defaults come from earlier single-connection runs (0.008–0.010 s per picture, 0.55–0.80 s per `/rows` page on a Colab CPU VM) and an estimate of 5–9 s per `/filter` page without connection reuse. Parallel picture requests can finish faster than this estimate. |
+| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | Before submission the dialog estimates pictures × `seconds_per_picture` plus the sum over parts of ceil(the part's pictures / `rows_per_page`) × `seconds_per_rows_page`. It omits image size, PNG writing time, extra `/filter` pages and retries. The defaults come from earlier single-connection runs (0.008–0.010 s per picture, 0.55–0.80 s per `/rows` page on a Colab CPU VM) and an estimate of 5–9 s per `/filter` page without connection reuse. Parallel picture requests can finish faster than this estimate. |
 
 Refusals (`error.code`; sentences shown as the page shows them):
 
@@ -2505,11 +2510,12 @@ Download as for models: it is a download from the Hub). The task:
    page (100 rows), whichever is smaller. With one CPU thread the download
    lane fetches pictures itself. Each worker checks `row.<image column>.src`
    with `IsAllowedHubDatasetURL`, fetches up to 4 MiB over its own reusable
-   connection, decodes the picture (`ReadDatasetPicture`) and uses the store's
-   bilinear filter (`FitDatasetPicture`) to make the longest side exactly 64.
-   The job allows up to 16,777,216 source pixels in simultaneous decodes.
-   This enlarges CIFAR-10 and MNIST pictures to 64 × 64. The job refreshes a
-   page older than 50 minutes. On a picture's first 403 it requests the page
+   connection and decodes the picture at the resolution the viewer supplies
+   (`ReadDatasetPicture`). The job allows up to 16,777,216 pixels across
+   active decodes and pictures waiting to save. If a batch would exceed
+   this limit, the job keeps compressed replies and decodes them one at a
+   time when saving those rows. The job refreshes a page older than 50
+   minutes. On a picture's first 403 it requests the page
    again, checks the revision and resumes at that row. The remaining rows of
    that batch share the refresh. A 403 on any refreshed row fails the job.
 6. saves each batch in row order with `AddPicture` into `training/` or
@@ -2539,8 +2545,8 @@ task failed with one: `dataset_changed` means look it up again; `hub_error`,
   pauses. All readers respect the latest retry deadline. `seconds_waited`
   counts overlapping pauses once and excludes any time left after Stop.
 - The job divides elapsed page time by the corresponding page count.
-  `seconds_per_picture` divides elapsed batch time (including retries,
-  decoding and resizing) by `pictures_fetched`. This counts simultaneous
+  `seconds_per_picture` divides elapsed batch time (including retries and
+  deferred decoding) by `pictures_fetched`. This counts simultaneous
   work once and excludes page reads and store writes. A 403 and a new fetch
   of that row count separately. The job returns null for an average with no
   items. `seconds` measures elapsed job time, including store writes, up
@@ -3097,8 +3103,8 @@ slot like any other model ("In memory"); the next classify with it does not
 load it again, and another model's job unloads it as usual.
 
 How it computes (`TWebUIImageClassifier`): the decoded picture's RGB (alpha
-dropped, as the dataset store drops it) is shrunk as the dataset store keeps
-a picture of the page's side (`ShrinkDatasetPicture` to 64 on the longest
+dropped, as the dataset store drops it) goes through
+`ShrinkDatasetPicture` (to 64 on the longest
 side, bilinear into whole values, aspect kept; a picture of at most 64 pixels
 is not changed), stretched to 64 × 64 by nearest pixel (`CopyResizing`) and
 encoded (v − 128) / 64 (`RgbImgToNeuronalInput(csEncodeRGB)`), which equals the
@@ -3109,9 +3115,8 @@ flip when it lists `flip`, centre crop of `crop_size` when it lists
 `centre_crop`), after `EnableDropouts(false)`.
 
 The two sides differ for pictures over 64 pixels. Training reads each stored
-picture and stretches it to 64 × 64 by nearest pixel, whatever its size; the
-dataset store keeps pictures up to its `max_side` (64 from the page; a dataset
-made through the API without `max_side` keeps up to 1024). Classify first
+picture and stretches it to 64 × 64 by nearest pixel, whatever its size.
+The dataset store keeps the original dimensions by default. Classify first
 shrinks a picture over 64 pixels bilinearly, then stretches it by nearest
 pixel. So classify equals the held-out pass's computation only for a
 classifier whose dataset stored its pictures at 64 pixels or less; for one

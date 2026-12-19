@@ -99,7 +99,7 @@ const
 
 type
   TWebUIImageFormat = (wifPNG, wifJPEG, wifBMP, wifPNM, wifPCX);
-  TWebUIReserveImagePixels = procedure(PixelCount: integer) is nested;
+  TWebUITryReserveImagePixels = function(PixelCount: integer): boolean is nested;
 
 const
   csWebUIImageFormatNames: array[TWebUIImageFormat] of string =
@@ -297,10 +297,10 @@ function UploadRequestBody(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind): TMemoryStream;
 // True for an id the store gives: a NewWebUITimeId, '-', 32 random hex digits.
 function IsWebUIUploadId(const Id: string): boolean;
-// Checks Data before decoding it. ReservePixels, if given, runs once after
-// validation and before allocation. The caller releases its reservation.
+// After checking Data, returns nil if TryReservePixels declines the allocation.
+// The caller releases its reservation, including on decode failure.
 function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
-  out Format: TWebUIImageFormat; ReservePixels: TWebUIReserveImagePixels = nil):
+  out Format: TWebUIImageFormat; TryReservePixels: TWebUITryReserveImagePixels = nil):
   TFPMemoryImage;
 // Checks Bytes (a whole file) for a RIFF/WAVE file of 16-bit PCM in the
 // limits, every chunk inside it; raises EWebUIUploadRefused.
@@ -1303,7 +1303,7 @@ begin
 end;
 
 function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
-  out Format: TWebUIImageFormat; ReservePixels: TWebUIReserveImagePixels):
+  out Format: TWebUIImageFormat; TryReservePixels: TWebUITryReserveImagePixels):
   TFPMemoryImage;
 var
   Reader: TFPCustomImageReader;
@@ -1312,9 +1312,9 @@ var
 begin
   Format := CheckImageStructure(PByte(Data.Memory), Data.Size, MaxSide,
     MaxPixels, PixelCount);
-  if Assigned(ReservePixels) then
+  if Assigned(TryReservePixels) then
   begin
-    ReservePixels(PixelCount);
+    if not TryReservePixels(PixelCount) then Exit(nil);
     MaxPixels := PixelCount;
   end;
   Reader := nil;

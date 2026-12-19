@@ -946,7 +946,7 @@ and hides the template’s source cards. `#classifiers-pictures` holds the state
 | --- | --- |
 | `empty` | “Choose a folder” opens `#classifiers-folder` (`webkitdirectory`). The dialog also accepts one dropped folder. Each class needs its own subfolder. `#classifiers-drop-error` explains invalid drops and `#classifiers-choose-reason` explains when the browser lacks folder support. |
 | `reading` | `#classifiers-read-status` (`role="status"`): "Reading the folder…" |
-| `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on the 64 × 64 shrinking, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
+| `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on keeping the original resolution, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
 | `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
 | `hub` | Look-up status and dataset details, including the class column and picture counts |
 | `downloading` | The download from Hugging Face (below): its title, progress and Stop |
@@ -993,10 +993,10 @@ dataset.", "The dataset name has 81 characters; the limit is 80. Shorten it.",
 "The dataset name may not hold line breaks, control characters or
 text-direction marks."
 
-Sending: the page makes the dataset (`POST /api/datasets`), then sends picture
-after picture, each read by the browser and shrunk to fit in 64 × 64 pixels
-(owner's decision for the first version; a picture keeps its shape, so 300 ×
-200 is stored as 64 × 43), with `max_side=64` too, then finishes the dataset.
+The page creates the dataset (`POST /api/datasets`), sends pictures one at a
+time, then finishes the dataset. The browser sends PNGs and upright JPEGs
+directly. It converts other pictures to upright PNGs at full resolution.
+The server stores a 300 × 200 picture at 300 × 200 pixels.
 "Sending 340 pictures." is announced at the start and 'The dataset "leaves" is
 saved: 6 classes, 3,400 pictures.' at the end, when the focus goes to the
 saved heading. A picture the browser cannot open, or the server refuses as not
@@ -1040,11 +1040,12 @@ through the server and goes into the page only as text.
 | `#classifiers-hub-class-list` | The table of the folder's saved state: "Class", "For training", "Held out": the pictures each class has on Hugging Face, "not given" where the service has no count, "none" without a test part |
 | `#classifiers-hub-parts` | 'The pictures for training come from the part "train" of the dataset, the held-out ones from "test".'; without a test part: "<dataset> has no test part, so the program keeps 1 picture in 10 of each class away from training, as it does for a folder." |
 | `#classifiers-hub-training`, `#classifiers-hub-held-out` | "Pictures per class for training" (first 500) and "Pictures per class held out" (first 100; hidden without a test part): the server's `defaults`. "All of them" under each only when every count is known and the whole dataset fits in one dataset (`pictures_max`); ticked, the box is disabled with "All the pictures of each class are taken." |
-| `#classifiers-hub-estimate` | "50 pictures in all (30 for training, 20 held out). We estimate the download will take 3 s. It may take longer when the dataset lists its pictures class by class." The dialog uses the cap or the available count for each class, whichever is smaller. It estimates the time from `seconds_per_picture`, `rows_per_page` and `seconds_per_rows_page`. Parallel requests can finish faster than this estimate. |
+| `#classifiers-hub-estimate` | "50 pictures in all (30 for training, 20 held out). We estimate the download will take 3 s. Large pictures or a dataset arranged by class can take longer." The dialog uses the cap or the available count for each class, whichever is smaller. It estimates the time from `seconds_per_picture`, `rows_per_page` and `seconds_per_rows_page`. Parallel requests can finish faster than this estimate. |
 | `#classifiers-hub-name` | "Dataset name", first the server's `suggested_name`; the store's name rule as for a folder |
 | `#classifiers-hub-download` | "Download and convert" (`POST /api/hub-datasets/download`). Disabled, in this order: "Wait until the look-up has ended."; '<dataset> changed on Hugging Face since the look-up. Press "Look it up" to read it again.' (after `dataset_changed`); "Choose a config first."; "Choose the class column first."; a box's rule ('"Pictures per class for training" must be a whole number from 1 to 120,000.'); "This choice makes 140,200 pictures; a dataset holds at most 120,000. Choose fewer pictures per class."; the store's limits and the name, as Save the pictures; "Starting the download…" |
 | `#classifiers-hub-task-title`, `#classifiers-hub-progress-text`, `-eta`, `-bar`, `#classifiers-hub-stop` | State `downloading`: the task's title ("Download cifar10"), the server's "Saving picture 12 of 50" ("Starts after …" while it waits), "about 40 s left", the bar, the note "You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far." and "Stop" (disabled with "Stopping…" until the task has ended) |
 
+The server saves pictures as PNGs at the resolution Hugging Face supplies.
 Closing the dialog during a download leaves the server running it.
 “Stop” in the dialog or “Cancel download” in Activity discards the partial
 download. On success, the dialog shows the saved dataset and the number of

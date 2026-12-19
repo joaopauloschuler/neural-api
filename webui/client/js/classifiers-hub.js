@@ -230,7 +230,7 @@ window.webui.createClassifierHub = function (form, dialog) {
       : parts().count(plan.planned, 'picture') + ' in all (' + plan.training.toLocaleString('en-US') + ' for training' +
         (hasHeldOut ? ', ' + plan.heldOut.toLocaleString('en-US') + ' held out' : '') + '). We estimate the download will take ' +
         webui.formatDuration(Math.max(1, Math.ceil(plan.seconds)) * 1000) +
-        '. It may take longer when the dataset lists its pictures class by class.');
+        '. Large pictures or a dataset arranged by class can take longer.');
     webui.setDisabledReason(byId('classifiers-hub-download'), 'form', downloadReason(plan));
   }
 
