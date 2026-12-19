@@ -6517,6 +6517,12 @@ function RunWebUISelfTest(): integer;
       IsGood := (CurrentOf(State) = 2) and State.Objects['score'].Get('blank', false);
       State := Post('edit', Request + ',"ops":[{"op":"set","path":"tracks.piano.steps","value":"1..."}]}');
       IsGood := IsGood and (CurrentOf(State) = 3) and not State.Objects['score'].Get('blank', true);
+      State := Post('ask', Request + ',"dry_run":true,"version":2,"change":"A waltz"}');
+      Check(State.Objects['request'].Get('blank', false) and (Pos('Music description', State.Get('prompt', '')) > 0),
+        'studio: ask uses the blank version for a new composition even after the first note');
+      State := Post('ask', Request + ',"dry_run":true,"change":"A waltz"}');
+      Check(not State.Objects['request'].Get('blank', true) and (Pos('Requested change', State.Get('prompt', '')) > 0),
+        'studio: ask uses the current version with music for an edit');
       State := Post('open', Request + '}');
       IsGood := IsGood and not State.Objects['score'].Get('blank', true);
       State := Post('undo', Request + '}');
@@ -6542,6 +6548,8 @@ function RunWebUISelfTest(): integer;
       RenderKey := State.Objects['score'].Get('render_key', '');
       Before := FileBytes(Folder + 'session.json');
       Check((Server.Refusal(csStudio + 'ask', Request + ',"dry_run":"true"}') = '400 dry_run_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"for_narration":null}') = '400 for_narration_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"for_narration":"false"}') = '400 for_narration_invalid') and
         (Server.Refusal(csStudio + 'ask', Request + ',"change":null}') = '400 change_invalid') and
         (Server.Refusal(csStudio + 'ask', Request + ',"change":' + Quoted(StringOfChar('a',
           csSynthStudioChangeMaxChars + 1)) + '}') = '400 change_invalid') and
@@ -6553,12 +6561,19 @@ function RunWebUISelfTest(): integer;
       PromptKey := State.Get('prompt_key', '');
       Check((PromptKey <> '') and (State.Get('revision', 0) = Revision) and
         (State.Objects['request'].Find('id') = nil) and (State.Find('file') = nil) and
-        (Pos(csChange, Preview) > 0) and (Pos('too fast', Preview) > Pos(csChange, Preview)) and
-        (Pos('What changed from v1 to v2', Preview) > 0),
+        not State.Objects['request'].Get('for_narration', true) and (Pos('check report', Preview) = 0) and
+        (Pos('narration', Preview) = 0) and (Pos(csChange, Preview) > 0) and
+        (Pos('too fast', Preview) > Pos(csChange, Preview)) and (Pos('What changed from v1 to v2', Preview) > 0),
         'studio: preview includes the change, open note and diff without allocating a request');
       SaveBody := Request + ',"revision":' + IntToStr(Revision) + ',"prompt_key":' + Quoted(PromptKey) + '}';
+      State := Post('ask', Request + ',"dry_run":true,"for_narration":true}');
+      Check((State.Get('prompt_key', '') <> PromptKey) and (Pos('narration', State.Get('prompt', '')) > 0) and
+        (Pos('check report', State.Get('prompt', '')) = 0) and
+        (Server.Refusal(csStudio + 'ask', Request + ',"for_narration":true,"prompt_key":' + Quoted(PromptKey) +
+          '}') = '409 prompt_changed'), 'studio: narration changes the prompt and invalidates a general preview');
       ForceDirectories(Folder + 'checks');
-      SaveTextFile(Folder + 'checks/' + RenderKey + '.json', '{"format":1,"text":"new report"}');
+      SaveTextFile(Folder + 'checks/' + RenderKey + '.json', '{"format":1,"text":"fine under narration",' +
+        '"findings":[{"topic":"loop seam","text":"a click at the seam","level":"fix","fixes":[]}]}');
       Check((Server.Refusal(csStudio + 'ask', SaveBody) = '409 prompt_changed') and
         (FileBytes(Folder + 'session.json') = Before) and not FileExists(Folder + 'versions/v0002.json') and
         not FileExists(Folder + 'request.json'),
@@ -6573,7 +6588,8 @@ function RunWebUISelfTest(): integer;
       Before := FileBytes(Folder + 'request.json');
       Post('ask', '{"session":' + Quoted(ProjectId) + ',"change":"another idea","dry_run":true}');
       State := Get('ask?session=' + ProjectId);
-      Check((Pos('new report', Preview) > 0) and (State.Get('prompt', '') = Preview) and
+      Check((Pos('a click at the seam', Preview) > 0) and (Pos('narration', Preview) = 0) and
+        (State.Get('prompt', '') = Preview) and
         (State.Get('prompt_key', '') = PromptKey) and (State.Objects['request'].Get('change', '') = csChange) and
         (FileBytes(Folder + 'request.json') = Before), 'studio: another preview preserves the saved prompt');
       State := Post('ask', SaveBody);

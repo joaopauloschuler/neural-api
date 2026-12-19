@@ -2400,7 +2400,7 @@ var
   Version, Number, Parent: integer;
   Revision: int64;
   Id, Text, ParentText, VersionLabel, Title, RenderKey, Change, ExpectedKey, Prompt, PromptKey: string;
-  DryRun, HasChange, HasPromptKey: boolean;
+  DryRun, HasChange, HasPromptKey, IsBlank, ForNarration: boolean;
   Shown: TJSONArray;
 
   function ReuseHandoff: boolean;
@@ -2446,6 +2446,7 @@ var
 
 begin
   DryRun := BooleanOf(RequestObject, 'dry_run', false);
+  ForNarration := BooleanOf(RequestObject, 'for_narration', false);
   Change := TextOf(RequestObject, 'change', HasChange, false);
   if HasChange then
   begin
@@ -2475,6 +2476,7 @@ begin
         try
           if not (Facts.Find('outline') is TJSONObject) then
             raise Refused(400, 'score_problems', Format('Version %d has problems; fix them first.', [Number]));
+          IsBlank := IsBlankScore(Data, Facts);
           RenderKey := Facts.Get('render_key', '');
           Shown := ShownNotes(Id, Facts.Objects['outline']);
         finally
@@ -2499,8 +2501,9 @@ begin
         if (DryRun or HasPromptKey) and (Data.Get('revision', int64(0)) <> Revision) then
           raise Refused(409, 'project_changed', 'The project changed. Review the updated prompt.');
         // A check can finish without advancing the project revision.
-        CheckDoc := KeptCheck(Id, RenderKey);
-        Request := SynthAgentHandoffJSON('', '', Id, Title, Number, Text, Shown, CheckDoc, Diff, Change);
+        if not IsBlank then CheckDoc := KeptCheck(Id, RenderKey);
+        Request := SynthAgentHandoffJSON('', '', Id, Title, Number, Text, Shown, CheckDoc, Diff, Change,
+          IsBlank, ForNarration);
         Diff := nil;
         Prompt := SynthAgentPromptText(Request);
         PromptKey := StudioFingerprint(Prompt);
@@ -2525,20 +2528,30 @@ end;
 
 function TWebUISynthSessionStore.LastHandoff(const Id: string): TJSONData;
 var
-  Data, Request: TJSONObject;
+  Data, Request, Facts: TJSONObject;
   Prompt: string;
 begin
   FLock.Enter;
   try
     Data := ReadSession(Id);
-    Data.Free;
-    Request := ReadRequest(Id);
-    if Request = nil then Exit(TJSONNull.Create());
+    Request := nil;
     try
+      Request := ReadRequest(Id);
+      if Request = nil then Exit(TJSONNull.Create());
+      if Request.Find('blank') = nil then
+      begin
+        Facts := KeptFacts(Request.Get('score', ''));
+        try
+          Request.Add('blank', IsBlankScore(Data, Facts));
+        finally
+          Facts.Free;
+        end;
+      end;
       Prompt := SynthAgentPromptText(Request);
       Result := HandoffResult(Request, Prompt, StudioFingerprint(Prompt));
     finally
       Request.Free;
+      Data.Free;
     end;
   finally
     FLock.Leave;

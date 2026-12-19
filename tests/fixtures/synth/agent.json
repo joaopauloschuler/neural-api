@@ -327,8 +327,10 @@
     "id": "r1",
     "created": "2026-12-16T12:00:00",
     "session": "s",
-    "instruction": "A person is shaping a piece of music written as a schu-video-generator score file (YAML). They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, change the score to address it: one focused change per note when you can, in the section and bar the note names. Keep everything else as it is, comments included. Write one line per note explaining what you changed and why (or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece sits under narration: do not make it worse. The instruments and effects are in `vidgen music patches` (MCP: music_patches).",
+    "instruction": "Polish the rhythm.",
     "reply_format": "Reply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.",
+    "blank": false,
+    "for_narration": false,
     "title": "calm",
     "base": 2,
     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n\n",
@@ -368,7 +370,7 @@
      "diff": "--- v1\n+++ v2\n@@ -1 +1 @@"
     }
    },
-   "prompt": "# Music to change: calm (version v2)\n\nA person is shaping a piece of music written as a schu-video-generator score file (YAML). They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, change the score to address it: one focused change per note when you can, in the section and bar the note names. Keep everything else as it is, comments included. Write one line per note explaining what you changed and why (or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece sits under narration: do not make it worse. The instruments and effects are in `vidgen music patches` (MCP: music_patches).\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## Notes\n- n1: bar 3, beat 2, in the verse (4.2 s): \"this part drags\"\n- n2: bar 3, beat 2, in the verse (9.9 s) (was bar 2 on v1; the sections changed): \"quote \"here\"\"\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n\n## The check report (Synth check: how it sits under narration)\n\n```text\nline one\nline two\n```\n\n## What changed from v1 to v2 (set tempo 100)\n\n```diff\n--- v1\n+++ v2\n@@ -1 +1 @@\n```\n"
+   "prompt": "# Music to change: calm (version v2)\n\nPolish the rhythm.\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## Notes\n- n1: bar 3, beat 2, in the verse (4.2 s): \"this part drags\"\n- n2: bar 3, beat 2, in the verse (9.9 s) (was bar 2 on v1; the sections changed): \"quote \"here\"\"\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n\n## The check report\n\n```text\nline one\nline two\n```\n\n## What changed from v1 to v2 (set tempo 100)\n\n```diff\n--- v1\n+++ v2\n@@ -1 +1 @@\n```\n"
   },
   {
    "request": {
@@ -376,8 +378,10 @@
     "id": "r1",
     "created": "2026-12-16T12:00:00",
     "session": "s",
-    "instruction": "A person is shaping a piece of music written as a schu-video-generator score file (YAML). They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, change the score to address it: one focused change per note when you can, in the section and bar the note names. Keep everything else as it is, comments included. Write one line per note explaining what you changed and why (or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece sits under narration: do not make it worse. The instruments and effects are in `vidgen music patches` (MCP: music_patches).",
+    "instruction": "Polish the rhythm.",
     "reply_format": "Reply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.",
+    "blank": false,
+    "for_narration": false,
     "title": "",
     "base": 1,
     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
@@ -385,7 +389,7 @@
     "check": null,
     "diff": null
    },
-   "prompt": "# Music to change: a piece (version v1)\n\nA person is shaping a piece of music written as a schu-video-generator score file (YAML). They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, change the score to address it: one focused change per note when you can, in the section and bar the note names. Keep everything else as it is, comments included. Write one line per note explaining what you changed and why (or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece sits under narration: do not make it worse. The instruments and effects are in `vidgen music patches` (MCP: music_patches).\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## Notes\n(no open notes: improve what the check report asks for, one thing)\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n\n## The check report (Synth check: how it sits under narration)\n\n(not checked yet)\n"
+   "prompt": "# Music to change: a piece (version v1)\n\nPolish the rhythm.\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n"
   },
   {
    "request": {
@@ -393,8 +397,10 @@
     "id": "r1",
     "created": "2026-12-16T12:00:00",
     "session": "s",
-    "instruction": "A person is shaping a piece of music written as a schu-video-generator score file (YAML). They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, change the score to address it: one focused change per note when you can, in the section and bar the note names. Keep everything else as it is, comments included. Write one line per note explaining what you changed and why (or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece sits under narration: do not make it worse. The instruments and effects are in `vidgen music patches` (MCP: music_patches).",
+    "instruction": "Polish the rhythm.",
     "reply_format": "Reply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.",
+    "blank": false,
+    "for_narration": false,
     "title": null,
     "base": 4,
     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
@@ -418,7 +424,7 @@
     },
     "diff": null
    },
-   "prompt": "# Music to change: a piece (version v4)\n\nA person is shaping a piece of music written as a schu-video-generator score file (YAML). They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, change the score to address it: one focused change per note when you can, in the section and bar the note names. Keep everything else as it is, comments included. Write one line per note explaining what you changed and why (or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece sits under narration: do not make it worse. The instruments and effects are in `vidgen music patches` (MCP: music_patches).\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## Notes\n- n1: bar 3, beat 2, in the verse (4.2 s): \"this part drags\"\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n\n## The check report (Synth check: how it sits under narration)\n\n```text\n\n```\n"
+   "prompt": "# Music to change: a piece (version v4)\n\nPolish the rhythm.\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## Notes\n- n1: bar 3, beat 2, in the verse (4.2 s): \"this part drags\"\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n"
   }
  ]
 }
