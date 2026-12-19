@@ -524,7 +524,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       return Promise.reject(stoppedError());
     }
     var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos;
-    return webui.api.postFile(path, blob, { signal: current.controller.signal }).then(function () {
+    return webui.api.postFile(path, blob, { signal: current.controller.signal, timeoutMs: 0 }).then(function () {
       return 'sent';
     }, function (error) {
       if (error.status === 400 && PICTURE_REFUSAL_CODES.indexOf(error.code) >= 0) {
@@ -766,9 +766,9 @@ window.webui.createImageDatasetForm = function (dialog) {
         return;
       }
       if (error.code === 'too_few_categories') {
+        var reason = current.fullText || current.refused[0] || 'Choose a folder with more pictures.';
         abandonSend('The pictures were not saved.', 'Fewer than ' + (limits() ? limits().categories_min : MIN_CLASSES) +
-          ' classes kept ' + MIN_CLASS_PICTURES + ' or more pictures that the program could take. Choose a folder' +
-          ' with more pictures.');
+          ' classes kept ' + MIN_CLASS_PICTURES + ' or more pictures that the program could take. ' + reason);
       } else {
         abandonSend('The pictures were not saved.', failureText(error));
       }

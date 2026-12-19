@@ -739,17 +739,18 @@ comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 `data-action="again"` ("Enlarge again" in `data-field="again-label"`; hidden when the result is above the limits),
 `data-action="cutout"` (icon button "Cut out background"; the card's `data-action="enlarge"` is removed here),
 `data-action="edit"` ("Edit image", see "Image edit"), `download`, `delete`. Announcements: "The enlarged image is ready.",
-"Stopped.", "Image deleted.", the failure title and sentence. Formats: PNG
-and JPEG files are sent as they are; any other image the browser can open
-(WebP, GIF, AVIF, BMP, ...) is drawn into a canvas and sent as PNG. The
+"Stopped.", "Image deleted.", the failure title and sentence. The browser
+sends upright PNG and JPEG files directly. It draws other pictures it can
+open (WebP, GIF, AVIF, BMP, ...) into a canvas and sends them as PNG. The
 focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
 again", and the "Enlarge" of Image and Cut Out (to the screen's heading when
 the result only went into the drop area, see "Actions on a picture result"). A choice by drop or paste does not
 move the focus; one by a Choose button does (see `#enlarge-drop`). While the
 chosen file is being sent, a new choice is ignored and both Choose buttons
 wait with "Wait until the image has been sent." (`#enlarge-choose-reason`).
-A JPEG with an Exif orientation other than 1 goes as PNG, upright as the
-preview shows it. Cards show the input picture (`input_url`, a quarter of the
+If a PNG or JPEG needs rotation or mirroring, or the first 64 KiB leave its
+orientation uncertain, the browser sends a PNG that matches the preview.
+Cards show the input picture (`input_url`, a quarter of the
 pixels); the large view shows the result. While Image Enlarge is `unusable`,
 the "Enlarge" of a large view (`#image-enlarge`, reason in
 `#image-enlarge-reason`; `#cutout-enlarge`, `#cutout-enlarge-reason`) is
@@ -994,7 +995,7 @@ dataset.", "The dataset name has 81 characters; the limit is 80. Shorten it.",
 text-direction marks."
 
 The page creates the dataset (`POST /api/datasets`), sends pictures one at a
-time, then finishes the dataset. The browser sends PNGs and upright JPEGs
+time, then finishes the dataset. The browser sends upright PNGs and JPEGs
 directly. It converts other pictures to upright PNGs at full resolution.
 The server stores a 300 × 200 picture at 300 × 200 pixels.
 "Sending 340 pictures." is announced at the start and 'The dataset "leaves" is
@@ -1013,8 +1014,10 @@ other failure (lost contact, `dataset_broken`, a deleted or removed dataset)
 shows `#classifiers-send-error`, "The pictures were not saved." and the
 server's sentence, and deletes the unfinished dataset too. If deletion
 fails, the server removes the upload after an hour of inactivity. When too few
-classes keep 2 pictures at the finish: "Fewer than 2 classes kept 2 or more
-pictures that the program could take. Choose a folder with more pictures." A
+classes keep 2 pictures at the finish, the page says "Fewer than 2 classes
+kept 2 or more pictures that the program could take." It explains which
+dataset limit the upload reached or names the first picture it refused and
+gives the reason. Otherwise it asks for a folder with more pictures. A
 dataset that reaches the server's picture or byte limit is finished with the
 pictures sent, and the rest is named among the left-out lines with the
 server's sentence. Closing the dialog during an upload stops the transfer
