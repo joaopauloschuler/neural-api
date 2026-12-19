@@ -250,8 +250,9 @@ shorten your request or copy the preview to another agent.
   **Use description** changes only that field. Press **Generate** when ready.
 - **Synth Music** (`#synth-music`) → **Ask an AI agent**. Choose **Create
   with AI** or **Start from a template** to open the panel in Studio.
-  For an existing project, choose **Find a draft** → **Continue**, then
-  **Ask an AI agent** in Studio. You can
+  **Find a draft** opens **Drafts**. If you already saved the current
+  version as a take, switch to **All projects**. Choose **Continue** on
+  the project, then **Ask an AI agent** in Studio. You can
   [review the proposal](#review-a-score-proposal) before changing your draft.
 
 Synth Sound and Music remember the form values you accept. Closing either
@@ -316,8 +317,10 @@ limit includes the JSON wrapper and escaping around the score text.
    or **Notes**. You can type up to 4,000 characters.
    - On a blank score, **Describe your music** asks for a new piece.
      Try “A gentle piano melody with a warm bass line and soft drums.”
-   - Once you add music, or on any template or imported score, choose
-     **Describe a change**. Try “Soften the drums in the chorus.” Your
+     Changing the key or tempo keeps this option. Undoing your first note
+     brings it back.
+   - Once you add music, or on a template, imported score or duplicate,
+     choose **Describe a change**. Try “Soften the drums in the chorus.” Your
      request takes priority over open listening notes. Leave it empty to
      focus on the notes or, without notes, to ask for one musical improvement.
 2. Expand **Prompt preview**. Studio sends your description and narration

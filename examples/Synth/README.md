@@ -168,7 +168,7 @@ The fields of each command:
 | template | name, text (or file with `--out`) |
 | outline | score, outline {title, key, tempo, time, bars, loop, seed, seconds, sections [{name, start, bars, key, chords, first_bar, own_progression, progression {text, written, chords [{symbol, numeral, name}]} or null, chord_seconds []}], tracks [{name, instrument, instruments?, plays, sections, effects, steps, volume, pan, settings, kind, levels {SECTION: [per bar: per step the gain of a hit, 0 a rest, -1 a hold] or null (chords)}, spec}], sections_written, progression, description, bar_seconds, steps_per_bar} |
 | edit | score, dry_run, labels (one per operation; none for a song or track operation that changed nothing), label, notes, text (with `--dry-run`), unchanged, outline, file (null: nothing written); a result with problems: labels, notes, problems |
-| propose | session, base, dry_run, explanations, missing_notes, unknown_notes, file (null with `--dry-run`) |
+| propose | session, base, dry_run, explanations (note ids), missing_notes, unknown_notes, file (null with `--dry-run`), next (only after writing the proposal) |
 | help | commands |
 
 Without `--json` the program answers in plain sentences; problems go to the
@@ -176,10 +176,11 @@ error output as `place: sentence`.
 
 ## For an agent writing music
 
-For a Studio composition, write audible notes and rhythms in place of
-the four bars of piano rests. You can change the key, tempo, sections
-and tracks. For an edit, follow the requested change and keep the rest of
-the music intact. Studio includes musical diagnostics when available.
+For a Studio composition, write audible notes and rhythms. A new blank
+project starts with four bars of piano rests. You can change the key,
+tempo, progression, sections and tracks. For an edit, follow the requested
+change and keep the rest of the music intact. Studio includes musical
+diagnostics for nonblank scores when available.
 **Leave room for narration** asks the agent to make space for speech.
 The standalone `Synth check` always evaluates the music for use under speech.
 

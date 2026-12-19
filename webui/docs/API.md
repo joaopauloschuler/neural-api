@@ -3558,7 +3558,9 @@ and returns 500 `master_not_saved`.
 Library POST requests accept the project's last seen `revision`. Save also
 accepts the render `key`. A mismatch returns 409 `project_changed`. Refresh
 the project before retrying. Save requires an explicit `version`. Duplicate
-uses the current version by default and copies only its score through `load`.
+uses the current version by default and copies only its score through `load`
+as text. Even a copy of a blank score starts with origin `text` and
+`score.blank: false`.
 Update accepts a boolean `favorite` and replaces the project's `collections`
 with up to 32 names (`[]` clears them). Titles and collection names contain
 1–120 characters after whitespace normalization. Renaming a take changes
@@ -3716,11 +3718,13 @@ it at once, with no task:
   "section": null, "output": {...the output item...}, "job": null}}
 ```
 
-A silent score produces a silent WAV and `loudness: null`.
-`mix_gain` is the linear gain that set the piece to -28 LUFS; `meters` gives
-each track's level every `meter_seconds` (50 ms) from the piece's start, as
-heard (dBFS of the track's own stem times `mix_gain` and the listening gain,
-before the master filter; at least -60, one decimal; `stems.meter_levels`).
+The renderer applies the linear gain `mix_gain` to target −28 LUFS. For a
+silent score the server returns a link to a silent WAV, `loudness: null`
+and `mix_gain: 1`. The server reports each track's level in `meters` every
+`meter_seconds` (50 ms) from the piece's start. `SynthMeterLevels` (the
+original's `stems.meter_levels`) measures each stem in dBFS after applying
+`mix_gain` and the listening gain, before the master filter. It rounds to
+one decimal place with a floor of −60 dBFS.
 
 Otherwise the answer is `{"version", "variation": null, "key", "muted": [],
 "narration": false, "cached": false, "section": null or {"name"}, "job":
@@ -3998,7 +4002,7 @@ notes.
 | 400 `section_unknown` | The requested version has no such section for playback or export. |
 | 400 `mute_invalid` | `mute` must list track names. Listening mix downloads require every name to match a track. |
 | 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
-| 400 `narration_not_available` | `narration` other than false: narration is not queued |
+| 400 `narration_not_available` | `POST render` rejects any `narration` value except `false` or `null`. Omit this field for normal playback. |
 | 400 `variation_invalid` | Render expects `<batch>/<letter>` like `b0001/a`. Listening mix downloads require a score version. |
 | 400 `shuffle_invalid`, `batch_invalid`, `letter_missing`, `letter_invalid`, `variations_refused`, `nothing_to_vary`, `candidate_problems`; 404 `batch_unknown`, `candidate_unknown`; 409 `batches_full`; 500 `batch_not_saved` | variations, variations/keep, render of a variation: below |
 | 400 `since_invalid` | `since` is not a whole number from 0 |
