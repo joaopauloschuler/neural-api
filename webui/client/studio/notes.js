@@ -317,7 +317,7 @@ function resetAgent(session) {
   agent = { session, key: `webui.synth.studio.reply.${session}`, exchange, request: null, replyTo: null, busy: false };
   try {
     const saved = JSON.parse(sessionStorage.getItem(agent.key));
-    if (typeof saved?.text === "string" && typeof saved.request === "string") {
+    if (typeof saved?.text === "string" && saved.text.trim() && typeof saved.request === "string") {
       exchange.reply.value = saved.text;
       agent.replyTo = saved.request;
     }
@@ -328,6 +328,7 @@ function resetAgent(session) {
 
 function rememberReply(text) {
   agentStatus("");
+  if (!text.trim()) text = "";
   agent.replyTo = text ? agent.replyTo || agent.request?.id : null;
   try {
     if (!text || text.length > MAX_SAVED_REPLY) sessionStorage.removeItem(agent.key);
@@ -419,9 +420,14 @@ async function agentAction(progress, perform) {
     if (owner !== agent || !ctx.isShown()) return;
     const failure = await ctx.serial(() => {
       if (owner !== agent || !ctx.isShown()) return;
-      if (version !== ctx.state.score.version || ctx.state.typing) return new Error("The draft changed. Review it and try again.");
+      const { session, score, revision, typing } = ctx.state;
+      // Starring or renaming a version can update the session before polling brings in the new score.
+      const newerSession = session.revision > revision;
+      if (typing || version !== score.version || (newerSession && version !== session.current)) {
+        return new Error("The draft changed. Review it and try again.");
+      }
       // Return the error so the next edit or navigation can still wait on the queue.
-      return perform(version, ctx.state.session.revision).catch((err) => err);
+      return perform(version, newerSession ? session.revision : revision).catch((err) => err);
     });
     if (failure) throw failure;
   } catch (err) {
@@ -445,7 +451,7 @@ function ask() {
   return agentAction("Preparing prompt…", async (version, revision) => {
     const answer = await api.ask(version, revision);
     if (answer.request.session !== agent.session) return;
-    if (answer.revision > ctx.state.session.revision) ctx.state.session.revision = answer.revision;
+    if (answer.revision > (ctx.state.session.revision ?? 0)) ctx.state.session.revision = answer.revision;
     showHandoff(answer);
     updateAgent();
     agentStatus("");
