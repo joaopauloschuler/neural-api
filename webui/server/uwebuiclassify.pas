@@ -58,14 +58,14 @@ type
     FFit: TNeuralImageLoadingFit;
     FInput: TNNetVolume;
     FCategoryNames: SysUtils.TStringArray;
-    FInputSide: integer;
+    FIsLegacyInput: boolean;
   public
     // Reads the classifier in Folder, inference only, on OpenCL's device;
     // raises with a sentence.
     constructor Create(const Folder: string; const OpenCL: TWebUIOpenCLChoice);
     destructor Destroy; override;
-    // Picture (W, H, 3 of 0..255; shrunk in place) -> Probabilities, one per
-    // category, computed as the held-out accuracy was measured.
+    // Picture (RGB, 0..255) to probabilities as in the held-out pass.
+    // Legacy classifiers may shrink Picture in place.
     procedure Classify(Picture, Probabilities: TNNetVolume);
     property CategoryNames: SysUtils.TStringArray read FCategoryNames;
   end;
@@ -136,7 +136,8 @@ begin
   Result := TJSONObject.Create([
     'category_count', Length(Facts.CategoryNames),
     'categories', StringArrayJSON(Facts.CategoryNames),
-    'input_side', Facts.InputSide,
+    'input_width', Facts.InputWidth,
+    'input_height', Facts.InputHeight,
     'dataset_name', Facts.DatasetName,
     'held_out_accuracy', TWebUIPlainNumber.Create(Facts.HeldOutAccuracy),
     'held_out_counted', Facts.HeldOutCounted,
@@ -172,13 +173,13 @@ begin
   inherited Create(OpenCL);
   Facts := ReadTrainedClassifierFacts(Folder);
   FCategoryNames := Facts.CategoryNames;
-  FNN := LoadTrainedClassifierNetwork(Folder, Length(FCategoryNames));
+  FNN := LoadTrainedClassifierNetwork(Folder, Facts);
   // The held-out pass ran without dropout (TestNNThread).
   FNN.EnableDropouts(false);
   FNN.SetTrainable(false);
   EnableOpenCLOn(FNN);
-  FInputSide := Facts.InputSide;
-  FInput := TNNetVolume.Create;
+  FIsLegacyInput := Facts.IsLegacyInput;
+  FInput := TNNetVolume.Create(Facts.InputWidth, Facts.InputHeight, 3);
   FFit := TNeuralImageLoadingFit.Create();
   FFit.HideMessages();
   FFit.Verbose := false;
@@ -197,10 +198,9 @@ end;
 
 procedure TWebUIImageClassifier.Classify(Picture, Probabilities: TNNetVolume);
 begin
-  // As a dataset picture of the page's side, then as the training loader:
-  // nearest-pixel stretch, (v - 128) / 64 (= its v / 64 - 2).
-  ShrinkDatasetPicture(Picture, FInputSide);
-  FInput.CopyResizing(Picture, FInputSide, FInputSide);
+  // Legacy classifiers first shrank the long side at dataset import.
+  if FIsLegacyInput then ShrinkDatasetPicture(Picture, FInput.SizeX);
+  FInput.CopyResizing(Picture, FInput.SizeX, FInput.SizeY);
   FInput.RgbImgToNeuronalInput(csEncodeRGB);
   FFit.ClassifyImage(FNN, FInput, Probabilities);
 end;

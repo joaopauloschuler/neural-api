@@ -13160,18 +13160,161 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
-    // A ready dataset Name of CategoryNames, 2 training pictures each; its id.
+    // One training and one held-out picture per class.
     function SmallDataset(const Name: string;
-      const CategoryNames: array of string): string;
+      const CategoryNames: array of string; Width: integer = 64;
+      Height: integer = 64; Mixed: boolean = false): string;
     var
-      SmallCategoryPos, SmallPicturePos: integer;
+      SmallCategoryPos: integer;
+      Pixels: TNNetVolume;
     begin
       Result := Store.CreateDataset(Name, CategoryNames,
         csWebUIDatasetSourceFolder, '').Id;
-      for SmallCategoryPos := 0 to High(CategoryNames) do
-        for SmallPicturePos := 1 to 2 do
-          Store.AddPicture(Result, SmallCategoryPos, wdpTraining, Picture);
+      Pixels := TNNetVolume.Create;
+      try
+        for SmallCategoryPos := 0 to High(CategoryNames) do
+        begin
+          Pixels.ReSize(Width, Height, 3);
+          Pixels.Fill(50 + SmallCategoryPos * 60);
+          Store.AddPicture(Result, SmallCategoryPos, wdpTraining, Pixels);
+          if Mixed then Pixels.ReSize(Height, Width, 3);
+          Store.AddPicture(Result, SmallCategoryPos, wdpHeldOut, Pixels);
+        end;
+      finally
+        Pixels.Free;
+      end;
       Store.Finish(Result, 3);
+    end;
+
+    procedure CheckTrainingSizes();
+    var
+      RectangleId, MixedId, LargeId, Prefix, ModelId, Folder, Refusals: string;
+      Facts: TWebUITrainedClassifierFacts;
+      Settings: TWebUIClassifierSettings;
+      Unknown: TWebUIDataset;
+      Info, RecordObject: TJSONObject;
+      IsDone, Refused: boolean;
+
+      function TrainEpoch(const Fields: string): string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, Prefix + Fields + '}');
+        if (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+          (JobResult() <> nil) and (JobResult().Find('classifier') is TJSONObject)
+          then Result := JobResult().Objects['classifier'].Get('id', '');
+      end;
+
+    begin
+      RectangleId := SmallDataset('Landscape', ['red', 'blue'], 32, 20);
+      MixedId := SmallDataset('Mixed', ['red', 'blue'], 32, 20, true);
+      LargeId := SmallDataset('Large', ['red', 'blue'], 352, 352);
+      Check(Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        LargeId + '", "batch_size": 2}') = '400 layer_too_large',
+        'classifiers: reject an oversized ready-made convolution before queueing');
+      Prefix := '{"dataset": "' + RectangleId + '", "epochs": 1, "batch_size": 2';
+      Refusals := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        MixedId + '", "batch_size": 2}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 32}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 20, "input_height": 32}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 32, "input_height": 32, "layers": []}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 31, "input_height": 20}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "start_from": "' + EntryId + '"}');
+      Check(Refusals = '400 dataset_resolution_mixed,400 input_size_invalid,' +
+        '400 input_size_mismatch,400 input_size_mismatch,400 input_size_mismatch,' +
+        '400 input_size_mismatch',
+        'classifiers: refuse mixed splits, a missing dimension, swapped axes,' +
+        ' wrong height or width and a square starting model: ' + Refusals);
+      Store.Find(RectangleId, Unknown);
+      Unknown.Resolution := Default(TWebUIDatasetResolution);
+      Reply := TJSONObject.Create;
+      Check(not CheckClassifierSettings(Reply, Unknown, Settings, Status,
+        ErrorCode, ErrorText) and (ErrorCode = 'dataset_unavailable'),
+        'classifiers: refuse an unknown dataset resolution');
+      FreeAndNil(Reply);
+
+      ModelId := TrainEpoch('');
+      Check((ModelId <> '') and (JobResult().Get('input_width', 0) = 32) and
+        (JobResult().Get('input_height', 0) = 20), 'classifiers: the ready-made' +
+        ' network trains for one epoch at the dataset size of 32 x 20');
+      if ModelId = '' then exit;
+      Folder := Catalogue.FindById(ModelId).SnapshotDir(0);
+      Facts := ReadTrainedClassifierFacts(Folder);
+      RecordObject := uwebuioutputs.ReadJSONFile(IncludeTrailingPathDelimiter(
+        Folder) + csWebUIClassifierRecordFile) as TJSONObject;
+      try
+        Check((Facts.InputWidth = 32) and (Facts.InputHeight = 20) and
+          not Facts.IsLegacyInput and Facts.HasFlip and (Facts.CropSize = 0)
+          and (RecordObject.Objects['input'].Get('resizing', '') = 'none') and
+          (RecordObject.Objects['held_out_pass'].Get('crop_size', -1) = 0),
+          'classifiers: training.json keeps the native size and flip without a crop');
+      finally
+        RecordObject.Free;
+      end;
+      Facts.InputWidth := 20;
+      Facts.InputHeight := 32;
+      Refused := false;
+      try
+        LoadTrainedClassifierNetwork(Folder, Facts).Free;
+      except
+        on E: Exception do Refused := Pos('20 x 32 RGB', E.Message) > 0;
+      end;
+      Check(Refused, 'classifiers: loading checks both network axes against the record');
+
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+        '?dataset=' + RectangleId, ''));
+      Check((Reply.Get('input_width', 0) = 32) and
+        (Reply.Get('input_height', 0) = 20) and
+        (Reply.Arrays['starting_points'].Count = 1) and
+        (Reply.Arrays['starting_points'].Objects[0].Get('id', '') = ModelId),
+        'classifiers: only the 32 x 20 model matches the landscape dataset');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+        '?start_from=' + ModelId, ''));
+      Check((Reply.Objects['start_from'].Get('input_width', 0) = 32) and
+        (Reply.Objects['start_from'].Get('input_height', 0) = 20) and
+        (Reply.Arrays['datasets'].Count = 1) and
+        (Reply.Arrays['datasets'].Objects[0].Get('id', '') = RectangleId),
+        'classifiers: only the uniform 32 x 20 dataset matches the model');
+      FreeAndNil(Reply);
+      JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + ModelId +
+        '", "upload": "' + Server.PostUpload(ColourPng(0)) + '"}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+        (Server.OutputOfJob() <> nil);
+      Info := nil;
+      if IsDone then Info := Server.OutputOfJob().Objects['info'];
+      Check(IsDone and (Info.Get('width', 0) = 8) and (Info.Get('height', 0) = 8)
+        and (Info.Arrays['categories'].Count = 2), 'classify: a 32 x 20 model' +
+        ' classifies an 8 x 8 upload and keeps its original size');
+      ModelId := TrainEpoch(', "start_from": "' + ModelId + '", "input_width":' +
+        ' 32, "input_height": 20');
+      Check((ModelId <> '') and (JobResult().Arrays['epochs'].Count = 2) and
+        (JobResult().Get('input_width', 0) = 32) and
+        (JobResult().Get('input_height', 0) = 20), 'classifiers: the 32 x 20' +
+        ' model continues at the requested size for one more epoch');
+      ModelId := TrainEpoch(', "layers": [], "input_width": 32, "input_height":' +
+        ' 20, "flip": false');
+      if ModelId = '' then
+      begin
+        Check(false, 'classifiers: the custom 32 x 20 network did not train');
+        exit;
+      end;
+      Facts := ReadTrainedClassifierFacts(Catalogue.FindById(ModelId).SnapshotDir(0));
+      Check((Facts.InputWidth = 32) and (Facts.InputHeight = 20) and
+        not Facts.IsAveraged and not Facts.HasFlip and (Facts.CropSize = 0),
+        'classifiers: an explicit 32 x 20 input without flip uses the picture once');
+      CopyFixture(Store.PartFolder(MixedId, wdpHeldOut) + '000/000002.png',
+        Store.PartFolder(RectangleId, wdpHeldOut) + '000/000002.png');
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, Prefix +
+        ', "start_from": "' + ModelId + '"}');
+      Check((JobId > 0) and Server.WaitJob(JobId, 'failed', 30000) and
+        (JobResult().Find('classifier') is TJSONNull) and
+        (Pos('changed', JobResult().Get('summary', '')) > 0),
+        'classifiers: the queued job rejects a replaced held-out picture');
     end;
 
     // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
@@ -13451,7 +13594,7 @@ function RunWebUISelfTest(): integer;
     // check): details, refusals, answers, the slot kept and swapped.
     procedure ClassifyChecks();
     var
-      Phases, UploadId, Body, Prefix, ExpectedText: string;
+      Phases, UploadId, Body, Prefix, ExpectedText, Folder, RecordName: string;
       // IsAsInProcess's answer, taken before the Check whose message shows ExpectedText.
       IsSame: boolean;
       Info, Facts, Limits: TJSONObject;
@@ -13460,6 +13603,8 @@ function RunWebUISelfTest(): integer;
       IsOrdered, IsDone, IsModelNamed: boolean;
       Pixels: TNNetVolume;
       LateClassifier: TWebUIImageClassifier;
+      Legacy: TWebUITrainedClassifierFacts;
+      RecordObject: TJSONObject;
 
       // Classifies a picture of CategoryPos with Model; Info and Answers of the
       // output (nil when it did not end done), Phases of the job.
@@ -13547,9 +13692,24 @@ function RunWebUISelfTest(): integer;
       Pixels := TNNetVolume.Create;
       LateClassifier := nil;
       try
-        LateClassifier := TWebUIImageClassifier.Create(ClassifiersDir +
-          Catalogue.FindById(LateId).Sources[0].TrainedFolderName,
-          Default(TWebUIOpenCLChoice));
+        // Exercise classification and continuation from a legacy training record.
+        Folder := Catalogue.FindById(LateId).SnapshotDir(0);
+        RecordName := IncludeTrailingPathDelimiter(Folder) + csWebUIClassifierRecordFile;
+        RecordObject := uwebuioutputs.ReadJSONFile(RecordName) as TJSONObject;
+        try
+          RecordObject.Objects['input'] := TJSONObject.Create(['side', 64,
+            'depth', 3, 'encoding', 'csEncodeRGB', 'resizing', 'stretched']);
+          RecordObject.Objects['held_out_pass'].Arrays['averaged'].Add('centre_crop');
+          RecordObject.Objects['held_out_pass'].Integers['crop_size'] := 8;
+          WriteTextFile(RecordName, RecordObject.FormatJSON());
+        finally
+          RecordObject.Free;
+        end;
+        Legacy := ReadTrainedClassifierFacts(Folder);
+        Check(Legacy.IsLegacyInput and (Legacy.InputWidth = 64) and
+          (Legacy.InputHeight = 64) and Legacy.HasFlip and (Legacy.CropSize = 8),
+          'classify: a legacy record keeps its square input and centre crop');
+        LateClassifier := TWebUIImageClassifier.Create(Folder, Default(TWebUIOpenCLChoice));
         Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + LateId,
           ''));
         Facts := nil;
@@ -13564,14 +13724,15 @@ function RunWebUISelfTest(): integer;
         Check((Facts <> nil) and (Limits <> nil) and
           (Facts.Get('category_count', 0) = 2) and
           (Facts.Arrays['categories'].AsJSON = '["red", "blue"]') and
-          (Facts.Get('input_side', 0) = 64) and
+          (Facts.Get('input_width', 0) = 64) and
+          (Facts.Get('input_height', 0) = 64) and
           (Facts.Get('dataset_name', '') = 'Colours') and
           (Facts.Get('held_out_pictures', 0) >= 2) and
           (Facts.Get('epochs_done', 0) = 1) and
           (Facts.Get('trained_ms', int64(0)) > 0) and
           (Facts.Get('top_default', 0) = 2) and
           (Limits.Get('side_max', 0) = csWebUIMaxUploadSide), 'classify: the' +
-          ' detail of a trained classifier gives its classes, input side, dataset,' +
+          ' detail of a trained classifier gives its classes, input size, dataset,' +
           ' held-out count, epochs, time and the picture limits');
         FreeAndNil(Reply);
 
@@ -13671,7 +13832,7 @@ function RunWebUISelfTest(): integer;
     RemoveFolderTree(TempRoot);
     ForceDirectories(TempRoot);
     StartTick := GetTickCount64();
-    Picture := TNNetVolume.Create(8, 8, 3);
+    Picture := TNNetVolume.Create(64, 64, 3);
     Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
     Uploads := TWebUIUploadStore.Create(TempRoot + PathDelim + csWebUIUploadsFolder);
     Catalogue := TWebUICheckpointCatalogue.Create;
@@ -13690,8 +13851,8 @@ function RunWebUISelfTest(): integer;
       for CategoryPos := 0 to 1 do
         for PicturePos := 1 to 24 do
         begin
-          for X := 0 to 7 do
-            for Y := 0 to 7 do
+          for X := 0 to Picture.SizeX - 1 do
+            for Y := 0 to Picture.SizeY - 1 do
             begin
               Picture[X, Y, 0] := Random(60) + 180 * (1 - CategoryPos);
               Picture[X, Y, 1] := Random(60);
@@ -13726,9 +13887,10 @@ function RunWebUISelfTest(): integer;
         SameValue(Reply.Arrays['optimizers'].Objects[3].Get('learning_rate',
         0.0), 0.0001, 1e-9) and
         Reply.Arrays['optimizers'].Objects[0].Get('uses_momentum', false) and
-        (Reply.Get('input_side', 0) = 64), 'classifiers: GET' +
+        (Reply.Get('input_width', 0) = 64) and
+        (Reply.Get('input_height', 0) = 64), 'classifiers: GET' +
         ' /api/classifier-training gives the defaults, the 4 optimizers (Lion' +
-        ' with its own rate, momentum only for SGD) and the input side');
+        ' with its own rate, momentum only for SGD) and the default input size');
       FreeAndNil(Reply);
       NetworkChecks();
 
@@ -13909,6 +14071,7 @@ function RunWebUISelfTest(): integer;
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
+      CheckTrainingSizes();
       ContinuedId := '';
       ChainId := '';
       if LateId <> '' then ContinueChecks();
