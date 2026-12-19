@@ -4,9 +4,10 @@
 
   var webui = window.webui;
   var byId = webui.byId;
+  var localSerial = 0;
 
   // Prefer the Chat model in memory, even when Chat's model picker names a different one.
-  function localChoice() {
+  function localChoice(reloadId) {
     var store = webui.checkpoints;
     var slot = webui.system && webui.system.loaded_checkpoint;
     if (!store.reply || !slot) {
@@ -16,29 +17,37 @@
       return { text: 'Loading ' + (slot.name || slot.id) + ' into memory…' };
     }
     var current = slot.state === 'loaded' && store.find(slot.id);
-    if (current && current.task === 'chat') {
+    var hasChatModel = current && current.task === 'chat';
+    if (hasChatModel && current.id !== reloadId) {
       return { entry: current, loaded: true, text: current.name + ' is in memory.' };
     }
-    var entry = store.selected('chat');
+    var entry = hasChatModel ? current : store.selected('chat');
     if (!entry) {
       return { missing: true, text: '' };
     }
-    var note = slot.id ? 'Loading ' + entry.name + ' replaces ' + (slot.name || slot.id) + ' in memory.'
+    var note = hasChatModel ? 'Load ' + entry.name + ' again with the current settings.'
+      : slot.id ? 'Loading ' + entry.name + ' replaces ' + (slot.name || slot.id) + ' in memory.'
       : entry.name + ' is on disk.';
-    return { entry: entry, replaces: slot.id, text: (note + ' ' + store.memoryWarning(entry)).trim() };
+    return { entry: entry, slotId: slot.id, text: (note + ' ' + store.memoryWarning(entry)).trim() };
   }
 
   function attachLocalChat(element, prompt, reply, currentKey) {
     var ask = element.querySelector('[data-action="ask-local"]');
     var stop = element.querySelector('[data-action="stop-local"]');
+    var info = webui.field(element, 'local-info');
     var status = webui.field(element, 'local-status');
     var active = null;
+    var reloadId = null;
     var choice;
     var enabled = true;
 
     function render() {
+      var focused = document.activeElement;
       if (!active) {
-        choice = localChoice();
+        choice = localChoice(reloadId);
+        if (choice.slotId !== reloadId) {
+          reloadId = null;
+        }
         webui.field(element, 'no-model').hidden = !choice.missing;
         var hint = choice.entry && reply.value ? ' Clear the reply to ask again.' : '';
         webui.setTextIfChanged(webui.field(element, 'local-model'), choice.text + hint);
@@ -47,6 +56,11 @@
       ask.disabled = !!active || !enabled || !choice.entry || !prompt.value || !!reply.value ||
         (currentKey && !currentKey());
       stop.hidden = !active;
+      if (active && focused === ask) {
+        stop.focus();
+      } else if (!active && focused === stop) {
+        (ask.disabled ? reply : ask).focus();
+      }
     }
 
     function cancel() {
@@ -59,6 +73,7 @@
     }
 
     function onRestart() {
+      reloadId = null;
       if (active) {
         cancel();
         status.textContent = 'The server restarted. Try again.';
@@ -86,9 +101,9 @@
           if (!isCurrent()) {
             return;
           }
-          var latest = localChoice();
+          var latest = localChoice(reloadId);
           if (!latest.entry || latest.entry.id !== entry.id || latest.loaded ||
-              latest.replaces !== choice.replaces || latest.text !== choice.text) {
+              latest.slotId !== choice.slotId || latest.text !== choice.text) {
             status.textContent = 'The model choice changed. Check it before asking again.';
             return;
           }
@@ -97,6 +112,7 @@
           if (!isCurrent()) {
             return;
           }
+          reloadId = null;
           webui.refreshSystem({ afterPending: true }).catch(function () {});
         }
         status.textContent = 'Waiting for ' + entry.name + '…';
@@ -105,14 +121,18 @@
           active = null;
           reply.value = answer;
           reply.dispatchEvent(new Event('input', { bubbles: true }));
+          status.textContent = entry.name + ' replied.';
         }
       } catch (error) {
         if (isCurrent()) {
-          status.textContent = error.code === 'context_length_exceeded' || error.code === 'request_too_large'
-            ? 'The prompt is too long for this model. Shorten it or copy it to another agent.'
-            : error.message;
           if (error.code === 'chat_model_not_loaded') {
+            reloadId = entry.id;
+            status.textContent = 'The model or its settings changed. Check the model before asking again.';
             webui.refreshSystem({ afterPending: true }).catch(function () {});
+          } else if (error.code === 'context_length_exceeded' || error.code === 'request_too_large') {
+            status.textContent = 'The prompt is too long for this model. Shorten it or copy it to another agent.';
+          } else {
+            status.textContent = error.message;
           }
         }
       } finally {
@@ -127,7 +147,11 @@
     }
 
     ask.hidden = false;
-    webui.field(element, 'local-info').hidden = false;
+    localSerial += 1;
+    info.id = 'agent-local-info-' + localSerial;
+    info.hidden = false;
+    ask.setAttribute('aria-describedby', info.id);
+    stop.setAttribute('aria-describedby', info.id);
     webui.field(element, 'reply-label').textContent = 'Agent’s reply';
     ask.addEventListener('click', askLocal);
     stop.addEventListener('click', function () {
