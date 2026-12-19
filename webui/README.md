@@ -301,25 +301,28 @@ escaping around the score text.
    Try “Soften the drums in the chorus and bring out the bass.” The prompt
    gives your change priority. Leave the field blank to focus on open
    listening notes. You can ask without pinning a note.
-2. Expand **Prompt preview** to read it. Studio updates it automatically as
-   you type, without saving a request or contacting a model. It includes the
-   project title, draft score, open notes and their positions, plus the last
-   change and audio check when available. If Studio is waiting, save or close
-   any open note and let the draft finish saving.
+2. Expand **Prompt preview** to read it. As you type, Studio sends your
+   description to the WebUI server. The server updates the preview without
+   saving a request or contacting a model. The prompt includes the project
+   title, draft score, open notes and their positions, plus the last change
+   and audio check when available. If Studio is waiting, save or close any
+   open note and let the draft finish saving.
 3. [Ask a local Chat model or copy the prompt](#ask-an-ai-agent). If you
    copied it, paste the entire reply, including the JSON score or edits and
    any answers to notes. Check the reply and choose **Review proposal**.
-   Studio saves the matching request and creates a separate version.
+   Studio saves the matching request, then checks the reply. If the reply
+   is valid, Studio creates a separate version. Otherwise, Studio leaves
+   the reply in the field so you can correct it and try again.
 4. Use **A/B with draft** to hear the proposal (A) and your draft (B).
    **Keep proposal** makes it current and resolves the notes it answers.
    **Discard** leaves the draft unchanged and marks the version in History.
-   Use **Dismiss** for an invalid proposal.
 
 For the command-line option in step 3, save the reply as `reply.txt`. Check
 that the preview still matches what you shared. Open **Advanced · Synth propose**
 to save the request and show the command. Run it on the server. It uses the
 latest saved request's score version. Studio checks for proposals while the
-tab and project are visible.
+tab and project are visible. If Studio reports an invalid proposal from
+the inbox, choose **Dismiss**.
 
 Studio remembers your description and unfinished reply per project in this
 tab when browser storage allows. Copy your work before leaving if Studio

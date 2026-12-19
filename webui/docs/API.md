@@ -3971,7 +3971,7 @@ notes.
 | 400 `take_invalid`, `selection_invalid`, `plan_missing`, `confirm_missing` | Choose a project or take, or use `all: true` alone for Empty Trash. Permanent deletion needs a plan and explicit confirmation. |
 | 409 `project_trashed`, `trash_changed`, `project_busy` | Restore the whole project before changing an individual take. Refresh a stale selection or preview. Wait for active renders, checks, variation batches or file streams to finish. |
 | 400 `starred_invalid` | `starred` is not true or false |
-| 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
+| 400 `score_problems` | `load` and `render` list score problems in `error.problems` as `{place, sentence}`. When the score lacks a valid outline, `ask` and `notes` report the version in the error message and omit `error.problems`. |
 | 400 `section_unknown` | The requested version has no such section for playback or export. |
 | 400 `mute_invalid` | `mute` must list track names. Listening mix downloads require every name to match a track. |
 | 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
@@ -4045,7 +4045,7 @@ check can change the prompt without changing that revision. In that case
 `POST ask` rejects the old key with 409 `prompt_changed`. If another save
 replaces the request, `POST proposal/paste` rejects a stale request id with
 409 `request_changed`. Omitting `request` uses the latest saved request.
-After a conflict, read `GET session` and preview again before retrying.
+After a conflict, read `GET session?session=ID` and preview again before retrying.
 
 `POST proposal/paste` reads
 `reply`, the text an assistant answered (untrusted; at most the 1 MiB body):
