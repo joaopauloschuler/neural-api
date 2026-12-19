@@ -46,7 +46,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
   uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -9117,6 +9117,169 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  procedure PictureTransformChecks(Upscaler: TWebUIUpscaler);
+  const
+    csCrop = '{"aspect":"center_crop"}';
+    csSquare = '{"aspect":"make_square","padding":"gray"}';
+    csModel = '{"size":"model_2x","model":"cai-super-resolution-2x"}';
+  var
+    Picture, Changed: TNNetVolume;
+    Transform: TWebUIPictureTransform;
+    Shape: TWebUIPictureGeometry;
+    Resolution: TWebUIDatasetResolution;
+    Echo: TJSONObject;
+    Counter: TTileCounter;
+    PixelPos, Channel: integer;
+
+    function Settings(const Text: string): TWebUIPictureTransform;
+    var
+      Request: TJSONObject;
+    begin
+      Request := ParseJSONObject(Text);
+      try
+        Result := ReadPictureTransform(Request);
+      finally
+        Request.Free;
+      end;
+    end;
+
+    function Refused(const Text: string; Width, Height: integer): boolean;
+    var
+      Candidate: TWebUIPictureTransform;
+    begin
+      Result := false;
+      try
+        Candidate := Settings(Text);
+        Candidate.Geometry(Width, Height);
+      except
+        on E: EWebUIDatasetRefused do Result := E.Status = 400;
+      end;
+    end;
+
+    function MatchesRow(const Filter: string; const Pixels: array of integer): boolean;
+    var
+      Resized: TNNetVolume;
+      Position: integer;
+    begin
+      Transform := Settings('{"size":"resize","width":5,"height":1,"filter":"' +
+        Filter + '"}');
+      Resized := Transform.Apply(Picture);
+      try
+        Result := (Resized.SizeX = Length(Pixels)) and (Resized.SizeY = 1);
+        if Result then
+          for Position := 0 to High(Pixels) do
+            if Resized.FData[Position * 3] <> Pixels[Position] then Exit(false);
+      finally
+        Resized.Free;
+      end;
+    end;
+
+    function PixelIs(X, Y, Red, Green, Blue: integer): boolean;
+    begin
+      Result := (Changed[X, Y, 0] = Red) and (Changed[X, Y, 1] = Green) and
+        (Changed[X, Y, 2] = Blue);
+    end;
+
+  begin
+    Check(Refused('{}', 5, 2) and Refused('{"aspect":"keep","size":"keep"}', 5, 2)
+      and Refused('{"aspect":"stretch"}', 5, 2) and
+      Refused('{"aspect":"make_square","padding":"white"}', 5, 2) and
+      Refused('{"size":"resize","width":1,"height":2,"filter":"box"}', 5, 2) and
+      Refused('{"size":"model_2x","width":20}', 5, 2) and
+      Refused('{"size":"model_2x","model":42}', 5, 2),
+      'picture transform rejects no change, unknown choices and unrelated or invalid fields');
+    Check(Refused('{"size":"resize","width":8}', 5, 2) and
+      Refused('{"size":"resize","width":1.5,"height":2}', 5, 2) and
+      Refused('{"size":"resize","width":4097,"height":1}', 5, 2) and
+      Refused('{"size":"resize","width":2049,"height":2048}', 5, 2) and
+      Refused(csCrop, 0, 9) and Refused(csCrop, 4097, 1) and
+      Refused(csCrop, 2048, 2049) and Refused(csModel, 2049, 1) and
+      Refused(csModel, 1024, 1025) and
+      Refused('{"aspect":"make_square","size":"resize","width":1,"height":1}', 2049, 1)
+      and Refused('{"size":"resize","width":4096,"height":1}', 1, 4096),
+      'picture transform checks input, square, horizontal resize and output bounds');
+    Transform := Settings('{"size":"resize","width":4096,"height":1024}');
+    Shape := Transform.Geometry(5, 2);
+    Resolution := Default(TWebUIDatasetResolution);
+    Resolution.Add(Shape.Width, Shape.Height);
+    Shape := Transform.Geometry(3, 5);
+    Resolution.Add(Shape.Width, Shape.Height);
+    Echo := Transform.AsJSON();
+    try
+      Check(Resolution.IsUniform() and (Shape.Width = 4096) and (Shape.Height = 1024)
+        and (Echo.Get('filter', '') = 'bilinear') and (Echo.Get('aspect', '') = 'keep')
+        and (Echo.Find('padding') = nil) and (Echo.Find('model') = nil),
+        'picture transform predicts a fixed rectangle for mixed sizes and records defaults');
+    finally
+      Echo.Free;
+    end;
+
+    Picture := TNNetVolume.Create(5, 2, 3);
+    Changed := nil;
+    Counter := TTileCounter.Create;
+    try
+      for PixelPos := 0 to Picture.Size - 1 do Picture.FData[PixelPos] := PixelPos + 1;
+      Transform := Settings('{"aspect":"center_crop","size":"resize","width":4,' +
+        '"height":2,"filter":"nearest"}');
+      Changed := Transform.Apply(Picture);
+      Check((Changed.SizeX = 4) and (Changed.SizeY = 2) and PixelIs(0, 0, 4, 5, 6)
+        and PixelIs(1, 0, 4, 5, 6) and PixelIs(3, 1, 22, 23, 24),
+        'picture transform crops 1 column left and 2 right before resizing to a rectangle');
+      FreeAndNil(Changed);
+      Transform := Settings('{"aspect":"make_square"}');
+      Changed := Transform.Apply(Picture);
+      Check((Changed.SizeX = 5) and (Changed.SizeY = 5) and PixelIs(0, 0, 0, 0, 0)
+        and PixelIs(0, 1, 1, 2, 3) and PixelIs(4, 2, 28, 29, 30)
+        and PixelIs(0, 3, 0, 0, 0) and PixelIs(4, 4, 0, 0, 0),
+        'picture transform adds 1 black row above and 2 below');
+      FreeAndNil(Changed);
+      Picture.ReSize(2, 5, 3);
+      for PixelPos := 0 to Picture.Size - 1 do Picture.FData[PixelPos] := PixelPos + 1;
+      Transform := Settings(csSquare);
+      Changed := Transform.Apply(Picture);
+      Check(PixelIs(0, 0, 127, 127, 127) and PixelIs(1, 0, 1, 2, 3)
+        and PixelIs(2, 4, 28, 29, 30) and PixelIs(3, 4, 127, 127, 127)
+        and PixelIs(4, 2, 127, 127, 127),
+        'picture transform adds 1 gray column left and 2 right');
+      FreeAndNil(Changed);
+      Transform := Settings(csCrop);
+      Changed := Transform.Apply(Picture);
+      Check((Changed.SizeX = 2) and (Changed.SizeY = 2) and PixelIs(0, 0, 7, 8, 9)
+        and PixelIs(1, 1, 16, 17, 18), 'picture transform crops 1 row above and 2 below');
+      FreeAndNil(Changed);
+      Picture.ReSize(3, 1, 3);
+      for PixelPos := 0 to 2 do
+        for Channel := 0 to 2 do Picture[PixelPos, 0, Channel] := 30 + 90 * PixelPos;
+      Check(MatchesRow('nearest', [30, 30, 120, 210, 210]) and
+        MatchesRow('bilinear', [30, 66, 120, 174, 210]) and
+        MatchesRow('bicubic', [23, 58, 120, 182, 217]) and
+        MatchesRow('lanczos', [23, 50, 120, 190, 217]),
+        'picture transform uses the four PIL filters with byte rounding');
+      Transform := Settings(csModel);
+      Echo := Transform.AsJSON();
+      try
+        Check(Transform.UsesModel() and (Echo.Get('model', '') = 'cai-super-resolution-2x'),
+          'picture transform records the image enlarge model id');
+      finally
+        Echo.Free;
+      end;
+      Changed := Transform.Apply(Picture, Upscaler, @Counter.OnTile);
+      Check((Changed.SizeX = 6) and (Changed.SizeY = 2) and (Changed.Depth = 3)
+        and (Changed.GetMin() >= 0) and (Changed.GetMax() <= 255),
+        'picture transform doubles both sides with the bundled model');
+      FreeAndNil(Changed);
+      Transform := Settings('{"aspect":"make_square","size":"model_2x"}');
+      Changed := Transform.Apply(Picture, Upscaler, @Counter.OnTile);
+      Check((Changed.SizeX = 6) and (Changed.SizeY = 6) and (Counter.Count = 2)
+        and (Picture.SizeX = 3) and (Picture.SizeY = 1) and (Picture[0, 0, 0] = 30),
+        'picture transform reuses the model after padding and preserves the source');
+    finally
+      Counter.Free;
+      Changed.Free;
+      Picture.Free;
+    end;
+  end;
+
   // POST /api/upscale with the bundled CAI Super Resolution file: the bundled
   // source kind, the refusals, the record, alpha, tiles, Stop, the swap.
   procedure UpscaleChecks(const ClientDir: string);
@@ -9270,6 +9433,7 @@ function RunWebUISelfTest(): integer;
         ' image in %d tiles of 32 (pad 6) equals the whole-image net (max' +
         ' |diff| %g in net units); pad 1 differs (%g)', [Counter.Count, MaxDiff,
         ThinDiff]));
+      PictureTransformChecks(UpTile);
     finally
       Thin.Free;
       Whole.Free;
