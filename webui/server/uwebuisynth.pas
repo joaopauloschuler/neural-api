@@ -220,7 +220,7 @@ begin
     if Checked <> nil then Info.Add('check', Checked);
     Channels := Render.Channels;
     Peak := Render.Peak;
-    Info.Add('loudness_lufs', SynthNumberJSON(RoundTo(Render.Loudness, -2)));
+    Info.Add('loudness_lufs', SynthRoundedJSON(Render.Loudness, 2));
     Warnings := TJSONArray.Create;
     for WarningPos := 0 to High(Render.Warnings) do
       Warnings.Add(Render.Warnings[WarningPos]);

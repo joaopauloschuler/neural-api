@@ -6471,6 +6471,59 @@ function RunWebUISelfTest(): integer;
         IntToStr(Tempo), [])) + '}');
     end;
 
+    procedure BlankProjectChecks;
+    var
+      State, Outline, Project: TJSONObject;
+      ProjectId, Request, ScoreText, Title, Audio: string;
+      RenderId: integer;
+      IsGood: boolean;
+    begin
+      Check((Server.Refusal(csStudio + 'load', '{"blank":true,"text":"{}"}') = '400 load_needs_one') and
+        (Server.Refusal(csStudio + 'load', '{"blank":true,"preset":"calm"}') = '400 load_needs_one') and
+        (Server.Refusal(csStudio + 'load', '{"blank":"true"}') = '400 blank_invalid'),
+        'studio: load refuses ambiguous sources and a non-boolean blank flag');
+      State := Post('load', '{"blank":true}');
+      ProjectId := SessionOf(State).Get('id', '');
+      Title := SessionOf(State).Get('title', '');
+      Request := '{"session":' + Quoted(ProjectId);
+      ScoreText := State.Objects['score'].Get('text', '');
+      Outline := State.Objects['score'].Objects['outline'];
+      Check((CurrentOf(State) = 1) and (SessionOf(State).Find('preset') is TJSONNull) and
+        (SessionOf(State).Arrays['versions'].Objects[0].Get('origin', '') = 'blank') and
+        State.Objects['score'].Get('blank', false) and (Outline.Get('bars', 0) = 4) and
+        (Outline.Get('key', '') = 'C major') and (Outline.Get('tempo', 0) = 120) and
+        Outline.Get('sections_written', false) and (Outline.Arrays['sections'].Count = 1) and
+        (Outline.Arrays['sections'].Objects[0].Get('name', '') = 'main') and
+        (Outline.Arrays['tracks'].Count = 1) and
+        (Outline.Arrays['tracks'].Objects[0].Objects['levels'].Arrays['main'].Count = 4),
+        'studio: a blank project starts with four editable bars in main and no template');
+      State := Post('load', '{"blank":true}');
+      IsGood := (ProjectId <> SessionOf(State).Get('id', '')) and (Title <> SessionOf(State).Get('title', ''));
+      State := Post('load', '{"text":' + Quoted(ScoreText) + ',"title":' + Quoted(Title) + '}');
+      IsGood := IsGood and not State.Objects['score'].Get('blank', true);
+      Project := Get('library?view=drafts&session=' + ProjectId).Arrays['projects'].Objects[0];
+      Check(IsGood and (Project.Get('title', '') = Title) and (Project.Find('preset') is TJSONNull),
+        'studio: Library keeps independent blank drafts and importing the same text stays a text project');
+      State := Post('render', Request + '}');
+      RenderId := RenderJobId(State);
+      if (RenderId > 0) and Server.WaitJob(RenderId, 'done', 120000) then State := Post('render', Request + '}');
+      Audio := '';
+      if State.Get('cached', false) then Audio := Server.Call('GET', State.Get('url', ''), '');
+      Check((State.Find('loudness') is TJSONNull) and (Length(Audio) > 44) and
+        (Copy(Audio, 45, MaxInt) = StringOfChar(#0, Length(Audio) - 44)),
+        'studio: explicitly rendering the blank score gives silence with null loudness');
+      State := Post('edit', Request + ',"ops":[{"op":"set","path":"tempo","value":100},' +
+        '{"op":"set","path":"key","value":"D major"}]}');
+      IsGood := (CurrentOf(State) = 2) and State.Objects['score'].Get('blank', false);
+      State := Post('edit', Request + ',"ops":[{"op":"set","path":"tracks.piano.steps","value":"1..."}]}');
+      IsGood := IsGood and (CurrentOf(State) = 3) and not State.Objects['score'].Get('blank', true);
+      State := Post('open', Request + '}');
+      IsGood := IsGood and not State.Objects['score'].Get('blank', true);
+      State := Post('undo', Request + '}');
+      Check(IsGood and (CurrentOf(State) = 2) and State.Objects['score'].Get('blank', false),
+        'studio: tempo and key keep a score blank, a note survives reopen and undo restores silence');
+    end;
+
     procedure PromptPreviewChecks;
     const
       csChange: string = 'Soften the kick '#$F0#$9F#$8E#$B5;
@@ -8044,6 +8097,7 @@ function RunWebUISelfTest(): integer;
       CheckBriefChecks;
       HistoryChecks;
       LibraryChecks;
+      BlankProjectChecks;
     finally
       FreeAndNil(Answer);
       Server.Free;

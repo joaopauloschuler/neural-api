@@ -206,10 +206,9 @@ type
   public
     constructor Create(const ASessionsDir: string);
     destructor Destroy; override;
-    // A new session whose version 1 is the template Preset or Text (exactly
-    // one of them given); refuses a score with problems (no session made).
+    // A new session with one checked score from a template, text or a blank start.
     function Load(const Preset, Text: string; HasPreset, HasText: boolean;
-      const Title: string): TJSONObject;
+      const Title: string; Blank: boolean = false): TJSONObject;
     // The state of session Id; {revision, unchanged: true} when Since is its
     // revision (Since < 0: always the state).
     function State(const Id: string; Since: int64): TJSONObject;
@@ -486,7 +485,7 @@ function SynthStudioCheckScore(const ScoreText: string; out Score: TSynthScore;
 // The render cache key of a score's text: 20 hex digits of the SHA-1 of its
 // canonical JSON (layout aside, key order kept), the render version and options.
 function SynthStudioRenderKey(const ScoreText: string): string;
-// {outline, problems, render_key} of a score text, read once: outline and render_key null
+// {outline, has_music, problems, render_key} of a score text, read once: outline and render_key null
 // when it does not read or passes the renderer's limits.
 function SynthStudioScoreFacts(const ScoreText: string): TJSONObject;
 // variations.check_brief: what a variation's card shows of the kept check Doc (key, verdict, level,
@@ -706,6 +705,7 @@ function SynthStudioScoreFacts(const ScoreText: string): TJSONObject;
 var
   Data: TJSONData;
   Score: TSynthScore;
+  Outline: TSynthScoreOutline;
   Problems: TJSONArray;
   LimitText: string;
 begin
@@ -727,7 +727,9 @@ begin
     Result := TJSONObject.Create();
     if Problems = nil then
     begin
-      Result.Add('outline', SynthScoreDataOutlineJSON(Score, TJSONObject(Data)));
+      Outline := SynthScoreOutline(Score, TJSONObject(Data));
+      Result.Add('outline', SynthScoreOutlineJSON(Outline));
+      Result.Add('has_music', Outline.HasMusic);
       Result.Add('problems', TJSONArray.Create());
       Result.Add('render_key', RenderKeyOf(SynthCompactJSONText(Data)));
     end
@@ -760,11 +762,15 @@ begin
   Result := Trunc(Number);
 end;
 
-function DryRunOf(Node: TJSONData): boolean;
+function BooleanOf(RequestObject: TJSONObject; const Name: string; AllowNull: boolean = true): boolean;
+var
+  Node: TJSONData;
 begin
+  if AllowNull then Node := FindRequestValue(RequestObject, Name)
+  else Node := RequestObject.Find(Name);
   if (Node <> nil) and (Node.JSONType <> jtBoolean) then
-    raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true or false, not %s.',
-      [WebUIJSONTypeWords(Node)]));
+    raise Refused(400, Name + '_invalid', Format('"%s" must be true or false, not %s.',
+      [Name, WebUIJSONTypeWords(Node)]));
   Result := (Node <> nil) and Node.AsBoolean;
 end;
 
@@ -1336,6 +1342,13 @@ begin
   while FFacts.Count > csSynthStudioFactsKept do FFacts.Delete(0);
 end;
 
+// Version 1 survives history cleanup. Imported text may share the same cached facts.
+function IsBlankScore(Data, Facts: TJSONObject): boolean;
+begin
+  Result := (Data.Arrays['versions'].Objects[0].Get('origin', '') = 'blank') and
+    not Facts.Get('has_music', true);
+end;
+
 function TWebUISynthSessionStore.ScoreJSON(Data: TJSONObject;
   Number: integer): TJSONObject;
 var
@@ -1345,7 +1358,7 @@ begin
   Text := VersionText(Data, Number);
   Facts := KeptFacts(Text);
   try
-    Result := TJSONObject.Create(['version', Number, 'text', Text, 'outline',
+    Result := TJSONObject.Create(['version', Number, 'text', Text, 'blank', IsBlankScore(Data, Facts), 'outline',
       Facts.Extract('outline'), 'problems', Facts.Extract('problems'),
       'render_key', Facts.Extract('render_key')]);
   finally
@@ -1639,21 +1652,34 @@ begin
 end;
 
 function TWebUISynthSessionStore.Load(const Preset, Text: string; HasPreset,
-  HasText: boolean; const Title: string): TJSONObject;
+  HasText: boolean; const Title: string; Blank: boolean): TJSONObject;
+const
+  csRestBar = '.... .... .... ....';
+  csBlankScore = '{'#10 +
+    '  "key": "C major",'#10 +
+    '  "tempo": 120,'#10 +
+    '  "sections": [{"name": "main", "bars": 4}],'#10 +
+    '  "progression": "I",'#10 +
+    '  "tracks": {'#10 +
+    '    "piano": {"instrument": "piano", "steps": "' +
+      csRestBar + ' | ' + csRestBar + ' | ' + csRestBar + ' | ' + csRestBar + '"}'#10 +
+    '  }'#10 +
+    '}';
 var
   ScoreText, TemplateDir, Name, Id: string;
   ReadScore: TSynthScore;
   Problems: TJSONArray;
   Data: TJSONObject;
 begin
-  if HasPreset = HasText then
-    raise Refused(400, 'load_needs_one', 'Give a template''s name ("preset")' +
-      ' or a score''s text ("text"), one of the two.');
+  if Ord(HasPreset) + Ord(HasText) + Ord(Blank) <> 1 then
+    raise Refused(400, 'load_needs_one', 'Give a template name ("preset"), score text ("text")' +
+      ' or a blank start ("blank": true). Choose only one.');
   if CharCount(Title) > csSynthStudioLabelMaxChars then
     raise Refused(400, 'title_invalid', Format('A session''s title is at most' +
       ' %d characters. Write a shorter one.', [csSynthStudioLabelMaxChars]));
   ScoreText := Text;
-  if HasPreset then
+  if Blank then ScoreText := csBlankScore
+  else if HasPreset then
   begin
     if Length(Preset) > csSynthStudioQuotedBytes then
       raise Refused(404, 'preset_unknown', 'There is no template of that name.' +
@@ -1674,12 +1700,14 @@ begin
     raise Refused(400, 'score_problems', Format('The score has %d problem(s);' +
       ' fix them, then load it again.', [Problems.Count]), Problems);
   Name := Title;
+  if Blank then Name := CollapsedSpaces(Name);
   if Name = '' then Name := ReadScore.Title;
   if Name = '' then Name := Preset;
-  if Name = '' then Name := 'untitled';
   FLock.Enter;
   try
     Id := NewSessionId();
+    if (Name = '') and Blank then Name := 'Untitled ' + Id;
+    if Name = '' then Name := 'untitled';
     if not ForceDirectories(FSessionsDir) or not IsPlainDir(FSessionsDir) or
       not ForceDirectories(SessionDir(Id) + csVersionsFolder) then
       raise Refused(500, 'session_not_saved', Format('The folder %s could not be' +
@@ -1694,7 +1722,9 @@ begin
       Data.Add('current', TJSONNull.Create());
       Data.Add('versions', TJSONArray.Create());
       Data.Add('redo', TJSONArray.Create());
-      if HasPreset then
+      if Blank then
+        AddVersion(Data, ScoreText, 'blank', 'Blank score', 0, true)
+      else if HasPreset then
         AddVersion(Data, ScoreText, 'preset', 'the ' + Preset + ' template', 0, true)
       else AddVersion(Data, ScoreText, 'text', 'the score given', 0, true);
       Result := StateJSON(Data);
@@ -2415,7 +2445,7 @@ var
   end;
 
 begin
-  DryRun := DryRunOf(RequestObject.Find('dry_run'));
+  DryRun := BooleanOf(RequestObject, 'dry_run', false);
   Change := TextOf(RequestObject, 'change', HasChange, false);
   if HasChange then
   begin
@@ -5355,7 +5385,7 @@ procedure CleanupOptions(RequestObject: TJSONObject; out IsDryRun: boolean; out 
 var
   HasPlan: boolean;
 begin
-  IsDryRun := DryRunOf(FindRequestValue(RequestObject, 'dry_run'));
+  IsDryRun := BooleanOf(RequestObject, 'dry_run');
   Plan := TextOf(RequestObject, 'plan', HasPlan);
   if not IsDryRun and not HasPlan then
     raise Refused(400, 'plan_missing', 'Ask for the list first ("dry_run": true), then send its "plan"' +
@@ -7433,7 +7463,8 @@ begin
         Preset := TextOf(RequestObject, 'preset', HasPreset);
         Text := TextOf(RequestObject, 'text', HasText);
         Title := TextOf(RequestObject, 'title', HasTitle);
-        Answer := FSessions.Load(Preset, Text, HasPreset, HasText, Title);
+        Answer := FSessions.Load(Preset, Text, HasPreset, HasText, Title,
+          BooleanOf(RequestObject, 'blank', false));
       end
       else if PathRest = 'open' then
         Answer := FSessions.State(RequiredTextOf(RequestObject, 'session'), -1)
@@ -7470,7 +7501,7 @@ begin
           NewLabel := TextOf(RequestObject, 'label', HasLabel);
           Answer := FSessions.Edit(RequiredTextOf(RequestObject, 'session'),
             WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0),
-            TJSONArray(Node), NewLabel, DryRunOf(FindRequestValue(RequestObject, 'dry_run')));
+            TJSONArray(Node), NewLabel, BooleanOf(RequestObject, 'dry_run'));
         finally
           OpsRequest.Free;
         end;
