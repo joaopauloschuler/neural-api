@@ -98,6 +98,8 @@ type
     procedure HandleDownload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
+    // The selftest can simulate a CPU count when using a fake Hub.
+    TestPictureWorkers: integer;
     // ATestEndpoint '' = the real hosts; else a test server (TestHubURL).
     constructor Create(AStore: TWebUIDatasetStore; const ATestEndpoint: string);
     destructor Destroy; override;
@@ -131,7 +133,6 @@ const
   csMaxViewerJSONBytes = 1024 * 1024;
   csMaxHubInfoBytes = 4 * 1024 * 1024;
   csMaxPictureBytes = 4 * 1024 * 1024;
-  csHubPictureWorkers = 4;
   // A look-up makes 7 requests (8 for a renamed dataset).
   csMaxLookUpRequests = 16;
   csMaxLookUpBytes = int64(16) * 1024 * 1024;
@@ -165,7 +166,7 @@ type
   // IsAllowedHubDatasetURL, anonymous, no redirect followed, all counted.
   TWebUIHubDatasetClient = class(TObject)
   private
-    FReaders: array[0..csHubPictureWorkers - 1] of TWebUIHubReader;
+    FReaders: array of TWebUIHubReader;
     FLock: TCriticalSection;
     FTestEndpoint, FShown: string;
     FJob: TWebUIJob;              // nil: no retry (an HTTP thread waits)
@@ -184,7 +185,7 @@ type
     Revision: string;
     // Shown: the dataset's name for sentences.
     constructor Create(const ATestEndpoint, AShown: string; AJob: TWebUIJob;
-      AMaxRequests: integer; AMaxBytes: int64);
+      AMaxRequests: integer; AMaxBytes: int64; AReaderCount: integer = 1);
     destructor Destroy; override;
     // The status of a GET of URL (at most MaxBytes); raises when URL is not
     // allowed or a bound is passed; retries for a job.
@@ -206,7 +207,6 @@ type
     Category, Status: integer;
     URL, Link: string;
     IsReadable, IsFetched: boolean;
-    Stream: TMemoryStream;
     Picture: TNNetVolume;
   end;
 
@@ -223,8 +223,8 @@ type
     FRowsPageMs, FFilterPageMs, FPictureMs: QWord;
     FClient: TWebUIHubDatasetClient;
     FWorkers: TNeuralThreadList;
-    FBatch: array[0..csHubPictureWorkers - 1] of TWebUIHubPictureSlot;
-    FBatchCount: integer;
+    FBatch: array of TWebUIHubPictureSlot;
+    FPictureWorkerCount, FBatchCount: integer;
     procedure FetchPicture(Index, WorkerCount: integer);
     procedure FetchBatch();
     procedure FetchPictures();
@@ -235,7 +235,7 @@ type
   public
     constructor Create(AStore: TWebUIDatasetStore;
       const AFacts: TWebUIHubDatasetFacts; ColumnPos: integer;
-      TrainingCap, HeldOutCap, APlannedCount: integer;
+      TrainingCap, HeldOutCap, APlannedCount, APictureWorkerCount: integer;
       const AName, ATestEndpoint: string);
   end;
 
@@ -317,20 +317,11 @@ end;
 { TWebUIHubDatasetClient }
 
 constructor TWebUIHubDatasetClient.Create(const ATestEndpoint, AShown: string;
-  AJob: TWebUIJob; AMaxRequests: integer; AMaxBytes: int64);
-var
-  ReaderPos, MaxReaderPos: integer;
+  AJob: TWebUIJob; AMaxRequests: integer; AMaxBytes: int64; AReaderCount: integer);
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
-  MaxReaderPos := 0;
-  if AJob <> nil then MaxReaderPos := High(FReaders);
-  for ReaderPos := 0 to MaxReaderPos do
-  begin
-    FReaders[ReaderPos] := TWebUIHubReader.Create;
-    FReaders[ReaderPos].IsRedirectRefused := true;
-    FReaders[ReaderPos].IsConnectionKept := true;
-  end;
+  SetLength(FReaders, AReaderCount);
   FTestEndpoint := ATestEndpoint;
   FShown := AShown;
   FJob := AJob;
@@ -441,7 +432,16 @@ begin
       csWebUIHubViewerEndpoint]));
   SentURL := URL;
   if FTestEndpoint <> '' then SentURL := TestHubURL(FTestEndpoint, URL);
+  // Only this worker uses ReaderPos during a batch. Pages use reader zero
+  // between batches, and a look-up uses just that reader.
   Reader := FReaders[ReaderPos];
+  if Reader = nil then
+  begin
+    Reader := TWebUIHubReader.Create;
+    Reader.IsRedirectRefused := true;
+    Reader.IsConnectionKept := true;
+    FReaders[ReaderPos] := Reader;
+  end;
   Attempt := 0;
   repeat
     ReservedBytes := ReserveRequest(MaxBytes);
@@ -1167,7 +1167,7 @@ end;
 
 constructor TWebUIHubDatasetDownloadJob.Create(AStore: TWebUIDatasetStore;
   const AFacts: TWebUIHubDatasetFacts; ColumnPos: integer;
-  TrainingCap, HeldOutCap, APlannedCount: integer;
+  TrainingCap, HeldOutCap, APlannedCount, APictureWorkerCount: integer;
   const AName, ATestEndpoint: string);
 begin
   // Titled as a model's download ("Download <name>").
@@ -1179,6 +1179,9 @@ begin
   FCaps[wdpTraining] := TrainingCap;
   FCaps[wdpHeldOut] := HeldOutCap;
   FPlannedCount := APlannedCount;
+  // A batch never crosses a viewer page or fetches more than the plan.
+  FPictureWorkerCount := Max(1, Min(APictureWorkerCount,
+    Min(csWebUIHubRowsPerPage, FPlannedCount)));
   FName := AName;
   FTestEndpoint := ATestEndpoint;
   SetResultValue('dataset', TJSONNull.Create);
@@ -1195,6 +1198,7 @@ end;
 procedure TWebUIHubDatasetDownloadJob.FetchPicture(Index, WorkerCount: integer);
 var
   Slot: ^TWebUIHubPictureSlot;
+  Stream: TStringBodyStream;
   Bytes, PictureFormat: string;
 begin
   if Index >= FBatchCount then exit;
@@ -1204,15 +1208,18 @@ begin
   Slot^.IsFetched := true;
   if Slot^.Status <> 200 then exit;
   CheckCancelled();
-  Slot^.Stream.Clear;
-  if Bytes <> '' then Slot^.Stream.WriteBuffer(Bytes[1], Length(Bytes));
-  Slot^.Stream.Position := 0;
+  if Slot^.Picture = nil then Slot^.Picture := TNNetVolume.Create;
   Slot^.IsReadable := false;
+  Stream := TStringBodyStream.Create(Bytes);
   try
-    ReadDatasetPicture(Slot^.Stream, csWebUIClassifierInputSide, Slot^.Picture,
-      PictureFormat);
-  except
-    on E: EWebUIUploadRefused do exit;
+    try
+      ReadDatasetPicture(Stream, csWebUIClassifierInputSide, Slot^.Picture,
+        PictureFormat);
+    except
+      on E: EWebUIUploadRefused do exit;
+    end;
+  finally
+    Stream.Free;
   end;
   FitDatasetPicture(Slot^.Picture, csWebUIClassifierInputSide);
   Slot^.IsReadable := true;
@@ -1229,9 +1236,13 @@ begin
     [GroupedNumber(NextPicture), GroupedNumber(FPlannedCount)]));
   StartTick := GetTickCount64();
   try
-    // StartProc joins every worker before returning or raising. Reader zero
-    // serves the coordinator's pages only between batches.
-    FWorkers.StartProc(@FetchPicture);
+    if FBatchCount = 1 then FetchPicture(0, 1)
+    else
+    begin
+      if FWorkers = nil then FWorkers := TNeuralThreadList.Create(FPictureWorkerCount);
+      // StartProc joins every worker before returning or raising.
+      FWorkers.StartProc(@FetchPicture);
+    end;
   finally
     Inc(FPictureMs, GetTickCount64() - StartTick);
     MaxSlotPos := FBatchCount - 1;
@@ -1242,27 +1253,17 @@ end;
 
 procedure TWebUIHubDatasetDownloadJob.FetchPictures();
 var
-  SlotPos, MaxSlotPos: integer;
+  SlotPos: integer;
   Part: TWebUIDatasetPart;
 begin
-  MaxSlotPos := High(FBatch);
+  SetLength(FBatch, FPictureWorkerCount);
   try
-    FWorkers := TNeuralThreadList.Create(csHubPictureWorkers);
-    for SlotPos := 0 to MaxSlotPos do
-    begin
-      FBatch[SlotPos].Stream := TMemoryStream.Create;
-      FBatch[SlotPos].Picture := TNNetVolume.Create;
-    end;
     for Part := Low(Part) to High(Part) do
       if FFacts.PartSplits[Part] <> '' then FetchPart(Part);
   finally
     FreeAndNil(FWorkers);
-    for SlotPos := 0 to MaxSlotPos do
-    begin
-      FBatch[SlotPos].Stream.Free;
-      FBatch[SlotPos].Picture.Free;
-      FBatch[SlotPos] := Default(TWebUIHubPictureSlot);
-    end;
+    for SlotPos := 0 to High(FBatch) do FBatch[SlotPos].Picture.Free;
+    FBatch := nil;
   end;
 end;
 
@@ -1405,7 +1406,7 @@ var
       end;
       FBatchCount := 0;
       HasPictures := false;
-      BatchLimit := Min(csHubPictureWorkers, Rows.Count - RowPos);
+      BatchLimit := Min(FPictureWorkerCount, Rows.Count - RowPos);
       while FBatchCount < BatchLimit do
       begin
         if not PlanRow(FBatch[FBatchCount],
@@ -1550,7 +1551,7 @@ begin
   FDatasetId := '';
   FClient := TWebUIHubDatasetClient.Create(FTestEndpoint, FFacts.RepoId, Self,
     2 * FPlannedCount + csDownloadExtraRequests, int64(FPlannedCount) * 1024 *
-    1024 + csDownloadExtraBytes);
+    1024 + csDownloadExtraBytes, FPictureWorkerCount);
   FClient.Revision := FFacts.Revision;
   try
     try
@@ -1594,9 +1595,11 @@ begin
       IsKept := true;
       Summary := Format('Saved %s pictures in %d classes from %s.',
         [GroupedNumber(FSavedCount), Length(Dataset.Categories), FFacts.RepoId]);
-      if FSkippedCount > 0 then
-        Summary := Summary + Format(' %s rows had no picture this program could' +
-          ' read and were left out.', [GroupedNumber(FSkippedCount)]);
+      if FSkippedCount = 1 then
+        Summary := Summary + ' This program skipped 1 row without a readable picture or class.'
+      else if FSkippedCount > 1 then
+        Summary := Summary + Format(' This program skipped %s rows without a' +
+          ' readable picture or class.', [GroupedNumber(FSkippedCount)]);
       if Length(Dataset.LeftOut) > 0 then
         Summary := Summary + Format(' %d classes had too few pictures and were' +
           ' left out.', [Length(Dataset.LeftOut)]);
@@ -1759,7 +1762,7 @@ var
   Caps: array[TWebUIDatasetPart] of integer;
   IsCapGiven: array[TWebUIDatasetPart] of boolean;
   Part: TWebUIDatasetPart;
-  ColumnPos, PlannedCount, PartCount, JobId: integer;
+  ColumnPos, PlannedCount, PartCount, PictureWorkerCount, JobId: integer;
   Snapshot: TJSONObject;
 begin
   if PathRest <> '' then
@@ -1893,9 +1896,12 @@ begin
     SendError(AResponse, 400, DatasetNameProblem(Name), 'dataset_name_invalid');
     exit;
   end;
+  PictureWorkerCount := NeuralDefaultThreadCount;
+  if (FTestEndpoint <> '') and (TestPictureWorkers > 0) then
+    PictureWorkerCount := TestPictureWorkers;
   JobId := Handler.JobSystem.Submit(TWebUIHubDatasetDownloadJob.Create(FStore,
     Facts, ColumnPos, Caps[wdpTraining], Caps[wdpHeldOut], PlannedCount,
-    Name, FTestEndpoint));
+    PictureWorkerCount, Name, FTestEndpoint));
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())

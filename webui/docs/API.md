@@ -2389,7 +2389,7 @@ Reply `{"now_ms", "dataset"}`:
 | `column`, `choices` | `column` is the only column, else null and `choices` is `["column"]` |
 | `suggested_name` | The name part of `dataset`, cut to the store's 80 characters; the download's default name |
 | `defaults`, `pictures_max` | The pictures per class the page offers first, and the store's limit on the total |
-| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | Before submission the dialog estimates pictures × `seconds_per_picture` plus the sum over parts of ceil(the part's pictures / `rows_per_page`) × `seconds_per_rows_page`. It omits extra `/filter` pages and retries. The defaults come from earlier single-connection runs (0.008–0.010 s per picture, 0.55–0.80 s per `/rows` page on a Colab CPU VM) and an estimate of 5–9 s per `/filter` page without connection reuse. The dialog says "at least", but parallel picture requests can finish faster than this estimate. |
+| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | Before submission the dialog estimates pictures × `seconds_per_picture` plus the sum over parts of ceil(the part's pictures / `rows_per_page`) × `seconds_per_rows_page`. It omits extra `/filter` pages and retries. The defaults come from earlier single-connection runs (0.008–0.010 s per picture, 0.55–0.80 s per `/rows` page on a Colab CPU VM) and an estimate of 5–9 s per `/filter` page without connection reuse. Parallel picture requests can finish faster than this estimate. |
 
 Refusals (`error.code`; sentences shown as the page shows them):
 
@@ -2466,7 +2466,10 @@ Download as for models: it is a download from the Hub). The task:
    not increase `pictures_skipped`.
 4. every page must carry the pinned `x-revision`, else the task fails with
    "<D> changed on Hugging Face since the look-up; look it up again.";
-5. fetches pictures in batches. Each worker checks `row.<image column>.src`
+5. fetches pictures in batches, with one worker per CPU thread the server
+   detects at runtime, up to the number of planned pictures or one viewer
+   page (100 rows), whichever is smaller. With one CPU thread the download
+   lane fetches pictures itself. Each worker checks `row.<image column>.src`
    with `IsAllowedHubDatasetURL`, fetches up to 4 MiB over its own reusable
    connection, decodes the picture (`ReadDatasetPicture`) and uses the store's
    bilinear filter (`FitDatasetPicture`) to make the longest side exactly 64.

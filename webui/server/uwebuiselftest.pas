@@ -140,7 +140,7 @@ type
     FIsStopRequested: boolean;
     FLock: TCriticalSection;
     FServedPaths: TStringList;
-    FBusyPictures: integer;
+    FWaitingPictures: integer;
     FBatchReady: TEvent;
     procedure ServerIdle(Sender: TObject);
     procedure ServerRequest(Sender: TObject;
@@ -719,7 +719,8 @@ begin
       Code := 429
     else if (Pos('/hubdata/replacements/', Route) > 0) and
       (Pos('/train/c0-4/', Route) > 0) then Result := 'invalid picture'
-    else if (Pos('/hubdata/expired/', Route) > 0) and (Pos('/train/', Route) > 0)
+    else if ((Pos('/hubdata/expired/', Route) > 0) or
+      (Pos('/hubdata/serial/', Route) > 0)) and (Pos('/train/', Route) > 0)
       and (Query.Values['Signature'] = 'x') then Code := 403
     else if (Pos('/hubdata/denied/', Route) > 0) and
       ((Pos('/train/c0-2/', Route) > 0) or
@@ -915,7 +916,7 @@ procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var AResponse: TFPHTTPConnectionResponse);
 var
   Body, Path, Revision, ErrorCode, Location: string;
-  Code: integer;
+  Code, BatchSize: integer;
 begin
   FLock.Enter;
   try
@@ -950,17 +951,26 @@ begin
   begin
     if (Path = csFakeViewerPrefix + 'rows') and
       IsStringInList(ARequest.QueryFields.Values['dataset'],
-        ['hubdata/expired', 'hubdata/denied']) and (ServedCount(ARequest.URI) > 1) then
+        ['hubdata/expired', 'hubdata/serial', 'hubdata/denied']) and
+      (ServedCount(ARequest.URI) > 1) then
       Body := StringReplace(Body, 'Signature=x', 'Signature=fresh', [rfReplaceAll]);
     if (Pos('/hubdata/colours/', Path) > 0) and (Pos('/train/c0-0/', Path) > 0)
       and (SlowGate.WaitFor(5000) <> wrSignaled) then Code := 408;
-    if (Pos('/hubdata/busy/', Path) > 0) and (Pos('/train/', Path) > 0) and
+    BatchSize := 0;
+    if Pos('/hubdata/busy/', Path) > 0 then BatchSize := 4
+    else if Pos('/hubdata/wide/', Path) > 0 then BatchSize := 5;
+    if (BatchSize > 0) and (Pos('/train/', Path) > 0) and
       (ServedCount(ARequest.URI) = 1) then
     begin
-      // Make all four requests reach the viewer before any triggers backoff.
-      if InterlockedIncrement(FBusyPictures) = 4 then FBatchReady.SetEvent;
-      if FBatchReady.WaitFor(5000) = wrSignaled then Code := 429 else Code := 408;
-      AResponse.SetCustomHeader('Retry-After', '1');
+      // The viewer waits for the entire batch before replying to any worker.
+      if InterlockedIncrement(FWaitingPictures) = BatchSize then FBatchReady.SetEvent;
+      if FBatchReady.WaitFor(5000) <> wrSignaled then Code := 408
+      else if Pos('/hubdata/busy/', Path) > 0 then
+      begin
+        Code := 429;
+        AResponse.SetCustomHeader('Retry-After', '1');
+      end;
+      InterlockedDecrement(FWaitingPictures);
     end
     else if Code = 429 then AResponse.SetCustomHeader('Retry-After', '30');
     AResponse.Code := Code;
@@ -13736,11 +13746,10 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
-  // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
-  // the real encodes only where the PATH has an ffmpeg with libmp3lame.
   procedure HubDatasetChecks(const ClientDir: string);
   var
     Store: TWebUIDatasetStore;
+    HubFeature: TWebUIHubDatasetsFeature;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     FakeHub: TFakeHubThread;
@@ -13864,7 +13873,9 @@ function RunWebUISelfTest(): integer;
       Store.LoadAll(NamePos);
       Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
-      Server.Handler.AddFeature(TWebUIHubDatasetsFeature.Create(Store, HubURL));
+      HubFeature := TWebUIHubDatasetsFeature.Create(Store, HubURL);
+      HubFeature.TestPictureWorkers := 4;
+      Server.Handler.AddFeature(HubFeature);
       Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot, HubURL));
       Server.Start('image');
 
@@ -14067,11 +14078,34 @@ function RunWebUISelfTest(): integer;
         (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
         (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
         (Server.JobObject.FindPath('result.pictures_skipped').AsInteger = 1) and
+        (Pos('skipped 1 row without', Server.JobObject.FindPath('result.summary').AsString) > 0) and
         (Server.JobObject.FindPath('result.filter_pages').AsInteger = 0),
         'hub datasets: the job ignores a duplicate with a different signature' +
         ' in the first batch and revisits the last red row when the decoder' +
         ' refuses the preceding picture: ' + JSONText(Server.JobObject));
       Store.Delete(Id);
+
+      HubFeature.TestPictureWorkers := 1;
+      State := DownloadState('{"dataset":"hubdata/serial"}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 3) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 8) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 7),
+        'hub datasets: one worker sees just one 403 before refreshing the page: ' +
+        JSONText(Server.JobObject));
+      Store.Delete(Id);
+
+      HubFeature.TestPictureWorkers := 5;
+      State := DownloadState('{"dataset":"hubdata/wide"}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 7),
+        'hub datasets: five workers fetch all five training pictures' +
+        ' concurrently: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
+      HubFeature.TestPictureWorkers := 4;
 
       State := DownloadState('{"dataset":"hubdata/expired","training_per_category":2}');
       Id := JobDatasetId();
@@ -14098,6 +14132,7 @@ function RunWebUISelfTest(): integer;
         'hub datasets: a later row still returns 403 after the shared refresh.' +
         ' The job fails and removes both saved pictures: ' + JSONText(Server.JobObject));
 
+      FakeHub.FBatchReady.ResetEvent;
       State := DownloadState('{"dataset":"hubdata/busy","training_per_category":2}');
       Id := JobDatasetId();
       Check((State = 'done') and
@@ -14113,6 +14148,7 @@ function RunWebUISelfTest(): integer;
 
       // A split ordered by class: the /rows page holds only red, /filter
       // tops up blue with a short page.
+      HubFeature.TestPictureWorkers := 0;  // Use the server's CPU count.
       State := DownloadState('{"dataset": "hubdata/sorted",' +
         ' "training_per_category": 2, "held_out_per_category": 1}');
       Id := JobDatasetId();
@@ -14143,6 +14179,7 @@ function RunWebUISelfTest(): integer;
       Store.Delete(Id);
 
       // The fifth picture asks for a 30-second pause after four saves.
+      HubFeature.TestPictureWorkers := 4;
       CountBefore := Store.Count();
       JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/slow",' +
         ' "training_per_category": 10}');
@@ -14196,6 +14233,8 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
+  // the real encodes only where the PATH has an ffmpeg with libmp3lame.
   procedure FfmpegChecks(const ClientDir: string);
   const
     csHostileText = '"; rm -rf ~; -i http://127.0.0.1:9/x $(id) `id`';

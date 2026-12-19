@@ -786,10 +786,15 @@ store's idle clean-up cannot remove it while it waits), reads `/rows` pages
 of each part (every row carries its class), then `/filter` pages only for
 classes still short.
 
-The job reuses a private `TNeuralThreadList` across both parts. Each worker
-has its own `TWebUIHubReader`, stream and picture. It fetches one picture,
-decodes it with `ReadDatasetPicture` and fits the longest side to 64 pixels
-with `FitDatasetPicture`. The download lane waits for the batch, then calls
+The job uses `NeuralDefaultThreadCount` on the server to size a private
+`TNeuralThreadList` for both parts. It needs at most one worker per planned
+picture and per row of one viewer page (100 rows). The download lane handles
+single-row batches itself, including every batch on a single CPU thread.
+Each worker creates its own `TWebUIHubReader` on first use, fetches one
+picture and decodes the response directly through `TStringBodyStream` and
+`ReadDatasetPicture`. The worker frees the stream after decoding and fits
+the longest side to 64 pixels with `FitDatasetPicture`.
+The download lane waits for the batch, then calls
 `AddPicture` in row order. It owns the per-class counts and duplicate checks
 and reuses the first reader for pages between batches. A pending picture
 can fill a class only if the decoder accepts it. The download lane revisits
@@ -810,7 +815,8 @@ choices, hostile names, a download (folders, counts, shrunk and enlarged to
 64, the record's source, the pages it read), a split ordered by class (the
 `/filter` top-up and its length), a long name cut to 80, out-of-order
 picture responses, duplicate links with different signatures, a replacement
-for an unreadable picture, expired and refused links, overlapping retries,
+for an unreadable picture, batches with one, four and five workers,
+expired and refused links, overlapping retries,
 Stop during a retry pause, a revision change and a foreign picture link.
 
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST

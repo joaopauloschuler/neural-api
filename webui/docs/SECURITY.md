@@ -339,12 +339,12 @@ answers, can make the server do:
   space for the reply under a lock, then releases unused bytes when it
   finishes. Each reader retries at most 4 times per request and limits each
   pause to 60 s. All readers observe the latest retry deadline.
-- **Numbers from the remote JSON** are never used to size memory: counts are
-  whole numbers from 0 to 1,000,000,000 (else unknown) and only plan the
-  download and its progress; the loop ends when the rows end, the cap is
-  reached, or a bound above is passed. A page with more than 100 rows, a
-  class list of fewer than 2 or more than 1,000 names, more than 10,000
-  `/splits` entries are refused.
+- **Counts from the remote JSON.** The server treats whole numbers from 0
+  to 1,000,000,000 as counts and other values as unknown. A small plan can
+  reduce the worker count. The server never allocates more workers or
+  readers than its CPU thread count or the 100 rows of one viewer page.
+  The server rejects pages with more than 100 rows, class lists with fewer
+  than 2 or more than 1,000 names and more than 10,000 `/splits` entries.
 - **Names from the remote JSON.** Class names reach the store only through
   `DatasetCategoryNames`, which makes them pass `CreateDataset`'s own rule
   (`IsWebUIDisplayText`, 100 characters, no repeats); as for a folder, a
