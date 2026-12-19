@@ -862,9 +862,12 @@
   }
 
   webui.datasetHash = datasetHash;
+  webui.datasetTransformHash = function (id, width, height) {
+    return datasetHash('image', id) + '/transform' + (width && height ? '/' + width + '/' + height : '');
+  };
   webui.jobDatasetId = jobDatasetId;
 
-  // Completed dataset downloads open their saved row. A failed or cancelled download leaves no row.
+  // Completed dataset jobs open their saved row. A transform also knows its source.
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
@@ -876,6 +879,9 @@
     if (job.kind === 'dataset_download') {
       var isImage = job.result && (job.result.source || job.result.dataset);
       return datasetHash(isImage ? 'image' : 'all', job.state === 'done' && jobDatasetId(job));
+    }
+    if (job.kind === 'dataset_transform') {
+      return datasetHash('image', jobDatasetId(job) || (job.result && job.result.source_id));
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
@@ -1143,6 +1149,14 @@
       }
       var etaText = jobEtaText(runningJob);
       return 'Starts after ' + runningJob.title + (etaText ? ' (' + etaText + ')' : '');
+    }
+    if (job.kind === 'dataset_transform' && job.result) {
+      var result = job.result;
+      if (job.state === 'running' && job.detail) {
+        return [job.detail, result.backend].filter(Boolean).join(' · ');
+      }
+      var pictures = result.pictures_saved + ' of ' + result.pictures_planned + ' pictures';
+      return [pictures, result.checkpoint && result.checkpoint.name, result.backend].filter(Boolean).join(' · ');
     }
     if (job.state === 'running' || job.state === 'failed') {
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").

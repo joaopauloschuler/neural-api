@@ -354,15 +354,16 @@ window.webui.createImageDatasetForm = function (dialog) {
   }
 
   // Why no new dataset named name can be made now (the store's limits and name rule); '' when it can.
-  function newDatasetReason(name) {
-    var datasetLimits = limits();
+  function newDatasetReason(name, reply) {
+    reply = reply || listReply;
+    var datasetLimits = reply && reply.limits;
     if (!datasetLimits) {
       return 'The program\'s limits for datasets are not known yet, so the pictures wait. ' +
         (listError ? listError + ' The page asks again every few seconds.' : 'Wait until the program has answered.');
     }
-    if (listReply.datasets.length >= datasetLimits.datasets_max) {
+    if (reply.datasets.length >= datasetLimits.datasets_max) {
       return 'This program keeps at most ' + datasetLimits.datasets_max + ' datasets, and there are ' +
-        listReply.datasets.length + '. Delete a dataset you no longer need on the Datasets screen, then try again.';
+        reply.datasets.length + '. Delete a dataset you no longer need on the Datasets screen, then try again.';
     }
     var problem = nameProblem(name, datasetLimits.name_chars_max);
     if (problem === 'empty') {
@@ -784,13 +785,101 @@ window.webui.createImageDatasetForm = function (dialog) {
     if (dataset.state === 'broken') {
       return 'Incomplete. Delete this dataset and add it again.';
     }
-    return dataset.in_use ? 'In use for training' : 'Ready';
+    return dataset.in_use ? 'In use' : 'Ready';
+  }
+
+  function hasUniformResolution(dataset) {
+    var size = dataset.resolution;
+    return Boolean(size && size.kind === 'uniform' && size.width && size.height);
+  }
+
+  function datasetResolutionText(dataset) {
+    var size = dataset.resolution || {};
+    if (hasUniformResolution(dataset)) {
+      return imageChoice.sizeText(size.width, size.height);
+    }
+    return size.kind === 'mixed' ? 'Mixed' : 'Unknown';
+  }
+
+  function datasetResolutionDetails(dataset) {
+    var size = dataset.resolution || {};
+    var details = [];
+    function range(min, max) {
+      return (min === max ? min : min + '–' + max) + ' px';
+    }
+    if (size.kind === 'mixed') {
+      details.push('Width ' + range(size.min_width, size.max_width), 'height ' + range(size.min_height, size.max_height));
+    }
+    ['landscape', 'portrait', 'square'].forEach(function (orientation) {
+      if (size[orientation]) {
+        details.push(size[orientation].toLocaleString('en-US') + ' ' + orientation);
+      }
+    });
+    return details.join(' · ');
+  }
+
+  function datasetTransformText(dataset) {
+    var source = dataset.source;
+    if (!source || source.kind !== 'transform') {
+      return '';
+    }
+    var settings = source.settings || {};
+    var parts = ['From ' + quoted(source.source_name || source.address)];
+    if (settings.aspect === 'center_crop') {
+      parts.push('center crop');
+    } else if (settings.aspect === 'make_square') {
+      parts.push(settings.padding + ' padding');
+    }
+    if (settings.size === 'resize') {
+      parts.push(settings.filter + ' resize');
+    } else if (settings.size === 'model_2x') {
+      parts.push('2× with ' + settings.model);
+    }
+    return parts.concat(source.backend).filter(Boolean).join(' · ');
+  }
+
+  function datasetTrainingReason(dataset) {
+    if (dataset.state !== 'ready') {
+      return 'Choose a finished image dataset.';
+    }
+    if (dataset.resolution && dataset.resolution.kind === 'mixed') {
+      return 'Training needs one resolution. Choose Transform and resize all pictures to the same width and height.';
+    }
+    return hasUniformResolution(dataset) ? '' :
+      'WebUI could not check the picture sizes. Check the files and restart the server to scan them again.';
+  }
+
+  function canTrainDataset(dataset) {
+    return !datasetTrainingReason(dataset);
+  }
+
+  function setDatasetActions(row, dataset, prefix) {
+    var train = webui.field(row, 'classifier');
+    var transform = webui.field(row, 'transform');
+    var reason = webui.field(row, 'train-reason');
+    var ready = dataset.state === 'ready';
+    reason.id = prefix + dataset.id + '-train-reason';
+    reason.textContent = ready ? datasetTrainingReason(dataset) : '';
+    train.hidden = transform.hidden = !ready;
+    train.setAttribute('aria-label', 'Train with ' + dataset.name);
+    train.classList.toggle('disabled', Boolean(reason.textContent));
+    if (reason.textContent) {
+      train.removeAttribute('href');
+      train.setAttribute('aria-disabled', 'true');
+      train.setAttribute('aria-describedby', reason.id);
+    } else {
+      train.href = startHash(dataset.id);
+      train.removeAttribute('aria-disabled');
+      train.removeAttribute('aria-describedby');
+    }
+    transform.setAttribute('aria-label', 'Transform ' + dataset.name);
+    transform.href = webui.datasetTransformHash(dataset.id);
   }
 
   function setDatasetDeleteReason(row, button, dataset, prefix) {
     var reason = webui.field(row, 'delete-reason');
     reason.id = prefix + dataset.id + '-delete-reason';
-    reason.textContent = dataset.in_use ? 'A training that is running or waiting uses this dataset.'
+    reason.textContent = dataset.in_use ? 'A training run or transform uses this dataset.'
       : dataset.state === 'receiving' ? 'The server removes unfinished datasets after an hour of inactivity.' : '';
     button.setAttribute('aria-describedby', reason.id);
     button.title = reason.textContent;
@@ -903,16 +992,14 @@ window.webui.createImageDatasetForm = function (dialog) {
       name: dataset.name,
       state: dataset.state === 'ready' && !dataset.in_use ? '' : datasetStateText(dataset),
       summary: [count(dataset.category_count, 'class', 'classes'), count(dataset.picture_count, 'picture'),
-        SOURCE_WORDS[dataset.source && dataset.source.kind]].filter(Boolean).join(' · '),
+        datasetResolutionText(dataset), datasetResolutionDetails(dataset),
+        datasetTransformText(dataset) || SOURCE_WORDS[dataset.source && dataset.source.kind]].filter(Boolean).join(' · '),
       added: 'Added ' + addedText(dataset.added_ms, listReply.now_ms),
       'delete-label': dataset.external ? 'Remove from library' : 'Delete',
-      'delete-name': ' ' + dataset.name,
-      'train-name': ' ' + dataset.name
+      'delete-name': ' ' + dataset.name
     });
     webui.field(row, 'name').href = webui.datasetHash('image', dataset.id);
-    var trainLink = row.querySelector('[data-action="train"]');
-    trainLink.hidden = dataset.state !== 'ready';
-    trainLink.setAttribute('href', startHash(dataset.id));
+    setDatasetActions(row, dataset, 'classifiers-dataset-');
     var button = row.querySelector('[data-action="delete"]');
     setDatasetDeleteReason(row, button, dataset, 'classifiers-dataset-');
     button.onclick = function () {
@@ -924,26 +1011,26 @@ window.webui.createImageDatasetForm = function (dialog) {
   function renderDatasetChoices(datasets, loading) {
     var choices = byId('classifiers-ready-datasets');
     var links = datasetRows(choices);
-    webui.placeRows(choices, datasets.filter(function (dataset) {
-      return dataset.state === 'ready';
-    }).map(function (dataset) {
+    webui.placeRows(choices, datasets.map(function (dataset) {
       var link = links.get(dataset.id) || document.createElement('a');
       link.dataset.datasetId = dataset.id;
       link.className = 'list-group-item list-group-item-action text-break';
       link.href = startHash(dataset.id);
       webui.setTextIfChanged(link, dataset.name + ' · ' + count(dataset.category_count, 'class', 'classes') +
-        ' · ' + count(dataset.picture_count, 'picture'));
+        ' · ' + count(dataset.picture_count, 'picture') + ' · ' + datasetResolutionText(dataset));
       return link;
     }));
     var status = byId('classifiers-choice-status');
     status.textContent = loading ? 'Reading image datasets…' :
-      listError || (choices.childElementCount ? '' : 'No image datasets are ready for training.');
+      listError || (choices.childElementCount ? '' : 'Training needs a dataset with one known resolution. ' +
+        'Use Transform in Datasets to resize pictures of different sizes.');
     status.hidden = !status.textContent;
   }
 
   function renderList(loading) {
     var datasets = !loading && !listError && listReply ? listReply.datasets : [];
-    renderDatasetChoices(datasets, loading);
+    var trainable = datasets.filter(canTrainDataset);
+    renderDatasetChoices(trainable, loading);
     var body = byId('classifiers-dataset-list');
     var previous = datasetRows(body);
     placeDashboardRows('classifiers-all-datasets', datasets, 'datasets', renderList, function (dataset) {
@@ -954,16 +1041,18 @@ window.webui.createImageDatasetForm = function (dialog) {
     datasets.forEach(function (dataset) {
       stateCounts[dataset.state] = (stateCounts[dataset.state] || 0) + 1;
     });
-    var needsDataset = !loading && !listError && !stateCounts.ready;
+    var needsDataset = !loading && !listError && !trainable.length;
     var empty = byId('classifiers-datasets-empty');
     empty.hidden = !loading && !needsDataset;
-    webui.setTextIfChanged(empty, loading ? 'Reading image datasets…' :
+    webui.setTextIfChanged(empty, loading ? 'Reading image datasets…' : stateCounts.ready ?
+      'Training needs a dataset with one known resolution.' :
       'To start training, add a folder of pictures or download an image dataset in Datasets.');
     byId('classifiers-new-link').href = needsDataset ? webui.datasetHash('image') : '#classifiers/new';
-    webui.setTextIfChanged(byId('classifiers-new-label'), needsDataset ? 'Add an image dataset' : 'Train a new classifier');
+    webui.setTextIfChanged(byId('classifiers-new-label'), needsDataset ?
+      (stateCounts.ready ? 'Open Datasets' : 'Add an image dataset') : 'Train a new classifier');
     var countParts = [];
     if (stateCounts.ready) {
-      countParts.push(stateCounts.ready + ' ready');
+      countParts.push(trainable.length + ' ready for training');
     }
     if (stateCounts.receiving) {
       countParts.push(stateCounts.receiving + ' receiving pictures');
@@ -1317,6 +1406,12 @@ window.webui.createImageDatasetForm = function (dialog) {
     failureText: failureText,
     datasetPath: datasetPath,
     datasetStateText: datasetStateText,
+    datasetResolutionText: datasetResolutionText,
+    datasetResolutionDetails: datasetResolutionDetails,
+    datasetTransformText: datasetTransformText,
+    datasetTrainingReason: datasetTrainingReason,
+    canTrainDataset: canTrainDataset,
+    setDatasetActions: setDatasetActions,
     setDatasetDeleteReason: setDatasetDeleteReason,
     confirmDeleteDataset: confirmDeleteDataset,
     startHash: startHash,

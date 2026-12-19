@@ -2041,7 +2041,7 @@
             <h1 tabindex="-1" id="datasets-heading" class="screen-heading">Datasets</h1>
             <button type="button" class="btn btn-outline-primary checkpoints-add" id="datasets-add" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a dataset</button>
           </div>
-          <p class="recent-note">Use a ready image dataset to train a classifier. WebUI supports Text and Chat datasets for storage only.</p>
+          <p class="recent-note">Training needs one resolution for all pictures. Use Transform to create a resized copy. WebUI supports Text and Chat datasets for storage only.</p>
 
           <div class="checkpoints-search-row">
             <div class="checkpoints-search">
@@ -2956,6 +2956,96 @@
   </div>
 </template>
 
+<div class="modal" id="dataset-transform" tabindex="-1" aria-labelledby="transform-title" aria-describedby="transform-source">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <form class="modal-content" id="transform-form">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="transform-title">Transform image dataset</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body text-break">
+        <p id="transform-source" class="mb-1 fw-semibold"></p>
+        <p class="small text-body-secondary">The copy keeps the same classes and split between training and held-out pictures. The original stays unchanged.</p>
+        <fieldset id="transform-inputs">
+          <label class="form-label" for="transform-name">New dataset name</label>
+          <input class="form-control" id="transform-name" required>
+          <div class="row g-2 mt-2">
+            <div class="col-sm">
+              <label class="form-label" for="transform-aspect">1. Square pictures</label>
+              <select class="form-select" id="transform-aspect">
+                <option value="keep">Keep original shape</option>
+                <option value="center_crop">Center crop to the shorter side</option>
+                <option value="make_square">Make square with padding</option>
+              </select>
+            </div>
+            <div class="col-sm-4" id="transform-padding-box" hidden>
+              <label class="form-label" for="transform-padding">Padding color</label>
+              <select class="form-select" id="transform-padding">
+                <option value="black">Black</option>
+                <option value="gray">Gray</option>
+              </select>
+            </div>
+          </div>
+          <div class="mt-3">
+            <label class="form-label" for="transform-size">2. Resolution</label>
+            <select class="form-select" id="transform-size">
+              <option value="keep">Keep the size after step 1</option>
+              <option value="resize">Resize all pictures to one resolution</option>
+              <option value="model_2x">AI image resize (2×)</option>
+            </select>
+          </div>
+          <div id="transform-resize" hidden>
+            <div class="row g-2 mt-1">
+              <div class="col-6 col-sm-4">
+                <label class="form-label" for="transform-width">Width (px)</label>
+                <input class="form-control" id="transform-width" type="number" min="1" inputmode="numeric">
+              </div>
+              <div class="col-6 col-sm-4">
+                <label class="form-label" for="transform-height">Height (px)</label>
+                <input class="form-control" id="transform-height" type="number" min="1" inputmode="numeric">
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label" for="transform-filter">Resize filter</label>
+                <select class="form-select" id="transform-filter">
+                  <option value="nearest">Nearest neighbor</option>
+                  <option value="bilinear" selected>Bilinear</option>
+                  <option value="bicubic">Bicubic</option>
+                  <option value="lanczos">Lanczos</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-text">Resizing to a different aspect ratio stretches the picture.</div>
+          </div>
+          <div class="mt-3" id="transform-model-box" hidden>
+            <label class="form-label" for="transform-model">Image Enlarge model</label>
+            <select class="form-select" id="transform-model" aria-describedby="transform-model-note"></select>
+            <div class="form-text" id="transform-model-note">The model doubles width and height after step 1. WebUI uses the GPU when available and enabled, otherwise the CPU.</div>
+          </div>
+        </fieldset>
+        <div class="mt-3 p-3 bg-body-tertiary rounded" id="transform-preview" role="status" hidden>
+          <div class="fw-semibold" id="transform-target"></div>
+          <div class="small text-body-secondary" id="transform-storage"></div>
+          <div class="small text-warning-emphasis mt-2" id="transform-warning" hidden></div>
+        </div>
+        <div class="alert alert-danger mt-3 mb-0" id="transform-error" role="alert" hidden></div>
+        <div class="form-text" id="transform-note" role="status"></div>
+        <button class="btn btn-sm btn-outline-secondary mt-2" type="button" id="transform-retry" hidden>Check again</button>
+      </div>
+      <div class="modal-footer">
+        <div id="transform-running" class="w-100 small text-break" hidden>
+          <div role="status" id="transform-status"></div>
+          <div class="progress my-1" role="progressbar" id="transform-progress" aria-label="Transform progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
+          You can close this dialog and follow the transform in Activity.
+        </div>
+        <div class="disabled-reason w-100 text-start" id="transform-reason" role="status"></div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        <button class="btn btn-outline-danger" id="transform-cancel" type="button" hidden>Cancel transform</button>
+        <button class="btn btn-primary" id="transform-submit" type="submit" aria-describedby="transform-reason" disabled>Create dataset</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <template id="tpl-dataset-entry">
   <li class="checkpoint-row" tabindex="-1">
     <div class="checkpoint-row-open dataset-row">
@@ -2963,12 +3053,15 @@
         <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
       </span>
       <span class="checkpoint-row-task" data-field="type"></span>
+      <span class="dataset-resolution" hidden><span>Resolution</span> <strong data-field="resolution"></strong></span>
       <span class="checkpoint-row-size" data-field="size"></span>
       <span class="checkpoint-row-description text-break" data-field="description"></span>
       <a class="checkpoint-row-variants text-break" data-field="hub" target="_blank" rel="noopener noreferrer" hidden></a>
+      <span class="disabled-reason text-start" data-field="train-reason"></span>
       <div class="checkpoint-row-states">
         <span data-field="progress"></span>
-        <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden></a>
+        <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden>Train with it</a>
+        <a class="btn btn-sm btn-outline-secondary" data-field="transform" aria-haspopup="dialog" hidden>Transform…</a>
         <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
         <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
         <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
@@ -2986,8 +3079,10 @@
     </div>
     <div class="classifiers-row-state" data-field="summary"></div>
     <div class="classifiers-row-state" data-field="state"></div>
+    <div class="disabled-reason" data-field="train-reason"></div>
     <div class="classifiers-resource-actions">
-      <a class="btn btn-sm btn-outline-primary" data-action="train" href="#classifiers">Train with it<span class="visually-hidden" data-field="train-name"></span></a>
+      <a class="btn btn-sm btn-outline-primary" data-field="classifier" data-action="train">Train with it</a>
+      <a class="btn btn-sm btn-outline-secondary" data-field="transform" aria-haspopup="dialog">Transform…</a>
       <button type="button" class="text-button ms-auto" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> <span data-field="delete-label"></span><span class="visually-hidden" data-field="delete-name"></span></button>
     </div>
     <div class="disabled-reason" data-field="delete-reason"></div>
@@ -3133,6 +3228,7 @@
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
 </body>
 </html>

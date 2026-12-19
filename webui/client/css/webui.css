@@ -2385,7 +2385,8 @@ h3[tabindex="-1"]:focus {
 
 .checkpoint-row-task,
 .checkpoint-row-variants,
-.checkpoint-row-size {
+.checkpoint-row-size,
+.dataset-resolution {
   color: var(--bs-secondary-color);
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
@@ -2426,6 +2427,16 @@ h3[tabindex="-1"]:focus {
   display: block;
 }
 
+.dataset-resolution strong {
+  color: var(--bs-body-color);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dataset-row [data-field="train-reason"] {
+  flex-basis: 100%;
+}
+
 .dataset-row .checkpoint-row-states {
   align-items: center;
   gap: 0.4rem;
@@ -2450,17 +2461,22 @@ h3[tabindex="-1"]:focus {
   }
 
   .dataset-row {
-    grid-template-columns: minmax(0, 1fr) 10rem 6rem 9rem;
+    grid-template-columns: minmax(0, 1fr) 10rem 8rem 6rem;
     grid-template-areas:
-      "title task size states"
-      "description description description states"
-      "variants variants variants states";
+      "title task resolution size"
+      "description description description description"
+      "variants variants variants variants"
+      "reason reason reason reason"
+      "states states states states";
     row-gap: 0;
   }
 
+  .dataset-resolution { grid-area: resolution; }
+  .dataset-row [data-field="train-reason"] { grid-area: reason; }
+  .dataset-resolution span { display: block; }
   .dataset-row .checkpoint-row-states {
     align-self: center;
-    justify-content: flex-end;
+    margin-top: 0.35rem;
   }
 
   .checkpoint-row-title { grid-area: title; }
@@ -2469,6 +2485,22 @@ h3[tabindex="-1"]:focus {
   .checkpoint-row-size { grid-area: size; }
   .checkpoint-row-states { grid-area: states; }
   .checkpoint-row-description { grid-area: description; }
+}
+
+@media (min-width: 1050px) {
+  .dataset-row {
+    grid-template-columns: minmax(0, 1fr) 10rem 8rem 6rem 19rem;
+    grid-template-areas:
+      "title task resolution size states"
+      "description description resolution size states"
+      "variants variants variants variants states"
+      "reason reason reason reason states";
+  }
+
+  .dataset-row .checkpoint-row-states {
+    justify-content: flex-end;
+    margin-top: 0;
+  }
 }
 
 /* The detail pane: a column beside the list from 992 px, below that a full view. */
