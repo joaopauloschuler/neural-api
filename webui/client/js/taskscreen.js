@@ -12,6 +12,7 @@
   var byId = webui.byId;
 
   var RECENT_PAGE = 20;
+  var MAX_RECENT = 200; // GET /api/outputs/<kind> limit
   var PHONE_QUERY = '(max-width: 767.98px)';
   var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
@@ -34,12 +35,12 @@
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
-    var recentRequest = 0;        // ignore a list sent before a newer request or a delete
+    var recentRequest = null;     // pending list request and the first row requested by Show more
     var outputTotal = 0;          // how many the server keeps
     var maxKept = 0;
     var currentId = null;         // the output in the result area
     var comparison = config.compareClips ? webui.cloneTemplate('tpl-clip-comparison') : null;
-    var pair = null;              // {A, B}: output ids, B is the result we started with
+    var pair = null;              // {A, B}: the earlier clip and the result to compare it with
     var pendingTime = 0;          // seconds to seek once the new WAV has metadata
     var hasRestored = false;
     var finishedIds = {};         // jobs this screen saw end (the jobs list may lag)
@@ -181,6 +182,9 @@
         if (output) {
           addOutput(output);
           renderRecent();
+          if (pair) {
+            pair.B = output.id;
+          }
           showResult(output, true);
         }
         webui.announce(word('doneAnnouncement', job) || 'Done.');
@@ -633,36 +637,46 @@
       renderRecent();
     }
 
-    // Reloads as many items as are shown (at least one page).
-    function refreshRecent() {
-      var request = ++recentRequest;
-      var limit = Math.min(200, Math.max(RECENT_PAGE, outputs.length));
-      return webui.api.get('/api/outputs/' + config.kind + '?limit=' + limit).then(function (reply) {
+    // When Show more overlaps a refresh, load both pages together. The old offset
+    // can point at a different clip after another tab adds or deletes one.
+    function refreshRecent(showMore) {
+      var isAppend = showMore && !recentRequest && !pair;
+      var firstNewPos = showMore ? outputs.length : recentRequest && recentRequest.firstNewPos;
+      var request = { firstNewPos: firstNewPos };
+      recentRequest = request;
+      var limit = Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
+      var query = pair ? MAX_RECENT : limit;
+      if (isAppend) {
+        query = RECENT_PAGE + '&offset=' + firstNewPos;
+      }
+      return webui.api.get('/api/outputs/' + config.kind + '?limit=' + query).then(function (reply) {
         if (request !== recentRequest) {
           return;
         }
-        applyList(reply, false);
+        // A new clip in another tab can push a saved side past the last visible row.
+        if (!isAppend && reply.outputs.length > limit) {
+          reply.outputs.forEach(function (output, index) {
+            if (output.id === currentId || (pair && (output.id === pair.A || output.id === pair.B))) {
+              limit = Math.max(limit, index + 1);
+            }
+          });
+          reply.outputs = reply.outputs.slice(0, limit);
+        }
+        applyList(reply, isAppend);
         if (!findOutput(currentId)) {
           showResult(fallbackOutput(), false);
         }
+        if (firstNewPos !== null) {
+          var firstNew = recentList.children[firstNewPos];
+          var target = firstNew && (firstNew.querySelector('button, a') || firstNew);
+          (target || submitButton).focus();
+        }
       }, function () {
         // The connection banner tells the user; the list stays as it was.
-      });
-    }
-
-    function showMore() {
-      var request = ++recentRequest;
-      var firstNewPos = outputs.length;
-      webui.api.get('/api/outputs/' + config.kind + '?limit=' + RECENT_PAGE + '&offset=' + outputs.length).then(function (reply) {
-        if (request !== recentRequest) {
-          return;
+      }).finally(function () {
+        if (request === recentRequest) {
+          recentRequest = null;
         }
-        applyList(reply, true);
-        var firstNew = recentList.children[firstNewPos];
-        var target = firstNew && (firstNew.querySelector('button, a') || firstNew);
-        (target || submitButton).focus();
-      }, function () {
-        // The connection banner tells the user.
       });
     }
 
@@ -707,12 +721,14 @@
             throw error;
           }
         }).then(function () {
-          recentRequest += 1;
+          recentRequest = null;
           var listPos = outputs.indexOf(findOutput(output.id));
           outputs = outputs.filter(function (other) {
             return other.id !== output.id;
           });
-          outputTotal = Math.max(0, outputTotal - 1);
+          if (listPos >= 0) {
+            outputTotal = Math.max(0, outputTotal - 1);
+          }
           var next = outputs[listPos] || outputs[listPos - 1] || null;
           if (player && player.getAttribute('src') === output.url) {
             clearPlayer();
@@ -849,7 +865,9 @@
     });
     stopButton.addEventListener('click', stop);
     if (moreButton) {
-      moreButton.addEventListener('click', showMore);
+      moreButton.addEventListener('click', function () {
+        refreshRecent(true);
+      });
     }
     wireResultActions();
     if (comparison) {
