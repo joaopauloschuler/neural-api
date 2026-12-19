@@ -12077,6 +12077,7 @@ function RunWebUISelfTest(): integer;
       ExternalDir, PicturePath, Original, RequestText: string;
       PictureStream: TFileStream;
       Width, Height: int64;
+      JobId: integer;
       Details: TJSONObject;
       Summary: TJSONArray;
 
@@ -12229,8 +12230,24 @@ function RunWebUISelfTest(): integer;
         Check(Store.Find(Id, Dataset) and ListAccepted() and
           (Training.ClassCount = 2) and (HeldOut.ClassCount = 2),
           'datasets: the registered PNG, JPEG and BMP split survives restart');
+        JobId := Server.Submit(csWebUIDatasetsPath + '/' + Id + '/transform',
+          '{"name":"From server","size":"resize","width":6,"height":3}');
+        if Server.WaitJob(JobId, 'done', 10000) then
+        begin
+          Details := Server.JobObject.Objects['result'].Objects['dataset'];
+          Check((Details.Get('picture_count', 0) = 4) and not Details.Get('external', true)
+            and (Details.FindPath('resolution.width').AsInteger = 6)
+            and (Details.FindPath('resolution.height').AsInteger = 3)
+            and (FileBytes(PicturePath) = Original),
+            'transform copies the server PNG, JPEG and BMP pictures into a local dataset');
+          Store.Delete(Details.Get('id', ''));
+        end
+        else Check(false, 'transform a server folder');
         RenameFile(PicturePath, ExternalDir + '/a/renamed.png');
         Check(not ListAccepted(), 'datasets: refuse a renamed server file at identical dimensions');
+        Check(Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/transform',
+          '{"dry_run":true,"aspect":"center_crop"}') = '400 dataset_import_invalid',
+          'transform rejects a server folder whose file names changed');
         RenameFile(ExternalDir + '/a/renamed.png', PicturePath);
         ReopenLegacy(Id);
         Check(Dataset.Resolution.IsUniform() and (Dataset.Resolution.Square = 4)
@@ -12331,6 +12348,196 @@ function RunWebUISelfTest(): integer;
         Result := List.DelimitedText;
       finally
         List.Free;
+      end;
+    end;
+
+    procedure CheckTransforms();
+    const
+      csSquare = '{"name":"Square","aspect":"make_square","padding":"gray"}';
+      csResize = '{"name":"Fixed","aspect":"center_crop","size":"resize",' +
+        '"width":7,"height":3,"filter":"nearest"}';
+      csModel = '{"name":"Twice","size":"model_2x"}';
+    var
+      SourceId, Route, OldCache, Original, FirstFile, TargetId, Pending, Body: string;
+      JobId, QueuedId: integer;
+      Plan, Details: TJSONObject;
+      Source, Target: TWebUIDataset;
+      WasActive: boolean;
+
+      function Completed(const Request: string): boolean;
+      var
+        JobResult: TJSONObject;
+      begin
+        JobId := Server.Submit(Route, Request);
+        Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 90000);
+        if Result then
+        begin
+          JobResult := Server.JobObject.Objects['result'];
+          TargetId := JobResult.Objects['dataset'].Get('id', '');
+          Result := (TargetId <> SourceId) and Store.Find(TargetId, Target)
+            and (Target.State = wdsReady) and (Target.SplitSeed = Source.SplitSeed)
+            and (JobResult.Get('pictures_saved', 0) = 6)
+            and (JobResult.Get('backend', '') = 'CPU')
+            and (Server.JobObject.Get('kind', '') = 'dataset_transform');
+        end;
+        if not Result then
+          Check(false, 'transform job ' + Server.Call('GET', '/api/jobs/' + IntToStr(JobId), ''));
+      end;
+
+      function SplitMatches(const Target: TWebUIDataset): boolean;
+      var
+        Training, HeldOut: TFileNameList;
+
+        function Matches(Files: TFileNameList; const Classes, Values: array of integer): boolean;
+        var
+          PicturePos: integer;
+        begin
+          Result := Files.Count = Length(Classes);
+          if not Result then exit;
+          for PicturePos := 0 to Files.Count - 1 do
+          begin
+            ReadDatasetPictureFile(Files[PicturePos], Picture);
+            if (Files.Integers[PicturePos] <> Classes[PicturePos]) or
+              (Picture.SizeX <> 7) or (Picture.SizeY <> 3) or
+              (Round(Picture.Raw[0]) <> Values[PicturePos]) then Exit(false);
+          end;
+        end;
+
+      begin
+        Result := false;
+        if not Store.Reserve(Target.Id) then exit;
+        Training := TFileNameList.Create;
+        HeldOut := TFileNameList.Create;
+        try
+          Store.ListPictures(Target, Training, HeldOut);
+          Result := (Target.Categories[0].Name = 'z') and (Target.Categories[1].Name = 'a')
+            and Matches(Training, [0, 0, 1], [10, 11, 20])
+            and Matches(HeldOut, [0, 1, 1], [12, 21, 22]);
+        finally
+          HeldOut.Free;
+          Training.Free;
+          Store.Unreserve(Target.Id);
+        end;
+      end;
+
+      procedure StartSlowJob();
+      var
+        StartTick: QWord;
+      begin
+        Server.Handler.Options.TestStepDelayMs := 150;
+        JobId := Server.Submit(Route, csResize);
+        StartTick := GetTickCount64();
+        repeat
+          Sleep(10);
+          Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        until (Pos('Saved picture', Body) > 0) or (GetTickCount64() - StartTick > 5000);
+        Pending := StringReplace(NamesIn(DatasetsDir), SourceId, '', []);
+        Pending := StringReplace(Pending, ',', '', []);
+        if not IsWebUITimeId(Pending) then
+          raise Exception.Create('Missing unfinished transform ' + Body);
+      end;
+
+      function CleanedUp(const State: string): boolean;
+      begin
+        Result := Server.WaitJob(JobId, State, 10000) and (Store.Count() = 1)
+          and (NamesIn(DatasetsDir) = SourceId) and Store.Find(SourceId, Source)
+          and (Source.ReservationCount = 0)
+          and (Server.JobObject.FindPath('result.dataset') is TJSONNull);
+      end;
+
+    begin
+      OldCache := HubGetCacheDir;
+      UseTestCacheDir(TempRoot);
+      try
+        Catalogue.LoadFromPath(WebUIDefaultCataloguePath());
+        Source := Store.CreateDataset('Input', ['z', 'a'], csWebUIDatasetSourceFolder, '');
+        SourceId := Source.Id;
+        Route := csWebUIDatasetsPath + '/' + SourceId + '/transform';
+        Check(Server.Refusal(Route, csResize) = '409 dataset_not_ready',
+          'transform rejects an unfinished source');
+        Picture.ReSize(6, 4, 3);
+        AddValued(SourceId, 0, wdpTraining, 1, 10);
+        AddValued(SourceId, 0, wdpTraining, 1, 11);
+        AddValued(SourceId, 0, wdpHeldOut, 1, 12);
+        Picture.ReSize(4, 8, 3);
+        AddValued(SourceId, 1, wdpTraining, 1, 20);
+        AddValued(SourceId, 1, wdpHeldOut, 1, 21);
+        AddValued(SourceId, 1, wdpHeldOut, 1, 22);
+        Source := Store.Finish(SourceId, 37);
+        FirstFile := Store.PartFolder(SourceId, wdpTraining) + '000/000001.png';
+        Original := FileBytes(FirstFile);
+        Check((Server.Refusal(Route, '{"aspect":"make_square"}') = '400 dataset_name_invalid')
+          and (Server.Refusal(Route, '{"dry_run":1}') = '400 invalid_transform')
+          and (Server.Refusal(Route, '{"dry_run":true,"other":3}') = '400 unknown_field')
+          and (Server.Refusal(Route, '{"name":"test","aspect":null}') = '400 invalid_transform')
+          and (Server.Refusal(Route, '{"dry_run":true,"size":"model_2x","model":"missing"}')
+            = '404 unknown_model'), 'transform validates fields, the new dataset name and the model');
+        Plan := ParseJSONObject(Server.Call('POST', Route,
+          '{"dry_run":true,"aspect":"make_square","padding":"gray"}'));
+        try
+          Check((Server.Code = 200) and (Plan.FindPath('plan.resolution.kind').AsString = 'mixed')
+            and (Plan.FindPath('plan.resolution.square').AsInteger = 6)
+            and (Plan.FindPath('plan.estimated_bytes').AsInt64 > 0)
+            and (Plan.FindPath('plan.free_bytes') <> nil)
+            and (Plan.FindPath('plan.stored_bytes_max').AsInt64 = csWebUIMaxDatasetBytes)
+            and (Store.Count() = 1) and Store.Find(SourceId, Source) and
+            (Source.ReservationCount = 0), 'transform previews six squares of two sizes without writing');
+          if not Completed(csSquare) then exit;
+          Check(Plan.FindPath('plan.resolution').AsJSON =
+            Server.JobObject.FindPath('result.dataset.resolution').AsJSON,
+            'transform produces the exact mixed resolution from the preview');
+          Store.Delete(TargetId);
+        finally
+          Plan.Free;
+        end;
+        if not Completed(csResize) then exit;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(TargetId, Target) and (Target.Name = 'Fixed') and
+          (Target.SourceKind = csWebUIDatasetSourceTransform) and (Target.SourceAddress = SourceId)
+          and SplitMatches(Target) and (FileBytes(FirstFile) = Original),
+          'transform preserves class order, pixels in each split and the original across restart');
+        Details := ParseJSONObject(Target.SourceDetails);
+        try
+          Check((Details.Get('source_name', '') = 'Input') and (Details.Get('backend', '') = 'CPU')
+            and (Details.FindPath('settings.filter').AsString = 'nearest'),
+            'transform keeps the source name, backend and settings');
+        finally
+          Details.Free;
+        end;
+        Store.Delete(TargetId);
+        if not Completed(csModel) then exit;
+        Check((Target.Resolution.MinWidth = 8) and (Target.Resolution.MaxWidth = 12)
+          and (Target.Resolution.MinHeight = 8) and (Target.Resolution.MaxHeight = 16)
+          and (Server.JobObject.FindPath('result.dataset.source.settings.model').AsString =
+            'cai-super-resolution-2x'), 'transform enlarges all six pictures with the bundled CPU model');
+        Store.Delete(TargetId);
+
+        StartSlowJob();
+        QueuedId := Server.Submit(Route, csSquare);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + SourceId, '');
+        Check((Server.Code = 409) and Store.Find(SourceId, Source) and
+          (Source.ReservationCount = 2) and not Store.Find(Pending, Target) and
+          not Store.Delete(Pending) and (Server.Refusal(csWebUIDatasetsPath + '/' +
+          Pending + '/finish', '{}') = '404 dataset_not_found'),
+          'transform reserves its source and keeps the unfinished target private');
+        Server.JobSystem.Jobs.RequestCancel(QueuedId, WasActive);
+        Check(WasActive and Server.WaitJob(QueuedId, 'cancelled', 5000) and
+          Store.Find(SourceId, Source) and (Source.ReservationCount = 1),
+          'cancelling a queued transform releases its reservation');
+        Server.JobSystem.Jobs.RequestCancel(JobId, WasActive);
+        Check(WasActive and CleanedUp('cancelled'), 'cancelling after a write removes the partial dataset');
+
+        StartSlowJob();
+        SaveBytes(FirstFile, SamplePng(5, 5, false));
+        Check(CleanedUp('failed'), 'transform discards its target if a source picture changes');
+        SaveBytes(FirstFile, Original);
+        StartSlowJob();
+        SaveBytes(Store.PartFolder(Pending, wdpTraining) + '000/999999.png', Original);
+        Check(CleanedUp('failed') and (Server.JobObject.FindPath('result.error_code').AsString =
+          'dataset_not_saved'), 'transform also removes a broken target after Finish fails');
+      finally
+        Server.Handler.Options.TestStepDelayMs := 0;
+        HubSetCacheDir(OldCache);
       end;
     end;
 
@@ -12718,7 +12925,7 @@ function RunWebUISelfTest(): integer;
       Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
       Store := TWebUIDatasetStore.Create(DatasetsDir);
       Store.LoadAll(Unreadable);
-      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store, Catalogue));
       Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
       Server.Start('image');
       Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath, ''));
@@ -12838,6 +13045,7 @@ function RunWebUISelfTest(): integer;
         'datasets: a second DELETE answers deleted false; an id of another' +
         ' shape and an extra path segment (GET, DELETE) are 404: ' + Answer);
       CheckResolutions();
+      CheckTransforms();
     finally
       Reply.Free;
       Server.Free;

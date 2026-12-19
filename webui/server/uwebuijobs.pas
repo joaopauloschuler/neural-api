@@ -140,9 +140,9 @@ type
     // cancel request, or at once when one came already; clear it before freeing.
     procedure SetCancelTarget(Target: TWebUICancelTarget);
     procedure ClearCancelTarget();
-    // For work that is complete but for its saving: drops a cancel request
-    // that came, and later ones answer as for a finished job.
-    procedure EndCancel();
+    // Refuse subsequent cancellation. With CheckPending, honour an accepted
+    // request before publishing the result, otherwise drop it.
+    procedure EndCancel(CheckPending: boolean = false);
   public
     constructor Create(const AKind, ATitle: string; ALane: TWebUIJobLane);
     destructor Destroy; override;
@@ -518,10 +518,11 @@ begin
   end;
 end;
 
-procedure TWebUIJob.EndCancel();
+procedure TWebUIJob.EndCancel(CheckPending: boolean);
 begin
   FLock.Enter;
   try
+    if CheckPending then CheckCancelled();
     FIsCancelEnded := true;
     FCancelTarget := nil;
     InterLockedExchange(FCancelRequested, 0);

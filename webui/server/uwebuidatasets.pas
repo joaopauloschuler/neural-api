@@ -29,6 +29,7 @@ Coded by Claude (AI).
 //                         every folder and file name is made by the store;
 //   TWebUIDatasetsFeature GET/POST /api/datasets, GET/DELETE
 //                         /api/datasets/<id>, POST /api/datasets/<id>/finish,
+//                         POST /api/datasets/<id>/transform,
 //                         POST /api/datasets/pictures/<id>/<category>.
 // "Category" is the code's word for what the page calls a class (a picture
 // category), so it never reads as a Pascal class.
@@ -40,8 +41,8 @@ Coded by Claude (AI).
 interface
 
 uses
-  Types, Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuralvolume,
-  neuraldatasets, uwebuihttp, uwebuiuploads;
+  Types, Classes, SysUtils, SyncObjs, md5, fpjson, fphttpserver, neuralvolume,
+  neuraldatasets, uwebuihttp, uwebuiuploads, uwebuicheckpoints;
 
 const
   csWebUIDatasetsFolder = 'datasets';
@@ -80,10 +81,11 @@ const
     ('receiving', 'ready', 'broken');
   csWebUIDatasetPartFolders: array[TWebUIDatasetPart] of string =
     ('training', 'held-out');
-  // A client upload, a server folder reference or a Hugging Face download.
+  // The origin of a picture dataset.
   csWebUIDatasetSourceFolder = 'folder';
   csWebUIDatasetSourceServer = 'server';
   csWebUIDatasetSourceHuggingFace = 'huggingface';
+  csWebUIDatasetSourceTransform = 'transform';
   // Why Finish left a category out (left_out[].reason).
   csWebUILeftOutTooFew = 'too_few_pictures';
   csWebUILeftOutNoTraining = 'no_training_pictures';
@@ -99,6 +101,16 @@ type
 
   // A file or folder of a dataset could not be written; Message says where.
   EWebUIDatasetSaveError = class(Exception);
+
+  // Identifies the ordered file names, dimensions, byte counts and modification times.
+  TWebUIDatasetFingerprint = record
+  private
+    FContext: TMD5Context;
+  public
+    procedure Start();
+    procedure Add(const FileName, RelativeName: string; Width, Height: integer);
+    function Finish(): string;
+  end;
 
   TWebUIDatasetResolution = record
     MinWidth, MaxWidth, MinHeight, MaxHeight: integer;
@@ -139,10 +151,13 @@ type
     WritingCount: integer;        // pictures being written now
     WritingBytes: int64;          // the most those pictures can take
     IsFinishing: boolean;         // Finish is moving its files
+    Writer: TObject;              // only this job can access the unfinished dataset
     ReservationCount: integer;    // jobs that read it (Reserve)
   end;
   PWebUIDataset = ^TWebUIDataset;
   TWebUIDatasetArray = array of TWebUIDataset;
+  TWebUIDatasetPictureEvent = procedure(const FileName: string;
+    Width, Height: integer) of object;
 
   // The datasets below one folder. Any thread; the picture writes, Finish's
   // file moves and the file removal of Delete and RemoveIdle run outside the lock.
@@ -160,16 +175,17 @@ type
     function CopyAt(Index: integer): TWebUIDataset;
     // Caller holds FLock: the dataset Id, its idle clock restarted; else
     // raises 404 dataset_not_found.
-    function IndexOrRefuse(const Id: string): integer;
+    function IndexOrRefuse(const Id: string; Writer: TObject = nil): integer;
     // Caller holds FLock: raises 409 unless the dataset at Index takes pictures.
     procedure RefuseUnlessReceiving(Index: integer);
     // 500 datasets_folder_linked when LoadAll found a linked datasets folder.
     procedure RefuseIfFolderLinked();
     procedure WriteRecord(const Dataset: TWebUIDataset);
     function CheckStoredPictures(const Dataset: TWebUIDataset;
-      Training, HeldOut: TFileNameList): TWebUIDatasetResolution;
+      Training, HeldOut: TFileNameList;
+      OnPicture: TWebUIDatasetPictureEvent = nil): TWebUIDatasetResolution;
     procedure ScanPictures(var Dataset: TWebUIDataset;
-      Training, HeldOut: TFileNameList);
+      Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent = nil);
     // Moves pictures to held-out/, removes left-out categories, renumbers the
     // folders and checks the result; outside the lock. Raises on any failure.
     procedure SplitPictures(var Dataset: TWebUIDataset; Seed: int64);
@@ -181,15 +197,16 @@ type
     // Lists the ready datasets of the folder; deletes the unfinished ones and
     // folders without a record. Returns how many it deleted. Not through links.
     function LoadAll(out UnreadableCount: integer): integer;
-    // Checks Name and CategoryNames (raises EWebUIDatasetRefused), writes the
-    // record. External supplies the split counts of a ready server folder.
+    // External supplies the split counts of a ready server folder. With Writer,
+    // hide the dataset and allow only that writer to add, finish or discard it.
     function CreateDataset(const Name: string; const CategoryNames: array of string;
       const SourceKind, SourceAddress: string;
-      const SourceDetails: string = ''; External: PWebUIDataset = nil): TWebUIDataset;
+      const SourceDetails: string = ''; External: PWebUIDataset = nil;
+      Writer: TObject = nil): TWebUIDataset;
     // Writes Picture (W, H, 3 of 0..255) as the next PNG of the category at
     // CategoryIndex in Part; returns the category's picture count there.
     function AddPicture(const Id: string; CategoryIndex: integer;
-      Part: TWebUIDatasetPart; Picture: TNNetVolume): integer;
+      Part: TWebUIDatasetPart; Picture: TNNetVolume; Writer: TObject = nil): integer;
     // Raises the refusal AddPicture would give before a picture of Id is
     // decoded; restarts its idle clock.
     procedure CheckReceiving(const Id: string);
@@ -197,19 +214,20 @@ type
     procedure Touch(const Id: string);
     // Leaves out unusable categories, gives every category without held-out
     // pictures some (shuffled by Seed); ready, or broken after a file failure.
-    function Finish(const Id: string; Seed: int64): TWebUIDataset;
+    function Finish(const Id: string; Seed: int64; Writer: TObject = nil): TWebUIDataset;
     function Find(const Id: string; out Dataset: TWebUIDataset): boolean;
     // Copies of the ready datasets, newest first.
     function ReadyDatasets(): TWebUIDatasetArray;
-    // Rechecks the ready dataset and fills two empty lists the caller owns.
+    // Rechecks the ready dataset. Pass two empty lists to collect file names or nil for both.
     // Reserve the dataset before calling this outside the store.
     procedure ListPictures(const Dataset: TWebUIDataset;
-      Training, HeldOut: TFileNameList);
+      Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent = nil);
     // Deletes the dataset's files; false when there is none. Raises 409 while
     // a job reserved it or a picture or Finish is being written.
     // IsOnlyReceiving: a dataset no longer receiving is left (false), for a
     // download cleaning up a dataset another request may have finished.
-    function Delete(const Id: string; IsOnlyReceiving: boolean = false): boolean;
+    function Delete(const Id: string; IsOnlyReceiving: boolean = false;
+      Writer: TObject = nil): boolean;
     // For a job that reads a ready dataset: Delete refuses until Unreserve.
     // False when there is no such ready dataset.
     function Reserve(const Id: string): boolean;
@@ -231,6 +249,7 @@ type
   TWebUIDatasetsFeature = class(TWebUIFeature)
   private
     FStore: TWebUIDatasetStore;
+    FCatalogue: TWebUICheckpointCatalogue;
     FPictureSlots: TWebUIBodySlots;
     FBodyTimeMs: integer;
     // The dataset id of PathRest's first segment and the rest; false after
@@ -246,20 +265,24 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    procedure HandleFinish(ARequest: TFPHTTPConnectionRequest;
+    procedure HandleAction(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleAddPicture(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    constructor Create(AStore: TWebUIDatasetStore);
+    constructor Create(AStore: TWebUIDatasetStore;
+      ACatalogue: TWebUICheckpointCatalogue = nil);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
     // Default csWebUIUploadBodyTimeMs; the selftest sets less before AddFeature.
     property BodyTimeMs: integer read FBodyTimeMs write FBodyTimeMs;
   end;
 
+function PictureCount(const Dataset: TWebUIDataset): integer;
+// The upper bound the store reserves while writing one PNG.
+function MaxPictureFileBytes(Width, Height: integer): int64;
 // The dataset summary, optionally with its category names and split counts.
 function DatasetJSON(const Dataset: TWebUIDataset;
   WithCategories: boolean): TJSONObject;
@@ -289,7 +312,7 @@ implementation
 uses
   Math, jsonparser, FPImage, neuralchathttp, uwebuidatasetimports,
   neuralimageresize, neuraldecode, uwebuijobs, uwebuisettings,
-  uwebuicheckpoints, uwebuioutputs;
+  uwebuidatasettransform, uwebuioutputs;
 
 const
   csPictureExtension = '.png';
@@ -313,6 +336,29 @@ end;
 procedure Refuse(Status: integer; const Code, Text: string);
 begin
   raise EWebUIDatasetRefused.Create(Status, Code, Text);
+end;
+
+procedure TWebUIDatasetFingerprint.Start();
+begin
+  MD5Init(FContext);
+end;
+
+procedure TWebUIDatasetFingerprint.Add(const FileName, RelativeName: string;
+  Width, Height: integer);
+var
+  FileFacts: string;
+begin
+  FileFacts := RelativeName + #0 + Format('%d,%d,%d,%d',
+    [Width, Height, StoredFileBytes(FileName), FileAge(FileName)]) + #0;
+  MD5Update(FContext, FileFacts[1], Length(FileFacts));
+end;
+
+function TWebUIDatasetFingerprint.Finish(): string;
+var
+  Digest: TMD5Digest;
+begin
+  MD5Final(FContext, Digest);
+  Result := MD5Print(Digest);
 end;
 
 procedure TWebUIDatasetResolution.Add(Width, Height: integer);
@@ -700,11 +746,11 @@ end;
 
 // The most bytes the PNG of Picture can take: raw RGB rows with their filter
 // byte, plus the zlib and chunk overhead of stored (incompressible) blocks.
-function MaxPictureFileBytes(Picture: TNNetVolume): int64;
+function MaxPictureFileBytes(Width, Height: integer): int64;
 var
   RawBytes: int64;
 begin
-  RawBytes := int64(Picture.SizeX * 3 + 1) * Picture.SizeY;
+  RawBytes := int64(Width * 3 + 1) * Height;
   Result := RawBytes + RawBytes div 16000 * 5 + 64 * 1024;
 end;
 
@@ -741,10 +787,11 @@ begin
   Result.LeftOut := Copy(FDatasets[Index].LeftOut);
 end;
 
-function TWebUIDatasetStore.IndexOrRefuse(const Id: string): integer;
+function TWebUIDatasetStore.IndexOrRefuse(const Id: string; Writer: TObject): integer;
 begin
   Result := IndexOf(Id);
-  if Result < 0 then Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
+  if (Result < 0) or (FDatasets[Result].Writer <> Writer) then
+    Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
   FDatasets[Result].LastRequestMs := WebUIUnixMs();
 end;
 
@@ -1036,6 +1083,7 @@ begin
       NowMs := WebUIUnixMs();
       for Index := High(FDatasets) downto 0 do
         if (FDatasets[Index].State = wdsReceiving) and
+          (FDatasets[Index].Writer = nil) and
           (FDatasets[Index].WritingCount = 0) and
           not FDatasets[Index].IsFinishing and
           (FDatasets[Index].ReservationCount = 0) and
@@ -1063,7 +1111,7 @@ end;
 function TWebUIDatasetStore.CreateDataset(const Name: string;
   const CategoryNames: array of string;
   const SourceKind, SourceAddress, SourceDetails: string;
-  External: PWebUIDataset): TWebUIDataset;
+  External: PWebUIDataset; Writer: TObject): TWebUIDataset;
 var
   CategoryPos, OtherPos: integer;
   Trimmed: string;
@@ -1109,9 +1157,10 @@ begin
   Result.SourceAddress := SourceAddress;
   Result.SourceDetails := SourceDetails;
   Result.State := wdsReceiving;
+  Result.Writer := Writer;
   if External <> nil then
   begin
-    if (Length(External^.Categories) <> Length(CategoryNames)) or
+    if (Writer <> nil) or (Length(External^.Categories) <> Length(CategoryNames)) or
       (SourceKind <> csWebUIDatasetSourceServer) then
       Refuse(400, 'dataset_import_invalid', 'Invalid server folder metadata.');
     Result.State := wdsReady;
@@ -1176,17 +1225,17 @@ begin
 end;
 
 function TWebUIDatasetStore.AddPicture(const Id: string; CategoryIndex: integer;
-  Part: TWebUIDatasetPart; Picture: TNNetVolume): integer;
+  Part: TWebUIDatasetPart; Picture: TNNetVolume; Writer: TObject): integer;
 var
   Index, PictureNumber: integer;
   Folder, FileName: string;
   IsWritten: boolean;
   StoredBytes, MaxBytes: int64;
 begin
-  MaxBytes := MaxPictureFileBytes(Picture);
+  MaxBytes := MaxPictureFileBytes(Picture.SizeX, Picture.SizeY);
   FLock.Enter;
   try
-    Index := IndexOrRefuse(Id);
+    Index := IndexOrRefuse(Id, Writer);
     RefuseUnlessReceiving(Index);
     if (CategoryIndex < 0) or (CategoryIndex > High(FDatasets[Index].Categories)) then
       Refuse(400, 'category_unknown', Format('This dataset has no class number' +
@@ -1257,7 +1306,8 @@ begin
 end;
 
 function TWebUIDatasetStore.CheckStoredPictures(const Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList): TWebUIDatasetResolution;
+  Training, HeldOut: TFileNameList;
+  OnPicture: TWebUIDatasetPictureEvent): TWebUIDatasetResolution;
 var
   Part: TWebUIDatasetPart;
   PartDir, CategoryDir, FileName: string;
@@ -1315,6 +1365,7 @@ begin
           begin
             ReadDatasetPictureSize(FileName, Width, Height);
             Result.Add(Width, Height);
+            if Assigned(OnPicture) then OnPicture(FileName, Width, Height);
           end
           else RequireLayout(IsRegularFile(FileName));
           if List <> nil then List.AddInteger(FileName, CategoryPos);
@@ -1328,18 +1379,18 @@ begin
 end;
 
 procedure TWebUIDatasetStore.ScanPictures(var Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList);
+  Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent);
 var
   Current: TWebUIDataset;
   Resolution: TWebUIDatasetResolution;
 begin
   if Dataset.SourceKind = csWebUIDatasetSourceServer then
   begin
-    Current := ListExternalPictures(Dataset, Training, HeldOut);
+    Current := ListExternalPictures(Dataset, Training, HeldOut, OnPicture);
     Resolution := Current.Resolution;
     Dataset.ExternalFingerprint := Current.ExternalFingerprint;
   end
-  else Resolution := CheckStoredPictures(Dataset, Training, HeldOut);
+  else Resolution := CheckStoredPictures(Dataset, Training, HeldOut, OnPicture);
   if Dataset.Resolution.IsKnown() and not CompareMem(@Resolution,
     @Dataset.Resolution, SizeOf(Resolution)) then
     Refuse(409, 'dataset_changed', 'The picture sizes in this dataset changed.' +
@@ -1348,7 +1399,7 @@ begin
 end;
 
 procedure TWebUIDatasetStore.ListPictures(const Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList);
+  Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent);
 var
   Checked: TWebUIDataset;
 begin
@@ -1358,9 +1409,9 @@ begin
     Refuse(409, 'dataset_unavailable', 'The server could not check this dataset.' +
       ' Check that all pictures are readable, then restart the server to scan them again.');
   Checked := Dataset;
-  ScanPictures(Checked, Training, HeldOut);
-  Training.ClassCount := Length(Dataset.Categories);
-  HeldOut.ClassCount := Training.ClassCount;
+  ScanPictures(Checked, Training, HeldOut, OnPicture);
+  if Training <> nil then Training.ClassCount := Length(Dataset.Categories);
+  if HeldOut <> nil then HeldOut.ClassCount := Length(Dataset.Categories);
 end;
 
 procedure TWebUIDatasetStore.SplitPictures(var Dataset: TWebUIDataset;
@@ -1493,7 +1544,8 @@ begin
   CheckStoredPictures(Dataset, nil, nil);
 end;
 
-function TWebUIDatasetStore.Finish(const Id: string; Seed: int64): TWebUIDataset;
+function TWebUIDatasetStore.Finish(const Id: string; Seed: int64;
+  Writer: TObject): TWebUIDataset;
 var
   Index: integer;
   Arranged: TWebUIDataset;
@@ -1501,7 +1553,7 @@ var
 begin
   FLock.Enter;
   try
-    Index := IndexOrRefuse(Id);
+    Index := IndexOrRefuse(Id, Writer);
     if FDatasets[Index].State = wdsBroken then
       Refuse(409, 'dataset_broken', csDatasetBrokenText);
     if (FDatasets[Index].State <> wdsReceiving) or FDatasets[Index].IsFinishing then
@@ -1520,6 +1572,7 @@ begin
   try
     try
       SplitPictures(Arranged, Seed);
+      Arranged.Writer := nil;
       Arranged.State := wdsReady;
       Arranged.SplitSeed := Seed;
       Arranged.FinishedMs := WebUIUnixMs();
@@ -1570,7 +1623,7 @@ begin
   FLock.Enter;
   try
     Index := IndexOf(Id);
-    Result := Index >= 0;
+    Result := (Index >= 0) and (FDatasets[Index].Writer = nil);
     if Result then Dataset := CopyAt(Index);
   finally
     FLock.Leave;
@@ -1596,20 +1649,19 @@ begin
 end;
 
 function TWebUIDatasetStore.Delete(const Id: string;
-  IsOnlyReceiving: boolean): boolean;
+  IsOnlyReceiving: boolean; Writer: TObject): boolean;
 var
   Index: integer;
 begin
   FLock.Enter;
   try
     Index := IndexOf(Id);
-    Result := (Index >= 0) and not (IsOnlyReceiving and
-      (FDatasets[Index].State <> wdsReceiving));
+    Result := (Index >= 0) and (FDatasets[Index].Writer = Writer) and
+      not (IsOnlyReceiving and (FDatasets[Index].State <> wdsReceiving));
     if not Result then exit;
     if FDatasets[Index].ReservationCount > 0 then
-      Refuse(409, 'dataset_in_use', 'A training that is running or waiting' +
-        ' uses this dataset. Stop that training or remove it from the queue,' +
-        ' then delete the dataset.');
+      Refuse(409, 'dataset_in_use', 'A running or queued job uses this' +
+        ' dataset. Wait for the job to finish or cancel it, then delete the dataset.');
     if (FDatasets[Index].WritingCount > 0) or FDatasets[Index].IsFinishing then
       Refuse(409, 'dataset_busy', 'Pictures are being saved into this dataset.' +
         ' Wait a moment, then delete it again.');
@@ -1661,7 +1713,8 @@ begin
   FLock.Enter;
   try
     for Index := High(FDatasets) downto 0 do
-      Result.Add(DatasetJSON(FDatasets[Index], false));
+      if FDatasets[Index].Writer = nil then
+        Result.Add(DatasetJSON(FDatasets[Index], false));
   finally
     FLock.Leave;
   end;
@@ -1679,10 +1732,12 @@ end;
 
 { TWebUIDatasetsFeature }
 
-constructor TWebUIDatasetsFeature.Create(AStore: TWebUIDatasetStore);
+constructor TWebUIDatasetsFeature.Create(AStore: TWebUIDatasetStore;
+  ACatalogue: TWebUICheckpointCatalogue);
 begin
   inherited Create;
   FStore := AStore;
+  FCatalogue := ACatalogue;
   FPictureSlots := TWebUIBodySlots.Create(1);
   FBodyTimeMs := csWebUIUploadBodyTimeMs;
 end;
@@ -1698,7 +1753,7 @@ begin
   Handler.AddRoute('GET', csWebUIDatasetsPath, @HandleList);
   Handler.AddRoute('POST', csWebUIDatasetsPath, @HandleCreate);
   Handler.AddRoute('GET', csWebUIDatasetsPath + '/', @HandleGet);
-  Handler.AddRoute('POST', csWebUIDatasetsPath + '/', @HandleFinish);
+  Handler.AddRoute('POST', csWebUIDatasetsPath + '/', @HandleAction);
   Handler.AddRoute('DELETE', csWebUIDatasetsPath + '/', @HandleDelete);
   Handler.AddRoute('POST', csWebUIDatasetPicturesPath, @HandleAddPicture,
     UploadBodyRule(wukImage, FPictureSlots, FBodyTimeMs));
@@ -1826,7 +1881,8 @@ procedure SendNoSuchDatasetAddress(ARequest: TFPHTTPConnectionRequest;
 begin
   SendError(AResponse, 404, 'No such address: ' + ARequest.Method + ' ' +
     RequestPath(ARequest) + '. The dataset routes are ' + csWebUIDatasetsPath +
-    '/<id> and ' + csWebUIDatasetsPath + '/<id>/finish.');
+    '/<id>, ' + csWebUIDatasetsPath + '/<id>/finish and ' + csWebUIDatasetsPath +
+    '/<id>/transform.');
 end;
 
 procedure TWebUIDatasetsFeature.HandleGet(ARequest: TFPHTTPConnectionRequest;
@@ -1847,7 +1903,7 @@ begin
   else SendJSONWithTime(AResponse, 200, 'dataset', DatasetJSON(Dataset, true));
 end;
 
-procedure TWebUIDatasetsFeature.HandleFinish(ARequest: TFPHTTPConnectionRequest;
+procedure TWebUIDatasetsFeature.HandleAction(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
   Id, Rest, FieldName: string;
@@ -1857,6 +1913,11 @@ var
   Seed: int64;
 begin
   if not SplitDatasetPath(ARequest, AResponse, PathRest, Id, Rest) then exit;
+  if Rest = 'transform' then
+  begin
+    HandleDatasetTransform(Handler, FStore, FCatalogue, Id, ARequest, AResponse);
+    exit;
+  end;
   if Rest <> 'finish' then
   begin
     if Rest = '' then SendMethodNotAllowed(ARequest, AResponse, 'GET, DELETE')

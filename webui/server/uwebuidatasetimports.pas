@@ -58,7 +58,8 @@ type
 // Server folders must be absolute, with no linked components.
 function ServerImportFolder(const Path: string): string;
 function ListExternalPictures(const Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList): TWebUIDataset;
+  Training, HeldOut: TFileNameList;
+  OnPicture: TWebUIDatasetPictureEvent = nil): TWebUIDataset;
 function DatasetImportsRoot(const DataDir: string): string;
 // Writes a record and publishes Stage under the record id. Caller owns RecordData.
 procedure PublishDatasetImport(const Root, Stage: string; RecordData: TJSONObject);
@@ -67,7 +68,7 @@ function NewDatasetImport(const Name, Kind, Source: string): TJSONObject;
 implementation
 
 uses
-  Types, StrUtils, md5, neuralchathttp, uwebuioutputs, neuralhfhub, neuralpretrained,
+  Types, StrUtils, neuralchathttp, uwebuioutputs, neuralhfhub, neuralpretrained,
   uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
 
 const
@@ -172,16 +173,15 @@ end;
 
 // Build the same split at registration and training without moving pictures.
 function ExternalImageDataset(const Path: string; Seed: int64;
-  Training, HeldOut: TFileNameList): TWebUIDataset;
+  Training, HeldOut: TFileNameList;
+  OnPicture: TWebUIDatasetPictureEvent = nil): TWebUIDataset;
 var
   Files, Categories: TStringList;
   Category, Relative: string;
   FilePos, CategoryPos, PicturePos, HeldCount, StartPos: integer;
   Order: TIntegerDynArray;
   Width, Height: integer;
-  FileFacts: string;
-  Fingerprint: TMD5Context;
-  Digest: TMD5Digest;
+  Fingerprint: TWebUIDatasetFingerprint;
 begin
   Result := Default(TWebUIDataset);
   Result.SplitSeed := Seed;
@@ -190,15 +190,14 @@ begin
   try
     Categories.CaseSensitive := true;
     Categories.Sorted := true;
-    MD5Init(Fingerprint);
+    Fingerprint.Start();
     for FilePos := 0 to Files.Count - 1 do
     begin
       Relative := Copy(Files[FilePos], Length(Path) + 2, MaxInt);
       ReadDatasetPictureSize(Files[FilePos], Width, Height);
       Result.Resolution.Add(Width, Height);
-      FileFacts := Relative + #0 + Format('%d,%d,%d,%d',
-        [Width, Height, StoredFileBytes(Files[FilePos]), FileAge(Files[FilePos])]) + #0;
-      MD5Update(Fingerprint, FileFacts[1], Length(FileFacts));
+      if Assigned(OnPicture) then OnPicture(Files[FilePos], Width, Height);
+      Fingerprint.Add(Files[FilePos], Relative, Width, Height);
       Category := Copy(Relative, 1, Pos(PathDelim, Relative) - 1);
       if Categories.IndexOf(Category) < 0 then
       begin
@@ -206,8 +205,7 @@ begin
         Categories.Add(Category);
       end;
     end;
-    MD5Final(Fingerprint, Digest);
-    Result.ExternalFingerprint := MD5Print(Digest);
+    Result.ExternalFingerprint := Fingerprint.Finish();
     SetLength(Result.Categories, Categories.Count);
     FilePos := 0;
     while FilePos < Files.Count do
@@ -237,14 +235,16 @@ begin
 end;
 
 function ListExternalPictures(const Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList): TWebUIDataset;
+  Training, HeldOut: TFileNameList;
+  OnPicture: TWebUIDatasetPictureEvent): TWebUIDataset;
 var
   CategoryPos: integer;
   Part: TWebUIDatasetPart;
 const
   csChanged = 'The server folder changed. Add the dataset again before using it.';
 begin
-  Result := ExternalImageDataset(Dataset.SourceAddress, Dataset.SplitSeed, Training, HeldOut);
+  Result := ExternalImageDataset(Dataset.SourceAddress, Dataset.SplitSeed,
+    Training, HeldOut, OnPicture);
   Require((Length(Result.Categories) = Length(Dataset.Categories)) and
     (Result.StoredBytes = Dataset.StoredBytes) and
     ((Dataset.ExternalFingerprint = '') or
