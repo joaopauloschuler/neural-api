@@ -53,14 +53,20 @@ const
   // The most notes one reply may answer (the web UI's note limit, csSynthStudioMaxNotes).
   csSynthAgentMaxNoteIds = 1000;
   // agent.py INSTRUCTION and REPLY_FORMAT for JSON scores and this repository's programs.
-  csSynthAgentInstruction = 'A person is shaping a piece of music written as a Synth score file (JSON). ' +
-    'They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, ' +
-    'change the score to address it: one focused change per note when you can, in the section and bar the ' +
-    'note names. Keep everything else as it is. Write one line per note explaining what you changed and why ' +
-    '(or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece ' +
+  csSynthAgentContext = 'A person is shaping a piece of music written as a Synth score file (JSON). ';
+  csSynthAgentScoreInstructions = 'Return the FULL score, not a diff. The check report says how the piece ' +
     'sits under narration: do not make it worse. The instruments and effects are listed by `Synth ' +
     'instruments` and `Synth effects` (examples/Synth/README.md; the score format: ' +
     'examples/Synth/SCORE-FORMAT.md).';
+  csSynthAgentInstruction = csSynthAgentContext +
+    'They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, ' +
+    'change the score to address it: one focused change per note when you can, in the section and bar the ' +
+    'note names. Keep everything else as it is. Write one line per note explaining what you changed and why ' +
+    '(or why you changed nothing). ' + csSynthAgentScoreInstructions;
+  csSynthAgentChangeInstruction = csSynthAgentContext +
+    'Give the requested change priority. Also address any open notes at the bars and beats they name ' +
+    'where this fits the request. Explain each note in one line. Keep everything else as it is. ' +
+    csSynthAgentScoreInstructions;
   csSynthAgentReplyFormat = 'Reply with: a first line `summary: <a few words naming the change>`; the full ' +
     'score in one ```json code block (or, instead, a list of edit operations in that block, as `Synth edit ' +
     '--ops` takes them: [{"op": "set", "path": "tempo", "value": 100}]); then one line per note, `n1: what ' +
@@ -119,7 +125,8 @@ function SynthAgentNoteJSON(Note: TJSONObject): TJSONObject;
 { agent.handoff: the request of version Base with its open notes (ShownNotes: every note with
   "at"), its kept check (CheckDoc, nil: none) and Diff (owned; nil for the first version). }
 function SynthAgentHandoffJSON(const RequestId, Created, SessionId, Title: string; Base: integer;
-  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject): TJSONObject;
+  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject;
+  const Change: string = ''): TJSONObject;
 // agent.prompt_text: the hand-off as one text to paste into any chat assistant.
 function SynthAgentPromptText(Request: TJSONObject): string;
 // An inbox file's name (agent.py INBOX_NAME): yyyymmdd-hhnnss-xxxxxx.json.
@@ -967,21 +974,33 @@ begin
 end;
 
 function SynthAgentHandoffJSON(const RequestId, Created, SessionId, Title: string; Base: integer;
-  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject): TJSONObject;
+  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject;
+  const Change: string): TJSONObject;
 var
   Notes: TJSONArray;
   NotePos: integer;
+  RequestedChange: string;
 begin
   Notes := TJSONArray.Create;
   for NotePos := 0 to ShownNotes.Count - 1 do
     if (ShownNotes[NotePos] is TJSONObject) and (ShownNotes.Objects[NotePos].Get('status', '') = 'open') and
       (ShownNotes.Objects[NotePos].Find('at') is TJSONObject) then
       Notes.Add(SynthAgentNoteJSON(ShownNotes.Objects[NotePos]));
-  Result := TJSONObject.Create(['format', csSynthAgentFormat, 'id', RequestId, 'created', Created,
-    'session', SessionId, 'title', Title, 'base', Base, 'score', ScoreText, 'notes', Notes,
-    'check', SynthAgentCheckSummaryJSON(CheckDoc)]);
+  Result := TJSONObject.Create(['format', csSynthAgentFormat, 'session', SessionId, 'title', Title,
+    'base', Base, 'score', ScoreText, 'notes', Notes, 'check', SynthAgentCheckSummaryJSON(CheckDoc)]);
+  if RequestId <> '' then
+  begin
+    Result.Add('id', RequestId);
+    Result.Add('created', Created);
+  end;
   if Diff <> nil then Result.Add('diff', Diff) else Result.Add('diff', TJSONNull.Create);
-  Result.Add('instruction', csSynthAgentInstruction);
+  RequestedChange := SynthStrip(Change);
+  if RequestedChange = '' then Result.Add('instruction', csSynthAgentInstruction)
+  else
+  begin
+    Result.Add('change', RequestedChange);
+    Result.Add('instruction', csSynthAgentChangeInstruction);
+  end;
   Result.Add('reply_format', csSynthAgentReplyFormat);
 end;
 
@@ -998,7 +1017,7 @@ var
   Notes: TJSONArray;
   Note, Check, Diff: TJSONObject;
   NotePos: integer;
-  Title, Moved: string;
+  Title, Moved, Change: string;
 
   procedure Add(const Items: array of string);
   var
@@ -1012,9 +1031,12 @@ begin
   Title := '';
   if Request.Find('title') is TJSONString then Title := Request.Get('title', '');
   if Title = '' then Title := 'a piece';
-  Add([Format('# Music to change: %s (version v%d)', [Title, Request.Get('base', 0)]), '',
-    Request.Get('instruction', ''), '', Request.Get('reply_format', ''), '', '## Notes']);
+  Add([Format('# Music to change: %s (version v%d)', [Title, Request.Get('base', 0)]), '']);
+  Change := SynthStrip(Request.Get('change', ''));
+  if Change <> '' then Add(['## Requested change', '', Change, '']);
+  Add([Request.Get('instruction', ''), '', Request.Get('reply_format', '')]);
   Notes := Request.Arrays['notes'];
+  if (Notes.Count > 0) or (Change = '') then Add(['', '## Notes']);
   if Notes.Count > 0 then
     for NotePos := 0 to Notes.Count - 1 do
     begin
@@ -1025,7 +1047,7 @@ begin
         Note.Get('beat', 0), Note.Get('section', ''), SynthFixedText(Note.Elements['seconds'].AsFloat, 1), Moved,
         Note.Get('text', '')])]);
     end
-  else Add(['(no open notes: improve what the check report asks for, one thing)']);
+  else if Change = '' then Add(['(no open notes: improve what the check report asks for, one thing)']);
   Add(['', '## The score', '', '```json', WithoutEndNewLines(Request.Get('score', '')), '```', '']);
   Add(['## The check report (Synth check: how it sits under narration)']);
   Check := nil;

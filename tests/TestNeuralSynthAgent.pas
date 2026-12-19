@@ -28,6 +28,7 @@ type
     procedure TestHeadlines;
     // prompt_text of three hand-offs.
     procedure TestPrompts;
+    procedure TestRequestedChange;
     // Untrusted replies: 1001 note lines refused, a 1 MiB run of backticks read at once,
     // and no diff of two large texts.
     procedure TestBounds;
@@ -215,6 +216,44 @@ begin
   finally
     Fixture.Free;
   end;
+end;
+
+procedure TTestNeuralSynthAgent.TestRequestedChange;
+const
+  csChange = 'Soften the kick.'#10'Keep the tempo.';
+  csFallback = '(no open notes: improve what the check report asks for, one thing)';
+var
+  Prompt, Original: string;
+
+  function PromptFor(const Change, ExpectedChange: string): string;
+  var
+    Notes: TJSONArray;
+    Request: TJSONObject;
+  begin
+    Notes := TJSONArray.Create;
+    try
+      Request := SynthAgentHandoffJSON('', '', 'session', 'song', 1, '{"tempo":120}', Notes, nil, nil, Change);
+    finally
+      Notes.Free;
+    end;
+    try
+      if ExpectedChange = '' then AssertTrue('omit blank change', Request.Find('change') = nil)
+      else AssertEquals('keep line break', ExpectedChange, Request.Get('change', ''));
+      Result := SynthAgentPromptText(Request);
+    finally
+      Request.Free;
+    end;
+  end;
+
+begin
+  Original := PromptFor('', '');
+  AssertTrue('legacy fallback', Pos(csFallback, Original) > 0);
+  AssertEquals('legacy prompt', Original, PromptFor(#9#$E3#$80#$80#10, ''));
+  Prompt := PromptFor('  ' + csChange + #10, csChange);
+  AssertTrue('change comes first', (Pos(csChange, Prompt) > 0) and
+    (Pos(csChange, Prompt) < Pos(csSynthAgentReplyFormat, Prompt)));
+  AssertFalse('no conflicting instruction', Pos(csFallback, Prompt) > 0);
+  AssertTrue('score', Pos('{"tempo":120}', Prompt) > 0);
 end;
 
 procedure TTestNeuralSynthAgent.TestBounds;

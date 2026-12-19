@@ -6471,6 +6471,63 @@ function RunWebUISelfTest(): integer;
         IntToStr(Tempo), [])) + '}');
     end;
 
+    procedure PromptPreviewChecks;
+    const
+      csChange: string = 'Soften the kick '#$F0#$9F#$8E#$B5;
+    var
+      State: TJSONObject;
+      ProjectId, Folder, Request, Before, Preview, PromptKey, RenderKey, SavedId, SaveBody: string;
+      Revision: integer;
+    begin
+      State := Post('load', '{"text":' + Quoted(csStudioScore) + '}');
+      ProjectId := SessionOf(State).Get('id', '');
+      Folder := SessionsDir + '/' + ProjectId + '/';
+      Request := '{"session":' + Quoted(ProjectId);
+      Post('notes', Request + ',"seconds":0.5,"text":"too fast"}');
+      State := Post('edit', Request + ',"ops":[{"op":"set","path":"tempo","value":112}]}');
+      Revision := State.Get('revision', 0);
+      RenderKey := State.Objects['score'].Get('render_key', '');
+      Before := FileBytes(Folder + 'session.json');
+      Check((Server.Refusal(csStudio + 'ask', Request + ',"dry_run":"true"}') = '400 dry_run_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"change":null}') = '400 change_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"change":' + Quoted(StringOfChar('a',
+          csSynthStudioChangeMaxChars + 1)) + '}') = '400 change_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"prompt_key":false}') = '400 prompt_key_invalid'),
+        'studio: ask checks the preview flag, change text, length and prompt key before saving');
+      Request := Request + ',"change":' + Quoted(csChange);
+      State := Post('ask', Request + ',"dry_run":true}');
+      Preview := State.Get('prompt', '');
+      PromptKey := State.Get('prompt_key', '');
+      Check((PromptKey <> '') and (State.Get('revision', 0) = Revision) and
+        (State.Objects['request'].Find('id') = nil) and (State.Find('file') = nil) and
+        (Pos(csChange, Preview) > 0) and (Pos('too fast', Preview) > Pos(csChange, Preview)) and
+        (Pos('What changed from v1 to v2', Preview) > 0),
+        'studio: preview includes the change, open note and diff without allocating a request');
+      SaveBody := Request + ',"revision":' + IntToStr(Revision) + ',"prompt_key":' + Quoted(PromptKey) + '}';
+      ForceDirectories(Folder + 'checks');
+      SaveTextFile(Folder + 'checks/' + RenderKey + '.json', '{"format":1,"text":"new report"}');
+      Check((Server.Refusal(csStudio + 'ask', SaveBody) = '409 prompt_changed') and
+        (FileBytes(Folder + 'session.json') = Before) and not FileExists(Folder + 'versions/v0002.json') and
+        not FileExists(Folder + 'request.json'),
+        'studio: a new check invalidates the prompt before ask writes any file or promotes the draft');
+      State := Post('ask', Request + ',"dry_run":true}');
+      Preview := State.Get('prompt', '');
+      PromptKey := State.Get('prompt_key', '');
+      SaveBody := Request + ',"prompt_key":' + Quoted(PromptKey) + '}';
+      State := Post('ask', SaveBody);
+      SavedId := State.Objects['request'].Get('id', '');
+      Revision := State.Get('revision', 0);
+      Before := FileBytes(Folder + 'request.json');
+      Post('ask', '{"session":' + Quoted(ProjectId) + ',"change":"another idea","dry_run":true}');
+      State := Get('ask?session=' + ProjectId);
+      Check((Pos('new report', Preview) > 0) and (State.Get('prompt', '') = Preview) and
+        (State.Get('prompt_key', '') = PromptKey) and (State.Objects['request'].Get('change', '') = csChange) and
+        (FileBytes(Folder + 'request.json') = Before), 'studio: another preview preserves the saved prompt');
+      State := Post('ask', SaveBody);
+      Check((SavedId <> '') and (State.Objects['request'].Get('id', '') = SavedId) and
+        (State.Get('revision', 0) = Revision), 'studio: the same prompt key reuses the saved request');
+    end;
+
     procedure LibraryChecks;
     var
       State: TJSONObject;
@@ -7841,6 +7898,7 @@ function RunWebUISelfTest(): integer;
         (Pos('notes.json', Reply.Get('notes_problem', '')) > 0) and
         (ErrorCodes = '500 notes_unreadable'), 'studio: a broken notes.json leaves the session' +
         ' open with no notes and "notes_problem"; adding a note is 500 notes_unreadable: ' + ErrorCodes);
+      PromptPreviewChecks;
       // Task S16: Ask an agent without a provider: the hand-off, a pasted reply as a proposal,
       // keep, discard, refusals, and the proposals Synth propose leaves in the inbox.
       Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');

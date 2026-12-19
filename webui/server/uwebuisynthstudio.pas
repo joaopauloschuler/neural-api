@@ -83,6 +83,7 @@ const
   csSynthStudioNotesFormat = 1;
   // The longest listening note in characters (notes.py MAX_NOTE_CHARS).
   csSynthStudioNoteMaxChars = 500;
+  csSynthStudioChangeMaxChars = 4000;
   // The most notes a session holds at once (this port's; every state answer carries them all).
   csSynthStudioMaxNotes = 1000;
   // The highest note number: ids are n1 ... n99999 (notes.py NOTE_ID).
@@ -177,6 +178,9 @@ type
     function ReadProposals(const Id: string): TJSONObject;
     // request.json of session Id (the last hand-off), nil when there is none or it does not read.
     function ReadRequest(const Id: string): TJSONObject;
+    // The kept check of render Key in session SessionId when it is whole and current, else nil.
+    function KeptCheck(const SessionId, Key: string): TJSONObject;
+    function HandoffResult(var Request: TJSONObject; const Prompt, PromptKey: string): TJSONObject;
     // Version becomes the current one (session.set_current; not saved).
     procedure MakeCurrent(Data: TJSONObject; Version: integer);
     { agent.make_proposal: the score Block stands for, as a version of Base that is not current
@@ -227,9 +231,8 @@ type
     // app.update_note: the note's words and / or status ("open", "resolved"), or the note deleted; the state.
     function UpdateNote(const Id, NoteId: string; HasText: boolean; const Text: string;
       HasStatus: boolean; const Status: string; IsDelete: boolean): TJSONObject;
-    // app.ask: the hand-off of Version (0: current) with CheckDoc (its kept check, nil: none) as
-    // request.json; {request (without score), prompt, file, folder, revision}.
-    function Ask(RequestObject: TJSONObject; Version: integer; CheckDoc: TJSONObject): TJSONObject;
+    // Preview a prompt or save its hand-off in request.json. A prompt_key must match before saving.
+    function Ask(RequestObject: TJSONObject): TJSONObject;
     // app.last_handoff: the session's last hand-off as Ask gave it, or JSON null.
     function LastHandoff(const Id: string): TJSONData;
     // app.paste_reply: an assistant's Reply as a proposal for the last hand-off; the state and "proposal".
@@ -426,14 +429,10 @@ type
       const Source, Extension: string);
     // Newest request wins: the session's queued check of another render key is dropped. Caller holds FRenderLock.
     procedure DropOlderCheck(const SessionId, Key: string);
-    // The kept check of render Key in session SessionId when it is whole and current, else nil.
-    function KeptCheck(const SessionId, Key: string): TJSONObject;
     // POST check: the kept check of a version, or the task making it (app.check).
     function Check(RequestObject: TJSONObject): TJSONObject;
     // POST check/apply: one advice of a kept check as the next version (app.apply_check).
     function ApplyCheck(RequestObject: TJSONObject): TJSONObject;
-    // POST ask: the hand-off of a version with its kept check (app.ask).
-    function AskAgent(RequestObject: TJSONObject): TJSONObject;
     // GET spectrogram: the kept check's spectrogram as levels 0-255.
     function SpectrogramJSON(const SessionId, Key: string): TJSONObject;
     // POST export: a version as its score file or its audio in the session's exports (app.export).
@@ -668,6 +667,11 @@ begin
   Result := Problems = nil;
 end;
 
+function StudioFingerprint(const Text: string): string;
+begin
+  Result := Copy(LowerCase(SHA1Print(SHA1String(Text))), 1, 20);
+end;
+
 // The key of a score's canonical JSON text (the renderer's version, build and options added).
 function RenderKeyOf(const Canonical: string): string;
 var
@@ -676,7 +680,7 @@ begin
   Keyed := '{"score": ' + Canonical + ', "renderer": ' +
     IntToStr(csSynthStudioRenderVersion) + ', "build": "' +
     StringToJSONString(SynthStudioBuildStamp) + '", "options": {"check": true}}';
-  Result := Copy(LowerCase(SHA1Print(SHA1String(Keyed))), 1, 20);
+  Result := StudioFingerprint(Keyed);
 end;
 
 function SynthStudioRenderKey(const ScoreText: string): string;
@@ -756,14 +760,23 @@ begin
   Result := Trunc(Number);
 end;
 
-// The text field Name of RequestObject; IsGiven false when absent or null.
+function DryRunOf(Node: TJSONData): boolean;
+begin
+  if (Node <> nil) and (Node.JSONType <> jtBoolean) then
+    raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true or false, not %s.',
+      [WebUIJSONTypeWords(Node)]));
+  Result := (Node <> nil) and Node.AsBoolean;
+end;
+
+// The text field Name of RequestObject. By default null counts as absent.
 function TextOf(RequestObject: TJSONObject; const Name: string;
-  out IsGiven: boolean): string;
+  out IsGiven: boolean; AllowNull: boolean = true): string;
 var
   Node: TJSONData;
 begin
   Result := '';
-  Node := FindRequestValue(RequestObject, Name);
+  if AllowNull then Node := FindRequestValue(RequestObject, Name)
+  else Node := RequestObject.Find(Name);
   IsGiven := Node <> nil;
   if not IsGiven then exit;
   if Node.JSONType <> jtString then
@@ -2334,16 +2347,89 @@ begin
   end;
 end;
 
-function TWebUISynthSessionStore.Ask(RequestObject: TJSONObject; Version: integer; CheckDoc: TJSONObject): TJSONObject;
+function TWebUISynthSessionStore.HandoffResult(var Request: TJSONObject; const Prompt, PromptKey: string): TJSONObject;
 var
-  Data, Facts, Request, Entry, Diff: TJSONObject;
-  Number, Parent: integer;
-  Id, Text, ParentText, VersionLabel, Title, RequestId: string;
-  Shown: TJSONArray;
+  Folder: string;
 begin
+  Result := TJSONObject.Create(['prompt', Prompt, 'prompt_key', PromptKey]);
+  if Request.Find('id') = nil then Result.Add('dry_run', true)
+  else
+  begin
+    Folder := SessionDir(Request.Get('session', ''));
+    Result.Add('file', Folder + csRequestFile);
+    Result.Add('folder', ExcludeTrailingPathDelimiter(Folder));
+  end;
+  Request.Delete('score');
+  Result.Add('request', Request);
+  Request := nil;
+end;
+
+function TWebUISynthSessionStore.Ask(RequestObject: TJSONObject): TJSONObject;
+var
+  Data, Facts, Request, Entry, Diff, CheckDoc: TJSONObject;
+  Version, Number, Parent: integer;
+  Revision: int64;
+  Id, Text, ParentText, VersionLabel, Title, RenderKey, Change, ExpectedKey, Prompt, PromptKey: string;
+  DryRun, HasChange, HasPromptKey: boolean;
+  Shown: TJSONArray;
+
+  function ReuseHandoff: boolean;
+  var
+    Saved: TJSONObject;
+    RequestId, Created: string;
+  begin
+    Saved := ReadRequest(Id);
+    if Saved = nil then Exit(false);
+    try
+      RequestId := Saved.Get('id', '');
+      Created := Saved.Get('created', '');
+      Saved.Delete('id');
+      Saved.Delete('created');
+      // The JSON reader and Synth format fractional note times differently.
+      Result := (RequestId <> '') and (Created <> '') and
+        (SynthCompactJSONText(Saved) = SynthCompactJSONText(Request));
+      if not Result then exit;
+      Request.Add('id', RequestId);
+      Request.Add('created', Created);
+    finally
+      Saved.Free;
+    end;
+  end;
+
+  procedure SaveHandoff;
+  var
+    RequestId: string;
+  begin
+    // Review and the CLI can share a hand-off. Legacy callers always ask for a new one.
+    if HasPromptKey and ReuseHandoff then exit;
+    // The compute lane owns RandSeed. Use the time and a counter for this public id.
+    Inc(FIdCount);
+    RequestId := 'r' + FormatDateTime('yyyymmddhhnnss', Now) + '-' + LowerCase(IntToHex((QWord(
+      GetTickCount64 and $FFFF) + QWord(FIdCount and $FFFF) * 40503) and $FFFF, 4));
+    Request.Add('id', RequestId);
+    Request.Add('created', NowText());
+    if Parent <> 0 then KeepVersion(Data, Parent, true);
+    KeepVersion(Data, Number, true);
+    SaveDocFile(SessionDir(Id) + csRequestFile, Request, 'request_not_saved');
+    SaveSession(Data);
+  end;
+
+begin
+  DryRun := DryRunOf(RequestObject.Find('dry_run'));
+  Change := TextOf(RequestObject, 'change', HasChange, false);
+  if HasChange then
+  begin
+    Change := SynthStrip(NormalText(Change));
+    if CharCount(Change) > csSynthStudioChangeMaxChars then
+      raise Refused(400, 'change_invalid', Format('Describe the change in at most %d characters.',
+        [csSynthStudioChangeMaxChars]));
+  end;
+  ExpectedKey := TextOf(RequestObject, 'prompt_key', HasPromptKey, false);
+  Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
   Shown := nil;
   Request := nil;
   Diff := nil;
+  CheckDoc := nil;
   try
     // The texts and notes under the lock; the diff (slow on large scores) after it, on copies.
     FLock.Enter;
@@ -2351,6 +2437,7 @@ begin
       Data := ReadProject(RequestObject);
       try
         Id := Data.Get('id', '');
+        Revision := Data.Get('revision', int64(0));
         Number := ChosenVersion(Data, Version);
         Text := VersionText(Data, Number);
         Title := Data.Get('title', '');
@@ -2358,6 +2445,7 @@ begin
         try
           if not (Facts.Find('outline') is TJSONObject) then
             raise Refused(400, 'score_problems', Format('Version %d has problems; fix them first.', [Number]));
+          RenderKey := Facts.Get('render_key', '');
           Shown := ShownNotes(Id, Facts.Objects['outline']);
         finally
           Facts.Free;
@@ -2378,21 +2466,19 @@ begin
     try
       Data := ReadProject(RequestObject);
       try
-        // Not random (the compute lane owns RandSeed): the time and a counter; the id is no secret.
-        Inc(FIdCount);
-        RequestId := 'r' + FormatDateTime('yyyymmddhhnnss', Now) + '-' + LowerCase(IntToHex((QWord(
-          GetTickCount64 and $FFFF) + QWord(FIdCount and $FFFF) * 40503) and $FFFF, 4));
-        Request := SynthAgentHandoffJSON(RequestId, NowText(), Id, Title, Number, Text, Shown, CheckDoc, Diff);
+        if (DryRun or HasPromptKey) and (Data.Get('revision', int64(0)) <> Revision) then
+          raise Refused(409, 'project_changed', 'The project changed. Review the updated prompt.');
+        // A check can finish without advancing the project revision.
+        CheckDoc := KeptCheck(Id, RenderKey);
+        Request := SynthAgentHandoffJSON('', '', Id, Title, Number, Text, Shown, CheckDoc, Diff, Change);
         Diff := nil;
-        if Parent <> 0 then KeepVersion(Data, Parent, true);
-        KeepVersion(Data, Number, true);
-        SaveDocFile(SessionDir(Id) + csRequestFile, Request, 'request_not_saved');
-        SaveSession(Data);
-        Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request), 'revision', Data.Get('revision', int64(0)),
-          'file', SessionDir(Id) + csRequestFile, 'folder', ExcludeTrailingPathDelimiter(SessionDir(Id))]);
-        Request.Delete('score');
-        Result.Add('request', Request);
-        Request := nil;
+        Prompt := SynthAgentPromptText(Request);
+        PromptKey := StudioFingerprint(Prompt);
+        if HasPromptKey and (ExpectedKey <> PromptKey) then
+          raise Refused(409, 'prompt_changed', 'The prompt changed. Review the updated prompt before continuing.');
+        if not DryRun then SaveHandoff;
+        Result := HandoffResult(Request, Prompt, PromptKey);
+        Result.Add('revision', TJSONInt64Number.Create(Data.Get('revision', int64(0))));
       finally
         Data.Free;
       end;
@@ -2400,6 +2486,7 @@ begin
       FLock.Leave;
     end;
   finally
+    CheckDoc.Free;
     Diff.Free;
     Request.Free;
     Shown.Free;
@@ -2409,6 +2496,7 @@ end;
 function TWebUISynthSessionStore.LastHandoff(const Id: string): TJSONData;
 var
   Data, Request: TJSONObject;
+  Prompt: string;
 begin
   FLock.Enter;
   try
@@ -2417,11 +2505,8 @@ begin
     Request := ReadRequest(Id);
     if Request = nil then Exit(TJSONNull.Create());
     try
-      Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request),
-        'file', SessionDir(Id) + csRequestFile, 'folder', ExcludeTrailingPathDelimiter(SessionDir(Id))]);
-      Request.Delete('score');
-      TJSONObject(Result).Add('request', Request);
-      Request := nil;
+      Prompt := SynthAgentPromptText(Request);
+      Result := HandoffResult(Request, Prompt, StudioFingerprint(Prompt));
     finally
       Request.Free;
     end;
@@ -4003,21 +4088,21 @@ begin
     Older.SetResultValue('superseded', TJSONBoolean.Create(false));
 end;
 
-function TWebUISynthStudioFeature.KeptCheck(const SessionId, Key: string): TJSONObject;
+function TWebUISynthSessionStore.KeptCheck(const SessionId, Key: string): TJSONObject;
 var
   Data: TJSONData;
 begin
   Result := nil;
-  if not FileExists(FSessions.CheckFileName(SessionId, Key, 'json')) then exit;
+  if not FileExists(CheckFileName(SessionId, Key, 'json')) then exit;
   try
-    Data := ReadJSONFile(FSessions.CheckFileName(SessionId, Key, 'json'));
+    Data := ReadJSONFile(CheckFileName(SessionId, Key, 'json'));
   except
     exit;
   end;
   // checks.kept_check: of this format, with its spectrogram file when it has one.
   if not (Data is TJSONObject) or (TJSONObject(Data).Get('format', 0) <>
     csSynthStudioCheckFormat) or ((TJSONObject(Data).Find('spectrogram') is TJSONObject)
-    and not FileExists(FSessions.CheckFileName(SessionId, Key, 'spectrogram'))) then
+    and not FileExists(CheckFileName(SessionId, Key, 'spectrogram'))) then
   begin
     Data.Free;
     exit;
@@ -4043,7 +4128,7 @@ begin
   FRenderLock.Enter;
   try
     FSessions.CheckActive(SessionId);
-    Result := KeptCheck(SessionId, Key);
+    Result := FSessions.KeptCheck(SessionId, Key);
     if Result <> nil then
     begin
       Result.Add('status', 'done');
@@ -4086,7 +4171,7 @@ begin
       ' version %d''s; check it again.', [Number]));
   FRenderLock.Enter;
   try
-    Doc := KeptCheck(SessionId, Key);
+    Doc := FSessions.KeptCheck(SessionId, Key);
   finally
     FRenderLock.Leave;
   end;
@@ -4123,28 +4208,6 @@ begin
   end;
 end;
 
-function TWebUISynthStudioFeature.AskAgent(RequestObject: TJSONObject): TJSONObject;
-var
-  SessionId, Text: string;
-  Number: integer;
-  Doc: TJSONObject;
-begin
-  SessionId := RequiredTextOf(RequestObject, 'session');
-  Text := FSessions.RenderSource(SessionId, WholeNumberOf(FindRequestValue(RequestObject, 'version'),
-    'version', 0), Number);
-  FRenderLock.Enter;
-  try
-    Doc := KeptCheck(SessionId, SynthStudioRenderKey(Text));
-  finally
-    FRenderLock.Leave;
-  end;
-  try
-    Result := FSessions.Ask(RequestObject, Number, Doc);
-  finally
-    Doc.Free;
-  end;
-end;
-
 function TWebUISynthStudioFeature.SpectrogramJSON(const SessionId, Key: string): TJSONObject;
 var
   Doc, Spectrogram: TJSONObject;
@@ -4157,7 +4220,7 @@ begin
   begin
     FRenderLock.Enter;
     try
-      Doc := KeptCheck(SessionId, Key);
+      Doc := FSessions.KeptCheck(SessionId, Key);
     finally
       FRenderLock.Leave;
     end;
@@ -5290,14 +5353,9 @@ end;
 
 procedure CleanupOptions(RequestObject: TJSONObject; out IsDryRun: boolean; out Plan: string);
 var
-  Node: TJSONData;
   HasPlan: boolean;
 begin
-  Node := FindRequestValue(RequestObject, 'dry_run');
-  if (Node <> nil) and (Node.JSONType <> jtBoolean) then
-    raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true or false, not %s.',
-      [WebUIJSONTypeWords(Node)]));
-  IsDryRun := (Node <> nil) and Node.AsBoolean;
+  IsDryRun := DryRunOf(FindRequestValue(RequestObject, 'dry_run'));
   Plan := TextOf(RequestObject, 'plan', HasPlan);
   if not IsDryRun and not HasPlan then
     raise Refused(400, 'plan_missing', 'Ask for the list first ("dry_run": true), then send its "plan"' +
@@ -6986,7 +7044,7 @@ begin
       Inc(Run.Step);
       continue;
     end;
-    Doc := KeptCheck(Run.SessionId, Key);
+    Doc := FSessions.KeptCheck(Run.SessionId, Key);
     if Doc <> nil then
     begin
       try
@@ -7128,7 +7186,7 @@ begin
       else
       begin
         Doc := nil;
-        if JobState = wjsDone then Doc := KeptCheck(Run.SessionId, Run.Keys[ItemPos]);
+        if JobState = wjsDone then Doc := FSessions.KeptCheck(Run.SessionId, Run.Keys[ItemPos]);
         if Doc <> nil then
           try
             RecordChecked(FSessions, Run, ItemPos, Doc, SecondsSinceJSON(Run.TaskStartTick));
@@ -7349,7 +7407,7 @@ var
   Answer: TJSONData;
   Preset, Text, Title, NewLabel, NoteStatus: string;
   HasPreset, HasText, HasTitle, HasLabel, HasNoteStatus: boolean;
-  Node, DryRunNode, OpsRequest: TJSONData;
+  Node, OpsRequest: TJSONData;
   Facts: TJSONObject;
 begin
   if IsStringInList(PathRest, ['info', 'presets', 'patches', 'sessions',
@@ -7410,13 +7468,9 @@ begin
             raise Refused(400, 'ops_invalid', 'Send "ops" as a list of edits, e.g.' +
               ' [{"op": "set", "path": "tempo", "value": 100}].');
           NewLabel := TextOf(RequestObject, 'label', HasLabel);
-          DryRunNode := FindRequestValue(RequestObject, 'dry_run');
-          if (DryRunNode <> nil) and (DryRunNode.JSONType <> jtBoolean) then
-            raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true' +
-              ' or false, not %s.', [WebUIJSONTypeWords(DryRunNode)]));
           Answer := FSessions.Edit(RequiredTextOf(RequestObject, 'session'),
             WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0),
-            TJSONArray(Node), NewLabel, (DryRunNode <> nil) and DryRunNode.AsBoolean);
+            TJSONArray(Node), NewLabel, DryRunOf(FindRequestValue(RequestObject, 'dry_run')));
         finally
           OpsRequest.Free;
         end;
@@ -7482,7 +7536,7 @@ begin
           RequiredTextOf(RequestObject, 'id'), HasText, Text, HasNoteStatus, NoteStatus,
           (Node <> nil) and (Node.JSONType = jtBoolean) and Node.AsBoolean);
       end
-      else if PathRest = 'ask' then Answer := AskAgent(RequestObject)
+      else if PathRest = 'ask' then Answer := FSessions.Ask(RequestObject)
       else if PathRest = 'variations' then Answer := StartVariations(RequestObject)
       else if PathRest = 'previews/clear' then Answer := PreviewStorage(spaClear, RequestObject)
       else if PathRest = 'previews/limit' then Answer := PreviewStorage(spaLimit, RequestObject)
