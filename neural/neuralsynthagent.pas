@@ -981,6 +981,12 @@ begin
           if not ForNarration and not MatchStr(Topic, ['key', 'range', 'sections', 'loop seam',
             'clipping', 'silence']) then continue;
           if Words = '' then continue;
+          // Silence is the only finding in a silent check. Older requests showed missing measurements as zeros.
+          if Topic = 'silence' then
+          begin
+            Headline.Clear;
+            Lines := nil;
+          end;
           Findings.Add(TJSONObject.Create(['topic', Topic, 'level', FieldOrNull(Item, 'level'),
             'text', Words, 'fixes', FieldOrNull(Item, 'fixes')]));
           Lines := Concat(Lines, [Topic + ' (' + Item.Get('level', 'note') + ') ' + Words]);

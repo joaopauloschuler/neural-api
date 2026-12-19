@@ -31,6 +31,7 @@ type
     procedure TestRequestedChange;
     procedure TestComposition;
     procedure TestPromptChecks;
+    procedure TestLegacySilentCheck;
     // Untrusted replies: 1001 note lines refused, a 1 MiB run of backticks read at once,
     // and no diff of two large texts.
     procedure TestBounds;
@@ -353,6 +354,25 @@ begin
   finally
     Report.Free;
     Notes.Free;
+  end;
+end;
+
+procedure TTestNeuralSynthAgent.TestLegacySilentCheck;
+var
+  Request: TJSONObject;
+  Prompt: string;
+begin
+  Request := TJSONObject.Create(['notes', TJSONArray.Create, 'check', TJSONObject.Create([
+    'headline', TJSONArray.Create([TJSONObject.Create(['name', 'loudness', 'value', '0.0 LUFS'])]),
+    'findings', TJSONArray.Create([TJSONObject.Create(['topic', 'silence', 'level', 'fix',
+      'text', 'the piece is silent: no track sounds'])])])]);
+  try
+    Prompt := SynthAgentPromptText(Request);
+    AssertTrue('keep silence finding', Pos('the piece is silent', Prompt) > 0);
+    AssertFalse('no invented loudness', Pos('LUFS', Prompt) > 0);
+    AssertEquals('no measurements', 0, Request.Objects['check'].Arrays['headline'].Count);
+  finally
+    Request.Free;
   end;
 end;
 
