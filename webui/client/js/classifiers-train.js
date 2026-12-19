@@ -708,9 +708,14 @@
     classifyLink.hidden = !hasModel;
     modelLink.hidden = !hasModel;
     byId('classifiers-train-continue').hidden = !hasModel;
-    webui.setDisabledReason(byId('classifiers-train-from-scratch'), 'network',
-      result.network && result.input_width && result.input_height ? ''
-        : 'To train from scratch, choose a network in step 2. This training has no record of the network or its size.');
+    var scratchReason = '';
+    if (!result.network || !result.input_width || !result.input_height) {
+      scratchReason = 'To train from scratch, choose a network in step 2. This training has no record of the network' +
+        ' or its size.';
+    } else if (!resultForm(job)) {
+      scratchReason = 'The program no longer has the settings for this training.';
+    }
+    webui.setDisabledReason(byId('classifiers-train-from-scratch'), 'training', scratchReason);
     if (!hasModel) {
       return;
     }
@@ -872,10 +877,13 @@
     return snapshot;
   }
 
-  // The form as a training's result.settings say (after a reload): a value equal to its default
-  // stays an empty box; the batch is the one used (rounded down to a multiple of the threads).
-  function snapshotOfSettings(job) {
-    var settings = job.result.settings;
+  // Prefer the original box texts. After reload, use the actual batch size and leave defaults empty.
+  function resultForm(job) {
+    var sent = view && view.lastJob === job ? view.lastForm : sentForms[job.id];
+    var settings = job.result && job.result.settings;
+    if (sent || !settings) {
+      return sent;
+    }
     var optimizer = optimizerOf(settings.optimizer);
     var snapshot = { optimizer: settings.optimizer, flip: settings.flip, name: job.result.name || '' };
     FIELDS.forEach(function (fieldInfo) {
@@ -895,10 +903,7 @@
     if (!job || !job.result || !isViewShowing(job)) {
       return;
     }
-    var snapshot = current.lastJob ? current.lastForm : sentForms[job.id];
-    if (!snapshot && job.result.settings) {
-      snapshot = snapshotOfSettings(job);
-    }
+    var snapshot = resultForm(job);
     function restoreForm() {
       formDatasetId = snapshot ? current.datasetId : '';
       if (snapshot) {
@@ -915,7 +920,6 @@
       return;
     }
     if (!snapshot) {
-      showUnavailable('The program no longer has the settings for this training.');
       return;
     }
     designer.takeNetwork(job.result, function () {
