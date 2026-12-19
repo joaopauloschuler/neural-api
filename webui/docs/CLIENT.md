@@ -281,9 +281,9 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 
 | `config` key | Holds |
 | --- | --- |
-| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`); `endpoint` may be a function of the body (Image: `/api/image-edit` for a body with `upload` or `output`). `task` null: a screen with no model (Synth Sound): it is always ready, sends no `model` and asks no memory question |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`). `endpoint` may be a function of the body (Image uses `/api/image-edit` for a body with `upload` or `output`). With `task` null (Synth Sound), the form skips the model and memory checks and omits `model` from the render request. |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
-| `requestBody(values)` | The POST body, or a promise of it (Image Enlarge uploads the image first; a rejection shows its message in the error area); the component adds `model` (the selected checkpoint) |
+| `requestBody(values)` | The POST body or a promise of it. Image Enlarge uploads the image first and shows any rejection in the error area. For tasks that use a model, the component adds the selected checkpoint id as `model`. |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
 | Optional: `playerId` | The `<audio>` element on Speak, Music or Synth Sound. The component sets its source to the current output, plays a row's clip on `data-action="play"` and clears a deleted source. |
@@ -690,9 +690,10 @@ that blocks playback needs another Play gesture.
 
 ## Synth Sound
 
-Synth Sound (`client/js/synth-sound.js`, a plain script): the screen
-`#synth-sound`, a task screen with no model (prefix `synth-sound`,
-`config.task` null, kind `synth_sound`, `POST /api/synth` with a sound).
+The `#synth-sound` task screen (`client/js/synth-sound.js`, a plain script)
+renders a sound without a model (prefix `synth-sound`, `config.task` null,
+kind `synth_sound`, `POST /api/synth`).
+The [agent dialog](#agent-prompts-and-replies) handles local Chat separately.
 `GET /api/synth/catalogue` fills the sound picker `#synth-sound-select`;
 the screen shows the sound's description and use, and three sliders whose
 ranges and defaults are the sound's `settings` (choosing another sound

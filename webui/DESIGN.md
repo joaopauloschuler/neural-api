@@ -635,9 +635,10 @@ settings** expands to show the key, tempo, seed and chords.
 
 ## Synth Sound (`#screen-synth-sound`)
 
-One sound effect, with no model: nothing to download, so the screen has no
-checkpoint panel, no model choice, no loading state and no "Speed and memory"
-link, and its `data-screen-state` starts at `ready`. The layout and the
+Synth Sound renders one effect without a model. The form has no checkpoint
+panel, model choice, loading state or "Speed and memory" link. The screen
+starts with `data-screen-state` set to `ready`. Only the optional
+[agent dialog](README.md#ask-an-ai-agent) can load a Chat model. The layout,
 result, list and progress parts are Music's with the prefix `synth-sound-`.
 Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 `#home-tile-synth-sound`.

@@ -599,12 +599,15 @@ file against them before it uploads it. Same 404 / 400 / 409 as `/api/chat/load`
 
 ### `POST /api/chat/stop`
 
-Body `{"request_id": id}`: cancels the job of the completion request that
-carried that `request_id` (a field the web UI adds; at most 100 bytes), whether
-it is queued, loading, reading the prompt or streaming. Reply `{"now_ms",
-"request_id", "stopped"}`; `stopped` is false when no such reply is queued or
-running. A `request_id` stopped before its request arrived is remembered (the
-last 64): that request then gets the 409 below and starts no job.
+Send `{"request_id": id}` to cancel the matching completion job. WebUI adds
+`request_id` (at most 100 bytes) to each completion request. The server
+can cancel a queued job or stop it while it loads the model, reads the
+prompt or generates a streamed or non-streamed reply.
+
+The server returns `{"now_ms", "request_id", "stopped"}`. If no matching job
+is queued or running, `stopped` is false. The server remembers the last 64
+early stops. A matching request that arrives later gets the 409 below and
+starts no job.
 
 ### `POST /v1/chat/completions`, `POST /v1/completions`, `GET /v1/models`
 
@@ -659,18 +662,18 @@ A non-streamed reply notices a closed connection only when it is finished.
 (`{"id", "object": "model", "created", "owned_by", "name"}`), answered on the
 HTTP thread without touching the engine.
 
-The client splits reasoning from the answer only for a model whose defaults
-say `"reasoning": true`: Qwen thinking templates end the generation prompt with
-`<think>\n`, so the streamed reply is reasoning, then `</think>` (the first one
-outside a fenced code block), then the answer; the server sends the reply
-unchanged. Gemma 4 marks thinking differently: when it thinks, its reply
+The server sends the reply unchanged. The client uses the model's defaults
+to separate reasoning from the answer. For Qwen thinking templates, the
+server reports `"reasoning": true`. The template ends the generation prompt
+with `<think>\n`, so the client treats the first `</think>` outside a fenced
+code block as the end of the reasoning. When Gemma 4 thinks, its reply
 starts with `<|channel>thought\n...<channel|>`, then the answer
 (`"reasoning_marks"` names the two marks). The web UI never asks Gemma 4 to
 think (it sends no reasoning effort, and the engine's default for the Gemma 4
-format is off), so its replies normally carry no such block; the engine keeps
-the marks in the reply text when the model writes them (an outside client's
-next turn may send them back: the template cuts the block). The page shows
-every block under "Reasoning" and sends back only the answer.
+format is off), so its replies normally carry no such block. If an outside
+client sends back a marked block on the next turn, the template removes it.
+Chat shows the blocks under "Reasoning" and sends back only the answer.
+Synth Sound and Synth Music Studio put only the answer in **Agent’s reply**.
 
 ### Pictures and sounds in a chat message
 
