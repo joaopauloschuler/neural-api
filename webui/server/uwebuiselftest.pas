@@ -12980,6 +12980,12 @@ function RunWebUISelfTest(): integer;
       SmallerBytes := ReadyBytes(28);
       Check((SmallerBytes > 0) and (ReadyBytes(32) > SmallerBytes),
         'networks: the estimate for a trainable copy grows from 28 to 32');
+      Check((CheckAnswer('{"input_width": 1, "input_height": 1, "categories": 2,' +
+        ' "layers": [{"kind": "fully_connected", "units": 128}]}') = 'valid') and
+        (Reply.Objects['network'].Get('estimated_bytes', int64(0)) >=
+        128 * (TNNetNeuron.InstanceSize + 5 * TNNetVolume.InstanceSize)),
+        'networks: the estimate covers the neurons and their volume objects' +
+        ' even when each neuron has only three weights');
       Check((CheckAnswer('{"input_width": 29, "input_height": 17}') = 'valid')
         and (Reply.FindPath('network.layers[1].output.width').AsInteger = 33)
         and (Reply.FindPath('network.layers[1].output.height').AsInteger = 21),

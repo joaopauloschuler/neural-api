@@ -710,18 +710,28 @@ end;
 var
   NetworkCheckSlots: TWebUIBodySlots;
 
-// One trainable CPU copy: layer volumes, weights, gradients, two Adam moments
+// One trainable CPU copy, including weights, gradients, two Adam moments
 // and the large working buffers that NonWeightBytes omits before Compute.
 function EstimatedClassifierBytes(NN: TNNet): int64;
+const
+  // Allow for allocator bookkeeping and alignment on each heap allocation.
+  AllocationOverhead = 4 * SizeOf(Pointer);
+  ArrayHeaderBytes = SizeOf(PtrInt) + SizeOf(SizeInt);
 var
   LayerPos, Padding: integer;
   Layer: TNNetLayer;
-  ExtraValues: int64;
+  ExtraValues, NeuronBytes, ObjectBytes: int64;
 begin
+  // TNNetNeuron.Create allocates five TNNetVolumes, each with a separate
+  // data array. These allocations dominate layers with short weight rows.
+  NeuronBytes := TNNetNeuron.InstanceSize + AllocationOverhead +
+    5 * (TNNetVolume.InstanceSize + ArrayHeaderBytes + 2 * AllocationOverhead);
+  ObjectBytes := NN.InstanceSize + NN.CountNeurons() * NeuronBytes;
   ExtraValues := 4 * NN.CountWeights();
   for LayerPos := 0 to NN.Layers.Count - 1 do
   begin
     Layer := NN.Layers[LayerPos];
+    Inc(ObjectBytes, Layer.InstanceSize);
     if Layer is TNNetConvolution then
     begin
       // Raw and bias outputs plus a copy of the input when padded.
@@ -737,7 +747,7 @@ begin
     else if Layer is TNNetMaxPool then
       Inc(ExtraValues, 2 * int64(Layer.Output.Size)); // X and Y positions
   end;
-  Result := NN.NonWeightBytes() + ExtraValues * csNeuralFloatSize;
+  Result := ObjectBytes + NN.NonWeightBytes() + ExtraValues * csNeuralFloatSize;
 end;
 
 function ClassifierTrainingThreadLimit(NN: TNNet): integer;
