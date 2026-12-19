@@ -26,9 +26,14 @@
   ];
 
   var promptBox = byId('music-prompt');
+  var reuseNote = byId('music-reuse-note');
   var lengthSlider = byId('music-length');
   // The model's default length until the user or the remembered form sets one.
   var lengthDefault = webui.defaultedSlider(lengthSlider, function () {
+    if (lengthSlider.step === 'any') {
+      lengthSlider.step = '1';
+      lengthSlider.value = String(Math.round(Number(lengthSlider.value)));
+    }
     showLength();
   });
   var lengthValue = byId('music-length-value');
@@ -75,6 +80,8 @@
       promptBox.value = values.prompt;
     }
     if (typeof values.seconds === 'number' && values.seconds > 0) {
+      // The API also accepts fractional lengths. Keep one until the user moves the slider.
+      lengthSlider.step = Number.isInteger(values.seconds) ? '1' : 'any';
       lengthDefault.setChosen(values.seconds);
     }
     advanced.write(values, false);
@@ -93,11 +100,59 @@
   }
 
   function requestBody(values) {
+    reuseNote.hidden = true;
     return advanced.addToBody(values, { prompt: values.prompt, seconds: values.seconds });
+  }
+
+  // The server records resolved values, including the actual random seed, in info.
+  function recordedNumber(output, key) {
+    var value = (output.info || {})[key];
+    if (!Number.isFinite(value)) {
+      value = (output.settings || {})[key];
+    }
+    return Number.isFinite(value) ? value : '';
+  }
+
+  function settingsFromOutput(output) {
+    var seed = recordedNumber(output, 'seed');
+    var hasSeed = Number.isInteger(seed) && seed >= 0;
+    var values = {
+      prompt: (output.settings || {}).prompt || '',
+      seedMode: hasSeed ? 'fixed' : 'random',
+      seed: hasSeed ? seed : ''
+    };
+    var checkpoint = output.checkpoint || {};
+    var isOnDisk = webui.checkpoints.onDisk('music').some(function (entry) {
+      return entry.id === checkpoint.id;
+    });
+    reuseNote.hidden = isOnDisk;
+    if (!isOnDisk) {
+      reuseNote.textContent = 'The original model is unavailable. Only the description and seed settings changed.';
+      webui.announce(reuseNote.textContent);
+      return values;
+    }
+    webui.checkpoints.select('music', checkpoint.id);
+    values.seconds = recordedNumber(output, 'seconds');
+    ADVANCED_FIELDS.forEach(function (field) {
+      values[field.key] = recordedNumber(output, field.key);
+    });
+    return values;
   }
 
   function renderResult(output) {
     webui.setTextIfChanged(byId('music-result-text'), (output.settings && output.settings.prompt) || '');
+    var parts = [(output.checkpoint || {}).name];
+    var seconds = recordedNumber(output, 'seconds');
+    if (seconds !== '') {
+      parts.push(secondsText(seconds));
+    }
+    ADVANCED_FIELDS.forEach(function (field) {
+      var value = recordedNumber(output, field.key);
+      if (value !== '') {
+        parts.push(byId(field.inputId).labels[0].textContent + ' ' + webui.formatSettingValue(value));
+      }
+    });
+    webui.setTextIfChanged(byId('music-result-detail'), parts.filter(Boolean).join(' · '));
   }
 
   function renderItem(output) {
@@ -137,9 +192,10 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    settingsFromOutput: settingsFromOutput,
     hasMp3: true,
     playerId: 'music-player',
-    resultActionIds: { remove: 'music-delete' },
+    resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
     seedLineId: 'music-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,

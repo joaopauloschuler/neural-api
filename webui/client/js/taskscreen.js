@@ -467,7 +467,8 @@
             playQuietly(player);
           });
         }
-        if (reuseButton) {
+        if (reuseButton && (!reuseButton.hidden || (config.resultActionIds || {}).reuse)) {
+          reuseButton.hidden = false;
           reuseButton.addEventListener('click', function () {
             reuseSettings(output);
           });
@@ -522,7 +523,11 @@
     }
 
     function reuseSettings(output) {
-      config.writeForm(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
+      applySettings(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
+    }
+
+    function applySettings(values) {
+      config.writeForm(values);
       onFormChange();
       // The screen's own choice (config.reuseFocus), else the form's first field the user types in (not the
       // hidden file input of a picture choice).
@@ -747,6 +752,7 @@
         return isSending;
       },
       showResult: showResult,
+      applySettings: applySettings,
       reuseSettings: reuseSettings,
       deleteOutput: deleteOutput,
       refreshRecent: refreshRecent,
@@ -922,8 +928,15 @@
 
   // ------------------------------------------------------------ audio helpers
 
-  // "0:06" for a clip of seconds (at least 0:01 for a clip that exists).
-  function clipDuration(seconds) {
+  // Sound effects need millisecond precision even when the clip lasts several seconds.
+  function clipDuration(seconds, withMilliseconds) {
+    if (withMilliseconds) {
+      if (!Number.isFinite(seconds)) {
+        return '';
+      }
+      var milliseconds = Math.round(seconds * 1000);
+      return milliseconds < 1000 ? milliseconds + ' ms' : milliseconds / 1000 + ' s';
+    }
     return webui.formatClock(Math.max(1, Math.round(seconds || 0)) * 1000);
   }
 

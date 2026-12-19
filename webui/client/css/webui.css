@@ -1390,7 +1390,7 @@ h3[tabindex="-1"]:focus {
   }
 }
 
-/* ---------- Speak, Music, Image ---------- */
+/* ---------- Speak, Music, Synth Sound, Image ---------- */
 
 .task-layout {
   display: grid;
@@ -1405,6 +1405,15 @@ h3[tabindex="-1"]:focus {
 .task-form legend.form-label {
   float: none;
   font-size: 1rem;
+}
+
+#synth-sound-matches:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  max-height: 9rem;
+  overflow: auto;
+  padding: 0.25rem;
 }
 
 .result-panel {
@@ -1563,6 +1572,22 @@ h3[tabindex="-1"]:focus {
 .clip-text {
   flex: 1;
   min-width: 0;
+}
+
+.clip-row:has([data-action="reuse-settings"]:not([hidden])) {
+  flex-wrap: wrap;
+}
+
+.clip-row:has([data-action="reuse-settings"]:not([hidden])) .clip-text {
+  flex-basis: 11rem;
+  overflow-wrap: anywhere;
+}
+
+.clip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
 }
 
 .clip-excerpt {

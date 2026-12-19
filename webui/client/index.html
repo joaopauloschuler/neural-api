@@ -494,6 +494,7 @@
             <div class="mb-3">
               <label class="form-label" for="music-prompt">Describe the music</label>
               <textarea class="form-control" id="music-prompt" rows="4" placeholder="Example: slow piano with soft rain in the background&#10;(Ctrl+Enter generates)"></textarea>
+              <div class="form-text" id="music-reuse-note" hidden></div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="music-length"><span>Length</span><output id="music-length-value" for="music-length"></output></label>
@@ -568,11 +569,13 @@
               <p class="empty-hint" id="music-result-empty">Your music appears here.</p>
               <div id="music-result-clip" hidden>
                 <p class="result-caption" id="music-result-text"></p>
+                <p class="result-detail mb-2" id="music-result-detail"></p>
                 <p class="result-seed" id="music-result-seed" hidden><span id="music-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="music-result-seed-text">Use this seed</button></p>
                 <audio class="audio-player" id="music-player" controls preload="none" aria-label="Generated music"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="music-download" href="#" download="music.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
                   <button type="button" class="btn btn-outline-secondary" id="music-save-mp3" aria-describedby="music-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="music-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Use these settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="music-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason mp3-reason" id="music-mp3-reason"></div>
@@ -862,33 +865,41 @@
               <button type="button" class="btn btn-sm btn-outline-secondary ms-1" id="synth-sound-catalogue-retry">Try again</button>
             </div>
 
+            <div class="mb-2">
+              <label class="visually-hidden" for="synth-sound-search">Search sounds by name, description or use</label>
+              <input type="search" class="form-control" id="synth-sound-search" placeholder="Search by name, description or use" autocomplete="off" aria-controls="synth-sound-matches" disabled>
+              <div class="form-text" id="synth-sound-match-count" role="status"></div>
+              <div id="synth-sound-matches"></div>
+            </div>
             <div class="mb-3">
-              <label class="form-label" for="synth-sound-select">Sound</label>
+              <div class="d-flex align-items-center justify-content-between mb-1">
+                <label class="form-label mb-0" for="synth-sound-select">Sound</label>
+                <button type="button" class="text-button" id="synth-sound-reset" disabled>Reset to defaults</button>
+              </div>
               <select class="form-select" id="synth-sound-select" aria-describedby="synth-sound-description"></select>
               <div class="form-text" id="synth-sound-description"></div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="synth-sound-duration"><span>Duration</span><output id="synth-sound-duration-value" for="synth-sound-duration"></output></label>
-              <input type="range" class="form-range" id="synth-sound-duration" step="0.05">
+              <input type="range" class="form-range" id="synth-sound-duration" step="0.01" disabled>
               <div class="slider-ends" aria-hidden="true"><span id="synth-sound-duration-min"></span><span id="synth-sound-duration-max"></span></div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="synth-sound-pitch"><span>Pitch</span><output id="synth-sound-pitch-value" for="synth-sound-pitch"></output></label>
-              <input type="range" class="form-range" id="synth-sound-pitch" step="1" min="-24" max="24" value="0" aria-describedby="synth-sound-pitch-help">
+              <input type="range" class="form-range" id="synth-sound-pitch" step="1" disabled>
               <div class="slider-ends" aria-hidden="true"><span id="synth-sound-pitch-min"></span><span id="synth-sound-pitch-max"></span></div>
-              <div class="form-text" id="synth-sound-pitch-help">Semitones up or down.</div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="synth-sound-intensity"><span>Intensity</span><output id="synth-sound-intensity-value" for="synth-sound-intensity"></output></label>
-              <input type="range" class="form-range" id="synth-sound-intensity" step="0.05" min="0" max="1" value="0.5" aria-describedby="synth-sound-intensity-help">
+              <input type="range" class="form-range" id="synth-sound-intensity" step="0.05" disabled aria-describedby="synth-sound-intensity-help">
               <div class="slider-ends" aria-hidden="true"><span id="synth-sound-intensity-min"></span><span id="synth-sound-intensity-max"></span></div>
               <div class="form-text" id="synth-sound-intensity-help">Softer and plainer, or louder and fuller.</div>
             </div>
 
             <details class="advanced mb-3" id="synth-sound-advanced">
-              <summary>Advanced</summary>
+              <summary>Advanced <span class="float-end text-body-secondary" id="synth-sound-seed-value"></span></summary>
               <div class="advanced-grid">
-                <div><label class="form-label" for="synth-sound-seed">Seed</label><input type="text" inputmode="numeric" class="form-control" id="synth-sound-seed" data-min="0" data-max="2147483647" aria-describedby="synth-sound-seed-help"><div class="form-text" id="synth-sound-seed-help">The same seed and settings make the same result again.</div></div>
+                <div class="advanced-grid-full"><label class="form-label" for="synth-sound-seed">Seed</label><input type="text" inputmode="numeric" class="form-control" id="synth-sound-seed" disabled aria-describedby="synth-sound-seed-help"><div class="form-text" id="synth-sound-seed-help">Leave empty for the default. The same seed and settings make the same sound.</div></div>
               </div>
             </details>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="synth-sound-submit" data-show-in="ready failed" disabled aria-describedby="synth-sound-submit-reason">
@@ -2550,9 +2561,12 @@
       <div class="clip-excerpt" data-field="excerpt"></div>
       <div class="clip-detail"><span data-field="detail"></span> · <span data-field="duration"></span></div>
     </div>
-    <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
-    <button type="button" class="icon-button clip-mp3" data-action="save-mp3" aria-label="Save clip as MP3" title="Save as MP3" hidden><span class="clip-mp3-text" aria-hidden="true">MP3</span></button>
-    <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+    <div class="clip-actions">
+      <button type="button" class="icon-button" data-action="reuse-settings" aria-label="Reuse settings" title="Reuse settings" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg></button>
+      <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+      <button type="button" class="icon-button clip-mp3" data-action="save-mp3" aria-label="Save clip as MP3" title="Save as MP3" hidden><span class="clip-mp3-text" aria-hidden="true">MP3</span></button>
+      <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+    </div>
   </li>
 </template>
 

@@ -9,8 +9,11 @@
   var webui = window.webui;
   var byId = webui.byId;
 
+  var soundSearch = byId('synth-sound-search');
+  var soundMatches = byId('synth-sound-matches');
   var soundSelect = byId('synth-sound-select');
   var soundDescription = byId('synth-sound-description');
+  var resetButton = byId('synth-sound-reset');
   var seedBox = byId('synth-sound-seed');
   var catalogueProblem = byId('synth-sound-catalogue-problem');
   var catalogueProblemText = byId('synth-sound-catalogue-problem-text');
@@ -40,7 +43,7 @@
 
   function valueText(name, value) {
     if (name === 'duration') {
-      return value + ' s';
+      return webui.taskScreen.clipDuration(value, true);
     }
     if (name === 'pitch') {
       return (value > 0 ? '+' : '') + value + (Math.abs(value) === 1 ? ' semitone' : ' semitones');
@@ -50,19 +53,24 @@
 
   function showSliderValues() {
     SLIDERS.forEach(function (name) {
-      byId('synth-sound-' + name + '-value').textContent = valueText(name, Number(sliderOf(name).value));
+      var slider = sliderOf(name);
+      var text = valueText(name, Number(slider.value));
+      byId('synth-sound-' + name + '-value').textContent = text;
+      slider.setAttribute('aria-valuetext', text);
     });
   }
 
-  // The sound's ranges on the sliders and its seed as the placeholder; ResetValues: its defaults too.
-  function applySound(isResetValues) {
-    var sound = soundOf(soundSelect.value);
-    seedBox.placeholder = String((sound && sound.seed.default) || 1);
-    if (!sound) {
-      soundDescription.textContent = '';
-      return;
+  // Apply the catalogue ranges before assigning the requested values or their defaults.
+  function applySound(sound, values) {
+    soundSelect.value = sound.name;
+    soundDescription.textContent = sound.description + (sound.use ? ' Try it for ' + sound.use + '.' : '');
+    seedBox.placeholder = String(sound.seed.default);
+    seedBox.dataset.min = String(sound.seed.low);
+    seedBox.dataset.max = String(sound.seed.high);
+    seedBox.value = typeof values.seed === 'string' || typeof values.seed === 'number' ? String(values.seed) : '';
+    if (seedBox.value !== '') {
+      byId('synth-sound-advanced').open = true;
     }
-    soundDescription.textContent = sound.description + (sound.use ? ' Use: ' + sound.use + '.' : '');
     SLIDERS.forEach(function (name) {
       var setting = settingOf(sound, name);
       var slider = sliderOf(name);
@@ -70,9 +78,7 @@
       slider.max = String(setting.high);
       byId('synth-sound-' + name + '-min').textContent = valueText(name, setting.low);
       byId('synth-sound-' + name + '-max').textContent = valueText(name, setting.high);
-      if (isResetValues) {
-        slider.value = String(setting.default);
-      }
+      slider.value = String(Number.isFinite(values[name]) ? values[name] : setting.default);
     });
     showSliderValues();
   }
@@ -80,9 +86,12 @@
   // ------------------------------------------------------------ form
 
   function readForm() {
+    if (pendingSound) {
+      return pendingSound;
+    }
     var values = {
       seed: seedBox.value.trim(),
-      sound: soundSelect.value || (pendingSound && pendingSound.sound) || ''
+      sound: soundSelect.value
     };
     SLIDERS.forEach(function (name) {
       values[name] = Number(sliderOf(name).value);
@@ -91,31 +100,15 @@
   }
 
   function writeForm(values) {
-    if (typeof values.seed === 'string' || typeof values.seed === 'number') {
-      seedBox.value = String(values.seed);
-    }
-    if (typeof values.sound === 'string' && values.sound !== '') {
+    if (!catalogue) {
       pendingSound = values;
-      applyPendingSound();
-    }
-    if (seedBox.value !== '') {
-      byId('synth-sound-advanced').open = true;
-    }
-  }
-
-  function applyPendingSound() {
-    if (!pendingSound || !soundOf(pendingSound.sound)) {
       return;
     }
-    soundSelect.value = pendingSound.sound;
-    applySound(true);
-    SLIDERS.forEach(function (name) {
-      if (typeof pendingSound[name] === 'number') {
-        sliderOf(name).value = String(pendingSound[name]);
-      }
-    });
-    pendingSound = null;
-    showSliderValues();
+    var sound = soundOf(values.sound);
+    if (sound) {
+      clearSearch();
+      applySound(sound, values);
+    }
   }
 
   function validate(values) {
@@ -126,7 +119,10 @@
     if (!values.sound) {
       return 'Choose a sound first.';
     }
-    if (!webui.readNumberBox(seedBox, true).isValid) {
+    var seed = webui.readNumberBox(seedBox, true);
+    webui.setTextIfChanged(byId('synth-sound-seed-value'), !seed.isValid ? 'Invalid seed' :
+      'Seed ' + (seed.value === null ? seedBox.placeholder + ' (default)' : seed.value));
+    if (!seed.isValid) {
       return webui.numberBoxReason(seedBox, true, 'under Advanced', 'the sound\'s default');
     }
     return '';
@@ -144,23 +140,25 @@
   // ------------------------------------------------------------ outputs
 
   function outputName(output) {
-    return (output.settings || {}).sound || 'sound';
+    return soundName((output.settings || {}).sound || 'sound');
   }
 
   function outputDetail(output) {
-    var pitch = (output.settings || {}).pitch;
-    return typeof pitch === 'number' ? valueText('pitch', pitch) : '';
+    var settings = output.settings || {};
+    return [
+      Number.isFinite(settings.pitch) && valueText('pitch', settings.pitch),
+      Number.isFinite(settings.intensity) && 'intensity ' + settings.intensity,
+      Number.isInteger(settings.seed) && 'seed ' + settings.seed
+    ].filter(Boolean).join(' · ');
+  }
+
+  function outputDuration(output) {
+    var seconds = output.info && output.info.duration_seconds;
+    return valueText('duration', Number.isFinite(seconds) ? seconds : (output.settings || {}).duration);
   }
 
   function renderResult(output) {
-    var info = output.info || {};
-    var parts = [outputName(output), outputDetail(output)];
-    if (typeof info.duration_seconds === 'number') {
-      parts.push(info.duration_seconds.toFixed(1) + ' s');
-    }
-    if (typeof (output.settings || {}).seed === 'number') {
-      parts.push('seed ' + output.settings.seed);
-    }
+    var parts = [outputName(output), outputDuration(output), outputDetail(output)];
     webui.setTextIfChanged(byId('synth-sound-result-text'), parts.filter(Boolean).join(' · '));
   }
 
@@ -168,11 +166,56 @@
     return webui.taskScreen.audioClipRow(output, {
       excerpt: webui.taskScreen.excerpt(outputName(output)),
       detail: outputDetail(output),
-      duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
+      duration: outputDuration(output)
     });
   }
 
   // ------------------------------------------------------------ sounds
+
+  function soundName(name) {
+    return name.replace(/_/g, ' ');
+  }
+
+  function clearSearch() {
+    soundSearch.value = '';
+    soundMatches.textContent = '';
+    byId('synth-sound-match-count').textContent = '';
+  }
+
+  // Searching leaves the selected sound and all its settings alone until a choice.
+  function searchSounds() {
+    soundMatches.textContent = '';
+    var count = byId('synth-sound-match-count');
+    var words = soundName(soundSearch.value.toLowerCase()).split(/\s+/).filter(Boolean);
+    if (!words.length) {
+      count.textContent = '';
+      return;
+    }
+    var matches = catalogue.sounds.filter(function (sound) {
+      var text = [soundName(sound.name), sound.description, sound.use].join(' ').toLowerCase();
+      return words.every(function (word) {
+        return text.includes(word);
+      });
+    });
+    count.textContent = matches.length === 0 ? 'No matching sounds. Try another word.' :
+      matches.length + (matches.length === 1 ? ' match' : ' matches');
+    matches.forEach(function (sound) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-sm btn-outline-secondary';
+      button.textContent = soundName(sound.name);
+      button.title = sound.use || sound.description;
+      button.addEventListener('click', function () {
+        if (soundSelect.value !== sound.name) {
+          taskScreen.applySettings({ sound: sound.name });
+        } else {
+          clearSearch();
+          soundSelect.focus();
+        }
+      });
+      soundMatches.appendChild(button);
+    });
+  }
 
   function fillCatalogue(reply) {
     catalogue = reply;
@@ -180,11 +223,20 @@
     reply.sounds.forEach(function (sound) {
       var option = document.createElement('option');
       option.value = sound.name;
-      option.textContent = sound.name.replace(/_/g, ' ');
+      option.textContent = soundName(sound.name);
       soundSelect.appendChild(option);
     });
-    applySound(true);
-    applyPendingSound();
+    var saved = pendingSound;
+    pendingSound = null;
+    soundSearch.disabled = !reply.sounds.length;
+    resetButton.disabled = !reply.sounds.length;
+    seedBox.disabled = !reply.sounds.length;
+    SLIDERS.forEach(function (name) {
+      sliderOf(name).disabled = !reply.sounds.length;
+    });
+    if (reply.sounds.length) {
+      writeForm(saved && soundOf(saved.sound) ? saved : { sound: soundSelect.value });
+    }
     taskScreen.validate();
   }
 
@@ -245,12 +297,29 @@
   });
 
   soundSelect.addEventListener('change', function () {
-    applySound(true);
+    writeForm({ sound: soundSelect.value });
+  });
+  resetButton.addEventListener('click', function () {
+    taskScreen.applySettings({ sound: soundSelect.value });
+    webui.announce('Restored the defaults for ' + soundName(soundSelect.value) + '.');
+  });
+  webui.bindSearchShortcut(byId('screen-synth-sound'), soundSearch);
+  soundSearch.addEventListener('input', searchSounds);
+  soundSearch.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (soundMatches.childElementCount === 1) {
+        soundMatches.firstElementChild.click();
+      } else if (soundMatches.firstElementChild) {
+        soundMatches.firstElementChild.focus();
+      }
+    } else if (event.key === 'Escape') {
+      clearSearch();
+    }
   });
   SLIDERS.forEach(function (name) {
     sliderOf(name).addEventListener('input', showSliderValues);
   });
   catalogueRetry.addEventListener('click', loadCatalogue);
-  showSliderValues();
   loadCatalogue();
 })();
