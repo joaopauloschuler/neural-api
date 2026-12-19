@@ -2834,12 +2834,12 @@ This example abbreviates the layer list.
  "classifier": null, "stopped": false}
 ```
 
-`name` is the model name the job keeps a network under (the request's, or
-the dataset's), whole: the job title cuts it at 48 bytes. `network` is
-`{"kind": "ready_made" or "own", "layers"}`, the list the job builds with
-every setting filled in (`LayerSpecsJSON`: defaults written out), so "Train
-again" can send `layers` back. At submission the job reports `input_width`,
-`input_height`, `dataset`, `name`, `network`, `epoch_count`, `epochs`,
+`name` gives the full model name from the request or the dataset. The job
+title cuts it at 48 bytes. `network` contains
+`kind` (`ready_made` or `own`) and `layers`. `LayerSpecsJSON` fills in every
+default so **Train from scratch** can resubmit custom layers with the
+recorded input size and no `start_from`. At submission the job reports
+`input_width`, `input_height`, `dataset`, `name`, `network`, `epoch_count`, `epochs`,
 `classifier` and `stopped`. Each completed held-out pass adds an item to
 `epochs`, up to 500 new items per run.
 
@@ -2858,7 +2858,8 @@ and loss to four decimals. `seconds` includes the held-out pass.
 The job reports `learning_rate`, `learning_rate_decay`, `l2_decay`, `momentum`
 and each epoch's `learning_rate` to seven significant digits.
 `classifier` starts as null. When the job saves the model, it adds the
-model's `id` and `name` to `classifier`. At the end of the run, `summary`
+model's `id` and `name` to `classifier`. **Train more** uses this
+`classifier.id` as the next run's `start_from`. At the end of the run, `summary`
 describes the outcome and, when available, the best epoch.
 
 ### Continuing a trained model

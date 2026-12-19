@@ -1298,18 +1298,23 @@ first epoch ended, so nothing was kept."), the job's error when it failed, or
 When the server saves a model, `#classifiers-train-where` names it.
 “Classify pictures” opens `#classifiers/classify/<model id>` and “View in
 Models” opens `#checkpoints/classify/<model id>`. The result also offers
-“Train again” and “Back to classifiers”.
+“Back to classifiers” and two ways to reopen step 3.
 
-“Train again” reuses the starting model for a continued run. For a fresh run
-it restores the previous network. If the run used a custom network and the
-editor has “My own” selected with a different nonempty stack, the page asks
-whether to replace it. Declining to replace the stack leaves the current result open.
-If the page cannot restore a network, it explains why and stops.
+- “Train from scratch” (`#classifiers-train-from-scratch`) restores the run’s
+  network and input dimensions and starts with new weights, even after a
+  continued run. Disable it and show the reason if the network, dimensions
+  or training settings are missing. Ask before replacing a different,
+  nonempty “My own” stack with the run’s custom layers. Cancel leaves the
+  result open. Explain any failure to restore the network.
+- Show “Train more” (`#classifiers-train-continue`) only when the run saved
+  a model, including after Stop. Check that model’s epoch limit and compatible
+  datasets as in Trained models below. Use its saved weights.
 
-The page keeps the form settings in memory. After a reload, it restores
-them from the training’s `settings` and `name`. Values equal to the server
-defaults appear as empty boxes. The batch size reflects what the training
-used, which can be smaller than the requested size. The name box receives focus.
+Both actions save a separate model when training succeeds. On the same
+dataset, restore the original form entries when available. After a reload,
+use the run’s `settings` and `name`, including the actual batch size.
+Leave values equal to the server defaults blank. A different dataset
+starts with its name and the defaults. Focus the name box.
 
 A restarted program ends a watched training that waited or ran: "The program was
 restarted, which ended this training. When the program was stopped normally,

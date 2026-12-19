@@ -168,10 +168,17 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    WebUI saves the model with the best held-out accuracy in this run.
 6. Choose **Classify pictures** to try the model. The browser sends the
    picture at full resolution and the server resizes it for prediction.
-   **View in Models** opens the model details. Later, open **Models** →
-   **Classifiers**, choose the model and select **Train more** to continue
-   from its best epoch.
-   Continued training saves a new model and leaves the original unchanged.
+   **View in Models** opens the model details.
+7. To start another run, choose an action on the result. Both reopen the
+   training form and reuse available settings on the same dataset. WebUI
+   saves each new model separately and leaves the original unchanged.
+   - **Train from scratch** restores the run's network and input size with
+     new weights, even after continued training. If WebUI lacks the network,
+     input size or settings, it disables the button and explains why.
+   - **Train more** appears when the run saved a model. It uses the weights
+     from that model's best epoch. WebUI checks the epoch limit and looks for
+     a compatible dataset, preferring the one you used. You can also choose
+     **Train more** later from **Models** → **Classifiers**.
 
 ## Synth Sound and Music clips
 
