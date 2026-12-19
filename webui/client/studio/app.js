@@ -133,11 +133,13 @@ let busyCount = 0;
 let editsPending = 0;
 const delayedEdits = new Map();
 let failedEdits = 0;
+const hasPendingEdits = () => Boolean(state.typing || editsPending || delayedEdits.size);
 
 function showDraftState() {
   const stateText = document.body.dataset.draft ? "Fix score text" : state.typing ? "Unsaved text" : editsPending || delayedEdits.size ? "Saving…" : "Autosaved";
   $("draft-state").textContent = state.score ? `Draft · ${stateText}` : "";
   $("draft-state").classList.toggle("pending", stateText !== "Autosaved");
+  ctx.onDraftState?.();
 }
 
 // Process edits and history selections in order. Navigation waits for this queue too.
@@ -176,7 +178,7 @@ async function draftVersion() {
   await editChain;
   if (savingText) await savingText;
   if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
-  if (state.typing || editsPending || delayedEdits.size || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
+  if (hasPendingEdits() || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
   return state.score?.version;
 }
 
@@ -539,7 +541,7 @@ const isShown = () => $("synth-music-studio").offsetParent !== null && !$("libra
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
   show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
-  serial, draftVersion, finishDraft, delayEdit, flushEdits, scrollBelowTransport,
+  serial, draftVersion, finishDraft, hasPendingEdits, delayEdit, flushEdits, scrollBelowTransport,
 };
 
 // ----- inspector, score file and notes ------------------------------------------------------

@@ -3,11 +3,10 @@
 // its bar, beat, section and the version heard, and places it again in every version (the same bar
 // of its section). Notes show as pins on the lane and in the Notes tab (edit, resolve, delete;
 // click to play from a little before). A note's words are the user's: they go in as text only
-// (dom.js html). "Prepare prompt" writes a hand-off into the session folder; the user copies its
-// prompt into any assistant and pastes the reply here, or an assistant that runs commands answers
-// with `Synth propose` (the page polls the session and the proposal appears). The page never calls
-// a model. A proposal is a new version to A/B against the current one, then keep or discard; one
-// with problems can only be dismissed. Replies, prompts and lines are shown as text only.
+// (dom.js html). "Prepare prompt" writes a hand-off into the session folder. Users can copy the
+// prompt or ask a local Chat model. Both replies wait for "Review proposal". Studio also polls for
+// `Synth propose` replies. A proposal is a new version to A/B against the current one, then keep or
+// discard. Replies, prompts and lines are shown as text only.
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
@@ -140,6 +139,7 @@ function openEditor(id, seconds) {
   const where = note ? note.at : playing === ctx.state.score?.version ? whereAt(seconds) : null;
   if (!note && !ctx.outline()?.sections?.length) return;
   editor = { id, seconds, version: note ? note.version : playing, saving: false };
+  updateLocal();
   const box = $("note-editor");
   box.hidden = false;
   const made = note ? ` · made on ${versionName(note.version)}` : "";
@@ -177,6 +177,7 @@ export function finishNote() {
 function closeEditor() {
   const returnToAgent = editor?.fromAgent && !$("studio-agent-panel").hidden;
   editor = null;
+  updateLocal();
   // focus leaves the editor for the page, so Space plays / pauses again at once
   if ($("note-editor").contains(document.activeElement)) document.activeElement.blur();
   $("note-editor").hidden = true;
@@ -304,13 +305,28 @@ function setPanel(open) {
   for (const id of ["studio-agent", "notes-agent"]) $(id).setAttribute("aria-expanded", String(open));
 }
 
+// Autosave may have a pending edit even when the displayed version still matches the prompt.
+function currentKey() {
+  const { session, score } = ctx.state;
+  const { request } = agent;
+  if (!request || agent.busy || editor || ctx.hasPendingEdits() || $("studio-agent-panel").hidden || !ctx.isShown() ||
+      request.session !== session.id || session.id !== agent.session ||
+      request.base !== score?.version || request.base !== session.current) return null;
+  return `${session.id}/${request.id}/${request.base}/${session.revision}`;
+}
+
+function updateLocal() {
+  if (agent?.request) agent.exchange.setLocalEnabled(Boolean(currentKey()));
+}
+
 // A new project gets new fields, so a late clipboard callback cannot select the next project's prompt.
 function resetAgent(session) {
   setPanel(false);
+  agent?.exchange.dispose();
   agentStatus("");
   $("handoff").querySelector("details").open = false;
   $("reply-storage").textContent = "";
-  const exchange = window.webui.createAgentExchange(rememberReply);
+  const exchange = window.webui.createAgentExchange(rememberReply, currentKey);
   exchange.reply.placeholder = "Paste the whole reply, including the JSON score or edits and any lines for your notes.";
   exchange.reply.setAttribute("aria-describedby", "reply-hint ask-status");
   $("studio-agent-fields").replaceChildren(exchange.element);
@@ -350,7 +366,7 @@ function updateAgent() {
   $("ask-note").disabled = busy || $("add-note").disabled;
   $("handoff").hidden = !request;
   $("studio-exchange").hidden = !request && (!replyTo || busy);
-  exchange.reply.readOnly = busy;
+  updateLocal();
   $("paste-make").disabled = busy || !hasReply || !request || wrongPrompt || stale;
   const hint = wrongPrompt && !busy ? "This reply belongs to another prompt. Copy it, then clear the field to continue."
     : stale ? `The draft changed. Return to “${versionName(request.base)}” in History or ${hasReply ? "clear the reply and " : ""}prepare a new prompt.`
@@ -378,21 +394,32 @@ async function loadHandoff(owner) {
 }
 
 // Reading the latest saved prompt never replaces request.json or the text the user is editing.
-async function openAgent(opener = $("studio-agent")) {
+function openAgent(opener = $("studio-agent")) {
   agent.opener = opener;
   setPanel(true);
   $("ask-title").focus({ preventScroll: true });
   ctx.scrollBelowTransport($("studio-agent-panel"));
+  return refreshHandoff();
+}
+
+async function refreshHandoff() {
   if (agent.busy) return;
   const owner = agent;
+  const previous = owner.request?.id;
   owner.busy = true;
   agentStatus("Checking for a saved prompt…");
   updateAgent();
   try {
     await loadHandoff(owner);
-    if (owner === agent) agentStatus("");
+    if (owner === agent) {
+      const replaced = previous && owner.request && previous !== owner.request.id;
+      agentStatus(replaced ? "Another prompt replaced this one. Check the preview before asking." : "");
+    }
   } catch (err) {
-    if (owner === agent) agentStatus(err.message, true);
+    if (owner === agent) {
+      showHandoff(null);
+      agentStatus(err.message, true);
+    }
   } finally {
     owner.busy = false;
     if (owner === agent) updateAgent();
@@ -401,6 +428,7 @@ async function openAgent(opener = $("studio-agent")) {
 
 function closeAgent() {
   setPanel(false);
+  agent.exchange.stopLocal();
   (agent.opener.offsetWidth ? agent.opener : $("studio-agent")).focus();
 }
 
@@ -409,6 +437,7 @@ async function agentAction(progress, perform) {
   const owner = agent;
   if (owner.busy || !ctx.isShown()) return;
   owner.busy = true;
+  owner.exchange.reply.readOnly = true;
   updateAgent();
   const status = (text, error = false) => {
     if ($("studio-agent-panel").hidden) ctx.status(text, error ? "error" : "");
@@ -443,6 +472,7 @@ async function agentAction(progress, perform) {
     }
   } finally {
     owner.busy = false;
+    owner.exchange.reply.readOnly = false;
     if (owner === agent) updateAgent();
   }
 }
@@ -486,7 +516,7 @@ function pasteReply() {
 // ----- proposals ---------------------------------------------------------------------------------
 
 function sourceWords(p) {
-  const via = { propose: "through Synth propose", paste: "pasted" }[p.source] || p.source;
+  const via = { propose: "through Synth propose", paste: "from the reply field" }[p.source] || p.source;
   return p.agent ? `${via} (${p.agent})` : via;
 }
 
@@ -593,7 +623,10 @@ async function poll() {
   try {
     const doc = await api.poll(ctx.state.revision);
     if (!ctx.isShown() || ctx.state.typing || doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
+    // Another tab can replace the prompt without changing the score. Our own Prepare also advances the revision.
+    const changed = doc.revision > ctx.state.session.revision;
     applyState(doc);
+    if (changed && agent.request && !$("studio-agent-panel").hidden && agent.request.base === doc.score?.version) refreshHandoff();
     const made = (doc.proposals || []).filter((p) => (doc.made || []).includes(p.id));
     const fresh = made.find((p) => p.status === "pending");
     if (fresh) ctx.status("An agent proposed a change. Compare it with A/B, then keep or discard it.");
@@ -634,6 +667,7 @@ export function initNotes(context) {
   ctx.state.proposals = [];
   ctx.state.revision = 0;
   ctx.onAB = drawProposals;
+  ctx.onDraftState = updateLocal;
   $("note-lane").addEventListener("click", (e) => {
     const pinEl = e.target.closest(".pin");
     if (pinEl?.dataset.id) {
@@ -674,6 +708,8 @@ export function initNotes(context) {
   $("tab-yaml").addEventListener("click", () => showTab("yaml"));
   $("tab-notes").addEventListener("click", () => showTab("notes"));
   ctx.openAgent = openAgent;
+  document.addEventListener("webui:route", () => setPanel(false));
+  $("library-dialog").addEventListener("close", updateLocal);
   for (const id of ["studio-agent", "notes-agent"]) {
     $(id).addEventListener("click", () => openAgent($(id)));
   }
