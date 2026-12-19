@@ -188,15 +188,18 @@
   // ---------------------------------------------------------------- the starting point
 
   // Both the Train more shortcut and a continued training form check the model with the server.
-  function loadContinuation(modelId) {
-    return webui.api.get('/api/classifier-training?start_from=' + encodeURIComponent(modelId)).then(function (reply) {
+  function loadContinuation(modelId, datasetId) {
+    var path = '/api/classifier-training?start_from=' + encodeURIComponent(modelId) +
+      (datasetId ? '&dataset=' + encodeURIComponent(datasetId) : '');
+    return webui.api.get(path).then(function (reply) {
       if (!reply.start_from || reply.start_from.id !== modelId) {
         return { error: 'The program could not verify the selected model.' };
       }
       if (!reply.start_from.more_epochs_max) {
         return { error: 'This model has reached the training epoch limit.', datasets: reply.datasets };
       }
-      var answer = { point: reply.start_from, datasets: reply.datasets || [], resizeDataset: reply.resize_dataset };
+      var answer = { point: reply.start_from, datasets: reply.datasets || [], startingPoints: reply.starting_points,
+        resizeDataset: reply.resize_dataset };
       if (!answer.datasets.length) {
         var size = designer.inputText(answer.point);
         answer.error = answer.resizeDataset
@@ -222,9 +225,9 @@
     markStepTwo(continuing);
     var next = byId('classifiers-start-next');
     webui.setTextIfChanged(next, continuing ? 'Next: train' : 'Next: network');
-    var mismatch = continuing && !select.value && view.unavailableModel &&
-      designer.mismatchReason(dataset, view.unavailableModel);
-    designer.setTransformLink(byId('classifiers-start-transform'), mismatch && dataset, view.unavailableModel);
+    var mismatch = continuing && !select.value && view.resizeModel &&
+      designer.mismatchReason(dataset, view.resizeModel);
+    designer.setTransformLink(byId('classifiers-start-transform'), mismatch && dataset, view.resizeModel);
     var problem = mismatch || modelRadio.disabled ||
       'The selected model is unavailable. Choose another model or start from scratch.';
     webui.setDisabledReason(next, 'model', continuing && !select.value ? problem : '');
@@ -239,7 +242,9 @@
     webui.setDisabledReason(modelRadio, 'models', 'Reading the trained models…');
     setState('chosen');
     renderStartChoice();
-    webui.api.get('/api/classifier-training?dataset=' + encodeURIComponent(dataset.id)).then(function (reply) {
+    var request = current.startingPoints ? Promise.resolve({ starting_points: current.startingPoints })
+      : webui.api.get('/api/classifier-training?dataset=' + encodeURIComponent(dataset.id));
+    request.then(function (reply) {
       if (view !== current) {
         return;
       }
@@ -254,14 +259,6 @@
       });
       if (current.modelId) {
         select.value = current.modelId;
-        if (!select.value) {
-          loadContinuation(current.modelId).then(function (answer) {
-            if (view === current && answer.point && current.modelId === answer.point.id) {
-              current.unavailableModel = answer.point;
-              renderStartChoice();
-            }
-          });
-        }
       }
       webui.setDisabledReason(modelRadio, 'models', select.options.length ? ''
         : 'No trained model can continue on this dataset. Models need ' + parts().datasetResolutionText(dataset) +
@@ -275,7 +272,7 @@
   }
 
   function onStartChange() {
-    view.unavailableModel = null;
+    view.resizeModel = null;
     view.modelId = byId('classifiers-train-start-model').checked ? byId('classifiers-train-start-select').value : '';
     window.history.replaceState(window.history.state, '', parts().startHash(dataset.id, view.modelId));
     renderStartChoice();
@@ -1003,15 +1000,23 @@
     webui.setDisabledReason(byId('classifiers-start-next'), 'model', true);
     designer.setTransformLink(byId('classifiers-train-unavailable-transform'));
     validate();
-    if (current.mode !== 'continue') {
+    if (!current.modelId) {
       openDataset(current);
       return;
     }
     release();
     setState('loading');
     webui.setTextIfChanged(byId('classifiers-train-status'), 'Checking the trained model and its datasets…');
-    loadContinuation(current.modelId).then(function (answer) {
+    loadContinuation(current.modelId, current.datasetId).then(function (answer) {
       if (view !== current) {
+        return;
+      }
+      if (answer.resizeDataset && answer.resizeDataset.id === current.datasetId) {
+        current.resizeModel = answer.point;
+      }
+      if (current.mode === 'start') {
+        current.startingPoints = answer.startingPoints;
+        openDataset(current);
         return;
       }
       if (answer.error && (!answer.point || !current.datasetId)) {
@@ -1075,10 +1080,17 @@
       } else if (dataset.id !== datasetId) {
         showUnavailable('The program could not verify the selected dataset.');
       } else if (!parts().canTrainDataset(dataset)) {
-        showUnavailable(parts().datasetTrainingReason(dataset), dataset, current.point);
+        if (current.modelId && !current.resizeModel) {
+          showUnavailable(dataset.resolution && dataset.resolution.kind === 'mixed'
+            ? 'This model needs one picture size and the same class names in the same order.'
+            : parts().datasetTrainingReason(dataset));
+        } else {
+          showUnavailable(parts().datasetTrainingReason(dataset), dataset, current.resizeModel);
+        }
       } else if (current.point && designer.mismatchReason(dataset, current.point)) {
         showUnavailable(designer.mismatchReason(dataset, current.point) +
-          ' A continued model also needs the same class names in the same order.', dataset, current.point);
+          ' A continued model also needs the same class names in the same order.', current.resizeModel && dataset,
+          current.point);
       } else if (current.point && !current.datasets.some(function (candidate) { return candidate.id === datasetId; })) {
         showUnavailable('This model cannot continue on the selected dataset. Choose a ready dataset with ' +
           designer.inputText(current.point) + ' pictures and the same class names in the same order.');

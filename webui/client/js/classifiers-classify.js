@@ -91,14 +91,16 @@
     return (quoteName ? parts().quoted(name) : name) + (input ? ' (' + designer.inputText(input) + ' px input)' : '');
   }
 
-  // 'Answered by "Shapes C6".', with what sets it apart from the model of the address.
-  function answeredByText(output) {
+  // The result can arrive before the list of models or stay open while the chosen model changes.
+  function renderAnswerModel(output) {
     var kept = output.checkpoint || {};
     var text = 'Answered by ' + answerModelText(output, true);
-    if (!kept.id || !store.find(kept.id)) {
-      return text + ', a model deleted since.';
+    if (store.reply && (!kept.id || !store.find(kept.id))) {
+      text += ', a model deleted since';
+    } else if (routeModelId && kept.id !== routeModelId) {
+      text += ', not by the model chosen above';
     }
-    return text + (kept.id === routeModelId ? '.' : ', not by the model chosen above.');
+    webui.setTextIfChanged(byId('classify-result-model'), text + '.');
   }
 
   // "Held-out accuracy 100% on 24 of 24 pictures" without its first words.
@@ -140,7 +142,7 @@
     var close = closeText(categories);
     webui.setTextIfChanged(byId('classify-weak-note'), close);
     byId('classify-weak-note').hidden = !close;
-    webui.setTextIfChanged(byId('classify-result-model'), answeredByText(output));
+    renderAnswerModel(output);
   }
 
   // A card's line: "cat, 87% · Shapes C6".
@@ -255,6 +257,10 @@
     showViewState('', '');
     byId('classify-view-model').href = webui.checkpointParts.paneHash(TASK, entry.id);
     renderFacts(entry);
+    var output = pictureScreen.taskScreen.currentOutput();
+    if (output) {
+      renderAnswerModel(output);
+    }
   }
 
   // Another model chosen in the view is another address.

@@ -13592,7 +13592,7 @@ function RunWebUISelfTest(): integer;
 
     procedure CheckTrainingSizes();
     var
-      RectangleId, MixedId, LargeId, Prefix, ModelId, Folder, Refusals: string;
+      RectangleId, MixedId, ReversedId, LargeId, Prefix, ModelId, Folder, Refusals: string;
       Facts: TWebUITrainedClassifierFacts;
       Settings: TWebUIClassifierSettings;
       Unknown: TWebUIDataset;
@@ -13608,19 +13608,28 @@ function RunWebUISelfTest(): integer;
           then Result := JobResult().Objects['classifier'].Get('id', '');
       end;
 
-      procedure CheckResizeOffer(const OriginalId: string; Expected: boolean);
+      procedure CheckResizeOffer(const OriginalId, SelectedId: string; Expected: boolean);
+      var
+        CandidateId, Query: string;
       begin
         RecordObject.Objects['dataset'].Strings['id'] := OriginalId;
         WriteTextFile(IncludeTrailingPathDelimiter(Folder) +
           csWebUIClassifierRecordFile, RecordObject.FormatJSON());
+        CandidateId := OriginalId;
+        Query := '?start_from=' + ModelId;
+        if SelectedId <> '' then
+        begin
+          CandidateId := SelectedId;
+          Query := Query + '&dataset=' + SelectedId;
+        end;
         Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
-          '?start_from=' + ModelId, ''));
+          Query, ''));
         Check(((Reply.Find('resize_dataset') is TJSONObject) = Expected) and
           (not Expected or ((Reply.Objects['resize_dataset'].Get('id', '') =
-          OriginalId) and (Reply.Objects['resize_dataset'].Objects['resolution'].
+          CandidateId) and (Reply.Objects['resize_dataset'].Objects['resolution'].
           Get('kind', '') = 'mixed'))) and (Reply.Arrays['datasets'].Count = 1),
-          'classifiers: offer to resize the mixed original only for the same' +
-          ' classes in the same order, expected ' + BoolToStr(Expected, true));
+          'classifiers: offer to resize only for the same classes in the same' +
+          ' order, expected ' + BoolToStr(Expected, true) + ' for ' + Query);
         FreeAndNil(Reply);
       end;
 
@@ -13672,8 +13681,11 @@ function RunWebUISelfTest(): integer;
           and (RecordObject.Objects['input'].Get('resizing', '') = 'none') and
           (RecordObject.Objects['held_out_pass'].Get('crop_size', -1) = 0),
           'classifiers: training.json keeps the native size and flip without a crop');
-        CheckResizeOffer(MixedId, true);
-        CheckResizeOffer(SmallDataset('Other order', ['blue', 'red'], 32, 20, true), false);
+        ReversedId := SmallDataset('Other order', ['blue', 'red'], 32, 20, true);
+        CheckResizeOffer(MixedId, '', true);
+        CheckResizeOffer(ReversedId, '', false);
+        CheckResizeOffer(MixedId, ReversedId, false);
+        CheckResizeOffer(ReversedId, MixedId, true);
       finally
         RecordObject.Objects['dataset'].Strings['id'] := RectangleId;
         WriteTextFile(IncludeTrailingPathDelimiter(Folder) +

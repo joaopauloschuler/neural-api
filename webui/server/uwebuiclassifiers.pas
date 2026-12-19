@@ -137,9 +137,9 @@ type
       out ErrorCode, ErrorText: string): boolean;
     // The classifiers that match Dataset's classes and size, newest first.
     function StartingPointsJSON(const Dataset: TWebUIDataset): TJSONArray;
-    // Matching ready datasets, plus the original dataset if it needs resizing.
+    // Offer to resize the selected dataset, or the original when none was selected.
     procedure AddMatchingDatasets(Reply: TJSONObject;
-      const Facts: TWebUITrainedClassifierFacts);
+      const Facts: TWebUITrainedClassifierFacts; ResizeDatasetId: string);
   public
     // Not owned; both must outlive the job system. DataDir: <data>.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -1517,7 +1517,8 @@ begin
 end;
 
 procedure TWebUIClassifierTrainingFeature.AddMatchingDatasets(
-  Reply: TJSONObject; const Facts: TWebUITrainedClassifierFacts);
+  Reply: TJSONObject; const Facts: TWebUITrainedClassifierFacts;
+  ResizeDatasetId: string);
 var
   Datasets: TWebUIDatasetArray;
   Dataset: TWebUIDataset;
@@ -1528,6 +1529,7 @@ var
 begin
   Matches := TJSONArray.Create;
   Reply.Add('datasets', Matches);
+  if ResizeDatasetId = '' then ResizeDatasetId := Facts.DatasetId;
   Datasets := FDatasets.ReadyDatasets();
   for Dataset in Datasets do
     if CanContinue('The model', Facts, Dataset, Status, ErrorCode, ErrorText) then
@@ -1538,7 +1540,7 @@ begin
       if Dataset.Id = Facts.DatasetId then Matches.Insert(0, Item)
       else Matches.Add(Item);
     end
-    else if (Dataset.Id = Facts.DatasetId) and Dataset.Resolution.IsKnown() and
+    else if (Dataset.Id = ResizeDatasetId) and Dataset.Resolution.IsKnown() and
       (CategoryMismatchText('The model', Facts.CategoryNames, Dataset) = '') then
       Reply.Add('resize_dataset', TJSONObject.Create(['id', Dataset.Id,
         'name', Dataset.Name, 'state', csWebUIDatasetStateNames[Dataset.State],
@@ -1584,7 +1586,7 @@ begin
   begin
     AddClassifierInputSize(Reply, Facts.InputWidth, Facts.InputHeight);
     Reply.Add('start_from', StartPointJSON(Entry, Facts));
-    AddMatchingDatasets(Reply, Facts);
+    AddMatchingDatasets(Reply, Facts, DatasetId);
   end
   else if DatasetId = '' then
     AddClassifierInputSize(Reply, csWebUIClassifierInputSide, csWebUIClassifierInputSide)
