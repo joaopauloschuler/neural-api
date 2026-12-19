@@ -2362,12 +2362,21 @@
       <span class="form-label d-block">Prompt preview</span>
       <textarea class="form-control form-control-sm font-monospace" data-field="prompt" rows="4" readonly spellcheck="false" placeholder="Describe what you want to prepare a prompt."></textarea>
     </label>
-    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-      <button type="button" class="btn btn-sm btn-outline-primary" data-action="copy" disabled><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy prompt</button>
-      <span class="form-text mt-0" data-field="copy-status" role="status"></span>
+    <div class="mb-3">
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <button type="button" class="btn btn-sm btn-outline-primary" data-action="copy" disabled><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy prompt</button>
+        <button type="button" class="btn btn-sm btn-primary" data-action="ask-local" disabled hidden>Ask local model</button>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-action="stop-local" hidden>Stop</button>
+        <span class="form-text mt-0" data-field="copy-status" role="status"></span>
+      </div>
+      <div class="form-text text-break" data-field="local-info" hidden>
+        <span data-field="local-model"></span>
+        <span data-field="no-model" hidden>To ask locally, download a Chat model in <a href="#checkpoints/chat">Models</a>.</span>
+        <div data-field="local-status" role="status"></div>
+      </div>
     </div>
     <label class="d-block">
-      <span class="form-label d-block">Paste the agent’s reply</span>
+      <span class="form-label d-block" data-field="reply-label">Paste the agent’s reply</span>
       <textarea class="form-control" data-field="reply" rows="3" spellcheck="false"></textarea>
     </label>
   </div>
@@ -2381,7 +2390,11 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
-        <p id="agent-help">Copy the prompt into an AI agent of your choice. WebUI sends nothing to the agent. Review the reply before using it.</p>
+        <p id="agent-help">
+          <span id="agent-manual-help">Copy the prompt into an AI agent of your choice. WebUI sends nothing to the agent.</span>
+          <span id="agent-local-help" hidden>Copy the prompt and paste a reply, or ask a local Chat model. WebUI sends only the preview to the local model when you ask.</span>
+          Review the reply before using it.
+        </p>
         <label class="form-label" for="agent-request" id="agent-request-label"></label>
         <textarea class="form-control mb-3" id="agent-request" rows="2"></textarea>
         <div id="agent-exchange"></div>

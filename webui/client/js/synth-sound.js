@@ -398,6 +398,7 @@
   agentButton.addEventListener('click', function () {
     webui.openAgentDialog(agentButton, {
       title: 'Ask an AI agent for a sound',
+      localChat: true,
       requestLabel: 'Describe the sound or what you want to change',
       requestHint: 'A short, soft click when a menu closes',
       prompt: soundPrompt,

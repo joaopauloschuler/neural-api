@@ -765,6 +765,7 @@
 
   webui.checkpoints = store;
   store.confirmMemory = confirmMemory;
+  store.memoryWarning = memoryWarning;
   store.needsMoreMemory = needsMoreMemory;
 
   // ---------------------------------------------------------------- shared rendering

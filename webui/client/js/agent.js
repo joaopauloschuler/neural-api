@@ -5,12 +5,173 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  function createAgentExchange(onReply) {
+  // Prefer the Chat model in memory, even when Chat's model picker names a different one.
+  function localChoice() {
+    var store = webui.checkpoints;
+    var slot = webui.system && webui.system.loaded_checkpoint;
+    if (!store.reply || !slot) {
+      return { text: 'Checking local models…' };
+    }
+    if (slot.state === 'loading') {
+      return { text: 'Loading ' + (slot.name || slot.id) + ' into memory…' };
+    }
+    var current = slot.state === 'loaded' && store.find(slot.id);
+    if (current && current.task === 'chat') {
+      return { entry: current, loaded: true, text: current.name + ' is in memory.' };
+    }
+    var entry = store.selected('chat');
+    if (!entry) {
+      return { missing: true, text: '' };
+    }
+    var note = slot.id ? 'Loading ' + entry.name + ' replaces ' + (slot.name || slot.id) + ' in memory.'
+      : entry.name + ' is on disk.';
+    return { entry: entry, replaces: slot.id, text: (note + ' ' + store.memoryWarning(entry)).trim() };
+  }
+
+  function attachLocalChat(element, prompt, reply, currentKey) {
+    var ask = element.querySelector('[data-action="ask-local"]');
+    var stop = element.querySelector('[data-action="stop-local"]');
+    var status = webui.field(element, 'local-status');
+    var active = null;
+    var choice;
+    var enabled = true;
+
+    function render() {
+      if (!active) {
+        choice = localChoice();
+        webui.field(element, 'no-model').hidden = !choice.missing;
+        var hint = choice.entry && reply.value ? ' Clear the reply to ask again.' : '';
+        webui.setTextIfChanged(webui.field(element, 'local-model'), choice.text + hint);
+        webui.setTextIfChanged(ask, choice.entry && !choice.loaded ? 'Load and ask' : 'Ask local model');
+      }
+      ask.disabled = !!active || !enabled || !choice.entry || !prompt.value || !!reply.value ||
+        (currentKey && !currentKey());
+      stop.hidden = !active;
+    }
+
+    function cancel() {
+      if (active) {
+        active.abort();
+        active = null;
+      }
+      status.textContent = '';
+      render();
+    }
+
+    function onRestart() {
+      if (active) {
+        cancel();
+        status.textContent = 'The server restarted. Try again.';
+      }
+    }
+
+    async function askLocal() {
+      var key = currentKey ? currentKey() : true;
+      if (ask.disabled || !key || reply.value || !element.isConnected) {
+        return;
+      }
+      var controller = new window.AbortController();
+      var text = prompt.value;
+      var entry = choice.entry;
+      function isCurrent() {
+        return active === controller && element.isConnected && prompt.value === text && !reply.value &&
+          (!currentKey || currentKey() === key);
+      }
+      active = controller;
+      render();
+      try {
+        if (!choice.loaded) {
+          status.textContent = 'Checking the model in memory…';
+          await webui.checkpoints.refreshList();
+          if (!isCurrent()) {
+            return;
+          }
+          var latest = localChoice();
+          if (!latest.entry || latest.entry.id !== entry.id || latest.loaded ||
+              latest.replaces !== choice.replaces || latest.text !== choice.text) {
+            status.textContent = 'The model choice changed. Check it before asking again.';
+            return;
+          }
+          status.textContent = 'Loading ' + entry.name + '… Stop ends the wait. The model may finish loading.';
+          await webui.localChat.load(entry, controller.signal);
+          if (!isCurrent()) {
+            return;
+          }
+          webui.refreshSystem({ afterPending: true }).catch(function () {});
+        }
+        status.textContent = 'Waiting for ' + entry.name + '…';
+        var answer = await webui.localChat.ask(entry.id, text, controller.signal, isCurrent);
+        if (isCurrent()) {
+          active = null;
+          reply.value = answer;
+          reply.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } catch (error) {
+        if (isCurrent()) {
+          status.textContent = error.code === 'context_length_exceeded' || error.code === 'request_too_large'
+            ? 'The prompt is too long for this model. Shorten it or copy it to another agent.'
+            : error.message;
+          if (error.code === 'chat_model_not_loaded') {
+            webui.refreshSystem({ afterPending: true }).catch(function () {});
+          }
+        }
+      } finally {
+        if (active === controller) {
+          if (!isCurrent()) {
+            status.textContent = '';
+          }
+          active = null;
+          render();
+        }
+      }
+    }
+
+    ask.hidden = false;
+    webui.field(element, 'local-info').hidden = false;
+    webui.field(element, 'reply-label').textContent = 'Agent’s reply';
+    ask.addEventListener('click', askLocal);
+    stop.addEventListener('click', function () {
+      cancel();
+      status.textContent = 'Stopped.';
+      ask.focus();
+    });
+    document.addEventListener('webui:server-restart', onRestart);
+    document.addEventListener('webui:route', cancel);
+    var unsubscribe = webui.checkpoints.subscribe(render);
+    return {
+      cancel: cancel,
+      setEnabled: function (value) {
+        enabled = value;
+        if (!enabled && active) {
+          cancel();
+        } else {
+          render();
+        }
+      },
+      dispose: function () {
+        enabled = false;
+        cancel();
+        unsubscribe();
+        document.removeEventListener('webui:server-restart', onRestart);
+        document.removeEventListener('webui:route', cancel);
+      }
+    };
+  }
+
+  // currentKey() can bind a local reply to a particular draft and request, or return null to block it.
+  function createAgentExchange(onReply, currentKey) {
     var element = webui.cloneTemplate('tpl-agent-exchange');
     var prompt = webui.field(element, 'prompt');
     var copy = element.querySelector('[data-action="copy"]');
     var status = webui.field(element, 'copy-status');
     var reply = webui.field(element, 'reply');
+    var local = null;
+
+    function stopLocal() {
+      if (local) {
+        local.cancel();
+      }
+    }
 
     copy.addEventListener('click', function () {
       var text = prompt.value;
@@ -22,18 +183,34 @@
         }
       });
     });
-    if (onReply) {
-      reply.addEventListener('input', function () {
+    reply.addEventListener('input', function () {
+      stopLocal();
+      if (onReply) {
         onReply(reply.value);
-      });
-    }
+      }
+    });
 
     return {
       element: element,
       reply: reply,
       focusReply: function () { reply.focus(); },
+      setLocalEnabled: function (enabled) {
+        if (enabled && !local) {
+          local = attachLocalChat(element, prompt, reply, currentKey);
+        }
+        if (local) {
+          local.setEnabled(enabled);
+        }
+      },
+      stopLocal: stopLocal,
+      dispose: function () {
+        if (local) {
+          local.dispose();
+        }
+      },
       setPrompt: function (text) {
         prompt.value = text;
+        stopLocal();
         copy.disabled = !text;
         status.textContent = '';
       }
@@ -89,8 +266,11 @@
     }
 
     byId('agent-title').textContent = options.title;
+    byId('agent-manual-help').hidden = !!options.localChat;
+    byId('agent-local-help').hidden = !options.localChat;
     byId('agent-request-label').textContent = options.requestLabel;
     byId('agent-exchange').replaceChildren(exchange.element);
+    exchange.setLocalEnabled(options.localChat);
     exchange.reply.placeholder = options.replyHint;
     exchange.reply.setAttribute('aria-describedby', 'agent-error');
     apply.textContent = options.applyLabel;
@@ -100,6 +280,7 @@
     apply.addEventListener('click', useSettings);
     document.addEventListener('webui:route', closeOnRoute);
     element.addEventListener('hidden.bs.modal', function () {
+      exchange.dispose();
       document.removeEventListener('webui:route', closeOnRoute);
       request.removeEventListener('input', updatePrompt);
       apply.removeEventListener('click', useSettings);

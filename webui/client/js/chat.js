@@ -986,6 +986,10 @@
     updateSettingsBlocked();
   }
 
+  function modelDefaults(modelId, signal) {
+    return webui.api.get('/api/chat/defaults/' + encodeURIComponent(modelId), { signal: signal });
+  }
+
   // GET /api/chat/defaults/<id> once per selected model.
   function fetchDefaults(entry) {
     var modelId = entry ? entry.id : null;
@@ -999,7 +1003,7 @@
     if (!modelId) {
       return;
     }
-    webui.api.get('/api/chat/defaults/' + encodeURIComponent(modelId)).then(function (reply) {
+    modelDefaults(modelId).then(function (reply) {
       if (defaultsModelId === modelId) {
         defaultsReply = reply;
         renderSettings();
@@ -1131,15 +1135,19 @@
 
   // Follows the load job until it ends; resolves true when the model is ready.
   // Lost contact keeps waiting; the connection banner tells the user.
-  function waitForLoad(request, jobId) {
+  function waitForLoad(request, jobId, showInChat) {
     return new Promise(function (resolve, reject) {
+      function showProgress(job) {
+        if (showInChat) {
+          renderLoading(job, request.entry.name);
+        }
+      }
       var watcher = webui.watchJob(jobId, {
-        onUpdate: function (job) {
-          renderLoading(job, request.entry.name);
-        },
+        onUpdate: showProgress,
         onFinish: function (job) {
+          watcher.stop();
           request.abandonLoad = null;
-          renderLoading(job, request.entry.name);
+          showProgress(job);
           if (job.state === 'done') {
             resolve(true);
           } else if (job.state === 'failed') {
@@ -1153,6 +1161,7 @@
           }
         },
         onError: function (error) {
+          watcher.stop();
           request.abandonLoad = null;
           reject(error);
         }
@@ -1169,18 +1178,21 @@
   }
 
   // POST /api/chat/load, then the phase log until the model is in memory.
-  function ensureLoaded(request) {
-    return webui.api.post('/api/chat/load', { model: request.entry.id }, { timeoutMs: 0 }).then(function (reply) {
+  function ensureLoaded(request, showInChat) {
+    var options = { timeoutMs: 0, signal: request.signal };
+    return webui.api.post('/api/chat/load', { model: request.entry.id }, options).then(function (reply) {
       if (reply.loaded || request.isStopped) {
         return !request.isStopped;
       }
       request.loadJobId = reply.job.id;
       webui.jobs.follow(reply.job.id);
-      byId('chat-phase-log').textContent = '';
-      renderLoading(reply.job, request.entry.name);
-      webui.setScreenState(screen, 'loading');
+      if (showInChat) {
+        byId('chat-phase-log').textContent = '';
+        renderLoading(reply.job, request.entry.name);
+        webui.setScreenState(screen, 'loading');
+      }
       webui.jobs.refresh().catch(function () {});
-      return waitForLoad(request, reply.job.id);
+      return waitForLoad(request, reply.job.id, showInChat);
     });
   }
 
@@ -1380,6 +1392,77 @@
     focusInput();
   }
 
+  function setReasoning(message, entryDefaults) {
+    message.hasReasoning = entryDefaults ? entryDefaults.reasoning === true : false;
+    var marks = entryDefaults && entryDefaults.reasoning_marks;
+    if (marks && isShortText(marks.start, MARK_MAX_LENGTH) && isShortText(marks.end, MARK_MAX_LENGTH)) {
+      message.reasoningMarks = { start: marks.start, end: marks.end };
+    }
+  }
+
+  function stopCompletion(requestId) {
+    webui.api.post('/api/chat/stop', { request_id: requestId }).catch(function () {});
+  }
+
+  // A load job may also belong to a Chat tab. Stop waiting without cancelling its job.
+  async function loadLocalChat(entry, signal) {
+    var request = { entry: entry, signal: signal };
+    function stopWaiting() {
+      request.isStopped = true;
+      if (request.abandonLoad) {
+        request.abandonLoad();
+      }
+    }
+    signal.addEventListener('abort', stopWaiting);
+    try {
+      if (!await ensureLoaded(request, false)) {
+        throw new ReplyError('Loading ' + entry.name + ' stopped before it finished.');
+      }
+    } finally {
+      signal.removeEventListener('abort', stopWaiting);
+    }
+  }
+
+  // A single prompt, independent of Chat's conversation, sampling settings and active request.
+  async function askLocalChat(modelId, prompt, signal, isCurrent) {
+    var defaults = await modelDefaults(modelId, signal);
+    if (!isCurrent()) {
+      return '';
+    }
+    var requestId = newId('r');
+    function stop() {
+      stopCompletion(requestId);
+    }
+    signal.addEventListener('abort', stop);
+    try {
+      var reply = await webui.api.post('/v1/chat/completions', {
+        model: modelId,
+        require_loaded: true,
+        messages: [{ role: 'user', content: prompt }],
+        stream: false,
+        request_id: requestId
+      }, { timeoutMs: 0, signal: signal });
+      var choice = reply && reply.choices && reply.choices[0];
+      if (!choice || choice.finish_reason !== 'stop') {
+        throw new ReplyError(choice && choice.finish_reason === 'length'
+          ? 'The model reached its length limit before finishing the reply.'
+          : 'The model did not finish its reply.');
+      }
+      var content = choice.message && choice.message.content;
+      var message = { text: typeof content === 'string' ? content : '' };
+      setReasoning(message, defaults);
+      var answer = splitReasoning(message).answer;
+      if (!answer.trim()) {
+        throw new ReplyError('The model gave no answer.');
+      }
+      return answer;
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
+  }
+
+  webui.localChat = { load: loadLocalChat, ask: askLocalChat };
+
   // Adds an empty reply to the open conversation and fills it from the server.
   function startReply(conversation) {
     var entry = webui.checkpoints && webui.checkpoints.selected('chat');
@@ -1388,13 +1471,8 @@
       return;
     }
     webui.checkpoints.noteUsed('chat', entry.id);
-    var entryDefaults = defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null;
-    var hasReasoning = entryDefaults ? entryDefaults.reasoning === true : false;
-    var message = { id: newId('m'), role: 'assistant', text: '', state: 'streaming', model: entry.id, hasReasoning: hasReasoning };
-    var marks = entryDefaults && entryDefaults.reasoning_marks;
-    if (marks && isShortText(marks.start, MARK_MAX_LENGTH) && isShortText(marks.end, MARK_MAX_LENGTH)) {
-      message.reasoningMarks = { start: marks.start, end: marks.end };
-    }
+    var message = { id: newId('m'), role: 'assistant', text: '', state: 'streaming', model: entry.id };
+    setReasoning(message, defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null);
     conversation.messages.push(message);
     touch(conversation);
     var request = {
@@ -1425,7 +1503,7 @@
     renderConversationList();
     renderBusy();
     scrollToEndIfStuck();
-    ensureLoaded(request).then(function (isReady) {
+    ensureLoaded(request, true).then(function (isReady) {
       if (!isReady) {
         conversation.messages = conversation.messages.filter(function (other) {
           return other !== message;
@@ -1458,7 +1536,7 @@
     }
     request.isStopped = true;
     if (request.isStreaming) {
-      webui.api.post('/api/chat/stop', { request_id: request.requestId }).catch(function () {});
+      stopCompletion(request.requestId);
     }
     request.controller.abort();
     if (request.loadJobId !== null) {
