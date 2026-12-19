@@ -21,8 +21,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - [**Synth Sound**](#synth-sound-and-music-clips) makes one of 41 sound effects
   with its duration, pitch and intensity. Both Synth screens use the
   [Synth](../examples/Synth/README.md) engine and need no model download.
-- [**Ask an AI agent**](#ask-an-ai-agent) lets you copy a prompt and review
-  a reply on Synth Sound, Music and Synth Music.
+- [**Ask an AI agent**](#ask-an-ai-agent) lets you copy a prompt and paste a
+  reply on Synth Sound, Music and Synth Music. Both Synth screens also let
+  you ask a local Chat model.
 - **Image**: a picture from a description, with Stable Diffusion 1.5 or
   Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
   an instruction ("Make the red ball blue"): choose, drop or paste one, or
@@ -206,20 +207,39 @@ the other in the player.
 
 ## Ask an AI agent
 
-WebUI never contacts an agent. Read **Prompt preview** before sharing it.
-Choose **Copy prompt**, paste it into an agent of your choice and paste the
-reply back into WebUI. If the browser blocks copying, press **Ctrl+C** or
-**⌘C** on the selected text.
+Read **Prompt preview** before sharing it. In Synth Sound, Music and
+Synth Music Studio you can choose **Copy prompt**, paste the prompt into
+an agent of your choice and paste the reply back into WebUI. If the browser
+blocks copying, press **Ctrl+C** or **⌘C** on the selected text.
+
+On **Synth Sound** and in **Synth Music** Studio, you can also ask locally.
+WebUI sends only the preview to the local model and leaves Chat history
+unchanged. Check the model name below **Copy prompt**.
+
+- **Ask local model** uses the Chat model in memory, even if you selected
+  another one in Chat.
+- **Load and ask** loads the selected Chat model from disk when no Chat
+  model is in memory. WebUI warns you if this will replace another model.
+  If the model or engine settings change, check the name again. WebUI
+  offers **Load and ask** to reload the same model with new settings.
+  If you have no Chat model on disk, use **Models** to download one
+  or keep using **Copy prompt**.
+- **Stop** cancels the reply. During loading it only stops the wait.
+  The model may finish loading.
+
+WebUI puts a complete answer in the reply field for you to review. Clear
+the field to ask again. If the prompt exceeds the model's context limit,
+shorten your request or copy the preview to another agent.
 
 - **Synth Sound** → **Ask an AI agent**. Describe the effect. The prompt
-  includes your request, current settings and sound catalogue. Paste one
-  JSON object such as `{"sound":"click","duration":0.032}`. Omitted numbers
-  use that sound's defaults. Compare **Current** and **Proposed**, then
-  choose **Use settings** and **Render**.
-- **Music** → **Improve description**. The prompt includes the clip length,
-  current description and any changes you request. Paste just the new
-  description (up to 500 characters). **Use description** changes only that
-  field. Press **Generate** when ready.
+  includes your request, current settings and sound catalogue. The reply
+  must contain one JSON object such as `{"sound":"click","duration":0.032}`.
+  Omitted numbers use that sound's defaults. Compare **Current** and
+  **Proposed**, then choose **Use settings** and **Render**.
+- **Music** → **Improve description** uses copy and paste only.
+  The prompt includes the clip length, current description and any changes
+  you request. Paste just the new description (up to 500 characters).
+  **Use description** changes only that field. Press **Generate** when ready.
 - **Synth Music** (`#synth-music`) → **Ask an AI agent**. Choose a preset to
   open the panel in Studio, or choose **Find a draft** → **Continue**, then
   **Ask an AI agent** in Studio. You can
@@ -274,18 +294,20 @@ escaping around the score text.
    project title, draft score, open notes and their positions, plus the
    last change and audio check when available. **Prepare new prompt**
    replaces the previous prompt once you review or clear any reply.
-2. [Copy the prompt](#ask-an-ai-agent), then paste the entire reply,
-   including the JSON score or edits and any answers to notes. **Review
-   proposal** saves a separate version on the server. For the command-line
-   option, save the reply as `reply.txt`. Reopen the panel to check that the
-   latest prompt still matches the one you shared. Run the command under
-   **Advanced · Synth propose** on the server. It uses the score version from
-   the latest prompt. Studio checks for proposals while the tab and project
-   are visible.
+2. [Ask a local Chat model or copy the prompt](#ask-an-ai-agent). If you
+   copied it, paste the entire reply, including the JSON score or edits and
+   any answers to notes. In either case, check the reply and choose **Review
+   proposal** to save a separate version on the server.
 3. Use **A/B with draft** to hear the proposal (A) and your draft (B).
    **Keep proposal** makes it current and resolves the notes it answers.
    **Discard** leaves the draft unchanged and marks the version in History.
    Use **Dismiss** for an invalid proposal.
+
+For the command-line option in step 2, save the reply as `reply.txt`.
+Reopen the panel to check that the latest prompt still matches the one
+you shared. Run the command under **Advanced · Synth propose** on the
+server. It uses the score version from the latest prompt. Studio checks
+for proposals while the tab and project are visible.
 
 Studio remembers unfinished replies per project in this tab until you
 clear them or review succeeds. Copy your reply before leaving if Studio

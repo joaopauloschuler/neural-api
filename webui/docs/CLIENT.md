@@ -107,6 +107,7 @@ catalogue entry, in catalogue order:
 | `.unusableText(entry)` | Returns the entry's `unusable_message` or a fixed sentence when the reply has none. |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
 | `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of [`DESIGN.md`](../DESIGN.md) ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
+| `.memoryWarning(entry)` | The warning that Synth shows before loading a local Chat model, or an empty string when `.needsMoreMemory(entry)` is false. |
 | `.recent(task)`, `.noteUsed(task, id)` | The ids of the last five models used for the task that are still listed and on disk, newest first (`localStorage` key `webui.checkpoint.recent.<task>`); Chat notes its model when a reply starts, Speak, Music and Image when the server accepted the request |
 | `.downloadJobHash(job)` | `#checkpoints/<task>/<id>` of a download job's entry (from `result.checkpoint_id`, or the `job_id` an earlier state reply named), else null; the Activity row links there |
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
@@ -403,17 +404,41 @@ webui.createTaskScreen({
 
 ## Agent prompts and replies
 
-`client/js/agent.js` supplies `webui.createAgentExchange(onReply)` for the
+`client/js/agent.js` supplies `webui.createAgentExchange(onReply, currentKey)` for the
 three [audio workflows](../README.md#ask-an-ai-agent). It clones
 `tpl-agent-exchange`, fills the read-only preview through `setPrompt` and
 selects the prompt for manual copying if the browser blocks Copy prompt.
-The user chooses where to paste it. WebUI makes no agent request.
 
 Music and Synth Sound call `webui.openAgentDialog(opener, options)`.
 `options.prompt` builds the preview as the user types. `options.review`
 returns `{error}` or `{current, proposed, settings}`. Only explicit
 acceptance calls `applySettings`. Closing the dialog drops the reply.
-Studio uses the shared fields in its own [panel](#synth-music).
+Music uses copy and paste only. Synth Sound sets `options.localChat` to
+true. [Studio](#synth-music) calls `setLocalEnabled` in its own panel.
+
+`localChoice` prefers the Chat model in memory, then
+`webui.checkpoints.selected('chat')` on disk. **Load and ask** refreshes
+the list and checks the choice and warning again before calling
+`webui.localChat.load` in `chat.js` (`POST /api/chat/load`). If the
+completion returns `chat_model_not_loaded`, the panel refreshes the model
+state and offers an explicit reload if the same model needs new settings.
+
+`webui.localChat.ask` reads the model defaults and sends the preview as
+one user message to `POST /v1/chat/completions` with `require_loaded: true`,
+`stream: false` and a fresh `request_id`. It uses the model's sampling
+defaults and leaves Chat's conversation, settings and active request alone.
+`splitReasoning` removes thinking blocks. Only a nonempty answer with
+`finish_reason: "stop"` fills the empty reply field and triggers its
+normal `input` handler. The panel reports empty or unfinished answers
+and suggests a shorter prompt for `context_length_exceeded` or
+`request_too_large`.
+
+The exchange aborts the request when the user presses **Stop**, edits the
+reply, changes the preview, closes the panel or leaves the screen.
+During completion, `chat.js` also sends the request id to
+`POST /api/chat/stop`. During loading, it stops waiting and leaves the
+shared load job running. The exchange ignores late answers if the preview
+or the optional `currentKey()` changed.
 
 ## Speak
 
@@ -636,6 +661,13 @@ open variation batch and previous draft number.
 **Ask an AI agent.** The Library can pass `ctx.openAgent` to `openProject`
 after a preset choice. Both Studio buttons call the same function.
 Opening the panel reads `GET ask`. Preparing a prompt calls `POST ask`.
+`currentKey()` ties a local answer to the project, prompt id, base version
+and project revision. It blocks local requests while a note editor is
+open, edits are pending, or the prompt's base differs from the displayed
+or current score. When a note or History change advances the revision
+without changing the displayed base, the open panel checks `GET ask`
+again in case another prompt replaced this one.
+
 `rememberReply` keeps the reply and prompt id in `sessionStorage` under
 `webui.synth.studio.reply.<session>` until the user clears the text or
 review succeeds. It warns if storage fails or the reply exceeds 250,000
@@ -644,7 +676,8 @@ UTF-16 code units. A reply tied to another prompt blocks review.
 Before preparing a prompt, reviewing a reply or deciding a proposal,
 `agentAction` calls `finishDraft` and joins the edit queue. It checks the
 displayed version again, including any newer current version that History
-reported. Studio sends the project revision and, on paste, the prompt id.
+reported. Studio sends the project revision and, on **Review proposal**,
+the prompt id for either a pasted or local reply.
 On `project_changed` it polls the project. On either `project_changed` or
 `request_changed` it reloads the latest prompt and preserves the reply.
 

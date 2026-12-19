@@ -159,13 +159,15 @@ file from an earlier change that no longer fits is left out.
 
 **When they apply**: all four are read when a chat model loads; only
 `use_graphics_card` when any other model loads (training a classifier uses
-none). A
-change is accepted at once, also while a job runs: the running job keeps the
-settings it started with, and the next job that needs the model in memory
+none). The server accepts a change at once. A running job keeps the
+settings it started with. By default the next job that needs the model
 unloads it and loads it again with the new settings through the usual
 `Unloaded <name>`, `Loading <name>` phases (`TWebUICheckpointSlot` keeps the
 settings each checkpoint was built with). A job reads the settings when it
-starts on the compute thread, never while another job runs.
+starts on the compute thread. A [Chat completion](API.md#chat) with
+`require_loaded: true` also checks the settings before queuing and
+refuses a mismatch. The [Synth screens](../README.md#ask-an-ai-agent)
+then offer **Load and ask** to reload with the current settings.
 
 ## Stopping the program
 

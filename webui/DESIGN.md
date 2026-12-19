@@ -20,7 +20,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
-| `client/js/agent.js` | Prompt and reply fields for Synth Sound, Music and Synth Music. Synth Sound and Music share a review dialog. |
+| `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/datasets.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports and Transform |
@@ -558,6 +558,16 @@ input, show **Current** and **Proposed** in `#agent-review` and enable
 `#agent-apply`. Keep the reply and the start of the comparison in view.
 Show errors in `#agent-error`. Cancel leaves the form unchanged.
 
+In `tpl-agent-exchange`, keep **Copy prompt** available on all three
+screens with a preview. Music uses copy and paste only. On Synth Sound
+and in Studio, show the model name and any memory or replacement warning
+in `[data-field="local-info"]`. Link to **Models** if no Chat model is
+on disk. Label `[data-action="ask-local"]` **Ask local model** for a
+Chat model in memory or **Load and ask** for a load or reload. Require a
+current preview and an empty reply. While waiting, show **Stop** and
+announce progress or errors in `[data-field="local-status"]`. Put the
+answer in **Agent’s reply** for the same review as a pasted reply.
+
 ## Music (`#screen-music`)
 
 Same structure as Speak with the prefix `music-`. Differences:
@@ -610,7 +620,7 @@ See the [workflow and shortcuts](README.md#synth-music) and
 | `#tracks`, `#inspector-panel` | Show track meters, mute, solo, volume, pan and pattern. Arrow keys move focus between section cells. Activating a name or cell opens the whole track or that section in the Inspector. Show Steps, Sound, Effects and Sections for a playing part, or the option to enable a resting part. |
 | `#pane-tabs`, `#yaml-panel` | Inspector, Score file and Notes. Arrow keys, Home and End switch tabs. Link each score problem to its line when known. Show Revert to draft for invalid edits. |
 | `#note-lane`, `#notes-panel` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. |
-| `#studio-agent`, `#notes-agent`, `#studio-agent-panel` | **Ask an AI agent** in the toolbar or Notes opens the same panel above the tracks. Focus its heading. Show the last prompt, Add a note, Prepare prompt, the shared copy and reply fields, Advanced · Synth propose and Review proposal. Esc closes the panel. |
+| `#studio-agent`, `#notes-agent`, `#studio-agent-panel` | **Ask an AI agent** in the toolbar or Notes opens the same panel above the tracks. Focus its heading. Show the last prompt, Add a note, Prepare prompt, the shared copy, local Chat and reply controls, Advanced · Synth propose and Review proposal. Esc closes the panel. |
 | `#proposal-bar` | Show up to three pending or invalid proposals, newest first. Offer **A/B with draft**, **Keep proposal** and **Discard**. If the draft has changed, disable Keep and name the version to restore. Offer only **Dismiss** for an invalid proposal. |
 | `#variations-panel` | Four cards show changes, render and check progress, Play or Back, Keep or Open, and More like this. Batches lists earlier groups. Shuffle requests four more. |
 | `#check-panel` | Check works before playback. Details shows measurements, a spectrogram with click-to-seek, advice and the full report. Apply updates the checked draft. |

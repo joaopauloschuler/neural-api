@@ -240,9 +240,18 @@ Helpers for handlers: `SendJSON`, `SendError`, `ParseJSONObjectBody`
 the request and the model on the HTTP thread, hands the parsed request object
 to a `TWebUIChatJob` (which owns it), submits it with `SubmitHeld` and waits with
 `WaitUntilFinishedForever`: the compute lane is the one lock, and the engine
-runs on the compute thread that owns it. The job loads the entry through
-`BeginCheckpointLoad` (the loaded checkpoint is a `TWebUIChatCheckpoint` that
-owns its `TChatEngine`), then makes a `TWebUIChatHTTPHandler` (a
+runs on the compute thread that owns it. By default the job loads the entry
+through `BeginCheckpointLoad`. A `TWebUIChatCheckpoint` owns its `TChatEngine`.
+
+With `require_loaded: true`, `FindChatEntry` calls `LoadedChatEntry` on
+the HTTP thread before submission. It resolves the Chat entry on disk
+and checks `Slot.IsLoadedWith` against the current engine settings.
+`TWebUIChatJob.Execute` repeats that check, compares the entry with
+`FEntry` and verifies the engine in `FSlot.Current` on the compute thread.
+Either thread can return 409 `chat_model_not_loaded`. This path bypasses
+`EnsureEngine`, so a queued request cannot reload or replace a model.
+
+Once it has the engine, the job makes a `TWebUIChatHTTPHandler` (a
 `TChatHTTPHandler` whose `/v1/models` lists the chat entries on disk) for this
 one request and calls its `HandleChatCompletions` or `HandleCompletions` (the
 endpoint the outer router resolved), which writes the reply into the HTTP
@@ -432,8 +441,10 @@ The store also keeps these project files.
   before and after `Ask` computes the diff outside the lock. `PasteReply`
   and `DecideProposal` use the same revision check. `PasteReply` also
   checks the supplied request id against `request.json`. The store
-  records proposals from pasted replies and the `Synth propose` inbox
-  in `proposals.json`.
+  records proposals from the reply field and the `Synth propose` inbox
+  in `proposals.json`. The [client](CLIENT.md#agent-prompts-and-replies)
+  handles local Chat separately. Only **Review proposal** sends the
+  pasted or local reply to `PasteReply`.
 - `POST export` writes new downloads to `exports/<name>` using
   `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
 - `POST variations` creates a batch in `variations/bNNNN/` with candidate

@@ -610,24 +610,45 @@ last 64): that request then gets the 409 below and starts no job.
 
 ChatServer's OpenAI-style endpoints (`neuralchathttp`, see
 `examples/ChatTerminal/ChatServer.md` for the request fields), served by the
-compute lane. The request's `model` is a catalogue id (absent: as for
-`/api/chat/load`), with the same 404 / 400 / 409 answers. The HTTP thread
-checks the whole request (messages or prompt, `stream`, `stream_options`, `n`,
-the sampling fields, `request_id`) with the handler's own parse routines before
-it submits a job, so a malformed request is a 400 that never unloads or loads a
-model. One call is enough for an outside client: the job loads the model first
-when it is not in memory. A prompt longer than the context window is a 400 with
+compute lane. By default, both completion routes use the same catalogue
+`model` id, fallback and 404 / 400 / 409 answers as `/api/chat/load`.
+The job loads the model if needed. The HTTP thread checks the whole
+request (messages or prompt, `stream`, `stream_options`, `n`, the sampling
+fields, `request_id`, `require_loaded`) before it submits a job. A malformed
+request returns 400 without loading or unloading a model.
+A prompt longer than the context window is a 400 with
 `error.code` `context_length_exceeded` (ChatServer adds the same field).
-Each request is one job: `kind` `chat`, title `Chat · <start of the last user
-message>` (`Complete · <prompt>` for `/v1/completions`), detail `N tokens`
-while it writes. Additions to ChatServer's replies, there too:
-`usage.time_to_first_token_ms` and `usage.tokens_per_second` (in the
-`stream_options.include_usage` chunk and in whole replies; `null` when not
-measured). How a request ends:
+
+Both POST routes accept the optional WebUI field `require_loaded` (JSON
+boolean, default `false`). Set it to `true` to use only the Chat model
+already in memory. For example, with Qwen2.5 0.5B Instruct loaded, send
+this body to `POST /v1/chat/completions`.
+
+```json
+{"model":"qwen2.5-0.5b-instruct","require_loaded":true,"stream":false,
+ "messages":[{"role":"user","content":"Suggest a title for a lullaby."}]}
+```
+
+- The server returns 400 for a non-boolean flag or, with `true`, a missing
+  or blank `model` id.
+- With `true`, the server checks the exact Chat catalogue id, local files
+  and current engine settings before queuing the job. At execution the
+  job repeats these checks and verifies that the same entry still has a
+  loaded engine. Either check can return 409 `chat_model_not_loaded`
+  without loading or unloading a model. A refusal before submission
+  creates no job. A refusal at execution marks the job `failed`.
+- Activity shows only `Chat` or `Complete` as the title with `true`. By
+  default the titles are `Chat · <start of the last user message>` and
+  `Complete · <prompt>`, respectively.
+
+Both routes use job kind `chat` and detail `N tokens` while generating.
+As in ChatServer, whole replies and the `stream_options.include_usage`
+chunk include `usage.time_to_first_token_ms` and `usage.tokens_per_second`.
+The server returns `null` for a measurement it lacks.
 
 | Event | Reply |
 | --- | --- |
-| Cancelled while queued, while loading, or while reading the prompt | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`; a job cancelled while queued never runs |
+| Cancelled while queued, loading, reading the prompt or generating a non-streamed reply | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`. A job cancelled while queued never runs. |
 | Failed before the reply started (load failure) | 500 with the job's sentence |
 | Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
 | The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
@@ -3375,7 +3396,7 @@ takes in creation order. The server omits the private `last_version` and
 
 `preset` is the template's name, null for a session loaded from text.
 `origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
-(`POST check/apply`), `agent` (a pasted reply, below) and `variation` (a kept
+(`POST check/apply`), `agent` (a proposal, below) and `variation` (a kept
 variation, below). `draft: true` marks a temporary step in the draft history.
 `redo` lists the versions undo left, with the next one to restore last.
 The server increments `revision` whenever the session changes.
@@ -3961,13 +3982,17 @@ notes.
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
-**[Ask an AI agent](../README.md#review-a-score-proposal)** uses a local
-hand-off. The server never runs an agent program or calls a model for
-this operation. Synth Sound and Music review replies in the browser
-without calling these Studio routes.
+**[Ask an AI agent](../README.md#review-a-score-proposal)** prepares the
+prompt with `POST ask`. Only an explicit local request uses the separate
+[Chat routes](#chat). Studio and Synth Sound send the preview to
+`POST /v1/chat/completions` with `require_loaded: true`. In Studio,
+**Review proposal** sends either a pasted or local reply to
+`POST proposal/paste` (source `paste` for both). Synth Sound and Music
+review replies in the browser without calling the Studio routes.
+
 Studio sends the latest project `revision` with `POST ask`, `POST proposal/paste`
 and `POST proposal/decide`. When a client supplies this optional field, the
-server refuses a stale revision with 409 `project_changed`. On paste, Studio
+server refuses a stale revision with 409 `project_changed`. On review, Studio
 also sends `request.id` as `request`. The server checks the revision first,
 then returns 409 `request_changed` if the prompt id differs. Without
 `request`, the server reads the reply against the latest prompt. After a
@@ -4020,9 +4045,9 @@ writes `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder; `GET session
 status `invalid`, as does a file over 4 MiB, which is not read), deletes it (a file the server cannot move is not read: the
 state carries `inbox_problem`; links, FIFOs and devices are skipped), and
 answers the state with `made` (the new ids) even when `since` is the current revision. Differences: the original's
-`/api/proposal/send` (OpenRouter) and its MCP tools are not ported; a pasted
-reply that does not make a proposal is refused rather than stored as an
-invalid one; replies are JSON, not YAML.
+`/api/proposal/send` (OpenRouter) and its MCP tools are absent here.
+`POST proposal/paste` rejects invalid replies without storing them.
+Replies use JSON.
 
 **Variations** (`variations.py` `VariationBatches`, `app.make_variations`,
 `app.keep_variation`; the four kinds are `neural/neuralsynthvariations.pas`,

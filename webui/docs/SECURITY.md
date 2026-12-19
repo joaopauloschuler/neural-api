@@ -480,11 +480,17 @@ The routes are in [`API.md`](API.md#networks-built-by-hand).
 
 ## Audio prompts and replies
 
-[Ask an AI agent](../README.md#ask-an-ai-agent) never contacts a provider.
-The user decides whether to share the prompt. Synth Sound includes the
-request, settings and catalogue. Music includes the description, clip
-length and requested changes. Both dialogs check replies in the browser
-and save accepted form values in `localStorage`.
+[Ask an AI agent](../README.md#ask-an-ai-agent) lets you copy the preview
+and decide where to paste it. On Synth Sound and in Synth Music Studio,
+**Ask local model** and **Load and ask** send the preview as one message
+to the Chat model on the WebUI server. WebUI contacts no external provider
+and neither reads nor updates your Chat history for this request. Activity
+shows the title `Chat` without a prompt excerpt.
+
+Synth Sound includes the request, settings and catalogue.
+Music includes the description, clip length and requested changes.
+Both dialogs check replies in the browser and save accepted form values
+in `localStorage`.
 
 Studio prompts include the project title, score and open notes with their
 positions. They can also include changes from the previous score and a
@@ -551,15 +557,16 @@ What a page can make the server write and read there:
   a file is first renamed to `*.read`, so one the server cannot move is not
   read and the state says so (`inbox_problem`), and one it cannot delete is
   never read twice. A file over 4 MiB, or nesting deeper than 64 levels, is
-  not parsed and becomes a proposal marked invalid. A pasted reply and an
-  inbox file are untrusted text from an assistant: bounded by the 1 MiB body
-  (a score in it by 200,000 characters, at most 1,000 note lines of 600
-  characters each, a summary by 80), parsed as data (JSON, edit operations as
-  `POST edit` applies them), never executed and never part of a path; the
-  page shows them only as text nodes. The diff in a hand-off is not made when
-  the two versions' line counts multiplied exceed 4,000,000 (the matcher is
-  quadratic). The server starts no program and contacts no model provider
-  for this.
+  not parsed and becomes a proposal marked invalid. The server treats
+  local replies, pasted replies and inbox files as untrusted text.
+  `POST proposal/paste` limits the request body to 1 MiB for either type
+  of reply. The server limits a score to 200,000 characters, answers to
+  1,000 note lines of 600 characters each and a summary to 80 characters.
+  It reads JSON scores and edit operations as data, never runs reply text
+  or uses it in paths, and starts no agent program. The page shows replies
+  as text. The server skips the comparison in the prompt when the product
+  of the two versions' line counts exceeds 4,000,000 (the matcher is
+  quadratic).
 - **History (`POST history/cleanup`)** requires a preview and a matching plan
   for the same session, revision and selected versions. The server checks
   references under the session lock, then saves the changed history before
