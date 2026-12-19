@@ -1909,9 +1909,11 @@
               <div class="result-actions">
                 <a class="btn btn-primary" id="classifiers-train-classify" href="#classifiers" hidden>Classify pictures</a>
                 <a class="btn btn-outline-secondary" id="classifiers-train-view-model" href="#checkpoints/classify" hidden>View in Models</a>
-                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-again">Train again</button>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-from-scratch" aria-describedby="classifiers-train-from-scratch-reason">Train from scratch</button>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-continue" hidden>Train more</button>
                 <a class="btn btn-outline-secondary" href="#classifiers">Back to classifiers</a>
               </div>
+              <div class="disabled-reason" id="classifiers-train-from-scratch-reason"></div>
             </div>
             <section class="classifiers-epochs" id="classifiers-train-epoch-section" aria-labelledby="classifiers-train-epochs-heading" hidden>
               <h3 class="classifiers-block-heading" id="classifiers-train-epochs-heading">Accuracy per epoch</h3>

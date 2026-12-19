@@ -879,7 +879,7 @@
     return JSON.stringify(layers.map(layerRequest).map(fullValues)) === JSON.stringify(serverLayers.map(fullValues));
   }
 
-  // Train again takes the previous network unless the user chooses to keep a different stack.
+  // Train from scratch takes the previous network unless the user chooses to keep a different stack.
   function takeNetwork(result, isCurrent) {
     var network = result.network;
     return loadVocabulary().then(function () {

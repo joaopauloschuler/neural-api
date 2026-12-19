@@ -696,20 +696,26 @@
     renderEpochs(job);
   }
 
-  // Both actions use the model the server kept, even after an early stop.
+  // Only a saved model can continue, including one kept after Stop.
   function renderWhere(job) {
     var where = byId('classifiers-train-where');
     var classifyLink = byId('classifiers-train-classify');
     var modelLink = byId('classifiers-train-view-model');
-    var classifier = job.result && job.result.classifier;
+    var result = job.result || {};
+    var classifier = result.classifier;
     var hasModel = Boolean(classifier && classifier.id);
     where.hidden = !hasModel;
     classifyLink.hidden = !hasModel;
     modelLink.hidden = !hasModel;
+    byId('classifiers-train-continue').hidden = !hasModel;
+    webui.setDisabledReason(byId('classifiers-train-from-scratch'), 'network',
+      result.network && result.input_width && result.input_height ? ''
+        : 'To train from scratch, choose a network in step 2. This training has no record of the network or its size.');
     if (!hasModel) {
       return;
     }
-    where.textContent = 'WebUI saved ' + parts().quoted(classifier.name) + ' in Models.';
+    where.textContent = 'WebUI saved ' + parts().quoted(classifier.name) + ' in Models. Train from scratch uses new' +
+      ' weights. Train more uses this model’s saved weights. Both save a separate model.';
     classifyLink.href = webui.classifyView.hash(classifier.id);
     modelLink.href = webui.checkpointParts.paneHash('classify', classifier.id);
   }
@@ -882,29 +888,44 @@
     return snapshot;
   }
 
-  // The form of the shown training's dataset, with the settings that training was started with.
-  function trainAgain() {
+  // Reuse the settings on the same dataset. A continuation always starts from the result's saved model.
+  function openResultForm(event) {
     var current = view;
-    var job = tracked && tracked.job || current.lastJob;
-    var snapshot = job && (current.lastForm || sentForms[job.id]);
-    if (!job || !job.result || (!job.result.settings && !snapshot)) {
+    var job = current && (current.lastJob || tracked && tracked.job);
+    if (!job || !job.result || !isViewShowing(job)) {
+      return;
+    }
+    var snapshot = current.lastJob ? current.lastForm : sentForms[job.id];
+    if (!snapshot && job.result.settings) {
+      snapshot = snapshotOfSettings(job);
+    }
+    function restoreForm() {
+      formDatasetId = snapshot ? current.datasetId : '';
+      if (snapshot) {
+        writeForm(snapshot, snapshot.name);
+      }
+      isFormFocusWanted = true;
+    }
+    if (event.currentTarget.id === 'classifiers-train-continue') {
+      var classifier = job.result.classifier;
+      if (classifier && classifier.id) {
+        restoreForm();
+        trainMore(classifier.id);
+      }
+      return;
+    }
+    if (!snapshot) {
       showUnavailable('The program no longer has the settings for this training.');
       return;
     }
-    snapshot = snapshot || snapshotOfSettings(job);
-    var datasetId = current.datasetId;
-    var start = job.result.start_from;
-    var taken = start ? Promise.resolve(null) : designer.takeNetwork(job.result, function () {
+    designer.takeNetwork(job.result, function () {
       return view === current;
-    });
-    taken.then(function (choice) {
-      if (view !== current || (!start && !choice)) {
+    }).then(function (choice) {
+      if (view !== current || !choice) {
         return;
       }
-      writeForm(snapshot, snapshot.name);
-      formDatasetId = datasetId;
-      isFormFocusWanted = true;
-      designer.goTo(parts().trainHash(datasetId, start && start.id), choice);
+      restoreForm();
+      designer.goTo(parts().trainHash(current.datasetId), choice);
     }, function (error) {
       if (view === current) {
         showUnavailable(parts().failureText(error));
@@ -1323,7 +1344,8 @@
       }
     });
     byId('classifiers-train-stop').addEventListener('click', stopTraining);
-    byId('classifiers-train-again').addEventListener('click', trainAgain);
+    byId('classifiers-train-from-scratch').addEventListener('click', openResultForm);
+    byId('classifiers-train-continue').addEventListener('click', openResultForm);
     document.addEventListener('webui:server-restart', onServerRestart);
     var resizeFrame = 0;
     window.addEventListener('resize', function () {
