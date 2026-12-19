@@ -292,7 +292,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `hasMp3` | Save as MP3 (Speak, Music and Synth Sound): `#<screen>-save-mp3` in the result panel and the `data-action="save-mp3"` button of each row. A press sends `POST /api/outputs/<kind>/<id>/mp3` (timeout 330 s; the server's limit is 300 s), then saves the answer's `url` through a temporary `<a download>` named `fileName(output)` with `.mp3` (no blob URL). `mp3MakingIds` keeps every button of that output disabled with "Making the MP3…" until the answer; a failure goes to `#<screen>-mp3-error` with `webui.setAlertText`, naming its clip ("Save as MP3 of "Hello. This clip…": ..."), and is cleared when another clip is shown; the focus goes back to the pressed button, or to that clip's row button when a list reload replaced the row. `ffmpeg.mp3_unavailable_text` of `GET /api/system` (`webui.onSystem`) disables the buttons through `webui.setDisabledReason` (key `ffmpeg`), its sentence in `#<screen>-mp3-reason`; a row's button also carries it as its `title` |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("The server keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
-| Optional: `settingsFromOutput(output)` | Music and Image restore the checkpoint and resolved seed alongside the form values. Other screens use `output.settings`. |
+| Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values. Without this function, the component uses `output.settings`. |
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Music and Synth Sound set both keys, Speak only `remove`. The component sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body)`, `onRefused(body, error)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
@@ -343,8 +343,10 @@ then focuses `reuseFocus()` or the first editable field.
 
 **Clip comparison.** `pair` holds two output ids. `selectSide` updates
 `currentId` and the player through `showResult`, so all result actions
-follow the selected clip. On `loadedmetadata` the player seeks to the old
-position if the new clip lasts at least one second and extends past it.
+follow the selected clip. Switching after playback ends starts the new
+clip from the beginning. Otherwise, on `loadedmetadata` the player seeks
+to the old position if the new clip lasts at least one second and extends
+past it.
 Finishing a job keeps A and selects the new clip as B. During comparison,
 `refreshRecent` requests up to 200 rows and displays enough to include
 both clips. It ignores superseded responses and combines overlapping

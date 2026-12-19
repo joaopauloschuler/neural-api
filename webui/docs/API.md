@@ -3859,7 +3859,7 @@ notes.
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
 | 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
 | 400 `plan_missing`, `dry_run_invalid`, `version_invalid`, `versions_invalid`, 404 `version_unknown`, 409 `history_changed`, `history_unreadable` | `history/cleanup` needs a valid selection and a current preview. If a reference file fails to load, the server refuses cleanup. |
-| 400 `ask_first`, `request_invalid`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`, 404 `proposal_unknown`, 409 `request_changed`, 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | See ask, proposal/paste and proposal/decide below. |
+| 400 `ask_first`, `request_invalid`, `reply_missing`, `reply_invalid`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`, 404 `proposal_unknown`, 409 `request_changed`, `proposal_current`, 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | See ask, proposal/paste and proposal/decide below. |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
@@ -3870,8 +3870,8 @@ without calling these Studio routes.
 Studio sends the latest project `revision` with `POST ask`, `POST proposal/paste`
 and `POST proposal/decide`. When a client supplies this optional field, the
 server refuses a stale revision with 409 `project_changed`. On paste, Studio
-also sends `request.id` as `request`. If another prompt has replaced that
-request, the server refuses the reply with 409 `request_changed`. Without
+also sends `request.id` as `request`. The server checks the revision first,
+then returns 409 `request_changed` if the prompt id differs. Without
 `request`, the server reads the reply against the latest prompt. After a
 conflict, read `GET session` and `GET ask` and check the current score and
 prompt before retrying.

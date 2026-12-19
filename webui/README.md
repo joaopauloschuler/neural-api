@@ -171,14 +171,17 @@ values between slider steps until you move that slider. Synth Sound shows
 durations to the nearest millisecond.
 
 With at least two clips on the same screen, choose **Compare A/B**.
-The player sets the current clip as **B** and the next older clip as **A**
-(the newest if B is the oldest). Choose **A/B** on a different row to
-replace A. Each new clip you make replaces B. Switching between **A** and
-**B** in the player keeps the playback position when possible. A clip
-starts from the beginning if it lasts under a second or ends at or before
-that position. The player's Save, reuse and delete actions follow the
-selected side. **Exit A/B** ends the comparison. Deleting either clip
-leaves the other in the player.
+The player sets the current clip as **B** and the next row in the list as
+**A**. If B is the last row, the player uses the first row for A. Use
+**Show more** to reach older clips. Choose **A/B** on another row to
+replace A. Each new clip you make replaces B.
+
+Switching between **A** and **B** keeps the playback position when possible.
+The player starts at the beginning if playback has ended, the new clip
+lasts under a second or the position falls at or past its end. The player's
+Save, reuse and delete actions follow the selected side. Choose **Exit A/B**
+or play a third clip to end the comparison. Deleting either clip leaves
+the other in the player.
 
 ## Ask an AI agent
 
@@ -253,9 +256,11 @@ escaping around the score text.
 2. [Copy the prompt](#ask-an-ai-agent), then paste the entire reply,
    including the JSON score or edits and any answers to notes. **Review
    proposal** saves a separate version on the server. For the command-line
-   option, save the reply as `reply.txt` and run the command shown under
-   **Advanced · Synth propose** on the server. Studio checks for proposals
-   while the tab and project are visible.
+   option, save the reply as `reply.txt`. Reopen the panel to check that the
+   latest prompt still matches the one you shared. Run the command under
+   **Advanced · Synth propose** on the server. It uses the score version from
+   the latest prompt. Studio checks for proposals while the tab and project
+   are visible.
 3. Use **A/B with draft** to hear the proposal (A) and your draft (B).
    **Keep proposal** makes it current and resolves the notes it answers.
    **Discard** leaves the draft unchanged and marks the version in History.

@@ -545,8 +545,8 @@ saving a result file; "Download" is kept for models and Hugging Face datasets.
 
 Both screens offer **Use these settings** under the player and **Reuse
 settings** (`data-action="reuse-settings"`) on each row. With at least two
-clips, **Compare A/B** sets the current clip as B and the next older clip
-as A (the newest if B is the oldest). A different row's **A/B** button
+clips, **Compare A/B** sets the current clip as B and the next listed clip
+as A (the first row if B is the last). A different row's **A/B** button
 selects that clip as A. The side buttons show the excerpt and duration.
 Use `aria-pressed` on both the side and row buttons to identify the current
 clip. Keep the player and result actions on that clip. Leave the form
