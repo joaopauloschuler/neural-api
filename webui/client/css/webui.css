@@ -390,12 +390,16 @@ h3[tabindex="-1"]:focus {
   white-space: nowrap;
 }
 
-.app-nav {
+.app-nav-frame {
   grid-area: nav;
-  display: grid;
-  grid-template-columns: repeat(13, minmax(0, 1fr));
-  height: var(--webui-tabbar-height);
-  border-top: 1px solid var(--bs-border-color);
+  display: flex;
+  min-width: 0;
+}
+
+.app-nav {
+  display: flex;
+  flex: 1;
+  min-width: 0;
 }
 
 .app-nav a {
@@ -406,7 +410,7 @@ h3[tabindex="-1"]:focus {
   gap: 0.15rem;
   border-top: 3px solid transparent;
   color: var(--bs-secondary-color);
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
   text-decoration: none;
 }
 
@@ -424,27 +428,41 @@ h3[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
-.app-nav a:focus-visible {
+.app-nav a:focus-visible,
+.app-nav-frame button:focus-visible {
   outline-offset: -2px;
 }
 
-/* Thirteen tabs below 41 px: "Enlarge" and "Models" fit only in a smaller font. */
-@media (max-width: 532.98px) {
-  .app-nav a {
-    font-size: 0.64rem;
-  }
-}
-
-/* Below 37 px a tab takes a smaller font still and cuts what does not fit. */
-@media (max-width: 480.98px) {
-  .app-nav a {
-    overflow: hidden;
-    font-size: 0.58rem;
+@media (max-width: 991.98px) {
+  .app-nav-frame {
+    height: var(--webui-tabbar-height);
+    border-top: 1px solid var(--bs-border-color);
+    background: var(--bs-body-bg);
   }
 
-  .app-nav a span {
-    max-width: 100%;
-    overflow: hidden;
+  .app-nav-frame .icon-button {
+    height: auto;
+    border-radius: 0;
+  }
+
+  .app-nav-frame [aria-disabled="true"] {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .app-nav {
+    position: relative;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .app-nav a {
+    flex: 1 0 var(--screen-link-width, auto);
+    min-width: 4.5rem;
+    padding: 0 0.45rem;
+    scroll-snap-align: start;
     white-space: nowrap;
   }
 }
@@ -616,13 +634,10 @@ h3[tabindex="-1"]:focus {
 
   /* Links that do not fit beside the brand and Activity (a running task's title) wrap to a second row. */
   .app-nav {
-    display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
-    height: auto;
     padding: 0.5rem 1rem;
-    border-top: 0;
     border-bottom: 1px solid var(--bs-border-color);
   }
 
@@ -1375,7 +1390,7 @@ h3[tabindex="-1"]:focus {
   }
 }
 
-/* ---------- Speak, Music, Image ---------- */
+/* ---------- Speak, Music, Synth Sound, Image ---------- */
 
 .task-layout {
   display: grid;
@@ -1392,6 +1407,20 @@ h3[tabindex="-1"]:focus {
   font-size: 1rem;
 }
 
+#synth-sound-matches:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  max-height: 9rem;
+  overflow: auto;
+  padding: 0.25rem;
+}
+
+#agent-review dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .result-panel {
   margin-bottom: 2rem;
 }
@@ -1400,6 +1429,7 @@ h3[tabindex="-1"]:focus {
   display: block;
   margin-bottom: 0.5rem;
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 /* One plain line under a result or a recent list, and the small muted lines
@@ -1520,6 +1550,31 @@ h3[tabindex="-1"]:focus {
   width: 100%;
 }
 
+.clip-comparison {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.clip-comparison [data-side] {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-compare {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.clip-compare[aria-pressed="true"] {
+  color: var(--bs-primary-text-emphasis);
+  background: var(--bs-primary-bg-subtle);
+}
+
 .recent-heading {
   margin-bottom: 0.5rem;
   font-size: 1.1rem;
@@ -1548,6 +1603,22 @@ h3[tabindex="-1"]:focus {
 .clip-text {
   flex: 1;
   min-width: 0;
+}
+
+.clip-row:has([data-action="reuse-settings"]:not([hidden])) {
+  flex-wrap: wrap;
+}
+
+.clip-row:has([data-action="reuse-settings"]:not([hidden])) .clip-text {
+  flex-basis: 11rem;
+  overflow-wrap: anywhere;
+}
+
+.clip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
 }
 
 .clip-excerpt {
@@ -2057,18 +2128,52 @@ h3[tabindex="-1"]:focus {
   line-height: 2.1rem;
 }
 
-/* On a phone the task switch scrolls sideways instead of wrapping. */
 .checkpoints-task-options {
+  --task-gap: 0.4rem;
+  position: relative;
   display: flex;
-  gap: 0.4rem;
+  gap: var(--task-gap);
   min-width: 0;
   overflow-x: auto;
   padding: 2px;
 }
 
+/* Keep each hidden radio at its label so Tab does not scroll Models back to All. */
+.screen-checkpoints .checkpoints-task-options .btn-check {
+  position: static;
+  clip-path: inset(50%);
+  flex: none;
+  width: 0;
+  min-width: 0;
+  margin-right: calc(-1 * var(--task-gap));
+}
+
 .checkpoints-task-options .btn {
   flex: none;
   border-radius: 2rem;
+}
+
+@media (max-width: 991.98px) {
+  .checkpoints-tasks legend {
+    margin-right: 0.4rem;
+    font-size: 0.875rem;
+    line-height: 1.9rem;
+  }
+
+  .checkpoints-tasks .checkpoints-task-options {
+    clear: none;
+  }
+
+  .screen-datasets .checkpoints-task-options {
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    overflow: visible;
+  }
+
+  .checkpoints-task-options .btn {
+    max-width: 100%;
+    padding: 0.2rem 0.45rem;
+  }
 }
 
 .checkpoints-task-count {
@@ -2232,7 +2337,8 @@ h3[tabindex="-1"]:focus {
   outline-offset: -2px;
 }
 
-.checkpoint-row-open[aria-current] {
+.checkpoint-row-open[aria-current],
+.checkpoint-row:focus > .dataset-row {
   background: var(--bs-primary-bg-subtle);
 }
 
@@ -2279,7 +2385,8 @@ h3[tabindex="-1"]:focus {
 
 .checkpoint-row-task,
 .checkpoint-row-variants,
-.checkpoint-row-size {
+.checkpoint-row-size,
+.dataset-resolution {
   color: var(--bs-secondary-color);
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
@@ -2316,6 +2423,20 @@ h3[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+.dataset-row .checkpoint-row-description {
+  display: block;
+}
+
+.dataset-resolution strong {
+  color: var(--bs-body-color);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dataset-row [data-field="train-reason"] {
+  flex-basis: 100%;
+}
+
 .dataset-row .checkpoint-row-states {
   align-items: center;
   gap: 0.4rem;
@@ -2340,17 +2461,22 @@ h3[tabindex="-1"]:focus {
   }
 
   .dataset-row {
-    grid-template-columns: minmax(0, 1fr) 10rem 6rem 9rem;
+    grid-template-columns: minmax(0, 1fr) 10rem 8rem 6rem;
     grid-template-areas:
-      "title task size states"
-      "description description description states"
-      "variants variants variants states";
+      "title task resolution size"
+      "description description description description"
+      "variants variants variants variants"
+      "reason reason reason reason"
+      "states states states states";
     row-gap: 0;
   }
 
+  .dataset-resolution { grid-area: resolution; }
+  .dataset-row [data-field="train-reason"] { grid-area: reason; }
+  .dataset-resolution span { display: block; }
   .dataset-row .checkpoint-row-states {
     align-self: center;
-    justify-content: flex-end;
+    margin-top: 0.35rem;
   }
 
   .checkpoint-row-title { grid-area: title; }
@@ -2359,6 +2485,22 @@ h3[tabindex="-1"]:focus {
   .checkpoint-row-size { grid-area: size; }
   .checkpoint-row-states { grid-area: states; }
   .checkpoint-row-description { grid-area: description; }
+}
+
+@media (min-width: 1050px) {
+  .dataset-row {
+    grid-template-columns: minmax(0, 1fr) 10rem 8rem 6rem 19rem;
+    grid-template-areas:
+      "title task resolution size states"
+      "description description resolution size states"
+      "variants variants variants variants states"
+      "reason reason reason reason states";
+  }
+
+  .dataset-row .checkpoint-row-states {
+    justify-content: flex-end;
+    margin-top: 0;
+  }
 }
 
 /* The detail pane: a column beside the list from 992 px, below that a full view. */
@@ -2765,7 +2907,70 @@ h3[tabindex="-1"]:focus {
 }
 
 .classifiers-head .screen-heading {
+  margin-right: auto;
   margin-bottom: 0;
+}
+
+#classifiers-lists {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 992px) {
+  #classifiers-lists {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #classifiers-trainings {
+    grid-column: 1 / -1;
+  }
+}
+
+.classifiers-block-head,
+.classifiers-resource-head,
+.classifiers-resource-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.classifiers-block-head {
+  margin-bottom: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.classifiers-block-head .classifiers-block-heading {
+  margin-bottom: 0;
+}
+
+.classifiers-resource {
+  padding: 0.75rem 1rem;
+}
+
+.classifiers-resource-head a {
+  font-weight: 600;
+}
+
+.classifiers-resource-head .classifiers-block-count:not(:empty) {
+  padding-block: 0.35rem;
+}
+
+.classifiers-resource-actions {
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: 0.5rem;
+}
+
+.classifiers-resource .disabled-reason {
+  text-align: left;
+}
+
+.classifiers-resource .text-button:disabled {
+  opacity: 0.65;
 }
 
 .classifiers-block-heading {
@@ -2812,18 +3017,24 @@ h3[tabindex="-1"]:focus {
   display: none;
 }
 
+.classifiers-list-table .progress {
+  height: 0.4rem;
+  margin-top: 0.25rem;
+}
+
+.classifiers-list-table thead th {
+  position: static;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
 .classifiers-row-actions {
   text-align: right;
-  white-space: nowrap;
 }
 
-.classifiers-row-actions .disabled-reason {
-  white-space: normal;
-}
-
-/* On a phone the rows of the three lists stack, as the clip rows do: the name,
-   then each value after its column's word (data-label), then the buttons. */
-@media (max-width: 575.98px) {
+/* Stack jobs on small screens with each value after its column's word (data-label). */
+@media (max-width: 767.98px) {
   .classifiers-list-table thead {
     display: none;
   }
@@ -2870,7 +3081,6 @@ h3[tabindex="-1"]:focus {
 
   .classifiers-list-table .classifiers-row-actions {
     padding-top: 0.35rem;
-    white-space: normal;
   }
 }
 
@@ -3050,6 +3260,22 @@ h3[tabindex="-1"]:focus {
   max-width: 64rem;
 }
 
+.network-resolution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.network-resolution > div {
+  flex: 0 1 7rem;
+  min-width: 0;
+}
+
+.network-resolution > span {
+  padding-bottom: 0.45rem;
+}
+
 .network-starts {
   display: flex;
   flex-wrap: wrap;
@@ -3077,7 +3303,7 @@ h3[tabindex="-1"]:focus {
 }
 
 @media (min-width: 992px) {
-  .network-layout {
+  .network-layout:has(.network-palette:not([hidden])) {
     grid-template-columns: 18rem minmax(0, 1fr);
     align-items: start;
   }
@@ -3167,11 +3393,6 @@ h3[tabindex="-1"]:focus {
 
 .network-card-figures > span:first-child {
   color: var(--bs-emphasis-color);
-}
-
-/* A setting is being typed: the figures are those of the stack before it, until the check answers. */
-.network-stack[data-pending] .network-card-figures {
-  opacity: 0.5;
 }
 
 .network-card-note,
@@ -3327,12 +3548,10 @@ h3[tabindex="-1"]:focus {
   margin-bottom: 0.75rem;
 }
 
-/* The picture as the model saw it (at most 64 pixels on a side), drawn larger with visible pixels. */
 .classify-picture {
   width: 8rem;
-  height: auto;
+  height: 8rem;
   border-radius: 0.5rem;
-  image-rendering: pixelated;
 }
 
 .classify-answer-text {
@@ -3392,8 +3611,7 @@ h3[tabindex="-1"]:focus {
   margin-top: 0.4rem;
 }
 
-/* A card shows the small picture whole, with visible pixels, as the result does. */
+.classify-picture,
 .classify-gallery .image-card-open img {
   object-fit: contain;
-  image-rendering: pixelated;
 }

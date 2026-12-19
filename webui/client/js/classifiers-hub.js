@@ -95,7 +95,7 @@ window.webui.createClassifierHub = function (form, dialog) {
     result.training = plannedPictures(column, 'training', trainingCap.cap);
     result.heldOut = heldOutCap.cap === null ? 0 : plannedPictures(column, 'held-out', heldOutCap.cap);
     result.planned = result.training + result.heldOut;
-    // The server's lower bound: the pictures, and the /rows pages of each part.
+    // The estimate covers the pictures and each part's /rows pages.
     result.seconds = result.planned * facts.seconds_per_picture + (Math.ceil(result.training / facts.rows_per_page) +
       Math.ceil(result.heldOut / facts.rows_per_page)) * facts.seconds_per_rows_page;
     if (result.planned > facts.pictures_max) {
@@ -228,9 +228,9 @@ window.webui.createClassifierHub = function (form, dialog) {
     var plan = downloadPlan();
     webui.setTextIfChanged(byId('classifiers-hub-estimate'), plan.planned === undefined ? ''
       : parts().count(plan.planned, 'picture') + ' in all (' + plan.training.toLocaleString('en-US') + ' for training' +
-        (hasHeldOut ? ', ' + plan.heldOut.toLocaleString('en-US') + ' held out' : '') + '). The download takes at least ' +
+        (hasHeldOut ? ', ' + plan.heldOut.toLocaleString('en-US') + ' held out' : '') + '). We estimate the download will take ' +
         webui.formatDuration(Math.max(1, Math.ceil(plan.seconds)) * 1000) +
-        ', longer when the dataset lists its pictures class by class.');
+        '. Large pictures or a dataset arranged by class can take longer.');
     webui.setDisabledReason(byId('classifiers-hub-download'), 'form', downloadReason(plan));
   }
 
@@ -317,6 +317,7 @@ window.webui.createClassifierHub = function (form, dialog) {
     showNote('');
     render();
     webui.api.post('/api/hub-datasets/download', body, { timeoutMs: 0 }).then(function (reply) {
+      dialog.watchDownload(reply.job.id);
       webui.jobs.refresh().catch(function () {});
       if (isOpen && serial === dialogSerial) {
         if (!parts().isFolderBusy()) {
@@ -386,8 +387,7 @@ window.webui.createClassifierHub = function (form, dialog) {
       if (tracked !== current) {
         return;
       }
-      parts().showSaved(reply.dataset, result.pictures_skipped > 0 ? [skippedText(result.pictures_skipped)] : [], [],
-        'Download another dataset');
+      parts().showSaved(reply.dataset, result.pictures_skipped > 0 ? [skippedText(result.pictures_skipped)] : [], []);
     }, function (error) {
       if (tracked === current) {
         backToForm(error.status === 404 ? 'The dataset of this download is no longer kept: it was deleted.'
@@ -546,12 +546,6 @@ window.webui.createClassifierHub = function (form, dialog) {
         }
         release();
       }
-    },
-    startAgain: function () {
-      release();
-      showNote('');
-      showError('');
-      byId('classifiers-hub-address').focus();
     }
   };
 };

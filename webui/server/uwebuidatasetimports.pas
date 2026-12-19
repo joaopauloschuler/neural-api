@@ -57,8 +57,9 @@ type
 
 // Server folders must be absolute, with no linked components.
 function ServerImportFolder(const Path: string): string;
-procedure ListExternalPictures(const Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList);
+function ListExternalPictures(const Dataset: TWebUIDataset;
+  Training, HeldOut: TFileNameList;
+  OnPicture: TWebUIDatasetPictureEvent = nil): TWebUIDataset;
 function DatasetImportsRoot(const DataDir: string): string;
 // Writes a record and publishes Stage under the record id. Caller owns RecordData.
 procedure PublishDatasetImport(const Root, Stage: string; RecordData: TJSONObject);
@@ -67,8 +68,8 @@ function NewDatasetImport(const Name, Kind, Source: string): TJSONObject;
 implementation
 
 uses
-  Types, StrUtils, neuralchathttp, uwebuioutputs, neuralhfhub, neuralpretrained,
-  uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
+  Types, StrUtils, neuralvolume, neuralchathttp, uwebuioutputs, neuralhfhub,
+  neuralpretrained, uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
 
 const
   csImports = '/api/dataset-imports';
@@ -131,14 +132,21 @@ begin
         'Choose a folder without symbolic links.');
       if (Info.Attr and faDirectory) <> 0 then
         ScanFolder(Path, Kind, Files, Bytes, Depth + 1)
-      else if ((Kind <> 'image') or (Depth > 0)) and AcceptFile(Info.Name, Kind)
-        and (Info.Size > 0) then
+      else if ((Kind <> 'image') or (Depth > 0)) and AcceptFile(Info.Name, Kind) then
       begin
+        if Info.Size <= 0 then
+        begin
+          Require(Kind <> 'image', 'Picture "' + Info.Name +
+            '" is empty. Replace or remove it before using this folder.');
+          continue;
+        end;
         {$ifdef unix}
         Require((fpLStat(Path, FileInfo) = 0) and fpS_ISREG(FileInfo.st_mode)
           and (fpAccess(Path, R_OK) = 0), 'Every dataset file must be readable.');
         {$endif}
         Require(Files.Count < csWebUIMaxDatasetPictures, 'Too many files in this folder.');
+        if Kind = 'image' then Require(Info.Size <= csWebUIMaxUploadBytes,
+          'A picture exceeds the image byte limit.');
         Files.Add(Path);
         Inc(Bytes, Info.Size);
       end;
@@ -165,38 +173,47 @@ end;
 
 // Build the same split at registration and training without moving pictures.
 function ExternalImageDataset(const Path: string; Seed: int64;
-  Training, HeldOut: TFileNameList): TWebUIDataset;
+  Training, HeldOut: TFileNameList;
+  OnPicture: TWebUIDatasetPictureEvent = nil): TWebUIDataset;
 var
-  Files, Categories: TStringList;
+  Files: TStringList;
+  Categories: TStringListInt;
   Category, Relative: string;
   FilePos, CategoryPos, PicturePos, HeldCount, StartPos: integer;
   Order: TIntegerDynArray;
+  Width, Height: integer;
+  Fingerprint: TWebUIDatasetFingerprint;
 begin
   Result := Default(TWebUIDataset);
   Result.SplitSeed := Seed;
   Files := ScanDataset(Path, 'image', Result.StoredBytes);
-  Categories := TStringList.Create;
+  Categories := TStringListInt.Create;
   try
     Categories.CaseSensitive := true;
     Categories.Sorted := true;
+    Fingerprint.Start();
     for FilePos := 0 to Files.Count - 1 do
     begin
       Relative := Copy(Files[FilePos], Length(Path) + 2, MaxInt);
+      ReadDatasetPictureSize(Files[FilePos], Width, Height);
+      Result.Resolution.Add(Width, Height);
+      if Assigned(OnPicture) then OnPicture(Files[FilePos], Width, Height);
+      Fingerprint.Add(Files[FilePos], Relative, Width, Height);
       Category := Copy(Relative, 1, Pos(PathDelim, Relative) - 1);
       if Categories.IndexOf(Category) < 0 then
       begin
         Require(Categories.Count < csWebUIMaxDatasetCategories, 'Too many classes.');
-        Categories.Add(Category);
+        Categories.AddInteger(Category, FilePos);
       end;
     end;
+    Result.ExternalFingerprint := Fingerprint.Finish();
     SetLength(Result.Categories, Categories.Count);
-    FilePos := 0;
-    while FilePos < Files.Count do
+    // Full paths can sort "a-/..." before "a/...". List both parts in class order.
+    for CategoryPos := 0 to Categories.Count - 1 do
     begin
-      StartPos := FilePos;
-      Relative := Copy(Files[FilePos], Length(Path) + 2, MaxInt);
-      Category := Copy(Relative, 1, Pos(PathDelim, Relative) - 1);
-      CategoryPos := Categories.IndexOf(Category);
+      Category := Categories[CategoryPos];
+      StartPos := Categories.Integers[CategoryPos];
+      FilePos := StartPos;
       repeat Inc(FilePos) until (FilePos = Files.Count) or
         not StartsStr(Path + PathDelim + Category + PathDelim, Files[FilePos]);
       Require(FilePos - StartPos >= 2, 'Each class needs at least two images.');
@@ -217,26 +234,28 @@ begin
   end;
 end;
 
-procedure ListExternalPictures(const Dataset: TWebUIDataset;
-  Training, HeldOut: TFileNameList);
+function ListExternalPictures(const Dataset: TWebUIDataset;
+  Training, HeldOut: TFileNameList;
+  OnPicture: TWebUIDatasetPictureEvent): TWebUIDataset;
 var
-  Current: TWebUIDataset;
   CategoryPos: integer;
   Part: TWebUIDatasetPart;
 const
-  csChanged = 'The server folder changed. Add the dataset again before training.';
+  csChanged = 'The server folder changed. Add the dataset again before using it.';
 begin
-  Current := ExternalImageDataset(Dataset.SourceAddress, Dataset.SplitSeed, Training, HeldOut);
-  Require(Length(Current.Categories) = Length(Dataset.Categories), csChanged);
-  for CategoryPos := 0 to High(Current.Categories) do
+  Result := ExternalImageDataset(Dataset.SourceAddress, Dataset.SplitSeed,
+    Training, HeldOut, OnPicture);
+  Require((Length(Result.Categories) = Length(Dataset.Categories)) and
+    (Result.StoredBytes = Dataset.StoredBytes) and
+    ((Dataset.ExternalFingerprint = '') or
+     (Result.ExternalFingerprint = Dataset.ExternalFingerprint)), csChanged);
+  for CategoryPos := 0 to High(Result.Categories) do
   begin
-    Require(Current.Categories[CategoryPos].Name = Dataset.Categories[CategoryPos].Name, csChanged);
+    Require(Result.Categories[CategoryPos].Name = Dataset.Categories[CategoryPos].Name, csChanged);
     for Part := Low(Part) to High(Part) do
-      Require(Current.Categories[CategoryPos].PictureCounts[Part] =
+      Require(Result.Categories[CategoryPos].PictureCounts[Part] =
         Dataset.Categories[CategoryPos].PictureCounts[Part], csChanged);
   end;
-  Training.ClassCount := Length(Current.Categories);
-  HeldOut.ClassCount := Training.ClassCount;
 end;
 
 function DatasetImportsRoot(const DataDir: string): string;

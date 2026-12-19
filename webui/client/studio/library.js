@@ -117,7 +117,7 @@ export function initLibrary(ctx) {
     if (!total) {
       const filtered = search.value.trim() || collection.value;
       const hint = filtered ? "No matches. Try another search or collection." : {
-        all: "Create music from a preset or open a JSON score to start your first project.",
+        all: "Create music from scratch, from a template or with AI. You can also open a JSON score.",
         saved: "Choose Save to Library in Studio to keep a named take and its audio here.",
         drafts: "No drafts here. Current scores with a saved take appear under Saved.",
         favorite: "Select the star beside a project to add it to Favorites.",
@@ -302,6 +302,14 @@ export function initLibrary(ctx) {
   $("library-previous").addEventListener("click", () => goToPage(offset - PAGE_SIZE));
   $("library-next").addEventListener("click", () => goToPage(offset + PAGE_SIZE));
   $("library-create").addEventListener("click", () => createMusic(ctx));
+  $("library-agent").addEventListener("click", () => createMusic(ctx, () => {
+    search.value = "";
+    collection.value = "";
+    const drafts = $("library-views").querySelector('[data-view="drafts"]');
+    drafts.click();
+    drafts.focus();
+    status("Choose Continue on a draft, then Ask an AI agent in Studio.");
+  }));
   $("empty-trash").addEventListener("click", () => purge({ all: true }));
   $("library-storage").addEventListener("click", () => showStorage());
   ctx.openStorage = (section) => showStorage({ project: ctx.state.session, ctx }, section);

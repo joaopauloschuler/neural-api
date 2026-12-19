@@ -52,15 +52,19 @@ const
   csSynthAgentMaxDiffCells = 4000000;
   // The most notes one reply may answer (the web UI's note limit, csSynthStudioMaxNotes).
   csSynthAgentMaxNoteIds = 1000;
-  // agent.py INSTRUCTION and REPLY_FORMAT for JSON scores and this repository's programs.
-  csSynthAgentInstruction = 'A person is shaping a piece of music written as a Synth score file (JSON). ' +
-    'They listened to it and pinned notes at moments of the piece (bar, beat, section). For each open note, ' +
-    'change the score to address it: one focused change per note when you can, in the section and bar the ' +
-    'note names. Keep everything else as it is. Write one line per note explaining what you changed and why ' +
-    '(or why you changed nothing). Return the FULL score, not a diff. The check report says how the piece ' +
-    'sits under narration: do not make it worse. The instruments and effects are listed by `Synth ' +
-    'instruments` and `Synth effects` (examples/Synth/README.md; the score format: ' +
-    'examples/Synth/SCORE-FORMAT.md).';
+  csSynthAgentScoreInstructions = 'Use the Synth JSON score format in `examples/Synth/SCORE-FORMAT.md`. ' +
+    'See `Synth instruments` and `Synth effects` for available sounds and settings.';
+  csSynthAgentComposeInstruction = 'Compose an original, playable piece of music. ' +
+    'The starting score is silent. You can replace its key, tempo, progression and sections, ' +
+    'and add or replace tracks. Write audible notes and rhythms. For example, a track in `tracks` ' +
+    'can be `"lead": {"instrument": "piano", "steps": "1..3 5... 8..5 3..."}`. ' +
+    'Digits 1 to 9 follow the chord, `x` hits a drum and `.` rests. Separate bars with `|`. ' +
+    'Patterns repeat from the start of each section. ';
+  csSynthAgentInstruction = 'Address each open note at the section, bar and beat it names. ' +
+    'Make one focused change per note where possible. Keep the rest of the music intact. ';
+  csSynthAgentChangeInstruction = 'Give the requested change priority. Keep everything else as it is. ';
+  csSynthAgentNarrationInstruction = 'Make the music suitable for background use under narration. ' +
+    'Leave space for clear speech with a steady level and restrained midrange. ';
   csSynthAgentReplyFormat = 'Reply with: a first line `summary: <a few words naming the change>`; the full ' +
     'score in one ```json code block (or, instead, a list of edit operations in that block, as `Synth edit ' +
     '--ops` takes them: [{"op": "set", "path": "tempo", "value": 100}]); then one line per note, `n1: what ' +
@@ -111,16 +115,17 @@ function SynthUnifiedDiff(const BeforeText, AfterText, FromName, ToName: string;
 function SynthAgentDiffJSON(const ParentText, Text: string; Parent, Version: integer;
   const VersionLabel: string): TJSONObject;
 // checks.headline of a kept check (its JSON): [{name, value, level, title}].
-function SynthCheckHeadlineJSON(Doc: TJSONObject): TJSONArray;
-// agent.check_summary of a kept check (nil: JSON null).
-function SynthAgentCheckSummaryJSON(Doc: TJSONObject): TJSONData;
+function SynthCheckHeadlineJSON(Doc: TJSONObject; MeasuredOnly: boolean = false): TJSONArray;
+// Full report for narration, musical diagnostics otherwise. JSON null without useful information.
+function SynthAgentCheckSummaryJSON(Doc: TJSONObject; ForNarration: boolean = false): TJSONData;
 // agent.note_for_agent: a shown note (with "at") as an agent reads it.
 function SynthAgentNoteJSON(Note: TJSONObject): TJSONObject;
 { agent.handoff: the request of version Base with its open notes (ShownNotes: every note with
   "at"), its kept check (CheckDoc, nil: none) and Diff (owned; nil for the first version). }
 function SynthAgentHandoffJSON(const RequestId, Created, SessionId, Title: string; Base: integer;
-  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject): TJSONObject;
-// agent.prompt_text: the hand-off as one text to paste into any chat assistant.
+  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject;
+  const Change: string = ''; IsBlankScore: boolean = false; ForNarration: boolean = false): TJSONObject;
+// Build the prompt and update the instructions and check of pre-option requests in memory.
 function SynthAgentPromptText(Request: TJSONObject): string;
 // An inbox file's name (agent.py INBOX_NAME): yyyymmdd-hhnnss-xxxxxx.json.
 function SynthIsAgentInboxName(const Name: string): boolean;
@@ -128,7 +133,7 @@ function SynthIsAgentInboxName(const Name: string): boolean;
 implementation
 
 uses
-  neuralsynththeory, neuralsynthscore, neuralsynthcatalogue, neuralsynthedit;
+  StrUtils, neuralsynththeory, neuralsynthscore, neuralsynthcatalogue, neuralsynthedit;
 
 { ESynthAgentRefused }
 
@@ -835,7 +840,7 @@ begin
   if not SynthIsNegative(Value) then Result := '+' + Result;
 end;
 
-function SynthCheckHeadlineJSON(Doc: TJSONObject): TJSONArray;
+function SynthCheckHeadlineJSON(Doc: TJSONObject; MeasuredOnly: boolean): TJSONArray;
 var
   Facts, Row, Finding: TJSONObject;
   Findings, Sections: TJSONArray;
@@ -846,6 +851,11 @@ var
 const
   csFacts: array[0..1] of string = ('lift_db', 'build_db');
   csNames: array[0..1] of string = ('lift', 'build');
+
+  function ShowFact(const Name: string): boolean;
+  begin
+    Result := not MeasuredOnly or ((Facts <> nil) and (Facts.Find(Name) is TJSONNumber));
+  end;
 
   function LevelOf(const Topic: string): string;
   begin
@@ -875,12 +885,15 @@ begin
           if Finding.Get('topic', '') <> 'sections' then
             Levels.Values[Finding.Get('topic', '')] := Finding.Get('level', '');
         end;
-    AddItem('voice', SynthFixedText(100 * NumberOf(Facts, 'voice_share'), 0) + ' %', LevelOf('voice range'),
-      'share of the sound in the voice''s range (300 Hz-3 kHz); the loudest bar there must stay under the limit');
-    AddItem('bass', SynthFixedText(100 * NumberOf(Facts, 'bass_share'), 0) + ' %', LevelOf('bass'),
-      'share of the power under 150 Hz');
-    AddItem('highs', SynthFixedText(NumberOf(Facts, 'highs_db'), 0) + ' dB', LevelOf('highs'),
-      'level above 5 kHz against the whole');
+    if ShowFact('voice_share') then
+      AddItem('voice', SynthFixedText(100 * NumberOf(Facts, 'voice_share'), 0) + ' %', LevelOf('voice range'),
+        'share of the sound in the voice''s range (300 Hz-3 kHz); the loudest bar there must stay under the limit');
+    if ShowFact('bass_share') then
+      AddItem('bass', SynthFixedText(100 * NumberOf(Facts, 'bass_share'), 0) + ' %', LevelOf('bass'),
+        'share of the power under 150 Hz');
+    if ShowFact('highs_db') then
+      AddItem('highs', SynthFixedText(NumberOf(Facts, 'highs_db'), 0) + ' dB', LevelOf('highs'),
+        'level above 5 kHz against the whole');
     if Sections <> nil then
       for ItemPos := 0 to Sections.Count - 1 do
       begin
@@ -889,7 +902,8 @@ begin
         RowName := Row.Get('name', '');
         for FactPos := 0 to High(csFacts) do
         begin
-          if Row.Find(csFacts[FactPos]) = nil then continue;
+          if (Row.Find(csFacts[FactPos]) = nil) or
+            (MeasuredOnly and not (Row.Find(csFacts[FactPos]) is TJSONNumber)) then continue;
           Worst := 'ok';
           Texts := nil;
           if Findings <> nil then
@@ -908,8 +922,9 @@ begin
             'the ' + RowName + ': ' + string.Join('; ', Texts));
         end;
       end;
-    AddItem('loudness', SynthFixedText(NumberOf(Facts, 'lufs'), 1) + ' LUFS', 'ok',
-      'integrated, as a video plays it; true peak ' + SynthFixedText(NumberOf(Facts, 'true_peak'), 1) + ' dBTP');
+    if ShowFact('lufs') then
+      AddItem('loudness', SynthFixedText(NumberOf(Facts, 'lufs'), 1) + ' LUFS', 'ok',
+        'integrated, as a video plays it; true peak ' + SynthFixedText(NumberOf(Facts, 'true_peak'), 1) + ' dBTP');
   except
     Result.Free;
     Levels.Free;
@@ -924,33 +939,73 @@ begin
   if Item.Find(Name) <> nil then Result := Item.Find(Name).Clone else Result := TJSONNull.Create;
 end;
 
-function SynthAgentCheckSummaryJSON(Doc: TJSONObject): TJSONData;
+function SynthAgentCheckSummaryJSON(Doc: TJSONObject; ForNarration: boolean): TJSONData;
 var
   Headline, Findings: TJSONArray;
-  Item, Kept: TJSONObject;
+  Item, Summary: TJSONObject;
   ItemPos: integer;
+  ReportText, Topic, Words: string;
+  Lines: TStringArray;
 begin
   if Doc = nil then Exit(TJSONNull.Create);
-  Result := TJSONObject.Create(['verdict', FieldOrNull(Doc, 'verdict'), 'level', FieldOrNull(Doc, 'level')]);
-  Headline := SynthCheckHeadlineJSON(Doc);
-  try
-    for ItemPos := 0 to Headline.Count - 1 do
-      Headline.Objects[ItemPos].Delete('title');
-  finally
-    TJSONObject(Result).Add('headline', Headline);
-  end;
+  // A saved request has a headline instead of the original facts.
+  if Doc.Find('headline') is TJSONArray then Headline := TJSONArray(Doc.Arrays['headline'].Clone)
+  else Headline := SynthCheckHeadlineJSON(Doc, true);
   Findings := TJSONArray.Create;
-  TJSONObject(Result).Add('findings', Findings);
-  if Doc.Find('findings') is TJSONArray then
-    for ItemPos := 0 to Doc.Arrays['findings'].Count - 1 do
-      if Doc.Arrays['findings'][ItemPos] is TJSONObject then
+  Summary := TJSONObject.Create(['headline', Headline, 'findings', Findings]);
+  try
+    Lines := nil;
+    for ItemPos := Headline.Count - 1 downto 0 do
+    begin
+      Item := Headline.Objects[ItemPos];
+      if not ForNarration and (Item.Get('name', '') = 'voice') then Headline.Delete(ItemPos)
+      else
       begin
-        Item := Doc.Arrays['findings'].Objects[ItemPos];
-        Kept := TJSONObject.Create(['topic', FieldOrNull(Item, 'topic'), 'level', FieldOrNull(Item, 'level'),
-          'text', FieldOrNull(Item, 'text'), 'fixes', FieldOrNull(Item, 'fixes')]);
-        Findings.Add(Kept);
+        Item.Delete('title');
+        if not ForNarration then Item.Delete('level');
       end;
-  TJSONObject(Result).Add('text', FieldOrNull(Doc, 'text'));
+    end;
+    for ItemPos := 0 to Headline.Count - 1 do
+    begin
+      Item := Headline.Objects[ItemPos];
+      Lines := Concat(Lines, [Item.Get('name', '') + ' ' + Item.Get('value', '')]);
+    end;
+    if Doc.Find('findings') is TJSONArray then
+      for ItemPos := 0 to Doc.Arrays['findings'].Count - 1 do
+        if Doc.Arrays['findings'][ItemPos] is TJSONObject then
+        begin
+          Item := Doc.Arrays['findings'].Objects[ItemPos];
+          Topic := Item.Get('topic', '');
+          Words := SynthStrip(Item.Get('text', ''));
+          // Other topics (even highs and steadiness) can give advice specifically for speech.
+          if not ForNarration and not MatchStr(Topic, ['key', 'range', 'sections', 'loop seam',
+            'clipping', 'silence']) then continue;
+          if Words = '' then continue;
+          // Silence is the only finding in a silent check. Older requests showed missing measurements as zeros.
+          if Topic = 'silence' then
+          begin
+            Headline.Clear;
+            Lines := nil;
+          end;
+          Findings.Add(TJSONObject.Create(['topic', Topic, 'level', FieldOrNull(Item, 'level'),
+            'text', Words, 'fixes', FieldOrNull(Item, 'fixes')]));
+          Lines := Concat(Lines, [Topic + ' (' + Item.Get('level', 'note') + ') ' + Words]);
+        end;
+    ReportText := '';
+    if ForNarration then
+    begin
+      Summary.Add('verdict', FieldOrNull(Doc, 'verdict'));
+      Summary.Add('level', FieldOrNull(Doc, 'level'));
+      if Doc.Find('text') is TJSONString then ReportText := SynthStrip(Doc.Get('text', ''));
+    end;
+    if ReportText = '' then ReportText := string.Join(#10, Lines);
+    if ReportText = '' then Exit(TJSONNull.Create);
+    Summary.Add('text', ReportText);
+    Result := Summary;
+    Summary := nil;
+  finally
+    Summary.Free;
+  end;
 end;
 
 function SynthAgentNoteJSON(Note: TJSONObject): TJSONObject;
@@ -966,22 +1021,58 @@ begin
   if (Moved is TJSONString) and (Moved.AsString <> '') then Result.Add('moved', Moved.AsString);
 end;
 
+procedure SetAgentInstructions(Request, CheckDoc: TJSONObject; ForNarration: boolean);
+var
+  Instruction: string;
+  HasNotes, HasChange: boolean;
+begin
+  HasNotes := Request.Arrays['notes'].Count > 0;
+  HasChange := Request.Get('change', '') <> '';
+  if Request.Get('blank', false) then
+  begin
+    CheckDoc := nil;
+    Instruction := csSynthAgentComposeInstruction;
+    if HasChange then Instruction := Instruction + 'Follow the music description first. ';
+    if HasNotes then Instruction := Instruction + 'Use the open notes as additional guidance. ';
+  end
+  else if HasChange then
+  begin
+    Instruction := csSynthAgentChangeInstruction;
+    if HasNotes then Instruction := Instruction + 'Address open notes at their bars and beats where this fits the request. ';
+  end
+  else if HasNotes then Instruction := csSynthAgentInstruction
+  else Instruction := 'Make one focused musical improvement. Keep the rest of the piece intact. ';
+  if ForNarration then Instruction := Instruction + csSynthAgentNarrationInstruction;
+  Instruction := Instruction + csSynthAgentScoreInstructions;
+  Request.Strings['instruction'] := Instruction;
+  Request.Booleans['for_narration'] := ForNarration;
+  Request.Elements['check'] := SynthAgentCheckSummaryJSON(CheckDoc, ForNarration);
+end;
+
 function SynthAgentHandoffJSON(const RequestId, Created, SessionId, Title: string; Base: integer;
-  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject): TJSONObject;
+  const ScoreText: string; ShownNotes: TJSONArray; CheckDoc: TJSONObject; Diff: TJSONObject;
+  const Change: string; IsBlankScore, ForNarration: boolean): TJSONObject;
 var
   Notes: TJSONArray;
   NotePos: integer;
+  RequestedChange: string;
 begin
   Notes := TJSONArray.Create;
   for NotePos := 0 to ShownNotes.Count - 1 do
     if (ShownNotes[NotePos] is TJSONObject) and (ShownNotes.Objects[NotePos].Get('status', '') = 'open') and
       (ShownNotes.Objects[NotePos].Find('at') is TJSONObject) then
       Notes.Add(SynthAgentNoteJSON(ShownNotes.Objects[NotePos]));
-  Result := TJSONObject.Create(['format', csSynthAgentFormat, 'id', RequestId, 'created', Created,
-    'session', SessionId, 'title', Title, 'base', Base, 'score', ScoreText, 'notes', Notes,
-    'check', SynthAgentCheckSummaryJSON(CheckDoc)]);
+  Result := TJSONObject.Create(['format', csSynthAgentFormat, 'session', SessionId, 'title', Title,
+    'base', Base, 'score', ScoreText, 'blank', IsBlankScore, 'notes', Notes]);
+  if RequestId <> '' then
+  begin
+    Result.Add('id', RequestId);
+    Result.Add('created', Created);
+  end;
   if Diff <> nil then Result.Add('diff', Diff) else Result.Add('diff', TJSONNull.Create);
-  Result.Add('instruction', csSynthAgentInstruction);
+  RequestedChange := SynthStrip(Change);
+  if RequestedChange <> '' then Result.Add('change', RequestedChange);
+  SetAgentInstructions(Result, CheckDoc, ForNarration);
   Result.Add('reply_format', csSynthAgentReplyFormat);
 end;
 
@@ -998,7 +1089,7 @@ var
   Notes: TJSONArray;
   Note, Check, Diff: TJSONObject;
   NotePos: integer;
-  Title, Moved: string;
+  Title, Moved, Change, CheckText: string;
 
   procedure Add(const Items: array of string);
   var
@@ -1012,10 +1103,29 @@ begin
   Title := '';
   if Request.Find('title') is TJSONString then Title := Request.Get('title', '');
   if Title = '' then Title := 'a piece';
-  Add([Format('# Music to change: %s (version v%d)', [Title, Request.Get('base', 0)]), '',
-    Request.Get('instruction', ''), '', Request.Get('reply_format', ''), '', '## Notes']);
+  Change := SynthStrip(Request.Get('change', ''));
+  if Request.Get('blank', false) then
+  begin
+    Add([Format('# Music to compose: %s (version v%d)', [Title, Request.Get('base', 0)]), '']);
+    if Change <> '' then Add(['## Music description', '', Change, '']);
+  end
+  else
+  begin
+    Add([Format('# Music to change: %s (version v%d)', [Title, Request.Get('base', 0)]), '']);
+    if Change <> '' then Add(['## Requested change', '', Change, '']);
+  end;
   Notes := Request.Arrays['notes'];
+  if Request.Find('for_narration') = nil then
+  begin
+    // Older requests always assumed narration. Keep the saved score, notes and diff.
+    Check := nil;
+    if Request.Find('check') is TJSONObject then Check := Request.Objects['check'];
+    SetAgentInstructions(Request, Check, false);
+  end;
+  Add([Request.Get('instruction', ''), '', Request.Get('reply_format', '')]);
   if Notes.Count > 0 then
+  begin
+    Add(['', '## Notes']);
     for NotePos := 0 to Notes.Count - 1 do
     begin
       Note := Notes.Objects[NotePos];
@@ -1024,19 +1134,15 @@ begin
       Add([Format('- %s: bar %d, beat %d, in the %s (%s s)%s: "%s"', [Note.Get('id', ''), Note.Get('bar', 0),
         Note.Get('beat', 0), Note.Get('section', ''), SynthFixedText(Note.Elements['seconds'].AsFloat, 1), Moved,
         Note.Get('text', '')])]);
-    end
-  else Add(['(no open notes: improve what the check report asks for, one thing)']);
+    end;
+  end;
   Add(['', '## The score', '', '```json', WithoutEndNewLines(Request.Get('score', '')), '```', '']);
-  Add(['## The check report (Synth check: how it sits under narration)']);
-  Check := nil;
-  if Request.Find('check') is TJSONObject then Check := Request.Objects['check'];
-  if Check <> nil then
+  if Request.Find('check') is TJSONObject then
   begin
-    if Check.Find('text') is TJSONString then
-      Add(['', '```text', WithoutEndNewLines(Check.Get('text', '')), '```', ''])
-    else Add(['', '```text', '', '```', '']);
-  end
-  else Add(['', '(not checked yet)', '']);
+    Check := Request.Objects['check'];
+    CheckText := SynthStrip(Check.Get('text', ''));
+    if CheckText <> '' then Add(['## The check report', '', '```text', CheckText, '```', '']);
+  end;
   if Request.Find('diff') is TJSONObject then
   begin
     Diff := Request.Objects['diff'];

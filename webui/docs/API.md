@@ -24,7 +24,10 @@ them too. The request checks every route passes are in
 - [Transcribe](#transcribe)
 - [Cut Out](#cut-out) (and Video Cut Out)
 - [Datasets](#datasets)
+  - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
+- [Networks built by hand](#networks-built-by-hand)
+- [Classify](#classify)
 - [Synth](#synth)
 - [Debug](#debug)
 
@@ -195,7 +198,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_transform` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -596,35 +599,59 @@ file against them before it uploads it. Same 404 / 400 / 409 as `/api/chat/load`
 
 ### `POST /api/chat/stop`
 
-Body `{"request_id": id}`: cancels the job of the completion request that
-carried that `request_id` (a field the web UI adds; at most 100 bytes), whether
-it is queued, loading, reading the prompt or streaming. Reply `{"now_ms",
-"request_id", "stopped"}`; `stopped` is false when no such reply is queued or
-running. A `request_id` stopped before its request arrived is remembered (the
-last 64): that request then gets the 409 below and starts no job.
+Send `{"request_id": id}` to cancel the matching completion job. WebUI adds
+`request_id` (at most 100 bytes) to each completion request. The server
+can cancel a queued job or stop it while it loads the model, reads the
+prompt or generates a streamed or non-streamed reply.
+
+The server returns `{"now_ms", "request_id", "stopped"}`. If no matching job
+is queued or running, `stopped` is false. The server remembers the last 64
+early stops. A matching request that arrives later gets the 409 below and
+starts no job.
 
 ### `POST /v1/chat/completions`, `POST /v1/completions`, `GET /v1/models`
 
 ChatServer's OpenAI-style endpoints (`neuralchathttp`, see
 `examples/ChatTerminal/ChatServer.md` for the request fields), served by the
-compute lane. The request's `model` is a catalogue id (absent: as for
-`/api/chat/load`), with the same 404 / 400 / 409 answers. The HTTP thread
-checks the whole request (messages or prompt, `stream`, `stream_options`, `n`,
-the sampling fields, `request_id`) with the handler's own parse routines before
-it submits a job, so a malformed request is a 400 that never unloads or loads a
-model. One call is enough for an outside client: the job loads the model first
-when it is not in memory. A prompt longer than the context window is a 400 with
+compute lane. By default, both completion routes use the same catalogue
+`model` id, fallback and 404 / 400 / 409 answers as `/api/chat/load`.
+The job loads the model if needed. The HTTP thread checks the whole
+request (messages or prompt, `stream`, `stream_options`, `n`, the sampling
+fields, `request_id`, `require_loaded`) before it submits a job. A malformed
+request returns 400 without loading or unloading a model.
+A prompt longer than the context window is a 400 with
 `error.code` `context_length_exceeded` (ChatServer adds the same field).
-Each request is one job: `kind` `chat`, title `Chat · <start of the last user
-message>` (`Complete · <prompt>` for `/v1/completions`), detail `N tokens`
-while it writes. Additions to ChatServer's replies, there too:
-`usage.time_to_first_token_ms` and `usage.tokens_per_second` (in the
-`stream_options.include_usage` chunk and in whole replies; `null` when not
-measured). How a request ends:
+
+Both POST routes accept the optional WebUI field `require_loaded` (JSON
+boolean, default `false`). Set it to `true` to use only the Chat model
+already in memory. For example, with Qwen2.5 0.5B Instruct loaded, send
+this body to `POST /v1/chat/completions`.
+
+```json
+{"model":"qwen2.5-0.5b-instruct","require_loaded":true,"stream":false,
+ "messages":[{"role":"user","content":"Suggest a title for a lullaby."}]}
+```
+
+- The server returns 400 for a non-boolean flag or, with `true`, a missing
+  or blank `model` id.
+- With `true`, the server checks the exact Chat catalogue id, local files
+  and current engine settings before queuing the job. At execution the
+  job repeats these checks and verifies that the same entry still has a
+  loaded engine. Either check can return 409 `chat_model_not_loaded`
+  without loading or unloading a model. A refusal before submission
+  creates no job. A refusal at execution marks the job `failed`.
+- Activity shows only `Chat` or `Complete` as the title with `true`. By
+  default the titles are `Chat · <start of the last user message>` and
+  `Complete · <prompt>`, respectively.
+
+Both routes use job kind `chat` and detail `N tokens` while generating.
+As in ChatServer, whole replies and the `stream_options.include_usage`
+chunk include `usage.time_to_first_token_ms` and `usage.tokens_per_second`.
+The server returns `null` for a measurement it lacks.
 
 | Event | Reply |
 | --- | --- |
-| Cancelled while queued, while loading, or while reading the prompt | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`; a job cancelled while queued never runs |
+| Cancelled while queued, loading, reading the prompt or generating a non-streamed reply | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`. A job cancelled while queued never runs. |
 | Failed before the reply started (load failure) | 500 with the job's sentence |
 | Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
 | The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
@@ -635,18 +662,18 @@ A non-streamed reply notices a closed connection only when it is finished.
 (`{"id", "object": "model", "created", "owned_by", "name"}`), answered on the
 HTTP thread without touching the engine.
 
-The client splits reasoning from the answer only for a model whose defaults
-say `"reasoning": true`: Qwen thinking templates end the generation prompt with
-`<think>\n`, so the streamed reply is reasoning, then `</think>` (the first one
-outside a fenced code block), then the answer; the server sends the reply
-unchanged. Gemma 4 marks thinking differently: when it thinks, its reply
+The server sends the reply unchanged. The client uses the model's defaults
+to separate reasoning from the answer. For Qwen thinking templates, the
+server reports `"reasoning": true`. The template ends the generation prompt
+with `<think>\n`, so the client treats the first `</think>` outside a fenced
+code block as the end of the reasoning. When Gemma 4 thinks, its reply
 starts with `<|channel>thought\n...<channel|>`, then the answer
 (`"reasoning_marks"` names the two marks). The web UI never asks Gemma 4 to
 think (it sends no reasoning effort, and the engine's default for the Gemma 4
-format is off), so its replies normally carry no such block; the engine keeps
-the marks in the reply text when the model writes them (an outside client's
-next turn may send them back: the template cuts the block). The page shows
-every block under "Reasoning" and sends back only the answer.
+format is off), so its replies normally carry no such block. If an outside
+client sends back a marked block on the next turn, the template removes it.
+Chat shows the blocks under "Reasoning" and sends back only the answer.
+Synth Sound and Synth Music Studio put only the answer in **Agent’s reply**.
 
 ### Pictures and sounds in a chat message
 
@@ -930,7 +957,12 @@ the prompt>`, and answers `{"now_ms", "job"}`. `result` holds `checkpoint`,
 `settings` are the checked request (`prompt`, `seconds`, and the advanced
 fields that were sent); `info` is `{"duration_seconds", "sample_rate",
 "frame_count", "step_count", "token_count", "seed", "guidance", "top_k",
-"temperature"}` with the values the session used. Progress: one step per
+"temperature"}` with the values the session used. The server rounds
+`info.guidance` and `info.temperature` to four decimal places. To reuse a
+clip, prefer the values in `settings` for numbers the caller supplied and
+`info` for omitted defaults and the actual seed.
+
+The job reports one step per
 MusicGen decode step (frames + codebooks - 1), detail `6 of 10 seconds of
 music made` (both numbers rounded), and after the last decode step `Finishing
 the clip` (EnCodec decode and the WAV). `generating_started_ms` is set again
@@ -2012,17 +2044,22 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 - `POST /api/dataset-imports` with `{"name":"Example","kind":"image","path":"/srv/images"}`
   registers an absolute server folder by reference. Use `image`, `text` or
   `chat`. The server scans regular files recursively (32 levels, 120,000
-  files maximum), rejects symbolic links and skips empty files. It returns
-  `{now_ms,dataset}`. An external entry has `external:true` and
+  files maximum), rejects symbolic links and skips empty Text and Chat
+  files. It returns `{now_ms,dataset}`. An external entry has `external:true` and
   `stored_bytes` counts the original files at registration. Removing the
   entry leaves those files untouched. Only allow trusted users to access
   WebUI. Anyone with access can register folders readable by the server
   and see their paths, class names and sizes.
 - Image folders have one subfolder per class with at least two PNG, JPEG
   or BMP pictures each. The server stores the path in `source.address`
-  with `source.kind="server"`. Training scans the folder again, checks
-  class names and counts, and uses the saved seed to split the sorted
-  filenames in memory. Keep the files unchanged, including during training.
+  with `source.kind="server"`. The server checks dimensions at registration
+  using the upload limits of 32 MiB, 4,096 pixels per side and 4,194,304
+  pixels per picture. It refuses empty image files in class folders and
+  leaves the original files unchanged. Before using
+  a dataset, the server checks the class names, split counts and a fingerprint
+  of the relative paths, dimensions, file sizes and modification times.
+  It uses the saved seed to split the sorted filenames in memory. Keep the
+  files unchanged, including during training and transforms.
   Use the existing `/api/datasets` routes to list and remove these entries.
   Client image uploads still use those routes.
 - Text and Chat accept TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV,
@@ -2103,8 +2140,8 @@ or tokenization.
 An **image classification dataset** is a set of pictures sorted into categories, kept by the server
 for training an image classifier. The page calls a category a **class**; the
 code and this document say **category** (`categories` in JSON), so it is never
-read as a Pascal class. Client uploads and Hugging Face imports use the
-same on-disk layout. External server folders keep their original layout.
+read as a Pascal class. Client uploads, Hugging Face imports and transformed
+copies use the same on-disk layout. External server folders keep their original layout.
 WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 (`TWebUIDatasetStore`, `TWebUIDatasetsFeature`).
 
@@ -2120,11 +2157,13 @@ WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 Every folder and file name is made by the server: `<id>` is a time id
 (`NewWebUITimeId`), `<nnn>` the category's position in three digits and
 `<pppppp>` a picture number in six digits. A category name is data in the
-record only and never reaches a path. The folder loaders of
-`neural/neuraldatasets.pas` (`CreateFileNameListsFromImagesFromFolder`) sort the
-category folders by name, so their class index is the position in
-`categories`. Every picture is a PNG the server wrote: 8-bit RGB (an alpha
-channel is dropped), at most 1024 pixels on its longest side.
+record only and never reaches a path. `TWebUIDatasetStore.ListPictures`
+checks the numbered folders and file names, counts in each split, byte
+total and dimensions. Each folder number is the index in `categories`.
+The server writes 8-bit RGB PNGs and drops alpha. Folder uploads keep
+their original dimensions by default. Hub imports keep the resolution
+of the dataset viewer's version of the picture, which can differ from
+the original repository file.
 
 Record:
 
@@ -2132,21 +2171,25 @@ Record:
 {"version": 1, "id": "20261215-120501-123", "name": "Leaves", "state": "ready",
  "source": {"kind": "folder", "address": ""},
  "added_ms": 1797300301000, "finished_ms": 1797300399000, "split_seed": 1234567,
- "stored_bytes": 81234567,
+ "stored_bytes": 1123456,
+ "resolution": {"kind": "uniform", "width": 64, "height": 48,
+                "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
+                "landscape": 150, "portrait": 0, "square": 0},
  "categories": [{"name": "healthy", "training": 90, "held_out": 10},
                 {"name": "sick", "training": 45, "held_out": 5}],
- "left_out": [{"name": "unsure", "pictures": 1}]}
+ "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
 `state` is `receiving` (pictures may be added), `ready` (finished; a
-training job may read it) or `broken` (a finish failed after it began to move
+training or transform job may read it) or `broken` (a finish failed after it began to move
 files, so the folders may not match the record: pictures and finish are
 refused with 409 `dataset_broken`, "This dataset could not be finished, so it
 cannot be used. Delete it, then send the pictures again."; delete works).
-`left_out[].reason` is `too_few_pictures` or `no_training_pictures`. `source.kind` is `folder` for a dataset the page
-sent and `huggingface` for one a `dataset_download` job made (address: the
-dataset's name, as `uoft-cs/cifar10`); a later job (C7 in `tasklist.md`) gives
-`well_known`. A job's other source fields (`SourceDetails` of
+`left_out[].reason` is `too_few_pictures` or `no_training_pictures`. A dataset's `source.kind`
+identifies a folder upload (`folder`), a registered folder (`server`), a Hub
+import (`huggingface`, with the dataset name in `address`) or a transformed
+copy (`transform`, with the source dataset id in `address`).
+A job's other source fields (`SourceDetails` of
 `CreateDataset`) are kept in `source` beside `kind` and `address`, in the
 record and in every dataset reply; for `huggingface`: `config`, `column`,
 `revision` (the commit the pictures came from), `training_split`,
@@ -2176,9 +2219,10 @@ routes find no dataset (404).
 | `csWebUIMaxDatasets` | 20 | Datasets kept, receiving ones included: the list stays one screen, and with the byte limit it bounds the store |
 | `csWebUIMinDatasetCategories` | 2 | A classifier needs two classes |
 | `csWebUIMaxDatasetCategories` | 1,000 | Three-digit folder names; Tiny ImageNet has 200 |
-| `csWebUIMaxDatasetPictures` | 120,000 | Per dataset: Tiny ImageNet with its validation part (110,000), CIFAR-10 (60,000), MNIST (70,000) and the plant leaf set (about 61,000) fit |
-| `csWebUIMaxDatasetBytes` | 4 GiB | Stored PNG bytes per dataset; the plant leaf set at 128 × 128 is about 2 GB |
-| `csWebUIMaxDatasetPictureSide` | 1,024 | Longest side of a stored picture (a larger one is shrunk to it): the bytes of one picture stay at a few MB; classifiers here train on 32 to 256 pixels |
+| `csWebUIMaxDatasetPictures` | 120,000 | Maximum picture count, subject to the separate storage limit |
+| `csWebUIMaxDatasetBytes` | 4 GiB | Total PNG bytes per dataset. One 2,048 × 2,048 RGB image takes 12 MiB before PNG compression. |
+| `csWebUIMaxUploadSide`, `csWebUIMaxUploadPixels` | 4,096 and 4,194,304 | Maximum side and pixel count of an incoming picture |
+| `csWebUIMaxDatasetPictureSide` | 1,024 | Largest explicit `max_side` value |
 | `csWebUIMinDatasetPictureSide` | 16 | Smallest `max_side` a request may name |
 | `csWebUIMaxDatasetNameChars`, `csWebUIMaxCategoryNameChars` | 80, 100 | Characters of a dataset name and of a class name |
 | `csWebUIDatasetIdleMs` | 1 hour | A receiving dataset with no picture for this long is deleted |
@@ -2190,20 +2234,45 @@ routes find no dataset (404).
 "categories_min": 2, "categories_max": 1000, "pictures_max": 120000,
 "stored_bytes_max": 4294967296, "name_chars_max": 80,
 "category_name_chars_max": 100, "picture_side_min": 16, "picture_side_max":
-1024, "upload_bytes_max": 33554432, "idle_seconds_max": 3600}}`, newest first.
+1024, "side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432,
+"idle_seconds_max": 3600}}`, newest first. The upload checks use `side_max`
+and `pixels_max`. The two `picture_side_*` fields apply only to the optional
+`max_side` parameter.
 A dataset in the list:
 
 ```json
 {"id": "20261215-120501-123", "name": "Leaves", "state": "ready",
  "source": {"kind": "folder", "address": null}, "added_ms": 1797300301000,
- "category_count": 2, "picture_count": 150, "stored_bytes": 81234567,
+ "category_count": 2, "picture_count": 150, "external": false, "stored_bytes": 1123456,
+ "resolution": {"kind": "uniform", "width": 64, "height": 48,
+                "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
+                "landscape": 150, "portrait": 0, "square": 0},
  "in_use": false, "finished_ms": 1797300399000, "split_seed": 1234567,
- "left_out": [{"name": "unsure", "pictures": 1}]}
+ "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
-`in_use` is true while a job reserved the dataset (`Reserve`); `finished_ms`
-and `split_seed` are `null` while receiving. Datasets need no model, so no
-catalogue task announces them; the routes always exist.
+`in_use` is true while a training job, transform job or transform preview
+reserves the dataset. While receiving, `finished_ms` and `split_seed` are
+`null`. The list excludes unfinished transform copies, which count toward
+`datasets_max`.
+
+Every image dataset summary and detail includes `resolution`. The server
+counts successful writes across training and held-out pictures. Finish
+excludes all pictures in `left_out`. Dimensions use pixels.
+
+| `resolution.kind` | `width`, `height` | Width and height ranges and orientation counts |
+|---|---|---|
+| `uniform` | Common width and height | Each minimum equals its maximum |
+| `mixed` | Both `null` | Independent `min_width`, `max_width`, `min_height` and `max_height` |
+| `unknown` | Both `null` | All zero when empty, broken or unavailable |
+
+`landscape`, `portrait` and `square` count pictures with width greater than,
+less than or equal to height respectively. The server stores the summary in
+`dataset.json` for new datasets. For older ready records it reads the PNG
+headers or rescans the referenced server folder at startup, then keeps the
+summary in memory. List and detail requests reuse that summary. If a legacy
+scan fails, the server keeps the dataset and reports `unknown`. After you
+restore the missing or damaged files, restart the server to scan them again.
 
 ### `POST /api/datasets`
 
@@ -2234,13 +2303,13 @@ body rule of `POST /api/uploads` (`UploadBodyRule`: `application/octet-stream`
 or `image/...`, a `Content-Length`, at most 32 MiB, within 120 s, one picture
 received at a time; this route has its own body slot, so a chat upload never
 waits for it). The server decodes it with `DecodeUploadedImage` (the checks of
-[`SECURITY.md`](SECURITY.md#uploaded-images)), shrinks it to a longest side of
-`max_side` (16 to 1024; default and ceiling 1024) with `ResizeImagePIL`
-(bilinear, PIL's rounding) when it is larger, and writes its own PNG as
-`training/<nnn>/<next number>.png`. The Classifiers page shrinks each picture
-to fit 64 × 64 itself and sends `max_side=64` too, so the server never stores a
-side above 64 for it. An unknown, ready or broken dataset is refused before
-the picture is decoded.
+[`SECURITY.md`](SECURITY.md#uploaded-images)) and writes its own PNG as
+`training/<nnn>/<next number>.png`. The Datasets page sends pictures upright
+at their original resolution. The server keeps both dimensions by default.
+For legacy clients, an explicit `max_side` (16 to 1024) shrinks larger
+pictures proportionally with `ResizeImagePIL` (bilinear, PIL's rounding).
+The upload limits apply before resizing. The server refuses an unknown,
+ready or broken dataset before decoding the picture.
 
 Reply `{"now_ms": ..., "picture": {"category": 0, "width": 256, "height": 192,
 "format": "jpeg", "category_pictures": 17}}`: the stored size, the format of
@@ -2310,7 +2379,7 @@ the record as `split_seed`. Reply `{"now_ms": ..., "dataset": dataset}` with
 
 `GET` answers `{"now_ms": ..., "dataset": dataset}` with `categories`; 404
 `dataset_not_found` when there is none; a path with a segment after `<id>`
-(other than `POST .../finish`) is 404. `DELETE` deletes the record first, then
+(except `POST .../finish` and `POST .../transform`) is 404. `DELETE` deletes the record first, then
 the folder (a folder left without a record is deleted at the next start), and
 answers 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`; `"deleted":
 false` when there is no such dataset. A receiving dataset may be deleted
@@ -2318,19 +2387,80 @@ false` when there is no such dataset. A receiving dataset may be deleted
 
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
-| 409 `dataset_in_use` | A job reserved it (`TWebUIDatasetStore.Reserve`: a `training` job, from its submit until it ends) | "A training that is running or waiting uses this dataset. Stop that training or remove it from the queue, then delete the dataset." |
+| 409 `dataset_in_use` | A transform preview or a queued or running training or transform job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
-**For server jobs** (C3, C7, C8): `CreateDataset(Name, CategoryNames,
-SourceKind, SourceAddress, SourceDetails)` applies the create rules above
-(`DatasetNameProblem` gives its name sentence, `DatasetCategoryNames` makes
-names from elsewhere pass its class-name rule);
-`AddPicture(Id, CategoryIndex, Part, Picture)` writes a `TNNetVolume` (W, H,
-3 of 0..255) into `training/` or `held-out/` (`wdpTraining`, `wdpHeldOut`)
-with the same limits; `Finish(Id, Seed)`; `Reserve(Id)` / `Unreserve(Id)`
-around a job that reads a ready dataset; `PartFolder(Id, Part)` is the folder
-to give the library's loaders. All are thread-safe (one lock; picture writes
-and the finish's file moves run outside it).
+### `POST /api/datasets/<id>/transform`
+
+Use a ready image dataset with known dimensions, including a mixed dataset
+or a registered server folder. The server applies `aspect` first and `size`
+second to each picture. Both default to `keep`. Change at least one.
+Omit unused fields. The server rejects unknown fields, nulls and options
+that do not apply to the selected operation.
+
+| Field | Choices |
+| --- | --- |
+| `aspect` | `keep`, `center_crop` (center square with the shorter side), `make_square` (center on a square with the longer side) |
+| `padding` | Only for `make_square`. Use `black` (default, 0) or `gray` (127) in each RGB channel. |
+| `size` | `keep`, `resize` (exact dimensions, may stretch), `model_2x` (double both sides after the first step) |
+| `width`, `height`, `filter` | For `resize`, supply both dimensions in pixels. Choose `nearest`, `bilinear` (default), `bicubic` or `lanczos`. |
+| `model` | Optional local Image Enlarge checkpoint id for `model_2x`. Omit for the server default. |
+
+Every stage must fit 1–4,096 pixels per side and 4,194,304 pixels total.
+This includes the square and the resize buffer at the new width and
+previous height. Invalid operations return 400 `invalid_transform`.
+Unknown source dimensions return 409 `dataset_unavailable`.
+
+**Preview** with `dry_run: true`. The server reserves the source while it
+scans both splits. It returns 400 `transform_size_invalid` if any picture
+would exceed the limits. It writes no dataset and loads no model. The
+preview can omit `name`.
+
+```json
+{"dry_run":true,"aspect":"make_square","padding":"gray",
+ "size":"resize","width":96,"height":96,"filter":"lanczos"}
+```
+
+The 200 response contains `now_ms` and `plan`. The plan includes `source_id`,
+`source_name`, `name`, `picture_count`, `category_count`, output `resolution`,
+`settings` with defaults, and `checkpoint` (`{id,name}` or null). Check
+`resolution.kind` before training. A crop, padding or 2× enlargement alone
+can leave mixed sizes.
+
+- `estimated_bytes` estimates total RGB storage before PNG compression.
+  `stored_bytes_max` limits the actual copy to 4 GiB, including the space
+  the store reserves for the next PNG.
+- `free_bytes` gives available disk space or null when unknown.
+  `min_free_bytes` covers the largest single PNG and leaves over 16 MiB
+  free. The job checks space at startup and before each write. A successful
+  preview reserves no disk space.
+
+**Create** with the same settings, a valid dataset `name` and `dry_run`
+omitted or false. The 200 response contains `now_ms` and a `job` of kind
+`dataset_transform` on the compute lane. The job reserves the source from
+submission until it ends. Poll `GET /api/jobs/<id>` for progress, including
+tiles during model enlargement. The job's `result` contains `name`,
+`source_id`, `settings`, `checkpoint`, `backend` (null until selected),
+`pictures_planned`, `pictures_saved`, `error_code` and `dataset` (null until
+success, then the new dataset with categories).
+
+The server checks requested dimensions and uniform source sizes before
+queuing the job. For mixed sizes, the job checks each picture when it
+starts. A job can therefore fail with `result.error_code` set to
+`transform_size_invalid` after the request returns 200. Other failures
+include `disk_full`, `dataset_full` and `dataset_changed`.
+
+The job writes a separate RGB PNG dataset with the same ordered classes,
+picture membership in each split and split seed. The copy's `source`
+records `kind: "transform"`, `address`, `source_id`, `source_name`, `settings`
+and the actual `backend`. Ordinary transforms use the CPU. The 2× model uses
+OpenCL when enabled and available, otherwise the CPU.
+
+`POST /api/jobs/<id>/cancel` cancels a queued job or requests a stop during
+processing. The job checks between pictures and model tiles. Just before
+finishing the copy it honors pending cancellation. Later requests return
+409. On failure or cancellation the job removes the copy and leaves the
+source intact.
 
 ### Hugging Face datasets: `POST /api/hub-datasets/look-up`, `POST /api/hub-datasets/download`
 
@@ -2362,15 +2492,16 @@ renamed dataset: 2, `/is-valid` and the Hub's redirect; it is cut at 16 and
 run at a time (429 `hub_busy`).
 Nothing is stored.
 
-Reply `{"now_ms", "dataset"}`:
+The reply contains `now_ms` and `dataset`. This example shows the
+`dataset` object with an abbreviated `categories` list.
 
-```json
+```jsonc
 {"dataset": "uoft-cs/cifar10", "revision": "<commit SHA>",
  "licence_tag": "unknown", "licence": "Licence on Hugging Face: unknown.",
  "configs": ["plain_text"], "config": "plain_text", "image_column": "img",
  "parts": {"training": "train", "held_out": "test"},
  "columns": [{"name": "label", "category_count": 10,
-   "categories": [{"name": "airplane", "training": 5000, "held_out": 1000}, ...],
+   "categories": [{"name": "airplane", "training": 5000, "held_out": 1000} /* 9 more */],
    "training_pictures": 50000, "held_out_pictures": 10000}],
  "column": "label", "choices": [], "suggested_name": "cifar10",
  "defaults": {"training_per_category": 500, "held_out_per_category": 100},
@@ -2389,7 +2520,7 @@ Reply `{"now_ms", "dataset"}`:
 | `column`, `choices` | `column` is the only column, else null and `choices` is `["column"]` |
 | `suggested_name` | The name part of `dataset`, cut to the store's 80 characters; the download's default name |
 | `defaults`, `pictures_max` | The pictures per class the page offers first, and the store's limit on the total |
-| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | For the time estimate: pictures × `seconds_per_picture` + the sum over parts of ceil(the part's pictures / 100) × `seconds_per_rows_page`. A dataset ordered by class leaves classes short after those pages; each `/filter` page then costs about `seconds_per_filter_page` more, so the estimate is a lower bound. Measured by C8's real runs (Colab CPU VM, one kept connection): 0.008-0.010 s per picture, 0.55-0.80 s per `/rows` page; 5 to 9 s per `/filter` page was derived from a run without a kept connection |
+| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | Before submission the dialog estimates pictures × `seconds_per_picture` plus the sum over parts of ceil(the part's pictures / `rows_per_page`) × `seconds_per_rows_page`. It omits image size, PNG writing time, extra `/filter` pages and retries. The defaults come from earlier single-connection runs (0.008–0.010 s per picture, 0.55–0.80 s per `/rows` page on a Colab CPU VM) and an estimate of 5–9 s per `/filter` page without connection reuse. Parallel picture requests can finish faster than this estimate. |
 
 Refusals (`error.code`; sentences shown as the page shows them):
 
@@ -2453,34 +2584,43 @@ Download as for models: it is a download from the Hub). The task:
 2. for each part with a split, reads `/rows?dataset&config&split&offset&length=100`
    from the start of the split: every row carries its class, so these pages
    serve all classes at once; a row whose class already has its pictures is
-   passed over. It reads at most ceil(the part's planned pictures / 100)
-   pages ("all" reads every row once) and stops early after 2 pages in a row
-   that gave nothing (a split ordered by class);
+   passed over. The initial sweep covers at most ceil(the part's planned
+   pictures / 100) pages and stops early after two consecutive pages that
+   supply no pictures. Refreshes can add page requests.
 3. for each class still short, reads
    `/filter?dataset&config&split&where="<column>"=k&offset&length`, from the
    offset after the class's rows already seen, with `length` = the pictures
-   still wanted + 5 (at most 100), until the class has them or its rows end;
-   a row already used (the same picture address) is not used twice;
+   still wanted + 5 (at most 100), until the class has them or its rows end.
+   Within each part, the job ignores duplicate picture links across and
+   within batches. It compares addresses without the query string, so a
+   different signature alone does not make a new picture. Duplicates do
+   not increase `pictures_skipped`.
 4. every page must carry the pinned `x-revision`, else the task fails with
    "<D> changed on Hugging Face since the look-up; look it up again.";
-5. for each row used, takes `row.<image column>.src`, checks it
-   (`IsAllowedHubDatasetURL`) and fetches it (at most 4 MiB); a 403 (the
-   signature is for one hour) or a page older than 50 minutes is answered by
-   asking for the page again (once per picture), not by changing the link.
-   All requests go over one kept HTTP connection (keep-alive), made again
-   when the server closed it;
-6. decodes the picture as the upload route does (`ReadDatasetPicture`), then
-   brings it to a longest side of exactly 64 with the store's bilinear filter
-   (`FitDatasetPicture`, `ResizeImagePIL(..., irfBilinear, true)`), larger or
-   smaller: CIFAR-10's 32 × 32 and MNIST's 28 × 28 are stored at 64 × 64, the
-   side classify meets (uploads keep their own rule: shrunk only); then
-   `AddPicture` into `training/` or `held-out/`. A row without a link or
-   without a valid class, a `/filter` row of another class, or a picture the
-   decoder refuses is skipped and counted;
+5. fetches pictures in batches, with one worker per CPU thread the server
+   detects at runtime, up to the number of planned pictures or one viewer
+   page (100 rows), whichever is smaller. With one CPU thread the download
+   lane fetches pictures itself. Each worker checks `row.<image column>.src`
+   with `IsAllowedHubDatasetURL`, fetches up to 4 MiB over its own reusable
+   connection and decodes the picture at the resolution the viewer supplies
+   (`ReadDatasetPicture`). The job allows up to 16,777,216 pixels across
+   active decodes and pictures waiting to save. If a batch would exceed
+   this limit, the job keeps compressed replies and decodes them one at a
+   time when saving those rows. The job refreshes a page older than 50
+   minutes. On a picture's first 403 it requests the page
+   again, checks the revision and resumes at that row. The remaining rows of
+   that batch share the refresh. A 403 on any refreshed row fails the job.
+6. saves each batch in row order with `AddPicture` into `training/` or
+   `held-out/`. The job skips and counts a row without a link or valid class,
+   a `/filter` row of another class or a picture the decoder refuses. If
+   pending pictures could fill a class, the job waits for them before deciding
+   whether to fetch the next picture of that class.
 7. finishes the dataset (`Finish`, seed from `CreateGUID`).
 
-`detail` is "Saving picture N of M" (M the planned total), with `step` N and
-`step_count` M; while waiting after a 429, a 500 or 502-504 or no answer it is
+Before each batch the job reports "Saving picture N of M" in `detail`.
+`step` N is the next picture number, `step_count` M the planned total and
+`fraction` the saved count divided by M. Progress can advance several
+pictures at once. After a 429, a 500 or 502–504 or no answer the job reports
 "Hugging Face is busy; trying again in S s" (at most 4 retries per request,
 `Retry-After` seconds when given, else 2, 4, 8, 16 s; never more than 60 s).
 `result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
@@ -2489,17 +2629,28 @@ Download as for models: it is a download from the Hub). The task:
 from uoft-cs/cifar10."), `error_code` (null, or the refusal's code when the
 task failed with one: `dataset_changed` means look it up again; `hub_error`,
 `hub_unreachable`, a store code such as `dataset_full`), `seconds`,
-`requests`, `retries` and `seconds_waited` (the retries above, apart from
-the requests), `rows_pages`, `filter_pages`, `pictures_fetched`, and the
-measured `seconds_per_rows_page`, `seconds_per_filter_page`,
-`seconds_per_picture` (null without such requests). Stop (`POST
-/api/jobs/<id>/cancel`) ends it at its next request or within 0.1 s of a
-pause; Stop and every failure delete the dataset (`Delete`) while it is
-still receiving (a dataset another request finished meanwhile is left), and
-a server stopped meanwhile leaves a receiving dataset that the next start
-deletes.
-A download is bounded at 2 × planned pictures + 2,000 requests and planned
-pictures × 1 MiB + 256 MiB of answers; past either it fails with a sentence.
+`requests`, `retries`, `seconds_waited`, `rows_pages`, `filter_pages`,
+`pictures_fetched`, `seconds_per_rows_page`, `seconds_per_filter_page` and
+`seconds_per_picture`.
+
+- `requests` includes retries and page refreshes. `retries` counts retry
+  pauses. All readers respect the latest retry deadline. `seconds_waited`
+  counts overlapping pauses once and excludes any time left after Stop.
+- The job divides elapsed page time by the corresponding page count.
+  `seconds_per_picture` divides elapsed batch time (including retries and
+  deferred decoding) by `pictures_fetched`. This counts simultaneous
+  work once and excludes page reads and store writes. A 403 and a new fetch
+  of that row count separately. The job returns null for an average with no
+  items. `seconds` measures elapsed job time, including store writes, up
+  to completion or the start of failure cleanup.
+- All workers share the limits of 2 × planned pictures + 2,000 requests and
+  planned pictures × 1 MiB + 256 MiB of answers.
+
+After Stop (`POST /api/jobs/<id>/cancel`) each reader checks for cancellation
+before its next request and every 100 ms during a retry pause. The job waits
+for requests already in progress. Stop and failures remove the receiving
+dataset. The job closes cancellation before `Finish`. If the server exits
+mid-download, the next start removes the receiving dataset.
 
 ## Classifier training
 
@@ -2510,37 +2661,39 @@ hand](#networks-built-by-hand)) and lists it as a model of task `classify`, fami
 **category** where the page says class. Code: `server/uwebuiclassifiers.pas`
 (`TWebUIClassifierTrainingFeature`, `TWebUIClassifierTrainingJob`).
 
-**The network** (`THistoricalNets.AddSimpleImageClassifier` in
-`neural/neuralnetwork.pas`, which `examples/SimplePlantLeafDisease` and
-`examples/MalariaImageClassification` build too; the job builds it from
-`ReadyMadeLayerSpecs`, the same layers in the list's words, through the
-routine that builds a hand-built list): for a 64 × 64 × 3 input, its last layer sized to the dataset's category count: a 5 × 5
-convolution of 64 features, max pool, moving standard normalization, five
-3 × 3 ReLU convolutions of 64 features with a max pool after the second (the
-fifth has stride 2), dropout 0.5, max pool, a fully connected layer of one
-output per category, softmax. Pictures are read by the library's folder
-loader (`TClassesAndElements.LoadFoldersAsClasses` and `AddFileNamesTo` over
-`training/` and `held-out/`; `TNeuralImageLoadingFit`): RGB values divided by
-64 minus 2, then **stretched** to 64 × 64 (`CopyResizing`: the shape of a
-picture is not kept). Training adds the library's default changes
-(`EnableDefaultImageTreatment`: a random crop of up to 8 pixels resized back,
-1 picture in 4 made grey, and a left-right flip when `flip` is on); the
-held-out accuracy averages each held-out picture as it is, flipped (when
-`flip` is on) and centre-cropped (`MultipleSamplesAtValidation`). There is
-no test list: the dataset has two parts, and the held-out part chooses the
-kept network.
+**Input.** All training and held-out pictures must have the same width and
+height. Rectangles are valid. Use [Transform](#post-apidatasetsidtransform)
+to make a copy when sizes differ. `TWebUIDatasetStore.ListPictures` checks
+both splits at job start. `TNeuralImageLoadingFit.StrictImageLoading` makes
+an unreadable or wrong-sized picture fail the job. The fit encodes RGB as
+`(v − 128) / 64` without cropping or resizing. Training randomly converts
+about one picture in four to grey and can flip pictures left to right.
+The held-out pass uses each whole picture and, with `flip`, averages its
+prediction with the mirrored picture's prediction.
+
+**Ready-made network.** `ReadyMadeLayerSpecs` uses the layers of
+`THistoricalNets.AddSimpleImageClassifier` at the dataset dimensions. It
+starts with a 5 × 5 convolution of 64 features, max pooling and moving
+standard normalization. Five 3 × 3 ReLU convolutions of 64 features follow,
+with max pooling after the second and stride 2 in the fifth. Dropout 0.5,
+max pooling, a fully connected layer with one output per category and
+softmax complete the network.
 
 ### `GET /api/classifier-training`
 
-`{"now_ms", "defaults", "limits", "optimizers", "input_side": 64,
-"staircase_epochs": 10, "cpu_threads"}`:
+The reply includes `now_ms`, `defaults`, `limits`, `optimizers`,
+`staircase_epochs` (10) and `cpu_threads`. The top-level `input_width` and
+`input_height` give the model size with `start_from`, the uniform dataset
+size with `dataset` alone, or a 64 × 64 preview default with neither. The
+server omits both for a mixed or unknown dataset without `start_from`.
+For square inputs the server also includes `input_side` for older clients.
 
 ```json
 {"defaults": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 50,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
    "momentum": 0.9, "flip": true},
  "limits": {"learning_rate_min": 0.000001, "learning_rate_max": 1,
-   "epochs_min": 1, "epochs_max": 500, "batch_size_min": 1,
+   "epochs_min": 1, "epochs_max": 500, "chain_epochs_max": 5000, "batch_size_min": 1,
    "batch_size_max": 1024, "learning_rate_decay_min": 0,
    "learning_rate_decay_max": 0.49, "l2_decay_min": 0, "l2_decay_max": 0.1,
    "momentum_min": 0, "momentum_max": 0.99},
@@ -2568,21 +2721,27 @@ multiplied by (1 − decay)^10. The default 0.01 makes that × 0.904, a drop of
 The library reads a decay of 0.5 to 1 as 1 − decay, hence the limit 0.49.
 `cpu_threads` is `NeuralDefaultThreadCount`.
 
-**Starting points** (C12). Two filters ask the server which trained models a
-dataset can continue and which datasets a trained model can train further on,
-so the page never applies the "same classes" rule itself:
+**Starting points.** Compatibility requires a ready dataset with exactly
+the model's width, height and category names in the same order. You can
+combine both query parameters.
 
-- `?dataset=<id>` adds `"starting_points": [{"id", "name", "epochs_done",
-  "start_epoch", "more_epochs_max", "dataset_name", "network"?}]`, newest
-  first (`start_epoch` is the model's `best_epoch`, the epoch training goes on
-  from; `more_epochs_max` the most more epochs it can take): the trained classifiers whose
-  classes are the dataset's ([same classes](#continuing-a-trained-model)) and
-  whose files can be read. 404 `dataset_not_found` for an unknown dataset.
-- `?start_from=<model id>` adds `"start_from"` (the same item for that model)
-  and `"datasets": [{"id", "name", "is_trained_on"}]`: the ready datasets of the
-  same classes, the one the model was trained on first (when it still
-  exists), then newest first. Refused as `POST` refuses a `start_from`
-  (`start_from_not_found`, `start_from_not_classifier`, `start_from_unusable`).
+- `?dataset=<id>` adds `starting_points`, the compatible trained classifiers
+  newest first. Check `more_epochs_max` before offering to train a model
+  further. A model at the epoch limit can appear with a value of 0.
+  Each has `id`, `name`, `input_width`, `input_height`,
+  `epochs_done`, `start_epoch` (the best epoch), `more_epochs_max`,
+  `dataset_name` and optional `network`. An unknown id returns 404
+  `dataset_not_found`. Mixed and unknown dimensions give an empty list.
+- `?start_from=<model id>` adds `start_from` with the same fields and
+  `datasets` with `id`, `name`, `is_trained_on`, `input_width` and
+  `input_height` per compatible dataset. The original comes first if
+  compatible, then the others newest first. Model errors match `POST`.
+- With `start_from` the server also checks the explicitly requested `dataset`,
+  or the model's original dataset if you omit `dataset`. When that dataset
+  is ready with matching ordered categories but different or mixed sizes,
+  the reply includes `resize_dataset` with `id`, `name`, `state` and
+  `resolution`. This offers a source for Transform. Training still requires
+  a compatible dataset.
 
 `network` is `{"kind": "ready_made" | "own", "layer_count"}` as the model's
 record has it (absent for a model trained before the record kept it).
@@ -2591,12 +2750,15 @@ record has it (absent for a model trained before the record kept it).
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
 "batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
-"layers"? or "start_from"?}`; an absent or null field takes its default; `name` defaults to
-the dataset's name. `layers` is a layer list as `POST /api/networks/check`
-takes it (absent or null: the ready-made network); the route checks it with
-that route's code (`ReadNetworkLayers`, then `CheckClassifierNetwork` for the
-dataset's category count) after the settings, so a list the check refuses
-never starts a job. Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
+"input_width"?, "input_height"?, "layers"? or "start_from"?}`.
+Supply both dimensions as whole numbers or omit both to use the dataset
+dimensions. The server requires an exact match, including for `start_from`.
+Other absent or null settings take their defaults. `name` defaults to the
+dataset's name. For fresh training the server checks `layers`, or the
+ready-made network when `layers` is absent or null, just as
+`POST /api/networks/check` does at this size and category count.
+
+Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
 "Train · <name>". Jobs of the compute lane run one at a time in submit order,
 so a training waits behind a generation and the other way round. The dataset
 is reserved from the submit until the job ends (also when it is cancelled
@@ -2611,12 +2773,16 @@ and no model loads while it trains.
 | 404 `dataset_not_found` | No such dataset | "There is no such dataset; it may have been deleted. Reload the page, then choose a dataset." |
 | 409 `dataset_not_ready` | The dataset is receiving or broken | "Dataset <name> is not finished: only a finished dataset can train a classifier. Finish sending its pictures, then train again." |
 | 409 `dataset_not_ready` | The dataset was deleted or changed between the check and its reservation (`TWebUIDatasetStore.Reserve` refused) | "Dataset <name> was deleted or changed just now. Reload the page, then train again." |
+| 409 `dataset_unavailable` | The server could not determine the picture sizes | Check the files and restart the server to scan them again. |
+| 400 `dataset_resolution_mixed` | Training and held-out pictures do not share one resolution | Choose a uniform dataset or transform a copy. |
+| 400 `input_size_invalid` | Missing one dimension, null, fractional or outside the image limits | Supply both dimensions in range or omit both. |
+| 400 `input_size_mismatch` | The requested dimensions or the model's input differ from the dataset | Match both width and height. |
 | 400 `name_invalid` | `name` breaks the rule of added models (1 to 80 characters, no control characters or text-direction marks) | that rule's sentence |
 | 400 `optimizer_invalid` | `optimizer` is not one of the four | "The optimizer must be \"sgd\", \"adam\", \"adamw\" or \"lion\". Change it in the training settings, or leave it empty to use the default." |
 | 400 `<field>_out_of_range` | A number outside its limits, or not whole for `epochs` and `batch_size` | "Epochs must be a whole number from 1 to 500. Change it in the training settings, or leave it empty to use the default." (the caption and range of the field; the limits are plain decimals: "from 0.000001 to 1") |
 | 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
 | 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
-| 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `build_failed` | `layers` is refused by the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
+| 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `network_too_large`, `build_failed` | The network fails the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
 | 429 `network_check_busy` | 2 network checks are building already | "2 network checks are running already. Wait a moment, then try again." |
 | 400 `start_from_invalid` | `start_from` is not a text | "\"start_from\" must be the id of a trained model, as a text." |
 | 400 `epochs_beyond_chain` | `start_from`'s best epoch + `epochs` above 5000 | "<name> goes on from its epoch 4990, and a model trains at most 5000 epochs in all, so it can take 10 more. Choose 10 or fewer more epochs." ("so it cannot be trained more." at 5000) |
@@ -2629,15 +2795,11 @@ and no model loads while it trains.
 The `start_from` checks come after the dataset and `name` checks and before
 the settings.
 
-**Threads and batch.** The job trains with min(CPU threads of the server,
-`batch_size`, training pictures) threads (at least 1). The library's
-`TNeuralDataLoadingFit.AllocateMemory` makes the same choice from the CPU
-threads and the batch: each thread takes `batch_size` div `threads` pictures
-of a batch, drawn from its own range of the training list
-(`TNeuralThreadList.CalculateWorkingRange`), so a thread needs at least one
-training picture; `batch_size_too_large` already keeps the batch within the
-training pictures. The batch used is `batch_size` rounded down to a multiple
-of `threads`. An epoch is `training pictures div batch` batches. The result
+**Threads and batch.** The job limits workers to the CPU thread count,
+`batch_size`, the training picture count and the number of copies that its
+[memory estimate](SECURITY.md#trained-classifiers) allows. It fails if the
+estimate leaves no room for one worker. The job rounds `batch_size` down
+to a multiple of `threads`. An epoch is `training pictures div batch` batches. The result
 gives `threads` and the batch used (`settings.batch_size`). A thread that
 fails (a picture file that cannot be opened, for example) ends the fit with
 its error; the job then fails with "The training failed (<the error>), so nothing
@@ -2654,46 +2816,51 @@ record and the catalogue description say how many: "held-out accuracy 100% on
 **Progress.** `step` / `step_count`: batch i of the epoch's n; `detail`
 "Epoch k of E"; `fraction` over all the batches of all epochs (the held-out
 pass of each epoch is not counted, so the client's elapsed-based estimate runs
-a little short). The `result` while it runs and after:
+a little short). The job reports these `result` fields while it runs and after it ends.
+This example abbreviates the layer list.
 
-```json
+```jsonc
 {"dataset": {"id": "20261215-120501-123", "name": "Shapes"}, "name": "Shapes",
- "epoch_count": 6, "network": {"kind": "ready_made", "layers": [...]},
- "threads": 8, "held_out_counted": 24,
- "held_out_pictures": 24,
+ "input_width": 64, "input_height": 48,
+ "epoch_count": 6, "network": {"kind": "ready_made", "layers": [/* 11 layers */]},
+ "threads": 8, "held_out_counted": 32,
+ "held_out_pictures": 32,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
    "momentum": null, "flip": true, "staircase_epochs": 10},
- "epochs": [{"epoch": 1, "training_accuracy": 0.41, "held_out_accuracy": 0.5625,
+ "epochs": [{"epoch": 1, "training_accuracy": 0.4375, "held_out_accuracy": 0.5625,
    "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
  "best_epoch": 1, "best_held_out_accuracy": 0.5625,
- "classifier": null, "stopped": false, "summary": "..."}
+ "classifier": null, "stopped": false}
 ```
 
-`name` is the model name the job keeps a network under (the request's, or
-the dataset's), whole: the job title cuts it at 48 bytes. `network` is
-`{"kind": "ready_made" or "own", "layers"}`, the list the job builds with
-every setting filled in (`LayerSpecsJSON`: defaults written out), so "Train
-again" can send `layers` back. `dataset`, `name`, `network`,
-`epoch_count`, `epochs`, `classifier` and `stopped` are there from the submit,
-also while the job waits; the rest once it runs. `epochs` grows by one item when an epoch's held-out pass ends (at most 500,
-the epoch limit). `training_accuracy` is the share of the epoch's training
+`name` gives the full model name from the request or the dataset. The job
+title cuts it at 48 bytes. `network` contains
+`kind` (`ready_made` or `own`) and `layers`. `LayerSpecsJSON` fills in every
+default so **Train from scratch** can resubmit custom layers with the
+recorded input size and no `start_from`. At submission the job reports
+`input_width`, `input_height`, `dataset`, `name`, `network`, `epoch_count`, `epochs`,
+`classifier` and `stopped`. Each completed held-out pass adds an item to
+`epochs`, up to 500 new items per run.
+
+`training_accuracy` is the share of the epoch's training
 pictures the network answered right while it trained on them: the hits of each
 batch (the fit's counters after the batch, read by `TWebUIClassifierFit`)
-summed over the epoch. The pictures are the changed ones training sees (crop,
-grey, flip) and dropout is on, so it is usually below the held-out accuracy
-early on. The library's own `TrainingAccuracy` is not used: it is a running
-average over batches (0.99 × the last value + 0.01 × the batch's), which on a
-small dataset stays near the first batch for many epochs. The training loss is
-not given. `held_out_loss` and the
-accuracies are rates 0..1 rounded to 4 decimals; `seconds` is the epoch's
-time with its held-out pass. The settings' `learning_rate`,
-`learning_rate_decay`, `l2_decay`, `momentum` and each epoch's `learning_rate`
-are not rounded: they are given to 7 significant digits, all the library's
-single-precision values hold (0.00004 stays 0.00004). `classifier` is
-`{"id", "name"}` of the listed model once the job kept one, else null;
-`summary` is one sentence for the page: "Trained 6 epochs. Kept the network
-of epoch 5 (held-out accuracy 95.8% on 24 of 24 pictures) as \"Shapes\"."
+summed over the epoch. Training can turn pictures grey or flip them.
+Dropout layers are active only during training. These changes can lower
+training accuracy relative to held-out accuracy. The job skips the
+library's `TrainingAccuracy`, a running average
+over batches (0.99 × the last value + 0.01 × the batch's), which on a
+small dataset stays near the first batch for many epochs. The job reports
+both accuracies as fractions from 0 to 1. It reports mean `held_out_loss`,
+which can exceed 1, and omits training loss. The job rounds the accuracies
+and loss to four decimals. `seconds` includes the held-out pass.
+The job reports `learning_rate`, `learning_rate_decay`, `l2_decay`, `momentum`
+and each epoch's `learning_rate` to seven significant digits.
+`classifier` starts as null. When the job saves the model, it adds the
+model's `id` and `name` to `classifier`. **Train more** uses this
+`classifier.id` as the next run's `start_from`. At the end of the run, `summary`
+describes the outcome and, when available, the best epoch.
 
 ### Continuing a trained model
 
@@ -2702,11 +2869,11 @@ path): the training continues it on the request's dataset and keeps a **new**
 model. **Same classes** means the same count and the same names, compared
 exactly (case and spaces count), in the same order, so the model's output i
 means the dataset's class i (`CategoryMismatchText`); the route and the job's
-start both check it. The network is the model's own: the job loads
-`classifier.nn` with `LoadTrainedClassifierNetwork` (checked for 64 × 64 × 3
-pictures and one output per class), never rebuilt from a list, so `layers`
-is refused beside `start_from`. `epochs` is the number of **more** epochs
-(1 to 500 as before). **Training goes on from the model's best epoch**:
+start both check it and the exact input dimensions. The job loads
+`classifier.nn` with `LoadTrainedClassifierNetwork`, which checks the RGB
+input against the saved dimensions and requires one output per category.
+The server rejects `layers` alongside `start_from`. `epochs` counts **additional**
+epochs (1 to 500). **Training goes on from the model's best epoch**:
 `classifier.nn` holds the network of its `best_epoch`, not of its last one, so
 the fit's `InitialEpoch` is `best_epoch` (`epochs_done` for a record without
 it). Say a model of 10 epochs whose best was 6: the epochs are numbered on
@@ -2746,11 +2913,11 @@ epochs."). `best_epoch` is the best of the new epochs: the first new epoch is
 always kept, as the first epoch of any training. The catalogue description
 ends "Continued from <name> after its epoch 6.".
 
-**The kept network.** After each held-out pass the network as it is then
-(`AvgWeightEpochCount` 1: no average over epochs) is written when it is the
-first or its held-out accuracy is higher than every earlier one; a tie keeps
-the earlier. Training always runs all its epochs (`TargetAccuracy` 2: 100%
-held-out accuracy does not end it early).
+**The kept network.** The job saves the first epoch of this run and
+replaces it only when a later epoch achieves higher held-out accuracy.
+It keeps the earlier epoch on a tie. The job uses each epoch's own network
+(`AvgWeightEpochCount` 1) and continues training even at 100% held-out
+accuracy (`TargetAccuracy` 2).
 
 **Stop** (`POST /api/jobs/<id>/cancel`): the job leaves training before its
 next batch, or, once an epoch's last batch is done, after that epoch's
@@ -2805,15 +2972,15 @@ from its `dataset` and `settings` when they are missing or not of those
 types), then this training's. A training from nothing
 writes one stretch.
 
-`input` says how a picture becomes the network's input: `{"side": 64,
-"depth": 3, "encoding": "csEncodeRGB", "resizing": "stretched"}` (RGB values
-(v − 128) / 64, the picture stretched to side × side, nearest pixel).
-`held_out_pass` says how the accuracies were measured: `{"pictures_counted":
-24, "pictures": 24, "averaged": ["picture", "flip", "centre_crop"],
-"crop_size": 8}`: each answer is the average of the network's outputs for the
-picture, its left-right flip (only when `flip` was on) and its centre crop
-(the picture less `crop_size` pixels across, `crop_size` / 2 off each edge,
-stretched back to side × side), after `TNNet.EnableDropouts(false)`.
+New records, including continued training, store
+`input: {"width":64,"height":48,"depth":3,"encoding":"csEncodeRGB","resizing":"none"}`
+for a 64 × 48 example. `held_out_pass` records `pictures_counted`, `pictures`,
+`averaged` (`["picture"]` or `["picture","flip"]`) and `crop_size: 0`.
+
+Legacy records use `side: 64` and `resizing: "stretched"` with the same depth
+and encoding and no `width` or `height`. Classify honors their recorded
+`centre_crop` and `crop_size` when present. Continued training requires
+64 × 64 pictures even for these older models.
 
 The `added-models.json` item: `name`, `task` `classify`, `family`
 `cai-image-classifier`, a `description` ("Trained on <dataset>: 4 classes, 6
@@ -2829,27 +2996,22 @@ train it again." for the names or record). The catalogue reads the two small
 JSON files when it reads the entry's disk state (at start, on `?rescan=1`,
 and before each use or detail of that entry), not on every
 `GET /api/catalogue`; `unusable_message` reads them again for an entry
-shown `unusable`. `LoadTrainedClassifier(Folder, out CategoryNames)` reads a
-folder back: the names, then `LoadTrainedClassifierNetwork(Folder,
-CategoryCount)`, the network checked to take 64 × 64 × 3 pictures and to have
-one output per name; a missing or malformed file raises with one sentence.
-`ReadTrainedClassifierFacts(Folder)` reads the names and `training.json` (its
-`input` must be the one above; its whole numbers in range; `network` and
-`start_from` optional, checked when present) for the classify job, the
-classify request, the starting points and `GET /api/checkpoints/<id>`.
+shown `unusable`. `ReadTrainedClassifierFacts` reads the category names and
+checks the `training.json` record for classification, starting points
+and `GET /api/checkpoints/<id>`. `LoadTrainedClassifierNetwork(Folder,
+Facts)` also checks the network's input dimensions and one output per name.
 
 ## Networks built by hand
 
-Step "2 Network" of a classifier (C11) lets the user stack layers. The page
-names layers in this list's words, never by Pascal class name; the server
-builds each list with the library's own layers and reads every size and
-weight count from them (no size rule of the library is copied). Code:
-`server/uwebuinetworks.pas` (`ReadNetworkLayers`, `BuildClassifierNetwork`,
+Step 2 previews both ready-made and custom networks. The server checks
+dimensions and weight counts for the whole stack before allocating layers.
+It verifies its calculations against the library when building the network.
+See `server/uwebuinetworks.pas` (`ReadNetworkLayers`, `BuildClassifierNetwork`,
 `CheckClassifierNetwork`, `NetworkVocabularyJSON`, `TWebUINetworksFeature`).
 
 **A layer list** is a JSON array of objects, each `{"kind": "<kind>", ...its
 settings}`; an absent or null setting takes its default. The server adds the
-input layer before the list (64 × 64 × 3, the pictures' fixed size) and the
+input layer before the list (width × height × 3) and the
 category layer after it (a linear fully connected layer of one output per
 category, then softmax, as `AddSimpleImageClassifier` ends).
 
@@ -2879,28 +3041,24 @@ experimental in the library).
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| Listed layers | 32 (`csWebUIMaxNetworkLayers`) | the ready-made network lists 11; each check builds every layer |
+| Listed layers | 32 (`csWebUIMaxNetworkLayers`) | the ready-made network lists 11 layers |
 | Weights in all | 5,000,000 (`csWebUIMaxNetworkWeights`) | `classifier.nn` is text, about 13 bytes a weight (`TVolume.SaveToString` writes each as a decimal; an estimate, not measured): at most about 65 MB of model file |
 | Values one convolution works on | 16,777,216 (`csWebUIMaxLayerValues`) | its padded input positions × (kernel values + filters): about 64 MB of single floats for the training copy of its input, per training thread |
-| Values all layers hold | 67,108,864 (`csWebUIMaxNetworkValues`) | about 20 times what the ready-made network holds by the same count (3.35 million, worked out from these bounds): each layer's output, a dropout's mask, and a convolution's prepared and padded input unless it is pointwise (1 × 1, stride 1, no padding); without it, layers without weights (dropout, pools, normalisation) could stack large outputs freely |
+| Values all layers hold | 67,108,864 (`csWebUIMaxNetworkValues`) | Includes input, layer outputs, dropout masks and a convolution's prepared and padded input unless it is pointwise (1 × 1, stride 1, no padding) |
 | Checks building at once | 2 (`csWebUIMaxNetworkChecks`) | the memory of 2 networks at the limits |
 | Body | 64 KiB (`csWebUIMaxNetworkBodyBytes`) | a 32-layer list with every setting is about 4 KB |
 
-Before a convolution or a fully connected layer is created the server
-multiplies out its weights (filters × size² × the real depth before it;
-units × the real output size before it) and refuses when the total would
-pass the limit, and adds an upper bound of the values it will hold (output
-sides taken as ⌈(input + 2 × padding) / stride⌉, ⌈input / pool size⌉) to a
-running total checked against the values limit. A convolution or pool whose
-size is larger than the (padded) picture reaching it is refused as well:
-the library would build it (a pool rounds its output up to 1), but it would
-not do its work. So no refused layer is ever allocated.
+`CheckLayerSizes` counts weights and bounds working buffers, including
+the class layer and softmax. It rejects a filter or pool larger than the
+padded picture reaching it. A legal image size can still exceed these
+network limits.
 
 ### `GET /api/networks`
 
-`{"now_ms", "kinds", "input", "limits", "starting_stacks"}`:
+The response includes `now_ms`, `kinds`, `input`, `limits` and `starting_stacks`.
+This example abbreviates the lists.
 
-```json
+```jsonc
 {"kinds": [{"kind": "convolution", "name": "convolution", "settings": [
     {"name": "filters", "caption": "the number of filters", "min": 1, "max": 512, "default": 32},
     {"name": "size", "caption": "the filter size", "min": 1, "max": 11, "default": 3},
@@ -2909,18 +3067,19 @@ not do its work. So no refused layer is ever allocated.
      "max_rule": "size - 1", "default_rule": "size div 2"},
     {"name": "activation", "caption": "the activation", "choices": ["relu", "linear"], "default": "relu"}]},
    {"kind": "dropout", "name": "dropout", "settings": [
-    {"name": "percent", "caption": "the dropout percentage", "choices": [5, 10, 20, 25, 33, 50], "default": 50}]},
-   ...],
+    {"name": "percent", "caption": "the dropout percentage", "choices": [5, 10, 20, 25, 33, 50], "default": 50}]}
+   /* other layer kinds */],
  "input": {"width": 64, "height": 64, "depth": 3},
- "limits": {"layers_max": 32, "weights_max": 5000000, "layer_values_max": 16777216,
+ "limits": {"layers_max": 32, "input_side_max": 4096, "input_pixels_max": 4194304,
+   "weights_max": 5000000, "layer_values_max": 16777216,
    "network_values_max": 67108864, "checks_at_once": 2, "categories_max": 1000, "categories_default": 10},
  "starting_stacks": [
    {"id": "ready_made", "name": "Ready-made network", "layers": [
      {"kind": "convolution", "filters": 64, "size": 5, "stride": 1, "padding": 4, "activation": "linear"},
      {"kind": "max_pool", "size": 2}, {"kind": "normalisation", "method": "whole"},
-     {"kind": "convolution", "filters": 64, "size": 3, "stride": 1, "padding": 1, "activation": "relu"},
-     ... 11 layers],
-   {"id": "small", "name": "Small network", "layers": [...4 layers]},
+     {"kind": "convolution", "filters": 64, "size": 3, "stride": 1, "padding": 1, "activation": "relu"}
+     /* remaining layers */]},
+   {"id": "small", "name": "Small network", "layers": [/* 4 layers */]},
    {"id": "empty", "name": "Empty", "layers": []}]}
 ```
 
@@ -2932,30 +3091,29 @@ layer of it is in this vocabulary. `small` is two 3 × 3 ReLU convolutions (16,
 
 ### `POST /api/networks/check`
 
-`{"layers": [...], "dataset"?: "<id>", "categories"?: n}`. The category
-layer has the dataset's category count when `dataset` is given, else
-`categories` (a whole number 2 to 1,000), else 10. Reply 200
-`{"now_ms", "network"}`:
+Omit `layers` for the ready-made network or send a custom array. An
+empty array connects the input directly to the category layer. `dataset`
+supplies the category count, otherwise `categories` takes 2–1,000 (default
+10). Supply both `input_width` and `input_height` as whole numbers from 1
+to `input_side_max`, with at most `input_pixels_max` pixels. Omit both to
+use the uniform dataset size, or the `GET /api/networks` preview default
+of 64 × 64 when no uniform size is available. You can preview a different
+size from the dataset. Training requires an exact match.
 
 ```json
-{"network": {"is_valid": true, "categories": 2,
-  "layers": [
-   {"position": 0, "kind": "input", "output": {"width": 64, "height": 64, "depth": 3}, "weights": 0},
-   {"position": 1, "kind": "convolution", "output": {"width": 64, "height": 64, "depth": 8}, "weights": 216},
-   ...,
-   {"position": 7, "kind": "categories", "output": {"width": 1, "height": 1, "depth": 2}, "weights": 32}],
-  "total_weights": 1234, "error": null, "check_ms": 3}}
+{"categories":3,"input_width":36,"input_height":20,
+ "layers":[{"kind":"convolution","filters":8},{"kind":"max_pool"}]}
 ```
 
-`layers` has one item per card: the input layer (position 0), each listed
-layer (1 to n) and the category layer (n + 1, kind `categories`, the
-weights of its fully connected layer, the output of its softmax). `weights`
-is the library's `CountWeights` (biases are not counted); `output` is the
-built layer's `Output.SizeX`, `SizeY`, `Depth`. `check_ms` is the build's time.
-A list the server refuses still answers 200, with `is_valid` false, the
-layers built before the first error, and `error` `{"code", "message",
-"position"}` (`position` null for the whole list): the message is the
-sentence to show, naming the layer by position and kind.
+The 200 response contains `now_ms` and `network`.
+
+| `network` field | Meaning |
+| --- | --- |
+| `input_width`, `input_height`, `categories` | The dimensions and category count the server checked |
+| `layers` | Input at `position` 0, listed layers at 1…n and `categories` at n+1. Each has `kind`, `output` (`width`, `height`, `depth`), `weights` and `parameters`. |
+| `total_weights`, `total_parameters` | `weights` counts library weights. `parameters` adds convolution and fully connected biases, including the category layer. In this example the first convolution has 216 weights and 224 parameters. |
+| `estimated_bytes` | Estimated memory for one trainable CPU network copy. Training needs several copies. Invalid networks return null. |
+| `is_valid`, `error`, `check_ms` | A valid network returns true and a null error. A refused stack returns false, any layer reports before the error and `{code,message,position}`. A null position means the whole list. `check_ms` measures the check in milliseconds. |
 
 | `error.code` | When | Sentence (example) |
 | --- | --- | --- |
@@ -2970,8 +3128,8 @@ sentence to show, naming the layer by position and kind.
 | `network_too_large` | The values all layers hold would pass 67,108,864 | "Layer 17 (dropout): it would bring the values the network holds to 69,218,304; the limit is 67,108,864. Use fewer filters or layers, or make the picture smaller earlier (a pool or a stride)." |
 | `build_failed` | The library raised while building (not seen); its message goes to the server log only | "Layer 4 (convolution): the library could not build it. Change its settings or remove it." |
 
-Refusals of the request itself: 400 `unknown_field` (a field other than
-the three), 400 `layers_invalid` ("\"layers\" must be a list of layers."),
+The server also returns 400 `unknown_field`, 400 `input_size_invalid`,
+400 `layers_invalid` ("\"layers\" must be a list of layers."),
 400 `too_deep` (nested deeper than 3), 400 `categories_out_of_range`, 404
 `dataset_not_found`, 413 (body over 64 KiB), 429 `network_check_busy` (2
 checks building already). **Time** (the selftest on Colab's T4 machine, CPU,
@@ -2983,18 +3141,24 @@ for the whole request.
 
 ### `POST /api/classify`
 
-Classify: the trained classifier (task `classify`, family
-`cai-image-classifier`, `trained_by_user`) answers which categories a picture
-shows (`server/uwebuiclassify.pas`), inference only (`SetTrainable(false)`),
-on the graphics card or the CPU as `use_graphics_card` says. Body: the
-classifier and one
-source, the source exactly as Image Enlarge and Cut Out:
+The trained classifier (task `classify`, family `cai-image-classifier`,
+`trained_by_user`) predicts the picture's category. The server runs
+inference on the CPU or via OpenCL according to `use_graphics_card` and
+availability. Supply the classifier id and one source. For an upload,
+use the id from [`POST /api/uploads`](#post-apiuploads). The file name is
+optional.
 
-```jsonc
+```json
 {"model": "added.trained-20261215-141500-500",
- "upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
- "top": 3}                                                      // optional
-{"model": "...", "output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}}
+ "upload": "<upload id>", "name": "photo.jpg", "top": 3}
+```
+
+For an existing output, use `output` with its `kind` (`image`, `upscale`
+or `cutout`) and `id`.
+
+```json
+{"model": "added.trained-20261215-141500-500",
+ "output": {"kind": "image", "id": "<output id>"}}
 ```
 
 `model` is required (no classifier is recommended). `top`: how many
@@ -3019,22 +3183,17 @@ from the folder (absent when its files cannot be read); `top_default` is the
 `top` a request without one gets (5, at most the category count):
 
 ```json
-"classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
-  "input_side": 64, "dataset_name": "Shapes", "held_out_accuracy": 1,
+{"classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
+  "input_width": 64, "input_height": 48, "dataset_name": "Shapes", "held_out_accuracy": 1,
   "held_out_counted": 24, "held_out_pictures": 24, "epochs_done": 5,
   "top_default": 4, "trained_ms": 1797344217797,
   "network": {"kind": "own", "layer_count": 3},
-  "start_from": {"id": "added.trained-20261215-120000-000", "name": "Shapes", "epochs": 3}}
+  "start_from": {"id": "added.trained-20261215-120000-000", "name": "Shapes", "epochs": 3}}}
 ```
 
-`network` (C12) is absent for a model whose record does not keep it (trained
-before C10); `start_from` only for a continued model: the model it continued
-and its epochs then, as the record keeps them (that model may be deleted
-since). The page's Trained models list reads the same reply for each model,
-so it shows them too.
-
-so a page shows "100% on 24 of 24 pictures", the dataset and the time without
-a second request.
+`classifier.input_width` and `classifier.input_height` describe the RGB input
+in pixels. For square models `classifier.input_side` also gives that side.
+Older records may lack `network`. Only continued models include `start_from`.
 
 Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 (or the OpenCL device),
@@ -3043,30 +3202,14 @@ Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 slot like any other model ("In memory"); the next classify with it does not
 load it again, and another model's job unloads it as usual.
 
-How it computes (`TWebUIImageClassifier`): the decoded picture's RGB (alpha
-dropped, as the dataset store drops it) is shrunk as the dataset store keeps
-a picture of the page's side (`ShrinkDatasetPicture` to 64 on the longest
-side, bilinear into whole values, aspect kept; a picture of at most 64 pixels
-is not changed), stretched to 64 × 64 by nearest pixel (`CopyResizing`) and
-encoded (v − 128) / 64 (`RgbImgToNeuronalInput(csEncodeRGB)`), which equals the
-training loader's v / 64 − 2. The answer is
-`TNeuralFitWithImageBase.ClassifyImage` of a `TNeuralImageLoadingFit` set as
-the record's `held_out_pass` (averaging when it lists more than the picture,
-flip when it lists `flip`, centre crop of `crop_size` when it lists
-`centre_crop`), after `EnableDropouts(false)`.
-
-The two sides differ for pictures over 64 pixels. Training reads each stored
-picture and stretches it to 64 × 64 by nearest pixel, whatever its size; the
-dataset store keeps pictures up to its `max_side` (64 from the page; a dataset
-made through the API without `max_side` keeps up to 1024). Classify first
-shrinks a picture over 64 pixels bilinearly, then stretches it by nearest
-pixel. So classify equals the held-out pass's computation only for a
-classifier whose dataset stored its pictures at 64 pixels or less; for one
-trained on larger stored pictures, a large picture is resized differently than
-in training (bilinear, then nearest pixel, instead of nearest pixel only), and
-its answers can differ from what the held-out pass would give for the same
-file. The probabilities are the softmax outputs, averaged, so over all
-categories they sum to 1.
+**Prediction.** The browser sends the full-size picture within the upload
+limits. `ReadSplitImageSource` separates alpha from RGB.
+`TWebUIImageClassifier.Classify` uses `CopyResizing` (nearest pixel)
+to fit the RGB picture to the exact model dimensions. A
+different aspect ratio stretches the picture. Only legacy models first
+shrink a long side over 64 pixels to 64 by bilinear interpolation, keeping
+the aspect ratio. The classifier encodes `(v − 128) / 64`, disables dropout
+and uses the model's `held_out_pass` to average softmax probabilities.
 
 Output: the picture itself as `<id>.png` in `outputs/classify/` (the upload
 moved, or an output copied; no `input_url`); the answer is in `info`. A
@@ -3079,11 +3222,15 @@ the answer is kept as an output with its picture. The item:
  "url": "/files/classify/20261215-142212-004.png",
  "checkpoint": {"id": "added.trained-20261215-141500-500", "name": "Shapes"},
  "settings": {"source": {"kind": "upload", "name": "circle.png"}, "top": 2},
- "info": {"width": 64, "height": 64,
+ "info": {"width": 320, "height": 240, "input_width": 64, "input_height": 48,
    "categories": [{"name": "circle", "probability": 0.995921},
                   {"name": "square", "probability": 0.003822}],
    "category_count": 4, "elapsed_seconds": 0.075}}
 ```
+
+`info.width` and `info.height` describe the original picture.
+`info.input_width` and `info.input_height` describe the answering model's
+input. Older results may lack the model dimensions.
 
 `categories` is ordered by probability, highest first; equal probabilities
 come in the classifier's category order (the order of `classifier.categories`).
@@ -3191,8 +3338,9 @@ holds `stage` (`generating`) and at the end `output`: a WAV (stereo for a
 score, mono for a sound, 48 kHz, 16-bit). `settings`: `mode` (`score` or
 `sound`); a score's `title`, `seed`, `check` and `bars` (`FIRST-LAST`, only when sent),
 or a sound's `sound`, `duration`, `pitch`, `intensity`, `seed`. `info`:
-`duration_seconds`, `sample_rate`, `channels`, `peak_dbfs`; a score's also
-`loudness_lufs` (-28: the piece is set to it) and `warnings` (sentences:
+`duration_seconds` (the server rounds the WAV length to the nearest
+millisecond), `sample_rate`, `channels`, `peak_dbfs`; a score's also
+`loudness_lufs` (target −28 LUFS, null for silence) and `warnings` (sentences:
 notes left out, notes outside an instrument's range), and with `check` the
 report `check`: the report object (`SynthCheckJSON`; the same members as the
 report in `Synth check --json`, without that answer's `command`, `score`,
@@ -3250,9 +3398,9 @@ takes in creation order. The server omits the private `last_version` and
  "redo": [], "revision": 3, "can_undo": true, "can_redo": false}
 ```
 
-`preset` is the template's name, null for a session loaded from text.
-`origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
-(`POST check/apply`), `agent` (a pasted reply, below) and `variation` (a kept
+`preset` is the template's name, null for a blank start or imported text.
+`origin` is `blank`, `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
+(`POST check/apply`), `agent` (a proposal, below) and `variation` (a kept
 variation, below). `draft: true` marks a temporary step in the draft history.
 `redo` lists the versions undo left, with the next one to restore last.
 The server increments `revision` whenever the session changes.
@@ -3267,10 +3415,16 @@ gives it; `notes` are the session's listening notes placed in it (below);
 `notes_problem` only when it cannot read `notes.json` (below).
 
 **A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
-as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
+as stored>", "blank": false, "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
 `problems` is `[{place, sentence}]`, `outline` and `render_key` null when the
 text does not read (a stored version always reads; the reader may change in a
 later build).
+
+`score.blank` is true only if version 1 has origin `blank` and the selected
+score has no active chord part, note or drum hit within its sections.
+Changing only the key or tempo keeps a blank score blank. Adding a note
+sets `blank` to false and undoing it restores true. A template or text
+import always gives false, even for the same silent score.
 
 **The outline** (`song.describe_score`, ported in `neural/neuralsynthedit.pas`)
 is what the page shows of a score, in the original's fields and order:
@@ -3305,7 +3459,7 @@ does not read. The outline of all 17 templates equals the original's
 | `GET storage` | Read storage totals in bytes across projects, including Trash. See `GET previews` for render outputs. |
 | `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
 | `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
-| `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
+| `POST load` | Start a new session with one source and an optional `title`. See below. |
 | `POST open` `{"session"}` | The state of that session |
 | `POST validate` `{"text"}` | `{"ok", "problems", "outline"}`: the score read and checked against the renderer's limits; nothing written, nothing rendered |
 | `POST text` `{"session", "version"?, "text"}` | Text that reads becomes the next version after `version` (default: the current one), origin `edit`, label `typed in the score file`, and the current one: `{"ok": true, ...the state}`; the same text as that version: `{"ok": true, "unchanged": true, ...the state}`; text with problems writes nothing: `{"ok": false, "problems", "outline": null}` (the page keeps it as a draft) |
@@ -3323,9 +3477,10 @@ does not read. The outline of all 17 templates equals the original's
 | `GET download?session=ID&name=NAME` | Below |
 | `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
 | `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
-| `POST ask` `{"session", "version"?}`, `GET ask?session=ID` | Below (Ask an agent) |
-| `POST proposal/paste` `{"session", "reply"}` | Below |
-| `POST proposal/decide` `{"session", "id", "keep"}` | Below |
+| `POST ask` `{"session", "version"?, "revision"?, "change"?, "for_narration"?, "dry_run"?, "prompt_key"?}` | Preview or save a prompt (Ask an AI agent below) |
+| `GET ask?session=ID` | Latest saved request and prompt, or null |
+| `POST proposal/paste` `{"session", "reply", "request"?, "revision"?}` | Below |
+| `POST proposal/decide` `{"session", "id", "keep", "revision"?}` | Below |
 | `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
 | `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
 | `GET previews` | Storage for temporary previews across all sessions |
@@ -3333,6 +3488,21 @@ does not read. The outline of all 17 templates equals the original's
 | `POST previews/clear` `{"dry_run": true}` or `{"plan": "..."}` | Preview or confirm removal of all idle temporary previews |
 | `GET disk?session=ID` | Below (Clean-up) |
 | `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
+
+**Start a project.** `POST /api/synth/studio/load` accepts exactly one
+source. Each successful call returns a new session's state. The server
+checks the score before creating the session.
+
+| Request body | Version 1 |
+| --- | --- |
+| `{"blank":true}` | `blank`, label `Blank score`. One piano track plays four bars of rests in section `main`, C major, 120 BPM. The server needs no template files. |
+| `{"preset":"calm"}` | `preset`, label `the calm template`. The server loads the named template. |
+| `{"text":"<JSON score text>"}` | `text`, label `the score given`. Send the [score](../../examples/Synth/SCORE-FORMAT.md#1-a-minimal-score) as a string. |
+
+Any source accepts a project `title` of up to 120 characters. For a blank
+start the server collapses whitespace and defaults to `Untitled <session id>`.
+For a template or text import it defaults to the score title, then the
+template name, then `untitled`. The project title leaves the score text intact.
 
 **Library.** Each session is a project. `GET library` reads existing sessions
 without changing them. The server skips unreadable sessions. It filters and
@@ -3388,7 +3558,9 @@ and returns 500 `master_not_saved`.
 Library POST requests accept the project's last seen `revision`. Save also
 accepts the render `key`. A mismatch returns 409 `project_changed`. Refresh
 the project before retrying. Save requires an explicit `version`. Duplicate
-uses the current version by default and copies only its score through `load`.
+uses the current version by default and copies only its score through `load`
+as text. Even a copy of a blank score starts with origin `text` and
+`score.blank: false`.
 Update accepts a boolean `favorite` and replaces the project's `collections`
 with up to 32 names (`[]` clears them). Titles and collection names contain
 1–120 characters after whitespace normalization. Renaming a take changes
@@ -3472,7 +3644,7 @@ change through `text`, `edit` or `check/apply` saves one working draft with
 up to 50 steps of undo or redo. Editing after an undo clears redo and starts
 a branch. The server retains recent drafts on other branches within the same
 limit and favours the active branch. Starring or renaming a draft, pinning
-a note, asking for changes, creating a proposal or starting a variation batch
+a note, saving an agent request, creating a proposal or starting a variation batch
 keeps the referenced score in `versions/`. Automatic trimming only drops
 temporary draft steps. Existing files stay until the user confirms removal.
 
@@ -3546,10 +3718,13 @@ it at once, with no task:
   "section": null, "output": {...the output item...}, "job": null}}
 ```
 
-`mix_gain` is the linear gain that set the piece to -28 LUFS; `meters` gives
-each track's level every `meter_seconds` (50 ms) from the piece's start, as
-heard (dBFS of the track's own stem times `mix_gain` and the listening gain,
-before the master filter; at least -60, one decimal; `stems.meter_levels`).
+The renderer applies the linear gain `mix_gain` to target −28 LUFS. For a
+silent score the server returns a link to a silent WAV, `loudness: null`
+and `mix_gain: 1`. The server reports each track's level in `meters` every
+`meter_seconds` (50 ms) from the piece's start. `SynthMeterLevels` (the
+original's `stems.meter_levels`) measures each stem in dBFS after applying
+`mix_gain` and the listening gain, before the master filter. It rounds to
+one decimal place with a floor of −60 dBFS.
 
 Otherwise the answer is `{"version", "variation": null, "key", "muted": [],
 "narration": false, "cached": false, "section": null or {"name"}, "job":
@@ -3807,24 +3982,27 @@ notes.
 | 400 `version_missing` | `current` or `version` without `version` |
 | 400 `version_invalid` | `version` is not a whole number from 1 (text, `1.5`, `0`) |
 | 404 `version_unknown` | the session has no such version |
-| 400 `load_needs_one` | load with neither or both of `preset` and `text` |
+| 400 `load_needs_one` | `load` requires exactly one of `preset`, `text` or `blank: true`. `blank: false` supplies no source. |
+| 400 `blank_invalid`, `for_narration_invalid` | `load` expects a boolean for `blank` and `ask` expects a boolean for `for_narration`. Both reject explicit nulls. |
 | 404 `preset_unknown` | not a template's name (the sentence names the nearest), or no template folder (the sentence says where the server looked) |
 | 400 `preset_invalid`, `text_invalid`, `title_invalid`, `label_invalid`, `section_invalid` | the field is not text (`label_invalid` also: empty or longer than 120 characters; `title_invalid` also: longer than 120 characters) |
 | 400 `text_missing` | validate or text without `text` |
 | 400 `ops_invalid` | edit whose `ops` is missing, not a list, or empty |
 | 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
 | 400 `dry_run_invalid` | `dry_run` is not true or false |
+| 400 `change_invalid`, `prompt_key_invalid` | `ask` expects strings for `change` and `prompt_key` when present. The change can have up to 4,000 Unicode code points after trimming. |
+| 409 `prompt_changed` | The supplied `prompt_key` differs from the current prompt's key. Preview again before saving. |
 | 409 `session_busy` | an edit of the current version found it moved three times |
 | 400 `revision_invalid`, 409 `project_changed` | Send a nonnegative integer for the revision. Refresh the project before retrying a change after a revision or render key mismatch. |
 | 409 `takes_full`, 500 `master_not_saved` | The project ran out of take ids, or the server could not verify or store a master. |
 | 400 `take_invalid`, `selection_invalid`, `plan_missing`, `confirm_missing` | Choose a project or take, or use `all: true` alone for Empty Trash. Permanent deletion needs a plan and explicit confirmation. |
 | 409 `project_trashed`, `trash_changed`, `project_busy` | Restore the whole project before changing an individual take. Refresh a stale selection or preview. Wait for active renders, checks, variation batches or file streams to finish. |
 | 400 `starred_invalid` | `starred` is not true or false |
-| 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
+| 400 `score_problems` | `load` and `render` list score problems in `error.problems` as `{place, sentence}`. When the score lacks a valid outline, `ask` and `notes` report the version in the error message and omit `error.problems`. |
 | 400 `section_unknown` | The requested version has no such section for playback or export. |
 | 400 `mute_invalid` | `mute` must list track names. Listening mix downloads require every name to match a track. |
 | 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
-| 400 `narration_not_available` | `narration` other than false: narration is not queued |
+| 400 `narration_not_available` | `POST render` rejects any `narration` value except `false` or `null`. Omit this field for normal playback. |
 | 400 `variation_invalid` | Render expects `<batch>/<letter>` like `b0001/a`. Listening mix downloads require a score version. |
 | 400 `shuffle_invalid`, `batch_invalid`, `letter_missing`, `letter_invalid`, `variations_refused`, `nothing_to_vary`, `candidate_problems`; 404 `batch_unknown`, `candidate_unknown`; 409 `batches_full`; 500 `batch_not_saved` | variations, variations/keep, render of a variation: below |
 | 400 `since_invalid` | `since` is not a whole number from 0 |
@@ -3834,21 +4012,93 @@ notes.
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
 | 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
 | 400 `plan_missing`, `dry_run_invalid`, `version_invalid`, `versions_invalid`, 404 `version_unknown`, 409 `history_changed`, `history_unreadable` | `history/cleanup` needs a valid selection and a current preview. If a reference file fails to load, the server refuses cleanup. |
-| 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
+| 400 `ask_first`, `request_invalid`, `reply_missing`, `reply_invalid`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`, 404 `proposal_unknown`, 409 `request_changed`, `proposal_current`, 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | See ask, proposal/paste and proposal/decide below. |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
-**Ask an agent** (`agent.py` without its provider and MCP parts: the server
-never runs an agent program and never calls a model). `POST ask` makes the
-hand-off of version `version` (default: the current one; 400 `score_problems`
-when it does not read): `{prompt, file, folder, request}`, where `request` is
-`request.json` of the session folder without its score (`id`, `created`,
-`base`, `title`, `notes` with their places, `check` (the kept check of that
-version's render, else null), `diff` from its parent (unified, at most 80
-lines; when the two line counts multiplied exceed 4,000,000 the diff is one
-line saying it is too large and `changed_lines` is null), `instruction`, `reply_format`) and `prompt` the text to copy (the
-original's `prompt_text`, the score in a ```json block). `GET ask` answers the
-session's last hand-off the same way, or null. `POST proposal/paste` reads
+**[Ask an AI agent](../README.md#review-a-score-proposal)** uses `POST ask`
+to preview or save a prompt for `version` (default current). Only an
+explicit local request uses the separate [Chat routes](#chat). Studio and
+Synth Sound send the preview to `POST /v1/chat/completions` with
+`require_loaded: true`. Synth Sound and Music review replies in the browser.
+
+**Preview.** Send `dry_run: true` to leave the project, revision and any
+saved request unchanged. If the score has no valid outline, `POST ask`
+returns 400 `score_problems`.
+
+```json
+{"session":"20261216-061502-3fa0","version":2,"revision":3,
+ "change":"Soften the drums in the chorus.","for_narration":false,"dry_run":true}
+```
+
+The server returns `{dry_run: true, prompt, prompt_key, revision, request}`.
+`prompt_key` identifies the exact prompt text. The prompt includes the
+project title, JSON score, any open notes with their positions and any
+parent diff. The server normalizes line endings in `change` to `\n`, trims
+surrounding whitespace and omits an empty description. It rejects explicit
+nulls for `change`, `for_narration`, `prompt_key` and `dry_run`.
+
+- For `score.blank: true`, the server treats `change` as a music description.
+  The prompt asks the agent to compose a playable piece and allows changes to
+  the key, tempo, sections, progression and tracks. Open notes add guidance.
+- Otherwise `change` requests an edit and takes priority over open notes.
+  Without a description the prompt asks the agent to address the notes or,
+  if there are none, to make one focused musical improvement.
+
+**Check report.** By default (`for_narration: false`), the server
+uses available measurements such as bass, highs and loudness and findings
+about key, range, sections, loop seam, clipping or silence. It omits voice
+measurements and the narration verdict. With `for_narration: true` the
+prompt asks for room for speech and includes the full saved report when
+available. This flag affects only the prompt and request metadata. It
+leaves rendering, playback and `POST check` unchanged.
+
+For blank scores or when no useful report exists, the server returns
+`request.check: null` and omits the check section from the prompt.
+It also omits the notes section when there are no open notes.
+
+The preview's `request` contains `format`, `session`, `base`, `title`,
+`blank` (from the requested version), `for_narration`, `notes`, `check`
+(summary or null), `diff` (null without a parent),
+`instruction`, `reply_format` and any `change`. The response omits the
+separate `score` field, request id, creation time and file paths.
+The server limits the unified diff from the parent score to 80 lines.
+When the two line counts multiplied exceed 4,000,000, `diff` reports that
+the comparison is too large and `changed_lines` is null.
+
+**Save.** Repeat `POST ask` with the same session, version, `change` and
+`for_narration`. Send the returned `revision` and `prompt_key` and omit
+`dry_run` or set it to false. The server checks the revision and key before
+writing. If the client supplies a key and the full request matches the last
+save, the server reuses the request id and creation time without advancing
+the revision. Otherwise it keeps the base score and its parent, writes a
+new `request.json` and advances the revision.
+
+The server returns `{prompt, prompt_key, revision, request, file, folder}`.
+`request` now includes `id` and `created` and still omits `score`.
+`GET ask?session=ID` returns the latest saved result without
+`revision`, or null if no readable request exists. For older requests,
+the server infers missing `blank` from the saved score and project origin.
+If `for_narration` is missing, it rebuilds the instructions and check with
+the default `false`. It computes the key from the resulting prompt without
+rewriting `request.json`.
+
+**Review.** Studio saves the request when the user opens **Advanced · Synth
+propose** or selects **Review proposal**. Review then sends the saved
+`request.id` as `request`, the returned `revision` and the pasted or local
+reply to `POST proposal/paste` (source `paste` for both).
+
+**Conflicts.** Studio sends the optional project `revision` with `POST ask`,
+`POST proposal/paste` and `POST proposal/decide`. The server checks this
+first and returns 409 `project_changed` for a stale revision. Changing
+`for_narration` or receiving a new check can change the prompt without
+changing that revision. In that case `POST ask` rejects the old key with
+409 `prompt_changed`. If another save
+replaces the request, `POST proposal/paste` rejects a stale request id with
+409 `request_changed`. Omitting `request` uses the latest saved request.
+After a conflict, read `GET session?session=ID` and preview again before retrying.
+
+`POST proposal/paste` reads
 `reply`, the text an assistant answered (untrusted; at most the 1 MiB body):
 the score is the ```json block (else the largest block, else the
 whole text when it is a JSON object with `tracks`); a block that is a list of
@@ -3880,9 +4130,9 @@ writes `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder; `GET session
 status `invalid`, as does a file over 4 MiB, which is not read), deletes it (a file the server cannot move is not read: the
 state carries `inbox_problem`; links, FIFOs and devices are skipped), and
 answers the state with `made` (the new ids) even when `since` is the current revision. Differences: the original's
-`/api/proposal/send` (OpenRouter) and its MCP tools are not ported; a pasted
-reply that does not make a proposal is refused rather than stored as an
-invalid one; replies are JSON, not YAML.
+`/api/proposal/send` (OpenRouter) and its MCP tools are absent here.
+`POST proposal/paste` rejects invalid replies without storing them.
+Replies use JSON.
 
 **Variations** (`variations.py` `VariationBatches`, `app.make_variations`,
 `app.keep_variation`; the four kinds are `neural/neuralsynthvariations.pas`,
@@ -4047,7 +4297,8 @@ server:
   scaled and mixed is in the output's `info`: `stems_rendered`,
   `stems_scaled`, `render_seconds`; the page reads them there after
   following a render: "kick, bass rendered", "… at the new volume").
-- `narration` is refused rather than read.
+- `POST render` rejects `narration: true`. The separate `for_narration`
+  option belongs to `POST ask`.
 - Stems: the original keeps stems as float64 too, with the same budget, the
   same keys (its `vidgen` version there is the server's build here) and the
   same volume scaling; a variation's render shares the session's stems as a

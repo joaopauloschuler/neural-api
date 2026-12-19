@@ -90,6 +90,16 @@ type
 
   TWebUIFileUse = procedure(const FileName: string; IsOpen: boolean) of object;
 
+  // A read-only TMemoryStream over a request or response body, without copying it.
+  TStringBodyStream = class(TMemoryStream)
+  private
+    FText: string;
+  protected
+    function Realloc(var NewCapacity: PtrInt): Pointer; override;
+  public
+    constructor Create(const AText: string);
+  end;
+
   // Counts the requests of one route whose body is being read or answered;
   // at most Max at a time. Any thread.
   TWebUIBodySlots = class(TObject)
@@ -375,17 +385,6 @@ type
     destructor Destroy; override;
     function Read(var Buffer; Count: longint): longint; override;
     function Seek(const Offset: int64; Origin: TSeekOrigin): int64; override;
-  end;
-
-  // A read-only TMemoryStream over a string it keeps: the body bytes fcl-web
-  // read, without a second copy. Writing raises EStreamError.
-  TStringBodyStream = class(TMemoryStream)
-  private
-    FText: string;
-  protected
-    function Realloc(var NewCapacity: PtrInt): Pointer; override;
-  public
-    constructor Create(const AText: string);
   end;
 
 constructor TStringBodyStream.Create(const AText: string);

@@ -651,28 +651,25 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .ans.discarded { opacity: .55; border-left-color: var(--line); }
 .studio .ans.discarded .badge { background: var(--dim); }
 .studio .ans .by { color: var(--dim); }
-.studio .ask-card { border-top: 1px solid var(--line); padding-top: 10px; }
-.studio .ask-card h3, .studio .p-head b { margin: 0 0 4px; }
-.studio .ask-card h3 { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
-.studio .ask-card p { margin: 0 0 8px; }
-.studio .handoff { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); font-size: 12px; }
-.studio .ho-line { margin: 0 0 6px; }
-.studio .ways { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
-.studio .ways code, .studio .p-problems code { font-family: var(--bs-font-monospace); font-size: 11px; color: var(--code-str); }
-.studio .ways li { line-height: 1.6; }
-.studio .waiting { display: inline-flex; align-items: center; gap: 6px; color: var(--secondary); white-space: nowrap; }
-.studio .waiting::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--secondary); animation: pulse 1s ease-in-out infinite; }
-.studio .waiting.done { color: var(--tertiary); }
-.studio .waiting.done::before { background: var(--tertiary); animation: none; }
-.studio .field.model { width: 160px; min-height: 24px; padding: 1px 6px; font-weight: 400; font-size: 12px; }
-.studio .why { display: block; color: var(--dim); font-size: 11.5px; }
-.studio #provider-confirm { display: block; margin-top: 4px; color: var(--secondary); }
-.studio .paste-box { margin-top: 8px; }
-.studio .paste-box textarea { width: 100%; font: 11.5px var(--bs-font-monospace); resize: vertical; }
-.studio .prompt-copy { width: 100%; margin-top: 8px; font: 11.5px var(--bs-font-monospace); resize: vertical; }
-
+.studio #studio-agent { color: var(--primary); border-color: currentColor; background: var(--bg); }
+.studio #studio-agent[aria-expanded="true"] { background: var(--bs-primary-bg-subtle); }
+.studio .btn svg.icon { fill: none; }
+.studio #studio-agent-panel { padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface); overflow-wrap: anywhere; }
+.studio .ask-body p, .studio .ask-body .ne-actions { margin: 0 0 10px; }
+.studio .ask-body .agent-exchange { margin-bottom: 8px; }
+.studio .ask-body textarea { font-size: 13px; resize: vertical; }
+.studio .ask-body summary { color: var(--primary); margin-bottom: 4px; width: fit-content; }
+.studio #handoff { margin-bottom: 10px; }
+.studio #reply-hint { flex: 1 1 12rem; }
+.studio #handoff-command, .studio .p-problems code { font-family: var(--bs-font-monospace); color: var(--code-str); }
+.studio #ask-status:not(:empty) { margin-top: 6px; }
+@container studio (min-width: 760px) {
+  .studio .ask-body {
+    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px;
+  }
+}
 .studio .proposal-bar { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
-.studio .proposal { padding: 7px 10px; border-radius: 8px; font-size: 12px; background: color-mix(in srgb, var(--secondary) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--secondary) 55%, var(--line)); }
+.studio .proposal { overflow-wrap: anywhere; padding: 7px 10px; border-radius: 8px; font-size: 12px; background: color-mix(in srgb, var(--secondary) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--secondary) 55%, var(--line)); }
 .studio .proposal.invalid { background: color-mix(in srgb, var(--accent) 9%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .studio .p-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .studio .p-head b { font-size: 13px; margin: 0; }
@@ -680,7 +677,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .p-icon { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--secondary); color: var(--bg); font-weight: 700; font-size: 12px; }
 .studio .proposal.invalid .p-icon { background: var(--accent); }
 .studio .proposal .btn.on { background: var(--secondary); border-color: var(--secondary); color: var(--bg); font-weight: 700; }
-.studio .p-lines, .studio .p-problems { margin: 6px 0 0; padding-left: 28px; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 4px 18px; }
+.studio .p-lines, .studio .p-problems { margin: 6px 0 0; padding-left: 28px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 4px 18px; }
 .studio .p-lines li, .studio .p-problems li { margin: 0; }
 .studio .p-problems { display: block; max-height: 9em; overflow: auto; }
 .studio .p-none { margin: 4px 0 0 28px; }

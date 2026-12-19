@@ -144,22 +144,38 @@
       (emptyMeaning || 'the model\'s default') + '.';
   }
 
-  // A slider whose default comes from the server: setDefault moves it only
-  // until the user moved it or setChosen wrote a remembered value.
-  function defaultedSlider(slider, onInput) {
+  // setDefault moves the slider until the user moves it or setChosen restores a value.
+  // preservePrecision keeps values between steps until the user moves the slider.
+  function defaultedSlider(slider, onInput, preservePrecision) {
     var isChosen = false;
+    var step = slider.step;
+
+    function setValue(value, keepPrecision) {
+      if (slider.step !== step) {
+        slider.step = step;
+      }
+      slider.value = String(value);
+      if (keepPrecision && Number(slider.value) !== value) {
+        slider.step = 'any';
+        slider.value = String(value);
+      }
+    }
+
     slider.addEventListener('input', function () {
       isChosen = true;
+      if (preservePrecision && slider.step !== step) {
+        setValue(slider.value, false);
+      }
       onInput();
     });
     return {
       setDefault: function (value) {
         if (!isChosen) {
-          slider.value = String(value);
+          setValue(value, preservePrecision);
         }
       },
       setChosen: function (value) {
-        slider.value = String(value);
+        setValue(value, preservePrecision);
         isChosen = true;
       }
     };
@@ -214,6 +230,33 @@
     }
   }
 
+  // Jobs and saved downloads omit the code. Match the diagnosis after a sentence or prefix,
+  // so a model or clip named "OpenSSL missing" does not turn a network error into a link.
+  function isDependencyError(text, code) {
+    return code === 'ffmpeg_missing' || code === 'mp3_encoder_missing' ||
+      /(^|[.:] )(the server )?(could not|failed to|cannot) (initialize|load) (compatible )?OpenSSL( librar(y|ies)\b|[.,:]|$)/i.test(text) ||
+      /(^|[.:] )(OpenSSL( librar(y|ies))?|ffmpeg|ffprobe) (is |are )?(missing|not installed|unavailable)\b/i.test(text) ||
+      /(^|[.:] )(Install compatible OpenSSL libraries|Place libssl-1_1-x64\.dll and libcrypto-1_1-x64\.dll)\b/i.test(text) ||
+      /(^|[.:] )(This needs the program ffmpeg|Videos need the program ffprobe|this server runs without ffmpeg)\b/i.test(text) ||
+      /(^|[.:] )The ffmpeg on the server .* (did not list its encoders|was built without)\b/i.test(text) ||
+      /(^|[.:] )the program .*\b(ffmpeg|ffprobe)(\.exe)? could not be started\b/i.test(text);
+  }
+
+  function setErrorText(element, text, code) {
+    if (!text || !isDependencyError(text, code)) {
+      setTextIfChanged(element, text);
+      return;
+    }
+    // Keep a focused link when another poll repeats the same failure.
+    if (element.lastElementChild && element.firstChild.nodeValue === text) {
+      return;
+    }
+    var link = document.createElement('a');
+    link.href = '#dependencies';
+    link.textContent = 'Check system dependencies';
+    element.replaceChildren(text, ' ', link);
+  }
+
   function isTextField(element) {
     var tag = element && element.tagName;
     return tag === 'TEXTAREA' || tag === 'SELECT' || (element && element.isContentEditable) ||
@@ -240,8 +283,9 @@
       if (values[name] === undefined) {
         return;
       }
+      var setText = name === 'error' ? setErrorText : setTextIfChanged;
       root.querySelectorAll('[data-field="' + name + '"]').forEach(function (element) {
-        setTextIfChanged(element, values[name] === null ? '' : String(values[name]));
+        setText(element, values[name] === null ? '' : String(values[name]));
       });
     });
   }
@@ -282,7 +326,7 @@
       reasons.forEach(function (reasonText) {
         shownText = shownText || reasonText;
       });
-      setTextIfChanged(reasonElement, shownText);
+      setErrorText(reasonElement, shownText, shownText === reasons.get('ffmpeg') ? 'ffmpeg_missing' : '');
     }
   }
 
@@ -322,13 +366,9 @@
 
   var COPIED_LABEL_MS = 1500;
 
-  // Copies text to the clipboard (a hidden text box where the Clipboard API refuses); the
-  // button's text label reads "Copied" for a moment and "Copied." is announced.
-  function copyText(button, text) {
-    var copied = window.navigator.clipboard && window.navigator.clipboard.writeText
-      ? window.navigator.clipboard.writeText(text)
-      : Promise.reject(new Error('no clipboard'));
-    return copied.catch(function () {
+  // On refusal a caller can offer a visible selection instead of the hidden text box.
+  function copyText(button, text, manualCopy, feedbackSignal) {
+    function hiddenCopy() {
       var helper = document.createElement('textarea');
       helper.value = text;
       helper.setAttribute('readonly', '');
@@ -338,7 +378,9 @@
       helper.select();
       document.execCommand('copy');
       helper.remove();
-    }).then(function () {
+    }
+    function showCopied() {
+      if (feedbackSignal && feedbackSignal.aborted) return;
       var label = Array.prototype.filter.call(button.childNodes, function (node) {
         return node.nodeType === window.Node.TEXT_NODE && node.textContent.trim();
       })[0];
@@ -347,24 +389,32 @@
           button.setAttribute('data-copy-label', label.textContent);
         }
         label.textContent = ' Copied';
-        window.setTimeout(function () {
+        var restoreLabel = function () {
+          window.clearTimeout(timer);
+          if (feedbackSignal) feedbackSignal.removeEventListener('abort', restoreLabel);
           label.textContent = button.getAttribute('data-copy-label');
-        }, COPIED_LABEL_MS);
+        };
+        var timer = window.setTimeout(restoreLabel, COPIED_LABEL_MS);
+        if (feedbackSignal) feedbackSignal.addEventListener('abort', restoreLabel);
       }
       announce('Copied.');
-    });
+    }
+    var copied = window.navigator.clipboard && window.navigator.clipboard.writeText
+      ? window.navigator.clipboard.writeText(text)
+      : Promise.reject(new Error('no clipboard'));
+    return manualCopy ? copied.then(showCopied, manualCopy) : copied.catch(hiddenCopy).then(showCopied);
   }
 
   var alertTimers = new WeakMap();
 
   // Text of a role="alert" element, spoken on every call: emptied first, the
   // sentence comes a moment later (a newer call or '' cancels the one on its way).
-  function setAlertText(element, text) {
+  function setAlertText(element, text, code) {
     window.clearTimeout(alertTimers.get(element));
     element.textContent = '';
     if (text) {
       alertTimers.set(element, window.setTimeout(function () {
-        element.textContent = text;
+        setErrorText(element, text, code);
       }, 50));
     }
   }
@@ -528,6 +578,7 @@
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
+  webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
   webui.announce = announce;
@@ -806,9 +857,22 @@
     synth_render: '#synth-music'
   };
 
-  // A download goes to its model's pane once the store knows the entry, a training to its step 3
-  // view, a classification to the Classify view of its model, an image dataset's download to step 1
-  // (docs/CLIENT.md "Classifiers").
+  function datasetHash(kind, id) {
+    return '#datasets' + (kind === 'all' && !id ? '' : '/' + kind) + (id ? '/' + encodeURIComponent(id) : '');
+  }
+
+  function jobDatasetId(job) {
+    var result = job.result || {};
+    return (result.dataset && result.dataset.id) || result.import_id || result.catalogue_id;
+  }
+
+  webui.datasetHash = datasetHash;
+  webui.datasetTransformHash = function (id, width, height) {
+    return datasetHash('image', id) + '/transform' + (width && height ? '/' + width + '/' + height : '');
+  };
+  webui.jobDatasetId = jobDatasetId;
+
+  // Completed dataset jobs open their saved row. A transform also knows its source.
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
@@ -818,7 +882,11 @@
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     if (job.kind === 'dataset_download') {
-      return '#datasets';
+      var isImage = job.result && (job.result.source || job.result.dataset);
+      return datasetHash(isImage ? 'image' : 'all', job.state === 'done' && jobDatasetId(job));
+    }
+    if (job.kind === 'dataset_transform') {
+      return datasetHash('image', jobDatasetId(job) || (job.result && job.result.source_id));
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
@@ -1087,6 +1155,14 @@
       var etaText = jobEtaText(runningJob);
       return 'Starts after ' + runningJob.title + (etaText ? ' (' + etaText + ')' : '');
     }
+    if (job.kind === 'dataset_transform' && job.result) {
+      var result = job.result;
+      if (job.state === 'running' && job.detail) {
+        return [job.detail, result.backend].filter(Boolean).join(' · ');
+      }
+      var pictures = result.pictures_saved + ' of ' + result.pictures_planned + ' pictures';
+      return [pictures, result.checkpoint && result.checkpoint.name, result.backend].filter(Boolean).join(' · ');
+    }
     if (job.state === 'running' || job.state === 'failed') {
       // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").
       if (job.kind === 'training' && job.step_count > 0 && job.detail) {
@@ -1213,8 +1289,10 @@
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
     row.setAttribute('data-kind', jobDisplayKind(job));
-    var titleLink = field(row, 'title');
-    titleLink.addEventListener('click', function () {
+    row.addEventListener('click', function (event) {
+      if (!event.target.closest('a')) {
+        return;
+      }
       var panel = window.bootstrap.Offcanvas.getInstance(byId('jobs-panel'));
       if (panel) {
         keepFocusAfterHide(byId('jobs-panel'));
@@ -1252,7 +1330,7 @@
 
   // Puts the rows of jobs into list in the given order, creating and updating them.
   function placeJobRows(list, jobs, keptIds) {
-    jobs.forEach(function (job) {
+    placeRows(list, jobs.map(function (job) {
       var row = jobRows[job.id];
       if (!row) {
         row = createJobRow(job);
@@ -1260,8 +1338,8 @@
       }
       updateJobRow(row, job);
       keptIds[job.id] = true;
-      list.appendChild(row);
-    });
+      return row;
+    }));
   }
 
   function renderJobsPanel(store) {
@@ -1363,9 +1441,12 @@
     }, SYSTEM_POLL_MS);
   }
 
-  // At most one GET /api/system at a time; a second call shares the first.
-  function refreshSystem() {
+  // After a change on the server, a request already in flight can predate it.
+  function refreshSystem(options) {
     if (systemRequest) {
+      if (options && options.afterPending) {
+        return systemRequest.catch(function () {}).then(function () { return refreshSystem(); });
+      }
       return systemRequest;
     }
     window.clearTimeout(systemTimer);

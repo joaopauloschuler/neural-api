@@ -51,6 +51,8 @@ async function call(method, tail, body, text, switching = false, options = undef
 }
 
 const withSession = (body = {}) => ({ session, ...body });
+const promptBody = ({ version, revision, change, forNarration }) =>
+  withSession({ version, revision, change, for_narration: forNarration });
 const query = (fields) => Object.entries(fields).filter(([, v]) => v !== null && v !== undefined)
   .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
 
@@ -145,7 +147,7 @@ export const api = {
   loadText: (text) => call("POST", "load", { text }, text, true),
   openSession: (id, version, revision) => call("POST", version ? "current" : "open", { session: id, version, revision }, undefined, true),
   score: (version, project = session) => call("GET", `score?${query({ session: project, version })}`),
-  load: (preset) => call("POST", "load", { preset }, undefined, true),
+  load: (source) => call("POST", "load", source, undefined, true),
   validate: (text) => call("POST", "validate", { text }, text),
   render,
   check,
@@ -164,11 +166,13 @@ export const api = {
   updateNote: (id, changes) => call("POST", "notes/update", withSession({ id, ...changes })),
   // what the page polls (app.poll): {revision, unchanged: true}, or the state with `made` (proposals just picked up)
   poll: (since) => call("GET", `session?${query({ session, since: since ?? 0 })}`),
-  // "Ask an agent" (app.ask, app.last_handoff, app.paste_reply, app.decide_proposal); no provider is called
-  ask: (version) => call("POST", "ask", withSession({ version })),
+  // Only review and the CLI save a request. The key checks that the preview still matches.
+  previewPrompt: (preview, signal) =>
+    call("POST", "ask", { ...promptBody(preview), dry_run: true }, undefined, false, { signal }),
+  saveHandoff: (preview) => call("POST", "ask", { ...promptBody(preview), prompt_key: preview.key }),
   lastHandoff: () => call("GET", `ask?${query({ session })}`),
-  pasteReply: (reply) => call("POST", "proposal/paste", withSession({ reply })),
-  decideProposal: (id, keep) => call("POST", "proposal/decide", withSession({ id, keep })),
+  pasteReply: (reply, request, revision) => call("POST", "proposal/paste", withSession({ reply, request, revision })),
+  decideProposal: (id, keep, revision) => call("POST", "proposal/decide", withSession({ id, keep, revision })),
   // Variations (app.make_variations, variation_batch, keep_variation, variation_batches): a batch's
   // document, polled while its "state" is "running"; keep answers the state.
   variations: (request) => call("POST", "variations", withSession(request)),

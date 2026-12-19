@@ -26,11 +26,11 @@
   ];
 
   var promptBox = byId('music-prompt');
+  var agentButton = byId('music-agent');
+  var reuseNote = byId('music-reuse-note');
   var lengthSlider = byId('music-length');
   // The model's default length until the user or the remembered form sets one.
-  var lengthDefault = webui.defaultedSlider(lengthSlider, function () {
-    showLength();
-  });
+  var lengthDefault = webui.defaultedSlider(lengthSlider, showLength, true);
   var lengthValue = byId('music-length-value');
   var advanced = webui.taskScreen.advancedSettings('music', ADVANCED_FIELDS);
   var limits = null;            // "limits" of the music model in GET /api/checkpoints/<id>
@@ -51,6 +51,7 @@
       return;
     }
     limits = entry.limits;
+    agentButton.disabled = !limits.max_prompt_chars;
     var defaults = entry.defaults || {};
     lengthSlider.min = String(limits.seconds_min);
     lengthSlider.max = String(limits.seconds_max);
@@ -77,27 +78,110 @@
     if (typeof values.seconds === 'number' && values.seconds > 0) {
       lengthDefault.setChosen(values.seconds);
     }
-    advanced.write(values, false);
+    if (values.seedMode || values.seed !== undefined || ADVANCED_FIELDS.some(function (field) {
+      return values[field.key] !== undefined;
+    })) {
+      advanced.write(values, false);
+    }
     showLength();
   }
 
-  function validate(values) {
-    if (values.prompt.trim() === '') {
+  function descriptionProblem(description) {
+    if (description.trim() === '') {
       return 'Describe the music first.';
     }
-    var charCount = Array.from(values.prompt).length;
+    var charCount = Array.from(description).length;
     if (limits && charCount > limits.max_prompt_chars) {
       return webui.tooLongReason('The description', charCount, limits.max_prompt_chars);
     }
-    return advanced.reason(values);
+    return '';
+  }
+
+  function validate(values) {
+    return descriptionProblem(values.prompt) || advanced.reason(values);
+  }
+
+  function descriptionPrompt(request) {
+    var current = promptBox.value.trim();
+    if (!current && !request) {
+      return '';
+    }
+    return [
+      'Write a clear instrumental music description for a ' + lengthSlider.value + '-second clip.',
+      'Keep the original intent. Describe the instruments, mood and rhythm in concrete words.',
+      'Return only the revised description as plain text, at most ' + limits.max_prompt_chars + ' characters.',
+      current && 'Current description: ' + JSON.stringify(current),
+      request && 'Requested changes: ' + JSON.stringify(request)
+    ].filter(Boolean).join('\n');
+  }
+
+  function reviewDescription(text) {
+    var error = descriptionProblem(text);
+    return error ? { error: error } : {
+      current: promptBox.value || 'No description yet',
+      proposed: text,
+      settings: { prompt: text }
+    };
   }
 
   function requestBody(values) {
+    reuseNote.hidden = true;
     return advanced.addToBody(values, { prompt: values.prompt, seconds: values.seconds });
+  }
+
+  // info has the actual seed and model defaults, but rounds guidance and temperature.
+  function recordedNumber(output, key) {
+    var requested = (output.settings || {})[key];
+    var resolved = (output.info || {})[key];
+    if (key === 'seed' && Number.isInteger(resolved)) {
+      return resolved;
+    }
+    if (Number.isFinite(requested)) {
+      return requested;
+    }
+    return Number.isFinite(resolved) ? resolved : '';
+  }
+
+  function settingsFromOutput(output) {
+    var seed = recordedNumber(output, 'seed');
+    var hasSeed = Number.isInteger(seed) && seed >= 0;
+    var values = {
+      prompt: (output.settings || {}).prompt || '',
+      seedMode: hasSeed ? 'fixed' : 'random',
+      seed: hasSeed ? seed : ''
+    };
+    var checkpoint = output.checkpoint || {};
+    var isOnDisk = webui.checkpoints.onDisk('music').some(function (entry) {
+      return entry.id === checkpoint.id;
+    });
+    reuseNote.hidden = isOnDisk;
+    if (!isOnDisk) {
+      reuseNote.textContent = 'The original model is unavailable. Only the description and seed settings changed.';
+      webui.announce(reuseNote.textContent);
+      return values;
+    }
+    webui.checkpoints.select('music', checkpoint.id);
+    values.seconds = recordedNumber(output, 'seconds');
+    ADVANCED_FIELDS.forEach(function (field) {
+      values[field.key] = recordedNumber(output, field.key);
+    });
+    return values;
   }
 
   function renderResult(output) {
     webui.setTextIfChanged(byId('music-result-text'), (output.settings && output.settings.prompt) || '');
+    var parts = [(output.checkpoint || {}).name];
+    var seconds = recordedNumber(output, 'seconds');
+    if (seconds !== '') {
+      parts.push(secondsText(seconds));
+    }
+    ADVANCED_FIELDS.forEach(function (field) {
+      var value = recordedNumber(output, field.key);
+      if (value !== '') {
+        parts.push(byId(field.inputId).labels[0].textContent + ' ' + value);
+      }
+    });
+    webui.setTextIfChanged(byId('music-result-detail'), parts.filter(Boolean).join(' · '));
   }
 
   function renderItem(output) {
@@ -137,15 +221,29 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    settingsFromOutput: settingsFromOutput,
     hasMp3: true,
     playerId: 'music-player',
-    resultActionIds: { remove: 'music-delete' },
+    compareClips: true,
+    resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
     seedLineId: 'music-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,
     renderItem: renderItem
   });
 
+  agentButton.addEventListener('click', function () {
+    webui.openAgentDialog(agentButton, {
+      title: 'Improve description with an AI agent',
+      requestLabel: promptBox.value.trim() ? 'What would you like to change? (optional)' : 'Describe the music',
+      requestHint: 'Add a slow beat and bring out the piano',
+      prompt: descriptionPrompt,
+      replyHint: 'The new description only, up to ' + limits.max_prompt_chars + ' characters',
+      review: reviewDescription,
+      applyLabel: 'Use description',
+      apply: taskScreen.applySettings
+    });
+  });
   byId('screen-music').addEventListener('webui:checkpoint', function (event) {
     applyLimits(event.detail.entry);
     taskScreen.validate();

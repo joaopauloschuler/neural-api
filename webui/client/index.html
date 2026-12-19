@@ -56,21 +56,25 @@
 
   <a class="app-brand" href="#home" data-screen-link="home" id="app-brand">CAI Neural API</a>
 
-  <nav class="app-nav" id="screen-nav" aria-label="Screens">
-    <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
-    <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
-    <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
-    <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
-    <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
-    <a href="#synth-sound" data-screen-link="synth-sound"><svg class="icon" aria-hidden="true"><use href="#icon-synth-sound"/></svg><span>Sound</span></a>
-    <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
-    <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
-    <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
-    <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
-    <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
-    <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
-    <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span class="d-none d-md-inline">Datasets</span><span class="d-md-none" aria-label="Datasets">Data</span></a>
-  </nav>
+  <div class="app-nav-frame">
+    <button class="icon-button" id="screen-nav-left" type="button" aria-controls="screen-nav" aria-label="Scroll screens left" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg></button>
+    <nav class="app-nav" id="screen-nav" aria-label="Screens">
+      <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
+      <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
+      <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
+      <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
+      <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
+      <a href="#synth-sound" data-screen-link="synth-sound"><svg class="icon" aria-hidden="true"><use href="#icon-synth-sound"/></svg><span>Sound</span></a>
+      <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
+      <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
+      <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
+      <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+      <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
+      <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
+      <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
+    </nav>
+    <button class="icon-button" id="screen-nav-right" type="button" aria-controls="screen-nav" aria-label="Scroll screens right" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+  </div>
 
   <div class="app-jobs">
     <button type="button" class="job-indicator" id="job-indicator" data-state="idle" aria-label="Activity: nothing is running"
@@ -481,7 +485,10 @@
     <!-- ============================== Music ============================== -->
     <section class="screen screen-task" id="screen-music" data-screen="music" data-screen-title="Music" data-screen-state="missing" aria-labelledby="music-heading" hidden>
       <div class="screen-wide">
-        <h1 tabindex="-1" id="music-heading" class="screen-heading">Music</h1>
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+          <h1 tabindex="-1" id="music-heading" class="screen-heading mb-0">Music</h1>
+          <button type="button" class="btn btn-sm btn-outline-primary" id="music-agent" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Improve description<span class="visually-hidden"> with an AI agent</span></button>
+        </div>
 
         <div id="music-checkpoint-panel" data-show-in="missing downloading"></div>
 
@@ -490,6 +497,7 @@
             <div class="mb-3">
               <label class="form-label" for="music-prompt">Describe the music</label>
               <textarea class="form-control" id="music-prompt" rows="4" placeholder="Example: slow piano with soft rain in the background&#10;(Ctrl+Enter generates)"></textarea>
+              <div class="form-text" id="music-reuse-note" hidden></div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="music-length"><span>Length</span><output id="music-length-value" for="music-length"></output></label>
@@ -535,7 +543,7 @@
             <div class="disabled-reason" id="music-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="music-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="music-loading-name"></span></h2>
@@ -560,15 +568,17 @@
               </div>
             </div>
 
-            <div class="result-panel" id="music-result" data-show-in="ready failed">
-              <p class="empty-hint" id="music-result-empty">Your music appears here.</p>
+            <div class="result-panel" id="music-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="music-result-empty" data-show-in="ready failed">Your music appears here.</p>
               <div id="music-result-clip" hidden>
                 <p class="result-caption" id="music-result-text"></p>
+                <p class="result-detail mb-2" id="music-result-detail"></p>
                 <p class="result-seed" id="music-result-seed" hidden><span id="music-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="music-result-seed-text">Use this seed</button></p>
                 <audio class="audio-player" id="music-player" controls preload="none" aria-label="Generated music"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="music-download" href="#" download="music.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
                   <button type="button" class="btn btn-outline-secondary" id="music-save-mp3" aria-describedby="music-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="music-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Use these settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="music-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason mp3-reason" id="music-mp3-reason"></div>
@@ -599,6 +609,7 @@
             <button type="button" class="btn btn-outline-secondary" id="library-storage" aria-haspopup="dialog">Storage</button>
             <button type="button" class="btn btn-outline-secondary" id="library-import" title="Open a JSON score as a new project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Open score</button>
             <input id="library-file" type="file" accept=".json,application/json" hidden>
+            <button type="button" class="btn btn-outline-primary" id="library-agent" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask an AI agent</button>
             <button type="button" class="btn btn-primary" id="library-create" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Create music</button>
           </div>
           <div class="library-filters">
@@ -609,7 +620,7 @@
               <button type="button" class="nav-link" data-view="favorite" aria-pressed="false">Favorites</button>
               <button type="button" class="nav-link" data-view="trash" aria-pressed="false">Trash</button>
             </div>
-            <input class="form-control form-control-sm" id="library-search" type="search" aria-label="Search projects" placeholder="Search projects, takes or presets">
+            <input class="form-control form-control-sm" id="library-search" type="search" aria-label="Search projects" placeholder="Search projects, takes or templates">
             <select class="form-select form-select-sm" id="library-collection" aria-label="Collection"><option value="">All collections</option></select>
             <select class="form-select form-select-sm" id="library-sort" aria-label="Sort projects"><option value="newest">Recent first</option><option value="title">Title A–Z</option></select>
             <button type="button" class="btn btn-sm btn-outline-secondary" id="library-refresh" aria-label="Refresh Library" title="Refresh Library"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg></button>
@@ -658,6 +669,7 @@
               <button type="button" class="btn" id="studio-download" aria-haspopup="dialog">Download</button>
             </div>
             <div class="history-bar">
+              <button type="button" class="btn" id="studio-agent" aria-expanded="false" aria-controls="studio-agent-panel"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>Ask an AI agent</button>
               <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
               <div class="versions-wrap">
                 <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">History</span> <span class="caret" aria-hidden="true">▾</span></button>
@@ -732,6 +744,43 @@
             <span class="status" id="status" role="status"></span>
           </div>
 
+          <section id="studio-agent-panel" aria-labelledby="ask-title" hidden>
+            <div class="v-head">
+              <h2 tabindex="-1" id="ask-title">Ask an AI agent</h2>
+              <span class="spacer"></span>
+              <button type="button" class="btn icon-only" id="ask-close" aria-label="Close agent panel">×</button>
+            </div>
+            <div class="ask-body">
+              <div>
+                <div class="ne-actions">
+                  <button type="button" class="btn primary" id="describe-change" aria-expanded="false" aria-controls="ask-change"></button>
+                </div>
+                <textarea id="ask-change" class="form-control mb-2" rows="3" hidden aria-labelledby="describe-change"
+                  aria-describedby="ask-help handoff-summary"></textarea>
+                <div class="form-check mb-2">
+                  <input class="form-check-input" type="checkbox" id="ask-for-narration" aria-describedby="ask-narration-help">
+                  <label class="form-check-label" for="ask-for-narration">Leave room for narration</label>
+                  <div class="dim" id="ask-narration-help">Ask the agent for music that fits under a speaking voice. Studio won’t add narration or change playback.</div>
+                </div>
+                <p id="ask-help"><span id="compose-hint">Try a mood, instruments or a rhythm. </span>Studio updates the prompt as you type. Copy it and paste a reply, or ask a local Chat model.</p>
+                <p class="dim" id="handoff-summary" role="status"></p>
+                <details id="handoff" hidden>
+                  <summary>Advanced · Synth propose</summary>
+                  Save the reply as <code>reply.txt</code> and run this command on the server. Studio checks for proposals automatically.
+                  <code class="d-block" id="handoff-command"></code>
+                </details>
+              </div>
+              <div id="studio-exchange">
+                <div id="studio-agent-fields"></div>
+                <div class="ne-actions">
+                  <button type="button" class="btn primary" id="paste-make" disabled>Review proposal</button>
+                  <span id="reply-hint" class="dim"></span>
+                </div>
+                <div id="reply-storage" role="status"></div>
+              </div>
+            </div>
+            <div id="ask-status" role="status"></div>
+          </section>
           <div class="proposal-bar" id="proposal-bar" aria-live="polite" hidden></div>
           <section class="variations-panel" id="variations-panel" aria-labelledby="variations-title" hidden>
             <div class="v-head">
@@ -798,15 +847,10 @@
                 <div class="yaml-problems yaml-only" id="yaml-problems" role="alert" hidden></div>
               </div>
               <div class="notes-panel" id="notes-panel" role="tabpanel" aria-labelledby="tab-notes" hidden>
+                <button type="button" class="btn mb-2" id="notes-agent" aria-expanded="false" aria-controls="studio-agent-panel">Ask an AI agent</button>
                 <p class="notes-empty dim" id="notes-empty">No notes yet. While listening, click the lane under the timeline or press <kbd>N</kbd> to pin a note at that moment: “this part drags”, “love this bell”, “goosebumps here”.</p>
                 <p class="notes-problem" id="notes-problem" role="alert" hidden></p>
                 <ol class="note-list" id="note-list"></ol>
-                <section class="ask-card" aria-labelledby="ask-title">
-                  <h3 id="ask-title">Ask an agent</h3>
-                  <p class="dim small">Hands the score, the open notes, the check and the last change to an assistant of your choice: you copy the prompt and paste its reply here (this page calls no assistant). The reply comes back as a new version with one line per note on what it changed and why; you A/B it, keep what you like, add notes, repeat.</p>
-                  <button type="button" class="btn primary" id="ask" disabled title="Open a score first">Ask an agent</button>
-                  <div class="handoff" id="handoff" hidden></div>
-                </section>
               </div>
               <div class="code-wrap">
                 <pre class="code" id="yaml" aria-hidden="true"></pre>
@@ -849,7 +893,10 @@
     <!-- ============================== Synth Sound ============================== -->
     <section class="screen screen-task" id="screen-synth-sound" data-screen="synth-sound" data-screen-title="Synth Sound" data-screen-state="ready" aria-labelledby="synth-sound-heading" hidden>
       <div class="screen-wide">
-        <h1 tabindex="-1" id="synth-sound-heading" class="screen-heading">Synth Sound</h1>
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+          <h1 tabindex="-1" id="synth-sound-heading" class="screen-heading mb-0">Synth Sound</h1>
+          <button type="button" class="btn btn-sm btn-outline-primary" id="synth-sound-agent" aria-haspopup="dialog" disabled><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask an AI agent</button>
+        </div>
 
         <div class="task-layout">
           <form class="task-form" id="synth-sound-form">
@@ -858,33 +905,41 @@
               <button type="button" class="btn btn-sm btn-outline-secondary ms-1" id="synth-sound-catalogue-retry">Try again</button>
             </div>
 
+            <div class="mb-2">
+              <label class="visually-hidden" for="synth-sound-search">Search sounds by name, description or use</label>
+              <input type="search" class="form-control" id="synth-sound-search" placeholder="Search by name, description or use" autocomplete="off" aria-controls="synth-sound-matches" disabled>
+              <div class="form-text" id="synth-sound-match-count" role="status"></div>
+              <div id="synth-sound-matches"></div>
+            </div>
             <div class="mb-3">
-              <label class="form-label" for="synth-sound-select">Sound</label>
+              <div class="d-flex align-items-center justify-content-between mb-1">
+                <label class="form-label mb-0" for="synth-sound-select">Sound</label>
+                <button type="button" class="text-button" id="synth-sound-reset" disabled>Reset to defaults</button>
+              </div>
               <select class="form-select" id="synth-sound-select" aria-describedby="synth-sound-description"></select>
               <div class="form-text" id="synth-sound-description"></div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="synth-sound-duration"><span>Duration</span><output id="synth-sound-duration-value" for="synth-sound-duration"></output></label>
-              <input type="range" class="form-range" id="synth-sound-duration" step="0.05">
+              <input type="range" class="form-range" id="synth-sound-duration" step="0.01" disabled>
               <div class="slider-ends" aria-hidden="true"><span id="synth-sound-duration-min"></span><span id="synth-sound-duration-max"></span></div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="synth-sound-pitch"><span>Pitch</span><output id="synth-sound-pitch-value" for="synth-sound-pitch"></output></label>
-              <input type="range" class="form-range" id="synth-sound-pitch" step="1" min="-24" max="24" value="0" aria-describedby="synth-sound-pitch-help">
+              <input type="range" class="form-range" id="synth-sound-pitch" step="1" disabled>
               <div class="slider-ends" aria-hidden="true"><span id="synth-sound-pitch-min"></span><span id="synth-sound-pitch-max"></span></div>
-              <div class="form-text" id="synth-sound-pitch-help">Semitones up or down.</div>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="synth-sound-intensity"><span>Intensity</span><output id="synth-sound-intensity-value" for="synth-sound-intensity"></output></label>
-              <input type="range" class="form-range" id="synth-sound-intensity" step="0.05" min="0" max="1" value="0.5" aria-describedby="synth-sound-intensity-help">
+              <input type="range" class="form-range" id="synth-sound-intensity" step="0.05" disabled aria-describedby="synth-sound-intensity-help">
               <div class="slider-ends" aria-hidden="true"><span id="synth-sound-intensity-min"></span><span id="synth-sound-intensity-max"></span></div>
               <div class="form-text" id="synth-sound-intensity-help">Softer and plainer, or louder and fuller.</div>
             </div>
 
             <details class="advanced mb-3" id="synth-sound-advanced">
-              <summary>Advanced</summary>
+              <summary>Advanced <span class="float-end text-body-secondary" id="synth-sound-seed-value"></span></summary>
               <div class="advanced-grid">
-                <div><label class="form-label" for="synth-sound-seed">Seed</label><input type="text" inputmode="numeric" class="form-control" id="synth-sound-seed" data-min="0" data-max="2147483647" aria-describedby="synth-sound-seed-help"><div class="form-text" id="synth-sound-seed-help">The same seed and settings make the same result again.</div></div>
+                <div class="advanced-grid-full"><label class="form-label" for="synth-sound-seed">Seed</label><input type="text" inputmode="numeric" class="form-control" id="synth-sound-seed" disabled aria-describedby="synth-sound-seed-help"><div class="form-text" id="synth-sound-seed-help">Leave empty for the default. The same seed and settings make the same sound.</div></div>
               </div>
             </details>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="synth-sound-submit" data-show-in="ready failed" disabled aria-describedby="synth-sound-submit-reason">
@@ -1633,47 +1688,52 @@
       <div class="screen-wide">
         <div class="classifiers-head">
           <h1 tabindex="-1" id="classifiers-heading" class="screen-heading">Train Image Classifiers</h1>
-          <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Train a new classifier</a>
+          <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> <span id="classifiers-new-label">Train a new classifier</span></a>
           <a class="btn btn-outline-primary" id="classifiers-classify-link" href="#classifiers/classify" hidden><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify pictures</a>
           <a class="btn btn-outline-secondary btn-sm" id="classifiers-back-link" href="#classifiers" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg> Back to classifiers</a>
         </div>
 
         <div id="classifiers-lists">
-          <section class="classifiers-block" id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
-            <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Datasets <span class="classifiers-block-count" id="classifiers-datasets-count"></span></h2>
-            <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
-            <div class="table-responsive classifiers-table-box" id="classifiers-dataset-table-box" hidden>
-              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-datasets-heading">
-                <thead><tr><th scope="col">Name</th><th scope="col">From</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Pictures</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
-                <tbody id="classifiers-dataset-list"></tbody>
-              </table>
+          <section id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
+            <div class="classifiers-block-head">
+              <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Training runs <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
+              <button type="button" class="text-button" id="classifiers-all-trainings" aria-expanded="false" aria-controls="classifiers-training-list" hidden></button>
             </div>
-            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Add an image dataset in <a href="#datasets">Datasets</a>.</p>
-            <p class="recent-note">Every dataset is kept on the server until you delete it.</p>
-          </section>
-          <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
-            <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Trainings <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
             <div class="alert alert-danger" id="classifiers-trainings-error" role="alert" hidden></div>
-            <div class="table-responsive classifiers-table-box" id="classifiers-training-table-box" hidden>
+            <div id="classifiers-training-table-box" hidden>
               <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-trainings-heading">
-                <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">State</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">Status</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
                 <tbody id="classifiers-training-list"></tbody>
               </table>
+              <p class="recent-note">WebUI trains one classifier at a time. This list shows recent runs since the server started.</p>
             </div>
-            <p class="empty-hint" id="classifiers-trainings-empty">No training is running or waiting, and none has ended since the program started. Press "Train with it" on a dataset to start one.</p>
-            <p class="recent-note">One training runs at a time; the others wait in this order. They show in Activity too. Ended trainings stay here until the program stops, or until many newer tasks have ended.</p>
+            <p class="recent-note" id="classifiers-trainings-empty" role="status">Reading training runs…</p>
           </section>
-          <section class="classifiers-block" id="classifiers-models" aria-labelledby="classifiers-models-heading">
-            <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models <span class="classifiers-block-count" id="classifiers-models-count"></span></h2>
-            <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
-            <div class="table-responsive classifiers-table-box" id="classifiers-model-table-box" hidden>
-              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-models-heading">
-                <thead><tr><th scope="col">Name</th><th scope="col">Dataset</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col">Trained</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
-                <tbody id="classifiers-model-list"></tbody>
-              </table>
+          <section id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
+            <div class="classifiers-block-head">
+              <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Image datasets</h2>
+              <a href="#datasets/image">Open Datasets <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a>
             </div>
-            <p class="empty-hint" id="classifiers-models-empty" hidden>No trained models yet. Press "Train with it" on a dataset: the training keeps its best model here.</p>
-            <p class="recent-note">Every trained model is kept on the server until you delete it; the Models screen lists them too.</p>
+            <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
+            <p class="recent-note" id="classifiers-datasets-empty" role="status">Reading image datasets…</p>
+            <div class="classifiers-resource-head">
+              <span class="classifiers-block-count" id="classifiers-datasets-count"></span>
+              <button type="button" class="text-button" id="classifiers-all-datasets" aria-expanded="false" aria-controls="classifiers-dataset-list" hidden></button>
+            </div>
+            <ul class="checkpoint-row-list" id="classifiers-dataset-list" hidden></ul>
+          </section>
+          <section id="classifiers-models" aria-labelledby="classifiers-models-heading">
+            <div class="classifiers-block-head">
+              <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models</h2>
+              <a href="#checkpoints/classify">Open Models <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></a>
+            </div>
+            <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
+            <p class="recent-note" id="classifiers-models-empty" role="status">Reading trained models…</p>
+            <div class="classifiers-resource-head">
+              <span class="classifiers-block-count" id="classifiers-models-count"></span>
+              <button type="button" class="text-button" id="classifiers-all-models" aria-expanded="false" aria-controls="classifiers-model-list" hidden></button>
+            </div>
+            <ul class="checkpoint-row-list" id="classifiers-model-list" hidden></ul>
           </section>
         </div>
 
@@ -1689,24 +1749,42 @@
           <h2 class="classifiers-found">Choose an image dataset</h2>
           <p id="classifiers-choice-status" role="status">Reading datasets…</p>
           <div class="list-group mb-3" id="classifiers-ready-datasets"></div>
-          <p>To add an image dataset, open <a href="#datasets">Datasets</a>.</p>
+          <p><a href="#datasets/image">Add or download an image dataset</a></p>
         </div>
 
         <div class="classifiers-network" id="classifiers-network" data-state="loading" hidden>
           <p class="file-choice-status" id="classifiers-network-status" role="status" data-show-when="loading"></p>
           <div class="alert alert-danger screen-error" id="classifiers-network-unavailable" role="alert" data-show-when="unusable">
             <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-            <div><span id="classifiers-network-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+            <div><span id="classifiers-network-unavailable-text"></span> <a id="classifiers-network-unavailable-transform" hidden>Transform a copy</a> <a href="#classifiers">Back to classifiers</a></div>
           </div>
 
           <div data-show-when="ready">
             <h2 class="classifiers-found" id="classifiers-network-heading" tabindex="-1"></h2>
             <p class="classifiers-found-summary" id="classifiers-network-dataset-summary"></p>
+            <p>Start from scratch. <a id="classifiers-network-start-link" href="#classifiers">Change the starting point</a></p>
+            <fieldset class="mb-3">
+              <legend class="form-label">Network input resolution</legend>
+              <div class="network-resolution">
+                <div>
+                  <label class="form-label" for="classifiers-network-width">Width (px)</label>
+                  <input class="form-control" id="classifiers-network-width" type="number" min="1" inputmode="numeric" autocomplete="off" required aria-describedby="classifiers-network-size-note">
+                </div>
+                <span aria-hidden="true">×</span>
+                <div>
+                  <label class="form-label" for="classifiers-network-height">Height (px)</label>
+                  <input class="form-control" id="classifiers-network-height" type="number" min="1" inputmode="numeric" autocomplete="off" required aria-describedby="classifiers-network-size-note">
+                </div>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-network-reset">Use dataset size</button>
+              </div>
+              <div class="form-text" role="status" id="classifiers-network-size-note"></div>
+              <a id="classifiers-network-transform" hidden>Transform a copy</a>
+            </fieldset>
             <fieldset class="classifiers-source">
               <legend class="form-label">The network to train</legend>
               <div class="classifiers-choice-cards">
                 <input type="radio" class="btn-check" name="classifiers-network-mode" id="classifiers-network-ready-made" value="ready_made" checked>
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-ready-made"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span class="classifiers-choice-name">Ready-made</span><span class="classifiers-choice-text">The program's network; nothing to set</span></label>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-ready-made"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span class="classifiers-choice-name">Ready-made</span><span class="classifiers-choice-text">Use the program's layers</span></label>
                 <input type="radio" class="btn-check" name="classifiers-network-mode" id="classifiers-network-own" value="own">
                 <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-own"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg><span class="classifiers-choice-name">My own</span><span class="classifiers-choice-text">Stack the layers yourself</span></label>
               </div>
@@ -1714,13 +1792,18 @@
 
             <p class="result-note" id="classifiers-network-ready-made-note"></p>
 
-            <div class="network-own" id="classifiers-network-own-part" hidden>
-              <div class="network-starts">
+            <div>
+              <div class="network-starts" id="classifiers-network-own-part" hidden>
                 <span class="form-label mb-0" id="classifiers-network-starts-label">Start from</span>
                 <div class="network-start-buttons" id="classifiers-network-starts" role="group" aria-labelledby="classifiers-network-starts-label"></div>
               </div>
+              <p class="network-total" id="classifiers-network-total" role="status"></p>
+              <div class="alert alert-danger" id="classifiers-network-check-error" role="alert" hidden>
+                <span id="classifiers-network-check-error-text"></span>
+                <button type="button" class="btn btn-sm btn-outline-secondary ms-2" id="classifiers-network-check-again">Check again</button>
+              </div>
               <div class="network-layout">
-                <section class="network-palette" aria-labelledby="classifiers-network-palette-heading">
+                <section class="network-palette" id="classifiers-network-palette" aria-labelledby="classifiers-network-palette-heading">
                   <h3 class="classifiers-block-heading" id="classifiers-network-palette-heading" tabindex="-1">Add a layer</h3>
                   <p class="form-text mt-0">A new layer goes last, just before the classes.</p>
                   <div class="network-kinds" id="classifiers-network-kinds"></div>
@@ -1728,13 +1811,8 @@
                 </section>
                 <section class="network-stack-box" aria-labelledby="classifiers-network-stack-heading">
                   <h3 class="classifiers-block-heading" id="classifiers-network-stack-heading">Your network</h3>
-                  <p class="form-text mt-0">The picture goes through the layers from top to bottom. Each layer shows the size of what it hands on (width × height × depth) and its weights, the numbers training learns. An empty box uses the default, shown in grey.</p>
+                  <p class="form-text mt-0">Each layer shows its output (width × height × depth) and how many parameters it learns, including biases.</p>
                   <ol class="network-stack" id="classifiers-network-stack"></ol>
-                  <p class="network-total" id="classifiers-network-total"></p>
-                  <div class="alert alert-danger" id="classifiers-network-check-error" role="alert" hidden>
-                    <span id="classifiers-network-check-error-text"></span>
-                    <button type="button" class="btn btn-sm btn-outline-secondary ms-2" id="classifiers-network-check-again">Check again</button>
-                  </div>
                 </section>
               </div>
             </div>
@@ -1748,37 +1826,45 @@
           <p class="file-choice-status" id="classifiers-train-status" role="status" data-show-when="loading"></p>
           <div class="alert alert-danger screen-error" id="classifiers-train-unavailable" role="alert" data-show-when="unusable">
             <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-            <div><span id="classifiers-train-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+            <div><span id="classifiers-train-unavailable-text"></span> <a id="classifiers-train-unavailable-transform" hidden>Transform a copy</a> <a href="#classifiers">Back to classifiers</a></div>
           </div>
 
-          <div data-show-when="ready queued running done failed cancelled">
+          <div data-show-when="chosen ready queued running done failed cancelled">
             <h2 class="classifiers-found" id="classifiers-train-heading" tabindex="-1"></h2>
             <p class="classifiers-found-summary" id="classifiers-train-dataset-summary"></p>
           </div>
 
-          <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+          <div class="classifiers-train-form" data-show-when="chosen">
+            <p><a href="#classifiers/new">Change the dataset</a></p>
             <fieldset class="classifiers-source" id="classifiers-train-start-card">
               <legend class="form-label">Starting point</legend>
               <div class="classifiers-choice-cards">
                 <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-nothing" value="nothing" checked>
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">From nothing</span><span class="classifiers-choice-text">A new network, as step 2 chose it</span></label>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">Start from scratch</span><span class="classifiers-choice-text">Choose or build a new network</span></label>
                 <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-model" value="model" aria-describedby="classifiers-train-start-model-reason">
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">From a trained model</span><span class="classifiers-choice-text">Train it more; it stays as it is</span></label>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">Continue a trained model</span><span class="classifiers-choice-text">Keep its network and train a copy</span></label>
               </div>
               <div class="disabled-reason" id="classifiers-train-start-model-reason"></div>
-              <p class="result-note mt-2 mb-0" id="classifiers-train-start-note" hidden></p>
+              <a id="classifiers-start-transform" hidden>Transform a copy</a>
               <div class="classifiers-train-start-details" id="classifiers-train-start-details" hidden>
                 <label class="form-label" for="classifiers-train-start-select">Trained model</label>
                 <select class="form-select" id="classifiers-train-start-select" aria-describedby="classifiers-train-start-help"></select>
-                <div class="form-text" id="classifiers-train-start-help">Only the models whose classes are this dataset's, the same names in the same order, are offered.</div>
-                <div class="mt-2" id="classifiers-train-start-dataset-box" hidden>
-                  <label class="form-label" for="classifiers-train-start-dataset">Dataset with the same classes</label>
-                  <select class="form-select" id="classifiers-train-start-dataset"></select>
-                </div>
-                <p class="result-note mt-2 mb-0" id="classifiers-train-start-optimizer"></p>
+                <div class="form-text" id="classifiers-train-start-help">These models match the dataset's width, height and class names in the same order.</div>
               </div>
             </fieldset>
-            <p class="mb-3"><span id="classifiers-train-network"></span> <a id="classifiers-train-network-link" href="#classifiers">Change the network</a></p>
+            <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-start-next" aria-describedby="classifiers-start-next-reason"></button>
+            <div class="disabled-reason" id="classifiers-start-next-reason"></div>
+          </div>
+
+          <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+            <p class="mb-2"><strong id="classifiers-train-network"></strong></p>
+            <p class="mb-3"><a id="classifiers-train-network-link" href="#classifiers" class="me-3">Change the network</a><a id="classifiers-train-start-link" href="#classifiers">Change the starting point</a></p>
+            <p id="classifiers-train-network-problem" class="mb-3" role="status" hidden><span id="classifiers-train-network-reason"></span> <a id="classifiers-train-transform" hidden>Transform a copy</a></p>
+            <div class="mb-3" id="classifiers-train-start-dataset-box" hidden>
+              <label class="form-label" for="classifiers-train-start-dataset">Dataset with matching resolution and classes</label>
+              <select class="form-select" id="classifiers-train-start-dataset"></select>
+            </div>
+            <p class="result-note mb-3" id="classifiers-train-start-optimizer" hidden></p>
             <div class="mb-3">
               <label class="form-label" for="classifiers-train-name">Model name</label>
               <input type="text" class="form-control" id="classifiers-train-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-train-name-help">
@@ -1827,9 +1913,12 @@
               <p class="result-note" id="classifiers-train-where"></p>
               <div class="result-actions">
                 <a class="btn btn-primary" id="classifiers-train-classify" href="#classifiers" hidden>Classify pictures</a>
-                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-again">Train again</button>
+                <a class="btn btn-outline-secondary" id="classifiers-train-view-model" href="#checkpoints/classify" hidden>View in Models</a>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-from-scratch" aria-describedby="classifiers-train-from-scratch-reason">Train from scratch</button>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-continue" hidden>Train more</button>
                 <a class="btn btn-outline-secondary" href="#classifiers">Back to classifiers</a>
               </div>
+              <div class="disabled-reason" id="classifiers-train-from-scratch-reason"></div>
             </div>
             <section class="classifiers-epochs" id="classifiers-train-epoch-section" aria-labelledby="classifiers-train-epochs-heading" hidden>
               <h3 class="classifiers-block-heading" id="classifiers-train-epochs-heading">Accuracy per epoch</h3>
@@ -1845,7 +1934,7 @@
                 </table>
               </div>
               <p class="result-note" id="classifiers-train-continued-note" hidden></p>
-              <p class="result-note">Training accuracy: the share of the epoch's training pictures the network got right while it learned from them, as training changes them (crops, flips). Held-out accuracy: the share of the held-out pictures, which training never sees, it got right after the epoch; the epoch with the highest one is the model kept.</p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training. WebUI saves the model with the highest held-out accuracy in this run.</p>
             </section>
           </div>
         </div>
@@ -1869,6 +1958,7 @@
                 </select>
               </div>
               <p class="classifiers-found-summary" id="classify-model-facts"></p>
+              <a class="checkpoint-choice-more" id="classify-view-model" href="#checkpoints/classify">View in Models</a>
               <p class="result-note" id="classify-swap-note" hidden></p>
             </div>
 
@@ -1891,7 +1981,7 @@
                   </figure>
                   <div class="disabled-reason" id="classify-choose-reason"></div>
                 </div>
-                <p class="result-note">The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were.</p>
+                <p class="result-note">The browser sends the picture at its original size. The server resizes it to the model’s input size for classification.</p>
                 <p class="file-choice-status" id="classify-send-status" role="status"></p>
                 <button type="submit" class="btn btn-primary btn-lg w-100" id="classify-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="classify-submit-reason">
                   <svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify
@@ -1944,7 +2034,7 @@
                       <span class="result-caption" id="classify-result-name"></span>
                       <span class="result-detail" id="classify-result-detail"></span>
                     </figcaption>
-                    <p class="result-note">The picture as it was sent, shrunk to fit in 64 × 64 pixels; the model stretches it to 64 × 64. It always answers with one of its own classes, also for a picture that shows none of them.</p>
+                    <p class="result-note">The model always picks one of its classes, even when none match the picture.</p>
                     <div class="result-actions">
                       <button type="button" class="btn btn-primary" id="classify-again">Classify another picture</button>
                       <button type="button" class="btn btn-outline-secondary" id="classify-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
@@ -1966,7 +2056,7 @@
       </div>
     </section>
 
-    <!-- ============================== Checkpoints ============================== -->
+    <!-- ============================== Datasets ============================== -->
     <section class="screen screen-datasets" id="screen-datasets" data-screen="datasets" data-screen-title="Datasets" data-pane="closed" aria-labelledby="datasets-heading" hidden>
       <div class="checkpoints-layout">
         <div class="checkpoints-main">
@@ -1974,6 +2064,7 @@
             <h1 tabindex="-1" id="datasets-heading" class="screen-heading">Datasets</h1>
             <button type="button" class="btn btn-outline-primary checkpoints-add" id="datasets-add" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a dataset</button>
           </div>
+          <p class="recent-note">Training needs one resolution for all pictures. Use Transform to create a resized copy. WebUI supports Text and Chat datasets for storage only.</p>
 
           <div class="checkpoints-search-row">
             <div class="checkpoints-search">
@@ -2006,6 +2097,7 @@
             <span class="checkpoints-summary" id="datasets-summary" role="status">Reading datasets…</span>
           </div>
           <div class="alert alert-danger" id="datasets-error" role="alert" hidden></div>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="datasets-retry" hidden>Try again</button>
           <section class="checkpoints-block" id="datasets-installed" aria-labelledby="datasets-installed-heading" hidden>
             <h2 id="datasets-installed-heading" class="checkpoints-block-heading">On the server <span class="checkpoints-block-count" id="datasets-installed-count"></span></h2>
             <ul class="checkpoint-row-list" id="datasets-installed-list"></ul>
@@ -2015,20 +2107,22 @@
             <ul class="checkpoint-row-list" id="datasets-available-list"></ul>
           </section>
           <div class="checkpoints-empty" id="datasets-empty" hidden>
-            <p>No datasets match these filters.</p>
+            <p id="datasets-empty-text"></p>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="datasets-clear">Clear filters</button>
           </div>
         </div>
       </div>
     </section>
 
+    <!-- ============================== Checkpoints ============================== -->
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
       <div class="checkpoints-layout">
         <div class="checkpoints-main">
           <div class="checkpoints-head">
             <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
-            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a model</a>
+            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a chat model</a>
           </div>
+          <div class="file-choice-status" id="checkpoints-route-status" role="status"></div>
 
           <div class="checkpoints-search-row">
             <div class="checkpoints-search">
@@ -2093,7 +2187,8 @@
           <div class="checkpoints-empty" id="checkpoints-empty" hidden>
             <p id="checkpoints-empty-text"></p>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="checkpoints-empty-action" hidden></button>
-            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a model</a></p>
+            <a class="btn btn-outline-primary btn-sm" id="checkpoints-empty-train" href="#classifiers/new" hidden>Train a classifier</a>
+            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a chat model</a></p>
           </div>
 
           <section class="checkpoints-block" id="checkpoints-all" aria-labelledby="checkpoints-all-heading">
@@ -2122,6 +2217,16 @@
           <p class="checkpoint-pane-description" id="checkpoint-pane-description"></p>
           <p class="checkpoint-pane-meta" id="checkpoint-pane-meta"></p>
           <p class="checkpoint-licence" id="checkpoint-pane-licence"></p>
+          <div id="checkpoint-pane-classifier" hidden>
+            <div class="checkpoint-variant-actions">
+              <a class="btn btn-sm btn-primary" id="checkpoint-pane-classify" href="#classifiers/classify">Classify pictures</a>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-train-more" aria-describedby="checkpoint-pane-train-more-reason">Train more</button>
+            </div>
+            <div class="disabled-reason text-start" id="checkpoint-pane-train-more-reason"></div>
+            <div><a class="small" id="checkpoint-pane-transform" hidden></a></div>
+            <a class="small text-break" id="checkpoint-pane-dataset" href="#datasets/image" hidden></a>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" id="checkpoint-pane-chat" hidden>Use in Chat</button>
           <ul class="checkpoint-variant-list" id="checkpoint-pane-variants" aria-label="Sizes"></ul>
           <div class="checkpoint-pane-added" id="checkpoint-pane-added" data-state="idle" hidden>
             <div class="checkpoint-pane-added-actions" data-show-when="idle">
@@ -2214,7 +2319,7 @@
           <input class="form-check-input" type="checkbox" role="switch" id="engine-use-graphics-card" aria-describedby="engine-use-graphics-card-help engine-graphics-card-state">
           <label class="form-check-label" for="engine-use-graphics-card">Use the graphics card</label>
         </div>
-        <div class="form-text" id="engine-use-graphics-card-help">Usually much faster for most tasks. Applies to every task but training.</div>
+        <div class="form-text" id="engine-use-graphics-card-help">Can speed up predictions and generation, including AI image resize. Training and resize filters use the CPU.</div>
         <p class="form-text engine-graphics-card-state" id="engine-graphics-card-state"></p>
         <details class="advanced mt-3" id="engine-advanced">
           <summary>Advanced</summary>
@@ -2254,6 +2359,66 @@
   </div>
 </div>
 
+<!-- ============================== Ask an AI agent ============================== -->
+<template id="tpl-agent-exchange">
+  <div class="agent-exchange">
+    <label class="d-block mb-2">
+      <span class="form-label d-block">Prompt preview</span>
+      <textarea class="form-control form-control-sm font-monospace" data-field="prompt" rows="4" readonly spellcheck="false" placeholder="Describe what you want to prepare a prompt."></textarea>
+    </label>
+    <div class="mb-3">
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <button type="button" class="btn btn-sm btn-outline-primary" data-action="copy" disabled><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy prompt</button>
+        <button type="button" class="btn btn-sm btn-primary" data-action="ask-local" disabled hidden>Ask local model</button>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-action="stop-local" hidden>Stop</button>
+        <span class="form-text mt-0" data-field="copy-status" role="status"></span>
+      </div>
+      <div class="form-text text-break" data-field="local-info" hidden>
+        <span data-field="local-model"></span>
+        <span data-field="no-model" hidden>To ask locally, download a Chat model in <a href="#checkpoints/chat">Models</a>.</span>
+        <div data-field="local-status" role="status"></div>
+      </div>
+    </div>
+    <label class="d-block">
+      <span class="form-label d-block" data-field="reply-label">Paste the agent’s reply</span>
+      <textarea class="form-control" data-field="reply" rows="3" spellcheck="false"></textarea>
+    </label>
+  </div>
+</template>
+
+<div class="modal" id="agent-dialog" tabindex="-1" aria-labelledby="agent-title" aria-describedby="agent-help" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="agent-title"></h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p id="agent-help">
+          <span id="agent-manual-help">Copy the prompt into an AI agent of your choice. WebUI sends nothing to the agent.</span>
+          <span id="agent-local-help" hidden>Copy the prompt and paste a reply, or ask a local Chat model. WebUI sends only the preview to the local model when you ask.</span>
+          Review the reply before using it.
+        </p>
+        <label class="form-label" for="agent-request" id="agent-request-label"></label>
+        <textarea class="form-control mb-3" id="agent-request" rows="2"></textarea>
+        <div id="agent-exchange"></div>
+        <div class="form-error text-break" id="agent-error" role="alert"></div>
+        <div id="agent-review" hidden>
+          <h3 class="h6 mt-3">Review changes</h3>
+          <dl class="row g-2 mb-0">
+            <div class="col-sm-6"><dt>Current</dt><dd id="agent-current"></dd></div>
+            <div class="col-sm-6"><dt>Proposed</dt><dd id="agent-proposed"></dd></div>
+          </dl>
+        </div>
+        <div class="modal-footer px-0 pb-0 mt-3">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-primary" id="agent-apply" aria-describedby="agent-review" disabled>Use settings</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ============================== Confirm dialog ============================== -->
 <div class="modal fade" id="confirm-dialog" tabindex="-1" aria-labelledby="confirm-dialog-title" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered">
@@ -2278,7 +2443,7 @@
   <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
     <div class="modal-content" id="add-model-content" data-state="ask">
       <div class="modal-header">
-        <h2 class="modal-title h5" id="add-model-title">Add a model</h2>
+        <h2 class="modal-title h5" id="add-model-title">Add a chat model</h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
@@ -2511,6 +2676,14 @@
   </div>
 </template>
 
+<template id="tpl-clip-comparison">
+  <div class="clip-comparison" role="group" aria-label="Compare clips" hidden>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-side="A" hidden></button>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-side="B" hidden></button>
+    <button type="button" class="text-button" data-action="toggle">Compare A/B</button>
+  </div>
+</template>
+
 <template id="tpl-clip-row">
   <li class="clip-row" data-clip-id="">
     <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
@@ -2518,9 +2691,13 @@
       <div class="clip-excerpt" data-field="excerpt"></div>
       <div class="clip-detail"><span data-field="detail"></span> · <span data-field="duration"></span></div>
     </div>
-    <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
-    <button type="button" class="icon-button clip-mp3" data-action="save-mp3" aria-label="Save clip as MP3" title="Save as MP3" hidden><span class="clip-mp3-text" aria-hidden="true">MP3</span></button>
-    <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+    <div class="clip-actions">
+      <button type="button" class="icon-button clip-compare" data-action="compare" data-show-in="ready failed missing downloading unusable" hidden>A/B</button>
+      <button type="button" class="icon-button" data-action="reuse-settings" aria-label="Reuse settings" title="Reuse settings" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg></button>
+      <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+      <button type="button" class="icon-button clip-mp3" data-action="save-mp3" aria-label="Save clip as MP3" title="Save as MP3" hidden><span class="clip-mp3-text" aria-hidden="true">MP3</span></button>
+      <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+    </div>
   </li>
 </template>
 
@@ -2620,7 +2797,7 @@
                 <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
               </div>
               <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
-              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
+              <p class="result-note mb-3">The program saves each picture as a PNG at its original resolution.</p>
               <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
                 <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
                 <div>
@@ -2706,7 +2883,7 @@
                     <input type="text" class="form-control" id="classifiers-hub-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-hub-name-hint">
                     <div class="form-text" id="classifiers-hub-name-hint">The name in the list of datasets.</div>
                   </div>
-                  <p class="result-note mb-3">The program stores every picture at 64 pixels on its longest side, enlarged or shrunk.</p>
+                  <p class="result-note mb-3">The program saves each picture as a PNG at the resolution Hugging Face supplies.</p>
                   <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-hub-download" aria-describedby="classifiers-hub-download-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download and convert</button>
                   <div class="disabled-reason" id="classifiers-hub-download-reason"></div>
                 </div>
@@ -2736,6 +2913,7 @@
               <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
               <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
               <div class="result-actions">
+                <button type="button" class="btn btn-primary" data-bs-dismiss="modal">Show in Datasets</button>
                 <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
               </div>
             </div>
@@ -2773,6 +2951,7 @@
           <option value="chat">Chat</option>
         </select>
         <div class="form-text" id="dataset-detection"></div>
+        <div class="form-text" id="dataset-storage" hidden>WebUI supports Text and Chat datasets for storage only. Training requires an image dataset.</div>
         <div class="mt-3" id="dataset-path-box" hidden>
           <label class="form-label" for="dataset-path">Folder on the server</label>
           <input class="form-control" id="dataset-path" placeholder="/path/to/dataset" spellcheck="false">
@@ -2814,40 +2993,137 @@
   </div>
 </template>
 
+<div class="modal" id="dataset-transform" tabindex="-1" aria-labelledby="transform-title" aria-describedby="transform-source">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <form class="modal-content" id="transform-form">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="transform-title">Transform image dataset</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body text-break">
+        <p id="transform-source" class="mb-1 fw-semibold"></p>
+        <p class="small text-body-secondary">The copy keeps the same classes and split between training and held-out pictures. The original stays unchanged.</p>
+        <fieldset id="transform-inputs">
+          <label class="form-label" for="transform-name">New dataset name</label>
+          <input class="form-control" id="transform-name" required>
+          <div class="row g-2 mt-2">
+            <div class="col-sm">
+              <label class="form-label" for="transform-aspect">1. Square pictures</label>
+              <select class="form-select" id="transform-aspect">
+                <option value="keep">Keep original shape</option>
+                <option value="center_crop">Center crop to the shorter side</option>
+                <option value="make_square">Make square with padding</option>
+              </select>
+            </div>
+            <div class="col-sm-4" id="transform-padding-box" hidden>
+              <label class="form-label" for="transform-padding">Padding color</label>
+              <select class="form-select" id="transform-padding">
+                <option value="black">Black</option>
+                <option value="gray">Gray</option>
+              </select>
+            </div>
+          </div>
+          <div class="mt-3">
+            <label class="form-label" for="transform-size">2. Resolution</label>
+            <select class="form-select" id="transform-size">
+              <option value="keep">Keep the size after step 1</option>
+              <option value="resize">Resize all pictures</option>
+              <option value="model_2x">AI image resize (2×)</option>
+            </select>
+          </div>
+          <div id="transform-resize" hidden>
+            <div class="row g-2 mt-1">
+              <div class="col-6 col-sm-4">
+                <label class="form-label" for="transform-width">Width (px)</label>
+                <input class="form-control" id="transform-width" type="number" min="1" inputmode="numeric">
+              </div>
+              <div class="col-6 col-sm-4">
+                <label class="form-label" for="transform-height">Height (px)</label>
+                <input class="form-control" id="transform-height" type="number" min="1" inputmode="numeric">
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label" for="transform-filter">Resize filter</label>
+                <select class="form-select" id="transform-filter">
+                  <option value="nearest">Nearest neighbor</option>
+                  <option value="bilinear" selected>Bilinear</option>
+                  <option value="bicubic">Bicubic</option>
+                  <option value="lanczos">Lanczos</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-text">Resizing to a different aspect ratio stretches the picture.</div>
+          </div>
+          <div class="mt-3" id="transform-model-box" hidden>
+            <label class="form-label" for="transform-model">Image Enlarge model</label>
+            <select class="form-select" id="transform-model" aria-describedby="transform-model-note"></select>
+            <div class="form-text" id="transform-model-note">The model doubles width and height after step 1. WebUI uses the GPU when available and enabled, otherwise the CPU.</div>
+          </div>
+        </fieldset>
+        <div class="mt-3 p-3 bg-body-tertiary rounded" id="transform-preview" role="status" hidden>
+          <div class="fw-semibold" id="transform-target"></div>
+          <div class="small text-body-secondary" id="transform-storage"></div>
+          <div class="small text-warning-emphasis mt-2" id="transform-warning" hidden></div>
+        </div>
+        <div class="alert alert-danger mt-3 mb-0" id="transform-error" role="alert" hidden></div>
+        <div class="form-text" id="transform-note" role="status"></div>
+        <button class="btn btn-sm btn-outline-secondary mt-2" type="button" id="transform-retry" hidden>Check again</button>
+        <div class="modal-footer px-0 pb-0 mt-3">
+          <div id="transform-running" class="w-100 small text-break" hidden>
+            <div role="status" id="transform-status"></div>
+            <div class="progress my-1" role="progressbar" id="transform-progress" aria-label="Transform progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
+            You can close this dialog and follow the transform in Activity.
+          </div>
+          <div class="disabled-reason w-100 text-start" id="transform-reason" role="status"></div>
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+          <button class="btn btn-outline-danger" id="transform-cancel" type="button" hidden>Cancel transform</button>
+          <button class="btn btn-primary" id="transform-submit" type="submit" aria-describedby="transform-reason" disabled>Create dataset</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
 <template id="tpl-dataset-entry">
-  <li class="checkpoint-row">
+  <li class="checkpoint-row" tabindex="-1">
     <div class="checkpoint-row-open dataset-row">
       <span class="checkpoint-row-title text-break"><span class="checkpoint-row-name" data-field="name"></span>
         <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
       </span>
       <span class="checkpoint-row-task" data-field="type"></span>
+      <span class="dataset-resolution" hidden><span>Resolution</span> <strong data-field="resolution"></strong></span>
       <span class="checkpoint-row-size" data-field="size"></span>
       <span class="checkpoint-row-description text-break" data-field="description"></span>
       <a class="checkpoint-row-variants text-break" data-field="hub" target="_blank" rel="noopener noreferrer" hidden></a>
+      <span class="disabled-reason text-start" data-field="train-reason"></span>
       <div class="checkpoint-row-states">
         <span data-field="progress"></span>
-        <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden></a>
+        <a class="btn btn-sm btn-outline-primary" data-field="classifier" hidden>Train with it</a>
+        <a class="btn btn-sm btn-outline-secondary" data-field="transform" aria-haspopup="dialog" hidden>Transform…</a>
         <button class="btn btn-sm btn-primary" type="button" data-field="download" hidden>Download</button>
         <button class="btn btn-sm btn-outline-secondary" type="button" data-field="cancel" hidden>Cancel download</button>
         <button class="btn btn-sm btn-outline-danger" type="button" data-field="delete" hidden>Delete</button>
+        <span class="visually-hidden" data-field="delete-reason"></span>
       </div>
     </div>
   </li>
 </template>
 
 <template id="tpl-dataset-row">
-  <tr data-dataset-id="" data-dataset-state="">
-    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="state"></span></th>
-    <td data-field="source" data-label="From"></td>
-    <td class="text-end" data-field="classes" data-label="Classes"></td>
-    <td class="text-end" data-field="pictures" data-label="Pictures"></td>
-    <td data-field="added" data-label="Added"></td>
-    <td class="classifiers-row-actions">
-      <a class="btn btn-sm btn-outline-primary" data-action="train" href="#classifiers">Train with it<span class="visually-hidden" data-field="train-name"></span></a>
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
-      <div class="disabled-reason" data-field="delete-reason"></div>
-    </td>
-  </tr>
+  <li class="checkpoint-row classifiers-resource" data-dataset-id="" data-dataset-state="">
+    <div class="classifiers-resource-head">
+      <a data-field="name"></a>
+      <span class="classifiers-row-state" data-field="added"></span>
+    </div>
+    <div class="classifiers-row-state" data-field="summary"></div>
+    <div class="classifiers-row-state" data-field="state"></div>
+    <div class="disabled-reason" data-field="train-reason"></div>
+    <div class="classifiers-resource-actions">
+      <a class="btn btn-sm btn-outline-primary" data-field="classifier" data-action="train">Train with it</a>
+      <a class="btn btn-sm btn-outline-secondary" data-field="transform" aria-haspopup="dialog">Transform…</a>
+      <button type="button" class="text-button ms-auto" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> <span data-field="delete-label"></span><span class="visually-hidden" data-field="delete-name"></span></button>
+    </div>
+    <div class="disabled-reason" data-field="delete-reason"></div>
+  </li>
 </template>
 
 <template id="tpl-network-kind">
@@ -2858,7 +3134,7 @@
   <li class="network-card">
     <div class="network-card-head">
       <h4 class="network-card-name"><span class="network-card-number" data-field="number"></span> <span data-field="name"></span></h4>
-      <p class="network-card-figures"><span data-field="output"></span><span data-field="weights"></span></p>
+      <p class="network-card-figures"><span data-field="output"></span><span data-field="parameters"></span></p>
     </div>
     <p class="network-card-note" data-field="note"></p>
     <div class="network-card-settings" data-field="settings"></div>
@@ -2879,9 +3155,13 @@
 
 <template id="tpl-training-row">
   <tr data-job-id="" data-state="queued">
-    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="error"></span></th>
-    <td data-field="dataset" data-label="Dataset"></td>
-    <td><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done">Done</span><span data-show-when="failed">Failed</span><span data-show-when="cancelled">Stopped</span><span class="classifiers-row-state" data-field="progress"></span></td>
+    <th scope="row"><a data-field="name"></a><span class="classifiers-row-state text-danger-emphasis" data-field="error"></span></th>
+    <td data-label="Dataset"><a data-field="dataset"></a></td>
+    <td>
+      <span data-show-when="queued">Queued</span><span class="text-primary-emphasis fw-semibold" data-show-when="running">Running</span><span data-show-when="done">Done</span><span class="text-danger-emphasis" data-show-when="failed">Failed</span><span data-show-when="cancelled">Stopped</span>
+      <span class="classifiers-row-state" data-field="progress"></span>
+      <div class="progress" role="progressbar" aria-label="Training progress" aria-valuemin="0" aria-valuemax="100" data-show-when="running"><div class="progress-bar"></div></div>
+    </td>
     <td class="text-end" data-field="best" data-label="Best held-out accuracy"></td>
     <td class="classifiers-row-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="open" href="#classifiers">Open<span class="visually-hidden" data-field="open-name"></span></a>
@@ -2892,33 +3172,35 @@
 </template>
 
 <template id="tpl-trained-row">
-  <tr data-checkpoint-id="" data-state="idle">
-    <th scope="row">
-      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="facts" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
-      <form class="classifiers-rename" data-show-when="renaming" novalidate>
-        <label class="visually-hidden" data-field="rename-label">New name</label>
-        <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
-        <div class="form-error" role="alert" data-field="rename-error"></div>
-        <div class="classifiers-rename-actions">
-          <button type="submit" class="btn btn-sm btn-primary" data-action="rename-save">Save</button>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename-cancel">Cancel</button>
-        </div>
-        <div class="disabled-reason" data-field="rename-reason"></div>
-      </form>
-    </th>
-    <td data-field="dataset" data-label="Dataset"></td>
-    <td class="text-end" data-field="classes" data-label="Classes"></td>
-    <td class="text-end" data-field="accuracy" data-label="Held-out accuracy"></td>
-    <td data-field="trained" data-label="Trained"></td>
-    <td class="classifiers-row-actions">
+  <li class="checkpoint-row classifiers-resource" data-checkpoint-id="" data-state="idle">
+    <div class="classifiers-resource-head" data-show-when="idle">
+      <a data-field="name"></a>
+      <span class="classifiers-row-state" data-field="trained"></span>
+    </div>
+    <form class="classifiers-rename" data-show-when="renaming" novalidate>
+      <label class="visually-hidden" data-field="rename-label">New name</label>
+      <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
+      <div class="form-error" role="alert" data-field="rename-error"></div>
+      <div class="classifiers-rename-actions">
+        <button type="submit" class="btn btn-sm btn-primary" data-action="rename-save">Save</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename-cancel">Cancel</button>
+      </div>
+      <div class="disabled-reason" data-field="rename-reason"></div>
+    </form>
+    <div class="classifiers-row-state" data-field="state"></div>
+    <div class="classifiers-row-state"><a data-field="dataset"></a><span data-field="classes"></span></div>
+    <div class="classifiers-row-state" data-field="accuracy"></div>
+    <div class="classifiers-row-state" data-field="facts"></div>
+    <div class="classifiers-resource-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="train-more" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Train more<span class="visually-hidden" data-field="train-more-name"></span></button>
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
-      <div class="disabled-reason" data-field="train-more-reason"></div>
-      <div class="disabled-reason" data-field="delete-reason"></div>
-    </td>
-  </tr>
+      <button type="button" class="text-button ms-auto" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
+      <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+    </div>
+    <div class="disabled-reason" data-field="train-more-reason"></div>
+    <a class="small" data-field="transform" hidden></a>
+    <div class="disabled-reason" data-field="delete-reason"></div>
+  </li>
 </template>
 
 <template id="tpl-classify-class">
@@ -2968,6 +3250,7 @@
 <script src="js/chat.js"></script>
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
+<script src="js/agent.js"></script>
 <script src="js/picture-screen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
@@ -2983,6 +3266,7 @@
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
 </body>
 </html>

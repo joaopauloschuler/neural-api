@@ -28,6 +28,10 @@ type
     procedure TestHeadlines;
     // prompt_text of three hand-offs.
     procedure TestPrompts;
+    procedure TestRequestedChange;
+    procedure TestComposition;
+    procedure TestPromptChecks;
+    procedure TestLegacySilentCheck;
     // Untrusted replies: 1001 note lines refused, a 1 MiB run of backticks read at once,
     // and no diff of two large texts.
     procedure TestBounds;
@@ -214,6 +218,161 @@ begin
     AssertEquals('prompts', 3, Cases.Count);
   finally
     Fixture.Free;
+  end;
+end;
+
+procedure TTestNeuralSynthAgent.TestRequestedChange;
+const
+  csChange = 'Soften the kick.'#10'Keep the tempo.';
+  csFallback = 'Make one focused musical improvement.';
+var
+  Prompt, Original: string;
+
+  function PromptFor(const Change, ExpectedChange: string): string;
+  var
+    Notes: TJSONArray;
+    Request: TJSONObject;
+  begin
+    Notes := TJSONArray.Create;
+    try
+      Request := SynthAgentHandoffJSON('', '', 'session', 'song', 1, '{"tempo":120}', Notes, nil, nil, Change);
+    finally
+      Notes.Free;
+    end;
+    try
+      if ExpectedChange = '' then AssertTrue('omit blank change', Request.Find('change') = nil)
+      else AssertEquals('keep line break', ExpectedChange, Request.Get('change', ''));
+      Result := SynthAgentPromptText(Request);
+      AssertFalse('no report or placeholder', Pos('check', LowerCase(Result)) > 0);
+      AssertFalse('no empty notes section', Pos('## Notes', Result) > 0);
+      AssertFalse('no narration by default', Pos('narration', Result) > 0);
+    finally
+      Request.Free;
+    end;
+  end;
+
+begin
+  Original := PromptFor('', '');
+  AssertTrue('musical fallback', Pos(csFallback, Original) > 0);
+  AssertEquals('ignore whitespace', Original, PromptFor(#9#$E3#$80#$80#10, ''));
+  Prompt := PromptFor('  ' + csChange + #10, csChange);
+  AssertTrue('change comes first', (Pos(csChange, Prompt) > 0) and
+    (Pos(csChange, Prompt) < Pos(csSynthAgentReplyFormat, Prompt)));
+  AssertTrue('change priority', Pos('Give the requested change priority', Prompt) > 0);
+  AssertFalse('no conflicting instruction', Pos(csFallback, Prompt) > 0);
+  AssertTrue('score', Pos('{"tempo":120}', Prompt) > 0);
+end;
+
+procedure TTestNeuralSynthAgent.TestComposition;
+const
+  csDescription = 'A waltz with a lively coda';
+var
+  Notes: TJSONArray;
+  Report, Request: TJSONObject;
+  Prompt: string;
+  ForNarration: boolean;
+begin
+  Notes := TJSONArray.Create;
+  Report := TJSONObject.Create(['text', 'the file is silent', 'findings', TJSONArray.Create([
+    TJSONObject.Create(['topic', 'silence', 'level', 'fix', 'text', 'the file is silent'])])]);
+  try
+    for ForNarration := false to true do
+    begin
+      Request := SynthAgentHandoffJSON('', '', 'session', 'song', 1, '{}', Notes, Report, nil,
+        csDescription, true, ForNarration);
+      try
+        Prompt := SynthAgentPromptText(Request);
+        AssertTrue('blank', Request.Get('blank', false));
+        AssertTrue('compose', Pos('Compose an original, playable piece', Prompt) > 0);
+        AssertTrue('description first', (Pos(csDescription, Prompt) > 0) and
+          (Pos(csDescription, Prompt) < Pos('Compose', Prompt)));
+        AssertTrue('playable', (Pos('add or replace tracks', Prompt) > 0) and (Pos('steps', Prompt) > 0));
+        AssertFalse('no edit restriction', Pos('Keep everything else', Prompt) > 0);
+        AssertTrue('same reply format', Pos(csSynthAgentReplyFormat, Prompt) > 0);
+        AssertTrue('omit silent check', Request.Find('check') is TJSONNull);
+        AssertFalse('omit check heading', Pos('check', Prompt) > 0);
+        AssertEquals('narration option', ForNarration, Pos('narration', Prompt) > 0);
+      finally
+        Request.Free;
+      end;
+    end;
+  finally
+    Report.Free;
+    Notes.Free;
+  end;
+end;
+
+procedure TTestNeuralSynthAgent.TestPromptChecks;
+var
+  Report, Request: TJSONObject;
+  Prompt: string;
+  Notes: TJSONArray;
+
+  procedure AssertMusicOnly;
+  var
+    Words: string;
+  begin
+    Prompt := SynthAgentPromptText(Request);
+    Words := LowerCase(Prompt + Request.Objects['check'].AsJSON);
+    AssertTrue('measurements', (Pos('bass 23 %', Prompt) > 0) and (Pos('highs -16 dB', Prompt) > 0));
+    AssertTrue('loop finding', Pos('click at the seam', Prompt) > 0);
+    AssertFalse('no voice or verdict', (Pos('voice', Words) > 0) or (Pos('narration', Words) > 0) or
+      (Pos('verdict', Words) > 0) or (Pos('speech', Words) > 0));
+    AssertFalse('no invented measurements', Pos('loudness', Words) > 0);
+  end;
+
+begin
+  Notes := TJSONArray.Create;
+  Report := TJSONObject.Create(['verdict', 'fine under narration', 'level', 'fix',
+    'text', 'full report for narration', 'facts', TJSONObject.Create(['voice_share', 0.6,
+      'bass_share', 0.23, 'highs_db', -16, 'lufs', TJSONNull.Create]),
+    'findings', TJSONArray.Create([
+      TJSONObject.Create(['topic', 'voice range', 'level', 'fix', 'text', 'too loud for speech']),
+      TJSONObject.Create(['topic', 'highs', 'level', 'fix', 'text', 'tiring under a voice']),
+      TJSONObject.Create(['topic', 'loop seam', 'level', 'fix', 'text', 'click at the seam'])])]);
+  try
+    Request := SynthAgentHandoffJSON('', '', 'session', 'song', 1, '{}', Notes, Report, nil);
+    try
+      AssertMusicOnly;
+    finally
+      Request.Free;
+    end;
+    Request := SynthAgentHandoffJSON('r1', 'created', 'session', 'song', 1, '{}', Notes, Report, nil,
+      '', false, true);
+    try
+      Prompt := SynthAgentPromptText(Request);
+      AssertTrue('full report', Pos('full report for narration', Prompt) > 0);
+      AssertTrue('speech guidance', Pos('clear speech', Prompt) > 0);
+      AssertEquals('verdict', 'fine under narration', Request.Objects['check'].Get('verdict', ''));
+      Request.Delete('for_narration');
+      Request.Delete('blank');
+      AssertMusicOnly;
+      AssertEquals('old request id', 'r1', Request.Get('id', ''));
+    finally
+      Request.Free;
+    end;
+  finally
+    Report.Free;
+    Notes.Free;
+  end;
+end;
+
+procedure TTestNeuralSynthAgent.TestLegacySilentCheck;
+var
+  Request: TJSONObject;
+  Prompt: string;
+begin
+  Request := TJSONObject.Create(['notes', TJSONArray.Create, 'check', TJSONObject.Create([
+    'headline', TJSONArray.Create([TJSONObject.Create(['name', 'loudness', 'value', '0.0 LUFS'])]),
+    'findings', TJSONArray.Create([TJSONObject.Create(['topic', 'silence', 'level', 'fix',
+      'text', 'the piece is silent: no track sounds'])])])]);
+  try
+    Prompt := SynthAgentPromptText(Request);
+    AssertTrue('keep silence finding', Pos('the piece is silent', Prompt) > 0);
+    AssertFalse('no invented loudness', Pos('LUFS', Prompt) > 0);
+    AssertEquals('no measurements', 0, Request.Objects['check'].Arrays['headline'].Count);
+  finally
+    Request.Free;
   end;
 end;
 

@@ -34,6 +34,7 @@ Synth templates               the score templates
 Synth template NAME [--out FILE.json] [--force]
 Synth outline SCORE.json      sections, chords as Roman numerals, tracks and their steps
 Synth edit SCORE.json --ops JSON [--out FILE.json] [--dry-run]
+Synth propose SESSION_FOLDER (--reply FILE | --ops JSON) [--agent NAME] [--base N] [--dry-run]
 Synth help
 ```
 
@@ -109,11 +110,13 @@ Synth help
   line breaks) comes back in this one, so only the values are kept, not the
   layout.
 - `propose SESSION_FOLDER (--reply FILE | --ops JSON) [--agent NAME] [--base N]`
-  answers the web UI studio's "Ask an agent" (the original's `studio_propose`
-  MCP tool): `--reply` is an assistant's reply as text (the score in a
-  ```json block, or a list of edit operations there; `n1: ...` lines for the
-  notes; `summary: ...`), `--ops` edit operations as `edit` takes them. The
-  base is `--base`, else the hand-off's (`request.json`), else the current
+  answers Studio's [Ask an AI agent](../../webui/README.md#review-a-score-proposal)
+  (the original's `studio_propose` MCP tool). Open **Advanced · Synth propose**
+  in Studio to save the matching request and see the command. `--reply`
+  reads the agent's text, including a JSON code block with the full score or
+  edit operations, a `summary: ...` line and any `n1: ...` answers to notes.
+  `--ops` takes operations as `edit` does. The base is `--base`, else
+  the saved request's base (`request.json`), else the current
   version. `Synth propose` reads draft scores from `session.json` and kept
   scores from `versions/vNNNN.json` in the [project folder](../../webui/docs/RUNNING.md#synth-music-storage-and-recovery).
   Choose a base that still appears in History. The program checks that the
@@ -165,12 +168,23 @@ The fields of each command:
 | template | name, text (or file with `--out`) |
 | outline | score, outline {title, key, tempo, time, bars, loop, seed, seconds, sections [{name, start, bars, key, chords, first_bar, own_progression, progression {text, written, chords [{symbol, numeral, name}]} or null, chord_seconds []}], tracks [{name, instrument, instruments?, plays, sections, effects, steps, volume, pan, settings, kind, levels {SECTION: [per bar: per step the gain of a hit, 0 a rest, -1 a hold] or null (chords)}, spec}], sections_written, progression, description, bar_seconds, steps_per_bar} |
 | edit | score, dry_run, labels (one per operation; none for a song or track operation that changed nothing), label, notes, text (with `--dry-run`), unchanged, outline, file (null: nothing written); a result with problems: labels, notes, problems |
+| propose | session, base, dry_run, explanations (note ids), missing_notes, unknown_notes, file (null with `--dry-run`), next (only after writing the proposal) |
 | help | commands |
 
 Without `--json` the program answers in plain sentences; problems go to the
 error output as `place: sentence`.
 
 ## For an agent writing music
+
+For a Studio composition, write audible notes and rhythms. A new blank
+project starts with four bars of piano rests. You can change the key,
+tempo, progression, sections and tracks. For an edit, follow the requested
+change and keep the rest of the music intact. Studio includes musical
+diagnostics for nonblank scores when available.
+**Leave room for narration** asks the agent to make space for speech.
+The standalone `Synth check` always evaluates the music for use under speech.
+
+To work directly with a score file, follow these steps.
 
 1. `Synth template calm --out my.json` (or start from a cookbook score).
 2. Edit `my.json`, by hand or with `Synth edit` (`Synth outline my.json`

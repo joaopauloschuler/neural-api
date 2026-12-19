@@ -1,6 +1,6 @@
 /*
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
- * Cut Out and the Image screen's editing: the file choice of file-choice.js for an
+ * Cut Out, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
  * needed, sent with POST /api/uploads); and the before / after view of a
  * result with its original; the picture reading, checks, thumbnail and conversion
@@ -15,7 +15,7 @@
   var PREVIEW_SIDE_MAX = 1024;
   var THUMBNAIL_SIDE_MAX = 96;
   var THUMBNAIL_QUALITY = 0.8;
-  // Bytes read from the start of a JPEG to find its Exif orientation.
+  // Bytes read from the start of a PNG or JPEG to find its Exif orientation.
   var EXIF_SEARCH_BYTES = 64 * 1024;
   var PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   var JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
@@ -59,39 +59,57 @@
     });
   }
 
-  // The Exif orientation (tag 0x0112) of a JPEG's first bytes; 1 when absent or unreadable.
-  function jpegOrientation(bytes) {
-    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    var markerPos = 2;
-    try {
-      while (markerPos + 4 <= bytes.length && bytes[markerPos] === 0xff && bytes[markerPos + 1] !== 0xda) {
-        var segmentLength = view.getUint16(markerPos + 2);
-        if (bytes[markerPos + 1] === 0xe1 && view.getUint32(markerPos + 4) === 0x45786966) {
-          var tiffPos = markerPos + 10;
-          var isLittle = view.getUint16(tiffPos) === 0x4949;
-          var ifdPos = tiffPos + view.getUint32(tiffPos + 4, isLittle);
-          var entryCount = view.getUint16(ifdPos, isLittle);
-          for (var entryPos = 0; entryPos < entryCount; entryPos += 1) {
-            var tagPos = ifdPos + 2 + entryPos * 12;
-            if (view.getUint16(tagPos, isLittle) === 0x0112) {
-              return view.getUint16(tagPos + 8, isLittle);
-            }
-          }
-          return 1;
-        }
-        markerPos += 2 + segmentLength;
+  // Tag 0x0112 in the first TIFF directory. An absent orientation means upright.
+  function exifOrientation(view, tiffPos) {
+    var isLittle = view.getUint16(tiffPos) === 0x4949;
+    var ifdPos = tiffPos + view.getUint32(tiffPos + 4, isLittle);
+    var entryCount = view.getUint16(ifdPos, isLittle);
+    for (var entryPos = 0; entryPos < entryCount; entryPos += 1) {
+      var tagPos = ifdPos + 2 + entryPos * 12;
+      if (view.getUint16(tagPos, isLittle) === 0x0112) {
+        return view.getUint16(tagPos + 8, isLittle);
       }
-    } catch (rangeError) {
-      // A cut or damaged Exif block reads as no orientation.
     }
     return 1;
   }
 
-  // True when the file goes as it is: a PNG, or a JPEG the server shows upright.
+  // The server ignores Exif. Use the browser's bitmap if the header scan is incomplete.
+  function isUprightPngOrJpeg(bytes) {
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    try {
+      if (startsWith(bytes, PNG_SIGNATURE)) {
+        var chunkPos = PNG_SIGNATURE.length;
+        while (chunkPos + 8 <= bytes.length) {
+          var chunkType = view.getUint32(chunkPos + 4);
+          if (chunkType === 0x49444154) { // IDAT
+            return true;
+          }
+          if (chunkType === 0x65584966) { // eXIf
+            return exifOrientation(view, chunkPos + 8) === 1;
+          }
+          chunkPos += 12 + view.getUint32(chunkPos);
+        }
+      } else if (startsWith(bytes, JPEG_SIGNATURE)) {
+        var markerPos = 2;
+        while (markerPos + 4 <= bytes.length && bytes[markerPos] === 0xff) {
+          if (bytes[markerPos + 1] === 0xda) { // Start of scan
+            return true;
+          }
+          if (bytes[markerPos + 1] === 0xe1 && view.getUint32(markerPos + 4) === 0x45786966) {
+            return exifOrientation(view, markerPos + 10) === 1;
+          }
+          markerPos += 2 + view.getUint16(markerPos + 2);
+        }
+      }
+    } catch (rangeError) {
+      return false;
+    }
+    return false;
+  }
+
   function isSentAsIs(file) {
     return file.slice(0, EXIF_SEARCH_BYTES).arrayBuffer().then(function (buffer) {
-      var bytes = new Uint8Array(buffer);
-      return startsWith(bytes, PNG_SIGNATURE) || (startsWith(bytes, JPEG_SIGNATURE) && jpegOrientation(bytes) === 1);
+      return isUprightPngOrJpeg(new Uint8Array(buffer));
     });
   }
 
@@ -171,13 +189,6 @@
     });
   }
 
-  // A promise of a PNG of the bitmap shrunk to at most sideMax pixels on its long side (never enlarged).
-  function shrunkPng(bitmap, sideMax) {
-    return Promise.resolve().then(function () {
-      return canvasToPng(scaledCanvas(bitmap, sideMax));
-    });
-  }
-
   // ------------------------------------------------------------ the choice
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
@@ -221,8 +232,7 @@
       read: readPicture,
       take: function (item, picture) {
         var bitmap = picture.bitmap;
-        // With config.sendSideMax every picture is sent shrunk to it (as PNG), so its bitmap is kept.
-        item.isSentAsIs = picture.isSentAsIs && !config.sendSideMax;
+        item.isSentAsIs = picture.isSentAsIs;
         item.width = bitmap.width;
         item.height = bitmap.height;
         choiceImage.src = previewUrl(bitmap);
@@ -272,9 +282,7 @@
       isConverted: function (item) {
         return !item.isSentAsIs;
       },
-      fileToSend: function (item) {
-        return config.sendSideMax ? shrunkPng(item.bitmap, config.sendSideMax) : fileToSend(item);
-      },
+      fileToSend: fileToSend,
       sentProblemText: function (blob) {
         return tooManyBytesText(blob.size, config.limits());
       }
@@ -328,7 +336,6 @@
     readPicture: readPicture,
     thumbnailUrl: thumbnailUrl,
     fileToSend: fileToSend,
-    shrunkPng: shrunkPng,
     unreadableText: unreadableText
   };
 })();

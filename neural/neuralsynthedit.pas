@@ -129,7 +129,7 @@ type
     Title, Description, KeyName, TimeText: string;
     Tempo, Seconds, BarSeconds: Double;
     Bars, Seed, StepsPerBar: integer;
-    Loop, SectionsWritten: boolean;
+    Loop, SectionsWritten, HasMusic: boolean;
     Sections: array of TSynthSectionOutline;
     Tracks: array of TSynthTrackOutline;
     Progression: TSynthProgressionOutline;
@@ -704,6 +704,7 @@ begin
       for PartPos := 0 to High(Track.Parts) do
       begin
         Part := Track.Parts[PartPos];
+        if PlaysChords then Result.HasMusic := True;
         Parts[PartPos].SectionName := Score.Sections[Part.SectionIndex].Name;
         if Part.Instrument <> nil then Parts[PartPos].InstrumentName := Part.Instrument.Name
         else Parts[PartPos].InstrumentName := '';
@@ -720,6 +721,7 @@ begin
               sskHold: Parts[PartPos].Levels[BarPos][StepPos] := -1;
               sskRest: Parts[PartPos].Levels[BarPos][StepPos] := 0;
             else
+              if BarPos < Score.Sections[Part.SectionIndex].Bars then Result.HasMusic := True;
               if (Length(Part.Accent) > 0) and SynthAccented(Part.Accent, Length(Steps[BarPos]), StepPos) and
                 not Steps[BarPos][StepPos].Marked then
                 Parts[PartPos].Levels[BarPos][StepPos] := csSynthAccentGain

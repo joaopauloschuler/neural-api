@@ -160,8 +160,7 @@
         byId('add-model-status'), current) : await webui.api.post('/api/model-imports', body, { timeoutMs: 0 });
       if (reply) {
         webui.announce(reply.checkpoint.name + ' was added.');
-        await webui.refreshSystem();
-        await store.fetch();
+        await store.refreshList();
         if (current()) {
           close(paneHashOf(reply.checkpoint.id));
         }
@@ -336,7 +335,7 @@
   function paneHashOf(id) {
     var entry = store.find(id);
     var isAll = returnHash === '#checkpoints' || /^#checkpoints\/all(\/|$)/.test(returnHash);
-    return '#checkpoints/' + (isAll || !entry ? 'all' : entry.task) + '/' + encodeURIComponent(id);
+    return parts.paneHash(isAll || !entry ? 'all' : entry.task, id);
   }
 
   // Below 576 px the example address does not fit the field: a shorter placeholder.
@@ -463,9 +462,7 @@
         return;
       }
       // A model another tab added is not in this page's list yet: read it first.
-      var listRead = store.find(listed.id) ? Promise.resolve() : webui.refreshSystem().then(function () {
-        return store.fetch();
-      }).catch(function () {});
+      var listRead = store.find(listed.id) ? Promise.resolve() : store.refreshList().catch(function () {});
       listRead.then(function () {
         close(paneHashOf(listed.id));
       });

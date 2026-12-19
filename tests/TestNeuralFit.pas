@@ -212,6 +212,8 @@ type
     // Fit faults L1 and L2 (tasklist.md)
     procedure TestClassifyImageIgnoresThePreviousAnswer;
     procedure TestLoadingFitDrawsOnlyItsOwnRange;
+    procedure TestImageLoadingFitDimensions;
+    procedure TestImageLoadingFitWorkerFailure;
     procedure TestFailingWorkerEndsTheFit;
     procedure TestHeldOutPassCountsEveryPicture;
     procedure TestImageFitHeldOutPassCountsEveryPicture;
@@ -2529,6 +2531,211 @@ begin
     Picture.Free;
     for I := 0 to 11 do DeleteFile(Folder + Format('%.2d.png', [I]));
     RemoveDir(Folder);
+  end;
+end;
+
+procedure TTestNeuralFit.TestImageLoadingFitDimensions;
+var
+  Base, PictureFile: string;
+  Picture, PictureInput, Target: TNNetVolume;
+  FileNames: TFileNameList;
+  Fit: TImageLoadingFitWithAccess;
+  I: integer;
+
+  procedure ExpectError(LoadPair: TNNetGet2VolumesProc; const Detail: string);
+  begin
+    try
+      LoadPair(0, 0, PictureInput, Target);
+    except
+      on E: Exception do
+      begin
+        AssertTrue(E.Message, Pos(ExtractFileName(FileNames[0]), E.Message) > 0);
+        AssertTrue(E.Message, Pos(Detail, E.Message) > 0);
+        exit;
+      end;
+    end;
+    Fail('Expected an image error containing ' + Detail);
+  end;
+
+  procedure CheckPicture(LoadPair: TNNetGet2VolumesProc);
+  var
+    SamplePos: integer;
+  begin
+    PictureInput.ReSize(2, 3, 3);
+    LoadPair(0, 0, PictureInput, Target);
+    AssertEquals('Width', 3, PictureInput.SizeX);
+    AssertEquals('Height', 2, PictureInput.SizeY);
+    AssertEquals('RGB', 3, PictureInput.Depth);
+    for SamplePos := 0 to Picture.Size - 1 do
+      AssertEquals('RGB sample ' + IntToStr(SamplePos), Picture.Raw[SamplePos] / 64 - 2,
+        PictureInput.Raw[SamplePos], 0);
+    AssertEquals('Image class', 1, PictureInput.Tag);
+    AssertEquals('Target class', 1, Target.Tag);
+    AssertEquals('Class count', 2, Target.Size);
+    AssertEquals('Other class', 0, Target.Raw[0], 0);
+    AssertEquals('True class', 1, Target.Raw[1], 0);
+  end;
+
+begin
+  Base := GetTempFileName(GetTempDir(false), 'fit-dimensions-' + IntToStr(System.GetProcessID) + '-');
+  PictureFile := Base + '.png';
+  Picture := TNNetVolume.Create(3, 2, 3);
+  PictureInput := TNNetVolume.Create();
+  Target := TNNetVolume.Create();
+  FileNames := TFileNameList.Create();
+  Fit := TImageLoadingFitWithAccess.Create();
+  try
+    for I := 0 to Picture.Size - 1 do Picture.Raw[I] := I * 15;
+    AssertTrue('Write rectangular PNG', SaveImageFromVolumeIntoFile(Picture, PictureFile));
+    FileNames.AddInteger(PictureFile, 1);
+    FileNames.ClassCount := 2;
+    Fit.FTrainingFileNames := FileNames;
+    Fit.FValidationFileNames := FileNames;
+    Fit.FTestFileNames := FileNames;
+    Fit.FThreadNum := 1;
+    Fit.FTrainingSampleProcessedCnt.ReSize(1);
+    AssertFalse('Resizing is the default', Fit.StrictImageLoading);
+    Fit.FSizeX := 3;
+    Fit.FSizeY := 2;
+    CheckPicture(@Fit.GetTestProc);
+    Fit.FSizeX := 2;
+    Fit.FSizeY := 3;
+    Fit.GetValidationProc(0, 0, PictureInput, Target);
+    AssertEquals('Resized width', 2, PictureInput.SizeX);
+    AssertEquals('Resized height', 3, PictureInput.SizeY);
+    AssertEquals('Resized class', 1, PictureInput.Tag);
+    Fit.StrictImageLoading := true;
+    ExpectError(@Fit.GetTrainingProc, '3x2 pixels. Expected 2x3');
+    Fit.FSizeX := 3;
+    ExpectError(@Fit.GetValidationProc, '3x2 pixels. Expected 3x3');
+    Fit.FSizeX := 2;
+    Fit.FSizeY := 2;
+    ExpectError(@Fit.GetTestProc, '3x2 pixels. Expected 2x2');
+    Fit.FSizeX := 3;
+    AssertEquals('Fit width', 3, Fit.SizeX);
+    AssertEquals('Fit height', 2, Fit.SizeY);
+    CheckPicture(@Fit.GetTrainingProc);
+    CheckPicture(@Fit.GetValidationProc);
+    CheckPicture(@Fit.GetTestProc);
+
+    // FPC 3.2 returns false for PNG data with an unknown file extension.
+    AssertTrue('Write PNG with .tmp extension', SaveImageFromVolumeIntoPNGFile(Picture, Base));
+    if not LoadImageFromFileIntoVolume(Base, PictureInput) then
+    begin
+      FileNames[0] := Base;
+      ExpectError(@Fit.GetTestProc, 'Could not decode');
+      FileNames[0] := PictureFile;
+    end;
+
+    Fit.TrainingVolumeCacheEnabled := true;
+    Fit.TrainingVolumeCachePct := 100;
+    Fit.TrainingVolumeCacheSize := 1;
+    Fit.FTrainingVolumeCache := TNNetVolumeList.Create();
+    Fit.FTrainingVolumeCache.AddVolumes(1, 3, 2, 3);
+    Fit.FTrainingVolumeCache.FillTag(0, -1);
+    Fit.FSizeY := 4;
+    ExpectError(@Fit.GetTrainingProc, '3x2 pixels. Expected 3x4');
+    AssertEquals('Rejected image did not enter the cache', -1, Fit.FTrainingVolumeCache[0].Tag);
+    Fit.FSizeY := 2;
+    CheckPicture(@Fit.GetTrainingProc);
+    TFileStream.Create(PictureFile, fmCreate).Free;
+    CheckPicture(@Fit.GetTrainingProc);
+    ExpectError(@Fit.GetValidationProc, 'Could not decode');
+  finally
+    Fit.FTrainingVolumeCache.Free;
+    Fit.Free;
+    FileNames.Free;
+    Target.Free;
+    PictureInput.Free;
+    Picture.Free;
+    DeleteFile(PictureFile);
+    DeleteFile(Base);
+  end;
+end;
+
+procedure TTestNeuralFit.TestImageLoadingFitWorkerFailure;
+var
+  Base, GoodFile, BadFile: string;
+  GoodFileReader: TFileStream;
+  Picture: TNNetVolume;
+  Training, HeldOut, TestFiles: TFileNameList;
+  Net: TNNet;
+  Fit: TImageLoadingFitWithAccess;
+
+  procedure RunFit(ExpectFailure: boolean);
+  var
+    Failure: string;
+  begin
+    Failure := '';
+    try
+      Fit.FitLoading(Net, 3, 2, Training, HeldOut, TestFiles, 2, 1);
+    except
+      on E: Exception do Failure := E.Message;
+    end;
+    if ExpectFailure then
+    begin
+      AssertTrue('Worker must identify the corrupt PNG: ' + Failure,
+        Pos(ExtractFileName(BadFile), Failure) > 0);
+      AssertTrue(Failure, Pos('Could not decode', Failure) > 0);
+    end
+    else AssertEquals('Retry after worker errors', '', Failure);
+    AssertFalse('Workers must stop', Fit.Running);
+    AssertFalse('Fit must release the cache', Assigned(Fit.FTrainingVolumeCache));
+  end;
+
+begin
+  Base := GetTempFileName(GetTempDir(false), 'fit-worker-' + IntToStr(System.GetProcessID) + '-');
+  GoodFile := Base + '.png';
+  BadFile := Base + '-corrupt.png';
+  Picture := TNNetVolume.Create(3, 2, 3);
+  Training := TFileNameList.Create();
+  HeldOut := TFileNameList.Create();
+  TestFiles := TFileNameList.Create();
+  Net := TNNet.Create();
+  Fit := TImageLoadingFitWithAccess.Create();
+  try
+    AssertTrue('Write PNG', SaveImageFromVolumeIntoFile(Picture, GoodFile));
+    TFileStream.Create(BadFile, fmCreate).Free;
+    Training.ClassCount := 2;
+    Training.AddInteger(GoodFile, 0);
+    Training.AddInteger(BadFile, 1);
+    HeldOut.ClassCount := 2;
+    HeldOut.AddInteger(BadFile, 1);
+    Net.AddLayer([TNNetInput.Create(3, 2, 3), TNNetFullConnectLinear.Create(2),
+      TNNetSoftMax.Create()]);
+    Fit.HideMessages();
+    Fit.Verbose := false;
+    Fit.FileNameBase := Base;
+    Fit.MaxThreadNum := 2;
+    Fit.FDefaultThreadCount := 2;
+    Fit.StrictImageLoading := true;
+    Fit.HasResizing := false;
+    Fit.MaxCropSize := 0;
+    RunFit(true);
+    Training[1] := GoodFile;
+    Fit.TrainingVolumeCacheEnabled := true;
+    Fit.TrainingVolumeCacheSize := 1;
+    // Keep a reader open so the test covers overlapping reads on every run.
+    GoodFileReader := TFileStream.Create(GoodFile, fmOpenRead or fmShareDenyWrite);
+    try
+      RunFit(true);
+      HeldOut[0] := GoodFile;
+      RunFit(false);
+    finally
+      GoodFileReader.Free;
+    end;
+  finally
+    Fit.Free;
+    Net.Free;
+    TestFiles.Free;
+    HeldOut.Free;
+    Training.Free;
+    Picture.Free;
+    DeleteFile(BadFile);
+    DeleteFile(GoodFile);
+    DeleteFile(Base + '.nn');
+    DeleteFile(Base + '.csv');
+    DeleteFile(Base);
   end;
 end;
 

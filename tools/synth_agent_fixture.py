@@ -9,8 +9,7 @@ Only pure functions are called (no agent, no provider, no network, nothing writt
   explanations agent.clean_explanations / clean_summary (the result or the error's words)
   diffs        agent.diff_summary of score pairs (difflib.unified_diff, n=1, cut at 80 lines)
   headlines    checks.headline of reports given as facts, findings and sections
-  prompts      agent.prompt_text of hand-off requests; "```yaml" and the check header's
-               "vidgen music check" written as the port writes them ("```json", "Synth check")
+  prompts      agent.prompt_text with the port's JSON fence, check heading and no empty sections
 Writes tests/fixtures/synth/agent.json (--out), read by tests/TestNeuralSynthAgent.pas.
   ( ulimit -v 3145728; /home/bpsa/x/bin/python -I tools/synth_agent_fixture.py )
 --source: the schu-video-generator checkout (default: ../schu-video-generator).
@@ -105,12 +104,24 @@ def requests(agent):
     check = {"verdict": "fine", "level": "ok", "headline": [], "findings": [], "text": "line one\nline two\n\n"}
     diff = {"parent": 1, "version": 2, "label": "set tempo 100", "changed_lines": 2, "diff": "--- v1\n+++ v2\n@@ -1 +1 @@"}
     common = {"format": 1, "id": "r1", "created": "2026-12-16T12:00:00", "session": "s",
-              "instruction": agent.INSTRUCTION, "reply_format": agent.REPLY_FORMAT}
+              "instruction": "Polish the rhythm.", "reply_format": agent.REPLY_FORMAT,
+              "blank": False, "for_narration": False}
     return [
         dict(common, title="calm", base=2, score=SCORE_TEXT + "\n\n", notes=[base_note, moved], check=check, diff=diff),
         dict(common, title="", base=1, score=SCORE_TEXT, notes=[], check=None, diff=None),
         dict(common, title=None, base=4, score=SCORE_TEXT, notes=[base_note], check=dict(check, text=None), diff=None),
     ]
+
+
+def studio_prompt(request, text):
+    """Keep the original prompt layout except for the port's heading and omitted empty sections."""
+    text = text.replace("```yaml", "```json")
+    if not request["notes"]:
+        text = text[:text.index("## Notes")] + text[text.index("## The score"):]
+    header = "## The check report"
+    if not (request["check"] or {}).get("text"):
+        return text[:text.index(header)].rstrip("\n") + "\n"
+    return text.replace(header + " (vidgen music check: how it sits under narration)", header)
 
 
 def main():
@@ -156,8 +167,7 @@ def main():
     prompts = []
     for request in requests(agent):
         request["reply_format"] = request["reply_format"].replace("```yaml", "```json")
-        text = agent.prompt_text(request).replace("```yaml", "```json").replace(
-            "(vidgen music check: how it sits under narration)", "(Synth check: how it sits under narration)")
+        text = studio_prompt(request, agent.prompt_text(request))
         prompts.append({"request": request, "prompt": text})
     doc = {"source": "schu-video-generator", "commit": commit, "tool": "tools/synth_agent_fixture.py",
            "replies": replies, "explanations": explanations, "diffs": diffs, "headlines": headlines,

@@ -3,11 +3,10 @@
 // its bar, beat, section and the version heard, and places it again in every version (the same bar
 // of its section). Notes show as pins on the lane and in the Notes tab (edit, resolve, delete;
 // click to play from a little before). A note's words are the user's: they go in as text only
-// (dom.js html). "Ask an agent" writes a hand-off into the session folder; the user copies its
-// prompt into any assistant and pastes the reply here, or an assistant that runs commands answers
-// with `Synth propose` (the page polls the session and the proposal appears). The page never calls
-// a model. A proposal is a new version to A/B against the current one, then keep or discard; one
-// with problems can only be dismissed. Replies, prompts and lines are shown as text only.
+// (dom.js html). Studio previews the prompt without writing a hand-off. Users can copy the
+// prompt or ask a local Chat model. Both replies wait for "Review proposal". Studio also polls for
+// `Synth propose` replies. A proposal is a new version to A/B against the current one, then keep or
+// discard. Replies, prompts and lines are shown as text only.
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
@@ -16,13 +15,15 @@ import { abWith, showVersions, versionName } from "./versions.js";
 const $ = (id) => document.getElementById(id);
 const LEAD_SECONDS = 1.5;   // a note plays from this long before its moment
 const MAX_CHARS = 500;      // notes.py MAX_NOTE_CHARS (the server refuses more)
+const MAX_CHANGE_CHARS = 4000;
+const PREVIEW_DELAY_MS = 250;
+const MAX_SAVED_REPLY = 250000; // the server's 200,000-character score plus text for the notes
 const TAB_KEY = "webui.synth.studio.tab";
 const POLL_MS = 1500;       // how often the page asks whether Synth propose added a proposal
 
 let ctx = null;
 let editor = null;          // the note being written or edited: {id: null | "n3", seconds, version, saving}
-let handoff = null;         // the last "Ask an agent" answer: {request, prompt, file, folder}
-let handoffFor = undefined; // the session whose hand-off was looked for
+let agent = null;           // the open project's prompt, exchange and pending operation
 
 // ----- where a moment is (as the server's notes.locate) ------------------------------------------
 
@@ -74,23 +75,20 @@ export function showNotes() {
   const why = ctx.state.score?.outline ? "" : "Load a score that reads first: a note is pinned to its bars";
   add.disabled = Boolean(why);
   add.title = why || "Pin a listening note at this moment (N)";
-  const ask = $("ask");
-  const askWhy = !ctx.state.session ? "Open a score first" : ctx.state.score?.outline ? "" : "The version shown has problems: fix them first";
-  ask.disabled = Boolean(askWhy);
-  ask.title = askWhy || "Make the hand-off of the version shown: its score, the open notes, the check and the last change";
-  ask.textContent = count ? `Ask an agent about ${count} note${count > 1 ? "s" : ""}` : "Ask an agent";
-  const sessionId = ctx.state.session?.id ?? null;
-  if (handoffFor !== sessionId) {
-    handoffFor = sessionId; // another piece (or the page just loaded): its last hand-off, if any
-    handoff = null;
-    drawHandoff();
-    if (sessionId) loadHandoff(sessionId);
-  } else if (handoff) askAgainLabel(); // the version shown changed: "Ask again about vN"
-  const waiting = $("handoff").querySelector(".waiting");
-  if (handoff && waiting && (ctx.state.proposals || []).some((x) => x.request === handoff.request.id)) {
-    waiting.classList.add("done");
-    waiting.textContent = "answered";
+  if (agent?.session !== ctx.state.session.id) resetAgent(ctx.state.session.id);
+  const blank = ctx.state.score?.blank;
+  const mode = blank ? "music" : "change";
+  if (agent.mode !== mode) {
+    agent.mode = mode;
+    const field = $("ask-change");
+    field.value = agent.descriptions[mode];
+    field.placeholder = blank ? "A gentle piano melody with a warm bass line and soft drums."
+      : "Soften the drums in the chorus and bring out the bass.";
+    $("describe-change").textContent = blank ? "Describe your music" : "Describe a change";
+    $("compose-hint").hidden = !blank;
+    showChange(blank || Boolean(field.value));
   }
+  syncPrompt();
 }
 
 // ----- pins on the lane --------------------------------------------------------------------------
@@ -154,6 +152,7 @@ function openEditor(id, seconds) {
   const where = note ? note.at : playing === ctx.state.score?.version ? whereAt(seconds) : null;
   if (!note && !ctx.outline()?.sections?.length) return;
   editor = { id, seconds, version: note ? note.version : playing, saving: false };
+  syncPrompt();
   const box = $("note-editor");
   box.hidden = false;
   const made = note ? ` · made on ${versionName(note.version)}` : "";
@@ -190,6 +189,7 @@ export function finishNote() {
 
 function closeEditor() {
   editor = null;
+  syncPrompt();
   // focus leaves the editor for the page, so Space plays / pauses again at once
   if ($("note-editor").contains(document.activeElement)) document.activeElement.blur();
   $("note-editor").hidden = true;
@@ -302,133 +302,334 @@ export function showTab(name) {
   ctx.storage(TAB_KEY, name);
 }
 
-// ----- Ask an agent ------------------------------------------------------------------------------
+// ----- Ask an AI agent ---------------------------------------------------------------------------
 
-async function ask() {
-  try {
-    const answer = await api.ask(ctx.state.score?.version);
-    if (answer.stale) return;
-    handoff = answer;
-    drawHandoff();
-    const n = handoff.request.notes.length;
-    ctx.status(`Hand-off ready with ${n} note${n === 1 ? "" : "s"}: copy the prompt into an assistant, then paste its reply`);
-  } catch (err) {
-    ctx.status(err.message, "error");
-  }
+const noteCount = (n) => `${n} open note${n === 1 ? "" : "s"}`;
+
+function agentStatus(text, error = false) {
+  $("ask-status").textContent = text;
+  $("ask-status").classList.toggle("text-danger", error);
 }
 
-// The session's last hand-off (kept in its folder), shown again after a reload.
-async function loadHandoff(sessionId) {
+function setPanel(open) {
+  $("studio-agent-panel").hidden = !open;
+  for (const id of ["studio-agent", "notes-agent"]) $(id).setAttribute("aria-expanded", String(open));
+}
+
+function showChange(open) {
+  $("ask-change").hidden = !open;
+  $("describe-change").setAttribute("aria-expanded", String(open));
+}
+
+// A new project gets new fields, so a late clipboard callback cannot select the next project's prompt.
+function resetAgent(session) {
+  setPanel(false);
+  clearPrompt();
+  agent?.exchange.dispose();
+  agentStatus("");
+  $("reply-storage").textContent = "";
+  const exchange = window.webui.createAgentExchange(rememberReply, currentKey);
+  const prompt = window.webui.field(exchange.element, "prompt");
+  prompt.placeholder = "Studio updates the prompt as you type.";
+  prompt.setAttribute("aria-label", "Prompt preview");
+  prompt.closest("label").replaceWith(html`<details class="mb-2"><summary>Prompt preview</summary>${prompt}</details>`);
+  exchange.reply.placeholder = "Paste the whole reply, including the JSON score or edits and any lines for your notes.";
+  exchange.reply.setAttribute("aria-describedby", "reply-hint ask-status");
+  $("studio-agent-fields").replaceChildren(exchange.element);
+  agent = { session, key: `webui.synth.studio.reply.${session}`, exchange, preview: null, replyTo: null, busy: false };
+  agent.descriptions = { music: "", change: "" };
+  $("ask-for-narration").checked = false;
   try {
-    const found = await api.lastHandoff();
-    if (found && handoffFor === sessionId && !handoff && found.request?.session === sessionId) {
-      handoff = found;
-      drawHandoff();
+    const saved = JSON.parse(sessionStorage.getItem(agent.key));
+    $("ask-for-narration").checked = saved?.forNarration === true;
+    for (const mode of Object.keys(agent.descriptions)) {
+      if (typeof saved?.[mode] === "string") agent.descriptions[mode] = saved[mode];
+    }
+    if (typeof saved?.text === "string" && saved.text.trim()) {
+      exchange.reply.value = saved.text;
+      agent.replyTo = saved.prompt_key;
+      if (saved.request) agent.legacyRequest = saved.request;
     }
   } catch {
-    // the card is a nicety: Ask an agent makes it again
+    // Storage can be unavailable. Editing still works in the open project.
+  }
+  exchange.setLocalEnabled(true);
+  updateAgent();
+}
+
+function rememberFields() {
+  const { music, change } = agent.descriptions;
+  const forNarration = $("ask-for-narration").checked;
+  const reply = agent.exchange.reply.value;
+  const tooLong = reply.length > MAX_SAVED_REPLY;
+  const text = tooLong || !reply.trim() ? "" : reply;
+  try {
+    if (!text && !music && !change && !forNarration) sessionStorage.removeItem(agent.key);
+    else sessionStorage.setItem(agent.key, JSON.stringify({
+      music, change, forNarration, text, prompt_key: agent.replyTo, request: agent.legacyRequest,
+    }));
+    $("reply-storage").textContent = tooLong ? "Copy this long reply before leaving the project." : "";
+  } catch {
+    $("reply-storage").textContent = "Browser storage unavailable. Copy your work before leaving this project.";
   }
 }
 
-function drawHandoff() {
-  const box = $("handoff");
-  if (!handoff) {
-    box.hidden = true;
-    box.replaceChildren();
+function rememberReply(text) {
+  agentStatus("");
+  if (!text.trim()) {
+    agent.replyTo = null;
+    agent.legacyRequest = null;
+  } else if (agent.replyTo === null && !agent.legacyRequest) {
+    agent.replyTo = agent.preview?.key;
+  }
+  rememberFields();
+  updateAgent();
+}
+
+// Older replies name the saved request. Only that exact request can supply their prompt key.
+async function restoreReply(owner) {
+  const id = owner.legacyRequest;
+  try {
+    const saved = await api.lastHandoff();
+    if (owner !== agent || id !== owner.legacyRequest || saved?.request.session !== owner.session || saved.request.id !== id) return;
+    owner.replyTo = saved.prompt_key;
+    owner.legacyRequest = null;
+    rememberFields();
+    updateAgent();
+  } catch {
+    // Keep the text available for manual copying.
+  }
+}
+
+function matchesPrompt(preview) {
+  const { session, score } = ctx.state;
+  return preview && preview.revision === session.revision && preview.version === score?.version &&
+    preview.version === session.current && preview.change === $("ask-change").value.trim() &&
+    preview.forNarration === $("ask-for-narration").checked;
+}
+
+function currentKey() {
+  const preview = agent.preview;
+  if (!preview?.key || agent.busy || editor || ctx.hasPendingEdits() || $("studio-agent-panel").hidden || !ctx.isShown() ||
+      ctx.state.session.id !== agent.session || !matchesPrompt(preview)) return null;
+  return preview.key;
+}
+
+function updateAgent() {
+  const { replyTo, busy, exchange, preview } = agent;
+  const key = currentKey();
+  const hasReply = Boolean(exchange.reply.value.trim());
+  const wrongPrompt = hasReply && preview?.key && replyTo !== preview.key;
+  $("ask-change").readOnly = busy;
+  $("ask-for-narration").disabled = busy;
+  exchange.reply.readOnly = busy || (!preview?.key && !exchange.reply.value);
+  exchange.setLocalEnabled(Boolean(key));
+  $("handoff").hidden = !preview?.key || (busy && !$("handoff").open);
+  $("paste-make").disabled = !key || !hasReply || wrongPrompt;
+  const hint = wrongPrompt ? "This reply belongs to another prompt. Restore that prompt or copy the reply and clear the field."
+    : "Compare the proposal with your draft before you keep or discard it.";
+  window.webui.setTextIfChanged($("reply-hint"), hint);
+}
+
+function closeHandoff() {
+  $("handoff").open = false;
+  $("handoff-command").textContent = "";
+}
+
+function clearPrompt() {
+  const preview = agent?.preview;
+  if (!preview) return;
+  clearTimeout(preview.timer);
+  preview.controller.abort();
+  agent.preview = null;
+  agent.exchange.setPrompt("");
+  closeHandoff();
+}
+
+// Invalidate immediately, even while autosave is pending. Only the newest preview may enable actions.
+function syncPrompt(force = false) {
+  if (!agent || agent.session !== ctx.state.session?.id || $("studio-agent-panel").hidden) return;
+  const { session, score } = ctx.state;
+  const change = $("ask-change").value.trim();
+  const tooLong = change.length > 2 * MAX_CHANGE_CHARS || [...change].length > MAX_CHANGE_CHARS;
+  const wait = tooLong ? `Keep your description to ${MAX_CHANGE_CHARS} characters or fewer.`
+    : editor ? "Save or close the listening note first."
+    : ctx.hasPendingEdits() ? "Waiting for the draft to save."
+    : !ctx.outline() ? "Fix the score before asking an agent."
+    : session.current !== score.version ? "Waiting for the current draft." : "";
+  const { revision } = session;
+  if (!wait && !force && matchesPrompt(agent.preview)) {
+    updateAgent();
     return;
   }
-  const r = handoff.request;
-  const answered = (ctx.state.proposals || []).some((x) => x.request === r.id);
-  const kb = (new TextEncoder().encode(handoff.prompt).length / 1024).toFixed(1);
-  const made = typeof r.created === "string" ? r.created.slice(11, 16) : "";
-  const notes = `${r.notes.length} open note${r.notes.length === 1 ? "" : "s"}`;
-  const command = `Synth propose ${handoff.folder} --reply reply.txt`;
-  box.hidden = false;
-  box.replaceChildren(html`
-    <p class="ho-line">Hand-off for <b>${versionName(r.base)}</b>${made ? html` <span class="dim">made at ${made}</span>` : ""}: ${notes},
-      ${r.check ? "the check" : "no check yet"}${r.diff ? ", the last change" : ""}.
-      <button type="button" class="btn small" id="ask-again"></button>
-      Answer it with:</p>
-    <ol class="ways">
-      <li><b>Any chat assistant</b>: <button type="button" class="btn small" id="copy-prompt">Copy prompt</button> (${kb} KB), paste it there,
-        then <button type="button" class="btn small" id="paste-open">Paste reply</button></li>
-      <li><b>An assistant that runs commands</b>: it saves its reply in a file and runs <code>${command}</code>, which must run on the server; the proposal appears above the tracks.
-        <span class="waiting${answered ? " done" : ""}">${answered ? "answered" : "waiting for a proposal…"}</span></li>
-    </ol>
-    <textarea class="field prompt-copy" id="prompt-copy" rows="4" readonly aria-label="The prompt to copy" hidden></textarea>
-    <div class="paste-box" id="paste-box" hidden>
-      <textarea class="field" id="paste-text" rows="6" spellcheck="false" placeholder="Paste the whole reply: the score in a json block (or a list of edits) and the n1: … lines"
-        aria-label="The assistant's reply"></textarea>
-      <div class="ne-actions"><button type="button" class="btn small primary" id="paste-make">Make the proposal</button><button type="button" class="btn small" id="paste-cancel">Cancel</button></div>
-    </div>`);
-  askAgainLabel();
-}
-
-function askAgainLabel() {
-  const button = $("ask-again");
-  if (!button || !handoff) return;
-  const now = ctx.state.score?.version ?? "–";
-  button.textContent = handoff.request.base !== now ? "Ask about the draft" : "Ask again";
-  button.title = "Include the current draft and open notes";
-}
-
-// The prompt to the clipboard; where the browser refuses, the prompt is shown selected for Ctrl+C.
-async function copyPrompt() {
-  const text = handoff?.prompt || "";
-  try {
-    await navigator.clipboard.writeText(text);
-    $("prompt-copy").hidden = true;
-    ctx.status("prompt copied: paste it into a chat assistant, then Paste reply its answer");
-  } catch {
-    const area = $("prompt-copy");
-    area.value = text;
-    area.hidden = false;
-    area.focus();
-    area.select();
-    ctx.status("the browser did not let the page copy: the prompt is selected below, press Ctrl+C");
+  clearPrompt();
+  $("ask-change").setAttribute("aria-invalid", String(tooLong));
+  $("handoff-summary").classList.toggle("text-danger", tooLong);
+  $("handoff-summary").textContent = wait || "Updating prompt…";
+  if (!wait) {
+    const forNarration = $("ask-for-narration").checked;
+    const preview = { version: score.version, revision, change, forNarration, controller: new AbortController() };
+    agent.preview = preview;
+    preview.timer = setTimeout(loadPrompt, PREVIEW_DELAY_MS, preview);
   }
-  document.body.dataset.copied = String(text.length);
+  updateAgent();
 }
 
-async function makeFrom(call, words) {
-  ctx.status(words, "busy");
+async function loadPrompt(preview) {
+  const { version, revision, controller } = preview;
   try {
-    const doc = await call();
-    if (doc.stale) return false;
-    applyState(doc);
-    const made = (doc.proposals || []).find((x) => x.id === doc.proposal);
-    if (made) ctx.status("Compare the proposal with A/B, then keep or discard it");
-    return true;
-  } catch (err) {
-    const first = err.problems?.[0];
-    ctx.status(first ? `${err.message} ${first.where ? `${first.where}: ` : ""}${first.message}` : err.message, "error");
-    return false;
-  }
-}
-
-async function onHandoffClick(e) {
-  const id = e.target.closest("button")?.id;
-  if (id === "ask-again") ask();
-  else if (id === "copy-prompt") copyPrompt();
-  else if (id === "paste-open") {
-    $("paste-box").hidden = false;
-    $("paste-text").focus();
-  } else if (id === "paste-cancel") $("paste-box").hidden = true;
-  else if (id === "paste-make") {
-    const reply = $("paste-text").value;
-    if (!reply.trim()) {
-      ctx.status("paste the assistant's reply in the box first", "error");
-      return;
+    const answer = await api.previewPrompt(preview, controller.signal);
+    if (controller.signal.aborted || preview.revision !== revision) return;
+    const { request } = answer;
+    if (request.session !== agent.session || request.base !== version || answer.revision !== revision ||
+        request.for_narration !== preview.forNarration || !answer.prompt || !answer.prompt_key) {
+      throw new Error("The project changed. Check the draft and try again.");
     }
-    if (await makeFrom(() => api.pasteReply(reply), "reading the reply…")) $("paste-box").hidden = true;
+    if (preview.key === answer.prompt_key) return;
+    closeHandoff();
+    agent.preview = { ...preview, key: answer.prompt_key, hasCheck: Boolean(request.check) };
+    agent.exchange.setPrompt(answer.prompt);
+    const field = window.webui.field(agent.exchange.element, "prompt");
+    field.setSelectionRange(0, 0);
+    field.scrollTop = 0;
+    const summary = [`Draft v${request.base} (${versionName(request.base)})`, noteCount(request.notes.length),
+      request.check ? "audio check" : "", request.diff ? "last change" : ""];
+    $("handoff-summary").textContent = summary.filter(Boolean).join(" · ");
+  } catch (err) {
+    if (controller.signal.aborted || preview.revision !== revision) return;
+    clearPrompt();
+    $("handoff-summary").textContent = err.message;
+    $("handoff-summary").classList.add("text-danger");
+    if (err.code === "project_changed") pollNow();
   }
+  updateAgent();
+}
+
+// Other tabs can finish a check without changing the revision. Leave an unchanged local request alone.
+function recheckPrompt() {
+  const preview = agent?.preview;
+  if (!preview?.key || agent.busy) return;
+  preview.controller.abort();
+  preview.controller = new AbortController();
+  loadPrompt(preview);
+}
+
+function openAgent(opener = $("studio-agent")) {
+  agent.opener = opener;
+  setPanel(true);
+  const blank = ctx.state.score?.blank;
+  $(blank ? "ask-change" : "ask-title").focus({ preventScroll: true });
+  ctx.scrollBelowTransport($("studio-agent-panel"));
+  if (agent.legacyRequest) restoreReply(agent);
+  syncPrompt();
+}
+
+function hideAgent() {
+  setPanel(false);
+  clearPrompt();
+  if (agent) agent.exchange.element.querySelector("details").open = false;
+}
+
+function closeAgent() {
+  hideAgent();
+  (agent.opener.offsetWidth ? agent.opener : $("studio-agent")).focus();
+}
+
+// Flush autosave before joining the edit queue. A later edit must wait for Keep to select its version.
+async function agentAction(progress, perform) {
+  const owner = agent;
+  if (owner.busy || !ctx.isShown()) return;
+  owner.busy = true;
+  updateAgent();
+  const status = (text, error = false) => {
+    if ($("studio-agent-panel").hidden) ctx.status(text, error ? "error" : "");
+    else agentStatus(text, error);
+  };
+  status(progress);
+  try {
+    const version = await ctx.finishDraft();
+    if (owner !== agent || !ctx.isShown()) return;
+    const failure = await ctx.serial(() => {
+      if (owner !== agent || !ctx.isShown()) return;
+      const { session, score, revision, typing } = ctx.state;
+      // Starring or renaming a version can update the session before polling brings in the new score.
+      const newerSession = session.revision > revision;
+      if (typing || version !== score.version || (newerSession && version !== session.current)) {
+        return new Error("The draft changed. Review it and try again.");
+      }
+      // Return the error so the next edit or navigation can still wait on the queue.
+      return perform(version, newerSession ? session.revision : revision).catch((err) => err);
+    });
+    if (failure) throw failure;
+  } catch (err) {
+    if (owner !== agent || !ctx.isShown()) return;
+    const first = err.problems?.[0];
+    const message = err.code === "project_changed" ? "The project changed. Review the current draft and try again." : err.message;
+    status(first ? [message, first.where, first.message].filter(Boolean).join(" ") : message, true);
+    if (err.code === "project_changed") pollNow();
+    if (["request_changed", "project_changed", "prompt_changed"].includes(err.code)) syncPrompt(true);
+  } finally {
+    owner.busy = false;
+    if (owner === agent) updateAgent();
+  }
+}
+
+// Save the exact preview only when the user opens the CLI instructions or reviews a reply.
+async function saveHandoff(preview, version, revision) {
+  if (agent.preview !== preview || version !== preview.version || revision !== preview.revision) {
+    throw new Error("The prompt changed. Check the current prompt and try again.");
+  }
+  const answer = await api.saveHandoff(preview);
+  if (agent.preview !== preview || answer.request.session !== agent.session || answer.prompt_key !== preview.key || !answer.request.id) {
+    throw new Error("The prompt changed. Check the current prompt and try again.");
+  }
+  if (answer.revision > ctx.state.session.revision) ctx.state.session.revision = answer.revision;
+  preview.revision = answer.revision;
+  return answer;
+}
+
+function openHandoff() {
+  if (!$("handoff").open || !currentKey()) return;
+  const { preview } = agent;
+  return agentAction("Saving prompt for Synth propose…", async (version, revision) => {
+    const answer = await saveHandoff(preview, version, revision);
+    $("handoff-command").textContent = `Synth propose "${answer.folder}" --reply reply.txt`;
+    agentStatus("");
+  });
+}
+
+function pasteReply() {
+  if ($("paste-make").disabled) return;
+  const { exchange, preview } = agent;
+  const reply = exchange.reply.value;
+  return agentAction("Reading reply…", async (version, revision) => {
+    const answer = await saveHandoff(preview, version, revision);
+    const doc = await api.pasteReply(reply, answer.request.id, answer.revision);
+    if (doc.stale) return;
+    applyState(doc);
+    if (exchange.reply.value === reply) {
+      exchange.reply.value = "";
+      rememberReply("");
+    }
+    ctx.status("Compare the proposal with A/B, then keep or discard it.");
+    if (!ctx.isShown() || $("studio-agent-panel").hidden) return;
+    const proposal = Array.from($("proposal-bar").children).find((row) => row.dataset.id === doc.proposal);
+    if (proposal) {
+      proposal.querySelector("button").focus({ preventScroll: true });
+      ctx.scrollBelowTransport(proposal);
+    }
+  });
 }
 
 // ----- proposals ---------------------------------------------------------------------------------
 
 function sourceWords(p) {
-  const via = { propose: "through Synth propose", paste: "pasted" }[p.source] || p.source;
+  const via = { propose: "through Synth propose", paste: "from the reply field" }[p.source] || p.source;
   return p.agent ? `${via} (${p.agent})` : via;
+}
+
+function changedBase(proposal, version) {
+  return proposal.base !== version && proposal.version !== version;
 }
 
 function drawProposals() {
@@ -445,6 +646,7 @@ function drawProposals() {
       </div>`;
     }
     const playing = Boolean(ab.on && ab.version === p.version);
+    const outdated = changedBase(p, ctx.state.score.version);
     const lines = Object.entries(p.explanations || {}).map(([id, text]) => {
       const note = notes().find((n) => n.id === id);
       const about = note ? html`<span class="dim">${placeText(note.at)} · “${note.text}”</span>` : html`<span class="dim">(no such note)</span>`;
@@ -456,8 +658,9 @@ function drawProposals() {
         <b>Agent proposal</b><span class="dim">from ${versionName(p.base)} · ${sourceWords(p)}${p.summary ? ` · “${p.summary}”` : ""}</span>
         <span class="spacer"></span>
         <button type="button" class="btn small${playing ? " on" : ""}" data-act="ab" aria-pressed="${playing}" title="Compare the proposal (A) with the draft (B) at the same moment">${playing ? "Back to draft" : "▶ A/B with draft"}</button>
-        <button type="button" class="btn small primary" data-act="keep">Keep proposal</button>
+        <button type="button" class="btn small primary" data-act="keep" disabled="${outdated}">Keep proposal</button>
         <button type="button" class="btn small danger" data-act="discard">Discard</button></div>
+      ${outdated && html`<p class="p-none">The draft changed. Return to “${versionName(p.base)}” in History before keeping this proposal, or ask again about the current draft.</p>`}
       ${lines.length ? html`<ul class="p-lines">${lines}</ul>` : html`<p class="dim p-none">No line per note came with it.</p>`}
       ${missing.length ? html`<p class="dim p-none">No line for ${missing.join(", ")}.</p>` : ""}
     </div>`;
@@ -477,16 +680,19 @@ async function onProposalClick(e) {
     if (on && !ctx.player.playing) await ctx.play();
     return;
   }
-  try {
+  return agentAction(act === "keep" ? "Keeping proposal…" : "Discarding proposal…", async (version, revision) => {
+    if (act === "keep" && changedBase(proposal, version)) throw new Error("The draft changed. Review it before keeping a proposal.");
+    const doc = await api.decideProposal(proposal.id, act === "keep", revision);
+    if (doc.stale || doc.revision < ctx.state.revision) return;
     const wasA = ctx.state.ab.version === proposal.version;
-    const doc = await api.decideProposal(proposal.id, act === "keep");
-    if (doc.stale) return;
+    agentStatus("");
     if (wasA) {
       ctx.state.ab.on = false;
       ctx.state.ab.version = null;
     }
     if (act === "keep") {
       ctx.state.ab.on = false;
+      ctx.state.variation = null;
       ctx.show(doc);
       ctx.status("Kept the proposal and resolved its notes");
     } else {
@@ -494,9 +700,7 @@ async function onProposalClick(e) {
       ctx.status(proposal.status === "invalid" ? "dismissed" : "Discarded proposal");
       if (wasA) ctx.refreshAudio();
     }
-  } catch (err) {
-    ctx.status(err.message, "error");
-  }
+  });
 }
 
 // ----- polling: what Synth propose added ---------------------------------------------------------
@@ -526,7 +730,8 @@ async function poll() {
   polling = true;
   try {
     const doc = await api.poll(ctx.state.revision);
-    if (!ctx.isShown() || ctx.state.typing || doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
+    if (agent?.busy || !ctx.isShown() || ctx.state.typing || doc.unchanged || doc.stale ||
+        doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
     applyState(doc);
     const made = (doc.proposals || []).filter((p) => (doc.made || []).includes(p.id));
     const fresh = made.find((p) => p.status === "pending");
@@ -568,6 +773,13 @@ export function initNotes(context) {
   ctx.state.proposals = [];
   ctx.state.revision = 0;
   ctx.onAB = drawProposals;
+  ctx.onDraftState = syncPrompt;
+  ctx.onCheck = () => {
+    if (!agent?.preview?.hasCheck) syncPrompt(true);
+  };
+  window.webui.jobs.subscribe((store, changes) => {
+    if (!agent?.preview?.hasCheck && changes.some(({ job }) => job.kind === "synth_render" && job.state === "done")) recheckPrompt();
+  });
   $("note-lane").addEventListener("click", (e) => {
     const pinEl = e.target.closest(".pin");
     if (pinEl?.dataset.id) {
@@ -607,10 +819,41 @@ export function initNotes(context) {
   });
   $("tab-yaml").addEventListener("click", () => showTab("yaml"));
   $("tab-notes").addEventListener("click", () => showTab("notes"));
-  $("ask").addEventListener("click", ask);
-  $("handoff").addEventListener("click", onHandoffClick);
+  ctx.openAgent = openAgent;
+  document.addEventListener("webui:route", hideAgent);
+  $("library-dialog").addEventListener("close", () => syncPrompt());
+  for (const id of ["studio-agent", "notes-agent"]) {
+    $(id).addEventListener("click", () => openAgent($(id)));
+  }
+  $("ask-close").addEventListener("click", closeAgent);
+  $("studio-agent-panel").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeAgent();
+    }
+  });
+  $("describe-change").addEventListener("click", () => {
+    showChange(true);
+    $("ask-change").focus();
+  });
+  function onPromptInput() {
+    agent.descriptions[agent.mode] = $("ask-change").value;
+    agentStatus("");
+    syncPrompt();
+    rememberFields();
+  }
+  $("ask-change").addEventListener("input", onPromptInput);
+  $("ask-for-narration").addEventListener("change", onPromptInput);
+  $("handoff").addEventListener("toggle", openHandoff);
+  $("paste-make").addEventListener("click", pasteReply);
   $("proposal-bar").addEventListener("click", onProposalClick);
   showTab(ctx.storage(TAB_KEY) === "notes" ? "notes" : "yaml");
-  document.addEventListener("visibilitychange", () => (document.hidden ? clearTimeout(pollTimer) : pollNow()));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(pollTimer);
+    else {
+      pollNow();
+      recheckPrompt();
+    }
+  });
   schedulePoll();
 }

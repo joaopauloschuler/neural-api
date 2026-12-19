@@ -251,6 +251,7 @@ async function rename(number, label) {
     const r = await api.updateVersion(number, { label });
     if (r.stale) return;
     ctx.state.session = r.session;
+    ctx.onDraftState?.();
     showVersions();
   } catch (err) {
     ctx.status(err.message, "error");
@@ -274,6 +275,7 @@ async function onMenuClick(e) {
       const r = await api.updateVersion(number, { starred: !v.starred });
       if (r.stale) return;
       ctx.state.session = r.session;
+      ctx.onDraftState?.();
       showVersions();
     } catch (err) {
       ctx.status(err.message, "error");

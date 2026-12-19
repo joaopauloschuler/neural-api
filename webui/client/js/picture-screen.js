@@ -110,9 +110,9 @@
     var taskScreen = null;
     var pendingTake = null;      // a result sent here before the list of models was read
 
-    // The input limits in the words of the shared picture checks; none when the page shrinks every picture.
+    // The input limits in the words of the shared picture checks.
     function inputLimits() {
-      return limits && !config.sendSideMax ? { side_max: limits.side_max, pixels_max: limits.pixels_max,
+      return limits ? { side_max: limits.side_max, pixels_max: limits.pixels_max,
         upload_bytes_max: limits.upload_bytes_max, taker: words.taker } : null;
     }
 
@@ -124,7 +124,6 @@
         return config.resultSize ? config.resultSize(width, height, limits) : null;
       },
       resultWords: words.resultSizeWords || '',
-      sendSideMax: config.sendSideMax,
       isAccepting: config.isAccepting,
       onChange: function () {
         taskScreen.validate();
@@ -159,7 +158,8 @@
       var info = output.info || {};
       var parts = [];
       if (info.width) {
-        parts.push(info.input_width ? sizeText(info.input_width, info.input_height) + ' → ' +
+        // Classify keeps the original picture and shows the network input beside the model.
+        parts.push(ownPictureAction && info.input_width ? sizeText(info.input_width, info.input_height) + ' → ' +
           sizeText(info.width, info.height) : sizeText(info.width, info.height));
       }
       if (typeof info.elapsed_seconds === 'number') {

@@ -18,8 +18,7 @@ function choice(group, value, label, checked, reason = "") {
   </label>`;
 }
 
-function controls(take, selection) {
-  const mp3Reason = webui.taskScreen.mp3UnavailableText();
+function controls(take, selection, mp3Reason) {
   const mixReason = selection ? "" : "Mute or solo tracks or loop a section in Studio to choose Listening mix.";
   return html`<div id="download-options">
     <div id="download-summary" aria-live="polite" aria-atomic="true"></div>
@@ -31,7 +30,7 @@ function controls(take, selection) {
         ${choice("format", "mp3", "MP3", false, mp3Reason)}
         ${choice("format", "json", "Score JSON", false)}
       </div>
-      ${mp3Reason && html`<div class="form-text">${mp3Reason}</div>`}
+      ${mp3Reason && html`<div class="form-text" id="download-mp3-reason"></div>`}
     </fieldset>
     <div id="download-audio">
       ${!take && html`<fieldset>
@@ -190,7 +189,9 @@ async function exportFile(source, request, stale) {
 
 function showOptions(ctx, source) {
   const { project, take, version, outline, selection } = source;
-  openDialog("Download", controls(take, selection), submit, { closeOnSuccess: false });
+  const mp3Reason = webui.taskScreen.mp3UnavailableText();
+  openDialog("Download", controls(take, selection, mp3Reason), submit, { closeOnSuccess: false });
+  if (mp3Reason) webui.setErrorText($("download-mp3-reason"), mp3Reason, "ffmpeg_missing");
   const panel = $("download-options");
   const button = $("download-file");
   const value = (name) => panel.querySelector(`input[name="${name}"]:checked`)?.value;
@@ -220,7 +221,7 @@ function showOptions(ctx, source) {
       $("download-level-note").textContent = note + mixNote + lengthNote;
     }
     $("download-summary").replaceChildren(summary(source, options, time, invalidCount));
-    $("download-reason").textContent = reason;
+    webui.setErrorText($("download-reason"), reason);
     button.disabled = !!reason;
     button.querySelector("span").textContent = `Download ${FORMATS[format]}`;
     return options;

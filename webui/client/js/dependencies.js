@@ -8,6 +8,29 @@
   var hasResults = false;
   var serverGeneration = 0;
 
+  function focusHeading() {
+    if (!byId('screen-dependencies').hidden) {
+      byId('dependencies-heading').focus({ preventScroll: true });
+    }
+  }
+
+  // An open dialog traps the shell's first focus attempt until its route listener closes it.
+  window.addEventListener('hashchange', focusHeading);
+  // Bootstrap ignores hide() while the Add Model dialog is opening.
+  document.addEventListener('shown.bs.modal', function (event) {
+    if (event.target.id === 'add-model-dialog' && !byId('screen-dependencies').hidden) {
+      window.bootstrap.Modal.getInstance(event.target).hide();
+      focusHeading();
+    }
+  });
+
+  // Activity can open over System Dependencies itself, so no hashchange fires.
+  byId('jobs-panel').addEventListener('click', function (event) {
+    if (event.target.closest('a[href="#dependencies"]')) {
+      focusHeading();
+    }
+  });
+
   function renderDependency(name, result) {
     var row = byId('dependency-' + name);
     var status = row.querySelector('.dependency-status');

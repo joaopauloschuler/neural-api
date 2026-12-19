@@ -46,7 +46,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuidatasetcatalogue, uwebuidatasetimports,
+  uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
   uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
@@ -140,6 +140,8 @@ type
     FIsStopRequested: boolean;
     FLock: TCriticalSection;
     FServedPaths: TStringList;
+    FWaitingPictures: integer;
+    FBatchReady: TEvent;
     procedure ServerIdle(Sender: TObject);
     procedure ServerRequest(Sender: TObject;
       var ARequest: TFPHTTPConnectionRequest;
@@ -147,7 +149,7 @@ type
   protected
     procedure Execute(); override;
   public
-    // slow.bin is answered only once this is set (or after 10 s).
+    // Holds slow.bin or the first red picture until the test releases it.
     SlowGate: TEvent;
     // Likewise the model information of hubtest/slow, and the weights of
     // hubtest/Chat-One.
@@ -587,6 +589,7 @@ begin
   if Dataset = 'hubdata/sorted' then Result := 150
   else if Split = 'test' then Result := 1
   else if Dataset = 'hubdata/slow' then Result := 10
+  else if (Dataset = 'hubdata/replacements') and (Category = 0) then Result := 4
   else if Split = 'train' then Result := 3 - Category;
 end;
 
@@ -639,6 +642,11 @@ begin
       '%s/--/default/%s/c%d-%d/image/image.jpg?Expires=1&Signature=x',
       [Dataset, csFakeRevision, Split, Labels[RowIndexes[ItemPos]],
       RowIndexes[ItemPos]]);
+    if (Dataset = 'hubdata/replacements') and (RowIndexes[ItemPos] = 2) then
+    begin
+      Link := StringReplace(Link, '/c0-2/', '/c0-0/', []);
+      Link := StringReplace(Link, 'Signature=x', 'Signature=other', []);
+    end;
     if ((Dataset = 'hubdata/foreign') and not IsProbe) or
       (Dataset = 'hubdata/foreignprobe') then
       Link := csFakeForeignLink;
@@ -707,9 +715,23 @@ begin
   if Copy(Route, 1, 14) = 'cached-assets/' then
   begin
     Revision := '';
-    if Pos('/hubdata/slow/', Route) > 0 then Sleep(300);
-    // Class 1 of hubdata/colours is smaller than the store's side.
-    if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c1-', Route) > 0) then
+    if (Pos('/hubdata/slow/', Route) > 0) and (Pos('/train/c0-4/', Route) > 0) then
+      Code := 429
+    else if (Pos('/hubdata/replacements/', Route) > 0) and
+      (Pos('/train/c0-4/', Route) > 0) then Result := 'invalid picture'
+    else if ((Pos('/hubdata/expired/', Route) > 0) or
+      (Pos('/hubdata/serial/', Route) > 0)) and (Pos('/train/', Route) > 0)
+      and (Query.Values['Signature'] = 'x') then Code := 403
+    else if (Pos('/hubdata/denied/', Route) > 0) and
+      ((Pos('/train/c0-2/', Route) > 0) or
+      ((Pos('/train/c1-1/', Route) > 0) and (Query.Values['Signature'] = 'x'))) then
+      Code := 403
+    else if (Pos('/hubdata/wide/', Route) > 0) and (Pos('/train/', Route) > 0) then
+      Result := SampleJpeg(1301, 11, Ord(Pos('/c1-', Route) > 0))
+    // The two red pictures differ in shape so the test can check their order.
+    else if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c0-2/', Route) > 0) then
+      Result := SampleJpeg(80, 40, 0)
+    else if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c1-', Route) > 0) then
       Result := SampleJpeg(32, 24, 1)
     else Result := SampleJpeg(80, 80, Ord(Pos('/c1-', Route) > 0));
     exit;
@@ -846,6 +868,7 @@ begin
   FreeOnTerminate := false;
   FLock := TCriticalSection.Create;
   FServedPaths := TStringList.Create;
+  FBatchReady := TEvent.Create(nil, true, false, '');
   SlowGate := TEvent.Create(nil, true, false, '');
   InspectGate := TEvent.Create(nil, true, false, '');
   DownloadGate := TEvent.Create(nil, true, true, '');
@@ -862,6 +885,7 @@ destructor TFakeHubThread.Destroy;
 begin
   FServer.Free;
   FServedPaths.Free;
+  FBatchReady.Free;
   SlowGate.Free;
   InspectGate.Free;
   DownloadGate.Free;
@@ -894,7 +918,7 @@ procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var AResponse: TFPHTTPConnectionResponse);
 var
   Body, Path, Revision, ErrorCode, Location: string;
-  Code: integer;
+  Code, BatchSize: integer;
 begin
   FLock.Enter;
   try
@@ -927,12 +951,41 @@ begin
     ErrorCode, Location);
   if Code <> 0 then
   begin
+    if (Path = csFakeViewerPrefix + 'rows') and
+      IsStringInList(ARequest.QueryFields.Values['dataset'],
+        ['hubdata/expired', 'hubdata/serial', 'hubdata/denied']) and
+      (ServedCount(ARequest.URI) > 1) then
+      Body := StringReplace(Body, 'Signature=x', 'Signature=fresh', [rfReplaceAll]);
+    if (Pos('/hubdata/colours/', Path) > 0) and (Pos('/train/c0-0/', Path) > 0)
+      and (SlowGate.WaitFor(5000) <> wrSignaled) then Code := 408;
+    BatchSize := 0;
+    if Pos('/hubdata/busy/', Path) > 0 then BatchSize := 4
+    else if Pos('/hubdata/wide/', Path) > 0 then BatchSize := 5;
+    if (BatchSize > 0) and (Pos('/train/', Path) > 0) and
+      (ServedCount(ARequest.URI) = 1) then
+    begin
+      // The viewer waits for the entire batch before replying to any worker.
+      if InterlockedIncrement(FWaitingPictures) = BatchSize then FBatchReady.SetEvent;
+      if FBatchReady.WaitFor(5000) <> wrSignaled then Code := 408
+      else if Pos('/hubdata/busy/', Path) > 0 then
+      begin
+        Code := 429;
+        AResponse.SetCustomHeader('Retry-After', '1');
+      end;
+      InterlockedDecrement(FWaitingPictures);
+    end
+    else if Code = 429 then AResponse.SetCustomHeader('Retry-After', '30');
     AResponse.Code := Code;
     if Revision <> '' then AResponse.SetCustomHeader('x-revision', Revision);
     if ErrorCode <> '' then AResponse.SetCustomHeader('X-Error-Code', ErrorCode);
     if Location <> '' then AResponse.Location := Location;
     AResponse.FreeContentStream := true;
     AResponse.ContentStream := TStringStream.Create(Body);
+    if (Pos('/hubdata/colours/', Path) > 0) and (Pos('/train/c0-2/', Path) > 0) then
+    begin
+      AResponse.SendContent;
+      SlowGate.SetEvent;
+    end;
     exit;
   end;
   Body := FakeHubAddedAnswer(Path, Code);
@@ -4482,6 +4535,8 @@ function RunWebUISelfTest(): integer;
     csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
       'tokenizer.json');
     csChatRepos: array[0..1] of string = ('test/tiny-chat', 'test/tiny-chat-2');
+    csRequireTinyChat = '"model": "tiny-chat", "require_loaded": true,';
+    csNotLoadedCode = '"code" : "chat_model_not_loaded"';
     // The pico Gemma 4 with both towers (tests/fixtures), a text tokenizer.
     csMMFiles: array[0..2] of string = ('tiny_gemma4mm.safetensors',
       'tiny_gemma4mm_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
@@ -4655,16 +4710,16 @@ function RunWebUISelfTest(): integer;
         Result := StrToIntDef(Copy(Detail, 1, Pos(' ', Detail) - 1), -1);
     end;
 
-    // Waits for the newest chat job whose title holds UserText to reach a
+    // Waits for the newest chat job whose title holds TitleText to reach a
     // state, detail and token count; it stays in JobObject.
-    function WaitChatJob(const UserText, State, Detail: string;
+    function WaitChatJob(const TitleText, State, Detail: string;
       MinTokens, TimeoutMs: integer): boolean;
     begin
       StartTick := GetTickCount64();
       repeat
         FreeAndNil(JobObject);
         JobObject := NewestJob('chat');
-        if (JobObject <> nil) and (Pos(UserText, JobObject.Get('title', '')) > 0) and
+        if (JobObject <> nil) and (Pos(TitleText, JobObject.Get('title', '')) > 0) and
           ((State = '') or (JobObject.Get('state', '') = State)) and
           ((Detail = '') or (JobObject.Get('detail', '') = Detail)) and
           (DetailTokens(JobObject) >= MinTokens) then Exit(true);
@@ -4694,6 +4749,77 @@ function RunWebUISelfTest(): integer;
     begin
       if ProbeId > 0 then JobSystem.Jobs.RequestCancel(ProbeId, WasActive);
       ProbeId := 0;
+    end;
+
+    procedure CheckLoadedRefusal(const Fields: string; Status: integer);
+    var
+      JobCount: integer;
+      Response: string;
+    begin
+      JobCount := JobSystem.Jobs.Count();
+      Response := PostJSON('/v1/chat/completions',
+        ChatBody(Fields + ' "max_tokens": 2,', 'Private draft'));
+      Check((Code = Status) and (JobCount = JobSystem.Jobs.Count()) and
+        ((Status <> 409) or (Pos(csNotLoadedCode, Response) > 0)),
+        Format('chat: %s returns %d without a job: %s', [Fields, Status, Response]));
+    end;
+
+    procedure CheckReplyStop(const Fields, TitleText, ExpectedError: string;
+      Status: integer);
+    var
+      ReplyCall: THttpCallThread;
+      IsRunning: boolean;
+      StopReply: string;
+    begin
+      ReplyCall := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody(Fields + ' "max_tokens": 400, "top_k": 1,' +
+        ' "request_id": "rq-story",', 'Tell me a story'));
+      try
+        IsRunning := WaitChatJob(TitleText, 'running', '', 3, 20000);
+        StopReply := PostJSON('/api/chat/stop', '{"request_id": "rq-story"}');
+        ReplyCall.WaitFor;
+        Check(IsRunning and (Pos('"stopped" : true', StopReply) > 0) and
+          (ReplyCall.Code = Status) and (Pos(ExpectedError, ReplyCall.ReplyText) > 0),
+          'chat: POST /api/chat/stop stops generation with ' + Fields +
+          ' and returns ' + ExpectedError);
+      finally
+        ReplyCall.Free;
+        FreeAndNil(JobObject);
+      end;
+    end;
+
+    // The probe holds the lane while a model switch waits ahead of this
+    // reply, or while the HTTP thread changes the engine settings.
+    procedure CheckQueuedLoadedReply(ChangePrecision: boolean);
+    var
+      ReplyJobId: integer;
+      QueuedCall: THttpCallThread;
+    begin
+      QueuedCall := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody(csRequireTinyChat + ' "max_tokens": 2,', 'Private draft'));
+      try
+        ReplyJobId := -1;
+        if WaitChatJob('Chat', 'queued', '', -1, 20000) then
+          ReplyJobId := JobObject.Get('id', -1);
+        if ChangePrecision then
+        begin
+          Body := PostJSON('/api/settings', '{"precision": "int8"}');
+          Check((Code = 200) and (Pos('"reload_pending" : true', Body) > 0),
+            'chat: after a precision change the model in memory is pending a reload');
+        end;
+        EndProbe();
+        QueuedCall.WaitFor;
+        Check((ReplyJobId > 0) and (QueuedCall.Code = 409) and
+          (Pos(csNotLoadedCode, QueuedCall.ReplyText) > 0) and
+          WaitJobState(ReplyJobId, 'failed', 3000) and
+          (Pos('Loading ', PhaseLog()) = 0) and (Pos('Unloaded ', PhaseLog()) = 0),
+          'chat: require_loaded rechecks the model and settings after waiting' +
+          ' and refuses without reloading: ' + QueuedCall.ReplyText);
+      finally
+        EndProbe();
+        QueuedCall.Free;
+        FreeAndNil(JobObject);
+      end;
     end;
 
   begin
@@ -4992,6 +5118,13 @@ function RunWebUISelfTest(): integer;
         '', Code, Headers);
       Check(Code = 404, 'chat: DELETE /api/uploads/<not an id> is 404');
 
+      CheckLoadedRefusal('"require_loaded": "true", "model": "tiny-chat",', 400);
+      CheckLoadedRefusal('"require_loaded": null, "model": "tiny-chat",', 400);
+      CheckLoadedRefusal('"require_loaded": true,', 400);
+      CheckLoadedRefusal('"require_loaded": true, "model": "",', 400);
+      CheckLoadedRefusal('"require_loaded": true, "model": "  ",', 400);
+      CheckLoadedRefusal(csRequireTinyChat, 409);
+
       // Load, then the same load again.
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
       JobId := -1;
@@ -5006,11 +5139,36 @@ function RunWebUISelfTest(): integer;
         (Pos('Model: qwen3_5', PhaseLog()) > 0),
         'chat: POST /api/chat/load runs a load job whose phases hold the engine' +
         ' notices: ' + PhaseLog());
+      FreeAndNil(JobObject);
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
       Check((Code = 200) and (Reply <> nil) and Reply.Get('loaded', false) and
         (Reply.Find('job') is TJSONNull),
         'chat: POST /api/chat/load of the loaded model answers loaded: true');
       FreeAndNil(Reply);
+
+      CheckLoadedRefusal('"require_loaded": true, "model": "tiny-chat-2",', 409);
+      CheckLoadedRefusal('"require_loaded": true, "model": "TINY-CHAT",', 409);
+      CheckLoadedRefusal('"require_loaded": true, "model": "tiny-music",', 409);
+      Body := PostJSON('/v1/chat/completions',
+        ChatBody(csRequireTinyChat + ' "max_tokens": 4,', 'Private draft'));
+      Check((Code = 200) and (Pos('"model" : "tiny-chat"', Body) > 0) and
+        (Pos('"role" : "assistant"', Body) > 0),
+        'chat: require_loaded reuses Tiny Chat: ' + Body);
+      JobObject := NewestJob('chat');
+      Check((JobObject <> nil) and (JobObject.Get('title', '') = 'Chat') and
+        (Pos('Private draft', JobObject.AsJSON) = 0) and
+        (Pos('Loading ', PhaseLog()) = 0) and (Pos('Unloaded ', PhaseLog()) = 0),
+        'chat: require_loaded keeps the draft out of Activity and skips loading');
+      FreeAndNil(JobObject);
+      Body := PostJSON('/v1/completions', '{' + csRequireTinyChat +
+        ' "prompt": "Private text", "max_tokens": 2}');
+      Check((Code = 200) and (Pos('"text_completion"', Body) > 0),
+        'chat: require_loaded also accepts text completions: ' + Body);
+      JobObject := NewestJob('chat');
+      Check((JobObject <> nil) and (JobObject.Get('title', '') = 'Complete') and
+        (Pos('Private text', JobObject.AsJSON) = 0),
+        'chat: require_loaded keeps the text prompt out of Activity');
+      FreeAndNil(JobObject);
 
       // A streamed round trip with the usage chunk.
       StreamText := HttpCall('POST', BaseURL + '/v1/chat/completions',
@@ -5135,10 +5293,10 @@ function RunWebUISelfTest(): integer;
       // POST /api/chat/stop of a queued reply, and of one not yet arrived.
       ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
       CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
-        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 4,' +
+        ChatBody(csRequireTinyChat + ' "stream": true, "max_tokens": 4,' +
         ' "request_id": "rq-queued",', 'Stopped in the queue'));
       try
-        IsSeen := WaitChatJob('Stopped in the queue', 'queued', '', -1, 20000);
+        IsSeen := WaitChatJob('Chat', 'queued', '', -1, 20000);
         JobId := -1;
         if IsSeen then JobId := JobObject.Get('id', -1);
         Body := PostJSON('/api/chat/stop', '{"request_id": "rq-queued"}');
@@ -5150,7 +5308,7 @@ function RunWebUISelfTest(): integer;
         Check(IsSeen and (Pos('"stopped" : true', Body) > 0) and
           (CallThread.Code = 409) and WaitJobState(JobId, 'cancelled', 3000) and
           (JobObject.Find('started_ms') is TJSONNull),
-          'chat: POST /api/chat/stop cancels a queued reply, which never runs: ' +
+          'chat: POST /api/chat/stop cancels a queued require_loaded reply: ' +
           Body);
       finally
         EndProbe();
@@ -5260,14 +5418,18 @@ function RunWebUISelfTest(): integer;
       FreeAndNil(JobObject);
 
       // Another chat model: its load unloads the first one.
+      ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat-2"}'));
       JobId := -1;
       if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
         JobId := Reply.Objects['job'].Get('id', -1);
       FreeAndNil(Reply);
-      Check(WaitJobState(JobId, 'done', 30000) and
+      CheckQueuedLoadedReply(false);
+      JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
+      Check((SlotId = 'tiny-chat-2') and WaitJobState(JobId, 'done', 30000) and
         (Pos('"Unloaded Tiny Chat", "Loading Tiny Chat Two"', PhaseLog()) > 0),
-        'chat: loading another model starts with "Unloaded Tiny Chat"');
+        'chat: loading another model starts with "Unloaded Tiny Chat" and' +
+        ' the queued reply leaves Tiny Chat Two in memory');
       FreeAndNil(JobObject);
       // On a fresh engine: the greedy reference reply.
       GreedyBody := ChatBody('"model": "tiny-chat", "max_tokens": 8,' +
@@ -5300,21 +5462,10 @@ function RunWebUISelfTest(): integer;
         FreeAndNil(JobObject);
       end;
 
-      // Stopped mid-stream, then the same greedy request: the same text.
-      CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
-        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 400,' +
-        ' "top_k": 1, "request_id": "rq-story",', 'Tell me a story'));
-      try
-        IsSeen := WaitChatJob('Tell me a story', 'running', '', 3, 20000);
-        Body := PostJSON('/api/chat/stop', '{"request_id": "rq-story"}');
-        CallThread.WaitFor;
-        Check(IsSeen and (Pos('"stopped" : true', Body) > 0) and
-          (Pos('EWebUIJobCancelled', CallThread.ReplyText) > 0),
-          'chat: POST /api/chat/stop ends a streaming reply with the error frame');
-      finally
-        CallThread.Free;
-        FreeAndNil(JobObject);
-      end;
+      // Stop during generation, then repeat the greedy request: the same text.
+      CheckReplyStop('"model": "tiny-chat", "stream": true,', 'Tell me a story',
+        'EWebUIJobCancelled', 200);
+      CheckReplyStop(csRequireTinyChat, 'Chat', 'The answer was stopped', 409);
       Body := PostJSON('/v1/chat/completions', GreedyBody);
       Check((Code = 200) and (ReplyContent(Body) = FreshReply),
         'chat: after stopped replies the greedy reply equals the fresh engine''s: "' +
@@ -5322,9 +5473,9 @@ function RunWebUISelfTest(): integer;
 
       // A changed engine setting: the model in memory loads again before
       // the next job, through the same unload/load path.
-      Body := PostJSON('/api/settings', '{"precision": "int8"}');
-      Check((Code = 200) and (Pos('"reload_pending" : true', Body) > 0),
-        'chat: after a precision change the model in memory is pending a reload');
+      ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
+      CheckQueuedLoadedReply(true);
+      CheckLoadedRefusal(csRequireTinyChat, 409);
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
       JobId := -1;
       if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
@@ -5342,7 +5493,7 @@ function RunWebUISelfTest(): integer;
         'chat: after the reload no reload is pending');
       PostJSON('/api/settings', '{"prefill_window": 8, "prefill_tail_window": 4}');
       Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
-        ' "max_tokens": 3,', 'Windows changed'));
+        ' "require_loaded": false, "max_tokens": 3,', 'Windows changed'));
       JobObject := NewestJob('chat');
       Check((Code = 200) and (ReplyContent(Body) <> '') and (JobObject <> nil) and
         (Pos('"Unloaded Tiny Chat", "Loading Tiny Chat"', PhaseLog()) > 0) and
@@ -6318,6 +6469,132 @@ function RunWebUISelfTest(): integer;
       TypeTempo := Post('text', '{"session": "' + Id + '", "text": ' +
         Quoted(StringReplace(csStudioScore, '"tempo": 120', '"tempo": ' +
         IntToStr(Tempo), [])) + '}');
+    end;
+
+    procedure BlankProjectChecks;
+    var
+      State, Outline, Project: TJSONObject;
+      ProjectId, Request, ScoreText, Title, Audio: string;
+      RenderId: integer;
+      IsGood: boolean;
+    begin
+      Check((Server.Refusal(csStudio + 'load', '{"blank":true,"text":"{}"}') = '400 load_needs_one') and
+        (Server.Refusal(csStudio + 'load', '{"blank":true,"preset":"calm"}') = '400 load_needs_one') and
+        (Server.Refusal(csStudio + 'load', '{"blank":"true"}') = '400 blank_invalid'),
+        'studio: load refuses ambiguous sources and a non-boolean blank flag');
+      State := Post('load', '{"blank":true}');
+      ProjectId := SessionOf(State).Get('id', '');
+      Title := SessionOf(State).Get('title', '');
+      Request := '{"session":' + Quoted(ProjectId);
+      ScoreText := State.Objects['score'].Get('text', '');
+      Outline := State.Objects['score'].Objects['outline'];
+      Check((CurrentOf(State) = 1) and (SessionOf(State).Find('preset') is TJSONNull) and
+        (SessionOf(State).Arrays['versions'].Objects[0].Get('origin', '') = 'blank') and
+        State.Objects['score'].Get('blank', false) and (Outline.Get('bars', 0) = 4) and
+        (Outline.Get('key', '') = 'C major') and (Outline.Get('tempo', 0) = 120) and
+        Outline.Get('sections_written', false) and (Outline.Arrays['sections'].Count = 1) and
+        (Outline.Arrays['sections'].Objects[0].Get('name', '') = 'main') and
+        (Outline.Arrays['tracks'].Count = 1) and
+        (Outline.Arrays['tracks'].Objects[0].Objects['levels'].Arrays['main'].Count = 4),
+        'studio: a blank project starts with four editable bars in main and no template');
+      State := Post('load', '{"blank":true}');
+      IsGood := (ProjectId <> SessionOf(State).Get('id', '')) and (Title <> SessionOf(State).Get('title', ''));
+      State := Post('load', '{"text":' + Quoted(ScoreText) + ',"title":' + Quoted(Title) + '}');
+      IsGood := IsGood and not State.Objects['score'].Get('blank', true);
+      Project := Get('library?view=drafts&session=' + ProjectId).Arrays['projects'].Objects[0];
+      Check(IsGood and (Project.Get('title', '') = Title) and (Project.Find('preset') is TJSONNull),
+        'studio: Library keeps independent blank drafts and importing the same text stays a text project');
+      State := Post('render', Request + '}');
+      RenderId := RenderJobId(State);
+      if (RenderId > 0) and Server.WaitJob(RenderId, 'done', 120000) then State := Post('render', Request + '}');
+      Audio := '';
+      if State.Get('cached', false) then Audio := Server.Call('GET', State.Get('url', ''), '');
+      Check((State.Find('loudness') is TJSONNull) and (Length(Audio) > 44) and
+        (Copy(Audio, 45, MaxInt) = StringOfChar(#0, Length(Audio) - 44)),
+        'studio: explicitly rendering the blank score gives silence with null loudness');
+      State := Post('edit', Request + ',"ops":[{"op":"set","path":"tempo","value":100},' +
+        '{"op":"set","path":"key","value":"D major"}]}');
+      IsGood := (CurrentOf(State) = 2) and State.Objects['score'].Get('blank', false);
+      State := Post('edit', Request + ',"ops":[{"op":"set","path":"tracks.piano.steps","value":"1..."}]}');
+      IsGood := IsGood and (CurrentOf(State) = 3) and not State.Objects['score'].Get('blank', true);
+      State := Post('ask', Request + ',"dry_run":true,"version":2,"change":"A waltz"}');
+      Check(State.Objects['request'].Get('blank', false) and (Pos('Music description', State.Get('prompt', '')) > 0),
+        'studio: ask uses the blank version for a new composition even after the first note');
+      State := Post('ask', Request + ',"dry_run":true,"change":"A waltz"}');
+      Check(not State.Objects['request'].Get('blank', true) and (Pos('Requested change', State.Get('prompt', '')) > 0),
+        'studio: ask uses the current version with music for an edit');
+      State := Post('open', Request + '}');
+      IsGood := IsGood and not State.Objects['score'].Get('blank', true);
+      State := Post('undo', Request + '}');
+      Check(IsGood and (CurrentOf(State) = 2) and State.Objects['score'].Get('blank', false),
+        'studio: tempo and key keep a score blank, a note survives reopen and undo restores silence');
+    end;
+
+    procedure PromptPreviewChecks;
+    const
+      csChange: string = 'Soften the kick '#$F0#$9F#$8E#$B5;
+    var
+      State: TJSONObject;
+      ProjectId, Folder, Request, Before, Preview, PromptKey, RenderKey, SavedId, SaveBody: string;
+      Revision: integer;
+    begin
+      State := Post('load', '{"text":' + Quoted(csStudioScore) + '}');
+      ProjectId := SessionOf(State).Get('id', '');
+      Folder := SessionsDir + '/' + ProjectId + '/';
+      Request := '{"session":' + Quoted(ProjectId);
+      Post('notes', Request + ',"seconds":0.5,"text":"too fast"}');
+      State := Post('edit', Request + ',"ops":[{"op":"set","path":"tempo","value":112}]}');
+      Revision := State.Get('revision', 0);
+      RenderKey := State.Objects['score'].Get('render_key', '');
+      Before := FileBytes(Folder + 'session.json');
+      Check((Server.Refusal(csStudio + 'ask', Request + ',"dry_run":"true"}') = '400 dry_run_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"for_narration":null}') = '400 for_narration_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"for_narration":"false"}') = '400 for_narration_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"change":null}') = '400 change_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"change":' + Quoted(StringOfChar('a',
+          csSynthStudioChangeMaxChars + 1)) + '}') = '400 change_invalid') and
+        (Server.Refusal(csStudio + 'ask', Request + ',"prompt_key":false}') = '400 prompt_key_invalid'),
+        'studio: ask checks the preview flag, change text, length and prompt key before saving');
+      Request := Request + ',"change":' + Quoted(csChange);
+      State := Post('ask', Request + ',"dry_run":true}');
+      Preview := State.Get('prompt', '');
+      PromptKey := State.Get('prompt_key', '');
+      Check((PromptKey <> '') and (State.Get('revision', 0) = Revision) and
+        (State.Objects['request'].Find('id') = nil) and (State.Find('file') = nil) and
+        not State.Objects['request'].Get('for_narration', true) and (Pos('check report', Preview) = 0) and
+        (Pos('narration', Preview) = 0) and (Pos(csChange, Preview) > 0) and
+        (Pos('too fast', Preview) > Pos(csChange, Preview)) and (Pos('What changed from v1 to v2', Preview) > 0),
+        'studio: preview includes the change, open note and diff without allocating a request');
+      SaveBody := Request + ',"revision":' + IntToStr(Revision) + ',"prompt_key":' + Quoted(PromptKey) + '}';
+      State := Post('ask', Request + ',"dry_run":true,"for_narration":true}');
+      Check((State.Get('prompt_key', '') <> PromptKey) and (Pos('narration', State.Get('prompt', '')) > 0) and
+        (Pos('check report', State.Get('prompt', '')) = 0) and
+        (Server.Refusal(csStudio + 'ask', Request + ',"for_narration":true,"prompt_key":' + Quoted(PromptKey) +
+          '}') = '409 prompt_changed'), 'studio: narration changes the prompt and invalidates a general preview');
+      ForceDirectories(Folder + 'checks');
+      SaveTextFile(Folder + 'checks/' + RenderKey + '.json', '{"format":1,"text":"fine under narration",' +
+        '"findings":[{"topic":"loop seam","text":"a click at the seam","level":"fix","fixes":[]}]}');
+      Check((Server.Refusal(csStudio + 'ask', SaveBody) = '409 prompt_changed') and
+        (FileBytes(Folder + 'session.json') = Before) and not FileExists(Folder + 'versions/v0002.json') and
+        not FileExists(Folder + 'request.json'),
+        'studio: a new check invalidates the prompt before ask writes any file or promotes the draft');
+      State := Post('ask', Request + ',"dry_run":true}');
+      Preview := State.Get('prompt', '');
+      PromptKey := State.Get('prompt_key', '');
+      SaveBody := Request + ',"prompt_key":' + Quoted(PromptKey) + '}';
+      State := Post('ask', SaveBody);
+      SavedId := State.Objects['request'].Get('id', '');
+      Revision := State.Get('revision', 0);
+      Before := FileBytes(Folder + 'request.json');
+      Post('ask', '{"session":' + Quoted(ProjectId) + ',"change":"another idea","dry_run":true}');
+      State := Get('ask?session=' + ProjectId);
+      Check((Pos('a click at the seam', Preview) > 0) and (Pos('narration', Preview) = 0) and
+        (State.Get('prompt', '') = Preview) and
+        (State.Get('prompt_key', '') = PromptKey) and (State.Objects['request'].Get('change', '') = csChange) and
+        (FileBytes(Folder + 'request.json') = Before), 'studio: another preview preserves the saved prompt');
+      State := Post('ask', SaveBody);
+      Check((SavedId <> '') and (State.Objects['request'].Get('id', '') = SavedId) and
+        (State.Get('revision', 0) = Revision), 'studio: the same prompt key reuses the saved request');
     end;
 
     procedure LibraryChecks;
@@ -7690,6 +7967,7 @@ function RunWebUISelfTest(): integer;
         (Pos('notes.json', Reply.Get('notes_problem', '')) > 0) and
         (ErrorCodes = '500 notes_unreadable'), 'studio: a broken notes.json leaves the session' +
         ' open with no notes and "notes_problem"; adding a note is 500 notes_unreadable: ' + ErrorCodes);
+      PromptPreviewChecks;
       // Task S16: Ask an agent without a provider: the hand-off, a pasted reply as a proposal,
       // keep, discard, refusals, and the proposals Synth propose leaves in the inbox.
       Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
@@ -7701,6 +7979,7 @@ function RunWebUISelfTest(): integer;
         '", "reply": "x"}');
       Reply := Post('ask', '{"session": "' + AgentId + '"}');
       IsRight := (Reply <> nil) and (Reply.Find('request') is TJSONObject) and
+        (Reply.Get('revision', 0) > 0) and
         (Reply.Objects['request'].Find('score') = nil) and
         (Reply.Objects['request'].Arrays['notes'].Count = 1) and
         (Reply.Objects['request'].Get('base', 0) = 1) and
@@ -7708,9 +7987,13 @@ function RunWebUISelfTest(): integer;
         (Pos('```json', Reply.Get('prompt', '')) > 0) and
         FileExists(SessionsDir + '/' + AgentId + '/request.json');
       if IsRight then Body := Reply.Objects['request'].Get('id', '');
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'ask',
+        '{"session": "' + AgentId + '", "revision": 0}') + ', ' +
+        Server.Refusal(csStudio + 'proposal/paste', '{"session": "' + AgentId +
+        '", "request": "another", "reply": "x"}');
       Reply := Get('ask?session=' + AgentId);
       IsRight := IsRight and (Reply <> nil) and (Reply.Objects['request'].Get('id', '') = Body);
-      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "reply": ' + Quoted(
+      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "request": ' + Quoted(Body) + ', "reply": ' + Quoted(
         'summary: slower'#10'```json'#10'[{"op": "set", "path": "tempo", "value": 100}]'#10'```'#10 +
         'n1: slower now'#10) + '}');
       IsRight := IsRight and (Reply <> nil) and (Reply.Get('proposal', '') = 'p1') and
@@ -7723,8 +8006,11 @@ function RunWebUISelfTest(): integer;
         (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Count = 1) and
         (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Objects[0].Get('text', '') = 'slower now') and
         (Pos('"tempo": 100', FileBytes(SessionsDir + '/' + AgentId + '/versions/v0002.json')) > 0);
-      Check(IsRight and (ErrorCodes = '400 ask_first'), 'studio: paste before a hand-off is 400' +
-        ' ask_first; ask writes request.json (its prompt names n1 at bar 1, beat 2, the score in a' +
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'proposal/decide',
+        '{"session": "' + AgentId + '", "revision": 0, "id": "p1", "keep": true}');
+      Check(IsRight and (ErrorCodes = '400 ask_first, 409 project_changed, 409 request_changed, 409 project_changed'),
+        'studio: the server refuses missing or stale prompts and stale revisions.' +
+        ' Ask writes request.json (its prompt names n1 at bar 1, beat 2, the score in a' +
         ' json block; GET ask gives it again); a pasted reply with an edit is v2 (origin agent, "agent:' +
         ' slower"), a proposal that is not current, its line on n1: ' + ErrorCodes);
       Reply := Post('proposal/decide', '{"session": "' + AgentId + '", "id": "p1", "keep": true}');
@@ -7827,6 +8113,7 @@ function RunWebUISelfTest(): integer;
       CheckBriefChecks;
       HistoryChecks;
       LibraryChecks;
+      BlankProjectChecks;
     finally
       FreeAndNil(Answer);
       Server.Free;
@@ -9056,6 +9343,169 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  procedure PictureTransformChecks(Upscaler: TWebUIUpscaler);
+  const
+    csCrop = '{"aspect":"center_crop"}';
+    csSquare = '{"aspect":"make_square","padding":"gray"}';
+    csModel = '{"size":"model_2x","model":"cai-super-resolution-2x"}';
+  var
+    Picture, Changed: TNNetVolume;
+    Transform: TWebUIPictureTransform;
+    Shape: TWebUIPictureGeometry;
+    Resolution: TWebUIDatasetResolution;
+    Echo: TJSONObject;
+    Counter: TTileCounter;
+    PixelPos, Channel: integer;
+
+    function Settings(const Text: string): TWebUIPictureTransform;
+    var
+      Request: TJSONObject;
+    begin
+      Request := ParseJSONObject(Text);
+      try
+        Result := ReadPictureTransform(Request);
+      finally
+        Request.Free;
+      end;
+    end;
+
+    function Refused(const Text: string; Width, Height: integer): boolean;
+    var
+      Candidate: TWebUIPictureTransform;
+    begin
+      Result := false;
+      try
+        Candidate := Settings(Text);
+        Candidate.Geometry(Width, Height);
+      except
+        on E: EWebUIDatasetRefused do Result := E.Status = 400;
+      end;
+    end;
+
+    function MatchesRow(const Filter: string; const Pixels: array of integer): boolean;
+    var
+      Resized: TNNetVolume;
+      Position: integer;
+    begin
+      Transform := Settings('{"size":"resize","width":5,"height":1,"filter":"' +
+        Filter + '"}');
+      Resized := Transform.Apply(Picture);
+      try
+        Result := (Resized.SizeX = Length(Pixels)) and (Resized.SizeY = 1);
+        if Result then
+          for Position := 0 to High(Pixels) do
+            if Resized.FData[Position * 3] <> Pixels[Position] then Exit(false);
+      finally
+        Resized.Free;
+      end;
+    end;
+
+    function PixelIs(X, Y, Red, Green, Blue: integer): boolean;
+    begin
+      Result := (Changed[X, Y, 0] = Red) and (Changed[X, Y, 1] = Green) and
+        (Changed[X, Y, 2] = Blue);
+    end;
+
+  begin
+    Check(Refused('{}', 5, 2) and Refused('{"aspect":"keep","size":"keep"}', 5, 2)
+      and Refused('{"aspect":"stretch"}', 5, 2) and
+      Refused('{"aspect":"make_square","padding":"white"}', 5, 2) and
+      Refused('{"size":"resize","width":1,"height":2,"filter":"box"}', 5, 2) and
+      Refused('{"size":"model_2x","width":20}', 5, 2) and
+      Refused('{"size":"model_2x","model":42}', 5, 2),
+      'picture transform rejects no change, unknown choices and unrelated or invalid fields');
+    Check(Refused('{"size":"resize","width":8}', 5, 2) and
+      Refused('{"size":"resize","width":1.5,"height":2}', 5, 2) and
+      Refused('{"size":"resize","width":4097,"height":1}', 5, 2) and
+      Refused('{"size":"resize","width":2049,"height":2048}', 5, 2) and
+      Refused(csCrop, 0, 9) and Refused(csCrop, 4097, 1) and
+      Refused(csCrop, 2048, 2049) and Refused(csModel, 2049, 1) and
+      Refused(csModel, 1024, 1025) and
+      Refused('{"aspect":"make_square","size":"resize","width":1,"height":1}', 2049, 1)
+      and Refused('{"size":"resize","width":4096,"height":1}', 1, 4096),
+      'picture transform checks input, square, horizontal resize and output bounds');
+    Transform := Settings('{"size":"resize","width":4096,"height":1024}');
+    Shape := Transform.Geometry(5, 2);
+    Resolution := Default(TWebUIDatasetResolution);
+    Resolution.Add(Shape.Width, Shape.Height);
+    Shape := Transform.Geometry(3, 5);
+    Resolution.Add(Shape.Width, Shape.Height);
+    Echo := Transform.AsJSON();
+    try
+      Check(Resolution.IsUniform() and (Shape.Width = 4096) and (Shape.Height = 1024)
+        and (Echo.Get('filter', '') = 'bilinear') and (Echo.Get('aspect', '') = 'keep')
+        and (Echo.Find('padding') = nil) and (Echo.Find('model') = nil),
+        'picture transform predicts a fixed rectangle for mixed sizes and records defaults');
+    finally
+      Echo.Free;
+    end;
+
+    Picture := TNNetVolume.Create(5, 2, 3);
+    Changed := nil;
+    Counter := TTileCounter.Create;
+    try
+      for PixelPos := 0 to Picture.Size - 1 do Picture.FData[PixelPos] := PixelPos + 1;
+      Transform := Settings('{"aspect":"center_crop","size":"resize","width":4,' +
+        '"height":2,"filter":"nearest"}');
+      Changed := Transform.Apply(Picture);
+      Check((Changed.SizeX = 4) and (Changed.SizeY = 2) and PixelIs(0, 0, 4, 5, 6)
+        and PixelIs(1, 0, 4, 5, 6) and PixelIs(3, 1, 22, 23, 24),
+        'picture transform crops 1 column left and 2 right before resizing to a rectangle');
+      FreeAndNil(Changed);
+      Transform := Settings('{"aspect":"make_square"}');
+      Changed := Transform.Apply(Picture);
+      Check((Changed.SizeX = 5) and (Changed.SizeY = 5) and PixelIs(0, 0, 0, 0, 0)
+        and PixelIs(0, 1, 1, 2, 3) and PixelIs(4, 2, 28, 29, 30)
+        and PixelIs(0, 3, 0, 0, 0) and PixelIs(4, 4, 0, 0, 0),
+        'picture transform adds 1 black row above and 2 below');
+      FreeAndNil(Changed);
+      Picture.ReSize(2, 5, 3);
+      for PixelPos := 0 to Picture.Size - 1 do Picture.FData[PixelPos] := PixelPos + 1;
+      Transform := Settings(csSquare);
+      Changed := Transform.Apply(Picture);
+      Check(PixelIs(0, 0, 127, 127, 127) and PixelIs(1, 0, 1, 2, 3)
+        and PixelIs(2, 4, 28, 29, 30) and PixelIs(3, 4, 127, 127, 127)
+        and PixelIs(4, 2, 127, 127, 127),
+        'picture transform adds 1 gray column left and 2 right');
+      FreeAndNil(Changed);
+      Transform := Settings(csCrop);
+      Changed := Transform.Apply(Picture);
+      Check((Changed.SizeX = 2) and (Changed.SizeY = 2) and PixelIs(0, 0, 7, 8, 9)
+        and PixelIs(1, 1, 16, 17, 18), 'picture transform crops 1 row above and 2 below');
+      FreeAndNil(Changed);
+      Picture.ReSize(3, 1, 3);
+      for PixelPos := 0 to 2 do
+        for Channel := 0 to 2 do Picture[PixelPos, 0, Channel] := 30 + 90 * PixelPos;
+      Check(MatchesRow('nearest', [30, 30, 120, 210, 210]) and
+        MatchesRow('bilinear', [30, 66, 120, 174, 210]) and
+        MatchesRow('bicubic', [23, 58, 120, 182, 217]) and
+        MatchesRow('lanczos', [23, 50, 120, 190, 217]),
+        'picture transform uses the four PIL filters with byte rounding');
+      Transform := Settings(csModel);
+      Echo := Transform.AsJSON();
+      try
+        Check(Transform.UsesModel() and (Echo.Get('model', '') = 'cai-super-resolution-2x'),
+          'picture transform records the image enlarge model id');
+      finally
+        Echo.Free;
+      end;
+      Changed := Transform.Apply(Picture, Upscaler, @Counter.OnTile);
+      Check((Changed.SizeX = 6) and (Changed.SizeY = 2) and (Changed.Depth = 3)
+        and (Changed.GetMin() >= 0) and (Changed.GetMax() <= 255),
+        'picture transform doubles both sides with the bundled model');
+      FreeAndNil(Changed);
+      Transform := Settings('{"aspect":"make_square","size":"model_2x"}');
+      Changed := Transform.Apply(Picture, Upscaler, @Counter.OnTile);
+      Check((Changed.SizeX = 6) and (Changed.SizeY = 6) and (Counter.Count = 2)
+        and (Picture.SizeX = 3) and (Picture.SizeY = 1) and (Picture[0, 0, 0] = 30),
+        'picture transform reuses the model after padding and preserves the source');
+    finally
+      Counter.Free;
+      Changed.Free;
+      Picture.Free;
+    end;
+  end;
+
   // POST /api/upscale with the bundled CAI Super Resolution file: the bundled
   // source kind, the refusals, the record, alpha, tiles, Stop, the swap.
   procedure UpscaleChecks(const ClientDir: string);
@@ -9209,6 +9659,7 @@ function RunWebUISelfTest(): integer;
         ' image in %d tiles of 32 (pad 6) equals the whole-image net (max' +
         ' |diff| %g in net units); pad 1 differs (%g)', [Counter.Count, MaxDiff,
         ThinDiff]));
+      PictureTransformChecks(UpTile);
     finally
       Thin.Free;
       Whole.Free;
@@ -11846,6 +12297,210 @@ function RunWebUISelfTest(): integer;
         Store.AddPicture(DatasetId, CategoryIndex, Part, Picture);
     end;
 
+    procedure CheckResolutions();
+    var
+      Training, HeldOut: TFileNameList;
+      ExternalDir, PicturePath, Original, RequestText: string;
+      PictureStream: TFileStream;
+      Width, Height: int64;
+      JobId: integer;
+      Details: TJSONObject;
+      Summary: TJSONArray;
+
+      procedure ReopenLegacy(const DatasetId: string);
+      var
+        RecordPath: string;
+        RecordData: TJSONObject;
+      begin
+        RecordPath := DatasetsDir + PathDelim + DatasetId + PathDelim +
+          csWebUIDatasetRecordFile;
+        RecordData := ParseJSONObject(FileBytes(RecordPath));
+        try
+          Check(RecordData.Find('resolution') is TJSONObject,
+            'datasets: the ready record includes the resolution');
+          RecordData.Delete('resolution');
+          if RecordData.Find('external_fingerprint') <> nil then
+            RecordData.Delete('external_fingerprint');
+          SaveBytes(RecordPath, RecordData.AsJSON);
+        finally
+          RecordData.Free;
+        end;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(DatasetId, Dataset) and Dataset.Resolution.IsKnown(),
+          'datasets: restart recovers dimensions from a legacy record');
+      end;
+
+      function ListAccepted(): boolean;
+      begin
+        Training.Clear;
+        HeldOut.Clear;
+        Store.Reserve(Dataset.Id);
+        try
+          try
+            Store.ListPictures(Dataset, Training, HeldOut);
+            Result := true;
+          except
+            on E: EWebUIDatasetRefused do Result := false;
+          end;
+        finally
+          Store.Unreserve(Dataset.Id);
+        end;
+      end;
+
+    begin
+      Training := TFileNameList.Create;
+      HeldOut := TFileNameList.Create;
+      try
+        Dataset := Store.CreateDataset('Dimensions', ['skip', 'a', 'b'],
+          csWebUIDatasetSourceFolder, '');
+        Id := Dataset.Id;
+        Picture.ReSize(17, 7, 3);
+        Store.AddPicture(Id, 0, wdpTraining, Picture);
+        Picture.ReSize(6, 4, 3);
+        AddValued(Id, 1, wdpTraining, 2, 10);
+        AddValued(Id, 2, wdpTraining, 1, 20);
+        Picture.ReSize(4, 6, 3);
+        AddValued(Id, 2, wdpHeldOut, 1, 30);
+        Dataset := Store.Finish(Id, 23);
+        Summary := Store.ListJSON();
+        Details := DatasetJSON(Dataset, true);
+        try
+          Check((Summary.Objects[0].Objects['resolution'].AsJSON =
+            Details.Objects['resolution'].AsJSON) and
+            (Details.Objects['resolution'].Get('kind', '') = 'mixed') and
+            (Details.Objects['resolution'].Find('width') is TJSONNull) and
+            (Details.Objects['resolution'].Find('height') is TJSONNull) and
+            (Dataset.Resolution.Landscape = 3) and (Dataset.Resolution.Portrait = 1)
+            and (Dataset.Resolution.MaxWidth = 6) and (Dataset.Resolution.MinWidth = 4)
+            and (Dataset.Resolution.MinHeight = 4) and (Dataset.Resolution.MaxHeight = 6),
+            'datasets: summary and detail count both parts and omit the discarded class');
+        finally
+          Details.Free;
+          Summary.Free;
+        end;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and ListAccepted() and
+          (Dataset.Resolution.Portrait = 1) and (Dataset.Resolution.MaxWidth = 6),
+          'datasets: the server reopens a mixed dataset with its recorded dimensions');
+        ReopenLegacy(Id);
+        Check(ListAccepted() and (Training.Count = 2) and (HeldOut.Count = 2) and
+          (HeldOut.Integers[1] = 1) and (Dataset.Resolution.Portrait = 1),
+          'datasets: the mixed legacy split keeps its class indices');
+        PicturePath := HeldOut[1];
+        ReadDatasetPictureFile(PicturePath, Picture);
+        Check((Picture.SizeX = 4) and (Picture.SizeY = 6),
+          'datasets: bounded decoding retains the held-out dimensions');
+        Original := FileBytes(PicturePath);
+        {$IFDEF UNIX}
+        SaveBytes(TempRoot + '/outside.png', Original);
+        DeleteFile(PicturePath);
+        if fpSymlink(PChar(TempRoot + '/outside.png'), PChar(PicturePath)) = 0 then
+        begin
+          Check(not ListAccepted(), 'datasets: refuse a linked picture with identical bytes');
+          DeleteFile(PicturePath);
+        end;
+        SaveBytes(PicturePath, Original);
+        {$ENDIF}
+        PictureStream := TFileStream.Create(PicturePath, fmOpenWrite);
+        try
+          PictureStream.Position := csWebUIMaxUploadBytes;
+          PictureStream.WriteBuffer(Original[Length(Original) - 11], 12);
+        finally
+          PictureStream.Free;
+        end;
+        Check(not ReadPNGSize(PicturePath, Width, Height, true),
+          'datasets: the PNG header check enforces the byte limit even with an intact IEND');
+        SaveBytes(PicturePath, Copy(Original, 1, 24));
+        Check(not ListAccepted(), 'datasets: rechecking refuses an incomplete held-out PNG');
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and not Dataset.Resolution.IsKnown() and
+          FileExists(PicturePath), 'datasets: an incomplete legacy PNG leaves resolution unknown');
+        Details := Dataset.Resolution.AsJSON();
+        try
+          Check((Details.Get('kind', '') = 'unknown') and
+            (Details.Find('width') is TJSONNull) and (Details.Find('height') is TJSONNull) and
+            (Details.Get('landscape', -1) = 0) and (Details.Get('portrait', -1) = 0),
+            'datasets: an incomplete scan publishes no partial dimensions or counts');
+        finally
+          Details.Free;
+        end;
+        Store.Delete(Id);
+
+        ExternalDir := TempRoot + PathDelim + 'reference';
+        PicturePath := ExternalDir + '/a/one.png';
+        Original := SamplePng(8, 8, false);
+        SaveBytes(PicturePath, Original);
+        SaveBytes(ExternalDir + '/a/two.jpeg', SampleJpeg(8, 8, 0));
+        SaveBytes(ExternalDir + '/a-/one.PNG', Original);
+        ForceDirectories(ExternalDir + '/a-/sub');
+        Picture.ReSize(8, 8, 3);
+        Picture.Fill(40);
+        SaveImageFromVolumeIntoFile(Picture, ExternalDir + '/a-/sub/two.bmp');
+        Details := TJSONObject.Create(['name', 'External', 'kind', 'image',
+          'path', ExternalDir]);
+        try
+          RequestText := Details.AsJSON;
+        finally
+          Details.Free;
+        end;
+        Details := ParseJSONObject(Server.Call('POST', '/api/dataset-imports', RequestText));
+        try
+          Check((Server.Code = 200) and (Details.Objects['dataset'].Objects[
+            'resolution'].Get('width', 0) = 8), 'datasets: register a uniform server folder');
+          if Server.Code <> 200 then exit;
+          Id := Details.Objects['dataset'].Get('id', '');
+        finally
+          Details.Free;
+        end;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and ListAccepted() and
+          (Training.ClassCount = 2) and (HeldOut.ClassCount = 2) and
+          (Training.Count = 2) and (HeldOut.Count = 2) and
+          (Training.Integers[0] = 0) and (Training.Integers[1] = 1) and
+          (HeldOut.Integers[0] = 0) and (HeldOut.Integers[1] = 1),
+          'datasets: both parts of the server folder keep class order after restart');
+        JobId := Server.Submit(csWebUIDatasetsPath + '/' + Id + '/transform',
+          '{"name":"From server","size":"resize","width":6,"height":3}');
+        if Server.WaitJob(JobId, 'done', 10000) then
+        begin
+          Details := Server.JobObject.Objects['result'].Objects['dataset'];
+          Check((Details.Get('picture_count', 0) = 4) and not Details.Get('external', true)
+            and (Details.FindPath('resolution.width').AsInteger = 6)
+            and (Details.FindPath('resolution.height').AsInteger = 3)
+            and (FileBytes(PicturePath) = Original),
+            'transform copies the server PNG, JPEG and BMP pictures into a local dataset');
+          Store.Delete(Details.Get('id', ''));
+        end
+        else Check(false, 'transform a server folder');
+        RenameFile(PicturePath, ExternalDir + '/a/renamed.png');
+        Check(not ListAccepted(), 'datasets: refuse a renamed server file at identical dimensions');
+        Check(Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/transform',
+          '{"dry_run":true,"aspect":"center_crop"}') = '400 dataset_import_invalid',
+          'transform rejects a server folder whose file names changed');
+        RenameFile(ExternalDir + '/a/renamed.png', PicturePath);
+        ReopenLegacy(Id);
+        Check(Dataset.Resolution.IsUniform() and (Dataset.Resolution.Square = 4)
+          and ListAccepted(), 'datasets: read the server reference without copying its files');
+        SaveBytes(ExternalDir + '/a/empty.jpg', '');
+        Check(not ListAccepted(), 'datasets: refuse an empty picture in a server class');
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and not Dataset.Resolution.IsKnown() and
+          FileExists(ExternalDir + '/a/empty.jpg') and (FileBytes(PicturePath) = Original),
+          'datasets: a failed legacy scan keeps the server reference and all originals');
+        DeleteFile(ExternalDir + '/a/empty.jpg');
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and Dataset.Resolution.IsUniform() and ListAccepted(),
+          'datasets: the next restart recovers the repaired server reference');
+        SaveBytes(PicturePath, SamplePng(9, 8, false));
+        Check(not ListAccepted(), 'datasets: refuse a changed server picture at the same count');
+        Store.Delete(Id);
+        Check(FileExists(PicturePath), 'datasets: deleting the reference leaves the original');
+      finally
+        HeldOut.Free;
+        Training.Free;
+      end;
+    end;
+
     // True when every picture of each part's folder <nnn> has the value
     // Values[nnn], and each folder holds Counts[nnn] of them in all.
     function HasLabels(const DatasetId: string; const Values,
@@ -11922,6 +12577,224 @@ function RunWebUISelfTest(): integer;
         Result := List.DelimitedText;
       finally
         List.Free;
+      end;
+    end;
+
+    procedure CheckPictureBytes();
+    var
+      Noise: TIntegerDynArray;
+      SamplePos: integer;
+      Stored: TNNetVolume;
+      FileName: string;
+    begin
+      Dataset := Store.CreateDataset('Noise', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Picture.ReSize(384, 384, 3);
+      Noise := ShuffledPositions(Picture.Size, 11);
+      for SamplePos := 0 to Picture.Size - 1 do
+        Picture.Raw[SamplePos] := Noise[SamplePos] mod 256;
+      Store.AddPicture(Dataset.Id, 0, wdpTraining, Picture);
+      FileName := Store.PartFolder(Dataset.Id, wdpTraining) + '000/000001.png';
+      Stored := TNNetVolume.Create;
+      try
+        ReadDatasetPictureFile(FileName, Stored);
+        Check((FileByteCount(FileName) <= MaxPictureFileBytes(Picture.SizeX, Picture.SizeY))
+          and (Stored.SumDiff(Picture) = 0), 'datasets: a noisy RGB picture fits the' +
+          ' reserved bytes and retains every sample');
+      finally
+        Stored.Free;
+        Store.Delete(Dataset.Id);
+      end;
+    end;
+
+    procedure CheckTransforms();
+    const
+      csSquare = '{"name":"Square","aspect":"make_square","padding":"gray"}';
+      csResize = '{"name":"Fixed","aspect":"center_crop","size":"resize",' +
+        '"width":7,"height":3,"filter":"nearest"}';
+      csModel = '{"name":"Twice","size":"model_2x"}';
+    var
+      SourceId, Route, OldCache, Original, FirstFile, TargetId, Pending, Body: string;
+      JobId, QueuedId: integer;
+      Plan, Details: TJSONObject;
+      Source, Target: TWebUIDataset;
+      WasActive: boolean;
+
+      function Completed(const Request: string): boolean;
+      var
+        JobResult: TJSONObject;
+      begin
+        JobId := Server.Submit(Route, Request);
+        Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 90000);
+        if Result then
+        begin
+          JobResult := Server.JobObject.Objects['result'];
+          TargetId := JobResult.Objects['dataset'].Get('id', '');
+          Result := (TargetId <> SourceId) and Store.Find(TargetId, Target)
+            and (Target.State = wdsReady) and (Target.SplitSeed = Source.SplitSeed)
+            and (JobResult.Get('pictures_saved', 0) = 6)
+            and (JobResult.Get('backend', '') = 'CPU')
+            and (Server.JobObject.Get('kind', '') = 'dataset_transform');
+        end;
+        if not Result then
+          Check(false, 'transform job ' + Server.Call('GET', '/api/jobs/' + IntToStr(JobId), ''));
+      end;
+
+      function SplitMatches(const Target: TWebUIDataset): boolean;
+      var
+        Training, HeldOut: TFileNameList;
+
+        function Matches(Files: TFileNameList; const Classes, Values: array of integer): boolean;
+        var
+          PicturePos: integer;
+        begin
+          Result := Files.Count = Length(Classes);
+          if not Result then exit;
+          for PicturePos := 0 to Files.Count - 1 do
+          begin
+            ReadDatasetPictureFile(Files[PicturePos], Picture);
+            if (Files.Integers[PicturePos] <> Classes[PicturePos]) or
+              (Picture.SizeX <> 7) or (Picture.SizeY <> 3) or
+              (Round(Picture.Raw[0]) <> Values[PicturePos]) then Exit(false);
+          end;
+        end;
+
+      begin
+        Result := false;
+        if not Store.Reserve(Target.Id) then exit;
+        Training := TFileNameList.Create;
+        HeldOut := TFileNameList.Create;
+        try
+          Store.ListPictures(Target, Training, HeldOut);
+          Result := (Target.Categories[0].Name = 'z') and (Target.Categories[1].Name = 'a')
+            and Matches(Training, [0, 0, 1], [10, 11, 20])
+            and Matches(HeldOut, [0, 1, 1], [12, 21, 22]);
+        finally
+          HeldOut.Free;
+          Training.Free;
+          Store.Unreserve(Target.Id);
+        end;
+      end;
+
+      procedure StartSlowJob();
+      var
+        StartTick: QWord;
+      begin
+        Server.Handler.Options.TestStepDelayMs := 150;
+        JobId := Server.Submit(Route, csResize);
+        StartTick := GetTickCount64();
+        repeat
+          Sleep(10);
+          Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        until (Pos('Saved picture', Body) > 0) or (GetTickCount64() - StartTick > 5000);
+        Pending := StringReplace(NamesIn(DatasetsDir), SourceId, '', []);
+        Pending := StringReplace(Pending, ',', '', []);
+        if not IsWebUITimeId(Pending) then
+          raise Exception.Create('Missing unfinished transform ' + Body);
+      end;
+
+      function CleanedUp(const State: string): boolean;
+      begin
+        Result := Server.WaitJob(JobId, State, 10000) and (Store.Count() = 1)
+          and (NamesIn(DatasetsDir) = SourceId) and Store.Find(SourceId, Source)
+          and (Source.ReservationCount = 0)
+          and (Server.JobObject.FindPath('result.dataset') is TJSONNull);
+      end;
+
+    begin
+      OldCache := HubGetCacheDir;
+      UseTestCacheDir(TempRoot);
+      try
+        Catalogue.LoadFromPath(WebUIDefaultCataloguePath());
+        Source := Store.CreateDataset('Input', ['z', 'a'], csWebUIDatasetSourceFolder, '');
+        SourceId := Source.Id;
+        Route := csWebUIDatasetsPath + '/' + SourceId + '/transform';
+        Check(Server.Refusal(Route, csResize) = '409 dataset_not_ready',
+          'transform rejects an unfinished source');
+        Picture.ReSize(6, 4, 3);
+        AddValued(SourceId, 0, wdpTraining, 1, 10);
+        AddValued(SourceId, 0, wdpTraining, 1, 11);
+        AddValued(SourceId, 0, wdpHeldOut, 1, 12);
+        Picture.ReSize(4, 8, 3);
+        AddValued(SourceId, 1, wdpTraining, 1, 20);
+        AddValued(SourceId, 1, wdpHeldOut, 1, 21);
+        AddValued(SourceId, 1, wdpHeldOut, 1, 22);
+        Source := Store.Finish(SourceId, 37);
+        FirstFile := Store.PartFolder(SourceId, wdpTraining) + '000/000001.png';
+        Original := FileBytes(FirstFile);
+        Check((Server.Refusal(Route, '{"aspect":"make_square"}') = '400 dataset_name_invalid')
+          and (Server.Refusal(Route, '{"dry_run":1}') = '400 invalid_transform')
+          and (Server.Refusal(Route, '{"dry_run":true,"other":3}') = '400 unknown_field')
+          and (Server.Refusal(Route, '{"name":"test","aspect":null}') = '400 invalid_transform')
+          and (Server.Refusal(Route, '{"dry_run":true,"size":"model_2x","model":"missing"}')
+            = '404 unknown_model'), 'transform validates fields, the new dataset name and the model');
+        Plan := ParseJSONObject(Server.Call('POST', Route,
+          '{"dry_run":true,"aspect":"make_square","padding":"gray"}'));
+        try
+          Check((Server.Code = 200) and (Plan.FindPath('plan.resolution.kind').AsString = 'mixed')
+            and (Plan.FindPath('plan.resolution.square').AsInteger = 6)
+            and (Plan.FindPath('plan.estimated_bytes').AsInt64 > 0)
+            and (Plan.FindPath('plan.free_bytes') <> nil)
+            and (Plan.FindPath('plan.min_free_bytes').AsInt64 =
+              MaxPictureFileBytes(8, 8) + 16 * 1024 * 1024 + 1)
+            and (Plan.FindPath('plan.stored_bytes_max').AsInt64 = csWebUIMaxDatasetBytes)
+            and (Store.Count() = 1) and Store.Find(SourceId, Source) and
+            (Source.ReservationCount = 0), 'transform previews six squares of two sizes without writing');
+          if not Completed(csSquare) then exit;
+          Check(Plan.FindPath('plan.resolution').AsJSON =
+            Server.JobObject.FindPath('result.dataset.resolution').AsJSON,
+            'transform produces the exact mixed resolution from the preview');
+          Store.Delete(TargetId);
+        finally
+          Plan.Free;
+        end;
+        if not Completed(csResize) then exit;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(TargetId, Target) and (Target.Name = 'Fixed') and
+          (Target.SourceKind = csWebUIDatasetSourceTransform) and (Target.SourceAddress = SourceId)
+          and SplitMatches(Target) and (FileBytes(FirstFile) = Original),
+          'transform preserves class order, pixels in each split and the original across restart');
+        Details := ParseJSONObject(Target.SourceDetails);
+        try
+          Check((Details.Get('source_name', '') = 'Input') and (Details.Get('backend', '') = 'CPU')
+            and (Details.FindPath('settings.filter').AsString = 'nearest'),
+            'transform keeps the source name, backend and settings');
+        finally
+          Details.Free;
+        end;
+        Store.Delete(TargetId);
+        if not Completed(csModel) then exit;
+        Check((Target.Resolution.MinWidth = 8) and (Target.Resolution.MaxWidth = 12)
+          and (Target.Resolution.MinHeight = 8) and (Target.Resolution.MaxHeight = 16)
+          and (Server.JobObject.FindPath('result.dataset.source.settings.model').AsString =
+            'cai-super-resolution-2x'), 'transform enlarges all six pictures with the bundled CPU model');
+        Store.Delete(TargetId);
+
+        StartSlowJob();
+        QueuedId := Server.Submit(Route, csSquare);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + SourceId, '');
+        Check((Server.Code = 409) and Store.Find(SourceId, Source) and
+          (Source.ReservationCount = 2) and not Store.Find(Pending, Target) and
+          not Store.Delete(Pending) and (Server.Refusal(csWebUIDatasetsPath + '/' +
+          Pending + '/finish', '{}') = '404 dataset_not_found'),
+          'transform reserves its source and keeps the unfinished target private');
+        Server.JobSystem.Jobs.RequestCancel(QueuedId, WasActive);
+        Check(WasActive and Server.WaitJob(QueuedId, 'cancelled', 5000) and
+          Store.Find(SourceId, Source) and (Source.ReservationCount = 1),
+          'cancelling a queued transform releases its reservation');
+        Server.JobSystem.Jobs.RequestCancel(JobId, WasActive);
+        Check(WasActive and CleanedUp('cancelled'), 'cancelling after a write removes the partial dataset');
+
+        StartSlowJob();
+        SaveBytes(FirstFile, SamplePng(5, 5, false));
+        Check(CleanedUp('failed'), 'transform discards its target if a source picture changes');
+        SaveBytes(FirstFile, Original);
+        StartSlowJob();
+        SaveBytes(Store.PartFolder(Pending, wdpTraining) + '000/999999.png', Original);
+        Check(CleanedUp('failed') and (Server.JobObject.FindPath('result.error_code').AsString =
+          'dataset_not_saved'), 'transform also removes a broken target after Finish fails');
+      finally
+        Server.Handler.Options.TestStepDelayMs := 0;
+        HubSetCacheDir(OldCache);
       end;
     end;
 
@@ -12309,14 +13182,17 @@ function RunWebUISelfTest(): integer;
       Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
       Store := TWebUIDatasetStore.Create(DatasetsDir);
       Store.LoadAll(Unreadable);
-      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store, Catalogue));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
       Server.Start('image');
       Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath, ''));
       Check((Server.Code = 200) and (Reply <> nil) and
         (Reply.Find('datasets') is TJSONArray) and
         (Reply.Arrays['datasets'].Count = 0) and
         (Reply.Find('limits') is TJSONObject) and
-        (Reply.Objects['limits'].Get('categories_max', 0) = 1000),
+        (Reply.Objects['limits'].Get('categories_max', 0) = 1000) and
+        (Reply.Objects['limits'].Get('side_max', 0) = csWebUIMaxUploadSide) and
+        (Reply.Objects['limits'].Get('pixels_max', 0) = csWebUIMaxUploadPixels),
         'datasets: GET /api/datasets lists none, with the limits');
       FreeAndNil(Reply);
       Check((Server.Refusal(csWebUIDatasetsPath, '{"name": "x", "categories":' +
@@ -12364,9 +13240,13 @@ function RunWebUISelfTest(): integer;
         ' not_an_image,415,404 dataset_not_found,404', 'datasets: picture' +
         ' refusals: unknown class, max_side, not an image, wrong type, unknown' +
         ' dataset, a class that is not a number: ' + Answer);
-      for Position := 1 to 2 do
-        PostPicture(csWebUIDatasetPicturesPath + Id + '/0', SamplePng(8, 8,
-          false), 'application/octet-stream');
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/0',
+        SamplePng(1101, 17, false), 'application/octet-stream');
+      Check((Answer = '200') and (Reply.Objects['picture'].Get('width', 0) = 1101)
+        and (Reply.Objects['picture'].Get('height', 0) = 17),
+        'datasets: without max_side the server keeps 1101 x 17 pixels');
+      PostPicture(csWebUIDatasetPicturesPath + Id + '/0', SamplePng(8, 8, false),
+        'application/octet-stream');
       PostPicture(csWebUIDatasetPicturesPath + Id + '/1', SamplePng(8, 8, false),
         'application/octet-stream');
       Check(Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/finish', '') =
@@ -12394,8 +13274,9 @@ function RunWebUISelfTest(): integer;
       Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath + '/' + Id, ''));
       Check((Server.Code = 200) and (Reply <> nil) and
         (Reply.Find('dataset') is TJSONObject) and
-        (Reply.Objects['dataset'].Get('picture_count', 0) = 5),
-        'datasets: GET /api/datasets/<id> answers the counts');
+        (Reply.Objects['dataset'].Get('picture_count', 0) = 5) and
+        (Reply.FindPath('dataset.resolution.max_width').AsInteger = 1101),
+        'datasets: GET /api/datasets/<id> answers the counts and stored sizes');
       FreeAndNil(Reply);
       Store.Reserve(Id);
       Answer := Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
@@ -12420,6 +13301,9 @@ function RunWebUISelfTest(): integer;
         not Reply.Get('deleted', true) and (Server.Code = 404),
         'datasets: a second DELETE answers deleted false; an id of another' +
         ' shape and an extra path segment (GET, DELETE) are 404: ' + Answer);
+      CheckResolutions();
+      CheckPictureBytes();
+      CheckTransforms();
     finally
       Reply.Free;
       Server.Free;
@@ -12604,15 +13488,51 @@ function RunWebUISelfTest(): integer;
     // GET /api/networks and POST /api/networks/check: the vocabulary, a list
     // and the ready-made stack against the library's own layers, the refusals.
     procedure NetworkChecks();
+    const
+      BadSizes: array[0..7] of string = ('"input_width": 32',
+        '"input_height": 32', '"input_width": 0, "input_height": 28',
+        '"input_width": 28, "input_height": 2.5',
+        '"input_width": "28", "input_height": 28',
+        '"input_width": null, "input_height": null',
+        '"input_width": 4294967324, "input_height": 28',
+        '"input_width": 4096, "input_height": 1025');
     var
       ReadyLayers: TJSONArray;
       Direct, Built: TNNet;
       Specs: TWebUILayerSpecArray;
       NetworkError: TWebUINetworkError;
       LayerList, CheckText: string;
-      LayerPos: integer;
+      LayerPos, SizePos: integer;
       IsBuilt: boolean;
       ElapsedMs: QWord;
+      SmallerBytes: int64;
+
+      function ReadyBytes(Side: integer): int64;
+      var
+        LibraryNet: THistoricalNets;
+        Network: TJSONObject;
+        AnswerText: string;
+      begin
+        Result := 0;
+        LibraryNet := THistoricalNets.Create();
+        try
+          LibraryNet.AddSimpleImageClassifier(Side, 2);
+          AnswerText := CheckAnswer(Format('{"dataset": "%s", "input_width": %d,' +
+            ' "input_height": %d}', [Id, Side, Side]));
+          Network := nil;
+          if AnswerText = 'valid' then Network := Reply.Objects['network'];
+          Check((Network <> nil) and (Network.Get('input_width', 0) = Side) and
+            (Network.Get('input_height', 0) = Side) and
+            IsAsLibrary(Network.Arrays['layers'], LibraryNet) and
+            (Network.Get('total_weights', int64(0)) = LibraryNet.CountWeights()),
+            Format('networks: omitting layers previews the ready-made network' +
+            ' at %d x %d over the selected dataset: %s', [Side, Side, AnswerText]));
+          if Network <> nil then Result := Network.Get('estimated_bytes', int64(0));
+        finally
+          LibraryNet.Free;
+        end;
+      end;
+
     begin
       ReadyLayers := nil;
       Reply := ParseJSONObject(Server.Call('GET', csWebUINetworksPath, ''));
@@ -12623,38 +13543,46 @@ function RunWebUISelfTest(): integer;
       Check((Server.Code = 200) and (Reply <> nil) and
         (Reply.Arrays['kinds'].Count = 6) and
         (Reply.Objects['limits'].Get('layers_max', 0) = csWebUIMaxNetworkLayers) and
+        (Reply.Objects['limits'].Get('input_side_max', 0) = csWebUIMaxUploadSide) and
+        (Reply.Objects['limits'].Get('input_pixels_max', 0) = csWebUIMaxUploadPixels) and
         (Reply.Arrays['starting_stacks'].Objects[0].Get('id', '') = 'ready_made')
         and (ReadyLayers <> nil) and (ReadyLayers.Count = 11), 'networks: GET' +
         ' /api/networks gives the 6 kinds, the limits and the ready-made stack');
       Direct := TNNet.Create();
       try
         // Every kind, defaults among them, for 3 categories.
-        CheckText := CheckAnswer('{"categories": 3, "layers": [{"kind":' +
+        CheckText := CheckAnswer('{"categories": 3, "input_width": 36,' +
+          ' "input_height": 20, "layers": [{"kind":' +
           ' "convolution", "filters": 8}, {"kind": "max_pool"}, {"kind":' +
           ' "normalisation", "method": "per_channel"}, {"kind": "average_pool",' +
           ' "size": 2}, {"kind": "dropout", "percent": 25}, {"kind":' +
           ' "fully_connected", "units": 16, "activation": "linear"}]}');
-        Direct.AddLayer([TNNetInput.Create(64, 64, 3),
+        Direct.AddLayer([TNNetInput.Create(36, 20, 3),
           TNNetConvolutionReLU.Create(8, 3, 1, 1), TNNetMaxPool.Create(2),
           TNNetChannelStdNormalization.Create(), TNNetAvgPool.Create(2),
           TNNetDropout.Create(0.25), TNNetFullConnectLinear.Create(16),
           TNNetFullConnectLinear.Create(3), TNNetSoftMax.Create(1)]);
         Check((CheckText = 'valid') and IsAsLibrary(Reply.Objects['network'].
           Arrays['layers'], Direct) and (Reply.Objects['network'].Get(
-          'total_weights', int64(0)) = Direct.CountWeights()), 'networks: a list' +
-          ' of every kind gives the sizes and weight counts of the same layers' +
-          ' built by the library: ' + CheckText);
+          'total_weights', int64(0)) = Direct.CountWeights()) and
+          (Reply.Objects['network'].Get('total_parameters', int64(0)) =
+          Direct.CountWeights() + 8 + 16 + 3), 'networks: every kind at 36 x 20' +
+          ' gives the library sizes and weights plus the biases: ' + CheckText);
       finally
         Direct.Free;
       end;
-      // The ready-made stack through the list's words, for the dataset's 2.
+      // The ready-made stack without a dataset or explicit dimensions.
       Direct := THistoricalNets.Create();
       Built := TNNet.Create();
       try
         THistoricalNets(Direct).AddSimpleImageClassifier(64, 2);
+        Check(not BuildClassifierNetwork(Built, nil, 2, 4096, 1024, nil,
+          NetworkError) and (NetworkError.Code = 'too_many_weights') and
+          (Built.Layers.Count = 0), 'networks: the class layer exceeds the' +
+          ' weight limit, so the builder allocates no layers');
         CheckText := 'no stack';
         if ReadyLayers <> nil then
-          CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": ' +
+          CheckText := CheckAnswer('{"categories": 2, "layers": ' +
             ReadyLayers.AsJSON + '}');
         IsBuilt := BuildClassifierNetwork(Built, ReadyMadeLayerSpecs(), 2, nil,
           NetworkError);
@@ -12666,12 +13594,45 @@ function RunWebUISelfTest(): integer;
           ' sizes, weights and structure of AddSimpleImageClassifier (check %d' +
           ' ms): %s', [Reply.Objects['network'].Get('check_ms', -1),
           CheckText]));
+        Check(IsBuilt and InRange(ClassifierTrainingThreadLimit(Built),
+          1, NeuralDefaultThreadCount), 'networks: training can fit a worker' +
+          ' for the ready-made network and respects the CPU count');
       finally
         Built.Free;
         Direct.Free;
       end;
+      CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": []}');
+      Check((CheckText = 'valid') and (Reply.Objects['network'].Get(
+        'input_width', 0) = Picture.SizeX) and (Reply.Objects['network'].Get(
+        'input_height', 0) = Picture.SizeY) and (Reply.Objects['network'].Get(
+        'total_weights', int64(0)) = 2 * Picture.Size), 'networks: an empty' +
+        ' layer list uses the selected dataset size and class count');
+      SmallerBytes := ReadyBytes(28);
+      Check((SmallerBytes > 0) and (ReadyBytes(32) > SmallerBytes),
+        'networks: the estimate for a trainable copy grows from 28 to 32');
+      Check((CheckAnswer('{"input_width": 1, "input_height": 1, "categories": 2,' +
+        ' "layers": [{"kind": "fully_connected", "units": 128}]}') = 'valid') and
+        (Reply.Objects['network'].Get('estimated_bytes', int64(0)) >=
+        128 * (TNNetNeuron.InstanceSize + 5 * TNNetVolume.InstanceSize)),
+        'networks: the estimate covers the neurons and their volume objects' +
+        ' even when each neuron has only three weights');
+      Check((CheckAnswer('{"input_width": 29, "input_height": 17}') = 'valid')
+        and (Reply.FindPath('network.layers[1].output.width').AsInteger = 33)
+        and (Reply.FindPath('network.layers[1].output.height').AsInteger = 21),
+        'networks: the ready-made network keeps the axes of a rectangular input');
+      for SizePos := 0 to High(BadSizes) do
+        Check(CheckAnswer('{' + BadSizes[SizePos] + '}') = '400 input_size_invalid',
+          'networks: refused ' + BadSizes[SizePos]);
+      Check((CheckAnswer('{"input_width": 1024, "input_height": 1024}') =
+        'layer_too_large 1') and (Reply.Objects['network'].Arrays['layers'].Count = 1)
+        and (Reply.Objects['network'].Find('estimated_bytes') is TJSONNull),
+        'networks: the ready-made network refuses a large convolution before allocation');
+      Check((CheckAnswer('{"input_width": 1024, "input_height": 768,' +
+        ' "layers": [{"kind": "fully_connected", "units": 4096}]}') =
+        'too_many_weights 1') and (Reply.Objects['network'].Arrays['layers'].Count = 1),
+        'networks: 64-bit weight count refuses a large rectangular input');
       // A large allowed network: about 4.6 million weights.
-      CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": [' +
+      CheckText := CheckAnswer('{"categories": 2, "layers": [' +
         '{"kind": "convolution", "filters": 128}, {"kind": "convolution",' +
         ' "filters": 128}, {"kind": "max_pool"}, {"kind": "convolution",' +
         ' "filters": 256}, {"kind": "convolution", "filters": 256}, {"kind":' +
@@ -12761,7 +13722,7 @@ function RunWebUISelfTest(): integer;
         ' ready-made stack reads back as the same list');
       Check(Train(', "batch_size": 4, "layers": [{"kind": "lstm"}]') + ',' +
         Train(', "batch_size": 4, "layers": [{"kind": "convolution", "filters":' +
-        ' 512, "size": 11, "padding": 0}, {"kind": "fully_connected", "units":' +
+        ' 512, "size": 1, "padding": 0}, {"kind": "fully_connected", "units":' +
         ' 4096}]') = '400 unknown_kind,400 too_many_weights', 'classifiers: a' +
         ' training refuses the lists the check refuses');
       FreeAndNil(Reply);
@@ -12829,18 +13790,197 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
-    // A ready dataset Name of CategoryNames, 2 training pictures each; its id.
+    // One training and one held-out picture per class.
     function SmallDataset(const Name: string;
-      const CategoryNames: array of string): string;
+      const CategoryNames: array of string; Width: integer = 64;
+      Height: integer = 64; Mixed: boolean = false): string;
     var
-      SmallCategoryPos, SmallPicturePos: integer;
+      SmallCategoryPos: integer;
+      Pixels: TNNetVolume;
     begin
       Result := Store.CreateDataset(Name, CategoryNames,
         csWebUIDatasetSourceFolder, '').Id;
-      for SmallCategoryPos := 0 to High(CategoryNames) do
-        for SmallPicturePos := 1 to 2 do
-          Store.AddPicture(Result, SmallCategoryPos, wdpTraining, Picture);
+      Pixels := TNNetVolume.Create;
+      try
+        for SmallCategoryPos := 0 to High(CategoryNames) do
+        begin
+          Pixels.ReSize(Width, Height, 3);
+          Pixels.Fill(50 + SmallCategoryPos * 60);
+          Store.AddPicture(Result, SmallCategoryPos, wdpTraining, Pixels);
+          if Mixed then Pixels.ReSize(Height, Width, 3);
+          Store.AddPicture(Result, SmallCategoryPos, wdpHeldOut, Pixels);
+        end;
+      finally
+        Pixels.Free;
+      end;
       Store.Finish(Result, 3);
+    end;
+
+    procedure CheckTrainingSizes();
+    var
+      RectangleId, MixedId, ReversedId, LargeId, Prefix, ModelId, Folder, Refusals: string;
+      Facts: TWebUITrainedClassifierFacts;
+      Settings: TWebUIClassifierSettings;
+      Unknown: TWebUIDataset;
+      Info, RecordObject: TJSONObject;
+      IsDone, Refused: boolean;
+
+      function TrainEpoch(const Fields: string): string;
+      begin
+        Result := '';
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, Prefix + Fields + '}');
+        if (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+          (JobResult() <> nil) and (JobResult().Find('classifier') is TJSONObject)
+          then Result := JobResult().Objects['classifier'].Get('id', '');
+      end;
+
+      procedure CheckResizeOffer(const OriginalId, SelectedId: string; Expected: boolean);
+      var
+        CandidateId, Query: string;
+      begin
+        RecordObject.Objects['dataset'].Strings['id'] := OriginalId;
+        WriteTextFile(IncludeTrailingPathDelimiter(Folder) +
+          csWebUIClassifierRecordFile, RecordObject.FormatJSON());
+        CandidateId := OriginalId;
+        Query := '?start_from=' + ModelId;
+        if SelectedId <> '' then
+        begin
+          CandidateId := SelectedId;
+          Query := Query + '&dataset=' + SelectedId;
+        end;
+        Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+          Query, ''));
+        Check(((Reply.Find('resize_dataset') is TJSONObject) = Expected) and
+          (not Expected or ((Reply.Objects['resize_dataset'].Get('id', '') =
+          CandidateId) and (Reply.Objects['resize_dataset'].Objects['resolution'].
+          Get('kind', '') = 'mixed'))) and (Reply.Arrays['datasets'].Count = 1),
+          'classifiers: offer to resize only for the same classes in the same' +
+          ' order, expected ' + BoolToStr(Expected, true) + ' for ' + Query);
+        FreeAndNil(Reply);
+      end;
+
+    begin
+      RectangleId := SmallDataset('Landscape', ['red', 'blue'], 32, 20);
+      MixedId := SmallDataset('Mixed', ['red', 'blue'], 32, 20, true);
+      LargeId := SmallDataset('Large', ['red', 'blue'], 352, 352);
+      Check(Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        LargeId + '", "batch_size": 2}') = '400 layer_too_large',
+        'classifiers: reject an oversized ready-made convolution before queueing');
+      Prefix := '{"dataset": "' + RectangleId + '", "epochs": 1, "batch_size": 2';
+      Refusals := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        MixedId + '", "batch_size": 2}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 32}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 20, "input_height": 32}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 32, "input_height": 32, "layers": []}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "input_width": 31, "input_height": 20}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, Prefix +
+        ', "start_from": "' + EntryId + '"}');
+      Check(Refusals = '400 dataset_resolution_mixed,400 input_size_invalid,' +
+        '400 input_size_mismatch,400 input_size_mismatch,400 input_size_mismatch,' +
+        '400 input_size_mismatch',
+        'classifiers: refuse mixed splits, a missing dimension, swapped axes,' +
+        ' wrong height or width and a square starting model: ' + Refusals);
+      Store.Find(RectangleId, Unknown);
+      Unknown.Resolution := Default(TWebUIDatasetResolution);
+      Reply := TJSONObject.Create;
+      Check(not CheckClassifierSettings(Reply, Unknown, Settings, Status,
+        ErrorCode, ErrorText) and (ErrorCode = 'dataset_unavailable'),
+        'classifiers: refuse an unknown dataset resolution');
+      FreeAndNil(Reply);
+
+      ModelId := TrainEpoch('');
+      Check((ModelId <> '') and (JobResult().Get('input_width', 0) = 32) and
+        (JobResult().Get('input_height', 0) = 20), 'classifiers: the ready-made' +
+        ' network trains for one epoch at the dataset size of 32 x 20');
+      if ModelId = '' then exit;
+      Folder := Catalogue.FindById(ModelId).SnapshotDir(0);
+      Facts := ReadTrainedClassifierFacts(Folder);
+      RecordObject := uwebuioutputs.ReadJSONFile(IncludeTrailingPathDelimiter(
+        Folder) + csWebUIClassifierRecordFile) as TJSONObject;
+      try
+        Check((Facts.InputWidth = 32) and (Facts.InputHeight = 20) and
+          not Facts.IsLegacyInput and Facts.HasFlip and (Facts.CropSize = 0)
+          and (RecordObject.Objects['input'].Get('resizing', '') = 'none') and
+          (RecordObject.Objects['held_out_pass'].Get('crop_size', -1) = 0),
+          'classifiers: training.json keeps the native size and flip without a crop');
+        ReversedId := SmallDataset('Other order', ['blue', 'red'], 32, 20, true);
+        CheckResizeOffer(MixedId, '', true);
+        CheckResizeOffer(ReversedId, '', false);
+        CheckResizeOffer(MixedId, ReversedId, false);
+        CheckResizeOffer(ReversedId, MixedId, true);
+      finally
+        RecordObject.Objects['dataset'].Strings['id'] := RectangleId;
+        WriteTextFile(IncludeTrailingPathDelimiter(Folder) +
+          csWebUIClassifierRecordFile, RecordObject.FormatJSON());
+        RecordObject.Free;
+      end;
+      Facts.InputWidth := 20;
+      Facts.InputHeight := 32;
+      Refused := false;
+      try
+        LoadTrainedClassifierNetwork(Folder, Facts).Free;
+      except
+        on E: Exception do Refused := Pos('20 x 32 RGB', E.Message) > 0;
+      end;
+      Check(Refused, 'classifiers: loading checks both network axes against the record');
+
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+        '?dataset=' + RectangleId, ''));
+      Check((Reply.Get('input_width', 0) = 32) and
+        (Reply.Get('input_height', 0) = 20) and
+        (Reply.Find('input_side') = nil) and
+        (Reply.Arrays['starting_points'].Count = 1) and
+        (Reply.Arrays['starting_points'].Objects[0].Get('id', '') = ModelId),
+        'classifiers: only the 32 x 20 model matches the landscape dataset');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+        '?start_from=' + ModelId, ''));
+      Check((Reply.Objects['start_from'].Get('input_width', 0) = 32) and
+        (Reply.Objects['start_from'].Get('input_height', 0) = 20) and
+        (Reply.Find('resize_dataset') = nil) and
+        (Reply.Arrays['datasets'].Count = 1) and
+        (Reply.Arrays['datasets'].Objects[0].Get('id', '') = RectangleId),
+        'classifiers: only the uniform 32 x 20 dataset matches the model');
+      FreeAndNil(Reply);
+      JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + ModelId +
+        '", "upload": "' + Server.PostUpload(ColourPng(0)) + '"}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+        (Server.OutputOfJob() <> nil);
+      Info := nil;
+      if IsDone then Info := Server.OutputOfJob().Objects['info'];
+      Check(IsDone and (Info.Get('width', 0) = 8) and (Info.Get('height', 0) = 8)
+        and (Info.Get('input_width', 0) = 32) and (Info.Get('input_height', 0) = 20)
+        and (Info.Arrays['categories'].Count = 2), 'classify: a 32 x 20 model' +
+        ' classifies an 8 x 8 upload and keeps both sizes');
+      ModelId := TrainEpoch(', "start_from": "' + ModelId + '", "input_width":' +
+        ' 32, "input_height": 20');
+      Check((ModelId <> '') and (JobResult().Arrays['epochs'].Count = 2) and
+        (JobResult().Get('input_width', 0) = 32) and
+        (JobResult().Get('input_height', 0) = 20), 'classifiers: the 32 x 20' +
+        ' model continues at the requested size for one more epoch');
+      ModelId := TrainEpoch(', "layers": [], "input_width": 32, "input_height":' +
+        ' 20, "flip": false');
+      if ModelId = '' then
+      begin
+        Check(false, 'classifiers: the custom 32 x 20 network did not train');
+        exit;
+      end;
+      Facts := ReadTrainedClassifierFacts(Catalogue.FindById(ModelId).SnapshotDir(0));
+      Check((Facts.InputWidth = 32) and (Facts.InputHeight = 20) and
+        not Facts.IsAveraged and not Facts.HasFlip and (Facts.CropSize = 0),
+        'classifiers: an explicit 32 x 20 input without flip uses the picture once');
+      CopyFixture(Store.PartFolder(MixedId, wdpHeldOut) + '000/000002.png',
+        Store.PartFolder(RectangleId, wdpHeldOut) + '000/000002.png');
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, Prefix +
+        ', "start_from": "' + ModelId + '"}');
+      Check((JobId > 0) and Server.WaitJob(JobId, 'failed', 30000) and
+        (JobResult().Find('classifier') is TJSONNull) and
+        (Pos('changed', JobResult().Get('summary', '')) > 0),
+        'classifiers: the queued job rejects a replaced held-out picture');
     end;
 
     // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
@@ -13120,7 +14260,7 @@ function RunWebUISelfTest(): integer;
     // check): details, refusals, answers, the slot kept and swapped.
     procedure ClassifyChecks();
     var
-      Phases, UploadId, Body, Prefix, ExpectedText: string;
+      Phases, UploadId, Body, Prefix, ExpectedText, Folder, RecordName: string;
       // IsAsInProcess's answer, taken before the Check whose message shows ExpectedText.
       IsSame: boolean;
       Info, Facts, Limits: TJSONObject;
@@ -13129,6 +14269,8 @@ function RunWebUISelfTest(): integer;
       IsOrdered, IsDone, IsModelNamed: boolean;
       Pixels: TNNetVolume;
       LateClassifier: TWebUIImageClassifier;
+      Legacy: TWebUITrainedClassifierFacts;
+      RecordObject: TJSONObject;
 
       // Classifies a picture of CategoryPos with Model; Info and Answers of the
       // output (nil when it did not end done), Phases of the job.
@@ -13216,9 +14358,24 @@ function RunWebUISelfTest(): integer;
       Pixels := TNNetVolume.Create;
       LateClassifier := nil;
       try
-        LateClassifier := TWebUIImageClassifier.Create(ClassifiersDir +
-          Catalogue.FindById(LateId).Sources[0].TrainedFolderName,
-          Default(TWebUIOpenCLChoice));
+        // Exercise classification and continuation from a legacy training record.
+        Folder := Catalogue.FindById(LateId).SnapshotDir(0);
+        RecordName := IncludeTrailingPathDelimiter(Folder) + csWebUIClassifierRecordFile;
+        RecordObject := uwebuioutputs.ReadJSONFile(RecordName) as TJSONObject;
+        try
+          RecordObject.Objects['input'] := TJSONObject.Create(['side', 64,
+            'depth', 3, 'encoding', 'csEncodeRGB', 'resizing', 'stretched']);
+          RecordObject.Objects['held_out_pass'].Arrays['averaged'].Add('centre_crop');
+          RecordObject.Objects['held_out_pass'].Integers['crop_size'] := 8;
+          WriteTextFile(RecordName, RecordObject.FormatJSON());
+        finally
+          RecordObject.Free;
+        end;
+        Legacy := ReadTrainedClassifierFacts(Folder);
+        Check(Legacy.IsLegacyInput and (Legacy.InputWidth = 64) and
+          (Legacy.InputHeight = 64) and Legacy.HasFlip and (Legacy.CropSize = 8),
+          'classify: a legacy record keeps its square input and centre crop');
+        LateClassifier := TWebUIImageClassifier.Create(Folder, Default(TWebUIOpenCLChoice));
         Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + LateId,
           ''));
         Facts := nil;
@@ -13233,6 +14390,8 @@ function RunWebUISelfTest(): integer;
         Check((Facts <> nil) and (Limits <> nil) and
           (Facts.Get('category_count', 0) = 2) and
           (Facts.Arrays['categories'].AsJSON = '["red", "blue"]') and
+          (Facts.Get('input_width', 0) = 64) and
+          (Facts.Get('input_height', 0) = 64) and
           (Facts.Get('input_side', 0) = 64) and
           (Facts.Get('dataset_name', '') = 'Colours') and
           (Facts.Get('held_out_pictures', 0) >= 2) and
@@ -13240,7 +14399,7 @@ function RunWebUISelfTest(): integer;
           (Facts.Get('trained_ms', int64(0)) > 0) and
           (Facts.Get('top_default', 0) = 2) and
           (Limits.Get('side_max', 0) = csWebUIMaxUploadSide), 'classify: the' +
-          ' detail of a trained classifier gives its classes, input side, dataset,' +
+          ' detail of a trained classifier gives its classes, input size, dataset,' +
           ' held-out count, epochs, time and the picture limits');
         FreeAndNil(Reply);
 
@@ -13340,7 +14499,7 @@ function RunWebUISelfTest(): integer;
     RemoveFolderTree(TempRoot);
     ForceDirectories(TempRoot);
     StartTick := GetTickCount64();
-    Picture := TNNetVolume.Create(8, 8, 3);
+    Picture := TNNetVolume.Create(64, 64, 3);
     Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
     Uploads := TWebUIUploadStore.Create(TempRoot + PathDelim + csWebUIUploadsFolder);
     Catalogue := TWebUICheckpointCatalogue.Create;
@@ -13359,8 +14518,8 @@ function RunWebUISelfTest(): integer;
       for CategoryPos := 0 to 1 do
         for PicturePos := 1 to 24 do
         begin
-          for X := 0 to 7 do
-            for Y := 0 to 7 do
+          for X := 0 to Picture.SizeX - 1 do
+            for Y := 0 to Picture.SizeY - 1 do
             begin
               Picture[X, Y, 0] := Random(60) + 180 * (1 - CategoryPos);
               Picture[X, Y, 1] := Random(60);
@@ -13395,9 +14554,11 @@ function RunWebUISelfTest(): integer;
         SameValue(Reply.Arrays['optimizers'].Objects[3].Get('learning_rate',
         0.0), 0.0001, 1e-9) and
         Reply.Arrays['optimizers'].Objects[0].Get('uses_momentum', false) and
-        (Reply.Get('input_side', 0) = 64), 'classifiers: GET' +
+        (Reply.Get('input_width', 0) = 64) and
+        (Reply.Get('input_side', 0) = 64) and
+        (Reply.Get('input_height', 0) = 64), 'classifiers: GET' +
         ' /api/classifier-training gives the defaults, the 4 optimizers (Lion' +
-        ' with its own rate, momentum only for SGD) and the input side');
+        ' with its own rate, momentum only for SGD) and the default input size');
       FreeAndNil(Reply);
       NetworkChecks();
 
@@ -13578,6 +14739,7 @@ function RunWebUISelfTest(): integer;
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
+      CheckTrainingSizes();
       ContinuedId := '';
       ChainId := '';
       if LateId <> '' then ContinueChecks();
@@ -13695,17 +14857,15 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
-  // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
-  // the real encodes only where the PATH has an ffmpeg with libmp3lame.
   procedure HubDatasetChecks(const ClientDir: string);
   var
     Store: TWebUIDatasetStore;
+    HubFeature: TWebUIHubDatasetsFeature;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     FakeHub: TFakeHubThread;
     Reply, Facts, Source: TJSONObject;
     Dataset: TWebUIDataset;
-    Picture: TFPMemoryImage;
     TempRoot, HubURL, Answer, Expected, Id, Folder, Names, State,
       LongName: string;
     JobId, CountBefore, NamePos, HubPort: integer;
@@ -13824,7 +14984,9 @@ function RunWebUISelfTest(): integer;
       Store.LoadAll(NamePos);
       Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
-      Server.Handler.AddFeature(TWebUIHubDatasetsFeature.Create(Store, HubURL));
+      HubFeature := TWebUIHubDatasetsFeature.Create(Store, HubURL);
+      HubFeature.TestPictureWorkers := 4;
+      Server.Handler.AddFeature(HubFeature);
       Server.Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(TempRoot, HubURL));
       Server.Start('image');
 
@@ -13982,12 +15144,18 @@ function RunWebUISelfTest(): integer;
       if (Reply <> nil) and (Reply.FindPath('dataset.source') is TJSONObject) then
         Source := TJSONObject(Reply.FindPath('dataset.source'));
       Folder := Store.PartFolder(Id, wdpTraining) + '000';
-      // Red is 80 x 80 (shrunk), blue 32 x 24 (enlarged): longest side 64.
-      IsSized := (PictureSize(Folder + PathDelim + '000001.png') = '64x64') and
+      // The viewer sent the second red picture before the first.
+      IsSized := (PictureSize(Folder + PathDelim + '000001.png') = '80x80') and
+        (PictureSize(Folder + PathDelim + '000002.png') = '80x40') and
         (PictureSize(Store.PartFolder(Id, wdpTraining) + '001' + PathDelim +
-        '000001.png') = '64x48');
+        '000001.png') = '32x24') and
+        (PictureSize(Store.PartFolder(Id, wdpHeldOut) + '001' + PathDelim +
+        '000003.png') = '32x24');
       Check((State = 'done') and (Id <> '') and (Source <> nil) and
         (Reply.FindPath('dataset.state').AsString = 'ready') and
+        (Reply.FindPath('dataset.resolution.kind').AsString = 'mixed') and
+        (Reply.FindPath('dataset.resolution.min_width').AsInteger = 32) and
+        (Reply.FindPath('dataset.resolution.max_width').AsInteger = 80) and
         (Reply.FindPath('dataset.categories').AsJSON = '[{ "name" : "red",' +
         ' "folder" : "000", "training" : 2, "held_out" : 1 }, { "name" : "blue",' +
         ' "folder" : "001", "training" : 2, "held_out" : 1 }]') and
@@ -14012,16 +15180,93 @@ function RunWebUISelfTest(): integer;
         (Server.JobObject.FindPath('result.retries').AsInteger = 0) and
         (Server.JobObject.FindPath('result.error_code') is TJSONNull),
         'hub datasets: a download reads one /rows page per part (no /filter),' +
-        ' writes 2 training and 1 test picture per class at a longest side of' +
-        ' 64 (80 x 80 shrunk, 32 x 24 enlarged to 64 x 48), and the source (name, config, column, revision,' +
+        ' writes 2 training and 1 test picture per class at original size in' +
+        ' row order despite reversed red replies, and the source (name, config, column, revision,' +
         ' caps, licence) in the record (a class numbers its pictures across' +
         ' both parts): ' + FilesIn(Folder, '.png') + ' ' + FilesIn(
         Store.PartFolder(Id, wdpHeldOut) + '001', '.png') + ' ' + BoolToStr(
         IsSized, 'sized', 'not sized') + ' ' + Answer + ' ' + JSONText(Reply) + ' ' +
         JSONText(Server.JobObject));
 
+      State := DownloadState('{"dataset":"hubdata/replacements","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
+        (Server.JobObject.FindPath('result.pictures_skipped').AsInteger = 1) and
+        (Pos('skipped 1 row without', Server.JobObject.FindPath('result.summary').AsString) > 0) and
+        (Server.JobObject.FindPath('result.filter_pages').AsInteger = 0),
+        'hub datasets: the job ignores a duplicate with a different signature' +
+        ' in the first batch and revisits the last red row when the decoder' +
+        ' refuses the preceding picture: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
+
+      HubFeature.TestPictureWorkers := 1;
+      State := DownloadState('{"dataset":"hubdata/serial"}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 3) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 8) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 7),
+        'hub datasets: one worker sees just one 403 before refreshing the page: ' +
+        JSONText(Server.JobObject));
+      Store.Delete(Id);
+
+      HubFeature.TestPictureWorkers := 5;
+      State := DownloadState('{"dataset":"hubdata/wide"}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 7) and
+        Store.Find(Id, Dataset) and (Dataset.Resolution.MaxWidth = 1301) and
+        (Dataset.Resolution.MinHeight = 11) and (Dataset.Resolution.Landscape = 5),
+        'hub datasets: five workers fetch all five training pictures' +
+        ' concurrently and keep 1301 x 11 pixels: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
+      HubFeature.TestPictureWorkers := 4;
+
+      State := DownloadState('{"dataset":"hubdata/expired","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 3) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 10) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.requests').AsInteger = 13) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 0),
+        'hub datasets: a 403 on all four pictures, including the first, costs' +
+        ' one page refresh with fresh signatures: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
+
+      CountBefore := Store.Count();
+      State := DownloadState('{"dataset":"hubdata/denied","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'failed') and
+        (Server.JobObject.FindPath('result.error_code').AsString = 'hub_error') and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 7) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 2) and
+        (Store.Count() = CountBefore) and (Id <> '') and
+        not DirectoryExists(Store.DatasetsDir + Id),
+        'hub datasets: a later row still returns 403 after the shared refresh.' +
+        ' The job fails and removes both saved pictures: ' + JSONText(Server.JobObject));
+
+      FakeHub.FBatchReady.ResetEvent;
+      State := DownloadState('{"dataset":"hubdata/busy","training_per_category":2}');
+      Id := JobDatasetId();
+      Check((State = 'done') and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 4) and
+        (Server.JobObject.FindPath('result.requests').AsInteger = 12) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat >= 1) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 2),
+        'hub datasets: four concurrent 429 replies share a one-second wait' +
+        ' and each counts as a retry: ' + JSONText(Server.JobObject));
+      Store.Delete(Id);
+
       // A split ordered by class: the /rows page holds only red, /filter
       // tops up blue with a short page.
+      HubFeature.TestPictureWorkers := 0;  // Use the server's CPU count.
       State := DownloadState('{"dataset": "hubdata/sorted",' +
         ' "training_per_category": 2, "held_out_per_category": 1}');
       Id := JobDatasetId();
@@ -14051,7 +15296,8 @@ function RunWebUISelfTest(): integer;
         ' 80-character suggested and default dataset name: ' + Answer);
       Store.Delete(Id);
 
-      // Stop removes the partial dataset.
+      // The fifth picture asks for a 30-second pause after four saves.
+      HubFeature.TestPictureWorkers := 4;
       CountBefore := Store.Count();
       JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/slow",' +
         ' "training_per_category": 10}');
@@ -14059,8 +15305,7 @@ function RunWebUISelfTest(): integer;
       repeat
         Server.WaitJob(JobId, 'never', 30);
         if (Server.JobObject <> nil) and
-          (Server.JobObject.FindPath('result.pictures_saved') <> nil) and
-          (Server.JobObject.FindPath('result.pictures_saved').AsInteger >= 1) then
+          (Pos('trying again in 30 s', Server.JobObject.Get('detail', '')) > 0) then
           break;
       until GetTickCount64() - StartTick > 10000;
       Id := JobDatasetId();
@@ -14068,9 +15313,13 @@ function RunWebUISelfTest(): integer;
       Server.WaitJob(JobId, 'cancelled', 10000);
       Check((Server.JobObject <> nil) and
         (Server.JobObject.Get('state', '') = 'cancelled') and (Id <> '') and
+        (Server.JobObject.FindPath('result.stopped').AsBoolean) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 1) and
+        (Server.JobObject.FindPath('result.seconds_waited').AsFloat < 30) and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 4) and
         (Store.Count() = CountBefore) and not DirectoryExists(
-        Store.DatasetsDir + Id), 'hub datasets: Stop during a download deletes' +
-        ' the dataset it was writing: ' + Id);
+        Store.DatasetsDir + Id), 'hub datasets: Stop interrupts the shared' +
+        ' retry wait and deletes the partial dataset: ' + JSONText(Server.JobObject));
 
       // A revision change, and a picture link on another host, stop the download.
       CountBefore := Store.Count();
@@ -14102,6 +15351,8 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
+  // the real encodes only where the PATH has an ffmpeg with libmp3lame.
   procedure FfmpegChecks(const ClientDir: string);
   const
     csHostileText = '"; rm -rf ~; -i http://127.0.0.1:9/x $(id) `id`';

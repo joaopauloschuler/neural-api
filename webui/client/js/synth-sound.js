@@ -9,13 +9,19 @@
   var webui = window.webui;
   var byId = webui.byId;
 
+  var soundSearch = byId('synth-sound-search');
+  var soundMatches = byId('synth-sound-matches');
   var soundSelect = byId('synth-sound-select');
   var soundDescription = byId('synth-sound-description');
+  var resetButton = byId('synth-sound-reset');
+  var agentButton = byId('synth-sound-agent');
   var seedBox = byId('synth-sound-seed');
   var catalogueProblem = byId('synth-sound-catalogue-problem');
   var catalogueProblemText = byId('synth-sound-catalogue-problem-text');
   var catalogueRetry = byId('synth-sound-catalogue-retry');
   var SLIDERS = ['duration', 'pitch', 'intensity'];
+  var SOUND_NUMBERS = SLIDERS.concat('seed');
+  var sliderControls = {};
 
   var catalogue = null;          // GET /api/synth/catalogue
   var isCatalogueFailed = false; // the last load of the catalogue failed
@@ -33,6 +39,9 @@
   }
 
   function settingOf(sound, name) {
+    if (name === 'seed') {
+      return sound.seed;
+    }
     return sound.settings.filter(function (setting) {
       return setting.name === name;
     })[0];
@@ -40,7 +49,7 @@
 
   function valueText(name, value) {
     if (name === 'duration') {
-      return value + ' s';
+      return webui.taskScreen.clipDuration(value, true);
     }
     if (name === 'pitch') {
       return (value > 0 ? '+' : '') + value + (Math.abs(value) === 1 ? ' semitone' : ' semitones');
@@ -50,19 +59,24 @@
 
   function showSliderValues() {
     SLIDERS.forEach(function (name) {
-      byId('synth-sound-' + name + '-value').textContent = valueText(name, Number(sliderOf(name).value));
+      var slider = sliderOf(name);
+      var text = valueText(name, Number(slider.value));
+      byId('synth-sound-' + name + '-value').textContent = text;
+      slider.setAttribute('aria-valuetext', text);
     });
   }
 
-  // The sound's ranges on the sliders and its seed as the placeholder; ResetValues: its defaults too.
-  function applySound(isResetValues) {
-    var sound = soundOf(soundSelect.value);
-    seedBox.placeholder = String((sound && sound.seed.default) || 1);
-    if (!sound) {
-      soundDescription.textContent = '';
-      return;
+  // Apply the catalogue ranges before assigning the requested values or their defaults.
+  function applySound(sound, values) {
+    soundSelect.value = sound.name;
+    soundDescription.textContent = sound.description + (sound.use ? ' Try it for ' + sound.use + '.' : '');
+    seedBox.placeholder = String(sound.seed.default);
+    seedBox.dataset.min = String(sound.seed.low);
+    seedBox.dataset.max = String(sound.seed.high);
+    seedBox.value = typeof values.seed === 'string' || typeof values.seed === 'number' ? String(values.seed) : '';
+    if (seedBox.value !== '') {
+      byId('synth-sound-advanced').open = true;
     }
-    soundDescription.textContent = sound.description + (sound.use ? ' Use: ' + sound.use + '.' : '');
     SLIDERS.forEach(function (name) {
       var setting = settingOf(sound, name);
       var slider = sliderOf(name);
@@ -70,9 +84,7 @@
       slider.max = String(setting.high);
       byId('synth-sound-' + name + '-min').textContent = valueText(name, setting.low);
       byId('synth-sound-' + name + '-max').textContent = valueText(name, setting.high);
-      if (isResetValues) {
-        slider.value = String(setting.default);
-      }
+      sliderControls[name].setChosen(Number.isFinite(values[name]) ? values[name] : setting.default);
     });
     showSliderValues();
   }
@@ -80,9 +92,12 @@
   // ------------------------------------------------------------ form
 
   function readForm() {
+    if (pendingSound) {
+      return pendingSound;
+    }
     var values = {
       seed: seedBox.value.trim(),
-      sound: soundSelect.value || (pendingSound && pendingSound.sound) || ''
+      sound: soundSelect.value
     };
     SLIDERS.forEach(function (name) {
       values[name] = Number(sliderOf(name).value);
@@ -91,31 +106,15 @@
   }
 
   function writeForm(values) {
-    if (typeof values.seed === 'string' || typeof values.seed === 'number') {
-      seedBox.value = String(values.seed);
-    }
-    if (typeof values.sound === 'string' && values.sound !== '') {
+    if (!catalogue) {
       pendingSound = values;
-      applyPendingSound();
-    }
-    if (seedBox.value !== '') {
-      byId('synth-sound-advanced').open = true;
-    }
-  }
-
-  function applyPendingSound() {
-    if (!pendingSound || !soundOf(pendingSound.sound)) {
       return;
     }
-    soundSelect.value = pendingSound.sound;
-    applySound(true);
-    SLIDERS.forEach(function (name) {
-      if (typeof pendingSound[name] === 'number') {
-        sliderOf(name).value = String(pendingSound[name]);
-      }
-    });
-    pendingSound = null;
-    showSliderValues();
+    var sound = soundOf(values.sound);
+    if (sound) {
+      clearSearch();
+      applySound(sound, values);
+    }
   }
 
   function validate(values) {
@@ -126,7 +125,10 @@
     if (!values.sound) {
       return 'Choose a sound first.';
     }
-    if (!webui.readNumberBox(seedBox, true).isValid) {
+    var seed = webui.readNumberBox(seedBox, true);
+    webui.setTextIfChanged(byId('synth-sound-seed-value'), !seed.isValid ? 'Invalid seed' :
+      'Seed ' + (seed.value === null ? seedBox.placeholder + ' (default)' : seed.value));
+    if (!seed.isValid) {
       return webui.numberBoxReason(seedBox, true, 'under Advanced', 'the sound\'s default');
     }
     return '';
@@ -141,26 +143,112 @@
     return body;
   }
 
+  // ------------------------------------------------------------ ask an agent
+
+  function catalogueLine(sound) {
+    var columns = SOUND_NUMBERS.map(function (name) {
+      var setting = settingOf(sound, name);
+      return setting.default + ' [' + setting.low + ', ' + setting.high + ']';
+    });
+    return [sound.name, sound.use || sound.description].concat(columns).join(' | ');
+  }
+
+  function soundPrompt(request) {
+    if (!request) {
+      return '';
+    }
+    var current = readForm();
+    if (seedBox.classList.contains('is-invalid')) {
+      delete current.seed;
+    } else {
+      current.seed = current.seed === '' ? soundOf(current.sound).seed.default : Number(current.seed);
+    }
+    return [
+      'Choose one sound effect from the catalogue for this request: ' + JSON.stringify(request),
+      'Current settings: ' + JSON.stringify(current),
+      'Return only one flat JSON object. Use "sound" with an exact catalogue name and numbers for ' +
+        '"duration" (seconds), "pitch" (semitones), "intensity" (higher is brighter) and "seed" (integer).',
+      'Keep each number in range. Omitted numbers use that sound’s defaults. Include no other fields.',
+      'Each number below shows the default followed by [minimum, maximum].',
+      'sound | use | ' + SOUND_NUMBERS.join(' | '),
+      catalogue.sounds.map(catalogueLine).join('\n')
+    ].join('\n');
+  }
+
+  function soundSummary(values) {
+    var sound = soundOf(values.sound);
+    var lines = [soundName(sound.name)];
+    SOUND_NUMBERS.forEach(function (name) {
+      var useDefault = values[name] === undefined || values[name] === '';
+      var value = useDefault ? settingOf(sound, name).default : values[name];
+      var text = name === 'duration' ? value + ' s' : valueText(name, value);
+      lines.push(name.charAt(0).toUpperCase() + name.slice(1) + ' ' + text + (useDefault ? ' (default)' : ''));
+    });
+    return lines.join('\n');
+  }
+
+  function reviewSound(text) {
+    var fenced = /^```(?:json)?([\s\S]*)```$/i.exec(text);
+    var json = fenced ? fenced[1].trim() : text;
+    var values;
+    try {
+      values = JSON.parse(json);
+    } catch (error) {
+      return { error: 'Paste one JSON object with the sound settings, without any explanation.' };
+    }
+    if (!values || typeof values !== 'object' || Array.isArray(values)) {
+      return { error: 'Paste one JSON object with the sound settings.' };
+    }
+    var sound = soundOf(values.sound);
+    if (!sound) {
+      return { error: 'Set “sound” to an exact sound name from the catalogue.' };
+    }
+    var keys = Object.keys(values);
+    for (var index = 0; index < keys.length; index += 1) {
+      var name = keys[index];
+      if (name === 'sound') {
+        continue;
+      }
+      if (!SOUND_NUMBERS.includes(name)) {
+        return { error: 'Remove “' + name + '”. Use only sound, ' + SOUND_NUMBERS.join(', ') + '.' };
+      }
+      var setting = settingOf(sound, name);
+      var value = values[name];
+      if (!Number.isFinite(value) || value < setting.low || value > setting.high ||
+          (name === 'seed' && !Number.isInteger(value))) {
+        return { error: 'For ' + soundName(sound.name) + ', set ' + name + ' to a ' +
+          (name === 'seed' ? 'whole ' : '') + 'number from ' + setting.low + ' to ' + setting.high + '.' };
+      }
+    }
+    // JSON.parse keeps just the last duplicate. Only field separators can contain a colon here.
+    if (json.split(':').length !== keys.length + 1) {
+      return { error: 'Use each setting only once.' };
+    }
+    return { current: soundSummary(readForm()), proposed: soundSummary(values), settings: values };
+  }
+
   // ------------------------------------------------------------ outputs
 
   function outputName(output) {
-    return (output.settings || {}).sound || 'sound';
+    return soundName((output.settings || {}).sound || 'sound');
   }
 
   function outputDetail(output) {
-    var pitch = (output.settings || {}).pitch;
-    return typeof pitch === 'number' ? valueText('pitch', pitch) : '';
+    var settings = output.settings || {};
+    return [
+      Number.isFinite(settings.pitch) && valueText('pitch', settings.pitch),
+      Number.isFinite(settings.intensity) && 'intensity ' + settings.intensity,
+      Number.isInteger(settings.seed) && 'seed ' + settings.seed
+    ].filter(Boolean).join(' · ');
+  }
+
+  function outputDuration(output) {
+    var seconds = output.info && output.info.duration_seconds;
+    return valueText('duration', Number.isFinite(seconds) ? seconds : (output.settings || {}).duration);
   }
 
   function renderResult(output) {
-    var info = output.info || {};
-    var parts = [outputName(output), outputDetail(output)];
-    if (typeof info.duration_seconds === 'number') {
-      parts.push(info.duration_seconds.toFixed(1) + ' s');
-    }
-    if (typeof (output.settings || {}).seed === 'number') {
-      parts.push('seed ' + output.settings.seed);
-    }
+    var parts = [outputName(output), outputDuration(output), outputDetail(output)];
     webui.setTextIfChanged(byId('synth-sound-result-text'), parts.filter(Boolean).join(' · '));
   }
 
@@ -168,11 +256,56 @@
     return webui.taskScreen.audioClipRow(output, {
       excerpt: webui.taskScreen.excerpt(outputName(output)),
       detail: outputDetail(output),
-      duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
+      duration: outputDuration(output)
     });
   }
 
   // ------------------------------------------------------------ sounds
+
+  function soundName(name) {
+    return name.replace(/_/g, ' ');
+  }
+
+  function clearSearch() {
+    soundSearch.value = '';
+    soundMatches.textContent = '';
+    byId('synth-sound-match-count').textContent = '';
+  }
+
+  // Searching leaves the selected sound and all its settings alone until a choice.
+  function searchSounds() {
+    soundMatches.textContent = '';
+    var count = byId('synth-sound-match-count');
+    var words = soundName(soundSearch.value.toLowerCase()).split(/\s+/).filter(Boolean);
+    if (!words.length) {
+      count.textContent = '';
+      return;
+    }
+    var matches = catalogue.sounds.filter(function (sound) {
+      var text = [soundName(sound.name), sound.description, sound.use].join(' ').toLowerCase();
+      return words.every(function (word) {
+        return text.includes(word);
+      });
+    });
+    count.textContent = matches.length === 0 ? 'No matching sounds. Try another word.' :
+      matches.length + (matches.length === 1 ? ' match' : ' matches');
+    matches.forEach(function (sound) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-sm btn-outline-secondary';
+      button.textContent = soundName(sound.name);
+      button.title = sound.use || sound.description;
+      button.addEventListener('click', function () {
+        if (soundSelect.value !== sound.name) {
+          taskScreen.applySettings({ sound: sound.name });
+        } else {
+          clearSearch();
+          soundSelect.focus();
+        }
+      });
+      soundMatches.appendChild(button);
+    });
+  }
 
   function fillCatalogue(reply) {
     catalogue = reply;
@@ -180,11 +313,21 @@
     reply.sounds.forEach(function (sound) {
       var option = document.createElement('option');
       option.value = sound.name;
-      option.textContent = sound.name.replace(/_/g, ' ');
+      option.textContent = soundName(sound.name);
       soundSelect.appendChild(option);
     });
-    applySound(true);
-    applyPendingSound();
+    var saved = pendingSound;
+    pendingSound = null;
+    soundSearch.disabled = !reply.sounds.length;
+    resetButton.disabled = !reply.sounds.length;
+    agentButton.disabled = !reply.sounds.length;
+    seedBox.disabled = !reply.sounds.length;
+    SLIDERS.forEach(function (name) {
+      sliderOf(name).disabled = !reply.sounds.length;
+    });
+    if (reply.sounds.length) {
+      writeForm(saved && soundOf(saved.sound) ? saved : { sound: soundSelect.value });
+    }
     taskScreen.validate();
   }
 
@@ -239,18 +382,49 @@
     },
     hasMp3: true,
     playerId: 'synth-sound-player',
+    compareClips: true,
     resultActionIds: { reuse: 'synth-sound-reuse', remove: 'synth-sound-delete' },
     renderResult: renderResult,
     renderItem: renderItem
   });
 
   soundSelect.addEventListener('change', function () {
-    applySound(true);
+    writeForm({ sound: soundSelect.value });
+  });
+  resetButton.addEventListener('click', function () {
+    taskScreen.applySettings({ sound: soundSelect.value });
+    webui.announce('Restored the defaults for ' + soundName(soundSelect.value) + '.');
+  });
+  agentButton.addEventListener('click', function () {
+    webui.openAgentDialog(agentButton, {
+      title: 'Ask an AI agent for a sound',
+      localChat: true,
+      requestLabel: 'Describe the sound or what you want to change',
+      requestHint: 'A short, soft click when a menu closes',
+      prompt: soundPrompt,
+      replyHint: 'One JSON object with the sound settings',
+      review: reviewSound,
+      applyLabel: 'Use settings',
+      apply: taskScreen.applySettings
+    });
+  });
+  webui.bindSearchShortcut(byId('screen-synth-sound'), soundSearch);
+  soundSearch.addEventListener('input', searchSounds);
+  soundSearch.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (soundMatches.childElementCount === 1) {
+        soundMatches.firstElementChild.click();
+      } else if (soundMatches.firstElementChild) {
+        soundMatches.firstElementChild.focus();
+      }
+    } else if (event.key === 'Escape') {
+      clearSearch();
+    }
   });
   SLIDERS.forEach(function (name) {
-    sliderOf(name).addEventListener('input', showSliderValues);
+    sliderControls[name] = webui.defaultedSlider(sliderOf(name), showSliderValues, true);
   });
   catalogueRetry.addEventListener('click', loadCatalogue);
-  showSliderValues();
   loadCatalogue();
 })();

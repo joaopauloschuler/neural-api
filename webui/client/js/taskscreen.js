@@ -12,6 +12,7 @@
   var byId = webui.byId;
 
   var RECENT_PAGE = 20;
+  var MAX_RECENT = 200; // GET /api/outputs/<kind> limit
   var PHONE_QUERY = '(max-width: 767.98px)';
   var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
@@ -34,9 +35,13 @@
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
+    var recentRequest = null;     // pending list request and the first row requested by Show more
     var outputTotal = 0;          // how many the server keeps
     var maxKept = 0;
     var currentId = null;         // the output in the result area
+    var comparison = config.compareClips ? webui.cloneTemplate('tpl-clip-comparison') : null;
+    var pair = null;              // {A, B}: the earlier clip and the result to compare it with
+    var pendingTime = 0;          // seconds to seek once the new WAV has metadata
     var hasRestored = false;
     var finishedIds = {};         // jobs this screen saw end (the jobs list may lag)
     var isSending = false;        // a send() is on its way, until the server answered
@@ -105,9 +110,9 @@
       return window.matchMedia && window.matchMedia(REDUCED_MOTION_QUERY).matches ? 'auto' : 'smooth';
     }
 
-    function showError(title, text) {
+    function showError(title, text, code) {
       webui.setTextIfChanged(byId(prefix + '-error-title'), title);
-      webui.setTextIfChanged(byId(prefix + '-error-text'), text);
+      webui.setErrorText(byId(prefix + '-error-text'), text, code);
       webui.setScreenState(screen, 'failed');
     }
 
@@ -177,6 +182,9 @@
         if (output) {
           addOutput(output);
           renderRecent();
+          if (pair) {
+            pair.B = output.id;
+          }
           showResult(output, true);
         }
         webui.announce(word('doneAnnouncement', job) || 'Done.');
@@ -220,6 +228,9 @@
     // Lost contact keeps the job tracked; the connection banner tells the user.
     function track(job, hasFocus) {
       stopTracking();
+      if (comparison) {
+        player.pause();
+      }
       var jobTracked = { id: job.id, job: job, watcher: null, hasFocus: hasFocus };
       tracked = jobTracked;
       webui.jobs.follow(job.id);
@@ -337,7 +348,7 @@
         if (config.onRefused && sentBody) {
           config.onRefused(sentBody, error);
         }
-        showError(word('failureTitle'), error.message);
+        showError(word('failureTitle'), error.message, error.code);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
@@ -379,7 +390,7 @@
       }
     }
 
-    function showResult(output, isNew) {
+    function showResult(output, isNew, seekTime) {
       if (mp3Button && (output ? output.id : null) !== currentId) {
         // A Save as MP3 failure belongs to the clip that was shown.
         webui.setAlertText(byId(prefix + '-mp3-error'), '');
@@ -387,15 +398,25 @@
       currentId = output ? output.id : null;
       byId(prefix + '-result-empty').hidden = !!output;
       byId(config.resultBodyId || prefix + '-result-clip').hidden = !output;
+      if (comparison) {
+        renderComparison();
+        if (!output && player.hasAttribute('src')) {
+          clearPlayer();
+        }
+      }
       if (output) {
         setDownloadLink(byId(prefix + '-download'), output);
         renderMp3Button(mp3Button, output, false);
         config.renderResult(output, isNew);
         renderSeedLine(output);
         if (player && player.getAttribute('src') !== output.url) {
+          if (comparison) {
+            pendingTime = seekTime || 0;
+            player.preload = pendingTime ? 'metadata' : 'none';
+          }
           player.src = output.url;
         }
-        if (player && isNew) {
+        if (player && isNew && (!comparison || !screen.hidden)) {
           playQuietly(player);
         }
       }
@@ -412,14 +433,125 @@
       webui.setTextIfChanged(seedLine.querySelector('[data-field="seed"]'), hasSeed ? 'Seed ' + seed : '');
     }
 
-    // The player keeps a deleted clip's URL; take it out before the server
-    // answers 404 for it.
-    function forgetPlayerClip(output) {
-      if (player && player.getAttribute('src') === output.url) {
-        player.pause();
-        player.removeAttribute('src');
-        player.load();
+    function clearPlayer() {
+      pendingTime = 0;
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+    }
+
+    // Keep the surviving side if a delete or the server's retention limit removed the other.
+    function fallbackOutput() {
+      return (pair && (findOutput(pair.A) || findOutput(pair.B))) || outputs[0] || null;
+    }
+
+    // Reuse the result player and currentId so every action follows the selected side.
+    function selectSide(side) {
+      var output = findOutput(pair[side]);
+      if (output.id === currentId) {
+        renderComparison();
+        return;
       }
+      var shouldPlay = !player.paused || player.ended;
+      var position = player.ended ? 0 : pendingTime || player.currentTime;
+      player.pause();
+      showResult(output, false, position);
+      if (shouldPlay) {
+        playQuietly(player);
+      }
+    }
+
+    function renderComparison() {
+      var hadFocus = comparison.contains(document.activeElement);
+      if (pair && (!findOutput(pair.A) || !findOutput(pair.B) ||
+          (pair.A !== currentId && pair.B !== currentId))) {
+        pair = null;
+      }
+      comparison.hidden = outputs.length < 2;
+      var toggle = comparison.querySelector('[data-action="toggle"]');
+      webui.setTextIfChanged(toggle, pair ? 'Exit A/B' : 'Compare A/B');
+      comparison.querySelectorAll('[data-side]').forEach(function (button) {
+        button.hidden = !pair;
+      });
+      if (!pair && hadFocus && currentId) {
+        (comparison.hidden ? player : toggle).focus({ preventScroll: true });
+      }
+      recentList.querySelectorAll('[data-action="compare"]').forEach(function (button) {
+        var row = button.closest('[data-output-id]');
+        var id = row.dataset.outputId;
+        var side = pair && (id === pair.A ? 'A' : id === pair.B ? 'B' : '');
+        var name = webui.field(row, 'excerpt').textContent;
+        var label = side ? 'Select ' + side : pair ? 'Compare as A with B' : 'Compare A/B';
+        button.hidden = comparison.hidden;
+        button.title = label + ' · ' + name;
+        button.setAttribute('aria-label', button.title);
+        webui.setTextIfChanged(button, side || 'A/B');
+        if (side) {
+          var isSelected = id === currentId;
+          var choice = comparison.querySelector('[data-side="' + side + '"]');
+          var text = side + ' · ' + name + ' · ' + webui.field(row, 'duration').textContent;
+          var seed = seedLine && (findOutput(id).info || {}).seed;
+          webui.setTextIfChanged(choice, text);
+          choice.title = text + (Number.isInteger(seed) ? ' · Seed ' + seed : '') +
+            ' · ' + webui.field(row, 'detail').textContent;
+          choice.setAttribute('aria-label', choice.title);
+          choice.setAttribute('aria-pressed', String(isSelected));
+          choice.classList.toggle('active', isSelected);
+          button.setAttribute('aria-pressed', String(isSelected));
+        } else {
+          button.removeAttribute('aria-pressed');
+        }
+      });
+    }
+
+    function compareWith(id) {
+      var reference = pair ? pair.B : currentId;
+      if (!pair && id === reference) {
+        var previous = outputs[outputs.indexOf(findOutput(reference)) + 1] || outputs[0];
+        pair = { A: previous.id, B: reference };
+      } else if (id !== reference) {
+        pair = { A: id, B: reference };
+      }
+      var side = id === reference ? 'B' : 'A';
+      selectSide(side);
+      comparison.querySelector('[data-side="' + side + '"]').focus();
+      byId(prefix + '-result').scrollIntoView({ block: 'nearest' });
+    }
+
+    function wireComparison() {
+      byId(prefix + '-result-clip').prepend(comparison);
+      comparison.querySelector('[data-action="toggle"]').addEventListener('click', function () {
+        if (pair) {
+          pair = null;
+          renderComparison();
+        } else {
+          compareWith(currentId);
+        }
+      });
+      comparison.querySelectorAll('[data-side]').forEach(function (button) {
+        button.addEventListener('click', function () {
+          selectSide(button.dataset.side);
+        });
+      });
+      player.addEventListener('loadedmetadata', function () {
+        // Hear short effects from the start, even when switching mid-clip.
+        if (pendingTime > 0 && player.duration >= 1 && pendingTime < player.duration) {
+          player.currentTime = pendingTime;
+        }
+        pendingTime = 0;
+      });
+      player.addEventListener('error', function () {
+        if (player.error && player.hasAttribute('src')) {
+          refreshRecent();
+        }
+      });
+      document.addEventListener('webui:route', function (event) {
+        if (screen.hidden) {
+          player.pause();
+        } else if (event.detail.isScreenChange) {
+          refreshRecent();
+        }
+      });
     }
 
     // A deleted output's pictures must not stay in the result area while the
@@ -442,6 +574,11 @@
         setDownloadLink(item.querySelector('[data-action="download"]'), output);
         var openButton = item.querySelector('[data-action="open"]');
         var playButton = item.querySelector('[data-action="play"]');
+        if (comparison) {
+          item.querySelector('[data-action="compare"]').addEventListener('click', function () {
+            compareWith(output.id);
+          });
+        }
         var reuseButton = item.querySelector('[data-action="reuse-settings"]');
         var deleteButton = item.querySelector('[data-action="delete"]');
         var rowMp3Button = config.hasMp3 ? item.querySelector('[data-action="save-mp3"]') : null;
@@ -467,7 +604,8 @@
             playQuietly(player);
           });
         }
-        if (reuseButton) {
+        if (reuseButton && (!reuseButton.hidden || (config.resultActionIds || {}).reuse)) {
+          reuseButton.hidden = false;
           reuseButton.addEventListener('click', function () {
             reuseSettings(output);
           });
@@ -485,6 +623,9 @@
       if (moreButton) {
         moreButton.hidden = outputs.length >= outputTotal;
       }
+      if (comparison && findOutput(currentId)) {
+        renderComparison();
+      }
     }
 
     function applyList(reply, isAppend) {
@@ -496,33 +637,55 @@
       renderRecent();
     }
 
-    // Reloads as many items as are shown (at least one page).
-    function refreshRecent() {
-      var limit = Math.min(200, Math.max(RECENT_PAGE, outputs.length));
-      return webui.api.get('/api/outputs/' + config.kind + '?limit=' + limit).then(function (reply) {
-        applyList(reply, false);
+    // When Show more overlaps a refresh, load both pages together. The old offset
+    // can point at a different clip after another tab adds or deletes one.
+    function refreshRecent(showMore) {
+      var isAppend = showMore && !recentRequest && !pair;
+      var firstNewPos = showMore ? outputs.length : recentRequest && recentRequest.firstNewPos;
+      var request = { firstNewPos: firstNewPos };
+      recentRequest = request;
+      var limit = Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
+      var query = pair ? MAX_RECENT : limit;
+      if (isAppend) {
+        query = RECENT_PAGE + '&offset=' + firstNewPos;
+      }
+      return webui.api.get('/api/outputs/' + config.kind + '?limit=' + query).then(function (reply) {
+        if (request !== recentRequest) {
+          return;
+        }
+        // A new clip in another tab can push a saved side past the last visible row.
+        if (!isAppend && reply.outputs.length > limit) {
+          reply.outputs.forEach(function (output, index) {
+            if (output.id === currentId || (pair && (output.id === pair.A || output.id === pair.B))) {
+              limit = Math.max(limit, index + 1);
+            }
+          });
+          reply.outputs = reply.outputs.slice(0, limit);
+        }
+        applyList(reply, isAppend);
         if (!findOutput(currentId)) {
-          showResult(outputs[0] || null, false);
+          showResult(fallbackOutput(), false);
+        }
+        if (firstNewPos !== null) {
+          var firstNew = recentList.children[firstNewPos];
+          var target = firstNew && (firstNew.querySelector('button, a') || firstNew);
+          (target || submitButton).focus();
         }
       }, function () {
         // The connection banner tells the user; the list stays as it was.
-      });
-    }
-
-    function showMore() {
-      var firstNewPos = outputs.length;
-      webui.api.get('/api/outputs/' + config.kind + '?limit=' + RECENT_PAGE + '&offset=' + outputs.length).then(function (reply) {
-        applyList(reply, true);
-        var firstNew = recentList.children[firstNewPos];
-        var target = firstNew && (firstNew.querySelector('button, a') || firstNew);
-        (target || submitButton).focus();
-      }, function () {
-        // The connection banner tells the user.
+      }).finally(function () {
+        if (request === recentRequest) {
+          recentRequest = null;
+        }
       });
     }
 
     function reuseSettings(output) {
-      config.writeForm(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
+      applySettings(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
+    }
+
+    function applySettings(values) {
+      config.writeForm(values);
       onFormChange();
       // The screen's own choice (config.reuseFocus), else the form's first field the user types in (not the
       // hidden file input of a picture choice).
@@ -558,19 +721,24 @@
             throw error;
           }
         }).then(function () {
-          var listPos = outputs.indexOf(output);
+          recentRequest = null;
+          var listPos = outputs.indexOf(findOutput(output.id));
           outputs = outputs.filter(function (other) {
             return other.id !== output.id;
           });
-          outputTotal = Math.max(0, outputTotal - 1);
+          if (listPos >= 0) {
+            outputTotal = Math.max(0, outputTotal - 1);
+          }
           var next = outputs[listPos] || outputs[listPos - 1] || null;
-          forgetPlayerClip(output);
+          if (player && player.getAttribute('src') === output.url) {
+            clearPlayer();
+          }
           forgetShownImages(output);
           if (config.onDelete) {
             config.onDelete(output);
           }
           if (output.id === currentId) {
-            showResult(outputs[0] || null, false);
+            showResult(fallbackOutput(), false);
           }
           renderRecent();
           focusAfterDelete(next && next.id);
@@ -626,7 +794,7 @@
       saveMp3File(config.kind, output.id, baseName(config.fileName(output)) + '.mp3').then(function () {
         return null;
       }, function (error) {
-        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message);
+        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message, error.code);
       }).finally(function () {
         delete mp3MakingIds[output.id];
         renderMp3Buttons();
@@ -697,9 +865,14 @@
     });
     stopButton.addEventListener('click', stop);
     if (moreButton) {
-      moreButton.addEventListener('click', showMore);
+      moreButton.addEventListener('click', function () {
+        refreshRecent(true);
+      });
     }
     wireResultActions();
+    if (comparison) {
+      wireComparison();
+    }
     screen.addEventListener('webui:checkpoint', validate);
     document.addEventListener('webui:server-restart', onServerRestart);
     webui.jobs.subscribe(function (store, changes) {
@@ -747,6 +920,7 @@
         return isSending;
       },
       showResult: showResult,
+      applySettings: applySettings,
       reuseSettings: reuseSettings,
       deleteOutput: deleteOutput,
       refreshRecent: refreshRecent,
@@ -922,8 +1096,15 @@
 
   // ------------------------------------------------------------ audio helpers
 
-  // "0:06" for a clip of seconds (at least 0:01 for a clip that exists).
-  function clipDuration(seconds) {
+  // Sound effects need millisecond precision even when the clip lasts several seconds.
+  function clipDuration(seconds, withMilliseconds) {
+    if (withMilliseconds) {
+      if (!Number.isFinite(seconds)) {
+        return '';
+      }
+      var milliseconds = Math.round(seconds * 1000);
+      return milliseconds < 1000 ? milliseconds + ' ms' : milliseconds / 1000 + ' s';
+    }
     return webui.formatClock(Math.max(1, Math.round(seconds || 0)) * 1000);
   }
 

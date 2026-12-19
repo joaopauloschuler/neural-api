@@ -275,9 +275,8 @@ begin
         begin
           Result := HubStatusConnection;
           FailureText := E.Message;
-          if E is EHTTPClient then Failure := hfProtocol
-          else if (E is EInOutError) and (Pos('OpenSSL', E.Message) > 0) then
-            Failure := hfNoTLS
+          if OpenSSLLoadError(E.Message) <> '' then Failure := hfNoTLS
+          else if E is EHTTPClient then Failure := hfProtocol
           else Failure := hfUnreachable;
         end;
       end;

@@ -375,7 +375,7 @@
           ' pages; Chrome, Edge and Firefox show it see-through, Safari does not.'
           : seeThroughUnavailableText ? 'No see-through video was made. ' + seeThroughUnavailableText : '';
         seeThroughNote.hidden = !noteText;
-        webui.setTextIfChanged(seeThroughNote, noteText);
+        webui.setErrorText(seeThroughNote, noteText, output.transparent_url ? '' : 'ffmpeg_missing');
       }
       if (player.getAttribute('data-output-id') !== output.id) {
         player.setAttribute('data-output-id', output.id);
