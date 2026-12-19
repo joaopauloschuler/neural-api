@@ -5,6 +5,7 @@
 
   var webui = window.webui;
   var byId = webui.byId;
+  var designer = webui.classifierNetwork;
 
   var SVG_NS = 'http://www.w3.org/2000/svg';
   // An epoch ending is announced when the last one was this long ago (and always the first and last).
@@ -193,7 +194,8 @@
         return { error: 'The program could not verify the selected model.' };
       }
       if (!reply.datasets || !reply.datasets.length) {
-        return { error: 'No ready dataset has the same class names in the same order as this model.' };
+        return { point: reply.start_from, datasets: [], error: 'No ready dataset has ' +
+          designer.inputText(reply.start_from) + ' pictures and the same class names in the same order as this model.' };
       }
       if (!reply.start_from.more_epochs_max) {
         return { error: 'This model has reached the training epoch limit.', datasets: reply.datasets };
@@ -216,8 +218,12 @@
     markStepTwo(continuing);
     var next = byId('classifiers-start-next');
     webui.setTextIfChanged(next, continuing ? 'Next: train' : 'Next: network');
-    webui.setDisabledReason(next, 'model', continuing && !select.value
-      ? modelRadio.disabled || 'The selected model is unavailable. Choose another model or start from scratch.' : '');
+    var mismatch = continuing && !select.value && view.unavailableModel &&
+      designer.mismatchReason(dataset, view.unavailableModel);
+    designer.setTransformLink(byId('classifiers-start-transform'), mismatch && dataset, view.unavailableModel);
+    var problem = mismatch || modelRadio.disabled ||
+      'The selected model is unavailable. Choose another model or start from scratch.';
+    webui.setDisabledReason(next, 'model', continuing && !select.value ? problem : '');
   }
 
   function prepareStart(current) {
@@ -237,15 +243,25 @@
         if (point.more_epochs_max > 0) {
           var option = document.createElement('option');
           option.value = point.id;
-          option.textContent = point.name + ' (' + parts().count(point.epochs_done, 'epoch') + ')';
+          option.textContent = point.name + ' (' + designer.inputText(point) + ' · ' +
+            parts().count(point.epochs_done, 'epoch') + ')';
           select.appendChild(option);
         }
       });
       if (current.modelId) {
         select.value = current.modelId;
+        if (!select.value) {
+          loadContinuation(current.modelId).then(function (answer) {
+            if (view === current && answer.point && current.modelId === answer.point.id) {
+              current.unavailableModel = answer.point;
+              renderStartChoice();
+            }
+          });
+        }
       }
       webui.setDisabledReason(modelRadio, 'models', select.options.length ? ''
-        : 'No trained model can continue on this dataset. Models need the same class names in the same order.');
+        : 'No trained model can continue on this dataset. Models need ' + parts().datasetResolutionText(dataset) +
+          ' pictures and the same class names in the same order.');
       renderStartChoice();
     }, function (error) {
       if (view === current) {
@@ -255,14 +271,15 @@
   }
 
   function onStartChange() {
+    view.unavailableModel = null;
     view.modelId = byId('classifiers-train-start-model').checked ? byId('classifiers-train-start-select').value : '';
-    window.history.replaceState(null, '', parts().startHash(dataset.id, view.modelId));
+    window.history.replaceState(window.history.state, '', parts().startHash(dataset.id, view.modelId));
     renderStartChoice();
   }
 
   function nextFromStart() {
     if (view && view.mode === 'start' && !byId('classifiers-start-next').disabled) {
-      window.location.hash = view.modelId ? parts().trainHash(dataset.id, view.modelId) : parts().networkHash(dataset.id);
+      designer.goTo(view.modelId ? parts().trainHash(dataset.id, view.modelId) : parts().networkHash(dataset.id));
     }
   }
 
@@ -273,7 +290,8 @@
     datasets.forEach(function (candidate) {
       var option = document.createElement('option');
       option.value = candidate.id;
-      option.textContent = candidate.name + (candidate.is_trained_on ? ' (the original dataset)' : '');
+      option.textContent = candidate.name + ' · ' + designer.inputText(candidate) +
+        (candidate.is_trained_on ? ' (the original dataset)' : '');
       select.appendChild(option);
     });
     select.value = dataset.id;
@@ -282,9 +300,9 @@
   function renderStart() {
     var point = view.point;
     var summary = point ? 'Continue ' + parts().quoted(point.name) + ' from epoch ' + point.start_epoch +
-      (point.network ? ' using ' + webui.classifierNetwork.networkWords(point.network) : '') +
+      (point.network ? ' using ' + designer.networkWords(point.network) : '') + ' at ' + designer.inputText(point) +
       '. Training saves a new model and leaves the original unchanged.'
-      : 'Start from scratch with ' + webui.classifierNetwork.networkWords(view.network) + '.';
+      : 'Start from scratch with ' + designer.networkWords(view.network) + ' at ' + designer.inputText(view.network) + '.';
     webui.setTextIfChanged(byId('classifiers-train-network'), summary);
     byId('classifiers-train-start-link').href = parts().startHash(dataset.id, view.modelId);
     byId('classifiers-train-network-link').hidden = Boolean(point);
@@ -324,6 +342,9 @@
 
   // The reason Start waits, '' when the form can go.
   function startReason() {
+    if (view.networkProblem) {
+      return view.networkProblem;
+    }
     var point = view.point;
     var moreEpochs = webui.readNumberBox(byId('classifiers-train-epochs'), true).value;
     if (point && moreEpochs !== null && moreEpochs > point.more_epochs_max) {
@@ -360,12 +381,11 @@
   }
 
   function requestBody() {
-    var body = {
-      dataset: dataset.id,
-      name: webui.checkpointParts.trimAddedName(byId('classifiers-train-name').value),
-      optimizer: byId('classifiers-train-optimizer').value,
-      flip: byId('classifiers-train-flip').checked
-    };
+    var body = view.point ? { dataset: dataset.id, start_from: view.point.id } :
+      designer.networkRequest(dataset.id, view.network);
+    body.name = webui.checkpointParts.trimAddedName(byId('classifiers-train-name').value);
+    body.optimizer = byId('classifiers-train-optimizer').value;
+    body.flip = byId('classifiers-train-flip').checked;
     FIELDS.forEach(function (fieldInfo) {
       var box = byId(fieldInfo.inputId);
       var number = webui.readNumberBox(box, fieldInfo.isInteger);
@@ -374,11 +394,6 @@
         body[fieldInfo.key] = value;
       }
     });
-    if (view.mode === 'continue') {
-      body.start_from = view.point.id;
-    } else if (view.network.layers) {
-      body.layers = view.network.layers;
-    }
     return body;
   }
 
@@ -419,9 +434,12 @@
       if (view !== current) {
         return;
       }
+      if (['dataset_unavailable', 'dataset_resolution_mixed', 'input_size_mismatch'].indexOf(error.code) >= 0) {
+        showUnavailable(parts().failureText(error), dataset, current.point || current.network);
+        return;
+      }
       if ((error.code || '').indexOf('start_from') === 0 || error.code === 'categories_differ' ||
-          error.code === 'dataset_not_found') {
-        current.isReady = false;
+          error.code === 'dataset_not_found' || error.code === 'dataset_not_ready') {
         showUnavailable(parts().failureText(error));
         return;
       }
@@ -458,7 +476,10 @@
       items.push('continued from ' + parts().quoted(start.name) + ' after its epoch ' + start.epochs);
     }
     if (result.network) {
-      items.push(webui.classifierNetwork.networkWords(result.network));
+      items.push(designer.networkWords(result.network));
+    }
+    if (result.input_width && result.input_height) {
+      items.push('input ' + designer.inputText(result));
     }
     if (settings) {
       var optimizer = optimizerOf(settings.optimizer);
@@ -632,7 +653,8 @@
     var name = dataset ? dataset.name : job && job.result && job.result.dataset ? job.result.dataset.name : '';
     webui.setTextIfChanged(byId('classifiers-train-heading'), 'Dataset ' + parts().quoted(name));
     webui.setTextIfChanged(byId('classifiers-train-dataset-summary'), dataset
-      ? parts().count((dataset.categories || []).length, 'class', 'classes') + ' · ' +
+      ? parts().datasetResolutionText(dataset) + ' · ' +
+        parts().count((dataset.categories || []).length, 'class', 'classes') + ' · ' +
         parts().count(trainingPictureCount(), 'picture') + ' for training · ' + heldOutPictureCount().toLocaleString('en-US') +
         ' held out'
       : 'This dataset is no longer in the list of datasets.');
@@ -740,9 +762,14 @@
     webui.jobs.refresh().catch(function () {});
   }
 
-  function showUnavailable(text) {
+  function showUnavailable(text, transformDataset, input) {
+    if (view) {
+      view.isReady = false;
+    }
+    validate();
     setState('unusable');
     webui.setTextIfChanged(byId('classifiers-train-unavailable-text'), text);
+    designer.setTransformLink(byId('classifiers-train-unavailable-transform'), transformDataset, input);
   }
 
   // Watches job jobId of the view's dataset (firstJob: the answer of this page's Start). The watch
@@ -866,15 +893,17 @@
     snapshot = snapshot || snapshotOfSettings(job);
     var datasetId = current.datasetId;
     var start = job.result.start_from;
-    var taken = start ? Promise.resolve(true) : webui.classifierNetwork.takeNetwork(job.result.network);
-    taken.then(function () {
-      if (view !== current) {
+    var taken = start ? Promise.resolve(null) : designer.takeNetwork(job.result, function () {
+      return view === current;
+    });
+    taken.then(function (choice) {
+      if (view !== current || (!start && !choice)) {
         return;
       }
       writeForm(snapshot, snapshot.name);
       formDatasetId = datasetId;
       isFormFocusWanted = true;
-      window.location.hash = parts().trainHash(datasetId, start && start.id);
+      designer.goTo(parts().trainHash(datasetId, start && start.id), choice);
     }, function (error) {
       if (view === current) {
         showUnavailable(parts().failureText(error));
@@ -898,13 +927,43 @@
     return infoRequest;
   }
 
+  function showNetworkProblem(text, canTransform) {
+    view.networkProblem = text;
+    byId('classifiers-train-network-problem').hidden = !text;
+    webui.setTextIfChanged(byId('classifiers-train-network-reason'), text);
+    designer.setTransformLink(byId('classifiers-train-transform'), canTransform && dataset, view.network);
+    validate();
+  }
+
+  // A direct link and a restored history entry may never have passed the editor's last check.
+  function checkFreshNetwork(current) {
+    function isCurrent() {
+      return view === current;
+    }
+    var mismatch = designer.mismatchReason(dataset, current.network);
+    if (mismatch) {
+      showNetworkProblem(mismatch, true);
+      return;
+    }
+    showNetworkProblem('Checking the network…');
+    designer.checkNetwork(dataset.id, current.network, isCurrent).then(function (answer) {
+      if (isCurrent()) {
+        showNetworkProblem(answer.is_valid ? '' : answer.error.message);
+      }
+    }, function (error) {
+      if (isCurrent()) {
+        showNetworkProblem('Could not check the network. ' + parts().failureText(error));
+      }
+    });
+  }
+
   function prepareForm() {
     if (formDatasetId !== dataset.id) {
       writeForm({ optimizer: info.defaults.optimizer, flip: info.defaults.flip }, dataset.name);
       formDatasetId = dataset.id;
     }
     if (view.mode === 'fresh') {
-      view.network = webui.classifierNetwork.captureChoice();
+      view.network = designer.captureChoice(dataset);
       if (!view.network) {
         showUnavailable('The program cannot restore this network. Choose the network again.');
         return;
@@ -914,7 +973,11 @@
     applyLimits();
     byId('classifiers-train-network-link').setAttribute('href', parts().networkHash(dataset.id));
     renderStart();
-    validate();
+    if (view.network) {
+      checkFreshNetwork(view);
+    } else {
+      showNetworkProblem('');
+    }
     setState('ready');
     if (isFormFocusWanted) {
       isFormFocusWanted = false;
@@ -933,6 +996,8 @@
     ensureStarted();
     view = current;
     markStepTwo(current.mode === 'continue');
+    webui.setDisabledReason(byId('classifiers-start-next'), 'model', true);
+    designer.setTransformLink(byId('classifiers-train-unavailable-transform'));
     validate();
     if (current.mode !== 'continue') {
       openDataset(current);
@@ -945,17 +1010,13 @@
       if (view !== current) {
         return;
       }
-      if (answer.error) {
+      if (answer.error && (!answer.point || !current.datasetId)) {
         showUnavailable(answer.error);
         return;
       }
       if (!current.datasetId) {
         current.datasetId = answer.datasets[0].id;
         window.history.replaceState(null, '', parts().trainHash(current.datasetId, current.modelId));
-      } else if (!answer.datasets.some(function (candidate) { return candidate.id === current.datasetId; })) {
-        showUnavailable('This model cannot continue on the selected dataset. Choose a ready dataset with the same' +
-          ' class names in the same order.');
-        return;
       }
       current.point = answer.point;
       current.datasets = answer.datasets;
@@ -990,7 +1051,7 @@
     // The network line waits until the kept network is checked against the server's layer kinds.
     Promise.all([current.mode === 'start' ? null : loadInfo(), datasetAnswer.catch(function (error) {
       return { error: error };
-    }), current.mode === 'fresh' ? webui.classifierNetwork.ready() : null]).then(function (answers) {
+    }), current.mode === 'fresh' ? designer.ready() : null]).then(function (answers) {
       if (view !== current) {
         return;
       }
@@ -1009,8 +1070,14 @@
           : parts().failureText(datasetReply.error));
       } else if (dataset.id !== datasetId) {
         showUnavailable('The program could not verify the selected dataset.');
-      } else if (dataset.state !== 'ready') {
-        showUnavailable('The dataset ' + parts().quoted(dataset.name) + ' is not finished, so it cannot train a model.');
+      } else if (!parts().canTrainDataset(dataset)) {
+        showUnavailable(parts().datasetTrainingReason(dataset), dataset, current.point);
+      } else if (current.point && designer.mismatchReason(dataset, current.point)) {
+        showUnavailable(designer.mismatchReason(dataset, current.point) +
+          ' A continued model also needs the same class names in the same order.', dataset, current.point);
+      } else if (current.point && !current.datasets.some(function (candidate) { return candidate.id === datasetId; })) {
+        showUnavailable('This model cannot continue on the selected dataset. Choose a ready dataset with ' +
+          designer.inputText(current.point) + ' pictures and the same class names in the same order.');
       } else {
         renderHeader(null);
         if (current.mode === 'start') {
@@ -1033,6 +1100,8 @@
       return;
     }
     view = null;
+    validate();
+    webui.setDisabledReason(byId('classifiers-start-next'), 'model', true);
     markStepTwo(false);
   }
 
@@ -1129,7 +1198,8 @@
     webui.fillFields(row, {
       name: name,
       error: job.state === 'failed' ? job.error : '',
-      dataset: result.dataset ? result.dataset.name : '',
+      dataset: result.dataset ? result.dataset.name + (result.input_width && result.input_height ?
+        ' · ' + designer.inputText(result) : '') : '',
       progress: trainingProgressText(job),
       best: result.best_epoch ? percentText(result.best_held_out_accuracy) + ' (epoch ' + result.best_epoch + ')'
         : webui.isActiveJob(job) ? 'none yet' : '',
@@ -1214,6 +1284,8 @@
       return;
     }
     isStarted = true;
+    validate();
+    webui.setDisabledReason(byId('classifiers-start-next'), 'model', true);
     var form = byId('classifiers-train-form');
     form.addEventListener('submit', startTraining);
     byId('classifiers-train-start-card').addEventListener('change', onStartChange);

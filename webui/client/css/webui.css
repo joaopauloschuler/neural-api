@@ -3260,6 +3260,22 @@ h3[tabindex="-1"]:focus {
   max-width: 64rem;
 }
 
+.network-resolution {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.network-resolution > div {
+  flex: 0 1 7rem;
+  min-width: 0;
+}
+
+.network-resolution > span {
+  padding-bottom: 0.45rem;
+}
+
 .network-starts {
   display: flex;
   flex-wrap: wrap;
@@ -3287,7 +3303,7 @@ h3[tabindex="-1"]:focus {
 }
 
 @media (min-width: 992px) {
-  .network-layout {
+  .network-layout:has(.network-palette:not([hidden])) {
     grid-template-columns: 18rem minmax(0, 1fr);
     align-items: start;
   }
@@ -3377,11 +3393,6 @@ h3[tabindex="-1"]:focus {
 
 .network-card-figures > span:first-child {
   color: var(--bs-emphasis-color);
-}
-
-/* A setting is being typed: the figures are those of the stack before it, until the check answers. */
-.network-stack[data-pending] .network-card-figures {
-  opacity: 0.5;
 }
 
 .network-card-note,

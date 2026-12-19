@@ -1754,18 +1754,35 @@
           <p class="file-choice-status" id="classifiers-network-status" role="status" data-show-when="loading"></p>
           <div class="alert alert-danger screen-error" id="classifiers-network-unavailable" role="alert" data-show-when="unusable">
             <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-            <div><span id="classifiers-network-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+            <div><span id="classifiers-network-unavailable-text"></span> <a id="classifiers-network-unavailable-transform" hidden>Transform a copy</a> <a href="#classifiers">Back to classifiers</a></div>
           </div>
 
           <div data-show-when="ready">
             <h2 class="classifiers-found" id="classifiers-network-heading" tabindex="-1"></h2>
             <p class="classifiers-found-summary" id="classifiers-network-dataset-summary"></p>
             <p>Start from scratch. <a id="classifiers-network-start-link" href="#classifiers">Change the starting point</a></p>
+            <fieldset class="mb-3">
+              <legend class="form-label">Network input resolution</legend>
+              <div class="network-resolution">
+                <div>
+                  <label class="form-label" for="classifiers-network-width">Width (px)</label>
+                  <input class="form-control" id="classifiers-network-width" type="number" min="1" inputmode="numeric" autocomplete="off" required aria-describedby="classifiers-network-size-note">
+                </div>
+                <span aria-hidden="true">×</span>
+                <div>
+                  <label class="form-label" for="classifiers-network-height">Height (px)</label>
+                  <input class="form-control" id="classifiers-network-height" type="number" min="1" inputmode="numeric" autocomplete="off" required aria-describedby="classifiers-network-size-note">
+                </div>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-network-reset">Use dataset size</button>
+              </div>
+              <div class="form-text" role="status" id="classifiers-network-size-note"></div>
+              <a id="classifiers-network-transform" hidden>Transform a copy</a>
+            </fieldset>
             <fieldset class="classifiers-source">
               <legend class="form-label">The network to train</legend>
               <div class="classifiers-choice-cards">
                 <input type="radio" class="btn-check" name="classifiers-network-mode" id="classifiers-network-ready-made" value="ready_made" checked>
-                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-ready-made"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span class="classifiers-choice-name">Ready-made</span><span class="classifiers-choice-text">The program's network; nothing to set</span></label>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-ready-made"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span class="classifiers-choice-name">Ready-made</span><span class="classifiers-choice-text">Use the program's layers</span></label>
                 <input type="radio" class="btn-check" name="classifiers-network-mode" id="classifiers-network-own" value="own">
                 <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-own"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg><span class="classifiers-choice-name">My own</span><span class="classifiers-choice-text">Stack the layers yourself</span></label>
               </div>
@@ -1773,13 +1790,18 @@
 
             <p class="result-note" id="classifiers-network-ready-made-note"></p>
 
-            <div class="network-own" id="classifiers-network-own-part" hidden>
-              <div class="network-starts">
+            <div>
+              <div class="network-starts" id="classifiers-network-own-part" hidden>
                 <span class="form-label mb-0" id="classifiers-network-starts-label">Start from</span>
                 <div class="network-start-buttons" id="classifiers-network-starts" role="group" aria-labelledby="classifiers-network-starts-label"></div>
               </div>
+              <p class="network-total" id="classifiers-network-total" role="status"></p>
+              <div class="alert alert-danger" id="classifiers-network-check-error" role="alert" hidden>
+                <span id="classifiers-network-check-error-text"></span>
+                <button type="button" class="btn btn-sm btn-outline-secondary ms-2" id="classifiers-network-check-again">Check again</button>
+              </div>
               <div class="network-layout">
-                <section class="network-palette" aria-labelledby="classifiers-network-palette-heading">
+                <section class="network-palette" id="classifiers-network-palette" aria-labelledby="classifiers-network-palette-heading">
                   <h3 class="classifiers-block-heading" id="classifiers-network-palette-heading" tabindex="-1">Add a layer</h3>
                   <p class="form-text mt-0">A new layer goes last, just before the classes.</p>
                   <div class="network-kinds" id="classifiers-network-kinds"></div>
@@ -1787,13 +1809,8 @@
                 </section>
                 <section class="network-stack-box" aria-labelledby="classifiers-network-stack-heading">
                   <h3 class="classifiers-block-heading" id="classifiers-network-stack-heading">Your network</h3>
-                  <p class="form-text mt-0">The picture goes through the layers from top to bottom. Each layer shows the size of what it hands on (width × height × depth) and its weights, the numbers training learns. An empty box uses the default, shown in grey.</p>
+                  <p class="form-text mt-0">Each layer shows its output (width × height × depth) and how many parameters it learns, including biases.</p>
                   <ol class="network-stack" id="classifiers-network-stack"></ol>
-                  <p class="network-total" id="classifiers-network-total"></p>
-                  <div class="alert alert-danger" id="classifiers-network-check-error" role="alert" hidden>
-                    <span id="classifiers-network-check-error-text"></span>
-                    <button type="button" class="btn btn-sm btn-outline-secondary ms-2" id="classifiers-network-check-again">Check again</button>
-                  </div>
                 </section>
               </div>
             </div>
@@ -1807,7 +1824,7 @@
           <p class="file-choice-status" id="classifiers-train-status" role="status" data-show-when="loading"></p>
           <div class="alert alert-danger screen-error" id="classifiers-train-unavailable" role="alert" data-show-when="unusable">
             <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-            <div><span id="classifiers-train-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+            <div><span id="classifiers-train-unavailable-text"></span> <a id="classifiers-train-unavailable-transform" hidden>Transform a copy</a> <a href="#classifiers">Back to classifiers</a></div>
           </div>
 
           <div data-show-when="chosen ready queued running done failed cancelled">
@@ -1826,10 +1843,11 @@
                 <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">Continue a trained model</span><span class="classifiers-choice-text">Keep its network and train a copy</span></label>
               </div>
               <div class="disabled-reason" id="classifiers-train-start-model-reason"></div>
+              <a id="classifiers-start-transform" hidden>Transform a copy</a>
               <div class="classifiers-train-start-details" id="classifiers-train-start-details" hidden>
                 <label class="form-label" for="classifiers-train-start-select">Trained model</label>
                 <select class="form-select" id="classifiers-train-start-select" aria-describedby="classifiers-train-start-help"></select>
-                <div class="form-text" id="classifiers-train-start-help">These models use the same class names in the same order as this dataset.</div>
+                <div class="form-text" id="classifiers-train-start-help">These models match the dataset's width, height and class names in the same order.</div>
               </div>
             </fieldset>
             <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-start-next" aria-describedby="classifiers-start-next-reason"></button>
@@ -1839,8 +1857,9 @@
           <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
             <p class="mb-2"><strong id="classifiers-train-network"></strong></p>
             <p class="mb-3"><a id="classifiers-train-network-link" href="#classifiers" class="me-3">Change the network</a><a id="classifiers-train-start-link" href="#classifiers">Change the starting point</a></p>
+            <p id="classifiers-train-network-problem" class="mb-3" role="status" hidden><span id="classifiers-train-network-reason"></span> <a id="classifiers-train-transform" hidden>Transform a copy</a></p>
             <div class="mb-3" id="classifiers-train-start-dataset-box" hidden>
-              <label class="form-label" for="classifiers-train-start-dataset">Dataset with the same classes</label>
+              <label class="form-label" for="classifiers-train-start-dataset">Dataset with matching resolution and classes</label>
               <select class="form-select" id="classifiers-train-start-dataset"></select>
             </div>
             <p class="result-note mb-3" id="classifiers-train-start-optimizer" hidden></p>
@@ -3097,7 +3116,7 @@
   <li class="network-card">
     <div class="network-card-head">
       <h4 class="network-card-name"><span class="network-card-number" data-field="number"></span> <span data-field="name"></span></h4>
-      <p class="network-card-figures"><span data-field="output"></span><span data-field="weights"></span></p>
+      <p class="network-card-figures"><span data-field="output"></span><span data-field="parameters"></span></p>
     </div>
     <p class="network-card-note" data-field="note"></p>
     <div class="network-card-settings" data-field="settings"></div>

@@ -1,7 +1,7 @@
 /*
  * classifiers-network.js -- step 2 "Network" of the Classifiers screen (#classifiers/network/<dataset id>):
- * "Ready-made" or "My own"; for "My own" a palette of layer kinds and a stack of layer cards from
- * GET /api/networks, each card's output size and weight count from POST /api/networks/check after
+ * "Ready-made" or "My own" with the layer kinds and stacks from GET /api/networks.
+ * Each card's output size and parameter count come from POST /api/networks/check after
  * every change. Step 3 (classifiers-train.js) takes a snapshot of the choice for fresh training.
  * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
  */
@@ -38,8 +38,7 @@
   var mode = READY_MADE;
   var layers = [];          // [{kind, values: {setting name: text}, uid, card}]
   var nextUid = 1;
-  var view = null;          // {datasetId, dataset}
-  var openSerial = 0;
+  var view = null;          // dataset and the current input dimensions
   var check = { serial: 0, timer: 0, isPending: false, answer: null, failure: '' };
 
   function parts() {
@@ -158,10 +157,26 @@
     webui.storage.set(STORAGE_KEY, JSON.stringify(editorState()));
   }
 
-  function rememberChoice() {
-    var choice = editorState();
+  // The stack is reusable across datasets. The input size belongs to this wizard entry only.
+  function editorChoice(datasetId, input) {
+    return Object.assign(editorState(), { datasetId: datasetId,
+      input_width: input.input_width, input_height: input.input_height });
+  }
+
+  function rememberChoice(datasetId, input) {
+    var choice = editorChoice(datasetId, input);
     window.history.replaceState({ trainingNetwork: choice }, '');
     return choice;
+  }
+
+  function goTo(hash, choice) {
+    if (choice === undefined && window.history.state) {
+      choice = window.history.state.trainingNetwork;
+    }
+    window.location.hash = hash;
+    if (choice) {
+      window.history.replaceState({ trainingNetwork: choice }, '');
+    }
   }
 
   // The kept choice when each part has its type (and, once the vocabulary is known, its kinds and
@@ -219,22 +234,84 @@
     });
   }
 
-  function restoreHistoryChoice() {
+  function datasetInput(dataset) {
+    return { input_width: dataset.resolution.width, input_height: dataset.resolution.height };
+  }
+
+  function historyChoice(dataset) {
     var state = window.history.state;
-    var choice = state && readKept(state.trainingNetwork);
-    if (choice) {
-      restoreEditor(choice);
+    var choice = state && state.trainingNetwork;
+    if (!choice || (choice.datasetId && choice.datasetId !== dataset.id)) {
+      return rememberChoice(dataset.id, datasetInput(dataset));
     }
+    // Older entries held only the layer choice.
+    if (choice.input_width === undefined && choice.input_height === undefined) {
+      Object.assign(choice, datasetInput(dataset));
+    }
+    return readKept(choice);
+  }
+
+  function inputText(input) {
+    return webui.imageChoice.sizeText(input.input_width, input.input_height);
+  }
+
+  function mismatchReason(dataset, input) {
+    if (dataset.resolution.width === input.input_width && dataset.resolution.height === input.input_height) {
+      return '';
+    }
+    return 'The network input is ' + inputText(input) + ' px. The dataset uses ' +
+      parts().datasetResolutionText(dataset) + ' px. Training needs the same width and height.';
+  }
+
+  function setTransformLink(link, dataset, input) {
+    link.hidden = !dataset || dataset.state !== 'ready';
+    if (link.hidden) {
+      link.removeAttribute('href');
+      return;
+    }
+    link.href = webui.datasetTransformHash(dataset.id, input && input.input_width, input && input.input_height);
+    link.textContent = 'Transform a copy' + (input ? ' to ' + inputText(input) : '');
+  }
+
+  function sizeProblem(input) {
+    var limits = vocabulary.limits;
+    var width = input.input_width;
+    var height = input.input_height;
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+        width > limits.input_side_max || height > limits.input_side_max) {
+      return 'Enter a whole number from 1 to ' + limits.input_side_max + ' for both width and height.';
+    }
+    return webui.imageChoice.tooLargeText(width, height, {
+      side_max: limits.input_side_max, pixels_max: limits.input_pixels_max, taker: 'WebUI'
+    });
+  }
+
+  function writeInput(input) {
+    byId('classifiers-network-width').value = Number.isFinite(input.input_width) ? input.input_width : '';
+    byId('classifiers-network-height').value = Number.isFinite(input.input_height) ? input.input_height : '';
+    view.input = { input_width: input.input_width, input_height: input.input_height };
+  }
+
+  function renderInput() {
+    var problem = sizeProblem(view.input);
+    var mismatch = problem ? '' : mismatchReason(view.dataset, view.input);
+    view.canPreview = !problem;
+    view.inputProblem = problem || mismatch;
+    var note = byId('classifiers-network-size-note');
+    note.textContent = view.inputProblem || 'The input matches the dataset.';
+    note.classList.toggle('text-danger', Boolean(view.inputProblem));
+    setTransformLink(byId('classifiers-network-transform'), mismatch && view.dataset, view.input);
+    ['classifiers-network-width', 'classifiers-network-height'].forEach(function (id) {
+      var box = byId(id);
+      box.max = vocabulary.limits.input_side_max;
+      box.setAttribute('aria-invalid', String(!box.validity.valid));
+    });
   }
 
   // ---------------------------------------------------------------- render
 
   function setState(state) {
     byId('classifiers-network').setAttribute('data-state', state);
-  }
-
-  function sizeText(output) {
-    return output.width + ' × ' + output.height + ' × ' + output.depth;
   }
 
   // The figures of each card from the last answer that belongs to the stack shown; "-" where
@@ -252,8 +329,9 @@
     Array.prototype.forEach.call(cards, function (card, position) {
       var answerLayer = byPosition[position];
       webui.fillFields(card, {
-        output: 'Output ' + (answerLayer ? sizeText(answerLayer.output) : '-'),
-        weights: (answerLayer ? answerLayer.weights.toLocaleString('en-US') : '-') + ' weights',
+        output: 'Output ' + (answerLayer ? webui.imageChoice.sizeText(answerLayer.output.width,
+          answerLayer.output.height) + ' × ' + answerLayer.output.depth : '-'),
+        parameters: answerLayer ? parts().count(answerLayer.parameters, 'parameter') : '- parameters',
         error: errorPosition === position ? answer.error.message : ''
       });
       if (errorPosition === position) {
@@ -262,14 +340,16 @@
         card.removeAttribute('data-error');
       }
     });
-    var totalText = 'Total: ' + parts().count(layers.length, 'layer') + ', ';
-    totalText += answer && answer.is_valid ? parts().count(answer.total_weights, 'weight') : '- weights';
-    webui.setTextIfChanged(byId('classifiers-network-total'), totalText);
-    if (check.isPending) {
-      byId('classifiers-network-stack').setAttribute('data-pending', '');
-    } else {
-      byId('classifiers-network-stack').removeAttribute('data-pending');
+    var totalText = check.isPending ? 'Checking the network…' : '';
+    if (answer && answer.is_valid) {
+      totalText = parts().count(answer.layers.length - 2, 'layer') + ' · ' +
+        parts().count(answer.total_parameters, 'parameter') + ' · Estimated memory per network copy ' +
+        webui.checkpointParts.diskBytesText(answer.estimated_bytes) +
+        ' (' + parts().count(answer.estimated_bytes, 'byte') + ')';
+    } else if (answer && answer.error) {
+      totalText = answer.error.message;
     }
+    webui.setTextIfChanged(byId('classifiers-network-total'), totalText);
     var errorBox = byId('classifiers-network-check-error');
     errorBox.hidden = !check.failure;
     webui.setTextIfChanged(byId('classifiers-network-check-error-text'), check.failure);
@@ -278,8 +358,8 @@
 
   // The reason "Next: train" waits; '' when the network can be trained.
   function nextReason() {
-    if (mode === READY_MADE) {
-      return '';
+    if (view.inputProblem) {
+      return view.inputProblem;
     }
     if (check.failure) {
       return 'The network could not be checked. ' + check.failure;
@@ -287,10 +367,7 @@
     if (check.isPending || !check.answer) {
       return 'Checking the network…';
     }
-    if (check.answer.error) {
-      return check.answer.error.message;
-    }
-    return '';
+    return check.answer.is_valid ? '' : check.answer.error.message;
   }
 
   function renderNext() {
@@ -398,19 +475,27 @@
   // Puts the cards in stack order (a card in place keeps its focus), numbers them and shows the
   // move buttons a card can use.
   function renderStack() {
-    var input = vocabulary.input;
     var categoryCount = (view.dataset.categories || []).length;
     if (!fixedCards) {
       fixedCards = { input: fixedCard('Picture', ''), categories: fixedCard('Classes', '') };
     }
-    webui.fillFields(fixedCards.input, { number: '', note: 'Every picture enters as ' + input.width + ' × ' +
-      input.height + ' pixels with ' + input.depth + ' colour values each. This card is always first.' });
+    webui.fillFields(fixedCards.input, { number: '', note: 'Each pixel has ' + vocabulary.input.depth +
+      ' colour values.' });
     webui.fillFields(fixedCards.categories, { number: '', note: 'One output per class (' +
       parts().count(categoryCount, 'class', 'classes') + '): how sure the network is of each. This card is always last.' });
-    var cards = [fixedCards.input].concat(layers.map(function (layer) {
+    var layerCards = mode === OWN ? layers.map(function (layer) {
       return layer.card || createLayerCard(layer);
-    }), [fixedCards.categories]);
+    }) : startingStack(READY_MADE).layers.map(function (layer, position) {
+      var name = kindName(layer.kind);
+      var card = fixedCard(name.charAt(0).toUpperCase() + name.slice(1), '');
+      webui.fillFields(card, { number: (position + 1) + '.' });
+      return card;
+    });
+    var cards = [fixedCards.input].concat(layerCards, [fixedCards.categories]);
     webui.placeRows(byId('classifiers-network-stack'), cards);
+    if (mode !== OWN) {
+      return;
+    }
     layers.forEach(function (layer, layerPos) {
       var words = ' layer ' + (layerPos + 1) + ', ' + kindName(layer.kind);
       webui.fillFields(layer.card, { number: (layerPos + 1) + '.', 'action-name': words });
@@ -418,19 +503,16 @@
       layer.card.querySelector('[data-action="down"]').hidden = layerPos === layers.length - 1;
     });
     renderAddReason();
-    renderFigures();
   }
 
   function renderMode() {
     byId(mode === OWN ? 'classifiers-network-own' : 'classifiers-network-ready-made').checked = true;
     byId('classifiers-network-own-part').hidden = mode !== OWN;
-    var readyMade = startingStack(READY_MADE);
+    byId('classifiers-network-palette').hidden = mode !== OWN;
     webui.setTextIfChanged(byId('classifiers-network-ready-made-note'), mode === READY_MADE
-      ? 'The network this program trains when you do not build one' + (readyMade ? ': ' +
-        parts().count(readyMade.layers.length, 'layer') : '') + ' made for ' + vocabulary.input.width + ' × ' +
-        vocabulary.input.height + ' pictures. Press "Next: train" to use it.'
-      : 'Build the network from the layers below, or start from one of the program\'s networks and change it.');
-    renderNext();
+      ? 'To edit these layers, choose “My own” and start from “Ready-made network”.'
+      : 'Build your network or start from a stack below. An empty box uses the default shown in grey.');
+    renderStack();
   }
 
   function startingStack(stackId) {
@@ -468,49 +550,67 @@
 
   // ---------------------------------------------------------------- the check
 
-  // Asks the check of the stack after delayMs (typing); a newer change or answer replaces an older one.
-  // While a setting is typed the last figures stay, dimmed as old; a layer added, moved or removed
-  // shows "-" until the answer, since the old figures belong to other positions.
+  // Both preview and fresh training use this request. A missing layers field selects Ready-made.
+  function networkRequest(datasetId, network) {
+    var body = { dataset: datasetId, input_width: network.input_width, input_height: network.input_height };
+    if (network.layers) {
+      body.layers = network.layers;
+    }
+    return body;
+  }
+
+  function checkNetwork(datasetId, network, isCurrent) {
+    var body = networkRequest(datasetId, network);
+    function send(retryCount) {
+      return webui.api.post('/api/networks/check', body).then(function (reply) {
+        if (reply.network.input_width !== body.input_width || reply.network.input_height !== body.input_height) {
+          throw new Error('The server checked a different input resolution. Check the network again.');
+        }
+        return reply.network;
+      }, function (error) {
+        if (error.code !== 'network_check_busy' || retryCount >= BUSY_RETRIES_MAX || !isCurrent()) {
+          throw error;
+        }
+        return new Promise(function (resolve) {
+          window.setTimeout(function () {
+            resolve(isCurrent() ? send(retryCount + 1) : null);
+          }, BUSY_RETRY_MS);
+        });
+      });
+    }
+    return send(0);
+  }
+
   function scheduleCheck(delayMs) {
     check.serial += 1;
-    check.isPending = true;
-    if (delayMs === 0) {
-      check.answer = null;
-    }
+    check.answer = null;
     check.failure = '';
     window.clearTimeout(check.timer);
     var serial = check.serial;
-    if (!view || !view.dataset || mode !== OWN) {
-      check.isPending = false;
-      renderFigures();
+    check.isPending = Boolean(view && view.dataset && view.canPreview);
+    renderFigures();
+    if (!check.isPending) {
       return;
     }
-    renderFigures();
     check.timer = window.setTimeout(function () {
-      sendCheck(serial, 0);
+      sendCheck(serial);
     }, delayMs);
   }
 
-  function sendCheck(serial, retryCount) {
-    var body = { layers: layers.map(layerRequest), dataset: view.datasetId };
-    webui.api.post('/api/networks/check', body).then(function (reply) {
-      if (serial !== check.serial) {
+  function sendCheck(serial) {
+    function isCurrent() {
+      return serial === check.serial;
+    }
+    var network = Object.assign({}, view.input, { layers: mode === OWN ? layers.map(layerRequest) : null });
+    checkNetwork(view.datasetId, network, isCurrent).then(function (answer) {
+      if (!isCurrent()) {
         return;
       }
       check.isPending = false;
-      check.answer = reply.network;
+      check.answer = answer;
       renderFigures();
     }, function (error) {
-      if (serial !== check.serial) {
-        return;
-      }
-      // 2 checks build at once on the server: asked again a moment later.
-      if (error.code === 'network_check_busy' && retryCount < BUSY_RETRIES_MAX) {
-        window.setTimeout(function () {
-          if (serial === check.serial) {
-            sendCheck(serial, retryCount + 1);
-          }
-        }, BUSY_RETRY_MS);
+      if (!isCurrent()) {
         return;
       }
       check.isPending = false;
@@ -530,12 +630,23 @@
   // ---------------------------------------------------------------- changes
 
   function changed(delayMs) {
-    // The last Next on this editor entry no longer represents the draft.
-    if (window.history.state && window.history.state.trainingNetwork) {
-      window.history.replaceState(null, '');
-    }
     save();
     scheduleCheck(delayMs);
+    rememberChoice(view.datasetId, view.input);
+  }
+
+  function onInputChange() {
+    if (!view || !view.input) {
+      return;
+    }
+    var width = byId('classifiers-network-width').valueAsNumber;
+    var height = byId('classifiers-network-height').valueAsNumber;
+    if (Object.is(view.input.input_width, width) && Object.is(view.input.input_height, height)) {
+      return;
+    }
+    view.input = { input_width: width, input_height: height };
+    renderInput();
+    changed(TYPING_DELAY_MS);
   }
 
   function onSettingChange(layer, event, delayMs) {
@@ -599,6 +710,7 @@
   }
 
   function startFrom(stack) {
+    var current = view;
     var isAsked = layers.length > 0;
     var answer = isAsked ? webui.confirm({
       title: 'Replace your layers?',
@@ -607,7 +719,7 @@
       acceptLabel: 'Replace'
     }) : Promise.resolve(true);
     answer.then(function (isAccepted) {
-      if (!isAccepted) {
+      if (!isAccepted || view !== current) {
         return;
       }
       replaceLayers(stack.layers);
@@ -643,9 +755,10 @@
     return vocabularyRequest;
   }
 
-  function showUnavailable(text) {
+  function showUnavailable(text, dataset) {
     setState('unusable');
     webui.setTextIfChanged(byId('classifiers-network-unavailable-text'), text);
+    setTransformLink(byId('classifiers-network-unavailable-transform'), dataset);
   }
 
   function renderHeader(dataset) {
@@ -658,6 +771,7 @@
     webui.setTextIfChanged(byId('classifiers-network-heading'), 'Dataset ' + parts().quoted(dataset.name));
     byId('classifiers-network-start-link').href = parts().startHash(dataset.id);
     webui.setTextIfChanged(byId('classifiers-network-dataset-summary'),
+      parts().datasetResolutionText(dataset) + ' · ' +
       parts().count((dataset.categories || []).length, 'class', 'classes') + ' · ' +
       parts().count(trainingCount, 'picture') + ' for training · ' + heldOutCount.toLocaleString('en-US') + ' held out');
   }
@@ -665,12 +779,9 @@
   // Shows step 2 for the dataset datasetId.
   function open(datasetId) {
     ensureStarted();
-    if (view && view.datasetId === datasetId && view.dataset) {
-      return;
-    }
-    openSerial += 1;
-    var serial = openSerial;
+    close();
     view = { datasetId: datasetId, dataset: null };
+    var current = view;
     setState('loading');
     webui.setTextIfChanged(byId('classifiers-network-status'), 'Reading the dataset…');
     var datasetAnswer = webui.api.get(parts().datasetPath(datasetId)).then(function (reply) {
@@ -679,7 +790,7 @@
       return { error: error };
     });
     Promise.all([loadVocabulary(), datasetAnswer]).then(function (answers) {
-      if (serial !== openSerial) {
+      if (view !== current) {
         return;
       }
       var dataset = answers[1];
@@ -688,20 +799,30 @@
           : parts().failureText(dataset.error));
         return;
       }
-      if (dataset.state !== 'ready') {
-        showUnavailable('The dataset ' + parts().quoted(dataset.name) + ' is not finished, so it cannot train a model.');
+      if (dataset.id !== datasetId) {
+        showUnavailable(NO_DATASET_TEXT);
+        return;
+      }
+      if (!parts().canTrainDataset(dataset)) {
+        showUnavailable(parts().datasetTrainingReason(dataset), dataset);
+        return;
+      }
+      var choice = historyChoice(dataset);
+      if (!choice) {
+        showUnavailable('The program cannot restore this network. Choose the network again.');
         return;
       }
       view.dataset = dataset;
-      restoreHistoryChoice();
+      restoreEditor(choice);
+      writeInput(choice);
+      renderInput();
       renderHeader(dataset);
       renderPalette();
       renderMode();
-      renderStack();
       setState('ready');
       scheduleCheck(0);
     }, function (error) {
-      if (serial === openSerial) {
+      if (view === current) {
         showUnavailable('The layer kinds could not be read: ' + parts().failureText(error));
       }
     });
@@ -711,19 +832,20 @@
     if (!view) {
       return;
     }
-    openSerial += 1;
-    check.serial += 1;
-    window.clearTimeout(check.timer);
     view = null;
+    scheduleCheck(0);
+    setTransformLink(byId('classifiers-network-transform'));
+    setTransformLink(byId('classifiers-network-unavailable-transform'));
   }
 
   // ---------------------------------------------------------------- for step 3
 
   // Reading an older form must leave a newer edit available on Forward.
-  function captureChoice() {
-    var state = window.history.state;
-    var choice = state && state.trainingNetwork ? readKept(state.trainingNetwork) : rememberChoice();
-    return choice && { kind: choice.mode, layers: choice.mode === OWN ? choice.layers.map(layerRequest) : null };
+  function captureChoice(dataset) {
+    var choice = historyChoice(dataset);
+    return choice && vocabulary && !sizeProblem(choice) ? { kind: choice.mode,
+      input_width: choice.input_width, input_height: choice.input_height,
+      layers: choice.mode === OWN ? choice.layers.map(layerRequest) : null } : null;
   }
 
   // "the ready-made network", "your own network of 4 layers", for a choice or a training's network.
@@ -758,12 +880,19 @@
   }
 
   // Train again takes the previous network unless the user chooses to keep a different stack.
-  function takeNetwork(network) {
+  function takeNetwork(result, isCurrent) {
+    var network = result.network;
     return loadVocabulary().then(function () {
+      if (!isCurrent()) {
+        return null;
+      }
+      if (sizeProblem(result)) {
+        throw new Error('The program cannot restore the input resolution from this training.');
+      }
       if (network && network.kind === READY_MADE) {
         mode = READY_MADE;
         save();
-        return true;
+        return editorChoice(result.dataset.id, result);
       }
       if (!network || network.kind !== OWN || !Array.isArray(network.layers) ||
           network.layers.some(function (layer) { return !layer || !kindInfo(layer.kind); })) {
@@ -778,12 +907,13 @@
         acceptLabel: 'Replace'
       }) : Promise.resolve(true);
       return answer.then(function (isAccepted) {
-        if (isAccepted) {
-          replaceLayers(serverLayers);
-          mode = OWN;
-          save();
+        if (!isAccepted || !isCurrent()) {
+          return null;
         }
-        return isAccepted;
+        replaceLayers(serverLayers);
+        mode = OWN;
+        save();
+        return editorChoice(result.dataset.id, result);
       });
     }, function (error) {
       throw new Error('The network of that training was not taken, because the layer kinds could not be read: ' +
@@ -796,6 +926,7 @@
       return;
     }
     isStarted = true;
+    renderNext();
     ['classifiers-network-ready-made', 'classifiers-network-own'].forEach(function (radioId) {
       byId(radioId).addEventListener('change', function () {
         if (byId(radioId).checked) {
@@ -806,15 +937,27 @@
     byId('classifiers-network-check-again').addEventListener('click', function () {
       scheduleCheck(0);
     });
-    byId('classifiers-train-network-link').addEventListener('click', function (event) {
-      if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-        restoreHistoryChoice();
-      }
+    ['classifiers-network-width', 'classifiers-network-height'].forEach(function (id) {
+      byId(id).addEventListener('input', onInputChange);
+      byId(id).addEventListener('change', onInputChange);
+    });
+    byId('classifiers-network-reset').addEventListener('click', function () {
+      writeInput(datasetInput(view.dataset));
+      renderInput();
+      changed(0);
+    });
+    var stepLinks = ['classifiers-train-network-link', 'classifiers-train-start-link', 'classifiers-network-start-link'];
+    stepLinks.forEach(function (id) {
+      byId(id).addEventListener('click', function (event) {
+        if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          goTo(event.currentTarget.hash);
+        }
+      });
     });
     byId('classifiers-network-next').addEventListener('click', function () {
       if (view && view.dataset && !nextReason()) {
-        rememberChoice();
-        window.location.hash = parts().trainHash(view.datasetId);
+        goTo(parts().trainHash(view.datasetId), editorChoice(view.datasetId, view.input));
       }
     });
     document.addEventListener('webui:server-restart', function () {
@@ -829,6 +972,12 @@
     open: open,
     close: close,
     captureChoice: captureChoice,
+    goTo: goTo,
+    inputText: inputText,
+    mismatchReason: mismatchReason,
+    setTransformLink: setTransformLink,
+    checkNetwork: checkNetwork,
+    networkRequest: networkRequest,
     networkWords: networkWords,
     takeNetwork: takeNetwork,
     // Resolves once the kept choice is checked against the server's layer kinds (also when they cannot be read).
