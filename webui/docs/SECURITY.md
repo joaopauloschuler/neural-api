@@ -292,11 +292,21 @@ server write and read there:
   plain `datasets` folder is neither listed, read nor deleted. Every deletion
   goes through `RemoveFolderTree`, which removes a link without following it
   and refuses an empty, relative or root path.
-- **Read**: the server reads the records it wrote and lists picture files
-  only to count and move them; no route serves a picture of a dataset. A path
-  segment of a dataset route must have the id shape (`IsWebUITimeId`) and name
-  a listed dataset, and the class must be a position number, before any
-  folder is touched.
+- **Reading pictures.** The server looks up a dataset by id. No route serves
+  dataset pictures. `ListPictures` checks both splits before training or a
+  transform, including dimensions, file sizes and counts. Registered folders
+  require the saved fingerprint of their files to match.
+- **Transforms.** A preview scans the source. A job reserves it, checks it
+  again before finishing, and writes only to a new dataset. The store hides
+  the unfinished copy from other requests. Only the job can add pictures,
+  finish or remove it. On failure or cancellation the job removes the copy.
+  Each stage, including intermediate buffers, must fit the upload side and
+  pixel limits. The job bounds simultaneous RGB volumes at 16,777,216 pixels
+  (192 MiB at 12 bytes per pixel), excluding codecs and model memory. It uses
+  at most eight CPU workers or one Image Enlarge session. When free space
+  is known, the job requires room for the largest output PNG plus more than
+  16 MiB before starting and checks each write against the same reserve.
+  The store's 4 GiB limit applies separately to the copy.
 
 ## Hugging Face datasets
 
@@ -388,8 +398,9 @@ The routes are in [`API.md`](API.md#classifier-training).
   are data in `training.json`, `categories.json` and `added-models.json`, never
   part of a path. When `<data>/classifiers` is a link, the training fails with a
   sentence that names it and writes nothing.
-- **Read**: the training reads only the folders of the dataset it reserved
-  (`PartFolder`), through the library's folder loader. An `added-models.json`
+- **Training input.** `TWebUIDatasetStore.ListPictures` supplies files from
+  the reserved dataset. The strict loader rejects decode failures and
+  dimensions that differ from the network input. An `added-models.json`
   item can name a trained folder only by a name of digits and `-`, so a
   changed file cannot point a model at another place; the path is built as
   `<data>/classifiers/<folder>/classifier.nn`.
@@ -425,17 +436,20 @@ The routes are in [`API.md`](API.md#classifier-training).
   opens no file the request names), and it is kept as the output file in
   `<data>/outputs/classify/` (the newest 200). A network file changed by hand
   is read by the library's loader, as for any model file.
-- **How much**: one training at a time (the compute lane), at most 500
-  epochs, batch at most 1,024. A classify job first decodes the whole picture
-  in memory, as Image Enlarge does, up to the upload limits (4,096 pixels a
-  side, 4,194,304 pixels; the decoded picture and its RGB and alpha copies,
-  4 bytes a value), then
-  shrinks it to 64 on the longest side and holds one network and one 64 × 64
-  input; `top` is at most the category count (at most 1,000). The memory is that of the network and the
-  library's per-thread copies, bounded by the thread count (the server's CPU
-  threads, at most the batch size); nothing scales
-  with the dataset but the file lists and the training picture cache the
-  library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
+- **Memory.** The compute lane runs one training at a time, at most 500
+  epochs per run and a batch of at most 1,024. `ClassifierTrainingThreadLimit`
+  budgets half of available memory, taking the smaller of `MemAvailable`
+  and remaining process address space on Linux when both are known. With no
+  reading it budgets 1 GiB. It allows for two additional network copies,
+  then one copy and two picture buffers per worker. The estimate includes
+  neuron allocations, weights, gradients, optimizer state and layer buffers.
+  The job fails if one worker would exceed the budget. This estimate cannot
+  guarantee that all allocations will succeed.
+- **Classify.** The job decodes the original picture within the upload limits
+  (4,096 pixels per side, 4,194,304 pixels total), then prepares the model's
+  RGB input at the dimensions in `training.json`. The loader checks both
+  dimensions and the output count against the model files. `top` cannot
+  exceed the category count (at most 1,000).
 
 ## Networks built by hand
 
@@ -446,27 +460,22 @@ The routes are in [`API.md`](API.md#networks-built-by-hand).
   structure string. Unknown kinds, unknown settings and values that are not
   whole numbers in range (or a listed choice) are refused with a sentence
   before any value is used. The check reads a dataset only through the store's
-  record (its category count), by id.
+  record (category count and resolution), by id.
 - **How much**: a body of at most 64 KiB (413), JSON nested at most 3 deep
   (400 `too_deep`), at most 32 listed layers, at most 5,000,000 weights in all,
   at most 16,777,216 values worked on by one convolution (padded input
   positions × (kernel values + filters)) and at most 67,108,864 values held by
   all layers together (each layer's output, a dropout's mask, a non-pointwise
   convolution's prepared and padded input; upper bounds from the settings and
-  the real output of the layer before it). `BuildClassifierNetwork` checks the
-  coming layer's weights and values before it creates it, so what one check
-  allocates is bounded by these limits; the training builds the same network
-  again (the route's check, then the job, and the fit's copy per thread), so
-  its memory is a small multiple of that bound. Pools, normalisation and dropout
-  have no weights but count with their outputs: a list of many such layers is
-  refused (`network_too_large`; the selftest's two hostile lists are refused
-  in milliseconds). At most 2 checks build at once (429 `network_check_busy`); the network lives
-  only for the request and is freed on every path, an exception of the
-  library included.
-- **No lane**: a check runs on its HTTP thread, beside a running training; it
-  writes nothing. The training route runs the same check before submitting,
-  and the job builds with the same routine, so a list the check refuses never
-  trains. The list is stored in `training.json` and the job result as data.
+  the calculated output of the layer before it). `CheckLayerSizes` checks
+  the entire stack before `BuildClassifierNetwork` allocates any layers.
+  Each proposed dimension must fit the upload side and total pixel limits.
+  At most two checks build at once (429 `network_check_busy`). Each check
+  frees its network before returning.
+- **No lane.** A check runs on its HTTP thread alongside training and
+  writes nothing. The training route checks ready-made and custom networks
+  before queuing fresh training. The job builds with the same routine and
+  stores the layer list in `training.json` and the job result.
 
 ## Audio prompts and replies
 

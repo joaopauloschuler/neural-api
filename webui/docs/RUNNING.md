@@ -41,7 +41,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 when the precision is fp32 |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of every task but training a classifier on or off: chat models, the music model (T5 encoder and MusicGen decoder), the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode), Speak (Kokoro's stage A), Image Enlarge and Cut Out (pictures and videos), Transcribe (Whisper's encoder and decoder) and Classify. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
+| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: Turn OpenCL on or off for chat models, the music model (T5 encoder and MusicGen decoder), the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode), Speak (Kokoro's stage A), Image Enlarge (including 2× dataset transforms), Cut Out (pictures and videos), Transcribe (Whisper's encoder and decoder) and Classify. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
 | `--prefill-window N` | Engine setting `prefill_window`: chat prompt tokens per prefill forward (below). 0, or 2 to 256. Default 16 |
 | `--prefill-tail-window T` | Engine setting `prefill_tail_window`: 0 (automatic), 1 (no tail twin), or 2 to N-1. Default 0 |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
@@ -154,7 +154,8 @@ file from an earlier change that no longer fits is left out.
   an int8 UNet and text encoder, the Qwen-Image family an int4 transformer
   and an int8 text encoder, and both run the image decoder in fp32; MusicGen
   runs fp32.
-- `use_graphics_card`: OpenCL for every task but training a classifier.
+- `use_graphics_card`: OpenCL for model inference, including 2× dataset transforms.
+  Classifier training, cropping, padding and resize filters use the CPU.
 
 **When they apply**: all four are read when a chat model loads; only
 `use_graphics_card` when any other model loads (training a classifier uses
@@ -186,7 +187,7 @@ a browser that closes a connection mid-file cannot end the program.
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
 | `<data>/added-models.json` | The chat models the user added from Hugging Face and the classifiers trained here (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
 | `<data>/uploads/<id>.png` | An image the page sent (`POST /api/uploads`), stored as an 8-bit RGB or RGBA PNG this server wrote. Never under `outputs/`, so `/files/` never serves it |
-| `<data>/datasets/<id>/` | One picture dataset for training an image classifier: `dataset.json` (name, class names, counts, state) and the PNGs this server wrote in `training/<nnn>/` and `held-out/<nnn>/` (see [`API.md`](API.md#datasets)). Never under `outputs/`, so `/files/` never serves it. At start the server deletes the datasets that were still being sent |
+| `<data>/datasets/<id>/` | One picture dataset for training an image classifier: `dataset.json` (name, source, class names, counts, resolution, state) and the PNGs this server wrote in `training/<nnn>/` and `held-out/<nnn>/` (see [`API.md`](API.md#datasets)). Never under `outputs/`, so `/files/` never serves it. At start the server deletes the datasets that were still being sent |
 | `<data>/classifiers/<folder>/` | One image classifier trained here: `classifier.nn`, `categories.json`, `training.json` (see [`API.md`](API.md#classifier-training)); listed through `added-models.json`. A `<folder>.partial/` is a training that has not ended; at start the server deletes those, and the `<folder>/` that `added-models.json` does not list (only when that file was read whole), and prints how many |
 
 `TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns `outputs/`. An output id is

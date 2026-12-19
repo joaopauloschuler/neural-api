@@ -24,6 +24,7 @@ them too. The request checks every route passes are in
 - [Transcribe](#transcribe)
 - [Cut Out](#cut-out) (and Video Cut Out)
 - [Datasets](#datasets)
+  - [Transform an image dataset](#post-apidatasetsidtransform)
 - [Classifier training](#classifier-training)
 - [Synth](#synth)
 - [Debug](#debug)
@@ -195,7 +196,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_transform` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -2113,8 +2114,8 @@ or tokenization.
 An **image classification dataset** is a set of pictures sorted into categories, kept by the server
 for training an image classifier. The page calls a category a **class**; the
 code and this document say **category** (`categories` in JSON), so it is never
-read as a Pascal class. Client uploads and Hugging Face imports use the
-same on-disk layout. External server folders keep their original layout.
+read as a Pascal class. Client uploads, Hugging Face imports and transformed
+copies use the same on-disk layout. External server folders keep their original layout.
 WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 (`TWebUIDatasetStore`, `TWebUIDatasetsFeature`).
 
@@ -2133,9 +2134,10 @@ Every folder and file name is made by the server: `<id>` is a time id
 record only and never reaches a path. `TWebUIDatasetStore.ListPictures`
 checks the numbered folders and file names, counts in each split, byte
 total and dimensions. Each folder number is the index in `categories`.
-The server writes each picture as an 8-bit RGB PNG and drops the alpha
-channel. By default it keeps the original width and height, including when
-pictures in a dataset have different sizes.
+The server writes 8-bit RGB PNGs and drops alpha. Folder uploads keep
+their original dimensions by default. Hub imports keep the resolution
+of the dataset viewer's version of the picture, which can differ from
+the original repository file.
 
 Record:
 
@@ -2149,18 +2151,19 @@ Record:
                 "landscape": 150, "portrait": 0, "square": 0},
  "categories": [{"name": "healthy", "training": 90, "held_out": 10},
                 {"name": "sick", "training": 45, "held_out": 5}],
- "left_out": [{"name": "unsure", "pictures": 1}]}
+ "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
 `state` is `receiving` (pictures may be added), `ready` (finished; a
-training job may read it) or `broken` (a finish failed after it began to move
+training or transform job may read it) or `broken` (a finish failed after it began to move
 files, so the folders may not match the record: pictures and finish are
 refused with 409 `dataset_broken`, "This dataset could not be finished, so it
 cannot be used. Delete it, then send the pictures again."; delete works).
-`left_out[].reason` is `too_few_pictures` or `no_training_pictures`. `source.kind` is `folder` for a dataset the page
-sent and `huggingface` for one a `dataset_download` job made (address: the
-dataset's name, as `uoft-cs/cifar10`); a later job (C7 in `tasklist.md`) gives
-`well_known`. A job's other source fields (`SourceDetails` of
+`left_out[].reason` is `too_few_pictures` or `no_training_pictures`. A dataset's `source.kind`
+identifies a folder upload (`folder`), a registered folder (`server`), a Hub
+import (`huggingface`, with the dataset name in `address`) or a transformed
+copy (`transform`, with the source dataset id in `address`).
+A job's other source fields (`SourceDetails` of
 `CreateDataset`) are kept in `source` beside `kind` and `address`, in the
 record and in every dataset reply; for `huggingface`: `config`, `column`,
 `revision` (the commit the pictures came from), `training_split`,
@@ -2214,17 +2217,17 @@ A dataset in the list:
 ```json
 {"id": "20261215-120501-123", "name": "Leaves", "state": "ready",
  "source": {"kind": "folder", "address": null}, "added_ms": 1797300301000,
- "category_count": 2, "picture_count": 150, "stored_bytes": 81234567,
+ "category_count": 2, "picture_count": 150, "external": false, "stored_bytes": 81234567,
  "resolution": {"kind": "uniform", "width": 64, "height": 48,
                 "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
                 "landscape": 150, "portrait": 0, "square": 0},
  "in_use": false, "finished_ms": 1797300399000, "split_seed": 1234567,
- "left_out": [{"name": "unsure", "pictures": 1}]}
+ "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
 `in_use` is true while a job reserved the dataset (`Reserve`); `finished_ms`
-and `split_seed` are `null` while receiving. Datasets need no model, so no
-catalogue task announces them; the routes always exist.
+and `split_seed` are `null` while receiving. The list excludes unfinished
+transform copies, which count toward `datasets_max`.
 
 Every image dataset summary and detail includes `resolution`. The server
 counts successful writes across training and held-out pictures. Finish
@@ -2276,7 +2279,7 @@ waits for it). The server decodes it with `DecodeUploadedImage` (the checks of
 [`SECURITY.md`](SECURITY.md#uploaded-images)) and writes its own PNG as
 `training/<nnn>/<next number>.png`. The Datasets page sends pictures upright
 at their original resolution. The server keeps both dimensions by default.
-An API client can explicitly request `max_side` (16 to 1024) to shrink larger
+For legacy clients, an explicit `max_side` (16 to 1024) shrinks larger
 pictures proportionally with `ResizeImagePIL` (bilinear, PIL's rounding).
 The upload limits apply before resizing. The server refuses an unknown,
 ready or broken dataset before decoding the picture.
@@ -2349,7 +2352,7 @@ the record as `split_seed`. Reply `{"now_ms": ..., "dataset": dataset}` with
 
 `GET` answers `{"now_ms": ..., "dataset": dataset}` with `categories`; 404
 `dataset_not_found` when there is none; a path with a segment after `<id>`
-(other than `POST .../finish`) is 404. `DELETE` deletes the record first, then
+(except `POST .../finish` and `POST .../transform`) is 404. `DELETE` deletes the record first, then
 the folder (a folder left without a record is deleted at the next start), and
 answers 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`; `"deleted":
 false` when there is no such dataset. A receiving dataset may be deleted
@@ -2357,19 +2360,73 @@ false` when there is no such dataset. A receiving dataset may be deleted
 
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
-| 409 `dataset_in_use` | A job reserved it (`TWebUIDatasetStore.Reserve`: a `training` job, from its submit until it ends) | "A training that is running or waiting uses this dataset. Stop that training or remove it from the queue, then delete the dataset." |
+| 409 `dataset_in_use` | A queued or running training or transform job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
-**For server jobs** (C3, C7, C8): `CreateDataset(Name, CategoryNames,
-SourceKind, SourceAddress, SourceDetails)` applies the create rules above
-(`DatasetNameProblem` gives its name sentence, `DatasetCategoryNames` makes
-names from elsewhere pass its class-name rule);
-`AddPicture(Id, CategoryIndex, Part, Picture)` writes a `TNNetVolume` (W, H,
-3 of 0..255) into `training/` or `held-out/` (`wdpTraining`, `wdpHeldOut`)
-with the same limits; `Finish(Id, Seed)`; `Reserve(Id)` / `Unreserve(Id)`
-around a job that reads a ready dataset; `PartFolder(Id, Part)` is the folder
-to give the library's loaders. All are thread-safe (one lock; picture writes
-and the finish's file moves run outside it).
+### `POST /api/datasets/<id>/transform`
+
+Use a ready image dataset with known dimensions, including a mixed dataset
+or a registered server folder. The server applies `aspect` first and `size`
+second to each picture. Both default to `keep`. Change at least one.
+Omit unused fields. The server rejects unknown fields, nulls and options
+that do not apply to the selected operation.
+
+| Field | Choices |
+| --- | --- |
+| `aspect` | `keep`, `center_crop` (center square with the shorter side), `make_square` (center on a square with the longer side) |
+| `padding` | Only for `make_square`. Use `black` (default, 0) or `gray` (127) in each RGB channel. |
+| `size` | `keep`, `resize` (exact dimensions, may stretch), `model_2x` (double both sides after the first step) |
+| `width`, `height`, `filter` | For `resize`, supply both dimensions in pixels. Choose `nearest`, `bilinear` (default), `bicubic` or `lanczos`. |
+| `model` | Optional local Image Enlarge checkpoint id for `model_2x`. Omit for the server default. |
+
+Every stage must fit 1–4,096 pixels per side and 4,194,304 pixels total.
+This includes the square and the resize buffer at the new width and
+previous height. An invalid choice returns 400 `invalid_transform` or
+`transform_size_invalid`. Unknown dimensions return 409 `dataset_unavailable`.
+
+**Preview** with `dry_run: true`. The server scans both splits without
+writing a dataset or loading the model. The preview can omit `name`.
+
+```json
+{"dry_run":true,"aspect":"make_square","padding":"gray",
+ "size":"resize","width":96,"height":96,"filter":"lanczos"}
+```
+
+The 200 response contains `now_ms` and `plan`. The plan includes `source_id`,
+`source_name`, `name`, `picture_count`, `category_count`, output `resolution`,
+`settings` with defaults, and `checkpoint` (`{id,name}` or null). Check
+`resolution.kind` before training. A crop, padding or 2× enlargement alone
+can leave mixed sizes.
+
+- `estimated_bytes` estimates total RGB storage before PNG compression.
+  `stored_bytes_max` limits the actual copy to 4 GiB, including the space
+  the store reserves for the next PNG.
+- `free_bytes` gives available disk space or null when unknown.
+  `min_free_bytes` covers the largest single PNG and leaves over 16 MiB
+  free. The job checks space at startup and before each write. A successful
+  preview reserves no disk space.
+
+**Create** with the same settings, a valid dataset `name` and `dry_run`
+omitted or false. The 200 response contains `now_ms` and a `job` of kind
+`dataset_transform` on the compute lane. The job reserves the source from
+submission until it ends. Poll `GET /api/jobs/<id>` for progress, including
+tiles during model enlargement. The job's `result` contains `name`,
+`source_id`, `settings`, `checkpoint`, `backend` (null until selected),
+`pictures_planned`, `pictures_saved`, `error_code` and `dataset` (null until
+success, then the new dataset with categories). A failure can report
+`disk_full`, `dataset_full` or `dataset_changed`.
+
+The job writes a separate RGB PNG dataset with the same ordered classes,
+picture membership in each split and split seed. The copy's `source`
+records `kind: "transform"`, `address`, `source_id`, `source_name`, `settings`
+and the actual `backend`. Ordinary transforms use the CPU. The 2× model uses
+OpenCL when enabled and available, otherwise the CPU.
+
+`POST /api/jobs/<id>/cancel` cancels a queued job or requests a stop during
+processing. The job checks between pictures and model tiles. Just before
+finishing the copy it honors pending cancellation. Later requests return
+409. On failure or cancellation the job removes the copy and leaves the
+source intact.
 
 ### Hugging Face datasets: `POST /api/hub-datasets/look-up`, `POST /api/hub-datasets/download`
 
@@ -2569,30 +2626,32 @@ hand](#networks-built-by-hand)) and lists it as a model of task `classify`, fami
 **category** where the page says class. Code: `server/uwebuiclassifiers.pas`
 (`TWebUIClassifierTrainingFeature`, `TWebUIClassifierTrainingJob`).
 
-**The network** (`THistoricalNets.AddSimpleImageClassifier` in
-`neural/neuralnetwork.pas`, which `examples/SimplePlantLeafDisease` and
-`examples/MalariaImageClassification` build too; the job builds it from
-`ReadyMadeLayerSpecs`, the same layers in the list's words, through the
-routine that builds a hand-built list): for a 64 × 64 × 3 input, its last layer sized to the dataset's category count: a 5 × 5
-convolution of 64 features, max pool, moving standard normalization, five
-3 × 3 ReLU convolutions of 64 features with a max pool after the second (the
-fifth has stride 2), dropout 0.5, max pool, a fully connected layer of one
-output per category, softmax. Pictures are read by the library's folder
-loader (`TClassesAndElements.LoadFoldersAsClasses` and `AddFileNamesTo` over
-`training/` and `held-out/`; `TNeuralImageLoadingFit`): RGB values divided by
-64 minus 2, then **stretched** to 64 × 64 (`CopyResizing`: the shape of a
-picture is not kept). Training adds the library's default changes
-(`EnableDefaultImageTreatment`: a random crop of up to 8 pixels resized back,
-1 picture in 4 made grey, and a left-right flip when `flip` is on); the
-held-out accuracy averages each held-out picture as it is, flipped (when
-`flip` is on) and centre-cropped (`MultipleSamplesAtValidation`). There is
-no test list: the dataset has two parts, and the held-out part chooses the
-kept network.
+**Input.** All training and held-out pictures must have the same width and
+height. Rectangles are valid. Use [Transform](#post-apidatasetsidtransform)
+to make a copy when sizes differ. `TWebUIDatasetStore.ListPictures` checks
+both splits at job start. `TNeuralImageLoadingFit.StrictImageLoading` makes
+an unreadable or wrong-sized picture fail the job. The fit encodes RGB as
+`(v − 128) / 64` without cropping or resizing. Training randomly converts
+about one picture in four to grey and can flip pictures left to right.
+The held-out pass uses each whole picture and, with `flip`, averages its
+prediction with the mirrored picture's prediction.
+
+**Ready-made network.** `ReadyMadeLayerSpecs` uses the layers of
+`THistoricalNets.AddSimpleImageClassifier` at the dataset dimensions. It
+starts with a 5 × 5 convolution of 64 features, max pooling and moving
+standard normalization. Five 3 × 3 ReLU convolutions of 64 features follow,
+with max pooling after the second and stride 2 in the fifth. Dropout 0.5,
+max pooling, a fully connected layer with one output per category and
+softmax complete the network.
 
 ### `GET /api/classifier-training`
 
-`{"now_ms", "defaults", "limits", "optimizers", "input_side": 64,
-"staircase_epochs": 10, "cpu_threads"}`:
+The reply includes `now_ms`, `defaults`, `limits`, `optimizers`,
+`staircase_epochs` (10) and `cpu_threads`. The top-level `input_width` and
+`input_height` give the model size with `start_from`, the uniform dataset
+size with `dataset` alone, or a 64 × 64 preview default with neither. The
+server omits both for a mixed or unknown dataset without `start_from`.
+For square inputs the server also includes `input_side` for older clients.
 
 ```json
 {"defaults": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 50,
@@ -2627,21 +2686,25 @@ multiplied by (1 − decay)^10. The default 0.01 makes that × 0.904, a drop of
 The library reads a decay of 0.5 to 1 as 1 − decay, hence the limit 0.49.
 `cpu_threads` is `NeuralDefaultThreadCount`.
 
-**Starting points** (C12). Two filters ask the server which trained models a
-dataset can continue and which datasets a trained model can train further on,
-so the page never applies the "same classes" rule itself:
+**Starting points.** Compatibility requires a ready dataset with exactly
+the model's width, height and category names in the same order. You can
+combine both query parameters.
 
-- `?dataset=<id>` adds `"starting_points": [{"id", "name", "epochs_done",
-  "start_epoch", "more_epochs_max", "dataset_name", "network"?}]`, newest
-  first (`start_epoch` is the model's `best_epoch`, the epoch training goes on
-  from; `more_epochs_max` the most more epochs it can take): the trained classifiers whose
-  classes are the dataset's ([same classes](#continuing-a-trained-model)) and
-  whose files can be read. 404 `dataset_not_found` for an unknown dataset.
-- `?start_from=<model id>` adds `"start_from"` (the same item for that model)
-  and `"datasets": [{"id", "name", "is_trained_on"}]`: the ready datasets of the
-  same classes, the one the model was trained on first (when it still
-  exists), then newest first. Refused as `POST` refuses a `start_from`
-  (`start_from_not_found`, `start_from_not_classifier`, `start_from_unusable`).
+- `?dataset=<id>` adds `starting_points`, the compatible trained classifiers
+  newest first. Each has `id`, `name`, `input_width`, `input_height`,
+  `epochs_done`, `start_epoch` (the best epoch), `more_epochs_max`,
+  `dataset_name` and optional `network`. An unknown id returns 404
+  `dataset_not_found`. Mixed and unknown dimensions give an empty list.
+- `?start_from=<model id>` adds `start_from` with the same fields and
+  `datasets` with `id`, `name`, `is_trained_on`, `input_width` and
+  `input_height` per compatible dataset. The original comes first if
+  compatible, then the others newest first. Model errors match `POST`.
+- With `start_from` the server also checks the explicitly requested `dataset`,
+  or the model's original dataset if you omit `dataset`. When that dataset
+  is ready with matching ordered categories but different or mixed sizes,
+  the reply includes `resize_dataset` with `id`, `name`, `state` and
+  `resolution`. This offers a source for Transform. Training still requires
+  a compatible dataset.
 
 `network` is `{"kind": "ready_made" | "own", "layer_count"}` as the model's
 record has it (absent for a model trained before the record kept it).
@@ -2650,12 +2713,15 @@ record has it (absent for a model trained before the record kept it).
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
 "batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
-"layers"? or "start_from"?}`; an absent or null field takes its default; `name` defaults to
-the dataset's name. `layers` is a layer list as `POST /api/networks/check`
-takes it (absent or null: the ready-made network); the route checks it with
-that route's code (`ReadNetworkLayers`, then `CheckClassifierNetwork` for the
-dataset's category count) after the settings, so a list the check refuses
-never starts a job. Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
+"input_width"?, "input_height"?, "layers"? or "start_from"?}`.
+Supply both dimensions as whole numbers or omit both to use the dataset
+dimensions. The server requires an exact match, including for `start_from`.
+Other absent or null settings take their defaults. `name` defaults to the
+dataset's name. For fresh training the server checks `layers`, or the
+ready-made network when `layers` is absent or null, just as
+`POST /api/networks/check` does at this size and category count.
+
+Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
 "Train · <name>". Jobs of the compute lane run one at a time in submit order,
 so a training waits behind a generation and the other way round. The dataset
 is reserved from the submit until the job ends (also when it is cancelled
@@ -2670,12 +2736,16 @@ and no model loads while it trains.
 | 404 `dataset_not_found` | No such dataset | "There is no such dataset; it may have been deleted. Reload the page, then choose a dataset." |
 | 409 `dataset_not_ready` | The dataset is receiving or broken | "Dataset <name> is not finished: only a finished dataset can train a classifier. Finish sending its pictures, then train again." |
 | 409 `dataset_not_ready` | The dataset was deleted or changed between the check and its reservation (`TWebUIDatasetStore.Reserve` refused) | "Dataset <name> was deleted or changed just now. Reload the page, then train again." |
+| 409 `dataset_unavailable` | The server could not determine the picture sizes | Check the files and restart the server to scan them again. |
+| 400 `dataset_resolution_mixed` | Training and held-out pictures do not share one resolution | Choose a uniform dataset or transform a copy. |
+| 400 `input_size_invalid` | Missing one dimension, null, fractional or outside the image limits | Supply both dimensions in range or omit both. |
+| 400 `input_size_mismatch` | The requested dimensions or the model's input differ from the dataset | Match both width and height. |
 | 400 `name_invalid` | `name` breaks the rule of added models (1 to 80 characters, no control characters or text-direction marks) | that rule's sentence |
 | 400 `optimizer_invalid` | `optimizer` is not one of the four | "The optimizer must be \"sgd\", \"adam\", \"adamw\" or \"lion\". Change it in the training settings, or leave it empty to use the default." |
 | 400 `<field>_out_of_range` | A number outside its limits, or not whole for `epochs` and `batch_size` | "Epochs must be a whole number from 1 to 500. Change it in the training settings, or leave it empty to use the default." (the caption and range of the field; the limits are plain decimals: "from 0.000001 to 1") |
 | 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
 | 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
-| 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `build_failed` | `layers` is refused by the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
+| 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `network_too_large`, `build_failed` | The network fails the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
 | 429 `network_check_busy` | 2 network checks are building already | "2 network checks are running already. Wait a moment, then try again." |
 | 400 `start_from_invalid` | `start_from` is not a text | "\"start_from\" must be the id of a trained model, as a text." |
 | 400 `epochs_beyond_chain` | `start_from`'s best epoch + `epochs` above 5000 | "<name> goes on from its epoch 4990, and a model trains at most 5000 epochs in all, so it can take 10 more. Choose 10 or fewer more epochs." ("so it cannot be trained more." at 5000) |
@@ -2688,15 +2758,11 @@ and no model loads while it trains.
 The `start_from` checks come after the dataset and `name` checks and before
 the settings.
 
-**Threads and batch.** The job trains with min(CPU threads of the server,
-`batch_size`, training pictures) threads (at least 1). The library's
-`TNeuralDataLoadingFit.AllocateMemory` makes the same choice from the CPU
-threads and the batch: each thread takes `batch_size` div `threads` pictures
-of a batch, drawn from its own range of the training list
-(`TNeuralThreadList.CalculateWorkingRange`), so a thread needs at least one
-training picture; `batch_size_too_large` already keeps the batch within the
-training pictures. The batch used is `batch_size` rounded down to a multiple
-of `threads`. An epoch is `training pictures div batch` batches. The result
+**Threads and batch.** The job limits workers to the CPU thread count,
+`batch_size`, the training picture count and the number of copies that its
+[memory estimate](SECURITY.md#trained-classifiers) allows. It fails if the
+estimate leaves no room for one worker. The job rounds `batch_size` down
+to a multiple of `threads`. An epoch is `training pictures div batch` batches. The result
 gives `threads` and the batch used (`settings.batch_size`). A thread that
 fails (a picture file that cannot be opened, for example) ends the fit with
 its error; the job then fails with "The training failed (<the error>), so nothing
@@ -2713,11 +2779,13 @@ record and the catalogue description say how many: "held-out accuracy 100% on
 **Progress.** `step` / `step_count`: batch i of the epoch's n; `detail`
 "Epoch k of E"; `fraction` over all the batches of all epochs (the held-out
 pass of each epoch is not counted, so the client's elapsed-based estimate runs
-a little short). The `result` while it runs and after:
+a little short). The job reports these `result` fields while it runs and after it ends.
+This example abbreviates the layer list.
 
-```json
+```jsonc
 {"dataset": {"id": "20261215-120501-123", "name": "Shapes"}, "name": "Shapes",
- "epoch_count": 6, "network": {"kind": "ready_made", "layers": [...]},
+ "input_width": 64, "input_height": 48,
+ "epoch_count": 6, "network": {"kind": "ready_made", "layers": [/* 11 layers */]},
  "threads": 8, "held_out_counted": 24,
  "held_out_pictures": 24,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
@@ -2733,16 +2801,18 @@ a little short). The `result` while it runs and after:
 the dataset's), whole: the job title cuts it at 48 bytes. `network` is
 `{"kind": "ready_made" or "own", "layers"}`, the list the job builds with
 every setting filled in (`LayerSpecsJSON`: defaults written out), so "Train
-again" can send `layers` back. `dataset`, `name`, `network`,
-`epoch_count`, `epochs`, `classifier` and `stopped` are there from the submit,
-also while the job waits; the rest once it runs. `epochs` grows by one item when an epoch's held-out pass ends (at most 500,
-the epoch limit). `training_accuracy` is the share of the epoch's training
+again" can send `layers` back. At submission the job reports `input_width`,
+`input_height`, `dataset`, `name`, `network`, `epoch_count`, `epochs`,
+`classifier` and `stopped`. Each completed held-out pass adds an item to
+`epochs`, up to 500 new items per run.
+
+`training_accuracy` is the share of the epoch's training
 pictures the network answered right while it trained on them: the hits of each
 batch (the fit's counters after the batch, read by `TWebUIClassifierFit`)
-summed over the epoch. The pictures are the changed ones training sees (crop,
-grey, flip) and dropout is on, so it is usually below the held-out accuracy
-early on. The library's own `TrainingAccuracy` is not used: it is a running
-average over batches (0.99 × the last value + 0.01 × the batch's), which on a
+summed over the epoch. Training can turn pictures grey or flip them and
+uses dropout, so its accuracy is often lower than held-out accuracy early
+on. The job skips the library's `TrainingAccuracy`, a running average
+over batches (0.99 × the last value + 0.01 × the batch's), which on a
 small dataset stays near the first batch for many epochs. The training loss is
 not given. `held_out_loss` and the
 accuracies are rates 0..1 rounded to 4 decimals; `seconds` is the epoch's
@@ -2761,11 +2831,11 @@ path): the training continues it on the request's dataset and keeps a **new**
 model. **Same classes** means the same count and the same names, compared
 exactly (case and spaces count), in the same order, so the model's output i
 means the dataset's class i (`CategoryMismatchText`); the route and the job's
-start both check it. The network is the model's own: the job loads
-`classifier.nn` with `LoadTrainedClassifierNetwork` (checked for 64 × 64 × 3
-pictures and one output per class), never rebuilt from a list, so `layers`
-is refused beside `start_from`. `epochs` is the number of **more** epochs
-(1 to 500 as before). **Training goes on from the model's best epoch**:
+start both check it and the exact input dimensions. The job loads
+`classifier.nn` with `LoadTrainedClassifierNetwork`, which checks the RGB
+input against the saved dimensions and requires one output per category.
+The server rejects `layers` alongside `start_from`. `epochs` counts **additional**
+epochs (1 to 500). **Training goes on from the model's best epoch**:
 `classifier.nn` holds the network of its `best_epoch`, not of its last one, so
 the fit's `InitialEpoch` is `best_epoch` (`epochs_done` for a record without
 it). Say a model of 10 epochs whose best was 6: the epochs are numbered on
@@ -2864,15 +2934,15 @@ from its `dataset` and `settings` when they are missing or not of those
 types), then this training's. A training from nothing
 writes one stretch.
 
-`input` says how a picture becomes the network's input: `{"side": 64,
-"depth": 3, "encoding": "csEncodeRGB", "resizing": "stretched"}` (RGB values
-(v − 128) / 64, the picture stretched to side × side, nearest pixel).
-`held_out_pass` says how the accuracies were measured: `{"pictures_counted":
-24, "pictures": 24, "averaged": ["picture", "flip", "centre_crop"],
-"crop_size": 8}`: each answer is the average of the network's outputs for the
-picture, its left-right flip (only when `flip` was on) and its centre crop
-(the picture less `crop_size` pixels across, `crop_size` / 2 off each edge,
-stretched back to side × side), after `TNNet.EnableDropouts(false)`.
+New records, including continued training, store
+`input: {"width":64,"height":48,"depth":3,"encoding":"csEncodeRGB","resizing":"none"}`
+for a 64 × 48 example. `held_out_pass` records `pictures_counted`, `pictures`,
+`averaged` (`["picture"]` or `["picture","flip"]`) and `crop_size: 0`.
+
+Legacy records use `side: 64` and `resizing: "stretched"` with the same depth
+and encoding and no `width` or `height`. Classify honors their recorded
+`centre_crop` and `crop_size` when present. Continued training requires
+64 × 64 pictures even for these older models.
 
 The `added-models.json` item: `name`, `task` `classify`, `family`
 `cai-image-classifier`, a `description` ("Trained on <dataset>: 4 classes, 6
@@ -2888,27 +2958,22 @@ train it again." for the names or record). The catalogue reads the two small
 JSON files when it reads the entry's disk state (at start, on `?rescan=1`,
 and before each use or detail of that entry), not on every
 `GET /api/catalogue`; `unusable_message` reads them again for an entry
-shown `unusable`. `LoadTrainedClassifier(Folder, out CategoryNames)` reads a
-folder back: the names, then `LoadTrainedClassifierNetwork(Folder,
-CategoryCount)`, the network checked to take 64 × 64 × 3 pictures and to have
-one output per name; a missing or malformed file raises with one sentence.
-`ReadTrainedClassifierFacts(Folder)` reads the names and `training.json` (its
-`input` must be the one above; its whole numbers in range; `network` and
-`start_from` optional, checked when present) for the classify job, the
-classify request, the starting points and `GET /api/checkpoints/<id>`.
+shown `unusable`. `ReadTrainedClassifierFacts` reads the category names and
+checks the `training.json` record for classification, starting points
+and `GET /api/checkpoints/<id>`. `LoadTrainedClassifierNetwork(Folder,
+Facts)` also checks the network's input dimensions and one output per name.
 
 ## Networks built by hand
 
-Step "2 Network" of a classifier (C11) lets the user stack layers. The page
-names layers in this list's words, never by Pascal class name; the server
-builds each list with the library's own layers and reads every size and
-weight count from them (no size rule of the library is copied). Code:
-`server/uwebuinetworks.pas` (`ReadNetworkLayers`, `BuildClassifierNetwork`,
+Step 2 previews both ready-made and custom networks. The server checks
+dimensions and weight counts for the whole stack before allocating layers.
+It verifies its calculations against the library when building the network.
+See `server/uwebuinetworks.pas` (`ReadNetworkLayers`, `BuildClassifierNetwork`,
 `CheckClassifierNetwork`, `NetworkVocabularyJSON`, `TWebUINetworksFeature`).
 
 **A layer list** is a JSON array of objects, each `{"kind": "<kind>", ...its
 settings}`; an absent or null setting takes its default. The server adds the
-input layer before the list (64 × 64 × 3, the pictures' fixed size) and the
+input layer before the list (width × height × 3) and the
 category layer after it (a linear fully connected layer of one output per
 category, then softmax, as `AddSimpleImageClassifier` ends).
 
@@ -2938,28 +3003,24 @@ experimental in the library).
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| Listed layers | 32 (`csWebUIMaxNetworkLayers`) | the ready-made network lists 11; each check builds every layer |
+| Listed layers | 32 (`csWebUIMaxNetworkLayers`) | the ready-made network lists 11 layers |
 | Weights in all | 5,000,000 (`csWebUIMaxNetworkWeights`) | `classifier.nn` is text, about 13 bytes a weight (`TVolume.SaveToString` writes each as a decimal; an estimate, not measured): at most about 65 MB of model file |
 | Values one convolution works on | 16,777,216 (`csWebUIMaxLayerValues`) | its padded input positions × (kernel values + filters): about 64 MB of single floats for the training copy of its input, per training thread |
-| Values all layers hold | 67,108,864 (`csWebUIMaxNetworkValues`) | about 20 times what the ready-made network holds by the same count (3.35 million, worked out from these bounds): each layer's output, a dropout's mask, and a convolution's prepared and padded input unless it is pointwise (1 × 1, stride 1, no padding); without it, layers without weights (dropout, pools, normalisation) could stack large outputs freely |
+| Values all layers hold | 67,108,864 (`csWebUIMaxNetworkValues`) | Includes input, layer outputs, dropout masks and a convolution's prepared and padded input unless it is pointwise (1 × 1, stride 1, no padding) |
 | Checks building at once | 2 (`csWebUIMaxNetworkChecks`) | the memory of 2 networks at the limits |
 | Body | 64 KiB (`csWebUIMaxNetworkBodyBytes`) | a 32-layer list with every setting is about 4 KB |
 
-Before a convolution or a fully connected layer is created the server
-multiplies out its weights (filters × size² × the real depth before it;
-units × the real output size before it) and refuses when the total would
-pass the limit, and adds an upper bound of the values it will hold (output
-sides taken as ⌈(input + 2 × padding) / stride⌉, ⌈input / pool size⌉) to a
-running total checked against the values limit. A convolution or pool whose
-size is larger than the (padded) picture reaching it is refused as well:
-the library would build it (a pool rounds its output up to 1), but it would
-not do its work. So no refused layer is ever allocated.
+`CheckLayerSizes` counts weights and bounds working buffers, including
+the class layer and softmax. It rejects a filter or pool larger than the
+padded picture reaching it. A legal image size can still exceed these
+network limits.
 
 ### `GET /api/networks`
 
-`{"now_ms", "kinds", "input", "limits", "starting_stacks"}`:
+The response includes `now_ms`, `kinds`, `input`, `limits` and `starting_stacks`.
+This example abbreviates the lists.
 
-```json
+```jsonc
 {"kinds": [{"kind": "convolution", "name": "convolution", "settings": [
     {"name": "filters", "caption": "the number of filters", "min": 1, "max": 512, "default": 32},
     {"name": "size", "caption": "the filter size", "min": 1, "max": 11, "default": 3},
@@ -2968,18 +3029,19 @@ not do its work. So no refused layer is ever allocated.
      "max_rule": "size - 1", "default_rule": "size div 2"},
     {"name": "activation", "caption": "the activation", "choices": ["relu", "linear"], "default": "relu"}]},
    {"kind": "dropout", "name": "dropout", "settings": [
-    {"name": "percent", "caption": "the dropout percentage", "choices": [5, 10, 20, 25, 33, 50], "default": 50}]},
-   ...],
+    {"name": "percent", "caption": "the dropout percentage", "choices": [5, 10, 20, 25, 33, 50], "default": 50}]}
+   /* other layer kinds */],
  "input": {"width": 64, "height": 64, "depth": 3},
- "limits": {"layers_max": 32, "weights_max": 5000000, "layer_values_max": 16777216,
+ "limits": {"layers_max": 32, "input_side_max": 4096, "input_pixels_max": 4194304,
+   "weights_max": 5000000, "layer_values_max": 16777216,
    "network_values_max": 67108864, "checks_at_once": 2, "categories_max": 1000, "categories_default": 10},
  "starting_stacks": [
    {"id": "ready_made", "name": "Ready-made network", "layers": [
      {"kind": "convolution", "filters": 64, "size": 5, "stride": 1, "padding": 4, "activation": "linear"},
      {"kind": "max_pool", "size": 2}, {"kind": "normalisation", "method": "whole"},
-     {"kind": "convolution", "filters": 64, "size": 3, "stride": 1, "padding": 1, "activation": "relu"},
-     ... 11 layers],
-   {"id": "small", "name": "Small network", "layers": [...4 layers]},
+     {"kind": "convolution", "filters": 64, "size": 3, "stride": 1, "padding": 1, "activation": "relu"}
+     /* remaining layers */]},
+   {"id": "small", "name": "Small network", "layers": [/* 4 layers */]},
    {"id": "empty", "name": "Empty", "layers": []}]}
 ```
 
@@ -2991,30 +3053,29 @@ layer of it is in this vocabulary. `small` is two 3 × 3 ReLU convolutions (16,
 
 ### `POST /api/networks/check`
 
-`{"layers": [...], "dataset"?: "<id>", "categories"?: n}`. The category
-layer has the dataset's category count when `dataset` is given, else
-`categories` (a whole number 2 to 1,000), else 10. Reply 200
-`{"now_ms", "network"}`:
+Omit `layers` for the ready-made network or send a custom array. An
+empty array connects the input directly to the category layer. `dataset`
+supplies the category count, otherwise `categories` takes 2–1,000 (default
+10). Supply both `input_width` and `input_height` as whole numbers from 1
+to `input_side_max`, with at most `input_pixels_max` pixels. Omit both to
+use the uniform dataset size, or the `GET /api/networks` preview default
+of 64 × 64 when no uniform size is available. You can preview a different
+size from the dataset. Training requires an exact match.
 
 ```json
-{"network": {"is_valid": true, "categories": 2,
-  "layers": [
-   {"position": 0, "kind": "input", "output": {"width": 64, "height": 64, "depth": 3}, "weights": 0},
-   {"position": 1, "kind": "convolution", "output": {"width": 64, "height": 64, "depth": 8}, "weights": 216},
-   ...,
-   {"position": 7, "kind": "categories", "output": {"width": 1, "height": 1, "depth": 2}, "weights": 32}],
-  "total_weights": 1234, "error": null, "check_ms": 3}}
+{"categories":3,"input_width":36,"input_height":20,
+ "layers":[{"kind":"convolution","filters":8},{"kind":"max_pool"}]}
 ```
 
-`layers` has one item per card: the input layer (position 0), each listed
-layer (1 to n) and the category layer (n + 1, kind `categories`, the
-weights of its fully connected layer, the output of its softmax). `weights`
-is the library's `CountWeights` (biases are not counted); `output` is the
-built layer's `Output.SizeX`, `SizeY`, `Depth`. `check_ms` is the build's time.
-A list the server refuses still answers 200, with `is_valid` false, the
-layers built before the first error, and `error` `{"code", "message",
-"position"}` (`position` null for the whole list): the message is the
-sentence to show, naming the layer by position and kind.
+The 200 response contains `now_ms` and `network`.
+
+| `network` field | Meaning |
+| --- | --- |
+| `input_width`, `input_height`, `categories` | The dimensions and category count the server checked |
+| `layers` | Input at `position` 0, listed layers at 1…n and `categories` at n+1. Each has `kind`, `output` (`width`, `height`, `depth`), `weights` and `parameters`. |
+| `total_weights`, `total_parameters` | `weights` counts library weights. `parameters` adds convolution and fully connected biases, including the category layer. In this example the first convolution has 216 weights and 224 parameters. |
+| `estimated_bytes` | Estimated memory for one trainable CPU network copy. Training needs several copies. Invalid networks return null. |
+| `is_valid`, `error`, `check_ms` | A valid network returns true and a null error. A refused stack returns false, any layer reports before the error and `{code,message,position}`. A null position means the whole list. `check_ms` measures the check in milliseconds. |
 
 | `error.code` | When | Sentence (example) |
 | --- | --- | --- |
@@ -3029,8 +3090,8 @@ sentence to show, naming the layer by position and kind.
 | `network_too_large` | The values all layers hold would pass 67,108,864 | "Layer 17 (dropout): it would bring the values the network holds to 69,218,304; the limit is 67,108,864. Use fewer filters or layers, or make the picture smaller earlier (a pool or a stride)." |
 | `build_failed` | The library raised while building (not seen); its message goes to the server log only | "Layer 4 (convolution): the library could not build it. Change its settings or remove it." |
 
-Refusals of the request itself: 400 `unknown_field` (a field other than
-the three), 400 `layers_invalid` ("\"layers\" must be a list of layers."),
+The server also returns 400 `unknown_field`, 400 `input_size_invalid`,
+400 `layers_invalid` ("\"layers\" must be a list of layers."),
 400 `too_deep` (nested deeper than 3), 400 `categories_out_of_range`, 404
 `dataset_not_found`, 413 (body over 64 KiB), 429 `network_check_busy` (2
 checks building already). **Time** (the selftest on Colab's T4 machine, CPU,
@@ -3078,22 +3139,17 @@ from the folder (absent when its files cannot be read); `top_default` is the
 `top` a request without one gets (5, at most the category count):
 
 ```json
-"classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
-  "input_side": 64, "dataset_name": "Shapes", "held_out_accuracy": 1,
+{"classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
+  "input_width": 64, "input_height": 48, "dataset_name": "Shapes", "held_out_accuracy": 1,
   "held_out_counted": 24, "held_out_pictures": 24, "epochs_done": 5,
   "top_default": 4, "trained_ms": 1797344217797,
   "network": {"kind": "own", "layer_count": 3},
-  "start_from": {"id": "added.trained-20261215-120000-000", "name": "Shapes", "epochs": 3}}
+  "start_from": {"id": "added.trained-20261215-120000-000", "name": "Shapes", "epochs": 3}}}
 ```
 
-`network` (C12) is absent for a model whose record does not keep it (trained
-before C10); `start_from` only for a continued model: the model it continued
-and its epochs then, as the record keeps them (that model may be deleted
-since). The page's Trained models list reads the same reply for each model,
-so it shows them too.
-
-so a page shows "100% on 24 of 24 pictures", the dataset and the time without
-a second request.
+`classifier.input_width` and `classifier.input_height` describe the RGB input
+in pixels. For square models `classifier.input_side` also gives that side.
+Older records may lack `network`. Only continued models include `start_from`.
 
 Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 (or the OpenCL device),
@@ -3102,29 +3158,14 @@ Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 slot like any other model ("In memory"); the next classify with it does not
 load it again, and another model's job unloads it as usual.
 
-How it computes (`TWebUIImageClassifier`): the decoded picture's RGB (alpha
-dropped, as the dataset store drops it) goes through
-`ShrinkDatasetPicture` (to 64 on the longest
-side, bilinear into whole values, aspect kept; a picture of at most 64 pixels
-is not changed), stretched to 64 × 64 by nearest pixel (`CopyResizing`) and
-encoded (v − 128) / 64 (`RgbImgToNeuronalInput(csEncodeRGB)`), which equals the
-training loader's v / 64 − 2. The answer is
-`TNeuralFitWithImageBase.ClassifyImage` of a `TNeuralImageLoadingFit` set as
-the record's `held_out_pass` (averaging when it lists more than the picture,
-flip when it lists `flip`, centre crop of `crop_size` when it lists
-`centre_crop`), after `EnableDropouts(false)`.
-
-The two sides differ for pictures over 64 pixels. Training reads each stored
-picture and stretches it to 64 × 64 by nearest pixel, whatever its size.
-The dataset store keeps the original dimensions by default. Classify first
-shrinks a picture over 64 pixels bilinearly, then stretches it by nearest
-pixel. So classify equals the held-out pass's computation only for a
-classifier whose dataset stored its pictures at 64 pixels or less; for one
-trained on larger stored pictures, a large picture is resized differently than
-in training (bilinear, then nearest pixel, instead of nearest pixel only), and
-its answers can differ from what the held-out pass would give for the same
-file. The probabilities are the softmax outputs, averaged, so over all
-categories they sum to 1.
+**Prediction.** The browser sends the full-size picture within the upload
+limits. `ReadSplitImageSource` separates alpha from RGB.
+`TWebUIImageClassifier.Classify` uses `CopyResizing` (nearest pixel)
+to fit the RGB picture to the exact model dimensions. A
+different aspect ratio stretches the picture. Only legacy models first
+shrink a long side over 64 pixels to 64 by bilinear interpolation, keeping
+the aspect ratio. The classifier encodes `(v − 128) / 64`, disables dropout
+and uses the model's `held_out_pass` to average softmax probabilities.
 
 Output: the picture itself as `<id>.png` in `outputs/classify/` (the upload
 moved, or an output copied; no `input_url`); the answer is in `info`. A
@@ -3137,11 +3178,15 @@ the answer is kept as an output with its picture. The item:
  "url": "/files/classify/20261215-142212-004.png",
  "checkpoint": {"id": "added.trained-20261215-141500-500", "name": "Shapes"},
  "settings": {"source": {"kind": "upload", "name": "circle.png"}, "top": 2},
- "info": {"width": 64, "height": 64,
+ "info": {"width": 320, "height": 240, "input_width": 64, "input_height": 48,
    "categories": [{"name": "circle", "probability": 0.995921},
                   {"name": "square", "probability": 0.003822}],
    "category_count": 4, "elapsed_seconds": 0.075}}
 ```
+
+`info.width` and `info.height` describe the original picture.
+`info.input_width` and `info.input_height` describe the answering model's
+input. Older results may lack the model dimensions.
 
 `categories` is ordered by probability, highest first; equal probabilities
 come in the classifier's category order (the order of `classifier.categories`).

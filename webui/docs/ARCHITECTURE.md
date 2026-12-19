@@ -34,12 +34,12 @@ reach it.
 ## Threading model
 
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
-2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
+2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify, dataset_transform) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
-7. Dataset routes (`server/uwebuidatasets.pas`) decode and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
+7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
 
 ## The model list while the server runs
 
@@ -296,8 +296,8 @@ makes one output file with a model subclasses `TWebUIGenerateJob` (a
 and the generate step; the base class does the rest in `Execute`: it calls
 `BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
 `Loaded <name>`) with the engine settings in force when the job started and
-the settings its `EngineSettingKinds` names (default none; every task but
-training a classifier: `use_graphics_card`, read in `LoadCheckpoint` through
+the settings its `EngineSettingKinds` names (default none, model inference
+uses `use_graphics_card`, read in `LoadCheckpoint` through
 `OpenCLChoice` and reported by `ReportCompute`: the phase `Running on <...>`
 and `NoteOpenCLOutcome`), sets `result.stage`, allocates the output id, passes the
 temporary file name to `Generate`, publishes the file with its sidecar and
@@ -760,28 +760,32 @@ owns `<data>/datasets/`: `CreateDataset` (the name and category checks),
 `AddPicture` (a `TNNetVolume` written as the next PNG of a category in
 `training/` or `held-out/`), `Finish` (`SplitPictures`: unusable categories left out, about 1 in 10 of
 each other category held out by `ShuffledPositions` of the seed, folders
-renumbered, then `CheckLayout` compares every folder with the kept categories;
-the ready record is written only after that, and any failure past the first
-change leaves the dataset `broken`, which only Delete accepts), `Delete`, and
-`Reserve` / `Unreserve` for a job that reads a ready dataset (Delete answers
-409 meanwhile). The code says category; the page says class. The folder of a
-category is its position (`000`, `001`, ...), because the library's folder
-loaders (`TClassesAndElements.LoadFoldersAsClasses`, through
-`CreateFileNameListsFromImagesFromFolder`) sort folder names and number the
-classes in that order. `TWebUIDatasetsFeature` serves the routes; its picture
+renumbered, then `CheckStoredPictures` checks every folder
+against the kept categories). The store records the resolution across both
+splits. `Reserve` and `Unreserve` protect ready datasets from deletion while
+a training or transform job needs them. `ListPictures` verifies both splits
+in category order, including for registered server folders, which it checks
+with `ListExternalPictures`. `TWebUIDatasetsFeature` serves the routes; its picture
 route reuses `UploadBodyRule`, `UploadRequestBody` and `DecodeUploadedImage`
 of `uwebuiuploads`. It keeps both dimensions unless the caller supplies
 `max_side`, in which case `ShrinkDatasetPicture` uses `ResizeImagePIL` of
 `neural/neuralimageresize.pas` to shrink larger pictures.
-`WebUIServer.lpr` calls `LoadAll` at start (receiving and broken datasets and
-record-less folders are deleted; a linked `datasets` folder disables the store). A later training job (C3) calls `Reserve`, reads
-`PartFolder(Id, wdpTraining)` and `PartFolder(Id, wdpHeldOut)`, and calls
-`Unreserve` when it ends (the training job of `uwebuiclassifiers` does); a download job (C7, C8) calls `CreateDataset` with
-its own source kind, `AddPicture` with the part each picture belongs to, and
-`Finish`, which keeps the held-out pictures a category already has. The
-selftest checks each route and refusal, the split (counts, nothing lost, the
-same files for one seed), hostile class names, the start-up and idle cleanup,
-and delete.
+`WebUIServer.lpr` calls `LoadAll` at startup to remove unfinished datasets
+and scan older records missing resolution or an external fingerprint.
+List and detail requests use the in-memory summary.
+
+**Dataset transforms** (`server/uwebuidatasettransform.pas`,
+`server/uwebuipicturetransform.pas`). The [transform route](API.md#post-apidatasetsidtransform)
+uses `TWebUIPictureTransform.Geometry` for both the HTTP preview and the
+compute job. `TWebUIDatasetTransformJob` reserves the source and checks its
+files before and after the transform. CPU workers apply crop, padding and
+resize filters in bounded batches. Model enlargement uses one shared
+`TWebUIUpscaler` from the checkpoint slot with the current OpenCL settings.
+The job writes pictures in source order using `AddPicture` and preserves
+the class and split of each picture. Only the job can access the unfinished
+copy (`Writer`). It checks for pending cancellation in `EndCancel(true)`
+before `Finish` publishes the copy. A failure or cancellation deletes the
+unfinished copy. `Finished` releases the source even on queued cancellation.
 
 **Hugging Face datasets (`server/uwebuihubdatasets.pas`)**: a public image
 dataset on Hugging Face read into the store through Hugging Face's dataset
@@ -841,14 +845,14 @@ Stop during a retry pause, a revision change and a foreign picture link.
 /api/classifier-training` checks the request on the HTTP thread
 (`CheckClassifierSettings`, `CheckAdvancedNumber` with the settings' own
 advice), reserves the dataset and submits a `TWebUIClassifierTrainingJob`
-(kind `training`); the job's `Finished` unreserves it. The job lists the
-dataset's two parts with the library's folder loader, builds the network
-with `BuildClassifierNetwork` (`uwebuinetworks`, below) from the request's
-layer list, or from `ReadyMadeLayerSpecs` (the layers of
-`THistoricalNets.AddSimpleImageClassifier` in the list's words; the selftest
-checks that both build the same structure), and runs `TNeuralImageLoadingFit.FitLoading` on min(CPU threads, batch size,
-training pictures) threads, with messages hidden and
-the library's best-model file pointed into the `.partial` folder. Its own
+(kind `training`). The job releases the reservation in `Finished`.
+`ListPictures` supplies the file lists. For a fresh run, the route checks
+the ready-made or custom network and the job builds it at the dataset width
+and height. `ClassifierTrainingThreadLimit` estimates how many worker copies
+fit in memory. The job also limits workers by batch size and training picture
+count. `TNeuralImageLoadingFit.FitLoading` runs with `StrictImageLoading`,
+`HasResizing = false` and `MaxCropSize = 0`. The job keeps the library's
+best-model file in the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
 Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
@@ -878,12 +882,11 @@ restart.
 **Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
 the model up (`FindStart`: a trained classifier entry whose record
 `ReadTrainedClassifierFacts` accepts and whose `classifier.nn` exists) and
-compare its class names with the dataset's (`CategoryMismatchText`, also used
-by the `?dataset=` and `?start_from=` filters of `GET
-/api/classifier-training`; the store's `ReadyDatasets` gives the datasets).
+compare both input dimensions and the ordered class names using `CanContinue`.
+Both filters of `GET /api/classifier-training` use the same test.
 At its start the job's `TakeStart` reserves the model as
 `BeginCheckpointLoad` does (`Reserve` under `FilesLock`), takes its current
-name, checks the classes again, keeps its `training.json` (`FStartRecord`) and
+name, checks compatibility again, keeps its `training.json` (`FStartRecord`) and
 loads its network with `LoadTrainedClassifierNetwork` in place of
 `BuildClassifierNetwork`, then unreserves it. The fit gets
 `InitialEpoch` = the model's `best_epoch` (`classifier.nn` holds that epoch's
@@ -901,23 +904,23 @@ Classify with it, and its listing after the start was removed.
 
 **Networks built by hand (`server/uwebuinetworks.pas`)**: `GET
 /api/networks` gives the layer kinds, their settings, the limits and the
-starting stacks (`NetworkVocabularyJSON`); `POST /api/networks/check` reads a
-layer list (`ReadNetworkLayers`: each setting a whole number in range or a
-listed choice, before any use) and builds it on the HTTP thread
-(`CheckClassifierNetwork`), not as a job: a check neither waits for a
-training nor holds the compute lane. `BuildClassifierNetwork` adds to an
-empty `TNNet` the input layer (64 × 64 × 3), each listed layer through
+starting stacks (`NetworkVocabularyJSON`). `POST /api/networks/check`
+reads a custom list with `ReadNetworkLayers` or selects `ReadyMadeLayerSpecs`
+when the request omits `layers`. `ReadClassifierInputSize` accepts an
+explicit width and height, otherwise it takes the uniform dataset size
+or the 64 × 64 preview default. `CheckClassifierNetwork` runs on the HTTP
+thread. `CheckLayerSizes` checks the entire stack against the weight and
+buffer limits before `BuildClassifierNetwork` adds the RGB input layer at
+the chosen dimensions, each listed layer through
 `TNNet.AddLayer` with the library's own classes
 (`TNNetConvolutionReLU`/`Linear`, `TNNetMaxPool`, `TNNetAvgPool`,
 `TNNetMovingStdNormalization`, `TNNetChannelStdNormalization`, `TNNetDropout`,
 `TNNetFullConnectReLU`/`Linear`) and the category layer
 (`TNNetFullConnectLinear` + `TNNetSoftMax`, as `AddSimpleImageClassifier`
-ends); it reads each layer's `Output` sizes and `CountWeights` from the built
-layer. Before a layer is made, `IsLayerAllowed` compares its window with the
-real output of the layer before it and multiplies out its weights (and, for
-a convolution, its padded input positions times kernel values plus filters,
-and an upper bound of the values it will hold added to a running total)
-against the limits, so a refused layer is never allocated. At most
+ends). It checks each layer's `Output` sizes and `CountWeights` against
+the calculated values. `LayerReportJSON` includes bias counts in
+`parameters`. `EstimatedClassifierBytes` estimates one trainable CPU copy
+for the preview and the training worker limit. At most
 `csWebUIMaxNetworkChecks` (2) builds run at once (a unit-wide
 `TWebUIBodySlots`; more answer 429); the network is freed on every path. The
 training route runs the same check before it submits, and the job builds
@@ -949,13 +952,15 @@ overrides only `CreateSession(Local, OpenCL)`, and
 `IsInputCompanion` false: `ReadSplitImageSource` moves the upload into the
 output's own file name, so the picture is the output file and the answer is
 its `info` (the page's result area and Recent list read outputs). The load
-puts a `TWebUIImageClassifier` in the slot: `LoadTrainedClassifier`'s network
-with dropouts off and `SetTrainable(false)`, the names, and a `TNeuralImageLoadingFit` set from the
-record's `held_out_pass`. `Classify` shrinks the picture with
-`ShrinkDatasetPicture` of `uwebuidatasets`, stretches and encodes it as the training loader
-(`CopyResizing`, `RgbImgToNeuronalInput(csEncodeRGB)`) and calls
-`ClassifyImage`; the job fails with a sentence when an output is not a
-number, lists the top outputs highest first (equal ones in category order)
+puts a `TWebUIImageClassifier` in the slot with a network from
+`LoadTrainedClassifierNetwork`, dropout off, `SetTrainable(false)` and a
+`TNeuralImageLoadingFit` configured from `held_out_pass`. `Classify`
+resizes to the saved dimensions (`CopyResizing`), encodes RGB with
+`RgbImgToNeuronalInput(csEncodeRGB)` and calls `ClassifyImage`. Only a
+legacy `side: 64` record adds `ShrinkDatasetPicture` before this step.
+The output keeps the original picture size in `info.width` and `info.height`
+and the model size in `info.input_width` and `info.input_height`.
+The job fails when an output is not a number, lists the top outputs highest first (equal ones in category order)
 and writes them with `RoundedNumberJSON` of `uwebuihttp` (a
 `TWebUIPlainNumber`, plain decimals instead of fpjson's `Str` form). The
 details reply gets `limits` (`UploadedImageEntryLimitsJSON`) and `classifier`

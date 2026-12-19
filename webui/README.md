@@ -77,8 +77,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - OpenSSL for the model downloads (HTTPS). On Windows, FPC 3.2.2 loads only
   the OpenSSL 1.1 libraries: put `libssl-1_1-x64.dll` and
   `libcrypto-1_1-x64.dll` next to the exe or in a folder on `PATH`.
-- Optional: an OpenCL device and its driver. Every task but training a
-  classifier uses it when present; without it they run on the CPU.
+- Optional: an OpenCL device and its driver for model inference, including
+  2× dataset enlargement. Classifier training and ordinary image resizing
+  run on the CPU.
 - Disk space for the models you download: from a few hundred megabytes
   (Kokoro 82M) to tens of gigabytes (the largest chat models). The Models
   screen shows each size before the download.
@@ -129,16 +130,31 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    choose **Add a dataset** → **Folder on this computer** →
    **Image classification** → **Continue**. Choose a folder with at least
    two class subfolders and at least two pictures in each. Select **Save the
-   pictures**, then **Show in Datasets**.
-2. Select **Train with it** on a ready image dataset. You can also choose
-   a ready dataset from **Train** → **Train a new classifier**.
-3. Choose a starting point.
+   pictures**, then **Show in Datasets**. WebUI keeps the original resolution
+   of uploaded pictures. Hugging Face imports keep the resolution the dataset
+   viewer supplies, which can differ from the original files.
+2. Check **Resolution**. A width × height means every training and held-out
+   picture has that size. For **Mixed**, choose **Transform** → **Resize all
+   pictures** and enter one width and height. For **Unknown**, check the
+   files and restart the server to scan them again.
+3. If you use **Transform**, name the copy. You can first center crop or
+   pad each picture to a square, then keep that size, resize with a filter
+   or double both sides with **AI image resize (2×)**. Check the output
+   resolution and disk estimate before selecting **Create dataset**.
+   The copy keeps the classes and the training and held-out split. The
+   original stays unchanged.
+4. Select **Train with it** on a dataset with one resolution, or choose it
+   from **Train** → **Train a new classifier**. Choose a starting point.
    - **Start from scratch** → **Next: network**. Use **Ready-made**
-     or build a network with **My own**, then choose **Next: train**.
+     or build a network with **My own**. Both start at the dataset size.
+     Preview other dimensions to check the layers and memory estimate.
+     Training requires an exact match, so choose **Use dataset size** or
+     **Transform a copy** and train on the new dataset.
+     When the network passes the check, choose **Next: train**.
    - **Continue a trained model** reuses its network and saved weights.
-     Select a model with the same class names in the same order, then
-     choose **Next: train**.
-4. Check the model name and settings. Leave **Batch size** blank to use 64
+     Select a model with the same input width and height and the same
+     class names in the same order, then choose **Next: train**.
+5. Check the model name and settings. Leave **Batch size** blank to use 64
    or the number of training pictures, whichever is smaller. For two classes
    with two pictures each, WebUI holds out one picture per class and sets
    the default to 2. For continued training, WebUI also limits the default
@@ -146,9 +162,11 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    its limit. Select **Start training**.
    Follow progress under **Train** → **Training runs** or in **Activity**.
    WebUI saves the model with the best held-out accuracy.
-5. Choose **Classify pictures** to try the model or **View in Models** to
-   open its details. Later, open **Models** → **Classifiers**, choose the
-   model and select **Train more** to continue from its best epoch.
+6. Choose **Classify pictures** to try the model. The browser sends the
+   picture at full resolution and the server resizes it for prediction.
+   **View in Models** opens the model details. Later, open **Models** →
+   **Classifiers**, choose the model and select **Train more** to continue
+   from its best epoch.
    Continued training saves a new model and leaves the original unchanged.
 
 ## Synth Sound and Music clips
@@ -342,7 +360,7 @@ The main command line options:
 | `--checkpoint-dir DIR` | Folder for the downloaded models. Default `~/.cache/neural-api/hub` (see below) |
 | `--data-dir DIR` | Folder for the results. Default `~/.local/share/neural-api/webui` (see below) |
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
-| `--gpu`, `--cpu` | Use OpenCL for every task but training, or not. Default on |
+| `--gpu`, `--cpu` | Enable or disable OpenCL for model inference. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
 | `--selftest` | Run the offline checks and exit |

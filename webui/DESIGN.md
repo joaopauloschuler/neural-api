@@ -23,7 +23,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/agent.js` | Prompt and reply fields for Synth Sound, Music and Synth Music. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
-| `client/js/datasets.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including the folder and Hugging Face image import controls |
+| `client/js/datasets.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
@@ -465,7 +465,7 @@ implementation serves both.
 | --- | --- |
 | Intro line | "These settings apply to the whole program. A change applies to the next message or result of each task; anything running now finishes with the old settings." |
 | `engine-precision` radios | Legend "Model precision": "Smallest (4-bit)" "Uses the least memory; answers can be slightly less accurate.", "Balanced (8-bit)" "About twice the memory of 4-bit, closer to the original model.", "Full (32-bit)" "The original model; about 8 times the memory of 4-bit and the slowest."; then "Applies to Chat only; the models of the other tasks keep their own precision." Arrow keys move the choice; each choice is sent at once |
-| `#engine-use-graphics-card` | Switch "Use the graphics card", hint "Usually much faster for most tasks. Applies to every task but training." Under it `#engine-graphics-card-state`: "The server has no usable graphics card; the CPU is used." after a load found none, "This copy of the program was built without graphics card support; the CPU is used." (the switch is then unchecked and disabled), "In use: OpenCL on <platform> / <device>." after a load used it; empty before any load |
+| `#engine-use-graphics-card` | Switch "Use the graphics card", hint "Can speed up predictions and generation, including AI image resize. Training and resize filters use the CPU." Under it `#engine-graphics-card-state`: "The server has no usable graphics card; the CPU is used." after a load found none, "This copy of the program was built without graphics card support; the CPU is used." (the switch is then unchecked and disabled), "In use: OpenCL on <platform> / <device>." after a load used it; empty before any load |
 | `#engine-advanced` | "Advanced", closed: `#engine-prefill-window` "Prefill window (tokens)", hint "Before it answers, Chat reads your message this many tokens (word pieces) at a time; more starts the answer sooner and uses more memory, 0 reads one at a time. On some models a value other than 16 keeps a second full copy of the model in memory."; `#engine-prefill-tail-window` "Prefill tail window (tokens)", hint "The few tokens left after those windows are read this many at a time: 0 chooses for you, 1 means one at a time, a larger number must be below the prefill window." A box is sent when it loses the focus or on Enter; an invalid one keeps a red border and `#engine-settings-invalid` says why ("Prefill window (tokens) under Advanced in Speed and memory cannot be 1: use 0 to read one token at a time."); nothing is sent |
 | `#engine-flag-note` | "The program was started with --cpu; a change here lasts until the program stops." while a start-up flag gave a value; else `hidden` |
 | `#engine-reload-note` | "The model loads again with the next message." (from Music: "... with the next clip.", from Image: "... with the next image.") while the model in memory is one of that screen and was built with other settings; else `hidden`. It goes away by itself once the model loaded again |
@@ -919,14 +919,18 @@ classification”, “Text” and “Chat”. They wrap below 992 px. “Downloa
 hides available datasets. “Clear filters” resets search, type and Downloaded
 only. A failed list request offers “Try again”.
 
-- “Train with it” on a ready image dataset opens the starting point in
+- “Resolution” shows width × height across both training and held-out
+  pictures, “Mixed” with the width and height ranges, or “Unknown” when
+  WebUI cannot determine the sizes. Details include orientation counts.
+  For a copy, the row identifies the source, operations and CPU or GPU.
+- “Train with it” on a ready dataset with one known resolution opens
   [Train](#classifiers-screen-classifiers). Back restores the list filters
   and focuses the dataset. WebUI supports Text and Chat datasets for storage only.
 - “Delete” removes the dataset and its files from the server. “Remove from
   library” unregisters an external folder and leaves its files in place.
   Both actions ask for confirmation. WebUI disables removal while an image
-  dataset receives pictures or a training run uses it, including while
-  the run waits in the queue. The server removes unfinished image uploads
+  dataset receives pictures or a queued or running training or transform
+  job uses it. The server removes unfinished image uploads
   after an hour of inactivity.
 - “Add a dataset” offers “Folder on the server”, “Folder on this computer”
   and “Hugging Face”. For Hugging Face, enter the public dataset name or URL,
@@ -937,6 +941,24 @@ only. A failed list request offers “Try again”.
   up the repository. Each dialog has its own form and download progress.
   Closing after a save brings the saved row into view. See the [Datasets
   routes](docs/CLIENT.md#datasets) and [server API](docs/API.md#datasets).
+
+**Transform** (`#dataset-transform`) opens from a ready image row on
+Datasets or Train. The dialog shows the source and suggests a name for
+the copy. It explains that the copy keeps the classes and split. “Unknown”
+requires checking the files and restarting the server before transforming.
+
+1. “Square pictures” keeps the shape, crops a center square to the shorter
+   side or pads to the longer side in black or gray.
+2. “Resolution” keeps that size, resizes all pictures to the chosen width
+   and height with a filter, or doubles each side with an Image Enlarge
+   model. For “Mixed” the dialog starts with “Resize all pictures”.
+
+The preview shows the output size and estimated storage before compression.
+It warns if the result still has mixed sizes or may exceed disk limits.
+“Create dataset” waits for a valid name, a selected change and a successful
+preview with enough space to start. “Check again” retries a failed check.
+“Cancel transform” discards the copy. Closing the dialog leaves the job in
+Activity. A successful transform brings the new row into view.
 
 **Image import controls.** The ids below refer to `tpl-image-import-controls`.
 `datasets.js` replaces the `classifiers-` prefix with `add-dataset-` or
@@ -1048,7 +1070,7 @@ through the server and goes into the page only as text.
 | `#classifiers-hub-download` | "Download and convert" (`POST /api/hub-datasets/download`). Disabled, in this order: "Wait until the look-up has ended."; '<dataset> changed on Hugging Face since the look-up. Press "Look it up" to read it again.' (after `dataset_changed`); "Choose a config first."; "Choose the class column first."; a box's rule ('"Pictures per class for training" must be a whole number from 1 to 120,000.'); "This choice makes 140,200 pictures; a dataset holds at most 120,000. Choose fewer pictures per class."; the store's limits and the name, as Save the pictures; "Starting the download…" |
 | `#classifiers-hub-task-title`, `#classifiers-hub-progress-text`, `-eta`, `-bar`, `#classifiers-hub-stop` | State `downloading`: the task's title ("Download cifar10"), the server's "Saving picture 12 of 50" ("Starts after …" while it waits), "about 40 s left", the bar, the note "You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far." and "Stop" (disabled with "Stopping…" until the task has ended) |
 
-The server saves pictures as PNGs at the resolution Hugging Face supplies.
+The server saves PNGs at the resolution the Hugging Face dataset viewer supplies.
 Closing the dialog during a download leaves the server running it.
 “Stop” in the dialog or “Cancel download” in Activity discards the partial
 download. On success, the dialog shows the saved dataset and the number of
@@ -1071,10 +1093,10 @@ Live updates keep rows with keyboard focus, a rename or a pending removal.
 
 | Element | Action |
 | --- | --- |
-| `#classifiers-new-link` | “Train a new classifier” opens `#classifiers/new`. With no ready dataset, “Add an image dataset” opens `#datasets/image`. |
+| `#classifiers-new-link` | “Train a new classifier” opens `#classifiers/new`. Without a trainable dataset, “Open Datasets” or “Add an image dataset” opens `#datasets/image`. |
 | `#classifiers-classify-link` | “Classify pictures” opens `#classifiers/classify` when a trained model is usable. |
 | `#classifiers-back-link` | “Back to classifiers” returns to the lists from the other views. |
-| `#classifiers-datasets` | “Open Datasets” opens `#datasets/image`. Each dataset name links to its row. The list shows class and picture counts, source, date and any receiving, in-use or incomplete status. “Train with it” appears on ready rows. Delete and Remove from library follow the [Datasets rules](#datasets-screen-datasets). |
+| `#classifiers-datasets` | “Open Datasets” opens `#datasets/image`. Each dataset name links to its row. The list shows resolution, class and picture counts, source, date and status. Ready rows offer Transform. Train with it requires one known resolution. Delete and Remove from library follow the [Datasets rules](#datasets-screen-datasets). |
 | `#classifiers-models` | “Open Models” opens `#checkpoints/classify`. Each model name links to its pane. |
 
 **The step row** (`#classifiers-steps`) shows “1 Dataset · 2 Network · 3 Train”.
@@ -1082,13 +1104,13 @@ The current step has `aria-current="step"`. When the user continues a model,
 the Network step has a dashed circle and explains that training uses the
 model’s network.
 
-**Step 1 “Dataset”** (`#classifiers-new`) lists ready image datasets. Choosing
-one or pressing “Train with it” opens “Choose a starting point” (the `chosen`
+**Step 1 “Dataset”** (`#classifiers-new`) lists ready image datasets
+with one known resolution. Choosing one or pressing “Train with it” opens “Choose a starting point” (the `chosen`
 state of `#classifiers-train`). “Change the dataset” returns to the picker.
 
 - “Start from scratch” offers “Next: network” to choose or build a network.
-- “Continue a trained model” offers models with matching class names in the
-  same order and room for more epochs. “Next: train” skips Network.
+- “Continue a trained model” offers models with matching input dimensions,
+  identical class names in the same order and room for more epochs. “Next: train” skips Network.
   The page explains when no compatible model exists. If the selected model
   disappears, choose another or start from scratch.
 
@@ -1097,40 +1119,34 @@ the dataset and the available layer kinds. If either is unavailable, the
 page explains why. Otherwise, the header shows the dataset name, classes
 and picture counts. “Change the starting point” returns to step 1.
 
-Under “The network to train”, choose “Ready-made” (the initial choice) or
-“My own”. “Ready-made” shows the layer count and image size from
-`GET /api/networks`. “Next: train” opens the fresh training form.
-
-"My own" shows:
+Both “Ready-made” and “My own” start with the dataset width and height.
+Changing either box previews a new input size. A mismatch explains why
+training cannot start. “Use dataset size” restores both values. “Transform
+a copy” opens Datasets with the proposed dimensions. Both modes show the
+stack, with fixed cards for the ready-made network. Choose “My own” to
+change layers or start from an existing stack.
 
 | Element | Shows / does |
 | --- | --- |
 | `#classifiers-network-starts` "Start from" | One button per starting stack of the server, with its name: "Ready-made network", "Small network", "Empty". It replaces the stack; when the stack has layers it asks first ("Replace your layers?", 'The 5 layers of your network are replaced by the 4 layers of "Small network".', "Replace" / "Keep"). Announced: 'Started from "Small network": 4 layers.' "My own" chosen the first time starts empty |
 | `#classifiers-network-kinds` "Add a layer" | The palette: one button per kind the server lists, its name ("Convolution", "Max pool", "Average pool", "Normalisation", "Dropout", "Fully connected") and one line of what it does ("Looks for small patterns, such as edges and spots, all over the picture.", "Makes the picture smaller, keeping the strongest value of each patch.", "... keeping the average of each patch.", "Keeps the numbers in a steady range, which steadies training.", "Turns off a share of the values at random while training, so the network does not learn the pictures by heart.", "Joins every value to each of its units; used near the end."). A press appends the layer before the classes card ("Added a convolution as layer 5."; the focus stays on the button, so several can be added). At the server's `layers_max` every button is disabled with "The network has 32 layers, the most this program builds. Remove a layer to add another." Beside the stack from 992 px, under it below (where a new layer appears) |
-| `#classifiers-network-stack` "Your network" | Cards in order: the fixed first card "Picture" ("Every picture enters as 64 × 64 pixels with 3 colour values each. This card is always first."), the user's layers ("1. Convolution", ...), the fixed last card "Classes" ("One output per class (2 classes): how sure the network is of each. This card is always last."). Each card shows, beside its name, "Output 32 × 32 × 16" and "4,640 weights" as the server's check answers them (width × height × depth; weights are the numbers training learns; no conversion to bytes). A layer card has its settings (a box per whole-number setting, a list per choice; labels from the server's captions: "Number of filters", "Filter size", "Stride", "Padding", "Activation", "Pool size", "Method", "Dropout percentage", "Number of units"; choices "ReLU", "linear", "whole layer", "per channel", "50%", the default marked "(default)"), and "Move up", "Move down", "Remove" (each followed by "layer 3, convolution", visually hidden). An empty box uses the default, shown in grey (the padding's grey default follows the filter size by the server's `default_rule`); the box's tooltip gives the range ("A whole number from 0 to 2; empty for the default", the padding's upper end by `max_rule`). The first layer has no "Move up" and the last no "Move down" (hidden, not disabled). After a move the focus stays on the moved card's button (the other one when it is gone), after Remove on the next card's Remove (else the previous one's, else "Add a layer"); each is announced |
-| `#classifiers-network-total` | "Total: 6 layers, 21,424 weights"; "- weights" while the network has an error or is not checked |
+| `#classifiers-network-stack` | “Picture”, the layers in order and “Classes”. Each card shows output width × height × depth and parameters including biases. Only “My own” offers editable layer settings, “Move up”, “Move down” and “Remove”. Empty boxes use the defaults in grey. Padding follows the filter size. The first and last layer omit impossible moves. A move keeps focus on its card. Removal focuses the next card, previous card or “Add a layer”. |
+| `#classifiers-network-total` | Layer count, total parameters and estimated memory per network copy, or “Checking the network…” or the server's error. |
 | `#classifiers-network-check-error` | `role="alert"`, when a check request failed (lost contact, a refusal of the request): the sentence and "Check again". Every card then shows "-": the page does not keep figures it cannot vouch for. A check answering that the dataset is gone (404) shows the `unusable` state "There is no such dataset; it may have been deleted." instead |
-| `#classifiers-network-next` "Next: train" | To step 3 of the dataset. With "My own" disabled, with the reason, while the check of the stack shown has not answered ("Checking the network…"), when it failed ("The network could not be checked. " and the sentence), and when the server found an error (its sentence, as 'Layer 7 (max pool): the picture reaching it is 2 x 2, smaller than its size 8, so it would not do its work. Remove it, ...') |
+| `#classifiers-network-next` | “Next: train” opens step 3 only when both dimensions match the dataset and the latest check succeeds. |
 
-The check: after every change the page asks `POST /api/networks/check` with the
-stack and the dataset (for its class count): at once after an add, a move, a
-removal, a starting stack or a list choice; 300 ms after the last key in a
-box. An answer older than the latest request is ignored. While a box is being
-typed the figures of the stack before it stay, dimmed (they are old); after
-an add, move or removal every card shows "-" until the answer (the old
-figures belong to other positions). The answer's first error marks its card
-(a 2-pixel red border and the sentence under the settings); the cards after
-it show "-". An error of the whole list (`position` null, as "The network has
-33 layers; ...") marks no card and is Next's reason. A box's text is sent as
-typed (a number as a number), so the server's sentence says what is wrong
-with it ("... must be a whole number from 1 to 512.").
+The editor sends the dataset and input dimensions to `POST /api/networks/check`
+and includes layers for “My own”. It waits 300 ms after typing and checks
+other changes immediately. It clears old figures while waiting and ignores
+obsolete replies. The first error marks the relevant card. Cards without a
+report show “-”.
 
 Drag-and-drop is not offered: "Move up" and "Move down" do the same with a
 mouse, a finger and the keyboard, and on a phone a drag inside a long
 scrolling page is easy to start by mistake (the owner's rule: ease of use
-first). The editor saves the latest draft in `localStorage` under
-`webui.classifiers.network`. “Next: train” also records the network in the
-editor’s history entry. The fresh training form keeps its own copy for its
+first). The editor saves the mode and custom layers in `localStorage`
+under `webui.classifiers.network`. The editor’s history entry keeps the
+dataset id, dimensions and network together. The fresh training form keeps its own copy for its
 summary and submission. Back, Forward and reload can restore those choices
 even without local storage. “Change the network” opens the form’s network.
 
@@ -1149,20 +1165,22 @@ from `GET /api/classifier-training` and the training picture count from
 | `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
 
 The header: `#classifiers-train-heading` 'Dataset "shapes"' and
-`#classifiers-train-dataset-summary` "4 classes · 197 pictures for training ·
+`#classifiers-train-dataset-summary` "64 × 48 · 4 classes · 197 pictures for training ·
 22 held out" ("This dataset is no longer in the list of datasets." when it
 was deleted after its training).
 
 **Continuing a trained model.** The page verifies the model and dataset again
-when Train opens. If either is missing or their classes differ, the page
-explains why training cannot start. A continued run saves a new model and
+when Train opens. If either is missing or their dimensions or ordered
+class names differ, the page explains why training cannot start. When
+only the dimensions differ, it offers to transform a copy if the server
+returns `resize_dataset`. A continued run saves a new model and
 leaves the original unchanged. The form shows the following details.
 
 - “More epochs” counts from the saved model’s best epoch. When that epoch
   came before the last one, the page shows both numbers.
 - The optimizer starts afresh on the saved weights, so the first new epoch
   may lose a little accuracy.
-- When two or more datasets have the model’s classes, “Dataset with the same
+- When two or more datasets match, “Dataset with matching resolution and
   classes” opens Train with the same model and the selected dataset.
 
 The form. An empty box uses the default, shown in grey as its placeholder
@@ -1204,12 +1222,13 @@ sentence in `#classifiers-train-error` (`role="alert"`, the only time it is
 said), marks the box it names (`is-invalid`, `aria-invalid`, More settings
 opened; the mark and the sentence stay until that box is edited) and focuses
 it; a refusal that names no box focuses the name box when Start is still
-disabled. No memory estimate is shown.
+disabled. The Network step shows the memory estimate per copy.
 
 Start sends `POST /api/classifier-training` with entered values and any reduced
-defaults for empty boxes. The page sends momentum only when enabled. It sends
-`layers` for "My own", `start_from` for continued training and neither for
-"Ready-made". The page shows any network refusal like other refusals.
+defaults for empty boxes. The page sends momentum only when enabled. Fresh runs
+include `input_width` and `input_height` after another network check.
+“My own” adds `layers`. Continued training sends `start_from` and keeps
+the model's network and input dimensions. The page shows any network refusal like other refusals.
 If the form is still open when training starts, the page replaces the address
 with `#classifiers/train/<dataset id>/<job id>` and focuses Stop. A reload
 shows the same training. A user who left the form meanwhile
@@ -1219,7 +1238,7 @@ waits or runs:
 
 | Element | Shows |
 | --- | --- |
-| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used); a continued training: 'Model "Shapes more" · continued from "Shapes" after its epoch 6 · ... · 2 more epochs, batch 32 · ...' |
+| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · input 64 × 48 · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used); a continued training: 'Model "Shapes more" · continued from "Shapes" after its epoch 6 · ... · 2 more epochs, batch 32 · ...' |
 | `#classifiers-train-epoch-text` | "Waiting", "Reading the dataset", "Epoch 3 of 5", "Stopping…" |
 | `#classifiers-train-progress-text`, `-eta`, `-bar` | "Batch 1 of 6" (waiting: "Starts after ..." of `webui.jobProgressText`); "0:08 · about 10 s left" (`jobElapsedText`, `jobEtaText`; the held-out passes are not in the fraction, so the estimate runs a little short) |
 | `#classifiers-train-best` | "Best so far: held-out accuracy 100% on 22 of 22 pictures (epoch 2)." |
@@ -1273,7 +1292,7 @@ Models” opens `#checkpoints/classify/<model id>`. The result also offers
 “Train again” reuses the starting model for a continued run. For a fresh run
 it restores the previous network. If the run used a custom network and the
 editor has “My own” selected with a different nonempty stack, the page asks
-whether to replace it. “Keep” uses the editor’s stack.
+whether to replace it. Declining to replace the stack leaves the current result open.
 If the page cannot restore a network, it explains why and stops.
 
 The page keeps the form settings in memory. After a reload, it restores
@@ -1303,13 +1322,15 @@ every width.
 
 The **Trained models** section (`#classifiers-models`, `classifiers-classify.js`) lists
 `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row`
-shows the training date, dataset, class count, held-out accuracy and available
+shows the training date, dataset, input size, class count, held-out accuracy and available
 network and starting point details. When the original dataset is still
 available, its name links to that row in Datasets. The actions are “Classify
 pictures”, “Train more”, “Rename” and “Delete”. “Train more” opens
 step 3 with this model and its original dataset, or the first compatible
-dataset if the original is gone. The button explains when there is no
-compatible dataset or the model has reached the epoch limit.
+dataset if the original is missing or incompatible. The button explains
+when there is no compatible dataset or the model has reached the epoch
+limit. The row and Models pane can offer “Transform a copy” when the
+original dataset has matching classes but needs resizing.
 
 Rename opens an inline form with Save and Cancel. Escape cancels the edit.
 Delete asks for confirmation and leaves the dataset in place. Loading the
@@ -1329,12 +1350,12 @@ screens’ `data-screen-state`.
 | `#classify-status`, `#classify-unavailable` | “Reading the list of models…” while checking. An alert explains missing or unusable models and links back to Train. |
 | `#classify-view-model` | “View in Models” opens the selected classifier’s pane. |
 | `#classify-checkpoint-choice` | "Model: <name>" with one trained model, a select "Model" with several (a choice changes the address); "All trained models" links to `#classifiers` |
-| `#classify-model-facts` | 'Trained on "Shapes" · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · 8 epochs · your own network of 3 layers · continued from "Shapes" after its epoch 6 · trained today' (at most 8 class names, then "and 3 more"; the network and the start only when the server gives them) |
-| `#classify-drop` | The picture choice: "Drop a picture here, or paste one.", "Choose a picture", "Choose another picture"; under it "The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were." |
+| `#classify-model-facts` | 'Trained on "Shapes" · input 64 × 48 px · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · 8 epochs · your own network of 3 layers · continued from "Shapes" after its epoch 6 · trained today' (at most 8 class names, then "and 3 more"; the network and the start only when the server gives them) |
+| `#classify-drop` | Drop, paste or choose a picture. The browser sends the original size within the upload limits. The server resizes it to the model’s input for classification. |
 | `#classify-submit`, `#classify-stop` | "Classify" (reason "Choose a picture first." and the task screen's model reasons), Stop while it loads or runs |
 | `#classify-progress` | The model's loading phases, then the job's text; while another task runs: "Starts after <task>. The program does one task at a time, so this picture waits." |
-| `#classify-result` | Empty: "The classes the model finds most likely appear here." Result: the picture as sent (`image-rendering: pixelated`, 8rem wide), `#classify-best` "Most likely: cat, 87%", `#classify-classes` every class the server gives with its percentage ("under 1%", "over 99%" at the edges) and a bar, the first in bold; `#classify-class-count` "4 classes in all." (with "; the list shows the 5 most likely." when the server gives fewer); `#classify-weak-note` when the first leads the second by less than 15 points ("The first two classes are close: 48% and 41%."); `#classify-result-model` the model that answered: 'Answered by "Shapes C6".', 'Answered by "Shapes C5", not by the model chosen above.' (a result of another model, opened from Recent), 'Answered by "Shapes A", a model deleted since.'; the caption (name, "64 × 64 · took 0.1 s"); the note "The picture as it was sent, shrunk to fit in 64 × 64 pixels; the model stretches it to 64 × 64. It always answers with one of its own classes, also for a picture that shows none of them."; `#classify-again` "Classify another picture" (empties the choice, keeps the model in memory, focus on "Choose a picture") and `#classify-delete` "Delete" |
-| `#classify-recent` | "Recent classified pictures" (the results of every trained model): cards with the picture whole and pixelated and "cat, 87% · Shapes C6" (the model that answered), Open ("Show this result") and Delete (accessible name "Delete this result"; asks "Delete this result?"; a failure is "The result was not deleted.") |
+| `#classify-result` | The picture, its original size and elapsed time. `#classify-result-model` names the answering model and its input dimensions, including when another model is selected. `#classify-best` and `#classify-classes` show the best answer and ranked probabilities. `#classify-class-count` gives the total. `#classify-weak-note` flags a lead below 15 percentage points. The note explains that the model always picks one of its classes. “Classify another picture” clears the picture and keeps the model. |
+| `#classify-recent` | Cards show the picture, best answer, answering model and input size when known, with Open and Delete. |
 
 The view follows a classification only when it is of the address's model: one
 of another model (another tab) is left to Activity, and opening another

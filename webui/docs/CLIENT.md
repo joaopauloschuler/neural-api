@@ -696,15 +696,16 @@ prefix; `enlarge.js` and `cutout.js` only configure it:
 | `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout` |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; Cut Out has none) |
-| Optional, for a result that is not a picture of the screen's own (Classify) | `sendSideMax` (the picture is shrunk in the page to fit in that side, `webui.imageChoice.shrunkPng`, and no pixel limits are read from the model), `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. Returns `{choice, taskScreen}` |
+| Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. Returns `{choice, taskScreen}` |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
 chosen picture against them, uploads it and posts `{upload, name}`; the
 progress text is the job's `detail` (a job without a fraction shows the busy
 bar of the task screen). The result shows in the compare view with its
-caption ("640 × 480 → 1280 × 960 · took 2 s" with `info.input_width`, else
-"640 × 480 · took 2 s"); the cards are `tpl-picture-card`, whose icon button
+caption ("640 × 480 → 1280 × 960 · took 2 s" for Image Enlarge).
+Classify shows only the original size in the caption and the input size
+beside the answering model. For all three screens, the cards are `tpl-picture-card`, whose icon button
 of the screen's own action is removed and whose text button `again` reads
 `againLabel` (removed too without `hasAgainAction`). "Edit" calls `webui.imageEdit.editOutput(kind, ...)`.
 
@@ -912,9 +913,24 @@ links image downloads to `#datasets/image` and other downloads to `#datasets`.
 For a successful download, `webui.jobScreenHash` adds the saved row id
 (`#datasets/image/<id>` or `#datasets/all/<id>`).
 
+**Transform.** `webui.datasetTransformHash(id, width, height)` opens
+`#datasets/image/<id>/transform[/<width>/<height>]`. A target size or a
+mixed dataset selects **Resize all pictures**. `client/js/dataset-transform.js`
+checks settings locally and posts `dry_run: true` to the
+[transform route](API.md#post-apidatasetsidtransform) after 300 ms. It aborts
+obsolete requests and reuses the plan for name edits. `showPlan` warns when
+the result still has mixed sizes or may exceed available space or the
+dataset limit. Known free space below `min_free_bytes` blocks submission.
+
+**Create dataset** submits the checked settings with the name and watches
+the `dataset_transform` job. Closing the dialog stops the watch and leaves
+the job running. **Cancel transform** calls `webui.jobs.cancel`. Activity
+links to the source row until `result.dataset` identifies the new copy.
+The dialog reveals the copy on success or offers **Check again** on failure.
+
 `refresh()` ignores older replies and reuses `tpl-dataset-entry` rows by id,
 so pending actions stay attached to their buttons. `webui.jobs.subscribe`
-updates progress and refreshes the list on training and download changes,
+updates progress and refreshes the list on training, transform and download changes,
 including when a running download acquires an image dataset id. If Train
 shows the image datasets or the dataset picker, it refreshes that list too.
 
@@ -932,7 +948,7 @@ with a rename or removal in progress stays visible through live updates.
 
 | Route after `#classifiers/` | Action |
 | --- | --- |
-| `new` | Choose a ready image dataset. The link to add or download one opens `#datasets/image`. |
+| `new` | Choose a ready image dataset with one known resolution. The link to add or download one opens `#datasets/image`. |
 | `start/<dataset id>[/<model id>]` | Choose a starting point in step 1. `onStartChange()` updates the model id in this history entry. |
 | `network/<dataset id>` | Choose the network for fresh training in step 2. |
 | `train/<dataset id>/fresh` | Train the chosen network from scratch. Older links ending at the dataset id also open fresh training. |
@@ -946,7 +962,7 @@ and the Training runs list. It uses `webui.watchJob` directly.
 
 | Part | Does |
 | --- | --- |
-| Image datasets | `refreshList()` queues reads of `GET /api/datasets`. On Train, `tpl-dataset-row` links to `#datasets/image/<id>` and offers **Train with it** for ready datasets. Without a ready dataset, **Add an image dataset** opens `#datasets/image`. Both screens use `setDatasetDeleteReason` to block removal during upload or training, and `confirmDeleteDataset` before `DELETE /api/datasets/<id>`. **Remove from library** leaves external files in place. |
+| Image datasets | `refreshList()` reads `GET /api/datasets`. Datasets and Train share `setDatasetActions`. Ready rows offer Transform. `canTrainDataset` enables Train with it only for uniform resolution across both splits. `setDatasetDeleteReason` blocks removal during uploads, training and transforms. `confirmDeleteDataset` confirms removal. **Remove from library** leaves external files in place. |
 | Reading a folder | `<input webkitdirectory>`: each file's `webkitRelativePath` ("folder/class/file") gives its place. A drop: `DataTransferItem.webkitGetAsEntry()` during the drop event (the one dropped item must be a directory), then `createReader().readEntries` until an empty batch, through every level; a file entry's `File` is read only when it is sent. `getAsFileSystemHandle` (Chromium only) is not used: `webkitGetAsEntry` reads the same folder in Chromium, Firefox and Safari. `sortFolder` sorts the files into classes (subfolders, by name in code-unit order), pictures directly in the folder, deeper pictures and files that are not pictures (by name ending) |
 | The plan | `planFolder(folder, limits)`: the classes to send, the left-out sentences and the refusal of the whole folder from the server's `limits` (with `limits` null, before the first answer, only the page's own rules; Save then waits with its reason); the class and dataset name rule is the server's (`webui.fileChoice.displayName` for the forbidden characters, characters counted as code points) |
 | Sending | The page sends `POST /api/datasets` with the name and class names in table order. Stop waits for the id so it can delete the dataset. For each file, `preparePicture` calls `webui.imageChoice.readPicture(file)`, checks the upright dimensions against `side_max` and `pixels_max` and calls `fileToSend` at full resolution. It checks the resulting size against `upload_bytes_max` and closes the bitmap in `finally`. While `webui.api.postFile` sends one picture to `POST /api/datasets/pictures/<id>/<class pos>`, the page reads the next one. The server limits each upload to 120 s. The page omits the default 10 s timeout and passes its Stop signal. It retries 429 up to 3 times, 1 s apart. It names unreadable and oversized pictures and individual upload refusals, then continues. On `dataset_full` it finishes with the pictures sent so far. If too few classes remain, the page reports the dataset limit or the first rejected picture and reason. The page checks Stop before each upload, after preparation and after each retry wait. Stop and failures abort the current picture request and delete the unfinished dataset, retrying `DELETE` on 409 `dataset_busy` up to 6 times, 0.5 s apart. The page disables Stop during `POST /api/datasets/<id>/finish` and shows the result from the reply. |
@@ -959,8 +975,10 @@ and the Training runs list. It uses `webui.watchJob` directly.
 `client/js/classifiers-network.js` (loaded after `classifiers-hub.js`, before
 `classifiers-train.js`) runs step 2. It keeps the choice in module state
 (`mode` `ready_made` / `own`, `layers` = `[{kind, values: {setting: box text}, uid,
-card}]`). Next saves the network in the editor’s browser history entry.
-Step 3 uses `captureChoice()` to keep a separate copy in the form’s history
+card}]`). The editor records the network, dataset id, `input_width` and
+`input_height` in browser history. The size starts at the selected dataset's
+resolution. Only the mode and custom layers persist in `localStorage`.
+Step 3 uses `captureChoice(dataset)` to keep a separate copy in the form’s history
 entry for its summary and request. Back and reload can restore these choices
 even when the browser blocks local storage. Opening an older form leaves a
 newer edit available on Forward. Change the network opens the form’s network.
@@ -969,23 +987,23 @@ newer edit available on Forward. Change the network opens the form’s network.
 | --- | --- |
 | Vocabulary | `GET /api/networks` once at start (again after `webui:server-restart`, at the next open). Kinds, setting captions, ranges, defaults, choices, `limits.layers_max`, `input` and `starting_stacks` come only from it; the page holds no range. `default_rule` / `max_rule` ("size div 2", "size - 1") are read by `ruleValue` (a setting name, `-` or `div`, a whole number; any other rule gives no placeholder and the plain `max`) for the padding's grey default and tooltip. `KIND_TEXTS` (the palette's one line per kind) and `CHOICE_WORDS` are the page's words; a kind without a line shows its name alone |
 | Cards | `tpl-network-layer` (also the two fixed cards, without settings and actions), `tpl-network-setting`, `tpl-network-kind`. A layer's card is made once (`layer.card`) and placed with `webui.placeRows`, so a focused box or button keeps the focus through a move; ids `classifiers-network-<uid>-<setting>`. Typing changes `layer.values` and re-renders only that card's placeholders (`renderHints`); a `<select>` is read on `change` only (it fires `input` first) |
-| Check | `scheduleCheck(delayMs)`: `check.serial` grows on every change; `delayMs` 0 for an add, move, removal, starting stack, list choice or mode change (the old answer is dropped), `TYPING_DELAY_MS` 300 for a box (the old answer stays, `data-pending` on the stack dims it). `sendCheck` posts `{layers: layers.map(layerRequest), dataset}`; an answer or failure whose serial is not the latest is ignored; 429 `network_check_busy` is asked again 3 times, 1 s apart; 404 `dataset_not_found` shows the view's `unusable` state. `layerRequest` leaves an empty box out (its default) and sends a number text as a number, any other text as text, so the server's `setting_invalid` sentence names it. `renderFigures` maps `answer.layers[].position` to the card at that place (0 the picture, n + 1 the classes), "-" where none; `error.position` marks its card (`data-error`) |
-| Next | `webui.setDisabledReason(next, 'network', nextReason())`: '' for "Ready-made"; else the failure, "Checking the network…" while the latest check has not answered, the answer's `error.message` |
+| Check | `scheduleCheck` clears the figures and waits 300 ms for typed edits or checks immediately for other changes. `networkRequest` sends `dataset`, `input_width`, `input_height` and, for My own, `layers`. `checkNetwork` verifies the returned dimensions and retries `network_check_busy` up to three times, 1 s apart. `sendCheck` ignores obsolete replies. `renderFigures` uses `position` to show per-layer output, parameters and errors, plus `total_parameters` and `estimated_bytes` per network copy. |
+| Next | Both modes require a valid current check and dimensions matching the dataset. A valid size differing from the dataset still permits preview. `setTransformLink` opens Transform at the proposed size. Step 3 rechecks the fresh network, including after reload or direct navigation. |
 | Kept | `localStorage` `webui.classifiers.network` = `{mode, layers: [{kind, values}]}`, written on every change. `readKept` checks the types (mode one of the two, layers an array of objects with a string kind and string values of at most 40 characters) at start, and again with the vocabulary (each kind and setting listed by the server, a list choice one of its `choices` as text, at most `layers_max` layers) when it arrives: a value that fails is replaced by `{mode: "ready_made", layers: []}` with a console warning. The listeners are wired before the first restore |
-| Starting stacks and "Train again" | `valuesOf(serverLayer)`: every listed setting as text, a whole-number value equal to its default (by the rule for the padding) as an empty box, so the padding of a kept stack still follows its filter size. `takeNetwork(result.network)` (a promise) waits for `loadVocabulary()`: `own` with layers of known kinds becomes the stack, after `webui.confirm` when the mode is "My own" and the stack is non-empty and differs (`isSameStack`: every setting written out, an absent one as its default); `ready_made` sets the mode only (the last own stack stays for the next "My own"); it rejects with a sentence when the kinds cannot be read |
+| Starting stacks and "Train again" | `valuesOf(serverLayer)`: every listed setting as text, a whole-number value equal to its default (by the rule for the padding) as an empty box, so the padding of a kept stack still follows its filter size. `takeNetwork(result, isCurrent)` checks the saved dimensions after `loadVocabulary()`. `own` with layers of known kinds becomes the stack, after `webui.confirm` when the mode is "My own" and the stack is non-empty and differs (`isSameStack`: every setting written out, an absent one as its default); `ready_made` sets the mode only (the last own stack stays for the next "My own"); it rejects with a sentence when the kinds cannot be read |
 
-**Starting point and submission.** The server compares the class names and
-their order. The page carries the user's choice in the address, so an earlier
+**Starting point and submission.** The server compares width, height and
+the ordered class names. The page carries the user's choice in the address, so an earlier
 Train more cannot change a fresh run.
 
 | Part | Does |
 | --- | --- |
 | Starting point | `prepareStart` asks `GET /api/classifier-training?dataset=<id>` for compatible models with room for more epochs. Start from scratch opens Network. Continue a trained model opens Train directly. A missing selection blocks Next until the user chooses another model or starts from scratch. |
-| Train more | `webui.classifierTraining.trainMore(modelId)` opens the shortcut. `loadContinuation(modelId)` asks `GET /api/classifier-training?start_from=<id>` for the model and compatible datasets. The shortcut takes the first dataset, the original one when available. `classifiers-classify.js` also uses the helper for the button’s disabled reason. |
-| Continued training | On every open the page verifies the model and the exact dataset against the server’s reply. It offers other compatible datasets when available. Choosing one keeps the model id. A missing or incompatible choice blocks training. The form names the saved epoch, shows More epochs, and checks `more_epochs_max`. |
+| Train more | `loadContinuation(modelId, datasetId)` asks `GET /api/classifier-training?start_from=<id>` for compatible datasets. The shortcut takes the first match, preferring the original. A route naming a dataset adds `&dataset=<id>` and checks that exact dataset. |
+| Continued training | A missing or incompatible choice blocks training. Only a matching `resize_dataset` lets the page suggest transforming the selected or original dataset to the model's dimensions. Choosing another compatible dataset keeps the model id. The form names the saved epoch, shows More epochs and checks `more_epochs_max`. |
 | Automatic defaults | `reducedDefault` caps the server's default `batch_size` at the sum of `categories[].training` and the default `epochs` for continued training at `start_from.more_epochs_max`. The form shows a reduced default in the placeholder and explains it in the help text. Entered and restored numbers still go through `startReason`. **Back to the defaults** clears the number boxes. |
-| Submission | For empty number boxes, `requestBody` sends only defaults that the form reduced. It sends `layers` for a custom fresh network, `start_from` for continuation and neither field for ready-made. A model or class refusal stops the form. |
-| Train again | The form reuses the settings above. On server restart the page keeps the displayed job’s settings and clears the other saved forms because the server reuses job ids. `result.start_from.id` goes through the same continuation check. For a fresh run, the page waits for `takeNetwork(result.network)` before opening the form. |
+| Submission | For empty number boxes, `requestBody` sends only defaults that the form reduced. Fresh runs use `networkRequest` with the checked dimensions. Continued runs send `start_from` and the dataset id, leaving the dimensions to the model. |
+| Train again | The form reuses the settings above. On server restart the page keeps the displayed job’s settings and clears the other saved forms because the server reuses job ids. `result.start_from.id` goes through the same continuation check. For a fresh run, the page waits for `takeNetwork(job.result, isCurrent)` before opening the form. |
 | Result | `result.start_from` names the model in the settings line. `renderEpochs` marks the first new epoch "(continued here)", `#classifiers-train-continued-note` identifies the earlier epochs and `renderChart` draws a dashed line between them. The Training runs list counts only new epochs. When `result.classifier.id` exists, `renderWhere` links to that model in Classify and Models. |
 | Facts | `originText(facts)`: `networkWords(facts.network)` (it takes `layer_count` as well as `layers`) and "continued from \"X\" after its epoch N", in the row's `facts` field and in the Classify view's facts line (which also gives the epoch count); absent fields give nothing |
 
@@ -1023,11 +1041,16 @@ training links with `.hash(modelId)`.
 
 | Part | Does |
 | --- | --- |
-| Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and `sendSideMax` 64. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
+| Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the full-size picture. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Rename and Delete. For a damaged model the only action is Delete. |
-| Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original dataset by `is_trained_on`. A change in `readyDatasetsKey()` prompts a new check. |
+| Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |
 | Rename and Delete | The list and pane use `webui.checkpointParts.wireAddedRename`, `confirmRemoveAdded` and `removeBlockedReason`. Loading the model or queuing or running a classification with it blocks deletion. `store.removeAdded` unloads a loaded model first. |
+
+`answerModelText` reads `info.input_width` and `info.input_height` from
+the result. For older results it falls back to the answering model's
+`classifier` details when available. The caption keeps the picture's own
+`info.width` and `info.height` even after the user changes models.
 
 Classify refreshes the model list if it cannot find the requested id.
 Choosing a different classifier replaces the current hash. **View in Models**
@@ -1125,11 +1148,9 @@ there too, for Chat: `.readPicture(file, isSendingFile)` (a promise of `{isSentA
 the bitmap upright; `isSendingFile` false skips the 64 KB read that decides `isSentAsIs`; a
 failed read closes a bitmap that was made), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
-drawn from the bitmap), `.shrunkPng(bitmap, sideMax)` (a promise of a PNG of
-the bitmap at most `sideMax` pixels on its long side, never enlarged, as
-in Classify), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
+drawn from the bitmap), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and
-`.unreadableText(name)`. The preview, the thumbnail and `.shrunkPng` share one
+`.unreadableText(name)`. The preview and the thumbnail share one
 scaling routine (`scaledCanvas`, with `imageSmoothingQuality` `high`).
 
 `webui.createCompareView(prefix, resultWord)` shows an output in

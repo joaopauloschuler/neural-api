@@ -1930,7 +1930,7 @@
                 </table>
               </div>
               <p class="result-note" id="classifiers-train-continued-note" hidden></p>
-              <p class="result-note">Training accuracy: the share of the epoch's training pictures the network got right while it learned from them, as training changes them (crops, flips). Held-out accuracy: the share of the held-out pictures, which training never sees, it got right after the epoch; the epoch with the highest one is the model kept.</p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training. WebUI saves the model with the highest held-out accuracy.</p>
             </section>
           </div>
         </div>
@@ -2315,7 +2315,7 @@
           <input class="form-check-input" type="checkbox" role="switch" id="engine-use-graphics-card" aria-describedby="engine-use-graphics-card-help engine-graphics-card-state">
           <label class="form-check-label" for="engine-use-graphics-card">Use the graphics card</label>
         </div>
-        <div class="form-text" id="engine-use-graphics-card-help">Usually much faster for most tasks. Applies to every task but training.</div>
+        <div class="form-text" id="engine-use-graphics-card-help">Can speed up predictions and generation, including AI image resize. Training and resize filters use the CPU.</div>
         <p class="form-text engine-graphics-card-state" id="engine-graphics-card-state"></p>
         <details class="advanced mt-3" id="engine-advanced">
           <summary>Advanced</summary>
