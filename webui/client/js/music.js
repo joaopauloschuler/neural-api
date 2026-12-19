@@ -29,13 +29,7 @@
   var reuseNote = byId('music-reuse-note');
   var lengthSlider = byId('music-length');
   // The model's default length until the user or the remembered form sets one.
-  var lengthDefault = webui.defaultedSlider(lengthSlider, function () {
-    if (lengthSlider.step === 'any') {
-      lengthSlider.step = '1';
-      lengthSlider.value = String(Math.round(Number(lengthSlider.value)));
-    }
-    showLength();
-  });
+  var lengthDefault = webui.defaultedSlider(lengthSlider, showLength, true);
   var lengthValue = byId('music-length-value');
   var advanced = webui.taskScreen.advancedSettings('music', ADVANCED_FIELDS);
   var limits = null;            // "limits" of the music model in GET /api/checkpoints/<id>
@@ -80,8 +74,6 @@
       promptBox.value = values.prompt;
     }
     if (typeof values.seconds === 'number' && values.seconds > 0) {
-      // The API also accepts fractional lengths. Keep one until the user moves the slider.
-      lengthSlider.step = Number.isInteger(values.seconds) ? '1' : 'any';
       lengthDefault.setChosen(values.seconds);
     }
     advanced.write(values, false);
@@ -104,13 +96,17 @@
     return advanced.addToBody(values, { prompt: values.prompt, seconds: values.seconds });
   }
 
-  // The server records resolved values, including the actual random seed, in info.
+  // info has the actual seed and model defaults, but rounds guidance and temperature.
   function recordedNumber(output, key) {
-    var value = (output.info || {})[key];
-    if (!Number.isFinite(value)) {
-      value = (output.settings || {})[key];
+    var requested = (output.settings || {})[key];
+    var resolved = (output.info || {})[key];
+    if (key === 'seed' && Number.isInteger(resolved)) {
+      return resolved;
     }
-    return Number.isFinite(value) ? value : '';
+    if (Number.isFinite(requested)) {
+      return requested;
+    }
+    return Number.isFinite(resolved) ? resolved : '';
   }
 
   function settingsFromOutput(output) {
@@ -149,7 +145,7 @@
     ADVANCED_FIELDS.forEach(function (field) {
       var value = recordedNumber(output, field.key);
       if (value !== '') {
-        parts.push(byId(field.inputId).labels[0].textContent + ' ' + webui.formatSettingValue(value));
+        parts.push(byId(field.inputId).labels[0].textContent + ' ' + value);
       }
     });
     webui.setTextIfChanged(byId('music-result-detail'), parts.filter(Boolean).join(' · '));

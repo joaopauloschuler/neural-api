@@ -144,22 +144,38 @@
       (emptyMeaning || 'the model\'s default') + '.';
   }
 
-  // A slider whose default comes from the server: setDefault moves it only
-  // until the user moved it or setChosen wrote a remembered value.
-  function defaultedSlider(slider, onInput) {
+  // setDefault moves the slider until the user moves it or setChosen restores a value.
+  // preservePrecision keeps values between steps until the user moves the slider.
+  function defaultedSlider(slider, onInput, preservePrecision) {
     var isChosen = false;
+    var step = slider.step;
+
+    function setValue(value, keepPrecision) {
+      if (slider.step !== step) {
+        slider.step = step;
+      }
+      slider.value = String(value);
+      if (keepPrecision && Number(slider.value) !== value) {
+        slider.step = 'any';
+        slider.value = String(value);
+      }
+    }
+
     slider.addEventListener('input', function () {
       isChosen = true;
+      if (preservePrecision && slider.step !== step) {
+        setValue(slider.value, false);
+      }
       onInput();
     });
     return {
       setDefault: function (value) {
         if (!isChosen) {
-          slider.value = String(value);
+          setValue(value, preservePrecision);
         }
       },
       setChosen: function (value) {
-        slider.value = String(value);
+        setValue(value, preservePrecision);
         isChosen = true;
       }
     };

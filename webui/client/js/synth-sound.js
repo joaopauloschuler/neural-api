@@ -19,6 +19,7 @@
   var catalogueProblemText = byId('synth-sound-catalogue-problem-text');
   var catalogueRetry = byId('synth-sound-catalogue-retry');
   var SLIDERS = ['duration', 'pitch', 'intensity'];
+  var sliderControls = {};
 
   var catalogue = null;          // GET /api/synth/catalogue
   var isCatalogueFailed = false; // the last load of the catalogue failed
@@ -78,7 +79,7 @@
       slider.max = String(setting.high);
       byId('synth-sound-' + name + '-min').textContent = valueText(name, setting.low);
       byId('synth-sound-' + name + '-max').textContent = valueText(name, setting.high);
-      slider.value = String(Number.isFinite(values[name]) ? values[name] : setting.default);
+      sliderControls[name].setChosen(Number.isFinite(values[name]) ? values[name] : setting.default);
     });
     showSliderValues();
   }
@@ -318,7 +319,7 @@
     }
   });
   SLIDERS.forEach(function (name) {
-    sliderOf(name).addEventListener('input', showSliderValues);
+    sliderControls[name] = webui.defaultedSlider(sliderOf(name), showSliderValues, true);
   });
   catalogueRetry.addEventListener('click', loadCatalogue);
   loadCatalogue();
