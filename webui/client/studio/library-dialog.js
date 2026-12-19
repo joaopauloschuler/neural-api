@@ -68,9 +68,17 @@ function titleText() {
   return title;
 }
 
-export async function createMusic(ctx) {
-  const stale = open("Create music", html`<p>Choose a preset to start a new project.</p><div id="library-presets"></div>`,
-    (name) => ctx.openProject(() => api.load(name)));
+export async function createMusic(ctx, findDraft = null) {
+  const stale = open(findDraft ? "Ask an AI agent" : "Create music", html`
+    ${findDraft && html`<p>Copy a score prompt into your AI agent and paste its reply into Studio. Listen to the proposal before you decide what to keep.</p>
+      <p><button type="button" class="btn btn-sm btn-outline-primary" id="library-agent-draft">Find a draft</button>
+        Choose <b>Continue</b> on a draft, then <b>Ask an AI agent</b> in Studio.</p>`}
+    <p>Choose a preset to start a new project.</p><div id="library-presets"></div>`,
+    (name) => ctx.openProject(() => api.load(name), findDraft && ctx.openAgent));
+  if (findDraft) $("library-agent-draft").onclick = () => {
+    dialog.close();
+    findDraft();
+  };
   message("Loading presets…");
   try {
     if (!ctx.state.presets.length) ctx.state.presets = await api.presets();

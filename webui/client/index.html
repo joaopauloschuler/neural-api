@@ -609,6 +609,7 @@
             <button type="button" class="btn btn-outline-secondary" id="library-storage" aria-haspopup="dialog">Storage</button>
             <button type="button" class="btn btn-outline-secondary" id="library-import" title="Open a JSON score as a new project"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Open score</button>
             <input id="library-file" type="file" accept=".json,application/json" hidden>
+            <button type="button" class="btn btn-outline-primary" id="library-agent" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask an AI agent</button>
             <button type="button" class="btn btn-primary" id="library-create" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Create music</button>
           </div>
           <div class="library-filters">
@@ -668,6 +669,7 @@
               <button type="button" class="btn" id="studio-download" aria-haspopup="dialog">Download</button>
             </div>
             <div class="history-bar">
+              <button type="button" class="btn" id="studio-agent" aria-expanded="false" aria-controls="studio-agent-panel"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>Ask an AI agent</button>
               <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
               <div class="versions-wrap">
                 <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">History</span> <span class="caret" aria-hidden="true">▾</span></button>
@@ -742,6 +744,41 @@
             <span class="status" id="status" role="status"></span>
           </div>
 
+          <section id="studio-agent-panel" aria-labelledby="ask-title" hidden>
+            <div class="v-head">
+              <h2 tabindex="-1" id="ask-title">Ask an AI agent</h2>
+              <span class="spacer"></span>
+              <button type="button" class="btn icon-only" id="ask-close" aria-label="Close agent panel">×</button>
+            </div>
+            <div class="ask-body">
+              <div>
+                <p>Add a note to describe a change, like “Soften the drums here.” The prompt includes your draft, open notes, the last change and any audio check.</p>
+                <div class="ne-actions">
+                  <button type="button" class="btn" id="ask-note">Add a note</button>
+                  <button type="button" class="btn primary" id="ask">Prepare prompt</button>
+                  <span class="dim" id="ask-notes"></span>
+                </div>
+                <p>Copy the prompt into an AI agent of your choice. WebUI sends nothing to the agent. Paste its reply to compare the proposal with your draft before you keep or discard it.</p>
+                <div id="handoff" hidden>
+                  <p id="handoff-summary" role="status"></p>
+                  <details>
+                    <summary>Advanced · Synth propose</summary>
+                    Save the reply as <code>reply.txt</code> and run this command on the server. Studio checks for proposals automatically.
+                    <code class="d-block" id="handoff-command"></code>
+                  </details>
+                </div>
+              </div>
+              <div id="studio-exchange" hidden>
+                <div id="studio-agent-fields"></div>
+                <div class="ne-actions">
+                  <button type="button" class="btn primary" id="paste-make" disabled>Review proposal</button>
+                  <span id="reply-hint" class="dim"></span>
+                </div>
+                <div id="reply-storage" role="status"></div>
+              </div>
+            </div>
+            <div id="ask-status" role="status"></div>
+          </section>
           <div class="proposal-bar" id="proposal-bar" aria-live="polite" hidden></div>
           <section class="variations-panel" id="variations-panel" aria-labelledby="variations-title" hidden>
             <div class="v-head">
@@ -808,15 +845,10 @@
                 <div class="yaml-problems yaml-only" id="yaml-problems" role="alert" hidden></div>
               </div>
               <div class="notes-panel" id="notes-panel" role="tabpanel" aria-labelledby="tab-notes" hidden>
+                <button type="button" class="btn mb-2" id="notes-agent" aria-expanded="false" aria-controls="studio-agent-panel">Ask an AI agent</button>
                 <p class="notes-empty dim" id="notes-empty">No notes yet. While listening, click the lane under the timeline or press <kbd>N</kbd> to pin a note at that moment: “this part drags”, “love this bell”, “goosebumps here”.</p>
                 <p class="notes-problem" id="notes-problem" role="alert" hidden></p>
                 <ol class="note-list" id="note-list"></ol>
-                <section class="ask-card" aria-labelledby="ask-title">
-                  <h3 id="ask-title">Ask an agent</h3>
-                  <p class="dim small">Hands the score, the open notes, the check and the last change to an assistant of your choice: you copy the prompt and paste its reply here (this page calls no assistant). The reply comes back as a new version with one line per note on what it changed and why; you A/B it, keep what you like, add notes, repeat.</p>
-                  <button type="button" class="btn primary" id="ask" disabled title="Open a score first">Ask an agent</button>
-                  <div class="handoff" id="handoff" hidden></div>
-                </section>
               </div>
               <div class="code-wrap">
                 <pre class="code" id="yaml" aria-hidden="true"></pre>

@@ -539,7 +539,7 @@ const isShown = () => $("synth-music-studio").offsetParent !== null && !$("libra
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
   show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
-  serial, draftVersion, delayEdit, flushEdits,
+  serial, draftVersion, finishDraft, delayEdit, flushEdits, scrollBelowTransport,
 };
 
 // ----- inspector, score file and notes ------------------------------------------------------
@@ -651,7 +651,7 @@ function wireKeys() {
     } else if (e.key === " " || e.code === "Space") {
       // A control reached with the keyboard keeps Space (it presses it); after a mouse click
       // Space plays and pauses, as in any player.
-      const control = el.closest?.("button, [role=button], [role=tab], [role=option], [role=menuitem], [role=menuitemradio], .cell, [tabindex]");
+      const control = el.closest?.("button, summary, [role=button], [role=tab], [role=option], [role=menuitem], [role=menuitemradio], .cell, [tabindex]");
       if (control && control !== document.body && !focusByPointer()) return;
       e.preventDefault();
       if (!e.repeat) togglePlay();
@@ -746,15 +746,16 @@ let prepared = null;
 let openError = "";
 
 async function finishDraft() {
-  await draftVersion();
+  const version = await draftVersion();
   finishNote();
+  return version;
 }
 
-async function openProject(load) {
+async function openProject(load, onShow) {
   const request = navigation;
   const doc = await load();
   if (request !== navigation) return;
-  prepared = doc;
+  prepared = { doc, onShow };
   location.hash = studioHash(doc.session.id);
 }
 
@@ -796,7 +797,8 @@ async function route() {
   try {
     if (!state.patches) state.patches = await api.patches();
     if (request !== navigation) return;
-    const doc = ready?.session.id === id ? ready : await api.openSession(id);
+    const opening = ready?.doc.session.id === id ? ready : null;
+    const doc = opening ? opening.doc : await api.openSession(id);
     if (request !== navigation) return;
     api.useSession(id);
     studio.hidden = false;
@@ -805,7 +807,8 @@ async function route() {
     showMuted();
     restoreVariations();
     status("");
-    $("back-library").focus({ preventScroll: true });
+    if (opening?.onShow) opening.onShow();
+    else $("back-library").focus({ preventScroll: true });
   } catch (err) {
     if (request !== navigation) return;
     studio.hidden = true;

@@ -302,6 +302,14 @@ export function initLibrary(ctx) {
   $("library-previous").addEventListener("click", () => goToPage(offset - PAGE_SIZE));
   $("library-next").addEventListener("click", () => goToPage(offset + PAGE_SIZE));
   $("library-create").addEventListener("click", () => createMusic(ctx));
+  $("library-agent").addEventListener("click", () => createMusic(ctx, () => {
+    search.value = "";
+    collection.value = "";
+    const drafts = $("library-views").querySelector('[data-view="drafts"]');
+    drafts.click();
+    drafts.focus();
+    status("Choose Continue on a draft, then Ask an AI agent in Studio.");
+  }));
   $("empty-trash").addEventListener("click", () => purge({ all: true }));
   $("library-storage").addEventListener("click", () => showStorage());
   ctx.openStorage = (section) => showStorage({ project: ctx.state.session, ctx }, section);

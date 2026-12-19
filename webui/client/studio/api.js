@@ -164,11 +164,11 @@ export const api = {
   updateNote: (id, changes) => call("POST", "notes/update", withSession({ id, ...changes })),
   // what the page polls (app.poll): {revision, unchanged: true}, or the state with `made` (proposals just picked up)
   poll: (since) => call("GET", `session?${query({ session, since: since ?? 0 })}`),
-  // "Ask an agent" (app.ask, app.last_handoff, app.paste_reply, app.decide_proposal); no provider is called
-  ask: (version) => call("POST", "ask", withSession({ version })),
+  // The project revision protects the draft. The request id also protects replies to a replaced prompt.
+  ask: (version, revision) => call("POST", "ask", withSession({ version, revision })),
   lastHandoff: () => call("GET", `ask?${query({ session })}`),
-  pasteReply: (reply) => call("POST", "proposal/paste", withSession({ reply })),
-  decideProposal: (id, keep) => call("POST", "proposal/decide", withSession({ id, keep })),
+  pasteReply: (reply, request, revision) => call("POST", "proposal/paste", withSession({ reply, request, revision })),
+  decideProposal: (id, keep, revision) => call("POST", "proposal/decide", withSession({ id, keep, revision })),
   // Variations (app.make_variations, variation_batch, keep_variation, variation_batches): a batch's
   // document, polled while its "state" is "running"; keep answers the state.
   variations: (request) => call("POST", "variations", withSession(request)),
