@@ -12205,11 +12205,11 @@ function RunWebUISelfTest(): integer;
         Original := SamplePng(8, 8, false);
         SaveBytes(PicturePath, Original);
         SaveBytes(ExternalDir + '/a/two.jpeg', SampleJpeg(8, 8, 0));
-        SaveBytes(ExternalDir + '/b/one.PNG', Original);
-        ForceDirectories(ExternalDir + '/b/sub');
+        SaveBytes(ExternalDir + '/a-/one.PNG', Original);
+        ForceDirectories(ExternalDir + '/a-/sub');
         Picture.ReSize(8, 8, 3);
         Picture.Fill(40);
-        SaveImageFromVolumeIntoFile(Picture, ExternalDir + '/b/sub/two.bmp');
+        SaveImageFromVolumeIntoFile(Picture, ExternalDir + '/a-/sub/two.bmp');
         Details := TJSONObject.Create(['name', 'External', 'kind', 'image',
           'path', ExternalDir]);
         try
@@ -12228,8 +12228,11 @@ function RunWebUISelfTest(): integer;
         end;
         Store.LoadAll(Unreadable);
         Check(Store.Find(Id, Dataset) and ListAccepted() and
-          (Training.ClassCount = 2) and (HeldOut.ClassCount = 2),
-          'datasets: the registered PNG, JPEG and BMP split survives restart');
+          (Training.ClassCount = 2) and (HeldOut.ClassCount = 2) and
+          (Training.Count = 2) and (HeldOut.Count = 2) and
+          (Training.Integers[0] = 0) and (Training.Integers[1] = 1) and
+          (HeldOut.Integers[0] = 0) and (HeldOut.Integers[1] = 1),
+          'datasets: both parts of the server folder keep class order after restart');
         JobId := Server.Submit(csWebUIDatasetsPath + '/' + Id + '/transform',
           '{"name":"From server","size":"resize","width":6,"height":3}');
         if Server.WaitJob(JobId, 'done', 10000) then
@@ -12348,6 +12351,32 @@ function RunWebUISelfTest(): integer;
         Result := List.DelimitedText;
       finally
         List.Free;
+      end;
+    end;
+
+    procedure CheckPictureBytes();
+    var
+      Noise: TIntegerDynArray;
+      SamplePos: integer;
+      Stored: TNNetVolume;
+      FileName: string;
+    begin
+      Dataset := Store.CreateDataset('Noise', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Picture.ReSize(384, 384, 3);
+      Noise := ShuffledPositions(Picture.Size, 11);
+      for SamplePos := 0 to Picture.Size - 1 do
+        Picture.Raw[SamplePos] := Noise[SamplePos] mod 256;
+      Store.AddPicture(Dataset.Id, 0, wdpTraining, Picture);
+      FileName := Store.PartFolder(Dataset.Id, wdpTraining) + '000/000001.png';
+      Stored := TNNetVolume.Create;
+      try
+        ReadDatasetPictureFile(FileName, Stored);
+        Check((FileByteCount(FileName) <= MaxPictureFileBytes(Picture.SizeX, Picture.SizeY))
+          and (Stored.SumDiff(Picture) = 0), 'datasets: a noisy RGB picture fits the' +
+          ' reserved bytes and retains every sample');
+      finally
+        Stored.Free;
+        Store.Delete(Dataset.Id);
       end;
     end;
 
@@ -12479,6 +12508,8 @@ function RunWebUISelfTest(): integer;
             and (Plan.FindPath('plan.resolution.square').AsInteger = 6)
             and (Plan.FindPath('plan.estimated_bytes').AsInt64 > 0)
             and (Plan.FindPath('plan.free_bytes') <> nil)
+            and (Plan.FindPath('plan.min_free_bytes').AsInt64 =
+              MaxPictureFileBytes(8, 8) + 16 * 1024 * 1024 + 1)
             and (Plan.FindPath('plan.stored_bytes_max').AsInt64 = csWebUIMaxDatasetBytes)
             and (Store.Count() = 1) and Store.Find(SourceId, Source) and
             (Source.ReservationCount = 0), 'transform previews six squares of two sizes without writing');
@@ -13045,6 +13076,7 @@ function RunWebUISelfTest(): integer;
         'datasets: a second DELETE answers deleted false; an id of another' +
         ' shape and an extra path segment (GET, DELETE) are 404: ' + Answer);
       CheckResolutions();
+      CheckPictureBytes();
       CheckTransforms();
     finally
       Reply.Free;

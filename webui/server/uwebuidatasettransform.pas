@@ -172,6 +172,12 @@ begin
   Inc(FEstimatedBytes, int64(Shape.Width * 3 + 1) * Shape.Height + 64);
 end;
 
+function MinimumFreeBytes(PictureBytes: int64): int64;
+begin
+  // Keep more than 16 MiB free after the write, as for folder imports.
+  Result := PictureBytes + 16 * 1024 * 1024 + 1;
+end;
+
 function TWebUIDatasetTransformJob.Preview(): TJSONObject;
 var
   FreeBytes: int64;
@@ -181,6 +187,7 @@ begin
   Result := TJSONObject.Create(['source_id', FSource.Id, 'source_name', FSource.Name,
     'name', FName, 'picture_count', FPlanned, 'category_count', Length(FSource.Categories),
     'resolution', FResolution.AsJSON(), 'estimated_bytes', TJSONInt64Number.Create(FEstimatedBytes),
+    'min_free_bytes', TJSONInt64Number.Create(MinimumFreeBytes(FMaxPictureBytes)),
     'stored_bytes_max', TJSONInt64Number.Create(csWebUIMaxDatasetBytes),
     'settings', FTransform.AsJSON(), 'checkpoint', CheckpointJSON()]);
   if FreeBytes < 0 then Result.Add('free_bytes', TJSONNull.Create)
@@ -192,7 +199,7 @@ var
   Available: int64;
 begin
   Available := FreeDiskBytes(FStore.DatasetsDir);
-  if (Available >= 0) and (Available <= Bytes + 16 * 1024 * 1024) then
+  if (Available >= 0) and (Available < MinimumFreeBytes(Bytes)) then
     raise EWebUIDatasetRefused.Create(507, 'disk_full',
       'There is too little disk space to save another picture. Free some space and try again.');
 end;

@@ -68,8 +68,8 @@ function NewDatasetImport(const Name, Kind, Source: string): TJSONObject;
 implementation
 
 uses
-  Types, StrUtils, neuralchathttp, uwebuioutputs, neuralhfhub, neuralpretrained,
-  uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
+  Types, StrUtils, neuralvolume, neuralchathttp, uwebuioutputs, neuralhfhub,
+  neuralpretrained, uwebuiuploads, uwebuijobs {$ifdef unix}, BaseUnix {$endif};
 
 const
   csImports = '/api/dataset-imports';
@@ -176,7 +176,8 @@ function ExternalImageDataset(const Path: string; Seed: int64;
   Training, HeldOut: TFileNameList;
   OnPicture: TWebUIDatasetPictureEvent = nil): TWebUIDataset;
 var
-  Files, Categories: TStringList;
+  Files: TStringList;
+  Categories: TStringListInt;
   Category, Relative: string;
   FilePos, CategoryPos, PicturePos, HeldCount, StartPos: integer;
   Order: TIntegerDynArray;
@@ -186,7 +187,7 @@ begin
   Result := Default(TWebUIDataset);
   Result.SplitSeed := Seed;
   Files := ScanDataset(Path, 'image', Result.StoredBytes);
-  Categories := TStringList.Create;
+  Categories := TStringListInt.Create;
   try
     Categories.CaseSensitive := true;
     Categories.Sorted := true;
@@ -202,18 +203,17 @@ begin
       if Categories.IndexOf(Category) < 0 then
       begin
         Require(Categories.Count < csWebUIMaxDatasetCategories, 'Too many classes.');
-        Categories.Add(Category);
+        Categories.AddInteger(Category, FilePos);
       end;
     end;
     Result.ExternalFingerprint := Fingerprint.Finish();
     SetLength(Result.Categories, Categories.Count);
-    FilePos := 0;
-    while FilePos < Files.Count do
+    // Full paths can sort "a-/..." before "a/...". List both parts in class order.
+    for CategoryPos := 0 to Categories.Count - 1 do
     begin
-      StartPos := FilePos;
-      Relative := Copy(Files[FilePos], Length(Path) + 2, MaxInt);
-      Category := Copy(Relative, 1, Pos(PathDelim, Relative) - 1);
-      CategoryPos := Categories.IndexOf(Category);
+      Category := Categories[CategoryPos];
+      StartPos := Categories.Integers[CategoryPos];
+      FilePos := StartPos;
       repeat Inc(FilePos) until (FilePos = Files.Count) or
         not StartsStr(Path + PathDelim + Category + PathDelim, Files[FilePos]);
       Require(FilePos - StartPos >= 2, 'Each class needs at least two images.');

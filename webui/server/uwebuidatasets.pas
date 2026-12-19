@@ -1265,7 +1265,8 @@ begin
   StoredBytes := 0;
   try
     ForceDirectories(Folder);
-    IsWritten := SaveImageFromVolumeIntoPNGFile(Picture, FileName + '.tmp') and
+    IsWritten := SaveImageFromVolumeIntoPNGFile(Picture, FileName + '.tmp',
+      {pByteSamples=}true) and
       ReplaceFileWith(FileName + '.tmp', FileName);
     if IsWritten then StoredBytes := StoredFileBytes(FileName);
   except
