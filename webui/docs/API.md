@@ -2025,9 +2025,13 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   and see their paths, class names and sizes.
 - Image folders have one subfolder per class with at least two PNG, JPEG
   or BMP pictures each. The server stores the path in `source.address`
-  with `source.kind="server"`. Training scans the folder again, checks
-  class names and counts, and uses the saved seed to split the sorted
-  filenames in memory. Keep the files unchanged, including during training.
+  with `source.kind="server"`. The server checks dimensions at registration
+  using the upload limits of 32 MiB, 4,096 pixels per side and 4,194,304
+  pixels per picture. It leaves the original files unchanged. Before using
+  a dataset, the server checks the class names, split counts and a fingerprint
+  of the relative paths, dimensions, file sizes and modification times.
+  It uses the saved seed to split the sorted filenames in memory. Keep the
+  files unchanged, including during training.
   Use the existing `/api/datasets` routes to list and remove these entries.
   Client image uploads still use those routes.
 - Text and Chat accept TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV,
@@ -2125,10 +2129,10 @@ WebUI stores only their registration record. Code: `server/uwebuidatasets.pas`
 Every folder and file name is made by the server: `<id>` is a time id
 (`NewWebUITimeId`), `<nnn>` the category's position in three digits and
 `<pppppp>` a picture number in six digits. A category name is data in the
-record only and never reaches a path. The folder loaders of
-`neural/neuraldatasets.pas` (`CreateFileNameListsFromImagesFromFolder`) sort the
-category folders by name, so their class index is the position in
-`categories`. Every picture is a PNG the server wrote: 8-bit RGB (an alpha
+record only and never reaches a path. `TWebUIDatasetStore.ListPictures`
+checks the numbered folders and file names, counts in each split, byte
+total and dimensions. Each folder number is the index in `categories`.
+Every picture is a PNG the server wrote: 8-bit RGB (an alpha
 channel is dropped), at most 1024 pixels on its longest side.
 
 Record:
@@ -2138,6 +2142,9 @@ Record:
  "source": {"kind": "folder", "address": ""},
  "added_ms": 1797300301000, "finished_ms": 1797300399000, "split_seed": 1234567,
  "stored_bytes": 81234567,
+ "resolution": {"kind": "uniform", "width": 64, "height": 48,
+                "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
+                "landscape": 150, "portrait": 0, "square": 0},
  "categories": [{"name": "healthy", "training": 90, "held_out": 10},
                 {"name": "sick", "training": 45, "held_out": 5}],
  "left_out": [{"name": "unsure", "pictures": 1}]}
@@ -2202,6 +2209,9 @@ A dataset in the list:
 {"id": "20261215-120501-123", "name": "Leaves", "state": "ready",
  "source": {"kind": "folder", "address": null}, "added_ms": 1797300301000,
  "category_count": 2, "picture_count": 150, "stored_bytes": 81234567,
+ "resolution": {"kind": "uniform", "width": 64, "height": 48,
+                "min_width": 64, "max_width": 64, "min_height": 48, "max_height": 48,
+                "landscape": 150, "portrait": 0, "square": 0},
  "in_use": false, "finished_ms": 1797300399000, "split_seed": 1234567,
  "left_out": [{"name": "unsure", "pictures": 1}]}
 ```
@@ -2209,6 +2219,23 @@ A dataset in the list:
 `in_use` is true while a job reserved the dataset (`Reserve`); `finished_ms`
 and `split_seed` are `null` while receiving. Datasets need no model, so no
 catalogue task announces them; the routes always exist.
+
+Every image dataset summary and detail includes `resolution`. The server
+counts successful writes across training and held-out pictures. Finish
+excludes all pictures in `left_out`. Dimensions use pixels.
+
+| `resolution.kind` | `width`, `height` | Width and height ranges and orientation counts |
+|---|---|---|
+| `uniform` | Common width and height | Each minimum equals its maximum |
+| `mixed` | Both `null` | Independent `min_width`, `max_width`, `min_height` and `max_height` |
+| `unknown` | Both `null` | All zero when empty, broken or unavailable |
+
+`landscape`, `portrait` and `square` count pictures with width greater than,
+less than or equal to height respectively. The server stores the summary in
+`dataset.json` for new datasets. For older ready records it reads the PNG
+headers or rescans the referenced server folder at startup, then keeps the
+summary in memory. List and detail requests reuse that summary. If a legacy
+scan fails, the server keeps the dataset and reports `unknown`.
 
 ### `POST /api/datasets`
 

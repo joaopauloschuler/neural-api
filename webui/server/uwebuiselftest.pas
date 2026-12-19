@@ -11905,6 +11905,148 @@ function RunWebUISelfTest(): integer;
         Store.AddPicture(DatasetId, CategoryIndex, Part, Picture);
     end;
 
+    procedure CheckResolutions();
+    var
+      Training, HeldOut: TFileNameList;
+      ExternalDir, PicturePath, Original, RequestText: string;
+      Details: TJSONObject;
+      Summary: TJSONArray;
+
+      procedure ReopenLegacy(const DatasetId: string);
+      var
+        RecordPath: string;
+        RecordData: TJSONObject;
+      begin
+        RecordPath := DatasetsDir + PathDelim + DatasetId + PathDelim +
+          csWebUIDatasetRecordFile;
+        RecordData := ParseJSONObject(FileBytes(RecordPath));
+        try
+          Check(RecordData.Find('resolution') is TJSONObject,
+            'datasets: the ready record includes the resolution');
+          RecordData.Delete('resolution');
+          if RecordData.Find('external_fingerprint') <> nil then
+            RecordData.Delete('external_fingerprint');
+          SaveBytes(RecordPath, RecordData.AsJSON);
+        finally
+          RecordData.Free;
+        end;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(DatasetId, Dataset) and Dataset.Resolution.IsKnown(),
+          'datasets: restart recovers dimensions from a legacy record');
+      end;
+
+      function ListAccepted(): boolean;
+      begin
+        Training.Clear;
+        HeldOut.Clear;
+        Store.Reserve(Dataset.Id);
+        try
+          try
+            Store.ListPictures(Dataset, Training, HeldOut);
+            Result := true;
+          except
+            on E: EWebUIDatasetRefused do Result := false;
+          end;
+        finally
+          Store.Unreserve(Dataset.Id);
+        end;
+      end;
+
+    begin
+      Training := TFileNameList.Create;
+      HeldOut := TFileNameList.Create;
+      try
+        Dataset := Store.CreateDataset('Dimensions', ['skip', 'a', 'b'],
+          csWebUIDatasetSourceFolder, '');
+        Id := Dataset.Id;
+        Picture.ReSize(17, 7, 3);
+        Store.AddPicture(Id, 0, wdpTraining, Picture);
+        Picture.ReSize(6, 4, 3);
+        AddValued(Id, 1, wdpTraining, 2, 10);
+        AddValued(Id, 2, wdpTraining, 1, 20);
+        Picture.ReSize(4, 6, 3);
+        AddValued(Id, 2, wdpHeldOut, 1, 30);
+        Dataset := Store.Finish(Id, 23);
+        Summary := Store.ListJSON();
+        Details := DatasetJSON(Dataset, true);
+        try
+          Check((Summary.Objects[0].Objects['resolution'].AsJSON =
+            Details.Objects['resolution'].AsJSON) and
+            (Details.Objects['resolution'].Get('kind', '') = 'mixed') and
+            (Dataset.Resolution.Landscape = 3) and (Dataset.Resolution.Portrait = 1)
+            and (Dataset.Resolution.MaxWidth = 6) and (Dataset.Resolution.MinWidth = 4)
+            and (Dataset.Resolution.MinHeight = 4) and (Dataset.Resolution.MaxHeight = 6),
+            'datasets: summary and detail count both parts and omit the discarded class');
+        finally
+          Details.Free;
+          Summary.Free;
+        end;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and ListAccepted() and
+          (Dataset.Resolution.Portrait = 1) and (Dataset.Resolution.MaxWidth = 6),
+          'datasets: the server reopens a mixed dataset with its recorded dimensions');
+        ReopenLegacy(Id);
+        Check(ListAccepted() and (Training.Count = 2) and (HeldOut.Count = 2) and
+          (HeldOut.Integers[1] = 1) and (Dataset.Resolution.Portrait = 1),
+          'datasets: the mixed legacy split keeps its class indices');
+        PicturePath := HeldOut[1];
+        ReadDatasetPictureFile(PicturePath, Picture);
+        Check((Picture.SizeX = 4) and (Picture.SizeY = 6),
+          'datasets: bounded decoding retains the held-out dimensions');
+        Original := FileBytes(PicturePath);
+        SaveBytes(PicturePath, Copy(Original, 1, 24));
+        Check(not ListAccepted(), 'datasets: rechecking refuses an incomplete held-out PNG');
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and not Dataset.Resolution.IsKnown() and
+          FileExists(PicturePath), 'datasets: an incomplete legacy PNG leaves resolution unknown');
+        Store.Delete(Id);
+
+        ExternalDir := TempRoot + PathDelim + 'reference';
+        PicturePath := ExternalDir + '/a/one.png';
+        Original := SamplePng(8, 8, false);
+        SaveBytes(PicturePath, Original);
+        SaveBytes(ExternalDir + '/a/two.jpeg', SampleJpeg(8, 8, 0));
+        SaveBytes(ExternalDir + '/b/one.PNG', Original);
+        ForceDirectories(ExternalDir + '/b/sub');
+        Picture.ReSize(8, 8, 3);
+        Picture.Fill(40);
+        SaveImageFromVolumeIntoFile(Picture, ExternalDir + '/b/sub/two.bmp');
+        Details := TJSONObject.Create(['name', 'External', 'kind', 'image',
+          'path', ExternalDir]);
+        try
+          RequestText := Details.AsJSON;
+        finally
+          Details.Free;
+        end;
+        Details := ParseJSONObject(Server.Call('POST', '/api/dataset-imports', RequestText));
+        try
+          Check((Server.Code = 200) and (Details.Objects['dataset'].Objects[
+            'resolution'].Get('width', 0) = 8), 'datasets: register a uniform server folder');
+          if Server.Code <> 200 then exit;
+          Id := Details.Objects['dataset'].Get('id', '');
+        finally
+          Details.Free;
+        end;
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and ListAccepted() and
+          (Training.ClassCount = 2) and (HeldOut.ClassCount = 2),
+          'datasets: the registered PNG, JPEG and BMP split survives restart');
+        RenameFile(PicturePath, ExternalDir + '/a/renamed.png');
+        Check(not ListAccepted(), 'datasets: refuse a renamed server file at identical dimensions');
+        RenameFile(ExternalDir + '/a/renamed.png', PicturePath);
+        ReopenLegacy(Id);
+        Check(Dataset.Resolution.IsUniform() and (Dataset.Resolution.Square = 4)
+          and ListAccepted(), 'datasets: read the server reference without copying its files');
+        SaveBytes(PicturePath, SamplePng(9, 8, false));
+        Check(not ListAccepted(), 'datasets: refuse a changed server picture at the same count');
+        Store.Delete(Id);
+        Check(FileExists(PicturePath), 'datasets: deleting the reference leaves the original');
+      finally
+        HeldOut.Free;
+        Training.Free;
+      end;
+    end;
+
     // True when every picture of each part's folder <nnn> has the value
     // Values[nnn], and each folder holds Counts[nnn] of them in all.
     function HasLabels(const DatasetId: string; const Values,
@@ -12369,6 +12511,7 @@ function RunWebUISelfTest(): integer;
       Store := TWebUIDatasetStore.Create(DatasetsDir);
       Store.LoadAll(Unreadable);
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(TempRoot, Store));
       Server.Start('image');
       Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath, ''));
       Check((Server.Code = 200) and (Reply <> nil) and
@@ -12479,6 +12622,7 @@ function RunWebUISelfTest(): integer;
         not Reply.Get('deleted', true) and (Server.Code = 404),
         'datasets: a second DELETE answers deleted false; an id of another' +
         ' shape and an extra path segment (GET, DELETE) are 404: ' + Answer);
+      CheckResolutions();
     finally
       Reply.Free;
       Server.Free;

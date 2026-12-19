@@ -191,7 +191,7 @@ implementation
 
 uses
   Math, jsonparser, neuralvolume, neuralthread, neuraldatasets, neuralchathttp,
-  neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks, uwebuidatasetimports;
+  neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks;
 
 type
   // Raised with the sentence a failed training shows.
@@ -1142,7 +1142,6 @@ end;
 
 procedure TWebUIClassifierTrainingJob.Execute();
 var
-  TrainingFolders, HeldOutFolders: TClassesAndElements;
   TrainingList, HeldOutList, TestList: TFileNameList;
   Optimizer: TNeuralOptimizer;
   Callback: TWebUITrainingCallback;
@@ -1157,21 +1156,6 @@ var
   begin
     Result := DirectoryExists(ClassifiersFolder + Id) or
       DirectoryExists(ClassifiersFolder + Id + csWebUIPartialClassifierExtension);
-  end;
-
-  // The category folders of Part as a list of the fit, checked against the record.
-  function ListPart(Folders: TClassesAndElements;
-    Part: TWebUIDatasetPart): TFileNameList;
-  begin
-    Folders.LoadFoldersAsClasses(FDatasets.PartFolder(FDataset.Id, Part));
-    if Folders.GetClassesCount() <> CategoryCount then
-      raise EWebUITrainingError.CreateFmt('The %s folder of dataset %s has %d' +
-        ' class folders, but the dataset has %d classes. Delete the dataset and' +
-        ' make it again.', [csWebUIDatasetPartFolders[Part], FDataset.Name,
-        Folders.GetClassesCount(), CategoryCount]);
-    Result := TFileNameList.Create();
-    Folders.AddFileNamesTo(Result);
-    Result.ClassCount := CategoryCount;
   end;
 
 begin
@@ -1190,8 +1174,6 @@ begin
       ' program writes classifiers only into a real folder. Replace the link' +
       ' with a folder, then train again.', [ClassifiersFolder]);
   ClassifiersFolder := ClassifiersFolder + PathDelim;
-  TrainingFolders := TClassesAndElements.Create();
-  HeldOutFolders := TClassesAndElements.Create();
   TrainingList := nil;
   HeldOutList := nil;
   TestList := TFileNameList.Create();
@@ -1209,17 +1191,9 @@ begin
         SetResultValue('network', NetworkJSON());
         SetResultValue('epochs', AllEpochsJSON());
       end;
-      if FDataset.SourceKind = csWebUIDatasetSourceServer then
-      begin
-        TrainingList := TFileNameList.Create;
-        HeldOutList := TFileNameList.Create;
-        ListExternalPictures(FDataset, TrainingList, HeldOutList);
-      end
-      else
-      begin
-        TrainingList := ListPart(TrainingFolders, wdpTraining);
-        HeldOutList := ListPart(HeldOutFolders, wdpHeldOut);
-      end;
+      TrainingList := TFileNameList.Create;
+      HeldOutList := TFileNameList.Create;
+      FDatasets.ListPictures(FDataset, TrainingList, HeldOutList);
       CheckCancelled();
       // As AllocateMemory: each worker takes BatchSize div Threads pictures of a
       // batch from its own range of the training list, so each needs one picture.
@@ -1356,8 +1330,6 @@ begin
     TestList.Free;
     HeldOutList.Free;
     TrainingList.Free;
-    HeldOutFolders.Free;
-    TrainingFolders.Free;
   end;
 end;
 

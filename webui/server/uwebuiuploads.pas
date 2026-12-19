@@ -329,9 +329,13 @@ function SpokenDuration(Seconds: int64): string;
 // Returns the checked pixel count. Raises EWebUIUploadRefused for a size
 // beyond the limits or a negative dimension.
 function CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer): integer;
-// Width and height from the header of the PNG FileName; false when it is not
-// a PNG or cannot be read.
-function ReadPNGSize(const FileName: string; out Width, Height: int64): boolean;
+// Width and height from the PNG header. CheckEnds also checks the header CRC
+// and the final IEND chunk without allocating or inflating pixels.
+function ReadPNGSize(const FileName: string; out Width, Height: int64;
+  CheckEnds: boolean = false): boolean;
+// Checks a JPEG or BMP as for DecodeUploadedImage, without allocating pixels.
+function CheckJPEGOrBMPSize(Data: TMemoryStream; out Width, Height: int64):
+  TWebUIImageFormat;
 
 const
   // "name" of an upload source (display only), in characters.
@@ -448,7 +452,7 @@ type
 implementation
 
 uses
-  Math, zbase, zinflate, FPReadPNG, FPReadJPEG, FPReadBMP, FPReadPNM, FPReadPCX,
+  Math, paszlib, zbase, zinflate, FPReadPNG, FPReadJPEG, FPReadBMP, FPReadPNM, FPReadPCX,
   FPWritePNG, neuraldatasets, neuralimageresize, uwebuisettings;
 
 type
@@ -591,11 +595,15 @@ begin
     (longword(Bytes[Pos + 2]) shl 8) or Bytes[Pos + 3];
 end;
 
-function ReadPNGSize(const FileName: string; out Width, Height: int64): boolean;
+function ReadPNGSize(const FileName: string; out Width, Height: int64;
+  CheckEnds: boolean): boolean;
+const
+  csEndChunk: array[0..11] of byte =
+    (0, 0, 0, 0, $49, $45, $4E, $44, $AE, $42, $60, $82);
 var
   Stream: TFileStream;
-  // The signature, then the first chunk's length, type and width, height.
-  Bytes: array[0..23] of byte;
+  Bytes: array[0..32] of byte;
+  LastChunk: array[0..11] of byte;
   ChunkType: string;
 begin
   Width := 0;
@@ -604,7 +612,16 @@ begin
   try
     Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
     try
-      if Stream.Read(Bytes, SizeOf(Bytes)) <> SizeOf(Bytes) then exit;
+      if CheckEnds then
+      begin
+        if (Stream.Size < SizeOf(Bytes) + 13 + SizeOf(LastChunk)) or
+          (Stream.Read(Bytes, SizeOf(Bytes)) <> SizeOf(Bytes)) or
+          (paszlib.crc32(0, @Bytes[12], 17) <> ReadBE32(@Bytes[0], 29)) then exit;
+        Stream.Seek(-SizeOf(LastChunk), soEnd);
+        if (Stream.Read(LastChunk, SizeOf(LastChunk)) <> SizeOf(LastChunk)) or
+          not CompareMem(@LastChunk, @csEndChunk, SizeOf(LastChunk)) then exit;
+      end
+      else if Stream.Read(Bytes, 24) <> 24 then exit;
     finally
       Stream.Free;
     end;
@@ -787,7 +804,8 @@ end;
 
 // One baseline, extended or progressive frame of 8-bit samples, scans that
 // name its components once each, at most csWebUIMaxJPEGScans scans, an EOI.
-function CheckJPEG(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer): integer;
+function CheckJPEG(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer;
+  out FrameWidth, FrameHeight: int64): integer;
 const
   csJPEGKindText = 'This kind of JPEG image (lossless, arithmetic-coded or' +
     ' hierarchical)';
@@ -797,7 +815,6 @@ var
   ComponentPos, OtherPos: integer;
   HasFrame: boolean;
   ScanCount: integer;
-  FrameWidth, FrameHeight: int64;
   FrameIds: array[0..3] of byte = (0, 0, 0, 0);
   ScanIds: array[0..3] of byte;
   IsKnownId: boolean;
@@ -887,13 +904,13 @@ end;
 
 // Uncompressed 16, 24 and 32 bits per pixel, a header of at least 40 bytes,
 // and all pixels present where TFPReaderBMP reads them.
-function CheckBMP(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer): integer;
+function CheckBMP(Bytes: PByte; ByteCount: int64; MaxSide, MaxPixels: integer;
+  out Width, Height: int64): integer;
 const
   csBMPKindText = 'This kind of BMP image (with a palette, compression or' +
     ' an old header)';
 var
   HeaderBytes, PixelStart, RowBytes, ColourCount: int64;
-  Width, Height: int64;
   BitCount: longword;
   Compression: longword;
 begin
@@ -918,6 +935,21 @@ begin
   if ReadLE32(Bytes, 10) <> PixelStart then RefuseFormat(csBMPKindText);
   RowBytes := ((Width * BitCount + 31) div 32) * 4;
   if PixelStart + RowBytes * Height > ByteCount then RefuseDamaged();
+end;
+
+function CheckJPEGOrBMPSize(Data: TMemoryStream; out Width, Height: int64):
+  TWebUIImageFormat;
+begin
+  if HasBytesAt(Data.Memory, Data.Size, 0, #$FF#$D8#$FF) then
+  begin
+    CheckJPEG(Data.Memory, Data.Size, csWebUIMaxUploadSide,
+      csWebUIMaxUploadPixels, Width, Height);
+    Exit(wifJPEG);
+  end;
+  if not HasBytesAt(Data.Memory, Data.Size, 0, 'BM') then RefuseDamaged();
+  CheckBMP(Data.Memory, Data.Size, csWebUIMaxUploadSide,
+    csWebUIMaxUploadPixels, Width, Height);
+  Result := wifBMP;
 end;
 
 // P1 to P3 (text) with every number at most 6 characters long; P4 to P6
@@ -1041,6 +1073,7 @@ function CheckImageStructure(Bytes: PByte; ByteCount: int64;
   MaxSide, MaxPixels: integer; out PixelCount: integer): TWebUIImageFormat;
 var
   RefusedName: string;
+  Width, Height: int64;
 begin
   if (ByteCount >= Length(csPNGSignature)) and
     CompareMem(Bytes, @csPNGSignature[0], Length(csPNGSignature)) then
@@ -1050,12 +1083,12 @@ begin
   end;
   if HasBytesAt(Bytes, ByteCount, 0, #$FF#$D8#$FF) then
   begin
-    PixelCount := CheckJPEG(Bytes, ByteCount, MaxSide, MaxPixels);
+    PixelCount := CheckJPEG(Bytes, ByteCount, MaxSide, MaxPixels, Width, Height);
     Exit(wifJPEG);
   end;
   if HasBytesAt(Bytes, ByteCount, 0, 'BM') then
   begin
-    PixelCount := CheckBMP(Bytes, ByteCount, MaxSide, MaxPixels);
+    PixelCount := CheckBMP(Bytes, ByteCount, MaxSide, MaxPixels, Width, Height);
     Exit(wifBMP);
   end;
   if (ByteCount >= 3) and (Bytes[0] = Ord('P')) and
