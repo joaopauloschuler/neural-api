@@ -543,7 +543,7 @@
             <div class="disabled-reason" id="music-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="music-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="music-loading-name"></span></h2>
@@ -568,8 +568,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="music-result" data-show-in="ready failed">
-              <p class="empty-hint" id="music-result-empty">Your music appears here.</p>
+            <div class="result-panel" id="music-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="music-result-empty" data-show-in="ready failed">Your music appears here.</p>
               <div id="music-result-clip" hidden>
                 <p class="result-caption" id="music-result-text"></p>
                 <p class="result-detail mb-2" id="music-result-detail"></p>
@@ -2639,6 +2639,14 @@
   </div>
 </template>
 
+<template id="tpl-clip-comparison">
+  <div class="clip-comparison" role="group" aria-label="Compare clips" hidden>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-side="A" hidden></button>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-side="B" hidden></button>
+    <button type="button" class="text-button" data-action="toggle">Compare A/B</button>
+  </div>
+</template>
+
 <template id="tpl-clip-row">
   <li class="clip-row" data-clip-id="">
     <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
@@ -2647,6 +2655,7 @@
       <div class="clip-detail"><span data-field="detail"></span> · <span data-field="duration"></span></div>
     </div>
     <div class="clip-actions">
+      <button type="button" class="icon-button clip-compare" data-action="compare" data-show-in="ready failed missing downloading unusable" hidden>A/B</button>
       <button type="button" class="icon-button" data-action="reuse-settings" aria-label="Reuse settings" title="Reuse settings" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg></button>
       <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
       <button type="button" class="icon-button clip-mp3" data-action="save-mp3" aria-label="Save clip as MP3" title="Save as MP3" hidden><span class="clip-mp3-text" aria-hidden="true">MP3</span></button>

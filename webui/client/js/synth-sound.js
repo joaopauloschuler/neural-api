@@ -382,6 +382,7 @@
     },
     hasMp3: true,
     playerId: 'synth-sound-player',
+    compareClips: true,
     resultActionIds: { reuse: 'synth-sound-reuse', remove: 'synth-sound-delete' },
     renderResult: renderResult,
     renderItem: renderItem

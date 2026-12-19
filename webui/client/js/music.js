@@ -224,6 +224,7 @@
     settingsFromOutput: settingsFromOutput,
     hasMp3: true,
     playerId: 'music-player',
+    compareClips: true,
     resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
     seedLineId: 'music-result-seed',
     useSeed: advanced.useSeed,
