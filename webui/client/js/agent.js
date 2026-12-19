@@ -201,6 +201,10 @@
       var text = prompt.value;
       webui.copyText(copy, text, function () {
         if (element.isConnected && prompt.value === text) {
+          var preview = prompt.closest('details');
+          if (preview) {
+            preview.open = true;
+          }
           prompt.focus();
           prompt.select();
           status.textContent = 'The browser blocked copying. Use Copy, Ctrl+C or ⌘C on the selected prompt.';

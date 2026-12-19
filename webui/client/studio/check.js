@@ -134,6 +134,7 @@ function codeWords(text) {
 }
 
 function show(doc) {
+  ctx.onCheck?.();
   shown = { ...doc, session: ctx.state.session.id, headline: headline(doc), image: null };
   setState("");
   const panel = $("check-panel");

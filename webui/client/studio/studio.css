@@ -658,11 +658,13 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .ask-body p, .studio .ask-body .ne-actions { margin: 0 0 10px; }
 .studio .ask-body .agent-exchange { margin-bottom: 8px; }
 .studio .ask-body textarea { font-size: 13px; resize: vertical; }
-.studio .ask-body summary { color: var(--primary); margin-bottom: 4px; }
+.studio .ask-body summary { color: var(--primary); margin-bottom: 4px; width: fit-content; }
+.studio #handoff { margin-bottom: 10px; }
+.studio #reply-hint { flex: 1 1 12rem; }
 .studio #handoff-command, .studio .p-problems code { font-family: var(--bs-font-monospace); color: var(--code-str); }
 .studio #ask-status:not(:empty) { margin-top: 6px; }
 @container studio (min-width: 760px) {
-  .studio .ask-body:has(#studio-exchange:not([hidden])) {
+  .studio .ask-body {
     display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px;
   }
 }

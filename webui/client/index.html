@@ -752,24 +752,20 @@
             </div>
             <div class="ask-body">
               <div>
-                <p>Add a note to describe a change, like “Soften the drums here.” The prompt includes your draft, open notes, the last change and any audio check.</p>
                 <div class="ne-actions">
-                  <button type="button" class="btn" id="ask-note">Add a note</button>
-                  <button type="button" class="btn primary" id="ask">Prepare prompt</button>
-                  <span class="dim" id="ask-notes"></span>
+                  <button type="button" class="btn primary" id="describe-change" aria-expanded="false" aria-controls="ask-change">Describe a change</button>
                 </div>
-                <p>Copy the prompt and paste a reply, or ask a local Chat model. WebUI sends only the preview to the local model when you ask.</p>
-                <p>Choose <b>Review proposal</b> to compare the reply with your draft before you keep or discard the proposal.</p>
-                <div id="handoff" hidden>
-                  <p id="handoff-summary" role="status"></p>
-                  <details>
-                    <summary>Advanced · Synth propose</summary>
-                    Save the reply as <code>reply.txt</code> and run this command on the server. Studio checks for proposals automatically.
-                    <code class="d-block" id="handoff-command"></code>
-                  </details>
-                </div>
+                <textarea id="ask-change" class="form-control mb-2" rows="3" hidden aria-labelledby="describe-change"
+                  aria-describedby="handoff-summary" placeholder="Soften the drums in the chorus and bring out the bass."></textarea>
+                <p>Studio updates the prompt as you type. Copy it and paste a reply, or ask a local Chat model.</p>
+                <p class="dim" id="handoff-summary" role="status"></p>
+                <details id="handoff" hidden>
+                  <summary>Advanced · Synth propose</summary>
+                  Save the reply as <code>reply.txt</code> and run this command on the server. Studio checks for proposals automatically.
+                  <code class="d-block" id="handoff-command"></code>
+                </details>
               </div>
-              <div id="studio-exchange" hidden>
+              <div id="studio-exchange">
                 <div id="studio-agent-fields"></div>
                 <div class="ne-actions">
                   <button type="button" class="btn primary" id="paste-make" disabled>Review proposal</button>
