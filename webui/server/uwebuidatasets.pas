@@ -617,7 +617,7 @@ var
   Extension: string;
   ImageWidth, ImageHeight, ByteCount: int64;
 begin
-  Data := TMemoryStream.Create;
+  Data := nil;
   try
     try
       if not IsRegularFile(FileName) then
@@ -628,7 +628,7 @@ begin
         if not ReadPNGSize(FileName, ImageWidth, ImageHeight, true) or
           (CheckImageSize(ImageWidth, ImageHeight, csWebUIMaxUploadSide,
             csWebUIMaxUploadPixels) = 0) then
-          raise EReadError.Create('Invalid PNG dimensions or incomplete file.');
+          raise EReadError.Create('Invalid, incomplete or oversized PNG file.');
         ImageFormat := wifPNG;
       end
       else
@@ -638,7 +638,9 @@ begin
           ByteCount := FileStream.Size;
           if (ByteCount <= 0) or (ByteCount > csWebUIMaxUploadBytes) then
             raise EReadError.Create('The file is empty or exceeds the image byte limit.');
-          Data.CopyFrom(FileStream, ByteCount);
+          Data := TMemoryStream.Create;
+          Data.Size := ByteCount;
+          FileStream.ReadBuffer(Data.Memory^, ByteCount);
         finally
           FileStream.Free;
         end;
@@ -1379,9 +1381,11 @@ procedure TWebUIDatasetStore.ListPictures(const Dataset: TWebUIDataset;
 var
   Checked: TWebUIDataset;
 begin
-  if (Dataset.State <> wdsReady) or not Dataset.Resolution.IsKnown() then
+  if Dataset.State <> wdsReady then
+    Refuse(409, 'dataset_unavailable', 'Choose a finished dataset.');
+  if not Dataset.Resolution.IsKnown() then
     Refuse(409, 'dataset_unavailable', 'The server could not check this dataset.' +
-      ' Check that all pictures are available.');
+      ' Check that all pictures are readable, then restart the server to scan them again.');
   Checked := Dataset;
   ScanPictures(Checked, Training, HeldOut);
   Training.ClassCount := Length(Dataset.Categories);

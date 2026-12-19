@@ -329,8 +329,8 @@ function SpokenDuration(Seconds: int64): string;
 // Returns the checked pixel count. Raises EWebUIUploadRefused for a size
 // beyond the limits or a negative dimension.
 function CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer): integer;
-// Width and height from the PNG header. CheckEnds also checks the header CRC
-// and the final IEND chunk without allocating or inflating pixels.
+// Width and height from the PNG header. CheckEnds also checks the byte limit,
+// header CRC and final IEND chunk without allocating or inflating pixels.
 function ReadPNGSize(const FileName: string; out Width, Height: int64;
   CheckEnds: boolean = false): boolean;
 // Checks a JPEG or BMP as for DecodeUploadedImage, without allocating pixels.
@@ -604,6 +604,7 @@ var
   Stream: TFileStream;
   Bytes: array[0..32] of byte;
   LastChunk: array[0..11] of byte;
+  ByteCount: int64;
   ChunkType: string;
 begin
   Width := 0;
@@ -614,7 +615,9 @@ begin
     try
       if CheckEnds then
       begin
-        if (Stream.Size < SizeOf(Bytes) + 13 + SizeOf(LastChunk)) or
+        ByteCount := Stream.Size;
+        if (ByteCount < SizeOf(Bytes) + 13 + SizeOf(LastChunk)) or
+          (ByteCount > csWebUIMaxUploadBytes) or
           (Stream.Read(Bytes, SizeOf(Bytes)) <> SizeOf(Bytes)) or
           (paszlib.crc32(0, @Bytes[12], 17) <> ReadBE32(@Bytes[0], 29)) then exit;
         Stream.Seek(-SizeOf(LastChunk), soEnd);

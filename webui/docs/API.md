@@ -2027,7 +2027,8 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   or BMP pictures each. The server stores the path in `source.address`
   with `source.kind="server"`. The server checks dimensions at registration
   using the upload limits of 32 MiB, 4,096 pixels per side and 4,194,304
-  pixels per picture. It leaves the original files unchanged. Before using
+  pixels per picture. It refuses empty image files in class folders and
+  leaves the original files unchanged. Before using
   a dataset, the server checks the class names, split counts and a fingerprint
   of the relative paths, dimensions, file sizes and modification times.
   It uses the saved seed to split the sorted filenames in memory. Keep the
@@ -2235,7 +2236,8 @@ less than or equal to height respectively. The server stores the summary in
 `dataset.json` for new datasets. For older ready records it reads the PNG
 headers or rescans the referenced server folder at startup, then keeps the
 summary in memory. List and detail requests reuse that summary. If a legacy
-scan fails, the server keeps the dataset and reports `unknown`.
+scan fails, the server keeps the dataset and reports `unknown`. After you
+restore the missing or damaged files, restart the server to scan them again.
 
 ### `POST /api/datasets`
 

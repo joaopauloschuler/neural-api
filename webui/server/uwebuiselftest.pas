@@ -11909,6 +11909,8 @@ function RunWebUISelfTest(): integer;
     var
       Training, HeldOut: TFileNameList;
       ExternalDir, PicturePath, Original, RequestText: string;
+      PictureStream: TFileStream;
+      Width, Height: int64;
       Details: TJSONObject;
       Summary: TJSONArray;
 
@@ -11973,6 +11975,8 @@ function RunWebUISelfTest(): integer;
           Check((Summary.Objects[0].Objects['resolution'].AsJSON =
             Details.Objects['resolution'].AsJSON) and
             (Details.Objects['resolution'].Get('kind', '') = 'mixed') and
+            (Details.Objects['resolution'].Find('width') is TJSONNull) and
+            (Details.Objects['resolution'].Find('height') is TJSONNull) and
             (Dataset.Resolution.Landscape = 3) and (Dataset.Resolution.Portrait = 1)
             and (Dataset.Resolution.MaxWidth = 6) and (Dataset.Resolution.MinWidth = 4)
             and (Dataset.Resolution.MinHeight = 4) and (Dataset.Resolution.MaxHeight = 6),
@@ -11994,11 +11998,39 @@ function RunWebUISelfTest(): integer;
         Check((Picture.SizeX = 4) and (Picture.SizeY = 6),
           'datasets: bounded decoding retains the held-out dimensions');
         Original := FileBytes(PicturePath);
+        {$IFDEF UNIX}
+        SaveBytes(TempRoot + '/outside.png', Original);
+        DeleteFile(PicturePath);
+        if fpSymlink(PChar(TempRoot + '/outside.png'), PChar(PicturePath)) = 0 then
+        begin
+          Check(not ListAccepted(), 'datasets: refuse a linked picture with identical bytes');
+          DeleteFile(PicturePath);
+        end;
+        SaveBytes(PicturePath, Original);
+        {$ENDIF}
+        PictureStream := TFileStream.Create(PicturePath, fmOpenWrite);
+        try
+          PictureStream.Position := csWebUIMaxUploadBytes;
+          PictureStream.WriteBuffer(Original[Length(Original) - 11], 12);
+        finally
+          PictureStream.Free;
+        end;
+        Check(not ReadPNGSize(PicturePath, Width, Height, true),
+          'datasets: the PNG header check enforces the byte limit even with an intact IEND');
         SaveBytes(PicturePath, Copy(Original, 1, 24));
         Check(not ListAccepted(), 'datasets: rechecking refuses an incomplete held-out PNG');
         Store.LoadAll(Unreadable);
         Check(Store.Find(Id, Dataset) and not Dataset.Resolution.IsKnown() and
           FileExists(PicturePath), 'datasets: an incomplete legacy PNG leaves resolution unknown');
+        Details := Dataset.Resolution.AsJSON();
+        try
+          Check((Details.Get('kind', '') = 'unknown') and
+            (Details.Find('width') is TJSONNull) and (Details.Find('height') is TJSONNull) and
+            (Details.Get('landscape', -1) = 0) and (Details.Get('portrait', -1) = 0),
+            'datasets: an incomplete scan publishes no partial dimensions or counts');
+        finally
+          Details.Free;
+        end;
         Store.Delete(Id);
 
         ExternalDir := TempRoot + PathDelim + 'reference';
@@ -12037,6 +12069,16 @@ function RunWebUISelfTest(): integer;
         ReopenLegacy(Id);
         Check(Dataset.Resolution.IsUniform() and (Dataset.Resolution.Square = 4)
           and ListAccepted(), 'datasets: read the server reference without copying its files');
+        SaveBytes(ExternalDir + '/a/empty.jpg', '');
+        Check(not ListAccepted(), 'datasets: refuse an empty picture in a server class');
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and not Dataset.Resolution.IsKnown() and
+          FileExists(ExternalDir + '/a/empty.jpg') and (FileBytes(PicturePath) = Original),
+          'datasets: a failed legacy scan keeps the server reference and all originals');
+        DeleteFile(ExternalDir + '/a/empty.jpg');
+        Store.LoadAll(Unreadable);
+        Check(Store.Find(Id, Dataset) and Dataset.Resolution.IsUniform() and ListAccepted(),
+          'datasets: the next restart recovers the repaired server reference');
         SaveBytes(PicturePath, SamplePng(9, 8, false));
         Check(not ListAccepted(), 'datasets: refuse a changed server picture at the same count');
         Store.Delete(Id);

@@ -131,9 +131,14 @@ begin
         'Choose a folder without symbolic links.');
       if (Info.Attr and faDirectory) <> 0 then
         ScanFolder(Path, Kind, Files, Bytes, Depth + 1)
-      else if ((Kind <> 'image') or (Depth > 0)) and AcceptFile(Info.Name, Kind)
-        and (Info.Size > 0) then
+      else if ((Kind <> 'image') or (Depth > 0)) and AcceptFile(Info.Name, Kind) then
       begin
+        if Info.Size <= 0 then
+        begin
+          Require(Kind <> 'image', 'Picture "' + Info.Name +
+            '" is empty. Replace or remove it before using this folder.');
+          continue;
+        end;
         {$ifdef unix}
         Require((fpLStat(Path, FileInfo) = 0) and fpS_ISREG(FileInfo.st_mode)
           and (fpAccess(Path, R_OK) = 0), 'Every dataset file must be readable.');
