@@ -601,9 +601,11 @@ See the [workflow and shortcuts](README.md#synth-music) and
 
 | Element | Behaviour |
 | --- | --- |
-| `#synth-music-library` | `#synth-music` focuses `#library-title`. Create music offers presets. Open score accepts a JSON file. Both start new projects. Continue opens the project's current score. |
-| `#library-agent` | **Ask an AI agent** offers presets that open Studio with the agent panel focused. **Find a draft** clears the search and collection filter and focuses Drafts. |
-| `#library-views`, `#library-list`, `#library-pages` | All projects, Saved, Drafts, Favorites and Trash. Search the whole Library view by project, preset, collection or take. Filter by collection and sort by recent update or title. Show 12 projects per page with takes newest first. |
+| `#synth-music-library` | `#synth-music` focuses `#library-title`. **Open score** starts a project from a JSON file. **Continue** opens the project's current score. |
+| `#library-create`, `#library-name` | **Create music** offers an optional project name. Enter in that field focuses the first choice. **Start from scratch** focuses the first piano step. **Start from a template** opens the picker. **Create with AI** focuses the music description. |
+| `#library-agent` | **Ask an AI agent** offers **Create with AI** and **Start from a template**. Both open Studio's agent panel. **Find a draft** clears the search and collection filter and focuses Drafts. |
+| `#library-templates`, `#library-presets` | Load templates only when the picker opens. **Back** preserves the name and focuses **Start from a template**, even if no templates are available. |
+| `#library-views`, `#library-list`, `#library-pages` | All projects, Saved, Drafts, Favorites and Trash. Search the whole Library view by project, template, collection or take. Filter by collection and sort by recent update or title. Show 12 projects per page with takes newest first. |
 | `#library-player` | Play a draft or a take, pause, seek or stop. Keep the player visible while browsing. Show “Audio unavailable” in place of Play for a missing take WAV. |
 | `#library-trash` | Show total Trash size across pages. Offer Restore and Delete permanently per item. Empty Trash covers all pages and filters. |
 | `#library-dialog` | Shared modal for create, details, switching from a draft to a take, Save to Library, Download, Storage and permanent deletion. Show errors in `#library-message`. Preview the affected items before confirming deletion. |
@@ -620,8 +622,9 @@ See the [workflow and shortcuts](README.md#synth-music) and
 | `#tracks`, `#inspector-panel` | Show track meters, mute, solo, volume, pan and pattern. Arrow keys move focus between section cells. Activating a name or cell opens the whole track or that section in the Inspector. Show Steps, Sound, Effects and Sections for a playing part, or the option to enable a resting part. |
 | `#pane-tabs`, `#yaml-panel` | Inspector, Score file and Notes. Arrow keys, Home and End switch tabs. Link each score problem to its line when known. Show Revert to draft for invalid edits. |
 | `#note-lane`, `#notes-panel` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. |
-| `#studio-agent`, `#notes-agent`, `#studio-agent-panel` | **Ask an AI agent** in the toolbar or Notes opens the same panel above the tracks. Focus its heading. Esc closes the panel. |
-| `#describe-change`, `#ask-change`, `#handoff-summary` | **Describe a change** opens and focuses an optional inline field (4,000 characters). Update the prompt automatically. Show the draft, open note count, audio check and last change when available, or explain why the preview must wait. |
+| `#studio-agent`, `#notes-agent`, `#studio-agent-panel` | **Ask an AI agent** in the toolbar or Notes opens the same panel above the tracks. Esc closes it. |
+| `#describe-change`, `#ask-change` | On a blank score, show and focus **Describe your music**. Otherwise focus the panel heading and let **Describe a change** reveal or focus the field. Keep the two descriptions separate (4,000 characters each). |
+| `#ask-for-narration`, `#handoff-summary` | **Leave room for narration** starts unchecked. Update the prompt when the description or checkbox changes. Show the draft and open note count. Mention the audio check and last change only when present. Explain any wait. |
 | `#studio-agent-fields` | Start with **Prompt preview** collapsed. If the browser blocks **Copy prompt**, expand the preview and select the text. Share the local Chat and reply controls with Synth Sound. |
 | `#handoff`, `#paste-make` | Opening **Advanced · Synth propose** saves the matching request and shows the command. Enable **Review proposal** only for a reply matching the current preview. Review saves the request and submits the reply. |
 | `#proposal-bar` | Show up to three pending or invalid proposals, newest first. Offer **A/B with draft**, **Keep proposal** and **Discard**. If the draft has changed, disable Keep and name the version to restore. Offer only **Dismiss** for an invalid proposal. |

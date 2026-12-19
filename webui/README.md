@@ -15,9 +15,10 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
   from a description with MusicGen.
-- [**Synth Music**](#synth-music) lets you compose a JSON score with 17
-  presets, 44 built-in instruments and track effects. Keep drafts and named
-  takes in the Library.
+- [**Synth Music**](#synth-music) lets you start from scratch, choose from
+  17 templates or ask an agent to compose a piece. Edit the score with 44
+  built-in instruments and track effects. Keep drafts and named takes in
+  the Library.
 - [**Synth Sound**](#synth-sound-and-music-clips) makes one of 41 sound effects
   with its duration, pitch and intensity. Both Synth screens use the
   [Synth](../examples/Synth/README.md) engine and need no model download.
@@ -247,8 +248,9 @@ shorten your request or copy the preview to another agent.
   The prompt includes the clip length, current description and any changes
   you request. Paste just the new description (up to 500 characters).
   **Use description** changes only that field. Press **Generate** when ready.
-- **Synth Music** (`#synth-music`) → **Ask an AI agent**. Choose a preset to
-  open the panel in Studio, or choose **Find a draft** → **Continue**, then
+- **Synth Music** (`#synth-music`) → **Ask an AI agent**. Choose **Create
+  with AI** or **Start from a template** to open the panel in Studio.
+  For an existing project, choose **Find a draft** → **Continue**, then
   **Ask an AI agent** in Studio. You can
   [review the proposal](#review-a-score-proposal) before changing your draft.
 
@@ -258,11 +260,25 @@ dialog loses any unfinished reply.
 ## Synth Music
 
 Open **Synth Music** on Home or **Synth** in the navigation bar. In the
-Library, choose **Create music** and pick a preset, or **Open score** to
-start a new project from a [JSON score](../examples/Synth/SCORE-FORMAT.md).
-Choose **Continue** to resume a project. A score can have up to 512 bars
-and 600 seconds. The 1 MiB request limit includes the JSON wrapper and
-escaping around the score text.
+Library, choose **Create music**. Enter a project name if you like, then
+choose how to start.
+
+- **Start from scratch** opens the piano's **Steps** grid. Click a square
+  or press Enter to add your first note. Press **Play** to hear it.
+- **Start from a template** opens a copy of the score you choose. Studio
+  uses the template title if you leave the name empty.
+- **Create with AI** opens **Describe your music** in a blank project.
+  [Review the proposal](#review-a-score-proposal) before you keep it.
+
+**Start from scratch** and **Create with AI** each create a separate blank
+project without a template. You get four silent bars on one piano track
+in C major at 120 BPM. If you leave the name empty, Studio uses **Untitled**
+followed by the unique project ID.
+
+Choose **Open score** to start a new project from a
+[JSON score](../examples/Synth/SCORE-FORMAT.md) or **Continue** to resume a
+project. A score can have up to 512 bars and 600 seconds. The 1 MiB request
+limit includes the JSON wrapper and escaping around the score text.
 
 ### Edit and listen in Studio
 
@@ -296,17 +312,27 @@ escaping around the score text.
 
 ### Review a score proposal
 
-1. Choose **Ask an AI agent** in the Studio toolbar or **Notes**. Select
-   **Describe a change** and type up to 4,000 characters in the panel.
-   Try “Soften the drums in the chorus and bring out the bass.” The prompt
-   gives your change priority. Leave the field blank to focus on open
-   listening notes. You can ask without pinning a note.
-2. Expand **Prompt preview** to read it. As you type, Studio sends your
-   description to the WebUI server. The server updates the preview without
-   saving a request or contacting a model. The prompt includes the project
-   title, draft score, open notes and their positions, plus the last change
-   and audio check when available. If Studio is waiting, save or close any
-   open note and let the draft finish saving.
+1. If the panel is closed, choose **Ask an AI agent** in the Studio toolbar
+   or **Notes**. You can type up to 4,000 characters.
+   - On a blank score, **Describe your music** asks for a new piece.
+     Try “A gentle piano melody with a warm bass line and soft drums.”
+   - Once you add music, or on any template or imported score, choose
+     **Describe a change**. Try “Soften the drums in the chorus.” Your
+     request takes priority over open listening notes. Leave it empty to
+     focus on the notes or, without notes, to ask for one musical improvement.
+2. Expand **Prompt preview**. Studio sends your description and narration
+   choice to the WebUI server as you edit them. The server updates the
+   preview without saving a request or contacting a model. The prompt
+   includes the project title, score, open notes and any changes from the
+   parent version. If Studio is waiting, save or close any open note and
+   let the draft finish saving.
+
+   By default, Studio includes musical measurements and findings when
+   available. Select **Leave room for narration** to ask for music that
+   fits under speech and include the full check report. Studio skips the
+   report for blank or unchecked scores. This option affects only the
+   prompt. Studio adds no voice and leaves playback and **Audio check**
+   unchanged.
 3. [Ask a local Chat model or copy the prompt](#ask-an-ai-agent). If you
    copied it, paste the entire reply, including the JSON score or edits and
    any answers to notes. Check the reply and choose **Review proposal**.
@@ -324,12 +350,12 @@ latest saved request's score version. Studio checks for proposals while the
 tab and project are visible. If Studio reports an invalid proposal from
 the inbox, choose **Dismiss**.
 
-Studio remembers your description and unfinished reply per project in this
-tab when browser storage allows. Copy your work before leaving if Studio
-shows a storage warning. If the prompt changes, Studio keeps the reply but
-blocks review until the prompt matches again. Try retyping your original
-description or returning to the earlier draft in **History**. To start over,
-copy and clear the old reply and ask again.
+When browser storage allows, Studio remembers each project's two descriptions
+separately in this tab. It also keeps the narration choice and unfinished
+reply. Copy your work before leaving if Studio shows a storage warning.
+If the prompt changes, Studio keeps the reply and blocks review until the
+prompt matches again. Restore the original description, narration choice
+and draft. To start over, copy and clear the old reply and ask again.
 
 ### Keep and compare versions
 

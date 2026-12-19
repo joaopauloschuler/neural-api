@@ -63,7 +63,7 @@ scripts loaded after it.
 | `webui.defaultedSlider(slider, onInput, preservePrecision)` | `.setDefault(v)` moves the slider until the user moves it or `.setChosen(v)` restores a value. Music and Synth Sound pass `true` for `preservePrecision`. If the browser rounds the value to a step, the helper sets `step="any"` until the next slider input. |
 | `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
 | `webui.announce(text)` | Sentence for `#job-announcer`; sentences that come within its 50 ms wait are read together, in order (a classify result and the end of the training it waited for arrive in one poll) |
-| `webui.copyText(button, text, manualCopy)` | On success, announces “Copied” and changes the button label for 1.5 s. On clipboard refusal, calls the optional `manualCopy` callback or tries `execCommand('copy')` with a hidden text box. |
+| `webui.copyText(button, text, manualCopy, feedbackSignal)` | On success, announces “Copied” and changes the button label for 1.5 s. Aborting the optional `feedbackSignal` suppresses late success and restores the label. On clipboard refusal, calls the optional `manualCopy` callback or tries `execCommand('copy')` with a hidden text box. |
 | `webui.setAlertText(element, text)` | Text of a `role="alert"` element, spoken on every call (emptied, the sentence 50 ms later; a newer call cancels the one on its way). The add dialog and the rename field of the Models pane use it |
 | `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
 | `webui.GB` | 1024³, the unit `formatBytes` writes as GB |
@@ -636,7 +636,7 @@ its project if the user has no pending score text.
 | File | Responsibility |
 | --- | --- |
 | `api.js` | Calls `window.webui.api` under `/api/synth/studio/`. Library requests name their project explicitly. `adapt` marks late replies for an old session stale. `problemsOf` uses `json_view.lineOf` to map `{place, sentence}` to `{where, message, line}`. `follow` watches render and check jobs through `webui.watchJob`. Completion triggers another request for the result. Supersession returns `stale`, while Stop in Activity raises an error. |
-| `library.js` | Filters, sorts and pages through `GET library` (12 projects per page). Opens presets, JSON files, drafts and takes. Sends the last seen revision for project updates, duplication, Trash, restore and permanent deletion of one project or take. Edit take sends the session, version and revision to `POST current`. On `project_changed` the Library refreshes and asks the user to review the project. |
+| `library.js` | Filters, sorts and pages through `GET library` (12 projects per page). Opens JSON files, drafts and takes. Sends the last seen revision for project updates, duplication, Trash, restore and permanent deletion of one project or take. Edit take sends the session, version and revision to `POST current`. On `project_changed` the Library refreshes and asks the user to review the project. |
 | `library-dialog.js` | Owns the shared modal form. Checks that a reply still belongs to this opening. Save captures the draft version, revision and render key. On `render_missing`, `ensureRender` requests the full score and Save retries. |
 | `library-player.js`, `player.js` | The Library player streams a take's master directly or requests a draft preview. Both views use `Player` with two audio elements for switching sources. It tracks time relative to the piece, including the offset of a section cut. |
 | `storage.js` | Combines `GET storage` and `GET previews` with optional project totals from `GET disk`. `reviewRemoval` requests a dry run, shows the selection and sends its plan only on confirmation. Permanent deletion from Trash also requires `confirm: true`. History cleanup applies the returned state in Studio. |
@@ -658,32 +658,42 @@ note. The server stores project data. The browser uses
 `webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,
 open variation batch and previous draft number.
 
-**Ask an AI agent.** The Library can pass `ctx.openAgent` to `openProject`
-after a preset choice. Both Studio buttons open the same panel.
-**Describe a change** reveals an optional field. `syncPrompt` cancels
-superseded previews and waits 250 ms before calling `POST ask` with
-`dry_run: true`, the session, version, revision and change. **Prompt preview**
-starts collapsed. A blocked copy expands it and selects the prompt.
+**Create music.** In `library-dialog.js`, `createMusic` sends `blank: true`
+and an optional title to `POST load` for both **Start from scratch** and
+**Create with AI**. It passes `ctx.focusSteps` or `ctx.openAgent` respectively
+to `openProject`. Only **Start from a template** needs `GET presets`. It
+sends the chosen `preset` and optional title to `POST load` and opens the
+agent panel if the user started from **Ask an AI agent**.
+
+**Ask an AI agent.** Both Studio buttons open the same panel. `showNotes`
+uses `score.blank` to switch between **Describe your music** and **Describe
+a change**. `syncPrompt` cancels superseded previews and waits 250 ms before
+calling `POST ask` with `dry_run: true`, the session, version, revision,
+active description as `change` and checkbox value as `for_narration`.
+**Prompt preview** starts collapsed. A blocked copy expands it and selects
+the prompt. `setPrompt` cancels copy feedback for the previous prompt.
 
 `currentKey()` returns the preview's `prompt_key` only for the current
-project, displayed draft, revision and description. An open note editor
-or pending edits block the preview. Studio refreshes it after autosave,
-note and History changes, and checks for new audio reports even when the
-revision stays the same. It rechecks when the tab becomes visible.
+project, displayed draft, revision, description and narration choice.
+An open note editor or pending edits block the preview. Studio refreshes
+it after autosave, note and History changes, and checks for new audio
+reports even when the revision stays the same. It rechecks when the tab
+becomes visible.
 
-`rememberFields` keeps the description, unfinished reply and its
-`prompt_key` in this tab's `sessionStorage` under
+`rememberFields` keeps separate descriptions (`music` and `change`), the
+shared `forNarration` choice, unfinished reply and its `prompt_key`
+in this tab's `sessionStorage` under
 `webui.synth.studio.reply.<session>`. It warns if storage fails or the
 reply exceeds 250,000 UTF-16 code units. `restoreReply` uses `GET ask` only
 to recover the key of an older reply with a matching saved request id.
 Studio blocks review if the keys differ. Clearing the reply or completing
-review leaves the description in place.
+review preserves both descriptions and the narration choice.
 
 Before saving a request or deciding a proposal, `agentAction` calls
 `finishDraft`, joins the edit queue and rechecks the displayed version.
 Only **Review proposal** and opening **Advanced · Synth propose** call
-`saveHandoff` with the preview's revision and key. Review then sends the
-saved request id, returned revision and pasted or local reply to
+`saveHandoff` with the same prompt inputs, revision and key. Review then
+sends the saved request id, returned revision and pasted or local reply to
 `POST proposal/paste`. On `project_changed` Studio polls the project.
 On that error, `prompt_changed` or `request_changed`, Studio refreshes the
 preview and preserves the reply.

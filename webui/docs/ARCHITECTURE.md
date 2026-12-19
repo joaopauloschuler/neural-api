@@ -403,6 +403,12 @@ Draft entries carry `draft: true` and `text`. `SessionJSON` omits their texts.
 proposal, saved hand-off or variation batch refers to it. `VersionText`
 reads either representation, including scores from older sessions.
 
+`Load` can start a session from a template, score text or a built-in blank
+score. `KeepFacts` caches `has_music` with the outline for each
+score text. `IsBlankScore` also checks that version 1 has origin `blank`.
+This keeps an import of the same text in edit mode. `ScoreJSON` and `Ask`
+use the same test for the requested version.
+
 The Library treats each session as a project. `SaveSession` records the
 update time. A project can also carry `favorite`, `collections`, `last_take`
 and `takes` in the same file. Each take stores a version number, a render
@@ -436,9 +442,11 @@ The store also keeps these project files.
 - **Ask an AI agent** calls `TWebUISynthSessionStore.Ask` with
   `dry_run: true` to preview a prompt without writing project files.
   `ReadProject` checks the supplied revision under the session lock before
-  and after `Ask` computes the parent diff outside the lock. `Ask` reads
-  the latest check for the score and computes `prompt_key` from the prompt
-  text. A new audio check can change the key without changing the revision.
+  and after `Ask` computes the parent diff outside the lock. `Ask` skips the
+  saved check for blank scores. For other scores, `SynthAgentCheckSummaryJSON`
+  selects musical diagnostics by default or includes the full report for
+  `for_narration: true`. `Ask` computes `prompt_key` from the prompt text.
+  A new audio check can change the key without changing the revision.
   **Review proposal** and **Advanced · Synth propose** send the key back.
   After verifying the revision and key, `Ask` reuses an identical saved
   request or keeps the base score and its parent, writes `request.json`

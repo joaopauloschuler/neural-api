@@ -492,13 +492,17 @@ Music includes the description, clip length and requested changes.
 Both dialogs check replies in the browser and save accepted form values
 in `localStorage`.
 
-Studio sends your description to the WebUI server as you type to preview
-the prompt. The preview leaves project files unchanged. It includes the
-project title, score, requested change, open notes with their positions
-and any parent diff and saved audio check. Read it before sharing.
+Studio sends the active description and narration choice to the WebUI
+server for a preview as you edit them. The preview leaves project files
+unchanged. It includes the project title, score, active description,
+open notes with their positions and any parent diff. For a nonblank score,
+the server can include musical measurements and findings from a saved check.
+**Leave room for narration** includes the full report when available.
+Read the preview before sharing.
 
-Studio keeps the description and unfinished reply in this tab's
-`sessionStorage` when possible. Opening **Advanced · Synth propose** or
+Studio keeps the music description, change request, narration choice and
+unfinished reply per project in this tab's `sessionStorage` when possible.
+Opening **Advanced · Synth propose** or
 choosing **Review proposal** saves the matching request on the server.
 **Review proposal** also sends the reply. Anyone with WebUI access can
 read the project's saved prompt and proposals.

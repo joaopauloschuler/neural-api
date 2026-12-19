@@ -3340,7 +3340,7 @@ score, mono for a sound, 48 kHz, 16-bit). `settings`: `mode` (`score` or
 or a sound's `sound`, `duration`, `pitch`, `intensity`, `seed`. `info`:
 `duration_seconds` (the server rounds the WAV length to the nearest
 millisecond), `sample_rate`, `channels`, `peak_dbfs`; a score's also
-`loudness_lufs` (-28: the piece is set to it) and `warnings` (sentences:
+`loudness_lufs` (target −28 LUFS, null for silence) and `warnings` (sentences:
 notes left out, notes outside an instrument's range), and with `check` the
 report `check`: the report object (`SynthCheckJSON`; the same members as the
 report in `Synth check --json`, without that answer's `command`, `score`,
@@ -3398,8 +3398,8 @@ takes in creation order. The server omits the private `last_version` and
  "redo": [], "revision": 3, "can_undo": true, "can_redo": false}
 ```
 
-`preset` is the template's name, null for a session loaded from text.
-`origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
+`preset` is the template's name, null for a blank start or imported text.
+`origin` is `blank`, `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
 (`POST check/apply`), `agent` (a proposal, below) and `variation` (a kept
 variation, below). `draft: true` marks a temporary step in the draft history.
 `redo` lists the versions undo left, with the next one to restore last.
@@ -3415,10 +3415,16 @@ gives it; `notes` are the session's listening notes placed in it (below);
 `notes_problem` only when it cannot read `notes.json` (below).
 
 **A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
-as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
+as stored>", "blank": false, "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
 `problems` is `[{place, sentence}]`, `outline` and `render_key` null when the
 text does not read (a stored version always reads; the reader may change in a
 later build).
+
+`score.blank` is true only if version 1 has origin `blank` and the selected
+score has no active chord part, note or drum hit within its sections.
+Changing only the key or tempo keeps a blank score blank. Adding a note
+sets `blank` to false and undoing it restores true. A template or text
+import always gives false, even for the same silent score.
 
 **The outline** (`song.describe_score`, ported in `neural/neuralsynthedit.pas`)
 is what the page shows of a score, in the original's fields and order:
@@ -3453,7 +3459,7 @@ does not read. The outline of all 17 templates equals the original's
 | `GET storage` | Read storage totals in bytes across projects, including Trash. See `GET previews` for render outputs. |
 | `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
 | `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
-| `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
+| `POST load` | Start a new session with one source and an optional `title`. See below. |
 | `POST open` `{"session"}` | The state of that session |
 | `POST validate` `{"text"}` | `{"ok", "problems", "outline"}`: the score read and checked against the renderer's limits; nothing written, nothing rendered |
 | `POST text` `{"session", "version"?, "text"}` | Text that reads becomes the next version after `version` (default: the current one), origin `edit`, label `typed in the score file`, and the current one: `{"ok": true, ...the state}`; the same text as that version: `{"ok": true, "unchanged": true, ...the state}`; text with problems writes nothing: `{"ok": false, "problems", "outline": null}` (the page keeps it as a draft) |
@@ -3471,7 +3477,7 @@ does not read. The outline of all 17 templates equals the original's
 | `GET download?session=ID&name=NAME` | Below |
 | `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
 | `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
-| `POST ask` `{"session", "version"?, "revision"?, "change"?, "dry_run"?, "prompt_key"?}` | Preview or save a prompt (Ask an AI agent below) |
+| `POST ask` `{"session", "version"?, "revision"?, "change"?, "for_narration"?, "dry_run"?, "prompt_key"?}` | Preview or save a prompt (Ask an AI agent below) |
 | `GET ask?session=ID` | Latest saved request and prompt, or null |
 | `POST proposal/paste` `{"session", "reply", "request"?, "revision"?}` | Below |
 | `POST proposal/decide` `{"session", "id", "keep", "revision"?}` | Below |
@@ -3482,6 +3488,21 @@ does not read. The outline of all 17 templates equals the original's
 | `POST previews/clear` `{"dry_run": true}` or `{"plan": "..."}` | Preview or confirm removal of all idle temporary previews |
 | `GET disk?session=ID` | Below (Clean-up) |
 | `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
+
+**Start a project.** `POST /api/synth/studio/load` accepts exactly one
+source. Each successful call returns a new session's state. The server
+checks the score before creating the session.
+
+| Request body | Version 1 |
+| --- | --- |
+| `{"blank":true}` | `blank`, label `Blank score`. One piano track plays four bars of rests in section `main`, C major, 120 BPM. The server needs no template files. |
+| `{"preset":"calm"}` | `preset`, label `the calm template`. The server loads the named template. |
+| `{"text":"<JSON score text>"}` | `text`, label `the score given`. Send the [score](../../examples/Synth/SCORE-FORMAT.md#1-a-minimal-score) as a string. |
+
+Any source accepts a project `title` of up to 120 characters. For a blank
+start the server collapses whitespace and defaults to `Untitled <session id>`.
+For a template or text import it defaults to the score title, then the
+template name, then `untitled`. The project title leaves the score text intact.
 
 **Library.** Each session is a project. `GET library` reads existing sessions
 without changing them. The server skips unreadable sessions. It filters and
@@ -3695,6 +3716,7 @@ it at once, with no task:
   "section": null, "output": {...the output item...}, "job": null}}
 ```
 
+A silent score produces a silent WAV and `loudness: null`.
 `mix_gain` is the linear gain that set the piece to -28 LUFS; `meters` gives
 each track's level every `meter_seconds` (50 ms) from the piece's start, as
 heard (dBFS of the track's own stem times `mix_gain` and the listening gain,
@@ -3956,7 +3978,8 @@ notes.
 | 400 `version_missing` | `current` or `version` without `version` |
 | 400 `version_invalid` | `version` is not a whole number from 1 (text, `1.5`, `0`) |
 | 404 `version_unknown` | the session has no such version |
-| 400 `load_needs_one` | load with neither or both of `preset` and `text` |
+| 400 `load_needs_one` | `load` requires exactly one of `preset`, `text` or `blank: true`. `blank: false` supplies no source. |
+| 400 `blank_invalid`, `for_narration_invalid` | `load` expects a boolean for `blank` and `ask` expects a boolean for `for_narration`. Both reject explicit nulls. |
 | 404 `preset_unknown` | not a template's name (the sentence names the nearest), or no template folder (the sentence says where the server looked) |
 | 400 `preset_invalid`, `text_invalid`, `title_invalid`, `label_invalid`, `section_invalid` | the field is not text (`label_invalid` also: empty or longer than 120 characters; `title_invalid` also: longer than 120 characters) |
 | 400 `text_missing` | validate or text without `text` |
@@ -4001,37 +4024,60 @@ returns 400 `score_problems`.
 
 ```json
 {"session":"20261216-061502-3fa0","version":2,"revision":3,
- "change":"Soften the drums in the chorus.","dry_run":true}
+ "change":"Soften the drums in the chorus.","for_narration":false,"dry_run":true}
 ```
 
 The server returns `{dry_run: true, prompt, prompt_key, revision, request}`.
 `prompt_key` identifies the exact prompt text. The prompt includes the
-project title, JSON score, open notes with their positions and any saved
-audio check and parent diff. The server normalizes line endings in `change`
-to `\n`, trims surrounding whitespace and gives a nonempty change priority
-over notes. It omits a blank change. The server rejects explicit nulls for
-`change`, `prompt_key` and `dry_run` with the corresponding 400 error above.
+project title, JSON score, any open notes with their positions and any
+parent diff. The server normalizes line endings in `change` to `\n`, trims
+surrounding whitespace and omits an empty description. It rejects explicit
+nulls for `change`, `for_narration`, `prompt_key` and `dry_run`.
+
+- For `score.blank: true`, the server treats `change` as a music description.
+  The prompt asks the agent to compose a playable piece and allows changes to
+  the key, tempo, sections, progression and tracks. Open notes add guidance.
+- Otherwise `change` requests an edit and takes priority over open notes.
+  Without a description the prompt asks the agent to address the notes or,
+  if there are none, to make one focused musical improvement.
+
+**Check report.** By default (`for_narration: false`), the server
+uses available measurements such as bass, highs and loudness and findings
+about key, range, sections, loop seam, clipping or silence. It omits voice
+measurements and the narration verdict. With `for_narration: true` the
+prompt asks for room for speech and includes the full saved report when
+available. This flag affects only the prompt and request metadata. It
+leaves rendering, playback and `POST check` unchanged.
+
+For blank scores or when no useful report exists, the server returns
+`request.check: null` and omits the check section from the prompt.
+It also omits the notes section when there are no open notes.
 
 The preview's `request` contains `format`, `session`, `base`, `title`,
-`notes`, `check` (summary or null), `diff` (null without a parent),
+`blank` (from the requested version), `for_narration`, `notes`, `check`
+(summary or null), `diff` (null without a parent),
 `instruction`, `reply_format` and any `change`. The response omits the
 separate `score` field, request id, creation time and file paths.
 The server limits the unified diff from the parent score to 80 lines.
 When the two line counts multiplied exceed 4,000,000, `diff` reports that
 the comparison is too large and `changed_lines` is null.
 
-**Save.** Repeat `POST ask` with the same session, version and change,
-the returned `revision` and `prompt_key`, and omit `dry_run` or set it to
-false. The server checks the revision and key before writing. If the client
-supplies a key and the full request matches the last save, the server reuses
-the request id and creation time without advancing the revision. Otherwise
-it keeps the base score and its parent, writes a new `request.json` and
-advances the revision.
+**Save.** Repeat `POST ask` with the same session, version, `change` and
+`for_narration`. Send the returned `revision` and `prompt_key` and omit
+`dry_run` or set it to false. The server checks the revision and key before
+writing. If the client supplies a key and the full request matches the last
+save, the server reuses the request id and creation time without advancing
+the revision. Otherwise it keeps the base score and its parent, writes a
+new `request.json` and advances the revision.
 
 The server returns `{prompt, prompt_key, revision, request, file, folder}`.
 `request` now includes `id` and `created` and still omits `score`.
 `GET ask?session=ID` returns the latest saved result without
-`revision`, or null if no readable request exists.
+`revision`, or null if no readable request exists. For older requests,
+the server infers missing `blank` from the saved score and project origin.
+If `for_narration` is missing, it rebuilds the instructions and check with
+the default `false`. It computes the key from the resulting prompt without
+rewriting `request.json`.
 
 **Review.** Studio saves the request when the user opens **Advanced · Synth
 propose** or selects **Review proposal**. Review then sends the saved
@@ -4040,9 +4086,10 @@ reply to `POST proposal/paste` (source `paste` for both).
 
 **Conflicts.** Studio sends the optional project `revision` with `POST ask`,
 `POST proposal/paste` and `POST proposal/decide`. The server checks this
-first and returns 409 `project_changed` for a stale revision. A new audio
-check can change the prompt without changing that revision. In that case
-`POST ask` rejects the old key with 409 `prompt_changed`. If another save
+first and returns 409 `project_changed` for a stale revision. Changing
+`for_narration` or receiving a new check can change the prompt without
+changing that revision. In that case `POST ask` rejects the old key with
+409 `prompt_changed`. If another save
 replaces the request, `POST proposal/paste` rejects a stale request id with
 409 `request_changed`. Omitting `request` uses the latest saved request.
 After a conflict, read `GET session?session=ID` and preview again before retrying.
@@ -4246,7 +4293,8 @@ server:
   scaled and mixed is in the output's `info`: `stems_rendered`,
   `stems_scaled`, `render_seconds`; the page reads them there after
   following a render: "kick, bass rendered", "… at the new volume").
-- `narration` is refused rather than read.
+- `POST render` rejects `narration: true`. The separate `for_narration`
+  option belongs to `POST ask`.
 - Stems: the original keeps stems as float64 too, with the same budget, the
   same keys (its `vidgen` version there is the server's build here) and the
   same volume scaling; a variation's render shares the session's stems as a
