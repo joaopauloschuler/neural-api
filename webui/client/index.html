@@ -620,7 +620,7 @@
               <button type="button" class="nav-link" data-view="favorite" aria-pressed="false">Favorites</button>
               <button type="button" class="nav-link" data-view="trash" aria-pressed="false">Trash</button>
             </div>
-            <input class="form-control form-control-sm" id="library-search" type="search" aria-label="Search projects" placeholder="Search projects, takes or presets">
+            <input class="form-control form-control-sm" id="library-search" type="search" aria-label="Search projects" placeholder="Search projects, takes or templates">
             <select class="form-select form-select-sm" id="library-collection" aria-label="Collection"><option value="">All collections</option></select>
             <select class="form-select form-select-sm" id="library-sort" aria-label="Sort projects"><option value="newest">Recent first</option><option value="title">Title A–Z</option></select>
             <button type="button" class="btn btn-sm btn-outline-secondary" id="library-refresh" aria-label="Refresh Library" title="Refresh Library"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg></button>
@@ -753,11 +753,11 @@
             <div class="ask-body">
               <div>
                 <div class="ne-actions">
-                  <button type="button" class="btn primary" id="describe-change" aria-expanded="false" aria-controls="ask-change">Describe a change</button>
+                  <button type="button" class="btn primary" id="describe-change" aria-expanded="false" aria-controls="ask-change"></button>
                 </div>
                 <textarea id="ask-change" class="form-control mb-2" rows="3" hidden aria-labelledby="describe-change"
-                  aria-describedby="handoff-summary" placeholder="Soften the drums in the chorus and bring out the bass."></textarea>
-                <p>Studio updates the prompt as you type. Copy it and paste a reply, or ask a local Chat model.</p>
+                  aria-describedby="ask-help handoff-summary"></textarea>
+                <p id="ask-help"><span id="compose-hint">Try a mood, instruments or a rhythm. </span>Studio updates the prompt as you type. Copy it and paste a reply, or ask a local Chat model.</p>
                 <p class="dim" id="handoff-summary" role="status"></p>
                 <details id="handoff" hidden>
                   <summary>Advanced · Synth propose</summary>

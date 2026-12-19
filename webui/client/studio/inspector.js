@@ -42,6 +42,10 @@ const num = (v) => typeof v === "number" && Number.isFinite(v);
 export function initInspector(context) {
   ctx = context;
   const box = $("inspector");
+  ctx.focusSteps = () => {
+    $("cell-0-0").focus({ preventScroll: true });
+    $("insp-grid").scrollIntoView({ block: "nearest" });
+  };
   box.addEventListener("input", onInput);
   box.addEventListener("change", onChange);
   box.addEventListener("click", onClick);
@@ -388,6 +392,7 @@ function stepsHtml(t) {
   const loopNote = bars ? `${bars} bar${bars > 1 ? "s" : ""}${span ? `, repeated over ${ui.scope}'s ${span}` : ", repeated over each section it plays in"}` : "";
   return group("steps", "Steps", html`${where}
     <div class="palette" role="toolbar" aria-label="Paint with">${brushes}${other}</div>
+    ${ctx.state.score.blank && html`<p class="mb-2">Select a square or press <kbd>Enter</kbd> in the grid to add a note. Choose <b>Play</b> to listen.</p>`}
     ${grid}
     <div class="grid-tools">
       <button type="button" class="btn small" id="insp-add-bar" title="Add a bar (a copy of the last)">+ bar</button>

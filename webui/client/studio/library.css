@@ -67,13 +67,14 @@
 .library-actions { margin-top: 1.5rem; }
 #library-dialog:has(#library-presets) { width: min(55rem, 95vw); }
 #library-presets { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); }
-.library-preset {
+.library-choice {
   text-align: left; padding: .8rem; color: var(--bs-secondary-color); font-size: .875rem;
   border: 1px solid var(--bs-border-color); border-radius: var(--bs-border-radius); background: var(--bs-tertiary-bg);
 }
-.library-preset strong { display: block; color: var(--bs-body-color); font-size: 1rem; }
-.library-preset span { display: block; margin-bottom: .35rem; color: var(--bs-primary-text-emphasis); }
-.library-preset:hover { border-color: var(--bs-primary); }
+.library-choice strong { display: block; color: var(--bs-body-color); font-size: 1rem; }
+.library-choice span { display: block; margin-bottom: .35rem; color: var(--bs-primary-text-emphasis); }
+.library-choice strong .icon { color: var(--bs-primary-text-emphasis); margin-right: .25rem; }
+.library-choice:hover, .library-choice:focus-visible { border-color: var(--bs-primary); background: var(--bs-primary-bg-subtle); }
 
 #library-dialog:has(#download-options) { width: min(35rem, 95vw); }
 #download-options, #download-audio { display: grid; gap: .9rem; grid-template-columns: minmax(0, 1fr); }

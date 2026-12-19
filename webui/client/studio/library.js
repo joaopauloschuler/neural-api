@@ -117,7 +117,7 @@ export function initLibrary(ctx) {
     if (!total) {
       const filtered = search.value.trim() || collection.value;
       const hint = filtered ? "No matches. Try another search or collection." : {
-        all: "Create music from a preset or open a JSON score to start your first project.",
+        all: "Create music from scratch, from a template or with AI. You can also open a JSON score.",
         saved: "Choose Save to Library in Studio to keep a named take and its audio here.",
         drafts: "No drafts here. Current scores with a saved take appear under Saved.",
         favorite: "Select the star beside a project to add it to Favorites.",

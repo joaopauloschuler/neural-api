@@ -145,7 +145,7 @@ export const api = {
   loadText: (text) => call("POST", "load", { text }, text, true),
   openSession: (id, version, revision) => call("POST", version ? "current" : "open", { session: id, version, revision }, undefined, true),
   score: (version, project = session) => call("GET", `score?${query({ session: project, version })}`),
-  load: (preset) => call("POST", "load", { preset }, undefined, true),
+  load: (source) => call("POST", "load", source, undefined, true),
   validate: (text) => call("POST", "validate", { text }, text),
   render,
   check,

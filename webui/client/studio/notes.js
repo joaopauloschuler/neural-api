@@ -76,6 +76,11 @@ export function showNotes() {
   add.disabled = Boolean(why);
   add.title = why || "Pin a listening note at this moment (N)";
   if (agent?.session !== ctx.state.session.id) resetAgent(ctx.state.session.id);
+  const blank = ctx.state.score?.blank;
+  window.webui.setTextIfChanged($("describe-change"), blank ? "Describe your music" : "Describe a change");
+  $("compose-hint").hidden = !blank;
+  $("ask-change").placeholder = blank ? "A gentle piano melody with a warm bass line and soft drums."
+    : "Soften the drums in the chorus and bring out the bass.";
   syncPrompt();
 }
 
@@ -430,7 +435,7 @@ function syncPrompt(force = false) {
   const { session, score } = ctx.state;
   const change = $("ask-change").value.trim();
   const tooLong = change.length > 2 * MAX_CHANGE_CHARS || [...change].length > MAX_CHANGE_CHARS;
-  const wait = tooLong ? `Describe the change in at most ${MAX_CHANGE_CHARS} characters.`
+  const wait = tooLong ? `Keep your description to ${MAX_CHANGE_CHARS} characters or fewer.`
     : editor ? "Save or close the listening note first."
     : ctx.hasPendingEdits() ? "Waiting for the draft to save."
     : !ctx.outline() ? "Fix the score before asking an agent."
@@ -493,7 +498,9 @@ function recheckPrompt() {
 function openAgent(opener = $("studio-agent")) {
   agent.opener = opener;
   setPanel(true);
-  $("ask-title").focus({ preventScroll: true });
+  const blank = ctx.state.score?.blank;
+  if (blank) showChange(true);
+  $(blank ? "ask-change" : "ask-title").focus({ preventScroll: true });
   ctx.scrollBelowTransport($("studio-agent-panel"));
   if (agent.legacyRequest) restoreReply(agent);
   syncPrompt();

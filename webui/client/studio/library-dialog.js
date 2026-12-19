@@ -57,9 +57,10 @@ function open(title, fields, submit, { closeOnSuccess = true } = {}) {
   return stale;
 }
 
-function nameField(label, title) {
+function nameField(label, title, required = true) {
   return html`<label class="form-label" for="library-name">${label}</label>
-    <input class="form-control" id="library-name" autofocus required maxlength="120" value="${title}">`;
+    <input class="form-control" id="library-name" autofocus="${required}" required="${required}"
+      maxlength="120" value="${title}">`;
 }
 
 function titleText() {
@@ -68,25 +69,64 @@ function titleText() {
   return title;
 }
 
-export async function createMusic(ctx, findDraft = null) {
-  const stale = open(findDraft ? "Ask an AI agent" : "Create music", html`
-    ${findDraft && html`<p>Describe a change in Studio. The prompt updates as you type. Copy it and paste a reply, or ask a local Chat model. Listen before you decide what to keep.</p>
-      <p><button type="button" class="btn btn-sm btn-outline-primary" id="library-agent-draft">Find a draft</button>
-        Choose <b>Continue</b> on a draft, then <b>Ask an AI agent</b> in Studio.</p>`}
-    <p>Choose a preset to start a new project.</p><div id="library-presets"></div>`,
-    (name) => ctx.openProject(() => api.load(name), findDraft && ctx.openAgent));
+export function createMusic(ctx, findDraft = null, name = "") {
+  const ai = html`<button class="library-choice" value="ai">
+    <strong><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Create with AI</strong>
+    Describe your music in a blank project. Review the agent’s proposal before you keep it.
+  </button>`;
+  open(findDraft ? "Ask an AI agent" : "Create music", html`
+    ${nameField("New project name (optional)", name, false)}
+    <div class="d-grid gap-2 mt-3">
+      ${findDraft ? ai : html`<button class="library-choice" value="scratch">
+        <strong><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg> Start from scratch</strong>
+        Write your first notes on a blank piano track.
+        <span class="mb-0">4 bars · C major · 120 BPM</span>
+      </button>`}
+      <button type="button" class="library-choice" id="library-templates">
+        <strong><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg> Start from a template</strong>
+        ${findDraft ? "Choose a score and ask the agent to change it." : "Choose a score and make it your own."}
+      </button>
+      ${findDraft ? html`<button type="button" class="library-choice" id="library-agent-draft">
+        <strong><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> Find a draft</strong>
+        Choose Continue on a draft, then Ask an AI agent in Studio.
+      </button>` : ai}
+    </div>`, (action) => {
+    const title = $("library-name").value.trim() || "Untitled music";
+    return ctx.openProject(() => api.load({ blank: true, title }), action === "ai" ? ctx.openAgent : ctx.focusSteps);
+  });
+  // Enter in the name field moves to the choices without creating a project.
+  $("library-name").onkeydown = (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    form.querySelector("button").focus();
+  };
+  $("library-templates").onclick = () => chooseTemplate(ctx, findDraft, $("library-name").value);
   if (findDraft) $("library-agent-draft").onclick = () => {
     dialog.close();
     findDraft();
   };
-  message("Loading presets…");
+}
+
+async function chooseTemplate(ctx, findDraft, name) {
+  const title = name.trim() || undefined;
+  const stale = open("Start from a template", html`
+    <p><button type="button" class="btn btn-sm btn-outline-secondary me-2" id="library-create-back">‹ Back</button>
+      ${title ? html`Choose a template for <strong>${title}</strong>.` : "Your project will use the template title."}</p>
+    <div id="library-presets"></div>`,
+    (preset) => ctx.openProject(() => api.load({ preset, title }), findDraft && ctx.openAgent));
+  $("library-create-back").onclick = () => {
+    createMusic(ctx, findDraft, name);
+    $("library-templates").focus();
+  };
+  $("library-create-back").focus();
+  message("Loading templates…");
   try {
-    if (!ctx.state.presets.length) ctx.state.presets = await api.presets();
+    const presets = ctx.state.presets.length ? ctx.state.presets : await api.presets();
     if (stale()) return;
-    const presets = ctx.state.presets;
-    message(presets.length ? "" : "No presets available. Open a JSON score to start a project.");
+    ctx.state.presets = presets;
+    message(presets.length ? "" : "No templates available. Go back to choose another way to start.");
     $("library-presets").replaceChildren(...presets.map((preset) => html`
-      <button class="library-preset" value="${preset.name}">
+      <button class="library-choice library-preset" value="${preset.name}">
         <strong>${preset.name}</strong>
         <span>${preset.key} · ${preset.tempo} BPM · ${ctx.clock(preset.seconds)}</span>
         ${preset.one_line}
