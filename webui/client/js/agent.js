@@ -187,6 +187,7 @@
     var element = webui.cloneTemplate('tpl-agent-exchange');
     var prompt = webui.field(element, 'prompt');
     var copy = element.querySelector('[data-action="copy"]');
+    var copyFeedback = null;
     var status = webui.field(element, 'copy-status');
     var reply = webui.field(element, 'reply');
     var local = null;
@@ -199,8 +200,9 @@
 
     copy.addEventListener('click', function () {
       var text = prompt.value;
+      var signal = copyFeedback && copyFeedback.signal;
       webui.copyText(copy, text, function () {
-        if (element.isConnected && prompt.value === text) {
+        if ((!signal || !signal.aborted) && element.isConnected && prompt.value === text) {
           var preview = prompt.closest('details');
           if (preview) {
             preview.open = true;
@@ -209,7 +211,7 @@
           prompt.select();
           status.textContent = 'The browser blocked copying. Use Copy, Ctrl+C or ⌘C on the selected prompt.';
         }
-      });
+      }, signal);
     });
     reply.addEventListener('input', function () {
       stopLocal();
@@ -237,6 +239,8 @@
         }
       },
       setPrompt: function (text) {
+        if (copyFeedback) copyFeedback.abort();
+        copyFeedback = currentKey && text ? new window.AbortController() : null;
         prompt.value = text;
         stopLocal();
         copy.disabled = !text;

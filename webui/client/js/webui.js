@@ -367,7 +367,7 @@
   var COPIED_LABEL_MS = 1500;
 
   // On refusal a caller can offer a visible selection instead of the hidden text box.
-  function copyText(button, text, manualCopy) {
+  function copyText(button, text, manualCopy, feedbackSignal) {
     function hiddenCopy() {
       var helper = document.createElement('textarea');
       helper.value = text;
@@ -380,6 +380,7 @@
       helper.remove();
     }
     function showCopied() {
+      if (feedbackSignal && feedbackSignal.aborted) return;
       var label = Array.prototype.filter.call(button.childNodes, function (node) {
         return node.nodeType === window.Node.TEXT_NODE && node.textContent.trim();
       })[0];
@@ -388,9 +389,13 @@
           button.setAttribute('data-copy-label', label.textContent);
         }
         label.textContent = ' Copied';
-        window.setTimeout(function () {
+        var restoreLabel = function () {
+          window.clearTimeout(timer);
+          if (feedbackSignal) feedbackSignal.removeEventListener('abort', restoreLabel);
           label.textContent = button.getAttribute('data-copy-label');
-        }, COPIED_LABEL_MS);
+        };
+        var timer = window.setTimeout(restoreLabel, COPIED_LABEL_MS);
+        if (feedbackSignal) feedbackSignal.addEventListener('abort', restoreLabel);
       }
       announce('Copied.');
     }
