@@ -228,14 +228,14 @@ type
     function UpdateNote(const Id, NoteId: string; HasText: boolean; const Text: string;
       HasStatus: boolean; const Status: string; IsDelete: boolean): TJSONObject;
     // app.ask: the hand-off of Version (0: current) with CheckDoc (its kept check, nil: none) as
-    // request.json; {request (without score), prompt, file, folder}.
-    function Ask(const Id: string; Version: integer; CheckDoc: TJSONObject): TJSONObject;
+    // request.json; {request (without score), prompt, file, folder, revision}.
+    function Ask(RequestObject: TJSONObject; Version: integer; CheckDoc: TJSONObject): TJSONObject;
     // app.last_handoff: the session's last hand-off as Ask gave it, or JSON null.
     function LastHandoff(const Id: string): TJSONData;
     // app.paste_reply: an assistant's Reply as a proposal for the last hand-off; the state and "proposal".
-    function PasteReply(const Id, Reply: string): TJSONObject;
+    function PasteReply(RequestObject: TJSONObject): TJSONObject;
     // agent.decide: keep a proposal (its version becomes current) or discard it; the state.
-    function DecideProposal(const Id, ProposalId: string; Keep: boolean): TJSONObject;
+    function DecideProposal(RequestObject: TJSONObject; Keep: boolean): TJSONObject;
     // The sessions, newest first (at most csSynthStudioListedSessions).
     function ListJSON(): TJSONArray;
     function LibraryJSON(ARequest: TFPHTTPConnectionRequest): TJSONObject;
@@ -2334,11 +2334,11 @@ begin
   end;
 end;
 
-function TWebUISynthSessionStore.Ask(const Id: string; Version: integer; CheckDoc: TJSONObject): TJSONObject;
+function TWebUISynthSessionStore.Ask(RequestObject: TJSONObject; Version: integer; CheckDoc: TJSONObject): TJSONObject;
 var
   Data, Facts, Request, Entry, Diff: TJSONObject;
   Number, Parent: integer;
-  Text, ParentText, VersionLabel, Title, RequestId: string;
+  Id, Text, ParentText, VersionLabel, Title, RequestId: string;
   Shown: TJSONArray;
 begin
   Shown := nil;
@@ -2348,8 +2348,9 @@ begin
     // The texts and notes under the lock; the diff (slow on large scores) after it, on copies.
     FLock.Enter;
     try
-      Data := ReadSession(Id);
+      Data := ReadProject(RequestObject);
       try
+        Id := Data.Get('id', '');
         Number := ChosenVersion(Data, Version);
         Text := VersionText(Data, Number);
         Title := Data.Get('title', '');
@@ -2375,7 +2376,7 @@ begin
     if Parent <> 0 then Diff := SynthAgentDiffJSON(ParentText, Text, Parent, Number, VersionLabel);
     FLock.Enter;
     try
-      Data := ReadSession(Id);
+      Data := ReadProject(RequestObject);
       try
         // Not random (the compute lane owns RandSeed): the time and a counter; the id is no secret.
         Inc(FIdCount);
@@ -2387,7 +2388,7 @@ begin
         KeepVersion(Data, Number, true);
         SaveDocFile(SessionDir(Id) + csRequestFile, Request, 'request_not_saved');
         SaveSession(Data);
-        Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request),
+        Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request), 'revision', Data.Get('revision', int64(0)),
           'file', SessionDir(Id) + csRequestFile, 'folder', ExcludeTrailingPathDelimiter(SessionDir(Id))]);
         Request.Delete('score');
         Result.Add('request', Request);
@@ -2429,23 +2430,28 @@ begin
   end;
 end;
 
-function TWebUISynthSessionStore.PasteReply(const Id, Reply: string): TJSONObject;
+function TWebUISynthSessionStore.PasteReply(RequestObject: TJSONObject): TJSONObject;
 var
   Data, Request, Book, Proposals: TJSONObject;
   Parsed: TSynthAgentReply;
-  ProposalId: string;
+  Id, ProposalId, RequestId: string;
+  HasRequestId: boolean;
 begin
-  Parsed := SynthParseAgentReply(Reply);
+  RequestId := TextOf(RequestObject, 'request', HasRequestId);
+  Parsed := SynthParseAgentReply(RequiredTextOf(RequestObject, 'reply'));
   FLock.Enter;
   try
-    Data := ReadSession(Id);
+    Data := ReadProject(RequestObject);
     Request := nil;
     Book := nil;
     Proposals := nil;
     try
+      Id := Data.Get('id', '');
       Request := ReadRequest(Id);
       if Request = nil then
         raise Refused(400, 'ask_first', 'Ask an agent first (the hand-off is made then).');
+      if HasRequestId and (RequestId <> Request.Get('id', '')) then
+        raise Refused(409, 'request_changed', 'Another prompt replaced this one. Review the latest prompt before using a reply.');
       VersionEntry(Data, Request.Get('base', 0));
       Book := ReadNotes(Id);
       Proposals := ReadProposals(Id);
@@ -2465,19 +2471,21 @@ begin
   end;
 end;
 
-function TWebUISynthSessionStore.DecideProposal(const Id, ProposalId: string; Keep: boolean): TJSONObject;
+function TWebUISynthSessionStore.DecideProposal(RequestObject: TJSONObject; Keep: boolean): TJSONObject;
 var
   Data, Book, Proposals, Proposal, Entry, Note, Answer: TJSONObject;
   Items, Answers: TJSONArray;
   ItemPos, NotePos, AnswerPos, Number: integer;
-  Status, NewStatus: string;
+  Id, ProposalId, Status, NewStatus: string;
 begin
+  ProposalId := RequiredTextOf(RequestObject, 'id');
   FLock.Enter;
   try
-    Data := ReadSession(Id);
+    Data := ReadProject(RequestObject);
     Book := nil;
     Proposals := nil;
     try
+      Id := Data.Get('id', '');
       Book := ReadNotes(Id);
       Proposals := ReadProposals(Id);
       Items := Proposals.Arrays['proposals'];
@@ -4131,7 +4139,7 @@ begin
     FRenderLock.Leave;
   end;
   try
-    Result := FSessions.Ask(SessionId, Number, Doc);
+    Result := FSessions.Ask(RequestObject, Number, Doc);
   finally
     Doc.Free;
   end;
@@ -7483,17 +7491,14 @@ begin
       else if PathRest = 'variations/keep' then
         Answer := FSessions.KeepVariation(RequiredTextOf(RequestObject, 'session'),
           RequiredTextOf(RequestObject, 'batch'), RequiredTextOf(RequestObject, 'letter'))
-      else if PathRest = 'proposal/paste' then
-        Answer := FSessions.PasteReply(RequiredTextOf(RequestObject, 'session'),
-          RequiredTextOf(RequestObject, 'reply'))
+      else if PathRest = 'proposal/paste' then Answer := FSessions.PasteReply(RequestObject)
       else if PathRest = 'proposal/decide' then
       begin
         Node := FindRequestValue(RequestObject, 'keep');
         if (Node = nil) or (Node.JSONType <> jtBoolean) then
           raise Refused(400, 'keep_invalid', '"keep" must be true (keep the proposal) or false' +
             ' (discard it).');
-        Answer := FSessions.DecideProposal(RequiredTextOf(RequestObject, 'session'),
-          RequiredTextOf(RequestObject, 'id'), Node.AsBoolean);
+        Answer := FSessions.DecideProposal(RequestObject, Node.AsBoolean);
       end
       else Answer := Render(RequestObject);
     except

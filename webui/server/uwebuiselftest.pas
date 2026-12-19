@@ -7752,6 +7752,7 @@ function RunWebUISelfTest(): integer;
         '", "reply": "x"}');
       Reply := Post('ask', '{"session": "' + AgentId + '"}');
       IsRight := (Reply <> nil) and (Reply.Find('request') is TJSONObject) and
+        (Reply.Get('revision', 0) > 0) and
         (Reply.Objects['request'].Find('score') = nil) and
         (Reply.Objects['request'].Arrays['notes'].Count = 1) and
         (Reply.Objects['request'].Get('base', 0) = 1) and
@@ -7759,9 +7760,13 @@ function RunWebUISelfTest(): integer;
         (Pos('```json', Reply.Get('prompt', '')) > 0) and
         FileExists(SessionsDir + '/' + AgentId + '/request.json');
       if IsRight then Body := Reply.Objects['request'].Get('id', '');
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'ask',
+        '{"session": "' + AgentId + '", "revision": 0}') + ', ' +
+        Server.Refusal(csStudio + 'proposal/paste', '{"session": "' + AgentId +
+        '", "request": "another", "reply": "x"}');
       Reply := Get('ask?session=' + AgentId);
       IsRight := IsRight and (Reply <> nil) and (Reply.Objects['request'].Get('id', '') = Body);
-      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "reply": ' + Quoted(
+      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "request": ' + Quoted(Body) + ', "reply": ' + Quoted(
         'summary: slower'#10'```json'#10'[{"op": "set", "path": "tempo", "value": 100}]'#10'```'#10 +
         'n1: slower now'#10) + '}');
       IsRight := IsRight and (Reply <> nil) and (Reply.Get('proposal', '') = 'p1') and
@@ -7774,8 +7779,11 @@ function RunWebUISelfTest(): integer;
         (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Count = 1) and
         (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Objects[0].Get('text', '') = 'slower now') and
         (Pos('"tempo": 100', FileBytes(SessionsDir + '/' + AgentId + '/versions/v0002.json')) > 0);
-      Check(IsRight and (ErrorCodes = '400 ask_first'), 'studio: paste before a hand-off is 400' +
-        ' ask_first; ask writes request.json (its prompt names n1 at bar 1, beat 2, the score in a' +
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'proposal/decide',
+        '{"session": "' + AgentId + '", "revision": 0, "id": "p1", "keep": true}');
+      Check(IsRight and (ErrorCodes = '400 ask_first, 409 project_changed, 409 request_changed, 409 project_changed'),
+        'studio: the server refuses missing or stale prompts and stale revisions.' +
+        ' Ask writes request.json (its prompt names n1 at bar 1, beat 2, the score in a' +
         ' json block; GET ask gives it again); a pasted reply with an edit is v2 (origin agent, "agent:' +
         ' slower"), a proposal that is not current, its line on n1: ' + ErrorCodes);
       Reply := Post('proposal/decide', '{"session": "' + AgentId + '", "id": "p1", "keep": true}');

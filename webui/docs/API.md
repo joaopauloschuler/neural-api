@@ -3342,9 +3342,9 @@ does not read. The outline of all 17 templates equals the original's
 | `GET download?session=ID&name=NAME` | Below |
 | `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
 | `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
-| `POST ask` `{"session", "version"?}`, `GET ask?session=ID` | Below (Ask an agent) |
-| `POST proposal/paste` `{"session", "reply"}` | Below |
-| `POST proposal/decide` `{"session", "id", "keep"}` | Below |
+| `POST ask` `{"session", "version"?, "revision"?}`, `GET ask?session=ID` | Below (Ask an AI agent) |
+| `POST proposal/paste` `{"session", "reply", "request"?, "revision"?}` | Below |
+| `POST proposal/decide` `{"session", "id", "keep", "revision"?}` | Below |
 | `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
 | `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
 | `GET previews` | Storage for temporary previews across all sessions |
@@ -3857,17 +3857,29 @@ notes.
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
-**Ask an agent** (`agent.py` without its provider and MCP parts: the server
-never runs an agent program and never calls a model). `POST ask` makes the
-hand-off of version `version` (default: the current one; 400 `score_problems`
-when it does not read): `{prompt, file, folder, request}`, where `request` is
-`request.json` of the session folder without its score (`id`, `created`,
-`base`, `title`, `notes` with their places, `check` (the kept check of that
-version's render, else null), `diff` from its parent (unified, at most 80
-lines; when the two line counts multiplied exceed 4,000,000 the diff is one
-line saying it is too large and `changed_lines` is null), `instruction`, `reply_format`) and `prompt` the text to copy (the
-original's `prompt_text`, the score in a ```json block). `GET ask` answers the
-session's last hand-off the same way, or null. `POST proposal/paste` reads
+**Ask an AI agent** uses a local hand-off. The server never runs an agent
+program or calls a model for this operation.
+Studio sends the latest project `revision` with `POST ask`, `POST proposal/paste`
+and `POST proposal/decide`. When a client supplies this optional field, the
+server refuses a stale revision with 409 `project_changed`. On paste, Studio
+also sends `request.id` as `request`. If another prompt has replaced that
+request, the server refuses the reply with 409 `request_changed`. Without
+`request`, the server reads the reply against the latest prompt.
+
+`POST ask` prepares a prompt for `version`, which defaults to the current
+score. The server returns 400 `score_problems` if it cannot read the score.
+On success it writes `request.json` in the session folder and returns
+`{prompt, file, folder, revision, request}` with the new project revision.
+The `prompt` includes the score in a JSON code block. The `request` object
+contains the other fields of `request.json`, including `id`, `created`,
+`session`, `base`, `title`, `notes` with their positions, `check` (the saved
+check for that score or null), `diff`, `instruction` and `reply_format`.
+The server limits the unified diff from the parent score to 80 lines.
+When the two line counts multiplied exceed 4,000,000, `diff` reports that
+the comparison is too large and `changed_lines` is null. `GET ask` returns
+the latest hand-off without `revision`, or null.
+
+`POST proposal/paste` reads
 `reply`, the text an assistant answered (untrusted; at most the 1 MiB body):
 the score is the ```json block (else the largest block, else the
 whole text when it is a JSON object with `tracks`); a block that is a list of
