@@ -12858,15 +12858,51 @@ function RunWebUISelfTest(): integer;
     // GET /api/networks and POST /api/networks/check: the vocabulary, a list
     // and the ready-made stack against the library's own layers, the refusals.
     procedure NetworkChecks();
+    const
+      BadSizes: array[0..7] of string = ('"input_width": 32',
+        '"input_height": 32', '"input_width": 0, "input_height": 28',
+        '"input_width": 28, "input_height": 2.5',
+        '"input_width": "28", "input_height": 28',
+        '"input_width": null, "input_height": null',
+        '"input_width": 4294967324, "input_height": 28',
+        '"input_width": 4096, "input_height": 1025');
     var
       ReadyLayers: TJSONArray;
       Direct, Built: TNNet;
       Specs: TWebUILayerSpecArray;
       NetworkError: TWebUINetworkError;
       LayerList, CheckText: string;
-      LayerPos: integer;
+      LayerPos, SizePos: integer;
       IsBuilt: boolean;
       ElapsedMs: QWord;
+      SmallerBytes: int64;
+
+      function ReadyBytes(Side: integer): int64;
+      var
+        LibraryNet: THistoricalNets;
+        Network: TJSONObject;
+        AnswerText: string;
+      begin
+        Result := 0;
+        LibraryNet := THistoricalNets.Create();
+        try
+          LibraryNet.AddSimpleImageClassifier(Side, 2);
+          AnswerText := CheckAnswer(Format('{"dataset": "%s", "input_width": %d,' +
+            ' "input_height": %d}', [Id, Side, Side]));
+          Network := nil;
+          if AnswerText = 'valid' then Network := Reply.Objects['network'];
+          Check((Network <> nil) and (Network.Get('input_width', 0) = Side) and
+            (Network.Get('input_height', 0) = Side) and
+            IsAsLibrary(Network.Arrays['layers'], LibraryNet) and
+            (Network.Get('total_weights', int64(0)) = LibraryNet.CountWeights()),
+            Format('networks: omitting layers previews the ready-made network' +
+            ' at %d x %d over the selected dataset: %s', [Side, Side, AnswerText]));
+          if Network <> nil then Result := Network.Get('estimated_bytes', int64(0));
+        finally
+          LibraryNet.Free;
+        end;
+      end;
+
     begin
       ReadyLayers := nil;
       Reply := ParseJSONObject(Server.Call('GET', csWebUINetworksPath, ''));
@@ -12877,38 +12913,46 @@ function RunWebUISelfTest(): integer;
       Check((Server.Code = 200) and (Reply <> nil) and
         (Reply.Arrays['kinds'].Count = 6) and
         (Reply.Objects['limits'].Get('layers_max', 0) = csWebUIMaxNetworkLayers) and
+        (Reply.Objects['limits'].Get('input_side_max', 0) = csWebUIMaxUploadSide) and
+        (Reply.Objects['limits'].Get('input_pixels_max', 0) = csWebUIMaxUploadPixels) and
         (Reply.Arrays['starting_stacks'].Objects[0].Get('id', '') = 'ready_made')
         and (ReadyLayers <> nil) and (ReadyLayers.Count = 11), 'networks: GET' +
         ' /api/networks gives the 6 kinds, the limits and the ready-made stack');
       Direct := TNNet.Create();
       try
         // Every kind, defaults among them, for 3 categories.
-        CheckText := CheckAnswer('{"categories": 3, "layers": [{"kind":' +
+        CheckText := CheckAnswer('{"categories": 3, "input_width": 36,' +
+          ' "input_height": 20, "layers": [{"kind":' +
           ' "convolution", "filters": 8}, {"kind": "max_pool"}, {"kind":' +
           ' "normalisation", "method": "per_channel"}, {"kind": "average_pool",' +
           ' "size": 2}, {"kind": "dropout", "percent": 25}, {"kind":' +
           ' "fully_connected", "units": 16, "activation": "linear"}]}');
-        Direct.AddLayer([TNNetInput.Create(64, 64, 3),
+        Direct.AddLayer([TNNetInput.Create(36, 20, 3),
           TNNetConvolutionReLU.Create(8, 3, 1, 1), TNNetMaxPool.Create(2),
           TNNetChannelStdNormalization.Create(), TNNetAvgPool.Create(2),
           TNNetDropout.Create(0.25), TNNetFullConnectLinear.Create(16),
           TNNetFullConnectLinear.Create(3), TNNetSoftMax.Create(1)]);
         Check((CheckText = 'valid') and IsAsLibrary(Reply.Objects['network'].
           Arrays['layers'], Direct) and (Reply.Objects['network'].Get(
-          'total_weights', int64(0)) = Direct.CountWeights()), 'networks: a list' +
-          ' of every kind gives the sizes and weight counts of the same layers' +
-          ' built by the library: ' + CheckText);
+          'total_weights', int64(0)) = Direct.CountWeights()) and
+          (Reply.Objects['network'].Get('total_parameters', int64(0)) =
+          Direct.CountWeights() + 8 + 16 + 3), 'networks: every kind at 36 x 20' +
+          ' gives the library sizes and weights plus the biases: ' + CheckText);
       finally
         Direct.Free;
       end;
-      // The ready-made stack through the list's words, for the dataset's 2.
+      // The ready-made stack without a dataset or explicit dimensions.
       Direct := THistoricalNets.Create();
       Built := TNNet.Create();
       try
         THistoricalNets(Direct).AddSimpleImageClassifier(64, 2);
+        Check(not BuildClassifierNetwork(Built, nil, 2, 4096, 1024, nil,
+          NetworkError) and (NetworkError.Code = 'too_many_weights') and
+          (Built.Layers.Count = 0), 'networks: the class layer exceeds the' +
+          ' weight limit, so the builder allocates no layers');
         CheckText := 'no stack';
         if ReadyLayers <> nil then
-          CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": ' +
+          CheckText := CheckAnswer('{"categories": 2, "layers": ' +
             ReadyLayers.AsJSON + '}');
         IsBuilt := BuildClassifierNetwork(Built, ReadyMadeLayerSpecs(), 2, nil,
           NetworkError);
@@ -12920,12 +12964,39 @@ function RunWebUISelfTest(): integer;
           ' sizes, weights and structure of AddSimpleImageClassifier (check %d' +
           ' ms): %s', [Reply.Objects['network'].Get('check_ms', -1),
           CheckText]));
+        Check(IsBuilt and InRange(ClassifierTrainingThreadLimit(Built),
+          1, NeuralDefaultThreadCount), 'networks: training can fit a worker' +
+          ' for the ready-made network and respects the CPU count');
       finally
         Built.Free;
         Direct.Free;
       end;
+      CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": []}');
+      Check((CheckText = 'valid') and (Reply.Objects['network'].Get(
+        'input_width', 0) = Picture.SizeX) and (Reply.Objects['network'].Get(
+        'input_height', 0) = Picture.SizeY) and (Reply.Objects['network'].Get(
+        'total_weights', int64(0)) = 2 * Picture.Size), 'networks: an empty' +
+        ' layer list uses the selected dataset size and class count');
+      SmallerBytes := ReadyBytes(28);
+      Check((SmallerBytes > 0) and (ReadyBytes(32) > SmallerBytes),
+        'networks: the estimate for a trainable copy grows from 28 to 32');
+      Check((CheckAnswer('{"input_width": 29, "input_height": 17}') = 'valid')
+        and (Reply.FindPath('network.layers[1].output.width').AsInteger = 33)
+        and (Reply.FindPath('network.layers[1].output.height').AsInteger = 21),
+        'networks: the ready-made network keeps the axes of a rectangular input');
+      for SizePos := 0 to High(BadSizes) do
+        Check(CheckAnswer('{' + BadSizes[SizePos] + '}') = '400 input_size_invalid',
+          'networks: refused ' + BadSizes[SizePos]);
+      Check((CheckAnswer('{"input_width": 1024, "input_height": 1024}') =
+        'layer_too_large 1') and (Reply.Objects['network'].Arrays['layers'].Count = 1)
+        and (Reply.Objects['network'].Find('estimated_bytes') is TJSONNull),
+        'networks: the ready-made network refuses a large convolution before allocation');
+      Check((CheckAnswer('{"input_width": 1024, "input_height": 768,' +
+        ' "layers": [{"kind": "fully_connected", "units": 4096}]}') =
+        'too_many_weights 1') and (Reply.Objects['network'].Arrays['layers'].Count = 1),
+        'networks: 64-bit weight count refuses a large rectangular input');
       // A large allowed network: about 4.6 million weights.
-      CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": [' +
+      CheckText := CheckAnswer('{"categories": 2, "layers": [' +
         '{"kind": "convolution", "filters": 128}, {"kind": "convolution",' +
         ' "filters": 128}, {"kind": "max_pool"}, {"kind": "convolution",' +
         ' "filters": 256}, {"kind": "convolution", "filters": 256}, {"kind":' +
@@ -13015,7 +13086,7 @@ function RunWebUISelfTest(): integer;
         ' ready-made stack reads back as the same list');
       Check(Train(', "batch_size": 4, "layers": [{"kind": "lstm"}]') + ',' +
         Train(', "batch_size": 4, "layers": [{"kind": "convolution", "filters":' +
-        ' 512, "size": 11, "padding": 0}, {"kind": "fully_connected", "units":' +
+        ' 512, "size": 1, "padding": 0}, {"kind": "fully_connected", "units":' +
         ' 4096}]') = '400 unknown_kind,400 too_many_weights', 'classifiers: a' +
         ' training refuses the lists the check refuses');
       FreeAndNil(Reply);
