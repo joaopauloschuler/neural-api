@@ -132,7 +132,8 @@ type
       constructor Create();
       destructor Destroy(); override;
 
-      procedure GetImageVolumePairFromId(ImageId: integer; vInput, vOutput: TNNetVolume; ThreadDangerous: boolean = True);
+      procedure GetImageVolumePairFromId(ImageId: integer; vInput, vOutput: TNNetVolume;
+        ThreadDangerous: boolean = True; RequireDecode: boolean = False);
       procedure GetRandomImagePair(vInput, vOutput: TNNetVolume);
       function ThreadSafeLoadImageFromFileIntoVolume(ImageFileName:string; V:TNNetVolume):boolean;
 
@@ -2574,16 +2575,29 @@ begin
 end;
 
 { TFileNameList }
-procedure TFileNameList.GetImageVolumePairFromId(ImageId: integer; vInput, vOutput: TNNetVolume; ThreadDangerous: boolean = True);
+procedure TFileNameList.GetImageVolumePairFromId(ImageId: integer; vInput,
+  vOutput: TNNetVolume; ThreadDangerous, RequireDecode: boolean);
 var
   FileName: string;
   ClassId: integer;
+  Decoded: boolean;
 begin
   FileName := Self[ImageId];
-  ClassId := Self.Integers[Imageid];
-  if ThreadDangerous
-  then ThreadSafeLoadImageFromFileIntoVolume(FileName, vInput)
-  else LoadImageFromFileIntoVolume(FileName, vInput);
+  ClassId := Self.Integers[ImageId];
+  try
+    if ThreadDangerous
+    then Decoded := ThreadSafeLoadImageFromFileIntoVolume(FileName, vInput)
+    else Decoded := LoadImageFromFileIntoVolume(FileName, vInput);
+  except
+    on E: Exception do
+    begin
+      if not RequireDecode or (E is EOutOfMemory) then raise;
+      raise Exception.CreateFmt('Could not decode image "%s" (%s).',
+        [ExtractFileName(FileName), E.Message]);
+    end;
+  end;
+  if RequireDecode and not Decoded then
+    raise Exception.CreateFmt('Could not decode image "%s".', [ExtractFileName(FileName)]);
   vInput.Tag := ClassId;
   vOutput.Tag := ClassId;
   vInput.Divi(64);
@@ -3061,11 +3075,17 @@ var
   M: TFPMemoryImage;
 begin
   M := TFPMemoryImage.Create(1, 1);
-  {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
-  Result := LoadFPImageFromFile(M, ImageFileName);
-  {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
-  if Result then LoadImageIntoVolume(M, V);
-  M.Free;
+  try
+    {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
+    try
+      Result := LoadFPImageFromFile(M, ImageFileName);
+    finally
+      {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
+    end;
+    if Result then LoadImageIntoVolume(M, V);
+  finally
+    M.Free;
+  end;
 end;
 
 function LoadImageFromFileIntoVolume(ImageFileName:string; V:TNNetVolume):boolean;
@@ -3318,11 +3338,18 @@ var
   LocalPicture: TPicture;
 begin
   LocalPicture := TPicture.Create;
-  {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
-  LocalPicture.LoadFromFile( ImageFileName );
-  {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
-  LoadPictureIntoVolume(LocalPicture, V);
-  LocalPicture.Free;
+  try
+    {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
+    try
+      LocalPicture.LoadFromFile(ImageFileName);
+    finally
+      {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
+    end;
+    LoadPictureIntoVolume(LocalPicture, V);
+    Result := true;
+  finally
+    LocalPicture.Free;
+  end;
 end;
 
 function LoadImageFromFileIntoVolume(ImageFileName:string; V:TNNetVolume):boolean;
@@ -3330,10 +3357,13 @@ var
   LocalPicture: TPicture;
 begin
   LocalPicture := TPicture.Create;
-  LocalPicture.LoadFromFile( ImageFileName );
-  LoadPictureIntoVolume(LocalPicture, V);
-  LocalPicture.Free;
-  Result := true;
+  try
+    LocalPicture.LoadFromFile(ImageFileName);
+    LoadPictureIntoVolume(LocalPicture, V);
+    Result := true;
+  finally
+    LocalPicture.Free;
+  end;
 end;
 
 (*
