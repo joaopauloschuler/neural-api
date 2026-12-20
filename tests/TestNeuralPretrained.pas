@@ -711,6 +711,8 @@ type
     procedure TestBuildFromGGUFRejectsUnknownArch;
     procedure TestBuildFromGGUFWeightOwnerTwin;
     procedure TestBuildFromGGUFOmitLMHead;
+    procedure TestBuildFromPretrainedGGUFRoute;
+    procedure TestBuildFromPretrainedGGUFAmbiguousDir;
     procedure TestGGUFMetaArrayStaging;
     procedure TestGGUFWriterGpt2TokenizerRoundTrip;
     procedure TestTNNetGGUFWriterRoundTrip;
@@ -9729,6 +9731,132 @@ begin
     Input.Free;
     NoHead.Free;
     Full.Free;
+  end;
+end;
+
+// BuildFromPretrained on tiny_llama_q8.gguf (file path, and a directory holding
+// only it) matches BuildFromGGUFEx; pWeightOwner reaches it. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromPretrainedGGUFRoute;
+const
+  SeqLen = 4;
+var
+  GGUFPath, Dir, DirGGUFPath, ResolvedFile: string;
+  Reference, ByFile, ByDir, Twin: TNNet;
+  Config: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, LogitsReference, LogitsRouted: TNNetVolume;
+  TokenPos: integer;
+  Raised: boolean;
+begin
+  GGUFPath := FixturePath('tiny_llama_q8.gguf');
+  Dir := GetTempDir(false) + 'cai_gguf_route_' + IntToStr(Random(1000000)) +
+    DirectorySeparator;
+  ForceDirectories(Dir);
+  DirGGUFPath := Dir + 'model-q8.gguf';
+  CopyFileTo(GGUFPath, DirGGUFPath);
+  Reference := nil;
+  ByFile := nil;
+  ByDir := nil;
+  Twin := nil;
+  Input := TNNetVolume.Create(SeqLen, 1, 1);
+  LogitsReference := TNNetVolume.Create();
+  LogitsRouted := TNNetVolume.Create();
+  try
+    AssertTrue('a .gguf file resolves',
+      ResolvePretrainedGGUFFile(GGUFPath, ResolvedFile));
+    AssertEquals('resolved file', GGUFPath, ResolvedFile);
+    AssertTrue('a one-.gguf directory resolves',
+      ResolvePretrainedGGUFFile(Dir, ResolvedFile));
+    AssertEquals('resolved directory file', DirGGUFPath, ResolvedFile);
+    Reader := CreatePretrainedTensorReader(GGUFPath);
+    try
+      AssertTrue('the reader of a .gguf is TNNetGGUFReader',
+        Reader is TNNetGGUFReader);
+      AssertTrue('ggml tensor names', Reader.HasTensor('token_embd.weight'));
+    finally
+      Reader.Free;
+    end;
+    Reference := BuildFromGGUFEx(GGUFPath, Config, SeqLen, {pTrainable=}false);
+    ByFile := BuildFromPretrained(GGUFPath, SeqLen, {pTrainable=}false);
+    ByDir := BuildFromPretrained(Dir, SeqLen, {pTrainable=}false);
+    Twin := BuildFromPretrained(GGUFPath, SeqLen, {pTrainable=}false, '',
+      {pQuantizeInt8=}false, {pWeightOwner=}ByFile);
+    AssertWeightsLinked(Twin, ByFile, 'gguf twin through BuildFromPretrained');
+    AssertEquals('twin CountWeights', 0, Twin.CountWeights());
+    for TokenPos := 0 to SeqLen - 1 do
+      Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+    Reference.Compute(Input);
+    Reference.GetOutput(LogitsReference);
+    ByFile.Compute(Input);
+    ByFile.GetOutput(LogitsRouted);
+    AssertEquals('file path logits bit-equal', 0.0,
+      MaxAbsVolumeDiff(LogitsRouted, LogitsReference), 0.0);
+    ByDir.Compute(Input);
+    ByDir.GetOutput(LogitsRouted);
+    AssertEquals('directory logits bit-equal', 0.0,
+      MaxAbsVolumeDiff(LogitsRouted, LogitsReference), 0.0);
+    Twin.Compute(Input);
+    Twin.GetOutput(LogitsRouted);
+    AssertEquals('twin logits bit-equal', 0.0,
+      MaxAbsVolumeDiff(LogitsRouted, LogitsReference), 0.0);
+    Raised := false;
+    try
+      BuildFromPretrained(GGUFPath, SeqLen, {pTrainable=}false,
+        Dir + 'config.json').Free;
+    except
+      on E: EPretrainedImportError do Raised := true;
+    end;
+    AssertTrue('ConfigFileName with a .gguf raises', Raised);
+  finally
+    LogitsRouted.Free;
+    LogitsReference.Free;
+    Input.Free;
+    Twin.Free;
+    ByDir.Free;
+    ByFile.Free;
+    Reference.Free;
+    DeleteFile(DirGGUFPath);
+    RemoveDir(Dir);
+  end;
+end;
+
+// A directory with two .gguf files raises EPretrainedImportError naming both;
+// with a config.json beside them it is not a GGUF directory. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromPretrainedGGUFAmbiguousDir;
+var
+  Dir, ResolvedFile, Message: string;
+  Raised: boolean;
+begin
+  Dir := GetTempDir(false) + 'cai_gguf_ambiguous_' +
+    IntToStr(Random(1000000)) + DirectorySeparator;
+  ForceDirectories(Dir);
+  CopyFileTo(FixturePath('tiny_llama_q8.gguf'), Dir + 'a-q8.gguf');
+  CopyFileTo(FixturePath('tiny_llama_f16.gguf'), Dir + 'b-f16.gguf');
+  try
+    Raised := false;
+    Message := '';
+    try
+      BuildFromPretrained(Dir, 4, {pTrainable=}false).Free;
+    except
+      on E: EPretrainedImportError do
+      begin
+        Raised := true;
+        Message := E.Message;
+      end;
+    end;
+    AssertTrue('two .gguf files raise', Raised);
+    AssertTrue('the message names a-q8.gguf: ' + Message,
+      Pos('a-q8.gguf', Message) > 0);
+    AssertTrue('the message names b-f16.gguf: ' + Message,
+      Pos('b-f16.gguf', Message) > 0);
+    WriteTextFile(Dir + 'config.json', '{"model_type": "llama"}');
+    AssertFalse('a directory with config.json is not a GGUF directory',
+      ResolvePretrainedGGUFFile(Dir, ResolvedFile));
+  finally
+    DeleteFile(Dir + 'config.json');
+    DeleteFile(Dir + 'b-f16.gguf');
+    DeleteFile(Dir + 'a-q8.gguf');
+    RemoveDir(Dir);
   end;
 end;
 

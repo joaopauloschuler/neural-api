@@ -602,6 +602,7 @@ procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
 // transparently, and TNNetTorchBinReader subclasses the safetensors
 // reader, so every Build*FromSafeTensors* importer in this unit accepts a
 // single-file or sharded checkpoint of either format through this helper.
+// A ".gguf" extension gets TNNetGGUFReader with the ggml tensor names.
 function CreatePretrainedTensorReader(
   const FileName: string): TNNetSafeTensorsReader;
 
@@ -18780,7 +18781,9 @@ function FastSAMSelectByText(VisionNet: TNNet;
 //     Path/model.safetensors.index.json if present, else
 //     Path/model.safetensors), or
 //   - a .safetensors / .safetensors.index.json FILE (config.json is read
-//     from the same directory unless ConfigFileName overrides it).
+//     from the same directory unless ConfigFileName overrides it), or
+//   - a .gguf file, or a directory ResolvePretrainedGGUFFile accepts: built by
+//     BuildFromGGUFEx with every parameter; ConfigFileName must be empty.
 // Supported model_types: gpt2 (n_head read from the config when present),
 // gpt_neo, gpt_neox, gptj, phi, llama, mistral, qwen2, qwen3, qwen3_moe,
 // qwen3_vl (text decoder only, 1-D RoPE; vision tower skipped),
@@ -18826,6 +18829,11 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
   pOmitLMHead: boolean = false): TNNet;
+
+// True when Path is a .gguf file, or a directory with no config.json and exactly
+// one *.gguf (GGUFFile); a directory with several raises EPretrainedImportError.
+function ResolvePretrainedGGUFFile(const Path: string;
+  out GGUFFile: string): boolean;
 
 // True for the model_type values BuildFromPretrained builds by calling the Llama
 // builder directly (llama, mistral, qwen*, ...; llama4, internlm2 wrap it).
@@ -19341,6 +19349,25 @@ begin
   raise EPretrainedImportError.Create(Msg);
 end;
 
+// Names (without the directory) of the files in Dir that match Mask, sorted;
+// the caller frees the list.
+function ListDirectoryFileNames(const Dir, Mask: string): TStringList;
+var
+  SearchRec: TSearchRec;
+begin
+  Result := TStringList.Create;
+  if FindFirst(IncludeTrailingPathDelimiter(Dir) + Mask,
+    faAnyFile and not faDirectory, SearchRec) = 0 then
+  try
+    repeat
+      Result.Add(SearchRec.Name);
+    until FindNext(SearchRec) <> 0;
+  finally
+    FindClose(SearchRec);
+  end;
+  Result.Sort;
+end;
+
 // The default of the importers' ShareHostOutputs: true unless the environment
 // sets NEURAL_SHARE_HOST_OUTPUTS=0.
 function DefaultShareHostOutputs(): boolean;
@@ -19413,6 +19440,8 @@ begin
      (Copy(LowerName, Length(LowerName) - Length(BinIndexSuffix) + 1,
        Length(BinIndexSuffix)) = BinIndexSuffix) then
     Result := TNNetTorchBinReader.Create(FileName)
+  else if Ext = '.gguf' then
+    Result := TNNetGGUFReader.Create(FileName)
   else
     Result := TNNetSafeTensorsReader.Create(FileName);
 end;
@@ -57694,31 +57723,27 @@ function OpenKokoroSnapshot(const SnapshotDir, VoiceName: string;
   out Config: TKokoroConfig;
   out Voice: TKokoroVoicePack): TNNetSafeTensorsReader;
 var
-  Dir, CheckpointFile, VoiceFile, Found: string;
-  SearchRec: TSearchRec;
-  CheckpointCount: integer;
+  Dir, CheckpointFile, VoiceFile: string;
+  CheckpointNames: TStringList;
 begin
   Dir := IncludeTrailingPathDelimiter(SnapshotDir);
   if not DirectoryExists(Dir) then
     ImportError('Kokoro: snapshot folder not found: ' + SnapshotDir);
   if not FileExists(Dir + 'config.json') then
     ImportError('Kokoro: no config.json in ' + SnapshotDir);
-  CheckpointCount := 0;
-  CheckpointFile := '';
-  Found := '';
-  if FindFirst(Dir + '*.pth', faAnyFile and not faDirectory, SearchRec) = 0 then
+  CheckpointNames := ListDirectoryFileNames(Dir, '*.pth');
   try
-    repeat
-      Inc(CheckpointCount);
-      CheckpointFile := Dir + SearchRec.Name;
-      Found := Found + ' ' + SearchRec.Name;
-    until FindNext(SearchRec) <> 0;
+    if CheckpointNames.Count <> 1 then
+    begin
+      CheckpointNames.Delimiter := ' ';
+      ImportError('Kokoro: expected exactly one *.pth in ' + SnapshotDir +
+        ', found ' + IntToStr(CheckpointNames.Count) + ': ' +
+        CheckpointNames.DelimitedText);
+    end;
+    CheckpointFile := Dir + CheckpointNames[0];
   finally
-    FindClose(SearchRec);
+    CheckpointNames.Free;
   end;
-  if CheckpointCount <> 1 then
-    ImportError('Kokoro: expected exactly one *.pth in ' + SnapshotDir +
-      ', found ' + IntToStr(CheckpointCount) + ':' + Found);
   VoiceFile := KokoroVoiceFileName(SnapshotDir, VoiceName);
   if not FileExists(VoiceFile) then
     ImportError('Kokoro: voice "' + VoiceName + '" not found (' + VoiceFile +
@@ -120599,6 +120624,36 @@ begin
     (ModelType = 'gemma4') or (ModelType = 'gemma4_text');
 end;
 
+function ResolvePretrainedGGUFFile(const Path: string;
+  out GGUFFile: string): boolean;
+var
+  GGUFNames: TStringList;
+begin
+  GGUFFile := '';
+  if DirectoryExists(Path) then
+  begin
+    if FileExists(IncludeTrailingPathDelimiter(Path) + 'config.json') then
+      Exit(false);
+    GGUFNames := ListDirectoryFileNames(Path, '*.gguf');
+    try
+      if GGUFNames.Count > 1 then
+      begin
+        GGUFNames.Delimiter := ' ';
+        ImportError('BuildFromPretrained: directory ' + Path + ' holds ' +
+          IntToStr(GGUFNames.Count) + ' .gguf files (' +
+          GGUFNames.DelimitedText + '); pass the path of one of them.');
+      end;
+      if GGUFNames.Count = 1 then
+        GGUFFile := IncludeTrailingPathDelimiter(Path) + GGUFNames[0];
+    finally
+      GGUFNames.Free;
+    end;
+  end
+  else if FileExists(Path) and (LowerCase(ExtractFileExt(Path)) = '.gguf') then
+    GGUFFile := Path;
+  Result := GGUFFile <> '';
+end;
+
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
@@ -120606,7 +120661,7 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pOmitLMHead: boolean = false): TNNet;
 var
   LlamaReader: TNNetSafeTensorsReader;
-  ConfigPath, WeightsPath, ModelType, ArchName: string;
+  ConfigPath, WeightsPath, ModelType, ArchName, GGUFFile: string;
   JsonText: TStringList;
   Root, ArchData: TJSONData;
   NumHeads, ArchCnt, ArchMaxIdx, Wav2Vec2Samples: integer;
@@ -120639,6 +120694,15 @@ var
   IgnoredDeepSeekV2Config: TDeepSeekV2Config;
   IgnoredWav2Vec2Config: TWav2Vec2Config;
 begin
+  if ResolvePretrainedGGUFFile(Path, GGUFFile) then
+  begin
+    if ConfigFileName <> '' then
+      ImportError('BuildFromPretrained: ConfigFileName "' + ConfigFileName +
+        '" given with the .gguf checkpoint ' + GGUFFile +
+        '; a .gguf carries its own configuration.');
+    Exit(BuildFromGGUFEx(GGUFFile, IgnoredLlamaConfig, pSeqLen, pTrainable,
+      pQuantizeInt8, pWeightOwner, pLoRAAdapterDir, pOmitLMHead));
+  end;
   // ---- resolve the weights file and the config.json ----
   if DirectoryExists(Path) then
   begin

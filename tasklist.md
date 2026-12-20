@@ -94,24 +94,28 @@ tools under `tools/` need no approval when they help the Pascal coding.
       safetensors original. In this entry "checkpoint file"
       means the `.gguf` on disk and "net" means the loaded `TNNet`; "llama"
       in quotes is a metadata string, Llama builder is
-      `BuildLlamaFromTensorReaderWithConfig` (neuralpretrained.pas:24385).
+      `BuildLlamaFromTensorReaderWithConfig` (neuralpretrained.pas:24414).
       State of the code, read on branch a21:
       - `TNNetGGUFReader` (neuralgguf.pas:168) decodes F32, F16, Q4_0, Q4_1,
         Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K. It does not decode BF16
         (GA10).
-      - `CreateLlamaGGUFReader` (neuralpretrained.pas:25807) opens the
+      - `CreateLlamaGGUFReader` (neuralpretrained.pas:25836) opens the
         checkpoint file, fills `TLlamaConfig` from `<arch>.*` for `general.
         architecture` "llama", "qwen2", "gemma2", renames the ggml tensor
         names to the HF names and registers the q/k de-interleave. It raises
-        for every other architecture (25847).
-        `BuildLlamaFromGGUFEx` (26035, "llama" only) and `BuildFromGGUFEx`
-        (26062) call it, then the Llama builder. `BuildFromGGUFEx` takes
+        for every other architecture (25875).
+        `BuildLlamaFromGGUFEx` (26064, "llama" only) and `BuildFromGGUFEx`
+        (26091) call it, then the Llama builder. `BuildFromGGUFEx` takes
         `pWeightOwner`, `pLoRAAdapterDir` and `pOmitLMHead` with the meaning
-        they have in `BuildFromPretrained`. Its only callers are in
-        `tests/TestNeuralPretrained.pas`.
-      - `BuildFromPretrained` (120602) raises without a `config.json`;
-        `CreatePretrainedTensorReader` (19400) opens a `.gguf` with
-        `TNNetSafeTensorsReader`.
+        they have in `BuildFromPretrained`, which calls it for a `.gguf`.
+      - `ResolvePretrainedGGUFFile` (120627) is true for a `.gguf` file and
+        for a directory with no `config.json` and exactly one `*.gguf`; it
+        raises `EPretrainedImportError` naming the files when a directory
+        holds several. `BuildFromPretrained` (120657) calls it first and
+        returns `BuildFromGGUFEx` with all its parameters; a `ConfigFileName`
+        given with a `.gguf` raises. `CreatePretrainedTensorReader` (19427)
+        returns a `TNNetGGUFReader` (ggml tensor names) for the `.gguf`
+        extension.
       - `TChatEngine.LoadModel` (neuralchatengine.pas:2698) reads four files
         from `Opt.ModelDir`: `tokenizer.json` (2729, required),
         `tokenizer_config.json` (2770, chat template through
@@ -137,7 +141,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       - Never run against a file llama.cpp wrote: every GGUF test reads a file
         from `TNNetGGUFWriter` or from `tools/make_pico_gguf_fixture.py`.
         Suspected defect, open, and no subtask settles it:
-        `CreateLlamaGGUFReader` (26012-26025) calls `RegisterRowDeinterleave`
+        `CreateLlamaGGUFReader` (26041-26054) calls `RegisterRowDeinterleave`
         on the q/k rows and biases of "qwen2", and
         `SaveLlamaToGGUFEx` permutes them on write, so
         `TestBuildFromGGUFQwen2RoundTrip` passes either way. llama.cpp's
@@ -163,21 +167,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       programs it touched compile and the tests it names pass, together with
       the existing tests of the routines it changed; it does not run the
       whole suite. The default and -dAVX2 suites run once, after GA7.
-  - [ ] GA2. `BuildFromPretrained` and `CreatePretrainedTensorReader` accept a
-        `.gguf`. Add `ResolvePretrainedGGUFFile(const Path: string; out
-        GGUFFile: string): boolean` (true for a `.gguf` file, and for a
-        directory that holds no `config.json` and exactly one `*.gguf`; a
-        directory with several raises `EPretrainedImportError` listing them).
-        `BuildFromPretrained` (120602) calls it before the `config.json`
-        check and returns `BuildFromGGUFEx(GGUFFile, ...)` with all its
-        parameters; `ConfigFileName` given with a `.gguf` raises.
-        `CreatePretrainedTensorReader` (19400) returns a `TNNetGGUFReader` for
-        the `.gguf` extension (ggml tensor names, no renaming). Update the
-        `BuildFromPretrained` declaration comment (18809-18824). Tests:
-        `TestBuildFromPretrainedGGUFRoute` (file path and one-file directory
-        give logits bit-equal to `BuildFromGGUFEx`; `pWeightOwner` reaches the
-        GGUF builder) and `TestBuildFromPretrainedGGUFAmbiguousDir`. Depends
-        on: nothing.
   - [ ] GA3. `LoadFromGGUF` "gpt2" path reads `tokenizer.ggml.pre`.
         neuralhftokenizer.pas:3143 sets `FSplitPreTok` with
         `FSplitDigitsMax := 3` for every file. Map the string onto the
@@ -243,11 +232,12 @@ tools under `tools/` need no approval when they help the Pascal coding.
         comes from the `Config.ModelType` the builder returns, so
         `PretrainedModelTypeCanBuildWeightTwin(ModelType)` (2995) stays true and
         the prefill twins borrow. The four `BuildFromPretrained` calls stay as
-        they are (GA2 routes them). `ReadModelType` and `ReadConfigInt` keep
-        their JSON-only job; do not add a second code path inside them. Also
-        ChatServer.lpr:442 reads `config.json` for the decision-adapter width
-        check: use `CreateLlamaGGUFReader` there for a `.gguf`. Fixture:
-        extend `tools/make_pico_gguf_fixture.py` to write
+        they are (`BuildFromPretrained` routes a `.gguf`). `ReadModelType`
+        and `ReadConfigInt` keep their JSON-only job; do not add a second
+        code path inside them. Also ChatServer.lpr:442 reads `config.json`
+        for the decision-adapter width check: use `CreateLlamaGGUFReader`
+        there for a `.gguf`. Fixture: extend
+        `tools/make_pico_gguf_fixture.py` to write
         `tests/fixtures/tiny_llama_chat.gguf` (the `tiny_llama_q8` weights as
         Q8_0, a "gpt2" tokenizer block from
         `tiny_bpe_split_qwen2_tokenizer.json`, a ChatML
@@ -258,7 +248,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         equal those of the same weights loaded from a `MakeChatModelDir`
         directory; `--prefill-window 4` gives the same ids and the notice
         "sharing the loaded weights"; `--int4` on a Q4_0 copy of the fixture
-        reports direct-loaded layers. Depends on GA2-GA4.
+        reports direct-loaded layers. Depends on GA3, GA4.
   - [ ] GA7. Sampling defaults, notices and docs for a `.gguf`. `GenCfg` (2107)
         comes from `ReadGGUFChatSettings`: `general.sampling.temp`, `top_k`,
         `top_p`, `penalty_repeat` fill `TGenConfigDefaults`; a file without
@@ -314,9 +304,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
 - [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
       branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
-      pas:25847) raises for everything except "llama", "qwen2", "gemma2". Rule
+      pas:25875) raises for everything except "llama", "qwen2", "gemma2". Rule
       for this list: an architecture gets a subtask when
-      `ReadLlamaConfigFromJSONFile` (20517) and the Llama builder already
+      `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
       mapping and a tensor rename inside `CreateLlamaGGUFReader`. Feature B
       does not need GA6-GA9. Every subtask has the same three parts.
@@ -336,7 +326,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       compares the `TLlamaConfig`, the tokenizer ids and the FP32 logits of
       the `.gguf` build with those of the safetensors build. Part (3) waits
       for the owner's word; parts (1) and (2) do not. Add the
-      architecture to the error text at 25847 and to the README list.
+      architecture to the error text at 25875 and to the README list.
       `SaveLlamaToGGUFEx` is not extended here. Whether llama.cpp permutes
       q/k rows for an architecture is open: its converter permutes for
       "llama" only, as far as this plan could establish.
@@ -415,7 +405,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
     - "starcoder2", "gpt2", "phi2", "falcon", "mamba", "rwkv6",
       "deepseek2", "command-r", "t5", "bert": their safetensors builders
       take a file name and build outside the Llama builder
-      (`BuildStarCoder2FromSafeTensorsWithConfig` 29637 etc.), so each first
+      (`BuildStarCoder2FromSafeTensorsWithConfig` 29925 etc.), so each first
       needs a builder that accepts an open reader. Not planned. For
       "deepseek2" the safetensors side is the entry "DeepSeek-V3-family
       import" (DV1-DV8) below; it adds no GGUF path.
