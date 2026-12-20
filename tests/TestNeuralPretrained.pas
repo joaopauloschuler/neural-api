@@ -9680,7 +9680,7 @@ begin
 end;
 
 // CreateLlamaGGUFReader: rope.scaling.type "linear" sets RopeScaling, "yarn"
-// raises; gemma, gemma3, olmo2, phi3 key defaults and refusals. Coded by Claude (AI).
+// raises; gemma, gemma3, olmo2, phi3, granite key defaults and refusals. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderRopeScaling;
 var
   GGUFPath: string;
