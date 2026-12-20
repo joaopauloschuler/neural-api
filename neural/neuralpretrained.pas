@@ -1126,6 +1126,7 @@ function BuildLlamaFromSafeTensors(const FileName: string;
 // pTrainable/pQuantizeInt8 behave exactly as in
 // BuildLlamaFromSafeTensorsWithConfig (pQuantizeInt8 re-quantizes the
 // dequantized weights into the int8 weight-only storage).
+// Builds through CreateLlamaGGUFReader; any architecture but "llama" raises.
 function BuildLlamaFromGGUFEx(const FileName: string;
   out Config: TLlamaConfig; pSeqLen: integer = 0;
   pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
@@ -1134,12 +1135,17 @@ function BuildLlamaFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
   pQuantizeInt8: boolean = false): TNNet;
 
+// Opens a "llama" / "qwen2" / "gemma2" .gguf, fills Config from <arch>.*, renames
+// its tensors to the HF names and registers the q/k de-interleave; caller owns it.
+function CreateLlamaGGUFReader(const FileName: string;
+  out Config: TLlamaConfig): TNNetGGUFReader;
+
 // ---- GENERIC GGUF IMPORT (architecture dispatch) -----------------------
 // Reads general.architecture from a .gguf file and dispatches to the right
 // builder so GGUF checkpoints beyond plain Llama import without the caller
 // having to know the family. The Llama-BACKBONE families (no new layer
 // type) are wired:
-//   llama  - delegates to BuildLlamaFromGGUFEx (the reference path).
+//   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear).
 //   qwen2  - the Llama skeleton + q/k/v projection biases (o_proj and the
 //            MLP stay bias-free); reads the qwen2.* metadata prefix and the
 //            blk.N.attn_{q,k,v}.bias tensors (q/k biases de-interleaved like
@@ -1160,11 +1166,14 @@ function BuildLlamaFromGGUF(const FileName: string;
 //   - qwen3 / gemma3 / phi3 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
 //     either need q/k-norm, fused slabs, per-layer theta, or a different
 //     backbone; import those through their dedicated safetensors builders.
-// pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx.
+// pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx;
+// pWeightOwner / pLoRAAdapterDir / pOmitLMHead as in BuildFromPretrained.
 // Coded by Claude (AI).
 function BuildFromGGUFEx(const FileName: string;
   out Config: TLlamaConfig; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
+  pOmitLMHead: boolean = false): TNNet;
 
 function BuildFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
@@ -25795,176 +25804,12 @@ begin
     pDeepStackInputs);
 end;
 
-function BuildLlamaFromGGUFEx(const FileName: string;
-  out Config: TLlamaConfig; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+function CreateLlamaGGUFReader(const FileName: string;
+  out Config: TLlamaConfig): TNNetGGUFReader;
 var
   Reader: TNNetGGUFReader;
   Arch, ScalingType, GGUFPrefix, HFPrefix: string;
   BlockCnt, HeadDim, NumLayersM1: integer;
-  OK: boolean;
-
-  function RequiredMetaInt(const Key: string): integer;
-  var
-    V: Int64;
-  begin
-    V := Reader.GetMetaInt(Key, -1);
-    if V <= 0 then
-      ImportError('Llama GGUF import: metadata key "' + Key +
-        '" is missing or not a positive integer in ' + FileName + '.');
-    Result := integer(V);
-  end;
-
-  // Renames a ggml tensor name to its HF equivalent; Optional=true makes
-  // a missing tensor a no-op (the core builder reports missing REQUIRED
-  // tensors itself, with the HF name).
-  procedure Rename(const GGUFName, HFName: string; Optional: boolean);
-  begin
-    if Reader.HasTensor(GGUFName) then
-      Reader.RenameTensor(GGUFName, HFName)
-    else if not Optional then
-      ImportError('Llama GGUF import: missing tensor "' + GGUFName +
-        '" in ' + FileName + '.');
-  end;
-
-begin
-  Reader := TNNetGGUFReader.Create(FileName);
-  OK := false;
-  try
-    Arch := Reader.GetMetaString('general.architecture', '');
-    if Arch <> 'llama' then
-      ImportError('Llama GGUF import: general.architecture is "' + Arch +
-        '" - only "llama" is supported here: ' + FileName);
-    Config := Default(TLlamaConfig);
-    Config.ModelType := 'llama';
-    Config.HiddenSize := RequiredMetaInt('llama.embedding_length');
-    Config.IntermediateSize := RequiredMetaInt('llama.feed_forward_length');
-    Config.NumLayers := RequiredMetaInt('llama.block_count');
-    Config.NumHeads := RequiredMetaInt('llama.attention.head_count');
-    Config.NumKVHeads := integer(Reader.GetMetaInt(
-      'llama.attention.head_count_kv', Config.NumHeads));
-    Config.MaxPositions := RequiredMetaInt('llama.context_length');
-    Config.RmsNormEps := Reader.GetMetaFloat(
-      'llama.attention.layer_norm_rms_epsilon', 1e-5);
-    Config.RopeTheta := Reader.GetMetaFloat('llama.rope.freq_base', 10000.0);
-    Config.HeadDim := integer(Reader.GetMetaInt(
-      'llama.attention.key_length', 0));
-    Config.PartialRotaryFactor := 1.0;
-    Config.RopeScaling := DefaultRoPEScaling();
-    ScalingType := Reader.GetMetaString('llama.rope.scaling.type', 'none');
-    if ScalingType = 'linear' then
-    begin
-      Config.RopeScaling.Mode := rsmPositionInterpolation;
-      Config.RopeScaling.Factor := Reader.GetMetaFloat(
-        'llama.rope.scaling.factor', 1.0);
-      if Config.RopeScaling.Factor < 1 then
-        ImportError('Llama GGUF import: llama.rope.scaling.factor must ' +
-          'be >= 1, got ' + FloatToStr(Config.RopeScaling.Factor) + '.');
-      if Config.RopeScaling.Factor = 1.0 then
-        Config.RopeScaling.Mode := rsmNone;
-    end
-    else if ScalingType <> 'none' then
-      ImportError('Llama GGUF import: llama.rope.scaling.type "' +
-        ScalingType + '" is not supported (supported: none, linear): ' +
-        FileName);
-    // vocab_size: explicit key, else the embedding rows (the GGUF dims are
-    // served reversed, so dim 0 IS the vocab axis), else the token list.
-    Config.VocabSize := integer(Reader.GetMetaInt('llama.vocab_size', 0));
-    if Config.VocabSize <= 0 then
-    begin
-      if Reader.HasTensor('token_embd.weight') and
-         (Reader.DimCount('token_embd.weight') = 2) then
-        Config.VocabSize := integer(Reader.DimSize('token_embd.weight', 0))
-      else
-        Config.VocabSize := integer(Reader.GetMetaArrayCount(
-          'tokenizer.ggml.tokens'));
-    end;
-    if Config.VocabSize <= 0 then
-      ImportError('Llama GGUF import: cannot determine the vocab size ' +
-        '(no llama.vocab_size, no 2-D token_embd.weight, no ' +
-        'tokenizer.ggml.tokens) in ' + FileName + '.');
-    // llama.cpp omits "output.weight" when the LM head ties to the
-    // embedding table.
-    Config.TieWordEmbeddings := not Reader.HasTensor('output.weight');
-
-    // ---- ggml -> HF tensor names (the names the core builder expects) ----
-    Rename('token_embd.weight', 'model.embed_tokens.weight', false);
-    Rename('output_norm.weight', 'model.norm.weight', false);
-    Rename('output.weight', 'lm_head.weight', true);
-    NumLayersM1 := Config.NumLayers - 1;
-    for BlockCnt := 0 to NumLayersM1 do
-    begin
-      GGUFPrefix := 'blk.' + IntToStr(BlockCnt) + '.';
-      HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
-      Rename(GGUFPrefix + 'attn_norm.weight',
-        HFPrefix + 'input_layernorm.weight', false);
-      Rename(GGUFPrefix + 'attn_q.weight',
-        HFPrefix + 'self_attn.q_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_k.weight',
-        HFPrefix + 'self_attn.k_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_v.weight',
-        HFPrefix + 'self_attn.v_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_output.weight',
-        HFPrefix + 'self_attn.o_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_norm.weight',
-        HFPrefix + 'post_attention_layernorm.weight', false);
-      Rename(GGUFPrefix + 'ffn_gate.weight',
-        HFPrefix + 'mlp.gate_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_up.weight',
-        HFPrefix + 'mlp.up_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_down.weight',
-        HFPrefix + 'mlp.down_proj.weight', false);
-    end;
-    // llama.cpp's convert script permutes the q/k rows from HF rotate_half
-    // into the interleaved rotary layout; register the inverse so the core
-    // builder (which applies the rotate_half->interleaved permutation
-    // itself) receives HF-order rows.
-    if Config.HeadDim > 0 then
-      HeadDim := Config.HeadDim
-    else
-    begin
-      if (Config.HiddenSize mod Config.NumHeads) <> 0 then
-        ImportError('Llama GGUF import: llama.embedding_length=' +
-          IntToStr(Config.HiddenSize) + ' is not divisible by ' +
-          'llama.attention.head_count=' + IntToStr(Config.NumHeads) + '.');
-      HeadDim := Config.HiddenSize div Config.NumHeads;
-    end;
-    NumLayersM1 := Config.NumLayers - 1;
-    for BlockCnt := 0 to NumLayersM1 do
-    begin
-      HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
-      Reader.RegisterRowDeinterleave(
-        HFPrefix + 'self_attn.q_proj.weight', HeadDim);
-      Reader.RegisterRowDeinterleave(
-        HFPrefix + 'self_attn.k_proj.weight', HeadDim);
-    end;
-    OK := true;
-  finally
-    // The core builder takes ownership of the reader only when reached.
-    if not OK then Reader.Free;
-  end;
-  Result := BuildLlamaFromTensorReaderWithConfig(Reader, FileName, Config,
-    pSeqLen, pTrainable, pQuantizeInt8);
-end;
-
-function BuildLlamaFromGGUF(const FileName: string;
-  pSeqLen: integer = 0; pTrainable: boolean = true;
-  pQuantizeInt8: boolean = false): TNNet;
-var
-  IgnoredConfig: TLlamaConfig;
-begin
-  Result := BuildLlamaFromGGUFEx(FileName, IgnoredConfig, pSeqLen,
-    pTrainable, pQuantizeInt8);
-end;
-
-function BuildFromGGUFEx(const FileName: string;
-  out Config: TLlamaConfig; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
-var
-  Reader: TNNetGGUFReader;
-  Arch, GGUFPrefix, HFPrefix: string;
-  BlockCnt, HeadDim, NumLayersM1: integer;
-  OK: boolean;
 
   function MetaKey(const Suffix: string): string;
   begin
@@ -25982,6 +25827,8 @@ var
     Result := integer(V);
   end;
 
+  // Optional=true makes a missing tensor a no-op (the core builder reports
+  // missing REQUIRED tensors itself, with the HF name).
   procedure Rename(const GGUFName, HFName: string; Optional: boolean);
   begin
     if Reader.HasTensor(GGUFName) then
@@ -25992,31 +25839,16 @@ var
   end;
 
 begin
-  // The reference "llama" path stays in its dedicated builder; everything
-  // else is read here so the qwen2/gemma2 deltas live in one place.
   Reader := TNNetGGUFReader.Create(FileName);
   try
     Arch := Reader.GetMetaString('general.architecture', '');
-  finally
-    Reader.Free;
-  end;
-  if Arch = 'llama' then
-  begin
-    Result := BuildLlamaFromGGUFEx(FileName, Config, pSeqLen,
-      pTrainable, pQuantizeInt8);
-    Exit;
-  end;
-  if (Arch <> 'qwen2') and (Arch <> 'gemma2') then
-    ImportError('GGUF import: general.architecture "' + Arch +
-      '" is not supported by BuildFromGGUF (supported: llama, qwen2, ' +
-      'gemma2). starcoder2 (LayerNorm + full biases + non-gated GELU) and ' +
-      'the q/k-norm / fused-slab / MoE / non-Llama-backbone families are ' +
-      'out of scope for v1 - import those through their dedicated ' +
-      'safetensors builders: ' + FileName);
-
-  Reader := TNNetGGUFReader.Create(FileName);
-  OK := false;
-  try
+    if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'gemma2') then
+      ImportError('GGUF import: general.architecture "' + Arch +
+        '" is not supported by the GGUF builders (supported: llama, qwen2, ' +
+        'gemma2). starcoder2 (LayerNorm + full biases + non-gated GELU) and ' +
+        'the q/k-norm / fused-slab / MoE / non-Llama-backbone families are ' +
+        'out of scope for v1 - import those through their dedicated ' +
+        'safetensors builders: ' + FileName);
     Config := Default(TLlamaConfig);
     Config.ModelType := Arch;
     Config.HiddenSize := RequiredMetaInt('embedding_length');
@@ -26026,8 +25858,12 @@ begin
     Config.NumKVHeads := integer(Reader.GetMetaInt(
       MetaKey('attention.head_count_kv'), Config.NumHeads));
     Config.MaxPositions := RequiredMetaInt('context_length');
-    Config.RmsNormEps := Reader.GetMetaFloat(
-      MetaKey('attention.layer_norm_rms_epsilon'), 1e-6);
+    if Arch = 'llama' then
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), 1e-5)
+    else
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), 1e-6);
     Config.RopeTheta := Reader.GetMetaFloat(MetaKey('rope.freq_base'), 10000.0);
     Config.HeadDim := integer(Reader.GetMetaInt(
       MetaKey('attention.key_length'), 0));
@@ -26048,8 +25884,11 @@ begin
           'tokenizer.ggml.tokens'));
     end;
     if Config.VocabSize <= 0 then
-      ImportError('GGUF import: cannot determine the vocab size in ' +
-        FileName + '.');
+      ImportError('GGUF import: cannot determine the vocab size ' +
+        '(no ' + MetaKey('vocab_size') + ', no 2-D token_embd.weight, no ' +
+        'tokenizer.ggml.tokens) in ' + FileName + '.');
+    // llama.cpp omits "output.weight" when the LM head ties to the
+    // embedding table.
     Config.TieWordEmbeddings := not Reader.HasTensor('output.weight');
 
     if Config.HeadDim > 0 then
@@ -26064,7 +25903,27 @@ begin
       HeadDim := Config.HiddenSize div Config.NumHeads;
     end;
 
-    if Arch = 'qwen2' then
+    if Arch = 'llama' then
+    begin
+      ScalingType := Reader.GetMetaString(MetaKey('rope.scaling.type'), 'none');
+      if ScalingType = 'linear' then
+      begin
+        Config.RopeScaling.Mode := rsmPositionInterpolation;
+        Config.RopeScaling.Factor := Reader.GetMetaFloat(
+          MetaKey('rope.scaling.factor'), 1.0);
+        if Config.RopeScaling.Factor < 1 then
+          ImportError('GGUF import: ' + MetaKey('rope.scaling.factor') +
+            ' must be >= 1, got ' + FloatToStr(Config.RopeScaling.Factor) +
+            '.');
+        if Config.RopeScaling.Factor = 1.0 then
+          Config.RopeScaling.Mode := rsmNone;
+      end
+      else if ScalingType <> 'none' then
+        ImportError('GGUF import: ' + MetaKey('rope.scaling.type') + ' "' +
+          ScalingType + '" is not supported (supported: none, linear): ' +
+          FileName);
+    end
+    else if Arch = 'qwen2' then
     begin
       // Qwen2: the Llama skeleton + q/k/v projection biases.
       Config.QKVBias := True;
@@ -26075,20 +25934,11 @@ begin
     end
     else // gemma2
     begin
-      // The gemma2 path reuses the HF-verified Gemma-2 config flags
-      // (BuildGemma2FromSafeTensors is tested against HF float64 logits) AND
-      // is now round-trip-verified offline: SaveLlamaToGGUFEx emits the Gemma
-      // deltas (gated-GELU / sqrt(d) embed scale / sandwich-norm tensors /
-      // unpermuted NEOX q/k rows / sliding_window / query_pre_attn_scalar /
-      // attn+final soft-caps), and TestBuildFromGGUFGemma2RoundTrip exports
-      // the pico Gemma-2 fixture through the writer, reads it back here, and
-      // asserts next-token logits match the safetensors-built net to < 1e-4.
-      // The metadata key names below and the "no q/k de-interleave" choice
-      // follow llama.cpp's gemma2 convert convention.
-      // Gemma-2 deltas (match BuildGemma2FromSafeTensors): gated-GELU MLP,
+      // The Gemma-2 flags of BuildGemma2FromSafeTensors (gated-GELU MLP,
       // zero-centered RMSNorm, sqrt(d_model) embed scale, sandwich norms,
       // 1:1 alternating local/global sliding window, query pre-attn scalar
-      // score scaling and attention/final logit soft-capping.
+      // score scaling, attention/final logit soft-capping) under llama.cpp's
+      // gemma2 metadata keys; TestBuildFromGGUFGemma2RoundTrip covers them.
       Config.GegluFFN := True;
       Config.RMSNormAddOne := True;
       Config.EmbedScale := Sqrt(Config.HiddenSize);
@@ -26096,11 +25946,7 @@ begin
       Config.AltSlidingWindow := True;
       Config.SlidingWindow := integer(Reader.GetMetaInt(
         MetaKey('attention.sliding_window'), 4096));
-      // llama.cpp emits gemma2.attn_logit_softcapping /
-      // gemma2.final_logit_softcapping (HF defaults 50 / 30) and folds the
-      // query_pre_attn_scalar into the model's attention scale. The GGUF
-      // scale key is gemma2.attention.scale (1/sqrt(query_pre_attn_scalar));
-      // we keep the HF default (256) when absent.
+      // HF default query_pre_attn_scalar (256) when the key is absent.
       Config.QueryPreAttnScalar := Reader.GetMetaFloat(
         MetaKey('attention.query_pre_attn_scalar'), 256.0);
       if Config.QueryPreAttnScalar <= 0 then
@@ -26109,12 +25955,9 @@ begin
         MetaKey('attn_logit_softcapping'), 50.0);
       Config.FinalLogitSoftCap := Reader.GetMetaFloat(
         MetaKey('final_logit_softcapping'), 30.0);
-      if Config.RmsNormEps = 1e-6 then
-        Config.RmsNormEps := Reader.GetMetaFloat(
-          MetaKey('attention.layer_norm_rms_epsilon'), 1e-6);
     end;
 
-    // ---- ggml -> HF tensor names ----
+    // ---- ggml -> HF tensor names (the names the core builder expects) ----
     Rename('token_embd.weight', 'model.embed_tokens.weight', false);
     Rename('output_norm.weight', 'model.norm.weight', false);
     Rename('output.weight', 'lm_head.weight', true);
@@ -26139,6 +25982,18 @@ begin
         HFPrefix + 'mlp.up_proj.weight', false);
       Rename(GGUFPrefix + 'ffn_down.weight',
         HFPrefix + 'mlp.down_proj.weight', false);
+      if Arch = 'gemma2' then
+      begin
+        Rename(GGUFPrefix + 'post_attention_norm.weight',
+          HFPrefix + 'post_attention_layernorm.weight', false);
+        Rename(GGUFPrefix + 'ffn_norm.weight',
+          HFPrefix + 'pre_feedforward_layernorm.weight', false);
+        Rename(GGUFPrefix + 'post_ffw_norm.weight',
+          HFPrefix + 'post_feedforward_layernorm.weight', false);
+      end
+      else
+        Rename(GGUFPrefix + 'ffn_norm.weight',
+          HFPrefix + 'post_attention_layernorm.weight', false);
       if Arch = 'qwen2' then
       begin
         Rename(GGUFPrefix + 'attn_q.bias',
@@ -26147,26 +26002,14 @@ begin
           HFPrefix + 'self_attn.k_proj.bias', false);
         Rename(GGUFPrefix + 'attn_v.bias',
           HFPrefix + 'self_attn.v_proj.bias', false);
-        Rename(GGUFPrefix + 'ffn_norm.weight',
-          HFPrefix + 'post_attention_layernorm.weight', false);
-      end
-      else // gemma2 sandwich-norm names
-      begin
-        Rename(GGUFPrefix + 'post_attention_norm.weight',
-          HFPrefix + 'post_attention_layernorm.weight', false);
-        Rename(GGUFPrefix + 'ffn_norm.weight',
-          HFPrefix + 'pre_feedforward_layernorm.weight', false);
-        Rename(GGUFPrefix + 'post_ffw_norm.weight',
-          HFPrefix + 'post_feedforward_layernorm.weight', false);
       end;
     end;
 
-    // llama.cpp permutes q/k rows into the interleaved-rotary layout for the
-    // INTERLEAVED-rope families (llama/qwen2); Gemma uses NEOX rope and is
-    // stored in HF order, so it gets NO de-interleave.
-    if Arch = 'qwen2' then
-    begin
-      NumLayersM1 := Config.NumLayers - 1;
+    // llama.cpp's convert script permutes the q/k rows (and the qwen2 q/k
+    // biases) from HF rotate_half into the interleaved rotary layout; the
+    // reader undoes it so the core builder receives HF-order rows. Gemma
+    // uses NEOX rope and is stored in HF order: no de-interleave.
+    if Arch <> 'gemma2' then
       for BlockCnt := 0 to NumLayersM1 do
       begin
         HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
@@ -26174,19 +26017,65 @@ begin
           HFPrefix + 'self_attn.q_proj.weight', HeadDim);
         Reader.RegisterRowDeinterleave(
           HFPrefix + 'self_attn.k_proj.weight', HeadDim);
-        // The q/k biases follow the same per-head interleave.
-        Reader.RegisterRowDeinterleave(
-          HFPrefix + 'self_attn.q_proj.bias', HeadDim);
-        Reader.RegisterRowDeinterleave(
-          HFPrefix + 'self_attn.k_proj.bias', HeadDim);
+        if Arch = 'qwen2' then
+        begin
+          Reader.RegisterRowDeinterleave(
+            HFPrefix + 'self_attn.q_proj.bias', HeadDim);
+          Reader.RegisterRowDeinterleave(
+            HFPrefix + 'self_attn.k_proj.bias', HeadDim);
+        end;
       end;
-    end;
-    OK := true;
-  finally
-    if not OK then Reader.Free;
+  except
+    Reader.Free;
+    raise;
+  end;
+  Result := Reader;
+end;
+
+function BuildLlamaFromGGUFEx(const FileName: string;
+  out Config: TLlamaConfig; pSeqLen: integer = 0;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+var
+  Reader: TNNetGGUFReader;
+begin
+  Reader := CreateLlamaGGUFReader(FileName, Config);
+  if Config.ModelType <> 'llama' then
+  begin
+    Reader.Free;
+    ImportError('Llama GGUF import: general.architecture is "' +
+      Config.ModelType + '" - only "llama" is supported here: ' + FileName);
   end;
   Result := BuildLlamaFromTensorReaderWithConfig(Reader, FileName, Config,
     pSeqLen, pTrainable, pQuantizeInt8);
+end;
+
+function BuildLlamaFromGGUF(const FileName: string;
+  pSeqLen: integer = 0; pTrainable: boolean = true;
+  pQuantizeInt8: boolean = false): TNNet;
+var
+  IgnoredConfig: TLlamaConfig;
+begin
+  Result := BuildLlamaFromGGUFEx(FileName, IgnoredConfig, pSeqLen,
+    pTrainable, pQuantizeInt8);
+end;
+
+function BuildFromGGUFEx(const FileName: string;
+  out Config: TLlamaConfig; pSeqLen: integer = 0;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
+  pOmitLMHead: boolean = false): TNNet;
+var
+  Reader: TNNetSafeTensorsReader;
+begin
+  Reader := CreateLlamaGGUFReader(FileName, Config);
+  // A borrowing build reads only the metadata: the owner net holds the
+  // weights.
+  if Assigned(pWeightOwner) then FreeAndNil(Reader)
+  else if pLoRAAdapterDir <> '' then
+    Reader := TNNetLoRAMergeReader.Create(Reader, pLoRAAdapterDir);
+  Result := BuildLlamaFromTensorReaderWithConfig(Reader, FileName, Config,
+    pSeqLen, pTrainable, pQuantizeInt8, pWeightOwner,
+    {pStopBeforeFinalNorm=}false, {pDeepStackInputs=}0, pOmitLMHead);
 end;
 
 function BuildFromGGUF(const FileName: string;

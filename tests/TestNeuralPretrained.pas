@@ -709,6 +709,8 @@ type
     procedure TestBuildFromGGUFGemma2RoundTrip;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
+    procedure TestBuildFromGGUFWeightOwnerTwin;
+    procedure TestBuildFromGGUFOmitLMHead;
     procedure TestGGUFMetaArrayStaging;
     procedure TestGGUFWriterGpt2TokenizerRoundTrip;
     procedure TestTNNetGGUFWriterRoundTrip;
@@ -9636,6 +9638,98 @@ begin
   end;
   AssertTrue('BuildFromGGUF must reject starcoder2', Raised);
   DeleteFile(GGUFPath);
+end;
+
+// A width-4 net of tiny_llama_q8.gguf borrowing every weight from a width-1
+// net gives the logits of a width-4 net built alone. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFWeightOwnerTwin;
+const
+  TwinWidth = 4;
+var
+  Owner, Twin, Alone: TNNet;
+  Config: TLlamaConfig;
+  Input, LogitsTwin, LogitsAlone: TNNetVolume;
+  TokenPos: integer;
+begin
+  Owner := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+    {pSeqLen=}1, {pTrainable=}false);
+  Twin := nil;
+  Alone := nil;
+  Input := TNNetVolume.Create(TwinWidth, 1, 1);
+  LogitsTwin := TNNetVolume.Create();
+  LogitsAlone := TNNetVolume.Create();
+  try
+    Twin := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+      TwinWidth, {pTrainable=}false, {pQuantizeInt8=}false, Owner);
+    Alone := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+      TwinWidth, {pTrainable=}false);
+    AssertWeightsLinked(Twin, Owner, 'gguf twin');
+    AssertEquals('twin CountWeights', 0, Twin.CountWeights());
+    AssertEquals('twin sized no weight storage of its own', 0,
+      Twin.WeightElementsSized());
+    for TokenPos := 0 to TwinWidth - 1 do
+      Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+    Twin.Compute(Input);
+    Twin.GetOutput(LogitsTwin);
+    Alone.Compute(Input);
+    Alone.GetOutput(LogitsAlone);
+    AssertEquals('logit count', LogitsAlone.Size, LogitsTwin.Size);
+    AssertEquals('twin logits bit-equal to the net built alone', 0.0,
+      MaxAbsVolumeDiff(LogitsTwin, LogitsAlone), 0.0);
+  finally
+    LogitsAlone.Free;
+    LogitsTwin.Free;
+    Input.Free;
+    Alone.Free;
+    Twin.Free;
+    Owner.Free;
+  end;
+end;
+
+// pOmitLMHead: the net of tiny_llama_q8.gguf ends at the final norm, and its
+// output equals the final-norm output of the full net. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFOmitLMHead;
+const
+  SeqLen = 4;
+var
+  Full, NoHead: TNNet;
+  Config, NoHeadConfig: TLlamaConfig;
+  Input: TNNetVolume;
+  FinalNorm: TNNetLayer;
+  TokenPos, LayerPos: integer;
+begin
+  Full := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+    SeqLen, {pTrainable=}false);
+  NoHead := nil;
+  Input := TNNetVolume.Create(SeqLen, 1, 1);
+  try
+    NoHead := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), NoHeadConfig,
+      SeqLen, {pTrainable=}false, {pQuantizeInt8=}false, {pWeightOwner=}nil,
+      {pLoRAAdapterDir=}'', {pOmitLMHead=}true);
+    FinalNorm := nil;
+    LayerPos := Full.GetLastLayerIdx();
+    while (FinalNorm = nil) and (LayerPos >= 0) do
+    begin
+      if Full.Layers[LayerPos] is TNNetTokenRMSNorm then
+        FinalNorm := Full.Layers[LayerPos];
+      Dec(LayerPos);
+    end;
+    AssertTrue('the full net has a final norm', FinalNorm <> nil);
+    AssertEquals('full net output depth = vocab', Config.VocabSize,
+      Full.GetLastLayer().Output.Depth);
+    AssertEquals('no-head output depth = hidden size', Config.HiddenSize,
+      NoHead.GetLastLayer().Output.Depth);
+    for TokenPos := 0 to SeqLen - 1 do
+      Input.FData[TokenPos] := (5 * TokenPos + 2) mod Config.VocabSize;
+    Full.Compute(Input);
+    NoHead.Compute(Input);
+    AssertEquals('no-head output equals the final-norm output', 0.0,
+      MaxAbsVolumeDiff(NoHead.GetLastLayer().Output, FinalNorm.Output), 0.0);
+  finally
+    Input.Free;
+    NoHead.Free;
+    Full.Free;
+  end;
 end;
 
 // Q8_0-direct-from-int8 writer path: when a layer already holds the int8
