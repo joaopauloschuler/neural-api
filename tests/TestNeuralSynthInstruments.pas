@@ -10,8 +10,8 @@ seeds differ, every setting at both ends and every choice, slurred phrases,
 refusals; the orchestral families' pure functions against the Python original.
 The call per instrument is the fixture tool's (tools/synth_fixture.py).
 The default run renders each fixture sound once (variant 0, kept for every test that
-reads it) and takes the pitch, length, seed and reused-result properties on the
-instruments but the orchestral ones; TTestNeuralSynthInstrumentsSlow (NEURAL_SLOW_TESTS=1)
+reads it), the pitch at LightSettings, and the length, seed and reused-result properties
+on the instruments but the orchestral ones; TTestNeuralSynthInstrumentsSlow (NEURAL_SLOW_TESTS=1)
 adds variants 1 and 2, takes every property on every instrument at the default settings,
 the setting ends and the slurred phrases.
 Coded by Claude (AI).
@@ -36,7 +36,7 @@ type
     procedure TestExactNonDefaults;
     // Variant 0 of the random instruments inside the widened range.
     procedure TestRandomInstruments;
-    // The instruments but the orchestral ones.
+    // At LightSettings but the percussion.
     procedure TestPitch;
     // The instruments but the orchestral ones (their fixture sounds check one length).
     procedure TestLengthFollowsDuration;
@@ -563,13 +563,13 @@ begin
   CheckRandomInstruments(csSeedVariants);
 end;
 
-// Every note and pad at two notes at the default settings when IsFull, else the instruments but the orchestral ones.
-procedure CheckPitch(IsFull: boolean);
+// Every note and pad at two notes, at LightSettings (not the percussion) when IsLight, else the default settings.
+procedure CheckPitch(IsLight: boolean);
 const
   csPitchNotes: array[0..1] of integer = (57, 69);
 var
   Fft: TSynthFFT;
-  InstrumentPos, NotePos, CheckCount, SkippedCount: integer;
+  InstrumentPos, NotePos, CheckCount: integer;
   Instrument: TSynthInstrument;
   Settings: TSynthSettingValues;
   Sound: TSynthSignal;
@@ -577,17 +577,13 @@ var
 begin
   Fft := Default(TSynthFFT);
   CheckCount := 0;
-  SkippedCount := 0;
   for InstrumentPos := 0 to SynthInstrumentCount - 1 do
   begin
     Instrument := SynthInstrumentAt(InstrumentPos);
     if Instrument.Kind = sikDrum then Continue;
-    if not IsFull and IsOrchestral(Instrument) then
-    begin
-      Inc(SkippedCount, Length(csPitchNotes));
-      Continue;
-    end;
-    Settings := Instrument.DefaultSettings;
+    // A shorter percussion ring moves its strongest partial: the percussion keeps its default decay.
+    if IsLight and (Instrument.Group <> 'percussion') then Settings := LightSettings(Instrument)
+    else Settings := Instrument.DefaultSettings;
     for NotePos := 0 to High(csPitchNotes) do
     begin
       Hz := SynthNoteHz(csPitchNotes[NotePos]);
@@ -599,18 +595,18 @@ begin
       TAssert.AssertEquals(Format('%s note %d', [Instrument.Name, csPitchNotes[NotePos]]), '', PitchProblem(Fft, Sound, Hz));
     end;
   end;
-  TAssert.AssertEquals('pitch checks (23 notes and 4 pads, 2 notes each)', 54, CheckCount + SkippedCount);
+  TAssert.AssertEquals('pitch checks (23 notes and 4 pads, 2 notes each)', 54, CheckCount);
   SynthFFTRelease(Fft);
 end;
 
 procedure TTestNeuralSynthInstruments.TestPitch;
 begin
-  CheckPitch(False);
+  CheckPitch(True);
 end;
 
 procedure TTestNeuralSynthInstrumentsSlow.TestPitch;
 begin
-  CheckPitch(True);
+  CheckPitch(False);
 end;
 
 { Two held lengths of every instrument at the default settings when IsFull, else of the instruments but the
