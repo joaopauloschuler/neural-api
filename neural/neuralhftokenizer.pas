@@ -388,7 +388,8 @@ type
       //   * tokenizer.ggml.model = "llama" -> SentencePiece BPE (merges from
       //     ReconstructBPEMerges, no split at U+2581); "t5" -> Unigram
       //     (Viterbi). Both: U+2581 for space, <0xNN> byte fallback,
-      //     tokenizer.ggml.add_space_prefix false -> no prepended U+2581,
+      //     tokenizer.ggml.add_space_prefix false (absent: false for a Gemma
+      //     general.architecture, true otherwise) -> no prepended U+2581,
       //     special pieces (token_type CONTROL/UNKNOWN/USER_DEFINED) exposed
       //     as added tokens.
       //   * tokenizer.ggml.model = "gpt2"   -> byte-level BPE: tokens + the
@@ -3103,7 +3104,7 @@ procedure TNeuralHFTokenizer.LoadFromGGUF(const FileName: string);
 //   except the "gpt2" path's USER_DEFINED pieces, which are not special.
 var
   Reader: TNNetGGUFReader;
-  Model: string;
+  Model, Arch: string;
   TokCount, Cnt, TokCountM1: integer;
   ScoreCount, TypeCount, MergeCount, MergeCountM1: Int64;
   HasScores, HasTypes: boolean;
@@ -3174,8 +3175,11 @@ begin
         if (Cnt = 0) or (FUniScore[Cnt] < FUniMinScore) then
           FUniMinScore := FUniScore[Cnt];
       end;
+      // An absent key means "prepend", except on Gemma files, whose Hugging
+      // Face tokenizer.json has no Prepend normalizer.
+      Arch := Reader.GetMetaString('general.architecture', '');
       AddSpacePrefix := Reader.GetMetaBool('tokenizer.ggml.add_space_prefix',
-        true);
+        (Arch <> 'gemma') and (Arch <> 'gemma2') and (Arch <> 'gemma3'));
       if FUnigram then
       begin
         // Metaspace pre-tokenizer (same wiring the .model path uses).

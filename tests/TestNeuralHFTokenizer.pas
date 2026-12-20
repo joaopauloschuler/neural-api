@@ -118,6 +118,9 @@ type
     // "llama" scores not in id order: the higher-score merge "bc" (id 8)
     // wins over "ab" (id 7) on "abc".
     procedure TestLoadFromGGUFLlamaMergeOrderFollowsScores;
+    // No add_space_prefix key: a "gemma" file gets no U+2581 in front, a
+    // "llama" file keeps it; an explicit key wins on both.
+    procedure TestLoadFromGGUFAbsentSpacePrefixFollowsArchitecture;
     procedure TestLoadFromGGUFGpt2RoundTrip;
     procedure TestLoadFromGGUFRejectsUnsupportedModel;
     // Writer-side complement of TestLoadFromGGUFGpt2RoundTrip: emit a loaded
@@ -1807,8 +1810,14 @@ end;
 
 // Writes the tokenizer.ggml.* block of a tokenizer.json fixture plus one dummy
 // tensor; "llama" gets scores -id and no merges, Pre '' writes no .pre key.
+type
+  // How the fixture writer emits tokenizer.ggml.add_space_prefix.
+  TGGUFSpacePrefixKey = (gspAbsent, gspFalse, gspTrue);
+
 procedure WriteTokenizerGGUFFromJSON(const JSONPath, GGUFPath, Model,
-  Pre: string; BosId, EosId, UnkId: integer; AddSpacePrefix: boolean = true);
+  Pre: string; BosId, EosId, UnkId: integer;
+  SpacePrefixKey: TGGUFSpacePrefixKey = gspAbsent;
+  const Architecture: string = 'llama');
 var
   FS: TFileStream;
   RawJson: string;
@@ -1904,11 +1913,12 @@ begin
   Writer := TNNetGGUFWriter.Create(GGUFPath);
   Dummy := TNNetVolume.Create(4, 1, 1);
   try
-    Writer.AddMetaString('general.architecture', 'llama');
+    Writer.AddMetaString('general.architecture', Architecture);
     Writer.AddMetaString('tokenizer.ggml.model', Model);
     if Pre <> '' then Writer.AddMetaString('tokenizer.ggml.pre', Pre);
-    if not AddSpacePrefix then
-      Writer.AddMetaBool('tokenizer.ggml.add_space_prefix', false);
+    if SpacePrefixKey <> gspAbsent then
+      Writer.AddMetaBool('tokenizer.ggml.add_space_prefix',
+        SpacePrefixKey = gspTrue);
     Writer.AddMetaStringArray('tokenizer.ggml.tokens', Tokens);
     Writer.AddMetaFloat32Array('tokenizer.ggml.scores', Scores);
     Writer.AddMetaInt32Array('tokenizer.ggml.token_type', Types);
@@ -2069,7 +2079,7 @@ begin
 
     // add_space_prefix false: no U+2581 (id 305) before "Hello".
     WriteTokenizerGGUFFromJSON(FixturePath(Group.Get('tokenizer', '')),
-      NoPrefixPath, 'llama', '', Src.BosId, Src.EosId, Src.UnkId, false);
+      NoPrefixPath, 'llama', '', Src.BosId, Src.EosId, Src.UnkId, gspFalse);
     NoPrefix.LoadFromGGUF(NoPrefixPath);
     IdsSrc := Src.Encode('Hello world');
     IdsG := NoPrefix.Encode('Hello world');
@@ -2095,6 +2105,73 @@ begin
     DeleteFile(GGUFPath);
     DeleteFile(SavedPath);
     DeleteFile(NoPrefixPath);
+  end;
+end;
+
+procedure TTestNeuralHFTokenizer.TestLoadFromGGUFAbsentSpacePrefixFollowsArchitecture;
+const
+  csText = 'Hello world';
+var
+  Root: TJSONData;
+  Group: TJSONObject;
+  Src, Gguf, Saved: TNeuralHFTokenizer;
+  GGUFPath, SavedPath, JSONPath: string;
+  IdsSrc: TNeuralIntegerArray;
+
+  procedure AssertIds(const Context: string; Ids: TNeuralIntegerArray;
+    WithPrefix: boolean);
+  var
+    Skip, K: integer;
+  begin
+    if WithPrefix then Skip := 0 else Skip := 1;
+    AssertEquals(Context + ': id count', Length(IdsSrc) - Skip, Length(Ids));
+    for K := 0 to High(Ids) do
+      AssertEquals(Context + ': id[' + IntToStr(K) + ']', IdsSrc[K + Skip],
+        Ids[K]);
+  end;
+
+  procedure LoadCase(const Architecture: string;
+    SpacePrefixKey: TGGUFSpacePrefixKey);
+  begin
+    WriteTokenizerGGUFFromJSON(JSONPath, GGUFPath, 'llama', '', Src.BosId,
+      Src.EosId, Src.UnkId, SpacePrefixKey, Architecture);
+    Gguf.LoadFromGGUF(GGUFPath);
+  end;
+
+begin
+  Root := LoadFixtureJSON(FixturePath('hf_tokenizer_cases.json'));
+  GGUFPath := GetTempDir(false) + 'cai_tok_gguf_arch_prefix_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  SavedPath := GetTempDir(false) + 'cai_tok_gguf_arch_prefix_saved_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Src := TNeuralHFTokenizer.Create();
+  Gguf := TNeuralHFTokenizer.Create();
+  Saved := TNeuralHFTokenizer.Create();
+  try
+    Group := TJSONObject(Root).Objects['metaspace'];
+    JSONPath := FixturePath(Group.Get('tokenizer', ''));
+    Src.LoadFromFile(JSONPath);
+    IdsSrc := Src.Encode(csText);
+    AssertEquals('source: first id is the U+2581 prefix', 305, IdsSrc[0]);
+
+    LoadCase('llama', gspAbsent);
+    AssertIds('llama, no key', Gguf.Encode(csText), true);
+    LoadCase('gemma3', gspTrue);
+    AssertIds('gemma3, key true', Gguf.Encode(csText), true);
+    LoadCase('gemma2', gspAbsent);
+    AssertIds('gemma2, no key', Gguf.Encode(csText), false);
+    LoadCase('gemma', gspAbsent);
+    AssertIds('gemma, no key', Gguf.Encode(csText), false);
+    SaveTokenizerGGUFFile(Gguf, SavedPath);
+    Saved.LoadFromGGUF(SavedPath);
+    AssertIds('gemma, saved as llama', Saved.Encode(csText), false);
+  finally
+    Saved.Free;
+    Gguf.Free;
+    Src.Free;
+    Root.Free;
+    DeleteFile(GGUFPath);
+    DeleteFile(SavedPath);
   end;
 end;
 
