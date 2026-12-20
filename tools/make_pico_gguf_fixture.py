@@ -88,8 +88,8 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       layers, 2 heads / 1 kv head x 4 dims, TIED head) converted to GGUF with
       general.architecture "granite", the llama tensor names and the four
       scalars granite.attention.scale, .embedding_scale, .residual_scale and
-      .logit_scale (the HF logits_scaling divisor). q/k rows in HF order
-      (GRANITE_QK_PERMUTED); no real "granite" file has confirmed it.
+      .logit_scale (the HF logits_scaling divisor). q/k rows permuted as
+      for "llama", as in granite-3.3-2b-instruct-f16.gguf.
 
   tests/fixtures/tiny_llama_chat_sampling.gguf
       tiny_llama_chat.gguf plus general.sampling.temp = 0.5, top_p = 0.75
@@ -180,16 +180,11 @@ PHI3_HF_TO_GGUF = {
 }
 
 
-# Whether llama.cpp's converter permutes the q/k rows of "granite" as for
-# "llama" (unchecked); must match GraniteQKInterleaved of the Pascal reader.
-GRANITE_QK_PERMUTED = False
-
-
 def llama_gguf_tensors(cfg, weights, arch="llama"):
     """Yields (ggml name, float32 array, is_matrix) for every tensor of a
     llama, qwen3, gemma, gemma3, olmo2, phi3 or granite GGUF file; q/k rows
-    permuted like convert_hf_to_gguf.py for "llama" (and "granite" when
-    GRANITE_QK_PERMUTED). weights maps HF tensor names to
+    permuted like convert_hf_to_gguf.py for "llama" and "granite".
+    weights maps HF tensor names to
     float32 arrays (HF [out, in] row layout, q/k in HF rotate_half order);
     gemma and gemma3 norm gains are written as 1 + w, as llama.cpp's Gemma
     converters store them."""
@@ -209,7 +204,7 @@ def llama_gguf_tensors(cfg, weights, arch="llama"):
                           "mlp.up_proj.weight"):
             del block_names[hf_suffix]
         block_names.update(PHI3_HF_TO_GGUF)
-    permuted = arch == "llama" or (arch == "granite" and GRANITE_QK_PERMUTED)
+    permuted = arch in ("llama", "granite")
     gemma_gain = arch in ("gemma", "gemma3")
     yield "token_embd.weight", weights["model.embed_tokens.weight"], True
     for b in range(cfg["num_hidden_layers"]):

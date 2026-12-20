@@ -1137,7 +1137,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pQuantizeInt8: boolean = false): TNNet;
 
 // Opens a "llama"/"qwen2"/"qwen3"/"gemma"/"gemma2"/"gemma3"/"olmo2"/"phi3"/"granite" .gguf, fills Config from <arch>.*, renames
-// its tensors to HF names, registers the "llama" q/k de-interleave and the Gemma gain offset -1; caller owns it.
+// its tensors to HF names, registers the "llama"/"granite" q/k de-interleave and the Gemma gain offset -1; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
 
@@ -25884,8 +25884,6 @@ end;
 
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
-const
-  GraniteQKInterleaved = false;
 var
   Reader: TNNetGGUFReader;
   Arch, GGUFPrefix, HFPrefix, TensorNameAt: string;
@@ -26242,12 +26240,11 @@ begin
       end;
     end;
 
-    // llama.cpp's convert script permutes the q/k rows from HF rotate_half
-    // into the interleaved rotary layout for "llama"; the reader undoes it so
-    // the core builder receives HF-order rows. qwen2, qwen3, gemma, gemma2,
-    // gemma3, olmo2 and phi3 use NEOX rope and are read in HF order. granite:
-    // unchecked; set GraniteQKInterleaved true if a real file is permuted.
-    if (Arch = 'llama') or ((Arch = 'granite') and GraniteQKInterleaved) then
+    // llama.cpp's convert script permutes the q/k rows of "llama" and
+    // "granite" from HF rotate_half into the interleaved rotary layout; the
+    // reader undoes it. qwen2, qwen3, gemma, gemma2, gemma3, olmo2 and phi3
+    // use NEOX rope and are stored in HF order.
+    if (Arch = 'llama') or (Arch = 'granite') then
       for BlockCnt := 0 to NumLayersM1 do
       begin
         HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
