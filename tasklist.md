@@ -1881,11 +1881,11 @@ tools under `tools/` need no approval when they help the Pascal coding.
         converter source on the PC6 machine:
         `tokenizer.ggml.precompiled_charsmap` (uint8 array),
         `tokenizer.ggml.remove_extra_whitespaces`,
-        `tokenizer.ggml.add_space_prefix`. `LoadFromGGUF`
-        (neuralhftokenizer.pas:3096) reads `add_space_prefix` already and
-        sends "t5" to the Unigram code (`FUnigram := Model = 't5'`, 3163)
+        `tokenizer.ggml.add_space_prefix`. `TNeuralHFTokenizer.LoadFromGGUF`
+        (neuralhftokenizer.pas) reads `add_space_prefix` already and
+        sends "t5" to the Unigram code (`FUnigram := Model = 't5'`)
         without a charsmap; PC7 loads the other two keys into the same
-        fields PC5 sets, and `SaveTokenizerToGGUF` (3273) writes them. Test
+        fields PC5 sets, and `SaveTokenizerToGGUF` writes them. Test
         `TestLoadFromGGUFT5CharsMapRoundTrip`: `toy_spm_nmt_nfkc.model`
         saved to GGUF and reloaded gives the PC1 SentencePiece ids on every
         text. Depends on PC5.
@@ -3370,7 +3370,7 @@ Suspected, unconfirmed:
       with same-sign terms at the smallest slab). Settled by FH2, which writes
       the test first.
 - [ ] `LoadFromGGUF` "llama" tokenizer path on a real vocabulary. The
-      "llama" branch (neuralhftokenizer.pas:3191) ranks the merges with
+      "llama" branch of `LoadFromGGUF` (neuralhftokenizer.pas) ranks the merges with
       `ReconstructBPEMerges` by the merged piece's score, highest first, then
       by piece id; llama.cpp merges the adjacent pair whose piece has the
       highest score, and among equal scores the leftmost pair, which a rank
@@ -5126,9 +5126,9 @@ Open points left by removed tasks:
       one scale per 32-element block and the int8 weight rows hold one scale per
       row, so the direct load needs block scales in the int8 storage first.
 - [ ] Tokenizer follow-ups for neuralhftokenizer.pas: GGUF tokenizer
-      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3096).
+      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas).
       The "gpt2" path reads the `tokenizer.ggml.pre` metadata string through
-      `ApplyGGUFPreTokenizerName` (3056) and raises for a value it does not
+      `ApplyGGUFPreTokenizerName` and raises for a value it does not
       map. "llama" loads as SentencePiece BPE, "t5" as Unigram.
       Still DEFERRED and outside Feature A: `tokenizer.ggml.model` "bert"
       (WordPiece; llama.cpp uses it for embedding encoders, which ChatTerminal
