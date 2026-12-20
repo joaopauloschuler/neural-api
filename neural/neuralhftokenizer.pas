@@ -340,6 +340,15 @@ type
         out TokenIndex: integer): boolean;
       function IsAddedTokenId(Id: integer; out TokenIndex: integer): boolean;
       procedure BuildAddedIdIndex();
+      // Sets the fields of the regex Split pre-tokenizer whose tokenizer.json
+      // pattern is Pattern; raises EHFTokenizerError for any other pattern.
+      procedure ApplySplitPattern(const Pattern: string);
+      // Sets the byte-level pre-tokenizer fields for a GGUF tokenizer.ggml.pre
+      // value ('' = key absent); raises EHFTokenizerError for any other value.
+      procedure ApplyGGUFPreTokenizerName(const PreName: string);
+      // The tokenizer.ggml.pre value that ApplyGGUFPreTokenizerName maps back
+      // onto this byte-level tokenizer's fields, or '' when there is none.
+      function GGUFPreTokenizerName(): string;
     public
       constructor Create();
       destructor Destroy(); override;
@@ -381,7 +390,8 @@ type
       //     exposed as added tokens.
       //   * tokenizer.ggml.model = "gpt2"   -> byte-level BPE: tokens + the
       //     tokenizer.ggml.merges array fed into the BPE path with the GPT-2
-      //     bytes<->unicode table and the cl100k Split pre-tokenizer.
+      //     bytes<->unicode table and the pre-tokenizer tokenizer.ggml.pre
+      //     names; USER_DEFINED pieces become non-special added tokens.
       //   * "bert" / "no_vocab" (and any other value) raise EHFTokenizerError
       //     (deferred). Special-token ids come from
       //     tokenizer.ggml.{bos,eos,unknown,padding}_token_id when present.
@@ -391,7 +401,7 @@ type
       // block on an open TNNetGGUFWriter, the exact inverse of LoadFromGGUF.
       // Writes tokenizer.ggml.model ("gpt2" for byte-level BPE, "llama" for
       // Unigram-with-scores), the id-indexed .tokens / .scores / .token_type
-      // arrays, the .merges array (byte-level BPE only, ordered by rank), and
+      // arrays, the .merges and .pre values (byte-level BPE only), and
       // the scalar bos/eos/unknown token ids when present. The caller adds the
       // rest of the file (general.* metadata + tensors) and calls SaveToFile.
       // Raises EHFTokenizerError for the WordPiece path (no GGUF "bert" model
@@ -2109,35 +2119,7 @@ var
         raise EHFTokenizerError.Create(
           'Unsupported Split pre_tokenizer behavior "' +
           PreObj.Get('behavior', '') + '" (only Isolated, invert=false)');
-      if Pattern = csQwen2SplitPattern then
-      begin
-        FSplitDigitsMax := 1;
-        FSplitPreTok := true;
-      end
-      else if Pattern = csQwen35SplitPattern then
-      begin
-        // Qwen2 pattern with [\p{L}\p{M}]+ letter runs (marks join) and a
-        // \p{M}-excluding punct class -- same splitter, marks-join mode.
-        FSplitDigitsMax := 1;
-        FSplitMarksJoin := true;
-        FSplitPreTok := true;
-      end
-      else if Pattern = csCl100kSplitPattern then
-      begin
-        FSplitDigitsMax := 3;
-        FSplitPreTok := true;
-      end
-      else if (Pattern = csO200kSplitPattern) or
-        (Pattern = csO200kHarmonySplitPattern) then
-        // case-aware multi-alternation splitter (distinct from cl100k);
-        // the harmony variant (gpt-oss) splits identically under the
-        // ASCII-case approximation
-        FO200kPreTok := true
-      else
-        raise EHFTokenizerError.Create(
-          'Unsupported Split pre_tokenizer pattern (only the Qwen2, ' +
-          'Qwen3.5, Llama-3/cl100k and o200k patterns are recognized): ' +
-          Pattern);
+      ApplySplitPattern(Pattern);
     end
     else
       raise EHFTokenizerError.Create(
@@ -3026,6 +3008,79 @@ begin
     end;
 end;
 
+procedure TNeuralHFTokenizer.ApplySplitPattern(const Pattern: string);
+begin
+  if Pattern = csQwen2SplitPattern then
+  begin
+    FSplitDigitsMax := 1;
+    FSplitPreTok := true;
+  end
+  else if Pattern = csQwen35SplitPattern then
+  begin
+    // Qwen2 pattern with [\p{L}\p{M}]+ letter runs (marks join) and a
+    // \p{M}-excluding punct class -- same splitter, marks-join mode.
+    FSplitDigitsMax := 1;
+    FSplitMarksJoin := true;
+    FSplitPreTok := true;
+  end
+  else if Pattern = csCl100kSplitPattern then
+  begin
+    FSplitDigitsMax := 3;
+    FSplitPreTok := true;
+  end
+  else if (Pattern = csO200kSplitPattern) or
+    (Pattern = csO200kHarmonySplitPattern) then
+    // case-aware multi-alternation splitter (distinct from cl100k);
+    // the harmony variant (gpt-oss) splits identically under the
+    // ASCII-case approximation
+    FO200kPreTok := true
+  else
+    raise EHFTokenizerError.Create(
+      'Unsupported Split pre_tokenizer pattern (only the Qwen2, ' +
+      'Qwen3.5, Llama-3/cl100k and o200k patterns are recognized): ' +
+      Pattern);
+end;
+
+procedure TNeuralHFTokenizer.ApplyGGUFPreTokenizerName(const PreName: string);
+begin
+  // A file without the key keeps the cl100k split this loader always used.
+  if (PreName = '') or (PreName = 'llama-bpe') or (PreName = 'llama3') or
+    (PreName = 'llama-v3') then
+    ApplySplitPattern(csCl100kSplitPattern)
+  else if PreName = 'qwen2' then
+    ApplySplitPattern(csQwen2SplitPattern)
+  else if PreName = 'smollm' then
+  begin
+    FDigitsPreTok := true;
+    FDigitsIndividual := true;
+  end
+  // "default" and "gpt-2": the ByteLevel GPT-2 regex ClearState leaves set.
+  else if (PreName <> 'default') and (PreName <> 'gpt-2') then
+    raise EHFTokenizerError.Create('GGUF tokenizer.ggml.pre "' + PreName +
+      '" is not supported (only qwen2, llama-bpe, llama3, llama-v3, smollm, ' +
+      'default and gpt-2).');
+end;
+
+function TNeuralHFTokenizer.GGUFPreTokenizerName(): string;
+begin
+  Result := '';
+  if FDeepSeekPreTok or FO200kPreTok or FFalconPreTok or FClipPreTok or
+    FMetaspacePreTok or (FLiteralSplit <> '') or FSplitMarksJoin or
+    FAddPrefixSpace then
+    exit;
+  if FSplitPreTok then
+  begin
+    if FDigitsPreTok then exit;
+    if FSplitDigitsMax = 1 then Result := 'qwen2'
+    else if FSplitDigitsMax = 3 then Result := 'llama-bpe';
+  end
+  else if FByteLevelUseRegex then
+  begin
+    if not FDigitsPreTok then Result := 'gpt-2'
+    else if FDigitsIndividual then Result := 'smollm';
+  end;
+end;
+
 procedure TNeuralHFTokenizer.LoadFromGGUF(const FileName: string);
 // GGUF tokenizer.ggml.token_type enum (llama.cpp llama_token_attr / the
 // legacy llama_token_type values shipped in tokenizer.ggml.token_type):
@@ -3136,11 +3191,9 @@ begin
     end
     else if Model = 'gpt2' then
     begin
-      // Byte-level BPE: GPT-2 bytes<->unicode table + the cl100k Split
-      // pre-tokenizer + the merges array.
       FByteLevel := true;
-      FSplitPreTok := true;
-      FSplitDigitsMax := 3;
+      ApplyGGUFPreTokenizerName(
+        Reader.GetMetaString('tokenizer.ggml.pre', ''));
       MergeCount := Reader.GetMetaArrayCount('tokenizer.ggml.merges');
       MergeCountM1 := MergeCount - 1;
       FMerges.Sorted := false;
@@ -3156,9 +3209,9 @@ begin
       HFEndBulkFill(FMerges);
       FMergeHashBuilt := false;   // merge pair hash must be rebuilt
 
-      // Expose CONTROL / USER_DEFINED pieces as added special tokens so they
-      // round-trip verbatim (e.g. <|endoftext|>); fall back to id-based
-      // special wiring below.
+      // CONTROL pieces become special added tokens (e.g. <|endoftext|>);
+      // USER_DEFINED pieces (e.g. Qwen3's <think>) non-special ones, so
+      // Decode(skip_special) keeps them.
       SetLength(FAddedTokens, 0);
       FAddedIdIndexBuilt := false;   // added-token id map must be rebuilt
       for Cnt := 0 to TokCountM1 do
@@ -3172,7 +3225,7 @@ begin
           SetLength(FAddedTokens, Length(FAddedTokens) + 1);
           FAddedTokens[High(FAddedTokens)].Content := FIdToToken[Cnt];
           FAddedTokens[High(FAddedTokens)].Id := Cnt;
-          FAddedTokens[High(FAddedTokens)].Special := true;
+          FAddedTokens[High(FAddedTokens)].Special := TokType = 3;
         end;
       end;
       // GPT-2 family: <|endoftext|> doubles as BOS when no explicit bos id.
@@ -3198,7 +3251,7 @@ var
   Tokens, Merges: array of string;
   Scores: array of single;
   Types: array of Int64;
-  Sep, Combined, Left, Right: string;
+  Sep, Combined, Left, Right, PreName: string;
 begin
   if Writer = nil then
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: nil writer.');
@@ -3228,18 +3281,29 @@ begin
     else Scores[Cnt] := 0;
     Types[Cnt] := 1; // NORMAL (overridden below for added/special pieces)
   end;
-  // Tag added pieces: special -> CONTROL (3); the unk piece -> UNKNOWN (2).
+  // Tag added pieces: special -> CONTROL (3); the unk piece -> UNKNOWN (2);
+  // a non-special byte-level piece -> USER_DEFINED (4).
   AddedHi := High(FAddedTokens);
   for Cnt := 0 to AddedHi do
     if (FAddedTokens[Cnt].Id >= 0) and (FAddedTokens[Cnt].Id <= High(Types)) then
     begin
       if FAddedTokens[Cnt].Id = FUnkId then Types[FAddedTokens[Cnt].Id] := 2
-      else if FAddedTokens[Cnt].Special then Types[FAddedTokens[Cnt].Id] := 3;
+      else if FAddedTokens[Cnt].Special then Types[FAddedTokens[Cnt].Id] := 3
+      else if FByteLevel then Types[FAddedTokens[Cnt].Id] := 4;
     end;
   if (FUnkId >= 0) and (FUnkId <= High(Types)) and (Types[FUnkId] = 1) then
     Types[FUnkId] := 2;
 
-  if FByteLevel then Writer.AddMetaString('tokenizer.ggml.model', 'gpt2')
+  if FByteLevel then
+  begin
+    PreName := GGUFPreTokenizerName();
+    if PreName = '' then
+      raise EHFTokenizerError.Create('SaveTokenizerToGGUF: this byte-level ' +
+        'pre-tokenizer has no tokenizer.ggml.pre value that LoadFromGGUF ' +
+        'maps back (supported: qwen2, llama-bpe, smollm, gpt-2).');
+    Writer.AddMetaString('tokenizer.ggml.model', 'gpt2');
+    Writer.AddMetaString('tokenizer.ggml.pre', PreName);
+  end
   else if FUnigram then Writer.AddMetaString('tokenizer.ggml.model', 'llama')
   else
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: this tokenizer is ' +

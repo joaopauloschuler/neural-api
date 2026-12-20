@@ -168,38 +168,17 @@ tools under `tools/` need no approval when they help the Pascal coding.
       programs it touched compile and the tests it names pass, together with
       the existing tests of the routines it changed; it does not run the
       whole suite. The default and -dAVX2 suites run once, after GA7.
-  - [ ] GA3. `LoadFromGGUF` "gpt2" path reads `tokenizer.ggml.pre`.
-        neuralhftokenizer.pas:3143 sets `FSplitPreTok` with
-        `FSplitDigitsMax := 3` for every file. Map the string onto the
-        fields the `tokenizer.json` loader already sets (near 2114-2127):
-        "qwen2" -> Split with `FSplitDigitsMax := 1`; "llama-bpe" (also
-        "llama3", "llama-v3") -> Split with 3; "smollm" -> `FDigitsPreTok` +
-        `FDigitsIndividual` + ByteLevel regex; "default" and "gpt-2" ->
-        ByteLevel regex only; absent key -> today's behaviour; any other
-        value raises EHFTokenizerError naming it. Token types: 3 (CONTROL)
-        stays `Special := true`; 4 (USER_DEFINED) becomes an added token with
-        `Special := false`, because `GenerateFromIds` decodes with
-        `SkipSpecialTokens=true` (neuralchatengine.pas:4775) and would drop e.g. Qwen3's `<think>`.
-        `SaveTokenizerToGGUF` (3190) writes the matching `tokenizer.ggml.pre`.
-        Tests in TestNeuralHFTokenizer.pas: `TestLoadFromGGUFGpt2PreTokNames`
-        writes `tiny_bpe_split_qwen2_tokenizer.json`,
-        `tiny_bpe_split_cl100k_tokenizer.json` and
-        `tiny_bpe_digits_bytelevel_tokenizer.json` through
-        `WriteTokenizerGGUFFromJSON` (1799, extended with the `pre` string)
-        and asserts ids equal to `LoadFromFile` on the texts of
-        `hf_tokenizer_cases.json`; `TestLoadFromGGUFUnknownPreTokRaises`.
-        Depends on: nothing.
   - [ ] GA4. `LoadFromGGUF` "llama" path tokenizes as SentencePiece BPE.
-        neuralhftokenizer.pas:3094 sets `FUnigram := true` for every "llama"
+        neuralhftokenizer.pas:3149 sets `FUnigram := true` for every "llama"
         file. llama.cpp writes "llama" for SentencePiece vocabularies and
         tokenizes them by merging the highest-score adjacent pair; TinyLlama,
         Mistral and Gemma `.model` files are BPE-type. llama.cpp names Unigram
         vocabularies "t5". Change: "llama" calls `ReconstructBPEMerges` (the
         routine `LoadSentencePieceModel` uses for `model_type = 2`, line
-        2991) and keeps metaspace + byte fallback; "t5" takes today's Unigram
+        2973) and keeps metaspace + byte fallback; "t5" takes today's Unigram
         code; `SaveTokenizerToGGUF` writes "t5" for a Unigram tokenizer. Read
         `tokenizer.ggml.add_space_prefix` (false -> `FMSPrependScheme` not
-        'always'). Tests: `TestLoadFromGGUFLlamaRoundTrip` (1913) moves to
+        'always'). Tests: `TestLoadFromGGUFLlamaRoundTrip` (1922) moves to
         "t5"; new `TestLoadFromGGUFLlamaSentencePieceBPE` writes
         `tiny_bpe_metaspace_tokenizer.json` as "llama" with scores and asserts
         ids equal to `LoadFromFile` on the `metaspace` group of
@@ -242,7 +221,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `tools/make_pico_gguf_fixture.py` to write
         `tests/fixtures/tiny_llama_chat.gguf` (the `tiny_llama_q8` weights as
         Q8_0, a "gpt2" tokenizer block from
-        `tiny_bpe_split_qwen2_tokenizer.json`, a ChatML
+        `tiny_bpe_split_qwen2_tokenizer.json` with `tokenizer.ggml.pre`
+        "qwen2", a ChatML
         `tokenizer.chat_template`, `llama.context_length` 64). Test
         `TestChatEngineLoadsGGUF` (next to `TestLlamaChatInt4RowImport`,
         8912): `LoadModel` succeeds with the file path as `ModelDir`;
@@ -250,7 +230,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         equal those of the same weights loaded from a `MakeChatModelDir`
         directory; `--prefill-window 4` gives the same ids and the notice
         "sharing the loaded weights"; `--int4` on a Q4_0 copy of the fixture
-        reports direct-loaded layers. Depends on GA3, GA4.
+        reports direct-loaded layers. Depends on GA4.
   - [ ] GA7. Sampling defaults, notices and docs for a `.gguf`. `GenCfg` (2107)
         comes from `ReadGGUFChatSettings`: `general.sampling.temp`, `top_k`,
         `top_p`, `penalty_repeat` fill `TGenConfigDefaults`; a file without
@@ -1907,7 +1887,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (`LowercaseCP` covers Latin only; their users ALBERT, XLNet, RemBERT
       have no importer), `Nmt`, the `ByteLevel` normalizer, `Punctuation`,
       any `Replace` regex other than `\s+` and ` {2,}`.
-      Ordering with "GGUF Feature A": GA3 and GA4 change `LoadFromGGUF`
+      Ordering with "GGUF Feature A": GA4 changes `LoadFromGGUF`
       only; PC1-PC6 change `AddNormalizer`, `AddPreTokenizer`, the
       metaspace-family branch of `EncodeSegment` and
       `LoadSentencePieceModel`, so either group can go first. PC7 needs GA4.
@@ -3544,7 +3524,7 @@ Suspected, unconfirmed:
       65504 and become infinite when activations are large (about |b| > 4
       with same-sign terms at the smallest slab). Settled by FH2, which writes
       the test first.
-- [ ] `LoadFromGGUF` "llama" tokenizer path. neuralhftokenizer.pas:3094 sets
+- [ ] `LoadFromGGUF` "llama" tokenizer path. neuralhftokenizer.pas:3149 sets
       `FUnigram := true` for every "llama" file. llama.cpp writes "llama" for
       SentencePiece BPE vocabularies (TinyLlama, Mistral, Gemma), so their ids
       may differ from the ids `LoadSentencePieceModel` gives. GA4 changes the
@@ -5253,12 +5233,11 @@ Open points left by removed tasks:
       id 30); `GGMLTypeName` names it and `LoadTensorFlat` raises (subtask GA10
       adds the decode).
 - [ ] Tokenizer follow-ups for neuralhftokenizer.pas: GGUF tokenizer
-      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3022).
-      GGUF does name the pre-tokenizer, in the
-      `tokenizer.ggml.pre` metadata string; `LoadFromGGUF` does not read it and
-      always wires the cl100k Split (`FSplitDigitsMax := 3`). That, and the
-      "llama" (SentencePiece) path using Unigram Viterbi for every file, are
-      subtasks GA3 and GA4 of "GGUF Feature A" (section Infrastructure).
+      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3084).
+      The "gpt2" path reads the `tokenizer.ggml.pre` metadata string through
+      `ApplyGGUFPreTokenizerName` (3044) and raises for a value it does not
+      map. The "llama" (SentencePiece) path uses Unigram Viterbi for every
+      file; that is subtask GA4 of "GGUF Feature A" (section Infrastructure).
       Still DEFERRED and outside Feature A: `tokenizer.ggml.model` "bert"
       (WordPiece; llama.cpp uses it for embedding encoders, which ChatTerminal
       does not run) and "no_vocab" (the file has no tokenizer to load); both
