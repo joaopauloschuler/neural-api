@@ -231,8 +231,11 @@ type
     // borrowing that net's weights from a checkpoint path that does not exist.
     function BuildQwen35FixtureTwin(pSeqLen: integer;
       pQuantizeInt8: boolean = false; pWeightOwner: TNNet = nil): TNNet;
-    // Largest |A[i] - B[i]| over two volumes of the same size.
+    // Largest |A[i] - B[i]| over two volumes of the same size; NaN when any
+    // difference is NaN, so every "< tolerance" and "> 0" check fails.
     function MaxAbsVolumeDiff(A, B: TNNetVolume): double;
+    // Max(A, B) that stays NaN when either is NaN (Math.Max drops a NaN A).
+    function MaxKeepingNaN(A, B: double): double;
     // A tiny_sd15/unet IC-Light offset file (conv_in to InChannels) in the
     // temp folder; the caller deletes it.
     function WriteICLightOffsetFile(InChannels: integer): string;
@@ -9698,7 +9701,7 @@ begin
       NNG.Compute(Input);
       NNG.GetOutput(OutG);
       AssertEquals('output size', OutR.Size, OutG.Size);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
     end;
     AssertTrue('Qwen3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
       ' must be < 1e-4', MaxDiff < 1e-4);
@@ -10262,7 +10265,7 @@ begin
       NNG.Compute(Input);
       NNG.GetOutput(OutG);
       AssertEquals('output size', OutR.Size, OutG.Size);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
     end;
     AssertTrue('Gemma GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
       ' must be < 1e-4', MaxDiff < 1e-4);
@@ -10346,7 +10349,7 @@ begin
       NNG.Compute(Input);
       NNG.GetOutput(OutG);
       AssertEquals('output size', OutR.Size, OutG.Size);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
     end;
     AssertTrue('Phi-3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
       ' must be < 1e-4', MaxDiff < 1e-4);
@@ -10412,7 +10415,7 @@ begin
       NNG.Compute(Input);
       NNG.GetOutput(OutG);
       AssertEquals('output size', OutR.Size, OutG.Size);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
     end;
     AssertTrue('Granite GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
       ' must be < 1e-4', MaxDiff < 1e-4);
@@ -10530,7 +10533,7 @@ begin
       NNG.Compute(Input);
       NNG.GetOutput(OutG);
       AssertEquals('output size', OutR.Size, OutG.Size);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
     end;
     AssertTrue('Gemma3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
       ' must be < 1e-4', MaxDiff < 1e-4);
@@ -10618,7 +10621,7 @@ begin
       NNG.Compute(Input);
       NNG.GetOutput(OutG);
       AssertEquals('output size', OutR.Size, OutG.Size);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
     end;
     AssertTrue('OLMo-2 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
       ' must be < 1e-4', MaxDiff < 1e-4);
@@ -13311,8 +13314,15 @@ begin
   for Pos := 0 to MaxPos do
   begin
     Diff := Abs(A.FData[Pos] - B.FData[Pos]);
+    if IsNan(Diff) then Exit(NaN);
     if Diff > Result then Result := Diff;
   end;
+end;
+
+function TTestNeuralPretrained.MaxKeepingNaN(A, B: double): double;
+begin
+  if IsNan(A) or IsNan(B) then Result := NaN
+  else Result := Max(A, B);
 end;
 
 procedure TTestNeuralPretrained.LoadOracleTokenTensor(Root: TJSONData;
@@ -40250,7 +40260,7 @@ begin
     TransfersBefore := OpenCLProcessTransferTotals();
     Decoder.DecodeTiled(Latent, Image, 32, 16);
     RearmUploadBytes := UploadBytesSince();
-    MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(Image, TiledCPU));
+    MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Image, TiledCPU));
     WriteLn('  Qwen-Image-2.1 VAE shared weights: conv weights ', WeightBytes,
       ' B; uploads: EnableOpenCL ', ArmingUploadBytes, ' B, tiled decode (4 ',
       'nets) ', ArmedUploadBytes, ' B, same with WeightOwner re-armed ',
@@ -59435,7 +59445,7 @@ begin
             900 - 150 * StepPos, Noises[NetPos], Caches[NetPos],
             Layout[Branch]);
           if NetPos = 1 then
-            MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(Noises[0], Noises[1]));
+            MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Noises[0], Noises[1]));
         end;
       AssertEquals('branch ' + IntToStr(Branch) + ' skips', 2,
         Caches[1].SkippedStepCount);
@@ -67708,12 +67718,12 @@ begin
       AssertEquals('output width', Expected.SizeX, Matte.SizeX);
       AssertEquals('output height', Expected.SizeY, Matte.SizeY);
       AssertEquals('output depth', Expected.Depth, Matte.Depth);
-      Result := Max(Result, MaxAbsVolumeDiff(Matte, Expected));
+      Result := MaxKeepingNaN(Result, MaxAbsVolumeDiff(Matte, Expected));
       for Level := 1 to 4 do
       begin
         LoadDDColorTorchImage(IO, Prefix + '_r' + IntToStr(Level) + '_' + Tag,
           State);
-        Result := Max(Result, MaxAbsVolumeDiff(Matting.HiddenState(Level), State));
+        Result := MaxKeepingNaN(Result, MaxAbsVolumeDiff(Matting.HiddenState(Level), State));
       end;
     end;
   finally
@@ -68560,7 +68570,7 @@ begin
       OnOpenCL.ForceOpenCL(Forced);
       OnOpenCL.Compute(NetInput);
       OnOpenCL.GetOutput(OutCL);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutCL, OutCPU));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutCL, OutCPU));
     end;
     OpenCLLayerCnt := 0;
     for LayerPos := 0 to OnOpenCL.CountLayers() - 1 do
@@ -69919,9 +69929,9 @@ begin
       OnOpenCL.Compute(Img);
       ProtoLayer.ForceOutputOnRAM();
       ProtoCL.Copy(ProtoLayer.Output);
-      HeadDiff := Max(HeadDiff, MaxAbsVolumeDiff(OnOpenCL.GetLastLayer().Output,
+      HeadDiff := MaxKeepingNaN(HeadDiff, MaxAbsVolumeDiff(OnOpenCL.GetLastLayer().Output,
         OnHost.GetLastLayer().Output));
-      ProtoDiff := Max(ProtoDiff, MaxAbsVolumeDiff(ProtoCL,
+      ProtoDiff := MaxKeepingNaN(ProtoDiff, MaxAbsVolumeDiff(ProtoCL,
         GetYoloProtoLayer(OnHost).Output));
     end;
     OpenCLLayerCnt := 0;
