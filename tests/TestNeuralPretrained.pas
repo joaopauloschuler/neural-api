@@ -10644,6 +10644,11 @@ var
     else Result := Trunc(EffectiveHeadDim(C) * C.PartialRotaryFactor);
   end;
 
+  function OneWhenZero(Value: double): double;
+  begin
+    if Value = 0 then Result := 1 else Result := Value;
+  end;
+
   procedure CheckInt(const Name: string; G, R: Int64);
   begin
     if G <> R then
@@ -10716,8 +10721,8 @@ begin
   WriteLn('safetensors config: ', LlamaConfigToString(ConfigR));
   Mismatches := TStringList.Create;
   try
-    // HeadDim 0 means hidden/heads; PartialRotaryFactor is compared as the
-    // rotary channel count the builder takes; floats to 1e-5 relative.
+    // HeadDim 0 means hidden/heads, a Granite multiplier 0 means 1 (as in
+    // the builder), PartialRotaryFactor counts rotary channels.
     if ConfigG.ModelType <> ConfigR.ModelType then
       Mismatches.Add('ModelType: gguf ' + ConfigG.ModelType +
         ', safetensors ' + ConfigR.ModelType);
@@ -10750,13 +10755,14 @@ begin
       ConfigR.AttnLogitSoftCap);
     CheckFloat('FinalLogitSoftCap', ConfigG.FinalLogitSoftCap,
       ConfigR.FinalLogitSoftCap);
-    CheckFloat('EmbeddingMultiplier', ConfigG.EmbeddingMultiplier,
-      ConfigR.EmbeddingMultiplier);
-    CheckFloat('ResidualMultiplier', ConfigG.ResidualMultiplier,
-      ConfigR.ResidualMultiplier);
+    CheckFloat('EmbeddingMultiplier', OneWhenZero(ConfigG.EmbeddingMultiplier),
+      OneWhenZero(ConfigR.EmbeddingMultiplier));
+    CheckFloat('ResidualMultiplier', OneWhenZero(ConfigG.ResidualMultiplier),
+      OneWhenZero(ConfigR.ResidualMultiplier));
     CheckFloat('AttentionMultiplier', ConfigG.AttentionMultiplier,
       ConfigR.AttentionMultiplier);
-    CheckFloat('LogitsScaling', ConfigG.LogitsScaling, ConfigR.LogitsScaling);
+    CheckFloat('LogitsScaling', OneWhenZero(ConfigG.LogitsScaling),
+      OneWhenZero(ConfigR.LogitsScaling));
     CheckBool('TieWordEmbeddings', ConfigG.TieWordEmbeddings,
       ConfigR.TieWordEmbeddings);
     CheckBool('QKVBias', ConfigG.QKVBias, ConfigR.QKVBias);
