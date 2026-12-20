@@ -9776,6 +9776,11 @@ type
   // pRotaryHeadDim > 0 (FStruct[6]) applies one layer to a whole multi-head
   // (SeqLen, 1, Heads*pRotaryHeadDim) projection: the sections then sum to
   // pRotaryHeadDim/2 and every head rotates by the same per-token angles.
+  // pRotaryTileDims > 0 (FStruct[7], needs pRotaryHeadDim) is partial rotary as
+  // in TNNetRotaryEmbedding: the sections sum to pRotaryTileDims/2 and the
+  // remaining pairs of each head pass through (their theta is 0, section 0).
+  // With no positions set (after construction or ClearPositions) every axis
+  // uses the row index + PositionOffset: the output equals TNNetRotaryEmbedding.
   // Coded by Claude (AI).
   TNNetMRotaryEmbedding = class(TNNetRotaryEmbedding)
   protected
@@ -9806,6 +9811,13 @@ type
     {$ENDIF}
     // Fills FPairSection from FMSection: three contiguous ranges.
     procedure BuildPairSections(); virtual;
+    // Pairs of one head FPairSection covers: the sections' sum, or under
+    // partial rotary the whole head (FStruct[6] div 2).
+    function TilePairCount(): integer;
+    // Rotary index of Row on one axis before PositionOffset: the set position,
+    // or Row itself when no positions are set.
+    function AxisRowPosition(const pAxisPositions: array of integer;
+      Row: integer): integer; inline;
     {$IFDEF OpenCL}
     procedure ComputeOpenCL();
     {$ENDIF}
@@ -9821,7 +9833,8 @@ type
       pYarnBeta: TNeuralFloat = 32.0;
       pLongAttnFactor: TNeuralFloat = 0.0;
       pYarnTruncate: boolean = true;
-      pRotaryHeadDim: integer = 0); overload;
+      pRotaryHeadDim: integer = 0;
+      pRotaryTileDims: integer = 0); overload;
     destructor Destroy(); override;
     {$IFDEF OpenCL}
     function WillOpenCL(): boolean; override;
@@ -9844,6 +9857,8 @@ type
     {$ENDIF}
     // Supplies the per-token 3-D rotary index (each array length = SeqLen).
     procedure SetPositions(const pPosT, pPosH, pPosW: array of integer);
+    // Drops the 3-D positions: every axis then uses the row index (1-D RoPE).
+    procedure ClearPositions();
     procedure LoadDataFromString(strData: string); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
@@ -59130,20 +59145,28 @@ constructor TNNetMRotaryEmbedding.Create(pBase: TNeuralFloat;
   pScalingMode: TNNetRoPEScalingMode; pScaleFactor: TNeuralFloat;
   pOriginalContextLen: integer; pYarnAlpha: TNeuralFloat;
   pYarnBeta: TNeuralFloat; pLongAttnFactor: TNeuralFloat;
-  pYarnTruncate: boolean; pRotaryHeadDim: integer);
+  pYarnTruncate: boolean; pRotaryHeadDim, pRotaryTileDims: integer);
+var
+  RotaryDims: integer;
 begin
   inherited Create(pBase, pScalingMode, pScaleFactor, pOriginalContextLen,
-    pYarnAlpha, pYarnBeta, pLongAttnFactor, pYarnTruncate, pRotaryHeadDim);
+    pYarnAlpha, pYarnBeta, pLongAttnFactor, pYarnTruncate, pRotaryHeadDim,
+    pRotaryTileDims);
   if (pSectionT < 0) or (pSectionH < 0) or (pSectionW < 0) or
      ((pSectionT + pSectionH + pSectionW) <= 0) then
     FErrorProc('TNNetMRotaryEmbedding requires non-negative mrope_section ' +
       'counts that sum to a positive value. Got (' + IntToStr(pSectionT) +
       ',' + IntToStr(pSectionH) + ',' + IntToStr(pSectionW) + ').');
-  if (pRotaryHeadDim > 0) and
-     (2 * (pSectionT + pSectionH + pSectionW) <> pRotaryHeadDim) then
+  if (pRotaryTileDims > 0) and (pRotaryHeadDim <= 0) then
+    FErrorProc('TNNetMRotaryEmbedding partial rotary (rotary dims ' +
+      IntToStr(pRotaryTileDims) + ') requires the head dim.');
+  if pRotaryTileDims > 0 then RotaryDims := pRotaryTileDims
+  else RotaryDims := pRotaryHeadDim;
+  if (RotaryDims > 0) and
+     (2 * (pSectionT + pSectionH + pSectionW) <> RotaryDims) then
     FErrorProc('TNNetMRotaryEmbedding: 2 * mrope_section sum (' +
       IntToStr(2 * (pSectionT + pSectionH + pSectionW)) +
-      ') must equal the head dim (' + IntToStr(pRotaryHeadDim) + ').');
+      ') must equal the rotary dims (' + IntToStr(RotaryDims) + ').');
   FMSection[0] := pSectionT;
   FMSection[1] := pSectionH;
   FMSection[2] := pSectionW;
@@ -59256,8 +59279,9 @@ begin
   FAngleCacheRowsM1 := FAngleCacheRows - 1;
   if CanReuse then
     for p := 0 to FAngleCacheRowsM1 do
-      if (FCachedPosT[p] <> FPosT[p]) or (FCachedPosH[p] <> FPosH[p]) or
-         (FCachedPosW[p] <> FPosW[p]) then
+      if (FCachedPosT[p] <> AxisRowPosition(FPosT, p)) or
+         (FCachedPosH[p] <> AxisRowPosition(FPosH, p)) or
+         (FCachedPosW[p] <> AxisRowPosition(FPosW, p)) then
       begin
         CanReuse := false;
         break;
@@ -59271,9 +59295,9 @@ begin
   for pos := StartRow to SeqLenM1 do
   begin
     baseRow := pos * HalfTile; // #11: row base, invariant across k
-    SectionPos[0] := FPosT[pos] + FPositionOffset;
-    SectionPos[1] := FPosH[pos] + FPositionOffset;
-    SectionPos[2] := FPosW[pos] + FPositionOffset;
+    SectionPos[0] := AxisRowPosition(FPosT, pos) + FPositionOffset;
+    SectionPos[1] := AxisRowPosition(FPosH, pos) + FPositionOffset;
+    SectionPos[2] := AxisRowPosition(FPosW, pos) + FPositionOffset;
     for k := 0 to HalfTileM1 do
       FAngleTable.FData[baseRow + k] := SectionPos[FPairSection[k]] * FTheta[k];
   end;
@@ -59299,8 +59323,18 @@ begin
     SetLength(FCachedPosH, SeqLen);
     SetLength(FCachedPosW, SeqLen);
   end;
-  // Bulk raw-integer snapshot (Appendix-C): three contiguous plain-array copies.
-  if SeqLen > 0 then
+  // Row indices without positions, else a bulk raw-integer snapshot
+  // (Appendix-C): three contiguous plain-array copies.
+  if Length(FPosT) = 0 then
+  begin
+    for p := 0 to SeqLenM1 do
+    begin
+      FCachedPosT[p] := p;
+      FCachedPosH[p] := p;
+      FCachedPosW[p] := p;
+    end;
+  end
+  else if SeqLen > 0 then
   begin
     Move(FPosT[0], FCachedPosT[0], SeqLen * csIntegerSize);
     Move(FPosH[0], FCachedPosH[0], SeqLen * csIntegerSize);
@@ -59326,31 +59360,50 @@ begin
   Result := FPairSection[k];
 end;
 
+function TNNetMRotaryEmbedding.TilePairCount(): integer;
+begin
+  if FStruct[7] > 0 then Result := FStruct[6] shr 1
+  else Result := FMSection[0] + FMSection[1] + FMSection[2];
+end;
+
+function TNNetMRotaryEmbedding.AxisRowPosition(
+  const pAxisPositions: array of integer; Row: integer): integer;
+begin
+  if Length(pAxisPositions) = 0 then Result := Row
+  else Result := pAxisPositions[Row];
+end;
+
 procedure TNNetMRotaryEmbedding.BuildPairSections();
 var
   PairPos, MaxPairPos: integer;
 begin
-  // [0,T) temporal, [T,T+H) height, [T+H, T+H+W) width.
-  SetLength(FPairSection, FMSection[0] + FMSection[1] + FMSection[2]);
+  // [0,T) temporal, [T,T+H) height, [T+H, T+H+W) width; partial-rotary
+  // pass-through pairs after them take section 0.
+  SetLength(FPairSection, TilePairCount());
   MaxPairPos := Length(FPairSection) - 1;
   for PairPos := 0 to MaxPairPos do
     if PairPos < FMSection[0] then FPairSection[PairPos] := 0
     else if PairPos < FMSection[0] + FMSection[1] then FPairSection[PairPos] := 1
-    else FPairSection[PairPos] := 2;
+    else if PairPos < FMSection[0] + FMSection[1] + FMSection[2] then
+      FPairSection[PairPos] := 2
+    else FPairSection[PairPos] := 0;
 end;
 
 { TNNetInterleavedMRotaryEmbedding }
 
 procedure TNNetInterleavedMRotaryEmbedding.BuildPairSections();
 var
-  PairPos, MaxPairPos, Phase: integer;
+  PairPos, MaxPairPos, Phase, RotaryPairCount: integer;
 begin
-  SetLength(FPairSection, FMSection[0] + FMSection[1] + FMSection[2]);
+  SetLength(FPairSection, TilePairCount());
+  RotaryPairCount := FMSection[0] + FMSection[1] + FMSection[2];
   MaxPairPos := Length(FPairSection) - 1;
   Phase := 0; // PairPos mod 3
   for PairPos := 0 to MaxPairPos do
   begin
-    if (Phase = 1) and (PairPos < 3 * FMSection[1]) then
+    if PairPos >= RotaryPairCount then
+      FPairSection[PairPos] := 0
+    else if (Phase = 1) and (PairPos < 3 * FMSection[1]) then
       FPairSection[PairPos] := 1
     else if (Phase = 2) and (PairPos < 3 * FMSection[2]) then
       FPairSection[PairPos] := 2
@@ -59382,6 +59435,13 @@ begin
   end;
 end;
 
+procedure TNNetMRotaryEmbedding.ClearPositions();
+begin
+  SetLength(FPosT, 0);
+  SetLength(FPosH, 0);
+  SetLength(FPosW, 0);
+end;
+
 procedure TNNetMRotaryEmbedding.Compute();
 var
   StartTime: double;
@@ -59401,18 +59461,19 @@ begin
   HalfD := Depth shr 1; // #15: div 2, dimension is non-negative
   TileDepth := RotaryTileDepth(Depth);
   if Length(FTheta) <> HalfD then BuildThetaCache(Depth);
-  if Length(FPosT) <> SeqLen then
+  if (Length(FPosT) <> 0) and (Length(FPosT) <> SeqLen) then
     FErrorProc('TNNetMRotaryEmbedding: positions (' + IntToStr(Length(FPosT)) +
       ') do not match SeqLen (' + IntToStr(SeqLen) +
-      '). Call SetPositions before the forward pass.');
+      '). Call SetPositions or ClearPositions before the forward pass.');
   if (Depth mod TileDepth) <> 0 then
     FErrorProc('TNNetMRotaryEmbedding: Depth (' + IntToStr(Depth) +
       ') is not a multiple of the head dim (' + IntToStr(TileDepth) + ').');
+  // The constructor checked 2 * section sum = rotary dims; this checks the head.
   if 2 * Length(FPairSection) <> TileDepth then
   begin
-    FErrorProc('TNNetMRotaryEmbedding: mrope_section sum (' +
-      IntToStr(Length(FPairSection)) +
-      ') must equal the head dim / 2 (' + IntToStr(TileDepth shr 1) + ').');
+    FErrorProc('TNNetMRotaryEmbedding: the sections cover ' +
+      IntToStr(2 * Length(FPairSection)) + ' channels of a head of ' +
+      IntToStr(TileDepth) + '.');
     exit;
   end;
   {$IFDEF OpenCL}
@@ -59440,9 +59501,9 @@ begin
   // Every head shares the pair's angle, so one sincos serves all heads.
   for pos := 0 to SeqLenM1 do
   begin
-    SectionPos[0] := FPosT[pos] + FPositionOffset;
-    SectionPos[1] := FPosH[pos] + FPositionOffset;
-    SectionPos[2] := FPosW[pos] + FPositionOffset;
+    SectionPos[0] := AxisRowPosition(FPosT, pos) + FPositionOffset;
+    SectionPos[1] := AxisRowPosition(FPosH, pos) + FPositionOffset;
+    SectionPos[2] := AxisRowPosition(FPosW, pos) + FPositionOffset;
     i0 := Prev.GetRawPos(pos, 0); // pair k occupies slots i0+2k, i0+2k+1
     for k := 0 to HalfTileM1 do
     begin
@@ -59493,9 +59554,9 @@ begin
     // Same per-pair section lookup and shared per-head angle as Compute.
     for pos := 0 to SeqLenM1 do
     begin
-      SectionPos[0] := FPosT[pos] + FPositionOffset;
-      SectionPos[1] := FPosH[pos] + FPositionOffset;
-      SectionPos[2] := FPosW[pos] + FPositionOffset;
+      SectionPos[0] := AxisRowPosition(FPosT, pos) + FPositionOffset;
+      SectionPos[1] := AxisRowPosition(FPosH, pos) + FPositionOffset;
+      SectionPos[2] := AxisRowPosition(FPosW, pos) + FPositionOffset;
       i0 := PrevErr.GetRawPos(pos, 0);
       for k := 0 to HalfTileM1 do
       begin
@@ -147732,8 +147793,8 @@ begin
       'TNNetCausalLinearAttention' : Result := TNNetCausalLinearAttention.Create(St[0]);
       'TNNetLinformerAttention' :   Result := TNNetLinformerAttention.Create(St[0], St[1]);
       'TNNetRotaryEmbedding' :      Result := TNNetRotaryEmbedding.Create(Ft[0], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6], St[7]);
-      'TNNetMRotaryEmbedding' :     Result := TNNetMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6]);
-      'TNNetInterleavedMRotaryEmbedding' : Result := TNNetInterleavedMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6]);
+      'TNNetMRotaryEmbedding' :     Result := TNNetMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6], St[7]);
+      'TNNetInterleavedMRotaryEmbedding' : Result := TNNetInterleavedMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6], St[7]);
       'TNNetAxialRotaryEmbedding' : Result := TNNetAxialRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], St[6]);
       'TNNetVisionRoPE2D' :         Result := TNNetVisionRoPE2D.Create(St[0], St[1], St[2], Ft[0]);
       'TNNetReLUSqrt':              Result := TNNetReLUSqrt.Create();
@@ -148198,8 +148259,8 @@ begin
       if S[0] = 'TNNetCausalLinearAttention' then Result := TNNetCausalLinearAttention.Create(St[0]) else
       if S[0] = 'TNNetLinformerAttention' then Result := TNNetLinformerAttention.Create(St[0], St[1]) else
       if S[0] = 'TNNetRotaryEmbedding' then Result := TNNetRotaryEmbedding.Create(Ft[0], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6], St[7]) else
-      if S[0] = 'TNNetMRotaryEmbedding' then Result := TNNetMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6]) else
-      if S[0] = 'TNNetInterleavedMRotaryEmbedding' then Result := TNNetInterleavedMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6]) else
+      if S[0] = 'TNNetMRotaryEmbedding' then Result := TNNetMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6], St[7]) else
+      if S[0] = 'TNNetInterleavedMRotaryEmbedding' then Result := TNNetInterleavedMRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], TNNetRoPEScalingMode(St[0]), Ft[1], St[1], Ft[2], Ft[3], Ft[4], St[2] = 0, St[6], St[7]) else
       if S[0] = 'TNNetAxialRotaryEmbedding' then Result := TNNetAxialRotaryEmbedding.Create(Ft[0], St[3], St[4], St[5], St[6]) else
       if S[0] = 'TNNetVisionRoPE2D' then Result := TNNetVisionRoPE2D.Create(St[0], St[1], St[2], Ft[0]) else
       if S[0] = 'TNNetReLUSqrt' then Result := TNNetReLUSqrt.Create() else

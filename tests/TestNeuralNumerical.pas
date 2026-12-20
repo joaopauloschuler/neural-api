@@ -2121,6 +2121,9 @@ type
     procedure TestRoPEPartialSerializationRoundTrip;
     procedure TestRoPEPartialExceedsWidthGuard;
     procedure TestMRoPETiledMatchesPerHead;
+    procedure TestMRoPEPartialRotaryMatchesPerHead;
+    procedure TestMRoPEWithoutPositionsEqualsRoPE;
+    procedure TestMRoPEPartialSerializationRoundTrip;
     procedure TestAxialRoPEGradientCheck;
     procedure TestAxialRoPESerializationRoundTrip;
     procedure TestRoPEScalingNoneBitIdentical;
@@ -18224,6 +18227,189 @@ begin
   finally
     Tiled.Free;
     Ref.Free;
+    Input.Free;
+  end;
+end;
+
+// One head-tiled partial-rotary M-RoPE (head dim 16, rotary dims 8) must equal,
+// forward and backward, per head [M-RoPE over the 8-wide slice | pass-through].
+// Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestMRoPEPartialRotaryMatchesPerHead;
+const
+  SeqLen = 4; Heads = 2; HeadDim = 16; RotaryDims = 8;
+  PosT: array[0..3] of integer = (0, 1, 1, 5);
+  PosH: array[0..3] of integer = (0, 2, -1, 5);
+  PosW: array[0..3] of integer = (0, 3, 4, 5);
+
+  function CreateRope(Interleaved: boolean; pRotaryHeadDim,
+    pRotaryTileDims: integer): TNNetMRotaryEmbedding;
+  begin
+    if Interleaved then
+      Result := TNNetInterleavedMRotaryEmbedding.Create(10000.0, 2, 1, 1,
+        rsmNone, 1.0, 0, 1.0, 32.0, 0.0, true, pRotaryHeadDim, pRotaryTileDims)
+    else
+      Result := TNNetMRotaryEmbedding.Create(10000.0, 2, 1, 1,
+        rsmNone, 1.0, 0, 1.0, 32.0, 0.0, true, pRotaryHeadDim, pRotaryTileDims);
+    Result.SetPositions(PosT, PosH, PosW);
+  end;
+
+  procedure CheckCase(Interleaved: boolean; const CaseName: string);
+  var
+    Tiled, Ref: TNNet;
+    Input, Desired: TNNetVolume;
+    InputLayer, HeadSlice, RotarySlice, PassSlice: TNNetLayer;
+    HeadOutputs: array of TNNetLayer;
+    HeadCnt, ChannelPos: integer;
+  begin
+    Tiled := TNNet.Create();
+    Ref := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, Heads * HeadDim);
+    Desired := TNNetVolume.Create(SeqLen, 1, Heads * HeadDim);
+    try
+      Tiled.AddLayer(TNNetInput.Create(SeqLen, 1, Heads * HeadDim, 1));
+      Tiled.AddLayer(CreateRope(Interleaved, HeadDim, RotaryDims));
+      SetLength(HeadOutputs, Heads);
+      InputLayer := Ref.AddLayer(TNNetInput.Create(SeqLen, 1, Heads * HeadDim, 1));
+      for HeadCnt := 0 to Heads - 1 do
+      begin
+        HeadSlice := Ref.AddLayerAfter(
+          TNNetSplitChannels.Create(HeadCnt * HeadDim, HeadDim), InputLayer);
+        RotarySlice := Ref.AddLayerAfter(
+          TNNetSplitChannels.Create(0, RotaryDims), HeadSlice);
+        RotarySlice := Ref.AddLayerAfter(CreateRope(Interleaved, 0, 0),
+          RotarySlice);
+        PassSlice := Ref.AddLayerAfter(
+          TNNetSplitChannels.Create(RotaryDims, HeadDim - RotaryDims), HeadSlice);
+        HeadOutputs[HeadCnt] := Ref.AddLayer(
+          TNNetDeepConcat.Create([RotarySlice, PassSlice]));
+      end;
+      Ref.AddLayer(TNNetDeepConcat.Create(HeadOutputs));
+      Tiled.SetLearningRate(1.0, 0.0);
+      Ref.SetLearningRate(1.0, 0.0);
+      for ChannelPos := 0 to Input.Size - 1 do
+      begin
+        Input.FData[ChannelPos] := Sin(ChannelPos * 0.37) * 0.9 - 0.15;
+        Desired.FData[ChannelPos] := Cos(ChannelPos * 0.5);
+      end;
+      Tiled.Compute(Input);
+      Ref.Compute(Input);
+      for ChannelPos := 0 to Input.Size - 1 do
+        AssertEquals(CaseName + ' forward at ' + IntToStr(ChannelPos),
+          Ref.GetLastLayer.Output.FData[ChannelPos],
+          Tiled.GetLastLayer.Output.FData[ChannelPos], 0);
+      Tiled.Layers[0].OutputError.Fill(0);
+      Ref.Layers[0].OutputError.Fill(0);
+      Tiled.Backpropagate(Desired);
+      Ref.Backpropagate(Desired);
+      for ChannelPos := 0 to Input.Size - 1 do
+        AssertEquals(CaseName + ' backward at ' + IntToStr(ChannelPos),
+          Ref.Layers[0].OutputError.FData[ChannelPos],
+          Tiled.Layers[0].OutputError.FData[ChannelPos], 0);
+    finally
+      Tiled.Free;
+      Ref.Free;
+      Input.Free;
+      Desired.Free;
+    end;
+  end;
+
+begin
+  CheckCase(false, 'contiguous partial M-RoPE');
+  CheckCase(true, 'interleaved partial M-RoPE');
+end;
+
+// With no positions set, M-RoPE uses the row index on every axis and must equal
+// TNNetRotaryEmbedding bit for bit, full and partial rotary. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestMRoPEWithoutPositionsEqualsRoPE;
+const
+  SeqLen = 3; Heads = 2; HeadDim = 16;
+
+  procedure CheckCase(RotaryDims: integer; const CaseName: string);
+  var
+    MRoPENet, RoPENet: TNNet;
+    Input: TNNetVolume;
+    MRope: TNNetMRotaryEmbedding;
+    Rope: TNNetRotaryEmbedding;
+    SectionPairCount, ChannelPos: integer;
+  begin
+    MRoPENet := TNNet.Create();
+    RoPENet := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, Heads * HeadDim);
+    try
+      if RotaryDims > 0 then SectionPairCount := RotaryDims div 2
+      else SectionPairCount := HeadDim div 2;
+      MRoPENet.AddLayer(TNNetInput.Create(SeqLen, 1, Heads * HeadDim, 1));
+      MRope := TNNetInterleavedMRotaryEmbedding.Create(10000.0,
+        SectionPairCount - 2, 1, 1, rsmNone, 1.0, 0, 1.0, 32.0, 0.0, true,
+        HeadDim, RotaryDims);
+      MRoPENet.AddLayer(MRope);
+      MRope.SetPositions([7, 7, 7], [1, 2, 3], [0, 0, 9]);
+      MRope.ClearPositions();
+      MRope.PositionOffset := 5;
+      RoPENet.AddLayer(TNNetInput.Create(SeqLen, 1, Heads * HeadDim, 1));
+      Rope := TNNetRotaryEmbedding.Create(10000.0, rsmNone, 1.0, 0, 1.0, 32.0,
+        0.0, true, HeadDim, RotaryDims);
+      RoPENet.AddLayer(Rope);
+      Rope.PositionOffset := 5;
+      for ChannelPos := 0 to Input.Size - 1 do
+        Input.FData[ChannelPos] := Sin(ChannelPos * 0.37) * 0.9 - 0.15;
+      MRoPENet.Compute(Input);
+      RoPENet.Compute(Input);
+      for ChannelPos := 0 to Input.Size - 1 do
+        AssertEquals(CaseName + ' at ' + IntToStr(ChannelPos),
+          RoPENet.GetLastLayer.Output.FData[ChannelPos],
+          MRoPENet.GetLastLayer.Output.FData[ChannelPos], 0);
+    finally
+      MRoPENet.Free;
+      RoPENet.Free;
+      Input.Free;
+    end;
+  end;
+
+begin
+  CheckCase(0, 'M-RoPE without positions = RoPE, full rotary');
+  CheckCase(8, 'M-RoPE without positions = RoPE, partial rotary');
+end;
+
+// FStruct[7] of an M-RoPE layer survives SaveToString / LoadFromString.
+// Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestMRoPEPartialSerializationRoundTrip;
+const
+  SeqLen = 3; TotalD = 32;
+var
+  NN, NN2: TNNet;
+  Input: TNNetVolume;
+  ChannelPos: integer;
+begin
+  NN := TNNet.Create();
+  NN2 := TNNet.Create();
+  Input := TNNetVolume.Create(SeqLen, 1, TotalD);
+  try
+    NN.AddLayer(TNNetInput.Create(SeqLen, 1, TotalD, 1));
+    NN.AddLayer(TNNetInterleavedMRotaryEmbedding.Create(10000.0, 2, 1, 1,
+      rsmNone, 1.0, 0, 1.0, 32.0, 0.0, true, {pRotaryHeadDim=}16,
+      {pRotaryTileDims=}8));
+    NN2.LoadFromString(NN.SaveToString());
+    AssertEquals('reloaded class', 'TNNetInterleavedMRotaryEmbedding',
+      NN2.GetLastLayer.ClassName);
+    AssertEquals('reloaded structure keeps the rotary dims',
+      NN.GetLastLayer.SaveStructureToString(),
+      NN2.GetLastLayer.SaveStructureToString());
+    TNNetMRotaryEmbedding(NN.GetLastLayer).SetPositions([0, 3, 3], [0, 1, 2],
+      [0, 2, 1]);
+    TNNetMRotaryEmbedding(NN2.GetLastLayer).SetPositions([0, 3, 3], [0, 1, 2],
+      [0, 2, 1]);
+    for ChannelPos := 0 to Input.Size - 1 do
+      Input.FData[ChannelPos] := Cos(ChannelPos * 0.29) * 0.7;
+    NN.Compute(Input);
+    NN2.Compute(Input);
+    for ChannelPos := 0 to Input.Size - 1 do
+      AssertEquals('partial M-RoPE round-trip at ' + IntToStr(ChannelPos),
+        NN.GetLastLayer.Output.FData[ChannelPos],
+        NN2.GetLastLayer.Output.FData[ChannelPos], 0);
+  finally
+    NN.Free;
+    NN2.Free;
     Input.Free;
   end;
 end;
