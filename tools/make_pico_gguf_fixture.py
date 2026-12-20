@@ -28,25 +28,41 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       hidden=8 cannot be Q8_0-quantized). Weights are O(1) scale (NOT
       std-0.02) so quantization error and logits are non-vacuous.
 
+  tests/fixtures/tiny_llama_chat.gguf
+  tests/fixtures/tiny_llama_chat.safetensors + tiny_llama_chat_config.json
+      The tiny_llama_q8 weights as Q8_0 (norms F32) with what a chat
+      checkpoint file carries: a "gpt2" tokenizer block built from
+      tiny_bpe_split_qwen2_tokenizer.json (tokenizer.ggml.pre "qwen2"), a
+      ChatML tokenizer.chat_template and llama.context_length 64; plus the
+      dequantized Q8_0 weights as F32 safetensors with an HF config of the
+      same context, so a model directory holds exactly the weights of the
+      file. Written by write_gguf_file (no gguf package needed).
+
 Run from the repository root:
   /home/bpsa/x/bin/python tools/make_pico_gguf_fixture.py
+  python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.* only)
 """
 import json
 import os
+import struct
+import sys
 
 import numpy as np
 
-import gguf
-from gguf import quants
 from safetensors import safe_open
 from safetensors.numpy import save_file
 
+try:
+    import gguf
+    from gguf import quants
+    F32 = gguf.GGMLQuantizationType.F32
+    F16 = gguf.GGMLQuantizationType.F16
+    Q8_0 = gguf.GGMLQuantizationType.Q8_0
+except ImportError:
+    gguf = None
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(ROOT, "tests", "fixtures")
-
-F32 = gguf.GGMLQuantizationType.F32
-F16 = gguf.GGMLQuantizationType.F16
-Q8_0 = gguf.GGMLQuantizationType.Q8_0
 
 
 def permute_qk(w, n_head):
@@ -72,11 +88,33 @@ HF_TO_GGUF = {
 }
 
 
+def llama_gguf_tensors(cfg, weights):
+    """Yields (ggml name, float32 array, is_matrix) for every tensor of a
+    llama GGUF file, in llama.cpp's order, q/k rows permuted like
+    convert_hf_to_gguf.py. weights maps HF tensor names to float32 arrays
+    (HF [out, in] row layout, q/k in HF rotate_half order)."""
+    n_head = cfg["num_attention_heads"]
+    n_kv = cfg["num_key_value_heads"]
+    yield "token_embd.weight", weights["model.embed_tokens.weight"], True
+    for b in range(cfg["num_hidden_layers"]):
+        hf_p = "model.layers.%d." % b
+        gg_p = "blk.%d." % b
+        for hf_suffix, gg_suffix in HF_TO_GGUF.items():
+            data = weights[hf_p + hf_suffix]
+            if hf_suffix == "self_attn.q_proj.weight":
+                data = permute_qk(data, n_head)
+            elif hf_suffix == "self_attn.k_proj.weight":
+                data = permute_qk(data, n_kv)
+            yield gg_p + gg_suffix, data, data.ndim == 2
+    yield "output_norm.weight", weights["model.norm.weight"], False
+    if not cfg["tie_word_embeddings"]:
+        yield "output.weight", weights["lm_head.weight"], True
+
+
 def write_llama_gguf(path, cfg, weights, matrix_dtype, tokens):
-    """Writes one llama-architecture GGUF file. weights maps HF tensor
-    names to float32 numpy arrays (HF [out, in] row layout, q/k in HF
-    rotate_half order). matrix_dtype: F32 | F16 | Q8_0 applies to the 2-D
-    matrices; 1-D norm gains always stay F32 (the llama.cpp convention)."""
+    """Writes one llama-architecture GGUF file with the gguf package.
+    matrix_dtype: F32 | F16 | Q8_0 applies to the 2-D matrices; 1-D norm
+    gains always stay F32 (the llama.cpp convention)."""
     w = gguf.GGUFWriter(path, "llama")
     w.add_block_count(cfg["num_hidden_layers"])
     w.add_context_length(cfg["max_position_embeddings"])
@@ -91,7 +129,7 @@ def write_llama_gguf(path, cfg, weights, matrix_dtype, tokens):
     w.add_tokenizer_model("llama")
     w.add_token_list(tokens)
 
-    def add(gguf_name, data, is_matrix):
+    for gguf_name, data, is_matrix in llama_gguf_tensors(cfg, weights):
         data = np.ascontiguousarray(data, dtype=np.float32)
         if is_matrix and matrix_dtype == Q8_0:
             q = quants.quantize(data, Q8_0)
@@ -101,23 +139,6 @@ def write_llama_gguf(path, cfg, weights, matrix_dtype, tokens):
         else:
             w.add_tensor(gguf_name, data)
 
-    n_head = cfg["num_attention_heads"]
-    n_kv = cfg["num_key_value_heads"]
-    add("token_embd.weight", weights["model.embed_tokens.weight"], True)
-    for b in range(cfg["num_hidden_layers"]):
-        hf_p = "model.layers.%d." % b
-        gg_p = "blk.%d." % b
-        for hf_suffix, gg_suffix in HF_TO_GGUF.items():
-            data = weights[hf_p + hf_suffix]
-            if hf_suffix == "self_attn.q_proj.weight":
-                data = permute_qk(data, n_head)
-            elif hf_suffix == "self_attn.k_proj.weight":
-                data = permute_qk(data, n_kv)
-            add(gg_p + gg_suffix, data, data.ndim == 2)
-    add("output_norm.weight", weights["model.norm.weight"], False)
-    if not cfg["tie_word_embeddings"]:
-        add("output.weight", weights["lm_head.weight"], True)
-
     w.write_header_to_file()
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
@@ -125,77 +146,238 @@ def write_llama_gguf(path, cfg, weights, matrix_dtype, tokens):
     print("wrote %s (%d bytes)" % (path, os.path.getsize(path)))
 
 
-# ---------------------------------------------------------------------------
-# 1) tiny_llama.safetensors -> tiny_llama_f32.gguf / tiny_llama_f16.gguf
-# ---------------------------------------------------------------------------
-with open(os.path.join(FIX, "tiny_llama_config.json")) as f:
-    tiny_cfg = json.load(f)
-tiny_weights = {}
-with safe_open(os.path.join(FIX, "tiny_llama.safetensors"), "numpy") as f:
-    for name in f.keys():
-        if "rotary_emb.inv_freq" in name:
-            continue  # dummy ignorable buffer, not a real weight
-        tiny_weights[name] = f.get_tensor(name).astype(np.float32)
-tiny_tokens = ["<tok_%d>" % i for i in range(tiny_cfg["vocab_size"])]
-write_llama_gguf(os.path.join(FIX, "tiny_llama_f32.gguf"), tiny_cfg,
-                 tiny_weights, F32, tiny_tokens)
-write_llama_gguf(os.path.join(FIX, "tiny_llama_f16.gguf"), tiny_cfg,
-                 tiny_weights, F16, tiny_tokens)
+def write_reference_fixtures():
+    """tiny_llama_f32/f16.gguf and tiny_llama_q8.* through the gguf package."""
+    # -----------------------------------------------------------------------
+    # 1) tiny_llama.safetensors -> tiny_llama_f32.gguf / tiny_llama_f16.gguf
+    # -----------------------------------------------------------------------
+    with open(os.path.join(FIX, "tiny_llama_config.json")) as f:
+        tiny_cfg = json.load(f)
+    tiny_weights = {}
+    with safe_open(os.path.join(FIX, "tiny_llama.safetensors"), "numpy") as f:
+        for name in f.keys():
+            if "rotary_emb.inv_freq" in name:
+                continue  # dummy ignorable buffer, not a real weight
+            tiny_weights[name] = f.get_tensor(name).astype(np.float32)
+    tiny_tokens = ["<tok_%d>" % i for i in range(tiny_cfg["vocab_size"])]
+    write_llama_gguf(os.path.join(FIX, "tiny_llama_f32.gguf"), tiny_cfg,
+                     tiny_weights, F32, tiny_tokens)
+    write_llama_gguf(os.path.join(FIX, "tiny_llama_f16.gguf"), tiny_cfg,
+                     tiny_weights, F16, tiny_tokens)
 
-# ---------------------------------------------------------------------------
-# 2) NEW hidden-32 pico model (Q8_0-quantizable) -> gguf + safetensors
-# ---------------------------------------------------------------------------
-q8_cfg = {
-    "architectures": ["LlamaForCausalLM"],
-    "model_type": "llama",
-    "hidden_size": 32,
-    "intermediate_size": 32,
-    "num_hidden_layers": 2,
-    "num_attention_heads": 2,
-    "num_key_value_heads": 1,
-    "vocab_size": 8,
-    "max_position_embeddings": 12,
-    "rms_norm_eps": 1e-5,
-    "rope_theta": 10000.0,
-    "tie_word_embeddings": True,  # no output.weight -> exercises the
-    "rope_scaling": None,         # tied-LM-head GGUF inference
-}
-rng = np.random.RandomState(20260612)
-H = q8_cfg["hidden_size"]
-I = q8_cfg["intermediate_size"]
-KV = q8_cfg["num_key_value_heads"] * (H // q8_cfg["num_attention_heads"])
-q8_weights = {
-    "model.embed_tokens.weight":
-        rng.randn(q8_cfg["vocab_size"], H).astype(np.float32) * 0.4,
-    "model.norm.weight":
-        (1.0 + 0.1 * rng.randn(H)).astype(np.float32),
-}
-for b in range(q8_cfg["num_hidden_layers"]):
-    p = "model.layers.%d." % b
-    q8_weights[p + "input_layernorm.weight"] = \
-        (1.0 + 0.1 * rng.randn(H)).astype(np.float32)
-    q8_weights[p + "self_attn.q_proj.weight"] = \
-        rng.randn(H, H).astype(np.float32) * 0.25
-    q8_weights[p + "self_attn.k_proj.weight"] = \
-        rng.randn(KV, H).astype(np.float32) * 0.25
-    q8_weights[p + "self_attn.v_proj.weight"] = \
-        rng.randn(KV, H).astype(np.float32) * 0.25
-    q8_weights[p + "self_attn.o_proj.weight"] = \
-        rng.randn(H, H).astype(np.float32) * 0.25
-    q8_weights[p + "post_attention_layernorm.weight"] = \
-        (1.0 + 0.1 * rng.randn(H)).astype(np.float32)
-    q8_weights[p + "mlp.gate_proj.weight"] = \
-        rng.randn(I, H).astype(np.float32) * 0.25
-    q8_weights[p + "mlp.up_proj.weight"] = \
-        rng.randn(I, H).astype(np.float32) * 0.25
-    q8_weights[p + "mlp.down_proj.weight"] = \
-        rng.randn(H, I).astype(np.float32) * 0.25
+    # -----------------------------------------------------------------------
+    # 2) NEW hidden-32 pico model (Q8_0-quantizable) -> gguf + safetensors
+    # -----------------------------------------------------------------------
+    q8_cfg = {
+        "architectures": ["LlamaForCausalLM"],
+        "model_type": "llama",
+        "hidden_size": 32,
+        "intermediate_size": 32,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "vocab_size": 8,
+        "max_position_embeddings": 12,
+        "rms_norm_eps": 1e-5,
+        "rope_theta": 10000.0,
+        "tie_word_embeddings": True,  # no output.weight -> exercises the
+        "rope_scaling": None,         # tied-LM-head GGUF inference
+    }
+    rng = np.random.RandomState(20260612)
+    H = q8_cfg["hidden_size"]
+    I = q8_cfg["intermediate_size"]
+    KV = q8_cfg["num_key_value_heads"] * (H // q8_cfg["num_attention_heads"])
+    q8_weights = {
+        "model.embed_tokens.weight":
+            rng.randn(q8_cfg["vocab_size"], H).astype(np.float32) * 0.4,
+        "model.norm.weight":
+            (1.0 + 0.1 * rng.randn(H)).astype(np.float32),
+    }
+    for b in range(q8_cfg["num_hidden_layers"]):
+        p = "model.layers.%d." % b
+        q8_weights[p + "input_layernorm.weight"] = \
+            (1.0 + 0.1 * rng.randn(H)).astype(np.float32)
+        q8_weights[p + "self_attn.q_proj.weight"] = \
+            rng.randn(H, H).astype(np.float32) * 0.25
+        q8_weights[p + "self_attn.k_proj.weight"] = \
+            rng.randn(KV, H).astype(np.float32) * 0.25
+        q8_weights[p + "self_attn.v_proj.weight"] = \
+            rng.randn(KV, H).astype(np.float32) * 0.25
+        q8_weights[p + "self_attn.o_proj.weight"] = \
+            rng.randn(H, H).astype(np.float32) * 0.25
+        q8_weights[p + "post_attention_layernorm.weight"] = \
+            (1.0 + 0.1 * rng.randn(H)).astype(np.float32)
+        q8_weights[p + "mlp.gate_proj.weight"] = \
+            rng.randn(I, H).astype(np.float32) * 0.25
+        q8_weights[p + "mlp.up_proj.weight"] = \
+            rng.randn(I, H).astype(np.float32) * 0.25
+        q8_weights[p + "mlp.down_proj.weight"] = \
+            rng.randn(H, I).astype(np.float32) * 0.25
 
-q8_tokens = ["<tok_%d>" % i for i in range(q8_cfg["vocab_size"])]
-write_llama_gguf(os.path.join(FIX, "tiny_llama_q8.gguf"), q8_cfg,
-                 q8_weights, Q8_0, q8_tokens)
-save_file(q8_weights, os.path.join(FIX, "tiny_llama_q8.safetensors"))
-with open(os.path.join(FIX, "tiny_llama_q8_config.json"), "w") as f:
-    json.dump(q8_cfg, f, indent=1)
-print("wrote tiny_llama_q8.safetensors (%d bytes) + config" %
-      os.path.getsize(os.path.join(FIX, "tiny_llama_q8.safetensors")))
+    q8_tokens = ["<tok_%d>" % i for i in range(q8_cfg["vocab_size"])]
+    write_llama_gguf(os.path.join(FIX, "tiny_llama_q8.gguf"), q8_cfg,
+                     q8_weights, Q8_0, q8_tokens)
+    save_file(q8_weights, os.path.join(FIX, "tiny_llama_q8.safetensors"))
+    with open(os.path.join(FIX, "tiny_llama_q8_config.json"), "w") as f:
+        json.dump(q8_cfg, f, indent=1)
+    print("wrote tiny_llama_q8.safetensors (%d bytes) + config" %
+          os.path.getsize(os.path.join(FIX, "tiny_llama_q8.safetensors")))
+
+
+# ggml tensor types and GGUF metadata value types (gguf v3).
+GGML_F32, GGML_Q8_0 = 0, 8
+GGUF_UINT32, GGUF_INT32, GGUF_FLOAT32, GGUF_BOOL, GGUF_STRING, GGUF_ARRAY = \
+    4, 5, 6, 7, 8, 9
+GGUF_ALIGNMENT = 32
+
+
+def np_roundf(n):
+    """ggml's roundf (half away from zero), as gguf.quants rounds."""
+    a = np.abs(n)
+    floored = np.floor(a)
+    return np.sign(n) * (floored + np.floor(2 * (a - floored)))
+
+
+def quantize_q8_0(data):
+    """Q8_0 blocks of the rows of data (gguf.quants.Q8_0.quantize_blocks):
+    returns (raw bytes, the float32 values the blocks decode to)."""
+    blocks = data.reshape(-1, 32).astype(np.float32)
+    d = np.abs(blocks).max(axis=1, keepdims=True) / 127
+    with np.errstate(divide="ignore"):
+        inv_d = np.where(d == 0, 0, 1 / d)
+    qs = np_roundf(blocks * inv_d).astype(np.int8)
+    d16 = d.astype(np.float16)
+    raw = np.concatenate([d16.view(np.uint8), qs.view(np.uint8)], axis=1)
+    decoded = (d16.astype(np.float32) * qs.astype(np.float32)).reshape(
+        data.shape)
+    return raw.tobytes(), decoded
+
+
+def gguf_string(text):
+    raw = text.encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def gguf_value(vtype, value):
+    if vtype == GGUF_STRING:
+        return gguf_string(value)
+    if vtype == GGUF_ARRAY:
+        elem_type, items = value
+        out = struct.pack("<IQ", elem_type, len(items))
+        return out + b"".join(gguf_value(elem_type, v) for v in items)
+    return struct.pack({GGUF_UINT32: "<I", GGUF_INT32: "<i",
+                        GGUF_FLOAT32: "<f", GGUF_BOOL: "<?"}[vtype], value)
+
+
+def write_gguf_file(path, metadata, tensors):
+    """A gguf v3 file. metadata: [(key, type, value)], an array value is
+    (element type, list); tensors: [(name, ggml type, HF shape, raw bytes)]."""
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata))
+    for key, vtype, value in metadata:
+        out += gguf_string(key) + struct.pack("<I", vtype)
+        out += gguf_value(vtype, value)
+    offset = 0
+    for name, ggml_type, shape, raw in tensors:
+        out += gguf_string(name) + struct.pack("<I", len(shape))
+        out += b"".join(struct.pack("<Q", dim) for dim in reversed(shape))
+        out += struct.pack("<IQ", ggml_type, offset)
+        offset += -(-len(raw) // GGUF_ALIGNMENT) * GGUF_ALIGNMENT
+    out += b"\0" * (-len(out) % GGUF_ALIGNMENT)
+    for _, _, _, raw in tensors:
+        out += raw + b"\0" * (-len(raw) % GGUF_ALIGNMENT)
+    with open(path, "wb") as f:
+        f.write(out)
+    print("wrote %s (%d bytes)" % (path, len(out)))
+
+
+CHATML_TEMPLATE = (
+    "{% for message in messages %}{{'<|im_start|>' + message['role'] + "
+    "'\\n' + message['content'] + '<|im_end|>' + '\\n'}}{% endfor %}"
+    "{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}"
+    "{% endif %}")
+
+
+def write_chat_fixture():
+    """tiny_llama_chat.gguf (Q8_0, tokenizer block, chat template, context 64)
+    and the dequantized weights as tiny_llama_chat.safetensors + config."""
+    with open(os.path.join(FIX, "tiny_llama_q8_config.json")) as f:
+        cfg = json.load(f)
+    cfg["max_position_embeddings"] = 64
+    weights = {}
+    with safe_open(os.path.join(FIX, "tiny_llama_q8.safetensors"),
+                   "numpy") as f:
+        for name in f.keys():
+            weights[name] = f.get_tensor(name).astype(np.float32)
+    # Q8_0 blocks run along the rows, so the dequantized HF-order matrix is
+    # the q/k permute of the GGUF rows undone.
+    dequantized = {}
+    for name, data in weights.items():
+        if data.ndim == 2:
+            dequantized[name] = quantize_q8_0(data)[1]
+        else:
+            dequantized[name] = data
+
+    with open(os.path.join(FIX, "tiny_bpe_split_qwen2_tokenizer.json")) as f:
+        tok = json.load(f)
+    vocab = tok["model"]["vocab"]
+    tokens = [None] * len(vocab)
+    for piece, token_id in vocab.items():
+        tokens[token_id] = piece
+    token_types = [1] * len(tokens)  # NORMAL
+    for added in tok["added_tokens"]:
+        if added["special"]:
+            token_types[added["id"]] = 3  # CONTROL
+    merges = [" ".join(pair) if isinstance(pair, list) else pair
+              for pair in tok["model"]["merges"]]
+    eos_id = vocab["<|im_end|>"]
+    pad_id = vocab["<|endoftext|>"]
+
+    metadata = [
+        ("general.architecture", GGUF_STRING, "llama"),
+        ("general.name", GGUF_STRING, "tiny_llama_chat"),
+        ("llama.block_count", GGUF_UINT32, cfg["num_hidden_layers"]),
+        ("llama.context_length", GGUF_UINT32, cfg["max_position_embeddings"]),
+        ("llama.embedding_length", GGUF_UINT32, cfg["hidden_size"]),
+        ("llama.feed_forward_length", GGUF_UINT32, cfg["intermediate_size"]),
+        ("llama.attention.head_count", GGUF_UINT32,
+         cfg["num_attention_heads"]),
+        ("llama.attention.head_count_kv", GGUF_UINT32,
+         cfg["num_key_value_heads"]),
+        ("llama.attention.layer_norm_rms_epsilon", GGUF_FLOAT32,
+         cfg["rms_norm_eps"]),
+        ("llama.rope.freq_base", GGUF_FLOAT32, cfg["rope_theta"]),
+        ("llama.vocab_size", GGUF_UINT32, cfg["vocab_size"]),
+        ("tokenizer.ggml.model", GGUF_STRING, "gpt2"),
+        ("tokenizer.ggml.pre", GGUF_STRING, "qwen2"),
+        ("tokenizer.ggml.tokens", GGUF_ARRAY, (GGUF_STRING, tokens)),
+        ("tokenizer.ggml.token_type", GGUF_ARRAY, (GGUF_INT32, token_types)),
+        ("tokenizer.ggml.merges", GGUF_ARRAY, (GGUF_STRING, merges)),
+        ("tokenizer.ggml.bos_token_id", GGUF_UINT32, pad_id),
+        ("tokenizer.ggml.eos_token_id", GGUF_UINT32, eos_id),
+        ("tokenizer.ggml.padding_token_id", GGUF_UINT32, pad_id),
+        ("tokenizer.ggml.add_bos_token", GGUF_BOOL, False),
+        ("tokenizer.chat_template", GGUF_STRING, CHATML_TEMPLATE),
+    ]
+    tensors = []
+    for gguf_name, data, is_matrix in llama_gguf_tensors(cfg, weights):
+        data = np.ascontiguousarray(data, dtype=np.float32)
+        if is_matrix:
+            tensors.append((gguf_name, GGML_Q8_0, data.shape,
+                            quantize_q8_0(data)[0]))
+        else:
+            tensors.append((gguf_name, GGML_F32, data.shape, data.tobytes()))
+    write_gguf_file(os.path.join(FIX, "tiny_llama_chat.gguf"), metadata,
+                    tensors)
+    save_file(dequantized, os.path.join(FIX, "tiny_llama_chat.safetensors"))
+    with open(os.path.join(FIX, "tiny_llama_chat_config.json"), "w") as f:
+        json.dump(cfg, f, indent=1)
+    print("wrote tiny_llama_chat.safetensors + config")
+
+
+if __name__ == "__main__":
+    if "--chat-only" not in sys.argv[1:]:
+        if gguf is None:
+            sys.exit("the gguf package is missing: --chat-only writes the "
+                     "tiny_llama_chat fixture without it")
+        write_reference_fixtures()
+    write_chat_fixture()

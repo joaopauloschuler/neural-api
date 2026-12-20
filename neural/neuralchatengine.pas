@@ -323,6 +323,15 @@ type
     HasRepetitionPenalty: boolean; RepetitionPenalty: TNeuralFloat;
   end;
 
+  // What LoadModel reads from a .gguf checkpoint file in place of the JSON
+  // files of a model directory. Filled by ReadGGUFChatSettings.
+  TGGUFChatSettings = record
+    Architecture: string;        // general.architecture: llama, qwen2, gemma2
+    ContextLength: integer;      // <arch>.context_length
+    ChatTemplate: string;        // tokenizer.chat_template ('' when absent)
+    GenCfg: TGenConfigDefaults;  // sampling defaults; not read: Found = false
+  end;
+
   // Text sinks. OnToken carries streamed reply text (print it live, or
   // accumulate it); OnNotice carries one informational/status LINE at a
   // time, without a trailing newline (load progress, [bracketed] notices).
@@ -477,7 +486,8 @@ type
     SeqLen, VocabSize: integer;
     MarkerIds: TNeuralIntegerArray;   // end-of-turn stop sequence (token ids)
     CachedTokens: TNeuralIntegerArray; // token ids resident in the KV cache
-    ModelType: string;           // config.json model_type ('unknown' if none)
+    ModelType: string;           // config.json model_type, a .gguf's
+                                 // general.architecture ('unknown' if none)
     ContextFull: boolean;        // last GenerateFromIds hit the context limit
                                  // (empty reply; the host may want to error)
     // Bookkeeping from the last GenerateFromIds call, for hosts that report
@@ -572,10 +582,10 @@ type
     OnPrefillStep: TChatNotifyEvent;
     constructor Create();
     destructor Destroy(); override;
-    // Loads tokenizer + model + KV-cache session from AOpt.ModelDir and
-    // resolves the sampling defaults into Opt. Emits progress through
-    // OnNotice. False + ErrorMsg on a hard error (no tokenizer, unknown
-    // --format name). Call once.
+    // Loads tokenizer + model + KV-cache session from AOpt.ModelDir (a model
+    // directory or a .gguf checkpoint file) and resolves the sampling
+    // defaults into Opt. Emits progress through OnNotice. False + ErrorMsg on
+    // a hard error (no tokenizer, unknown --format name). Call once.
     function LoadModel(const AOpt: TChatOptions; out ErrorMsg: string): boolean;
     // One assistant reply from an assembled message list: renders the chat
     // template, encodes, generates. Raises ENeuralChatError on a template
@@ -802,6 +812,9 @@ procedure ApplySamplingDefaults(var Opt: TChatOptions;
 // ApplySamplingDefaults: the sampling defaults LoadModel resolves.
 procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
   out Cfg: TGenConfigDefaults);
+// Architecture, context length and chat template of a .gguf checkpoint file,
+// read through CreateLlamaGGUFReader (raises for an architecture it refuses).
+function ReadGGUFChatSettings(const GGUFFile: string): TGGUFChatSettings;
 // A microsecond clock for timing spans shorter than GetTickCount64's
 // millisecond: CLOCK_MONOTONIC on Linux, QueryPerformanceCounter on Windows,
 // gettimeofday (not monotonic) on other Unix. Only differences mean anything.
@@ -826,7 +839,7 @@ implementation
 
 uses
   {$IFDEF UNIX}{$IFDEF LINUX}Linux, UnixType,{$ELSE}Unix,{$ENDIF}{$ENDIF}
-  neuraldatasets, neuralaudio;
+  neuraldatasets, neuralaudio, neuralgguf;
 
 {$IFDEF WINDOWS}
 // Declared here instead of using the Windows unit, whose names would shadow
@@ -2108,6 +2121,22 @@ begin
   ApplySamplingDefaults(Opt, Cfg);
 end;
 
+function ReadGGUFChatSettings(const GGUFFile: string): TGGUFChatSettings;
+var
+  Reader: TNNetGGUFReader;
+  Config: TLlamaConfig;
+begin
+  Result := Default(TGGUFChatSettings);
+  Reader := CreateLlamaGGUFReader(GGUFFile, Config);
+  try
+    Result.Architecture := Config.ModelType;
+    Result.ContextLength := Config.MaxPositions;
+    Result.ChatTemplate := Reader.GetMetaString('tokenizer.chat_template', '');
+  finally
+    Reader.Free;
+  end;
+end;
+
 { TChatEngine }
 
 constructor TChatEngine.Create();
@@ -2699,6 +2728,9 @@ function TChatEngine.LoadModel(const AOpt: TChatOptions;
   out ErrorMsg: string): boolean;
 var
   TokenizerFile, TokenizerConfigFile, Marker, Line: string;
+  GGUFFile: string;             // the .gguf checkpoint file Opt.ModelDir names
+  IsGGUF: boolean;              // ResolvePretrainedGGUFFile found GGUFFile
+  GGUFSettings: TGGUFChatSettings;
   StopIds: TNeuralIntegerArray; // --grammar: the ids that end a reply
   LoadStart: QWord;             // per-phase load wall clock (tokenizer,
                                 // checkpoint + caches, GPU weight upload)
@@ -2724,17 +2756,46 @@ begin
   ErrorMsg := '';
   Opt := AOpt;
 
+  // A .gguf checkpoint file carries the tokenizer, chat template, context
+  // length and architecture that a model directory keeps in JSON files.
+  try
+    IsGGUF := ResolvePretrainedGGUFFile(Opt.ModelDir, GGUFFile);
+    if IsGGUF then GGUFSettings := ReadGGUFChatSettings(GGUFFile);
+  except
+    on E: Exception do
+    begin
+      ErrorMsg := E.Message;
+      exit;
+    end;
+  end;
+
   // Tokenizer + chat format.
-  TokenizerFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
-    'tokenizer.json';
-  if not FileExists(TokenizerFile) then
+  if not IsGGUF then
   begin
-    ErrorMsg := 'No tokenizer.json found in ' + Opt.ModelDir;
-    exit;
+    TokenizerFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
+      'tokenizer.json';
+    if not FileExists(TokenizerFile) then
+    begin
+      ErrorMsg := 'No tokenizer.json found in ' + Opt.ModelDir;
+      exit;
+    end;
   end;
   Tokenizer := TNeuralHFTokenizer.Create();
   LoadStart := GetTickCount64();
-  Tokenizer.LoadFromFile(TokenizerFile);
+  if IsGGUF then
+  begin
+    try
+      Tokenizer.LoadFromGGUF(GGUFFile);
+    except
+      on E: EHFTokenizerError do
+      begin
+        ErrorMsg := E.Message;
+        FreeAndNil(Tokenizer);
+        exit;
+      end;
+    end;
+  end
+  else Tokenizer.LoadFromFile(TokenizerFile);
   Notice(Format('Tokenizer loaded in %.1fs.',
     [(GetTickCount64() - LoadStart) / 1000]));
 
@@ -2766,10 +2827,15 @@ begin
   end
   else
   begin
-    TokenizerConfigFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
-      'tokenizer_config.json';
-    if FileExists(TokenizerConfigFile) then
-      ChatFormat := DetectChatFormatFromConfigFile(TokenizerConfigFile);
+    if IsGGUF then
+      ChatFormat := DetectChatFormat(GGUFSettings.ChatTemplate)
+    else
+    begin
+      TokenizerConfigFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
+        'tokenizer_config.json';
+      if FileExists(TokenizerConfigFile) then
+        ChatFormat := DetectChatFormatFromConfigFile(TokenizerConfigFile);
+    end;
     if ChatFormat = cfUnknown then
     begin
       Notice('[no chat template detected - defaulting to ChatML; override' +
@@ -2786,12 +2852,13 @@ begin
   // (not the O(CtxLen^2) score buffers a full-recompute decode would allocate).
   // That linear cost buys the checkpoint's own context on the common models
   // (32768 for Qwen2.5), so with no --ctx we take max_position_embeddings
-  // clamped to DefaultCtxCap. Checkpoints declaring more (Llama-3 at 131072)
-  // stop at the cap; --ctx N goes past it if you have the RAM, and --kv-int8
-  // quarters what the cache costs at any given size.
+  // clamped to DefaultCtxCap (a .gguf: <arch>.context_length). Checkpoints
+  // declaring more (Llama-3 at 131072) stop at the cap; --ctx N goes past it
+  // if you have the RAM, and --kv-int8 quarters what the cache costs.
   if Opt.CtxLen <= 0 then
   begin
-    Cnt := ReadConfigInt(IncludeTrailingPathDelimiter(Opt.ModelDir) +
+    if IsGGUF then Cnt := GGUFSettings.ContextLength
+    else Cnt := ReadConfigInt(IncludeTrailingPathDelimiter(Opt.ModelDir) +
       'config.json', 'max_position_embeddings', DefaultCtxCap);
     if (Cnt <= 0) or (Cnt > DefaultCtxCap) then Cnt := DefaultCtxCap;
     Opt.CtxLen := Cnt;
@@ -2819,7 +2886,8 @@ begin
   end;
   {$ENDIF}
   OpenCLOn := {$IFDEF OpenCL}Assigned(GpuCL){$ELSE}false{$ENDIF};
-  ModelType := ReadModelType(IncludeTrailingPathDelimiter(Opt.ModelDir) +
+  if IsGGUF then ModelType := GGUFSettings.Architecture
+  else ModelType := ReadModelType(IncludeTrailingPathDelimiter(Opt.ModelDir) +
     'config.json');
   if ModelType = '' then ModelType := 'unknown';
   // A window must leave room in the cache for at least one more token: the
@@ -3423,7 +3491,13 @@ begin
   // Sampling defaults: explicit flag > the model's generation_config.json >
   // built-in fallback (top-p 0.2 + repetition-penalty 1.05); --greedy
   // overrides everything (deterministic argmax, the CPU/GPU parity mode).
-  ApplyModelSamplingDefaults(Opt, GenCfg);
+  // A .gguf takes its defaults from GGUFSettings, never generation_config.json.
+  if IsGGUF then
+  begin
+    GenCfg := GGUFSettings.GenCfg;
+    ApplySamplingDefaults(Opt, GenCfg);
+  end
+  else ApplyModelSamplingDefaults(Opt, GenCfg);
   if Opt.Greedy then
     Notice('[sampling: greedy argmax (--greedy) - deterministic]')
   else

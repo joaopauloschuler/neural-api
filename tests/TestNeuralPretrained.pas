@@ -699,6 +699,7 @@ type
     procedure TestLlamaGGUFQ4_0DirectInt4Load;
     procedure TestLlamaInt4RowImportLoad;
     procedure TestLlamaChatInt4RowImport;
+    procedure TestChatEngineLoadsGGUF;
     procedure TestChatLogitAgreementPico;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
@@ -9146,6 +9147,137 @@ begin
       Args.Free;
     end;
   finally
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// TChatEngine.LoadModel on tiny_llama_chat.gguf: tokenizer, template, context
+// and architecture from the file; greedy ids equal to the safetensors
+// directory of its dequantized weights; borrowing twins; --int4 on a Q4_0 copy
+// loads the projections from the Q4_0 blocks. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestChatEngineLoadsGGUF;
+const
+  PromptLen = 7;
+  Vocab = 8;
+  MaxNew = 6;
+var
+  GGUFPath, Dir, Q4Dir, Q4Path, ErrorMsg: string;
+  Prompt, GGUFIds, DirIds: TNeuralIntegerArray;
+  TokenPos: integer;
+  Engine: TChatEngine;
+  Reader: TNNetSafeTensorsReader;
+  Tokenizer: TNeuralHFTokenizer;
+
+  function RunEngine(const ModelPath: string;
+    const Flags: array of string): TChatEngine;
+  var
+    Args: TStringList;
+    Opt: TChatOptions;
+    ArgPos: integer;
+  begin
+    Result := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(ModelPath);
+      Args.Add('--greedy'); Args.Add('--cpu'); Args.Add('--serial');
+      Args.Add('--max-new-tokens'); Args.Add(IntToStr(MaxNew));
+      for ArgPos := 0 to High(Flags) do Args.Add(Flags[ArgPos]);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Result.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel ' + ModelPath + ': ' + ErrorMsg,
+        Result.LoadModel(Opt, ErrorMsg));
+      Result.GenerateFromIds(Prompt, Result.Opt);
+    finally
+      Args.Free;
+    end;
+  end;
+
+  procedure AssertSameIds(const What: string;
+    const Expected, Actual: TNeuralIntegerArray);
+  var
+    IdPos: integer;
+  begin
+    AssertEquals(What + ': id count', Length(Expected), Length(Actual));
+    for IdPos := 0 to High(Expected) do
+      AssertEquals(What + ': id ' + IntToStr(IdPos), Expected[IdPos],
+        Actual[IdPos]);
+  end;
+
+begin
+  RandSeed := 646464;
+  GGUFPath := FixturePath('tiny_llama_chat.gguf');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := 2 + (5 * TokenPos) mod (Vocab - 2);
+  Dir := MakeChatModelDir('llama_chat');
+  CopyFileTo(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'),
+    Dir + 'tokenizer.json');
+  Q4Dir := IncludeTrailingPathDelimiter(GetTempDir(false)) + 'cai_chat_gguf_q4_' +
+    IntToStr(Random(1000000)) + DirectorySeparator;
+  Q4Path := Q4Dir + 'tiny_llama_chat_q4_0.gguf';
+  try
+    Engine := RunEngine(GGUFPath, ['--fp32', '--prefill-window', '0']);
+    try
+      AssertTrue('ChatML from tokenizer.chat_template',
+        Engine.ChatFormat = cfChatML);
+      AssertEquals('the template was detected, not defaulted: ' + FNotices, 0,
+        Pos('no chat template detected', FNotices));
+      AssertEquals('context from llama.context_length', 64, Engine.Opt.CtxLen);
+      AssertEquals('model type from general.architecture', 'llama',
+        Engine.ModelType);
+      AssertEquals('EOS from tokenizer.ggml.eos_token_id', 1,
+        Engine.Tokenizer.EosId);
+      GGUFIds := Copy(Engine.CachedTokens);
+    finally
+      Engine.Free;
+    end;
+    AssertTrue('tokens generated', Length(GGUFIds) > PromptLen);
+    Engine := RunEngine(Dir, ['--fp32', '--prefill-window', '0']);
+    try
+      DirIds := Copy(Engine.CachedTokens);
+    finally
+      Engine.Free;
+    end;
+    AssertSameIds('.gguf vs safetensors directory', DirIds, GGUFIds);
+    Engine := RunEngine(GGUFPath, ['--fp32', '--prefill-window', '4']);
+    try
+      AssertTrue('the twin borrows', Engine.WindowBorrowsWeights);
+      AssertTrue('the borrowing notice: ' + FNotices,
+        Pos('sharing the loaded weights', FNotices) > 0);
+      AssertWeightsLinked(Engine.WindowNN, Engine.NN, 'gguf engine twin');
+      AssertEquals('one window fed', 1, Engine.LastPrefillWindows);
+      AssertSameIds('--prefill-window 4', GGUFIds, Engine.CachedTokens);
+    finally
+      Engine.Free;
+    end;
+    // A directory holding one .gguf and no config.json resolves to it.
+    ForceDirectories(Q4Dir);
+    Reader := TNNetSafeTensorsReader.Create(Dir + 'model.safetensors');
+    Tokenizer := TNeuralHFTokenizer.Create();
+    try
+      Tokenizer.LoadFromFile(Dir + 'tokenizer.json');
+      SaveLlamaToGGUFExWithTokenizer(Reader,
+        ReadLlamaConfigFromJSONFile(Dir + 'config.json'), Tokenizer, Q4Path,
+        gwQ4_0);
+    finally
+      Tokenizer.Free;
+      Reader.Free;
+    end;
+    Engine := RunEngine(Q4Dir, ['--int4']);
+    try
+      // q, k, v, o, down of 2 blocks load from the blocks; the fused gate|up
+      // layers and the tied head go through the rows (TestLlamaGGUFQ4_0...).
+      AssertTrue('--int4 notice: ' + FNotices,
+        Pos('(10 loaded directly from the checkpoint Q4_0 blocks, ' +
+          '3 quantized from the checkpoint rows', FNotices) > 0);
+    finally
+      Engine.Free;
+    end;
+  finally
+    DeleteFile(Q4Path);
+    RemoveDir(Q4Dir);
     RemoveChatModelDir(Dir);
   end;
 end;

@@ -398,13 +398,13 @@ begin
 end;
 
 // Detects the --decision-adapter layout, prints the base it records, checks the
-// head against <model-dir>/config.json, sets Opt.LoRAAdapterDir and Opt.OmitLMHead.
+// head against <model-dir> (config.json or .gguf), sets Opt.LoRAAdapterDir, OmitLMHead.
 function PrepareDecisionAdapter(var Opt: TChatOptions; const AdapterDir: string;
   out Info: TDecisionAdapterInfo; out ErrorMsg: string): boolean;
 var
   BaseConfig: TLlamaConfig;
   BaseHiddenSize: integer;
-  RecordedBase: string;
+  RecordedBase, GGUFFile: string;
 begin
   Result := false;
   ErrorMsg := '';
@@ -438,8 +438,11 @@ begin
       '; <model-dir> ', Opt.ModelDir, ' must hold that checkpoint]');
   BaseHiddenSize := 0;
   try
-    BaseConfig := ReadLlamaConfigFromJSONFile(IncludeTrailingPathDelimiter(
-      Opt.ModelDir) + 'config.json');
+    if ResolvePretrainedGGUFFile(Opt.ModelDir, GGUFFile) then
+      CreateLlamaGGUFReader(GGUFFile, BaseConfig).Free
+    else
+      BaseConfig := ReadLlamaConfigFromJSONFile(IncludeTrailingPathDelimiter(
+        Opt.ModelDir) + 'config.json');
     BaseHiddenSize := BaseConfig.HiddenSize;
   except
     // An unreadable config is reported by LoadModel; nothing to compare here.
