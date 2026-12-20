@@ -1165,6 +1165,7 @@ function CreateLlamaGGUFReader(const FileName: string;
 //            Read from the gemma2.* metadata prefix; the GGUF tensor set
 //            adds blk.N.{post_attention_norm,post_ffw_norm}.weight. Gemma's
 //            q/k rows are NOT permuted by llama.cpp (no de-interleave).
+//            rope.scaling.type none/linear as llama (gemma3 too).
 //   gemma3 - the gemma2 flags with the soft-caps off by default, plus the
 //            qwen3 q/k RMSNorm tensors, every gemma3.attention.
 //            sliding_window_pattern-th layer global (default 6) and
@@ -25984,6 +25985,7 @@ begin
       // by llama.cpp's <arch>.* keys; TestBuildFromGGUFGemma2RoundTrip and
       // TestBuildFromGGUFGemma3LogitParity cover them.
       SetGemmaFamilyDefaults(Config);
+      ReadRopeScalingMeta;
       Config.SlidingWindow := integer(Reader.GetMetaInt(
         MetaKey('attention.sliding_window'), Config.SlidingWindow));
       Config.QueryPreAttnScalar := Reader.GetMetaFloat(
@@ -26008,7 +26010,6 @@ begin
             MetaKey('attention.sliding_window_pattern') + ' must be a ' +
             'positive integer, got ' + IntToStr(Config.SlidingWindowPattern) +
             ': ' + FileName);
-        ReadRopeScalingMeta;
       end;
     end;
 

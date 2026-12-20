@@ -710,7 +710,7 @@ type
     procedure TestQwen35ChatInt4OpenCLAgreement;
     procedure TestBuildFromGGUFQwen2RoundTrip;
     procedure TestBuildFromGGUFQwen3LogitParity;
-    procedure TestCreateLlamaGGUFReaderQwenRopeScaling;
+    procedure TestCreateLlamaGGUFReaderRopeScaling;
     procedure TestBuildFromGGUFGemma2RoundTrip;
     procedure TestBuildFromGGUFGemma3LogitParity;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
@@ -9675,9 +9675,9 @@ begin
   end;
 end;
 
-// CreateLlamaGGUFReader maps <arch>.rope.scaling.type "linear" of a "qwen3"
-// and a "qwen2" file to RopeScaling and raises for "yarn". Coded by Claude (AI).
-procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderQwenRopeScaling;
+// CreateLlamaGGUFReader: rope.scaling.type "linear" of qwen2/qwen3/gemma2/gemma3
+// sets RopeScaling, "yarn" raises; gemma3 key defaults. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderRopeScaling;
 var
   GGUFPath: string;
   Config: TLlamaConfig;
@@ -9711,12 +9711,18 @@ var
       for TensorName in cBlockTensors do
         Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2], Dummy,
           gwF32);
-      if Arch = 'qwen3' then
+      if (Arch = 'qwen3') or (Arch = 'gemma3') then
       begin
         Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
         Writer.AddTensorFlat('blk.0.attn_k_norm.weight', [4], Dummy, gwF32);
-      end
-      else
+      end;
+      if (Arch = 'gemma2') or (Arch = 'gemma3') then
+      begin
+        Writer.AddTensorFlat('blk.0.post_attention_norm.weight', [4], Dummy,
+          gwF32);
+        Writer.AddTensorFlat('blk.0.post_ffw_norm.weight', [4], Dummy, gwF32);
+      end;
+      if Arch = 'qwen2' then
         for TensorName in cBiasTensors do
           Writer.AddTensorFlat('blk.0.' + TensorName + '.bias', [4], Dummy,
             gwF32);
@@ -9728,7 +9734,7 @@ var
   end;
 
 begin
-  GGUFPath := GetTempDir(false) + 'cai_gguf_qwen_rope_scaling_' +
+  GGUFPath := GetTempDir(false) + 'cai_gguf_rope_scaling_' +
     IntToStr(Random(1000000)) + '.gguf';
   try
     WriteFile('qwen3', 'linear', 4.0);
@@ -9741,6 +9747,19 @@ begin
     AssertTrue('qwen2 linear -> position interpolation',
       Config.RopeScaling.Mode = rsmPositionInterpolation);
     AssertEquals('qwen2 linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    WriteFile('gemma2', 'linear', 8.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('gemma2 linear -> position interpolation',
+      Config.RopeScaling.Mode = rsmPositionInterpolation);
+    AssertEquals('gemma2 linear factor', 8.0, Config.RopeScaling.Factor, 1e-6);
+    WriteFile('gemma3', 'linear', 8.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('gemma3 linear factor', 8.0, Config.RopeScaling.Factor, 1e-6);
+    // This gemma3 file has no rope.freq_base(_swa) or sliding_window_pattern.
+    AssertEquals('gemma3 default rope_theta', 1000000.0, Config.RopeTheta, 0);
+    AssertEquals('gemma3 default local theta', 10000.0, Config.RopeLocalTheta,
+      0);
+    AssertEquals('gemma3 default pattern', 6, Config.SlidingWindowPattern);
     WriteFile('qwen3', 'none', 1.0);
     CreateLlamaGGUFReader(GGUFPath, Config).Free;
     AssertTrue('qwen3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
@@ -9878,9 +9897,8 @@ begin
   end;
 end;
 
-// BuildFromGGUFEx on tiny_gemma3_f32.gguf (tools/make_pico_gguf_fixture.py)
-// gives the logits of the safetensors build of tiny_gemma3; SaveLlamaToGGUF
-// refuses the gemma3 config. Coded by Claude (AI).
+// BuildFromGGUFEx on tiny_gemma3_f32.gguf gives the safetensors logits of
+// tiny_gemma3; SaveLlamaToGGUF refuses gemma3. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestBuildFromGGUFGemma3LogitParity;
 var
   NNRef, NNG: TNNet;
