@@ -6,7 +6,7 @@ sounds.json and instruments.json (sample count, channels, peak, RMS, loudest
 of those files: exact (within exact_rule) and range (inside the observed range
 widened as range_margins and range_widening say). Shared by the instrument tests
 (S4), the render tests (S5) and the sound effect tests (S6); also the fixtures'
-input formulas.
+input formulas, and the checks of scores kept for every test that reads them again.
 Coded by Claude (AI).
 *)
 
@@ -15,7 +15,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, Math, fpjson, jsonparser, neuralsynthdsp;
+  Classes, SysUtils, Math, fpjson, jsonparser, neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthcheck;
 
 const
   csSynthBandCount = 10;
@@ -24,6 +24,8 @@ const
   csExactRelative = 1e-5;
   csExactLufs = 1e-4;
   csExactShare = 1e-6;
+  // The thread count of SynthKeptCheck's renders and checks.
+  csSynthKeptThreads = 8;
 
 type
   { The README's measures of one signal. Lufs: the loudest 400 ms (NegInfinity for
@@ -77,8 +79,26 @@ function SynthFixtureJson(const Relative: string): TJSONData;
 function SynthFloatsOf(Values: TJSONArray): TSynthSignal;
 // The input of a fixture case from its formula (README "dsp.json: inputs as formulas").
 function SynthBuildInput(Spec: TJSONObject): TSynthChannels;
+// Whether the environment variable NEURAL_SLOW_TESTS is 1: the synth tests' Slow classes are registered too.
+function SynthSlowTests: boolean;
+{ SynthCheckScore (csSynthKeptThreads, Bars when given, Hop) of the score ScoreText named Origin, and its render;
+  checked once per run for the same text, name, bars and hop (0: the hop SynthCheckFrameHop gives). }
+function SynthKeptCheck(const ScoreText, Origin: string; const Bars: string; Hop: integer;
+  out Render: TSynthRender): TSynthCheckReport;
 
 implementation
+
+type
+  // A check SynthKeptCheck made: Key (the score's text, name and bars), its report (and hop) and render.
+  // Coded by Claude (AI).
+  TKeptCheck = record
+    Key: string;
+    Report: TSynthCheckReport;
+    Render: TSynthRender;
+  end;
+
+var
+  KeptChecks: array of TKeptCheck;
 
 const
   csBandEdges: array[0..csSynthBandCount] of Double =
@@ -120,6 +140,42 @@ begin
   finally
     Text.Free;
   end;
+end;
+
+function SynthSlowTests: boolean;
+begin
+  Result := GetEnvironmentVariable('NEURAL_SLOW_TESTS') = '1';
+end;
+
+function SynthKeptCheck(const ScoreText, Origin: string; const Bars: string; Hop: integer;
+  out Render: TSynthRender): TSynthCheckReport;
+var
+  Key: string;
+  KeptPos: integer;
+  Score: TSynthScore;
+  Options: TSynthRenderOptions;
+begin
+  Key := ScoreText + '|' + ChangeFileExt(ExtractFileName(Origin), '') + '|' + Bars;
+  for KeptPos := 0 to High(KeptChecks) do
+    if (KeptChecks[KeptPos].Key = Key) and ((Hop = KeptChecks[KeptPos].Report.Spectrogram.Hop) or ((Hop = 0) and
+      (KeptChecks[KeptPos].Report.Spectrogram.Hop = SynthCheckFrameHop(KeptChecks[KeptPos].Report.Seconds)))) then
+    begin
+      Render := KeptChecks[KeptPos].Render;
+      Exit(KeptChecks[KeptPos].Report);
+    end;
+  Score := SynthReadScore(ScoreText, Origin);
+  Options := SynthDefaultRenderOptions;
+  Options.ThreadCount := csSynthKeptThreads;
+  if Bars <> '' then
+  begin
+    Options.Bars := SynthParseBarRange(Bars, Score);
+    Options.HasBars := True;
+  end;
+  Result := SynthCheckScore(Score, Options, Hop, Render);
+  SetLength(KeptChecks, Length(KeptChecks) + 1);
+  KeptChecks[High(KeptChecks)].Key := Key;
+  KeptChecks[High(KeptChecks)].Report := Result;
+  KeptChecks[High(KeptChecks)].Render := Render;
 end;
 
 function SynthFloatsOf(Values: TJSONArray): TSynthSignal;

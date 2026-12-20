@@ -10,6 +10,9 @@ the setting, the finisher's loudness by intensity (or the peak ceiling holds it)
 length at both ends of the duration range, test_sound_is_clean's checks, same seed
 same samples, another seed differs where the sound is random, finite and under the
 -9 dBFS ceiling; the lookup and the refusal sentences.
+The default run (TTestNeuralSynthSounds) checks every sound at its first fixture render
+(seed 1) and the rest on the exact sounds and csFewSounds; TTestNeuralSynthSoundsSlow
+(NEURAL_SLOW_TESTS=1) checks every sound at every render, seed, intensity and range end.
 Every render runs on a pool of threads, one TSynthFFT each (KeepAll), so the suite
 also renders sounds on several threads at once.
 Coded by Claude (AI).
@@ -29,31 +32,53 @@ type
   published
     procedure TestTableMatchesFixture;
     procedure TestExactSounds;
+    // Every random sound at its first fixture render, seed 1.
     procedure TestRandomSounds;
-    // Per measure of mean_rule, our mean over csMeanSeeds seeds within its limit of the original's mean.
+    // Per measure of mean_rule, our mean over csMeanSeeds seeds within its limit of the original's mean (csFewSounds).
     procedure TestRandomMeans;
-    // log2 of the centroid at pitch +12 over pitch 0, against the original's.
+    // log2 of the centroid at pitch +12 over pitch 0, against the original's (the exact sounds and csFewSounds).
     procedure TestPitchFollows;
-    // Intensity 0, 0.5 and 1: loudest 400 ms at -27 + (intensity - 0.5) * 6 LUFS, unless the ceiling holds the peak.
+    { Intensity 0, 0.5 and 1 (0.5 only for the random sounds outside csFewSounds): loudest 400 ms at
+      -27 + (intensity - 0.5) * 6 LUFS, unless the ceiling holds the peak. }
     procedure TestFinisherLoudnessByIntensity;
-    // Both ends of each duration range: round(duration x 48000) samples, zero at both ends.
+    // Both ends of each duration range (the low end only outside csFewSounds): round(duration x 48000) samples, zero ends.
     procedure TestFinisherLengthAtRangeEnds;
-    // test_sound_is_clean's edge, DC and loudness floor checks at intensity 0, 0.5 and 1.
+    // test_sound_is_clean's edge, DC and loudness floor checks at the renders of TestFinisherLoudnessByIntensity.
     procedure TestSoundIsClean;
-    // Again on another thread and TSynthFFT, and on this thread: the same samples.
+    // csFewSounds again on another thread and TSynthFFT, thunder and crackle on this thread: the same samples.
     procedure TestSameSeedSameSamples;
+    // Seeds 1 and 2 of the exact sounds and csFewSounds.
     procedure TestDifferentSeedsDiffer;
     // Every render of this suite was mono, finite, not silent and under the ceiling.
     procedure TestFiniteUnderCeiling;
     procedure TestLookupAndRefusals;
   end;
 
+  // Every sound at every fixture render, seed, intensity and range end; registered only when SynthSlowTests.
+  TTestNeuralSynthSoundsSlow = class(TTestCase)
+  published
+    // Every random sound at its three fixture renders, csSeedVariants seeds each.
+    procedure TestRandomSounds;
+    procedure TestRandomMeans;
+    procedure TestPitchFollows;
+    procedure TestFinisherLoudnessByIntensity;
+    procedure TestFinisherLengthAtRangeEnds;
+    procedure TestSoundIsClean;
+    procedure TestSameSeedSameSamples;
+    procedure TestDifferentSeedsDiffer;
+    procedure TestFiniteUnderCeiling;
+  end;
+
 implementation
 
 const
+  // Seeds per fixture render of a random sound in TTestNeuralSynthSoundsSlow (1 in the default run).
   csSeedVariants = 3;
-  // Seeds of the means rule (TestRandomMeans): 29 sounds x csMeanSeeds renders at the default settings.
+  // Seeds of the means rule (TestRandomMeans): csMeanSeeds renders per sound at the default settings.
   csMeanSeeds = 24;
+  { Cheap random sounds of two generators: the default run's means, pitch, intensities, range ends,
+    same seed and other seed checks of the random sounds. }
+  csFewSounds: array[0..1] of string = ('click', 'footstep');
   csIntensities: array[0..2] of Double = (0.0, 0.5, 1.0);
   // Over 10^(-9/20), the ceiling of a finished sound: float32 rounding.
   csCeilingSlack = 1e-6;
@@ -273,8 +298,18 @@ begin
   if Result.Error <> '' then raise Exception.Create(Name + ': ' + Result.Error);
 end;
 
-// The fixture's three renders of every sound of compare Compare ('' all), each for Seeds seeds.
-function FixtureRequests(const Compare: string; Seeds: integer): TRenderRequests;
+// Whether Name is one of csFewSounds.
+function IsFewSound(const Name: string): boolean;
+var
+  NamePos: integer;
+begin
+  for NamePos := 0 to High(csFewSounds) do
+    if csFewSounds[NamePos] = Name then Exit(True);
+  Result := False;
+end;
+
+// The fixture's first RenderCount renders of every sound of compare Compare ('' all), each for Seeds seeds.
+function FixtureRequests(const Compare: string; RenderCount, Seeds: integer): TRenderRequests;
 var
   SoundPos, RenderPos, Seed: integer;
   Item, Fixed: TJSONObject;
@@ -284,7 +319,7 @@ begin
   begin
     Item := FixtureSounds.Objects[SoundPos];
     if (Compare <> '') and (Item.Strings['compare'] <> Compare) then Continue;
-    for RenderPos := 0 to Item.Arrays['renders'].Count - 1 do
+    for RenderPos := 0 to Min(RenderCount, Item.Arrays['renders'].Count) - 1 do
     begin
       Fixed := Item.Arrays['renders'].Objects[RenderPos];
       for Seed := 1 to Seeds do
@@ -342,7 +377,7 @@ var
   Item, Fixed: TJSONObject;
   Errors, Largest: TSynthExactErrors;
 begin
-  KeepAll(FixtureRequests('exact', 1));
+  KeepAll(FixtureRequests('exact', 3, 1));
   Largest := Default(TSynthExactErrors);
   ExactCount := 0;
   for SoundPos := 0 to FixtureSounds.Count - 1 do
@@ -373,15 +408,27 @@ begin
   AssertEquals('exact sounds', 12, ExactCount);
 end;
 
-procedure TTestNeuralSynthSounds.TestRandomSounds;
+{ The random sounds inside the widened range: every fixture render for csSeedVariants seeds when IsFull,
+  else the first render, seed 1. }
+procedure CheckRandomSounds(IsFull: boolean);
 var
-  SoundPos, RenderPos, Seed, RangeCount, CheckedCount: integer;
+  SoundPos, RenderPos, Seed, RangeCount, CheckedCount, RenderCount, SeedCount: integer;
   Item, Fixed: TJSONObject;
   RangeResult: TSynthRangeResult;
   WorstUse: Double;
   WorstName, Outside: string;
 begin
-  KeepAll(FixtureRequests('range', csSeedVariants));
+  if IsFull then
+  begin
+    RenderCount := 3;
+    SeedCount := csSeedVariants;
+  end
+  else
+  begin
+    RenderCount := 1;
+    SeedCount := 1;
+  end;
+  KeepAll(FixtureRequests('range', RenderCount, SeedCount));
   Outside := '';
   RangeCount := 0;
   CheckedCount := 0;
@@ -392,16 +439,16 @@ begin
     Inc(RangeCount);
     WorstUse := 0;
     WorstName := '';
-    for RenderPos := 0 to Item.Arrays['renders'].Count - 1 do
+    for RenderPos := 0 to RenderCount - 1 do
     begin
       Fixed := Item.Arrays['renders'].Objects[RenderPos];
-      for Seed := 1 to csSeedVariants do
+      for Seed := 1 to SeedCount do
       begin
         RangeResult := SynthRangeCheck(Kept(Item.Strings['name'], Fixed.Floats['pitch'], Fixed.Floats['intensity'],
           Seed).Measures, SynthMeasuresFromJson(Fixed.Objects['reference']), Fixed.Objects['range'],
           Fixture.Objects['range_margins'], Fixture.Floats['range_widening'], Fixed.Find('allowance') as TJSONObject);
         Inc(CheckedCount);
-        AssertEquals(Item.Strings['name'] + ' checks (length, peak, rms, centroid, loudness, 10 bands, 4 quarters)', 19,
+        TAssert.AssertEquals(Item.Strings['name'] + ' checks (length, peak, rms, centroid, loudness, 10 bands, 4 quarters)', 19,
           RangeResult.CheckCount);
         if RangeResult.WorstUse >= WorstUse then
         begin
@@ -414,12 +461,22 @@ begin
             Fixed.Floats['intensity'], Seed, RangeResult.Outside]);
       end;
     end;
-    WriteLn(Format('synth sounds range %-12s 3 renders x %d seeds; closest to its limit: %s at %.2f of the allowance',
-      [Item.Strings['name'], csSeedVariants, WorstName, WorstUse]));
+    WriteLn(Format('synth sounds range %-12s %d renders x %d seeds; closest to its limit: %s at %.2f of the allowance',
+      [Item.Strings['name'], RenderCount, SeedCount, WorstName, WorstUse]));
   end;
-  AssertEquals('renders outside the widened range', '', Outside);
-  AssertEquals('random sounds', 29, RangeCount);
-  AssertEquals('random renders checked', 29 * 3 * csSeedVariants, CheckedCount);
+  TAssert.AssertEquals('renders outside the widened range', '', Outside);
+  TAssert.AssertEquals('random sounds', 29, RangeCount);
+  TAssert.AssertEquals('random renders checked', 29 * RenderCount * SeedCount, CheckedCount);
+end;
+
+procedure TTestNeuralSynthSounds.TestRandomSounds;
+begin
+  CheckRandomSounds(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestRandomSounds;
+begin
+  CheckRandomSounds(True);
 end;
 
 // A measure of mean_rule in its unit (Key: peak_db, rms_db, lufs, centroid_octaves, band_db, energy_quarter).
@@ -434,7 +491,8 @@ begin
   else raise Exception.Create('sounds.json mean_rule: unknown measure ' + Key);
 end;
 
-procedure TTestNeuralSynthSounds.TestRandomMeans;
+// mean_rule for every random sound when IsFull, else for csFewSounds.
+procedure CheckRandomMeans(IsFull: boolean);
 var
   SoundPos, Seed, KeyPos, Element, SoundCount, MeasureCount: integer;
   Item, Means, Rule: TJSONObject;
@@ -449,7 +507,8 @@ begin
   BandDbFloor := Rule.Floats['band_db_floor'];
   Wanted := nil;
   for SoundPos := 0 to FixtureSounds.Count - 1 do
-    if FixtureSounds.Objects[SoundPos].Strings['compare'] = 'range' then
+    if (FixtureSounds.Objects[SoundPos].Strings['compare'] = 'range') and
+      (IsFull or IsFewSound(FixtureSounds.Objects[SoundPos].Strings['name'])) then
       for Seed := 1 to csMeanSeeds do
         Insert(Request(FixtureSounds.Objects[SoundPos].Strings['name'], 0, 0.5, Seed), Wanted, Length(Wanted));
   KeepAll(Wanted);
@@ -459,9 +518,9 @@ begin
   for SoundPos := 0 to FixtureSounds.Count - 1 do
   begin
     Item := FixtureSounds.Objects[SoundPos];
-    if Item.Strings['compare'] <> 'range' then Continue;
-    Inc(SoundCount);
     Name := Item.Strings['name'];
+    if (Item.Strings['compare'] <> 'range') or not (IsFull or IsFewSound(Name)) then Continue;
+    Inc(SoundCount);
     Means := Item.Objects['means'];
     WorstUse := 0;
     WorstName := '';
@@ -494,11 +553,44 @@ begin
   end;
   WriteLn(Format('synth sounds means: %d random sounds x %d measures, %d seeds here, %g of the original''s',
     [SoundCount, MeasureCount div Max(SoundCount, 1), csMeanSeeds, TheirSeeds]));
-  AssertEquals('random sounds', 29, SoundCount);
-  AssertEquals('means outside the limit', '', Failures);
+  if IsFull then TAssert.AssertEquals('random sounds', 29, SoundCount)
+  else TAssert.AssertEquals('random sounds', Length(csFewSounds), SoundCount);
+  TAssert.AssertEquals('means outside the limit', '', Failures);
 end;
 
-procedure TTestNeuralSynthSounds.TestSoundIsClean;
+procedure TTestNeuralSynthSounds.TestRandomMeans;
+begin
+  CheckRandomMeans(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestRandomMeans;
+begin
+  CheckRandomMeans(True);
+end;
+
+// Whether the intensity and clean checks take sound SoundPos at intensity csIntensities[IntensityPos].
+function IsIntensityChecked(IsFull: boolean; SoundPos, IntensityPos: integer): boolean;
+begin
+  Result := IsFull or (csIntensities[IntensityPos] = 0.5) or IsFewSound(SynthSoundAt(SoundPos).Name) or
+    (FixtureSounds.Objects[SoundPos].Strings['compare'] = 'exact');
+end;
+
+// Renders the sounds and intensities IsIntensityChecked takes (pitch 0, seed 1); their count.
+function KeepIntensityRenders(IsFull: boolean): integer;
+var
+  SoundPos, IntensityPos: integer;
+  Wanted: TRenderRequests;
+begin
+  Wanted := nil;
+  for SoundPos := 0 to SynthSoundCount - 1 do
+    for IntensityPos := 0 to High(csIntensities) do
+      if IsIntensityChecked(IsFull, SoundPos, IntensityPos) then
+        Insert(Request(SynthSoundAt(SoundPos).Name, 0, csIntensities[IntensityPos], 1), Wanted, Length(Wanted));
+  KeepAll(Wanted);
+  Result := Length(Wanted);
+end;
+
+procedure CheckSoundIsClean(IsFull: boolean);
 const
   // The original's: the first and last 0.5 ms under a quarter of the peak; |mean| under 1e-6; loudness at least
   // the target less 10 LU.
@@ -507,18 +599,13 @@ const
   csLargestMean = 1e-6;
   csLoudnessFloor = 10.0;
 var
-  SoundPos, IntensityPos, EdgeCount, SamplePos: integer;
+  SoundPos, IntensityPos, EdgeCount, SamplePos, RenderCount: integer;
   Name: string;
-  Wanted: TRenderRequests;
   Kept1: TKeptRender;
   Sound: TSynthSignal;
   Peak, EdgePeak, Sum, LargestMean, LowestLufs: Double;
 begin
-  Wanted := nil;
-  for SoundPos := 0 to SynthSoundCount - 1 do
-    for IntensityPos := 0 to High(csIntensities) do
-      Insert(Request(SynthSoundAt(SoundPos).Name, 0, csIntensities[IntensityPos], 1), Wanted, Length(Wanted));
-  KeepAll(Wanted);
+  RenderCount := KeepIntensityRenders(IsFull);
   EdgeCount := SynthSampleCount(csEdgeSeconds);
   LargestMean := 0;
   LowestLufs := 0;
@@ -527,42 +614,71 @@ begin
     Name := SynthSoundAt(SoundPos).Name;
     for IntensityPos := 0 to High(csIntensities) do
     begin
+      if not IsIntensityChecked(IsFull, SoundPos, IntensityPos) then Continue;
       Kept1 := Kept(Name, 0, csIntensities[IntensityPos], 1);
       Sound := Kept1.Sound[0];
       Peak := SynthPeak(Sound);
       EdgePeak := 0;
       for SamplePos := 0 to EdgeCount - 1 do
         EdgePeak := Max(EdgePeak, Max(Abs(Sound[SamplePos]), Abs(Sound[High(Sound) - SamplePos])));
-      AssertTrue(Format('%s intensity %g: an edge reaches %.3g of the peak', [Name, csIntensities[IntensityPos],
+      TAssert.AssertTrue(Format('%s intensity %g: an edge reaches %.3g of the peak', [Name, csIntensities[IntensityPos],
         EdgePeak / Peak]), EdgePeak < csEdgeShare * Peak);
       Sum := 0;
       for SamplePos := 0 to High(Sound) do Sum := Sum + Sound[SamplePos];
       LargestMean := Max(LargestMean, Abs(Sum / Length(Sound)));
-      AssertTrue(Format('%s intensity %g: mean %.3g (DC)', [Name, csIntensities[IntensityPos], Sum / Length(Sound)]),
+      TAssert.AssertTrue(Format('%s intensity %g: mean %.3g (DC)', [Name, csIntensities[IntensityPos], Sum / Length(Sound)]),
         Abs(Sum / Length(Sound)) < csLargestMean);
       if (SoundPos = 0) and (IntensityPos = 0) then LowestLufs := Kept1.Measures.Lufs;
       LowestLufs := Min(LowestLufs, Kept1.Measures.Lufs);
-      AssertTrue(Format('%s intensity %g: %.2f LUFS, under %.0f', [Name, csIntensities[IntensityPos], Kept1.Measures.Lufs,
-        csSynthSoundLufs - csLoudnessFloor]), Kept1.Measures.Lufs >= csSynthSoundLufs - csLoudnessFloor);
+      TAssert.AssertTrue(Format('%s intensity %g: %.2f LUFS, under %.0f', [Name, csIntensities[IntensityPos],
+        Kept1.Measures.Lufs, csSynthSoundLufs - csLoudnessFloor]), Kept1.Measures.Lufs >= csSynthSoundLufs - csLoudnessFloor);
     end;
   end;
-  WriteLn(Format('synth sounds clean: 41 sounds x 3 intensities: edges (0.5 ms) under a quarter of the peak, largest ' +
-    '|mean| %.1e, quietest %.2f LUFS (floor %.0f)', [LargestMean, LowestLufs, csSynthSoundLufs - csLoudnessFloor]));
+  WriteLn(Format('synth sounds clean: %d renders of 41 sounds: edges (0.5 ms) under a quarter of the peak, largest ' +
+    '|mean| %.1e, quietest %.2f LUFS (floor %.0f)', [RenderCount, LargestMean, LowestLufs, csSynthSoundLufs - csLoudnessFloor]));
 end;
 
-procedure TTestNeuralSynthSounds.TestPitchFollows;
+procedure TTestNeuralSynthSounds.TestSoundIsClean;
+begin
+  CheckSoundIsClean(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestSoundIsClean;
+begin
+  CheckSoundIsClean(True);
+end;
+
+// Pitch +12 against 0 of every exact sound, and of every random sound for csSeedVariants seeds when IsFull, else csFewSounds, seed 1.
+procedure CheckPitchFollows(IsFull: boolean);
 const
   // An exact sound's shift may differ from the original's by this (octaves).
   csExactTolerance = 1e-4;
 var
-  SoundPos, Seed: integer;
+  SoundPos, Seed, SeedCount, RandomCount: integer;
   Item, AtZero, AtTwelve: TJSONObject;
   Name: string;
+  Wanted: TRenderRequests;
   Ours, Original, Low, High, Margin, LargestExact: Double;
 begin
-  KeepAll(FixtureRequests('exact', 1));
-  KeepAll(FixtureRequests('range', csSeedVariants));
+  KeepAll(FixtureRequests('exact', 3, 1));
+  if IsFull then
+  begin
+    SeedCount := csSeedVariants;
+    KeepAll(FixtureRequests('range', 3, csSeedVariants));
+  end
+  else
+  begin
+    SeedCount := 1;
+    Wanted := nil;
+    for SoundPos := 0 to Length(csFewSounds) - 1 do
+    begin
+      Insert(Request(csFewSounds[SoundPos], 0, 0.5, 1), Wanted, Length(Wanted));
+      Insert(Request(csFewSounds[SoundPos], 12, 0.5, 1), Wanted, Length(Wanted));
+    end;
+    KeepAll(Wanted);
+  end;
   LargestExact := 0;
+  RandomCount := 0;
   Margin := Log2(1 + Fixture.Objects['range_margins'].Floats['centroid_ratio']);
   for SoundPos := 0 to FixtureSounds.Count - 1 do
   begin
@@ -575,42 +691,49 @@ begin
     begin
       Ours := Log2(Kept(Name, 12, 0.5, 1).Measures.CentroidHz / Kept(Name, 0, 0.5, 1).Measures.CentroidHz);
       LargestExact := Max(LargestExact, Abs(Ours - Original));
-      AssertTrue(Format('%s: pitch +12 moves the centroid %.5f octaves, the original %.5f', [Name, Ours, Original]),
+      TAssert.AssertTrue(Format('%s: pitch +12 moves the centroid %.5f octaves, the original %.5f', [Name, Ours, Original]),
         Abs(Ours - Original) <= csExactTolerance);
       Continue;
     end;
+    if not (IsFull or IsFewSound(Name)) then Continue;
+    Inc(RandomCount);
     // A random sound's shift varies with the seed: the shift between the original's observed centroid ranges,
     // widened by the centroid's margin (TestRandomMeans compares the centroid's mean).
     Low := Log2(AtTwelve.Objects['range'].Arrays['centroid_hz'].Floats[0] /
       AtZero.Objects['range'].Arrays['centroid_hz'].Floats[1]) - Margin;
     High := Log2(AtTwelve.Objects['range'].Arrays['centroid_hz'].Floats[1] /
       AtZero.Objects['range'].Arrays['centroid_hz'].Floats[0]) + Margin;
-    for Seed := 1 to csSeedVariants do
+    for Seed := 1 to SeedCount do
     begin
       Ours := Log2(Kept(Name, 12, 0.5, Seed).Measures.CentroidHz / Kept(Name, 0, 0.5, Seed).Measures.CentroidHz);
-      AssertTrue(Format('%s seed %d: pitch +12 moves the centroid %.3f octaves, outside %.3f to %.3f', [Name, Seed, Ours,
-        Low, High]), (Ours >= Low) and (Ours <= High));
-      AssertTrue(Format('%s seed %d: pitch +12 moves the centroid only %.3f octaves', [Name, Seed, Ours]), Ours > 0.4);
+      TAssert.AssertTrue(Format('%s seed %d: pitch +12 moves the centroid %.3f octaves, outside %.3f to %.3f', [Name, Seed,
+        Ours, Low, High]), (Ours >= Low) and (Ours <= High));
+      TAssert.AssertTrue(Format('%s seed %d: pitch +12 moves the centroid only %.3f octaves', [Name, Seed, Ours]), Ours > 0.4);
     end;
   end;
   WriteLn(Format('synth sounds pitch: +12 semitones moves the centroid of the 12 exact sounds within %.1e octaves of ' +
-    'the original''s; of the 29 random ones (3 seeds) inside the shift the original''s ranges allow, all above 0.4 octaves',
-    [LargestExact]));
+    'the original''s; of %d random ones (%d seeds) inside the shift the original''s ranges allow, all above 0.4 octaves',
+    [LargestExact, RandomCount, SeedCount]));
 end;
 
-procedure TTestNeuralSynthSounds.TestFinisherLoudnessByIntensity;
+procedure TTestNeuralSynthSounds.TestPitchFollows;
+begin
+  CheckPitchFollows(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestPitchFollows;
+begin
+  CheckPitchFollows(True);
+end;
+
+procedure CheckFinisherLoudnessByIntensity(IsFull: boolean);
 var
   SoundPos, IntensityPos, CeilingCount, TargetCount: integer;
   Name: string;
-  Wanted: TRenderRequests;
   Measures: TSynthMeasures;
   Target, Largest: Double;
 begin
-  Wanted := nil;
-  for SoundPos := 0 to SynthSoundCount - 1 do
-    for IntensityPos := 0 to High(csIntensities) do
-      Insert(Request(SynthSoundAt(SoundPos).Name, 0, csIntensities[IntensityPos], 1), Wanted, Length(Wanted));
-  KeepAll(Wanted);
+  KeepIntensityRenders(IsFull);
   CeilingCount := 0;
   TargetCount := 0;
   Largest := 0;
@@ -619,19 +742,20 @@ begin
     Name := SynthSoundAt(SoundPos).Name;
     for IntensityPos := 0 to High(csIntensities) do
     begin
+      if not IsIntensityChecked(IsFull, SoundPos, IntensityPos) then Continue;
       Measures := Kept(Name, 0, csIntensities[IntensityPos], 1).Measures;
       Target := csSynthSoundLufs + (csIntensities[IntensityPos] - 0.5) * csSynthIntensityDb;
       if Abs(Measures.Peak / Ceiling - 1) <= csCeilingSlack then
       begin
         Inc(CeilingCount);
-        AssertTrue(Format('%s intensity %g: at the ceiling, yet louder (%.4f LUFS) than its target %.1f', [Name,
+        TAssert.AssertTrue(Format('%s intensity %g: at the ceiling, yet louder (%.4f LUFS) than its target %.1f', [Name,
           csIntensities[IntensityPos], Measures.Lufs, Target]), Measures.Lufs < Target + 1e-4);
       end
       else
       begin
         Inc(TargetCount);
         Largest := Max(Largest, Abs(Measures.Lufs - Target));
-        AssertTrue(Format('%s intensity %g: %.5f LUFS, expected %.1f', [Name, csIntensities[IntensityPos], Measures.Lufs,
+        TAssert.AssertTrue(Format('%s intensity %g: %.5f LUFS, expected %.1f', [Name, csIntensities[IntensityPos], Measures.Lufs,
           Target]), Abs(Measures.Lufs - Target) <= 1e-4);
       end;
     end;
@@ -640,111 +764,196 @@ begin
     [TargetCount, Largest, CeilingCount]));
 end;
 
-procedure TTestNeuralSynthSounds.TestFinisherLengthAtRangeEnds;
+procedure TTestNeuralSynthSounds.TestFinisherLoudnessByIntensity;
+begin
+  CheckFinisherLoudnessByIntensity(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestFinisherLoudnessByIntensity;
+begin
+  CheckFinisherLoudnessByIntensity(True);
+end;
+
+// The low end of every sound's duration range; the high end too of every sound when IsFull, else of csFewSounds.
+procedure CheckFinisherLengthAtRangeEnds(IsFull: boolean);
 var
-  SoundPos, EndPos: integer;
+  SoundPos, EndPos, CheckCount: integer;
   Sound: TSynthSound;
   Duration: Double;
   Wanted: TRenderRequests;
   Rendered: TSynthChannels;
+
+  function IsEndChecked(EndPos: integer): boolean;
+  begin
+    Result := (EndPos = 0) or IsFull or IsFewSound(Sound.Name);
+  end;
+
+  function EndDuration(EndPos: integer): Double;
+  begin
+    if EndPos = 0 then Result := Sound.DurationLow else Result := Sound.DurationHigh;
+  end;
+
 begin
   Wanted := nil;
   for SoundPos := 0 to SynthSoundCount - 1 do
   begin
     Sound := SynthSoundAt(SoundPos);
-    Insert(Request(Sound.Name, 0, 0.5, 1, Sound.DurationLow), Wanted, Length(Wanted));
-    Insert(Request(Sound.Name, 0, 0.5, 1, Sound.DurationHigh), Wanted, Length(Wanted));
+    for EndPos := 0 to 1 do
+      if IsEndChecked(EndPos) then Insert(Request(Sound.Name, 0, 0.5, 1, EndDuration(EndPos)), Wanted, Length(Wanted));
   end;
   KeepAll(Wanted);
+  CheckCount := 0;
   for SoundPos := 0 to SynthSoundCount - 1 do
   begin
     Sound := SynthSoundAt(SoundPos);
     for EndPos := 0 to 1 do
     begin
-      if EndPos = 0 then Duration := Sound.DurationLow else Duration := Sound.DurationHigh;
+      if not IsEndChecked(EndPos) then Continue;
+      Duration := EndDuration(EndPos);
       Rendered := Kept(Sound.Name, 0, 0.5, 1, Duration).Sound;
-      AssertEquals(Format('%s %g s: samples', [Sound.Name, Duration]),
+      TAssert.AssertEquals(Format('%s %g s: samples', [Sound.Name, Duration]),
         Max(Round(Duration * csSynthRate), csSynthSoundMinSamples), Length(Rendered[0]));
-      AssertTrue(Format('%s %g s: the ends are not 0', [Sound.Name, Duration]),
+      TAssert.AssertTrue(Format('%s %g s: the ends are not 0', [Sound.Name, Duration]),
         (Rendered[0][0] = 0) and (Rendered[0][High(Rendered[0])] = 0));
+      Inc(CheckCount);
     end;
   end;
-  WriteLn('synth sounds duration: 41 sounds at both ends of their range have round(duration x 48000) samples, ' +
-    'zero at both ends');
+  WriteLn(Format('synth sounds duration: %d range ends of 41 sounds have round(duration x 48000) samples, ' +
+    'zero at both ends', [CheckCount]));
 end;
 
-procedure TTestNeuralSynthSounds.TestSameSeedSameSamples;
+procedure TTestNeuralSynthSounds.TestFinisherLengthAtRangeEnds;
+begin
+  CheckFinisherLengthAtRangeEnds(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestFinisherLengthAtRangeEnds;
+begin
+  CheckFinisherLengthAtRangeEnds(True);
+end;
+
+// Every sound when IsFull, else csFewSounds, rendered twice on the pool; thunder and crackle again on this thread.
+procedure CheckSameSeedSameSamples(IsFull: boolean);
 const
   csHere: array[0..1] of string = ('thunder', 'crackle');
 var
   Fft: TSynthFFT;
-  SoundPos: integer;
+  SoundPos, CheckCount: integer;
   Name: string;
   Wanted: TRenderRequests;
 begin
   Wanted := nil;
   for SoundPos := 0 to SynthSoundCount - 1 do
-  begin
-    Insert(Request(SynthSoundAt(SoundPos).Name, 0, 0.5, 1), Wanted, Length(Wanted));
-    Insert(Request(SynthSoundAt(SoundPos).Name, 0, 0.5, 1, 0, 1), Wanted, Length(Wanted));
-  end;
+    if IsFull or IsFewSound(SynthSoundAt(SoundPos).Name) then
+    begin
+      Insert(Request(SynthSoundAt(SoundPos).Name, 0, 0.5, 1), Wanted, Length(Wanted));
+      Insert(Request(SynthSoundAt(SoundPos).Name, 0, 0.5, 1, 0, 1), Wanted, Length(Wanted));
+    end;
   KeepAll(Wanted);
+  CheckCount := 0;
   for SoundPos := 0 to SynthSoundCount - 1 do
   begin
     Name := SynthSoundAt(SoundPos).Name;
-    AssertTrue(Name + ': the same seed gave other samples',
+    if not (IsFull or IsFewSound(Name)) then Continue;
+    TAssert.AssertTrue(Name + ': the same seed gave other samples',
       BitEqual(Kept(Name, 0, 0.5, 1).Sound, Kept(Name, 0, 0.5, 1, 0, 1).Sound));
+    Inc(CheckCount);
   end;
   // On this thread, with a fresh TSynthFFT: the samples of the pool's threads.
   Fft := Default(TSynthFFT);
   for SoundPos := 0 to High(csHere) do
-    AssertTrue(csHere[SoundPos] + ' on the test''s thread differs', BitEqual(Kept(csHere[SoundPos], 0, 0.5, 1).Sound,
+    TAssert.AssertTrue(csHere[SoundPos] + ' on the test''s thread differs', BitEqual(Kept(csHere[SoundPos], 0, 0.5, 1).Sound,
       SynthRenderSound(Fft, csHere[SoundPos], SynthSoundNamed(csHere[SoundPos]).Duration, 0, 0.5, 1)));
   SynthFFTRelease(Fft);
-  WriteLn(Format('synth sounds seeds: 41 sounds rendered twice on a pool of %d threads give the same samples; ' +
-    'thunder and crackle also on the test''s thread', [NeuralDefaultThreadCount]));
+  WriteLn(Format('synth sounds seeds: %d sounds rendered twice on a pool of %d threads give the same samples; ' +
+    'thunder and crackle also on the test''s thread', [CheckCount, NeuralDefaultThreadCount]));
 end;
 
-procedure TTestNeuralSynthSounds.TestDifferentSeedsDiffer;
+procedure TTestNeuralSynthSounds.TestSameSeedSameSamples;
+begin
+  CheckSameSeedSameSamples(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestSameSeedSameSamples;
+begin
+  CheckSameSeedSameSamples(True);
+end;
+
+// Seeds 1 and 2 of every sound when IsFull, else of the exact sounds and csFewSounds.
+procedure CheckDifferentSeedsDiffer(IsFull: boolean);
 var
-  SoundPos, RandomCount: integer;
+  SoundPos, RandomCount, OtherCount: integer;
   Item: TJSONObject;
   Name: string;
   Wanted: TRenderRequests;
   Differ: boolean;
+
+  function IsChecked(Item: TJSONObject): boolean;
+  begin
+    Result := IsFull or (Item.Strings['compare'] = 'exact') or IsFewSound(Item.Strings['name']);
+  end;
+
 begin
   Wanted := nil;
-  for SoundPos := 0 to SynthSoundCount - 1 do
-  begin
-    Insert(Request(SynthSoundAt(SoundPos).Name, 0, 0.5, 1), Wanted, Length(Wanted));
-    Insert(Request(SynthSoundAt(SoundPos).Name, 0, 0.5, 2), Wanted, Length(Wanted));
-  end;
+  for SoundPos := 0 to FixtureSounds.Count - 1 do
+    if IsChecked(FixtureSounds.Objects[SoundPos]) then
+    begin
+      Insert(Request(FixtureSounds.Objects[SoundPos].Strings['name'], 0, 0.5, 1), Wanted, Length(Wanted));
+      Insert(Request(FixtureSounds.Objects[SoundPos].Strings['name'], 0, 0.5, 2), Wanted, Length(Wanted));
+    end;
   KeepAll(Wanted);
   RandomCount := 0;
+  OtherCount := 0;
   for SoundPos := 0 to FixtureSounds.Count - 1 do
   begin
     Item := FixtureSounds.Objects[SoundPos];
+    if not IsChecked(Item) then Continue;
     Name := Item.Strings['name'];
     Differ := not BitEqual(Kept(Name, 0, 0.5, 1).Sound, Kept(Name, 0, 0.5, 2).Sound);
     if Item.Booleans['uses_random'] then
     begin
       Inc(RandomCount);
-      AssertTrue(Name + ' draws random numbers in the original, yet seeds 1 and 2 give the same samples', Differ);
+      TAssert.AssertTrue(Name + ' draws random numbers in the original, yet seeds 1 and 2 give the same samples', Differ);
     end
     else
-      AssertFalse(Name + ' draws nothing in the original, yet seeds 1 and 2 differ', Differ);
+    begin
+      Inc(OtherCount);
+      TAssert.AssertFalse(Name + ' draws nothing in the original, yet seeds 1 and 2 differ', Differ);
+    end;
   end;
   WriteLn(Format('synth sounds seeds: %d random sounds differ between seeds 1 and 2; %d others are equal',
-    [RandomCount, FixtureSounds.Count - RandomCount]));
-  AssertEquals('random sounds', 29, RandomCount);
+    [RandomCount, OtherCount]));
+  if IsFull then TAssert.AssertEquals('random sounds', 29, RandomCount)
+  else TAssert.AssertEquals('random sounds', Length(csFewSounds), RandomCount);
+  TAssert.AssertEquals('sounds that draw nothing', 12, OtherCount);
 end;
 
-procedure TTestNeuralSynthSounds.TestFiniteUnderCeiling;
+procedure TTestNeuralSynthSounds.TestDifferentSeedsDiffer;
+begin
+  CheckDifferentSeedsDiffer(False);
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestDifferentSeedsDiffer;
+begin
+  CheckDifferentSeedsDiffer(True);
+end;
+
+procedure CheckFiniteUnderCeiling;
 begin
   if RenderCount = 0 then Kept('pop', 0, 0.5, 1);
   WriteLn(Format('synth sounds: %d renders in this run, each mono, finite, not silent and at most 10^(-9/20) ' +
     '(plus %.0e)', [RenderCount, csCeilingSlack]));
-  AssertEquals('renders failed, not mono, not finite, silent or over the ceiling:', '', RenderProblems);
+  TAssert.AssertEquals('renders failed, not mono, not finite, silent or over the ceiling:', '', RenderProblems);
+end;
+
+procedure TTestNeuralSynthSounds.TestFiniteUnderCeiling;
+begin
+  CheckFiniteUnderCeiling;
+end;
+
+procedure TTestNeuralSynthSoundsSlow.TestFiniteUnderCeiling;
+begin
+  CheckFiniteUnderCeiling;
 end;
 
 procedure TTestNeuralSynthSounds.TestLookupAndRefusals;
@@ -812,6 +1021,7 @@ end;
 
 initialization
   RegisterTest(TTestNeuralSynthSounds);
+  if SynthSlowTests then RegisterTest(TTestNeuralSynthSoundsSlow);
 
 finalization
   FreeAndNil(SoundsFixture);

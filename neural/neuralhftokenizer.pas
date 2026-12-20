@@ -309,8 +309,9 @@ type
       function MergeRank(const A, B: string): integer;  // rank or MaxInt
       procedure BPEWord(const Symbols: TStringList; Ids: TIntegerList);
       // Reconstructs FMerges from BPE-.model pieces (HF generate_merges).
+      // PieceScoreV non-empty: a higher merged-piece score ranks first.
       procedure ReconstructBPEMerges(const PieceTextV: array of string;
-        APieceCount: integer);
+        APieceCount: integer; const PieceScoreV: array of double);
       procedure UnigramWord(const PieceText: string; Ids: TIntegerList);
       procedure EmitTokenOrFallback(const Symbol: string; Ids: TIntegerList);
       function BertNormalize(const Segment: string): string;
@@ -340,6 +341,15 @@ type
         out TokenIndex: integer): boolean;
       function IsAddedTokenId(Id: integer; out TokenIndex: integer): boolean;
       procedure BuildAddedIdIndex();
+      // Sets the fields of the regex Split pre-tokenizer whose tokenizer.json
+      // pattern is Pattern; raises EHFTokenizerError for any other pattern.
+      procedure ApplySplitPattern(const Pattern: string);
+      // Sets the byte-level pre-tokenizer fields for a GGUF tokenizer.ggml.pre
+      // value ('' = key absent); raises EHFTokenizerError for any other value.
+      procedure ApplyGGUFPreTokenizerName(const PreName: string);
+      // The tokenizer.ggml.pre value that ApplyGGUFPreTokenizerName maps back
+      // onto this byte-level tokenizer's fields, or '' when there is none.
+      function GGUFPreTokenizerName(): string;
     public
       constructor Create();
       destructor Destroy(); override;
@@ -375,13 +385,17 @@ type
       // tokens / scores / token_type (and, for gpt2, merges) arrays, and
       // populates the SAME internal structures the tokenizer.json / .model
       // loaders use, so Encode/Decode behave identically.
-      //   * tokenizer.ggml.model = "llama"  -> SentencePiece-with-scores fed
-      //     into the Unigram (Viterbi) path: metaspace U+2581, <0xNN> byte
-      //     fallback, special pieces (token_type CONTROL/UNKNOWN/USER_DEFINED)
-      //     exposed as added tokens.
+      //   * tokenizer.ggml.model = "llama" -> SentencePiece BPE (merges from
+      //     ReconstructBPEMerges, no split at U+2581); "t5" -> Unigram
+      //     (Viterbi). Both: U+2581 for space, <0xNN> byte fallback,
+      //     tokenizer.ggml.add_space_prefix false (absent: false for a Gemma
+      //     general.architecture, true otherwise) -> no prepended U+2581,
+      //     special pieces (token_type CONTROL/UNKNOWN/USER_DEFINED) exposed
+      //     as added tokens.
       //   * tokenizer.ggml.model = "gpt2"   -> byte-level BPE: tokens + the
       //     tokenizer.ggml.merges array fed into the BPE path with the GPT-2
-      //     bytes<->unicode table and the cl100k Split pre-tokenizer.
+      //     bytes<->unicode table and the pre-tokenizer tokenizer.ggml.pre
+      //     names; USER_DEFINED pieces become non-special added tokens.
       //   * "bert" / "no_vocab" (and any other value) raise EHFTokenizerError
       //     (deferred). Special-token ids come from
       //     tokenizer.ggml.{bos,eos,unknown,padding}_token_id when present.
@@ -389,9 +403,11 @@ type
 
       // Emits this tokenizer's vocabulary as a GGUF tokenizer.ggml.* metadata
       // block on an open TNNetGGUFWriter, the exact inverse of LoadFromGGUF.
-      // Writes tokenizer.ggml.model ("gpt2" for byte-level BPE, "llama" for
-      // Unigram-with-scores), the id-indexed .tokens / .scores / .token_type
-      // arrays, the .merges array (byte-level BPE only, ordered by rank), and
+      // Writes tokenizer.ggml.model ("gpt2" for byte-level BPE, "t5" for
+      // Unigram, "llama" for BPE with scores and the U+2581 Prepend + Replace
+      // normalizer), the id-indexed .tokens / .scores / .token_type arrays,
+      // .add_space_prefix ("t5" / "llama"), the .merges and .pre values
+      // (byte-level BPE only), and
       // the scalar bos/eos/unknown token ids when present. The caller adds the
       // rest of the file (general.* metadata + tensors) and calls SaveToFile.
       // Raises EHFTokenizerError for the WordPiece path (no GGUF "bert" model
@@ -2109,35 +2125,7 @@ var
         raise EHFTokenizerError.Create(
           'Unsupported Split pre_tokenizer behavior "' +
           PreObj.Get('behavior', '') + '" (only Isolated, invert=false)');
-      if Pattern = csQwen2SplitPattern then
-      begin
-        FSplitDigitsMax := 1;
-        FSplitPreTok := true;
-      end
-      else if Pattern = csQwen35SplitPattern then
-      begin
-        // Qwen2 pattern with [\p{L}\p{M}]+ letter runs (marks join) and a
-        // \p{M}-excluding punct class -- same splitter, marks-join mode.
-        FSplitDigitsMax := 1;
-        FSplitMarksJoin := true;
-        FSplitPreTok := true;
-      end
-      else if Pattern = csCl100kSplitPattern then
-      begin
-        FSplitDigitsMax := 3;
-        FSplitPreTok := true;
-      end
-      else if (Pattern = csO200kSplitPattern) or
-        (Pattern = csO200kHarmonySplitPattern) then
-        // case-aware multi-alternation splitter (distinct from cl100k);
-        // the harmony variant (gpt-oss) splits identically under the
-        // ASCII-case approximation
-        FO200kPreTok := true
-      else
-        raise EHFTokenizerError.Create(
-          'Unsupported Split pre_tokenizer pattern (only the Qwen2, ' +
-          'Qwen3.5, Llama-3/cl100k and o200k patterns are recognized): ' +
-          Pattern);
+      ApplySplitPattern(Pattern);
     end
     else
       raise EHFTokenizerError.Create(
@@ -2517,12 +2505,15 @@ type
   TMergeCand = record
     Left, Right: string;
     LeftId, RightId, PieceId, LenL, LenR, Seq: integer;
+    PieceScore: double;
   end;
   TMergeCandArray = array of TMergeCand;
 
-// True when A sorts strictly before B under (PieceId, LenL, LenR, Seq).
+// True when A sorts strictly before B under (-PieceScore, PieceId, LenL,
+// LenR, Seq).
 function MergeCandBefore(const A, B: TMergeCand): boolean; inline;
 begin
+  if A.PieceScore <> B.PieceScore then exit(A.PieceScore > B.PieceScore);
   if A.PieceId <> B.PieceId then exit(A.PieceId < B.PieceId);
   if A.LenL <> B.LenL then exit(A.LenL < B.LenL);
   if A.LenR <> B.LenR then exit(A.LenR < B.LenR);
@@ -2615,9 +2606,11 @@ end;
 // length keys here iterate codepoints (NextCodePoint), not raw bytes -- this
 // matters for the multi-byte learned pieces. Verified id-identical to the
 // sentencepiece encoder (TestSentencePieceBPEModelParity) including the
-// non-ASCII byte-fallback path; no approximation.
+// non-ASCII byte-fallback path; no approximation. With PieceScoreV (GGUF
+// "llama") the merged piece's score is the first key, highest first.
 procedure TNeuralHFTokenizer.ReconstructBPEMerges(
-  const PieceTextV: array of string; APieceCount: integer);
+  const PieceTextV: array of string; APieceCount: integer;
+  const PieceScoreV: array of double);
 var
   Cands: TMergeCandArray;
   Order: array of integer;      // permutation produced by the final sort
@@ -2668,6 +2661,8 @@ begin
         Left := L; Right := R;
         LeftId := LId; RightId := RId;
         PieceId := CnPiece;
+        if CnPiece <= High(PieceScoreV) then PieceScore := PieceScoreV[CnPiece]
+        else PieceScore := 0;
         LenL := SplitI;            // codepoint length of L
         LenR := NumCP - SplitI;    // codepoint length of R
         Seq := 0;                  // filled after local sort
@@ -2699,7 +2694,7 @@ begin
   CandsHi := NCand - 1;
   for I := 0 to CandsHi do Cands[I].Seq := I;
 
-  // Final sort by (PieceId, LenL, LenR, Seq) ascending -> merge rank. Seq is
+  // Final sort by (-PieceScore, PieceId, LenL, LenR, Seq) -> merge rank. Seq is
   // the candidate's unique append index, so the key is a TOTAL order: no two
   // candidates compare equal and the sort needs no stability of its own. Only
   // the permutation is sorted; the record array stays put.
@@ -2988,7 +2983,7 @@ begin
   // sentencepiece encoder over ASCII *and* non-ASCII (byte-fallback) inputs
   // by TestSentencePieceBPEModelParity -- no approximation, full parity.
   if ModelType = 2 then
-    ReconstructBPEMerges(PieceTextV, PieceCount);
+    ReconstructBPEMerges(PieceTextV, PieceCount, []);
 
   // Special-token ids straight from trainer_spec (authoritative for SPM).
   if SpmUnk >= 0 then FUnkId := SpmUnk;
@@ -3026,15 +3021,90 @@ begin
     end;
 end;
 
+procedure TNeuralHFTokenizer.ApplySplitPattern(const Pattern: string);
+begin
+  if Pattern = csQwen2SplitPattern then
+  begin
+    FSplitDigitsMax := 1;
+    FSplitPreTok := true;
+  end
+  else if Pattern = csQwen35SplitPattern then
+  begin
+    // Qwen2 pattern with [\p{L}\p{M}]+ letter runs (marks join) and a
+    // \p{M}-excluding punct class -- same splitter, marks-join mode.
+    FSplitDigitsMax := 1;
+    FSplitMarksJoin := true;
+    FSplitPreTok := true;
+  end
+  else if Pattern = csCl100kSplitPattern then
+  begin
+    FSplitDigitsMax := 3;
+    FSplitPreTok := true;
+  end
+  else if (Pattern = csO200kSplitPattern) or
+    (Pattern = csO200kHarmonySplitPattern) then
+    // case-aware multi-alternation splitter (distinct from cl100k);
+    // the harmony variant (gpt-oss) splits identically under the
+    // ASCII-case approximation
+    FO200kPreTok := true
+  else
+    raise EHFTokenizerError.Create(
+      'Unsupported Split pre_tokenizer pattern (only the Qwen2, ' +
+      'Qwen3.5, Llama-3/cl100k and o200k patterns are recognized): ' +
+      Pattern);
+end;
+
+procedure TNeuralHFTokenizer.ApplyGGUFPreTokenizerName(const PreName: string);
+begin
+  // A file without the key gets the cl100k split; llama.cpp gives "dbrx" the
+  // llama3 regex and "refact" the smollm one (digits, then the GPT-2 regex).
+  if (PreName = '') or (PreName = 'llama-bpe') or (PreName = 'llama3') or
+    (PreName = 'llama-v3') or (PreName = 'dbrx') then
+    ApplySplitPattern(csCl100kSplitPattern)
+  else if PreName = 'qwen2' then
+    ApplySplitPattern(csQwen2SplitPattern)
+  else if (PreName = 'smollm') or (PreName = 'refact') then
+  begin
+    FDigitsPreTok := true;
+    FDigitsIndividual := true;
+  end
+  // "default" and "gpt-2": the ByteLevel GPT-2 regex ClearState leaves set.
+  else if (PreName <> 'default') and (PreName <> 'gpt-2') then
+    raise EHFTokenizerError.Create('GGUF tokenizer.ggml.pre "' + PreName +
+      '" is not supported (only qwen2, llama-bpe, llama3, llama-v3, dbrx, ' +
+      'smollm, refact, default and gpt-2).');
+end;
+
+function TNeuralHFTokenizer.GGUFPreTokenizerName(): string;
+begin
+  Result := '';
+  if FDeepSeekPreTok or FO200kPreTok or FFalconPreTok or FClipPreTok or
+    FMetaspacePreTok or (FLiteralSplit <> '') or FSplitMarksJoin or
+    FAddPrefixSpace then
+    exit;
+  if FSplitPreTok then
+  begin
+    if FDigitsPreTok then exit;
+    if FSplitDigitsMax = 1 then Result := 'qwen2'
+    else if FSplitDigitsMax = 3 then Result := 'llama-bpe';
+  end
+  else if FByteLevelUseRegex then
+  begin
+    if not FDigitsPreTok then Result := 'gpt-2'
+    else if FDigitsIndividual then Result := 'smollm';
+  end;
+end;
+
 procedure TNeuralHFTokenizer.LoadFromGGUF(const FileName: string);
 // GGUF tokenizer.ggml.token_type enum (llama.cpp llama_token_attr / the
 // legacy llama_token_type values shipped in tokenizer.ggml.token_type):
 //   1 = NORMAL, 2 = UNKNOWN, 3 = CONTROL, 4 = USER_DEFINED, 5 = UNUSED,
 //   6 = BYTE. CONTROL / UNKNOWN / USER_DEFINED pieces are exposed as added
-//   tokens so they round-trip verbatim and Decode(skip_special) drops them.
+//   tokens so they round-trip verbatim; Decode(skip_special) drops them,
+//   except the "gpt2" path's USER_DEFINED pieces, which are not special.
 var
   Reader: TNNetGGUFReader;
-  Model: string;
+  Model, Arch: string;
   TokCount, Cnt, TokCountM1: integer;
   ScoreCount, TypeCount, MergeCount, MergeCountM1: Int64;
   HasScores, HasTypes: boolean;
@@ -3043,6 +3113,7 @@ var
   SpacePos: integer;
   UniCPLen: integer;
   MetaBos, MetaEos, MetaUnk: Int64;
+  AddSpacePrefix: boolean;
 begin
   ClearState();
   // No JSON is involved (the GGUF reader handles raw bytes), so the fpjson
@@ -3087,11 +3158,11 @@ begin
     if MetaEos >= 0 then FEosId := integer(MetaEos);
     if MetaUnk >= 0 then FUnkId := integer(MetaUnk);
 
-    if Model = 'llama' then
+    if (Model = 'llama') or (Model = 't5') then
     begin
-      // SentencePiece-with-scores -> the Unigram (Viterbi) path, exactly like
-      // the raw .model reader: metaspace U+2581, <0xNN> byte fallback.
-      FUnigram := true;
+      // SentencePiece with scores: "t5" is Unigram (Viterbi), "llama" is BPE.
+      // Both: U+2581 for space, <0xNN> byte fallback.
+      FUnigram := Model = 't5';
       FByteFallback := true;
       SetLength(FUniScore, TokCount);
       FUniMinScore := 0;
@@ -3104,12 +3175,31 @@ begin
         if (Cnt = 0) or (FUniScore[Cnt] < FUniMinScore) then
           FUniMinScore := FUniScore[Cnt];
       end;
-
-      // Metaspace pre-tokenizer + decoder (same wiring the .model path uses).
-      FMetaspacePreTok := true;
-      FMSReplacement := csMetaspace;
-      FMSPrependScheme := 'always';
-      FMSSplit := true;
+      // An absent key means "prepend", except on Gemma files, whose Hugging
+      // Face tokenizer.json has no Prepend normalizer.
+      Arch := Reader.GetMetaString('general.architecture', '');
+      AddSpacePrefix := Reader.GetMetaBool('tokenizer.ggml.add_space_prefix',
+        (Arch <> 'gemma') and (Arch <> 'gemma2') and (Arch <> 'gemma3'));
+      if FUnigram then
+      begin
+        // Metaspace pre-tokenizer (same wiring the .model path uses).
+        FMetaspacePreTok := true;
+        FMSReplacement := csMetaspace;
+        if AddSpacePrefix then FMSPrependScheme := 'always'
+        else FMSPrependScheme := 'never';
+      end
+      else
+      begin
+        // llama.cpp's SentencePiece BPE merges the highest-score pair first,
+        // prepends U+2581 even before a space and merges across U+2581: the
+        // Prepend + Replace normalizer pair.
+        ReconstructBPEMerges(FIdToToken, TokCount, FUniScore);
+        if AddSpacePrefix then FNormPrepend := csMetaspace;
+        SetLength(FNormReplaceFrom, 1);
+        SetLength(FNormReplaceTo, 1);
+        FNormReplaceFrom[0] := ' ';
+        FNormReplaceTo[0] := csMetaspace;
+      end;
       SetLength(FDecReplaceFrom, 1);
       SetLength(FDecReplaceTo, 1);
       FDecReplaceFrom[0] := csMetaspace;
@@ -3136,11 +3226,9 @@ begin
     end
     else if Model = 'gpt2' then
     begin
-      // Byte-level BPE: GPT-2 bytes<->unicode table + the cl100k Split
-      // pre-tokenizer + the merges array.
       FByteLevel := true;
-      FSplitPreTok := true;
-      FSplitDigitsMax := 3;
+      ApplyGGUFPreTokenizerName(
+        Reader.GetMetaString('tokenizer.ggml.pre', ''));
       MergeCount := Reader.GetMetaArrayCount('tokenizer.ggml.merges');
       MergeCountM1 := MergeCount - 1;
       FMerges.Sorted := false;
@@ -3156,9 +3244,9 @@ begin
       HFEndBulkFill(FMerges);
       FMergeHashBuilt := false;   // merge pair hash must be rebuilt
 
-      // Expose CONTROL / USER_DEFINED pieces as added special tokens so they
-      // round-trip verbatim (e.g. <|endoftext|>); fall back to id-based
-      // special wiring below.
+      // CONTROL pieces become special added tokens (e.g. <|endoftext|>);
+      // USER_DEFINED pieces (e.g. Qwen3's <think>) non-special ones, so
+      // Decode(skip_special) keeps them.
       SetLength(FAddedTokens, 0);
       FAddedIdIndexBuilt := false;   // added-token id map must be rebuilt
       for Cnt := 0 to TokCountM1 do
@@ -3172,7 +3260,7 @@ begin
           SetLength(FAddedTokens, Length(FAddedTokens) + 1);
           FAddedTokens[High(FAddedTokens)].Content := FIdToToken[Cnt];
           FAddedTokens[High(FAddedTokens)].Id := Cnt;
-          FAddedTokens[High(FAddedTokens)].Special := true;
+          FAddedTokens[High(FAddedTokens)].Special := TokType = 3;
         end;
       end;
       // GPT-2 family: <|endoftext|> doubles as BOS when no explicit bos id.
@@ -3180,8 +3268,8 @@ begin
     end
     else
       raise EHFTokenizerError.Create('GGUF tokenizer.ggml.model "' + Model +
-        '" is not supported (only "llama" SentencePiece-with-scores and ' +
-        '"gpt2" byte-level BPE; "bert"/"no_vocab" are deferred).');
+        '" is not supported (only "llama" SentencePiece BPE, "t5" Unigram ' +
+        'and "gpt2" byte-level BPE; "bert"/"no_vocab" are deferred).');
   finally
     Reader.Free;
   end;
@@ -3198,14 +3286,14 @@ var
   Tokens, Merges: array of string;
   Scores: array of single;
   Types: array of Int64;
-  Sep, Combined, Left, Right: string;
+  Sep, Combined, Left, Right, PreName: string;
 begin
   if Writer = nil then
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: nil writer.');
   if FWordPiece then
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: the WordPiece (BERT) ' +
       'path has no GGUF "bert" tokenizer.ggml.model yet (only byte-level BPE ' +
-      '"gpt2" and Unigram-with-scores "llama").');
+      '"gpt2", Unigram "t5" and SentencePiece BPE "llama").');
   if FEndOfWordSuffix <> '' then
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: GGUF has no field ' +
       'for the CLIP end_of_word_suffix "' + FEndOfWordSuffix + '".');
@@ -3223,27 +3311,49 @@ begin
   for Cnt := 0 to TokCountM1 do
   begin
     Tokens[Cnt] := FIdToToken[Cnt];
-    if FUnigram and (Cnt <= High(FUniScore))
+    if Cnt <= High(FUniScore)
     then Scores[Cnt] := FUniScore[Cnt]
     else Scores[Cnt] := 0;
     Types[Cnt] := 1; // NORMAL (overridden below for added/special pieces)
   end;
-  // Tag added pieces: special -> CONTROL (3); the unk piece -> UNKNOWN (2).
+  // Tag added pieces: special -> CONTROL (3); the unk piece -> UNKNOWN (2);
+  // a non-special byte-level piece -> USER_DEFINED (4).
   AddedHi := High(FAddedTokens);
   for Cnt := 0 to AddedHi do
     if (FAddedTokens[Cnt].Id >= 0) and (FAddedTokens[Cnt].Id <= High(Types)) then
     begin
       if FAddedTokens[Cnt].Id = FUnkId then Types[FAddedTokens[Cnt].Id] := 2
-      else if FAddedTokens[Cnt].Special then Types[FAddedTokens[Cnt].Id] := 3;
+      else if FAddedTokens[Cnt].Special then Types[FAddedTokens[Cnt].Id] := 3
+      else if FByteLevel then Types[FAddedTokens[Cnt].Id] := 4;
     end;
   if (FUnkId >= 0) and (FUnkId <= High(Types)) and (Types[FUnkId] = 1) then
     Types[FUnkId] := 2;
 
-  if FByteLevel then Writer.AddMetaString('tokenizer.ggml.model', 'gpt2')
-  else if FUnigram then Writer.AddMetaString('tokenizer.ggml.model', 'llama')
+  if FByteLevel then
+  begin
+    PreName := GGUFPreTokenizerName();
+    if PreName = '' then
+      raise EHFTokenizerError.Create('SaveTokenizerToGGUF: this byte-level ' +
+        'pre-tokenizer has no tokenizer.ggml.pre value that LoadFromGGUF ' +
+        'maps back (supported: qwen2, llama-bpe, smollm, gpt-2).');
+    Writer.AddMetaString('tokenizer.ggml.model', 'gpt2');
+    Writer.AddMetaString('tokenizer.ggml.pre', PreName);
+  end
+  else if FUnigram then Writer.AddMetaString('tokenizer.ggml.model', 't5')
+  else if (not FMetaspacePreTok) and (FMerges.Count > 0) and
+    (Length(FUniScore) = TokCount) and (Length(FNormReplaceFrom) = 1) and
+    (FNormReplaceFrom[0] = ' ') and (FNormReplaceTo[0] = csMetaspace) and
+    ((FNormPrepend = '') or (FNormPrepend = csMetaspace)) then
+    Writer.AddMetaString('tokenizer.ggml.model', 'llama')
   else
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: this tokenizer is ' +
-      'neither byte-level BPE nor Unigram; no GGUF model mapping.');
+      'neither byte-level BPE, nor Unigram, nor BPE with scores and the ' +
+      'U+2581 Prepend + Replace normalizer; no GGUF model mapping.');
+  if FUnigram then
+    Writer.AddMetaBool('tokenizer.ggml.add_space_prefix',
+      FMSPrependScheme <> 'never')
+  else if not FByteLevel then
+    Writer.AddMetaBool('tokenizer.ggml.add_space_prefix', FNormPrepend <> '');
 
   Writer.AddMetaStringArray('tokenizer.ggml.tokens', Tokens);
   Writer.AddMetaFloat32Array('tokenizer.ggml.scores', Scores);

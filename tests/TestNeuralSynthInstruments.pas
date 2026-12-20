@@ -9,6 +9,11 @@ then by properties: pitch, length, level, same seed same samples, different
 seeds differ, every setting at both ends and every choice, slurred phrases,
 refusals; the orchestral families' pure functions against the Python original.
 The call per instrument is the fixture tool's (tools/synth_fixture.py).
+The default run renders each fixture sound once (variant 0, kept for every test that
+reads it), the pitch at LightSettings, and the length, seed and reused-result properties
+on the instruments but the orchestral ones; TTestNeuralSynthInstrumentsSlow (NEURAL_SLOW_TESTS=1)
+adds variants 1 and 2, takes every property on every instrument at the default settings,
+the setting ends and the slurred phrases.
 Coded by Claude (AI).
 *)
 
@@ -29,22 +34,41 @@ type
     procedure TestExactInstruments;
     // Non-default notes and phrases of the exact instruments against the Python original.
     procedure TestExactNonDefaults;
+    // Variant 0 of the random instruments inside the widened range.
     procedure TestRandomInstruments;
+    // At LightSettings but the percussion.
     procedure TestPitch;
+    // The instruments but the orchestral ones (their fixture sounds check one length).
     procedure TestLengthFollowsDuration;
     procedure TestLevelSane;
     procedure TestFullSections;
+    // The instruments but the orchestral ones, held csShortHeld.
     procedure TestSameSeedSameSamples;
-    // A result assigned to a variable that already holds a longer sound equals a fresh one.
+    // A result assigned to a variable that already holds a longer sound equals a fresh one (but the orchestral ones).
     procedure TestReusedResultVariable;
+    // The instruments but the orchestral ones, held csShortHeld.
     procedure TestDifferentSeedsDiffer;
-    procedure TestSettingEnds;
     procedure TestLeadPhrase;
-    // Each slurring instrument lands on the slurred note's pitch; a slur its settings forbid is refused.
-    procedure TestSlurredPhrases;
     // The orchestral families' spectra, ranks, rings, sections and mouths, and organ notes that draw nothing.
     procedure TestOrchestralOracles;
     procedure TestRefusals;
+  end;
+
+  // Variants 1 and 2, every instrument at the default settings; registered only when SynthSlowTests.
+  TTestNeuralSynthInstrumentsSlow = class(TTestCase)
+  published
+    // Variants 0 to csSeedVariants - 1.
+    procedure TestRandomInstruments;
+    procedure TestPitch;
+    procedure TestLengthFollowsDuration;
+    procedure TestSameSeedSameSamples;
+    procedure TestDifferentSeedsDiffer;
+    procedure TestReusedResultVariable;
+    // Each slurring instrument lands on the slurred note's pitch; a slur its settings forbid is refused.
+    procedure TestSlurredPhrases;
+    // Every instrument but the orchestral ones.
+    procedure TestSettingEnds;
+    procedure TestSettingEndsOrchestral;
   end;
 
 implementation
@@ -64,9 +88,26 @@ const
     up to 5.9 in instruments.json, 8.95 (cymbal) and 8.54 (toms) at a setting's end. }
   csOrchestralPeakLimit = 12.0;
   csPercussionPeakLimit = 12.0;
+  // TestSettingEnds' counts (the instruments but the orchestral ones): ends and choices that change the sound, renderer's.
+  csOtherChanged = 130;
+  csOtherRenderer = 28;
+  // Held seconds of the short fixture sounds (notes and drums): long enough for every draw to show.
+  csShortHeld = 0.1;
+
+type
+  // A sound of FixtureSound kept for the tests that read it again.
+  // Coded by Claude (AI).
+  TKeptFixtureSound = record
+    Name: string;
+    Variant: integer;
+    IsShort: boolean;
+    Sound: TSynthChannels;
+  end;
 
 var
   InstrumentsFixture: TJSONObject = nil;
+  KeptFixtureSounds: array of TKeptFixtureSound;
+  KeptFft: TSynthFFT;
 
 // tests/fixtures/synth/instruments.json, parsed once (run from the repo root or from tests/).
 function Fixture: TJSONObject;
@@ -132,6 +173,42 @@ begin
     Result := Instrument.PadLayers(Fft, Settings, csPadNotes, csPadSub,
       Format('studio:%d:fixture', [Variant + 1])).Wave;
   end;
+end;
+
+{ The default settings with smaller sections (2 players or singers) and shorter percussion rings
+  (decay 0.2 or 0.3): every setting still acts, at a fraction of the render time. }
+function LightSettings(Instrument: TSynthInstrument): TSynthSettingValues;
+begin
+  Result := Instrument.DefaultSettings;
+  if Instrument.Group = 'strings' then Result[Instrument.SettingIndex('players')] := 2;
+  if Instrument.Name = 'choir' then Result[Instrument.SettingIndex('singers')] := 2;
+  if Instrument.Name = 'low_brass' then Result[Instrument.SettingIndex('players')] := 2;
+  if (Instrument.Group = 'percussion') and (Instrument.SettingIndex('decay') >= 0) then
+    if (Instrument.Name = 'cymbal') or (Instrument.Name = 'tam_tam') then Result[Instrument.SettingIndex('decay')] := 0.2
+    else Result[Instrument.SettingIndex('decay')] := 0.3;
+end;
+
+// Whether Instrument is one of the orchestral families' (a seeded note or the percussion).
+function IsOrchestral(Instrument: TSynthInstrument): boolean;
+begin
+  Result := Instrument.Seeded or (Instrument.Group = 'percussion');
+end;
+
+// FixtureSound of Variant at the default settings, held csShortHeld when IsShort; rendered once.
+function KeptFixtureSound(Instrument: TSynthInstrument; Variant: integer; IsShort: boolean): TSynthChannels;
+var
+  KeptPos: integer;
+begin
+  for KeptPos := 0 to High(KeptFixtureSounds) do
+    if (KeptFixtureSounds[KeptPos].Name = Instrument.Name) and (KeptFixtureSounds[KeptPos].Variant = Variant) and
+      (KeptFixtureSounds[KeptPos].IsShort = IsShort) then Exit(KeptFixtureSounds[KeptPos].Sound);
+  if IsShort then Result := FixtureSound(KeptFft, Instrument, Instrument.DefaultSettings, Variant, csShortHeld)
+  else Result := FixtureSound(KeptFft, Instrument, Instrument.DefaultSettings, Variant);
+  SetLength(KeptFixtureSounds, Length(KeptFixtureSounds) + 1);
+  KeptFixtureSounds[High(KeptFixtureSounds)].Name := Instrument.Name;
+  KeptFixtureSounds[High(KeptFixtureSounds)].Variant := Variant;
+  KeptFixtureSounds[High(KeptFixtureSounds)].IsShort := IsShort;
+  KeptFixtureSounds[High(KeptFixtureSounds)].Sound := Result;
 end;
 
 function ExpectedCall(Instrument: TSynthInstrument): string;
@@ -323,7 +400,7 @@ begin
     if Item.Strings['compare'] <> 'exact' then Continue;
     Inc(ExactCount);
     Instrument := SynthInstrumentNamed(Item.Strings['name']);
-    Errors := SynthExactErrors(SynthMeasuresOf(Fft, FixtureSound(Fft, Instrument, Instrument.DefaultSettings, 0), false),
+    Errors := SynthExactErrors(SynthMeasuresOf(Fft, KeptFixtureSound(Instrument, 0, False), false),
       SynthMeasuresFromJson(Item.Objects['reference']));
     WriteLn(Format('synth exact %-13s peak %.1e rms %.1e centroid %.1e (relative, 1e-5); bands %.1e quarters %.1e (absolute, 1e-6)',
       [Instrument.Name, Errors.Peak, Errors.Rms, Errors.Centroid, Errors.BandShare, Errors.Quarter]));
@@ -430,7 +507,8 @@ begin
   SynthFFTRelease(Fft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestRandomInstruments;
+// Variants 0 to VariantCount - 1 of every random instrument inside the widened range.
+procedure CheckRandomInstruments(VariantCount: integer);
 var
   Fft: TSynthFFT;
   CasePos, RangeCount, RenderCount, Variant: integer;
@@ -453,29 +531,40 @@ begin
     Reference := SynthMeasuresFromJson(Item.Objects['reference']);
     WorstUse := 0;
     WorstName := '';
-    for Variant := 0 to csSeedVariants - 1 do
+    for Variant := 0 to VariantCount - 1 do
     begin
-      RangeResult := SynthRangeCheck(SynthMeasuresOf(Fft, FixtureSound(Fft, Instrument, Instrument.DefaultSettings, Variant), false),
+      RangeResult := SynthRangeCheck(SynthMeasuresOf(Fft, KeptFixtureSound(Instrument, Variant, False), false),
         Reference, Item.Objects['range'], Fixture.Objects['range_margins'], Fixture.Floats['range_widening'],
         Item.Find('allowance') as TJSONObject);
       Inc(RenderCount);
-      AssertEquals(Instrument.Name + ' checks (length, peak, rms, centroid, 10 bands, 4 quarters)', 18, RangeResult.CheckCount);
+      TAssert.AssertEquals(Instrument.Name + ' checks (length, peak, rms, centroid, 10 bands, 4 quarters)', 18, RangeResult.CheckCount);
       if RangeResult.WorstUse >= WorstUse then
       begin
         WorstUse := RangeResult.WorstUse;
         WorstName := Format('%s (seed %d)', [RangeResult.WorstName, Variant]);
       end;
-      AssertEquals(Format('%s seed %d outside the widened range:', [Instrument.Name, Variant]), '', RangeResult.Outside);
+      TAssert.AssertEquals(Format('%s seed %d outside the widened range:', [Instrument.Name, Variant]), '', RangeResult.Outside);
     end;
     WriteLn(Format('synth range %-12s %d seeds inside; closest to its limit: %s at %.2f of the allowance',
-      [Instrument.Name, csSeedVariants, WorstName, WorstUse]));
+      [Instrument.Name, VariantCount, WorstName, WorstUse]));
   end;
-  AssertEquals('random instruments (15, and the 17 orchestral)', 32, RangeCount);
-  AssertEquals('random renders', 32 * csSeedVariants, RenderCount);
+  TAssert.AssertEquals('random instruments (15, and the 17 orchestral)', 32, RangeCount);
+  TAssert.AssertEquals('random renders', 32 * VariantCount, RenderCount);
   SynthFFTRelease(Fft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestPitch;
+procedure TTestNeuralSynthInstruments.TestRandomInstruments;
+begin
+  CheckRandomInstruments(1);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestRandomInstruments;
+begin
+  CheckRandomInstruments(csSeedVariants);
+end;
+
+// Every note and pad at two notes, at LightSettings (not the percussion) when IsLight, else the default settings.
+procedure CheckPitch(IsLight: boolean);
 const
   csPitchNotes: array[0..1] of integer = (57, 69);
 var
@@ -492,7 +581,9 @@ begin
   begin
     Instrument := SynthInstrumentAt(InstrumentPos);
     if Instrument.Kind = sikDrum then Continue;
-    Settings := Instrument.DefaultSettings;
+    // A shorter percussion ring moves its strongest partial: the percussion keeps its default decay.
+    if IsLight and (Instrument.Group <> 'percussion') then Settings := LightSettings(Instrument)
+    else Settings := Instrument.DefaultSettings;
     for NotePos := 0 to High(csPitchNotes) do
     begin
       Hz := SynthNoteHz(csPitchNotes[NotePos]);
@@ -501,20 +592,32 @@ begin
       else
         Sound := Instrument.PadLayers(Fft, Settings, [csPitchNotes[NotePos]], csSynthNoSubNote, 'pitch').Wave[0];
       Inc(CheckCount);
-      AssertEquals(Format('%s note %d', [Instrument.Name, csPitchNotes[NotePos]]), '', PitchProblem(Fft, Sound, Hz));
+      TAssert.AssertEquals(Format('%s note %d', [Instrument.Name, csPitchNotes[NotePos]]), '', PitchProblem(Fft, Sound, Hz));
     end;
   end;
-  AssertEquals('pitch checks (23 notes and 4 pads, 2 notes each)', 54, CheckCount);
+  TAssert.AssertEquals('pitch checks (23 notes and 4 pads, 2 notes each)', 54, CheckCount);
   SynthFFTRelease(Fft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestLengthFollowsDuration;
+procedure TTestNeuralSynthInstruments.TestPitch;
+begin
+  CheckPitch(True);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestPitch;
+begin
+  CheckPitch(False);
+end;
+
+{ Two held lengths of every instrument at the default settings when IsFull, else of the instruments but the
+  orchestral ones (TestExactInstruments and TestRandomInstruments check their fixture sounds' lengths). }
+procedure CheckLengthFollowsDuration(IsFull: boolean);
 const
   csHelds: array[0..1] of Double = (0.25, 1.0);
   csNoteCounts: array[0..1] of integer = (12000, 30000);
 var
   Fft: TSynthFFT;
-  CasePos, HeldPos, Expected, ChannelPos, CheckCount: integer;
+  CasePos, HeldPos, Expected, ChannelPos, CheckCount, SkippedCount: integer;
   Item: TJSONObject;
   Instrument: TSynthInstrument;
   Settings: TSynthSettingValues;
@@ -523,10 +626,16 @@ var
 begin
   Fft := Default(TSynthFFT);
   CheckCount := 0;
+  SkippedCount := 0;
   for CasePos := 0 to FixtureCases.Count - 1 do
   begin
     Item := FixtureCases.Objects[CasePos];
     Instrument := SynthInstrumentNamed(Item.Strings['name']);
+    if not IsFull and IsOrchestral(Instrument) then
+    begin
+      Inc(SkippedCount, 2);
+      Continue;
+    end;
     Settings := Instrument.DefaultSettings;
     for HeldPos := 0 to 1 do
     begin
@@ -551,14 +660,24 @@ begin
         Sound := Instrument.PadLayers(Fft, Settings, csPadNotes, csPadSub, 'length').Wave;
         Expected := csSynthPadTable;
       end;
-      AssertEquals(Instrument.Name + ' channels', Item.Objects['reference'].Integers['channels'], Length(Sound));
+      TAssert.AssertEquals(Instrument.Name + ' channels', Item.Objects['reference'].Integers['channels'], Length(Sound));
       for ChannelPos := 0 to High(Sound) do
-        AssertEquals(Format('%s length (held %.2f s)', [Instrument.Name, Held]), Expected, Length(Sound[ChannelPos]));
+        TAssert.AssertEquals(Format('%s length (held %.2f s)', [Instrument.Name, Held]), Expected, Length(Sound[ChannelPos]));
       Inc(CheckCount);
     end;
   end;
-  AssertEquals('length checks', 88, CheckCount);
+  TAssert.AssertEquals('length checks', 88, CheckCount + SkippedCount);
   SynthFFTRelease(Fft);
+end;
+
+procedure TTestNeuralSynthInstruments.TestLengthFollowsDuration;
+begin
+  CheckLengthFollowsDuration(False);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestLengthFollowsDuration;
+begin
+  CheckLengthFollowsDuration(True);
 end;
 
 procedure TTestNeuralSynthInstruments.TestLevelSane;
@@ -575,7 +694,7 @@ begin
   for InstrumentPos := 0 to SynthInstrumentCount - 1 do
   begin
     Instrument := SynthInstrumentAt(InstrumentPos);
-    Sound := FixtureSound(Fft, Instrument, Instrument.DefaultSettings, 0);
+    Sound := KeptFixtureSound(Instrument, 0, False);
     AssertEquals(Instrument.Name + ' level', '', LevelProblem(Instrument, Sound));
     Inc(CheckCount);
     // An orchestral instrument keeps the original's level: at most 1.5 times its fixture peak, so a doubled level shows.
@@ -619,66 +738,102 @@ begin
   SynthFFTRelease(Fft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestSameSeedSameSamples;
+{ Variant 1 of every instrument twice, with two TSynthFFT; when IsShort, of the instruments but the orchestral
+  ones, held csShortHeld. }
+procedure CheckSameSeedSameSamples(IsShort: boolean);
 var
-  FirstFft, SecondFft: TSynthFFT;
-  InstrumentPos, CheckCount: integer;
+  SecondFft: TSynthFFT;
+  InstrumentPos, CheckCount, SkippedCount: integer;
   Instrument: TSynthInstrument;
+  Held: Double;
 begin
-  FirstFft := Default(TSynthFFT);
   SecondFft := Default(TSynthFFT);
+  if IsShort then Held := csShortHeld else Held := csFixtureHeld;
   CheckCount := 0;
+  SkippedCount := 0;
   for InstrumentPos := 0 to SynthInstrumentCount - 1 do
   begin
     Instrument := SynthInstrumentAt(InstrumentPos);
-    AssertTrue(Instrument.Name + ': two renders differ',
-      BitEqual(FixtureSound(FirstFft, Instrument, Instrument.DefaultSettings, 1),
-      FixtureSound(SecondFft, Instrument, Instrument.DefaultSettings, 1)));
+    if IsShort and IsOrchestral(Instrument) then
+    begin
+      Inc(SkippedCount);
+      Continue;
+    end;
+    TAssert.AssertTrue(Instrument.Name + ': two renders differ', BitEqual(KeptFixtureSound(Instrument, 1, IsShort),
+      FixtureSound(SecondFft, Instrument, Instrument.DefaultSettings, 1, Held)));
     Inc(CheckCount);
   end;
-  AssertEquals('same-seed checks', 44, CheckCount);
-  SynthFFTRelease(FirstFft);
+  TAssert.AssertEquals('same-seed checks', 44, CheckCount + SkippedCount);
   SynthFFTRelease(SecondFft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestDifferentSeedsDiffer;
+procedure TTestNeuralSynthInstruments.TestSameSeedSameSamples;
+begin
+  CheckSameSeedSameSamples(True);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestSameSeedSameSamples;
+begin
+  CheckSameSeedSameSamples(False);
+end;
+
+// Variants 0 and 1 of every instrument; when IsShort, of the instruments but the orchestral ones, held csShortHeld.
+procedure CheckDifferentSeedsDiffer(IsShort: boolean);
 var
   Fft: TSynthFFT;
-  CasePos, CheckCount: integer;
+  CasePos, CheckCount, SkippedCount: integer;
   Item: TJSONObject;
   Instrument: TSynthInstrument;
   First: TSynthChannels;
 begin
   Fft := Default(TSynthFFT);
   CheckCount := 0;
+  SkippedCount := 0;
   for CasePos := 0 to FixtureCases.Count - 1 do
   begin
     Item := FixtureCases.Objects[CasePos];
     Instrument := SynthInstrumentNamed(Item.Strings['name']);
-    First := FixtureSound(Fft, Instrument, Instrument.DefaultSettings, 0);
+    if IsShort and IsOrchestral(Instrument) then
+    begin
+      Inc(SkippedCount);
+      Continue;
+    end;
+    First := KeptFixtureSound(Instrument, 0, IsShort);
     if Item.Strings['compare'] = 'range' then
     begin
-      AssertFalse(Instrument.Name + ': another seed gave the same samples',
-        BitEqual(First, FixtureSound(Fft, Instrument, Instrument.DefaultSettings, 1)));
+      TAssert.AssertFalse(Instrument.Name + ': another seed gave the same samples',
+        BitEqual(First, KeptFixtureSound(Instrument, 1, IsShort)));
       Inc(CheckCount);
     end
     else
     begin
       // An exact instrument draws nothing: another player's seed text gives the same samples.
-      AssertTrue(Instrument.Name + ': a seed text changed a sound that draws no random numbers',
+      TAssert.AssertTrue(Instrument.Name + ': a seed text changed a sound that draws no random numbers',
         BitEqual(First, Instrument.Note(Fft, SynthNoteHz(csFixtureNote), Length(First[0]), Instrument.DefaultSettings,
         'studio:2:other')));
       Inc(CheckCount);
     end;
     if Instrument.Kind = sikPad then
-      AssertFalse(Instrument.Name + ': left and right are the same wave',
+      TAssert.AssertFalse(Instrument.Name + ': left and right are the same wave',
         CompareMem(@First[0][0], @First[1][0], Length(First[0]) * SizeOf(Double)));
   end;
-  AssertEquals('seed checks (32 differ, 12 do not draw)', 44, CheckCount);
+  TAssert.AssertEquals('seed checks (32 differ, 12 do not draw)', 44, CheckCount + SkippedCount);
   SynthFFTRelease(Fft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestSettingEnds;
+procedure TTestNeuralSynthInstruments.TestDifferentSeedsDiffer;
+begin
+  CheckDifferentSeedsDiffer(True);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestDifferentSeedsDiffer;
+begin
+  CheckDifferentSeedsDiffer(False);
+end;
+
+{ Both ends and every choice of every setting of the orchestral instruments (seeded notes and percussion) when
+  IsOrchestralRun, else of the others: each changes the sound, or leaves it alone when the renderer reads it. }
+procedure CheckSettingEnds(IsOrchestralRun: boolean; ExpectedChanged, ExpectedRenderer: integer);
 type
   // Setting acts only when Other has Value (the original reads it there only): it is moved from there.
   TSettingNeed = record
@@ -741,23 +896,18 @@ begin
   for InstrumentPos := 0 to SynthInstrumentCount - 1 do
   begin
     Instrument := SynthInstrumentAt(InstrumentPos);
+    if IsOrchestral(Instrument) <> IsOrchestralRun then Continue;
     // The four pads run one routine (PadLayers) with other harmonics: their setting ends on `pad` only.
     if (Instrument.Kind = sikPad) and (Instrument.Name <> 'pad') then Continue;
-    Base := Instrument.DefaultSettings;
+    // Smaller sections and shorter percussion rings than the defaults keep the run short; `players` and `singers`
+    // still go to both ends, and a lower decay still lets every other setting show.
+    Base := LightSettings(Instrument);
     if Instrument.Kind = sikPad then
     begin
       // An airy layer and a sub, so `swell` and `sub_width` have something to act on.
       Base[Instrument.SettingIndex('air')] := 0.5;
       Base[Instrument.SettingIndex('sub')] := 0.5;
     end;
-    // Smaller sections than the defaults keep the run short; `players` and `singers` still go to both ends.
-    if Instrument.Group = 'strings' then Base[Instrument.SettingIndex('players')] := 2;
-    if Instrument.Name = 'choir' then Base[Instrument.SettingIndex('singers')] := 2;
-    if Instrument.Name = 'low_brass' then Base[Instrument.SettingIndex('players')] := 2;
-    // A struck sound rings for up to 10 s at decay 1; a lower decay still lets every other setting show.
-    if (Instrument.Group = 'percussion') and (Instrument.SettingIndex('decay') >= 0) then
-      if (Instrument.Name = 'cymbal') or (Instrument.Name = 'tam_tam') then Base[Instrument.SettingIndex('decay')] := 0.2
-      else Base[Instrument.SettingIndex('decay')] := 0.3;
     BaseSound := Render(Base);
     for SettingPos := 0 to High(Instrument.Settings) do
     begin
@@ -797,17 +947,17 @@ begin
         Moved := Copy(Context);
         Moved[SettingPos] := Values[ValuePos];
         MovedSound := Render(Moved);
-        AssertEquals(Format('%s %s=%g level', [Instrument.Name, SettingName, Values[ValuePos]]), '',
+        TAssert.AssertEquals(Format('%s %s=%g level', [Instrument.Name, SettingName, Values[ValuePos]]), '',
           LevelProblem(Instrument, MovedSound));
         if ReadByRenderer then
         begin
-          AssertTrue(Format('%s %s=%g changed the sound, but the renderer reads it', [Instrument.Name, SettingName,
+          TAssert.AssertTrue(Format('%s %s=%g changed the sound, but the renderer reads it', [Instrument.Name, SettingName,
             Values[ValuePos]]), BitEqual(ContextSound, MovedSound));
           Inc(RendererCount);
         end
         else
         begin
-          AssertFalse(Format('%s %s=%g did not change the sound', [Instrument.Name, SettingName, Values[ValuePos]]),
+          TAssert.AssertFalse(Format('%s %s=%g did not change the sound', [Instrument.Name, SettingName, Values[ValuePos]]),
             BitEqual(ContextSound, MovedSound));
           Inc(ChangedCount);
         end;
@@ -816,15 +966,27 @@ begin
   end;
   WriteLn(Format('synth settings: %d ends and choices change the sound (%d further choices), %d ends of renderer ' +
     'settings leave it alone', [ChangedCount, ChoiceCount, RendererCount]));
-  AssertEquals('setting ends and choices that change the sound', 403, ChangedCount);
-  AssertEquals('setting ends the renderer reads', 51, RendererCount);
+  TAssert.AssertEquals('setting ends and choices that change the sound', ExpectedChanged, ChangedCount);
+  TAssert.AssertEquals('setting ends the renderer reads', ExpectedRenderer, RendererCount);
   SynthFFTRelease(Fft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestReusedResultVariable;
+procedure TTestNeuralSynthInstrumentsSlow.TestSettingEnds;
+begin
+  CheckSettingEnds(False, csOtherChanged, csOtherRenderer);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestSettingEndsOrchestral;
+begin
+  // With TestSettingEnds: 403 ends and choices change the sound, 51 are the renderer's.
+  CheckSettingEnds(True, 403 - csOtherChanged, 51 - csOtherRenderer);
+end;
+
+// Every instrument from the default settings; when IsShort, the instruments but the orchestral ones.
+procedure CheckReusedResultVariable(IsShort: boolean);
 var
   Fft: TSynthFFT;
-  InstrumentPos, LoopPos, CheckCount: integer;
+  InstrumentPos, LoopPos, CheckCount, SkippedCount: integer;
   Instrument: TSynthInstrument;
   Longer, Shorter: TSynthSettingValues;
   Reused, Fresh: TSynthChannels;
@@ -853,11 +1015,17 @@ var
 begin
   Fft := Default(TSynthFFT);
   CheckCount := 0;
+  SkippedCount := 0;
   for InstrumentPos := 0 to SynthInstrumentCount - 1 do
   begin
     Instrument := SynthInstrumentAt(InstrumentPos);
+    if IsShort and IsOrchestral(Instrument) then
+    begin
+      Inc(SkippedCount);
+      Continue;
+    end;
     Shorter := Instrument.DefaultSettings;
-    Longer := Instrument.DefaultSettings;
+    Longer := Copy(Shorter);
     if Length(Longer) > 0 then Longer[0] := Instrument.Settings[0].High;
     // A struck sound at its lowest decay and a seeded note at its shortest ring: shorter renders, the same check.
     if (Instrument.Group = 'percussion') and (Instrument.SettingIndex('decay') >= 0) then
@@ -873,14 +1041,24 @@ begin
     Fresh := Sound(1);
     Reused := Sound(0);
     Reused := Sound(1);
-    AssertTrue(Instrument.Name + ': a result assigned over a longer sound differs from a fresh one', BitEqual(Fresh, Reused));
+    TAssert.AssertTrue(Instrument.Name + ': a result assigned over a longer sound differs from a fresh one', BitEqual(Fresh, Reused));
     Reused := nil;
     for LoopPos := 0 to 1 do Reused := Sound(LoopPos);
-    AssertTrue(Instrument.Name + ': a result assigned in a loop differs from a fresh one', BitEqual(Fresh, Reused));
+    TAssert.AssertTrue(Instrument.Name + ': a result assigned in a loop differs from a fresh one', BitEqual(Fresh, Reused));
     Inc(CheckCount);
   end;
-  AssertEquals('reused-variable checks', 44, CheckCount);
+  TAssert.AssertEquals('reused-variable checks', 44, CheckCount + SkippedCount);
   SynthFFTRelease(Fft);
+end;
+
+procedure TTestNeuralSynthInstruments.TestReusedResultVariable;
+begin
+  CheckReusedResultVariable(True);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestReusedResultVariable;
+begin
+  CheckReusedResultVariable(False);
 end;
 
 procedure TTestNeuralSynthInstruments.TestLeadPhrase;
@@ -922,7 +1100,8 @@ begin
   SynthFFTRelease(Fft);
 end;
 
-procedure TTestNeuralSynthInstruments.TestSlurredPhrases;
+// Every slurring orchestral instrument at the default settings.
+procedure CheckSlurredPhrases;
 const
   csPhraseSamples = 48000;
   csPartSamples = 12000;
@@ -932,6 +1111,7 @@ var
   Instrument: TSynthInstrument;
   Settings: TSynthSettingValues;
   Phrase: TSynthPhrase;
+  Sounds: TSynthChannels;
   Sound: TSynthSignal;
   Hz: Double;
   Refusal: string;
@@ -948,11 +1128,12 @@ begin
     Instrument := SynthInstrumentAt(InstrumentPos);
     if not (Assigned(Instrument.SlurCheck) and Instrument.Seeded) then Continue;
     Settings := Instrument.DefaultSettings;
-    Sound := Instrument.Note(Fft, Hz, csPhraseSamples, Settings, 'phrase', Phrase)[0];
-    AssertEquals(Instrument.Name + ' phrase length', csPhraseSamples, Length(Sound));
-    AssertTrue(Instrument.Name + ' phrase: NaN or Inf', AllFinite(Instrument.Note(Fft, Hz, csPhraseSamples, Settings, 'phrase', Phrase)));
-    AssertEquals(Instrument.Name + ' first note', '', PitchProblem(Fft, Copy(Sound, 2400, csPartSamples), Hz));
-    AssertEquals(Instrument.Name + ' slurred note', '', PitchProblem(Fft, Copy(Sound, csPhraseSamples - 2 * csPartSamples,
+    Sounds := Instrument.Note(Fft, Hz, csPhraseSamples, Settings, 'phrase', Phrase);
+    Sound := Sounds[0];
+    TAssert.AssertEquals(Instrument.Name + ' phrase length', csPhraseSamples, Length(Sound));
+    TAssert.AssertTrue(Instrument.Name + ' phrase: NaN or Inf', AllFinite(Sounds));
+    TAssert.AssertEquals(Instrument.Name + ' first note', '', PitchProblem(Fft, Copy(Sound, 2400, csPartSamples), Hz));
+    TAssert.AssertEquals(Instrument.Name + ' slurred note', '', PitchProblem(Fft, Copy(Sound, csPhraseSamples - 2 * csPartSamples,
       csPartSamples), Hz * Power(2, 7 / 12)));
     Inc(CheckCount);
     if Instrument.Group = 'strings' then
@@ -960,7 +1141,7 @@ begin
       // A tremolo slurs too; spiccato and pizzicato do not.
       Settings[Instrument.SettingIndex('stroke')] := csSynthTremolo;
       Sound := Instrument.Note(Fft, Hz, csPhraseSamples, Settings, 'phrase', Phrase)[0];
-      AssertEquals(Instrument.Name + ' tremolo slurred note', '', PitchProblem(Fft, Copy(Sound, csPhraseSamples -
+      TAssert.AssertEquals(Instrument.Name + ' tremolo slurred note', '', PitchProblem(Fft, Copy(Sound, csPhraseSamples -
         2 * csPartSamples, csPartSamples), Hz * Power(2, 7 / 12)));
       Settings[Instrument.SettingIndex('stroke')] := csSynthPizzicato;
       Refusal := '';
@@ -969,7 +1150,7 @@ begin
       except
         on E: Exception do Refusal := E.Message;
       end;
-      AssertEquals(Instrument.Name + ' refuses a plucked slur', Instrument.Name +
+      TAssert.AssertEquals(Instrument.Name + ' refuses a plucked slur', Instrument.Name +
         ' slurs bowed notes only: a slur needs stroke sustain or tremolo, not pizzicato.', Refusal);
       Inc(CheckCount);
     end;
@@ -980,7 +1161,7 @@ begin
   Phrase[0].Syllable := 21; // mm-ah
   Phrase[0].Vowel := 1;
   Sound := Instrument.Note(Fft, Hz, csPhraseSamples, Instrument.DefaultSettings, 'phrase', Phrase)[0];
-  AssertEquals('choir sung slurred note', '', PitchProblem(Fft, Copy(Sound, csPhraseSamples - 2 * csPartSamples, csPartSamples),
+  TAssert.AssertEquals('choir sung slurred note', '', PitchProblem(Fft, Copy(Sound, csPhraseSamples - 2 * csPartSamples, csPartSamples),
     Hz * Power(2, 7 / 12)));
   Inc(CheckCount);
   Refusal := '';
@@ -989,9 +1170,14 @@ begin
   except
     on E: Exception do Refusal := E.Message;
   end;
-  AssertEquals('timpani refuses a phrase', 'timpani cannot slur.', Refusal);
-  AssertEquals('phrase checks (8 slurring orchestral instruments, 4 strokes refused, 1 sung)', 13, CheckCount);
+  TAssert.AssertEquals('timpani refuses a phrase', 'timpani cannot slur.', Refusal);
+  TAssert.AssertEquals('phrase checks (8 slurring orchestral instruments, 4 strokes refused, 1 sung)', 13, CheckCount);
   SynthFFTRelease(Fft);
+end;
+
+procedure TTestNeuralSynthInstrumentsSlow.TestSlurredPhrases;
+begin
+  CheckSlurredPhrases;
 end;
 
 procedure TTestNeuralSynthInstruments.TestOrchestralOracles;
@@ -1214,7 +1400,9 @@ end;
 
 initialization
   RegisterTest(TTestNeuralSynthInstruments);
+  if SynthSlowTests then RegisterTest(TTestNeuralSynthInstrumentsSlow);
 
 finalization
+  SynthFFTRelease(KeptFft);
   FreeAndNil(InstrumentsFixture);
 end.

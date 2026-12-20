@@ -2,7 +2,8 @@ unit TestNeuralSynthStems;
 (*
 Tests for neuralsynthstems.pas and the kept-stem hooks of neuralsynthrender.pas (the
 studio's fast re-render, task S12): the mix of kept stems equals the full render bit for
-bit on every template (bar 1); after an edit only the tracks whose key changed render
+bit on a two-bar loop (bar 1 of every template under NEURAL_SLOW_TESTS=1,
+TTestNeuralSynthStemsSlow); after an edit only the tracks whose key changed render
 again and the result equals a full render of the edited score (a volume-only edit within
 a stated tolerance); a mute mixes kept stems at the whole piece's gain and length.
 Coded by Claude (AI).
@@ -14,14 +15,21 @@ interface
 
 uses
   Classes, SysUtils, Math, fpcunit, testregistry, fpjson,
-  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, neuralsynthcatalogue;
+  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, neuralsynthcatalogue, SynthMeasures;
 
 type
   TTestNeuralSynthStems = class(TTestCase)
   published
-    procedure TestRemixOfKeptStemsEqualsRenderOnTemplates;
+    // csRemixScore (a duck, an echo, the master low-pass); TestEditRendersOnlyItsTrack mixes a reverb's kept stem.
+    procedure TestRemixOfKeptStemsEqualsRender;
     procedure TestEditRendersOnlyItsTrack;
     procedure TestMuteMixesKeptStems;
+  end;
+
+  // Every template, registered only when SynthSlowTests.
+  TTestNeuralSynthStemsSlow = class(TTestCase)
+  published
+    procedure TestRemixOfKeptStemsEqualsRenderOnTemplates;
   end;
 
 implementation
@@ -34,6 +42,11 @@ const
     ' "bass": {"instrument": "synth_bass", "steps": ".1.1 .1.1", "volume": -3,' +
     ' "duck": {"to": "kick", "depth": 0.5}},' +
     ' "pluck": {"instrument": "pluck", "steps": "1 3 5 3", "reverb": {"size": 0.6, "mix": 0.3}}}}';
+  // Two bars looped: a bass ducking under the kick, an echoed pluck, the master's low-pass.
+  csRemixScore = '{"key": "A minor", "tempo": 120, "progression": "i VI", "bars": 2, "master": {"lowpass": 6000},' +
+    ' "tracks": {"kick": {"instrument": "kick", "steps": "x... x... x... x..."},' +
+    ' "bass": {"instrument": "synth_bass", "steps": ".1.1 .1.1", "duck": {"to": "kick", "depth": 0.5}},' +
+    ' "pluck": {"instrument": "pluck", "steps": "1 3 5 3", "echo": {"delay": 0.75, "feedback": 0.35, "repeats": 2}}}}';
   // A stem scaled to a new volume against one rendered at it: the finished samples (rounded
   // to Single) may differ by a Single step where the product rounds the other way.
   csScaledTolerance = 1e-6;
@@ -131,10 +144,10 @@ begin
   end;
 end;
 
-procedure TTestNeuralSynthStems.TestRemixOfKeptStemsEqualsRenderOnTemplates;
+{ Bars (all when empty) of the score Text (named Name) rendered with its stems kept, then again from them only, then
+  mixed from them by SynthMixTrackStems: both equal the render bit for bit, at its gain, with its warnings. }
+procedure CheckRemixEqualsRender(const Name, Text, Bars: string);
 var
-  Found: TSearchRec;
-  Dir: string;
   Score: TSynthScore;
   Options: TSynthRenderOptions;
   Cache: TSynthStemCache;
@@ -143,6 +156,54 @@ var
   Filter: TStemFilter;
   Full, Remix, Mix: TSynthRender;
   Whole: TSynthMixFacts;
+begin
+  Cache := TSynthStemCache.Create(csSynthStemCacheBytes);
+  Stems := nil;
+  Filter := TStemFilter.Create;
+  try
+    Keys := KeysOf(Text, Score);
+    Stems := TSynthScoreStems.Create(Cache, Score, Keys);
+    Filter.Stems := Stems;
+    Filter.Score := Score;
+    Options := SynthDefaultRenderOptions;
+    Options.ThreadCount := 8;
+    if Bars <> '' then
+    begin
+      Options.HasBars := True;
+      Options.Bars := SynthParseBarRange(Bars, Score);
+    end;
+    Options.OnStemRendered := @Stems.StemRendered;
+    Full := SynthRenderScore(Score, Options);
+    TAssert.AssertEquals(Name + ': every track rendered', Length(Score.Tracks), Length(Stems.RenderedNames));
+    Stems.RenderedNames := nil;
+    Options.OnKeptStem := @Stems.KeptStem;
+    Remix := SynthRenderScore(Score, Options);
+    TAssert.AssertEquals(Name + ': nothing rendered again', 0, Length(Stems.RenderedNames));
+    TAssert.AssertTrue(Name + ': the remix equals the render bit for bit', SameChannels(Remix.Channels, Full.Channels));
+    TAssert.AssertTrue(Name + ': the same gain', Full.Gain = Remix.Gain);
+    TAssert.AssertEquals(Name + ': the same warnings', JoinedText(Full.Warnings, '|'), JoinedText(Remix.Warnings, '|'));
+    // SynthMixTrackStems with every track at the render's own gain and length: the same too.
+    Whole.Gain := Full.Gain;
+    Whole.SampleCount := Length(Full.Channels[0]);
+    Filter.Left := '';
+    Mix := SynthMixTrackStems(Score, Options, @Filter.StemUnlessLeft, Whole);
+    TAssert.AssertTrue(Name + ': the mix of all stems equals the render bit for bit', SameChannels(Mix.Channels, Full.Channels));
+  finally
+    Filter.Free;
+    Stems.Free;
+    Cache.Free;
+  end;
+end;
+
+procedure TTestNeuralSynthStems.TestRemixOfKeptStemsEqualsRender;
+begin
+  CheckRemixEqualsRender('remix', csRemixScore, '');
+end;
+
+procedure TTestNeuralSynthStemsSlow.TestRemixOfKeptStemsEqualsRenderOnTemplates;
+var
+  Found: TSearchRec;
+  Dir: string;
   Count: integer;
 begin
   Dir := IncludeTrailingPathDelimiter(SynthFindTemplateDir);
@@ -150,40 +211,8 @@ begin
   AssertTrue('the template folder', FindFirst(Dir + '*.json', faAnyFile, Found) = 0);
   try
     repeat
-      Cache := TSynthStemCache.Create(csSynthStemCacheBytes);
-      Stems := nil;
-      Filter := TStemFilter.Create;
-      try
-        Keys := KeysOf(FileText(Dir + Found.Name), Score);
-        Stems := TSynthScoreStems.Create(Cache, Score, Keys);
-        Filter.Stems := Stems;
-        Filter.Score := Score;
-        Options := SynthDefaultRenderOptions;
-        Options.ThreadCount := 8;
-        Options.HasBars := True;
-        Options.Bars := SynthParseBarRange('1', Score);
-        Options.OnStemRendered := @Stems.StemRendered;
-        Full := SynthRenderScore(Score, Options);
-        AssertEquals(Found.Name + ': every track rendered', Length(Score.Tracks), Length(Stems.RenderedNames));
-        Stems.RenderedNames := nil;
-        Options.OnKeptStem := @Stems.KeptStem;
-        Remix := SynthRenderScore(Score, Options);
-        AssertEquals(Found.Name + ': nothing rendered again', 0, Length(Stems.RenderedNames));
-        AssertTrue(Found.Name + ': the remix equals the render bit for bit', SameChannels(Remix.Channels, Full.Channels));
-        AssertTrue(Found.Name + ': the same gain', Full.Gain = Remix.Gain);
-        AssertEquals(Found.Name + ': the same warnings', JoinedText(Full.Warnings, '|'), JoinedText(Remix.Warnings, '|'));
-        // SynthMixTrackStems with every track at the render's own gain and length: the same too.
-        Whole.Gain := Full.Gain;
-        Whole.SampleCount := Length(Full.Channels[0]);
-        Filter.Left := '';
-        Mix := SynthMixTrackStems(Score, Options, @Filter.StemUnlessLeft, Whole);
-        AssertTrue(Found.Name + ': the mix of all stems equals the render bit for bit', SameChannels(Mix.Channels, Full.Channels));
-        Inc(Count);
-      finally
-        Filter.Free;
-        Stems.Free;
-        Cache.Free;
-      end;
+      CheckRemixEqualsRender(Found.Name, FileText(Dir + Found.Name), '1');
+      Inc(Count);
     until FindNext(Found) <> 0;
   finally
     FindClose(Found);
@@ -333,4 +362,5 @@ end;
 
 initialization
   RegisterTest(TTestNeuralSynthStems);
+  if SynthSlowTests then RegisterTest(TTestNeuralSynthStemsSlow);
 end.

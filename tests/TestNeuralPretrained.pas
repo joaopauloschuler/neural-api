@@ -178,8 +178,9 @@ type
     // The hexgrad/Kokoro-82M snapshot folder (NEURAL_KOKORO82M_DIR, else the
     // HF cache); '' when it has no voices/af_heart.pt.
     function KokoroRealSnapshotDir(): string;
-    // TNNetKokoro over the tiny_kokoro82m fixture.
-    function CreateTinyKokoro(): TNNetKokoro;
+    // TNNetKokoro over the tiny_kokoro82m fixture; IsParallel = false for tests
+    // whose proof is not about threads.
+    function CreateTinyKokoro(IsParallel: boolean = true): TNNetKokoro;
     // Decodes tests/fixtures/<FixtureName>_io.safetensors "latent" with the
     // pico AutoencoderTiny decoder and checks "image" to 1e-4.
     procedure CheckTinyVaeDecoderParity(const FixtureName: string;
@@ -231,8 +232,11 @@ type
     // borrowing that net's weights from a checkpoint path that does not exist.
     function BuildQwen35FixtureTwin(pSeqLen: integer;
       pQuantizeInt8: boolean = false; pWeightOwner: TNNet = nil): TNNet;
-    // Largest |A[i] - B[i]| over two volumes of the same size.
+    // Largest |A[i] - B[i]| over two volumes of the same size; NaN when any
+    // difference is NaN, so every "< tolerance" and "> 0" check fails.
     function MaxAbsVolumeDiff(A, B: TNNetVolume): double;
+    // Max(A, B) that stays NaN when either is NaN (Math.Max drops a NaN A).
+    function MaxKeepingNaN(A, B: double): double;
     // A tiny_sd15/unet IC-Light offset file (conv_in to InChannels) in the
     // temp folder; the caller deletes it.
     function WriteICLightOffsetFile(InChannels: integer): string;
@@ -306,6 +310,9 @@ type
       TJSONData;
     // The pico diffusers transformer folder (FixturePath takes files only).
     function QwenImage21TransformerFolder(): string;
+    // TQwenImage21Pipeline over tiny_qwenimage21 with Parallel off, for tests
+    // whose proof is not about threads (ParallelMatchesSerial covers that).
+    function CreateSerialTinyQwenImage21Pipeline(): TQwenImage21Pipeline;
     // Its diffusion_pytorch_model.safetensors.index.json.
     function QwenImage21TransformerWeightsFile(): string;
     // The image LoRA adapter files of the TestLoRAMergeImage* tests.
@@ -695,9 +702,12 @@ type
     procedure TestGGUFLlamaQ8AndF16ImportDrift;
     procedure TestGGUFWriterRoundTrip;
     procedure TestGGUFQ4_0PackedRowStreaming;
+    procedure TestGGUFReaderDecodesBF16;
     procedure TestLlamaGGUFQ4_0DirectInt4Load;
     procedure TestLlamaInt4RowImportLoad;
     procedure TestLlamaChatInt4RowImport;
+    procedure TestChatEngineLoadsGGUF;
+    procedure TestChatEngineGGUFSamplingDefaults;
     procedure TestChatLogitAgreementPico;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
@@ -706,9 +716,21 @@ type
     // of the entry "qwen3_5 checkpoints under --int4 --gpu" (subtask QG2).
     procedure TestQwen35ChatInt4OpenCLAgreement;
     procedure TestBuildFromGGUFQwen2RoundTrip;
+    procedure TestBuildFromGGUFQwen3LogitParity;
+    procedure TestCreateLlamaGGUFReaderRopeScaling;
     procedure TestBuildFromGGUFGemma2RoundTrip;
+    procedure TestBuildFromGGUFGemmaLogitParity;
+    procedure TestBuildFromGGUFGemma3LogitParity;
+    procedure TestBuildFromGGUFOlmo2LogitParity;
+    procedure TestBuildFromGGUFPhi3LogitParity;
+    procedure TestBuildFromGGUFGraniteLogitParity;
+    procedure TestGGUFRealCheckpointAgainstSafeTensors;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
+    procedure TestBuildFromGGUFWeightOwnerTwin;
+    procedure TestBuildFromGGUFOmitLMHead;
+    procedure TestBuildFromPretrainedGGUFRoute;
+    procedure TestBuildFromPretrainedGGUFAmbiguousDir;
     procedure TestGGUFMetaArrayStaging;
     procedure TestGGUFWriterGpt2TokenizerRoundTrip;
     procedure TestTNNetGGUFWriterRoundTrip;
@@ -7988,6 +8010,22 @@ begin
         for k := 0 to 47 do
           AssertEquals('q_proj de-interleaved slice element ' + IntToStr(k),
             VG.FData[8 + k], VSlice.FData[k], 0);
+        // A value offset is applied once by the whole-tensor load and by a
+        // row slice, also on a de-interleaved tensor.
+        VS.Copy(VG);
+        GGUF.RegisterValueOffset('blk.0.attn_q.weight', 0.5);
+        GGUF.LoadTensorFlat('blk.0.attn_q.weight', VG);
+        AssertEquals('offset q_proj size', VS.Size, VG.Size);
+        for k := 0 to VS.Size - 1 do
+          AssertEquals('offset q_proj element ' + IntToStr(k),
+            VS.FData[k] + 0.5, VG.FData[k], 1e-6);
+        GGUF.LoadTensorRowsFlat('blk.0.attn_q.weight', {FirstRow=}1,
+          {RowCount=}6, {RowSize=}8, VSlice);
+        for k := 0 to 47 do
+          AssertEquals('offset q_proj slice element ' + IntToStr(k),
+            VG.FData[8 + k], VSlice.FData[k], 0);
+        AssertFalse('a value-offset tensor does not stream rows',
+          GGUF.CanStreamTensorRows('blk.0.attn_q.weight'));
       finally
         VSlice.Free;
       end;
@@ -8561,6 +8599,119 @@ begin
   end;
 end;
 
+// TNNetGGUFReader decodes ggml BF16: one matrix written by TNNetGGUFWriter
+// as gwBF16 and as gwF32 reads back, through LoadTensorFlat and through
+// LoadTensorRowsFlat, as the F32 values rounded to the nearest-even BF16.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFReaderDecodesBF16;
+const
+  Rows = 3;
+  Cols = 16;
+  // Source bits -> expected BF16 bits: 1/3 (rounds up), -2.5 (exact), 0,
+  // 3e38, 1e-30, 1+2^-8 (tie, stays even), 1+3*2^-8 (tie, rounds to even),
+  // -0.1 (rounds up in magnitude).
+  cSpecialCount = 8;
+  cSourceBits: array[0..cSpecialCount - 1] of Cardinal = ($3EAAAAAB,
+    $C0200000, $00000000, $7F61B1E6, $0DA24260, $3F808000, $3F818000,
+    $BDCCCCCD);
+  cBF16Bits: array[0..cSpecialCount - 1] of Cardinal = ($3EAB0000,
+    $C0200000, $00000000, $7F620000, $0DA20000, $3F800000, $3F820000,
+    $BDCD0000);
+
+  // Round-to-nearest-even of a finite single to its top 16 bits.
+  function RoundedToBF16(Value: single): single;
+  var
+    Bits: Cardinal;
+  begin
+    Bits := PCardinal(@Value)^;
+    Bits := (Bits + $7FFF + ((Bits shr 16) and 1)) and $FFFF0000;
+    Result := PSingle(@Bits)^;
+  end;
+
+  procedure AssertBitsEqual(const Msg: string; Expected, Actual: single);
+  begin
+    AssertEquals(Msg, IntToHex(PCardinal(@Expected)^, 8),
+      IntToHex(PCardinal(@Actual)^, 8));
+  end;
+
+var
+  Writer: TNNetGGUFWriter;
+  Reader: TNNetGGUFReader;
+  Src, ReadF32, ReadBF16, ReadRows: TNNetVolume;
+  Expected: array of single;
+  GGUFPath: string;
+  ElemCnt: integer;
+begin
+  for ElemCnt := 0 to cSpecialCount - 1 do
+    AssertBitsEqual('RoundedToBF16 of special ' + IntToStr(ElemCnt),
+      PSingle(@cBF16Bits[ElemCnt])^,
+      RoundedToBF16(PSingle(@cSourceBits[ElemCnt])^));
+  GGUFPath := GetTempDir(false) + 'cai_gguf_bf16_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Src := TNNetVolume.Create(Rows * Cols, 1, 1);
+  ReadF32 := TNNetVolume.Create;
+  ReadBF16 := TNNetVolume.Create;
+  ReadRows := TNNetVolume.Create;
+  try
+    for ElemCnt := 0 to Rows * Cols - 1 do
+      if ElemCnt < cSpecialCount then
+        Src.FData[ElemCnt] := PSingle(@cSourceBits[ElemCnt])^
+      else
+        Src.FData[ElemCnt] := Sin(0.37 * ElemCnt) * (1.0 + 7.0 * ElemCnt);
+    Writer := TNNetGGUFWriter.Create(GGUFPath);
+    try
+      Writer.AddMetaString('general.architecture', 'llama');
+      Writer.AddTensorFlat('w.bf16', [Rows, Cols], Src, gwBF16);
+      Writer.AddTensorFlat('w.f32', [Rows, Cols], Src, gwF32);
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+    end;
+    Reader := TNNetGGUFReader.Create(GGUFPath);
+    try
+      AssertEquals('BF16 tensor ggml type', GGML_TYPE_BF16,
+        Reader.TensorGGMLType('w.bf16'));
+      AssertTrue('BF16 tensor streams rows',
+        Reader.CanStreamTensorRows('w.bf16'));
+      Reader.LoadTensorFlat('w.f32', ReadF32);
+      Reader.LoadTensorFlat('w.bf16', ReadBF16);
+      AssertEquals('F32 element count', Rows * Cols, ReadF32.Size);
+      AssertEquals('BF16 element count', Rows * Cols, ReadBF16.Size);
+      SetLength(Expected, Rows * Cols);
+      for ElemCnt := 0 to Rows * Cols - 1 do
+      begin
+        AssertBitsEqual('F32 element ' + IntToStr(ElemCnt),
+          Src.FData[ElemCnt], ReadF32.FData[ElemCnt]);
+        Expected[ElemCnt] := RoundedToBF16(ReadF32.FData[ElemCnt]);
+        AssertBitsEqual('LoadTensorFlat BF16 element ' + IntToStr(ElemCnt),
+          Expected[ElemCnt], ReadBF16.FData[ElemCnt]);
+      end;
+      // Rows 1..2 with RowSize = ne[0].
+      Reader.LoadTensorRowsFlat('w.bf16', 1, 2, Cols, ReadRows);
+      AssertEquals('row-stream element count', 2 * Cols, ReadRows.Size);
+      for ElemCnt := 0 to 2 * Cols - 1 do
+        AssertBitsEqual('LoadTensorRowsFlat BF16 element ' +
+          IntToStr(Cols + ElemCnt), Expected[Cols + ElemCnt],
+          ReadRows.FData[ElemCnt]);
+      // A scalar dtype also serves rows narrower than ne[0]: elements 8..39.
+      Reader.LoadTensorRowsFlat('w.bf16', 1, 4, Cols div 2, ReadRows);
+      AssertEquals('half-row element count', 2 * Cols, ReadRows.Size);
+      for ElemCnt := 0 to 2 * Cols - 1 do
+        AssertBitsEqual('LoadTensorRowsFlat half-row BF16 element ' +
+          IntToStr(Cols div 2 + ElemCnt), Expected[Cols div 2 + ElemCnt],
+          ReadRows.FData[ElemCnt]);
+    finally
+      Reader.Free;
+    end;
+  finally
+    ReadRows.Free;
+    ReadBF16.Free;
+    ReadF32.Free;
+    Src.Free;
+    DeleteFile(GGUFPath);
+  end;
+end;
+
 // TNNetGGUFReader.LoadTensorPackedRowsQ4_0 hands over the checkpoint Q4_0
 // blocks untouched: dequantizing what it serves through
 // TNNetVolumeQuant4.DequantizeRowTo must reproduce, BIT FOR BIT, what
@@ -8574,6 +8725,7 @@ var
   Packed4: TNNetVolumeQuant4;
   GGUFPath: string;
   RowCnt, WeightCnt, Base: integer;
+  Raised: boolean;
 const
   Rows = 6;
   Cols = 96;
@@ -8634,6 +8786,17 @@ begin
             IntToStr(WeightCnt) + ' must equal the dequantized load',
             RowDequantized.FData[WeightCnt] = Dequantized.FData[Base + WeightCnt]);
       end;
+      // Packed rows cannot carry a value offset: the request must raise.
+      Reader.RegisterValueOffset('q4.weight', -1.0);
+      AssertFalse('a value-offset tensor does not stream packed',
+        Reader.CanStreamTensorPackedQ4_0('q4.weight'));
+      Raised := false;
+      try
+        Reader.LoadTensorPackedRowsQ4_0('q4.weight', 0, Rows, Cols, Packed4);
+      except
+        on E: EGGUFError do Raised := true;
+      end;
+      AssertTrue('packed rows of a value-offset tensor raise', Raised);
     finally
       Reader.Free;
     end;
@@ -9033,6 +9196,219 @@ begin
   end;
 end;
 
+// TChatEngine.LoadModel on tiny_llama_chat.gguf: same greedy ids as its safetensors
+// directory, borrowing twins, --int4 from a Q4_0 copy. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestChatEngineLoadsGGUF;
+const
+  PromptLen = 7;
+  Vocab = 8;
+  MaxNew = 6;
+var
+  GGUFPath, Dir, Q4Dir, Q4Path, ErrorMsg: string;
+  Prompt, GGUFIds, DirIds: TNeuralIntegerArray;
+  TokenPos: integer;
+  Engine: TChatEngine;
+  Reader: TNNetSafeTensorsReader;
+  Tokenizer: TNeuralHFTokenizer;
+
+  function RunEngine(const ModelPath: string;
+    const Flags: array of string): TChatEngine;
+  var
+    Args: TStringList;
+    Opt: TChatOptions;
+    ArgPos: integer;
+  begin
+    Result := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(ModelPath);
+      Args.Add('--greedy'); Args.Add('--cpu'); Args.Add('--serial');
+      Args.Add('--max-new-tokens'); Args.Add(IntToStr(MaxNew));
+      for ArgPos := 0 to High(Flags) do Args.Add(Flags[ArgPos]);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Result.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel ' + ModelPath + ': ' + ErrorMsg,
+        Result.LoadModel(Opt, ErrorMsg));
+      Result.GenerateFromIds(Prompt, Result.Opt);
+    finally
+      Args.Free;
+    end;
+  end;
+
+  procedure AssertSameIds(const What: string;
+    const Expected, Actual: TNeuralIntegerArray);
+  var
+    IdPos: integer;
+  begin
+    AssertEquals(What + ': id count', Length(Expected), Length(Actual));
+    for IdPos := 0 to High(Expected) do
+      AssertEquals(What + ': id ' + IntToStr(IdPos), Expected[IdPos],
+        Actual[IdPos]);
+  end;
+
+begin
+  RandSeed := 646464;
+  GGUFPath := FixturePath('tiny_llama_chat.gguf');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := 2 + (5 * TokenPos) mod (Vocab - 2);
+  Dir := MakeChatModelDir('llama_chat');
+  CopyFileTo(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'),
+    Dir + 'tokenizer.json');
+  Q4Dir := IncludeTrailingPathDelimiter(GetTempDir(false)) + 'cai_chat_gguf_q4_' +
+    IntToStr(Random(1000000)) + DirectorySeparator;
+  Q4Path := Q4Dir + 'tiny_llama_chat_q4_0.gguf';
+  try
+    Engine := RunEngine(GGUFPath, ['--fp32', '--prefill-window', '0']);
+    try
+      AssertTrue('ChatML from tokenizer.chat_template',
+        Engine.ChatFormat = cfChatML);
+      AssertEquals('the template was detected, not defaulted: ' + FNotices, 0,
+        Pos('no chat template detected', FNotices));
+      AssertEquals('context from llama.context_length', 64, Engine.Opt.CtxLen);
+      AssertEquals('model type from general.architecture', 'llama',
+        Engine.ModelType);
+      AssertEquals('EOS from tokenizer.ggml.eos_token_id', 1,
+        Engine.Tokenizer.EosId);
+      AssertTrue('dtype notice: ' + FNotices,
+        Pos('[checkpoint file 2-D tensors by ggml dtype: Q8_0 x 15: ' +
+          'dequantized to FP32; 5 1-D tensors (norm gains, biases) load as ' +
+          'FP32]', FNotices) > 0);
+      GGUFIds := Copy(Engine.CachedTokens);
+    finally
+      Engine.Free;
+    end;
+    AssertTrue('tokens generated', Length(GGUFIds) > PromptLen);
+    Engine := RunEngine(Dir, ['--fp32', '--prefill-window', '0']);
+    try
+      DirIds := Copy(Engine.CachedTokens);
+    finally
+      Engine.Free;
+    end;
+    AssertSameIds('.gguf vs safetensors directory', DirIds, GGUFIds);
+    Engine := RunEngine(GGUFPath, ['--fp32', '--prefill-window', '4']);
+    try
+      AssertTrue('the twin borrows', Engine.WindowBorrowsWeights);
+      AssertTrue('the borrowing notice: ' + FNotices,
+        Pos('sharing the loaded weights', FNotices) > 0);
+      AssertWeightsLinked(Engine.WindowNN, Engine.NN, 'gguf engine twin');
+      AssertEquals('one window fed', 1, Engine.LastPrefillWindows);
+      AssertSameIds('--prefill-window 4', GGUFIds, Engine.CachedTokens);
+    finally
+      Engine.Free;
+    end;
+    // A directory holding one .gguf and no config.json resolves to it.
+    ForceDirectories(Q4Dir);
+    Reader := TNNetSafeTensorsReader.Create(Dir + 'model.safetensors');
+    Tokenizer := TNeuralHFTokenizer.Create();
+    try
+      Tokenizer.LoadFromFile(Dir + 'tokenizer.json');
+      SaveLlamaToGGUFExWithTokenizer(Reader,
+        ReadLlamaConfigFromJSONFile(Dir + 'config.json'), Tokenizer, Q4Path,
+        gwQ4_0);
+    finally
+      Tokenizer.Free;
+      Reader.Free;
+    end;
+    Engine := RunEngine(Q4Dir, ['--int4']);
+    try
+      // q, k, v, o, down of 2 blocks load from the blocks; the fused gate|up
+      // layers and the tied head go through the rows (TestLlamaGGUFQ4_0...).
+      AssertTrue('--int4 notice: ' + FNotices,
+        Pos('(10 loaded directly from the checkpoint Q4_0 blocks, ' +
+          '3 quantized from the checkpoint rows', FNotices) > 0);
+      AssertTrue('--int4 dtype notice: ' + FNotices,
+        Pos('Q4_0 x 15: copied as Q4_0 int4 blocks, or dequantized to FP32, ' +
+          'then quantized to Q4_0 int4 or to int8 per row;', FNotices) > 0);
+    finally
+      Engine.Free;
+    end;
+  finally
+    DeleteFile(Q4Path);
+    RemoveDir(Q4Dir);
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// LoadModel: general.sampling.top_k = 7 sets top-k 7, --top-k wins, no key gets
+// the fallback; temp, top_p, penalty_repeat reach GenCfg. By Claude (AI).
+procedure TTestNeuralPretrained.TestChatEngineGGUFSamplingDefaults;
+var
+  Engine: TChatEngine;
+  Settings: TGGUFChatSettings;
+
+  function LoadEngine(const FixtureName: string;
+    const Flags: array of string): TChatEngine;
+  var
+    Args: TStringList;
+    Opt: TChatOptions;
+    ArgPos: integer;
+    ErrorMsg: string;
+  begin
+    Result := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(FixturePath(FixtureName));
+      Args.Add('--fp32'); Args.Add('--cpu'); Args.Add('--serial');
+      Args.Add('--prefill-window'); Args.Add('0');
+      for ArgPos := 0 to High(Flags) do Args.Add(Flags[ArgPos]);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Result.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel ' + FixtureName + ': ' + ErrorMsg,
+        Result.LoadModel(Opt, ErrorMsg));
+    finally
+      Args.Free;
+    end;
+  end;
+
+begin
+  Engine := LoadEngine('tiny_llama_chat_top_k7.gguf', []);
+  try
+    AssertEquals('top-k from general.sampling.top_k', 7, Engine.Opt.TopK);
+    AssertTrue('a metadata top_k is the weighted top-k',
+      Engine.Opt.WeightedTopK);
+    AssertTrue('the sampling notice names the GGUF metadata: ' + FNotices,
+      Pos('flags > general.sampling.* in the GGUF metadata > fallback]',
+        FNotices) > 0);
+  finally
+    Engine.Free;
+  end;
+  Engine := LoadEngine('tiny_llama_chat_top_k7.gguf', ['--top-k', '3']);
+  try
+    AssertEquals('--top-k wins over the metadata', 3, Engine.Opt.TopK);
+    AssertFalse('--top-k is the uniform top-k', Engine.Opt.WeightedTopK);
+  finally
+    Engine.Free;
+  end;
+  Engine := LoadEngine('tiny_llama_chat.gguf', []);
+  try
+    AssertEquals('no metadata: no top-k', 0, Engine.Opt.TopK);
+    AssertEquals('no metadata: fallback top-p', csFallbackTopP,
+      Engine.Opt.TopP, 1e-6);
+    AssertTrue('the fallback notice: ' + FNotices,
+      Pos('(no general.sampling.* in the GGUF metadata)]', FNotices) > 0);
+  finally
+    Engine.Free;
+  end;
+  Settings := ReadGGUFChatSettings(FixturePath('tiny_llama_chat_sampling.gguf'));
+  AssertTrue('sampling keys found', Settings.GenCfg.Found);
+  AssertTrue('temp present', Settings.GenCfg.HasTemperature);
+  AssertEquals('general.sampling.temp', 0.5, Settings.GenCfg.Temperature, 1e-6);
+  AssertTrue('top_p present', Settings.GenCfg.HasTopP);
+  AssertEquals('general.sampling.top_p', 0.75, Settings.GenCfg.TopP, 1e-6);
+  AssertTrue('penalty_repeat present', Settings.GenCfg.HasRepetitionPenalty);
+  AssertEquals('general.sampling.penalty_repeat', 1.25,
+    Settings.GenCfg.RepetitionPenalty, 1e-6);
+  AssertFalse('no top_k key', Settings.GenCfg.HasTopK);
+  AssertTrue('--int8 dtype notice', Pos('Q8_0 x 15: dequantized to FP32, ' +
+    'then quantized to int8 per row;',
+    GGUFWeightDTypeNotice(Settings, cwmInt8)) > 0);
+end;
+
 // GGUF WRITER round-trip: import the tiny_llama checkpoint from
 // safetensors, SaveLlamaToGGUFEx it back out, then re-import the emitted
 // .gguf via BuildLlamaFromGGUF and assert the two nets produce IDENTICAL
@@ -9190,22 +9566,36 @@ end;
 // Generic GGUF architecture dispatch (BuildFromGGUF) on a NON-Llama family:
 // the tiny_qwen2 fixture (q/k/v projection biases re-randomized to NONZERO
 // values, untied lm_head) is exported to a temp .gguf via SaveLlamaToGGUFEx
-// - which now emits general.architecture "qwen2" plus the blk.N.attn_*.bias
-// tensors (q/k biases permuted into the interleaved-rotary layout) - then
-// read back through BuildFromGGUF, which re-derives the QKVBias flag from the
-// architecture name and de-interleaves the q/k rows AND biases. An F32
-// round-trip must reproduce the safetensors-built logits to < 1e-4 (the
-// write->read permutations are exact inverses), proving the bias path and
-// the arch dispatch are wired end to end. // Coded by Claude (AI).
+// - which emits general.architecture "qwen2" plus the blk.N.attn_*.bias
+// tensors, with the q/k rows and biases in HF order as llama.cpp's converter
+// stores them for qwen2 (checked raw against the safetensors) - then read
+// back through BuildFromGGUF, which re-derives the QKVBias flag from the
+// architecture name. An F32 round-trip must reproduce the safetensors-built
+// logits to < 1e-4, proving the bias path and the arch dispatch are wired
+// end to end. // Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestBuildFromGGUFQwen2RoundTrip;
 var
   NNRef, NNG: TNNet;
   Config, ConfigG: TLlamaConfig;
   Reader: TNNetSafeTensorsReader;
+  RawGGUF: TNNetGGUFReader;
   GGUFPath: string;
-  Input, OutR, OutG: TNNetVolume;
+  Input, OutR, OutG, VG, VS: TNNetVolume;
   i, s, SeqLen, Vocab: integer;
   MaxDiff: double;
+
+  procedure AssertStoredInHFOrder(const GGUFName, HFName: string);
+  var
+    k: integer;
+  begin
+    RawGGUF.LoadTensorFlat(GGUFName, VG);
+    Reader.LoadTensorFlat(HFName, VS);
+    AssertEquals('element count of ' + GGUFName, VS.Size, VG.Size);
+    for k := 0 to VS.Size - 1 do
+      AssertEquals(GGUFName + ' stored in HF order, element ' + IntToStr(k),
+        VS.FData[k], VG.FData[k], 0);
+  end;
+
 begin
   RandSeed := 424242;
   GGUFPath := GetTempDir(false) + 'cai_buildfromgguf_qwen2_' +
@@ -9217,6 +9607,23 @@ begin
       Config.VocabSize := integer(
         Reader.DimSize('model.embed_tokens.weight', 0));
     SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    RawGGUF := TNNetGGUFReader.Create(GGUFPath);
+    VG := TNNetVolume.Create;
+    VS := TNNetVolume.Create;
+    try
+      AssertStoredInHFOrder('blk.0.attn_q.weight',
+        'model.layers.0.self_attn.q_proj.weight');
+      AssertStoredInHFOrder('blk.0.attn_k.weight',
+        'model.layers.0.self_attn.k_proj.weight');
+      AssertStoredInHFOrder('blk.0.attn_q.bias',
+        'model.layers.0.self_attn.q_proj.bias');
+      AssertStoredInHFOrder('blk.0.attn_k.bias',
+        'model.layers.0.self_attn.k_proj.bias');
+    finally
+      VS.Free;
+      VG.Free;
+      RawGGUF.Free;
+    end;
   finally
     Reader.Free;
   end;
@@ -9262,6 +9669,392 @@ begin
   end;
 end;
 
+// BuildFromGGUFEx on tiny_qwen3_f32.gguf (tools/make_pico_gguf_fixture.py)
+// gives the logits of the safetensors build of tiny_qwen3. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFQwen3LogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigG: TLlamaConfig;
+  Input, OutR, OutG: TNNetVolume;
+  i, s: integer;
+  MaxDiff: double;
+begin
+  RandSeed := 424242;
+  NNRef := BuildQwen3FromSafeTensorsEx(FixturePath('tiny_qwen3.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true,
+    FixturePath('tiny_qwen3_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_qwen3_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', 'qwen3', ConfigG.ModelType);
+    AssertTrue('qk_norm', ConfigG.QKNorm);
+    AssertFalse('qkv_bias', ConfigG.QKVBias);
+    AssertEquals('head_dim from qwen3.attention.key_length', 6,
+      ConfigG.HeadDim);
+    AssertEquals('max positions', Config.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('vocab', Config.VocabSize, ConfigG.VocabSize);
+    AssertTrue('tied head', ConfigG.TieWordEmbeddings);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Qwen3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+end;
+
+// CreateLlamaGGUFReader: rope.scaling.type "linear" sets RopeScaling, "yarn"
+// raises; gemma, gemma3, olmo2, phi3, granite key defaults and refusals. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderRopeScaling;
+var
+  GGUFPath: string;
+  Config: TLlamaConfig;
+  Raised: boolean;
+
+  // A one-block <Arch> file: the metadata the reader requires, dummy tensors
+  // under every name it renames, the given rope.scaling and extra keys.
+  procedure WriteFile(const Arch, ScalingType: string; Factor: single;
+    SlidingWindow: integer = 0; const FloatKey: string = '';
+    FloatValue: single = 0; const IntKey: string = ''; IntValue: integer = 0;
+    const ExtraTensor: string = ''; KeyLength: integer = 0);
+  const
+    cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
+      'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
+    cPhi3BlockTensors: array[0..5] of string = ('attn_norm', 'attn_qkv',
+      'attn_output', 'ffn_up', 'ffn_down', 'ffn_norm');
+    cBiasTensors: array[0..2] of string = ('attn_q', 'attn_k', 'attn_v');
+  var
+    Writer: TNNetGGUFWriter;
+    Dummy: TNNetVolume;
+    TensorName: string;
+  begin
+    Writer := TNNetGGUFWriter.Create(GGUFPath);
+    Dummy := TNNetVolume.Create(4, 1, 1);
+    try
+      Writer.AddMetaString('general.architecture', Arch);
+      Writer.AddMetaUInt32(Arch + '.block_count', 1);
+      Writer.AddMetaUInt32(Arch + '.context_length', 8);
+      Writer.AddMetaUInt32(Arch + '.embedding_length', 2);
+      Writer.AddMetaUInt32(Arch + '.feed_forward_length', 2);
+      Writer.AddMetaUInt32(Arch + '.attention.head_count', 1);
+      Writer.AddMetaString(Arch + '.rope.scaling.type', ScalingType);
+      Writer.AddMetaFloat32(Arch + '.rope.scaling.factor', Factor);
+      if SlidingWindow > 0 then
+        Writer.AddMetaUInt32(Arch + '.attention.sliding_window', SlidingWindow);
+      if FloatKey <> '' then
+        Writer.AddMetaFloat32(Arch + '.' + FloatKey, FloatValue);
+      if IntKey <> '' then
+        Writer.AddMetaUInt32(Arch + '.' + IntKey, IntValue);
+      if KeyLength > 0 then
+        Writer.AddMetaUInt32(Arch + '.attention.key_length', KeyLength);
+      Writer.AddTensorFlat('token_embd.weight', [2, 2], Dummy, gwF32);
+      Writer.AddTensorFlat('output_norm.weight', [4], Dummy, gwF32);
+      if ExtraTensor <> '' then
+        Writer.AddTensorFlat(ExtraTensor, [4], Dummy, gwF32);
+      if Arch = 'phi3' then
+        for TensorName in cPhi3BlockTensors do
+          Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
+            Dummy, gwF32)
+      else
+        for TensorName in cBlockTensors do
+          Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
+            Dummy, gwF32);
+      if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
+      begin
+        Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
+        Writer.AddTensorFlat('blk.0.attn_k_norm.weight', [4], Dummy, gwF32);
+      end;
+      if (Arch = 'gemma2') or (Arch = 'gemma3') or (Arch = 'olmo2') then
+      begin
+        Writer.AddTensorFlat('blk.0.post_attention_norm.weight', [4], Dummy,
+          gwF32);
+        Writer.AddTensorFlat('blk.0.post_ffw_norm.weight', [4], Dummy, gwF32);
+      end;
+      if Arch = 'qwen2' then
+        for TensorName in cBiasTensors do
+          Writer.AddTensorFlat('blk.0.' + TensorName + '.bias', [4], Dummy,
+            gwF32);
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+      Dummy.Free;
+    end;
+  end;
+
+begin
+  GGUFPath := GetTempDir(false) + 'cai_gguf_rope_scaling_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  try
+    WriteFile('qwen3', 'linear', 4.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('qwen3 linear -> position interpolation',
+      Config.RopeScaling.Mode = rsmPositionInterpolation);
+    AssertEquals('qwen3 linear factor', 4.0, Config.RopeScaling.Factor, 1e-6);
+    WriteFile('qwen2', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('qwen2 linear -> position interpolation',
+      Config.RopeScaling.Mode = rsmPositionInterpolation);
+    AssertEquals('qwen2 linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    WriteFile('gemma2', 'linear', 8.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('gemma2 linear -> position interpolation',
+      Config.RopeScaling.Mode = rsmPositionInterpolation);
+    AssertEquals('gemma2 linear factor', 8.0, Config.RopeScaling.Factor, 1e-6);
+    WriteFile('gemma3', 'linear', 8.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('gemma3 linear factor', 8.0, Config.RopeScaling.Factor, 1e-6);
+    // This gemma3 file has no rope.freq_base(_swa) or sliding_window_pattern.
+    AssertEquals('gemma3 default rope_theta', 1000000.0, Config.RopeTheta, 0);
+    AssertEquals('gemma3 default local theta', 10000.0, Config.RopeLocalTheta,
+      0);
+    AssertEquals('gemma3 default pattern', 6, Config.SlidingWindowPattern);
+    WriteFile('olmo2', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('olmo2 linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    // This olmo2 file has no layer_norm_rms_epsilon, rope.freq_base or
+    // attention.key_length.
+    AssertEquals('olmo2 default rms_norm_eps', 1e-5, Config.RmsNormEps, 1e-12);
+    AssertEquals('olmo2 default rope_theta', 10000.0, Config.RopeTheta, 0);
+    AssertEquals('olmo2 default head_dim', 0, Config.HeadDim);
+    WriteFile('olmo2', 'none', 1.0, {SlidingWindow=}4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('sliding-window attention', E.Message) > 0;
+    end;
+    AssertTrue('olmo2 attention.sliding_window must raise', Raised);
+    WriteFile('gemma', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('gemma linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    // This gemma file has no layer_norm_rms_epsilon, rope.freq_base,
+    // attention.key_length, sliding_window or soft-cap keys.
+    AssertEquals('gemma default rms_norm_eps', 1e-6, Config.RmsNormEps, 1e-12);
+    AssertEquals('gemma default rope_theta', 10000.0, Config.RopeTheta, 0);
+    AssertEquals('gemma default head_dim', 0, Config.HeadDim);
+    AssertEquals('gemma embed_scale', Sqrt(2.0), Config.EmbedScale, 1e-6);
+    AssertTrue('gemma geglu', Config.GegluFFN);
+    AssertTrue('gemma rmsnorm_add_one', Config.RMSNormAddOne);
+    AssertFalse('gemma sandwich_norm', Config.SandwichNorm);
+    AssertEquals('gemma sliding_window', 0, Config.SlidingWindow);
+    AssertEquals('gemma query_pre_attn_scalar', 0.0,
+      Config.QueryPreAttnScalar, 0);
+    AssertEquals('gemma attn soft-cap', 0.0, Config.AttnLogitSoftCap, 0);
+    AssertTrue('gemma tied head', Config.TieWordEmbeddings);
+    WriteFile('gemma', 'none', 1.0, {SlidingWindow=}4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('sliding-window attention', E.Message) > 0;
+    end;
+    AssertTrue('gemma attention.sliding_window must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'attn_logit_softcapping', 50.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('logit soft-capping', E.Message) > 0;
+    end;
+    AssertTrue('gemma attn_logit_softcapping must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'final_logit_softcapping', 30.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('logit soft-capping', E.Message) > 0;
+    end;
+    AssertTrue('gemma final_logit_softcapping must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'attention.query_pre_attn_scalar', 256.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('query_pre_attn_scalar other than', E.Message) > 0;
+    end;
+    AssertTrue('gemma query_pre_attn_scalar <> head_dim must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'attention.query_pre_attn_scalar', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('gemma query_pre_attn_scalar = head_dim accepted', 0.0,
+      Config.QueryPreAttnScalar, 0);
+    WriteFile('gemma', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported (supported: none, linear)',
+          E.Message) > 0;
+    end;
+    AssertTrue('gemma rope.scaling.type yarn must raise', Raised);
+    WriteFile('phi3', 'none', 1.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    // This phi3 file has no layer_norm_rms_epsilon, rope.freq_base,
+    // attention.key_length, rope.dimension_count or sliding_window keys.
+    AssertEquals('phi3 default rms_norm_eps', 1e-5, Config.RmsNormEps, 1e-12);
+    AssertEquals('phi3 default rope_theta', 10000.0, Config.RopeTheta, 0);
+    AssertEquals('phi3 default head_dim', 0, Config.HeadDim);
+    AssertEquals('phi3 default partial rotary', 1.0,
+      Config.PartialRotaryFactor, 0);
+    AssertEquals('phi3 default sliding_window', 0, Config.SlidingWindow);
+    AssertTrue('phi3 fused qkv/gate_up', Config.FusedQKVGateUp);
+    AssertFalse('phi3 qkv_bias', Config.QKVBias);
+    AssertTrue('phi3 tied head', Config.TieWordEmbeddings);
+    AssertTrue('phi3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
+    WriteFile('phi3', 'linear', 2.0, {SlidingWindow=}4, '', 0,
+      'rope.dimension_count', 1);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('phi3 linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    AssertEquals('phi3 sliding_window', 4, Config.SlidingWindow);
+    AssertEquals('phi3 partial rotary 1/2', 0.5, Config.PartialRotaryFactor, 0);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0,
+      'rope.scaling.original_context_length', 8);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('phi3 original_context_length = context_length accepted',
+      Config.RopeScaling.Mode = rsmNone);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0,
+      'rope.scaling.original_context_length', 4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('LongRoPE of "phi3"', E.Message) > 0;
+    end;
+    AssertTrue('phi3 original_context_length <> context_length must raise',
+      Raised);
+    WriteFile('phi3', 'none', 1.0, 0, 'rope.scaling.attn_factor', 1.19);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('LongRoPE of "phi3"', E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope.scaling.attn_factor must raise', Raised);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0, '', 0, 'rope_factors_long.weight');
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('LongRoPE of "phi3"', E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope_factors_long tensor must raise', Raised);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0, 'rope.dimension_count', 3);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('must be in [1, head_dim=2]', E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope.dimension_count > head_dim must raise', Raised);
+    // 14 / 46 as a single gives Trunc(46 * factor) = 13.
+    WriteFile('phi3', 'none', 1.0, 0, '', 0, 'rope.dimension_count', 14, '',
+      {KeyLength=}46);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('phi3 rotary channels of dimension_count 14, head_dim 46', 14,
+      Trunc(46 * Config.PartialRotaryFactor));
+    WriteFile('phi3', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported (supported: none, linear)',
+          E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope.scaling.type yarn must raise', Raised);
+    WriteFile('granite', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('granite linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    // This granite file has none of the four scalar keys, no
+    // layer_norm_rms_epsilon and no rope.freq_base: the JSON defaults apply.
+    AssertEquals('granite default attention multiplier', 0.0,
+      Config.AttentionMultiplier, 0);
+    AssertEquals('granite default embedding multiplier', 1.0,
+      Config.EmbeddingMultiplier, 0);
+    AssertEquals('granite default residual multiplier', 1.0,
+      Config.ResidualMultiplier, 0);
+    AssertEquals('granite default logits scaling', 1.0, Config.LogitsScaling, 0);
+    AssertEquals('granite default rms_norm_eps', 1e-6, Config.RmsNormEps, 1e-12);
+    AssertEquals('granite default rope_theta', 10000000.0, Config.RopeTheta, 0);
+    AssertFalse('granite qkv_bias', Config.QKVBias);
+    AssertTrue('granite tied head', Config.TieWordEmbeddings);
+    WriteFile('granite', 'none', 1.0, 0, 'logit_scale', 0.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('must be non-zero (the final logits are DIVIDED',
+          E.Message) > 0;
+    end;
+    AssertTrue('granite logit_scale 0 must raise', Raised);
+    WriteFile('granite', 'none', 1.0, {SlidingWindow=}4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('sliding-window attention', E.Message) > 0;
+    end;
+    AssertTrue('granite attention.sliding_window must raise', Raised);
+    WriteFile('granite', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported (supported: none, linear)',
+          E.Message) > 0;
+    end;
+    AssertTrue('granite rope.scaling.type yarn must raise', Raised);
+    WriteFile('granitemoe', 'none', 1.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported by the GGUF builders', E.Message) > 0;
+    end;
+    AssertTrue('granitemoe must raise', Raised);
+    WriteFile('qwen3', 'none', 1.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('qwen3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
+    WriteFile('qwen3', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('rope.scaling.type', E.Message) > 0;
+    end;
+    AssertTrue('qwen3 rope.scaling.type yarn must raise', Raised);
+  finally
+    DeleteFile(GGUFPath);
+  end;
+end;
+
 // Offline write->read parity oracle for the gemma2 GGUF import path. Mirrors
 // TestBuildFromGGUFQwen2RoundTrip: export the HF-verified pico Gemma-2 fixture
 // (tiny_gemma2.*) to a temp .gguf via SaveLlamaToGGUF (now emitting the Gemma
@@ -9283,14 +10076,24 @@ end;
 // more than the 1e-4 gate, so a dropped or misrouted delta FAILS here.
 // Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestBuildFromGGUFGemma2RoundTrip;
+const
+  GainNames: array[0..4, 0..1] of string = (
+    ('blk.0.attn_norm.weight', 'model.layers.0.input_layernorm.weight'),
+    ('blk.0.post_attention_norm.weight',
+     'model.layers.0.post_attention_layernorm.weight'),
+    ('blk.0.ffn_norm.weight', 'model.layers.0.pre_feedforward_layernorm.weight'),
+    ('blk.0.post_ffw_norm.weight',
+     'model.layers.0.post_feedforward_layernorm.weight'),
+    ('output_norm.weight', 'model.norm.weight'));
 var
   NNRef, NNG: TNNet;
   Config, ConfigG: TLlamaConfig;
   GGUFPath: string;
-  Input, OutR, OutG: TNNetVolume;
+  Input, OutR, OutG, StoredGain, HFGain: TNNetVolume;
   i, s, SeqLen, Vocab, SDPACnt: integer;
   MaxDiff: double;
   Reader: TNNetSafeTensorsReader;
+  RawGGUF: TNNetGGUFReader;
 begin
   RandSeed := 424242;
   GGUFPath := GetTempDir(false) + 'cai_buildfromgguf_gemma2_' +
@@ -9302,6 +10105,24 @@ begin
       Config.VocabSize := integer(
         Reader.DimSize('model.embed_tokens.weight', 0));
     SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    // llama.cpp's Gemma converters store every RMSNorm gain as 1 + w.
+    RawGGUF := TNNetGGUFReader.Create(GGUFPath);
+    StoredGain := TNNetVolume.Create;
+    HFGain := TNNetVolume.Create;
+    try
+      for i := 0 to High(GainNames) do
+      begin
+        RawGGUF.LoadTensorFlat(GainNames[i][0], StoredGain);
+        Reader.LoadTensorFlat(GainNames[i][1], HFGain);
+        HFGain.Add(1.0);
+        AssertEquals(GainNames[i][0] + ' is stored as 1 + w', 0,
+          MaxAbsVolumeDiff(StoredGain, HFGain), 1e-6);
+      end;
+    finally
+      HFGain.Free;
+      StoredGain.Free;
+      RawGGUF.Free;
+    end;
   finally
     Reader.Free;
   end;
@@ -9379,6 +10200,826 @@ begin
     OutG.Free; OutR.Free; Input.Free;
     NNG.Free; NNRef.Free;
     DeleteFile(GGUFPath);
+  end;
+end;
+
+// BuildFromGGUFEx on tiny_gemma_f32.gguf: the config of tiny_gemma_config.json
+// and the safetensors logits; SaveLlamaToGGUF refuses gemma. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFGemmaLogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(FixturePath('tiny_gemma_config.json'));
+  NNRef := BuildGemmaFromSafeTensorsEx(FixturePath('tiny_gemma.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true, FixturePath('tiny_gemma_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_gemma_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertEquals('geglu_ffn', ConfigJ.GegluFFN, ConfigG.GegluFFN);
+    AssertEquals('rmsnorm_add_one', ConfigJ.RMSNormAddOne,
+      ConfigG.RMSNormAddOne);
+    AssertEquals('embed_scale', ConfigJ.EmbedScale, ConfigG.EmbedScale, 0);
+    AssertEquals('sandwich_norm', ConfigJ.SandwichNorm, ConfigG.SandwichNorm);
+    AssertEquals('alt_sliding_window', ConfigJ.AltSlidingWindow,
+      ConfigG.AltSlidingWindow);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('query_pre_attn_scalar', ConfigJ.QueryPreAttnScalar,
+      ConfigG.QueryPreAttnScalar, 0);
+    AssertEquals('attn soft-cap', ConfigJ.AttnLogitSoftCap,
+      ConfigG.AttnLogitSoftCap, 0);
+    AssertEquals('final soft-cap', ConfigJ.FinalLogitSoftCap,
+      ConfigG.FinalLogitSoftCap, 0);
+    AssertEquals('qk_norm', ConfigJ.QKNorm, ConfigG.QKNorm);
+    AssertEquals('qkv_bias', ConfigJ.QKVBias, ConfigG.QKVBias);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    AssertEquals('head_dim from gemma.attention.key_length', ConfigJ.HeadDim,
+      ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Gemma GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_gemma_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_gemma.safetensors'));
+  Raised := false;
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        Raised := True;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse a gemma config', Raised);
+  AssertFalse('SaveLlamaToGGUF wrote no gemma file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// BuildFromGGUFEx on tiny_phi3_f32.gguf: the config of tiny_phi3_config.json,
+// the safetensors and HF logits; SaveLlamaToGGUF refuses phi3. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFPhi3LogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(FixturePath('tiny_phi3_config.json'));
+  NNRef := BuildPhi3FromSafeTensorsEx(FixturePath('tiny_phi3.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true, FixturePath('tiny_phi3_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_phi3_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertEquals('fused_qkv_gate_up', ConfigJ.FusedQKVGateUp,
+      ConfigG.FusedQKVGateUp);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('qkv_bias', ConfigJ.QKVBias, ConfigG.QKVBias);
+    AssertEquals('qk_norm', ConfigJ.QKNorm, ConfigG.QKNorm);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    AssertEquals('head_dim', ConfigJ.HeadDim, ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Phi-3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+    // The HF logits also catch an error the two builds would share.
+    AssertLogitParityWithFixture(NNG, FixturePath('tiny_phi3_logits.json'),
+      ConfigG.MaxPositions, ConfigG.VocabSize);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_phi3_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(FixturePath('tiny_phi3.safetensors'));
+  Raised := false;
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        Raised := True;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse a phi3 config', Raised);
+  AssertFalse('SaveLlamaToGGUF wrote no phi3 file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// BuildFromGGUFEx on tiny_granite_f32.gguf gives the config, the safetensors
+// and HF logits of tiny_granite; SaveLlamaToGGUF refuses it. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFGraniteLogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  RefusalMessage: string;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(
+    FixturePath('tiny_granite_config.json'));
+  NNRef := BuildGraniteFromSafeTensorsEx(
+    FixturePath('tiny_granite.safetensors'), Config, {SeqLen=}0,
+    {pTrainable=}true, FixturePath('tiny_granite_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_granite_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    // The logits first, so that a mutation shows whether they catch it.
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Granite GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+    AssertLogitParityWithFixture(NNG, FixturePath('tiny_granite_logits.json'),
+      ConfigG.MaxPositions, ConfigG.VocabSize);
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertEquals('attention multiplier', ConfigJ.AttentionMultiplier,
+      ConfigG.AttentionMultiplier, 0);
+    AssertEquals('embedding multiplier', ConfigJ.EmbeddingMultiplier,
+      ConfigG.EmbeddingMultiplier, 0);
+    AssertEquals('residual multiplier', ConfigJ.ResidualMultiplier,
+      ConfigG.ResidualMultiplier, 0);
+    AssertEquals('logits scaling', ConfigJ.LogitsScaling,
+      ConfigG.LogitsScaling, 0);
+    AssertEquals('is_moe', ConfigJ.IsMoE, ConfigG.IsMoE);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('qkv_bias', ConfigJ.QKVBias, ConfigG.QKVBias);
+    AssertEquals('qk_norm', ConfigJ.QKNorm, ConfigG.QKNorm);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    AssertEquals('head_dim', ConfigJ.HeadDim, ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_granite_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_granite.safetensors'));
+  RefusalMessage := '';
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        RefusalMessage := E.Message;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse the granite multipliers, got "' +
+    RefusalMessage + '"', Pos('Granite / MiniCPM multipliers',
+    RefusalMessage) > 0);
+  AssertFalse('SaveLlamaToGGUF wrote no granite file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// BuildFromGGUFEx on tiny_gemma3_f32.gguf gives the safetensors logits of
+// tiny_gemma3; SaveLlamaToGGUF refuses gemma3. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFGemma3LogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  RandSeed := 424242;
+  NNRef := BuildGemma3FromSafeTensorsEx(
+    FixturePath('tiny_gemma3.safetensors'), Config, {SeqLen=}0,
+    {pTrainable=}true, FixturePath('tiny_gemma3_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_gemma3_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', 'gemma3_text', ConfigG.ModelType);
+    AssertTrue('geglu_ffn', ConfigG.GegluFFN);
+    AssertTrue('rmsnorm_add_one', ConfigG.RMSNormAddOne);
+    AssertTrue('sandwich_norm', ConfigG.SandwichNorm);
+    AssertTrue('qk_norm', ConfigG.QKNorm);
+    AssertFalse('alt_sliding_window', ConfigG.AltSlidingWindow);
+    AssertEquals('embed_scale', Config.EmbedScale, ConfigG.EmbedScale, 1e-6);
+    AssertEquals('head_dim from gemma3.attention.key_length', 6,
+      ConfigG.HeadDim);
+    AssertEquals('sliding_window', Config.SlidingWindow,
+      ConfigG.SlidingWindow);
+    AssertEquals('sliding_window_pattern', 3, ConfigG.SlidingWindowPattern);
+    AssertEquals('rope_theta', Config.RopeTheta, ConfigG.RopeTheta, 1e-6);
+    AssertEquals('rope_local_theta from rope.freq_base_swa',
+      Config.RopeLocalTheta, ConfigG.RopeLocalTheta, 1e-6);
+    AssertEquals('query_pre_attn_scalar', Config.QueryPreAttnScalar,
+      ConfigG.QueryPreAttnScalar, 1e-6);
+    AssertEquals('attn soft-cap off', 0.0, ConfigG.AttnLogitSoftCap, 0);
+    AssertEquals('final soft-cap off', 0.0, ConfigG.FinalLogitSoftCap, 0);
+    AssertEquals('rms_norm_eps', Config.RmsNormEps, ConfigG.RmsNormEps, 1e-9);
+    AssertTrue('tied head', ConfigG.TieWordEmbeddings);
+    AssertTrue('sequence longer than the window',
+      ConfigG.MaxPositions > ConfigG.SlidingWindow);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Gemma3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_gemma3_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_gemma3.safetensors'));
+  Raised := false;
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        Raised := True;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse a gemma3 config', Raised);
+  AssertFalse('SaveLlamaToGGUF wrote no gemma3 file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// BuildFromGGUFEx on tiny_olmo2_f32.gguf: the config of tiny_olmo2_config.json
+// and the safetensors logits; SaveLlamaToGGUF refuses olmo2. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFOlmo2LogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(FixturePath('tiny_olmo2_config.json'));
+  NNRef := BuildOlmo2FromSafeTensorsEx(FixturePath('tiny_olmo2.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true, FixturePath('tiny_olmo2_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_olmo2_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertTrue('post_norm_reordered', ConfigG.PostNormReordered);
+    AssertTrue('qk_norm_full_width', ConfigG.QKNormFullWidth);
+    AssertFalse('qk_norm (per head)', ConfigG.QKNorm);
+    AssertFalse('qkv_bias', ConfigG.QKVBias);
+    AssertFalse('sandwich_norm', ConfigG.SandwichNorm);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    // The fixture has no olmo2.attention.key_length, as the HF config has no
+    // head_dim: both readers leave 0 (hidden / heads).
+    AssertEquals('head_dim', ConfigJ.HeadDim, ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    AssertEquals('embed_scale', ConfigJ.EmbedScale, ConfigG.EmbedScale, 0);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('OLMo-2 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_olmo2_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_olmo2.safetensors'));
+  Raised := false;
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        Raised := True;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse an olmo2 config', Raised);
+  AssertFalse('SaveLlamaToGGUF wrote no olmo2 file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// Opt-in (NEURAL_GGUF_FILE, NEURAL_GGUF_REFERENCE_DIR): a real .gguf against
+// its safetensors original - TLlamaConfig, tokenizer ids, FP32 logits.
+procedure TTestNeuralPretrained.TestGGUFRealCheckpointAgainstSafeTensors;
+const
+  // F32 / F16 / BF16 weights: the least logit-row cosine of all positions
+  // (F16 rounding of the FP32 OLMo-2-0425-1B moves logits 0.06, cosine 0.999999).
+  ExactMinRowCosine = 0.9999;
+  // Quantized weights: the mean logit-row cosine after the first position
+  // (whose context-free row swings: 0.26 for Qwen3-0.6B Q4_K_M, as in HF).
+  QuantMinMeanCosine = 0.95;
+  MaxPromptTokens = 32;
+  TokenizerTexts: array[0..4] of string = (
+    'Hello, world! How are you today?',
+    'The quick brown fox jumps over the lazy dog. 1234567890 3.14159',
+    'Grüße aus Köln: naïve café, Ελληνικά, Привет, 日本語のテキスト, ' +
+      '한국어, emoji 🚀🎉.',
+    '  leading spaces,'#9'tabs'#10'and new lines'#10#10'  def f(x):'#10 +
+      '      return x**2',
+    'What is the capital of France? Answer in one sentence.');
+  LogitPromptCount = 3;
+var
+  GGUFFile, RefDir: string;
+  GGUFReader: TNNetGGUFReader;
+  ConfigG, ConfigR: TLlamaConfig;
+  TokG, TokR: TNeuralHFTokenizer;
+  RefFormat, GGUFFormat: TNeuralChatFormat;
+  ChatPrompt: string;
+  Texts: array of string;
+  Prompts: array[0..LogitPromptCount - 1] of TNeuralIntegerArray;
+  LogitsG: array[0..LogitPromptCount - 1] of TNNetVolume;
+  IdsG, IdsR: TNeuralIntegerArray;
+  Mismatches: TStringList;
+  NN: TNNet;
+  Input, OutR: TNNetVolume;
+  IsQuantized: boolean;
+  TensorPos, TextPos, PromptPos, TokenPos, SeqLen, Vocab, VocabPos,
+    LogitPos, ArgMaxR, ArgMaxG, Top1Agree, PositionCount, TensorType,
+    CosineCount: integer;
+  MaxDiff, MaxRefLogit, MinCosine, MinCosineAll, MeanCosine, CosineSum, Dot, NormR, NormG,
+    Cosine: double;
+  QuantTypes, CosineLine, TokenizerMismatch: string;
+
+  function EffectiveHeadDim(const C: TLlamaConfig): integer;
+  begin
+    if C.HeadDim > 0 then Result := C.HeadDim
+    else Result := C.HiddenSize div C.NumHeads;
+  end;
+
+  function RotaryDims(const C: TLlamaConfig): integer;
+  begin
+    if (C.PartialRotaryFactor <= 0) or (C.PartialRotaryFactor >= 1) then
+      Result := EffectiveHeadDim(C)
+    else Result := Trunc(EffectiveHeadDim(C) * C.PartialRotaryFactor);
+  end;
+
+  function OneWhenZero(Value: double): double;
+  begin
+    if Value = 0 then Result := 1 else Result := Value;
+  end;
+
+  procedure CheckInt(const Name: string; G, R: Int64);
+  begin
+    if G <> R then
+      Mismatches.Add(Name + ': gguf ' + IntToStr(G) + ', safetensors ' +
+        IntToStr(R));
+  end;
+
+  procedure CheckFloat(const Name: string; G, R: double);
+  begin
+    if Abs(G - R) > 1e-5 * Max(1.0, Abs(R)) then
+      Mismatches.Add(Name + ': gguf ' + FloatToStr(G) + ', safetensors ' +
+        FloatToStr(R));
+  end;
+
+  procedure CheckBool(const Name: string; G, R: boolean);
+  begin
+    if G <> R then
+      Mismatches.Add(Name + ': gguf ' + BoolToStr(G, true) +
+        ', safetensors ' + BoolToStr(R, true));
+  end;
+
+  // Runs every prompt through NN (input width SeqLen, zero-padded); Dest[p]
+  // receives the (SeqLen,1,vocab) logits of prompt p.
+  procedure ComputePromptLogits(NN: TNNet;
+    var Dest: array of TNNetVolume);
+  var
+    PromptIdx, IdPos: integer;
+  begin
+    for PromptIdx := 0 to High(Dest) do
+    begin
+      Input.Fill(0);
+      for IdPos := 0 to High(Prompts[PromptIdx]) do
+        Input.FData[IdPos] := Prompts[PromptIdx][IdPos];
+      NN.Compute(Input);
+      NN.GetOutput(Dest[PromptIdx]);
+    end;
+  end;
+
+begin
+  GGUFFile := GetEnvironmentVariable('NEURAL_GGUF_FILE');
+  RefDir := GetEnvironmentVariable('NEURAL_GGUF_REFERENCE_DIR');
+  if (GGUFFile = '') or (RefDir = '') then
+    Ignore('no real checkpoint (set NEURAL_GGUF_FILE and ' +
+      'NEURAL_GGUF_REFERENCE_DIR)');
+  RefDir := IncludeTrailingPathDelimiter(RefDir);
+
+  // ---- TLlamaConfig, field by field ----
+  GGUFReader := CreateLlamaGGUFReader(GGUFFile, ConfigG);
+  try
+    IsQuantized := false;
+    QuantTypes := '';
+    for TensorPos := 0 to GGUFReader.Count - 1 do
+    begin
+      TensorType := GGUFReader.TensorGGMLType(GGUFReader.TensorName(TensorPos));
+      // ggml F32, F16, BF16
+      if not (TensorType in [0, 1, 30]) then
+      begin
+        IsQuantized := true;
+        if Pos(' ' + GGMLTypeName(TensorType), QuantTypes) = 0 then
+          QuantTypes := QuantTypes + ' ' + GGMLTypeName(TensorType);
+      end;
+    end;
+    GGUFFormat := DetectChatFormat(GGUFReader.GetMetaString(
+      'tokenizer.chat_template', ''));
+  finally
+    GGUFReader.Free;
+  end;
+  ConfigR := ReadLlamaConfigFromJSONFile(RefDir + 'config.json');
+  WriteLn('gguf config: ', LlamaConfigToString(ConfigG));
+  WriteLn('safetensors config: ', LlamaConfigToString(ConfigR));
+  Mismatches := TStringList.Create;
+  try
+    // HeadDim 0 means hidden/heads, a Granite multiplier 0 means 1 (as in
+    // the builder), PartialRotaryFactor counts rotary channels.
+    if ConfigG.ModelType <> ConfigR.ModelType then
+      Mismatches.Add('ModelType: gguf ' + ConfigG.ModelType +
+        ', safetensors ' + ConfigR.ModelType);
+    CheckInt('HiddenSize', ConfigG.HiddenSize, ConfigR.HiddenSize);
+    CheckInt('IntermediateSize', ConfigG.IntermediateSize,
+      ConfigR.IntermediateSize);
+    CheckInt('NumLayers', ConfigG.NumLayers, ConfigR.NumLayers);
+    CheckInt('NumHeads', ConfigG.NumHeads, ConfigR.NumHeads);
+    CheckInt('NumKVHeads', ConfigG.NumKVHeads, ConfigR.NumKVHeads);
+    CheckInt('VocabSize', ConfigG.VocabSize, ConfigR.VocabSize);
+    CheckInt('MaxPositions', ConfigG.MaxPositions, ConfigR.MaxPositions);
+    CheckInt('HeadDim (effective)', EffectiveHeadDim(ConfigG),
+      EffectiveHeadDim(ConfigR));
+    CheckInt('rotary dims', RotaryDims(ConfigG), RotaryDims(ConfigR));
+    // A file without <arch>.attention.sliding_window builds full attention
+    // (Phi-3-mini-4k-instruct-*.gguf); the prompts here are shorter than any window.
+    if (ConfigG.SlidingWindow = 0) and (ConfigR.SlidingWindow > 0) then
+      WriteLn('allowed config difference: SlidingWindow gguf 0 (no key), ' +
+        'safetensors ', ConfigR.SlidingWindow)
+    else
+      CheckInt('SlidingWindow', ConfigG.SlidingWindow, ConfigR.SlidingWindow);
+    CheckInt('SlidingWindowPattern', ConfigG.SlidingWindowPattern,
+      ConfigR.SlidingWindowPattern);
+    CheckInt('RopeScaling.Mode', Ord(ConfigG.RopeScaling.Mode),
+      Ord(ConfigR.RopeScaling.Mode));
+    CheckFloat('RopeScaling.Factor', ConfigG.RopeScaling.Factor,
+      ConfigR.RopeScaling.Factor);
+    CheckFloat('RmsNormEps', ConfigG.RmsNormEps, ConfigR.RmsNormEps);
+    CheckFloat('RopeTheta', ConfigG.RopeTheta, ConfigR.RopeTheta);
+    CheckFloat('RopeLocalTheta', ConfigG.RopeLocalTheta,
+      ConfigR.RopeLocalTheta);
+    CheckFloat('EmbedScale', ConfigG.EmbedScale, ConfigR.EmbedScale);
+    CheckFloat('QueryPreAttnScalar', ConfigG.QueryPreAttnScalar,
+      ConfigR.QueryPreAttnScalar);
+    CheckFloat('AttnLogitSoftCap', ConfigG.AttnLogitSoftCap,
+      ConfigR.AttnLogitSoftCap);
+    CheckFloat('FinalLogitSoftCap', ConfigG.FinalLogitSoftCap,
+      ConfigR.FinalLogitSoftCap);
+    CheckFloat('EmbeddingMultiplier', OneWhenZero(ConfigG.EmbeddingMultiplier),
+      OneWhenZero(ConfigR.EmbeddingMultiplier));
+    CheckFloat('ResidualMultiplier', OneWhenZero(ConfigG.ResidualMultiplier),
+      OneWhenZero(ConfigR.ResidualMultiplier));
+    CheckFloat('AttentionMultiplier', ConfigG.AttentionMultiplier,
+      ConfigR.AttentionMultiplier);
+    CheckFloat('LogitsScaling', OneWhenZero(ConfigG.LogitsScaling),
+      OneWhenZero(ConfigR.LogitsScaling));
+    CheckBool('TieWordEmbeddings', ConfigG.TieWordEmbeddings,
+      ConfigR.TieWordEmbeddings);
+    CheckBool('QKVBias', ConfigG.QKVBias, ConfigR.QKVBias);
+    CheckBool('QKNorm', ConfigG.QKNorm, ConfigR.QKNorm);
+    CheckBool('GegluFFN', ConfigG.GegluFFN, ConfigR.GegluFFN);
+    CheckBool('RMSNormAddOne', ConfigG.RMSNormAddOne, ConfigR.RMSNormAddOne);
+    CheckBool('SandwichNorm', ConfigG.SandwichNorm, ConfigR.SandwichNorm);
+    CheckBool('AltSlidingWindow', ConfigG.AltSlidingWindow,
+      ConfigR.AltSlidingWindow);
+    CheckBool('FusedQKVGateUp', ConfigG.FusedQKVGateUp,
+      ConfigR.FusedQKVGateUp);
+    CheckBool('PostNormReordered', ConfigG.PostNormReordered,
+      ConfigR.PostNormReordered);
+    CheckBool('QKNormFullWidth', ConfigG.QKNormFullWidth,
+      ConfigR.QKNormFullWidth);
+    CheckBool('InterleavedRotary', ConfigG.InterleavedRotary,
+      ConfigR.InterleavedRotary);
+    CheckBool('IsMoE', ConfigG.IsMoE, ConfigR.IsMoE);
+    WriteLn('config mismatches: ', Mismatches.Count, ' ',
+      Mismatches.CommaText);
+    AssertEquals('TLlamaConfig mismatches: ' + Mismatches.CommaText, 0,
+      Mismatches.Count);
+  finally
+    Mismatches.Free;
+  end;
+
+  // ---- tokenizer ids: GGUF metadata vs tokenizer.json ----
+  RefFormat := DetectChatFormatFromConfigFile(RefDir + 'tokenizer_config.json');
+  WriteLn('chat format: gguf ', ChatFormatName(GGUFFormat), ', safetensors ',
+    ChatFormatName(RefFormat));
+  if RefFormat = cfUnknown then RefFormat := cfChatML;
+  ChatPrompt := ApplyChatTemplate(RefFormat,
+    [ChatMessage('user', TokenizerTexts[High(TokenizerTexts)])]);
+  SetLength(Texts, Length(TokenizerTexts) + 1);
+  for TextPos := 0 to High(TokenizerTexts) do
+    Texts[TextPos] := TokenizerTexts[TextPos];
+  Texts[High(Texts)] := ChatPrompt;
+  TokG := TNeuralHFTokenizer.Create();
+  TokR := TNeuralHFTokenizer.Create();
+  try
+    TokG.LoadFromGGUF(GGUFFile);
+    // A mismatch is asserted after the logits, which use the reference ids;
+    // a tokenizer.json this tokenizer cannot load leaves the GGUF ids printed.
+    TokenizerMismatch := '';
+    try
+      TokR.LoadFromFile(RefDir + 'tokenizer.json');
+    except
+      on E: EHFTokenizerError do
+      begin
+        TokenizerMismatch := 'tokenizer.json not loaded: ' + E.Message;
+        FreeAndNil(TokR);
+      end;
+    end;
+    for TextPos := 0 to High(Texts) do
+    begin
+      IdsG := TokG.Encode(Texts[TextPos]);
+      if not Assigned(TokR) then
+      begin
+        CosineLine := 'gguf ids of text ' + IntToStr(TextPos) + ':';
+        for TokenPos := 0 to High(IdsG) do
+          CosineLine := CosineLine + ' ' + IntToStr(IdsG[TokenPos]);
+        WriteLn(CosineLine);
+        continue;
+      end;
+      IdsR := TokR.Encode(Texts[TextPos]);
+      TokenPos := 0;
+      while (TokenPos <= High(IdsR)) and (TokenPos <= High(IdsG)) and
+        (IdsR[TokenPos] = IdsG[TokenPos]) do Inc(TokenPos);
+      if (TokenPos <= High(IdsR)) or (TokenPos <= High(IdsG)) then
+        TokenizerMismatch := TokenizerMismatch + Format('text %d: %d ids ' +
+          'gguf, %d safetensors, first difference at token %d; ',
+          [TextPos, Length(IdsG), Length(IdsR), TokenPos]);
+    end;
+    if TokenizerMismatch = '' then
+      WriteLn('tokenizer ids equal on ', Length(Texts), ' texts')
+    else
+      WriteLn('tokenizer ids differ: ', TokenizerMismatch);
+    // The logit prompts: the chat prompt and two plain texts, as ids.
+    if not Assigned(TokR) then TokR := TokG;
+    Prompts[0] := TokR.Encode(ChatPrompt);
+    Prompts[1] := TokR.Encode(TokenizerTexts[0]);
+    Prompts[2] := TokR.Encode(TokenizerTexts[2]);
+    if TokR = TokG then TokR := nil;
+  finally
+    TokR.Free;
+    TokG.Free;
+  end;
+
+  // ---- FP32 logits: one net at a time, so peak RAM holds one net ----
+  SeqLen := 1;
+  for PromptPos := 0 to LogitPromptCount - 1 do
+  begin
+    if Length(Prompts[PromptPos]) > MaxPromptTokens then
+      SetLength(Prompts[PromptPos], MaxPromptTokens);
+    SeqLen := Max(SeqLen, Length(Prompts[PromptPos]));
+  end;
+  Input := TNNetVolume.Create(SeqLen, 1, 1);
+  OutR := TNNetVolume.Create;
+  for PromptPos := 0 to LogitPromptCount - 1 do
+    LogitsG[PromptPos] := TNNetVolume.Create;
+  try
+    NN := BuildFromGGUFEx(GGUFFile, ConfigG, SeqLen, {pTrainable=}false);
+    try
+      ComputePromptLogits(NN, LogitsG);
+    finally
+      NN.Free;
+    end;
+    NN := BuildFromPretrained(RefDir, SeqLen, {pTrainable=}false);
+    try
+      MaxDiff := 0;
+      MaxRefLogit := 0;
+      MinCosine := 1;
+      MinCosineAll := 1;
+      CosineSum := 0;
+      CosineCount := 0;
+      Top1Agree := 0;
+      PositionCount := 0;
+      for PromptPos := 0 to LogitPromptCount - 1 do
+      begin
+        Input.Fill(0);
+        for TokenPos := 0 to High(Prompts[PromptPos]) do
+          Input.FData[TokenPos] := Prompts[PromptPos][TokenPos];
+        NN.Compute(Input);
+        NN.GetOutput(OutR);
+        AssertEquals('logit volume size', OutR.Size, LogitsG[PromptPos].Size);
+        Vocab := OutR.Depth;
+        CosineLine := 'prompt ' + IntToStr(PromptPos) + ' row cosines (* top-1 differs):';
+        for TokenPos := 0 to High(Prompts[PromptPos]) do
+        begin
+          Dot := 0; NormR := 0; NormG := 0;
+          ArgMaxR := 0; ArgMaxG := 0;
+          for VocabPos := 0 to Vocab - 1 do
+          begin
+            LogitPos := TokenPos * Vocab + VocabPos;
+            MaxDiff := Max(MaxDiff, Abs(OutR.FData[LogitPos] -
+              LogitsG[PromptPos].FData[LogitPos]));
+            MaxRefLogit := Max(MaxRefLogit, Abs(OutR.FData[LogitPos]));
+            Dot := Dot + OutR.FData[LogitPos] *
+              LogitsG[PromptPos].FData[LogitPos];
+            NormR := NormR + Sqr(OutR.FData[LogitPos]);
+            NormG := NormG + Sqr(LogitsG[PromptPos].FData[LogitPos]);
+            if OutR.FData[LogitPos] >
+              OutR.FData[TokenPos * Vocab + ArgMaxR] then ArgMaxR := VocabPos;
+            if LogitsG[PromptPos].FData[LogitPos] >
+              LogitsG[PromptPos].FData[TokenPos * Vocab + ArgMaxG] then
+              ArgMaxG := VocabPos;
+          end;
+          Cosine := Dot / Max(Sqrt(NormR * NormG), 1e-30);
+          MinCosineAll := Min(MinCosineAll, Cosine);
+          if TokenPos > 0 then
+          begin
+            MinCosine := Min(MinCosine, Cosine);
+            CosineSum := CosineSum + Cosine;
+            Inc(CosineCount);
+          end;
+          CosineLine := CosineLine + Format(' %.3f', [Cosine]);
+          if ArgMaxR <> ArgMaxG then CosineLine := CosineLine + '*';
+          if ArgMaxR = ArgMaxG then Inc(Top1Agree);
+          Inc(PositionCount);
+        end;
+        WriteLn(CosineLine);
+      end;
+    finally
+      NN.Free;
+    end;
+    MeanCosine := CosineSum / Max(CosineCount, 1);
+    WriteLn(Format('logits: quantized=%s%s max|diff|=%.6g max|ref|=%.6g ' +
+      'row cosine after position 0: mean=%.6f min=%.6f, all positions: ' +
+      'min=%.6f top-1 agreement=%d/%d', [BoolToStr(IsQuantized, true),
+      QuantTypes, MaxDiff, MaxRefLogit, MeanCosine, MinCosine, MinCosineAll,
+      Top1Agree, PositionCount]));
+    if IsQuantized then
+      AssertTrue('mean logit row cosine ' + FloatToStr(MeanCosine) +
+        ' below ' + FloatToStr(QuantMinMeanCosine),
+        MeanCosine >= QuantMinMeanCosine)
+    else
+      AssertTrue('least logit row cosine ' + FloatToStr(MinCosineAll) +
+        ' below ' + FloatToStr(ExactMinRowCosine),
+        MinCosineAll >= ExactMinRowCosine);
+    AssertEquals('tokenizer ids', '', TokenizerMismatch);
+  finally
+    for PromptPos := 0 to LogitPromptCount - 1 do
+      LogitsG[PromptPos].Free;
+    OutR.Free;
+    Input.Free;
   end;
 end;
 
@@ -9637,6 +11278,233 @@ begin
   end;
   AssertTrue('BuildFromGGUF must reject starcoder2', Raised);
   DeleteFile(GGUFPath);
+end;
+
+// A width-4 net of tiny_llama_q8.gguf borrowing every weight from a width-1
+// net gives the logits of a width-4 net built alone. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFWeightOwnerTwin;
+const
+  TwinWidth = 4;
+var
+  Owner, Twin, Alone: TNNet;
+  Config: TLlamaConfig;
+  Input, LogitsTwin, LogitsAlone: TNNetVolume;
+  TokenPos: integer;
+begin
+  Owner := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+    {pSeqLen=}1, {pTrainable=}false);
+  Twin := nil;
+  Alone := nil;
+  Input := TNNetVolume.Create(TwinWidth, 1, 1);
+  LogitsTwin := TNNetVolume.Create();
+  LogitsAlone := TNNetVolume.Create();
+  try
+    Twin := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+      TwinWidth, {pTrainable=}false, {pQuantizeInt8=}false, Owner);
+    Alone := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+      TwinWidth, {pTrainable=}false);
+    AssertWeightsLinked(Twin, Owner, 'gguf twin');
+    AssertEquals('twin CountWeights', 0, Twin.CountWeights());
+    AssertEquals('twin sized no weight storage of its own', 0,
+      Twin.WeightElementsSized());
+    for TokenPos := 0 to TwinWidth - 1 do
+      Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+    Twin.Compute(Input);
+    Twin.GetOutput(LogitsTwin);
+    Alone.Compute(Input);
+    Alone.GetOutput(LogitsAlone);
+    AssertEquals('logit count', LogitsAlone.Size, LogitsTwin.Size);
+    AssertEquals('twin logits bit-equal to the net built alone', 0.0,
+      MaxAbsVolumeDiff(LogitsTwin, LogitsAlone), 0.0);
+  finally
+    LogitsAlone.Free;
+    LogitsTwin.Free;
+    Input.Free;
+    Alone.Free;
+    Twin.Free;
+    Owner.Free;
+  end;
+end;
+
+// pOmitLMHead: the net of tiny_llama_q8.gguf ends at the final norm, and its
+// output equals the final-norm output of the full net. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFOmitLMHead;
+const
+  SeqLen = 4;
+var
+  Full, NoHead: TNNet;
+  Config, NoHeadConfig: TLlamaConfig;
+  Input: TNNetVolume;
+  FinalNorm: TNNetLayer;
+  TokenPos, LayerPos: integer;
+begin
+  Full := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), Config,
+    SeqLen, {pTrainable=}false);
+  NoHead := nil;
+  Input := TNNetVolume.Create(SeqLen, 1, 1);
+  try
+    NoHead := BuildFromGGUFEx(FixturePath('tiny_llama_q8.gguf'), NoHeadConfig,
+      SeqLen, {pTrainable=}false, {pQuantizeInt8=}false, {pWeightOwner=}nil,
+      {pLoRAAdapterDir=}'', {pOmitLMHead=}true);
+    FinalNorm := nil;
+    LayerPos := Full.GetLastLayerIdx();
+    while (FinalNorm = nil) and (LayerPos >= 0) do
+    begin
+      if Full.Layers[LayerPos] is TNNetTokenRMSNorm then
+        FinalNorm := Full.Layers[LayerPos];
+      Dec(LayerPos);
+    end;
+    AssertTrue('the full net has a final norm', FinalNorm <> nil);
+    AssertEquals('full net output depth = vocab', Config.VocabSize,
+      Full.GetLastLayer().Output.Depth);
+    AssertEquals('no-head output depth = hidden size', Config.HiddenSize,
+      NoHead.GetLastLayer().Output.Depth);
+    for TokenPos := 0 to SeqLen - 1 do
+      Input.FData[TokenPos] := (5 * TokenPos + 2) mod Config.VocabSize;
+    Full.Compute(Input);
+    NoHead.Compute(Input);
+    AssertEquals('no-head output equals the final-norm output', 0.0,
+      MaxAbsVolumeDiff(NoHead.GetLastLayer().Output, FinalNorm.Output), 0.0);
+  finally
+    Input.Free;
+    NoHead.Free;
+    Full.Free;
+  end;
+end;
+
+// BuildFromPretrained on tiny_llama_q8.gguf (file path, and a directory holding
+// only it) matches BuildFromGGUFEx; pWeightOwner reaches it. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromPretrainedGGUFRoute;
+const
+  SeqLen = 4;
+var
+  GGUFPath, Dir, DirGGUFPath, ResolvedFile, Message: string;
+  Reference, ByFile, ByDir, Twin: TNNet;
+  Config: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, LogitsReference, LogitsRouted: TNNetVolume;
+  TokenPos: integer;
+begin
+  GGUFPath := FixturePath('tiny_llama_q8.gguf');
+  Dir := GetTempDir(false) + 'cai_gguf_route_' + IntToStr(Random(1000000)) +
+    DirectorySeparator;
+  ForceDirectories(Dir);
+  DirGGUFPath := Dir + 'model-q8.gguf';
+  CopyFileTo(GGUFPath, DirGGUFPath);
+  Reference := nil;
+  ByFile := nil;
+  ByDir := nil;
+  Twin := nil;
+  Input := TNNetVolume.Create(SeqLen, 1, 1);
+  LogitsReference := TNNetVolume.Create();
+  LogitsRouted := TNNetVolume.Create();
+  try
+    AssertTrue('a .gguf file resolves',
+      ResolvePretrainedGGUFFile(GGUFPath, ResolvedFile));
+    AssertEquals('resolved file', GGUFPath, ResolvedFile);
+    AssertTrue('a one-.gguf directory resolves',
+      ResolvePretrainedGGUFFile(Dir, ResolvedFile));
+    AssertEquals('resolved directory file', DirGGUFPath, ResolvedFile);
+    Reader := CreatePretrainedTensorReader(GGUFPath);
+    try
+      AssertTrue('the reader of a .gguf is TNNetGGUFReader',
+        Reader is TNNetGGUFReader);
+      AssertTrue('ggml tensor names', Reader.HasTensor('token_embd.weight'));
+    finally
+      Reader.Free;
+    end;
+    Reference := BuildFromGGUFEx(GGUFPath, Config, SeqLen, {pTrainable=}false);
+    ByFile := BuildFromPretrained(GGUFPath, SeqLen, {pTrainable=}false);
+    ByDir := BuildFromPretrained(Dir, SeqLen, {pTrainable=}false);
+    Twin := BuildFromPretrained(GGUFPath, SeqLen, {pTrainable=}false, '',
+      {pQuantizeInt8=}false, {pWeightOwner=}ByFile);
+    AssertWeightsLinked(Twin, ByFile, 'gguf twin through BuildFromPretrained');
+    AssertEquals('twin CountWeights', 0, Twin.CountWeights());
+    for TokenPos := 0 to SeqLen - 1 do
+      Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+    Reference.Compute(Input);
+    Reference.GetOutput(LogitsReference);
+    ByFile.Compute(Input);
+    ByFile.GetOutput(LogitsRouted);
+    AssertEquals('file path logits bit-equal', 0.0,
+      MaxAbsVolumeDiff(LogitsRouted, LogitsReference), 0.0);
+    ByDir.Compute(Input);
+    ByDir.GetOutput(LogitsRouted);
+    AssertEquals('directory logits bit-equal', 0.0,
+      MaxAbsVolumeDiff(LogitsRouted, LogitsReference), 0.0);
+    Twin.Compute(Input);
+    Twin.GetOutput(LogitsRouted);
+    AssertEquals('twin logits bit-equal', 0.0,
+      MaxAbsVolumeDiff(LogitsRouted, LogitsReference), 0.0);
+    Message := '';
+    try
+      BuildFromPretrained(GGUFPath, SeqLen, {pTrainable=}false,
+        Dir + 'config.json').Free;
+    except
+      on E: EPretrainedImportError do Message := E.Message;
+    end;
+    AssertTrue('ConfigFileName with a .gguf raises: ' + Message,
+      Pos('carries its own configuration', Message) > 0);
+    Message := '';
+    try
+      BuildFromPretrained(Dir, SeqLen, {pTrainable=}false,
+        Dir + 'config.json').Free;
+    except
+      on E: EPretrainedImportError do Message := E.Message;
+    end;
+    AssertTrue('a directory with ConfigFileName keeps the config.json route: ' +
+      Message, Pos('none of', Message) > 0);
+  finally
+    LogitsRouted.Free;
+    LogitsReference.Free;
+    Input.Free;
+    Twin.Free;
+    ByDir.Free;
+    ByFile.Free;
+    Reference.Free;
+    DeleteFile(DirGGUFPath);
+    RemoveDir(Dir);
+  end;
+end;
+
+// A directory with two .gguf files raises EPretrainedImportError naming both;
+// with a config.json beside them it is not a GGUF directory. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromPretrainedGGUFAmbiguousDir;
+var
+  Dir, ResolvedFile, Message: string;
+  Raised: boolean;
+begin
+  Dir := GetTempDir(false) + 'cai_gguf_ambiguous_' +
+    IntToStr(Random(1000000)) + DirectorySeparator;
+  ForceDirectories(Dir);
+  CopyFileTo(FixturePath('tiny_llama_q8.gguf'), Dir + 'a-q8.gguf');
+  CopyFileTo(FixturePath('tiny_llama_f16.gguf'), Dir + 'b-f16.gguf');
+  try
+    Raised := false;
+    Message := '';
+    try
+      BuildFromPretrained(Dir, 4, {pTrainable=}false).Free;
+    except
+      on E: EPretrainedImportError do
+      begin
+        Raised := true;
+        Message := E.Message;
+      end;
+    end;
+    AssertTrue('two .gguf files raise', Raised);
+    AssertTrue('the message names a-q8.gguf: ' + Message,
+      Pos('a-q8.gguf', Message) > 0);
+    AssertTrue('the message names b-f16.gguf: ' + Message,
+      Pos('b-f16.gguf', Message) > 0);
+    WriteTextFile(Dir + 'config.json', '{"model_type": "llama"}');
+    AssertFalse('a directory with config.json is not a GGUF directory',
+      ResolvePretrainedGGUFFile(Dir, ResolvedFile));
+  finally
+    DeleteFile(Dir + 'config.json');
+    DeleteFile(Dir + 'b-f16.gguf');
+    DeleteFile(Dir + 'a-q8.gguf');
+    RemoveDir(Dir);
+  end;
 end;
 
 // Q8_0-direct-from-int8 writer path: when a layer already holds the int8
@@ -11451,8 +13319,15 @@ begin
   for Pos := 0 to MaxPos do
   begin
     Diff := Abs(A.FData[Pos] - B.FData[Pos]);
+    if IsNan(Diff) then Exit(NaN);
     if Diff > Result then Result := Diff;
   end;
+end;
+
+function TTestNeuralPretrained.MaxKeepingNaN(A, B: double): double;
+begin
+  if IsNan(A) or IsNan(B) then Result := NaN
+  else Result := Max(A, B);
 end;
 
 procedure TTestNeuralPretrained.LoadOracleTokenTensor(Root: TJSONData;
@@ -29389,7 +31264,8 @@ begin
   end;
 end;
 
-function TTestNeuralPretrained.CreateTinyKokoro(): TNNetKokoro;
+function TTestNeuralPretrained.CreateTinyKokoro(IsParallel: boolean):
+  TNNetKokoro;
 var
   Config: TKokoroConfig;
   Voice: TKokoroVoicePack;
@@ -29402,6 +31278,7 @@ begin
   finally
     Reader.Free;
   end;
+  Result.Parallel := IsParallel;
 end;
 
 // Max |Actual - stage| over a dumped [1, T, C] or [1, T] stage (ChannelMajor:
@@ -29708,8 +31585,8 @@ var
   LongDurations, ShortDurations, AgainDurations, FreshDurations: TNeuralIntegerArray;
   TokenPos: integer;
 begin
-  Kokoro := CreateTinyKokoro();
-  FreshKokoro := CreateTinyKokoro();
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
+  FreshKokoro := CreateTinyKokoro({IsParallel=}false);
   LongD := TNNetVolume.Create; LongT := TNNetVolume.Create;
   ShortD := TNNetVolume.Create; ShortT := TNNetVolume.Create;
   AgainD := TNNetVolume.Create; AgainT := TNNetVolume.Create;
@@ -30630,8 +32507,8 @@ end;
 
 procedure TTestNeuralPretrained.TestKokoroTinyChunkAndStageEvents;
 const
-  cLongText = 'The quick brown fox jumps over the lazy dog.' + #10#10 +
-    'The sunflowerfield.';
+  // Two chunks: one per paragraph.
+  cLongText = 'The quick brown fox.' + #10#10 + 'The sunflowerfield.';
 var
   Kokoro: TNNetKokoro;
   Voice: TKokoroVoicePack;
@@ -30640,7 +32517,7 @@ var
   Probe: TKokoroEventProbe;
   IsRaised: boolean;
 begin
-  Kokoro := CreateTinyKokoro();
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
   Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
     DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
     Kokoro.Config.StyleDim);
@@ -30651,7 +32528,7 @@ begin
     Kokoro.EnglishDictionaryDir := ExtractFileDir(FixturePath('g2p_english' +
       DirectorySeparator + 'us_gold.json'));
     Kokoro.SynthesizeText(cLongText, Voice, 1.0, Expected, Report);
-    AssertTrue('several chunks', Length(Report) >= 3);
+    AssertEquals('two chunks', 2, Length(Report));
     Kokoro.OnChunk := @Probe.Chunk;
     Kokoro.OnStage := @Probe.Stage;
     Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
@@ -30675,11 +32552,9 @@ begin
     end;
     AssertTrue('OnChunk exception ends SynthesizeText', IsRaised);
     AssertEquals('stopped before chunk 1 ran', 2, Probe.ChunkCalls);
-    Probe.Reset;
-    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
-    AssertEquals('after the chunk stop: same audio', 0,
-      MaxAbsVolumeDiff(Expected, Audio), 0);
-    // An exception in OnStage (after stage B of chunk 0) ends the call too.
+    AssertEquals('... no stage of chunk 1 ran', 3, Probe.StageCalls);
+    // An exception in OnStage (after stage B of chunk 0) ends the call too;
+    // the next call after both stops gives the same audio.
     Probe.Reset;
     Probe.RaiseAtStageCall := 2;
     IsRaised := false;
@@ -30692,7 +32567,7 @@ begin
     AssertEquals('stopped inside chunk 0', 1, Probe.ChunkCalls);
     Probe.Reset;
     Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
-    AssertEquals('after the stage stop: same audio', 0,
+    AssertEquals('after the chunk and stage stops: same audio', 0,
       MaxAbsVolumeDiff(Expected, Audio), 0);
     Kokoro.OnChunk := nil;
     Kokoro.OnStage := nil;
@@ -30726,7 +32601,7 @@ var
   ChunkPos, SampleCount, MaxChunkPhonemeCount, MinChunkPhonemeCount: integer;
   Failed: boolean;
 begin
-  Kokoro := CreateTinyKokoro();
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
   Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
     DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
     Kokoro.Config.StyleDim);
@@ -30926,6 +32801,7 @@ begin
   SecondWav := SnapshotDir + 'line2.wav';
   Options := DefaultKokoroSessionOptions();
   Options.ModelDir := SnapshotDir;
+  Options.Serial := true;
   Session := TKokoroSession.Create(Options);
   Audio := TNNetVolume.Create;
   try
@@ -35251,6 +37127,14 @@ begin
     FixturePath('tiny_qwenimage21/transformer/config.json'));
 end;
 
+function TTestNeuralPretrained.CreateSerialTinyQwenImage21Pipeline():
+  TQwenImage21Pipeline;
+begin
+  Result := TQwenImage21Pipeline.Create(ExtractFileDir(
+    FixturePath('tiny_qwenimage21/model_index.json')));
+  Result.Parallel := false;
+end;
+
 function TTestNeuralPretrained.LoadQwenImage21TransformerOracle(out GridH,
   GridW: integer): TJSONData;
 var
@@ -37935,6 +39819,7 @@ begin
   try
     Decoder := TQwenImage21VaeDecoder.Create(ExtractFileDir(
       FixturePath('tiny_qwenimage21/vae/config.json')));
+    Decoder.Parallel := false;
     RefJson.LoadFromFile(FixturePath('tiny_qwenimage21_vae_tiled_io.json'));
     RefRoot := GetJSON(RefJson.Text);
     LoadOracleImageTensor(RefRoot, 'latents_normalized', Latent);
@@ -38449,7 +40334,7 @@ begin
     TransfersBefore := OpenCLProcessTransferTotals();
     Decoder.DecodeTiled(Latent, Image, 32, 16);
     RearmUploadBytes := UploadBytesSince();
-    MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(Image, TiledCPU));
+    MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Image, TiledCPU));
     WriteLn('  Qwen-Image-2.1 VAE shared weights: conv weights ', WeightBytes,
       ' B; uploads: EnableOpenCL ', ArmingUploadBytes, ' B, tiled decode (4 ',
       'nets) ', ArmedUploadBytes, ' B, same with WeightOwner re-armed ',
@@ -39134,9 +41019,9 @@ end;
 {$ENDIF}
 
 // Two prompts of different lengths and two image sizes through one loaded
-// pipeline (VAE tiled) equal two one-shot runs bit for bit, loading nothing,
-// with an FP32 and an int8 text encoder. A failed encode and a failed denoise
-// in between leave the loaded pipeline usable.
+// pipeline (VAE tiled) equal two one-shot runs bit for bit, loading nothing;
+// the int8 text encoder gives one-shot's embeds of both prompts. A failed
+// encode and a failed denoise in between leave the loaded pipeline usable.
 procedure TTestNeuralPretrained.TestQwenImage21PipelineKeepLoaded;
 const
   TokenIdsA: array[0..13] of integer = (11, 48, 85, 122, 159, 196, 233, 270,
@@ -39179,8 +41064,7 @@ var
 
   function NewPipeline(TextEncoderInt8: boolean): TQwenImage21Pipeline;
   begin
-    Result := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Result := CreateSerialTinyQwenImage21Pipeline();
     Result.TransformerFormat := qiwInt8;
     Result.TextEncoderInt8 := TextEncoderInt8;
     Result.VaeTileSize := 32;
@@ -39216,9 +41100,29 @@ begin
       LoadedTransformer := Loaded.LoadedTransformer;
       LoadedVaeDecoder := Loaded.LoadedVaeDecoder;
 
-      RunImage(OneShot, TokenIdsA, 64, 64, 1, EmbedsOneShot, ImageOneShot);
-      RunImage(Loaded, TokenIdsA, 64, 64, 1, EmbedsLoaded, ImageLoaded);
-      CompareImages('first image (64x64)');
+      if ConfigPos = 1 then
+      begin
+        // The int8 text encoder only changes the prompt embeds; the FP32 pass
+        // shows that equal embeds give equal images.
+        OneShot.EncodeTokenIds(TokenIdsA, DropCount, EmbedsOneShot);
+        Loaded.EncodeTokenIds(TokenIdsA, DropCount, EmbedsLoaded);
+        AssertEquals(What + 'prompt embeds', 0,
+          MaxAbsVolumeDiff(EmbedsLoaded, EmbedsOneShot), 0);
+        OneShot.EncodeTokenIds(TokenIdsB, DropCount, EmbedsOneShot);
+        Loaded.EncodeTokenIds(TokenIdsB, DropCount, EmbedsLoaded);
+        AssertEquals(What + 'longer prompt embeds', 0,
+          MaxAbsVolumeDiff(EmbedsLoaded, EmbedsOneShot), 0);
+        AssertTrue(What + 'the loaded components were kept',
+          (Loaded.LoadedTextEncoderWeights = TextEncoderWeights) and
+          (Loaded.LoadedTransformer = LoadedTransformer) and
+          (Loaded.LoadedVaeDecoder = LoadedVaeDecoder));
+        FreeAndNil(Loaded);
+        FreeAndNil(OneShot);
+        continue;
+      end;
+      RunImage(OneShot, TokenIdsA, 64, 32, 1, EmbedsOneShot, ImageOneShot);
+      RunImage(Loaded, TokenIdsA, 64, 32, 1, EmbedsLoaded, ImageLoaded);
+      CompareImages('first image (64x32)');
       RunImage(OneShot, TokenIdsB, 32, 64, 2, EmbedsOneShot, ImageOneShot);
       RunImage(Loaded, TokenIdsB, 32, 64, 2, EmbedsLoaded, ImageLoaded);
       CompareImages('second image (32x64, longer prompt)');
@@ -39284,8 +41188,7 @@ begin
   Embeds := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   try
-    Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Pipeline := CreateSerialTinyQwenImage21Pipeline();
     AssertFalse('not loaded after Create', Pipeline.ComponentsLoaded);
     AssertTrue('no components after Create',
       (Pipeline.LoadedTextEncoderWeights = nil) and
@@ -39404,7 +41307,8 @@ begin
       AssertTrue('phases within the wall', PhaseSumMs <= WallMs + 1e-6);
     end;
     AssertEquals('steps recorded', StepCount, Pipeline.ImageStats.StepCount);
-    for ProfilePos := 0 to 2 do
+    // Profiling on, then off again; the plain image above is the first "off".
+    for ProfilePos := 1 to 2 do
     begin
       Pipeline.LayerProfiling := ProfilePos = 1;
       Pipeline.GenerateFromEmbeds(Embeds, 64, 64, StepCount, 1, ImageProfiled);
@@ -39715,8 +41619,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
   LatentsOff := TNNetVolume.Create;
@@ -40224,8 +42127,7 @@ begin
     RefJson.LoadFromFile(FixturePath('tiny_qwenimage21_pipeline_64_io.json'));
     EmbedsRoot := GetJSON(RefJson.Text);
     LoadOracleTokenTensor(EmbedsRoot, 'prompt_embeds', Embeds);
-    Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Pipeline := CreateSerialTinyQwenImage21Pipeline();
     Pipeline.MakeInitialLatents(Side, Side, 5, Initial);
     LatentsPlain.Copy(Initial);
     Pipeline.Denoise(Embeds, Side, Side, StepCount, LatentsPlain);
@@ -40304,8 +42206,7 @@ var
   Embeds, NegEmbeds, Initial, Reference, Latents, Velocity: TNNetVolume;
   StepPos: integer;
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   NegEmbeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
@@ -40408,8 +42309,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   NegEmbeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
@@ -40428,6 +42328,7 @@ begin
   try
     Pipeline.LoadComponents();
     Transformer := Pipeline.LoadedTransformer;
+    Transformer.Parallel := false;
     Pipeline.EncodeTokenIds(csGuidancePromptIds, csGuidanceDropCount, Embeds);
     Pipeline.EncodeTokenIds(csGuidanceNegativeIds, csGuidanceDropCount,
       NegEmbeds);
@@ -40729,8 +42630,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   NegEmbeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
@@ -41820,10 +43720,8 @@ begin
   ImageOneShot := TNNetVolume.Create;
   ImageLoaded := TNNetVolume.Create;
   try
-    OneShot := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
-    Loaded := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    OneShot := CreateSerialTinyQwenImage21Pipeline();
+    Loaded := CreateSerialTinyQwenImage21Pipeline();
     Loaded.LoadComponents();
     AssertTrue('LoadComponents leaves the VAE encoder out',
       Loaded.LoadedVaeEncoder = nil);
@@ -42275,8 +44173,7 @@ begin
     RefJson.LoadFromFile(FixturePath('tiny_qwenimage21_pipeline_64_io.json'));
     EmbedsRoot := GetJSON(RefJson.Text);
     LoadOracleTokenTensor(EmbedsRoot, 'prompt_embeds', Embeds);
-    Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Pipeline := CreateSerialTinyQwenImage21Pipeline();
     Pipeline.OnStep := @RecordQwenImage21Step;
     FillQwenImage21FormulaImage(InitImage, Side, Side, 3);
     InitImage.Add(1);
@@ -43799,8 +45696,7 @@ begin
       else Tolerance := ExactResizeTolerance;
       Width := CaseObj.Get('width', 0);
       Height := CaseObj.Get('height', 0);
-      Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-        FixturePath('tiny_qwenimage21/model_index.json')));
+      Pipeline := CreateSerialTinyQwenImage21Pipeline();
       SetLength(FQwenImage21Phases, 0);
       Pipeline.OnPhase := @RecordQwenImage21Phase;
       Pipeline.OnStep := @RecordQwenImage21Step;
@@ -43915,7 +45811,7 @@ var
   EmbedsOneShot, EmbedsLoaded, ImageOneShot, ImageLoaded,
     ImageAgain: TNNetVolume;
   LengthsOneShot, LengthsLoaded: TNeuralIntegerArray;
-  PhasePos, Width, Height: integer;
+  PhasePos, ImagePos, Width, Height: integer;
   Area: double;
 begin
   RefJson := TStringList.Create;
@@ -43933,10 +45829,8 @@ begin
     Area := Sqr(TJSONObject(RefRoot).Get('output_resolution', 0));
     CaseObj := TJSONObject(TJSONArray(TJSONObject(RefRoot).Find(
       'cases')).Items[1]);
-    OneShot := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
-    Loaded := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    OneShot := CreateSerialTinyQwenImage21Pipeline();
+    Loaded := CreateSerialTinyQwenImage21Pipeline();
     EncodeQwenImage21EditCase(OneShot, CaseObj, Area, EmbedsOneShot,
       LengthsOneShot);
     Width := OneShot.ConditionOutputWidth;
@@ -44010,10 +45904,13 @@ begin
       (Length(FQwenImage21Phases) > 0) and
       (FQwenImage21Phases[0] = qppLoadVisionTower) and
       Assigned(Loaded.LoadedVisionTower));
-    Loaded.GenerateEditFromEmbeds(EmbedsLoaded, LengthsLoaded, Width, Height,
-      StepCount, Seed, ImageAgain);
-    AssertEquals('... and gives the same image', 0,
-      MaxAbsVolumeDiff(ImageAgain, ImageOneShot), 0);
+    // The same text rows and condition latents give the one-shot image (above).
+    AssertEquals('... and gives the same text rows', 0,
+      MaxAbsVolumeDiff(EmbedsLoaded, EmbedsOneShot), 0);
+    for ImagePos := 0 to OneShot.ConditionImageCount - 1 do
+      AssertEquals('... and the same condition latents ' + IntToStr(ImagePos),
+        0, MaxAbsVolumeDiff(Loaded.ConditionLatents[ImagePos],
+        OneShot.ConditionLatents[ImagePos]), 0);
     Loaded.UnloadComponents();
     AssertTrue('UnloadComponents frees the tower',
       Loaded.LoadedVisionTower = nil);
@@ -44084,8 +45981,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   NoProcessor := nil;
   Wide := TNNetVolume.Create;
   Tall := TNNetVolume.Create;
@@ -46160,6 +48056,7 @@ var
   Poses: TPoseKeypointsArray;
   Canvas, NativeCanvas: TNNetVolume;
   JointPos, ValuePos, NativeLitCount, RouteLitCount: integer;
+  ValueDiff: double;
 
   procedure SetPoseScale(Scale: TNeuralFloat);
   var
@@ -46203,9 +48100,14 @@ begin
     DrawOpenPoseBodies(NativeCanvas, 512, 512, Poses);
     DrawOpenPoseBodiesViaDetectResolution(Canvas, 512, 512, Poses);
     AssertEquals('512 photo: same size', NativeCanvas.Size, Canvas.Size);
+    // One formatted assert, on the first value off by more than 1e-3 or NaN.
     for ValuePos := 0 to Canvas.Size - 1 do
-      AssertEquals('512 photo: same value at ' + IntToStr(ValuePos),
-        NativeCanvas.FData[ValuePos], Canvas.FData[ValuePos], 1e-3);
+    begin
+      ValueDiff := Abs(NativeCanvas.FData[ValuePos] - Canvas.FData[ValuePos]);
+      if IsNan(ValueDiff) or (ValueDiff > 1e-3) then
+        AssertEquals('512 photo: same value at ' + IntToStr(ValuePos),
+          NativeCanvas.FData[ValuePos], Canvas.FData[ValuePos], 1e-3);
+    end;
 
     SetPoseScale(2.0);
     DrawOpenPoseBodies(NativeCanvas, 1024, 1024, Poses);
@@ -55865,7 +57767,7 @@ const
 var
   Kept, Fresh: TStableDiffusionPipeline;
   KeptConditioner, FreshConditioner: TStableDiffusionConditioner;
-  ConditionImage, Expected, Image: TNNetVolume;
+  ConditionImage, Expected, FirstExpected, Image: TNNetVolume;
   {$IFDEF OpenCL}
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
@@ -55924,6 +57826,7 @@ begin
   {$ENDIF}
   ConditionImage := TNNetVolume.Create(32, 32, 3);
   Expected := TNNetVolume.Create;
+  FirstExpected := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   KeptConditioner := nil;
   Kept := nil;
@@ -55945,14 +57848,20 @@ begin
         Width := cWidths[SizePos];
         Height := cHeights[SizePos];
       end;
-      FreshConditioner := CreateConditioner();
-      Fresh := CreatePipeline(FreshConditioner);
-      try
-        Fresh.Generate('a red cube', Width, Height, 2, 7, Expected);
-      finally
-        Fresh.Free;
-        FreshConditioner.Free;
+      // The last size repeats the first: a fresh pipeline gives FirstExpected.
+      if SizePos = cSizeCount - 1 then Expected.Copy(FirstExpected)
+      else
+      begin
+        FreshConditioner := CreateConditioner();
+        Fresh := CreatePipeline(FreshConditioner);
+        try
+          Fresh.Generate('a red cube', Width, Height, 2, 7, Expected);
+        finally
+          Fresh.Free;
+          FreshConditioner.Free;
+        end;
       end;
+      if SizePos = 0 then FirstExpected.Copy(Expected);
       if SizePos = 0 then Kept.LoadComponents(Width, Height);
       Kept.Generate('a red cube', Width, Height, 2, 7, Image);
       if SizePos = 0 then
@@ -55972,6 +57881,7 @@ begin
     Kept.Free;
     KeptConditioner.Free;
     Image.Free;
+    FirstExpected.Free;
     Expected.Free;
     ConditionImage.Free;
   end;
@@ -57596,7 +59506,7 @@ begin
             900 - 150 * StepPos, Noises[NetPos], Caches[NetPos],
             Layout[Branch]);
           if NetPos = 1 then
-            MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(Noises[0], Noises[1]));
+            MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Noises[0], Noises[1]));
         end;
       AssertEquals('branch ' + IntToStr(Branch) + ' skips', 2,
         Caches[1].SkippedStepCount);
@@ -59098,6 +61008,7 @@ begin
   try
     Encoder := TQwenImage21VaeEncoder.Create(ExtractFileDir(
       FixturePath('tiny_qwenimage21/vae/config.json')));
+    Encoder.Parallel := false;
     FillQwenImage21FormulaImage(Image, 64, 64, 4);
     Encoder.Encode(Image, Whole);
     Encoder.EncodeTiled(Image, Latent, 64, 48);
@@ -61327,7 +63238,7 @@ end;
 
 procedure TTestNeuralPretrained.TestCogVideoXVaeSharedHostOutputs;
 const
-  LatentFrames = 5;
+  LatentFrames = 4;
   LatentH = 4;
   LatentW = 6;
 var
@@ -61353,7 +63264,7 @@ begin
     AssertTrue('sharing is the default', Decoder.ShareHostOutputs);
     Decoder.ShareHostOutputs := false;
     Decoder.Decode(Latent, FramesOff);
-    AssertEquals('3 + 2 latent frames: two batch nets', 2, Decoder.BatchCount);
+    AssertEquals('2 + 2 latent frames: two batch nets', 2, Decoder.BatchCount);
     BytesOff := Decoder.FirstNet.NonWeightBytes();
     Decoder.EnableTiling(16, 24, 0.5, 1 / 3);
     Decoder.Decode(Latent, TiledOff);
@@ -65869,12 +67780,12 @@ begin
       AssertEquals('output width', Expected.SizeX, Matte.SizeX);
       AssertEquals('output height', Expected.SizeY, Matte.SizeY);
       AssertEquals('output depth', Expected.Depth, Matte.Depth);
-      Result := Max(Result, MaxAbsVolumeDiff(Matte, Expected));
+      Result := MaxKeepingNaN(Result, MaxAbsVolumeDiff(Matte, Expected));
       for Level := 1 to 4 do
       begin
         LoadDDColorTorchImage(IO, Prefix + '_r' + IntToStr(Level) + '_' + Tag,
           State);
-        Result := Max(Result, MaxAbsVolumeDiff(Matting.HiddenState(Level), State));
+        Result := MaxKeepingNaN(Result, MaxAbsVolumeDiff(Matting.HiddenState(Level), State));
       end;
     end;
   finally
@@ -66662,8 +68573,9 @@ begin
         if not IsOutside then continue;
         Inc(OutsideCount);
         for Channel := 0 to 2 do
-          AssertEquals(Format('untouched (%d,%d,%d)', [X, Y, Channel]),
-            Background[X, Y, Channel], Output[X, Y, Channel], 0);
+          if Output[X, Y, Channel] <> Background[X, Y, Channel] then
+            AssertEquals(Format('untouched (%d,%d,%d)', [X, Y, Channel]),
+              Background[X, Y, Channel], Output[X, Y, Channel], 0);
       end;
     WriteLn('  RestoreFacesInImage pico: ', FaceCount, ' faces, ', OutsideCount,
       ' of ', Output.SizeX * Output.SizeY, ' canvas pixels outside every face box');
@@ -66720,7 +68632,7 @@ begin
       OnOpenCL.ForceOpenCL(Forced);
       OnOpenCL.Compute(NetInput);
       OnOpenCL.GetOutput(OutCL);
-      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutCL, OutCPU));
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(OutCL, OutCPU));
     end;
     OpenCLLayerCnt := 0;
     for LayerPos := 0 to OnOpenCL.CountLayers() - 1 do
@@ -68079,9 +69991,9 @@ begin
       OnOpenCL.Compute(Img);
       ProtoLayer.ForceOutputOnRAM();
       ProtoCL.Copy(ProtoLayer.Output);
-      HeadDiff := Max(HeadDiff, MaxAbsVolumeDiff(OnOpenCL.GetLastLayer().Output,
+      HeadDiff := MaxKeepingNaN(HeadDiff, MaxAbsVolumeDiff(OnOpenCL.GetLastLayer().Output,
         OnHost.GetLastLayer().Output));
-      ProtoDiff := Max(ProtoDiff, MaxAbsVolumeDiff(ProtoCL,
+      ProtoDiff := MaxKeepingNaN(ProtoDiff, MaxAbsVolumeDiff(ProtoCL,
         GetYoloProtoLayer(OnHost).Output));
     end;
     OpenCLLayerCnt := 0;

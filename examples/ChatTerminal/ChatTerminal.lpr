@@ -47,8 +47,9 @@ semantics: TNNetSamplerTopK draws UNIFORMLY among the K most probable
 tokens; TNNetSamplerTopP / TNNetSamplerMinP draw proportionally.
 
 SAMPLING DEFAULTS (ApplySamplingDefaults, per parameter): an explicit flag
-wins; otherwise the model's generation_config.json (the checkpoint author's
-recommended settings - temperature/top_p/top_k/repetition_penalty, with
+wins; otherwise the model's generation_config.json, or the general.sampling.*
+metadata of a .gguf (the checkpoint author's recommended settings -
+temperature/top_p/top_k/repetition_penalty, with
 do_sample=false honored as greedy) supplies the value; otherwise the
 built-in fallback top-p 0.2 + repetition-penalty 1.05 (near-greedy
 stability, the mild penalty preventing the repetition loops pure greedy
@@ -151,7 +152,9 @@ begin
   WriteLn;
   WriteLn('<model-dir> holds config.json, model.safetensors (or a sharded');
   WriteLn('index / pytorch_model.bin), tokenizer.json and (for chat-format');
-  WriteLn('autodetection) tokenizer_config.json.');
+  WriteLn('autodetection) tokenizer_config.json. <model-dir> may instead be a');
+  WriteLn('.gguf checkpoint file: it holds the weights, the tokenizer and, when');
+  WriteLn('present, the chat template and the sampling defaults in one file.');
   WriteLn;
   WriteLn('Terminal options:');
   WriteLn('  -p "prompt"           one-shot: answer this prompt, print the reply and');
