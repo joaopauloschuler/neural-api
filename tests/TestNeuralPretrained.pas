@@ -1376,6 +1376,8 @@ type
     procedure TestQwen3VLVisionRope;
     procedure TestQwen3VLVisionTensorSet;
     procedure TestQwen3VLVisionTowerParity;
+    procedure TestQwen35VLConfig;
+    procedure TestQwen35VLVisionTowerParity;
     procedure TestQwen3VLInterleavedMRoPESections;
     procedure TestQwen3VLImageRopePositions;
     procedure TestQwen3VLTextEncoderWithImagesParity;
@@ -45030,6 +45032,163 @@ begin
     DeepStack[0].Free;
     Expected.Free;
     FirstMerged.Free;
+    Merged.Free;
+    Image.Free;
+    Tower.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// tiny_qwen3_5_vl_config.json through ReadQwen3VLConfigFromJSONFile: no
+// DeepStack, the vision fields, token ids, mrope_section read but not enabled.
+procedure TTestNeuralPretrained.TestQwen35VLConfig;
+var
+  Config: TQwen3VLConfig;
+  ConfigJson: TStringList;
+  ConfigRoot: TJSONData;
+  RopeObj: TJSONObject;
+  TempFile, ErrorText: string;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  AssertEquals('text model_type', 'qwen3_5', Config.Text.ModelType);
+  AssertEquals('image token', 405, Config.ImageTokenId);
+  AssertEquals('video token', 406, Config.VideoTokenId);
+  AssertEquals('no deepstack', 0, Length(Config.Vision.DeepStackIndexes));
+  AssertEquals('depth', 2, Config.Vision.Depth);
+  AssertEquals('hidden', 16, Config.Vision.Hidden);
+  AssertEquals('heads', 2, Config.Vision.NumHeads);
+  AssertEquals('head dim', 8, Config.Vision.HeadDim);
+  AssertEquals('intermediate', 32, Config.Vision.IntermediateSize);
+  AssertEquals('patch', 16, Config.Vision.PatchSize);
+  AssertEquals('temporal patch', 2, Config.Vision.TemporalPatchSize);
+  AssertEquals('merge', 2, Config.Vision.SpatialMergeSize);
+  AssertEquals('position table', 9, Config.Vision.NumPositionEmbeddings);
+  AssertEquals('out hidden', 16, Config.Vision.OutHidden);
+  AssertTrue('tanh GELU', Config.Vision.HiddenAct = chaGeluTanh);
+  AssertEquals('vision rope theta', 10000, Config.Vision.RopeTheta, 1e-3);
+  AssertEquals('partial rotary', 0.25, Config.Text.PartialRotaryFactor, 1e-7);
+  AssertEquals('mrope T', 2, Config.Text.MRoPESectionT);
+  AssertEquals('mrope H', 1, Config.Text.MRoPESectionH);
+  AssertEquals('mrope W', 1, Config.Text.MRoPESectionW);
+  AssertTrue('mrope interleaved', Config.Text.MRoPEInterleaved);
+  AssertFalse('M-RoPE stays off for text', Config.Text.MRoPEEnabled);
+  // Qwen3-VL keeps its listed DeepStack blocks, and [8, 16, 24] when absent.
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwenimage21/text_encoder/config.json'));
+  AssertEquals('qwen3_vl deepstack count', 2,
+    Length(Config.Vision.DeepStackIndexes));
+  AssertEquals('qwen3_vl deepstack 1', 2, Config.Vision.DeepStackIndexes[1]);
+  ConfigJson := TStringList.Create;
+  ConfigRoot := nil;
+  TempFile := '';
+  try
+    ConfigJson.LoadFromFile(
+      FixturePath('tiny_qwenimage21/text_encoder/config.json'));
+    ConfigRoot := GetJSON(ConfigJson.Text);
+    TJSONObject(TJSONObject(ConfigRoot).Find('vision_config')).Delete(
+      'deepstack_visual_indexes');
+    TempFile := WriteTempJSON(ConfigRoot.AsJSON);
+    Config := ReadQwen3VLConfigFromJSONFile(TempFile);
+    AssertEquals('qwen3_vl default deepstack count', 3,
+      Length(Config.Vision.DeepStackIndexes));
+    AssertEquals('qwen3_vl default deepstack 2', 24,
+      Config.Vision.DeepStackIndexes[2]);
+    DeleteFile(TempFile);
+    // 2 * sum(mrope_section) must equal the rotary dims (32 * 0.25 = 8).
+    FreeAndNil(ConfigRoot);
+    ConfigJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_config.json'));
+    ConfigRoot := GetJSON(ConfigJson.Text);
+    RopeObj := TJSONObject(TJSONObject(TJSONObject(ConfigRoot).Find(
+      'text_config')).Find('rope_parameters'));
+    RopeObj.Delete('mrope_section');
+    RopeObj.Add('mrope_section', GetJSON('[2, 1, 2]'));
+    TempFile := WriteTempJSON(ConfigRoot.AsJSON);
+    ErrorText := '';
+    try
+      ReadQwen3VLConfigFromJSONFile(TempFile);
+    except
+      on E: EPretrainedImportError do ErrorText := E.Message;
+    end;
+    AssertTrue('a section not summing to rotary dims/2 is refused: ' +
+      ErrorText, Pos('mrope_section sums to 5', ErrorText) > 0);
+  finally
+    if TempFile <> '' then DeleteFile(TempFile);
+    ConfigRoot.Free;
+    ConfigJson.Free;
+  end;
+end;
+
+// TQwen3VLVisionTower on tiny_qwen3_5_vl (prefix model.visual.) against the
+// oracle image_rows of every image of every model case.
+procedure TTestNeuralPretrained.TestQwen35VLVisionTowerParity;
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Cases, ImageNames, ImageRows, Pixels: TJSONArray;
+  CaseObj, ImageObj: TJSONObject;
+  Image, Merged, Expected: TNNetVolume;
+  CasePos, ImagePos, PixelPos, EncodedCount: integer;
+  ImageName: string;
+  MaxDiff: double;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Tower := nil;
+  Image := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_qwen3_5_vl.safetensors'));
+  try
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Cases := TJSONArray(TJSONObject(RefRoot).Find('model_cases'));
+    EncodedCount := 0;
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := TJSONObject(Cases.Items[CasePos]);
+      ImageNames := TJSONArray(CaseObj.Find('image_names'));
+      ImageRows := TJSONArray(CaseObj.Find('image_rows'));
+      for ImagePos := 0 to ImageNames.Count - 1 do
+      begin
+        ImageName := ImageNames.Strings[ImagePos];
+        // uint8 HWC row-major is the (W,H,3) volume order.
+        ImageObj := TJSONObject(TJSONObject(TJSONObject(RefRoot).Find(
+          'images')).Find(ImageName));
+        Pixels := TJSONArray(ImageObj.Find('pixels'));
+        Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+          ImageObj.Get('channels', 0));
+        AssertEquals(ImageName + ' pixel count', Image.Size, Pixels.Count);
+        for PixelPos := 0 to Pixels.Count - 1 do
+          Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+        Tower.Encode(Image, Merged, []);
+        LoadOracleTokenTensorObject(ImageRows.Items[ImagePos],
+          ImageName + ' image_rows', Expected);
+        AssertEquals(ImageName + ' rows', Expected.SizeX, Merged.SizeX);
+        AssertEquals(ImageName + ' depth', Expected.Depth, Merged.Depth);
+        MaxDiff := MaxAbsVolumeDiff(Merged, Expected);
+        AssertTrue(CaseObj.Get('label', '') + ' ' + ImageName +
+          ': max |diff| = ' + FloatToStr(MaxDiff) + ' must be < 1e-4',
+          MaxDiff < 1e-4);
+        Inc(EncodedCount);
+      end;
+    end;
+    AssertTrue('images A and B encoded', EncodedCount >= 2);
+  finally
+    Reader.Free;
+    Expected.Free;
     Merged.Free;
     Image.Free;
     Tower.Free;

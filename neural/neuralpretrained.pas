@@ -9428,7 +9428,7 @@ type
     PatchSize, TemporalPatchSize, MergeSize: integer;
   end;
 
-// Reads a HF Qwen3-VL config.json: text_config through
+// Reads a HF Qwen3-VL or Qwen3.5 config.json: text_config through
 // ReadLlamaConfigFromJSONFile plus the wrapper's token ids and vision_config.
 function ReadQwen3VLConfigFromJSONFile(const FileName: string): TQwen3VLConfig;
 
@@ -20642,6 +20642,44 @@ begin
   Config.LogitsScaling := 1.0;
 end;
 
+// Config.MRoPESectionT/H/W := RopeParams.mrope_section (nil/absent: Default-
+// Section), checked to sum to RotaryDims/2 when RotaryDims > 0; interleaved.
+procedure ReadInterleavedMRoPESection(RopeParams: TJSONObject;
+  RotaryDims: integer; const DefaultSection: array of integer;
+  const FamilyName: string; var Config: TLlamaConfig);
+var
+  SectionArr: TJSONArray;
+  PairCount, SectionPos, MaxSectionPos: integer;
+begin
+  SectionArr := nil;
+  if RopeParams <> nil then
+    SectionArr := TJSONArray(RopeParams.Find('mrope_section', jtArray));
+  if SectionArr <> nil then
+  begin
+    PairCount := 0;
+    MaxSectionPos := SectionArr.Count - 1;
+    for SectionPos := 0 to MaxSectionPos do
+      Inc(PairCount, SectionArr.Integers[SectionPos]);
+    if (RotaryDims > 0) and (2 * PairCount <> RotaryDims) then
+      ImportError('Llama import: ' + FamilyName + ' mrope_section sums to ' +
+        IntToStr(PairCount) + ' channel pairs, expected rotary dims/2 = ' +
+        IntToStr(RotaryDims div 2) + '.');
+    if SectionArr.Count <> 3 then
+      ImportError('Llama import: ' + FamilyName + ' mrope_section has ' +
+        IntToStr(SectionArr.Count) + ' entries, expected 3.');
+    Config.MRoPESectionT := SectionArr.Integers[0];
+    Config.MRoPESectionH := SectionArr.Integers[1];
+    Config.MRoPESectionW := SectionArr.Integers[2];
+  end;
+  if Config.MRoPESectionT + Config.MRoPESectionH + Config.MRoPESectionW = 0 then
+  begin
+    Config.MRoPESectionT := DefaultSection[0];
+    Config.MRoPESectionH := DefaultSection[1];
+    Config.MRoPESectionW := DefaultSection[2];
+  end;
+  Config.MRoPEInterleaved := true;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -20655,8 +20693,6 @@ var
   LayerTypeStr: string;
   FullAttnInterval: integer;
   TieFromWrapper: boolean;
-  MRoPESectionArr: TJSONArray;
-  MRoPEPairCount, MaxSectionPos: integer;
   i: integer;
   MoEMax: integer;
   DimModelBase: integer;
@@ -20936,37 +20972,13 @@ begin
               'scaling) reduces to 1-D RoPE for text.');
           Result.RopeTheta := TJSONObject(RopeParamsField).Get('rope_theta',
             Result.RopeTheta);
-          if TJSONObject(RopeParamsField).Find('mrope_section') is TJSONArray then
-          begin
-            MRoPESectionArr :=
-              TJSONArray(TJSONObject(RopeParamsField).Find('mrope_section'));
-            MRoPEPairCount := 0;
-            MaxSectionPos := MRoPESectionArr.Count - 1;
-            for i := 0 to MaxSectionPos do
-              Inc(MRoPEPairCount, MRoPESectionArr.Integers[i]);
-            if (Result.HeadDim > 0) and
-               (2 * MRoPEPairCount <> Result.HeadDim) then
-              ImportError('Llama import: Qwen3-VL mrope_section sums to ' +
-                IntToStr(MRoPEPairCount) + ' channel pairs, expected ' +
-                'head_dim/2 = ' + IntToStr(Result.HeadDim div 2) + '.');
-            if MRoPESectionArr.Count <> 3 then
-              ImportError('Llama import: Qwen3-VL mrope_section has ' +
-                IntToStr(MRoPESectionArr.Count) + ' entries, expected 3.');
-            Result.MRoPESectionT := MRoPESectionArr.Integers[0];
-            Result.MRoPESectionH := MRoPESectionArr.Integers[1];
-            Result.MRoPESectionW := MRoPESectionArr.Integers[2];
-          end;
-        end;
+        end
+        else
+          RopeParamsField := nil;
         // The sections are used only when the image encoder sets
         // MRoPEEnabled; transformers' default mrope_section is [24, 20, 20].
-        if Result.MRoPESectionT + Result.MRoPESectionH +
-           Result.MRoPESectionW = 0 then
-        begin
-          Result.MRoPESectionT := 24;
-          Result.MRoPESectionH := 20;
-          Result.MRoPESectionW := 20;
-        end;
-        Result.MRoPEInterleaved := true;
+        ReadInterleavedMRoPESection(TJSONObject(RopeParamsField),
+          Result.HeadDim, [24, 20, 20], 'Qwen3-VL', Result);
       end;
     end
     else if ModelType = 'qwen3_moe' then
@@ -21102,6 +21114,12 @@ begin
          (Result.PartialRotaryFactor > 1) then
         ImportError('Llama import: config partial_rotary_factor must be ' +
           'in (0, 1], got ' + FloatToStr(Result.PartialRotaryFactor) + '.');
+      // Read for image input; MRoPEEnabled stays false (text-only import).
+      // transformers' default mrope_section is [11, 11, 10].
+      if not (FloatField is TJSONObject) then FloatField := nil;
+      ReadInterleavedMRoPESection(TJSONObject(FloatField),
+        Trunc(Result.HeadDim * Result.PartialRotaryFactor), [11, 11, 10],
+        'Qwen3.5', Result);
       // Linear-attention (gated DeltaNet) geometry; HF defaults.
       Result.LinearNumKHeads := Obj.Get('linear_num_key_heads', 16);
       Result.LinearNumVHeads := Obj.Get('linear_num_value_heads', 32);
@@ -110140,9 +110158,10 @@ begin
   end;
 end;
 
-// vision_config with the transformers Qwen3VLVisionConfig defaults; Depth = 0
-// when Obj is nil.
-function ReadQwen3VLVisionConfig(Obj: TJSONObject): TQwen3VLVisionConfig;
+// vision_config with the transformers Qwen3VLVisionConfig defaults and the
+// family's DefaultDeepStackIndexes; Depth = 0 when Obj is nil.
+function ReadQwen3VLVisionConfig(Obj: TJSONObject;
+  const DefaultDeepStackIndexes: array of integer): TQwen3VLVisionConfig;
 var
   IndexArr: TJSONArray;
   RopeObj: TJSONObject;
@@ -110185,7 +110204,12 @@ begin
   end;
   IndexArr := TJSONArray(Obj.Find('deepstack_visual_indexes', jtArray));
   if IndexArr = nil then
-    Result.DeepStackIndexes := TNeuralIntegerArray.Create(8, 16, 24)
+  begin
+    SetLength(Result.DeepStackIndexes, Length(DefaultDeepStackIndexes));
+    MaxIndexPos := High(DefaultDeepStackIndexes);
+    for IndexPos := 0 to MaxIndexPos do
+      Result.DeepStackIndexes[IndexPos] := DefaultDeepStackIndexes[IndexPos];
+  end
   else
   begin
     SetLength(Result.DeepStackIndexes, IndexArr.Count);
@@ -110201,9 +110225,12 @@ var
   Root: TJSONData;
 begin
   Result.Text := ReadLlamaConfigFromJSONFile(FileName);
-  if Result.Text.ModelType <> 'qwen3_vl' then
+  if (Result.Text.ModelType <> 'qwen3_vl') and
+     (Result.Text.ModelType <> 'qwen3_5') and
+     (Result.Text.ModelType <> 'qwen3_5_moe') then
     ImportError('Qwen3-VL import: config model_type is "' +
-      Result.Text.ModelType + '", expected "qwen3_vl".');
+      Result.Text.ModelType + '", expected "qwen3_vl", "qwen3_5" or ' +
+      '"qwen3_5_moe".');
   JsonText := TStringList.Create;
   Root := nil;
   try
@@ -110211,8 +110238,14 @@ begin
     Root := GetJSON(JsonText.Text);
     Result.ImageTokenId := TJSONObject(Root).Get('image_token_id', -1);
     Result.VideoTokenId := TJSONObject(Root).Get('video_token_id', -1);
-    Result.Vision := ReadQwen3VLVisionConfig(
-      TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)));
+    // Qwen3.5 has no DeepStack mergers; Qwen3-VL defaults to blocks 8/16/24.
+    if Result.Text.ModelType = 'qwen3_vl' then
+      Result.Vision := ReadQwen3VLVisionConfig(
+        TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)),
+        [8, 16, 24])
+    else
+      Result.Vision := ReadQwen3VLVisionConfig(
+        TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)), []);
   finally
     Root.Free;
     JsonText.Free;
@@ -110233,6 +110266,9 @@ begin
   if ConfigFileName <> '' then ConfigPath := ConfigFileName
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadQwen3VLConfigFromJSONFile(ConfigPath);
+  if Config.Text.ModelType <> 'qwen3_vl' then
+    ImportError('Qwen3-VL text encoder: ' + ConfigPath + ' has model_type "' +
+      Config.Text.ModelType + '", expected "qwen3_vl".');
   DeepStackInputs := 0;
   if pImageInput then
   begin
