@@ -178,8 +178,9 @@ type
     // The hexgrad/Kokoro-82M snapshot folder (NEURAL_KOKORO82M_DIR, else the
     // HF cache); '' when it has no voices/af_heart.pt.
     function KokoroRealSnapshotDir(): string;
-    // TNNetKokoro over the tiny_kokoro82m fixture.
-    function CreateTinyKokoro(): TNNetKokoro;
+    // TNNetKokoro over the tiny_kokoro82m fixture; IsParallel = false for tests
+    // whose proof is not about threads.
+    function CreateTinyKokoro(IsParallel: boolean = true): TNNetKokoro;
     // Decodes tests/fixtures/<FixtureName>_io.safetensors "latent" with the
     // pico AutoencoderTiny decoder and checks "image" to 1e-4.
     procedure CheckTinyVaeDecoderParity(const FixtureName: string;
@@ -309,6 +310,9 @@ type
       TJSONData;
     // The pico diffusers transformer folder (FixturePath takes files only).
     function QwenImage21TransformerFolder(): string;
+    // TQwenImage21Pipeline over tiny_qwenimage21 with Parallel off, for tests
+    // whose proof is not about threads (ParallelMatchesSerial covers that).
+    function CreateSerialTinyQwenImage21Pipeline(): TQwenImage21Pipeline;
     // Its diffusion_pytorch_model.safetensors.index.json.
     function QwenImage21TransformerWeightsFile(): string;
     // The image LoRA adapter files of the TestLoRAMergeImage* tests.
@@ -31202,7 +31206,8 @@ begin
   end;
 end;
 
-function TTestNeuralPretrained.CreateTinyKokoro(): TNNetKokoro;
+function TTestNeuralPretrained.CreateTinyKokoro(IsParallel: boolean):
+  TNNetKokoro;
 var
   Config: TKokoroConfig;
   Voice: TKokoroVoicePack;
@@ -31215,6 +31220,7 @@ begin
   finally
     Reader.Free;
   end;
+  Result.Parallel := IsParallel;
 end;
 
 // Max |Actual - stage| over a dumped [1, T, C] or [1, T] stage (ChannelMajor:
@@ -31521,8 +31527,8 @@ var
   LongDurations, ShortDurations, AgainDurations, FreshDurations: TNeuralIntegerArray;
   TokenPos: integer;
 begin
-  Kokoro := CreateTinyKokoro();
-  FreshKokoro := CreateTinyKokoro();
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
+  FreshKokoro := CreateTinyKokoro({IsParallel=}false);
   LongD := TNNetVolume.Create; LongT := TNNetVolume.Create;
   ShortD := TNNetVolume.Create; ShortT := TNNetVolume.Create;
   AgainD := TNNetVolume.Create; AgainT := TNNetVolume.Create;
@@ -32453,7 +32459,7 @@ var
   Probe: TKokoroEventProbe;
   IsRaised: boolean;
 begin
-  Kokoro := CreateTinyKokoro();
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
   Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
     DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
     Kokoro.Config.StyleDim);
@@ -32537,7 +32543,7 @@ var
   ChunkPos, SampleCount, MaxChunkPhonemeCount, MinChunkPhonemeCount: integer;
   Failed: boolean;
 begin
-  Kokoro := CreateTinyKokoro();
+  Kokoro := CreateTinyKokoro({IsParallel=}false);
   Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
     DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
     Kokoro.Config.StyleDim);
@@ -32737,6 +32743,7 @@ begin
   SecondWav := SnapshotDir + 'line2.wav';
   Options := DefaultKokoroSessionOptions();
   Options.ModelDir := SnapshotDir;
+  Options.Serial := true;
   Session := TKokoroSession.Create(Options);
   Audio := TNNetVolume.Create;
   try
@@ -37062,6 +37069,14 @@ begin
     FixturePath('tiny_qwenimage21/transformer/config.json'));
 end;
 
+function TTestNeuralPretrained.CreateSerialTinyQwenImage21Pipeline():
+  TQwenImage21Pipeline;
+begin
+  Result := TQwenImage21Pipeline.Create(ExtractFileDir(
+    FixturePath('tiny_qwenimage21/model_index.json')));
+  Result.Parallel := false;
+end;
+
 function TTestNeuralPretrained.LoadQwenImage21TransformerOracle(out GridH,
   GridW: integer): TJSONData;
 var
@@ -39746,6 +39761,7 @@ begin
   try
     Decoder := TQwenImage21VaeDecoder.Create(ExtractFileDir(
       FixturePath('tiny_qwenimage21/vae/config.json')));
+    Decoder.Parallel := false;
     RefJson.LoadFromFile(FixturePath('tiny_qwenimage21_vae_tiled_io.json'));
     RefRoot := GetJSON(RefJson.Text);
     LoadOracleImageTensor(RefRoot, 'latents_normalized', Latent);
@@ -40990,8 +41006,7 @@ var
 
   function NewPipeline(TextEncoderInt8: boolean): TQwenImage21Pipeline;
   begin
-    Result := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Result := CreateSerialTinyQwenImage21Pipeline();
     Result.TransformerFormat := qiwInt8;
     Result.TextEncoderInt8 := TextEncoderInt8;
     Result.VaeTileSize := 32;
@@ -41115,8 +41130,7 @@ begin
   Embeds := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   try
-    Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Pipeline := CreateSerialTinyQwenImage21Pipeline();
     AssertFalse('not loaded after Create', Pipeline.ComponentsLoaded);
     AssertTrue('no components after Create',
       (Pipeline.LoadedTextEncoderWeights = nil) and
@@ -41547,8 +41561,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
   LatentsOff := TNNetVolume.Create;
@@ -42056,8 +42069,7 @@ begin
     RefJson.LoadFromFile(FixturePath('tiny_qwenimage21_pipeline_64_io.json'));
     EmbedsRoot := GetJSON(RefJson.Text);
     LoadOracleTokenTensor(EmbedsRoot, 'prompt_embeds', Embeds);
-    Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Pipeline := CreateSerialTinyQwenImage21Pipeline();
     Pipeline.MakeInitialLatents(Side, Side, 5, Initial);
     LatentsPlain.Copy(Initial);
     Pipeline.Denoise(Embeds, Side, Side, StepCount, LatentsPlain);
@@ -42136,8 +42148,7 @@ var
   Embeds, NegEmbeds, Initial, Reference, Latents, Velocity: TNNetVolume;
   StepPos: integer;
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   NegEmbeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
@@ -42240,8 +42251,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   NegEmbeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
@@ -42260,6 +42270,7 @@ begin
   try
     Pipeline.LoadComponents();
     Transformer := Pipeline.LoadedTransformer;
+    Transformer.Parallel := false;
     Pipeline.EncodeTokenIds(csGuidancePromptIds, csGuidanceDropCount, Embeds);
     Pipeline.EncodeTokenIds(csGuidanceNegativeIds, csGuidanceDropCount,
       NegEmbeds);
@@ -42561,8 +42572,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   Embeds := TNNetVolume.Create;
   NegEmbeds := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
@@ -43652,10 +43662,8 @@ begin
   ImageOneShot := TNNetVolume.Create;
   ImageLoaded := TNNetVolume.Create;
   try
-    OneShot := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
-    Loaded := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    OneShot := CreateSerialTinyQwenImage21Pipeline();
+    Loaded := CreateSerialTinyQwenImage21Pipeline();
     Loaded.LoadComponents();
     AssertTrue('LoadComponents leaves the VAE encoder out',
       Loaded.LoadedVaeEncoder = nil);
@@ -44107,8 +44115,7 @@ begin
     RefJson.LoadFromFile(FixturePath('tiny_qwenimage21_pipeline_64_io.json'));
     EmbedsRoot := GetJSON(RefJson.Text);
     LoadOracleTokenTensor(EmbedsRoot, 'prompt_embeds', Embeds);
-    Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    Pipeline := CreateSerialTinyQwenImage21Pipeline();
     Pipeline.OnStep := @RecordQwenImage21Step;
     FillQwenImage21FormulaImage(InitImage, Side, Side, 3);
     InitImage.Add(1);
@@ -45631,8 +45638,7 @@ begin
       else Tolerance := ExactResizeTolerance;
       Width := CaseObj.Get('width', 0);
       Height := CaseObj.Get('height', 0);
-      Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-        FixturePath('tiny_qwenimage21/model_index.json')));
+      Pipeline := CreateSerialTinyQwenImage21Pipeline();
       SetLength(FQwenImage21Phases, 0);
       Pipeline.OnPhase := @RecordQwenImage21Phase;
       Pipeline.OnStep := @RecordQwenImage21Step;
@@ -45765,10 +45771,8 @@ begin
     Area := Sqr(TJSONObject(RefRoot).Get('output_resolution', 0));
     CaseObj := TJSONObject(TJSONArray(TJSONObject(RefRoot).Find(
       'cases')).Items[1]);
-    OneShot := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
-    Loaded := TQwenImage21Pipeline.Create(ExtractFileDir(
-      FixturePath('tiny_qwenimage21/model_index.json')));
+    OneShot := CreateSerialTinyQwenImage21Pipeline();
+    Loaded := CreateSerialTinyQwenImage21Pipeline();
     EncodeQwenImage21EditCase(OneShot, CaseObj, Area, EmbedsOneShot,
       LengthsOneShot);
     Width := OneShot.ConditionOutputWidth;
@@ -45919,8 +45923,7 @@ var
   end;
 
 begin
-  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
-    FixturePath('tiny_qwenimage21/model_index.json')));
+  Pipeline := CreateSerialTinyQwenImage21Pipeline();
   NoProcessor := nil;
   Wide := TNNetVolume.Create;
   Tall := TNNetVolume.Create;
@@ -60947,6 +60950,7 @@ begin
   try
     Encoder := TQwenImage21VaeEncoder.Create(ExtractFileDir(
       FixturePath('tiny_qwenimage21/vae/config.json')));
+    Encoder.Parallel := false;
     FillQwenImage21FormulaImage(Image, 64, 64, 4);
     Encoder.Encode(Image, Whole);
     Encoder.EncodeTiled(Image, Latent, 64, 48);
