@@ -3446,9 +3446,12 @@ Confirmed by reading the code, not reproduced by a run:
 Seen on 2026-12-20 in the full suite on a Colab CPU High-RAM VM (GGUF
 Feature B run), not examined:
 
-- [ ] `TTestNeuralSynthStems.TestRemixOfKeptStemsEqualsRenderOnTemplates`
-      fails with "the template folder" (`SynthFindTemplateDir`), in the
-      plain and the -dAVX2 build; likely the VM copy lacks the folder.
+- [ ] `TTestNeuralSynthStemsSlow.TestRemixOfKeptStemsEqualsRenderOnTemplates`
+      (`NEURAL_SLOW_TESTS=1` only) fails with "the template folder"
+      (`SynthFindTemplateDir`), in the plain and the -dAVX2 build. It passes
+      on the local VM. The folder is the repo's `examples/Synth/templates`;
+      likely the VM copy lacks it, or the binary ran where neither the
+      current folder nor the binary's folder or its parents hold it.
 - [ ] `TTestNeuralPretrained.TestQwenImage21ParallelMatchesSerial` fails
       under -dAVX2 only: "transformer velocity" expected 0 but was 2.38e-7.
 
