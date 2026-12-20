@@ -148,21 +148,26 @@ tools under `tools/` need no approval when they help the Pascal coding.
         They match the safetensors of revision ff07dc01 of
         microsoft/Phi-3-mini-4k-instruct; the weights after the July 2024
         update differ.
-  - [ ] GB2. "gemma" (Gemma 1): tokenizer ids. bartowski/gemma-1.1-2b-it
-        `.gguf` files have no `tokenizer.ggml.add_space_prefix` key, and
-        `LoadFromGGUF` then prepends "▁" to the text. The tokenizer.json
-        of unsloth/gemma-1.1-2b-it has a Replace normalizer and no
-        prepend. Result: the first id differs on the five plain test texts
-        ("Hello" gives 25957 "▁Hello" from the file and 4521 "Hello" from
-        tokenizer.json); on the chat prompt the ids differ from token 1,
-        after `<bos>`, with 38 ids from the file and 21 from tokenizer.json
-        (`LoadFromGGUF` prepends "▁" to every segment between special
-        tokens; whether that explains all 17 extra ids is unexamined).
-        Config and logits match (Q8_0: mean row cosine 0.999960). Open
-        question: what llama.cpp reads from an absent key for a "gemma"
-        file (unchecked). ChatTerminal answers the France question
-        correctly from the Q4_K_M file; the Q8_0 file was not run in
-        ChatTerminal.
+  - [ ] GB2. "gemma" (Gemma 1): special tokens of the bartowski/
+        gemma-1.1-2b-it-GGUF files. They tag `<start_of_turn>` (106) and
+        `<end_of_turn>` (107) NORMAL (token_type 1); only `<pad>`, `<eos>`,
+        `<bos>` (CONTROL) and `<unk>` (UNKNOWN) are not NORMAL. The
+        tokenizer.json of unsloth/gemma-1.1-2b-it has 217 added tokens, 106
+        and 107 special. `LoadFromGGUF` exposes only CONTROL, UNKNOWN and
+        USER_DEFINED pieces as added tokens, so it encodes
+        "<start_of_turn>" as 7 pieces (235322 "<", 2997 "start", 235298
+        "_", 559 "of", 235298, 15508 "turn", 235313 ">"): 38 ids from the
+        Q8_0 file against 21 from tokenizer.json on the chat prompt. The
+        five plain test texts give equal ids. The gemma-2-2b-it file tags
+        both CONTROL. A fix needs a rule for which NORMAL pieces become
+        added tokens (a Gemma name list, or every "<...>" piece): the
+        owner's decision. Config and logits match (Q8_0: mean row cosine
+        0.999960, min 0.999846, top-1 53/56).
+        gemma-1.1-2b-it-f32.gguf, the only unquantized file of the repo,
+        does not load: `TNNetGGUFReader` raises `duplicate metadata key
+        "tokenizer.chat_template"`. So "gemma" is judged by the quantized
+        bound only (mean row cosine >= 0.95). Whether llama.cpp loads that
+        file is unchecked.
   - [ ] GB4. "phi3", OPEN, LongRoPE (the 128k checkpoints):
         `ReadLlamaConfigFromJSONFile` builds it from safetensors
         (`rsmLongRoPE`, long_factor table, static long-context import),
@@ -3372,9 +3377,9 @@ Suspected, unconfirmed:
       table cannot express (`TestLoadFromGGUFLlamaMergeOrderFollowsScores`
       covers distinct scores only). The branch also prepends U+2581
       to every segment between special tokens, even one that starts with a
-      space; that llama.cpp does the same is recalled, not read. No run has
-      loaded a real `.gguf` whose `tokenizer.ggml.model` is "llama": the two
-      Qwen2.5-0.5B-Instruct files that ChatTerminal ran use "gpt2". The
+      space; that llama.cpp does the same is recalled, not read. The real
+      Gemma, Gemma-2 and Gemma-3 `.gguf` files use "llama"; their ids equal
+      those of tokenizer.json on five plain texts (GGUF Feature B). The
       deferred llama.cpp comparison of "GGUF Feature A" would check the ids
       of a TinyLlama and a Gemma-2 file against llama.cpp; Mistral is in no
       planned run.
