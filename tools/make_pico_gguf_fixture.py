@@ -83,6 +83,14 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       and phi3.rope.scaling.original_context_length = context_length. Fused
       rows in HF order; no real "phi3" file has confirmed it.
 
+  tests/fixtures/tiny_granite_f32.gguf
+      The EXISTING tests/fixtures/tiny_granite.safetensors checkpoint (2
+      layers, 2 heads / 1 kv head x 4 dims, TIED head) converted to GGUF with
+      general.architecture "granite", the llama tensor names and the four
+      scalars granite.attention.scale, .embedding_scale, .residual_scale and
+      .logit_scale (the HF logits_scaling divisor). q/k rows in HF order
+      (GRANITE_QK_PERMUTED); no real "granite" file has confirmed it.
+
   tests/fixtures/tiny_llama_chat_sampling.gguf
       tiny_llama_chat.gguf plus general.sampling.temp = 0.5, top_p = 0.75
       and penalty_repeat = 1.25 (TestChatEngineGGUFSamplingDefaults).
@@ -92,7 +100,7 @@ Run from the repository root:
   python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.*,
                                 tiny_qwen3_f32.gguf, tiny_gemma_f32.gguf,
                                 tiny_gemma3_f32.gguf, tiny_olmo2_f32.gguf,
-                                tiny_phi3_f32.gguf)
+                                tiny_phi3_f32.gguf, tiny_granite_f32.gguf)
 """
 import json
 import os
@@ -172,10 +180,16 @@ PHI3_HF_TO_GGUF = {
 }
 
 
+# Whether llama.cpp's converter permutes the q/k rows of "granite" as for
+# "llama" (unchecked); must match GraniteQKInterleaved of the Pascal reader.
+GRANITE_QK_PERMUTED = False
+
+
 def llama_gguf_tensors(cfg, weights, arch="llama"):
     """Yields (ggml name, float32 array, is_matrix) for every tensor of a
-    llama, qwen3, gemma, gemma3, olmo2 or phi3 GGUF file; q/k rows permuted like
-    convert_hf_to_gguf.py for "llama" only. weights maps HF tensor names to
+    llama, qwen3, gemma, gemma3, olmo2, phi3 or granite GGUF file; q/k rows
+    permuted like convert_hf_to_gguf.py for "llama" (and "granite" when
+    GRANITE_QK_PERMUTED). weights maps HF tensor names to
     float32 arrays (HF [out, in] row layout, q/k in HF rotate_half order);
     norm gains are written raw (no +1 for gemma/gemma3, as the gemma2
     reader)."""
@@ -195,15 +209,16 @@ def llama_gguf_tensors(cfg, weights, arch="llama"):
                           "mlp.up_proj.weight"):
             del block_names[hf_suffix]
         block_names.update(PHI3_HF_TO_GGUF)
+    permuted = arch == "llama" or (arch == "granite" and GRANITE_QK_PERMUTED)
     yield "token_embd.weight", weights["model.embed_tokens.weight"], True
     for b in range(cfg["num_hidden_layers"]):
         hf_p = "model.layers.%d." % b
         gg_p = "blk.%d." % b
         for hf_suffix, gg_suffix in block_names.items():
             data = weights[hf_p + hf_suffix]
-            if arch == "llama" and hf_suffix == "self_attn.q_proj.weight":
+            if permuted and hf_suffix == "self_attn.q_proj.weight":
                 data = permute_qk(data, n_head)
-            elif arch == "llama" and hf_suffix == "self_attn.k_proj.weight":
+            elif permuted and hf_suffix == "self_attn.k_proj.weight":
                 data = permute_qk(data, n_kv)
             yield gg_p + gg_suffix, data, data.ndim == 2
     yield "output_norm.weight", weights["model.norm.weight"], False
@@ -588,6 +603,20 @@ def write_phi3_fixture():
                    "phi3", metadata)
 
 
+def write_granite_fixture():
+    """tiny_granite.safetensors -> tiny_granite_f32.gguf (F32, no tokenizer,
+    tied head) with the key names of gguf constants.py."""
+    cfg, weights = read_fixture("tiny_granite")
+    metadata = common_metadata("granite", cfg) + [
+        ("granite.attention.scale", GGUF_FLOAT32, cfg["attention_multiplier"]),
+        ("granite.embedding_scale", GGUF_FLOAT32, cfg["embedding_multiplier"]),
+        ("granite.residual_scale", GGUF_FLOAT32, cfg["residual_multiplier"]),
+        ("granite.logit_scale", GGUF_FLOAT32, cfg["logits_scaling"]),
+    ]
+    write_f32_gguf(os.path.join(FIX, "tiny_granite_f32.gguf"), cfg, weights,
+                   "granite", metadata)
+
+
 if __name__ == "__main__":
     if "--chat-only" not in sys.argv[1:]:
         if gguf is None:
@@ -600,3 +629,4 @@ if __name__ == "__main__":
     write_gemma3_fixture()
     write_olmo2_fixture()
     write_phi3_fixture()
+    write_granite_fixture()

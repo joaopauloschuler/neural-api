@@ -1136,7 +1136,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
   pQuantizeInt8: boolean = false): TNNet;
 
-// Opens a "llama"/"qwen2"/"qwen3"/"gemma"/"gemma2"/"gemma3"/"olmo2"/"phi3" .gguf, fills Config from <arch>.*, renames
+// Opens a "llama"/"qwen2"/"qwen3"/"gemma"/"gemma2"/"gemma3"/"olmo2"/"phi3"/"granite" .gguf, fills Config from <arch>.*, renames
 // its tensors to the HF names and registers the "llama" q/k de-interleave; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
@@ -1182,6 +1182,11 @@ function CreateLlamaGGUFReader(const FileName: string;
 //            the fused gate|up under blk.N.ffn_up, HF row order; partial
 //            rotary from phi3.rope.dimension_count, sliding window on every
 //            layer; LongRoPE (128k files) raises (no real file checked).
+//   granite - the llama tensor set plus the four multipliers of
+//            SetGraniteFamilyDefaults from granite.attention.scale,
+//            .embedding_scale, .residual_scale and .logit_scale (a divisor,
+//            as HF logits_scaling); HF q/k row order (no real file checked).
+//            granitemoe raises.
 // OUT OF SCOPE for v1 (raise a clear error listing the supported set):
 //   - starcoder2: it uses LayerNorm (not RMSNorm) with biases on EVERY
 //     projection AND a non-gated GELU MLP - more than a trivial flag on the
@@ -20626,6 +20631,17 @@ begin
   Config.RmsNormEps := 1.0e-5;
 end;
 
+// Sets the Granite rope_theta default 1e7 and the no-op multipliers
+// (AttentionMultiplier 0 keeps the 1/sqrt(head_dim) score scale).
+procedure SetGraniteFamilyDefaults(var Config: TLlamaConfig);
+begin
+  Config.RopeTheta := 10000000.0;
+  Config.EmbeddingMultiplier := 1.0;
+  Config.ResidualMultiplier := 1.0;
+  Config.AttentionMultiplier := 0;
+  Config.LogitsScaling := 1.0;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -21409,13 +21425,17 @@ begin
       // the SDPA score scale) and logits_scaling (DIVIDE the final logits).
       // rope_theta defaults 10000000 (Granite's HF default), rms_norm_eps
       // 1e-6, tie_word_embeddings true (the released checkpoints tie).
-      Result.RopeTheta := Obj.Get('rope_theta', 10000000.0);
+      SetGraniteFamilyDefaults(Result);
+      Result.RopeTheta := Obj.Get('rope_theta', Result.RopeTheta);
       Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', True);
       Result.QKVBias := Obj.Get('attention_bias', False);
-      Result.EmbeddingMultiplier := Obj.Get('embedding_multiplier', 1.0);
-      Result.ResidualMultiplier := Obj.Get('residual_multiplier', 1.0);
-      Result.AttentionMultiplier := Obj.Get('attention_multiplier', 0.0);
-      Result.LogitsScaling := Obj.Get('logits_scaling', 1.0);
+      Result.EmbeddingMultiplier := Obj.Get('embedding_multiplier',
+        Result.EmbeddingMultiplier);
+      Result.ResidualMultiplier := Obj.Get('residual_multiplier',
+        Result.ResidualMultiplier);
+      Result.AttentionMultiplier := Obj.Get('attention_multiplier',
+        Result.AttentionMultiplier);
+      Result.LogitsScaling := Obj.Get('logits_scaling', Result.LogitsScaling);
       if Result.LogitsScaling = 0 then
         ImportError('Llama import: Granite logits_scaling must be non-zero ' +
           '(the final logits are DIVIDED by it).');
@@ -25864,6 +25884,8 @@ end;
 
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
+const
+  GraniteQKInterleaved = false;
 var
   Reader: TNNetGGUFReader;
   Arch, GGUFPrefix, HFPrefix: string;
@@ -25939,10 +25961,10 @@ begin
     Arch := Reader.GetMetaString('general.architecture', '');
     if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
        (Arch <> 'gemma') and (Arch <> 'gemma2') and (Arch <> 'gemma3') and
-       (Arch <> 'olmo2') and (Arch <> 'phi3') then
+       (Arch <> 'olmo2') and (Arch <> 'phi3') and (Arch <> 'granite') then
       ImportError('GGUF import: general.architecture "' + Arch +
         '" is not supported by the GGUF builders (supported: llama, qwen2, ' +
-        'qwen3, gemma, gemma2, gemma3, olmo2, phi3). starcoder2 (LayerNorm + full biases + non-gated ' +
+        'qwen3, gemma, gemma2, gemma3, olmo2, phi3, granite). starcoder2 (LayerNorm + full biases + non-gated ' +
         'GELU) and the other fused-slab / MoE / non-Llama-backbone ' +
         'families are out of scope for v1 - import those through their ' +
         'dedicated safetensors builders: ' + FileName);
@@ -26004,6 +26026,28 @@ begin
 
     if Arch = 'llama' then
       ReadRopeScalingMeta
+    else if Arch = 'granite' then
+    begin
+      // The defaults of ReadLlamaConfigFromJSONFile for absent keys; bias
+      // tensors stay unrenamed and are refused. GGUF has no hidden_act key.
+      SetGraniteFamilyDefaults(Config);
+      Config.RopeTheta := Reader.GetMetaFloat(MetaKey('rope.freq_base'),
+        Config.RopeTheta);
+      Config.AttentionMultiplier := Reader.GetMetaFloat(
+        MetaKey('attention.scale'), Config.AttentionMultiplier);
+      Config.EmbeddingMultiplier := Reader.GetMetaFloat(
+        MetaKey('embedding_scale'), Config.EmbeddingMultiplier);
+      Config.ResidualMultiplier := Reader.GetMetaFloat(
+        MetaKey('residual_scale'), Config.ResidualMultiplier);
+      // Kept as the HF logits_scaling divisor (llama.cpp's meaning unchecked).
+      Config.LogitsScaling := Reader.GetMetaFloat(MetaKey('logit_scale'),
+        Config.LogitsScaling);
+      if Config.LogitsScaling = 0 then
+        ImportError('GGUF import: ' + MetaKey('logit_scale') + ' must be ' +
+          'non-zero (the final logits are DIVIDED by it): ' + FileName);
+      ReadRopeScalingMeta;
+      RefuseSlidingWindowMeta;
+    end
     else if (Arch = 'qwen2') or (Arch = 'qwen3') then
     begin
       // Qwen2: the Llama skeleton + q/k/v projection biases. Qwen3: no
@@ -26186,10 +26230,11 @@ begin
     end;
 
     // llama.cpp's convert script permutes the q/k rows from HF rotate_half
-    // into the interleaved rotary layout for "llama" only; the reader undoes
-    // it so the core builder receives HF-order rows. qwen2, qwen3, gemma,
-    // gemma2, gemma3, olmo2 and phi3 use NEOX rope and are read in HF order.
-    if Arch = 'llama' then
+    // into the interleaved rotary layout for "llama"; the reader undoes it so
+    // the core builder receives HF-order rows. qwen2, qwen3, gemma, gemma2,
+    // gemma3, olmo2 and phi3 use NEOX rope and are read in HF order. granite:
+    // unchecked; set GraniteQKInterleaved true if a real file is permuted.
+    if (Arch = 'llama') or ((Arch = 'granite') and GraniteQKInterleaved) then
       for BlockCnt := 0 to NumLayersM1 do
       begin
         HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
@@ -26445,6 +26490,14 @@ begin
   if (not Gemma2) and (Config.RopeLocalTheta > 0) then
     ImportError('Llama GGUF export: per-layer RoPE theta (Gemma-3) is out ' +
       'of scope for v1.');
+  // 0 and 1 are the no-op values of the Granite / MiniCPM multipliers.
+  if ((Config.EmbeddingMultiplier <> 0) and (Config.EmbeddingMultiplier <> 1)) or
+     ((Config.ResidualMultiplier <> 0) and (Config.ResidualMultiplier <> 1)) or
+     (Config.AttentionMultiplier <> 0) or
+     ((Config.LogitsScaling <> 0) and (Config.LogitsScaling <> 1)) then
+    ImportError('Llama GGUF export: the Granite / MiniCPM multipliers ' +
+      '(embedding, residual, attention, logits scaling) are not written by ' +
+      'this exporter; a "llama" file without them would give other logits.');
 
   if Config.HeadDim > 0 then HeadDim := Config.HeadDim
   else HeadDim := Config.HiddenSize div Config.NumHeads;

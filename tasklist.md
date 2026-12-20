@@ -130,7 +130,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
       branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
       pas) raises for everything except "llama", "qwen2", "qwen3", "gemma",
-      "gemma2", "gemma3", "olmo2", "phi3".
+      "gemma2", "gemma3", "olmo2", "phi3", "granite".
       Rule for this list: an architecture gets a subtask when
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
@@ -161,8 +161,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
       biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
       answer correctly only without the de-interleave).
       `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3",
-      "gemma", "gemma2", "gemma3", "olmo2" and "phi3" are read in HF order, which no real
-      file of them has checked. Part (3) of each subtask shows the row order of its architecture.
+      "gemma", "gemma2", "gemma3", "olmo2", "phi3" and "granite" are read in
+      HF order, which no real file of them has checked ("granite" flips with
+      the constant `GraniteQKInterleaved`). Part (3) of each subtask shows
+      the row order of its architecture.
   - [ ] GB1. "qwen3", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "qwen3", and
         `TestBuildFromGGUFQwen3LogitParity` covers the mapping on
@@ -358,13 +360,42 @@ tools under `tools/` need no approval when they help the Pascal coding.
         (GGUF has no activation key; the reader assumes it, as
         `ReadLlamaConfigFromJSONFile` requires "silu"). `SaveLlamaToGGUFEx`
         refuses an olmo2 config (the test checks it) and is not extended.
-  - [ ] GB6. "granite" (dense). The "llama" mapping plus four scalars:
-        `granite.attention.scale` -> `AttentionMultiplier`,
-        `granite.embedding_scale` -> `EmbeddingMultiplier`,
-        `granite.residual_scale` -> `ResidualMultiplier`,
-        `granite.logit_scale` -> `LogitsScaling`. Fixture `tiny_granite`.
-        Real file: ibm-granite/granite-3.3-2b-instruct-GGUF Q4_K_M vs
-        ibm-granite/granite-3.3-2b-instruct. Depends on: nothing.
+  - [ ] GB6. "granite" (dense), part (3) only; waits for the owner's word.
+        `CreateLlamaGGUFReader` maps "granite" (defaults from
+        `SetGraniteFamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
+        calls), and `TestBuildFromGGUFGraniteLogitParity` covers the mapping
+        on `tests/fixtures/tiny_granite_f32.gguf`, a file that
+        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
+        "granite" checkpoint file has loaded. Real file:
+        ibm-granite/granite-3.3-2b-instruct-GGUF Q4_K_M vs the safetensors
+        of ibm-granite/granite-3.3-2b-instruct. The gguf 0.19.0 package
+        confirms the architecture name "granite", its tensor list (the llama
+        set, no bias tensors) and the float32 keys `granite.attention.scale`,
+        `.embedding_scale`, `.residual_scale`, `.logit_scale`; it does not
+        say what llama.cpp's converter writes. `gguf-dump` on the real file
+        must check these assumptions of the reader and the fixture: (a) FIRST:
+        the q/k rows are in HF order (`GraniteQKInterleaved` in the reader
+        and `GRANITE_QK_PERMUTED` in the fixture tool are false); an
+        unchecked recollection says the converter's GraniteModel subclasses
+        LlamaModel, which permutes q/k, and llama.cpp gives "granite" the
+        interleaved "llama" rope type; if so, set both to true; (b) the four
+        keys hold the HF attention_multiplier, embedding_multiplier,
+        residual_multiplier and logits_scaling unchanged, and llama.cpp
+        divides the logits by `granite.logit_scale` as HF does by
+        logits_scaling (the reader keeps the HF divisor); (c) an absent key
+        means the HF value was absent: the reader takes the defaults of
+        `ReadLlamaConfigFromJSONFile` (attention 0 = 1/sqrt(head_dim), the
+        others 1.0; `logit_scale` 0 raises); (d) the file has no
+        `granite.attention.key_length`, or one equal to hidden/heads; (e) the
+        file has `granite.attention.layer_norm_rms_epsilon` (reader default
+        1e-6) and `granite.rope.freq_base` (default 1e7); (f) a tied head has
+        no `output.weight`; (g) the file has no bias tensors (refused as
+        unexpected tensors), no `granite.attention.sliding_window` (raises)
+        and no `granite.rope.scaling.type` other than "none" or "linear"
+        (others raise); (h) the MLP is SwiGLU (GGUF has no activation key).
+        `SaveLlamaToGGUFEx` refuses a config whose Granite / MiniCPM
+        multipliers are not the no-op values (the test checks the message
+        and that no file is written) and is not extended.
   - [ ] GB7. Chat formats for the new architectures (Colab, CPU High-RAM).
         DEFERRED with the llama.cpp comparison of "GGUF Feature A", which
         this subtask needs. `TestGGUFChatAgainstLlamaCpp` (written by that

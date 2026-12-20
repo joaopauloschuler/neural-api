@@ -716,6 +716,7 @@ type
     procedure TestBuildFromGGUFGemma3LogitParity;
     procedure TestBuildFromGGUFOlmo2LogitParity;
     procedure TestBuildFromGGUFPhi3LogitParity;
+    procedure TestBuildFromGGUFGraniteLogitParity;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
     procedure TestBuildFromGGUFWeightOwnerTwin;
@@ -9946,6 +9947,60 @@ begin
           E.Message) > 0;
     end;
     AssertTrue('phi3 rope.scaling.type yarn must raise', Raised);
+    WriteFile('granite', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('granite linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    // This granite file has none of the four scalar keys, no
+    // layer_norm_rms_epsilon and no rope.freq_base: the JSON defaults apply.
+    AssertEquals('granite default attention multiplier', 0.0,
+      Config.AttentionMultiplier, 0);
+    AssertEquals('granite default embedding multiplier', 1.0,
+      Config.EmbeddingMultiplier, 0);
+    AssertEquals('granite default residual multiplier', 1.0,
+      Config.ResidualMultiplier, 0);
+    AssertEquals('granite default logits scaling', 1.0, Config.LogitsScaling, 0);
+    AssertEquals('granite default rms_norm_eps', 1e-6, Config.RmsNormEps, 1e-12);
+    AssertEquals('granite default rope_theta', 10000000.0, Config.RopeTheta, 0);
+    AssertFalse('granite qkv_bias', Config.QKVBias);
+    AssertTrue('granite tied head', Config.TieWordEmbeddings);
+    WriteFile('granite', 'none', 1.0, 0, 'logit_scale', 0.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('must be non-zero (the final logits are DIVIDED',
+          E.Message) > 0;
+    end;
+    AssertTrue('granite logit_scale 0 must raise', Raised);
+    WriteFile('granite', 'none', 1.0, {SlidingWindow=}4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('sliding-window attention', E.Message) > 0;
+    end;
+    AssertTrue('granite attention.sliding_window must raise', Raised);
+    WriteFile('granite', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported (supported: none, linear)',
+          E.Message) > 0;
+    end;
+    AssertTrue('granite rope.scaling.type yarn must raise', Raised);
+    WriteFile('granitemoe', 'none', 1.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported by the GGUF builders', E.Message) > 0;
+    end;
+    AssertTrue('granitemoe must raise', Raised);
     WriteFile('qwen3', 'none', 1.0);
     CreateLlamaGGUFReader(GGUFPath, Config).Free;
     AssertTrue('qwen3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
@@ -10262,6 +10317,104 @@ begin
   end;
   AssertTrue('SaveLlamaToGGUF must refuse a phi3 config', Raised);
   AssertFalse('SaveLlamaToGGUF wrote no phi3 file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// BuildFromGGUFEx on tiny_granite_f32.gguf gives the config, the safetensors
+// and HF logits of tiny_granite; SaveLlamaToGGUF refuses it. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFGraniteLogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  RefusalMessage: string;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(
+    FixturePath('tiny_granite_config.json'));
+  NNRef := BuildGraniteFromSafeTensorsEx(
+    FixturePath('tiny_granite.safetensors'), Config, {SeqLen=}0,
+    {pTrainable=}true, FixturePath('tiny_granite_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_granite_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    // The logits first, so that a mutation shows whether they catch it.
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Granite GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+    AssertLogitParityWithFixture(NNG, FixturePath('tiny_granite_logits.json'),
+      ConfigG.MaxPositions, ConfigG.VocabSize);
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertEquals('attention multiplier', ConfigJ.AttentionMultiplier,
+      ConfigG.AttentionMultiplier, 0);
+    AssertEquals('embedding multiplier', ConfigJ.EmbeddingMultiplier,
+      ConfigG.EmbeddingMultiplier, 0);
+    AssertEquals('residual multiplier', ConfigJ.ResidualMultiplier,
+      ConfigG.ResidualMultiplier, 0);
+    AssertEquals('logits scaling', ConfigJ.LogitsScaling,
+      ConfigG.LogitsScaling, 0);
+    AssertEquals('is_moe', ConfigJ.IsMoE, ConfigG.IsMoE);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('qkv_bias', ConfigJ.QKVBias, ConfigG.QKVBias);
+    AssertEquals('qk_norm', ConfigJ.QKNorm, ConfigG.QKNorm);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    AssertEquals('head_dim', ConfigJ.HeadDim, ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_granite_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_granite.safetensors'));
+  RefusalMessage := '';
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        RefusalMessage := E.Message;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse the granite multipliers, got "' +
+    RefusalMessage + '"', Pos('Granite / MiniCPM multipliers',
+    RefusalMessage) > 0);
+  AssertFalse('SaveLlamaToGGUF wrote no granite file', FileExists(GGUFPath));
   DeleteFile(GGUFPath);
 end;
 
