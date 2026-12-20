@@ -8957,10 +8957,32 @@ modified; limits come from the model and the software, not from the test card.
       5491 MB (5492), through steps 2-18 8136 MB (8140: the steady state is unchanged). Card peak
       6382 MiB on this card (unchanged); denoise 135.3 s (135.9), step 1 9.5 s (10.3). Pico GPU md5
       equal; 16 `TestQwenImage21*` transformer and block tests pass (none trains through a block).
-- [ ] Q4 Host output sharing on the step and prefix nets (needs Q3; `ShareHostOutputsByLiveness` in
+- [x] Q4 Host output sharing on the step and prefix nets (needs Q3; `ShareHostOutputsByLiveness` in
       `PrepareStepPass` and `EncodePrefix`; audit `CanShareHostOutput` for ChannelMulByLayer,
       AxialRotaryEmbedding and SwiGLU; mind the block chain and the First-Block Cache downloads).
       Inferred: about 2 GB of host memory at 1024x1024.
+      Done 2026-12-19: `TQwenImage21Transformer.ShareHostOutputs` (default `DefaultShareHostOutputs`)
+      set on `FPrefixNet` and `FStepNet` right after `TNNet.Create`; the prefix net pins `KRope` and
+      `VProj` (copied into the prefix cache after each forward). The step net is one net run 32 times:
+      the next block, the output net and the First-Block Cache read only its last layer, which the plan
+      always keeps. Audit: all three share (`CanShareHostOutput` = not trainable): ChannelMulByLayer
+      copies all of A then scales in place (as CellMulByCell); SwiGLU writes every element from its
+      input (whole range or chunks); AxialRotaryEmbedding's host forward (TNNetMRotaryEmbedding's)
+      writes every pair; on OpenCL all three write their own buffers, not the host output. The parent
+      TNNetMRotaryEmbedding was left as it is (incremental decode resizes its output; not audited).
+      Example 1024 (Q0's command, `lazbuild -B`): md5 `88d49c24b72e57271c043f3d2df37173`, equal. RSS
+      after load transformer 5491 MB (Q3 5491), steps 2-18 8136 → 6341 MB (above the load: 2645 →
+      850 MB); VmHWM 8375 MB, in encode prompt (Q3 8376); card peak 6382 MiB on this card (unchanged);
+      denoise 135.3 s (Q3 135.3). With `--fbc-threshold 0.1` (4 steps skipped): md5
+      `7e66d9823ef848eb547d5f5d0de23675` before and after (HEAD built apart), steps 8328 → 6534 MB,
+      denoise 108.8 → 109.0 s. Web UI, one 1024 picture in a fresh `--gpu` server: md5
+      `e0cfa4798ac148380ea5583fda4745c8`, equal; VmHWM 9797 → 8381 MB (now in "Reading the
+      description"); host during steps max 8203 → 6371 MB, at the end 3368 MB (kept 3448); wall 275.9 →
+      284.4 s (+5.7 s in the text encoder read, steps 126.1 s both). Pico GPU and CPU md5 equal. 16
+      transformer tests, 6 First-Block Cache tests and 12 tests of the three layers pass; new
+      `TestQwenImage21BlockLayersShareHostOutputs` and `TestQwenImage21TransformerShareHostOutputs`.
+      `TestQwenImage21TransformerOpenCLAttention` fills step-net host outputs with sentinels before the
+      first forward (nil until a shared plan allocates them): it now turns sharing off.
 - [ ] Q5 Card output sharing for the step net (`ShareOpenCLOutputsByLiveness`; mind
       `KeepLastOutputOnOpenCL`). Inferred: 1-1.5 GB of card memory at 1024x1024.
 - [ ] Q6 Web UI: keep the Qwen model loaded between pictures (`LoadComponents` in

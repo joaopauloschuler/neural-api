@@ -9848,6 +9848,7 @@ type
     FStepSourceLayer: TNNetLayer;
     FParallel: boolean;
     FMaxThreads: integer;
+    FShareHostOutputs: boolean;
     // LayerProfiling: wall time of the last EncodePrefix and of every
     // PredictVelocity since it, in ms.
     FLayerProfiling: boolean;
@@ -9990,6 +9991,10 @@ type
     property Parallel: boolean read FParallel write FParallel;
     // Worker cap for those passes; 0 = every CPU thread.
     property MaxThreads: integer read FMaxThreads write FMaxThreads;
+    // TNNet.ShareHostOutputsByLiveness on PrefixNet and StepNet, read when each
+    // is (re)built; true unless NEURAL_SHARE_HOST_OUTPUTS=0.
+    property ShareHostOutputs: boolean read FShareHostOutputs
+      write FShareHostOutputs;
     // TNNet.LayerProfiling on every pass (OpenCL drained per layer: slower);
     // ProfileReport then covers the last EncodePrefix and the steps after it.
     property LayerProfiling: boolean read FLayerProfiling
@@ -117893,6 +117898,7 @@ begin
   FInt8Input := pInt8Input;
   FParallel := true;
   FMaxThreads := 0;
+  FShareHostOutputs := DefaultShareHostOutputs();
   Folder := IncludeTrailingPathDelimiter(TransformerFolder);
   FConfig := ReadQwenImage21TransformerConfig(Folder + 'config.json');
   WeightsFile := SafeTensorsFolderWeightsFile(Folder,
@@ -118283,12 +118289,16 @@ begin
       FreeAndNil(FPrefixInput);
     end;
     FPrefixNet := TNNet.Create();
+    FPrefixNet.ShareHostOutputsByLiveness := FShareHostOutputs;
     FPrefixNet.BuildWeightOwner := FBlockStore[0];
     if HasImages
       then BuildBlockNet(FPrefixNet, TokenCount, qibBlockCausalPrefix, 0,
         FPrefixBlock)
       else BuildBlockNet(FPrefixNet, TokenCount, qibPrefix, 0, FPrefixBlock);
     FPrefixNet.BuildWeightOwner := nil;
+    // Copied into the prefix cache after each forward: kept out of the plan.
+    FPrefixBlock.KRope.OutputPinned := true;
+    FPrefixBlock.VProj.OutputPinned := true;
     if FInt8Input then FPrefixNet.EnableInt8Input();
     PrepareInferenceThreads(FPrefixNet, FParallel, FMaxThreads);
     if HasImages then
@@ -118380,6 +118390,9 @@ begin
     // Block 0 copies img_in's output inside OpenCL memory when it is there.
     FImageInNet.KeepLastOutputOnOpenCL := true;
     FStepNet := TNNet.Create();
+    // Only its last layer is read from outside (the next block, the output net,
+    // the First-Block Cache); the plan keeps that one.
+    FStepNet.ShareHostOutputsByLiveness := FShareHostOutputs;
     FStepNet.BuildWeightOwner := FBlockStore[0];
     BuildBlockNet(FStepNet, TokenCount, qibStep, PrefixCapacity, FStepBlock);
     FStepNet.BuildWeightOwner := nil;

@@ -2883,6 +2883,7 @@ type
   public
     constructor Create(); override;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
     // Frozen verdict: net-wide intra-layer threading is on and the forward
     // stays on the CPU (device forwards are whole-layer on worker 0).
@@ -9859,6 +9860,7 @@ type
     // pSectionT/H/W: channel-PAIR counts per axis (Qwen-Image-2.1: 8, 28, 28).
     constructor Create(pBase: TNeuralFloat;
       pSectionT, pSectionH, pSectionW, pRotaryHeadDim: integer); overload;
+    function CanShareHostOutput(): boolean; override;
   end;
 
   /// 2-D axial Rotary Position Embedding for vision transformers (DINOv3).
@@ -14869,6 +14871,7 @@ type
       function WillOpenCL(): boolean; override;
       {$ENDIF}
       procedure Compute(); override;
+      function CanShareHostOutput(): boolean; override;
       procedure Backpropagate(); override;
   end;
 
@@ -30658,6 +30661,13 @@ begin
   // - only independent elements are partitioned).
   ComputeRange(0, FOutput.Size - 1);
   FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+// Every forward (whole range or chunks) writes each element from the input only;
+// the OpenCL path writes its own buffer, not the host output.
+function TNNetSwiGLU.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 function TNNetSwiGLU.ChunkEligible(): boolean;
@@ -59430,6 +59440,13 @@ constructor TNNetAxialRotaryEmbedding.Create(pBase: TNeuralFloat;
 begin
   inherited Create(pBase, pSectionT, pSectionH, pSectionW, rsmNone, 1.0, 0,
     1.0, 32.0, 0.0, true, pRotaryHeadDim);
+end;
+
+// The parent's host Compute writes every pair of every token from the input; its
+// OpenCL path leaves the host output unwritten. Positions are layer state.
+function TNNetAxialRotaryEmbedding.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 procedure TNNetAxialRotaryEmbedding.BuildThetaCache(pDepth: integer);
@@ -90035,6 +90052,13 @@ begin
   {$ENDIF}
   FOutput.MulChannels(FLayerB.Output);
   FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+// As TNNetCellMulByCell: the host forward copies all of A, then scales it in
+// place; the OpenCL product goes to FMulBuffer, not the host output.
+function TNNetChannelMulByLayer.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 procedure TNNetChannelMulByLayer.Backpropagate();

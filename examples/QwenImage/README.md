@@ -1043,7 +1043,7 @@ comparisons against the previous behaviour. Each is on unless set to `0`:
 | --- | --- |
 | `NEURAL_OPENCL_IMPLICIT_CONV` | the implicit-GEMM OpenCL convolution (FP32 inference); the convolutions build the im2col matrix instead (`neural/neuralopencl.pas`) |
 | `NEURAL_OPENCL_SHARE_OUTPUTS` | OpenCL output buffer reuse by liveness in the VAE nets (`TNNet.ShareOpenCLOutputsByLiveness`) |
-| `NEURAL_SHARE_HOST_OUTPUTS` | host layer output sharing by liveness in the VAE nets (`TNNet.ShareHostOutputsByLiveness`) |
+| `NEURAL_SHARE_HOST_OUTPUTS` | host layer output sharing by liveness in the VAE nets and in the transformer's prefix and step nets (`TNNet.ShareHostOutputsByLiveness`) |
 
 ```
 NEURAL_OPENCL_SHARE_OUTPUTS=0 bin/x86_64-linux/bin/QwenImage --model Qwen-Image-2.1 --int4 -p "..."
