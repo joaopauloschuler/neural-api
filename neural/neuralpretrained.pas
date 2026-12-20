@@ -1151,10 +1151,11 @@ function CreateLlamaGGUFReader(const FileName: string;
 //            MLP stay bias-free); reads the qwen2.* metadata prefix and the
 //            blk.N.attn_{q,k,v}.bias tensors. llama.cpp stores qwen2 q/k rows
 //            in HF order (NEOX rope): no de-interleave. use_sliding_window is
-//            NOT wired (rejected).
+//            NOT wired (rejected). rope.scaling.type none/linear as llama.
 //   qwen3  - the Llama skeleton + per-head q/k RMSNorm (blk.N.attn_{q,k}_
 //            norm.weight), no biases, head_dim from qwen3.attention.key_length;
-//            read in HF q/k row order like qwen2 (no real file checked).
+//            read in HF q/k row order like qwen2 (no real file checked);
+//            rope.scaling.type none/linear as llama.
 //   gemma2 - the Gemma-2 deltas matching BuildGemma2FromSafeTensors:
 //            gated-GELU MLP, zero-centered (1+w) RMSNorm, sqrt(d_model)
 //            embedding scale, sandwich norms (post_attention /
@@ -25844,7 +25845,7 @@ function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
 var
   Reader: TNNetGGUFReader;
-  Arch, ScalingType, GGUFPrefix, HFPrefix: string;
+  Arch, GGUFPrefix, HFPrefix: string;
   BlockCnt, HeadDim, NumLayersM1: integer;
 
   function MetaKey(const Suffix: string): string;
@@ -25872,6 +25873,31 @@ var
     else if not Optional then
       ImportError('GGUF import: missing tensor "' + GGUFName +
         '" in ' + FileName + '.');
+  end;
+
+  // <arch>.rope.scaling.type: "none" (or absent) and "linear" map to
+  // Config.RopeScaling; every other type raises.
+  procedure ReadRopeScalingMeta;
+  var
+    ScalingType: string;
+  begin
+    ScalingType := Reader.GetMetaString(MetaKey('rope.scaling.type'), 'none');
+    if ScalingType = 'linear' then
+    begin
+      Config.RopeScaling.Mode := rsmPositionInterpolation;
+      Config.RopeScaling.Factor := Reader.GetMetaFloat(
+        MetaKey('rope.scaling.factor'), 1.0);
+      if Config.RopeScaling.Factor < 1 then
+        ImportError('GGUF import: ' + MetaKey('rope.scaling.factor') +
+          ' must be >= 1, got ' + FloatToStr(Config.RopeScaling.Factor) +
+          '.');
+      if Config.RopeScaling.Factor = 1.0 then
+        Config.RopeScaling.Mode := rsmNone;
+    end
+    else if ScalingType <> 'none' then
+      ImportError('GGUF import: ' + MetaKey('rope.scaling.type') + ' "' +
+        ScalingType + '" is not supported (supported: none, linear): ' +
+        FileName);
   end;
 
 begin
@@ -25941,31 +25967,14 @@ begin
     end;
 
     if Arch = 'llama' then
-    begin
-      ScalingType := Reader.GetMetaString(MetaKey('rope.scaling.type'), 'none');
-      if ScalingType = 'linear' then
-      begin
-        Config.RopeScaling.Mode := rsmPositionInterpolation;
-        Config.RopeScaling.Factor := Reader.GetMetaFloat(
-          MetaKey('rope.scaling.factor'), 1.0);
-        if Config.RopeScaling.Factor < 1 then
-          ImportError('GGUF import: ' + MetaKey('rope.scaling.factor') +
-            ' must be >= 1, got ' + FloatToStr(Config.RopeScaling.Factor) +
-            '.');
-        if Config.RopeScaling.Factor = 1.0 then
-          Config.RopeScaling.Mode := rsmNone;
-      end
-      else if ScalingType <> 'none' then
-        ImportError('GGUF import: ' + MetaKey('rope.scaling.type') + ' "' +
-          ScalingType + '" is not supported (supported: none, linear): ' +
-          FileName);
-    end
+      ReadRopeScalingMeta
     else if (Arch = 'qwen2') or (Arch = 'qwen3') then
     begin
       // Qwen2: the Llama skeleton + q/k/v projection biases. Qwen3: no
       // biases, per-head RMSNorm on q/k (as ReadLlamaConfigFromJSONFile).
       Config.QKVBias := Arch = 'qwen2';
       Config.QKNorm := Arch = 'qwen3';
+      ReadRopeScalingMeta;
       if Reader.GetMetaBool(MetaKey('attention.sliding_window'), False) or
          (Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0) then
         ImportError('GGUF import: Qwen2/Qwen3 sliding-window attention is ' +

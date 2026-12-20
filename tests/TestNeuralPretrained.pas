@@ -710,6 +710,7 @@ type
     procedure TestQwen35ChatInt4OpenCLAgreement;
     procedure TestBuildFromGGUFQwen2RoundTrip;
     procedure TestBuildFromGGUFQwen3LogitParity;
+    procedure TestCreateLlamaGGUFReaderQwenRopeScaling;
     procedure TestBuildFromGGUFGemma2RoundTrip;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
@@ -9670,6 +9671,89 @@ begin
   finally
     OutG.Free; OutR.Free; Input.Free;
     NNG.Free; NNRef.Free;
+  end;
+end;
+
+// CreateLlamaGGUFReader maps <arch>.rope.scaling.type "linear" of a "qwen3"
+// and a "qwen2" file to RopeScaling and raises for "yarn". Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderQwenRopeScaling;
+var
+  GGUFPath: string;
+  Config: TLlamaConfig;
+  Raised: boolean;
+
+  // A one-block <Arch> file: the metadata the reader requires, dummy tensors
+  // under every name it renames, and the given rope.scaling keys.
+  procedure WriteFile(const Arch, ScalingType: string; Factor: single);
+  const
+    cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
+      'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
+    cBiasTensors: array[0..2] of string = ('attn_q', 'attn_k', 'attn_v');
+  var
+    Writer: TNNetGGUFWriter;
+    Dummy: TNNetVolume;
+    TensorName: string;
+  begin
+    Writer := TNNetGGUFWriter.Create(GGUFPath);
+    Dummy := TNNetVolume.Create(4, 1, 1);
+    try
+      Writer.AddMetaString('general.architecture', Arch);
+      Writer.AddMetaUInt32(Arch + '.block_count', 1);
+      Writer.AddMetaUInt32(Arch + '.context_length', 8);
+      Writer.AddMetaUInt32(Arch + '.embedding_length', 2);
+      Writer.AddMetaUInt32(Arch + '.feed_forward_length', 2);
+      Writer.AddMetaUInt32(Arch + '.attention.head_count', 1);
+      Writer.AddMetaString(Arch + '.rope.scaling.type', ScalingType);
+      Writer.AddMetaFloat32(Arch + '.rope.scaling.factor', Factor);
+      Writer.AddTensorFlat('token_embd.weight', [2, 2], Dummy, gwF32);
+      Writer.AddTensorFlat('output_norm.weight', [4], Dummy, gwF32);
+      for TensorName in cBlockTensors do
+        Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2], Dummy,
+          gwF32);
+      if Arch = 'qwen3' then
+      begin
+        Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
+        Writer.AddTensorFlat('blk.0.attn_k_norm.weight', [4], Dummy, gwF32);
+      end
+      else
+        for TensorName in cBiasTensors do
+          Writer.AddTensorFlat('blk.0.' + TensorName + '.bias', [4], Dummy,
+            gwF32);
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+      Dummy.Free;
+    end;
+  end;
+
+begin
+  GGUFPath := GetTempDir(false) + 'cai_gguf_qwen_rope_scaling_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  try
+    WriteFile('qwen3', 'linear', 4.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('qwen3 linear -> position interpolation',
+      Config.RopeScaling.Mode = rsmPositionInterpolation);
+    AssertEquals('qwen3 linear factor', 4.0, Config.RopeScaling.Factor, 1e-6);
+    WriteFile('qwen2', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('qwen2 linear -> position interpolation',
+      Config.RopeScaling.Mode = rsmPositionInterpolation);
+    AssertEquals('qwen2 linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    WriteFile('qwen3', 'none', 1.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('qwen3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
+    WriteFile('qwen3', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('rope.scaling.type', E.Message) > 0;
+    end;
+    AssertTrue('qwen3 rope.scaling.type yarn must raise', Raised);
+  finally
+    DeleteFile(GGUFPath);
   end;
 end;
 
