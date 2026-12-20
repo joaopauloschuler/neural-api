@@ -32478,6 +32478,7 @@ begin
     end;
     AssertTrue('OnChunk exception ends SynthesizeText', IsRaised);
     AssertEquals('stopped before chunk 1 ran', 2, Probe.ChunkCalls);
+    AssertEquals('... no stage of chunk 1 ran', 3, Probe.StageCalls);
     // An exception in OnStage (after stage B of chunk 0) ends the call too;
     // the next call after both stops gives the same audio.
     Probe.Reset;
@@ -47983,7 +47984,8 @@ const
 var
   Poses: TPoseKeypointsArray;
   Canvas, NativeCanvas: TNNetVolume;
-  JointPos, NativeLitCount, RouteLitCount: integer;
+  JointPos, ValuePos, NativeLitCount, RouteLitCount: integer;
+  ValueDiff: double;
 
   procedure SetPoseScale(Scale: TNeuralFloat);
   var
@@ -48027,8 +48029,14 @@ begin
     DrawOpenPoseBodies(NativeCanvas, 512, 512, Poses);
     DrawOpenPoseBodiesViaDetectResolution(Canvas, 512, 512, Poses);
     AssertEquals('512 photo: same size', NativeCanvas.Size, Canvas.Size);
-    AssertTrue('512 photo: every value within 1e-3',
-      MaxAbsVolumeDiff(NativeCanvas, Canvas) <= 1e-3);
+    // One formatted assert, on the first value off by more than 1e-3 or NaN.
+    for ValuePos := 0 to Canvas.Size - 1 do
+    begin
+      ValueDiff := Abs(NativeCanvas.FData[ValuePos] - Canvas.FData[ValuePos]);
+      if IsNan(ValueDiff) or (ValueDiff > 1e-3) then
+        AssertEquals('512 photo: same value at ' + IntToStr(ValuePos),
+          NativeCanvas.FData[ValuePos], Canvas.FData[ValuePos], 1e-3);
+    end;
 
     SetPoseScale(2.0);
     DrawOpenPoseBodies(NativeCanvas, 1024, 1024, Poses);
