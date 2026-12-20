@@ -1136,7 +1136,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
   pQuantizeInt8: boolean = false): TNNet;
 
-// Opens a "llama"/"qwen2"/"qwen3"/"gemma"/"gemma2"/"gemma3"/"olmo2" .gguf, fills Config from <arch>.*, renames
+// Opens a "llama"/"qwen2"/"qwen3"/"gemma"/"gemma2"/"gemma3"/"olmo2"/"phi3" .gguf, fills Config from <arch>.*, renames
 // its tensors to the HF names and registers the "llama" q/k de-interleave; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
@@ -1178,11 +1178,15 @@ function CreateLlamaGGUFReader(const FileName: string;
 //            post-norm, full-width q/k RMSNorm): blk.N.post_attention_norm /
 //            post_ffw_norm and the qwen3 q/k norm tensors, no attn_norm /
 //            ffn_norm; HF q/k row order (no real file checked).
+//   phi3   - the Phi-3 flags of SetPhi3FamilyDefaults: blk.N.attn_qkv and
+//            the fused gate|up under blk.N.ffn_up, HF row order; partial
+//            rotary from phi3.rope.dimension_count, sliding window on every
+//            layer; LongRoPE (128k files) raises (no real file checked).
 // OUT OF SCOPE for v1 (raise a clear error listing the supported set):
 //   - starcoder2: it uses LayerNorm (not RMSNorm) with biases on EVERY
 //     projection AND a non-gated GELU MLP - more than a trivial flag on the
 //     RMSNorm Llama path, so it is deliberately skipped here.
-//   - phi3 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
+//   - MoE / Mamba / RWKV / BERT / enc-dec etc.:
 //     either need fused slabs or a different
 //     backbone; import those through their dedicated safetensors
 //     builders.
@@ -20614,6 +20618,14 @@ begin
   Config.RmsNormEps := 1.0e-5;
 end;
 
+// Sets the Phi-3 flag (fused bias-free qkv_proj / gate_up_proj slabs) and
+// the HF Phi3Config default eps 1e-5.
+procedure SetPhi3FamilyDefaults(var Config: TLlamaConfig);
+begin
+  Config.FusedQKVGateUp := True;
+  Config.RmsNormEps := 1.0e-5;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -21237,8 +21249,8 @@ begin
       // and a Mistral-style sliding window (HF Phi3 routes
       // config.sliding_window through the SAME mask util as Mistral, on
       // every layer; null/absent = full attention).
-      Result.FusedQKVGateUp := True;
-      Result.RmsNormEps := Obj.Get('rms_norm_eps', 1.0e-5); // Phi3 default
+      SetPhi3FamilyDefaults(Result);
+      Result.RmsNormEps := Obj.Get('rms_norm_eps', Result.RmsNormEps);
       HiddenAct := Obj.Get('hidden_act', 'silu');
       if HiddenAct <> 'silu' then
         ImportError('Llama import: Phi-3 hidden_act "' + HiddenAct +
@@ -25855,7 +25867,8 @@ function CreateLlamaGGUFReader(const FileName: string;
 var
   Reader: TNNetGGUFReader;
   Arch, GGUFPrefix, HFPrefix: string;
-  BlockCnt, HeadDim, NumLayersM1: integer;
+  BlockCnt, HeadDim, NumLayersM1, RotaryDims, TensorMaxPos, TensorPos: integer;
+  HasRopeFactorTensor: boolean;
 
   function MetaKey(const Suffix: string): string;
   begin
@@ -25926,10 +25939,10 @@ begin
     Arch := Reader.GetMetaString('general.architecture', '');
     if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
        (Arch <> 'gemma') and (Arch <> 'gemma2') and (Arch <> 'gemma3') and
-       (Arch <> 'olmo2') then
+       (Arch <> 'olmo2') and (Arch <> 'phi3') then
       ImportError('GGUF import: general.architecture "' + Arch +
         '" is not supported by the GGUF builders (supported: llama, qwen2, ' +
-        'qwen3, gemma, gemma2, gemma3, olmo2). starcoder2 (LayerNorm + full biases + non-gated ' +
+        'qwen3, gemma, gemma2, gemma3, olmo2, phi3). starcoder2 (LayerNorm + full biases + non-gated ' +
         'GELU) and the other fused-slab / MoE / non-Llama-backbone ' +
         'families are out of scope for v1 - import those through their ' +
         'dedicated safetensors builders: ' + FileName);
@@ -26014,6 +26027,43 @@ begin
         ImportError('GGUF import: ' + MetaKey('attention.clamp_kqv') +
           ' (q/k/v clamping) is not wired into this importer: ' + FileName);
     end
+    else if Arch = 'phi3' then
+    begin
+      // The flags of ReadLlamaConfigFromJSONFile; the window applies to every
+      // layer as there. GGUF has no hidden_act key (SwiGLU assumed).
+      SetPhi3FamilyDefaults(Config);
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), Config.RmsNormEps);
+      RotaryDims := integer(Reader.GetMetaInt(MetaKey('rope.dimension_count'),
+        HeadDim));
+      if (RotaryDims < 1) or (RotaryDims > HeadDim) then
+        ImportError('GGUF import: ' + MetaKey('rope.dimension_count') + '=' +
+          IntToStr(RotaryDims) + ' must be in [1, head_dim=' +
+          IntToStr(HeadDim) + ']: ' + FileName);
+      Config.PartialRotaryFactor := RotaryDims / HeadDim;
+      // The builder takes Trunc(head_dim * factor) rotary channels.
+      if Trunc(HeadDim * Config.PartialRotaryFactor) <> RotaryDims then
+        ImportError('GGUF import: ' + MetaKey('rope.dimension_count') + '=' +
+          IntToStr(RotaryDims) + ' is not representable as a partial ' +
+          'rotary factor of head_dim=' + IntToStr(HeadDim) + ': ' + FileName);
+      Config.SlidingWindow := integer(Reader.GetMetaInt(
+        MetaKey('attention.sliding_window'), 0));
+      ReadRopeScalingMeta;
+      // The 128k checkpoints carry LongRoPE as these keys and tensors.
+      HasRopeFactorTensor := false;
+      TensorMaxPos := Reader.Count - 1;
+      for TensorPos := 0 to TensorMaxPos do
+        if Pos('rope_factors_', Reader.TensorName(TensorPos)) > 0 then
+          HasRopeFactorTensor := true;
+      if HasRopeFactorTensor or
+         Reader.HasMetaKey(MetaKey('rope.scaling.attn_factor')) or
+         (Reader.GetMetaInt(MetaKey('rope.scaling.original_context_length'),
+           Config.MaxPositions) <> Config.MaxPositions) then
+        ImportError('GGUF import: LongRoPE of "phi3" (rope_factors_long / ' +
+          'rope_factors_short tensors, ' + MetaKey('rope.scaling.attn_factor') +
+          ' or an original_context_length other than context_length) is ' +
+          'not wired into this importer: ' + FileName);
+    end
     else if Arch = 'gemma' then
     begin
       // Gemma-1: the flags of ReadLlamaConfigFromJSONFile; no window, no
@@ -26079,18 +26129,30 @@ begin
       if Arch <> 'olmo2' then
         Rename(GGUFPrefix + 'attn_norm.weight',
           HFPrefix + 'input_layernorm.weight', false);
-      Rename(GGUFPrefix + 'attn_q.weight',
-        HFPrefix + 'self_attn.q_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_k.weight',
-        HFPrefix + 'self_attn.k_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_v.weight',
-        HFPrefix + 'self_attn.v_proj.weight', false);
+      // Phi-3: fused q|k|v rows and gate|up rows (llama.cpp stores the
+      // fused gate|up under ffn_up), both in HF row order.
+      if Arch = 'phi3' then
+      begin
+        Rename(GGUFPrefix + 'attn_qkv.weight',
+          HFPrefix + 'self_attn.qkv_proj.weight', false);
+        Rename(GGUFPrefix + 'ffn_up.weight',
+          HFPrefix + 'mlp.gate_up_proj.weight', false);
+      end
+      else
+      begin
+        Rename(GGUFPrefix + 'attn_q.weight',
+          HFPrefix + 'self_attn.q_proj.weight', false);
+        Rename(GGUFPrefix + 'attn_k.weight',
+          HFPrefix + 'self_attn.k_proj.weight', false);
+        Rename(GGUFPrefix + 'attn_v.weight',
+          HFPrefix + 'self_attn.v_proj.weight', false);
+        Rename(GGUFPrefix + 'ffn_gate.weight',
+          HFPrefix + 'mlp.gate_proj.weight', false);
+        Rename(GGUFPrefix + 'ffn_up.weight',
+          HFPrefix + 'mlp.up_proj.weight', false);
+      end;
       Rename(GGUFPrefix + 'attn_output.weight',
         HFPrefix + 'self_attn.o_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_gate.weight',
-        HFPrefix + 'mlp.gate_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_up.weight',
-        HFPrefix + 'mlp.up_proj.weight', false);
       Rename(GGUFPrefix + 'ffn_down.weight',
         HFPrefix + 'mlp.down_proj.weight', false);
       if (Arch = 'gemma2') or (Arch = 'gemma3') or (Arch = 'olmo2') then
@@ -26127,7 +26189,7 @@ begin
     // llama.cpp's convert script permutes the q/k rows from HF rotate_half
     // into the interleaved rotary layout for "llama" only; the reader undoes
     // it so the core builder receives HF-order rows. qwen2, qwen3, gemma,
-    // gemma2, gemma3 and olmo2 use NEOX rope and are read in HF order.
+    // gemma2, gemma3, olmo2 and phi3 use NEOX rope and are read in HF order.
     if Arch = 'llama' then
       for BlockCnt := 0 to NumLayersM1 do
       begin

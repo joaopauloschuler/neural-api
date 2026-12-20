@@ -715,6 +715,7 @@ type
     procedure TestBuildFromGGUFGemmaLogitParity;
     procedure TestBuildFromGGUFGemma3LogitParity;
     procedure TestBuildFromGGUFOlmo2LogitParity;
+    procedure TestBuildFromGGUFPhi3LogitParity;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
     procedure TestBuildFromGGUFWeightOwnerTwin;
@@ -9678,7 +9679,7 @@ begin
 end;
 
 // CreateLlamaGGUFReader: rope.scaling.type "linear" sets RopeScaling, "yarn"
-// raises; gemma, gemma3 and olmo2 key defaults and refusals. Coded by Claude (AI).
+// raises; gemma, gemma3, olmo2, phi3 key defaults and refusals. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderRopeScaling;
 var
   GGUFPath: string;
@@ -9686,13 +9687,16 @@ var
   Raised: boolean;
 
   // A one-block <Arch> file: the metadata the reader requires, dummy tensors
-  // under every name it renames, and the given rope.scaling keys.
+  // under every name it renames, the given rope.scaling and extra keys.
   procedure WriteFile(const Arch, ScalingType: string; Factor: single;
     SlidingWindow: integer = 0; const FloatKey: string = '';
-    FloatValue: single = 0);
+    FloatValue: single = 0; const IntKey: string = ''; IntValue: integer = 0;
+    const ExtraTensor: string = '');
   const
     cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
       'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
+    cPhi3BlockTensors: array[0..5] of string = ('attn_norm', 'attn_qkv',
+      'attn_output', 'ffn_up', 'ffn_down', 'ffn_norm');
     cBiasTensors: array[0..2] of string = ('attn_q', 'attn_k', 'attn_v');
   var
     Writer: TNNetGGUFWriter;
@@ -9714,11 +9718,20 @@ var
         Writer.AddMetaUInt32(Arch + '.attention.sliding_window', SlidingWindow);
       if FloatKey <> '' then
         Writer.AddMetaFloat32(Arch + '.' + FloatKey, FloatValue);
+      if IntKey <> '' then
+        Writer.AddMetaUInt32(Arch + '.' + IntKey, IntValue);
       Writer.AddTensorFlat('token_embd.weight', [2, 2], Dummy, gwF32);
       Writer.AddTensorFlat('output_norm.weight', [4], Dummy, gwF32);
-      for TensorName in cBlockTensors do
-        Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2], Dummy,
-          gwF32);
+      if ExtraTensor <> '' then
+        Writer.AddTensorFlat(ExtraTensor, [4], Dummy, gwF32);
+      if Arch = 'phi3' then
+        for TensorName in cPhi3BlockTensors do
+          Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
+            Dummy, gwF32)
+      else
+        for TensorName in cBlockTensors do
+          Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2],
+            Dummy, gwF32);
       if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
@@ -9852,6 +9865,79 @@ begin
           E.Message) > 0;
     end;
     AssertTrue('gemma rope.scaling.type yarn must raise', Raised);
+    WriteFile('phi3', 'none', 1.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    // This phi3 file has no layer_norm_rms_epsilon, rope.freq_base,
+    // attention.key_length, rope.dimension_count or sliding_window keys.
+    AssertEquals('phi3 default rms_norm_eps', 1e-5, Config.RmsNormEps, 1e-12);
+    AssertEquals('phi3 default rope_theta', 10000.0, Config.RopeTheta, 0);
+    AssertEquals('phi3 default head_dim', 0, Config.HeadDim);
+    AssertEquals('phi3 default partial rotary', 1.0,
+      Config.PartialRotaryFactor, 0);
+    AssertEquals('phi3 default sliding_window', 0, Config.SlidingWindow);
+    AssertTrue('phi3 fused qkv/gate_up', Config.FusedQKVGateUp);
+    AssertFalse('phi3 qkv_bias', Config.QKVBias);
+    AssertTrue('phi3 tied head', Config.TieWordEmbeddings);
+    AssertTrue('phi3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
+    WriteFile('phi3', 'linear', 2.0, {SlidingWindow=}4, '', 0,
+      'rope.dimension_count', 1);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('phi3 linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    AssertEquals('phi3 sliding_window', 4, Config.SlidingWindow);
+    AssertEquals('phi3 partial rotary 1/2', 0.5, Config.PartialRotaryFactor, 0);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0,
+      'rope.scaling.original_context_length', 8);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertTrue('phi3 original_context_length = context_length accepted',
+      Config.RopeScaling.Mode = rsmNone);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0,
+      'rope.scaling.original_context_length', 4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('LongRoPE of "phi3"', E.Message) > 0;
+    end;
+    AssertTrue('phi3 original_context_length <> context_length must raise',
+      Raised);
+    WriteFile('phi3', 'none', 1.0, 0, 'rope.scaling.attn_factor', 1.19);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('LongRoPE of "phi3"', E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope.scaling.attn_factor must raise', Raised);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0, '', 0, 'rope_factors_long.weight');
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('LongRoPE of "phi3"', E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope_factors_long tensor must raise', Raised);
+    WriteFile('phi3', 'none', 1.0, 0, '', 0, 'rope.dimension_count', 3);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('must be in [1, head_dim=2]', E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope.dimension_count > head_dim must raise', Raised);
+    WriteFile('phi3', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported (supported: none, linear)',
+          E.Message) > 0;
+    end;
+    AssertTrue('phi3 rope.scaling.type yarn must raise', Raised);
     WriteFile('qwen3', 'none', 1.0);
     CreateLlamaGGUFReader(GGUFPath, Config).Free;
     AssertTrue('qwen3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
@@ -10082,6 +10168,92 @@ begin
   end;
   AssertTrue('SaveLlamaToGGUF must refuse a gemma config', Raised);
   AssertFalse('SaveLlamaToGGUF wrote no gemma file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// BuildFromGGUFEx on tiny_phi3_f32.gguf: the config of tiny_phi3_config.json,
+// the safetensors and HF logits; SaveLlamaToGGUF refuses phi3. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFPhi3LogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(FixturePath('tiny_phi3_config.json'));
+  NNRef := BuildPhi3FromSafeTensorsEx(FixturePath('tiny_phi3.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true, FixturePath('tiny_phi3_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_phi3_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertEquals('fused_qkv_gate_up', ConfigJ.FusedQKVGateUp,
+      ConfigG.FusedQKVGateUp);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('qkv_bias', ConfigJ.QKVBias, ConfigG.QKVBias);
+    AssertEquals('qk_norm', ConfigJ.QKNorm, ConfigG.QKNorm);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    AssertEquals('head_dim', ConfigJ.HeadDim, ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Phi-3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+    // The HF logits also catch an error the two builds would share.
+    AssertLogitParityWithFixture(NNG, FixturePath('tiny_phi3_logits.json'),
+      ConfigG.MaxPositions, ConfigG.VocabSize);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_phi3_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(FixturePath('tiny_phi3.safetensors'));
+  Raised := false;
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        Raised := True;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse a phi3 config', Raised);
+  AssertFalse('SaveLlamaToGGUF wrote no phi3 file', FileExists(GGUFPath));
   DeleteFile(GGUFPath);
 end;
 

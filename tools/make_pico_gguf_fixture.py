@@ -74,6 +74,15 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       attention.key_length (the HF config has no head_dim). q/k rows in HF
       order; no real "olmo2" file has confirmed it.
 
+  tests/fixtures/tiny_phi3_f32.gguf
+      The EXISTING tests/fixtures/tiny_phi3.safetensors checkpoint (2
+      layers, 4 heads / 2 kv heads x 8 dims, partial rotary 0.75, sliding
+      window 4, TIED head) converted to GGUF with general.architecture
+      "phi3", blk.N.attn_qkv and the fused gate|up under blk.N.ffn_up (no
+      ffn_gate), phi3.rope.dimension_count 6, phi3.attention.sliding_window
+      and phi3.rope.scaling.original_context_length = context_length. Fused
+      rows in HF order; no real "phi3" file has confirmed it.
+
   tests/fixtures/tiny_llama_chat_sampling.gguf
       tiny_llama_chat.gguf plus general.sampling.temp = 0.5, top_p = 0.75
       and penalty_repeat = 1.25 (TestChatEngineGGUFSamplingDefaults).
@@ -82,7 +91,8 @@ Run from the repository root:
   /home/bpsa/x/bin/python tools/make_pico_gguf_fixture.py
   python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.*,
                                 tiny_qwen3_f32.gguf, tiny_gemma_f32.gguf,
-                                tiny_gemma3_f32.gguf, tiny_olmo2_f32.gguf)
+                                tiny_gemma3_f32.gguf, tiny_olmo2_f32.gguf,
+                                tiny_phi3_f32.gguf)
 """
 import json
 import os
@@ -154,9 +164,17 @@ OLMO2_NORM_HF_TO_GGUF = {
 }
 
 
+# Phi-3 fused slabs (gguf tensor_mapping.py maps qkv_proj to ATTN_QKV and
+# gate_up_proj to FFN_UP); they replace the separate q/k/v and gate/up names.
+PHI3_HF_TO_GGUF = {
+    "self_attn.qkv_proj.weight": "attn_qkv.weight",
+    "mlp.gate_up_proj.weight": "ffn_up.weight",
+}
+
+
 def llama_gguf_tensors(cfg, weights, arch="llama"):
     """Yields (ggml name, float32 array, is_matrix) for every tensor of a
-    llama, qwen3, gemma, gemma3 or olmo2 GGUF file; q/k rows permuted like
+    llama, qwen3, gemma, gemma3, olmo2 or phi3 GGUF file; q/k rows permuted like
     convert_hf_to_gguf.py for "llama" only. weights maps HF tensor names to
     float32 arrays (HF [out, in] row layout, q/k in HF rotate_half order);
     norm gains are written raw (no +1 for gemma/gemma3, as the gemma2
@@ -171,6 +189,12 @@ def llama_gguf_tensors(cfg, weights, arch="llama"):
     if arch == "olmo2":
         del block_names["input_layernorm.weight"]
         block_names.update(OLMO2_NORM_HF_TO_GGUF)
+    if arch == "phi3":
+        for hf_suffix in ("self_attn.q_proj.weight", "self_attn.k_proj.weight",
+                          "self_attn.v_proj.weight", "mlp.gate_proj.weight",
+                          "mlp.up_proj.weight"):
+            del block_names[hf_suffix]
+        block_names.update(PHI3_HF_TO_GGUF)
     yield "token_embd.weight", weights["model.embed_tokens.weight"], True
     for b in range(cfg["num_hidden_layers"]):
         hf_p = "model.layers.%d." % b
@@ -548,6 +572,22 @@ def write_olmo2_fixture():
                    "olmo2", common_metadata("olmo2", cfg))
 
 
+def write_phi3_fixture():
+    """tiny_phi3.safetensors -> tiny_phi3_f32.gguf (F32, no tokenizer, tied
+    head); rope.dimension_count = int(partial_rotary_factor * head_dim)."""
+    cfg, weights = read_fixture("tiny_phi3")
+    head_dim = cfg["hidden_size"] // cfg["num_attention_heads"]
+    metadata = common_metadata("phi3", cfg) + [
+        ("phi3.rope.dimension_count", GGUF_UINT32,
+         int(cfg["partial_rotary_factor"] * head_dim)),
+        ("phi3.attention.sliding_window", GGUF_UINT32, cfg["sliding_window"]),
+        ("phi3.rope.scaling.original_context_length", GGUF_UINT32,
+         cfg["max_position_embeddings"]),
+    ]
+    write_f32_gguf(os.path.join(FIX, "tiny_phi3_f32.gguf"), cfg, weights,
+                   "phi3", metadata)
+
+
 if __name__ == "__main__":
     if "--chat-only" not in sys.argv[1:]:
         if gguf is None:
@@ -559,3 +599,4 @@ if __name__ == "__main__":
     write_gemma_fixture()
     write_gemma3_fixture()
     write_olmo2_fixture()
+    write_phi3_fixture()

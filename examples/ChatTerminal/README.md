@@ -53,7 +53,7 @@ The model path may also be a `.gguf` checkpoint file (the llama.cpp
 format), or a directory that holds exactly one `.gguf` and no
 `config.json`. `TChatEngine.LoadModel` loads a `.gguf` checkpoint file whose
 `general.architecture` is `llama`, `qwen2`, `qwen3`, `gemma`, `gemma2`,
-`gemma3` or `olmo2`, and refuses every other architecture. The `.gguf` checkpoint
+`gemma3`, `olmo2` or `phi3`, and refuses every other architecture. The `.gguf` checkpoint
 file replaces the JSON files of a model directory:
 `TNeuralHFTokenizer.LoadFromGGUF` reads the tokenizer from the
 `tokenizer.ggml.*` metadata (`tokenizer.ggml.model` `gpt2`: byte-level
@@ -100,8 +100,8 @@ only: the text is readable, and the `--gpu` text
 equals the `--cpu` text. No run has compared the output of a `.gguf`
 checkpoint file with its safetensors original or with llama.cpp. Only the
 `qwen2` architecture and the `gpt2` tokenizer path have run on a real
-`.gguf` checkpoint file; the `llama`, `qwen3`, `gemma`, `gemma2`, `gemma3`
-and `olmo2` architectures and the `llama` and `t5` tokenizer paths have run on
+`.gguf` checkpoint file; the `llama`, `qwen3`, `gemma`, `gemma2`, `gemma3`,
+`olmo2` and `phi3` architectures and the `llama` and `t5` tokenizer paths have run on
 fixture files only. None of the tested models below is a `.gguf`
 checkpoint file.
 

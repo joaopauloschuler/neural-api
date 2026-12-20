@@ -130,7 +130,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
       branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
       pas) raises for everything except "llama", "qwen2", "qwen3", "gemma",
-      "gemma2", "gemma3", "olmo2".
+      "gemma2", "gemma3", "olmo2", "phi3".
       Rule for this list: an architecture gets a subtask when
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
@@ -161,7 +161,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
       answer correctly only without the de-interleave).
       `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3",
-      "gemma", "gemma2", "gemma3" and "olmo2" are read in HF order, which no real
+      "gemma", "gemma2", "gemma3", "olmo2" and "phi3" are read in HF order, which no real
       file of them has checked. Part (3) of each subtask shows the row order of its architecture.
   - [ ] GB1. "qwen3", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "qwen3", and
@@ -271,18 +271,53 @@ tools under `tools/` need no approval when they help the Pascal coding.
         reader fills `RopeScaling` from it as `ReadLlamaConfigFromJSONFile`
         does from `rope_scaling`, and raises for other types). `SaveLlamaToGGUFEx` refuses a gemma3 config (the
         test checks it) and is not extended.
-  - [ ] GB4. "phi3". Flags: `FusedQKVGateUp`, `PartialRotaryFactor` from
-        `phi3.rope.dimension_count / head_dim`, `SlidingWindow` from
-        `phi3.attention.sliding_window`, `rms_norm_eps` default 1e-5.
-        Renames: `blk.N.attn_qkv.weight` -> `self_attn.qkv_proj.weight`
-        (24880) and `blk.N.ffn_up.weight` -> `mlp.gate_up_proj.weight`
-        (25332; llama.cpp stores the fused gate|up under `ffn_up` and writes
-        no `ffn_gate`). A file with `phi3.rope.scaling.attn_factor` or
-        `rope_factors_long` tensors (the 128k checkpoints) follows whatever
-        `ReadLlamaConfigFromJSONFile` does for "longrope" today. Fixture
-        `tiny_phi3`. Real file: microsoft/Phi-3-mini-4k-instruct-gguf
-        `Phi-3-mini-4k-instruct-q4.gguf` (2.2 GB) vs microsoft/Phi-3-mini-4k-
-        instruct. Depends on: nothing.
+  - [ ] GB4. "phi3", part (3) only; waits for the owner's word.
+        `CreateLlamaGGUFReader` maps "phi3" (flags from
+        `SetPhi3FamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
+        calls), and `TestBuildFromGGUFPhi3LogitParity` covers the mapping on
+        `tests/fixtures/tiny_phi3_f32.gguf`, a file that
+        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
+        "phi3" checkpoint file has loaded. Real file:
+        microsoft/Phi-3-mini-4k-instruct-gguf `Phi-3-mini-4k-instruct-q4.gguf`
+        (2.2 GB) vs the safetensors of microsoft/Phi-3-mini-4k-instruct.
+        The gguf 0.19.0 package confirms the architecture name "phi3", its
+        tensor list (`attn_qkv`, `ffn_up`, no `ffn_gate`, plus optional
+        `attn_q`/`attn_k`/`attn_v`, `rope_factors_long`,
+        `rope_factors_short`), the HF mapping `self_attn.qkv_proj` ->
+        `attn_qkv` and `mlp.gate_up_proj` -> `ffn_up` (`tensor_mapping.py`)
+        and the key spellings `phi3.rope.dimension_count`,
+        `.attention.sliding_window`, `.rope.scaling.attn_factor`,
+        `.rope.scaling.original_context_length`; it does not say what
+        llama.cpp's converter writes. `gguf-dump` on the real file must
+        check these assumptions of the reader and the fixture: (a) the
+        fused q|k|v rows of `attn_qkv` and the gate|up rows of `ffn_up` are
+        in HF order (gate first), not permuted; (b) the file has
+        `phi3.rope.dimension_count` = int(partial_rotary_factor * head_dim)
+        (96 for Phi-3-mini; absent means full rotary); (c) the file has
+        `phi3.attention.sliding_window` equal to the HF `sliding_window`
+        (2047 for Phi-3-mini-4k, from memory); absent means full attention;
+        the builder applies the window on every layer, as for safetensors;
+        (d) `phi3.rope.scaling.original_context_length`, if present, equals
+        `phi3.context_length` for the 4k file (the reader raises otherwise);
+        (e) the file has `phi3.attention.layer_norm_rms_epsilon` (reader
+        default 1e-5) and `phi3.rope.freq_base` (default 10000); (f) an
+        untied head has `output.weight`; (g) the file has no bias tensors
+        and no separate `attn_q`/`attn_k`/`attn_v` (the reader requires
+        `attn_qkv`; bias tensors are refused as unexpected tensors); (h)
+        `phi3.rope.scaling.type` is absent, "none" or "linear" (others
+        raise); (i) the MLP is SwiGLU (GGUF has no activation key).
+        OPEN, LongRoPE (the 128k checkpoints): `ReadLlamaConfigFromJSONFile`
+        builds it from safetensors (`rsmLongRoPE`, long_factor table, static
+        long-context import), but the GGUF reader raises on any
+        `rope_factors_*` tensor, on `phi3.rope.scaling.attn_factor` and on
+        an `original_context_length` other than `context_length`. A mapping
+        needs the meaning of llama.cpp's stored factors and attn_factor
+        (unchecked) and a builder exception for the factor tensors.
+        `SaveLlamaToGGUFEx` refuses a phi3 config (the test checks that no
+        file is written) and is not extended. Chat format detection reads
+        the template string only (`tokenizer.chat_template` of the file vs
+        `tokenizer_config.json` of a directory), so a phi3 `.gguf` gets the
+        same `cfPhi3` result when the file carries the HF template.
   - [ ] GB5. "olmo2", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "olmo2" (flags from
         `SetOlmo2FamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
