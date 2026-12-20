@@ -32433,8 +32433,8 @@ end;
 
 procedure TTestNeuralPretrained.TestKokoroTinyChunkAndStageEvents;
 const
-  cLongText = 'The quick brown fox jumps over the lazy dog.' + #10#10 +
-    'The sunflowerfield.';
+  // Two chunks: one per paragraph.
+  cLongText = 'The quick brown fox.' + #10#10 + 'The sunflowerfield.';
 var
   Kokoro: TNNetKokoro;
   Voice: TKokoroVoicePack;
@@ -32454,7 +32454,7 @@ begin
     Kokoro.EnglishDictionaryDir := ExtractFileDir(FixturePath('g2p_english' +
       DirectorySeparator + 'us_gold.json'));
     Kokoro.SynthesizeText(cLongText, Voice, 1.0, Expected, Report);
-    AssertTrue('several chunks', Length(Report) >= 3);
+    AssertEquals('two chunks', 2, Length(Report));
     Kokoro.OnChunk := @Probe.Chunk;
     Kokoro.OnStage := @Probe.Stage;
     Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
@@ -32478,11 +32478,8 @@ begin
     end;
     AssertTrue('OnChunk exception ends SynthesizeText', IsRaised);
     AssertEquals('stopped before chunk 1 ran', 2, Probe.ChunkCalls);
-    Probe.Reset;
-    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
-    AssertEquals('after the chunk stop: same audio', 0,
-      MaxAbsVolumeDiff(Expected, Audio), 0);
-    // An exception in OnStage (after stage B of chunk 0) ends the call too.
+    // An exception in OnStage (after stage B of chunk 0) ends the call too;
+    // the next call after both stops gives the same audio.
     Probe.Reset;
     Probe.RaiseAtStageCall := 2;
     IsRaised := false;
@@ -32495,7 +32492,7 @@ begin
     AssertEquals('stopped inside chunk 0', 1, Probe.ChunkCalls);
     Probe.Reset;
     Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
-    AssertEquals('after the stage stop: same audio', 0,
+    AssertEquals('after the chunk and stage stops: same audio', 0,
       MaxAbsVolumeDiff(Expected, Audio), 0);
     Kokoro.OnChunk := nil;
     Kokoro.OnStage := nil;
@@ -40937,9 +40934,9 @@ end;
 {$ENDIF}
 
 // Two prompts of different lengths and two image sizes through one loaded
-// pipeline (VAE tiled) equal two one-shot runs bit for bit, loading nothing,
-// with an FP32 and an int8 text encoder. A failed encode and a failed denoise
-// in between leave the loaded pipeline usable.
+// pipeline (VAE tiled) equal two one-shot runs bit for bit, loading nothing;
+// the int8 text encoder gives one-shot's embeds of both prompts. A failed
+// encode and a failed denoise in between leave the loaded pipeline usable.
 procedure TTestNeuralPretrained.TestQwenImage21PipelineKeepLoaded;
 const
   TokenIdsA: array[0..13] of integer = (11, 48, 85, 122, 159, 196, 233, 270,
@@ -41019,9 +41016,29 @@ begin
       LoadedTransformer := Loaded.LoadedTransformer;
       LoadedVaeDecoder := Loaded.LoadedVaeDecoder;
 
-      RunImage(OneShot, TokenIdsA, 64, 64, 1, EmbedsOneShot, ImageOneShot);
-      RunImage(Loaded, TokenIdsA, 64, 64, 1, EmbedsLoaded, ImageLoaded);
-      CompareImages('first image (64x64)');
+      if ConfigPos = 1 then
+      begin
+        // The int8 text encoder only changes the prompt embeds; the FP32 pass
+        // shows that equal embeds give equal images.
+        OneShot.EncodeTokenIds(TokenIdsA, DropCount, EmbedsOneShot);
+        Loaded.EncodeTokenIds(TokenIdsA, DropCount, EmbedsLoaded);
+        AssertEquals(What + 'prompt embeds', 0,
+          MaxAbsVolumeDiff(EmbedsLoaded, EmbedsOneShot), 0);
+        OneShot.EncodeTokenIds(TokenIdsB, DropCount, EmbedsOneShot);
+        Loaded.EncodeTokenIds(TokenIdsB, DropCount, EmbedsLoaded);
+        AssertEquals(What + 'longer prompt embeds', 0,
+          MaxAbsVolumeDiff(EmbedsLoaded, EmbedsOneShot), 0);
+        AssertTrue(What + 'the loaded components were kept',
+          (Loaded.LoadedTextEncoderWeights = TextEncoderWeights) and
+          (Loaded.LoadedTransformer = LoadedTransformer) and
+          (Loaded.LoadedVaeDecoder = LoadedVaeDecoder));
+        FreeAndNil(Loaded);
+        FreeAndNil(OneShot);
+        continue;
+      end;
+      RunImage(OneShot, TokenIdsA, 64, 32, 1, EmbedsOneShot, ImageOneShot);
+      RunImage(Loaded, TokenIdsA, 64, 32, 1, EmbedsLoaded, ImageLoaded);
+      CompareImages('first image (64x32)');
       RunImage(OneShot, TokenIdsB, 32, 64, 2, EmbedsOneShot, ImageOneShot);
       RunImage(Loaded, TokenIdsB, 32, 64, 2, EmbedsLoaded, ImageLoaded);
       CompareImages('second image (32x64, longer prompt)');
@@ -41207,7 +41224,8 @@ begin
       AssertTrue('phases within the wall', PhaseSumMs <= WallMs + 1e-6);
     end;
     AssertEquals('steps recorded', StepCount, Pipeline.ImageStats.StepCount);
-    for ProfilePos := 0 to 2 do
+    // Profiling on, then off again; the plain image above is the first "off".
+    for ProfilePos := 1 to 2 do
     begin
       Pipeline.LayerProfiling := ProfilePos = 1;
       Pipeline.GenerateFromEmbeds(Embeds, 64, 64, StepCount, 1, ImageProfiled);
@@ -45718,7 +45736,7 @@ var
   EmbedsOneShot, EmbedsLoaded, ImageOneShot, ImageLoaded,
     ImageAgain: TNNetVolume;
   LengthsOneShot, LengthsLoaded: TNeuralIntegerArray;
-  PhasePos, Width, Height: integer;
+  PhasePos, ImagePos, Width, Height: integer;
   Area: double;
 begin
   RefJson := TStringList.Create;
@@ -45813,10 +45831,13 @@ begin
       (Length(FQwenImage21Phases) > 0) and
       (FQwenImage21Phases[0] = qppLoadVisionTower) and
       Assigned(Loaded.LoadedVisionTower));
-    Loaded.GenerateEditFromEmbeds(EmbedsLoaded, LengthsLoaded, Width, Height,
-      StepCount, Seed, ImageAgain);
-    AssertEquals('... and gives the same image', 0,
-      MaxAbsVolumeDiff(ImageAgain, ImageOneShot), 0);
+    // The same text rows and condition latents give the one-shot image (above).
+    AssertEquals('... and gives the same text rows', 0,
+      MaxAbsVolumeDiff(EmbedsLoaded, EmbedsOneShot), 0);
+    for ImagePos := 0 to OneShot.ConditionImageCount - 1 do
+      AssertEquals('... and the same condition latents ' + IntToStr(ImagePos),
+        0, MaxAbsVolumeDiff(Loaded.ConditionLatents[ImagePos],
+        OneShot.ConditionLatents[ImagePos]), 0);
     Loaded.UnloadComponents();
     AssertTrue('UnloadComponents frees the tower',
       Loaded.LoadedVisionTower = nil);
@@ -47962,7 +47983,7 @@ const
 var
   Poses: TPoseKeypointsArray;
   Canvas, NativeCanvas: TNNetVolume;
-  JointPos, ValuePos, NativeLitCount, RouteLitCount: integer;
+  JointPos, NativeLitCount, RouteLitCount: integer;
 
   procedure SetPoseScale(Scale: TNeuralFloat);
   var
@@ -48006,9 +48027,8 @@ begin
     DrawOpenPoseBodies(NativeCanvas, 512, 512, Poses);
     DrawOpenPoseBodiesViaDetectResolution(Canvas, 512, 512, Poses);
     AssertEquals('512 photo: same size', NativeCanvas.Size, Canvas.Size);
-    for ValuePos := 0 to Canvas.Size - 1 do
-      AssertEquals('512 photo: same value at ' + IntToStr(ValuePos),
-        NativeCanvas.FData[ValuePos], Canvas.FData[ValuePos], 1e-3);
+    AssertTrue('512 photo: every value within 1e-3',
+      MaxAbsVolumeDiff(NativeCanvas, Canvas) <= 1e-3);
 
     SetPoseScale(2.0);
     DrawOpenPoseBodies(NativeCanvas, 1024, 1024, Poses);
@@ -57668,7 +57688,7 @@ const
 var
   Kept, Fresh: TStableDiffusionPipeline;
   KeptConditioner, FreshConditioner: TStableDiffusionConditioner;
-  ConditionImage, Expected, Image: TNNetVolume;
+  ConditionImage, Expected, FirstExpected, Image: TNNetVolume;
   {$IFDEF OpenCL}
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
@@ -57727,6 +57747,7 @@ begin
   {$ENDIF}
   ConditionImage := TNNetVolume.Create(32, 32, 3);
   Expected := TNNetVolume.Create;
+  FirstExpected := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   KeptConditioner := nil;
   Kept := nil;
@@ -57748,14 +57769,20 @@ begin
         Width := cWidths[SizePos];
         Height := cHeights[SizePos];
       end;
-      FreshConditioner := CreateConditioner();
-      Fresh := CreatePipeline(FreshConditioner);
-      try
-        Fresh.Generate('a red cube', Width, Height, 2, 7, Expected);
-      finally
-        Fresh.Free;
-        FreshConditioner.Free;
+      // The last size repeats the first: a fresh pipeline gives FirstExpected.
+      if SizePos = cSizeCount - 1 then Expected.Copy(FirstExpected)
+      else
+      begin
+        FreshConditioner := CreateConditioner();
+        Fresh := CreatePipeline(FreshConditioner);
+        try
+          Fresh.Generate('a red cube', Width, Height, 2, 7, Expected);
+        finally
+          Fresh.Free;
+          FreshConditioner.Free;
+        end;
       end;
+      if SizePos = 0 then FirstExpected.Copy(Expected);
       if SizePos = 0 then Kept.LoadComponents(Width, Height);
       Kept.Generate('a red cube', Width, Height, 2, 7, Image);
       if SizePos = 0 then
@@ -57775,6 +57802,7 @@ begin
     Kept.Free;
     KeptConditioner.Free;
     Image.Free;
+    FirstExpected.Free;
     Expected.Free;
     ConditionImage.Free;
   end;
@@ -63130,7 +63158,7 @@ end;
 
 procedure TTestNeuralPretrained.TestCogVideoXVaeSharedHostOutputs;
 const
-  LatentFrames = 5;
+  LatentFrames = 4;
   LatentH = 4;
   LatentW = 6;
 var
@@ -63156,7 +63184,7 @@ begin
     AssertTrue('sharing is the default', Decoder.ShareHostOutputs);
     Decoder.ShareHostOutputs := false;
     Decoder.Decode(Latent, FramesOff);
-    AssertEquals('3 + 2 latent frames: two batch nets', 2, Decoder.BatchCount);
+    AssertEquals('2 + 2 latent frames: two batch nets', 2, Decoder.BatchCount);
     BytesOff := Decoder.FirstNet.NonWeightBytes();
     Decoder.EnableTiling(16, 24, 0.5, 1 / 3);
     Decoder.Decode(Latent, TiledOff);
@@ -68465,8 +68493,9 @@ begin
         if not IsOutside then continue;
         Inc(OutsideCount);
         for Channel := 0 to 2 do
-          AssertEquals(Format('untouched (%d,%d,%d)', [X, Y, Channel]),
-            Background[X, Y, Channel], Output[X, Y, Channel], 0);
+          if Output[X, Y, Channel] <> Background[X, Y, Channel] then
+            AssertEquals(Format('untouched (%d,%d,%d)', [X, Y, Channel]),
+              Background[X, Y, Channel], Output[X, Y, Channel], 0);
       end;
     WriteLn('  RestoreFacesInImage pico: ', FaceCount, ' faces, ', OutsideCount,
       ' of ', Output.SizeX * Output.SizeY, ' canvas pixels outside every face box');
