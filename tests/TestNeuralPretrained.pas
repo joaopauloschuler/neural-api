@@ -713,6 +713,7 @@ type
     procedure TestCreateLlamaGGUFReaderRopeScaling;
     procedure TestBuildFromGGUFGemma2RoundTrip;
     procedure TestBuildFromGGUFGemma3LogitParity;
+    procedure TestBuildFromGGUFOlmo2LogitParity;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
     procedure TestBuildFromGGUFWeightOwnerTwin;
@@ -9675,8 +9676,8 @@ begin
   end;
 end;
 
-// CreateLlamaGGUFReader: rope.scaling.type "linear" of qwen2/qwen3/gemma2/gemma3
-// sets RopeScaling, "yarn" raises; gemma3 key defaults. Coded by Claude (AI).
+// CreateLlamaGGUFReader: rope.scaling.type "linear" sets RopeScaling, "yarn"
+// raises; gemma3 and olmo2 key defaults. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderRopeScaling;
 var
   GGUFPath: string;
@@ -9685,7 +9686,8 @@ var
 
   // A one-block <Arch> file: the metadata the reader requires, dummy tensors
   // under every name it renames, and the given rope.scaling keys.
-  procedure WriteFile(const Arch, ScalingType: string; Factor: single);
+  procedure WriteFile(const Arch, ScalingType: string; Factor: single;
+    SlidingWindow: integer = 0);
   const
     cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
       'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
@@ -9706,17 +9708,19 @@ var
       Writer.AddMetaUInt32(Arch + '.attention.head_count', 1);
       Writer.AddMetaString(Arch + '.rope.scaling.type', ScalingType);
       Writer.AddMetaFloat32(Arch + '.rope.scaling.factor', Factor);
+      if SlidingWindow > 0 then
+        Writer.AddMetaUInt32(Arch + '.attention.sliding_window', SlidingWindow);
       Writer.AddTensorFlat('token_embd.weight', [2, 2], Dummy, gwF32);
       Writer.AddTensorFlat('output_norm.weight', [4], Dummy, gwF32);
       for TensorName in cBlockTensors do
         Writer.AddTensorFlat('blk.0.' + TensorName + '.weight', [2, 2], Dummy,
           gwF32);
-      if (Arch = 'qwen3') or (Arch = 'gemma3') then
+      if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Writer.AddTensorFlat('blk.0.attn_q_norm.weight', [4], Dummy, gwF32);
         Writer.AddTensorFlat('blk.0.attn_k_norm.weight', [4], Dummy, gwF32);
       end;
-      if (Arch = 'gemma2') or (Arch = 'gemma3') then
+      if (Arch = 'gemma2') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Writer.AddTensorFlat('blk.0.post_attention_norm.weight', [4], Dummy,
           gwF32);
@@ -9760,6 +9764,23 @@ begin
     AssertEquals('gemma3 default local theta', 10000.0, Config.RopeLocalTheta,
       0);
     AssertEquals('gemma3 default pattern', 6, Config.SlidingWindowPattern);
+    WriteFile('olmo2', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('olmo2 linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    // This olmo2 file has no layer_norm_rms_epsilon, rope.freq_base or
+    // attention.key_length.
+    AssertEquals('olmo2 default rms_norm_eps', 1e-5, Config.RmsNormEps, 1e-12);
+    AssertEquals('olmo2 default rope_theta', 10000.0, Config.RopeTheta, 0);
+    AssertEquals('olmo2 default head_dim', 0, Config.HeadDim);
+    WriteFile('olmo2', 'none', 1.0, {SlidingWindow=}4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('attention.sliding_window', E.Message) > 0;
+    end;
+    AssertTrue('olmo2 attention.sliding_window must raise', Raised);
     WriteFile('qwen3', 'none', 1.0);
     CreateLlamaGGUFReader(GGUFPath, Config).Free;
     AssertTrue('qwen3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
@@ -9978,6 +9999,94 @@ begin
   end;
   AssertTrue('SaveLlamaToGGUF must refuse a gemma3 config', Raised);
   AssertFalse('SaveLlamaToGGUF wrote no gemma3 file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
+end;
+
+// BuildFromGGUFEx on tiny_olmo2_f32.gguf: the config of tiny_olmo2_config.json
+// and the safetensors logits; SaveLlamaToGGUF refuses olmo2. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFOlmo2LogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(FixturePath('tiny_olmo2_config.json'));
+  NNRef := BuildOlmo2FromSafeTensorsEx(FixturePath('tiny_olmo2.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true, FixturePath('tiny_olmo2_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_olmo2_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertTrue('post_norm_reordered', ConfigG.PostNormReordered);
+    AssertTrue('qk_norm_full_width', ConfigG.QKNormFullWidth);
+    AssertFalse('qk_norm (per head)', ConfigG.QKNorm);
+    AssertFalse('qkv_bias', ConfigG.QKVBias);
+    AssertFalse('sandwich_norm', ConfigG.SandwichNorm);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    // The fixture has no olmo2.attention.key_length, as the HF config has no
+    // head_dim: both readers leave 0 (hidden / heads).
+    AssertEquals('head_dim', ConfigJ.HeadDim, ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    AssertEquals('embed_scale', ConfigJ.EmbedScale, ConfigG.EmbedScale, 0);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('OLMo-2 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_olmo2_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_olmo2.safetensors'));
+  Raised := false;
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        Raised := True;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse an olmo2 config', Raised);
+  AssertFalse('SaveLlamaToGGUF wrote no olmo2 file', FileExists(GGUFPath));
   DeleteFile(GGUFPath);
 end;
 

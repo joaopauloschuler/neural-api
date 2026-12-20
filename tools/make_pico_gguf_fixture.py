@@ -58,6 +58,14 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       gemma3.attention.sliding_window_pattern. q/k rows in HF order, norm
       gains raw; no real "gemma3" file has confirmed either.
 
+  tests/fixtures/tiny_olmo2_f32.gguf
+      The EXISTING tests/fixtures/tiny_olmo2.safetensors checkpoint (2
+      layers, head_dim 4 = hidden/heads, UNTIED head) converted to GGUF with
+      general.architecture "olmo2", blk.N.post_attention_norm / post_ffw_norm
+      and the q/k norm tensors, no attn_norm / ffn_norm and no
+      attention.key_length (the HF config has no head_dim). q/k rows in HF
+      order; no real "olmo2" file has confirmed it.
+
   tests/fixtures/tiny_llama_chat_sampling.gguf
       tiny_llama_chat.gguf plus general.sampling.temp = 0.5, top_p = 0.75
       and penalty_repeat = 1.25 (TestChatEngineGGUFSamplingDefaults).
@@ -65,7 +73,8 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
 Run from the repository root:
   /home/bpsa/x/bin/python tools/make_pico_gguf_fixture.py
   python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.*,
-                                tiny_qwen3_f32.gguf, tiny_gemma3_f32.gguf)
+                                tiny_qwen3_f32.gguf, tiny_gemma3_f32.gguf,
+                                tiny_olmo2_f32.gguf)
 """
 import json
 import os
@@ -129,19 +138,30 @@ SANDWICH_HF_TO_GGUF = {
 }
 
 
+# OLMo-2 has only the two post norms (gguf tensor_mapping.py maps the HF
+# names of olmo2 to ATTN_POST_NORM / FFN_POST_NORM) and no pre-norms.
+OLMO2_NORM_HF_TO_GGUF = {
+    "post_attention_layernorm.weight": "post_attention_norm.weight",
+    "post_feedforward_layernorm.weight": "post_ffw_norm.weight",
+}
+
+
 def llama_gguf_tensors(cfg, weights, arch="llama"):
     """Yields (ggml name, float32 array, is_matrix) for every tensor of a
-    llama, qwen3 or gemma3 GGUF file; q/k rows permuted like
+    llama, qwen3, gemma3 or olmo2 GGUF file; q/k rows permuted like
     convert_hf_to_gguf.py for "llama" only. weights maps HF tensor names to
     float32 arrays (HF [out, in] row layout, q/k in HF rotate_half order);
     norm gains are written raw (no +1 for gemma3, as the gemma2 reader)."""
     n_head = cfg["num_attention_heads"]
     n_kv = cfg["num_key_value_heads"]
     block_names = dict(HF_TO_GGUF)
-    if arch in ("qwen3", "gemma3"):
+    if arch in ("qwen3", "gemma3", "olmo2"):
         block_names.update(QK_NORM_HF_TO_GGUF)
     if arch == "gemma3":
         block_names.update(SANDWICH_HF_TO_GGUF)
+    if arch == "olmo2":
+        del block_names["input_layernorm.weight"]
+        block_names.update(OLMO2_NORM_HF_TO_GGUF)
     yield "token_embd.weight", weights["model.embed_tokens.weight"], True
     for b in range(cfg["num_hidden_layers"]):
         hf_p = "model.layers.%d." % b
@@ -451,7 +471,12 @@ def write_f32_gguf(path, cfg, weights, arch, metadata):
 
 
 def common_metadata(arch, cfg):
-    """The <arch>.* keys every llama-shaped architecture writes."""
+    """The <arch>.* keys every llama-shaped architecture writes;
+    attention.key_length / value_length only when the config has head_dim."""
+    head_dim = [
+        (arch + ".attention.key_length", GGUF_UINT32, cfg["head_dim"]),
+        (arch + ".attention.value_length", GGUF_UINT32, cfg["head_dim"]),
+    ] if "head_dim" in cfg else []
     return [
         ("general.architecture", GGUF_STRING, arch),
         ("general.name", GGUF_STRING, "tiny_" + arch),
@@ -465,8 +490,7 @@ def common_metadata(arch, cfg):
          cfg["num_attention_heads"]),
         (arch + ".attention.head_count_kv", GGUF_UINT32,
          cfg["num_key_value_heads"]),
-        (arch + ".attention.key_length", GGUF_UINT32, cfg["head_dim"]),
-        (arch + ".attention.value_length", GGUF_UINT32, cfg["head_dim"]),
+    ] + head_dim + [
         (arch + ".attention.layer_norm_rms_epsilon", GGUF_FLOAT32,
          cfg["rms_norm_eps"]),
         (arch + ".rope.freq_base", GGUF_FLOAT32, cfg["rope_theta"]),
@@ -499,6 +523,14 @@ def write_gemma3_fixture():
                    "gemma3", metadata)
 
 
+def write_olmo2_fixture():
+    """tiny_olmo2.safetensors -> tiny_olmo2_f32.gguf (F32, no tokenizer,
+    untied head)."""
+    cfg, weights = read_fixture("tiny_olmo2")
+    write_f32_gguf(os.path.join(FIX, "tiny_olmo2_f32.gguf"), cfg, weights,
+                   "olmo2", common_metadata("olmo2", cfg))
+
+
 if __name__ == "__main__":
     if "--chat-only" not in sys.argv[1:]:
         if gguf is None:
@@ -508,3 +540,4 @@ if __name__ == "__main__":
     write_chat_fixture()
     write_qwen3_fixture()
     write_gemma3_fixture()
+    write_olmo2_fixture()

@@ -1136,7 +1136,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
   pQuantizeInt8: boolean = false): TNNet;
 
-// Opens a "llama"/"qwen2"/"qwen3"/"gemma2"/"gemma3" .gguf, fills Config from <arch>.*, renames
+// Opens a "llama"/"qwen2"/"qwen3"/"gemma2"/"gemma3"/"olmo2" .gguf, fills Config from <arch>.*, renames
 // its tensors to the HF names and registers the "llama" q/k de-interleave; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
@@ -1171,12 +1171,16 @@ function CreateLlamaGGUFReader(const FileName: string;
 //            sliding_window_pattern-th layer global (default 6) and
 //            gemma3.rope.freq_base_swa on sliding layers (default 10000);
 //            Config.ModelType "gemma3_text" (no real file checked).
+//   olmo2  - the OLMo-2 flags of ReadLlamaConfigFromJSONFile (reordered
+//            post-norm, full-width q/k RMSNorm): blk.N.post_attention_norm /
+//            post_ffw_norm and the qwen3 q/k norm tensors, no attn_norm /
+//            ffn_norm; HF q/k row order (no real file checked).
 // OUT OF SCOPE for v1 (raise a clear error listing the supported set):
 //   - starcoder2: it uses LayerNorm (not RMSNorm) with biases on EVERY
 //     projection AND a non-gated GELU MLP - more than a trivial flag on the
 //     RMSNorm Llama path, so it is deliberately skipped here.
-//   - phi3 / olmo2 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
-//     either need full-width q/k-norm, fused slabs, or a different
+//   - phi3 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
+//     either need fused slabs or a different
 //     backbone; import those through their dedicated safetensors
 //     builders.
 // pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx;
@@ -20598,6 +20602,15 @@ begin
   Config.RopeLocalTheta := 10000.0;
 end;
 
+// Sets the OLMo-2 flags (reordered post-norm without input_layernorm,
+// full-width q/k RMSNorm before the head split) and the HF default eps 1e-5.
+procedure SetOlmo2FamilyDefaults(var Config: TLlamaConfig);
+begin
+  Config.PostNormReordered := True;
+  Config.QKNormFullWidth := True;
+  Config.RmsNormEps := 1.0e-5;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -21251,16 +21264,12 @@ begin
     end
     else if ModelType = 'olmo2' then
     begin
-      // OLMo-2 deltas (see BuildOlmo2FromSafeTensors): reordered post-norm
-      // (x + Norm(Attn(x)), NO input_layernorm) and full-width q/k RMSNorm
-      // before the head split + RoPE. rms_norm_eps defaults to 1e-5 (the
-      // HF Olmo2Config default). attention_bias=true would put biases on
-      // ALL FOUR projections including o_proj (unlike Qwen2's q/k/v-only
-      // QKVBias) - no released OLMo-2 checkpoint uses it, so it is
-      // rejected rather than half-wired.
-      Result.PostNormReordered := True;
-      Result.QKNormFullWidth := True;
-      Result.RmsNormEps := Obj.Get('rms_norm_eps', 1.0e-5);
+      // OLMo-2 deltas (see BuildOlmo2FromSafeTensors): SetOlmo2FamilyDefaults.
+      // attention_bias=true would put biases on ALL FOUR projections
+      // including o_proj (unlike Qwen2's q/k/v-only QKVBias) - no released
+      // OLMo-2 checkpoint uses it, so it is rejected rather than half-wired.
+      SetOlmo2FamilyDefaults(Result);
+      Result.RmsNormEps := Obj.Get('rms_norm_eps', Result.RmsNormEps);
       if Obj.Get('attention_bias', False) then
         ImportError('Llama import: OLMo-2 attention_bias=true (biases on ' +
           'q/k/v AND o_proj) is not wired into this importer - every ' +
@@ -25897,16 +25906,27 @@ var
         FileName);
   end;
 
+  // Raises when <arch>.attention.sliding_window is set: no GGUF branch wires
+  // the window of these families.
+  procedure RefuseSlidingWindowMeta;
+  begin
+    if Reader.GetMetaBool(MetaKey('attention.sliding_window'), False) or
+       (Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0) then
+      ImportError('GGUF import: ' + MetaKey('attention.sliding_window') +
+        ' is set; sliding-window attention of "' + Arch + '" is not wired ' +
+        'into this importer yet: ' + FileName);
+  end;
+
 begin
   Reader := TNNetGGUFReader.Create(FileName);
   try
     Arch := Reader.GetMetaString('general.architecture', '');
     if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
-       (Arch <> 'gemma2') and (Arch <> 'gemma3') then
+       (Arch <> 'gemma2') and (Arch <> 'gemma3') and (Arch <> 'olmo2') then
       ImportError('GGUF import: general.architecture "' + Arch +
         '" is not supported by the GGUF builders (supported: llama, qwen2, ' +
-        'qwen3, gemma2, gemma3). starcoder2 (LayerNorm + full biases + non-gated ' +
-        'GELU) and the other q/k-norm / fused-slab / MoE / non-Llama-backbone ' +
+        'qwen3, gemma2, gemma3, olmo2). starcoder2 (LayerNorm + full biases + non-gated ' +
+        'GELU) and the other fused-slab / MoE / non-Llama-backbone ' +
         'families are out of scope for v1 - import those through their ' +
         'dedicated safetensors builders: ' + FileName);
     Config := Default(TLlamaConfig);
@@ -25974,10 +25994,21 @@ begin
       Config.QKVBias := Arch = 'qwen2';
       Config.QKNorm := Arch = 'qwen3';
       ReadRopeScalingMeta;
-      if Reader.GetMetaBool(MetaKey('attention.sliding_window'), False) or
-         (Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0) then
-        ImportError('GGUF import: Qwen2/Qwen3 sliding-window attention is ' +
-          'not wired into this importer yet: ' + FileName);
+      RefuseSlidingWindowMeta;
+    end
+    else if Arch = 'olmo2' then
+    begin
+      // The flags and defaults of ReadLlamaConfigFromJSONFile. GGUF has no
+      // hidden_act key (SwiGLU assumed); bias tensors stay unrenamed, so the
+      // builder refuses them as unexpected tensors.
+      SetOlmo2FamilyDefaults(Config);
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), Config.RmsNormEps);
+      ReadRopeScalingMeta;
+      RefuseSlidingWindowMeta;
+      if Reader.GetMetaFloat(MetaKey('attention.clamp_kqv'), 0) > 0 then
+        ImportError('GGUF import: ' + MetaKey('attention.clamp_kqv') +
+          ' (q/k/v clamping) is not wired into this importer: ' + FileName);
     end
     else // gemma2, gemma3
     begin
@@ -26022,8 +26053,10 @@ begin
     begin
       GGUFPrefix := 'blk.' + IntToStr(BlockCnt) + '.';
       HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
-      Rename(GGUFPrefix + 'attn_norm.weight',
-        HFPrefix + 'input_layernorm.weight', false);
+      // OLMo-2 has no pre-attention or pre-FFN norm.
+      if Arch <> 'olmo2' then
+        Rename(GGUFPrefix + 'attn_norm.weight',
+          HFPrefix + 'input_layernorm.weight', false);
       Rename(GGUFPrefix + 'attn_q.weight',
         HFPrefix + 'self_attn.q_proj.weight', false);
       Rename(GGUFPrefix + 'attn_k.weight',
@@ -26038,14 +26071,15 @@ begin
         HFPrefix + 'mlp.up_proj.weight', false);
       Rename(GGUFPrefix + 'ffn_down.weight',
         HFPrefix + 'mlp.down_proj.weight', false);
-      if (Arch = 'gemma2') or (Arch = 'gemma3') then
+      if (Arch = 'gemma2') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Rename(GGUFPrefix + 'post_attention_norm.weight',
           HFPrefix + 'post_attention_layernorm.weight', false);
-        Rename(GGUFPrefix + 'ffn_norm.weight',
-          HFPrefix + 'pre_feedforward_layernorm.weight', false);
         Rename(GGUFPrefix + 'post_ffw_norm.weight',
           HFPrefix + 'post_feedforward_layernorm.weight', false);
+        if Arch <> 'olmo2' then
+          Rename(GGUFPrefix + 'ffn_norm.weight',
+            HFPrefix + 'pre_feedforward_layernorm.weight', false);
       end
       else
         Rename(GGUFPrefix + 'ffn_norm.weight',
@@ -26059,7 +26093,7 @@ begin
         Rename(GGUFPrefix + 'attn_v.bias',
           HFPrefix + 'self_attn.v_proj.bias', false);
       end
-      else if (Arch = 'qwen3') or (Arch = 'gemma3') then
+      else if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
         Rename(GGUFPrefix + 'attn_q_norm.weight',
           HFPrefix + 'self_attn.q_norm.weight', false);
@@ -26070,8 +26104,8 @@ begin
 
     // llama.cpp's convert script permutes the q/k rows from HF rotate_half
     // into the interleaved rotary layout for "llama" only; the reader undoes
-    // it so the core builder receives HF-order rows. qwen2, qwen3, gemma2 and
-    // gemma3 use NEOX rope and are read in HF order: no de-interleave.
+    // it so the core builder receives HF-order rows. qwen2, qwen3, gemma2,
+    // gemma3 and olmo2 use NEOX rope and are read in HF order: no de-interleave.
     if Arch = 'llama' then
       for BlockCnt := 0 to NumLayersM1 do
       begin

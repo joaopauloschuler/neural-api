@@ -130,7 +130,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
       branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
       pas) raises for everything except "llama", "qwen2", "qwen3", "gemma2",
-      "gemma3".
+      "gemma3", "olmo2".
       Rule for this list: an architecture gets a subtask when
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
@@ -161,8 +161,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
       answer correctly only without the de-interleave).
       `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3",
-      "gemma2" and "gemma3" are read in HF order, which no real file of
-      them has checked. Part (3) of each subtask shows the row order of its architecture.
+      "gemma2", "gemma3" and "olmo2" are read in HF order, which no real
+      file of them has checked. Part (3) of each subtask shows the row order of its architecture.
   - [ ] GB1. "qwen3", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "qwen3", and
         `TestBuildFromGGUFQwen3LogitParity` covers the mapping on
@@ -251,13 +251,43 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `tiny_phi3`. Real file: microsoft/Phi-3-mini-4k-instruct-gguf
         `Phi-3-mini-4k-instruct-q4.gguf` (2.2 GB) vs microsoft/Phi-3-mini-4k-
         instruct. Depends on: nothing.
-  - [ ] GB5. "olmo2". Flags: `PostNormReordered`, `QKNormFullWidth`.
-        Renames: `blk.N.post_attention_norm.weight` ->
-        `post_attention_layernorm.weight`, `blk.N.post_ffw_norm.weight` ->
-        `post_feedforward_layernorm.weight`, q/k norms as "qwen3"; no
-        `attn_norm` / `ffn_norm`. Fixture `tiny_olmo2`. Real file: a Q4_K_M
-        of allenai/OLMo-2-0425-1B from an ungated GGUF repo (confirm its
-        name) vs allenai/OLMo-2-0425-1B. Depends on: nothing.
+  - [ ] GB5. "olmo2", part (3) only; waits for the owner's word.
+        `CreateLlamaGGUFReader` maps "olmo2" (flags from
+        `SetOlmo2FamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
+        calls), and `TestBuildFromGGUFOlmo2LogitParity` covers the mapping
+        on `tests/fixtures/tiny_olmo2_f32.gguf`, a file that
+        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
+        "olmo2" checkpoint file has loaded. Real file: a Q4_K_M of
+        allenai/OLMo-2-0425-1B from an ungated GGUF repo (list the
+        candidate repos on Colab and confirm the name) vs the safetensors
+        of allenai/OLMo-2-0425-1B. The gguf 0.19.0 package confirms the
+        architecture name "olmo2", its tensor list (no `attn_norm` /
+        `ffn_norm`), the tensor names `post_attention_norm`,
+        `post_ffw_norm`, `attn_q_norm`, `attn_k_norm` (`tensor_mapping.py`
+        maps the HF olmo2 names to them) and the key spellings
+        `olmo2.attention.layer_norm_rms_epsilon`, `.key_length`,
+        `.sliding_window`, `.clamp_kqv`; it does not say what llama.cpp's
+        converter writes. `gguf-dump` on the real file must check these
+        assumptions of the reader and the fixture: (a) the q/k rows are in
+        HF order, not the interleaved "llama" layout; (b) the q/k norm
+        gains are the raw HF full-width vectors (q: heads*head_dim, k:
+        kv_heads*head_dim), not per-head; (c) the file has no
+        `olmo2.attention.key_length`, or one equal to hidden/heads (the
+        reader stores it in `HeadDim`, where the safetensors path leaves
+        0; both build the same net, but a field-by-field config compare
+        must allow it); (d) the file has
+        `olmo2.attention.layer_norm_rms_epsilon` (reader default 1e-5, the
+        HF Olmo2Config default); (e) the file has `olmo2.rope.freq_base`
+        (reader default 10000); (f) an untied head has `output.weight` and
+        a tied one has none; (g) the file has no bias tensors and no
+        `attn_norm` / `ffn_norm` tensors (the build refuses them as
+        unexpected tensors); (h) `olmo2.rope.scaling.type` is absent,
+        "none" or "linear" (others raise); (i) the file has no
+        `olmo2.attention.sliding_window` and no `olmo2.attention.
+        clamp_kqv` (the reader raises on either); (j) the MLP is SwiGLU
+        (GGUF has no activation key; the reader assumes it, as
+        `ReadLlamaConfigFromJSONFile` requires "silu"). `SaveLlamaToGGUFEx`
+        refuses an olmo2 config (the test checks it) and is not extended.
   - [ ] GB6. "granite" (dense). The "llama" mapping plus four scalars:
         `granite.attention.scale` -> `AttentionMultiplier`,
         `granite.embedding_scale` -> `EmbeddingMultiplier`,
