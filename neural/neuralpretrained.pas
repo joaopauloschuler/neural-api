@@ -1197,7 +1197,7 @@ function BuildFromGGUF(const FileName: string;
 // into the interleaved-rotary layout llama.cpp expects (the inverse of the
 // reader's de-interleave), so a write -> BuildLlamaFromGGUF round-trip
 // reproduces logits. pDType selects the matrix encoding (gwF32 lossless,
-// gwF16, gwQ8_0, gwQ4_0); 1-D norm gains always stay F32.
+// gwF16, gwBF16, gwQ8_0, gwQ4_0); 1-D norm gains always stay F32.
 //
 // SCOPE: the Llama BACKBONE plus its qwen2 and gemma2 siblings - the three
 // families BuildFromGGUF can read back. The architecture is selected from the
@@ -1246,11 +1246,11 @@ procedure SaveLlamaToGGUFExWithTokenizer(Reader: TNNetSafeTensorsReader;
 // of the wired layers into an in-memory HF-named tensor source (de-fusing the
 // SwiGLU gate|up split and DE-permuting q/k from the interleaved-rotary neuron
 // layout back to HF rotate_half) and then rides the existing SaveLlamaToGGUFEx
-// emitter, so the q/k re-permute, reversed ggml dims and F32/F16/Q8_0 paths are
+// emitter, so the q/k re-permute, reversed ggml dims and dtype encodings are
 // shared byte-for-byte with the reader-source export. The same out-of-scope
 // architecture deltas (MoE/fused-qkv/sandwich/QK-norm/partial-rotary/per-layer
 // theta/soft-cap/embed-scale) are rejected loudly. pDType selects the on-disk
-// matrix encoding (gwF32 lossless default; gwF16/gwQ8_0 lossy). Q8_0 here
+// matrix encoding (gwF32 lossless; gwF16/gwBF16/gwQ8_0/gwQ4_0 lossy). Q8_0
 // re-quantizes from the FP32 layer weights (writing Q8_0 STRAIGHT from int8
 // quantized storage is a separate follow-up). Coded by Claude (AI).
 procedure SaveTNNetLlamaToGGUFEx(Net: TNNet;

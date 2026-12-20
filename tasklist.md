@@ -89,8 +89,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       import beyond Llama" entry together with Feature B below). Revision of
       2026-12-20, by the owner's decisions: line numbers re-read on branch
       a21; the comparison against llama.cpp is deferred (see GA8); each
-      subtask tests only the code it touched. No subtask of this entry compares a `.gguf` with its
-      safetensors original. In this entry "checkpoint file"
+      subtask tests only the code it touched. No subtask of this entry
+      compares a `.gguf` with its safetensors original. In this entry
+      "checkpoint file"
       means the `.gguf` on disk and "net" means the loaded `TNNet`; "llama"
       in quotes is a metadata string, Llama builder is
       `BuildLlamaFromTensorReaderWithConfig` (neuralpretrained.pas:24414).
