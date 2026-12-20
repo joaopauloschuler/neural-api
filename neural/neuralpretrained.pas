@@ -9448,6 +9448,11 @@ procedure Qwen3VLPreprocessImage(Image: TNNetVolume;
   const Processor: TQwen3VLImageProcessorConfig; Patches: TNNetVolume;
   out GridH, GridW: integer);
 
+// Image (W,H,3|4) in 0..255 to Resized (W',H',3) at the smart_resize size, PIL
+// 8-bit bicubic; alpha dropped as Image.convert("RGB"). Resized may be Image.
+procedure Qwen3VLResizeImageForProcessor(Image: TNNetVolume;
+  const Processor: TQwen3VLImageProcessorConfig; Resized: TNNetVolume);
+
 // Grid (row, col) of every patch in block-major order (the 2-D RoPE positions).
 procedure BuildQwen3VLVisionPositions(GridH, GridW, MergeSize: integer;
   var PosH, PosW: TNeuralIntegerArray);
@@ -9529,6 +9534,10 @@ type
     procedure ReleaseNet();
     // Preprocesses Image (see Qwen3VLPreprocessImage) and runs EncodePatches.
     procedure Encode(Image, Merged: TNNetVolume;
+      const DeepStack: array of TNNetVolume);
+    // Encode of an image of any size, resized first by
+    // Qwen3VLResizeImageForProcessor.
+    procedure EncodeResized(Image, Merged: TNNetVolume;
       const DeepStack: array of TNNetVolume);
     // Patches as Qwen3VLPreprocessImage writes them; DeepStack needs one
     // volume per deepstack_visual_indexes entry.
@@ -117437,6 +117446,34 @@ begin
     end;
 end;
 
+procedure Qwen3VLResizeImageForProcessor(Image: TNNetVolume;
+  const Processor: TQwen3VLImageProcessorConfig; Resized: TNNetVolume);
+var
+  Rgb: TNNetVolume;
+  ResizedH, ResizedW: integer;
+begin
+  if (Image.Depth <> 3) and (Image.Depth <> 4) then
+    ImportError('Qwen3VLResizeImageForProcessor: expected an RGB or RGBA ' +
+      'image, got ' + IntToStr(Image.Depth) + ' channels.');
+  Qwen3VLSmartResize(Image.SizeY, Image.SizeX,
+    Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
+    Processor.MaxPixels, ResizedH, ResizedW);
+  if Image.Depth = 3 then
+    ResizeImagePIL(Image, Resized, ResizedW, ResizedH, irfBicubic,
+      {RoundToBytes=}true)
+  else
+  begin
+    Rgb := TNNetVolume.Create;
+    try
+      Rgb.CopyChannels(Image, [0, 1, 2]);
+      ResizeImagePIL(Rgb, Resized, ResizedW, ResizedH, irfBicubic,
+        {RoundToBytes=}true);
+    finally
+      Rgb.Free;
+    end;
+  end;
+end;
+
 procedure Qwen3VLInterpolatePositionTable(Table: TNNetVolume;
   GridH, GridW, MergeSize: integer; Dest: TNNetVolume);
 var
@@ -117962,6 +117999,20 @@ var
 begin
   Qwen3VLPreprocessImage(Image, FProcessor, FPatches, GridH, GridW);
   EncodePatches(FPatches, GridH, GridW, Merged, DeepStack);
+end;
+
+procedure TQwen3VLVisionTower.EncodeResized(Image, Merged: TNNetVolume;
+  const DeepStack: array of TNNetVolume);
+var
+  Resized: TNNetVolume;
+begin
+  Resized := TNNetVolume.Create;
+  try
+    Qwen3VLResizeImageForProcessor(Image, FProcessor, Resized);
+    Encode(Resized, Merged, DeepStack);
+  finally
+    Resized.Free;
+  end;
 end;
 
 procedure TQwen3VLVisionTower.EncodePatches(Patches: TNNetVolume;

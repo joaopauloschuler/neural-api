@@ -1378,6 +1378,7 @@ type
     procedure TestQwen3VLVisionTowerParity;
     procedure TestQwen35VLConfig;
     procedure TestQwen35VLVisionTowerParity;
+    procedure TestQwen3VLPreprocessResizeParity;
     procedure TestQwen3VLInterleavedMRoPESections;
     procedure TestQwen3VLImageRopePositions;
     procedure TestQwen3VLTextEncoderWithImagesParity;
@@ -45192,6 +45193,141 @@ begin
     Merged.Free;
     Image.Free;
     Tower.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// Qwen3VLResizeImageForProcessor against PIL's bicubic bytes and the
+// Qwen2VLImageProcessorPil patches of four resize cases; one EncodeResized.
+procedure TTestNeuralPretrained.TestQwen3VLPreprocessResizeParity;
+const
+  csRelativeTolerance = 1e-4;
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Cases, Pixels, ResizedPixels, GridArr, ShapeArr, FirstRow: TJSONArray;
+  CaseObj, ImageObj, ValuesObj: TJSONObject;
+  Image, Resized, Patches, Merged: TNNetVolume;
+  CasePos, PixelPos, GridH, GridW, ValuePos: integer;
+  FramePixels, FrameCount: integer;
+  CaseLabel: string;
+  ByteDiff, MaxByteDiff: TNeuralFloat;
+  ByteMismatchCount: integer;
+  PatchSum, PatchAbsSum: double;
+
+  procedure AssertRelative(const What: string; Expected, Actual: double);
+  begin
+    AssertTrue(CaseLabel + ' ' + What + ': expected ' + FloatToStr(Expected) +
+      ', got ' + FloatToStr(Actual), Abs(Actual - Expected) <=
+      csRelativeTolerance * Max(1.0, Abs(Expected)));
+  end;
+
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  // The file holds the limits only as size.shortest_edge / longest_edge.
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  AssertEquals('min pixels from size', 2048, Processor.MinPixels);
+  AssertEquals('max pixels from size', 6144, Processor.MaxPixels);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Reader := nil;
+  Tower := nil;
+  Image := TNNetVolume.Create;
+  Resized := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Cases := TJSONArray(TJSONObject(RefRoot).Find('resize_cases'));
+    AssertEquals('resize cases', 4, Cases.Count);
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := TJSONObject(Cases.Items[CasePos]);
+      CaseLabel := CaseObj.Get('label', '');
+      // uint8 HWC row-major is the (W,H,C) volume order.
+      ImageObj := TJSONObject(CaseObj.Find('image'));
+      Pixels := TJSONArray(ImageObj.Find('pixels'));
+      Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+        ImageObj.Get('channels', 0));
+      AssertEquals(CaseLabel + ' pixel count', Image.Size, Pixels.Count);
+      for PixelPos := 0 to Pixels.Count - 1 do
+        Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+      Qwen3VLResizeImageForProcessor(Image, Processor, Resized);
+      AssertEquals(CaseLabel + ' width', CaseObj.Get('resized_width', 0),
+        Resized.SizeX);
+      AssertEquals(CaseLabel + ' height', CaseObj.Get('resized_height', 0),
+        Resized.SizeY);
+      AssertEquals(CaseLabel + ' channels', 3, Resized.Depth);
+      ResizedPixels := TJSONArray(CaseObj.Find('resized_pixels'));
+      AssertEquals(CaseLabel + ' resized count', Resized.Size,
+        ResizedPixels.Count);
+      MaxByteDiff := 0;
+      ByteMismatchCount := 0;
+      for PixelPos := 0 to ResizedPixels.Count - 1 do
+      begin
+        ByteDiff := Abs(Resized.FData[PixelPos] -
+          ResizedPixels.Integers[PixelPos]);
+        if ByteDiff <> 0 then Inc(ByteMismatchCount);
+        MaxByteDiff := Max(MaxByteDiff, ByteDiff);
+      end;
+      AssertTrue(CaseLabel + ': ' + IntToStr(ByteMismatchCount) +
+        ' resized bytes differ from PIL, max |diff| = ' +
+        FloatToStr(MaxByteDiff), ByteMismatchCount = 0);
+      Qwen3VLPreprocessImage(Resized, Processor, Patches, GridH, GridW);
+      GridArr := TJSONArray(TJSONArray(CaseObj.Find('image_grid_thw')).Items[0]);
+      AssertEquals(CaseLabel + ' grid h', GridArr.Integers[1], GridH);
+      AssertEquals(CaseLabel + ' grid w', GridArr.Integers[2], GridW);
+      ValuesObj := TJSONObject(CaseObj.Find('pixel_values'));
+      ShapeArr := TJSONArray(ValuesObj.Find('shape'));
+      AssertEquals(CaseLabel + ' patch rows', ShapeArr.Integers[0],
+        Patches.SizeX);
+      // HF rows are (C, T, P, P) with the still image repeated over the T
+      // frames; Patches holds one frame, (C, P, P).
+      FramePixels := Processor.PatchSize * Processor.PatchSize;
+      FrameCount := Processor.TemporalPatchSize;
+      AssertEquals(CaseLabel + ' patch depth', ShapeArr.Integers[1],
+        FrameCount * Patches.Depth);
+      PatchSum := 0;
+      PatchAbsSum := 0;
+      for ValuePos := 0 to Patches.Size - 1 do
+      begin
+        PatchSum := PatchSum + Patches.FData[ValuePos];
+        PatchAbsSum := PatchAbsSum + Abs(Patches.FData[ValuePos]);
+      end;
+      AssertRelative('sum', ValuesObj.Get('sum', 0.0), FrameCount * PatchSum);
+      AssertRelative('abs_sum', ValuesObj.Get('abs_sum', 0.0),
+        FrameCount * PatchAbsSum);
+      FirstRow := TJSONArray(ValuesObj.Find('first_row'));
+      AssertEquals(CaseLabel + ' row 0 length', FrameCount * Patches.Depth,
+        FirstRow.Count);
+      for ValuePos := 0 to FirstRow.Count - 1 do
+        AssertRelative('row 0 value ' + IntToStr(ValuePos),
+          FirstRow.Floats[ValuePos], Patches.FData[
+          (ValuePos div (FrameCount * FramePixels)) * FramePixels +
+          ValuePos mod FramePixels]);
+    end;
+    // The tower: the last case (RGBA 52x44 -> 2x4 grid) at its original size.
+    Reader := TNNetSafeTensorsReader.Create(
+      FixturePath('tiny_qwen3_5_vl.safetensors'));
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    Tower.EncodeResized(Image, Merged, []);
+    AssertEquals(CaseLabel + ' merged rows', GridH * GridW div 4, Merged.SizeX);
+  finally
+    Merged.Free;
+    Patches.Free;
+    Resized.Free;
+    Image.Free;
+    Tower.Free;
+    Reader.Free;
     RefRoot.Free;
     RefJson.Free;
   end;
