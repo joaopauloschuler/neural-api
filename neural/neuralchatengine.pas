@@ -328,7 +328,7 @@ type
   // What LoadModel reads from a .gguf checkpoint file in place of the JSON
   // files of a model directory. Filled by ReadGGUFChatSettings.
   TGGUFChatSettings = record
-    Architecture: string;        // general.architecture: llama, qwen2, gemma2
+    Architecture: string;        // general.architecture: llama, qwen2, qwen3, gemma2
     ContextLength: integer;      // <arch>.context_length
     ChatTemplate: string;        // tokenizer.chat_template ('' when absent)
     GenCfg: TGenConfigDefaults;  // general.sampling.*; Found = false if none

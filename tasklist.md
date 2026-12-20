@@ -129,8 +129,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
 - [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
       branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
-      pas:25875) raises for everything except "llama", "qwen2", "gemma2". Rule
-      for this list: an architecture gets a subtask when
+      pas) raises for everything except "llama", "qwen2", "qwen3", "gemma2".
+      Rule for this list: an architecture gets a subtask when
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
       mapping and a tensor rename inside `CreateLlamaGGUFReader`. Every
@@ -151,24 +151,39 @@ tools under `tools/` need no approval when they help the Pascal coding.
       compares the `TLlamaConfig`, the tokenizer ids and the FP32 logits of
       the `.gguf` build with those of the safetensors build. Part (3) waits
       for the owner's word; parts (1) and (2) do not. Add the
-      architecture to the error text at 25875 and to the README list.
+      architecture to the error text of `CreateLlamaGGUFReader` and to the
+      README list.
       `SaveLlamaToGGUFEx` is not extended here. llama.cpp's converter
       permutes the q/k rows of "llama" into the interleaved rotary layout
       (`permute_qk` in `tools/make_pico_gguf_fixture.py` copies it; no real
       "llama" checkpoint file has been loaded) and stores the q/k rows and
       biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
       answer correctly only without the de-interleave).
-      `CreateLlamaGGUFReader` de-interleaves "llama" only, so "gemma2" is
-      read in HF order, which no real "gemma2" file has checked. Part (3)
-      of each subtask shows the row order of its architecture.
-  - [ ] GB1. "qwen3". Flags: `QKNorm`, `QKVBias` false, `HeadDim` from
-        `qwen3.attention.key_length` (Qwen3-0.6B: 128 with hidden 1024).
-        Renames: `blk.N.attn_q_norm.weight` / `attn_k_norm.weight` ->
-        `self_attn.q_norm.weight` / `k_norm.weight` (read at 24978-25002).
-        Fixture `tiny_qwen3`. Real file: unsloth/Qwen3-0.6B-GGUF
-        `Qwen3-0.6B-Q4_K_M.gguf` and the F16 file vs unsloth/Qwen3-0.6B.
-        Chat format detection is already `cfQwen` / `cfChatML`. Depends on:
-        nothing.
+      `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3" and
+      "gemma2" are read in HF order, which no real file of either has
+      checked. Part (3) of each subtask shows the row order of its architecture.
+  - [ ] GB1. "qwen3", part (3) only; waits for the owner's word.
+        `CreateLlamaGGUFReader` maps "qwen3", and
+        `TestBuildFromGGUFQwen3LogitParity` covers the mapping on
+        `tests/fixtures/tiny_qwen3_f32.gguf`, a file that
+        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
+        "qwen3" checkpoint file has loaded. Real files:
+        unsloth/Qwen3-0.6B-GGUF `Qwen3-0.6B-Q4_K_M.gguf` and the F16 file of
+        the same repo, vs the safetensors of unsloth/Qwen3-0.6B. The gguf
+        0.19.0 package (`constants.py`) confirms the architecture name
+        "qwen3", the tensor names `blk.N.attn_q_norm.weight` /
+        `attn_k_norm.weight` and the spelling of the `<arch>.*` keys; it does
+        not say what llama.cpp's converter writes. `gguf-dump` on the real
+        file must check these assumptions of the reader and the fixture:
+        (a) the file has `qwen3.attention.key_length` (128 for Qwen3-0.6B;
+        without it the reader takes hidden/heads = 64); (b) the q/k rows are
+        in HF order, not the interleaved "llama" layout; (c) the q/k norm
+        gains are the HF values, with no offset added; (d) a tied head has
+        no `output.weight`; (e) the file has
+        `qwen3.attention.layer_norm_rms_epsilon` (the reader's default is
+        1e-6); (f) the file has no q/k/v bias tensors (the build would
+        refuse them as unexpected tensors). Chat format detection is already
+        `cfQwen` / `cfChatML`.
   - [ ] GB2. "gemma" (Gemma 1). The "gemma2" branch without `SandwichNorm`,
         `AltSlidingWindow`, the query scalar and the soft-caps: `GegluFFN`,
         `RMSNormAddOne`, `EmbedScale = sqrt(hidden)`. Fixture `tiny_gemma`.
@@ -177,15 +192,15 @@ tools under `tools/` need no approval when they help the Pascal coding.
         matching ungated safetensors mirror. Depends on: nothing.
   - [ ] GB3. "gemma3" (text weights; HF model_type `gemma3_text`). The
         "gemma2" flags with the soft-caps off, plus `QKNorm` (same renames as
-        GB1), `SlidingWindowPattern` from `gemma3.attention.
-        sliding_window_pattern` (default 6), `RopeLocalTheta` from
+        the "qwen3" branch of `CreateLlamaGGUFReader`), `SlidingWindowPattern`
+        from `gemma3.attention.sliding_window_pattern` (default 6), `RopeLocalTheta` from
         `gemma3.rope.freq_base_swa` (default 10000), `RopeTheta` default 1e6.
         Set `Config.ModelType := 'gemma3_text'` so
         `PretrainedModelTypeUsesLlamaBuilderDirectly` accepts it. Fixture
         `tiny_gemma3`. Real file: unsloth/gemma-3-1b-it-GGUF
         `gemma-3-1b-it-Q4_K_M.gguf` vs unsloth/gemma-3-1b-it. The 4B and
         larger files keep the vision tower in a separate mmproj file, which
-        this subtask ignores. Depends on GB1.
+        this subtask ignores. Depends on: nothing.
   - [ ] GB4. "phi3". Flags: `FusedQKVGateUp`, `PartialRotaryFactor` from
         `phi3.rope.dimension_count / head_dim`, `SlidingWindow` from
         `phi3.attention.sliding_window`, `rms_norm_eps` default 1e-5.
@@ -201,10 +216,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
   - [ ] GB5. "olmo2". Flags: `PostNormReordered`, `QKNormFullWidth`.
         Renames: `blk.N.post_attention_norm.weight` ->
         `post_attention_layernorm.weight`, `blk.N.post_ffw_norm.weight` ->
-        `post_feedforward_layernorm.weight`, q/k norms as GB1; no
+        `post_feedforward_layernorm.weight`, q/k norms as "qwen3"; no
         `attn_norm` / `ffn_norm`. Fixture `tiny_olmo2`. Real file: a Q4_K_M
         of allenai/OLMo-2-0425-1B from an ungated GGUF repo (confirm its
-        name) vs allenai/OLMo-2-0425-1B. Depends on GB1.
+        name) vs allenai/OLMo-2-0425-1B. Depends on: nothing.
   - [ ] GB6. "granite" (dense). The "llama" mapping plus four scalars:
         `granite.attention.scale` -> `AttentionMultiplier`,
         `granite.embedding_scale` -> `EmbeddingMultiplier`,

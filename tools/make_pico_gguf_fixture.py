@@ -42,13 +42,22 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       tiny_llama_chat.gguf plus the metadata key general.sampling.top_k = 7
       (TestChatEngineGGUFSamplingDefaults).
 
+  tests/fixtures/tiny_qwen3_f32.gguf
+      The EXISTING tests/fixtures/tiny_qwen3.safetensors checkpoint
+      (head_dim=6 decoupled from hidden=8 / heads=2, TIED head) converted
+      to GGUF with general.architecture "qwen3", qwen3.attention.key_length
+      and blk.N.attn_q_norm / attn_k_norm. The q/k rows stay in HF order
+      (NEOX rope, like "qwen2"); no real "qwen3" file has confirmed that.
+      Written by write_gguf_file (no gguf package needed).
+
   tests/fixtures/tiny_llama_chat_sampling.gguf
       tiny_llama_chat.gguf plus general.sampling.temp = 0.5, top_p = 0.75
       and penalty_repeat = 1.25 (TestChatEngineGGUFSamplingDefaults).
 
 Run from the repository root:
   /home/bpsa/x/bin/python tools/make_pico_gguf_fixture.py
-  python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.* only)
+  python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.* and
+                                                        tiny_qwen3_f32.gguf)
 """
 import json
 import os
@@ -96,22 +105,32 @@ HF_TO_GGUF = {
 }
 
 
-def llama_gguf_tensors(cfg, weights):
+# The per-head q/k RMSNorm gains of "qwen3" (gguf constants.py names).
+QK_NORM_HF_TO_GGUF = {
+    "self_attn.q_norm.weight": "attn_q_norm.weight",
+    "self_attn.k_norm.weight": "attn_k_norm.weight",
+}
+
+
+def llama_gguf_tensors(cfg, weights, arch="llama"):
     """Yields (ggml name, float32 array, is_matrix) for every tensor of a
-    llama GGUF file, in llama.cpp's order, q/k rows permuted like
-    convert_hf_to_gguf.py. weights maps HF tensor names to float32 arrays
+    llama or qwen3 GGUF file; q/k rows permuted like convert_hf_to_gguf.py
+    for "llama" only. weights maps HF tensor names to float32 arrays
     (HF [out, in] row layout, q/k in HF rotate_half order)."""
     n_head = cfg["num_attention_heads"]
     n_kv = cfg["num_key_value_heads"]
+    block_names = dict(HF_TO_GGUF)
+    if arch == "qwen3":
+        block_names.update(QK_NORM_HF_TO_GGUF)
     yield "token_embd.weight", weights["model.embed_tokens.weight"], True
     for b in range(cfg["num_hidden_layers"]):
         hf_p = "model.layers.%d." % b
         gg_p = "blk.%d." % b
-        for hf_suffix, gg_suffix in HF_TO_GGUF.items():
+        for hf_suffix, gg_suffix in block_names.items():
             data = weights[hf_p + hf_suffix]
-            if hf_suffix == "self_attn.q_proj.weight":
+            if arch == "llama" and hf_suffix == "self_attn.q_proj.weight":
                 data = permute_qk(data, n_head)
-            elif hf_suffix == "self_attn.k_proj.weight":
+            elif arch == "llama" and hf_suffix == "self_attn.k_proj.weight":
                 data = permute_qk(data, n_kv)
             yield gg_p + gg_suffix, data, data.ndim == 2
     yield "output_norm.weight", weights["model.norm.weight"], False
@@ -391,6 +410,39 @@ def write_chat_fixture():
     print("wrote tiny_llama_chat.safetensors + config")
 
 
+def write_qwen3_fixture():
+    """tiny_qwen3.safetensors -> tiny_qwen3_f32.gguf (F32, no tokenizer)."""
+    with open(os.path.join(FIX, "tiny_qwen3_config.json")) as f:
+        cfg = json.load(f)
+    weights = {}
+    with safe_open(os.path.join(FIX, "tiny_qwen3.safetensors"), "numpy") as f:
+        for name in f.keys():
+            weights[name] = f.get_tensor(name).astype(np.float32)
+    metadata = [
+        ("general.architecture", GGUF_STRING, "qwen3"),
+        ("general.name", GGUF_STRING, "tiny_qwen3"),
+        ("qwen3.block_count", GGUF_UINT32, cfg["num_hidden_layers"]),
+        ("qwen3.context_length", GGUF_UINT32, cfg["max_position_embeddings"]),
+        ("qwen3.embedding_length", GGUF_UINT32, cfg["hidden_size"]),
+        ("qwen3.feed_forward_length", GGUF_UINT32, cfg["intermediate_size"]),
+        ("qwen3.attention.head_count", GGUF_UINT32,
+         cfg["num_attention_heads"]),
+        ("qwen3.attention.head_count_kv", GGUF_UINT32,
+         cfg["num_key_value_heads"]),
+        ("qwen3.attention.key_length", GGUF_UINT32, cfg["head_dim"]),
+        ("qwen3.attention.value_length", GGUF_UINT32, cfg["head_dim"]),
+        ("qwen3.attention.layer_norm_rms_epsilon", GGUF_FLOAT32,
+         cfg["rms_norm_eps"]),
+        ("qwen3.rope.freq_base", GGUF_FLOAT32, cfg["rope_theta"]),
+    ]
+    tensors = []
+    for gguf_name, data, _ in llama_gguf_tensors(cfg, weights, "qwen3"):
+        data = np.ascontiguousarray(data, dtype=np.float32)
+        tensors.append((gguf_name, GGML_F32, data.shape, data.tobytes()))
+    write_gguf_file(os.path.join(FIX, "tiny_qwen3_f32.gguf"), metadata,
+                    tensors)
+
+
 if __name__ == "__main__":
     if "--chat-only" not in sys.argv[1:]:
         if gguf is None:
@@ -398,3 +450,4 @@ if __name__ == "__main__":
                      "tiny_llama_chat fixture without it")
         write_reference_fixtures()
     write_chat_fixture()
+    write_qwen3_fixture()

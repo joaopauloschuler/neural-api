@@ -1136,7 +1136,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
   pQuantizeInt8: boolean = false): TNNet;
 
-// Opens a "llama" / "qwen2" / "gemma2" .gguf, fills Config from <arch>.*, renames
+// Opens a "llama"/"qwen2"/"qwen3"/"gemma2" .gguf, fills Config from <arch>.*, renames
 // its tensors to the HF names and registers the "llama" q/k de-interleave; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
@@ -1152,6 +1152,9 @@ function CreateLlamaGGUFReader(const FileName: string;
 //            blk.N.attn_{q,k,v}.bias tensors. llama.cpp stores qwen2 q/k rows
 //            in HF order (NEOX rope): no de-interleave. use_sliding_window is
 //            NOT wired (rejected).
+//   qwen3  - the Llama skeleton + per-head q/k RMSNorm (blk.N.attn_{q,k}_
+//            norm.weight), no biases, head_dim from qwen3.attention.key_length;
+//            read in HF q/k row order like qwen2 (no real file checked).
 //   gemma2 - the Gemma-2 deltas matching BuildGemma2FromSafeTensors:
 //            gated-GELU MLP, zero-centered (1+w) RMSNorm, sqrt(d_model)
 //            embedding scale, sandwich norms (post_attention /
@@ -1165,7 +1168,7 @@ function CreateLlamaGGUFReader(const FileName: string;
 //   - starcoder2: it uses LayerNorm (not RMSNorm) with biases on EVERY
 //     projection AND a non-gated GELU MLP - more than a trivial flag on the
 //     RMSNorm Llama path, so it is deliberately skipped here.
-//   - qwen3 / gemma3 / phi3 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
+//   - gemma3 / phi3 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
 //     either need q/k-norm, fused slabs, per-layer theta, or a different
 //     backbone; import those through their dedicated safetensors builders.
 // pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx;
@@ -25874,13 +25877,14 @@ begin
   Reader := TNNetGGUFReader.Create(FileName);
   try
     Arch := Reader.GetMetaString('general.architecture', '');
-    if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'gemma2') then
+    if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
+       (Arch <> 'gemma2') then
       ImportError('GGUF import: general.architecture "' + Arch +
         '" is not supported by the GGUF builders (supported: llama, qwen2, ' +
-        'gemma2). starcoder2 (LayerNorm + full biases + non-gated GELU) and ' +
-        'the q/k-norm / fused-slab / MoE / non-Llama-backbone families are ' +
-        'out of scope for v1 - import those through their dedicated ' +
-        'safetensors builders: ' + FileName);
+        'qwen3, gemma2). starcoder2 (LayerNorm + full biases + non-gated ' +
+        'GELU) and the other q/k-norm / fused-slab / MoE / non-Llama-backbone ' +
+        'families are out of scope for v1 - import those through their ' +
+        'dedicated safetensors builders: ' + FileName);
     Config := Default(TLlamaConfig);
     Config.ModelType := Arch;
     Config.HiddenSize := RequiredMetaInt('embedding_length');
@@ -25955,14 +25959,16 @@ begin
           ScalingType + '" is not supported (supported: none, linear): ' +
           FileName);
     end
-    else if Arch = 'qwen2' then
+    else if (Arch = 'qwen2') or (Arch = 'qwen3') then
     begin
-      // Qwen2: the Llama skeleton + q/k/v projection biases.
-      Config.QKVBias := True;
+      // Qwen2: the Llama skeleton + q/k/v projection biases. Qwen3: no
+      // biases, per-head RMSNorm on q/k (as ReadLlamaConfigFromJSONFile).
+      Config.QKVBias := Arch = 'qwen2';
+      Config.QKNorm := Arch = 'qwen3';
       if Reader.GetMetaBool(MetaKey('attention.sliding_window'), False) or
          (Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0) then
-        ImportError('GGUF import: Qwen2 sliding-window attention is not ' +
-          'wired into this importer yet: ' + FileName);
+        ImportError('GGUF import: Qwen2/Qwen3 sliding-window attention is ' +
+          'not wired into this importer yet: ' + FileName);
     end
     else // gemma2
     begin
@@ -26034,13 +26040,20 @@ begin
           HFPrefix + 'self_attn.k_proj.bias', false);
         Rename(GGUFPrefix + 'attn_v.bias',
           HFPrefix + 'self_attn.v_proj.bias', false);
+      end
+      else if Arch = 'qwen3' then
+      begin
+        Rename(GGUFPrefix + 'attn_q_norm.weight',
+          HFPrefix + 'self_attn.q_norm.weight', false);
+        Rename(GGUFPrefix + 'attn_k_norm.weight',
+          HFPrefix + 'self_attn.k_norm.weight', false);
       end;
     end;
 
     // llama.cpp's convert script permutes the q/k rows from HF rotate_half
     // into the interleaved rotary layout for "llama" only; the reader undoes
-    // it so the core builder receives HF-order rows. qwen2 and gemma2 use
-    // NEOX rope and are stored in HF order: no de-interleave.
+    // it so the core builder receives HF-order rows. qwen2, qwen3 and gemma2
+    // use NEOX rope and are read in HF order: no de-interleave.
     if Arch = 'llama' then
       for BlockCnt := 0 to NumLayersM1 do
       begin

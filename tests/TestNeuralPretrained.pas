@@ -709,6 +709,7 @@ type
     // of the entry "qwen3_5 checkpoints under --int4 --gpu" (subtask QG2).
     procedure TestQwen35ChatInt4OpenCLAgreement;
     procedure TestBuildFromGGUFQwen2RoundTrip;
+    procedure TestBuildFromGGUFQwen3LogitParity;
     procedure TestBuildFromGGUFGemma2RoundTrip;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
@@ -9622,6 +9623,53 @@ begin
     OutG.Free; OutR.Free; Input.Free;
     NNG.Free; NNRef.Free;
     DeleteFile(GGUFPath);
+  end;
+end;
+
+// BuildFromGGUFEx on tiny_qwen3_f32.gguf (tools/make_pico_gguf_fixture.py)
+// gives the logits of the safetensors build of tiny_qwen3. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFQwen3LogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigG: TLlamaConfig;
+  Input, OutR, OutG: TNNetVolume;
+  i, s: integer;
+  MaxDiff: double;
+begin
+  RandSeed := 424242;
+  NNRef := BuildQwen3FromSafeTensorsEx(FixturePath('tiny_qwen3.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true,
+    FixturePath('tiny_qwen3_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_qwen3_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', 'qwen3', ConfigG.ModelType);
+    AssertTrue('qk_norm', ConfigG.QKNorm);
+    AssertFalse('qkv_bias', ConfigG.QKVBias);
+    AssertEquals('head_dim from qwen3.attention.key_length', 6,
+      ConfigG.HeadDim);
+    AssertEquals('max positions', Config.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('vocab', Config.VocabSize, ConfigG.VocabSize);
+    AssertTrue('tied head', ConfigG.TieWordEmbeddings);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Qwen3 GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
   end;
 end;
 
