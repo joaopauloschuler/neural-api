@@ -9740,13 +9740,12 @@ procedure TTestNeuralPretrained.TestBuildFromPretrainedGGUFRoute;
 const
   SeqLen = 4;
 var
-  GGUFPath, Dir, DirGGUFPath, ResolvedFile: string;
+  GGUFPath, Dir, DirGGUFPath, ResolvedFile, Message: string;
   Reference, ByFile, ByDir, Twin: TNNet;
   Config: TLlamaConfig;
   Reader: TNNetSafeTensorsReader;
   Input, LogitsReference, LogitsRouted: TNNetVolume;
   TokenPos: integer;
-  Raised: boolean;
 begin
   GGUFPath := FixturePath('tiny_llama_q8.gguf');
   Dir := GetTempDir(false) + 'cai_gguf_route_' + IntToStr(Random(1000000)) +
@@ -9799,14 +9798,24 @@ begin
     Twin.GetOutput(LogitsRouted);
     AssertEquals('twin logits bit-equal', 0.0,
       MaxAbsVolumeDiff(LogitsRouted, LogitsReference), 0.0);
-    Raised := false;
+    Message := '';
     try
       BuildFromPretrained(GGUFPath, SeqLen, {pTrainable=}false,
         Dir + 'config.json').Free;
     except
-      on E: EPretrainedImportError do Raised := true;
+      on E: EPretrainedImportError do Message := E.Message;
     end;
-    AssertTrue('ConfigFileName with a .gguf raises', Raised);
+    AssertTrue('ConfigFileName with a .gguf raises: ' + Message,
+      Pos('carries its own configuration', Message) > 0);
+    Message := '';
+    try
+      BuildFromPretrained(Dir, SeqLen, {pTrainable=}false,
+        Dir + 'config.json').Free;
+    except
+      on E: EPretrainedImportError do Message := E.Message;
+    end;
+    AssertTrue('a directory with ConfigFileName keeps the config.json route: ' +
+      Message, Pos('none of', Message) > 0);
   finally
     LogitsRouted.Free;
     LogitsReference.Free;

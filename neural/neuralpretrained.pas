@@ -18782,8 +18782,8 @@ function FastSAMSelectByText(VisionNet: TNNet;
 //     Path/model.safetensors), or
 //   - a .safetensors / .safetensors.index.json FILE (config.json is read
 //     from the same directory unless ConfigFileName overrides it), or
-//   - a .gguf file, or a directory ResolvePretrainedGGUFFile accepts: built by
-//     BuildFromGGUFEx with every parameter; ConfigFileName must be empty.
+//   - a .gguf file, or a directory ResolvePretrainedGGUFFile accepts (only with
+//     ConfigFileName empty; a .gguf file with one raises): BuildFromGGUFEx.
 // Supported model_types: gpt2 (n_head read from the config when present),
 // gpt_neo, gpt_neox, gptj, phi, llama, mistral, qwen2, qwen3, qwen3_moe,
 // qwen3_vl (text decoder only, 1-D RoPE; vision tower skipped),
@@ -120694,7 +120694,9 @@ var
   IgnoredDeepSeekV2Config: TDeepSeekV2Config;
   IgnoredWav2Vec2Config: TWav2Vec2Config;
 begin
-  if ResolvePretrainedGGUFFile(Path, GGUFFile) then
+  // A directory with ConfigFileName keeps the config.json route below.
+  if ((ConfigFileName = '') or not DirectoryExists(Path)) and
+    ResolvePretrainedGGUFFile(Path, GGUFFile) then
   begin
     if ConfigFileName <> '' then
       ImportError('BuildFromPretrained: ConfigFileName "' + ConfigFileName +

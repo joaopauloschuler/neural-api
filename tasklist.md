@@ -113,7 +113,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         raises `EPretrainedImportError` naming the files when a directory
         holds several. `BuildFromPretrained` (120657) calls it first and
         returns `BuildFromGGUFEx` with all its parameters; a `ConfigFileName`
-        given with a `.gguf` raises. `CreatePretrainedTensorReader` (19427)
+        given with a `.gguf` raises; a directory passed with a
+        `ConfigFileName` skips the check. `CreatePretrainedTensorReader` (19427)
         returns a `TNNetGGUFReader` (ggml tensor names) for the `.gguf`
         extension.
       - `TChatEngine.LoadModel` (neuralchatengine.pas:2698) reads four files
@@ -229,7 +230,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         requirement (2729-2732); `ChatFormat := DetectChatFormat(template)`
         (neuralchat.pas:506) replaces `DetectChatFormatFromConfigFile`;
         `<arch>.context_length` replaces `ReadConfigInt` (2794); `ModelType`
-        comes from the `Config.ModelType` the builder returns, so
+        is the architecture `ReadGGUFChatSettings` returns (the value
+        `CreateLlamaGGUFReader` puts in `TLlamaConfig.ModelType`), so
         `PretrainedModelTypeCanBuildWeightTwin(ModelType)` (2995) stays true and
         the prefill twins borrow. The four `BuildFromPretrained` calls stay as
         they are (`BuildFromPretrained` routes a `.gguf`). `ReadModelType`
