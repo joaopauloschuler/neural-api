@@ -110838,8 +110838,9 @@ begin
   Block.Norm1 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create(Config.Eps,
       {pElementwiseAffine=}false).SetTrainable(pTrainable), XInput);
-  Block.Modulated1 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Norm1, Modulation.OnePlusScale1));
+  Block.Modulated1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Norm1, Modulation.OnePlusScale1),
+    pTrainable));
   Block.QProj := NN.AddLayerAfter(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable),
@@ -110862,13 +110863,16 @@ begin
   Block.QRope := TNNetAxialRotaryEmbedding.Create(csQwenImage21RopeTheta,
     Config.AxesDims[0] div 2, Config.AxesDims[1] div 2,
     Config.AxesDims[2] div 2, HeadDim);
-  NN.AddLayerAfter(Block.QRope, Block.QNorm);
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(Block.QRope, pTrainable),
+    Block.QNorm);
   Block.KRope := TNNetAxialRotaryEmbedding.Create(csQwenImage21RopeTheta,
     Config.AxesDims[0] div 2, Config.AxesDims[1] div 2,
     Config.AxesDims[2] div 2, HeadDim);
-  NN.AddLayerAfter(Block.KRope, Block.KNorm);
-  Block.QKV := NN.AddLayer(
-    TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]));
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(Block.KRope, pTrainable),
+    Block.KNorm);
+  Block.QKV := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]),
+    pTrainable));
   Block.Attn := TNNetFusedSDPA.Create(Config.NumHeads, Config.NumHeads,
     HeadDim, {pCausalMask=}Mode <> qibStep, {pWindow=}0, {pScoreSoftCap=}0,
     {pCachedForwardNonCausal=}Mode = qibStep);
@@ -110885,28 +110889,33 @@ begin
   Block.OutProj := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable));
-  Block.Gated1 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.OutProj, Modulation.TanhGate1));
-  Block.Residual1 := NN.AddLayer(TNNetSum.Create([Block.Gated1, XInput]));
+  Block.Gated1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.OutProj, Modulation.TanhGate1),
+    pTrainable));
+  Block.Residual1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([Block.Gated1, XInput]), pTrainable));
   // ---- SwiGLU MLP branch: out(silu(gate_layer(h)) * proj(h)) ----
   Block.Norm2 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create(Config.Eps,
       {pElementwiseAffine=}false).SetTrainable(pTrainable),
     Block.Residual1);
-  Block.Modulated2 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Norm2, Modulation.OnePlusScale2));
+  Block.Modulated2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Norm2, Modulation.OnePlusScale2),
+    pTrainable));
   Block.GateUp := NN.AddLayerAfter(
     TNNetPointwiseConvLinear.Create(2 * Config.MlpHidden,
       {pSuppressBias=}1).SetTrainable(pTrainable),
     Block.Modulated2);
-  Block.SwiGLU := NN.AddLayer(TNNetSwiGLU.Create());
+  Block.SwiGLU := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSwiGLU.Create(), pTrainable));
   Block.Down := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable));
-  Block.Gated2 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Down, Modulation.TanhGate2));
-  Block.Residual2 := NN.AddLayer(TNNetSum.Create([Block.Gated2,
-    Block.Residual1]));
+  Block.Gated2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Down, Modulation.TanhGate2),
+    pTrainable));
+  Block.Residual2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([Block.Gated2, Block.Residual1]), pTrainable));
   Result := Block.Residual2;
   if not pTrainable then NN.SetTrainable();
 end;

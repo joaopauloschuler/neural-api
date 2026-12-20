@@ -8945,8 +8945,18 @@ modified; limits come from the model and the software, not from the test card.
       an incremental build mixes them and changes the picture (an example so built gave the web UI's
       md5), so the -O level is the likely cause of Q0's example/web UI difference (inferred). Measure
       each program right after its own `lazbuild -B`.
-- [ ] Q3 The weightless layers of the transformer block attach inference-only
+- [x] Q3 The weightless layers of the transformer block attach inference-only
       (`InferenceOnlyUnlessTrainable` in `AddQwenImage21Block`). Inferred: 0.9-1.9 GB at 1024x1024.
+      Done 2026-12-19: the four `TNNetChannelMulByLayer`, both `TNNetAxialRotaryEmbedding`, the
+      `TNNetDeepConcat`, the `TNNetSwiGLU` and both `TNNetSum` no longer size their output error and
+      error derivative while the block is built (the closing `NN.SetTrainable()` freed them after the
+      whole block was attached; the weight layers already attached inference-only). Example 1024
+      (Q0's command, `lazbuild -B`): PNG md5 `88d49c24b72e57271c043f3d2df37173`, equal. VmHWM 9734 →
+      8376 MB: the step-1 peak is gone and the process peak is now the encode prompt's (8375 MB, as at
+      256); step 1 stays at or below 8376 MB, so at least 1358 MB less. RSS after load transformer
+      5491 MB (5492), through steps 2-18 8136 MB (8140: the steady state is unchanged). Card peak
+      6382 MiB on this card (unchanged); denoise 135.3 s (135.9), step 1 9.5 s (10.3). Pico GPU md5
+      equal; 16 `TestQwenImage21*` transformer and block tests pass (none trains through a block).
 - [ ] Q4 Host output sharing on the step and prefix nets (needs Q3; `ShareHostOutputsByLiveness` in
       `PrepareStepPass` and `EncodePrefix`; audit `CanShareHostOutput` for ChannelMulByLayer,
       AxialRotaryEmbedding and SwiGLU; mind the block chain and the First-Block Cache downloads).
