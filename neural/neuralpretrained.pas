@@ -9862,6 +9862,7 @@ type
     // PrepareStepPass arms each rebuilt step pass (EnableStepPassOpenCL).
     FOpenCLEnabled: boolean;
     FOpenCLHasSharedKernel: boolean;
+    FShareOpenCLOutputs: boolean;
     // Prefix K/V uploads to OpenCL memory (LoadStepPrefix) so far.
     FPrefixKVUploadCount: integer;
     // Arms the image-in net, StepNet and the output net in BlockStore[0]'s
@@ -9961,6 +9962,10 @@ type
     // Blocks' prefix K/V uploads to OpenCL memory since Create: one per block
     // per EncodePrefix, however many steps follow.
     property PrefixKVUploadCount: integer read FPrefixKVUploadCount;
+    // TNNet.ShareOpenCLOutputsByLiveness on StepNet, read when it is (re)built;
+    // true unless NEURAL_OPENCL_SHARE_OUTPUTS=0.
+    property ShareOpenCLOutputs: boolean read FShareOpenCLOutputs
+      write FShareOpenCLOutputs;
     {$ENDIF}
     property Config: TQwenImage21TransformerConfig read FConfig;
     property WeightFormat: TQwenImage21WeightFormat read FWeightFormat;
@@ -117899,6 +117904,9 @@ begin
   FParallel := true;
   FMaxThreads := 0;
   FShareHostOutputs := DefaultShareHostOutputs();
+  {$IFDEF OpenCL}
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
+  {$ENDIF}
   Folder := IncludeTrailingPathDelimiter(TransformerFolder);
   FConfig := ReadQwenImage21TransformerConfig(Folder + 'config.json');
   WeightsFile := SafeTensorsFolderWeightsFile(Folder,
@@ -118391,8 +118399,11 @@ begin
     FImageInNet.KeepLastOutputOnOpenCL := true;
     FStepNet := TNNet.Create();
     // Only its last layer is read from outside (the next block, the output net,
-    // the First-Block Cache); the plan keeps that one.
+    // the First-Block Cache); the host and OpenCL plans keep that one.
     FStepNet.ShareHostOutputsByLiveness := FShareHostOutputs;
+    {$IFDEF OpenCL}
+    FStepNet.ShareOpenCLOutputsByLiveness := FShareOpenCLOutputs;
+    {$ENDIF}
     FStepNet.BuildWeightOwner := FBlockStore[0];
     BuildBlockNet(FStepNet, TokenCount, qibStep, PrefixCapacity, FStepBlock);
     FStepNet.BuildWeightOwner := nil;

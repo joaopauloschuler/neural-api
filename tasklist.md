@@ -8983,8 +8983,34 @@ modified; limits come from the model and the software, not from the test card.
       `TestQwenImage21BlockLayersShareHostOutputs` and `TestQwenImage21TransformerShareHostOutputs`.
       `TestQwenImage21TransformerOpenCLAttention` fills step-net host outputs with sentinels before the
       first forward (nil until a shared plan allocates them): it now turns sharing off.
-- [ ] Q5 Card output sharing for the step net (`ShareOpenCLOutputsByLiveness`; mind
+- [x] Q5 Card output sharing for the step net (`ShareOpenCLOutputsByLiveness`; mind
       `KeepLastOutputOnOpenCL`). Inferred: 1-1.5 GB of card memory at 1024x1024.
+      Done 2026-12-19: `TQwenImage21Transformer.ShareOpenCLOutputs` (default
+      `DefaultShareOpenCLOutputs`, `NEURAL_OPENCL_SHARE_OUTPUTS=0` turns it off) set on `FStepNet`
+      right after `TNNet.Create`; the plan is made when the step net is armed. Before, no step-net
+      output shared a card buffer. Four block classes now opt in (`CanShareOpenCLOutput`; each kernel
+      writes its whole output): `TNNetTokenLayerNorm` (as TokenRMSNorm; the adopt moved to
+      `TNNetLayerNormBase`), `TNNetChannelMulByLayer` (`FMulBuffer`), `TNNetSwiGLU` (`FGLUGateCL`),
+      `TNNetAxialRotaryEmbedding` (`FMRoPECL`, even depth). Left private: the two inputs, the last
+      layer (pinned: the next block's `CopyNextInputFrom`, the output net and the First-Block Cache
+      read it) and `TNNetFusedSDPA` (not audited; 64 MiB at 1024). Example 1024 (Q0's command,
+      `lazbuild -B`): md5 `88d49c24b72e57271c043f3d2df37173`, equal; card peak in the steps 6382 →
+      5422 MiB on this card (960 MiB less; inferred 1-1.5 GB); after the prefix 3982 MiB (unchanged);
+      denoise 135.3 s, step 1 9.6 s, host RSS in the steps 6340 MB (Q4: 135.3 s, 9.6 s, 6341 MB).
+      The program's count of transformer OpenCL memory missed the result buffers of SwiGLU,
+      ChannelMulByLayer and M-RoPE (no `OpenCLBufferBytes` override; with sharing, slot bytes were
+      subtracted for them without being added): fixed; a rerun reads 5590.4 MB after the last step
+      (md5 equal, card peak 5422 MiB). Q0's 5904.4 MB lacked those buffers (about 600 MB at 1024,
+      inferred from the layer sizes), so the two counts are not comparable.
+      With `--fbc-threshold 0.1`: md5 `7e66d9823ef848eb547d5f5d0de23675`, equal; card peak 5422 MiB.
+      Pico GPU md5 equal. Web UI not run (no web UI change; it reaches the same default). New
+      `TestQwenImage21TransformerShareOpenCLOutputs` (int4 pico on OpenCL, sharing on vs off, cache
+      off and skipping: latents bit-identical; a TokenLayerNorm, ChannelMulByLayer, SwiGLU and
+      AxialRotaryEmbedding each hold a slot after the steps; step net 84096 → 53120 OpenCL bytes)
+      and 16 OpenCL transformer, sharing and layer parity tests pass.
+      `TestQwenImage21BlockLayersShareHostOutputs` (Q4) was flaky ("the output is not trivial":
+      random weights, a guessed 1e-3 bound on the sum of squares): fixed; seeded (`RandSeed :=
+      424242`), it now asserts a nonzero output and different outputs for different inputs; passes.
 - [ ] Q6 Web UI: keep the Qwen model loaded between pictures (`LoadComponents` in
       `TWebUIQwenImagePipeline.Load`). Measured on an L4: 133 s of a 207 s picture is reloading.
 
