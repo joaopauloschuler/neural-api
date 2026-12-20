@@ -232,8 +232,8 @@ type
     // hf_row[p + HeadDim/2] = stored[2p+1]) and serve HF-order rows.
     procedure RegisterRowDeinterleave(const pName: string;
       HeadDim: integer);
-    // Marks a tensor whose stored values carry a constant offset;
-    // LoadTensorFlat serves stored + Offset (Gemma norm gains: -1).
+    // Marks a tensor whose stored values carry a constant offset; LoadTensorFlat
+    // and LoadTensorRowsFlat serve stored + Offset, packed Q4_0 rows raise.
     procedure RegisterValueOffset(const pName: string; Offset: TNeuralFloat);
 
     procedure LoadTensorFlat(const pName: string;
@@ -1770,7 +1770,7 @@ begin
   // it stays on LoadTensorFlat (biases are loaded whole anyway).
   if Result and (DeinterleaveHeadDimFor(pName) > 0) then
     Result := Length(FTensors[Idx].Shape) = 2;
-  // Value-offset targets are applied by LoadTensorFlat only.
+  // Value-offset targets stay on LoadTensorFlat (whole-tensor loads).
   if Result and (ValueOffsetFor(pName) <> 0) then Result := false;
 end;
 
@@ -1857,6 +1857,10 @@ begin
     raise EGGUFError.CreateFmt(
       'gguf: LoadTensorPackedRowsQ4_0 on "%s" needs a Q4_0 tensor, got %s: %s',
       [pName, GGMLTypeName(GGMLType), FFileName]);
+  if ValueOffsetFor(pName) <> 0 then
+    raise EGGUFError.CreateFmt(
+      'gguf: packed rows cannot carry the value offset registered for "%s" ' +
+      '- use LoadTensorFlat: %s', [pName, FFileName]);
   Dest.ReSize(RowCount, 1, RowSize);
   MaxBlockPos := Dest.BlocksPerRow - 1;
   TensorBase := FDataStarts[0] + FTensors[Idx].DataBegin;
@@ -1920,6 +1924,7 @@ var
   dr, r, SrcRow, RowCountM1, TensorBase, DstOfs: Int64;
   TotalRows, HeadIdx, LoadedHead, HeadFirstRow, RowsInHead: Int64;
   RawBytes: TBytes;
+  ValueOffset: TNeuralFloat;
 begin
   RowBytes := ValidateRowStreamRange(pName, FirstRow, RowCount, RowSize,
     Idx, GGMLType, HeadDim);
@@ -1976,6 +1981,8 @@ begin
       Inc(DstOfs, RowSize);
     end;
   end;
+  ValueOffset := ValueOffsetFor(pName);
+  if ValueOffset <> 0 then Dest.Add(ValueOffset);
 end;
 
 procedure TNNetGGUFReader.LoadTensorFlat(const pName: string;
@@ -2041,9 +2048,10 @@ begin
         Inc(rRowLen, RowLen);
       end;
     end;
+    // The 2-D branch above gets the offset from LoadTensorRowsFlat.
+    ValueOffset := ValueOffsetFor(pName);
+    if ValueOffset <> 0 then Dest.Add(ValueOffset);
   end;
-  ValueOffset := ValueOffsetFor(pName);
-  if ValueOffset <> 0 then Dest.Add(ValueOffset);
 end;
 
 { TNNetGGUFWriter }

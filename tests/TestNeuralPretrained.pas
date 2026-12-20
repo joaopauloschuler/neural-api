@@ -8002,6 +8002,22 @@ begin
         for k := 0 to 47 do
           AssertEquals('q_proj de-interleaved slice element ' + IntToStr(k),
             VG.FData[8 + k], VSlice.FData[k], 0);
+        // A value offset is applied once by the whole-tensor load and by a
+        // row slice, also on a de-interleaved tensor.
+        VS.Copy(VG);
+        GGUF.RegisterValueOffset('blk.0.attn_q.weight', 0.5);
+        GGUF.LoadTensorFlat('blk.0.attn_q.weight', VG);
+        AssertEquals('offset q_proj size', VS.Size, VG.Size);
+        for k := 0 to VS.Size - 1 do
+          AssertEquals('offset q_proj element ' + IntToStr(k),
+            VS.FData[k] + 0.5, VG.FData[k], 1e-6);
+        GGUF.LoadTensorRowsFlat('blk.0.attn_q.weight', {FirstRow=}1,
+          {RowCount=}6, {RowSize=}8, VSlice);
+        for k := 0 to 47 do
+          AssertEquals('offset q_proj slice element ' + IntToStr(k),
+            VG.FData[8 + k], VSlice.FData[k], 0);
+        AssertFalse('a value-offset tensor does not stream rows',
+          GGUF.CanStreamTensorRows('blk.0.attn_q.weight'));
       finally
         VSlice.Free;
       end;
@@ -8701,6 +8717,7 @@ var
   Packed4: TNNetVolumeQuant4;
   GGUFPath: string;
   RowCnt, WeightCnt, Base: integer;
+  Raised: boolean;
 const
   Rows = 6;
   Cols = 96;
@@ -8761,6 +8778,17 @@ begin
             IntToStr(WeightCnt) + ' must equal the dequantized load',
             RowDequantized.FData[WeightCnt] = Dequantized.FData[Base + WeightCnt]);
       end;
+      // Packed rows cannot carry a value offset: the request must raise.
+      Reader.RegisterValueOffset('q4.weight', -1.0);
+      AssertFalse('a value-offset tensor does not stream packed',
+        Reader.CanStreamTensorPackedQ4_0('q4.weight'));
+      Raised := false;
+      try
+        Reader.LoadTensorPackedRowsQ4_0('q4.weight', 0, Rows, Cols, Packed4);
+      except
+        on E: EGGUFError do Raised := true;
+      end;
+      AssertTrue('packed rows of a value-offset tensor raise', Raised);
     finally
       Reader.Free;
     end;

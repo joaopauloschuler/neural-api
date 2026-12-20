@@ -104,8 +104,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       SmolLM2-135M-Instruct-Q4_K_M.gguf (bartowski/SmolLM2-135M-Instruct-
       GGUF), tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf (TheBloke/TinyLlama-1.1B-
       Chat-v1.0-GGUF) and gemma-2-2b-it-Q4_K_M.gguf (bartowski/gemma-2-2b-it-
-      GGUF). No real "llama" or "gemma2" checkpoint file has been loaded
-      yet; the last three would be the first. Testing rule (owner): the
+      GGUF). No real "llama" checkpoint file has been loaded yet;
+      gemma-2-2b-it-Q4_K_M.gguf has (GGUF Feature B), but not against
+      llama.cpp. Testing rule (owner): the
       work ends when the programs it touched compile and
       the tests it names pass, together with the existing tests of the
       routines it changed; it does not run the whole suite.
@@ -151,12 +152,17 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `.gguf` files have no `tokenizer.ggml.add_space_prefix` key, and
         `LoadFromGGUF` then prepends "▁" to the text. The tokenizer.json
         of unsloth/gemma-1.1-2b-it has a Replace normalizer and no
-        prepend. Result: the first id differs on all six test texts
+        prepend. Result: the first id differs on the five plain test texts
         ("Hello" gives 25957 "▁Hello" from the file and 4521 "Hello" from
-        tokenizer.json). Config and logits match (Q8_0: mean row cosine
-        0.999960). Open question: what llama.cpp reads from an absent key
-        for a "gemma" file (unchecked). ChatTerminal answers the France
-        question correctly from both files.
+        tokenizer.json); on the chat prompt the ids differ from token 1,
+        after `<bos>`, with 38 ids from the file and 21 from tokenizer.json
+        (`LoadFromGGUF` prepends "▁" to every segment between special
+        tokens; whether that explains all 17 extra ids is unexamined).
+        Config and logits match (Q8_0: mean row cosine 0.999960). Open
+        question: what llama.cpp reads from an absent key for a "gemma"
+        file (unchecked). ChatTerminal answers the France question
+        correctly from the Q4_K_M file; the Q8_0 file was not run in
+        ChatTerminal.
   - [ ] GB4. "phi3", OPEN, LongRoPE (the 128k checkpoints):
         `ReadLlamaConfigFromJSONFile` builds it from safetensors
         (`rsmLongRoPE`, long_factor table, static long-context import),
@@ -199,7 +205,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       Mixtral, "qwen3moe", "granitemoe", "olmoe"): the builders exist, but
       llama.cpp stacks the experts into 3-D slabs under other names and the
       smallest real Mixtral file is about 26 GB. Open one subtask per
-      architecture after GB1-GB6, starting with the smallest real file.
+      architecture after GB2-GB7, starting with the smallest real file.
     - "qwen35" / "qwen35moe" (the Qwen3.5/3.6 hybrid, HF `qwen3_5`): no
       builder reads the gated-DeltaNet layers from a `.gguf`. Tensor names
       of unsloth/Qwen3.5-0.8B-GGUF `Qwen3.5-0.8B-Q4_K_M.gguf` (320 tensors,
@@ -3431,6 +3437,15 @@ Confirmed by reading the code, not reproduced by a run:
 - [ ] ChatTerminal `--profile` prints `LayerClassTimingReport` without
       `LayerProfiling`, so all OpenCL kernel time lands in one "OpenCL queue
       drain" line. Fixed by QG1.
+
+Seen on 2026-12-20 in the full suite on a Colab CPU High-RAM VM (GGUF
+Feature B run), not examined:
+
+- [ ] `TTestNeuralSynthStems.TestRemixOfKeptStemsEqualsRenderOnTemplates`
+      fails with "the template folder" (`SynthFindTemplateDir`), in the
+      plain and the -dAVX2 build; likely the VM copy lacks the folder.
+- [ ] `TTestNeuralPretrained.TestQwenImage21ParallelMatchesSerial` fails
+      under -dAVX2 only: "transformer velocity" expected 0 but was 2.38e-7.
 
 Measured on 2026-12-03, Colab NVIDIA L4, tree before any QG change (the OpenCL
 suite had run only on PoCL before). The tests fail there; whether the limit or
