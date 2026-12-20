@@ -129,8 +129,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
 - [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
       branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
-      pas) raises for everything except "llama", "qwen2", "qwen3", "gemma2",
-      "gemma3", "olmo2".
+      pas) raises for everything except "llama", "qwen2", "qwen3", "gemma",
+      "gemma2", "gemma3", "olmo2".
       Rule for this list: an architecture gets a subtask when
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
@@ -161,7 +161,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
       answer correctly only without the de-interleave).
       `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3",
-      "gemma2", "gemma3" and "olmo2" are read in HF order, which no real
+      "gemma", "gemma2", "gemma3" and "olmo2" are read in HF order, which no real
       file of them has checked. Part (3) of each subtask shows the row order of its architecture.
   - [ ] GB1. "qwen3", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "qwen3", and
@@ -189,12 +189,44 @@ tools under `tools/` need no approval when they help the Pascal coding.
         raises for any other type, e.g. "yarn", which the safetensors path
         applies). Chat
         format detection is already `cfQwen` / `cfChatML`.
-  - [ ] GB2. "gemma" (Gemma 1). The "gemma2" branch without `SandwichNorm`,
-        `AltSlidingWindow`, the query scalar and the soft-caps: `GegluFFN`,
-        `RMSNormAddOne`, `EmbedScale = sqrt(hidden)`. Fixture `tiny_gemma`.
-        Real file: a `gemma-1.1-2b-it` Q4_K_M from an ungated mirror (e.g.
-        bartowski or lmstudio-community; confirm the repo exists) vs the
-        matching ungated safetensors mirror. Depends on: nothing.
+  - [ ] GB2. "gemma" (Gemma 1), part (3) only; waits for the owner's word.
+        `CreateLlamaGGUFReader` maps "gemma" (flags from
+        `SetGemmaFamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
+        calls), and `TestBuildFromGGUFGemmaLogitParity` covers the mapping
+        on `tests/fixtures/tiny_gemma_f32.gguf`, a file that
+        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
+        "gemma" checkpoint file has loaded. Real file: a `gemma-1.1-2b-it`
+        Q4_K_M from an ungated GGUF mirror (e.g. bartowski or
+        lmstudio-community; list the candidate repos on Colab and confirm
+        the name) vs the matching ungated safetensors mirror. The gguf 0.19.0
+        package confirms the architecture name "gemma", its tensor list (the
+        llama set: `attn_norm`, `ffn_norm`, no `output`, no post norms; so
+        HF `post_attention_layernorm` is `ffn_norm`) and the key spellings
+        `gemma.attention.key_length`, `.layer_norm_rms_epsilon`,
+        `.sliding_window`, `gemma.attn_logit_softcapping`,
+        `gemma.final_logit_softcapping`; it does not say what llama.cpp's
+        converter writes. `gguf-dump` on the real file must check these
+        assumptions of the reader and the fixture: (a) the RMSNorm gains
+        (`attn_norm`, `ffn_norm`, `output_norm`) are the raw HF values;
+        llama.cpp's Gemma converters may add 1 before writing (unchecked
+        recollection); the reader treats "gemma", "gemma2" and "gemma3"
+        alike (RMSNormAddOne on raw values), so a +1 file would need all
+        three changed; (b) the q/k rows are in HF order, not the interleaved
+        "llama" layout; (c) the file has `gemma.attention.key_length` (256
+        for gemma-1.1-2b, equal to hidden/heads; the 7B has 256 with
+        hidden 3072 / 16 heads, both from memory, so without the key the
+        reader would take 192); (d) the file has `gemma.attention.layer_norm_rms_epsilon`
+        (reader default 1e-6) and `gemma.rope.freq_base` (default 10000);
+        (e) the head is tied: no `output.weight`; (f) the file has no
+        `gemma.attention.sliding_window` > 0, no non-zero soft-cap key and
+        no `gemma.attention.query_pre_attn_scalar` other than head_dim (the
+        reader raises on each); (g) `gemma.rope.scaling.type` is absent,
+        "none" or "linear" (others raise); (h) the MLP is tanh-GELU gated
+        (GGUF has no activation key; the reader assumes it); (i) the file
+        has no bias tensors (the build refuses them as unexpected tensors).
+        `SaveLlamaToGGUFEx` refuses a gemma config (its message calls it a
+        partial Gemma-2 config; the test checks that no file is written)
+        and is not extended.
   - [ ] GB3. "gemma3", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "gemma3" (Config.ModelType
         "gemma3_text"; flags from `SetGemmaFamilyDefaults`, which

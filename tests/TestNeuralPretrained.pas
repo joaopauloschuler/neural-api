@@ -712,6 +712,7 @@ type
     procedure TestBuildFromGGUFQwen3LogitParity;
     procedure TestCreateLlamaGGUFReaderRopeScaling;
     procedure TestBuildFromGGUFGemma2RoundTrip;
+    procedure TestBuildFromGGUFGemmaLogitParity;
     procedure TestBuildFromGGUFGemma3LogitParity;
     procedure TestBuildFromGGUFOlmo2LogitParity;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
@@ -9677,7 +9678,7 @@ begin
 end;
 
 // CreateLlamaGGUFReader: rope.scaling.type "linear" sets RopeScaling, "yarn"
-// raises; gemma3 and olmo2 key defaults. Coded by Claude (AI).
+// raises; gemma, gemma3 and olmo2 key defaults and refusals. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestCreateLlamaGGUFReaderRopeScaling;
 var
   GGUFPath: string;
@@ -9687,7 +9688,8 @@ var
   // A one-block <Arch> file: the metadata the reader requires, dummy tensors
   // under every name it renames, and the given rope.scaling keys.
   procedure WriteFile(const Arch, ScalingType: string; Factor: single;
-    SlidingWindow: integer = 0);
+    SlidingWindow: integer = 0; const FloatKey: string = '';
+    FloatValue: single = 0);
   const
     cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
       'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
@@ -9710,6 +9712,8 @@ var
       Writer.AddMetaFloat32(Arch + '.rope.scaling.factor', Factor);
       if SlidingWindow > 0 then
         Writer.AddMetaUInt32(Arch + '.attention.sliding_window', SlidingWindow);
+      if FloatKey <> '' then
+        Writer.AddMetaFloat32(Arch + '.' + FloatKey, FloatValue);
       Writer.AddTensorFlat('token_embd.weight', [2, 2], Dummy, gwF32);
       Writer.AddTensorFlat('output_norm.weight', [4], Dummy, gwF32);
       for TensorName in cBlockTensors do
@@ -9781,6 +9785,73 @@ begin
         Raised := Pos('sliding-window attention', E.Message) > 0;
     end;
     AssertTrue('olmo2 attention.sliding_window must raise', Raised);
+    WriteFile('gemma', 'linear', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('gemma linear factor', 2.0, Config.RopeScaling.Factor, 1e-6);
+    // This gemma file has no layer_norm_rms_epsilon, rope.freq_base,
+    // attention.key_length, sliding_window or soft-cap keys.
+    AssertEquals('gemma default rms_norm_eps', 1e-6, Config.RmsNormEps, 1e-12);
+    AssertEquals('gemma default rope_theta', 10000.0, Config.RopeTheta, 0);
+    AssertEquals('gemma default head_dim', 0, Config.HeadDim);
+    AssertEquals('gemma embed_scale', Sqrt(2.0), Config.EmbedScale, 1e-6);
+    AssertTrue('gemma geglu', Config.GegluFFN);
+    AssertTrue('gemma rmsnorm_add_one', Config.RMSNormAddOne);
+    AssertFalse('gemma sandwich_norm', Config.SandwichNorm);
+    AssertEquals('gemma sliding_window', 0, Config.SlidingWindow);
+    AssertEquals('gemma query_pre_attn_scalar', 0.0,
+      Config.QueryPreAttnScalar, 0);
+    AssertEquals('gemma attn soft-cap', 0.0, Config.AttnLogitSoftCap, 0);
+    AssertTrue('gemma tied head', Config.TieWordEmbeddings);
+    WriteFile('gemma', 'none', 1.0, {SlidingWindow=}4);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('sliding-window attention', E.Message) > 0;
+    end;
+    AssertTrue('gemma attention.sliding_window must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'attn_logit_softcapping', 50.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('logit soft-capping', E.Message) > 0;
+    end;
+    AssertTrue('gemma attn_logit_softcapping must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'final_logit_softcapping', 30.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('logit soft-capping', E.Message) > 0;
+    end;
+    AssertTrue('gemma final_logit_softcapping must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'attention.query_pre_attn_scalar', 256.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('query_pre_attn_scalar other than', E.Message) > 0;
+    end;
+    AssertTrue('gemma query_pre_attn_scalar <> head_dim must raise', Raised);
+    WriteFile('gemma', 'none', 1.0, 0, 'attention.query_pre_attn_scalar', 2.0);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('gemma query_pre_attn_scalar = head_dim accepted', 0.0,
+      Config.QueryPreAttnScalar, 0);
+    WriteFile('gemma', 'yarn', 4.0);
+    Raised := false;
+    try
+      CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    except
+      on E: Exception do
+        Raised := Pos('is not supported (supported: none, linear)',
+          E.Message) > 0;
+    end;
+    AssertTrue('gemma rope.scaling.type yarn must raise', Raised);
     WriteFile('qwen3', 'none', 1.0);
     CreateLlamaGGUFReader(GGUFPath, Config).Free;
     AssertTrue('qwen3 none -> unscaled', Config.RopeScaling.Mode = rsmNone);
@@ -9916,6 +9987,102 @@ begin
     NNG.Free; NNRef.Free;
     DeleteFile(GGUFPath);
   end;
+end;
+
+// BuildFromGGUFEx on tiny_gemma_f32.gguf: the config of tiny_gemma_config.json
+// and the safetensors logits; SaveLlamaToGGUF refuses gemma. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestBuildFromGGUFGemmaLogitParity;
+var
+  NNRef, NNG: TNNet;
+  Config, ConfigJ, ConfigG: TLlamaConfig;
+  Reader: TNNetSafeTensorsReader;
+  Input, OutR, OutG: TNNetVolume;
+  GGUFPath: string;
+  i, s: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  RandSeed := 424242;
+  ConfigJ := ReadLlamaConfigFromJSONFile(FixturePath('tiny_gemma_config.json'));
+  NNRef := BuildGemmaFromSafeTensorsEx(FixturePath('tiny_gemma.safetensors'),
+    Config, {SeqLen=}0, {pTrainable=}true, FixturePath('tiny_gemma_config.json'));
+  NNG := BuildFromGGUFEx(FixturePath('tiny_gemma_f32.gguf'), ConfigG);
+  Input := TNNetVolume.Create(ConfigG.MaxPositions, 1, 1);
+  OutR := TNNetVolume.Create;
+  OutG := TNNetVolume.Create;
+  try
+    AssertEquals('model_type', ConfigJ.ModelType, ConfigG.ModelType);
+    AssertEquals('geglu_ffn', ConfigJ.GegluFFN, ConfigG.GegluFFN);
+    AssertEquals('rmsnorm_add_one', ConfigJ.RMSNormAddOne,
+      ConfigG.RMSNormAddOne);
+    AssertEquals('embed_scale', ConfigJ.EmbedScale, ConfigG.EmbedScale, 0);
+    AssertEquals('sandwich_norm', ConfigJ.SandwichNorm, ConfigG.SandwichNorm);
+    AssertEquals('alt_sliding_window', ConfigJ.AltSlidingWindow,
+      ConfigG.AltSlidingWindow);
+    AssertEquals('sliding_window', ConfigJ.SlidingWindow, ConfigG.SlidingWindow);
+    AssertEquals('query_pre_attn_scalar', ConfigJ.QueryPreAttnScalar,
+      ConfigG.QueryPreAttnScalar, 0);
+    AssertEquals('attn soft-cap', ConfigJ.AttnLogitSoftCap,
+      ConfigG.AttnLogitSoftCap, 0);
+    AssertEquals('final soft-cap', ConfigJ.FinalLogitSoftCap,
+      ConfigG.FinalLogitSoftCap, 0);
+    AssertEquals('qk_norm', ConfigJ.QKNorm, ConfigG.QKNorm);
+    AssertEquals('qkv_bias', ConfigJ.QKVBias, ConfigG.QKVBias);
+    AssertEquals('hidden', ConfigJ.HiddenSize, ConfigG.HiddenSize);
+    AssertEquals('intermediate', ConfigJ.IntermediateSize,
+      ConfigG.IntermediateSize);
+    AssertEquals('layers', ConfigJ.NumLayers, ConfigG.NumLayers);
+    AssertEquals('heads', ConfigJ.NumHeads, ConfigG.NumHeads);
+    AssertEquals('kv_heads', ConfigJ.NumKVHeads, ConfigG.NumKVHeads);
+    AssertEquals('head_dim from gemma.attention.key_length', ConfigJ.HeadDim,
+      ConfigG.HeadDim);
+    AssertEquals('vocab', ConfigJ.VocabSize, ConfigG.VocabSize);
+    AssertEquals('max positions', ConfigJ.MaxPositions, ConfigG.MaxPositions);
+    AssertEquals('rms_norm_eps', ConfigJ.RmsNormEps, ConfigG.RmsNormEps, 1e-12);
+    AssertEquals('rope_theta', ConfigJ.RopeTheta, ConfigG.RopeTheta, 0);
+    AssertTrue('rope_scaling mode',
+      ConfigJ.RopeScaling.Mode = ConfigG.RopeScaling.Mode);
+    AssertEquals('tied head', ConfigJ.TieWordEmbeddings,
+      ConfigG.TieWordEmbeddings);
+    AssertEquals('partial rotary', ConfigJ.PartialRotaryFactor,
+      ConfigG.PartialRotaryFactor, 0);
+    MaxDiff := 0;
+    for s := 0 to 2 do
+    begin
+      for i := 0 to Input.Size - 1 do
+        Input.FData[i] := (s * 5 + i * 3 + 1) mod ConfigG.VocabSize;
+      NNRef.Compute(Input);
+      NNRef.GetOutput(OutR);
+      NNG.Compute(Input);
+      NNG.GetOutput(OutG);
+      AssertEquals('output size', OutR.Size, OutG.Size);
+      MaxDiff := Max(MaxDiff, MaxAbsVolumeDiff(OutR, OutG));
+    end;
+    AssertTrue('Gemma GGUF logit parity max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    OutG.Free; OutR.Free; Input.Free;
+    NNG.Free; NNRef.Free;
+  end;
+
+  GGUFPath := GetTempDir(false) + 'cai_savegguf_gemma_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_gemma.safetensors'));
+  Raised := false;
+  try
+    try
+      SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    except
+      on E: Exception do
+        Raised := True;
+    end;
+  finally
+    Reader.Free;
+  end;
+  AssertTrue('SaveLlamaToGGUF must refuse a gemma config', Raised);
+  AssertFalse('SaveLlamaToGGUF wrote no gemma file', FileExists(GGUFPath));
+  DeleteFile(GGUFPath);
 end;
 
 // BuildFromGGUFEx on tiny_gemma3_f32.gguf gives the safetensors logits of

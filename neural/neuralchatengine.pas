@@ -328,7 +328,7 @@ type
   // What LoadModel reads from a .gguf checkpoint file in place of the JSON
   // files of a model directory. Filled by ReadGGUFChatSettings.
   TGGUFChatSettings = record
-    Architecture: string;        // Config.ModelType: llama, qwen2, qwen3, gemma2, gemma3_text, olmo2
+    Architecture: string;        // Config.ModelType: llama, qwen2, qwen3, gemma, gemma2, gemma3_text, olmo2
     ContextLength: integer;      // <arch>.context_length
     ChatTemplate: string;        // tokenizer.chat_template ('' when absent)
     GenCfg: TGenConfigDefaults;  // general.sampling.*; Found = false if none
@@ -1145,8 +1145,8 @@ procedure PrintChatOptionsHelp();
 begin
   WriteLn('Options:');
   WriteLn('  <model-dir> may be a .gguf checkpoint file (general.architecture llama,');
-  WriteLn('  qwen2, qwen3, gemma2, gemma3 or olmo2), or a directory with one');
-  WriteLn('  .gguf and no config.json.');
+  WriteLn('  qwen2, qwen3, gemma, gemma2, gemma3 or olmo2), or a directory with');
+  WriteLn('  one .gguf and no config.json.');
   WriteLn('  Sampling defaults come from the model''s generation_config.json (from');
   WriteLn('  the general.sampling.* metadata of a .gguf) when present; otherwise');
   WriteLn('  top-p 0.2 + repetition-penalty 1.05. Explicit flags override the');

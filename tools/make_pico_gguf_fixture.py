@@ -50,6 +50,14 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       (NEOX rope, like "qwen2"); no real "qwen3" file has confirmed that.
       Written by write_gguf_file (no gguf package needed).
 
+  tests/fixtures/tiny_gemma_f32.gguf
+      The EXISTING tests/fixtures/tiny_gemma.safetensors checkpoint (2
+      layers, head_dim 6 decoupled from hidden 8 / heads 2, TIED head: its
+      lm_head.weight equals the embedding and is not written) converted to
+      GGUF with general.architecture "gemma" and the llama tensor names
+      (post_attention_layernorm -> ffn_norm). q/k rows in HF order, norm
+      gains raw; no real "gemma" file has confirmed either.
+
   tests/fixtures/tiny_gemma3_f32.gguf
       The EXISTING tests/fixtures/tiny_gemma3.safetensors checkpoint (3
       layers, sliding_window_pattern 3, window 4, head_dim 6, TIED head)
@@ -73,8 +81,8 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
 Run from the repository root:
   /home/bpsa/x/bin/python tools/make_pico_gguf_fixture.py
   python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.*,
-                                tiny_qwen3_f32.gguf, tiny_gemma3_f32.gguf,
-                                tiny_olmo2_f32.gguf)
+                                tiny_qwen3_f32.gguf, tiny_gemma_f32.gguf,
+                                tiny_gemma3_f32.gguf, tiny_olmo2_f32.gguf)
 """
 import json
 import os
@@ -148,10 +156,11 @@ OLMO2_NORM_HF_TO_GGUF = {
 
 def llama_gguf_tensors(cfg, weights, arch="llama"):
     """Yields (ggml name, float32 array, is_matrix) for every tensor of a
-    llama, qwen3, gemma3 or olmo2 GGUF file; q/k rows permuted like
+    llama, qwen3, gemma, gemma3 or olmo2 GGUF file; q/k rows permuted like
     convert_hf_to_gguf.py for "llama" only. weights maps HF tensor names to
     float32 arrays (HF [out, in] row layout, q/k in HF rotate_half order);
-    norm gains are written raw (no +1 for gemma3, as the gemma2 reader)."""
+    norm gains are written raw (no +1 for gemma/gemma3, as the gemma2
+    reader)."""
     n_head = cfg["num_attention_heads"]
     n_kv = cfg["num_key_value_heads"]
     block_names = dict(HF_TO_GGUF)
@@ -504,6 +513,14 @@ def write_qwen3_fixture():
                    "qwen3", common_metadata("qwen3", cfg))
 
 
+def write_gemma_fixture():
+    """tiny_gemma.safetensors -> tiny_gemma_f32.gguf (F32, no tokenizer,
+    tied head)."""
+    cfg, weights = read_fixture("tiny_gemma")
+    write_f32_gguf(os.path.join(FIX, "tiny_gemma_f32.gguf"), cfg, weights,
+                   "gemma", common_metadata("gemma", cfg))
+
+
 def write_gemma3_fixture():
     """tiny_gemma3.safetensors -> tiny_gemma3_f32.gguf (F32, no tokenizer,
     tied head). attention.query_pre_attn_scalar is the key the gemma2 reader
@@ -539,5 +556,6 @@ if __name__ == "__main__":
         write_reference_fixtures()
     write_chat_fixture()
     write_qwen3_fixture()
+    write_gemma_fixture()
     write_gemma3_fixture()
     write_olmo2_fixture()
