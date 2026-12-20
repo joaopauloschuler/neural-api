@@ -58,16 +58,20 @@ a model directory: `TNeuralHFTokenizer.LoadFromGGUF` reads the tokenizer from th
 `tokenizer.ggml.*` metadata (`tokenizer.ggml.model` `gpt2`: byte-level
 BPE; `llama`: SentencePiece BPE; `t5`: SentencePiece Unigram; any other
 value is refused), `tokenizer.chat_template` selects the chat format,
-`<arch>.context_length` sets the default `--ctx`, and
+`<arch>.context_length` takes the place of `max_position_embeddings` for
+the default `--ctx` (same 32768 cap), and
 `general.sampling.temp`, `top_k`, `top_p` and `penalty_repeat` supply the
 sampling defaults that `generation_config.json` supplies for a model
-directory. The reader decodes the ggml dtypes F32, F16, BF16, Q4_0, Q4_1,
-Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K; a startup notice lists
-the 2-D tensors of the `.gguf` checkpoint file by ggml dtype and what the
+directory. `TNNetGGUFReader` decodes the ggml dtypes F32, F16, BF16, Q4_0,
+Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K, and the load fails on
+a tensor of any other dtype. `TChatEngine.LoadModel` prints a startup notice
+that lists the 2-D tensors of the `.gguf` checkpoint file by ggml dtype and what the
 weight mode (`--fp32`, `--int8`, `--int4`) does to each dtype. The `.gguf`
-tests read only fixture files that `TNNetGGUFWriter` or
-`tools/make_pico_gguf_fixture.py` wrote. No run has loaded a `.gguf`
-checkpoint file that llama.cpp wrote, and no run has compared the output of
+tests read only fixture files that `TNNetGGUFWriter`,
+`tools/make_pico_gguf_fixture.py` or `tools/make_kquant_gguf_fixture.py`
+wrote (the two tools write some of them with the `gguf` Python package of
+llama.cpp). No run has loaded a `.gguf` checkpoint file that the llama.cpp
+converter or quantizer wrote, and no run has compared the output of
 a real `.gguf` checkpoint file with its safetensors original or with
 llama.cpp. None of the tested models below is a `.gguf` checkpoint file.
 

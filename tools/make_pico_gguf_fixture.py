@@ -42,6 +42,10 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       tiny_llama_chat.gguf plus the metadata key general.sampling.top_k = 7
       (TestChatEngineGGUFSamplingDefaults).
 
+  tests/fixtures/tiny_llama_chat_sampling.gguf
+      tiny_llama_chat.gguf plus general.sampling.temp = 0.5, top_p = 0.75
+      and penalty_repeat = 1.25 (TestChatEngineGGUFSamplingDefaults).
+
 Run from the repository root:
   /home/bpsa/x/bin/python tools/make_pico_gguf_fixture.py
   python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.* only)
@@ -374,6 +378,12 @@ def write_chat_fixture():
                     tensors)
     write_gguf_file(os.path.join(FIX, "tiny_llama_chat_top_k7.gguf"),
                     metadata + [("general.sampling.top_k", GGUF_INT32, 7)],
+                    tensors)
+    write_gguf_file(os.path.join(FIX, "tiny_llama_chat_sampling.gguf"),
+                    metadata + [("general.sampling.temp", GGUF_FLOAT32, 0.5),
+                                ("general.sampling.top_p", GGUF_FLOAT32, 0.75),
+                                ("general.sampling.penalty_repeat",
+                                 GGUF_FLOAT32, 1.25)],
                     tensors)
     save_file(dequantized, os.path.join(FIX, "tiny_llama_chat.safetensors"))
     with open(os.path.join(FIX, "tiny_llama_chat_config.json"), "w") as f:

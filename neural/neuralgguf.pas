@@ -356,6 +356,8 @@ type
 
 // Human-readable name of a ggml tensor dtype id (for error messages).
 function GGMLTypeName(TypeId: integer): string;
+// TRUE for the ggml dtypes TNNetGGUFReader decodes (the LoadTensorFlat set).
+function GGMLRowStreamable(TypeId: integer): boolean;
 
 var
   // Size in bytes of the staging block the metadata ARRAY reader pulls the

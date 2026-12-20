@@ -9288,11 +9288,12 @@ begin
   end;
 end;
 
-// TChatEngine.LoadModel: general.sampling.top_k = 7 of a .gguf sets top-k 7, a
-// typed --top-k wins, a file without the key gets the fallback. By Claude (AI).
+// LoadModel: general.sampling.top_k = 7 sets top-k 7, --top-k wins, no key gets
+// the fallback; temp, top_p, penalty_repeat reach GenCfg. By Claude (AI).
 procedure TTestNeuralPretrained.TestChatEngineGGUFSamplingDefaults;
 var
   Engine: TChatEngine;
+  Settings: TGGUFChatSettings;
 
   function LoadEngine(const FixtureName: string;
     const Flags: array of string): TChatEngine;
@@ -9349,6 +9350,19 @@ begin
   finally
     Engine.Free;
   end;
+  Settings := ReadGGUFChatSettings(FixturePath('tiny_llama_chat_sampling.gguf'));
+  AssertTrue('sampling keys found', Settings.GenCfg.Found);
+  AssertTrue('temp present', Settings.GenCfg.HasTemperature);
+  AssertEquals('general.sampling.temp', 0.5, Settings.GenCfg.Temperature, 1e-6);
+  AssertTrue('top_p present', Settings.GenCfg.HasTopP);
+  AssertEquals('general.sampling.top_p', 0.75, Settings.GenCfg.TopP, 1e-6);
+  AssertTrue('penalty_repeat present', Settings.GenCfg.HasRepetitionPenalty);
+  AssertEquals('general.sampling.penalty_repeat', 1.25,
+    Settings.GenCfg.RepetitionPenalty, 1e-6);
+  AssertFalse('no top_k key', Settings.GenCfg.HasTopK);
+  AssertTrue('--int8 dtype notice', Pos('Q8_0 x 15: dequantized to FP32, ' +
+    'then quantized to int8 per row;',
+    GGUFWeightDTypeNotice(Settings, cwmInt8)) > 0);
 end;
 
 // GGUF WRITER round-trip: import the tiny_llama checkpoint from

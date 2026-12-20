@@ -2140,6 +2140,22 @@ var
   Config: TLlamaConfig;
   TensorPos, MaxTensorPos, TypePos, GGMLType: integer;
   TensorName: string;
+  SamplingValue: double;
+
+  // False when Key is absent or not a number: ReadGenerationConfig also
+  // skips a field of the wrong type instead of refusing the checkpoint.
+  function ReadSamplingNumber(const Key: string; out Value: double): boolean;
+  begin
+    Value := 0;
+    if not Reader.HasMetaKey(Key) then exit(false);
+    try
+      Value := Reader.GetMetaFloat(Key, 0);
+      Result := true;
+    except
+      on EGGUFError do Result := false;
+    end;
+  end;
+
 begin
   Result := Default(TGGUFChatSettings);
   Reader := CreateLlamaGGUFReader(GGUFFile, Config);
@@ -2149,15 +2165,16 @@ begin
     Result.ChatTemplate := Reader.GetMetaString('tokenizer.chat_template', '');
     with Result.GenCfg do
     begin
-      HasTemperature := Reader.HasMetaKey('general.sampling.temp');
-      Temperature := Reader.GetMetaFloat('general.sampling.temp', 1.0);
-      HasTopK := Reader.HasMetaKey('general.sampling.top_k');
-      TopK := Reader.GetMetaInt('general.sampling.top_k', 0);
-      HasTopP := Reader.HasMetaKey('general.sampling.top_p');
-      TopP := Reader.GetMetaFloat('general.sampling.top_p', 0);
-      HasRepetitionPenalty := Reader.HasMetaKey('general.sampling.penalty_repeat');
-      RepetitionPenalty :=
-        Reader.GetMetaFloat('general.sampling.penalty_repeat', 1.0);
+      HasTemperature := ReadSamplingNumber('general.sampling.temp',
+        SamplingValue);
+      if HasTemperature then Temperature := SamplingValue;
+      HasTopK := ReadSamplingNumber('general.sampling.top_k', SamplingValue);
+      if HasTopK then TopK := Round(SamplingValue);
+      HasTopP := ReadSamplingNumber('general.sampling.top_p', SamplingValue);
+      if HasTopP then TopP := SamplingValue;
+      HasRepetitionPenalty := ReadSamplingNumber(
+        'general.sampling.penalty_repeat', SamplingValue);
+      if HasRepetitionPenalty then RepetitionPenalty := SamplingValue;
       Found := HasTemperature or HasTopK or HasTopP or HasRepetitionPenalty;
     end;
     MaxTensorPos := Reader.Count - 1;
@@ -2211,6 +2228,8 @@ begin
       Action := ToFP32 + ', then ' + Action;
     if (WeightMode = cwmInt4) and (DTypeName = 'Q4_0') then
       Action := 'copied as Q4_0 int4 blocks, or ' + Action;
+    if not GGMLRowStreamable(Settings.MatrixGGMLTypes[TypePos]) then
+      Action := 'not decoded by TNNetGGUFReader, the load fails';
     if TypePos > 0 then Result := Result + ';';
     Result := Result + Format(' %s x %d: %s',
       [DTypeName, Settings.MatrixCounts[TypePos], Action]);

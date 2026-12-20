@@ -119,35 +119,36 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `ConfigFileName` skips the check. `CreatePretrainedTensorReader` (19428)
         returns a `TNNetGGUFReader` (ggml tensor names) for the `.gguf`
         extension.
-      - `TChatEngine.LoadModel` (neuralchatengine.pas:2812) calls
-        `ResolvePretrainedGGUFFile(Opt.ModelDir, ...)` first (2848). For a
-        model directory it reads `tokenizer.json` (2862, required),
-        `tokenizer_config.json` (2921, chat template through
-        `DetectChatFormatFromConfigFile`), `config.json` (2948
-        `max_position_embeddings`, 2976 `model_type`) and
+      - `TChatEngine.LoadModel` (neuralchatengine.pas:2831) calls
+        `ResolvePretrainedGGUFFile(Opt.ModelDir, ...)` first (2867). For a
+        model directory it reads `tokenizer.json` (2881, required),
+        `tokenizer_config.json` (2940, chat template through
+        `DetectChatFormatFromConfigFile`), `config.json` (2967
+        `max_position_embeddings`, 2995 `model_type`) and
         `generation_config.json` (2133, in `ApplyModelSamplingDefaults`).
         For a `.gguf` it reads none of them: `ReadGGUFChatSettings` (2137,
         one reader through `CreateLlamaGGUFReader`) returns the architecture
-        (`ModelType`, 2975), `<arch>.context_length` (2946),
-        `tokenizer.chat_template` (`DetectChatFormat`, 2917), the
+        (`ModelType`, 2994), `<arch>.context_length` (2965),
+        `tokenizer.chat_template` (`DetectChatFormat`, 2936), the
         `general.sampling.{temp,top_k,top_p,penalty_repeat}` keys in
         `TGGUFChatSettings.GenCfg` (334; `Found = false` when none is
         present; `TGenConfigDefaults` has no min-p field, so
         `general.sampling.min_p` is not read), which `LoadModel` passes to
-        `ApplySamplingDefaults` (3585), and the count of 2-D tensors per
-        ggml dtype, which `GGUFWeightDTypeNotice` (2190) turns into one
-        notice per load (3096) stating what the weight mode does to each
-        dtype. `TNeuralHFTokenizer.LoadFromGGUF` (2874) loads the
-        tokenizer. `ReadChatAttachmentConfig` (3653) reads `config.json`
+        `ApplySamplingDefaults` (3604), and the count of 2-D tensors per
+        ggml dtype, which `GGUFWeightDTypeNotice` (2207) turns into one
+        notice per load (3115) stating what the weight mode does to each
+        dtype. `TNeuralHFTokenizer.LoadFromGGUF` (2893) loads the
+        tokenizer. `ReadChatAttachmentConfig` (3672) reads `config.json`
         only for `ModelType` "gemma4", which no `.gguf` architecture is. It
-        calls `BuildFromPretrained` four times (3137, 3176, 3230, 3239); the
+        calls `BuildFromPretrained` four times (3156, 3195, 3249, 3258); the
         last two pass `pWeightOwner` for the prefill twins, which borrow for
-        all three `.gguf` architectures. EOS is `Tokenizer.EosId` (3635);
-        the end-of-turn stop comes from `EndOfTurnMarker(ChatFormat)` (3614).
+        all three `.gguf` architectures. EOS is `Tokenizer.EosId` (3654);
+        the end-of-turn stop comes from `EndOfTurnMarker(ChatFormat)` (3633).
         `TestChatEngineLoadsGGUF` (tests/TestNeuralPretrained.pas:9157) loads
         `tests/fixtures/tiny_llama_chat.gguf` and
         `TestChatEngineGGUFSamplingDefaults` (9293) loads
-        `tests/fixtures/tiny_llama_chat_top_k7.gguf` (both written by
+        `tests/fixtures/tiny_llama_chat_top_k7.gguf` and reads
+        `tests/fixtures/tiny_llama_chat_sampling.gguf` (all written by
         `tools/make_pico_gguf_fixture.py --chat-only`).
       - GGUF carries the same facts as metadata: `tokenizer.ggml.*`,
         `tokenizer.chat_template`, `<arch>.context_length`,
