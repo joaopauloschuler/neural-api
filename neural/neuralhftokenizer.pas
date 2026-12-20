@@ -3055,13 +3055,14 @@ end;
 
 procedure TNeuralHFTokenizer.ApplyGGUFPreTokenizerName(const PreName: string);
 begin
-  // A file without the key gets the cl100k split.
+  // A file without the key gets the cl100k split; llama.cpp gives "dbrx" the
+  // llama3 regex and "refact" the smollm one (digits, then the GPT-2 regex).
   if (PreName = '') or (PreName = 'llama-bpe') or (PreName = 'llama3') or
-    (PreName = 'llama-v3') then
+    (PreName = 'llama-v3') or (PreName = 'dbrx') then
     ApplySplitPattern(csCl100kSplitPattern)
   else if PreName = 'qwen2' then
     ApplySplitPattern(csQwen2SplitPattern)
-  else if PreName = 'smollm' then
+  else if (PreName = 'smollm') or (PreName = 'refact') then
   begin
     FDigitsPreTok := true;
     FDigitsIndividual := true;
@@ -3069,8 +3070,8 @@ begin
   // "default" and "gpt-2": the ByteLevel GPT-2 regex ClearState leaves set.
   else if (PreName <> 'default') and (PreName <> 'gpt-2') then
     raise EHFTokenizerError.Create('GGUF tokenizer.ggml.pre "' + PreName +
-      '" is not supported (only qwen2, llama-bpe, llama3, llama-v3, smollm, ' +
-      'default and gpt-2).');
+      '" is not supported (only qwen2, llama-bpe, llama3, llama-v3, dbrx, ' +
+      'smollm, refact, default and gpt-2).');
 end;
 
 function TNeuralHFTokenizer.GGUFPreTokenizerName(): string;

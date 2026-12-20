@@ -2302,15 +2302,16 @@ end;
 
 procedure TTestNeuralHFTokenizer.TestLoadFromGGUFGpt2PreTokNames;
 const
-  csGroups: array[0..5] of string = ('split_qwen2', 'split_cl100k',
-    'split_cl100k', 'digits_bytelevel', 'byte_level', 'byte_level');
-  csLoadPre: array[0..5] of string = ('qwen2', 'llama-bpe', 'llama-v3',
-    'smollm', 'gpt-2', 'default');
-  csSavedPre: array[0..5] of string = ('qwen2', 'llama-bpe', 'llama-bpe',
-    'smollm', 'gpt-2', 'gpt-2');
-  csDigitPre: array[0..3] of string = ('llama-bpe', 'qwen2', 'smollm',
-    'gpt-2');
-  csDigitIds: array[0..3] of integer = (1, 2, 2, 1);
+  csGroups: array[0..7] of string = ('split_qwen2', 'split_cl100k',
+    'split_cl100k', 'split_cl100k', 'digits_bytelevel', 'digits_bytelevel',
+    'byte_level', 'byte_level');
+  csLoadPre: array[0..7] of string = ('qwen2', 'llama-bpe', 'llama-v3',
+    'dbrx', 'smollm', 'refact', 'gpt-2', 'default');
+  csSavedPre: array[0..7] of string = ('qwen2', 'llama-bpe', 'llama-bpe',
+    'llama-bpe', 'smollm', 'smollm', 'gpt-2', 'gpt-2');
+  csDigitPre: array[0..5] of string = ('llama-bpe', 'dbrx', 'qwen2',
+    'smollm', 'refact', 'gpt-2');
+  csDigitIds: array[0..5] of integer = (1, 1, 2, 2, 2, 1);
 var
   Root: TJSONData;
   Group: TJSONObject;
