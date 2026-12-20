@@ -115,6 +115,9 @@ type
     // The metaspace BPE fixture written as "llama" (scores, no merges) gives
     // the ids of the metaspace group; SaveTokenizerToGGUF writes it back.
     procedure TestLoadFromGGUFLlamaSentencePieceBPE;
+    // "llama" scores not in id order: the higher-score merge "bc" (id 8)
+    // wins over "ab" (id 7) on "abc".
+    procedure TestLoadFromGGUFLlamaMergeOrderFollowsScores;
     procedure TestLoadFromGGUFGpt2RoundTrip;
     procedure TestLoadFromGGUFRejectsUnsupportedModel;
     // Writer-side complement of TestLoadFromGGUFGpt2RoundTrip: emit a loaded
@@ -2092,6 +2095,54 @@ begin
     DeleteFile(GGUFPath);
     DeleteFile(SavedPath);
     DeleteFile(NoPrefixPath);
+  end;
+end;
+
+procedure TTestNeuralHFTokenizer.TestLoadFromGGUFLlamaMergeOrderFollowsScores;
+const
+  csPieces: array[0..8] of string = ('<unk>', '<s>', '</s>', #$E2#$96#$81,
+    'a', 'b', 'c', 'ab', 'bc');
+  csScores: array[0..8] of single = (0, 0, 0, -3, -4, -5, -6, -2, -1);
+var
+  Writer: TNNetGGUFWriter;
+  Dummy: TNNetVolume;
+  Tok: TNeuralHFTokenizer;
+  Types: array of Int64;
+  GGUFPath: string;
+  Ids: TNeuralIntegerArray;
+  PieceId: integer;
+begin
+  GGUFPath := GetTempDir(false) + 'cai_tok_gguf_spbpe_score_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  SetLength(Types, Length(csPieces));
+  for PieceId := 0 to High(Types) do Types[PieceId] := 1;
+  Types[0] := 2;
+  Types[1] := 3;
+  Types[2] := 3;
+  Writer := TNNetGGUFWriter.Create(GGUFPath);
+  Dummy := TNNetVolume.Create(4, 1, 1);
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Writer.AddMetaString('general.architecture', 'llama');
+    Writer.AddMetaString('tokenizer.ggml.model', 'llama');
+    Writer.AddMetaStringArray('tokenizer.ggml.tokens', csPieces);
+    Writer.AddMetaFloat32Array('tokenizer.ggml.scores', csScores);
+    Writer.AddMetaInt32Array('tokenizer.ggml.token_type', Types);
+    Writer.AddMetaUInt32('tokenizer.ggml.unknown_token_id', 0);
+    Dummy.Fill(0);
+    Writer.AddTensorFlat('token_embd.weight', [1, 4], Dummy, gwF32);
+    Writer.SaveToFile;
+    Tok.LoadFromGGUF(GGUFPath);
+    Ids := Tok.Encode('abc');
+    AssertEquals('id count', 3, Length(Ids));
+    AssertEquals('id[0] U+2581', 3, Ids[0]);
+    AssertEquals('id[1] a', 4, Ids[1]);
+    AssertEquals('id[2] bc', 8, Ids[2]);
+  finally
+    Tok.Free;
+    Dummy.Free;
+    Writer.Free;
+    DeleteFile(GGUFPath);
   end;
 end;
 

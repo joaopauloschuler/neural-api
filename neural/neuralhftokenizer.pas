@@ -309,8 +309,9 @@ type
       function MergeRank(const A, B: string): integer;  // rank or MaxInt
       procedure BPEWord(const Symbols: TStringList; Ids: TIntegerList);
       // Reconstructs FMerges from BPE-.model pieces (HF generate_merges).
+      // PieceScoreV non-empty: a higher merged-piece score ranks first.
       procedure ReconstructBPEMerges(const PieceTextV: array of string;
-        APieceCount: integer);
+        APieceCount: integer; const PieceScoreV: array of double);
       procedure UnigramWord(const PieceText: string; Ids: TIntegerList);
       procedure EmitTokenOrFallback(const Symbol: string; Ids: TIntegerList);
       function BertNormalize(const Segment: string): string;
@@ -2503,12 +2504,15 @@ type
   TMergeCand = record
     Left, Right: string;
     LeftId, RightId, PieceId, LenL, LenR, Seq: integer;
+    PieceScore: double;
   end;
   TMergeCandArray = array of TMergeCand;
 
-// True when A sorts strictly before B under (PieceId, LenL, LenR, Seq).
+// True when A sorts strictly before B under (-PieceScore, PieceId, LenL,
+// LenR, Seq).
 function MergeCandBefore(const A, B: TMergeCand): boolean; inline;
 begin
+  if A.PieceScore <> B.PieceScore then exit(A.PieceScore > B.PieceScore);
   if A.PieceId <> B.PieceId then exit(A.PieceId < B.PieceId);
   if A.LenL <> B.LenL then exit(A.LenL < B.LenL);
   if A.LenR <> B.LenR then exit(A.LenR < B.LenR);
@@ -2601,9 +2605,11 @@ end;
 // length keys here iterate codepoints (NextCodePoint), not raw bytes -- this
 // matters for the multi-byte learned pieces. Verified id-identical to the
 // sentencepiece encoder (TestSentencePieceBPEModelParity) including the
-// non-ASCII byte-fallback path; no approximation.
+// non-ASCII byte-fallback path; no approximation. With PieceScoreV (GGUF
+// "llama") the merged piece's score is the first key, highest first.
 procedure TNeuralHFTokenizer.ReconstructBPEMerges(
-  const PieceTextV: array of string; APieceCount: integer);
+  const PieceTextV: array of string; APieceCount: integer;
+  const PieceScoreV: array of double);
 var
   Cands: TMergeCandArray;
   Order: array of integer;      // permutation produced by the final sort
@@ -2654,6 +2660,8 @@ begin
         Left := L; Right := R;
         LeftId := LId; RightId := RId;
         PieceId := CnPiece;
+        if CnPiece <= High(PieceScoreV) then PieceScore := PieceScoreV[CnPiece]
+        else PieceScore := 0;
         LenL := SplitI;            // codepoint length of L
         LenR := NumCP - SplitI;    // codepoint length of R
         Seq := 0;                  // filled after local sort
@@ -2685,7 +2693,7 @@ begin
   CandsHi := NCand - 1;
   for I := 0 to CandsHi do Cands[I].Seq := I;
 
-  // Final sort by (PieceId, LenL, LenR, Seq) ascending -> merge rank. Seq is
+  // Final sort by (-PieceScore, PieceId, LenL, LenR, Seq) -> merge rank. Seq is
   // the candidate's unique append index, so the key is a TOTAL order: no two
   // candidates compare equal and the sort needs no stability of its own. Only
   // the permutation is sorted; the record array stays put.
@@ -2974,7 +2982,7 @@ begin
   // sentencepiece encoder over ASCII *and* non-ASCII (byte-fallback) inputs
   // by TestSentencePieceBPEModelParity -- no approximation, full parity.
   if ModelType = 2 then
-    ReconstructBPEMerges(PieceTextV, PieceCount);
+    ReconstructBPEMerges(PieceTextV, PieceCount, []);
 
   // Special-token ids straight from trainer_spec (authoritative for SPM).
   if SpmUnk >= 0 then FUnkId := SpmUnk;
@@ -3177,9 +3185,10 @@ begin
       end
       else
       begin
-        // llama.cpp's SentencePiece BPE prepends U+2581 even before a space
-        // and merges across U+2581: the Prepend + Replace normalizer pair.
-        ReconstructBPEMerges(FIdToToken, TokCount);
+        // llama.cpp's SentencePiece BPE merges the highest-score pair first,
+        // prepends U+2581 even before a space and merges across U+2581: the
+        // Prepend + Replace normalizer pair.
+        ReconstructBPEMerges(FIdToToken, TokCount, FUniScore);
         if AddSpacePrefix then FNormPrepend := csMetaspace;
         SetLength(FNormReplaceFrom, 1);
         SetLength(FNormReplaceTo, 1);
