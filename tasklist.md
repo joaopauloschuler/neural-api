@@ -8817,8 +8817,108 @@ model happen on a High-RAM Colab session with a graphics card (the owner expects
 be needed, which is why these tasks are last); `neural/pascoremath32.pas` is not
 modified; limits come from the model and the software, not from the test card.
 
-- [ ] Q0 Measure first. The pico fixture locally, then the real model at 256x256 and 1024x1024 on
+- [x] Q0 Measure first. The pico fixture locally, then the real model at 256x256 and 1024x1024 on
       Colab, example and web UI: host peak, card peak, time per phase, md5. These numbers judge Q1-Q6.
+      Done 2026-12-19 on Colab session `webui-q`. The G4 and the H100 were refused (no entitlement),
+      the A100 had no capacity (HTTP 503), so the session is an NVIDIA L4 (23034 MiB, driver
+      580.82.07, OpenCL platform "NVIDIA CUDA"), 12 CPU threads, 54229 MiB RAM, Ubuntu 24.04.5,
+      FPC 3.2.2, Lazarus 3.0, OpenSSL 3.0.13; 2.73 units/h. Both programs: default Release build
+      (`-dAVX2 -dRelease -dOpenCL`). The pico runs were on the VM, not locally.
+      Model: downloaded once by the web UI (`POST /api/checkpoints/qwen-image-2.1/download`, 16 files,
+      33127139820 bytes, 187 s) into `/root/.cache/neural-api/hub/Qwen/Qwen-Image-2.1/main/`; the
+      example reads the same folder. The files stayed in the page cache (52 GB) for every run: the load
+      times below are reads from RAM, not disk.
+      Settings (the web UI's defaults: int4 transformer, int8 text encoder, 18 Euler steps, guidance 1,
+      VAE tiles 256,192, First-Block Cache off, OpenCL): prompt `A red fox sitting in fresh snow,
+      morning light`, seed 42. Commands (repeat them; cwd `/content/neural-api`):
+      - pico: `bin/x86_64-linux/bin/QwenImage --model tests/fixtures/tiny_qwenimage21 --token-ids
+        11,48,85,122,159,196,233,270,7,44,81,118,155,192 --drop-count 5 --width 64 --height 64
+        --steps 2 --gpu --output pico_gpu.png` (and the same with `--cpu`).
+      - example: `bin/x86_64-linux/bin/QwenImage --model /root/.cache/neural-api/hub/Qwen/Qwen-Image-2.1/main
+        --int4 -p 'A red fox sitting in fresh snow, morning light' --width 256 --height 256 --steps 18
+        --seed 42 --gpu --stats --output ex_256.png` (and 1024 for both sides).
+      - web UI: a fresh `bin/x86_64-linux/bin/WebUIServer --gpu`, then `POST /api/image` three times,
+        each after the previous job ended: `{"prompt": "A red fox sitting in fresh snow, morning light",
+        "model": "qwen-image-2.1", "width": 256, "height": 256, "steps": 18, "seed": 42}`, then the same
+        with 1024 x 1024 twice.
+      Method: a script on the VM sampled each second the process's VmRSS and VmHWM
+      (`/proc/<pid>/status`) and the card's used memory (`nvidia-smi`); the web UI's phases are its
+      job's phase and detail lines polled every 0.25 s (1 s resolution); before each web UI picture the
+      script reset the server's VmHWM (`echo 5 > /proc/<pid>/clear_refs`). Card memory is the card's
+      used MiB (3 MiB idle, about 200 MiB with an OpenCL context open). Scripts and series:
+      `/content/q0/` on the VM (`*.samples.tsv`, `web.samples.tsv`, `*.log`, `*.events`).
+      A. pico: GPU 44.97 s wall (44.7 s of it in "load transformer": the NVIDIA driver building the
+      OpenCL programs on first use; it caches them in `~/.nv`), peak RSS 490 MB; CPU 0.06 s, peak 22 MB.
+      Both PNGs md5 `2a5234979d5d3d4b2efd20175ef67ec3` (coloured noise: random weights).
+      B. example, 256x256: 140.8 s, PNG md5 `92f6340d2282241105e4eb0391dcb856` (a red fox in snow).
+      | phase | s | host MB at end | card MiB at end |
+      | --- | --- | --- | --- |
+      | load text encoder | 54.5 | 8042 | 3 |
+      | encode prompt | 5.7 | 1462 | 3 |
+      | load transformer (uploads 4165.5 MB) | 57.5 | 5490 | 3982 |
+      | transformer prefix | 1.9 | 5491 | 4136 |
+      | denoise, 18 steps (0.9 s first, 0.6 s each other) | 11.4 | 3598 | 200 |
+      | load VAE | 4.0 | 3598 | 200 |
+      | VAE decode (1 tile) | 4.7 | 3621 | 202 |
+      | PNG save | 0.03 | 3621 | 202 |
+      Host peak VmHWM 8375 MB, in encode prompt (the text encoder's weights and the prompt net).
+      Card peak 4168 MiB, in denoise. Sampled host max during VAE decode: 5671 MB.
+      B. example, 1024x1024: 268.4 s, PNG md5 `88d49c24b72e57271c043f3d2df37173` (a red fox sitting in
+      snow, looking up).
+      | phase | s | host MB at end | card MiB at end |
+      | --- | --- | --- | --- |
+      | load text encoder | 52.9 | 8042 | 3 |
+      | encode prompt | 6.7 | 1462 | 3 |
+      | load transformer (uploads 4165.5 MB) | 54.5 | 5492 | 3864 |
+      | transformer prefix | 2.6 | 5492 | 3982 |
+      | denoise, 18 steps (10.3 s first, 7.2-7.4 s each other) | 135.9 | 3611 | 200 |
+      | load VAE | 3.9 | 3611 | 200 |
+      | VAE decode (36 tiles, 4 nets built) | 10.3 | 3568 | 200 |
+      | PNG save | 0.4 | 3568 | 200 |
+      Host peak VmHWM 9734 MB, in denoise step 1 (VmHWM went from 8842 to 9734 MB in the second the
+      card went from 3982 to 6168 MiB); RSS through steps 2-18: 8140 MB. Card peak 6382 MiB, in
+      denoise (from the end of step 1 on). Sampled host max during VAE decode: 5430 MB; card max 1788 MiB.
+      The program's `--stats` line: OpenCL memory held 5904.4 MB by the transformer after the last
+      step (3930.6 MB at 256x256), 1744.7 MB by the largest VAE tile net.
+      C. web UI, one server, three pictures (phases as its job reports them; host and card at the end
+      of each interval, and the sampled maximum inside it):
+      | interval | 256 s | 1024 first s | 1024 second s | host MB end / max (1024 second) | card MiB end / max (1024 second) |
+      | --- | --- | --- | --- | --- | --- |
+      | request to "Reading the text encoder" (pipeline object created on the first) | 1.3 | 1.3 | 1.3 | 5529 / 5529 | 200 / 200 |
+      | "Reading the text encoder" | 53.5 | 52.0 | 51.2 | 9069 / 9075 | 200 / 200 |
+      | "Reading the description" (encode prompt) | 6.9 | 5.6 | 5.3 | 6413 / 9078 | 200 / 200 |
+      | "Reading the image network" until step 1 ended (load transformer, prefix, step 1) | 59.6 | 66.6 | 65.6 | 8211 / 9427 | 6382 / 6382 |
+      | steps 2-18 | 10.6 | 126.1 | 126.3 | 5602 / 8211 | 412 / 6382 |
+      | "Reading the image decoder" to the end (load VAE, decode, PNG write) | 9.0 | 14.3 | 14.3 | 5310 / 6666 | 3 / 1788 |
+      | job wall time (started to finished) | 140.6 | 265.7 | 263.9 | | |
+      Per picture VmHWM (reset before each): 8381 MB (256), 9794 MB (1024 first), 9803 MB (1024
+      second). VmRSS the server kept after each picture: 3354 MB, 5025 MB, 5310 MB. Card peak 4168 MiB
+      (256), 6382 MiB (each 1024), in the interval that ends with step 1. PNG md5: 256
+      `b1fa398eadda0f9ffbd2631a0245ea6a`; both 1024 `e0cfa4798ac148380ea5583fda4745c8` (the second
+      picture is byte-identical to the first). The web UI's pictures show the same scene as the
+      example's but are not byte-identical to them (RGBA both; the 1024 pair differs in 2959109 of
+      3145728 RGB bytes; the fox's head pose differs). The cause was not examined.
+      Not measured: the web UI does not split its intervals into the library's stages (load
+      transformer, prefix and step 1 are one interval; load VAE, decode and PNG write another); the
+      1 s sampling misses short peaks (in the example at 1024 the sampled maximum was 8842 MB, VmHWM 9734).
+      What judges Q1-Q6 (same commands and bodies, same session conditions):
+      - Q1: the web UI's per-picture VmHWM (8381 / 9794 / 9803 MB) and the RSS it keeps between pictures
+        (3354 / 5025 / 5310 MB); the second 1024 picture's text encoder read peaks at 9075 MB sampled
+        against 8345 MB in the first: the memory the server keeps adds to the next picture's peak.
+        The example (no Q1 change) is 9734 MB.
+      - Q2: host maximum during the VAE decode (example 1024: 3611 MB before, 5430 MB sampled max;
+        256: 5671 MB) and the card's 1788 MiB. Inferred 1-2 GB; the decode adds 1.8-2.1 GB of host now.
+      - Q3 and Q4: example 1024 RSS through the steps (8140 MB, 2648 MB above the 5492 MB after load
+        transformer) and the step-1 VmHWM (9734 MB, 4242 MB above). Inferred together 2.9-3.9 GB at
+        1024, which is more than the whole steady growth the step pass adds (2648 MB): both inferences
+        cannot hold in full for the steady RSS; the peak leaves room.
+      - Q5: card during the steps at 1024: 6382 MiB, 2400 MiB above the 3982 MiB after the prefix
+        (256: 4168 MiB). Inferred 1-1.5 GB of the 2400 MiB.
+      - Q6: the second 1024 web UI picture (263.9 s). Reading in it: text encoder 51.2 s, transformer
+        about 52.7 s (65.6 s interval minus the example's prefix 2.6 s and step 1 10.3 s), VAE about 3.9 s
+        (the example's): about 108 s of 263.9 s, with the files in the page cache. The diagnosis said
+        133 s of a 207 s picture on an L4; measured here: about 108 s of 264 s.
+      - Every task: the PNG md5s above for the same commands and bodies.
 - [ ] Q1 Web UI: return freed host memory before the builds in the Qwen path
       (`ReturnFreedHostMemory` in `TWebUIQwenImagePipeline.PipelinePhase`, as the SD path does).
 - [ ] Q2 The Qwen VAE nets set the output sharing flag before the build, not after
