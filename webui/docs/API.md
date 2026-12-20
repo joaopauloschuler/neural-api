@@ -1134,13 +1134,15 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
 | `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed. CFG runs when guidance is above 1, with the negative prompt or an empty one |
-| `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included (it reads the text encoder a second time); the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
+| `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder, FP32 VAE decoder | Checks `processor/tokenizer.json`, then `LoadComponents`: `Reading the text encoder`, `Reading the image network` (transformer, its int4 weights uploaded to the graphics card with OpenCL), `Reading the image decoder`; they stay loaded until the model is unloaded (as for Stable Diffusion: another model, a changed engine setting, `POST /api/unload`, a failed graphics card call or running out of memory during an image) | No file is read; each image builds its networks for its size and frees them after their stage. The last prompt's and the last negative prompt's encoded rows are kept with the model, so the same text again skips the text encoder (`Reading the description` shows only while a new text is encoded). Guidance above 1 encodes the negative prompt, an empty one included; the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
-A part that cannot be read (also one read for an image, Qwen-Image) fails
+A part that cannot be read (also one read for an edit, Qwen-Image) fails
 the job with `CheckpointLoadFailureText`; running out of memory says "The
 server ran out of memory while making the image. Choose a smaller size or
 a smaller model." (with the high res fix: "… Turn "High res fix" off, or
-choose a smaller size."); another failure says "The image could not be made
+choose a smaller size."), and during an image the job then unloads the
+model (`TWebUICheckpointSlot.Unload`), so its kept parts leave the most room
+to the next try; another failure says "The image could not be made
 (...). Change the description or choose a smaller size, then press Generate
 again."
 
@@ -1624,12 +1626,10 @@ round half to even, at least 32), and the edited picture has that size:
 `r` = width / height of the source. A 640 × 480 photo gives 1184 × 896. The
 source may be any size the upload store takes.
 
-**Phases and progress** (as `POST /api/image`, Qwen-Image's one-shot
-pipeline): the load phases when the model is not the loaded one, then per
-request `Reading the vision encoder` (the Qwen3-VL vision tower), `Reading
-the image encoder` (the VAE encoder), `Reading the text encoder` (twice with
-guidance above 1), `Reading the image network`, `Reading the image decoder`;
-each part is read for its stage and freed after it. `detail`: `Reading the
+**Phases and progress** (as `POST /api/image`): the load phases (the
+three parts Qwen-Image keeps) when the model is not the loaded one, then per
+request `Reading the vision encoder` (the Qwen3-VL vision tower) and `Reading
+the image encoder` (the VAE encoder), read for each edit and freed after it. `detail`: `Reading the
 image` (the source file), `Preparing the model for this request` while a part
 is read, `Reading the image to edit` while the vision tower and the VAE
 encoder encode the source (on the CPU), `Reading the description` while the

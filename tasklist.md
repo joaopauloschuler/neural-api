@@ -9011,8 +9011,37 @@ modified; limits come from the model and the software, not from the test card.
       `TestQwenImage21BlockLayersShareHostOutputs` (Q4) was flaky ("the output is not trivial":
       random weights, a guessed 1e-3 bound on the sum of squares): fixed; seeded (`RandSeed :=
       424242`), it now asserts a nonzero output and different outputs for different inputs; passes.
-- [ ] Q6 Web UI: keep the Qwen model loaded between pictures (`LoadComponents` in
+- [x] Q6 Web UI: keep the Qwen model loaded between pictures (`LoadComponents` in
       `TWebUIQwenImagePipeline.Load`). Measured on an L4: 133 s of a 207 s picture is reloading.
+      Done 2026-12-19: `Load` calls `TQwenImage21Pipeline.LoadComponents` (text encoder, transformer
+      with its int4 weights on the card, VAE decoder, tokenizer), as the Stable Diffusion path does;
+      the checkpoint slot's existing unloads (another model, a changed engine setting, Free memory,
+      a failed graphics card call) free them with the pipeline; the image job now also unloads after
+      `EOutOfMemory` during an image (both families). The last prompt's and negative prompt's embeds
+      are kept (`EncodeKeptPrompt`, through the library's public `TokenizePrompt`/`EncodeTokenIds`/
+      `GenerateFromEmbeds`; no library change). An edit frees the vision tower and the VAE encoder
+      after it (`UnloadImageEncoders`), as before. `ReturnFreedHostMemory` also at `qppDecode` and
+      `qppDone`. Web UI, one fresh `--gpu` server, Q0's body (timings: request to end, as polled):
+      | picture | wall s | md5 | VmHWM MB | card peak MiB | RSS / card held after |
+      | --- | --- | --- | --- | --- | --- |
+      | A 1024 (loads: text encoder 59.5 s, transformer 61.0 s, VAE 6.8 s) | 285.7 | `e0cfa479…` equal | 16148 | 5570 | 14101 MB / 3982 MiB |
+      | B 1024, nothing read | 150.7 | `e0cfa479…` equal | 16172 | 5570 | 14127 MB / 3982 MiB |
+      | C 256, nothing read | 17.6 | `b1fa398e…` equal | 16193 | 4108 | 14095 MB / 3982 MiB |
+      B against Q0's second 1024 (263.9 s): 113 s less; request to step 1 ended 11.8 s (Q0: 123.4 s;
+      the prompt came from the kept embeds), steps 2-18 127.6 s (126.3), decode to end 11.3 s (14.3).
+      The trade on this card: host held between pictures 14.1 GB (Q4: 3.4 GB), card held 3982 MiB
+      (Q4: 3 MiB); peak per picture VmHWM 16.2 GB (Q4: 8.4 GB), in the decoder stage; card peak
+      5570 MiB in the decode (Q5: 5422 MiB in the steps). Free memory (`POST /api/unload`, 2.5 s): RSS
+      14095 → 4215 MB, card 3982 → 200 MiB (the OpenCL context); with `ReturnFreedHostMemory` added to
+      both pipelines' destructors (review round), after one 256 picture in a fresh server (md5
+      `b1fa398e…` equal): RSS 14108 → 351 MB, card 3982 → 200 MiB. `ram_bytes` 13.6 → 17 GB from these
+      peaks (`docs/CATALOGUE.md`); the Models screen's memory warning now also shows on a computer
+      with 16 GB (17 > 16). Selftest 961 PASS, 6 SKIP, 1 min 42 s (L4); the Qwen cases now
+      check: the parts read in the load, a second picture with no phase line and the fresh load's
+      bytes, nothing read for guidance, a damaged file harmless while kept and a load failure after
+      Free memory, the kept model after a Stop, another prompt encoded ("Reading the description", other
+      bytes), "a red cat" encoded again (its bytes), then taken from the kept embeds (no such detail). Not run: the image edit and a settings change with
+      the real model; an `EOutOfMemory` or card failure during an image.
 
 Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
 the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).

@@ -691,7 +691,7 @@
       shownGB(entry.ram_bytes) > shownGB(system.total_ram_bytes));
   }
 
-  // "Qwen-Image 2.1 needs about 13 GB of memory ..." when needsMoreMemory(entry); else ''.
+  // "Qwen-Image 2.1 needs about 17 GB of memory ..." when needsMoreMemory(entry); else ''.
   function memoryWarning(entry) {
     if (!needsMoreMemory(entry)) {
       return '';

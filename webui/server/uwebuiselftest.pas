@@ -8492,9 +8492,10 @@ function RunWebUISelfTest(): integer;
       DpmBytes, HighResBytes, Details: string;
     JobId, HighestRunningStep, RunningStepCount, PngWidth, PngHeight,
       SamplerPos: integer;
-    PreparingClockMs: int64;
+    EncodingClockMs: int64;
     Output, Info: TJSONObject;
-    IsDone, IsFixturePresent, AreAnswersRight, HasPreparingDetail: boolean;
+    IsDone, IsFixturePresent, AreAnswersRight, HasEncodingDetail,
+      IsDetailSeen: boolean;
     StartTick: QWord;
 
     // The catalogue of these checks; SdSizes: the pico SD entry's sizes.
@@ -8568,6 +8569,29 @@ function RunWebUISelfTest(): integer;
       JobId := Server.Submit('/api/image', RequestBody);
       Result := (JobId > 0) and Server.WaitJob(JobId, State, 120000);
       if State = 'done' then Result := Result and (Server.OutputOfJob() <> nil);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+          Server.JobObject.Get('error', '');
+    end;
+
+    // GenerateImage to 'done' with the test step delay; IsSeen: Detail was the
+    // job's detail at some poll.
+    function GenerateWatchingDetail(const RequestBody, Detail: string;
+      out IsSeen: boolean): boolean;
+    begin
+      Server.Handler.Options.TestStepDelayMs := 150;
+      JobId := Server.Submit('/api/image', RequestBody);
+      IsSeen := false;
+      StartTick := GetTickCount64();
+      repeat
+        Result := Server.WaitJob(JobId, 'done', 10);
+        if (Server.JobObject <> nil) and
+          (Server.JobObject.Get('detail', '') = Detail) then
+          IsSeen := true;
+      until Result or (GetTickCount64() - StartTick > 60000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Result := Result and (Server.OutputOfJob() <> nil);
       Phases := '';
       if Server.JobObject <> nil then
         Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
@@ -9204,16 +9228,16 @@ function RunWebUISelfTest(): integer;
 
       Server.Handler.Options.TestStepDelayMs := 150;
       JobId := Server.Submit('/api/image', csQwenSevenSeedRequest);
-      HasPreparingDetail := false;
-      PreparingClockMs := 0;
+      HasEncodingDetail := false;
+      EncodingClockMs := 0;
       StartTick := GetTickCount64();
       repeat
         IsDone := Server.WaitJob(JobId, 'done', 10);
         if (Server.JobObject <> nil) and (Server.JobObject.Get('detail', '') =
-          csWebUIImagePreparingText) then
+          csWebUIImageEncodingText) then
         begin
-          HasPreparingDetail := true;
-          PreparingClockMs := GeneratingClock();
+          HasEncodingDetail := true;
+          EncodingClockMs := GeneratingClock();
         end;
       until IsDone or (GetTickCount64() - StartTick > 60000);
       Server.Handler.Options.TestStepDelayMs := 0;
@@ -9222,14 +9246,14 @@ function RunWebUISelfTest(): integer;
         Phases := Server.JobObject.Arrays['phases'].AsJSON;
       Check(IsDone and (Pos('"Loading Pico Qwen", "Reading the settings",' +
         ' "Running on CPU", "Weights: int4 transformer, int8 text encoder,' +
-        ' fp32 image decoder", "Loaded Pico Qwen", "Reading the text encoder",' +
-        ' "Reading the image network", "Reading the image decoder"]', Phases) > 0),
-        'image: Qwen-Image reads each part per image, after its load: ' + Phases);
-      Check(IsDone and HasPreparingDetail and (PreparingClockMs > 0) and
-        (GeneratingClock() >= PreparingClockMs + 150),
-        Format('image: the detail is "%s" while Qwen-Image reads its parts,' +
+        ' fp32 image decoder", "Reading the text encoder", "Reading the image' +
+        ' network", "Reading the image decoder", "Loaded Pico Qwen"]', Phases) > 0),
+        'image: Qwen-Image reads each part in its load: ' + Phases);
+      Check(IsDone and HasEncodingDetail and (EncodingClockMs > 0) and
+        (GeneratingClock() >= EncodingClockMs + 150),
+        Format('image: the detail is "%s" while Qwen-Image encodes the prompt,' +
         ' and generating_started_ms restarts at the first step (%d ms later)',
-        [csWebUIImagePreparingText, GeneratingClock() - PreparingClockMs]));
+        [csWebUIImageEncodingText, GeneratingClock() - EncodingClockMs]));
       Output := Server.OutputOfJob();
       FirstBytes := '';
       if Output <> nil then
@@ -9245,17 +9269,38 @@ function RunWebUISelfTest(): integer;
           ' seed 7: %s', [PngWidth, PngHeight, Output.AsJSON]));
       end;
       IsDone := GenerateImage(csQwenSevenSeedRequest, 'done');
-      Check(IsDone and (FirstBytes <> '') and
+      Check(IsDone and (FirstBytes <> '') and (Phases = '[] ') and
         (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = FirstBytes),
-        'image: Qwen-Image with the same seed gives identical PNG bytes');
+        'image: Qwen-Image with the same seed, from the kept parts (no load, no' +
+        ' part read), gives the PNG bytes of the fresh load: ' + Phases);
+      // The kept prompt embeds: another prompt is encoded, the same one is not.
+      IsDone := GenerateWatchingDetail('{"prompt": "a blue dog", "model":' +
+        ' "pico-qwen", "steps": 2, "seed": 7}', csWebUIImageEncodingText,
+        IsDetailSeen);
+      Check(IsDone and IsDetailSeen and (Phases = '[] ') and
+        (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) <> FirstBytes),
+        'image: Qwen-Image encodes another prompt with the kept text encoder' +
+        ' ("' + csWebUIImageEncodingText + '") and draws other bytes: ' + Phases);
+      IsDone := GenerateWatchingDetail(csQwenSevenSeedRequest,
+        csWebUIImageEncodingText, IsDetailSeen);
+      Check(IsDone and IsDetailSeen and (ServedPng(Server.OutputOfJob(),
+        PngWidth, PngHeight) = FirstBytes),
+        'image: Qwen-Image encodes "a red cat" again after another prompt and' +
+        ' draws its first bytes: ' + Phases);
+      IsDone := GenerateWatchingDetail(csQwenSevenSeedRequest,
+        csWebUIImageEncodingText, IsDetailSeen);
+      Check(IsDone and not IsDetailSeen and (ServedPng(Server.OutputOfJob(),
+        PngWidth, PngHeight) = FirstBytes),
+        'image: Qwen-Image takes the same prompt''s kept embeds (no "' +
+        csWebUIImageEncodingText + '") and draws its first bytes: ' + Phases);
       IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-qwen",' +
         ' "size": "Wide", "steps": 2, "seed": 7, "negative_prompt": "blurry",' +
         ' "guidance": 2}', 'done');
       Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) <> '')
-        and (PngWidth = 64) and (PngHeight = 32) and
-        (Pos('"Reading the text encoder", "Reading the text encoder"', Phases) > 0),
+        and (PngWidth = 64) and (PngHeight = 32) and (Phases = '[] '),
         'image: Qwen-Image with a negative prompt and guidance 2 encodes both' +
-        ' prompts (the text encoder is read twice) at 64 x 32: ' + Phases);
+        ' prompts with the kept text encoder at 64 x 32, reading nothing: ' +
+        Phases);
       IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-qwen",' +
         ' "steps": 2, "seed": 7, "negative_prompt": "blurry", "guidance": 2}',
         'done');
@@ -9266,7 +9311,7 @@ function RunWebUISelfTest(): integer;
       Check(IsDone and (QwenGuidedBytes <> '') and (Body <> '') and
         (Body <> QwenGuidedBytes) and (Body <> FirstBytes) and
         (Server.OutputOfJob().Objects['info'].Get('guidance', 0.0) = 2) and
-        (Pos('"Reading the text encoder", "Reading the text encoder"', Phases) > 0),
+        (Phases = '[] '),
         'image: Qwen-Image at guidance 2 runs guidance with an empty negative' +
         ' prompt (as examples/QwenImage): other bytes than with "blurry" and' +
         ' than guidance 1; info.guidance 2 ' + Phases);
@@ -9274,13 +9319,20 @@ function RunWebUISelfTest(): integer;
         ' "steps": 2, "seed": 7, "negative_prompt": "blurry"}', 'done');
       Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) =
         FirstBytes) and (Server.OutputOfJob().Objects['info'].Get('guidance',
-        0.0) = 1) and (Pos('"Reading the text encoder", "Reading the text' +
-        ' encoder"', Phases) = 0),
+        0.0) = 1),
         'image: Qwen-Image at guidance 1 ignores the negative prompt: identical' +
-        ' bytes, the text encoder read once ' + Phases);
+        ' bytes ' + Phases);
 
-      // A part read for this image that cannot be read is a load failure.
+      // The kept parts need no file; after Free memory a part that cannot be
+      // read is a load failure.
       WriteTextFile(QwenVaeFile, 'not safetensors');
+      IsDone := GenerateImage(csQwenSevenSeedRequest, 'done');
+      Check(IsDone and (Phases = '[] ') and (ServedPng(Server.OutputOfJob(),
+        PngWidth, PngHeight) = FirstBytes),
+        'image: Qwen-Image draws from its kept parts while a file is damaged: ' +
+        Phases);
+      JobId := Server.Submit('/api/unload', '');
+      Server.WaitJob(JobId, 'done', 10000);
       IsDone := GenerateImage(csQwenSevenSeedRequest, 'failed');
       Body := '';
       if Server.JobObject <> nil then Body := Server.JobObject.Get('error', '');
@@ -9291,9 +9343,11 @@ function RunWebUISelfTest(): integer;
         'image: a Qwen-Image part that cannot be read fails with the load' +
         ' sentence: ' + Body);
       IsDone := GenerateImage(csQwenSevenSeedRequest, 'done');
-      Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) =
-        FirstBytes), 'image: once the part is whole again, Qwen-Image makes the' +
-        ' same seed''s image with identical PNG bytes ' + Phases);
+      Check(IsDone and (Pos('"Reading the image decoder", "Loaded Pico Qwen"]',
+        Phases) > 0) and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) =
+        FirstBytes), 'image: once the part is whole again, Qwen-Image loads' +
+        ' again and makes the same seed''s image with identical PNG bytes ' +
+        Phases);
 
       AreAnswersRight := StopAtStepTwo('{"prompt": "a red cat", "model":' +
         ' "pico-qwen", "steps": 6, "seed": 7}');
@@ -9303,9 +9357,10 @@ function RunWebUISelfTest(): integer;
         Format('image: Qwen-Image Stop at step %d of %d leaves no image',
         [HighestRunningStep, RunningStepCount]));
       IsDone := GenerateImage(csQwenSevenSeedRequest, 'done');
-      Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) =
-        FirstBytes), 'image: after a Stop, Qwen-Image makes the same seed''s' +
-        ' image again with identical PNG bytes');
+      Check(IsDone and (Phases = '[] ') and (ServedPng(Server.OutputOfJob(),
+        PngWidth, PngHeight) = FirstBytes), 'image: after a Stop, Qwen-Image' +
+        ' makes the same seed''s image again from its kept parts with identical' +
+        ' PNG bytes ' + Phases);
 
       // Stop while Stable Diffusion loads: nothing stays loaded half-way.
       Server.Handler.Options.TestStepDelayMs := 150;
@@ -10144,9 +10199,9 @@ function RunWebUISelfTest(): integer;
         (Output.Get('input_url', '') = '/files/image/' + FirstId + '.input.png')
         and FileExists(ImageDir + FirstId + '.input.png') and
         UploadGone(UploadId) and (FilesIn(ImageDir, '.tmp') = '') and
-        (Pos('"Reading the vision encoder", "Reading the image encoder",' +
-        ' "Reading the text encoder", "Reading the image network", "Reading' +
-        ' the image decoder"', Phases) > 0),
+        (Pos('"Reading the text encoder", "Reading the image network",' +
+        ' "Reading the image decoder", "Loaded Pico Qwen", "Reading the vision' +
+        ' encoder", "Reading the image encoder"]', Phases) > 0),
         'image edit: a 96 x 32 upload becomes a 96 x 32 "image" output (its' +
         ' aspect at 64 x 64 pixels) with input_url and settings.source; the' +
         ' upload is gone: ' + Phases);
@@ -10158,10 +10213,11 @@ function RunWebUISelfTest(): integer;
         '') = FirstId) and (Output.Objects['info'].Get('guidance', 0.0) = 2) and
         FileExists(ImageDir + FirstId + '.png') and
         FileExists(ImageDir + Output.Get('id', '') + '.input.png') and
-        (Pos('"Reading the text encoder", "Reading the text encoder"',
-        Phases) > 0),
+        (Pos('["Reading the vision encoder", "Reading the image encoder"]',
+        Phases) = 1),
         'image edit: an earlier output is edited again (copied, kept) with a' +
-        ' negative prompt at guidance 2 (the text encoder read twice): ' + Phases);
+        ' negative prompt at guidance 2 (the kept text encoder encodes both;' +
+        ' the image encoders are read again per edit): ' + Phases);
     finally
       Server.Free;
       Uploads.Free;

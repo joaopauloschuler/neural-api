@@ -669,7 +669,13 @@ Width, Height, StepCount, Guidance, Seed, Image)`, `SchedulerName`, and the
 events `OnStage` and `OnStep`); `TWebUIStableDiffusionPipeline` and
 `TWebUIQwenImagePipeline` translate their library pipeline's `OnPhase` and
 `OnStep` into those events (`CreateWebUIImagePipeline(Family, ...)` picks
-one). The job turns a stage into a phase line and a detail through
+one). Both pipelines keep their parts loaded from `Load` until the slot
+unloads the checkpoint (`TStableDiffusionPipeline.LoadComponents`,
+`TQwenImage21Pipeline.LoadComponents`; the Qwen one also keeps the last
+prompt's and negative prompt's embeds, `EncodeKeptPrompt`, and frees the
+vision tower and the VAE encoder after each edit); the image job unloads it
+after a failed graphics card call or `EOutOfMemory` during an image. The job
+turns a stage into a phase line and a detail through
 `ReportStep` (so the test delay and Stop apply), restarts the generating
 clock at the first step, and writes the PNG with
 `SaveImageFromVolumeIntoPNGFile` (`neuraldatasets`), which writes PNG

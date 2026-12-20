@@ -14,7 +14,7 @@
       "description": "Draws detailed 1024 by 1024 pictures, writes text in them and changes a picture as you ask; it needs a large computer.",
       "recommended": false,
       "size_bytes": 33127139820,
-      "ram_bytes": 13600000000,
+      "ram_bytes": 17000000000,
       "licence": "Licence: research and non-commercial use only (Qwen Research).",
       "sources": [
         {
