@@ -25910,8 +25910,8 @@ var
   // the window of these families.
   procedure RefuseSlidingWindowMeta;
   begin
-    if Reader.GetMetaBool(MetaKey('attention.sliding_window'), False) or
-       (Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0) then
+    // GetMetaInt reads a bool key as 0/1; GetMetaBool would raise on uint32.
+    if Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0 then
       ImportError('GGUF import: ' + MetaKey('attention.sliding_window') +
         ' is set; sliding-window attention of "' + Arch + '" is not wired ' +
         'into this importer yet: ' + FileName);

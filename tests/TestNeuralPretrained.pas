@@ -9778,7 +9778,7 @@ begin
       CreateLlamaGGUFReader(GGUFPath, Config).Free;
     except
       on E: Exception do
-        Raised := Pos('attention.sliding_window', E.Message) > 0;
+        Raised := Pos('sliding-window attention', E.Message) > 0;
     end;
     AssertTrue('olmo2 attention.sliding_window must raise', Raised);
     WriteFile('qwen3', 'none', 1.0);
