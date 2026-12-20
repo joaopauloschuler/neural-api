@@ -224,8 +224,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         "none" or "linear" (others raise); (h) the MLP is tanh-GELU gated
         (GGUF has no activation key; the reader assumes it); (i) the file
         has no bias tensors (the build refuses them as unexpected tensors).
-        `SaveLlamaToGGUFEx` refuses a gemma config (its message calls it a
-        partial Gemma-2 config; the test checks that no file is written)
+        `SaveLlamaToGGUFEx` refuses a gemma config (its message says it
+        is not a Gemma-2 config; the test checks that no file is written)
         and is not extended.
   - [ ] GB3. "gemma3", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "gemma3" (Config.ModelType

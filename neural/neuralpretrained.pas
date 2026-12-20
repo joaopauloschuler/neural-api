@@ -26341,7 +26341,7 @@ begin
             Config.AltSlidingWindow) then
       ImportError('Llama GGUF export: a gemma2 export (GegluFFN set) also ' +
         'requires RMSNormAddOne + SandwichNorm + AltSlidingWindow; this ' +
-        'config is only partially Gemma-2.');
+        'config is not a Gemma-2 config.');
     if Config.InterleavedRotary then
       ImportError('Llama GGUF export: gemma2 uses NEOX rope; ' +
         'InterleavedRotary must be off.');
