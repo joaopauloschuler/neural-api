@@ -9151,10 +9151,8 @@ begin
   end;
 end;
 
-// TChatEngine.LoadModel on tiny_llama_chat.gguf: tokenizer, template, context
-// and architecture from the file; greedy ids equal to the safetensors
-// directory of its dequantized weights; borrowing twins; --int4 on a Q4_0 copy
-// loads the projections from the Q4_0 blocks. Coded by Claude (AI).
+// TChatEngine.LoadModel on tiny_llama_chat.gguf: same greedy ids as its safetensors
+// directory, borrowing twins, --int4 from a Q4_0 copy. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestChatEngineLoadsGGUF;
 const
   PromptLen = 7;

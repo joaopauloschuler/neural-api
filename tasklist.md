@@ -139,7 +139,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         two pass `pWeightOwner` for the prefill twins, which borrow for all
         three `.gguf` architectures. EOS is `Tokenizer.EosId` (3546); the
         end-of-turn stop comes from `EndOfTurnMarker(ChatFormat)` (3525).
-        `TestChatEngineLoadsGGUF` (tests/TestNeuralPretrained.pas:9158) loads
+        `TestChatEngineLoadsGGUF` (tests/TestNeuralPretrained.pas:9156) loads
         `tests/fixtures/tiny_llama_chat.gguf` (written by
         `tools/make_pico_gguf_fixture.py --chat-only`).
       - GGUF carries the same facts as metadata: `tokenizer.ggml.*`,
