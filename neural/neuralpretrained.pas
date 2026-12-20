@@ -1215,7 +1215,7 @@ function BuildFromGGUF(const FileName: string;
 // The optional Tokenizer argument, when non-nil, takes precedence over the
 // plain Tokens array and routes the FULL tokenizer block through
 // TNeuralHFTokenizer.SaveTokenizerToGGUF - a byte-level-BPE tokenizer emits a
-// "gpt2" block (vocab + merges + special ids), a Unigram one a scored "llama"
+// "gpt2" block (vocab + merges + special ids), a Unigram one a scored "t5"
 // block - so a GPT-2/Llama-3-vocab model exports end-to-end (weights + gpt2
 // tokenizer) in a single call and reads back self-contained through
 // LoadFromGGUF. The plain Tokens array path (minimal SentencePiece "llama"
@@ -1229,7 +1229,8 @@ procedure SaveLlamaToGGUFEx(Reader: TNNetSafeTensorsReader;
 procedure SaveLlamaToGGUF(Reader: TNNetSafeTensorsReader;
   const Config: TLlamaConfig; const FileName: string);
 // Convenience: export Llama weights + a full TNeuralHFTokenizer (gpt2 byte-
-// level-BPE or llama Unigram) block end-to-end through SaveTokenizerToGGUF.
+// level-BPE, t5 Unigram or llama SentencePiece-BPE) block end-to-end through
+// SaveTokenizerToGGUF.
 procedure SaveLlamaToGGUFExWithTokenizer(Reader: TNNetSafeTensorsReader;
   const Config: TLlamaConfig; Tokenizer: TNeuralHFTokenizer;
   const FileName: string; pDType: TGGUFWriteDType = gwF32);
@@ -26412,7 +26413,7 @@ begin
     // ---- a self-contained tokenizer block ----
     // A supplied TNeuralHFTokenizer takes precedence over the plain Tokens
     // array: it routes the full byte-level-BPE ("gpt2": vocab+merges+specials)
-    // or Unigram ("llama": vocab+scores) block through SaveTokenizerToGGUF, so
+    // or Unigram ("t5": vocab+scores) block through SaveTokenizerToGGUF, so
     // a model exported this way reads back self-contained through
     // TNeuralHFTokenizer.LoadFromGGUF. The plain Tokens array still emits the
     // minimal SentencePiece "llama" block (id-indexed pieces, zero scores).

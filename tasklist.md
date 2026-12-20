@@ -168,28 +168,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       programs it touched compile and the tests it names pass, together with
       the existing tests of the routines it changed; it does not run the
       whole suite. The default and -dAVX2 suites run once, after GA7.
-  - [ ] GA4. `LoadFromGGUF` "llama" path tokenizes as SentencePiece BPE.
-        neuralhftokenizer.pas:3149 sets `FUnigram := true` for every "llama"
-        file. llama.cpp writes "llama" for SentencePiece vocabularies and
-        tokenizes them by merging the highest-score adjacent pair; TinyLlama,
-        Mistral and Gemma `.model` files are BPE-type. llama.cpp names Unigram
-        vocabularies "t5". Change: "llama" calls `ReconstructBPEMerges` (the
-        routine `LoadSentencePieceModel` uses for `model_type = 2`, line
-        2973) and keeps metaspace + byte fallback; "t5" takes today's Unigram
-        code; `SaveTokenizerToGGUF` writes "t5" for a Unigram tokenizer. Read
-        `tokenizer.ggml.add_space_prefix` (false -> `FMSPrependScheme` not
-        'always'). Tests: `TestLoadFromGGUFLlamaRoundTrip` (1922) moves to
-        "t5"; new `TestLoadFromGGUFLlamaSentencePieceBPE` writes
-        `tiny_bpe_metaspace_tokenizer.json` as "llama" with scores and asserts
-        ids equal to `LoadFromFile` on the `metaspace` group of
-        `hf_tokenizer_cases.json`.
-        Open question, and no subtask settles it: whether the
-        `ReconstructBPEMerges` order equals llama.cpp's score order on a real
-        vocabulary. The "t5" branch made here does not apply a charsmap;
-        PC7 of the "SentencePiece `precompiled_charsmap`" entry (under
-        Bugs) adds that. Depends on: nothing.
   - [ ] GA10. `TNNetGGUFReader` decodes BF16 (added 2026-12-20; runs here,
-        after GA4, on the local box). `GGMLTypeName` (neuralgguf.pas:391)
+        on the local box). `GGMLTypeName` (neuralgguf.pas:391)
         names ggml type 30 and `LoadTensorFlat` raises on it. Add
         `GGML_TYPE_BF16 = 30` to `DecodeGGMLSpan` (neuralgguf.pas:1615)
         through `TNNetVolume.DecodeBF16` (neuralvolume.pas:836), and to the
@@ -230,7 +210,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         equal those of the same weights loaded from a `MakeChatModelDir`
         directory; `--prefill-window 4` gives the same ids and the notice
         "sharing the loaded weights"; `--int4` on a Q4_0 copy of the fixture
-        reports direct-loaded layers. Depends on GA4.
+        reports direct-loaded layers.
   - [ ] GA7. Sampling defaults, notices and docs for a `.gguf`. `GenCfg` (2107)
         comes from `ReadGGUFChatSettings`: `general.sampling.temp`, `top_k`,
         `top_p`, `penalty_repeat` fill `TGenConfigDefaults`; a file without
@@ -1887,10 +1867,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (`LowercaseCP` covers Latin only; their users ALBERT, XLNet, RemBERT
       have no importer), `Nmt`, the `ByteLevel` normalizer, `Punctuation`,
       any `Replace` regex other than `\s+` and ` {2,}`.
-      Ordering with "GGUF Feature A": GA4 changes `LoadFromGGUF`
-      only; PC1-PC6 change `AddNormalizer`, `AddPreTokenizer`, the
-      metaspace-family branch of `EncodeSegment` and
-      `LoadSentencePieceModel`, so either group can go first. PC7 needs GA4.
+      Ordering with "GGUF Feature A": PC1-PC6 change `AddNormalizer`,
+      `AddPreTokenizer`, the metaspace-family branch of `EncodeSegment` and
+      `LoadSentencePieceModel`; no open subtask of Feature A changes them.
       Subtasks run in this order; each local one ends with lazbuild -B and
       the default and -dAVX2 suites passing under the 3 GB cap.
   - [ ] PC1. Charsmap reader, SentencePiece procedure, and the fixtures.
@@ -2031,11 +2010,14 @@ tools under `tools/` need no approval when they help the Pascal coding.
         converter source on the PC6 machine:
         `tokenizer.ggml.precompiled_charsmap` (uint8 array),
         `tokenizer.ggml.remove_extra_whitespaces`,
-        `tokenizer.ggml.add_space_prefix`. The "t5" branch that GA4 creates
-        loads them into the same fields PC5 sets; `SaveTokenizerToGGUF`
-        writes them. Test `TestLoadFromGGUFT5CharsMapRoundTrip`:
-        `toy_spm_nmt_nfkc.model` saved to GGUF and reloaded gives the PC1
-        SentencePiece ids on every text. Depends on GA4, PC5.
+        `tokenizer.ggml.add_space_prefix`. `LoadFromGGUF`
+        (neuralhftokenizer.pas:3088) reads `add_space_prefix` already and
+        sends "t5" to the Unigram code (`FUnigram := Model = 't5'`, 3155)
+        without a charsmap; PC7 loads the other two keys into the same
+        fields PC5 sets, and `SaveTokenizerToGGUF` (3264) writes them. Test
+        `TestLoadFromGGUFT5CharsMapRoundTrip`: `toy_spm_nmt_nfkc.model`
+        saved to GGUF and reloaded gives the PC1 SentencePiece ids on every
+        text. Depends on PC5.
 
 - [ ] Reduced-precision activations, shared part: one chat-level accuracy
       and speed harness for the two entries below (plan written 2026-11-30).
@@ -3524,11 +3506,15 @@ Suspected, unconfirmed:
       65504 and become infinite when activations are large (about |b| > 4
       with same-sign terms at the smallest slab). Settled by FH2, which writes
       the test first.
-- [ ] `LoadFromGGUF` "llama" tokenizer path. neuralhftokenizer.pas:3149 sets
-      `FUnigram := true` for every "llama" file. llama.cpp writes "llama" for
-      SentencePiece BPE vocabularies (TinyLlama, Mistral, Gemma), so their ids
-      may differ from the ids `LoadSentencePieceModel` gives. GA4 changes the
-      path; no subtask checks the ids on a real vocabulary.
+- [ ] `LoadFromGGUF` "llama" tokenizer path on a real vocabulary. The
+      "llama" branch (neuralhftokenizer.pas:3182) ranks the merges with
+      `ReconstructBPEMerges`, which orders them by piece id; llama.cpp merges
+      the adjacent pair whose piece has the highest score. The two orders
+      agree when the scores fall with the id. The branch also prepends U+2581
+      to every segment between special tokens, even one that starts with a
+      space; that llama.cpp does the same is recalled, not read. No subtask
+      checks the ids of a real `.gguf` (TinyLlama, Mistral, Gemma) against
+      llama.cpp.
 - [ ] YaRN attention scale in the DeepSeek builder.
       `BuildDeepSeekV2FromSafeTensorsWithConfig` (neuralpretrained.pas:66300)
       uses the plain 1/sqrt(dn+dr) scale; the installed transformers reference
@@ -5233,11 +5219,10 @@ Open points left by removed tasks:
       id 30); `GGMLTypeName` names it and `LoadTensorFlat` raises (subtask GA10
       adds the decode).
 - [ ] Tokenizer follow-ups for neuralhftokenizer.pas: GGUF tokenizer
-      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3084).
+      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3088).
       The "gpt2" path reads the `tokenizer.ggml.pre` metadata string through
-      `ApplyGGUFPreTokenizerName` (3044) and raises for a value it does not
-      map. The "llama" (SentencePiece) path uses Unigram Viterbi for every
-      file; that is subtask GA4 of "GGUF Feature A" (section Infrastructure).
+      `ApplyGGUFPreTokenizerName` (3048) and raises for a value it does not
+      map. "llama" loads as SentencePiece BPE, "t5" as Unigram.
       Still DEFERRED and outside Feature A: `tokenizer.ggml.model` "bert"
       (WordPiece; llama.cpp uses it for embedding encoders, which ChatTerminal
       does not run) and "no_vocab" (the file has no tokenizer to load); both

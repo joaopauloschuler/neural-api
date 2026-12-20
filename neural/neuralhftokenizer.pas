@@ -384,10 +384,12 @@ type
       // tokens / scores / token_type (and, for gpt2, merges) arrays, and
       // populates the SAME internal structures the tokenizer.json / .model
       // loaders use, so Encode/Decode behave identically.
-      //   * tokenizer.ggml.model = "llama"  -> SentencePiece-with-scores fed
-      //     into the Unigram (Viterbi) path: metaspace U+2581, <0xNN> byte
-      //     fallback, special pieces (token_type CONTROL/UNKNOWN/USER_DEFINED)
-      //     exposed as added tokens.
+      //   * tokenizer.ggml.model = "llama" -> SentencePiece BPE (merges from
+      //     ReconstructBPEMerges, no split at U+2581); "t5" -> Unigram
+      //     (Viterbi). Both: U+2581 for space, <0xNN> byte fallback,
+      //     tokenizer.ggml.add_space_prefix false -> no prepended U+2581,
+      //     special pieces (token_type CONTROL/UNKNOWN/USER_DEFINED) exposed
+      //     as added tokens.
       //   * tokenizer.ggml.model = "gpt2"   -> byte-level BPE: tokens + the
       //     tokenizer.ggml.merges array fed into the BPE path with the GPT-2
       //     bytes<->unicode table and the pre-tokenizer tokenizer.ggml.pre
@@ -399,9 +401,11 @@ type
 
       // Emits this tokenizer's vocabulary as a GGUF tokenizer.ggml.* metadata
       // block on an open TNNetGGUFWriter, the exact inverse of LoadFromGGUF.
-      // Writes tokenizer.ggml.model ("gpt2" for byte-level BPE, "llama" for
-      // Unigram-with-scores), the id-indexed .tokens / .scores / .token_type
-      // arrays, the .merges and .pre values (byte-level BPE only), and
+      // Writes tokenizer.ggml.model ("gpt2" for byte-level BPE, "t5" for
+      // Unigram, "llama" for BPE with scores and the U+2581 Prepend + Replace
+      // normalizer), the id-indexed .tokens / .scores / .token_type arrays,
+      // .add_space_prefix ("t5" / "llama"), the .merges and .pre values
+      // (byte-level BPE only), and
       // the scalar bos/eos/unknown token ids when present. The caller adds the
       // rest of the file (general.* metadata + tensors) and calls SaveToFile.
       // Raises EHFTokenizerError for the WordPiece path (no GGUF "bert" model
@@ -3043,7 +3047,7 @@ end;
 
 procedure TNeuralHFTokenizer.ApplyGGUFPreTokenizerName(const PreName: string);
 begin
-  // A file without the key keeps the cl100k split this loader always used.
+  // A file without the key gets the cl100k split.
   if (PreName = '') or (PreName = 'llama-bpe') or (PreName = 'llama3') or
     (PreName = 'llama-v3') then
     ApplySplitPattern(csCl100kSplitPattern)
@@ -3099,6 +3103,7 @@ var
   SpacePos: integer;
   UniCPLen: integer;
   MetaBos, MetaEos, MetaUnk: Int64;
+  AddSpacePrefix: boolean;
 begin
   ClearState();
   // No JSON is involved (the GGUF reader handles raw bytes), so the fpjson
@@ -3143,11 +3148,11 @@ begin
     if MetaEos >= 0 then FEosId := integer(MetaEos);
     if MetaUnk >= 0 then FUnkId := integer(MetaUnk);
 
-    if Model = 'llama' then
+    if (Model = 'llama') or (Model = 't5') then
     begin
-      // SentencePiece-with-scores -> the Unigram (Viterbi) path, exactly like
-      // the raw .model reader: metaspace U+2581, <0xNN> byte fallback.
-      FUnigram := true;
+      // SentencePiece with scores: "t5" is Unigram (Viterbi), "llama" is BPE.
+      // Both: U+2581 for space, <0xNN> byte fallback.
+      FUnigram := Model = 't5';
       FByteFallback := true;
       SetLength(FUniScore, TokCount);
       FUniMinScore := 0;
@@ -3160,12 +3165,27 @@ begin
         if (Cnt = 0) or (FUniScore[Cnt] < FUniMinScore) then
           FUniMinScore := FUniScore[Cnt];
       end;
-
-      // Metaspace pre-tokenizer + decoder (same wiring the .model path uses).
-      FMetaspacePreTok := true;
-      FMSReplacement := csMetaspace;
-      FMSPrependScheme := 'always';
-      FMSSplit := true;
+      AddSpacePrefix := Reader.GetMetaBool('tokenizer.ggml.add_space_prefix',
+        true);
+      if FUnigram then
+      begin
+        // Metaspace pre-tokenizer (same wiring the .model path uses).
+        FMetaspacePreTok := true;
+        FMSReplacement := csMetaspace;
+        if AddSpacePrefix then FMSPrependScheme := 'always'
+        else FMSPrependScheme := 'never';
+      end
+      else
+      begin
+        // llama.cpp's SentencePiece BPE prepends U+2581 even before a space
+        // and merges across U+2581: the Prepend + Replace normalizer pair.
+        ReconstructBPEMerges(FIdToToken, TokCount);
+        if AddSpacePrefix then FNormPrepend := csMetaspace;
+        SetLength(FNormReplaceFrom, 1);
+        SetLength(FNormReplaceTo, 1);
+        FNormReplaceFrom[0] := ' ';
+        FNormReplaceTo[0] := csMetaspace;
+      end;
       SetLength(FDecReplaceFrom, 1);
       SetLength(FDecReplaceTo, 1);
       FDecReplaceFrom[0] := csMetaspace;
@@ -3234,8 +3254,8 @@ begin
     end
     else
       raise EHFTokenizerError.Create('GGUF tokenizer.ggml.model "' + Model +
-        '" is not supported (only "llama" SentencePiece-with-scores and ' +
-        '"gpt2" byte-level BPE; "bert"/"no_vocab" are deferred).');
+        '" is not supported (only "llama" SentencePiece BPE, "t5" Unigram ' +
+        'and "gpt2" byte-level BPE; "bert"/"no_vocab" are deferred).');
   finally
     Reader.Free;
   end;
@@ -3259,7 +3279,7 @@ begin
   if FWordPiece then
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: the WordPiece (BERT) ' +
       'path has no GGUF "bert" tokenizer.ggml.model yet (only byte-level BPE ' +
-      '"gpt2" and Unigram-with-scores "llama").');
+      '"gpt2", Unigram "t5" and SentencePiece BPE "llama").');
   if FEndOfWordSuffix <> '' then
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: GGUF has no field ' +
       'for the CLIP end_of_word_suffix "' + FEndOfWordSuffix + '".');
@@ -3277,7 +3297,7 @@ begin
   for Cnt := 0 to TokCountM1 do
   begin
     Tokens[Cnt] := FIdToToken[Cnt];
-    if FUnigram and (Cnt <= High(FUniScore))
+    if Cnt <= High(FUniScore)
     then Scores[Cnt] := FUniScore[Cnt]
     else Scores[Cnt] := 0;
     Types[Cnt] := 1; // NORMAL (overridden below for added/special pieces)
@@ -3305,10 +3325,21 @@ begin
     Writer.AddMetaString('tokenizer.ggml.model', 'gpt2');
     Writer.AddMetaString('tokenizer.ggml.pre', PreName);
   end
-  else if FUnigram then Writer.AddMetaString('tokenizer.ggml.model', 'llama')
+  else if FUnigram then Writer.AddMetaString('tokenizer.ggml.model', 't5')
+  else if (not FMetaspacePreTok) and (FMerges.Count > 0) and
+    (Length(FUniScore) = TokCount) and (Length(FNormReplaceFrom) = 1) and
+    (FNormReplaceFrom[0] = ' ') and (FNormReplaceTo[0] = csMetaspace) and
+    ((FNormPrepend = '') or (FNormPrepend = csMetaspace)) then
+    Writer.AddMetaString('tokenizer.ggml.model', 'llama')
   else
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: this tokenizer is ' +
-      'neither byte-level BPE nor Unigram; no GGUF model mapping.');
+      'neither byte-level BPE, nor Unigram, nor BPE with scores and the ' +
+      'U+2581 Prepend + Replace normalizer; no GGUF model mapping.');
+  if FUnigram then
+    Writer.AddMetaBool('tokenizer.ggml.add_space_prefix',
+      FMSPrependScheme <> 'never')
+  else if not FByteLevel then
+    Writer.AddMetaBool('tokenizer.ggml.add_space_prefix', FNormPrepend <> '');
 
   Writer.AddMetaStringArray('tokenizer.ggml.tokens', Tokens);
   Writer.AddMetaFloat32Array('tokenizer.ggml.scores', Scores);

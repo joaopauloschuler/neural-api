@@ -108,10 +108,13 @@ type
     procedure TestDropoutSeededIsDeterministicAndDiffers;
     // GGUF embedded-tokenizer loader (LoadFromGGUF): write the unigram /
     // cl100k-BPE fixture's vocab+scores(+merges) into a temp .gguf as
-    // tokenizer.ggml.* (model "llama" / "gpt2"), read it back, and assert
+    // tokenizer.ggml.* (model "t5" / "gpt2"), read it back, and assert
     // Encode/Decode match the tokenizer.json source exactly; plus the
     // unsupported-model rejection.
-    procedure TestLoadFromGGUFLlamaRoundTrip;
+    procedure TestLoadFromGGUFT5RoundTrip;
+    // The metaspace BPE fixture written as "llama" (scores, no merges) gives
+    // the ids of the metaspace group; SaveTokenizerToGGUF writes it back.
+    procedure TestLoadFromGGUFLlamaSentencePieceBPE;
     procedure TestLoadFromGGUFGpt2RoundTrip;
     procedure TestLoadFromGGUFRejectsUnsupportedModel;
     // Writer-side complement of TestLoadFromGGUFGpt2RoundTrip: emit a loaded
@@ -1799,10 +1802,10 @@ begin
   end;
 end;
 
-// Writes the tokenizer.ggml.* block of a tokenizer.json fixture ("llama" or
-// "gpt2"; Pre = tokenizer.ggml.pre, '' = no key) plus one dummy tensor.
+// Writes the tokenizer.ggml.* block of a tokenizer.json fixture plus one dummy
+// tensor; "llama" gets scores -id and no merges, Pre '' writes no .pre key.
 procedure WriteTokenizerGGUFFromJSON(const JSONPath, GGUFPath, Model,
-  Pre: string; BosId, EosId, UnkId: integer);
+  Pre: string; BosId, EosId, UnkId: integer; AddSpacePrefix: boolean = true);
 var
   FS: TFileStream;
   RawJson: string;
@@ -1816,9 +1819,7 @@ var
   Cnt, Idx, TokId: integer;
   Content: string;
   Dummy: TNNetVolume;
-  IsLlama: boolean;
 begin
-  IsLlama := Model = 'llama';
   FS := TFileStream.Create(JSONPath, fmOpenRead or fmShareDenyWrite);
   try
     SetLength(RawJson, FS.Size);
@@ -1831,7 +1832,7 @@ begin
     RootObj := TJSONObject(Root);
     ModelObj := RootObj.Objects['model'];
 
-    if IsLlama then
+    if ModelObj.Get('type', '') = 'Unigram' then
     begin
       // Unigram vocab is an array of [piece, log_prob]; index = id.
       VocabArr := ModelObj.Arrays['vocab'];
@@ -1861,14 +1862,18 @@ begin
       begin
         TokId := VocabObj.Items[Cnt].AsInteger;
         Tokens[TokId] := VocabObj.Names[Cnt];
-        Scores[TokId] := 0;
+        if Model = 'llama' then Scores[TokId] := -TokId
+        else Scores[TokId] := 0;
         Types[TokId] := 1;
       end;
-      MergesArr := ModelObj.Arrays['merges'];
-      SetLength(Merges, MergesArr.Count);
-      for Cnt := 0 to MergesArr.Count - 1 do
-        Merges[Cnt] := TJSONArray(MergesArr.Items[Cnt]).Strings[0] + ' ' +
-          TJSONArray(MergesArr.Items[Cnt]).Strings[1];
+      if Model <> 'llama' then
+      begin
+        MergesArr := ModelObj.Arrays['merges'];
+        SetLength(Merges, MergesArr.Count);
+        for Cnt := 0 to MergesArr.Count - 1 do
+          Merges[Cnt] := TJSONArray(MergesArr.Items[Cnt]).Strings[0] + ' ' +
+            TJSONArray(MergesArr.Items[Cnt]).Strings[1];
+      end;
     end;
 
     // Tag added_tokens in token_type: the unk piece UNKNOWN=2, a special
@@ -1899,6 +1904,8 @@ begin
     Writer.AddMetaString('general.architecture', 'llama');
     Writer.AddMetaString('tokenizer.ggml.model', Model);
     if Pre <> '' then Writer.AddMetaString('tokenizer.ggml.pre', Pre);
+    if not AddSpacePrefix then
+      Writer.AddMetaBool('tokenizer.ggml.add_space_prefix', false);
     Writer.AddMetaStringArray('tokenizer.ggml.tokens', Tokens);
     Writer.AddMetaFloat32Array('tokenizer.ggml.scores', Scores);
     Writer.AddMetaInt32Array('tokenizer.ggml.token_type', Types);
@@ -1919,7 +1926,7 @@ begin
   end;
 end;
 
-procedure TTestNeuralHFTokenizer.TestLoadFromGGUFLlamaRoundTrip;
+procedure TTestNeuralHFTokenizer.TestLoadFromGGUFT5RoundTrip;
 var
   Src, Gguf: TNeuralHFTokenizer;
   GGUFPath: string;
@@ -1932,7 +1939,7 @@ begin
   Texts[1] := 'the cat sat on the mat';
   Texts[2] := 'a man and a dog';
   Texts[3] := 'the QXZ cat';
-  GGUFPath := GetTempDir(false) + 'cai_tok_gguf_llama_' +
+  GGUFPath := GetTempDir(false) + 'cai_tok_gguf_t5_' +
     IntToStr(Random(1000000)) + '.gguf';
   Src := TNeuralHFTokenizer.Create();
   Gguf := TNeuralHFTokenizer.Create();
@@ -1940,32 +1947,151 @@ begin
     Src.LoadFromFile(FixturePath('tiny_unigram_tokenizer.json'));
     // unk=0, bos=1 (<s>), eos=2 (</s>) per the fixture's added_tokens.
     WriteTokenizerGGUFFromJSON(FixturePath('tiny_unigram_tokenizer.json'),
-      GGUFPath, 'llama', '', {bos=}1, {eos=}2, {unk=}0);
+      GGUFPath, 't5', '', {bos=}1, {eos=}2, {unk=}0);
     Gguf.LoadFromGGUF(GGUFPath);
 
-    AssertTrue('gguf llama unigram flag', Gguf.IsUnigram);
-    AssertEquals('gguf llama vocab size', Src.GetVocabSize(),
+    AssertTrue('gguf t5 unigram flag', Gguf.IsUnigram);
+    AssertEquals('gguf t5 vocab size', Src.GetVocabSize(),
       Gguf.GetVocabSize());
-    AssertEquals('gguf llama unk id', 0, Gguf.UnkId);
-    AssertEquals('gguf llama bos id', 1, Gguf.BosId);
-    AssertEquals('gguf llama eos id', 2, Gguf.EosId);
+    AssertEquals('gguf t5 unk id', 0, Gguf.UnkId);
+    AssertEquals('gguf t5 bos id', 1, Gguf.BosId);
+    AssertEquals('gguf t5 eos id', 2, Gguf.EosId);
 
     for T := 0 to High(Texts) do
     begin
       IdsSrc := Src.Encode(Texts[T]);
       IdsG := Gguf.Encode(Texts[T]);
-      AssertEquals('gguf llama id count "' + Texts[T] + '"',
+      AssertEquals('gguf t5 id count "' + Texts[T] + '"',
         Length(IdsSrc), Length(IdsG));
       for K := 0 to High(IdsSrc) do
-        AssertEquals('gguf llama id[' + IntToStr(K) + '] "' + Texts[T] + '"',
+        AssertEquals('gguf t5 id[' + IntToStr(K) + '] "' + Texts[T] + '"',
           IdsSrc[K], IdsG[K]);
-      AssertEquals('gguf llama decode "' + Texts[T] + '"',
+      AssertEquals('gguf t5 decode "' + Texts[T] + '"',
         Src.Decode(IdsSrc, true), Gguf.Decode(IdsG, true));
     end;
   finally
     Gguf.Free;
     Src.Free;
     DeleteFile(GGUFPath);
+  end;
+end;
+
+// Writes Tok's tokenizer.ggml.* block (SaveTokenizerToGGUF) and one dummy
+// tensor into GGUFPath.
+procedure SaveTokenizerGGUFFile(Tok: TNeuralHFTokenizer;
+  const GGUFPath: string);
+var
+  Writer: TNNetGGUFWriter;
+  Dummy: TNNetVolume;
+begin
+  Writer := TNNetGGUFWriter.Create(GGUFPath);
+  Dummy := TNNetVolume.Create(4, 1, 1);
+  try
+    Writer.AddMetaString('general.architecture', 'llama');
+    Tok.SaveTokenizerToGGUF(Writer);
+    Dummy.Fill(0);
+    Writer.AddTensorFlat('token_embd.weight', [1, 4], Dummy, gwF32);
+    Writer.SaveToFile;
+  finally
+    Dummy.Free;
+    Writer.Free;
+  end;
+end;
+
+procedure TTestNeuralHFTokenizer.TestLoadFromGGUFLlamaSentencePieceBPE;
+var
+  Root: TJSONData;
+  Group: TJSONObject;
+  Cases, WantArr: TJSONArray;
+  Src, Gguf, Saved, NoPrefix: TNeuralHFTokenizer;
+  Reader: TNNetGGUFReader;
+  GGUFPath, SavedPath, NoPrefixPath, Text, Context: string;
+  CaseCnt, K: integer;
+  IdsSrc, IdsG, IdsSaved: TNeuralIntegerArray;
+begin
+  Root := LoadFixtureJSON(FixturePath('hf_tokenizer_cases.json'));
+  GGUFPath := GetTempDir(false) + 'cai_tok_gguf_spbpe_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  SavedPath := GetTempDir(false) + 'cai_tok_gguf_spbpe_saved_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  NoPrefixPath := GetTempDir(false) + 'cai_tok_gguf_spbpe_noprefix_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Src := TNeuralHFTokenizer.Create();
+  Gguf := TNeuralHFTokenizer.Create();
+  Saved := TNeuralHFTokenizer.Create();
+  NoPrefix := TNeuralHFTokenizer.Create();
+  try
+    Group := TJSONObject(Root).Objects['metaspace'];
+    Cases := Group.Arrays['cases'];
+    Src.LoadFromFile(FixturePath(Group.Get('tokenizer', '')));
+    WriteTokenizerGGUFFromJSON(FixturePath(Group.Get('tokenizer', '')),
+      GGUFPath, 'llama', '', Src.BosId, Src.EosId, Src.UnkId);
+    Gguf.LoadFromGGUF(GGUFPath);
+    SaveTokenizerGGUFFile(Gguf, SavedPath);
+    Saved.LoadFromGGUF(SavedPath);
+    for CaseCnt := 0 to Cases.Count - 1 do
+    begin
+      Text := Cases.Objects[CaseCnt].Get('text', '');
+      WantArr := Cases.Objects[CaseCnt].Arrays['ids'];
+      Context := 'gguf llama case ' + IntToStr(CaseCnt);
+      IdsSrc := Src.Encode(Text);
+      IdsG := Gguf.Encode(Text);
+      IdsSaved := Saved.Encode(Text);
+      AssertEquals(Context + ': fixture id count', WantArr.Count,
+        Length(IdsSrc));
+      AssertEquals(Context + ': id count', Length(IdsSrc), Length(IdsG));
+      AssertEquals(Context + ': saved id count', Length(IdsSrc),
+        Length(IdsSaved));
+      for K := 0 to High(IdsSrc) do
+      begin
+        AssertEquals(Context + ': fixture id[' + IntToStr(K) + ']',
+          WantArr.Integers[K], IdsSrc[K]);
+        AssertEquals(Context + ': id[' + IntToStr(K) + ']', IdsSrc[K],
+          IdsG[K]);
+        AssertEquals(Context + ': saved id[' + IntToStr(K) + ']', IdsSrc[K],
+          IdsSaved[K]);
+      end;
+      AssertEquals(Context + ': decode', Src.Decode(IdsSrc, true),
+        Gguf.Decode(IdsG, true));
+    end;
+
+    AssertFalse('gguf llama is not Unigram', Gguf.IsUnigram);
+    Reader := TNNetGGUFReader.Create(SavedPath);
+    try
+      AssertEquals('saved model', 'llama',
+        Reader.GetMetaString('tokenizer.ggml.model', ''));
+    finally
+      Reader.Free;
+    end;
+
+    // add_space_prefix false: no U+2581 (id 305) before "Hello".
+    WriteTokenizerGGUFFromJSON(FixturePath(Group.Get('tokenizer', '')),
+      NoPrefixPath, 'llama', '', Src.BosId, Src.EosId, Src.UnkId, false);
+    NoPrefix.LoadFromGGUF(NoPrefixPath);
+    IdsSrc := Src.Encode('Hello world');
+    IdsG := NoPrefix.Encode('Hello world');
+    AssertEquals('no prefix: first id with prefix', 305, IdsSrc[0]);
+    AssertEquals('no prefix: id count', Length(IdsSrc) - 1, Length(IdsG));
+    for K := 0 to High(IdsG) do
+      AssertEquals('no prefix: id[' + IntToStr(K) + ']', IdsSrc[K + 1],
+        IdsG[K]);
+    SaveTokenizerGGUFFile(NoPrefix, SavedPath);
+    Reader := TNNetGGUFReader.Create(SavedPath);
+    try
+      AssertFalse('saved add_space_prefix false',
+        Reader.GetMetaBool('tokenizer.ggml.add_space_prefix', true));
+    finally
+      Reader.Free;
+    end;
+  finally
+    NoPrefix.Free;
+    Saved.Free;
+    Gguf.Free;
+    Src.Free;
+    Root.Free;
+    DeleteFile(GGUFPath);
+    DeleteFile(SavedPath);
+    DeleteFile(NoPrefixPath);
   end;
 end;
 
@@ -2120,28 +2246,6 @@ begin
     Gguf.Free;
     Src.Free;
     DeleteFile(GGUFPath);
-  end;
-end;
-
-// Writes Tok's tokenizer.ggml.* block (SaveTokenizerToGGUF) and one dummy
-// tensor into GGUFPath.
-procedure SaveTokenizerGGUFFile(Tok: TNeuralHFTokenizer;
-  const GGUFPath: string);
-var
-  Writer: TNNetGGUFWriter;
-  Dummy: TNNetVolume;
-begin
-  Writer := TNNetGGUFWriter.Create(GGUFPath);
-  Dummy := TNNetVolume.Create(4, 1, 1);
-  try
-    Writer.AddMetaString('general.architecture', 'llama');
-    Tok.SaveTokenizerToGGUF(Writer);
-    Dummy.Fill(0);
-    Writer.AddTensorFlat('token_embd.weight', [1, 4], Dummy, gwF32);
-    Writer.SaveToFile;
-  finally
-    Dummy.Free;
-    Writer.Free;
   end;
 end;
 
