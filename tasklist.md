@@ -3539,8 +3539,8 @@ subtask that settles it.
 
 Suspected, unconfirmed:
 
-- [ ] Qwen2 q/k rows from a llama.cpp `.gguf`. `BuildFromGGUFEx`
-      (neuralpretrained.pas:26173-26180) calls `RegisterRowDeinterleave` on the q/k
+- [ ] Qwen2 q/k rows from a llama.cpp `.gguf`. `CreateLlamaGGUFReader`
+      (neuralpretrained.pas:26012-26025) calls `RegisterRowDeinterleave` on the q/k
       rows and biases of "qwen2", and `SaveLlamaToGGUFEx` permutes them on
       write, so `TestBuildFromGGUFQwen2RoundTrip` passes either way. If
       llama.cpp's converter permutes q/k rows only for "llama", a real Qwen2.5

@@ -1141,8 +1141,8 @@ function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
 
 // ---- GENERIC GGUF IMPORT (architecture dispatch) -----------------------
-// Reads general.architecture from a .gguf file and dispatches to the right
-// builder so GGUF checkpoints beyond plain Llama import without the caller
+// Reads general.architecture from a .gguf file through CreateLlamaGGUFReader
+// so GGUF checkpoints beyond plain Llama import without the caller
 // having to know the family. The Llama-BACKBONE families (no new layer
 // type) are wired:
 //   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear).
