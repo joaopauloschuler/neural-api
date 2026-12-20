@@ -50,14 +50,14 @@ unit neuralgguf;
 //                           the importer renames them to their HF
 //                           equivalents and reuses the safetensors path.
 //   RegisterRowDeinterleave - llama.cpp's convert script PERMUTES the q/k
-//                           projection rows of rotary models from HF's
+//                           projection rows of "llama" models from HF's
 //                           rotate_half layout into the interleaved-pair
 //                           layout (per head: new[2p] = old[p],
 //                           new[2p+1] = old[p + head_dim/2]). Registering
 //                           a tensor makes LoadTensorFlat serve the rows
 //                           de-interleaved, i.e. back in HF order. A 1-D
-//                           target (a per-row q/k bias, the Qwen2 case) is
-//                           permuted the same way (RowLen=1).
+//                           target (a per-row q/k bias) is permuted the
+//                           same way (RowLen=1).
 //
 // This unit is coded by Claude (AI).
 {$mode objfpc}{$H+}
@@ -1566,7 +1566,7 @@ begin
       'gguf: de-interleave head_dim %d for "%s" must be an even number ' +
       '>= 2: %s', [HeadDim, pName, FFileName]);
   // 2-D for a projection matrix [Rows, Cols]; 1-D for a per-row bias [Rows]
-  // (the Qwen2 q/k biases) - both permute per HEAD along the row axis, the
+  // (a q/k bias) - both permute per HEAD along the row axis, the
   // 1-D case being the RowLen=1 specialization handled in LoadTensorFlat.
   if (Length(FTensors[Idx].Shape) <> 2) and
      (Length(FTensors[Idx].Shape) <> 1) then

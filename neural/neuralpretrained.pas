@@ -1137,7 +1137,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pQuantizeInt8: boolean = false): TNNet;
 
 // Opens a "llama" / "qwen2" / "gemma2" .gguf, fills Config from <arch>.*, renames
-// its tensors to the HF names and registers the q/k de-interleave; caller owns it.
+// its tensors to the HF names and registers the "llama" q/k de-interleave; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
 
@@ -1149,8 +1149,9 @@ function CreateLlamaGGUFReader(const FileName: string;
 //   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear).
 //   qwen2  - the Llama skeleton + q/k/v projection biases (o_proj and the
 //            MLP stay bias-free); reads the qwen2.* metadata prefix and the
-//            blk.N.attn_{q,k,v}.bias tensors (q/k biases de-interleaved like
-//            their rows). use_sliding_window is NOT wired (rejected).
+//            blk.N.attn_{q,k,v}.bias tensors. llama.cpp stores qwen2 q/k rows
+//            in HF order (NEOX rope): no de-interleave. use_sliding_window is
+//            NOT wired (rejected).
 //   gemma2 - the Gemma-2 deltas matching BuildGemma2FromSafeTensors:
 //            gated-GELU MLP, zero-centered (1+w) RMSNorm, sqrt(d_model)
 //            embedding scale, sandwich norms (post_attention /
@@ -1193,9 +1194,10 @@ function BuildFromGGUF(const FileName: string;
 // token list, and matching scores/token_type arrays). Tensors carry the
 // ggml-canonical names (token_embd, blk.N.attn_q/k/v/output, blk.N.ffn_
 // gate/up/down, blk.N.attn_norm/ffn_norm, output_norm, output) with the
-// dims reversed; the q/k projection rows are permuted from HF rotate_half
-// into the interleaved-rotary layout llama.cpp expects (the inverse of the
-// reader's de-interleave), so a write -> BuildLlamaFromGGUF round-trip
+// dims reversed; for "llama" the q/k projection rows are permuted from HF
+// rotate_half into the interleaved-rotary layout llama.cpp expects (the
+// inverse of the reader's de-interleave; qwen2 and gemma2 keep HF order),
+// so a write -> BuildLlamaFromGGUF round-trip
 // reproduces logits. pDType selects the matrix encoding (gwF32 lossless,
 // gwF16, gwBF16, gwQ8_0, gwQ4_0); 1-D norm gains always stay F32.
 //
@@ -26035,11 +26037,11 @@ begin
       end;
     end;
 
-    // llama.cpp's convert script permutes the q/k rows (and the qwen2 q/k
-    // biases) from HF rotate_half into the interleaved rotary layout; the
-    // reader undoes it so the core builder receives HF-order rows. Gemma
-    // uses NEOX rope and is stored in HF order: no de-interleave.
-    if Arch <> 'gemma2' then
+    // llama.cpp's convert script permutes the q/k rows from HF rotate_half
+    // into the interleaved rotary layout for "llama" only; the reader undoes
+    // it so the core builder receives HF-order rows. qwen2 and gemma2 use
+    // NEOX rope and are stored in HF order: no de-interleave.
+    if Arch = 'llama' then
       for BlockCnt := 0 to NumLayersM1 do
       begin
         HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
@@ -26047,13 +26049,6 @@ begin
           HFPrefix + 'self_attn.q_proj.weight', HeadDim);
         Reader.RegisterRowDeinterleave(
           HFPrefix + 'self_attn.k_proj.weight', HeadDim);
-        if Arch = 'qwen2' then
-        begin
-          Reader.RegisterRowDeinterleave(
-            HFPrefix + 'self_attn.q_proj.bias', HeadDim);
-          Reader.RegisterRowDeinterleave(
-            HFPrefix + 'self_attn.k_proj.bias', HeadDim);
-        end;
       end;
   except
     Reader.Free;
@@ -26242,44 +26237,6 @@ var
     end;
   end;
 
-  // Writes a q/k bias [Rows], permuting the entries from HF rotate_half into
-  // llama.cpp's interleaved-rotary layout (the same per-head permutation
-  // WriteQKMatrix applies to the rows, here over a single column).
-  procedure WriteQKBias(const HFName, GGUFName: string; Rows: integer);
-  var
-    V, Perm: TNNetVolume;
-    HalfDim, hd, pp, srcRow, dstRow, RowsM1: integer;
-  begin
-    V := LoadHF(HFName);
-    Perm := TNNetVolume.Create;
-    try
-      if V.Size <> Rows then
-        ImportError('Llama GGUF export: q/k bias "' + HFName + '" has ' +
-          IntToStr(V.Size) + ' elements, expected ' + IntToStr(Rows) + '.');
-      if (Rows mod HeadDim) <> 0 then
-        ImportError('Llama GGUF export: q/k bias "' + HFName + '" length ' +
-          IntToStr(Rows) + ' not a multiple of head_dim ' +
-          IntToStr(HeadDim) + '.');
-      Perm.ReSize(Rows, 1, 1);
-      HalfDim := HeadDim shr 1;
-      RowsM1 := Rows - 1;
-      for srcRow := 0 to RowsM1 do
-      begin
-        hd := srcRow div HeadDim;
-        pp := srcRow mod HeadDim;
-        if pp < HalfDim then
-          dstRow := hd * HeadDim + 2 * pp
-        else
-          dstRow := hd * HeadDim + 2 * (pp - HalfDim) + 1;
-        Perm.FData[dstRow] := V.FData[srcRow];
-      end;
-      Writer.AddTensorFlat(GGUFName, [Rows], Perm, gwF32);
-    finally
-      Perm.Free;
-      V.Free;
-    end;
-  end;
-
 begin
   // A Gemma-2 export rides the SAME writer with a handful of deltas (gated-
   // GELU FFN, sqrt(d) embed scale, sandwich norms, query pre-attn scalar,
@@ -26449,10 +26406,9 @@ begin
       GGUFBlock := 'blk.' + IntToStr(b) + '.';
       WriteNorm(BlockPrefix + 'input_layernorm.weight',
         GGUFBlock + 'attn_norm.weight', Config.HiddenSize);
-      // Gemma uses NEOX rope and is stored in HF row order, so its q/k rows are
-      // NOT permuted (no interleave); the interleaved-rope families (llama/
-      // qwen2) get the per-head row permutation that the reader undoes.
-      if Gemma2 then
+      // llama.cpp stores qwen2 and gemma2 (NEOX rope) q/k rows in HF order;
+      // only "llama" gets the per-head row permutation that the reader undoes.
+      if Arch <> 'llama' then
       begin
         WriteMatrix(BlockPrefix + 'self_attn.q_proj.weight',
           GGUFBlock + 'attn_q.weight', QWidth, Config.HiddenSize);
@@ -26468,13 +26424,13 @@ begin
       end;
       WriteMatrix(BlockPrefix + 'self_attn.v_proj.weight',
         GGUFBlock + 'attn_v.weight', KVWidth, Config.HiddenSize);
-      // Qwen2 q/k/v projection biases (o_proj stays bias-free). q/k biases are
-      // permuted into the interleaved-rotary layout like their matrix rows.
+      // Qwen2 q/k/v projection biases (o_proj stays bias-free), in HF order
+      // like the qwen2 q/k rows.
       if Config.QKVBias then
       begin
-        WriteQKBias(BlockPrefix + 'self_attn.q_proj.bias',
+        WriteBias(BlockPrefix + 'self_attn.q_proj.bias',
           GGUFBlock + 'attn_q.bias', QWidth);
-        WriteQKBias(BlockPrefix + 'self_attn.k_proj.bias',
+        WriteBias(BlockPrefix + 'self_attn.k_proj.bias',
           GGUFBlock + 'attn_k.bias', KVWidth);
         WriteBias(BlockPrefix + 'self_attn.v_proj.bias',
           GGUFBlock + 'attn_v.bias', KVWidth);

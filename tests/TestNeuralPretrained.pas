@@ -9522,22 +9522,36 @@ end;
 // Generic GGUF architecture dispatch (BuildFromGGUF) on a NON-Llama family:
 // the tiny_qwen2 fixture (q/k/v projection biases re-randomized to NONZERO
 // values, untied lm_head) is exported to a temp .gguf via SaveLlamaToGGUFEx
-// - which now emits general.architecture "qwen2" plus the blk.N.attn_*.bias
-// tensors (q/k biases permuted into the interleaved-rotary layout) - then
-// read back through BuildFromGGUF, which re-derives the QKVBias flag from the
-// architecture name and de-interleaves the q/k rows AND biases. An F32
-// round-trip must reproduce the safetensors-built logits to < 1e-4 (the
-// write->read permutations are exact inverses), proving the bias path and
-// the arch dispatch are wired end to end. // Coded by Claude (AI).
+// - which emits general.architecture "qwen2" plus the blk.N.attn_*.bias
+// tensors, with the q/k rows and biases in HF order as llama.cpp's converter
+// stores them for qwen2 (checked raw against the safetensors) - then read
+// back through BuildFromGGUF, which re-derives the QKVBias flag from the
+// architecture name. An F32 round-trip must reproduce the safetensors-built
+// logits to < 1e-4, proving the bias path and the arch dispatch are wired
+// end to end. // Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestBuildFromGGUFQwen2RoundTrip;
 var
   NNRef, NNG: TNNet;
   Config, ConfigG: TLlamaConfig;
   Reader: TNNetSafeTensorsReader;
+  RawGGUF: TNNetGGUFReader;
   GGUFPath: string;
-  Input, OutR, OutG: TNNetVolume;
+  Input, OutR, OutG, VG, VS: TNNetVolume;
   i, s, SeqLen, Vocab: integer;
   MaxDiff: double;
+
+  procedure AssertStoredInHFOrder(const GGUFName, HFName: string);
+  var
+    k: integer;
+  begin
+    RawGGUF.LoadTensorFlat(GGUFName, VG);
+    Reader.LoadTensorFlat(HFName, VS);
+    AssertEquals('element count of ' + GGUFName, VS.Size, VG.Size);
+    for k := 0 to VS.Size - 1 do
+      AssertEquals(GGUFName + ' stored in HF order, element ' + IntToStr(k),
+        VS.FData[k], VG.FData[k], 0);
+  end;
+
 begin
   RandSeed := 424242;
   GGUFPath := GetTempDir(false) + 'cai_buildfromgguf_qwen2_' +
@@ -9549,6 +9563,23 @@ begin
       Config.VocabSize := integer(
         Reader.DimSize('model.embed_tokens.weight', 0));
     SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    RawGGUF := TNNetGGUFReader.Create(GGUFPath);
+    VG := TNNetVolume.Create;
+    VS := TNNetVolume.Create;
+    try
+      AssertStoredInHFOrder('blk.0.attn_q.weight',
+        'model.layers.0.self_attn.q_proj.weight');
+      AssertStoredInHFOrder('blk.0.attn_k.weight',
+        'model.layers.0.self_attn.k_proj.weight');
+      AssertStoredInHFOrder('blk.0.attn_q.bias',
+        'model.layers.0.self_attn.q_proj.bias');
+      AssertStoredInHFOrder('blk.0.attn_k.bias',
+        'model.layers.0.self_attn.k_proj.bias');
+    finally
+      VS.Free;
+      VG.Free;
+      RawGGUF.Free;
+    end;
   finally
     Reader.Free;
   end;
