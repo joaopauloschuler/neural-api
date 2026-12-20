@@ -577,7 +577,6 @@ const
 procedure TTestNeuralSynthRender.CheckAgainstPython(const Name: string);
 var
   Fixture, Window: TJSONObject;
-  Score: TSynthScore;
   Render: TSynthRender;
   Fft: TSynthFFT;
   Errors: TSynthExactErrors;
@@ -586,8 +585,8 @@ var
   Peak, Error, Worst: Double;
 begin
   Fixture := RenderFacts.Objects[Name];
-  Score := SynthReadScore(Fixture.Objects['score'].AsJSON, Name);
-  Render := Rendered(Score);
+  // The render of TTestNeuralSynthCheck's check of the same score (csSynthKeptThreads), made once per run.
+  SynthKeptCheck(Fixture.Objects['score'].AsJSON, Name, '', 0, Render);
   AssertEquals(Name + ' samples', Fixture.Integers['samples'], Length(Render.Channels[0]));
   AssertEquals(Name + ' warnings', JsonStrings(Fixture.Arrays['warnings']), JoinedLines(Render.Warnings));
   Fft := Default(TSynthFFT);
@@ -804,16 +803,16 @@ begin
 end;
 
 const
-  // Piano tracks with the same notes: all left at 0 dB and all right at -6 dB; pan 0.5; centred.
+  // One looped bar of piano tracks with the same notes: all left at 0 dB and all right at -6 dB; pan 0.5; centred.
   csPanScore =
-    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 1, "progression": "Am",' +
+    '{"key": "A minor", "tempo": 120, "bars": 1, "progression": "Am",' +
     ' "tracks": {"left": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 .", "pan": -1},' +
     ' "right": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 .", "pan": 1, "volume": -6}}}';
   csHalfRightScore =
-    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 1, "progression": "Am",' +
+    '{"key": "A minor", "tempo": 120, "bars": 1, "progression": "Am",' +
     ' "tracks": {"keys": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 .", "pan": 0.5}}}';
   csCentreScore =
-    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 1, "progression": "Am",' +
+    '{"key": "A minor", "tempo": 120, "bars": 1, "progression": "Am",' +
     ' "tracks": {"middle": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 ."}}}';
 
 function RightOverLeft(const Render: TSynthRender): Double;

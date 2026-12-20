@@ -16,10 +16,11 @@ tests/fixtures/synth/check-edits.json (tools/synth_check_edits_fixture.py): the 
 (the studio's Apply) on 7 scores of deterministic instruments, and the spectrogram's numbers. Against
 tests/fixtures/synth/check-compare.json (tools/synth_check_compare_fixture.py): the --compare table and text
 of two pairs, the check of a WAV file rendered here, the picture's sizes and spectrogram colours.
-A score checked twice (the same text, bars and hop) is checked once per run (KeptChecked). The default
-run takes one random piece (bright), bar 1 of breakthrough on 1 and 8 threads and the edits of the voice
-and bass scores; TTestNeuralSynthCheckSlow (NEURAL_SLOW_TESTS=1) takes all three pieces, bars 1-2 and
-the edits of all 7 scores.
+A score checked twice (the same text, bars and hop) is checked once per run (SynthKeptCheck). The default
+run takes loop_check on 1 and 8 threads, the edits of the voice and bass scores, and one score with four
+faults for the off-key, sparse-hits, boomy and harsh tests; TTestNeuralSynthCheckSlow (NEURAL_SLOW_TESTS=1)
+takes bars 1-2 of breakthrough on 1 and 8 threads, the three pieces against the original's range, the edits
+of all 7 scores, the good score and each fault on its own score.
 Coded by Claude (AI).
 *)
 
@@ -45,17 +46,13 @@ type
     procedure TestBarRangeMatchesPython;
     // A bar range where every track rests: one finding, no advice, valid JSON.
     procedure TestSilentBars;
+    // loop_check on 1 and 8 threads.
     procedure TestSameReportOnAnyThreadCount;
     procedure TestNumberFormats;
-    procedure TestPiecesWithinTheOriginalsRange;
-    // The fixed version of every property test below: fine under narration.
-    procedure TestGoodScorePasses;
-    procedure TestFlatLiftAndBuild;
-    procedure TestLoudMidRangePart;
+    // The four tests below read the check of csFaultsChanges' score (an off key, sparse loud hits, boomy, harsh).
     procedure TestBoomyScore;
     procedure TestHarshScore;
     procedure TestOffKeyScore;
-    procedure TestQuietIntroIsUnsteady;
     procedure TestSparseLoudHits;
     procedure TestSeamRatio;
     procedure TestTempoWords;
@@ -83,6 +80,16 @@ type
     procedure TestPiecesWithinTheOriginalsRange;
     // All 7 scores of check-edits.json.
     procedure TestEditsMatchPython;
+    // The fixed version of every property test below: fine under narration.
+    procedure TestGoodScorePasses;
+    procedure TestFlatLiftAndBuild;
+    procedure TestLoudMidRangePart;
+    procedure TestQuietIntroIsUnsteady;
+    // Each fault of csFaultsChanges on its own score (the original's tests).
+    procedure TestBoomyScore;
+    procedure TestHarshScore;
+    procedure TestOffKeyScore;
+    procedure TestSparseLoudHits;
   end;
 
 implementation
@@ -98,7 +105,7 @@ const
   csPieceShare = 0.06;
   csPieceTempo = 1.0;
   csPieceFit = 0.08;
-  csTestThreads = 8;
+  csTestThreads = csSynthKeptThreads;
   { The declared rewordings of the original's sentences (YAML snippets as JSON, the program's
     name) that occur in check.json; the property tests below check the other ones. }
   csRewordings: array[0..3, 0..1] of string = (
@@ -106,8 +113,6 @@ const
     ('`arp.volume: -2`', '`"arp": {"volume": -2}`'),
     ('`octave: 5`', '`"octave": 5`'),
     ('`settings: {sub: 0.3}`', '`"settings": {"sub": 0.3}`'));
-  // TestPiecesWithinTheOriginalsRange's piece in the default run.
-  csDefaultPiece = 'beds/bright.json';
   // TestEditsMatchPython's scores in the default run (the two that TestCompareMatchesPython checks too).
   csDefaultEdits: array[0..1] of string = ('voice', 'bass');
   // The original's test score (tests/test_music_check.py _score): 10 bars, a build and a lift.
@@ -120,21 +125,11 @@ const
     '"riser": {"instrument": "riser", "only": ["build"], "steps": ". | . | x | -"}, ' +
     '"hat": {"instrument": "hat", "only": ["lift"], "steps": "..x. ..x. ..x. ..x."}}}';
 
-type
-  // A check KeptChecked made: Key (the score's text, name and bars), its report (and hop) and render.
-  // Coded by Claude (AI).
-  TKeptCheck = record
-    Key: string;
-    Report: TSynthCheckReport;
-    Render: TSynthRender;
-  end;
-
 var
   CheckFixture: TJSONObject = nil;
   RenderFixture: TJSONObject = nil;
   GoodChecked: boolean = False;
   GoodReport: TSynthCheckReport;
-  KeptChecks: array of TKeptCheck;
 
 function Fixture: TJSONObject;
 begin
@@ -172,49 +167,16 @@ begin
   Result := SynthCheckScore(Score, Options, Render);
 end;
 
-{ SynthCheckScore (csTestThreads, Bars when given, Hop) of the score ScoreText named Origin, and its render;
-  checked once per run for the same text, name, bars and hop (0: the hop SynthCheckFrameHop gives). }
-function KeptChecked(const ScoreText, Origin: string; const Bars: string; Hop: integer;
-  out Render: TSynthRender): TSynthCheckReport;
-var
-  Key: string;
-  KeptPos: integer;
-  Score: TSynthScore;
-  Options: TSynthRenderOptions;
-begin
-  Key := ScoreText + '|' + ChangeFileExt(ExtractFileName(Origin), '') + '|' + Bars;
-  for KeptPos := 0 to High(KeptChecks) do
-    if (KeptChecks[KeptPos].Key = Key) and ((Hop = KeptChecks[KeptPos].Report.Spectrogram.Hop) or ((Hop = 0) and
-      (KeptChecks[KeptPos].Report.Spectrogram.Hop = SynthCheckFrameHop(KeptChecks[KeptPos].Report.Seconds)))) then
-    begin
-      Render := KeptChecks[KeptPos].Render;
-      Exit(KeptChecks[KeptPos].Report);
-    end;
-  Score := SynthReadScore(ScoreText, Origin);
-  Options := SynthDefaultRenderOptions;
-  Options.ThreadCount := csTestThreads;
-  if Bars <> '' then
-  begin
-    Options.Bars := SynthParseBarRange(Bars, Score);
-    Options.HasBars := True;
-  end;
-  Result := SynthCheckScore(Score, Options, Hop, Render);
-  SetLength(KeptChecks, Length(KeptChecks) + 1);
-  KeptChecks[High(KeptChecks)].Key := Key;
-  KeptChecks[High(KeptChecks)].Report := Result;
-  KeptChecks[High(KeptChecks)].Render := Render;
-end;
-
-// KeptChecked without its render, at the default hop.
+// SynthKeptCheck without its render, at the default hop.
 function KeptChecked(const ScoreText, Origin: string; const Bars: string = ''): TSynthCheckReport;
 var
   Render: TSynthRender;
 begin
-  Result := KeptChecked(ScoreText, Origin, Bars, 0, Render);
+  Result := SynthKeptCheck(ScoreText, Origin, Bars, 0, Render);
 end;
 
-// The original's test score with its top-level keys replaced by Changes' (a JSON object).
-function ScoreWith(const Changes: string): TSynthScore;
+// The text of the original's test score with its top-level keys replaced by Changes' (a JSON object).
+function ScoreTextWith(const Changes: string): string;
 var
   Base, Changed: TJSONObject;
   KeyPos: integer;
@@ -231,10 +193,16 @@ begin
     finally
       Changed.Free;
     end;
-    Result := SynthReadScore(Base.AsJSON, 't.json');
+    Result := Base.AsJSON;
   finally
     Base.Free;
   end;
+end;
+
+// The original's test score with its top-level keys replaced by Changes' (a JSON object).
+function ScoreWith(const Changes: string): TSynthScore;
+begin
+  Result := SynthReadScore(ScoreTextWith(Changes), 't.json');
 end;
 
 function Levels(const Report: TSynthCheckReport; const Topic: string): string;
@@ -513,23 +481,11 @@ begin
   AssertHas('text', 'verdict: needs work', SynthCheckText(Report));
 end;
 
-// Bars of breakthrough (random drums, pads, a filter) checked on 1 and on 8 threads: the same report.
-procedure CheckSameReportOnAnyThreadCount(const Bars: string);
+// A check on 1 thread and on csTestThreads: the same text and JSON (but the timings).
+procedure AssertSameReport(const One, Eight: TSynthCheckReport);
 var
-  Score: TSynthScore;
-  Options: TSynthRenderOptions;
-  Render: TSynthRender;
-  One, Eight: TSynthCheckReport;
   OneJson, EightJson: TJSONObject;
 begin
-  Score := SynthLoadScore(SynthScorePath('beds/breakthrough.json'));
-  Options := SynthDefaultRenderOptions;
-  Options.Bars := SynthParseBarRange(Bars, Score);
-  Options.HasBars := True;
-  Options.ThreadCount := 1;
-  One := SynthCheckScore(Score, Options, Render);
-  Options.ThreadCount := csTestThreads;
-  Eight := SynthCheckScore(Score, Options, Render);
   TAssert.AssertEquals('text', SynthCheckText(One), SynthCheckText(Eight));
   OneJson := SynthCheckJSON(One);
   EightJson := SynthCheckJSON(Eight);
@@ -544,13 +500,34 @@ begin
 end;
 
 procedure TTestNeuralSynthCheck.TestSameReportOnAnyThreadCount;
+var
+  ScoreText: string;
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
 begin
-  CheckSameReportOnAnyThreadCount('1');
+  ScoreText := RenderFacts.Objects['loop_check'].Objects['score'].AsJSON;
+  Options := SynthDefaultRenderOptions;
+  Options.ThreadCount := 1;
+  AssertSameReport(SynthCheckScore(SynthReadScore(ScoreText, 'loop_check'), Options, Render),
+    KeptChecked(ScoreText, 'loop_check'));
 end;
 
 procedure TTestNeuralSynthCheckSlow.TestSameReportOnAnyThreadCount;
+var
+  Score: TSynthScore;
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+  One: TSynthCheckReport;
 begin
-  CheckSameReportOnAnyThreadCount('1-2');
+  // Bars 1-2 of breakthrough: random drums, pads, a filter.
+  Score := SynthLoadScore(SynthScorePath('beds/breakthrough.json'));
+  Options := SynthDefaultRenderOptions;
+  Options.Bars := SynthParseBarRange('1-2', Score);
+  Options.HasBars := True;
+  Options.ThreadCount := 1;
+  One := SynthCheckScore(Score, Options, Render);
+  Options.ThreadCount := csTestThreads;
+  AssertSameReport(One, SynthCheckScore(Score, Options, Render));
 end;
 
 procedure TTestNeuralSynthCheck.TestNumberFormats;
@@ -577,8 +554,7 @@ begin
   AssertEquals('0', '0', SynthShortText(0));
 end;
 
-// The pieces of check.json, or only csDefaultPiece unless IsFull, within the original's range.
-procedure CheckPiecesWithinTheOriginalsRange(IsFull: boolean);
+procedure TTestNeuralSynthCheckSlow.TestPiecesWithinTheOriginalsRange;
 var
   Piece, Seeded: TJSONObject;
   Report: TSynthCheckReport;
@@ -593,7 +569,6 @@ begin
   for PiecePos := 0 to Fixture.Arrays['pieces'].Count - 1 do
   begin
     Piece := Fixture.Arrays['pieces'].Objects[PiecePos];
-    if not IsFull and (Piece.Strings['file'] <> csDefaultPiece) then Continue;
     Inc(PieceCount);
     Report := Checked(SynthLoadScore(SynthScorePath(Piece.Strings['file'])), Piece.Strings['bars']);
     // Every seed of the original gives the same findings; ours, the same.
@@ -645,20 +620,9 @@ begin
       Names.Free;
     end;
   end;
-  if IsFull then TAssert.AssertEquals('pieces', 3, PieceCount) else TAssert.AssertEquals('pieces', 1, PieceCount);
-  if Outside <> '' then TAssert.Fail(Outside);
+  AssertEquals('pieces', 3, PieceCount);
+  if Outside <> '' then Fail(Outside);
 end;
-
-procedure TTestNeuralSynthCheck.TestPiecesWithinTheOriginalsRange;
-begin
-  CheckPiecesWithinTheOriginalsRange(False);
-end;
-
-procedure TTestNeuralSynthCheckSlow.TestPiecesWithinTheOriginalsRange;
-begin
-  CheckPiecesWithinTheOriginalsRange(True);
-end;
-
 
 function Good: TSynthCheckReport;
 begin
@@ -670,7 +634,7 @@ begin
   Result := GoodReport;
 end;
 
-procedure TTestNeuralSynthCheck.TestGoodScorePasses;
+procedure TTestNeuralSynthCheckSlow.TestGoodScorePasses;
 var
   Report: TSynthCheckReport;
   Text: string;
@@ -696,7 +660,7 @@ begin
   AssertEquals('sections', 'ok ok', Levels(Report, 'sections'));
 end;
 
-procedure TTestNeuralSynthCheck.TestFlatLiftAndBuild;
+procedure TTestNeuralSynthCheckSlow.TestFlatLiftAndBuild;
 var
   Report: TSynthCheckReport;
   Fixes: string;
@@ -713,7 +677,7 @@ begin
   AssertHas('fixes', '"volume": {"from": -6, "to": 0}', Fixes);
 end;
 
-procedure TTestNeuralSynthCheck.TestLoudMidRangePart;
+procedure TTestNeuralSynthCheckSlow.TestLoudMidRangePart;
 var
   Report: TSynthCheckReport;
   Fixes: string;
@@ -729,41 +693,92 @@ begin
   AssertHas('fixes', '`"octave": 5`', Fixes);
 end;
 
-procedure TTestNeuralSynthCheck.TestBoomyScore;
-var
-  Report: TSynthCheckReport;
+// Boomy: a bass to fix, Loudest's volume lowered.
+procedure AssertBoomy(const Report: TSynthCheckReport; const Loudest: string);
 begin
-  Report := Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "volume": -10}, ' +
-    '"kick": {"instrument": "kick", "steps": "x..x ..x. x..x ..x.", "volume": 8}, ' +
-    '"boom": {"instrument": "boom", "steps": "x | . | . | .", "volume": 12}}}'));
-  AssertEquals('bass', 'fix', Levels(Report, 'bass'));
-  AssertHas('fixes', '`"kick": {"volume": ', FixesOf(Report, 'bass'));
+  TAssert.AssertEquals('bass', 'fix', Levels(Report, 'bass'));
+  AssertHas('fixes', '`"' + Loudest + '": {"volume": ', FixesOf(Report, 'bass'));
 end;
 
-procedure TTestNeuralSynthCheck.TestHarshScore;
-var
-  Report: TSynthCheckReport;
+// Harsh: highs to fix, the master's low-pass and the hat named.
+procedure AssertHarsh(const Report: TSynthCheckReport);
 begin
-  Report := Checked(ScoreWith('{"master": {"lowpass": 16000}, "tracks": {"pad": {"instrument": "pad", ' +
-    '"play": "chords"}, "hat": {"instrument": "hat", "steps": "xxxx xxxx xxxx xxxx", "volume": 12, ' +
-    '"settings": {"tone": 9000}}}}'));
-  AssertEquals('highs', 'fix', Levels(Report, 'highs'));
+  TAssert.AssertEquals('highs', 'fix', Levels(Report, 'highs'));
   AssertHas('fixes', '`"master": {"lowpass": 16000}`', FixesOf(Report, 'highs'));
   AssertHas('fixes', '`hat`', FixesOf(Report, 'highs'));
 end;
 
-procedure TTestNeuralSynthCheck.TestOffKeyScore;
-var
-  Report: TSynthCheckReport;
+// Off key: a C major score of F# minor chords; the key to check.
+procedure AssertOffKey(const Report: TSynthCheckReport);
 begin
-  Report := Checked(ScoreWith('{"key": "C major", "progression": "F#m C#m D#m G#", ' +
-    '"tracks": {"pad": {"instrument": "pad", "play": "chords"}}}'));
-  AssertEquals('key', 'fix', Levels(Report, 'key'));
+  TAssert.AssertEquals('key', 'fix', Levels(Report, 'key'));
   AssertHas('text', 'C major', TextOf(Report, 'key'));
   AssertHas('fixes', 'check `"key"`', FixesOf(Report, 'key'));
 end;
 
-procedure TTestNeuralSynthCheck.TestQuietIntroIsUnsteady;
+// Sparse loud hits: peaks to fix, Loudest (a track of that instrument) lowered.
+procedure AssertSparseLoudHits(const Report: TSynthCheckReport; const Loudest: string);
+begin
+  TAssert.AssertEquals('peaks', 'fix', Levels(Report, 'peaks'));
+  AssertHas('fixes', Format('`%s` (%s) makes the highest peaks: lower `"%s": {"volume": ', [Loudest, Loudest, Loudest]),
+    FixesOf(Report, 'peaks'));
+end;
+
+const
+  { Four faults on the original's test score at once: an off key, a boom once in four bars (the peaks and the
+    bass), a hissing hat under the master's 16 kHz low-pass, over a quiet pad. }
+  csFaultsChanges = '{"key": "C major", "progression": "F#m C#m D#m G#", "master": {"lowpass": 16000}, "tracks": {' +
+    '"pad": {"instrument": "pad", "play": "chords", "volume": -20}, ' +
+    '"clap": {"instrument": "clap", "steps": "x | . | . | .", "volume": 12}, ' +
+    '"boom": {"instrument": "boom", "steps": "x | . | . | .", "volume": 6}, ' +
+    '"hat": {"instrument": "hat", "steps": "xxxx xxxx xxxx xxxx", "volume": 0, "settings": {"tone": 9000}}}}';
+
+function FaultsReport: TSynthCheckReport;
+begin
+  Result := KeptChecked(ScoreTextWith(csFaultsChanges), 't.json');
+end;
+
+procedure TTestNeuralSynthCheck.TestBoomyScore;
+begin
+  AssertBoomy(FaultsReport, 'boom');
+end;
+
+procedure TTestNeuralSynthCheck.TestHarshScore;
+begin
+  AssertHarsh(FaultsReport);
+end;
+
+procedure TTestNeuralSynthCheck.TestOffKeyScore;
+begin
+  AssertOffKey(FaultsReport);
+end;
+
+procedure TTestNeuralSynthCheck.TestSparseLoudHits;
+begin
+  AssertSparseLoudHits(FaultsReport, 'boom');
+end;
+
+procedure TTestNeuralSynthCheckSlow.TestBoomyScore;
+begin
+  AssertBoomy(Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "volume": -10}, ' +
+    '"kick": {"instrument": "kick", "steps": "x..x ..x. x..x ..x.", "volume": 8}, ' +
+    '"boom": {"instrument": "boom", "steps": "x | . | . | .", "volume": 12}}}')), 'kick');
+end;
+
+procedure TTestNeuralSynthCheckSlow.TestHarshScore;
+begin
+  AssertHarsh(Checked(ScoreWith('{"master": {"lowpass": 16000}, "tracks": {"pad": {"instrument": "pad", ' +
+    '"play": "chords"}, "hat": {"instrument": "hat", "steps": "xxxx xxxx xxxx xxxx", "volume": 12, ' +
+    '"settings": {"tone": 9000}}}}')));
+end;
+
+procedure TTestNeuralSynthCheckSlow.TestOffKeyScore;
+begin
+  AssertOffKey(Checked(ScoreWith('{"key": "C major", "progression": "F#m C#m D#m G#", ' +
+    '"tracks": {"pad": {"instrument": "pad", "play": "chords"}}}')));
+end;
+
+procedure TTestNeuralSynthCheckSlow.TestQuietIntroIsUnsteady;
 var
   Report: TSynthCheckReport;
   Fixes: string;
@@ -784,15 +799,11 @@ begin
   AssertHas('fixes', '`saw`, `kick`', Fixes);
 end;
 
-procedure TTestNeuralSynthCheck.TestSparseLoudHits;
-var
-  Report: TSynthCheckReport;
+procedure TTestNeuralSynthCheckSlow.TestSparseLoudHits;
 begin
   // A clap once in four bars over a quiet pad (not in the original's tests: its audio test covers peaks).
-  Report := Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "volume": -20}, ' +
-    '"clap": {"instrument": "clap", "steps": "x | . | . | .", "volume": 12}}}'));
-  AssertEquals('peaks', 'fix', Levels(Report, 'peaks'));
-  AssertHas('fixes', '`clap` (clap) makes the highest peaks: lower `"clap": {"volume": ', FixesOf(Report, 'peaks'));
+  AssertSparseLoudHits(Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "volume": -20}, ' +
+    '"clap": {"instrument": "clap", "steps": "x | . | . | .", "volume": 12}}}')), 'clap');
 end;
 
 procedure TTestNeuralSynthCheck.TestSeamRatio;
@@ -992,7 +1003,7 @@ begin
     Hop := Pair.Integers['hop'];
     for Side := 0 to 1 do
       with Pair.Objects[Copy('ab', Side + 1, 1)] do
-        Reports[Side] := KeptChecked(Objects['score'].AsJSON, Strings['name'] + '.json', '', Hop, Render);
+        Reports[Side] := SynthKeptCheck(Objects['score'].AsJSON, Strings['name'] + '.json', '', Hop, Render);
     Docs[0] := SynthCheckJSON(Reports[0]);
     Docs[1] := SynthCheckJSON(Reports[1]);
     Rows := SynthCheckCompareJSON(Docs[0], Docs[1]);
@@ -1058,7 +1069,7 @@ begin
   Expected := CheckCompare.Objects['audio'];
   WavName := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'loop_check.wav';
   // The render of the check of loop_check (TestLoopCheckMatchesPython's, TestSpectrogramMatchesPython's).
-  KeptChecked(Expected.Objects['score'].AsJSON, 'loop_check.json', '', 0, Render);
+  SynthKeptCheck(Expected.Objects['score'].AsJSON, 'loop_check.json', '', 0, Render);
   SynthWriteRenderWav(WavName, Render);
   try
     AssertEquals('the WAV the original checked', Expected.Strings['wav_sha1'], SHA1Print(SHA1File(WavName)));
