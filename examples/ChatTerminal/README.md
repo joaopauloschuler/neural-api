@@ -52,9 +52,9 @@ neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 5000
 The model path may also be a `.gguf` checkpoint file (the llama.cpp
 format), or a directory that holds exactly one `.gguf` and no
 `config.json`. `TChatEngine.LoadModel` loads a `.gguf` checkpoint file whose
-`general.architecture` is `llama`, `qwen2`, `qwen3` or `gemma2`, and refuses
-every other architecture. The `.gguf` checkpoint file replaces the JSON files of
-a model directory: `TNeuralHFTokenizer.LoadFromGGUF` reads the tokenizer from the
+`general.architecture` is `llama`, `qwen2`, `qwen3`, `gemma2` or
+`gemma3`, and refuses every other architecture. The `.gguf` checkpoint
+file replaces the JSON files of a model directory: `TNeuralHFTokenizer.LoadFromGGUF` reads the tokenizer from the
 `tokenizer.ggml.*` metadata (`tokenizer.ggml.model` `gpt2`: byte-level
 BPE; `llama`: SentencePiece BPE; `t5`: SentencePiece Unigram; any other
 value is refused), `tokenizer.chat_template` selects the chat format,
@@ -99,9 +99,9 @@ only: the text is readable, and the `--gpu` text
 equals the `--cpu` text. No run has compared the output of a `.gguf`
 checkpoint file with its safetensors original or with llama.cpp. Only the
 `qwen2` architecture and the `gpt2` tokenizer path have run on a real
-`.gguf` checkpoint file; the `llama`, `qwen3` and `gemma2` architectures and
-the `llama` and `t5` tokenizer paths have run on fixture files only. None of
-the tested models below is a `.gguf` checkpoint file.
+`.gguf` checkpoint file; the `llama`, `qwen3`, `gemma2` and `gemma3`
+architectures and the `llama` and `t5` tokenizer paths have run on
+fixture files only. None of the tested models below is a `.gguf` checkpoint file.
 
 ### Tested models
 

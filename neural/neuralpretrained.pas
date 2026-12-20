@@ -1136,7 +1136,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
   pQuantizeInt8: boolean = false): TNNet;
 
-// Opens a "llama"/"qwen2"/"qwen3"/"gemma2" .gguf, fills Config from <arch>.*, renames
+// Opens a "llama"/"qwen2"/"qwen3"/"gemma2"/"gemma3" .gguf, fills Config from <arch>.*, renames
 // its tensors to the HF names and registers the "llama" q/k de-interleave; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
@@ -1165,13 +1165,18 @@ function CreateLlamaGGUFReader(const FileName: string;
 //            Read from the gemma2.* metadata prefix; the GGUF tensor set
 //            adds blk.N.{post_attention_norm,post_ffw_norm}.weight. Gemma's
 //            q/k rows are NOT permuted by llama.cpp (no de-interleave).
+//   gemma3 - the gemma2 flags with the soft-caps off by default, plus the
+//            qwen3 q/k RMSNorm tensors, every gemma3.attention.
+//            sliding_window_pattern-th layer global (default 6) and
+//            gemma3.rope.freq_base_swa on sliding layers (default 10000);
+//            Config.ModelType "gemma3_text" (no real file checked).
 // OUT OF SCOPE for v1 (raise a clear error listing the supported set):
 //   - starcoder2: it uses LayerNorm (not RMSNorm) with biases on EVERY
 //     projection AND a non-gated GELU MLP - more than a trivial flag on the
 //     RMSNorm Llama path, so it is deliberately skipped here.
-//   - gemma3 / phi3 / olmo2 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
-//     either need full-width q/k-norm, fused slabs, per-layer theta, or a
-//     different backbone; import those through their dedicated safetensors
+//   - phi3 / olmo2 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
+//     either need full-width q/k-norm, fused slabs, or a different
+//     backbone; import those through their dedicated safetensors
 //     builders.
 // pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx;
 // pWeightOwner / pLoRAAdapterDir / pOmitLMHead as in BuildFromPretrained.
@@ -20551,6 +20556,47 @@ end;
 
 // ============================ LLAMA IMPORT =================================
 
+// Sets the Gemma flags of Config.ModelType "gemma", "gemma2" or "gemma3_text"
+// and the HF defaults of the values a checkpoint may override.
+procedure SetGemmaFamilyDefaults(var Config: TLlamaConfig);
+begin
+  // Gemma-1: gated-GELU MLP (tanh GELU), zero-centered (1+w) RMSNorm and the
+  // sqrt(d_model) embedding-output scale; Gemma-2 and Gemma-3 keep all three.
+  Config.GegluFFN := True;
+  Config.RMSNormAddOne := True;
+  Config.EmbedScale := Sqrt(Config.HiddenSize);
+  if (Config.ModelType <> 'gemma2') and (Config.ModelType <> 'gemma3_text') then
+    exit;
+  // Gemma-2 on top of Gemma-1: (a) sliding window (HF default 4096) on the
+  // even layers only (AltSlidingWindow, layer_types "sliding_attention" for
+  // bool((i+1) % 2)); (b) query_pre_attn_scalar (HF default 256) replaces
+  // head_dim in the score scaling; (c)/(d) attention / final logit soft-caps
+  // (HF defaults 50 / 30); (e) sandwich norms (post_attention_layernorm and
+  // post_feedforward_layernorm inside the residual branches).
+  Config.SandwichNorm := True;
+  Config.AltSlidingWindow := Config.ModelType = 'gemma2';
+  Config.SlidingWindow := 4096;
+  Config.QueryPreAttnScalar := 256;
+  if Config.ModelType = 'gemma2' then
+  begin
+    Config.AttnLogitSoftCap := 50.0;
+    Config.FinalLogitSoftCap := 30.0;
+    exit;
+  end;
+  // Gemma-3 (HF modeling_gemma3) keeps (a) to (e) except: the soft-caps
+  // default off (None); per-head q/k RMSNorm after the projection and before
+  // RoPE, zero-centered like every Gemma norm; every sliding_window_pattern-th
+  // layer ((i+1) mod N = 0, HF default 6) attends globally, the others use
+  // the window; rope_theta (default 1e6) on global layers and
+  // rope_local_base_freq (default 10000) on sliding layers.
+  Config.AttnLogitSoftCap := 0;
+  Config.FinalLogitSoftCap := 0;
+  Config.QKNorm := True;
+  Config.SlidingWindowPattern := 6;
+  Config.RopeTheta := 1000000.0;
+  Config.RopeLocalTheta := 10000.0;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -21100,13 +21146,7 @@ begin
     else if (ModelType = 'gemma') or (ModelType = 'gemma2') or
             (ModelType = 'gemma3_text') then
     begin
-      // Gemma-1 deltas (all load-time; see the BuildGemmaFromSafeTensors
-      // interface comment): gated-GELU MLP, zero-centered RMSNorm and the
-      // sqrt(d_model) embedding-output scale. Gemma-2 keeps all three and
-      // adds its own deltas below.
-      Result.GegluFFN := True;
-      Result.RMSNormAddOne := True;
-      Result.EmbedScale := Sqrt(Result.HiddenSize);
+      SetGemmaFamilyDefaults(Result);
       Result.QKVBias := Obj.Get('attention_bias', False);
       // The newer "hidden_activation" key wins over the legacy "hidden_act".
       // Older HF Gemma configs say "gelu" but Gemma means the TANH
@@ -21123,27 +21163,6 @@ begin
           'gelu_pytorch_tanh (Gemma''s MLP is gated GELU).');
       if (ModelType = 'gemma2') or (ModelType = 'gemma3_text') then
       begin
-        // Gemma-2 deltas on top of the Gemma-1 skeleton:
-        // (a) alternating local/global attention - sliding_window (HF
-        //     default 4096) applies to EVEN layers only (transformers'
-        //     Gemma2Config layer_types default: "sliding_attention" for
-        //     bool((i+1) % 2), i.e. layers 0, 2, ...);
-        // (b) query_pre_attn_scalar (HF default 256) replaces head_dim in
-        //     the attention score scaling - folded into W_q at load;
-        // (c) attention-logit soft-capping (attn_logit_softcapping, HF
-        //     default 50.0; null = off) inside every SDPA head;
-        // (d) final-logit soft-capping (final_logit_softcapping, HF
-        //     default 30.0; null = off) on the LM-head logits;
-        // (e) sandwich norms - post_attention_layernorm and
-        //     post_feedforward_layernorm INSIDE the residual branches.
-        // Gemma-3 (gemma3_text) keeps (b), (e) and the sliding window but
-        // REPLACES the soft-caps (c)/(d) with the per-head q/k RMSNorm
-        // (QKNorm, defaults below the shared block) and changes the
-        // local/global pattern from 1:1 to 5:1 with per-layer-type RoPE
-        // theta.
-        Result.SandwichNorm := True;
-        Result.AltSlidingWindow := (ModelType = 'gemma2');
-        Result.SlidingWindow := 4096;
         SlidingWindowField := Obj.Find('sliding_window');
         if (SlidingWindowField <> nil) and not SlidingWindowField.IsNull then
         begin
@@ -21153,7 +21172,6 @@ begin
               'positive integer or null, got ' +
               SlidingWindowField.AsJSON + '.');
         end;
-        Result.QueryPreAttnScalar := 256;
         FloatField := Obj.Find('query_pre_attn_scalar');
         if (FloatField <> nil) and not FloatField.IsNull then
         begin
@@ -21162,13 +21180,7 @@ begin
             ImportError('Llama import: config query_pre_attn_scalar must ' +
               'be positive, got ' + FloatField.AsJSON + '.');
         end;
-        // Soft-cap defaults: Gemma-2 ships 50/30; Gemma3TextConfig keeps
-        // the fields but defaults BOTH to None (the QK-norm replaces them).
-        // A non-null Gemma-3 value is still honored.
-        if ModelType = 'gemma2' then
-          Result.AttnLogitSoftCap := 50.0
-        else
-          Result.AttnLogitSoftCap := 0;
+        // A null soft-cap is off; a non-null Gemma-3 value is honored.
         FloatField := Obj.Find('attn_logit_softcapping');
         if FloatField <> nil then
         begin
@@ -21178,10 +21190,6 @@ begin
             ImportError('Llama import: config attn_logit_softcapping must ' +
               'be positive or null, got ' + FloatField.AsJSON + '.');
         end;
-        if ModelType = 'gemma2' then
-          Result.FinalLogitSoftCap := 30.0
-        else
-          Result.FinalLogitSoftCap := 0;
         FloatField := Obj.Find('final_logit_softcapping');
         if FloatField <> nil then
         begin
@@ -21193,23 +21201,11 @@ begin
         end;
         if ModelType = 'gemma3_text' then
         begin
-          // Gemma-3 deltas on top of the shared Gemma-2 machinery:
-          // (a) per-head learnable-scale RMSNorm on q/k AFTER the
-          //     projection and BEFORE RoPE (HF modeling_gemma3:
-          //     q_norm(q_proj(x)) then apply_rotary_pos_emb - the same
-          //     placement as Qwen3); the [head_dim] gains are
-          //     zero-centered (1+w) like every Gemma norm;
-          // (b) layer_types pattern: every Nth layer ((i+1) mod N = 0,
-          //     sliding_window_pattern, HF default 6) attends GLOBALLY,
-          //     the rest carry the sliding window (5:1 local:global);
-          // (c) per-layer-type RoPE theta: rope_theta (default 1e6) on
-          //     global layers, rope_local_base_freq (default 10000) on
-          //     sliding layers.
-          Result.QKNorm := True;
-          Result.RopeTheta := Obj.Get('rope_theta', 1000000.0);
-          Result.RopeLocalTheta := Obj.Get('rope_local_base_freq', 10000.0);
-          Result.SlidingWindowPattern :=
-            Obj.Get('sliding_window_pattern', 6);
+          Result.RopeTheta := Obj.Get('rope_theta', Result.RopeTheta);
+          Result.RopeLocalTheta := Obj.Get('rope_local_base_freq',
+            Result.RopeLocalTheta);
+          Result.SlidingWindowPattern := Obj.Get('sliding_window_pattern',
+            Result.SlidingWindowPattern);
           if Result.SlidingWindowPattern < 1 then
             ImportError('Llama import: config sliding_window_pattern must ' +
               'be a positive integer, got ' +
@@ -25905,15 +25901,17 @@ begin
   try
     Arch := Reader.GetMetaString('general.architecture', '');
     if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
-       (Arch <> 'gemma2') then
+       (Arch <> 'gemma2') and (Arch <> 'gemma3') then
       ImportError('GGUF import: general.architecture "' + Arch +
         '" is not supported by the GGUF builders (supported: llama, qwen2, ' +
-        'qwen3, gemma2). starcoder2 (LayerNorm + full biases + non-gated ' +
+        'qwen3, gemma2, gemma3). starcoder2 (LayerNorm + full biases + non-gated ' +
         'GELU) and the other q/k-norm / fused-slab / MoE / non-Llama-backbone ' +
         'families are out of scope for v1 - import those through their ' +
         'dedicated safetensors builders: ' + FileName);
     Config := Default(TLlamaConfig);
-    Config.ModelType := Arch;
+    // HF model_type of the gemma3 text decoder, which the Llama builder takes.
+    if Arch = 'gemma3' then Config.ModelType := 'gemma3_text'
+    else Config.ModelType := Arch;
     Config.HiddenSize := RequiredMetaInt('embedding_length');
     Config.IntermediateSize := RequiredMetaInt('feed_forward_length');
     Config.NumLayers := RequiredMetaInt('block_count');
@@ -25980,29 +25978,38 @@ begin
         ImportError('GGUF import: Qwen2/Qwen3 sliding-window attention is ' +
           'not wired into this importer yet: ' + FileName);
     end
-    else // gemma2
+    else // gemma2, gemma3
     begin
-      // The Gemma-2 flags of BuildGemma2FromSafeTensors (gated-GELU MLP,
-      // zero-centered RMSNorm, sqrt(d_model) embed scale, sandwich norms,
-      // 1:1 alternating local/global sliding window, query pre-attn scalar
-      // score scaling, attention/final logit soft-capping) under llama.cpp's
-      // gemma2 metadata keys; TestBuildFromGGUFGemma2RoundTrip covers them.
-      Config.GegluFFN := True;
-      Config.RMSNormAddOne := True;
-      Config.EmbedScale := Sqrt(Config.HiddenSize);
-      Config.SandwichNorm := True;
-      Config.AltSlidingWindow := True;
+      // The flags and HF defaults of ReadLlamaConfigFromJSONFile, overridden
+      // by llama.cpp's <arch>.* keys; TestBuildFromGGUFGemma2RoundTrip and
+      // TestBuildFromGGUFGemma3LogitParity cover them.
+      SetGemmaFamilyDefaults(Config);
       Config.SlidingWindow := integer(Reader.GetMetaInt(
-        MetaKey('attention.sliding_window'), 4096));
-      // HF default query_pre_attn_scalar (256) when the key is absent.
+        MetaKey('attention.sliding_window'), Config.SlidingWindow));
       Config.QueryPreAttnScalar := Reader.GetMetaFloat(
-        MetaKey('attention.query_pre_attn_scalar'), 256.0);
+        MetaKey('attention.query_pre_attn_scalar'), Config.QueryPreAttnScalar);
       if Config.QueryPreAttnScalar <= 0 then
         Config.QueryPreAttnScalar := 256.0;
       Config.AttnLogitSoftCap := Reader.GetMetaFloat(
-        MetaKey('attn_logit_softcapping'), 50.0);
+        MetaKey('attn_logit_softcapping'), Config.AttnLogitSoftCap);
       Config.FinalLogitSoftCap := Reader.GetMetaFloat(
-        MetaKey('final_logit_softcapping'), 30.0);
+        MetaKey('final_logit_softcapping'), Config.FinalLogitSoftCap);
+      if Arch = 'gemma3' then
+      begin
+        Config.RopeTheta := Reader.GetMetaFloat(MetaKey('rope.freq_base'),
+          Config.RopeTheta);
+        Config.RopeLocalTheta := Reader.GetMetaFloat(
+          MetaKey('rope.freq_base_swa'), Config.RopeLocalTheta);
+        Config.SlidingWindowPattern := integer(Reader.GetMetaInt(
+          MetaKey('attention.sliding_window_pattern'),
+          Config.SlidingWindowPattern));
+        if Config.SlidingWindowPattern < 1 then
+          ImportError('GGUF import: ' +
+            MetaKey('attention.sliding_window_pattern') + ' must be a ' +
+            'positive integer, got ' + IntToStr(Config.SlidingWindowPattern) +
+            ': ' + FileName);
+        ReadRopeScalingMeta;
+      end;
     end;
 
     // ---- ggml -> HF tensor names (the names the core builder expects) ----
@@ -26030,7 +26037,7 @@ begin
         HFPrefix + 'mlp.up_proj.weight', false);
       Rename(GGUFPrefix + 'ffn_down.weight',
         HFPrefix + 'mlp.down_proj.weight', false);
-      if Arch = 'gemma2' then
+      if (Arch = 'gemma2') or (Arch = 'gemma3') then
       begin
         Rename(GGUFPrefix + 'post_attention_norm.weight',
           HFPrefix + 'post_attention_layernorm.weight', false);
@@ -26051,7 +26058,7 @@ begin
         Rename(GGUFPrefix + 'attn_v.bias',
           HFPrefix + 'self_attn.v_proj.bias', false);
       end
-      else if Arch = 'qwen3' then
+      else if (Arch = 'qwen3') or (Arch = 'gemma3') then
       begin
         Rename(GGUFPrefix + 'attn_q_norm.weight',
           HFPrefix + 'self_attn.q_norm.weight', false);
@@ -26062,8 +26069,8 @@ begin
 
     // llama.cpp's convert script permutes the q/k rows from HF rotate_half
     // into the interleaved rotary layout for "llama" only; the reader undoes
-    // it so the core builder receives HF-order rows. qwen2, qwen3 and gemma2
-    // use NEOX rope and are read in HF order: no de-interleave.
+    // it so the core builder receives HF-order rows. qwen2, qwen3, gemma2 and
+    // gemma3 use NEOX rope and are read in HF order: no de-interleave.
     if Arch = 'llama' then
       for BlockCnt := 0 to NumLayersM1 do
       begin

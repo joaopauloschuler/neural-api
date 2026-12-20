@@ -129,7 +129,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
 - [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
       branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
-      pas) raises for everything except "llama", "qwen2", "qwen3", "gemma2".
+      pas) raises for everything except "llama", "qwen2", "qwen3", "gemma2",
+      "gemma3".
       Rule for this list: an architecture gets a subtask when
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
@@ -159,9 +160,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       "llama" checkpoint file has been loaded) and stores the q/k rows and
       biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
       answer correctly only without the de-interleave).
-      `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3" and
-      "gemma2" are read in HF order, which no real file of either has
-      checked. Part (3) of each subtask shows the row order of its architecture.
+      `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3",
+      "gemma2" and "gemma3" are read in HF order, which no real file of
+      them has checked. Part (3) of each subtask shows the row order of its architecture.
   - [ ] GB1. "qwen3", part (3) only; waits for the owner's word.
         `CreateLlamaGGUFReader` maps "qwen3", and
         `TestBuildFromGGUFQwen3LogitParity` covers the mapping on
@@ -194,17 +195,50 @@ tools under `tools/` need no approval when they help the Pascal coding.
         Real file: a `gemma-1.1-2b-it` Q4_K_M from an ungated mirror (e.g.
         bartowski or lmstudio-community; confirm the repo exists) vs the
         matching ungated safetensors mirror. Depends on: nothing.
-  - [ ] GB3. "gemma3" (text weights; HF model_type `gemma3_text`). The
-        "gemma2" flags with the soft-caps off, plus `QKNorm` (same renames as
-        the "qwen3" branch of `CreateLlamaGGUFReader`), `SlidingWindowPattern`
-        from `gemma3.attention.sliding_window_pattern` (default 6), `RopeLocalTheta` from
-        `gemma3.rope.freq_base_swa` (default 10000), `RopeTheta` default 1e6.
-        Set `Config.ModelType := 'gemma3_text'` so
-        `PretrainedModelTypeUsesLlamaBuilderDirectly` accepts it. Fixture
-        `tiny_gemma3`. Real file: unsloth/gemma-3-1b-it-GGUF
-        `gemma-3-1b-it-Q4_K_M.gguf` vs unsloth/gemma-3-1b-it. The 4B and
-        larger files keep the vision tower in a separate mmproj file, which
-        this subtask ignores. Depends on: nothing.
+  - [ ] GB3. "gemma3", part (3) only; waits for the owner's word.
+        `CreateLlamaGGUFReader` maps "gemma3" (Config.ModelType
+        "gemma3_text"; flags from `SetGemmaFamilyDefaults`, which
+        `ReadLlamaConfigFromJSONFile` also calls), and
+        `TestBuildFromGGUFGemma3LogitParity` covers the mapping on
+        `tests/fixtures/tiny_gemma3_f32.gguf`, a file that
+        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
+        "gemma3" checkpoint file has loaded. Real file:
+        unsloth/gemma-3-1b-it-GGUF `gemma-3-1b-it-Q4_K_M.gguf` vs the
+        safetensors of unsloth/gemma-3-1b-it. The 4B and larger files keep
+        the vision tower in a separate mmproj file, which this subtask
+        ignores. The gguf 0.19.0 package (`constants.py`) confirms the
+        architecture name "gemma3", the tensor names (`attn_q_norm`,
+        `attn_k_norm`, `post_attention_norm`, `ffn_norm`, `post_ffw_norm`)
+        and the key spellings `gemma3.attention.sliding_window_pattern`,
+        `gemma3.rope.freq_base_swa`, `gemma3.attention.key_length`,
+        `gemma3.attn_logit_softcapping`; it does not say what llama.cpp's
+        converter writes. `gguf-dump` on the real file must check these
+        assumptions of the reader and the fixture: (a) the RMSNorm gains
+        (all four sandwich norms, the q/k norms and `output_norm`) are the
+        raw HF values; llama.cpp's Gemma converters may add 1 before
+        writing (unchecked recollection); the reader treats "gemma2" and
+        "gemma3" alike (RMSNormAddOne on raw values), so a +1 file would
+        need both changed; (b) the q/k rows are in HF order, not the
+        interleaved "llama" layout; (c) the file has
+        `gemma3.attention.key_length` (head_dim 256 in the gemma-3-1b HF
+        config, from memory); (d) the file has
+        `gemma3.attention.sliding_window` (reader default 4096; 512 in the
+        gemma-3-1b HF config, from memory); (e) `gemma3.attention.sliding_window_pattern`, if
+        present, is a uint32 N (every Nth layer global); the reader reads
+        it with `GetMetaInt`, default 6; an array of per-layer booleans
+        would not be read; (f) `gemma3.rope.freq_base_swa`, if present, is
+        the local theta (reader default 10000; `gemma3.rope.freq_base`
+        default 1e6); (g) the file has no `gemma3.attention.
+        query_pre_attn_scalar` (constants.py has no such key; the reader
+        and the fixture use it as the "gemma2" path does, default 256,
+        which equals head_dim for gemma-3-1b); (h) the file has no
+        soft-cap keys (reader default 0; a key that is present is applied);
+        (i) a tied head has no `output.weight`; (j) the file has
+        `gemma3.attention.layer_norm_rms_epsilon` (reader default 1e-6);
+        (k) `gemma3.rope.scaling.type` is absent, "none" or "linear" (the
+        reader fills `RopeScaling` from it as `ReadLlamaConfigFromJSONFile`
+        does from `rope_scaling`, and raises for other types). `SaveLlamaToGGUFEx` refuses a gemma3 config (the
+        test checks it) and is not extended.
   - [ ] GB4. "phi3". Flags: `FusedQKVGateUp`, `PartialRotaryFactor` from
         `phi3.rope.dimension_count / head_dim`, `SlidingWindow` from
         `phi3.attention.sliding_window`, `rms_norm_eps` default 1e-5.
