@@ -17,10 +17,10 @@ tests/fixtures/synth/check-edits.json (tools/synth_check_edits_fixture.py): the 
 tests/fixtures/synth/check-compare.json (tools/synth_check_compare_fixture.py): the --compare table and text
 of two pairs, the check of a WAV file rendered here, the picture's sizes and spectrogram colours.
 A score checked twice (the same text, bars and hop) is checked once per run (SynthKeptCheck). The default
-run takes loop_check on 1 and 8 threads, the edits of the voice and bass scores, and one score with four
-faults for the off-key, sparse-hits, boomy and harsh tests; TTestNeuralSynthCheckSlow (NEURAL_SLOW_TESTS=1)
-takes bars 1-2 of breakthrough on 1 and 8 threads, the three pieces against the original's range, the edits
-of all 7 scores, the good score and each fault on its own score.
+run takes the edits of the voice and bass scores and one 4-bar score with four faults for the off-key,
+sparse-hits, boomy and harsh tests; TTestNeuralSynthCheckSlow (NEURAL_SLOW_TESTS=1) adds bars 2-3 of
+render_check against the original's, bars 1-2 of breakthrough on 1 and 8 threads, the three pieces against
+the original's range, the edits of all 7 scores, the good score and each fault on its own score.
 Coded by Claude (AI).
 *)
 
@@ -35,19 +35,12 @@ uses
 
 type
   TTestNeuralSynthCheck = class(TTestCase)
-  private
-    // check.json's block Name against the check of render.json's score Name.
-    procedure CheckAgainstPython(const Name: string);
   published
     procedure TestRenderCheckMatchesPython;
     // Also: the bass note of a thin piece, and SynthCheckJSON's rounding.
     procedure TestLoopCheckMatchesPython;
-    // Bars 2-3 of render_check against the original's, exactly.
-    procedure TestBarRangeMatchesPython;
     // A bar range where every track rests: one finding, no advice, valid JSON.
     procedure TestSilentBars;
-    // loop_check on 1 and 8 threads.
-    procedure TestSameReportOnAnyThreadCount;
     procedure TestNumberFormats;
     // The four tests below read the check of csFaultsChanges' score (an off key, sparse loud hits, boomy, harsh).
     procedure TestBoomyScore;
@@ -74,7 +67,9 @@ type
   // The cases the default run leaves out; registered only when SynthSlowTests.
   TTestNeuralSynthCheckSlow = class(TTestCase)
   published
-    // Bars 1-2 of breakthrough.
+    // Bars 2-3 of render_check against the original's, exactly.
+    procedure TestBarRangeMatchesPython;
+    // Bars 1-2 of breakthrough on 1 and 8 threads.
     procedure TestSameReportOnAnyThreadCount;
     // horizon, breakthrough and bright.
     procedure TestPiecesWithinTheOriginalsRange;
@@ -379,7 +374,8 @@ begin
   end;
 end;
 
-procedure TTestNeuralSynthCheck.CheckAgainstPython(const Name: string);
+// check.json's block Name against the check of render.json's score Name.
+procedure CheckAgainstPython(const Name: string);
 var
   Expected: TJSONObject;
   Report: TSynthCheckReport;
@@ -393,9 +389,9 @@ begin
   if Name = 'render_check_bars' then
     Report := KeptChecked(RenderFacts.Objects['render_check'].Objects['score'].AsJSON, 'render_check', '2-3')
   else Report := KeptChecked(RenderFacts.Objects[Name].Objects['score'].AsJSON, Name);
-  AssertEquals(Name + ' verdict', Expected.Strings['verdict'], SynthCheckVerdict(Report));
-  AssertEquals(Name + ' key heard', Expected.Objects['facts'].Strings['key_heard'], Report.Facts.KeyHeard);
-  AssertEquals(Name + ' seconds', Expected.Floats['seconds'], Report.Seconds, 1e-9);
+  TAssert.AssertEquals(Name + ' verdict', Expected.Strings['verdict'], SynthCheckVerdict(Report));
+  TAssert.AssertEquals(Name + ' key heard', Expected.Objects['facts'].Strings['key_heard'], Report.Facts.KeyHeard);
+  TAssert.AssertEquals(Name + ' seconds', Expected.Floats['seconds'], Report.Seconds, 1e-9);
   Names := TStringList.Create;
   try
     NumbersOf(Report, Names, Values);
@@ -403,16 +399,16 @@ begin
     WorstShare := 0;
     for NamePos := 0 to Names.Count - 1 do
     begin
-      AssertTrue(Name + ' ' + Names[NamePos] + ' in the original''s', JsonNumber(Expected, Names[NamePos], Reference));
+      TAssert.AssertTrue(Name + ' ' + Names[NamePos] + ' in the original''s', JsonNumber(Expected, Names[NamePos], Reference));
       if IsShare(Names[NamePos]) then
       begin
         WorstShare := Max(WorstShare, Abs(Values[NamePos] - Reference));
-        AssertEquals(Name + ' ' + Names[NamePos], Reference, Values[NamePos], csExactShare);
+        TAssert.AssertEquals(Name + ' ' + Names[NamePos], Reference, Values[NamePos], csExactShare);
       end
       else
       begin
         WorstDb := Max(WorstDb, Abs(Values[NamePos] - Reference));
-        AssertEquals(Name + ' ' + Names[NamePos], Reference, Values[NamePos], csExactDb);
+        TAssert.AssertEquals(Name + ' ' + Names[NamePos], Reference, Values[NamePos], csExactDb);
       end;
     end;
     WriteLn(Format('%s: %d numbers, largest differences %.2e dB, %.2e of a share; check %.1f s (render %.1f s)',
@@ -421,16 +417,16 @@ begin
     Names.Free;
   end;
   AssertSameFindings(Name, Report, Expected.Arrays['findings'], True);
-  AssertEquals(Name + ' text', Reworded(Expected.Strings['text']), SynthCheckText(Report));
+  TAssert.AssertEquals(Name + ' text', Reworded(Expected.Strings['text']), SynthCheckText(Report));
   if Name = 'loop_check' then
   begin
-    AssertEquals('a thin piece: a bass note', 'note', Levels(Report, 'bass'));
+    TAssert.AssertEquals('a thin piece: a bass note', 'note', Levels(Report, 'bass'));
     with SynthCheckJSON(Report) do
       try
-        AssertEquals('JSON lufs rounded', RoundTo(Report.Facts.Lufs, -2), Objects['facts'].Floats['lufs'], 1e-12);
-        AssertEquals('JSON seam rounded', RoundTo(Report.Facts.SeamRatio, -3), Objects['facts'].Floats['seam_ratio'], 1e-12);
-        AssertEquals('JSON shortest text', Fixed(Report.Facts.Lufs), Objects['facts'].Items[0].AsString);
-        AssertEquals('JSON findings', Length(Report.Findings), Arrays['findings'].Count);
+        TAssert.AssertEquals('JSON lufs rounded', RoundTo(Report.Facts.Lufs, -2), Objects['facts'].Floats['lufs'], 1e-12);
+        TAssert.AssertEquals('JSON seam rounded', RoundTo(Report.Facts.SeamRatio, -3), Objects['facts'].Floats['seam_ratio'], 1e-12);
+        TAssert.AssertEquals('JSON shortest text', Fixed(Report.Facts.Lufs), Objects['facts'].Items[0].AsString);
+        TAssert.AssertEquals('JSON findings', Length(Report.Findings), Arrays['findings'].Count);
       finally
         Free;
       end;
@@ -447,7 +443,7 @@ begin
   CheckAgainstPython('loop_check');
 end;
 
-procedure TTestNeuralSynthCheck.TestBarRangeMatchesPython;
+procedure TTestNeuralSynthCheckSlow.TestBarRangeMatchesPython;
 begin
   CheckAgainstPython('render_check_bars');
 end;
@@ -497,19 +493,6 @@ begin
     OneJson.Free;
     EightJson.Free;
   end;
-end;
-
-procedure TTestNeuralSynthCheck.TestSameReportOnAnyThreadCount;
-var
-  ScoreText: string;
-  Options: TSynthRenderOptions;
-  Render: TSynthRender;
-begin
-  ScoreText := RenderFacts.Objects['loop_check'].Objects['score'].AsJSON;
-  Options := SynthDefaultRenderOptions;
-  Options.ThreadCount := 1;
-  AssertSameReport(SynthCheckScore(SynthReadScore(ScoreText, 'loop_check'), Options, Render),
-    KeptChecked(ScoreText, 'loop_check'));
 end;
 
 procedure TTestNeuralSynthCheckSlow.TestSameReportOnAnyThreadCount;
@@ -725,9 +708,10 @@ begin
 end;
 
 const
-  { Four faults on the original's test score at once: an off key, a boom once in four bars (the peaks and the
-    bass), a hissing hat under the master's 16 kHz low-pass, over a quiet pad. }
-  csFaultsChanges = '{"key": "C major", "progression": "F#m C#m D#m G#", "master": {"lowpass": 16000}, "tracks": {' +
+  { Four faults at once on 4 bars of the original's test score: an off key, a boom once in four bars (the peaks
+    and the bass), a hissing hat under the master's 16 kHz low-pass, over a quiet pad. }
+  csFaultsChanges = '{"sections": [{"name": "a", "bars": 4}], "key": "C major", "progression": "F#m C#m D#m G#", ' +
+    '"master": {"lowpass": 16000}, "tracks": {' +
     '"pad": {"instrument": "pad", "play": "chords", "volume": -20}, ' +
     '"clap": {"instrument": "clap", "steps": "x | . | . | .", "volume": 12}, ' +
     '"boom": {"instrument": "boom", "steps": "x | . | . | .", "volume": 6}, ' +
