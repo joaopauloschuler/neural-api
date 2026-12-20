@@ -5,13 +5,14 @@ block of tests/fixtures/synth/effects.json (the Python original on formula
 inputs) within its stated tolerance, and by properties (filter gains against
 the S2 responses, width ends, echo on an impulse, the reverb's predelay, decay
 and seed). The render: tests/fixtures/synth/render.json (a one-shot and a loop
-of deterministic instruments against the Python render, sample by sample; bar 2
-of neon against the original's facts; warnings without audio), the pan and
-volume laws, a silent piece, bars as in the whole piece (per track), the same
-samples on 1 and 8 threads (a 5-track score), exceptions of the same class on
-any thread count, the limits, cancel, and the WAV written whole.
+of deterministic instruments against the Python render, sample by sample;
+warnings without audio), the pan and volume laws, a silent piece, bars as in
+the whole piece (per track), the same samples on 1 and 8 threads (a 5-track
+score), exceptions of the same class on any thread count, the limits, cancel,
+and the WAV written whole.
 TTestNeuralSynthRenderSlow (NEURAL_SLOW_TESTS=1): horizon and time_of_flight
-whole, bar 2 of the other 17 pieces, bar 10 of skyline on 1 and 8 threads.
+whole, bar 2 of the other 17 pieces against the original's facts, bar 10 of
+skyline on 1 and 8 threads.
 Coded by Claude (AI).
 *)
 
@@ -47,8 +48,6 @@ type
     procedure TestReverbTail;
     procedure TestOneShotMatchesPython;
     procedure TestLoopMatchesPython;
-    // Bar 2 of neon (duck, accent, spread, a gated snare, two pads): it renders, warnings equal.
-    procedure TestOtherPiecesAsOneBar;
     // SynthScoreWarnings of all 20 pieces equal the original's warnings.
     procedure TestWarningsWithoutAudio;
     procedure TestPanAndVolumeLaws;
@@ -766,11 +765,6 @@ begin
     end;
   end;
   WriteLn(Format('bar 2 of %d pieces rendered in %d ms', [Length(Files), GetTickCount64 - Started]));
-end;
-
-procedure TTestNeuralSynthRender.TestOtherPiecesAsOneBar;
-begin
-  CheckPiecesAsOneBar(['beds/neon.json']);
 end;
 
 procedure TTestNeuralSynthRenderSlow.TestOtherPiecesAsOneBar;

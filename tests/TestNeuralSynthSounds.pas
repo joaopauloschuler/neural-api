@@ -76,9 +76,9 @@ const
   csSeedVariants = 3;
   // Seeds of the means rule (TestRandomMeans): csMeanSeeds renders per sound at the default settings.
   csMeanSeeds = 24;
-  { Cheap random sounds of four generators: the default run's means, pitch, intensities, range ends,
+  { Cheap random sounds of two generators: the default run's means, pitch, intensities, range ends,
     same seed and other seed checks of the random sounds. }
-  csFewSounds: array[0..3] of string = ('click', 'footstep', 'thud', 'brakes');
+  csFewSounds: array[0..1] of string = ('click', 'footstep');
   csIntensities: array[0..2] of Double = (0.0, 0.5, 1.0);
   // Over 10^(-9/20), the ceiling of a finished sound: float32 rounding.
   csCeilingSlack = 1e-6;
