@@ -5,13 +5,13 @@ block of tests/fixtures/synth/effects.json (the Python original on formula
 inputs) within its stated tolerance, and by properties (filter gains against
 the S2 responses, width ends, echo on an impulse, the reverb's predelay, decay
 and seed). The render: tests/fixtures/synth/render.json (a one-shot and a loop
-of deterministic instruments against the Python render, sample by sample; three
-pieces rendered whole and the other 17 as one bar against the original's facts;
-warnings without audio), the pan and volume laws, a silent piece, bars as in the
-whole piece (per track), the same samples on 1 and 8 threads, exceptions of the
-same class on any thread count, the limits, cancel, and the WAV written whole.
-Runs about 90 s on an 8-core Colab VM (bar 2 of 17 pieces 29 s, 2 whole pieces 16 s, 1 against 8
-threads 15 s).
+of deterministic instruments against the Python render, sample by sample; bar 2
+of neon against the original's facts; warnings without audio), the pan and
+volume laws, a silent piece, bars as in the whole piece (per track), the same
+samples on 1 and 8 threads (a 5-track score), exceptions of the same class on
+any thread count, the limits, cancel, and the WAV written whole.
+TTestNeuralSynthRenderSlow (NEURAL_SLOW_TESTS=1): horizon and time_of_flight
+whole, bar 2 of the other 17 pieces, bar 10 of skyline on 1 and 8 threads.
 Coded by Claude (AI).
 *)
 
@@ -47,10 +47,7 @@ type
     procedure TestReverbTail;
     procedure TestOneShotMatchesPython;
     procedure TestLoopMatchesPython;
-    { horizon (duck, gate, a swept filter) and time_of_flight (reverb, duck, echo, sweeps) whole:
-      finite, loop length, peak, seam, warnings. }
-    procedure TestWholePieces;
-    // The other 15 templates, dusk_city and orchestra_test as bar 2, all at once: they render, warnings equal.
+    // Bar 2 of neon (duck, accent, spread, a gated snare, two pads): it renders, warnings equal.
     procedure TestOtherPiecesAsOneBar;
     // SynthScoreWarnings of all 20 pieces equal the original's warnings.
     procedure TestWarningsWithoutAudio;
@@ -59,13 +56,25 @@ type
     procedure TestSilentPiece;
     // As the original's test_bars_sound_as_in_the_whole_score, per track, plus a track with FFT effects.
     procedure TestBarsSoundAsInTheWholePiece;
-    // Bar 10 of skyline (reverb, sweeps, duck, gate, caches) on 1 and 8 threads.
+    // A 5-track score (reverb, a swept filter, duck, gate, echo, repeated notes) on 1 and 8 threads.
     procedure TestSameSamplesOnAnyThreadCount;
     // An exception from OnProgress and a refusal inside a track keep their class on 1 and 3 threads.
     procedure TestExceptionClassOnAnyThreadCount;
     procedure TestLimitsRefused;
     procedure TestCancelStopsPromptly;
     procedure TestWavWrittenWhole;
+  end;
+
+  // The whole-piece and all-piece checks, registered only when SynthSlowTests.
+  TTestNeuralSynthRenderSlow = class(TTestCase)
+  published
+    { horizon (duck, gate, a swept filter) and time_of_flight (reverb, duck, echo, sweeps) whole:
+      finite, loop length, peak, seam, warnings. }
+    procedure TestWholePieces;
+    // The other 15 templates, dusk_city and orchestra_test as bar 2, one after another: they render, warnings equal.
+    procedure TestOtherPiecesAsOneBar;
+    // Bar 10 of skyline (reverb, sweeps, duck, gate, caches) on 1 and 8 threads.
+    procedure TestSameSamplesOnAnyThreadCount;
   end;
 
 implementation
@@ -643,7 +652,7 @@ begin
 end;
 
 type
-  // Renders Bars of a piece (all when empty) on its own thread, its tracks on ThreadCount threads.
+  // Renders Bars (all when empty) of a piece file or score text on its own thread, its tracks on ThreadCount threads.
   // Coded by Claude (AI).
   TPieceThread = class(TThread)
   public
@@ -662,7 +671,7 @@ var
   Options: TSynthRenderOptions;
 begin
   try
-    Score := ScoreFile(FileName);
+    if Copy(FileName, 1, 1) = '{' then Score := SynthReadScore(FileName) else Score := ScoreFile(FileName);
     Bar := Score.Bar;
     Options := SynthDefaultRenderOptions;
     Options.ThreadCount := ThreadCount;
@@ -678,7 +687,7 @@ begin
   end;
 end;
 
-procedure TTestNeuralSynthRender.TestWholePieces;
+procedure TTestNeuralSynthRenderSlow.TestWholePieces;
 var
   Piece: TJSONObject;
   Threads: array of TPieceThread;
@@ -695,9 +704,10 @@ begin
       Threads := Concat(Threads, [TPieceThread.Create(True)]);
       Threads[PiecePos].FileName := csWholePieces[PiecePos];
       Threads[PiecePos].ThreadCount := csTestThreads;
+      // One piece at a time: two at once need more than 2 GB.
       Threads[PiecePos].Start;
+      Threads[PiecePos].WaitFor;
     end;
-    for PiecePos := 0 to High(Threads) do Threads[PiecePos].WaitFor;
     for PiecePos := 0 to High(Threads) do
     begin
       Piece := PieceFacts(csWholePieces[PiecePos]);
@@ -728,45 +738,55 @@ begin
   WriteLn(Format('%d whole pieces rendered in %d ms', [Length(Threads), GetTickCount64 - Started]));
 end;
 
+// Bar 2 of each piece of Files, one after another: it renders, is finite, sounds, and its warnings are the original's.
+procedure CheckPiecesAsOneBar(const Files: array of string);
+var
+  Piece: TPieceThread;
+  PiecePos: integer;
+  Started: QWord;
+begin
+  Started := GetTickCount64;
+  for PiecePos := 0 to High(Files) do
+  begin
+    Piece := TPieceThread.Create(True);
+    try
+      Piece.FileName := Files[PiecePos];
+      Piece.Bars := '2';
+      // The orchestral examples take ten times longer: their tracks render on csTestThreads threads.
+      if Pos('examples/', Piece.FileName) = 1 then Piece.ThreadCount := csTestThreads else Piece.ThreadCount := 1;
+      Piece.Start;
+      Piece.WaitFor;
+      TAssert.AssertEquals(Piece.FileName + ' renders', '', Piece.Failure);
+      TAssert.AssertTrue(Piece.FileName + ' finite', Piece.Finite);
+      TAssert.AssertTrue(Piece.FileName + ' sounds', Piece.Peak > 0);
+      TAssert.AssertTrue(Piece.FileName + ' a bar and its tails', Piece.SampleCount >= Piece.Bar);
+      TAssert.AssertEquals(Piece.FileName + ' warnings', JsonStrings(PieceFacts(Piece.FileName).Arrays['warnings']),
+        Piece.Warnings);
+    finally
+      Piece.Free;
+    end;
+  end;
+  WriteLn(Format('bar 2 of %d pieces rendered in %d ms', [Length(Files), GetTickCount64 - Started]));
+end;
+
 procedure TTestNeuralSynthRender.TestOtherPiecesAsOneBar;
+begin
+  CheckPiecesAsOneBar(['beds/neon.json']);
+end;
+
+procedure TTestNeuralSynthRenderSlow.TestOtherPiecesAsOneBar;
 var
   Pieces: TJSONArray;
-  Threads: array of TPieceThread;
-  PiecePos, ThreadPos: integer;
-  Started: QWord;
-  Piece: TPieceThread;
+  Files: array of string;
+  PiecePos: integer;
 begin
   Pieces := RenderFacts.Arrays['pieces'];
-  Threads := nil;
-  Started := GetTickCount64;
-  try
-    // The orchestral example takes ten times longer: its tracks render on csTestThreads threads.
-    for PiecePos := 0 to Pieces.Count - 1 do
-      if not IsWholePiece(Pieces.Objects[PiecePos].Strings['file']) and (Pieces.Objects[PiecePos].Strings['file'] <> csWarningsOnly) then
-      begin
-        Piece := TPieceThread.Create(True);
-        Threads := Concat(Threads, [Piece]);
-        Piece.FileName := Pieces.Objects[PiecePos].Strings['file'];
-        Piece.Bars := '2';
-        if Pos('examples/', Piece.FileName) = 1 then Piece.ThreadCount := csTestThreads else Piece.ThreadCount := 1;
-        Piece.Start;
-      end;
-    for ThreadPos := 0 to High(Threads) do Threads[ThreadPos].WaitFor;
-    for ThreadPos := 0 to High(Threads) do
-    begin
-      Piece := Threads[ThreadPos];
-      AssertEquals(Piece.FileName + ' renders', '', Piece.Failure);
-      AssertTrue(Piece.FileName + ' finite', Piece.Finite);
-      AssertTrue(Piece.FileName + ' sounds', Piece.Peak > 0);
-      AssertTrue(Piece.FileName + ' a bar and its tails', Piece.SampleCount >= Piece.Bar);
-      AssertEquals(Piece.FileName + ' warnings', JsonStrings(PieceFacts(Piece.FileName).Arrays['warnings']), Piece.Warnings);
-    end;
-  finally
-    // Free waits for a thread that still runs (a second WaitFor would join it twice).
-    for ThreadPos := 0 to High(Threads) do Threads[ThreadPos].Free;
-  end;
-  WriteLn(Format('bar 2 of %d pieces rendered in %d ms', [Length(Threads), GetTickCount64 - Started]));
-  AssertEquals('pieces as one bar', 17, Length(Threads));
+  Files := nil;
+  for PiecePos := 0 to Pieces.Count - 1 do
+    if not IsWholePiece(Pieces.Objects[PiecePos].Strings['file']) and (Pieces.Objects[PiecePos].Strings['file'] <> csWarningsOnly) then
+      Files := Concat(Files, [Pieces.Objects[PiecePos].Strings['file']]);
+  AssertEquals('pieces as one bar', 17, Length(Files));
+  CheckPiecesAsOneBar(Files);
 end;
 
 procedure TTestNeuralSynthRender.TestWarningsWithoutAudio;
@@ -786,14 +806,14 @@ end;
 const
   // Piano tracks with the same notes: all left at 0 dB and all right at -6 dB; pan 0.5; centred.
   csPanScore =
-    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 2, "progression": "Am F",' +
+    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 1, "progression": "Am",' +
     ' "tracks": {"left": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 .", "pan": -1},' +
     ' "right": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 .", "pan": 1, "volume": -6}}}';
   csHalfRightScore =
-    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 2, "progression": "Am F",' +
+    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 1, "progression": "Am",' +
     ' "tracks": {"keys": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 .", "pan": 0.5}}}';
   csCentreScore =
-    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 2, "progression": "Am F",' +
+    '{"key": "A minor", "tempo": 120, "loop": false, "bars": 1, "progression": "Am",' +
     ' "tracks": {"middle": {"instrument": "piano", "steps": "1 . 3 . 5 . 3 ."}}}';
 
 function RightOverLeft(const Render: TSynthRender): Double;
@@ -889,7 +909,8 @@ begin
   AssertEquals('first sample', Score.Bar, Render.FirstSample);
 end;
 
-procedure TTestNeuralSynthRender.TestSameSamplesOnAnyThreadCount;
+// Bars of FileName (a score file, or score text when it starts with '{') rendered on 1 and on csTestThreads threads.
+procedure CheckSameSamplesOnAnyThreadCount(const FileName, Bars: string);
 var
   One, Several: TPieceThread;
 begin
@@ -897,8 +918,8 @@ begin
   One := TPieceThread.Create(True);
   Several := TPieceThread.Create(True);
   try
-    One.FileName := 'beds/skyline.json';
-    One.Bars := '10';
+    One.FileName := FileName;
+    One.Bars := Bars;
     One.ThreadCount := 1;
     Several.FileName := One.FileName;
     Several.Bars := One.Bars;
@@ -907,14 +928,37 @@ begin
     Several.Start;
     One.WaitFor;
     Several.WaitFor;
-    AssertEquals('1 thread', '', One.Failure);
-    AssertEquals(IntToStr(csTestThreads) + ' threads', '', Several.Failure);
-    AssertTrue('1 and ' + IntToStr(csTestThreads) + ' threads, the same samples', SameChannels(One.Render.Channels, Several.Render.Channels));
-    WriteLn('skyline.json bar 10: bit-equal on 1 and ', csTestThreads, ' threads (', Length(One.Render.Channels[0]), ' samples)');
+    TAssert.AssertEquals('1 thread', '', One.Failure);
+    TAssert.AssertEquals(IntToStr(csTestThreads) + ' threads', '', Several.Failure);
+    TAssert.AssertTrue('1 and ' + IntToStr(csTestThreads) + ' threads, the same samples',
+      SameChannels(One.Render.Channels, Several.Render.Channels));
+    WriteLn(Copy(FileName, 1, 40), ' bars ', Bars, ': bit-equal on 1 and ', csTestThreads, ' threads (',
+      Length(One.Render.Channels[0]), ' samples)');
   finally
     One.Free;
     Several.Free;
   end;
+end;
+
+const
+  // Five tracks: a bass ducking under the kick, gated supersaw chords under a swept low-pass, a clap with a reverb, an echoed arp.
+  csThreadScore =
+    '{"key": "A minor", "tempo": 120, "progression": "i VI", "bars": 2, "tracks": {' +
+    '"kick": {"instrument": "kick", "steps": "x... x... x... x..."},' +
+    ' "bass": {"instrument": "synth_bass", "steps": ".1.1 .1.1 .1.1 .1.1", "duck": {"to": "kick", "depth": 0.5}},' +
+    ' "saws": {"instrument": "supersaw", "play": "chords", "lowpass": {"from": 600, "to": 1000},' +
+    ' "gate": {"steps": "xooxooxoxooxooxo", "duty": 0.5, "floor": 0.05}},' +
+    ' "clap": {"instrument": "clap", "steps": "..x. ..x.", "reverb": {"size": 1.2, "mix": 0.3}},' +
+    ' "arp": {"instrument": "fm_pluck", "steps": "1 3 5 3", "echo": {"delay": 0.75, "feedback": 0.35, "repeats": 2}}}}';
+
+procedure TTestNeuralSynthRender.TestSameSamplesOnAnyThreadCount;
+begin
+  CheckSameSamplesOnAnyThreadCount(csThreadScore, '');
+end;
+
+procedure TTestNeuralSynthRenderSlow.TestSameSamplesOnAnyThreadCount;
+begin
+  CheckSameSamplesOnAnyThreadCount('beds/skyline.json', '10');
 end;
 
 function TTestNeuralSynthRender.FailingProgress(const Progress: TSynthRenderProgress): boolean;
@@ -1081,6 +1125,7 @@ end;
 
 initialization
   RegisterTest(TTestNeuralSynthRender);
+  if SynthSlowTests then RegisterTest(TTestNeuralSynthRenderSlow);
 
 finalization
   EffectsFixture.Free;

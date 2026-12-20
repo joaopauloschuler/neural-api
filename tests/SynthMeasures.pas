@@ -77,6 +77,8 @@ function SynthFixtureJson(const Relative: string): TJSONData;
 function SynthFloatsOf(Values: TJSONArray): TSynthSignal;
 // The input of a fixture case from its formula (README "dsp.json: inputs as formulas").
 function SynthBuildInput(Spec: TJSONObject): TSynthChannels;
+// Whether the environment variable NEURAL_SLOW_TESTS is 1: the synth tests' Slow classes are registered too.
+function SynthSlowTests: boolean;
 
 implementation
 
@@ -120,6 +122,11 @@ begin
   finally
     Text.Free;
   end;
+end;
+
+function SynthSlowTests: boolean;
+begin
+  Result := GetEnvironmentVariable('NEURAL_SLOW_TESTS') = '1';
 end;
 
 function SynthFloatsOf(Values: TJSONArray): TSynthSignal;
