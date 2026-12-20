@@ -2760,6 +2760,11 @@ begin
   AssertTrue('phi3 newline-tagged stays cfPhi3',
     DetectChatFormat('{{''<|user|>' + #10 + ''' + content + ''<|end|>''}}')
       = cfPhi3);
+  // Phi-3-mini-4k-instruct before July 2024 (and its .gguf files) appends
+  // the newline as a separate literal.
+  AssertTrue('phi3 newline as a separate literal stays cfPhi3',
+    DetectChatFormat('{{''<|user|>'' + ''' + #10 + ''' + message[''content''] ' +
+      '+ ''<|end|>''}}') = cfPhi3);
 end;
 
 // chat_template.jinja sibling fallback: when tokenizer_config.json lacks a
