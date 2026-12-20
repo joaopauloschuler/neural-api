@@ -182,8 +182,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         no `output.weight`; (e) the file has
         `qwen3.attention.layer_norm_rms_epsilon` (the reader's default is
         1e-6); (f) the file has no q/k/v bias tensors (the build would
-        refuse them as unexpected tensors). Chat format detection is already
-        `cfQwen` / `cfChatML`.
+        refuse them as unexpected tensors); (g) the file has no
+        `qwen3.rope.scaling.*` keys (the "qwen2"/"qwen3" branch ignores them,
+        while the safetensors path applies `rope_scaling`, e.g. YaRN). Chat
+        format detection is already `cfQwen` / `cfChatML`.
   - [ ] GB2. "gemma" (Gemma 1). The "gemma2" branch without `SandwichNorm`,
         `AltSlidingWindow`, the query scalar and the soft-caps: `GegluFFN`,
         `RMSNormAddOne`, `EmbedScale = sqrt(hidden)`. Fixture `tiny_gemma`.

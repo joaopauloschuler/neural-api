@@ -1145,7 +1145,8 @@ procedure PrintChatOptionsHelp();
 begin
   WriteLn('Options:');
   WriteLn('  <model-dir> may be a .gguf checkpoint file (general.architecture llama,');
-  WriteLn('  qwen2 or gemma2), or a directory with one .gguf and no config.json.');
+  WriteLn('  qwen2, qwen3 or gemma2), or a directory with one .gguf and no');
+  WriteLn('  config.json.');
   WriteLn('  Sampling defaults come from the model''s generation_config.json (from');
   WriteLn('  the general.sampling.* metadata of a .gguf) when present; otherwise');
   WriteLn('  top-p 0.2 + repetition-penalty 1.05. Explicit flags override the');

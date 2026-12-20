@@ -1168,9 +1168,10 @@ function CreateLlamaGGUFReader(const FileName: string;
 //   - starcoder2: it uses LayerNorm (not RMSNorm) with biases on EVERY
 //     projection AND a non-gated GELU MLP - more than a trivial flag on the
 //     RMSNorm Llama path, so it is deliberately skipped here.
-//   - gemma3 / phi3 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
-//     either need q/k-norm, fused slabs, per-layer theta, or a different
-//     backbone; import those through their dedicated safetensors builders.
+//   - gemma3 / phi3 / olmo2 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
+//     either need full-width q/k-norm, fused slabs, per-layer theta, or a
+//     different backbone; import those through their dedicated safetensors
+//     builders.
 // pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx;
 // pWeightOwner / pLoRAAdapterDir / pOmitLMHead as in BuildFromPretrained.
 // Coded by Claude (AI).
