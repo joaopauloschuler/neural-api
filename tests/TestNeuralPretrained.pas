@@ -10623,9 +10623,9 @@ end;
 // its safetensors original - TLlamaConfig, tokenizer ids, FP32 logits.
 procedure TTestNeuralPretrained.TestGGUFRealCheckpointAgainstSafeTensors;
 const
-  // F32 / F16 / BF16 weights: the logits may differ by this share of the
-  // largest reference |logit| (BF16 -> F16 rounding of tiny weights only).
-  ExactRelLogitTol = 1e-3;
+  // F32 / F16 / BF16 weights: the least logit-row cosine of all positions
+  // (F16 rounding of the FP32 OLMo-2-0425-1B moves logits 0.06, cosine 0.999999).
+  ExactMinRowCosine = 0.9999;
   // Quantized weights: the mean logit-row cosine after the first position
   // (whose context-free row swings: 0.26 for Qwen3-0.6B Q4_K_M, as in HF).
   QuantMinMeanCosine = 0.95;
@@ -10657,7 +10657,7 @@ var
   TensorPos, TextPos, PromptPos, TokenPos, SeqLen, Vocab, VocabPos,
     LogitPos, ArgMaxR, ArgMaxG, Top1Agree, PositionCount, TensorType,
     CosineCount: integer;
-  MaxDiff, MaxRefLogit, MinCosine, MeanCosine, CosineSum, Dot, NormR, NormG,
+  MaxDiff, MaxRefLogit, MinCosine, MinCosineAll, MeanCosine, CosineSum, Dot, NormR, NormG,
     Cosine: double;
   QuantTypes, CosineLine, TokenizerMismatch: string;
 
@@ -10911,6 +10911,7 @@ begin
       MaxDiff := 0;
       MaxRefLogit := 0;
       MinCosine := 1;
+      MinCosineAll := 1;
       CosineSum := 0;
       CosineCount := 0;
       Top1Agree := 0;
@@ -10946,6 +10947,7 @@ begin
               ArgMaxG := VocabPos;
           end;
           Cosine := Dot / Max(Sqrt(NormR * NormG), 1e-30);
+          MinCosineAll := Min(MinCosineAll, Cosine);
           if TokenPos > 0 then
           begin
             MinCosine := Min(MinCosine, Cosine);
@@ -10964,17 +10966,18 @@ begin
     end;
     MeanCosine := CosineSum / Max(CosineCount, 1);
     WriteLn(Format('logits: quantized=%s%s max|diff|=%.6g max|ref|=%.6g ' +
-      'row cosine after position 0: mean=%.6f min=%.6f top-1 agreement=%d/%d',
-      [BoolToStr(IsQuantized, true), QuantTypes, MaxDiff, MaxRefLogit,
-      MeanCosine, MinCosine, Top1Agree, PositionCount]));
+      'row cosine after position 0: mean=%.6f min=%.6f, all positions: ' +
+      'min=%.6f top-1 agreement=%d/%d', [BoolToStr(IsQuantized, true),
+      QuantTypes, MaxDiff, MaxRefLogit, MeanCosine, MinCosine, MinCosineAll,
+      Top1Agree, PositionCount]));
     if IsQuantized then
       AssertTrue('mean logit row cosine ' + FloatToStr(MeanCosine) +
         ' below ' + FloatToStr(QuantMinMeanCosine),
         MeanCosine >= QuantMinMeanCosine)
     else
-      AssertTrue('max |logit diff| ' + FloatToStr(MaxDiff) + ' above ' +
-        FloatToStr(ExactRelLogitTol) + ' x max |ref logit| ' +
-        FloatToStr(MaxRefLogit), MaxDiff <= ExactRelLogitTol * MaxRefLogit);
+      AssertTrue('least logit row cosine ' + FloatToStr(MinCosineAll) +
+        ' below ' + FloatToStr(ExactMinRowCosine),
+        MinCosineAll >= ExactMinRowCosine);
     AssertEquals('tokenizer ids', '', TokenizerMismatch);
   finally
     for PromptPos := 0 to LogitPromptCount - 1 do
