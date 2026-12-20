@@ -70,10 +70,38 @@ weight mode (`--fp32`, `--int8`, `--int4`) does to each dtype. The `.gguf`
 tests read only fixture files that `TNNetGGUFWriter`,
 `tools/make_pico_gguf_fixture.py` or `tools/make_kquant_gguf_fixture.py`
 wrote (the two tools write some of them with the `gguf` Python package of
-llama.cpp). No run has loaded a `.gguf` checkpoint file that the llama.cpp
-converter or quantizer wrote, and no run has compared the output of
-a real `.gguf` checkpoint file with its safetensors original or with
-llama.cpp. None of the tested models below is a `.gguf` checkpoint file.
+llama.cpp). On Colab, ChatTerminal has run two `.gguf` checkpoint files
+that the llama.cpp converter and quantizer wrote:
+`qwen2.5-0.5b-instruct-q4_k_m.gguf` and `qwen2.5-0.5b-instruct-q4_0.gguf`
+from the repository Qwen/Qwen2.5-0.5B-Instruct-GGUF (`general.architecture`
+`qwen2`, `tokenizer.ggml.model` `gpt2`). With `--cpu --greedy -p "What is
+the capital of France? Answer in two sentences." --max-new-tokens 128`,
+each of the two `.gguf` checkpoint files under each of `--fp32`, `--int8`
+and `--int4` printed "The capital of France is Paris." (six runs). Under
+`--int4`, `LoadLlamaLinearWeights` loads 120 of the 145 int4 layers of the
+Q4_0 `.gguf` checkpoint file directly from its Q4_0 blocks (q, k, v, o and
+down of the 24 blocks) and quantizes 25 from the rows (the 24 fused
+gate|up layers, which two calls fill, and the LM head, stored as Q8_0);
+it loads 0 int4 layers of the Q4_K_M `.gguf` checkpoint file directly. On
+an NVIDIA L4 with the Q4_K_M `.gguf` checkpoint file and `--greedy -p
+"Explain in one short paragraph why the sky is blue." --max-new-tokens
+128`, the `--gpu` text and the `--cpu` text are identical under `--int8`
+(67 tokens when re-encoded with the checkpoint's tokenizer.json;
+ChatTerminal prints no token ids, so the comparison is on the re-encoded
+text). Under `--int4` the `--gpu` text and the `--cpu` text are equal for
+the first 16 tokens and differ from token 17; both texts are readable.
+Read in the code and not tested: on the CPU the int4 layers multiply an
+int8 copy of their input (`TNNetLayerConcatedWeights.EnableInt8Input`),
+and on the GPU `cai_dot_product_int4_splitk` multiplies the FP32 input, so
+the two paths do different arithmetic; the same comparison is not checked
+on a safetensors model directory. "Checked" in these runs means two things
+only: the text is readable, and the `--gpu` text
+equals the `--cpu` text. No run has compared the output of a `.gguf`
+checkpoint file with its safetensors original or with llama.cpp. Only the
+`qwen2` architecture and the `gpt2` tokenizer path have run on a real
+`.gguf` checkpoint file; the `llama` and `gemma2` architectures and the
+`llama` and `t5` tokenizer paths have run on fixture files only. None of
+the tested models below is a `.gguf` checkpoint file.
 
 ### Tested models
 

@@ -84,145 +84,47 @@ or a real checkpoint runs on Google Colab through `../schu-colab`; the
 "Colab procedure" paragraph of GGUF Feature A gives the commands. Python
 tools under `tools/` need no approval when they help the Pascal coding.
 
-- [ ] GGUF Feature A — ChatTerminal / ChatServer load a `.gguf` checkpoint
-      (plan written 2026-11-30, revised 2026-12-20; replaces the old "GGUF
-      import beyond Llama" entry together with Feature B below). Revision of
-      2026-12-20, by the owner's decisions: line numbers re-read on branch
-      a21; the comparison against llama.cpp is deferred (see GA8); each
-      subtask tests only the code it touched. No subtask of this entry
-      compares a `.gguf` with its safetensors original. In this entry
-      "checkpoint file"
-      means the `.gguf` on disk and "net" means the loaded `TNNet`; "llama"
-      in quotes is a metadata string, Llama builder is
-      `BuildLlamaFromTensorReaderWithConfig` (neuralpretrained.pas:24415).
-      State of the code, read on branch a20:
-      - `TNNetGGUFReader` (neuralgguf.pas:169) decodes F32, F16, BF16, Q4_0,
-        Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K.
-      - `CreateLlamaGGUFReader` (neuralpretrained.pas:25837) opens the
-        checkpoint file, fills `TLlamaConfig` from `<arch>.*` for `general.
-        architecture` "llama", "qwen2", "gemma2", renames the ggml tensor
-        names to the HF names and registers the q/k de-interleave. It raises
-        for every other architecture (25875).
-        `BuildLlamaFromGGUFEx` (26065, "llama" only) and `BuildFromGGUFEx`
-        (26092) call it, then the Llama builder; `ReadGGUFChatSettings`
-        (neuralchatengine.pas:2137) and ChatServer.lpr's
-        `PrepareDecisionAdapter` (442) call it for the metadata only.
-        `BuildFromGGUFEx` takes `pWeightOwner`, `pLoRAAdapterDir` and
-        `pOmitLMHead` with the meaning they have in `BuildFromPretrained`,
-        which calls it for a `.gguf`.
-      - `ResolvePretrainedGGUFFile` (120628) is true for a `.gguf` file and
-        for a directory with no `config.json` and exactly one `*.gguf`; it
-        raises `EPretrainedImportError` naming the files when a directory
-        holds several. `BuildFromPretrained` (120658) calls it first and
-        returns `BuildFromGGUFEx` with all its parameters; a `ConfigFileName`
-        given with a `.gguf` raises; a directory passed with a
-        `ConfigFileName` skips the check. `CreatePretrainedTensorReader` (19428)
-        returns a `TNNetGGUFReader` (ggml tensor names) for the `.gguf`
-        extension.
-      - `TChatEngine.LoadModel` (neuralchatengine.pas:2831) calls
-        `ResolvePretrainedGGUFFile(Opt.ModelDir, ...)` first (2867). For a
-        model directory it reads `tokenizer.json` (2881, required),
-        `tokenizer_config.json` (2940, chat template through
-        `DetectChatFormatFromConfigFile`), `config.json` (2967
-        `max_position_embeddings`, 2995 `model_type`) and
-        `generation_config.json` (2133, in `ApplyModelSamplingDefaults`).
-        For a `.gguf` it reads none of them: `ReadGGUFChatSettings` (2137,
-        one reader through `CreateLlamaGGUFReader`) returns the architecture
-        (`ModelType`, 2994), `<arch>.context_length` (2965),
-        `tokenizer.chat_template` (`DetectChatFormat`, 2936), the
-        `general.sampling.{temp,top_k,top_p,penalty_repeat}` keys in
-        `TGGUFChatSettings.GenCfg` (334; `Found = false` when none is
-        present; `TGenConfigDefaults` has no min-p field, so
-        `general.sampling.min_p` is not read), which `LoadModel` passes to
-        `ApplySamplingDefaults` (3604), and the count of 2-D tensors per
-        ggml dtype, which `GGUFWeightDTypeNotice` (2207) turns into one
-        notice per load (3115) stating what the weight mode does to each
-        dtype. `TNeuralHFTokenizer.LoadFromGGUF` (2893) loads the
-        tokenizer. `ReadChatAttachmentConfig` (3672) reads `config.json`
-        only for `ModelType` "gemma4", which no `.gguf` architecture is. It
-        calls `BuildFromPretrained` four times (3156, 3195, 3249, 3258); the
-        last two pass `pWeightOwner` for the prefill twins, which borrow for
-        all three `.gguf` architectures. EOS is `Tokenizer.EosId` (3654);
-        the end-of-turn stop comes from `EndOfTurnMarker(ChatFormat)` (3633).
-        `TestChatEngineLoadsGGUF` (tests/TestNeuralPretrained.pas:9157) loads
-        `tests/fixtures/tiny_llama_chat.gguf` and
-        `TestChatEngineGGUFSamplingDefaults` (9293) loads
-        `tests/fixtures/tiny_llama_chat_top_k7.gguf` and reads
-        `tests/fixtures/tiny_llama_chat_sampling.gguf` (all written by
-        `tools/make_pico_gguf_fixture.py --chat-only`).
-      - GGUF carries the same facts as metadata: `tokenizer.ggml.*`,
-        `tokenizer.chat_template`, `<arch>.context_length`,
-        `general.architecture`, `general.sampling.{temp,top_k,top_p,min_p,
-        penalty_repeat}` (newer files only).
-      - Weight modes need no new code path: with `pQuantizeInt8` the Llama
-        builder asks the reader for FP32 rows (`LoadTensorRowsFlat`) and
-        quantizes each row to int8, whatever the ggml dtype; under `--int4`
-        `LoadLlamaLinearWeights` copies Q4_0 tensors as they are
-        (`NeuralImportInt4FromQ4_0`) and quantizes the rows of every other
-        dtype (`NeuralImportInt4FromRows`). `--kv-int8` acts on the KV cache
-        only. So a Q4_K_M checkpoint file under the default `--int8` is
-        quantized twice (Q4_K, then int8 per row).
-      - Never run against a file llama.cpp wrote: every GGUF test reads a file
-        from `TNNetGGUFWriter` or from `tools/make_pico_gguf_fixture.py`.
-        Suspected defect, open, and no subtask settles it:
-        `CreateLlamaGGUFReader` (26046-26054) calls `RegisterRowDeinterleave`
-        on the q/k rows and biases of "qwen2", and
-        `SaveLlamaToGGUFEx` permutes them on write, so
-        `TestBuildFromGGUFQwen2RoundTrip` passes either way. llama.cpp's
-        converter permutes q/k rows only for its `LlamaModel` class
-        ("llama"); if that holds for "qwen2", a real Qwen2.5 `.gguf` loads
-        with scrambled q/k rows.
-      Colab procedure for GA8, GA9 and every GB subtask (the local box
-      has a 3 GB cap and a nearly full disk, so real checkpoints are not
-      downloaded to it; `schu-colab guide` prints the rules):
-      `schu-colab new NAME --gpu CPU --high-mem` (GA9: `--gpu L4`);
+- [ ] GGUF Feature A — the llama.cpp comparison of `.gguf` checkpoint files
+      (DEFERRED by the owner; nobody starts it without the owner's word),
+      and the Colab procedure that Feature B and other entries use. In
+      Feature A and Feature B, "checkpoint file" means the `.gguf` on disk,
+      "net" means the loaded `TNNet`, "llama" in quotes is a metadata string,
+      and the Llama builder is `BuildLlamaFromTensorReaderWithConfig`
+      (neuralpretrained.pas). The examples/ChatTerminal README, paragraph on
+      the `.gguf` checkpoint file, states which real files ChatTerminal has
+      loaded and what was checked.
+      The llama.cpp comparison: `pip install llama-cpp-python`, a new
+      `tools/gguf_llamacpp_reference.py` (loads the `.gguf`, renders one
+      fixed two-message chat with the file's own template, writes prompt ids
+      and 32 greedy ids as JSON), an opt-in test
+      `TestGGUFChatAgainstLlamaCpp` (`NEURAL_GGUF_FILE`,
+      `NEURAL_GGUF_LLAMACPP_REF`: same prompt ids and same first 16
+      generated ids under `--greedy --fp32`) on the Q4_K_M files
+      qwen2.5-0.5b-instruct-q4_k_m.gguf (Qwen/Qwen2.5-0.5B-Instruct-GGUF),
+      SmolLM2-135M-Instruct-Q4_K_M.gguf (bartowski/SmolLM2-135M-Instruct-
+      GGUF), tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf (TheBloke/TinyLlama-1.1B-
+      Chat-v1.0-GGUF) and gemma-2-2b-it-Q4_K_M.gguf (bartowski/gemma-2-2b-it-
+      GGUF). No real "llama" or "gemma2" checkpoint file has been loaded
+      yet; the last three would be the first. Testing rule (owner): the
+      work ends when the programs it touched compile and
+      the tests it names pass, together with the existing tests of the
+      routines it changed; it does not run the whole suite.
+      Colab procedure, for the llama.cpp comparison, every GB subtask and
+      the entries that point here (the local box has a 3 GB cap and a nearly
+      full disk, so real checkpoints are not downloaded to it; `schu-colab
+      guide` prints the rules): `schu-colab new NAME --gpu CPU --high-mem`
+      (`--gpu L4` for a GPU run);
       `schu-colab setup NAME --preset lazarus RECIPE.yaml`, where the subtask
       writes RECIPE.yaml with one `hf:` item per file, e.g. `{repo:
       Qwen/Qwen2.5-0.5B-Instruct-GGUF, file: qwen2.5-0.5b-instruct-q4_0.gguf,
-      dest: /content/models/}` (ungated repos only; if a file name below is
+      dest: /content/models/}` (ungated repos only; if a named file is
       wrong, list the repo and take the same quant type);
       `schu-colab push NAME /home/bpsa/app/neural-api /content/neural-api`;
       build with `schu-colab run NAME --cwd /content/neural-api -- lazbuild -B
       examples/ChatTerminal/ChatTerminal.lpi` and the lazbuild line of
       `tests/run_suite_capped.sh`; long runs through `schu-colab job start` /
       `job wait`; `schu-colab pull` the logs; `schu-colab stop NAME`;
-      `schu-colab cost NAME` goes in the report. Subtasks run in the order
-      listed. Testing rule (owner, 2026-12-20): a subtask ends when the
-      programs it touched compile and the tests it names pass, together with
-      the existing tests of the routines it changed; it does not run the
-      whole suite. The default and -dAVX2 suites run once, before GA8
-      starts.
-  - [ ] GA8. A real `.gguf` in ChatTerminal (Colab, CPU High-RAM). No speed
-        or memory measurement (owner, 2026-12-20). Run `ChatTerminal FILE.gguf
-        --greedy -p "..." --max-new-tokens 128` on
-        `qwen2.5-0.5b-instruct-q4_k_m.gguf` and `-q4_0.gguf` (Qwen/Qwen2.5-
-        0.5B-Instruct-GGUF) under `--fp32`, `--int8`, `--int4`. This is the
-        first run on a file llama.cpp wrote. Acceptance: each of the six
-        runs answers the prompt in readable text (scrambled q/k rows or
-        wrong token ids show as unreadable output; that is a defect to fix
-        in this subtask); the `--int4` run on the Q4_0 file reports every
-        projection layer as loaded directly from the Q4_0 blocks; the report
-        quotes the six generated texts.
-        DEFERRED by the owner on 2026-12-20, not part of this subtask: the
-        comparison against llama.cpp. That is `pip install llama-cpp-python`,
-        a new `tools/gguf_llamacpp_reference.py` (loads the `.gguf`, renders
-        one fixed two-message chat with the file's own template, writes
-        prompt ids and 32 greedy ids as JSON), an opt-in test
-        `TestGGUFChatAgainstLlamaCpp` (`NEURAL_GGUF_FILE`,
-        `NEURAL_GGUF_LLAMACPP_REF`: same prompt ids and same first 16
-        generated ids under `--greedy --fp32`) on the Q4_K_M files
-        qwen2.5-0.5b-instruct-q4_k_m.gguf (Qwen/Qwen2.5-0.5B-Instruct-GGUF),
-        SmolLM2-135M-Instruct-Q4_K_M.gguf (bartowski/SmolLM2-135M-Instruct-
-        GGUF), tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf (TheBloke/TinyLlama-1.1B-
-        Chat-v1.0-GGUF) and gemma-2-2b-it-Q4_K_M.gguf (bartowski/gemma-2-2b-it-
-        GGUF). Nobody starts it without the owner's word.
-  - [ ] GA9. `--gpu` with a `.gguf` (Colab, L4). `ChatTerminal
-        qwen2.5-0.5b-instruct-q4_k_m.gguf --gpu --greedy`, default
-        `--int8` and `--int4`, against the same flags with `--cpu`.
-        Acceptance: the first 32 generated ids are equal between `--gpu` and
-        `--cpu` in each weight mode. No speed measurement. No code change is
-        expected; a difference is
-        a defect to fix in this subtask. Depends on GA8.
+      `schu-colab cost NAME` goes in the report.
 
 - [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
       (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
@@ -231,8 +133,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       for this list: an architecture gets a subtask when
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
-      mapping and a tensor rename inside `CreateLlamaGGUFReader`. Feature B
-      does not need GA8 or GA9. Every subtask has the same three parts.
+      mapping and a tensor rename inside `CreateLlamaGGUFReader`. Every
+      subtask has the same three parts.
       (1) Pico: extend `tools/make_pico_gguf_fixture.py` to convert the
       existing `tests/fixtures/tiny_<family>.safetensors` into
       `tiny_<family>_f32.gguf` with llama.cpp's tensor names and metadata
@@ -250,9 +152,15 @@ tools under `tools/` need no approval when they help the Pascal coding.
       the `.gguf` build with those of the safetensors build. Part (3) waits
       for the owner's word; parts (1) and (2) do not. Add the
       architecture to the error text at 25875 and to the README list.
-      `SaveLlamaToGGUFEx` is not extended here. Whether llama.cpp permutes
-      q/k rows for an architecture is open: its converter permutes for
-      "llama" only, as far as this plan could establish.
+      `SaveLlamaToGGUFEx` is not extended here. llama.cpp's converter
+      permutes the q/k rows of "llama" into the interleaved rotary layout
+      (`permute_qk` in `tools/make_pico_gguf_fixture.py` copies it; no real
+      "llama" checkpoint file has been loaded) and stores the q/k rows and
+      biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
+      answer correctly only without the de-interleave).
+      `CreateLlamaGGUFReader` de-interleaves "llama" only, so "gemma2" is
+      read in HF order, which no real "gemma2" file has checked. Part (3)
+      of each subtask shows the row order of its architecture.
   - [ ] GB1. "qwen3". Flags: `QKNorm`, `QKVBias` false, `HeadDim` from
         `qwen3.attention.key_length` (Qwen3-0.6B: 128 with hidden 1024).
         Renames: `blk.N.attn_q_norm.weight` / `attn_k_norm.weight` ->
@@ -305,8 +213,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         Real file: ibm-granite/granite-3.3-2b-instruct-GGUF Q4_K_M vs
         ibm-granite/granite-3.3-2b-instruct. Depends on: nothing.
   - [ ] GB7. Chat formats for the new architectures (Colab, CPU High-RAM).
-        DEFERRED with the llama.cpp comparison (see GA8), which this
-        subtask needs. `TestGGUFChatAgainstLlamaCpp` (GA8) on the real files of GB1, GB3,
+        DEFERRED with the llama.cpp comparison of "GGUF Feature A", which
+        this subtask needs. `TestGGUFChatAgainstLlamaCpp` (written by that
+        comparison) on the real files of GB1, GB3,
         GB4: same prompt ids, same first 16 greedy ids. Fixes land in
         `DetectChatFormat` or the renderer of that format in neuralchat.pas.
         Depends on the deferred llama.cpp comparison, GB1, GB3, GB4.
@@ -3456,14 +3365,6 @@ subtask that settles it.
 
 Suspected, unconfirmed:
 
-- [ ] Qwen2 q/k rows from a llama.cpp `.gguf`. `CreateLlamaGGUFReader`
-      (neuralpretrained.pas:26012-26025) calls `RegisterRowDeinterleave` on the q/k
-      rows and biases of "qwen2", and `SaveLlamaToGGUFEx` permutes them on
-      write, so `TestBuildFromGGUFQwen2RoundTrip` passes either way. If
-      llama.cpp's converter permutes q/k rows only for "llama", a real Qwen2.5
-      `.gguf` loads with scrambled q/k rows. Unconfirmed because no GGUF test
-      reads a file llama.cpp wrote. No subtask settles it; GA8 of "GGUF
-      Feature A" is the first run that can show it.
 - [ ] Half overflow in the split-K partials. `cai_dot_product_int8_splitk_h`
       (neural.cl) stores raw slab sums as half. By arithmetic a sum can exceed
       65504 and become infinite when activations are large (about |b| > 4
@@ -3477,9 +3378,12 @@ Suspected, unconfirmed:
       table cannot express (`TestLoadFromGGUFLlamaMergeOrderFollowsScores`
       covers distinct scores only). The branch also prepends U+2581
       to every segment between special tokens, even one that starts with a
-      space; that llama.cpp does the same is recalled, not read. No subtask
-      checks the ids of a real `.gguf` (TinyLlama, Mistral, Gemma) against
-      llama.cpp.
+      space; that llama.cpp does the same is recalled, not read. No run has
+      loaded a real `.gguf` whose `tokenizer.ggml.model` is "llama": the two
+      Qwen2.5-0.5B-Instruct files that ChatTerminal ran use "gpt2". The
+      deferred llama.cpp comparison of "GGUF Feature A" would check the ids
+      of a TinyLlama and a Gemma-2 file against llama.cpp; Mistral is in no
+      planned run.
 - [ ] `LoadSentencePieceModel` BPE split at U+2581. For `model_type = 2`
       it sets the Metaspace pre-tokenizer with split (neuralhftokenizer.pas
       2997-3000), so no merge crosses a U+2581; the GGUF "llama" branch and
@@ -3565,6 +3469,33 @@ the code is wrong is not examined:
       group totals of `--profile-sync` print as whole milliseconds (19.00,
       214.00 ms), so the layer timer appears to tick in milliseconds.
       Reported by the QG1 agent, not examined.
+
+Measured on Colab (NVIDIA L4 and the session's CPU); the cause is read in
+the code and not tested:
+
+- [ ] `--int4` text differs between `--gpu` and `--cpu`. `ChatTerminal
+      qwen2.5-0.5b-instruct-q4_k_m.gguf --greedy -p "Explain in one short
+      paragraph why the sky is blue." --max-new-tokens 128 --stats`: under
+      `--int8` the `--gpu` and `--cpu` texts are identical (67 tokens when
+      re-encoded with the checkpoint's tokenizer.json; ChatTerminal prints
+      no ids, so the comparison is on re-encoded text). Under `--int4` the
+      two texts are equal for the first 16 tokens and differ from token 17;
+      both texts are readable. The `--cpu --int4` text is the same with and
+      without `--max-fast-memory`. Likely cause: on the CPU,
+      `TNNetLayerConcatedWeights.FinishInt4WeightConversion` calls
+      `EnableInt8Input` (the int4 weights have no FP32-input CPU kernel), so
+      `TNNetConvolution.DotProductsQuantInt8Input` multiplies the int4
+      weights by int8 activations (`DotProductsTiledInt4Int8`); the OpenCL
+      kernel `cai_dot_product_int4_splitk` multiplies them by FP32
+      activations (`PrepareForComputeInt4` sets `FFP16Activations :=
+      false`). The two paths do different arithmetic. The difference comes
+      from the int4 paths, not from the `.gguf` loader; it is not checked on
+      a safetensors model directory. Settled by: the same comparison on a
+      safetensors model directory (Qwen/Qwen2.5-0.5B-Instruct, Colab
+      procedure of "GGUF Feature A" with `--gpu L4`). If the texts differ
+      there too, the owner decides between an FP32-input int4 kernel on the
+      CPU and int8 activations in the OpenCL int4 kernel. If they are equal
+      there, the `.gguf` int4 load becomes the next suspect.
 
 ## Bugs
 
@@ -5217,12 +5148,12 @@ Open points left by removed tasks:
 - [ ] GGUF writer follow-up: the llama-cpp-python parity arm of
       `tools/verify_gguf_writer.py` is wired but UNVERIFIED end-to-end (lib not
       installed here; pico demo GGUF may be too small for llama.cpp). The lib
-      runs on Colab: the llama.cpp comparison described under GA8 of "GGUF
-      Feature A" (deferred by the owner on 2026-12-20) installs
-      llama-cpp-python there; run this check in the same session on a
-      file `SaveLlamaToGGUFEx` wrote from the SmolLM2-135M safetensors and
-      confirm argmax/ranking agree. Note for that run: whether the writer's
-      q/k row permutation for `qwen2` matches llama.cpp is an open question.
+      runs on Colab: the llama.cpp comparison of "GGUF Feature A" (deferred
+      by the owner) installs llama-cpp-python there; run this check in the
+      same session on a file `SaveLlamaToGGUFEx` wrote from the SmolLM2-135M
+      safetensors and confirm argmax/ranking agree. `SaveLlamaToGGUFEx`
+      permutes the q/k rows for "llama" only and writes "qwen2" and "gemma2"
+      q/k rows in HF order, as `CreateLlamaGGUFReader` reads them.
 - [ ] Optimizer zoo expansion (SGD/Adam/AdamW + Lion + Adafactor exist now):
       REMAINING:
   - [ ] optional Adafactor follow-up: the omitted first-moment beta1 EMA + update
