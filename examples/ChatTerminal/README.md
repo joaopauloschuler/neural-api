@@ -34,9 +34,9 @@ It is planned (coded) to support: mixtral,
 gemma/2/3, recurrent_gemma, phi, gpt_oss, gpt_neo(x), gptj,
 gpt_bigcode, starcoder2, opt, cohere/cohere2, olmo2,
 granite/granitemoe, glm4, minicpm, bitnet, internlm2, falcon, rwkv,
-falcon_mamba, mamba2, nemotron_h, jamba, bloom, deepseek_v2,
-`.gguf` llama.cpp models and llama4/llama4_text (Llama 4 text-only —
-iRoPE + MoE, e.g. Llama-4-Scout; the vision tower is out of scope). Point it at a
+falcon_mamba, mamba2, nemotron_h, jamba, bloom and llama4/llama4_text
+(Llama 4 text-only — iRoPE + MoE, e.g. Llama-4-Scout; the vision tower is
+out of scope). Point it at a
 HuggingFace-style model directory (`config.json` + `model.safetensors` [or
 sharded index / pytorch_model.bin] + `tokenizer.json`
 [+ `tokenizer_config.json`]) and run either program:
@@ -48,6 +48,28 @@ git clone https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct q2
 neural-api/bin/x86_64-linux/bin/ChatTerminal q2/ --gpu
 neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 5000
 ```
+
+The model path may also be a `.gguf` checkpoint file (the llama.cpp
+format), or a directory that holds exactly one `.gguf` and no
+`config.json`. `TChatEngine.LoadModel` loads a `.gguf` checkpoint file whose
+`general.architecture` is `llama`, `qwen2` or `gemma2`, and refuses every
+other architecture. The `.gguf` checkpoint file replaces the JSON files of
+a model directory: `TNeuralHFTokenizer.LoadFromGGUF` reads the tokenizer from the
+`tokenizer.ggml.*` metadata (`tokenizer.ggml.model` `gpt2`: byte-level
+BPE; `llama`: SentencePiece BPE; `t5`: SentencePiece Unigram; any other
+value is refused), `tokenizer.chat_template` selects the chat format,
+`<arch>.context_length` sets the default `--ctx`, and
+`general.sampling.temp`, `top_k`, `top_p` and `penalty_repeat` supply the
+sampling defaults that `generation_config.json` supplies for a model
+directory. The reader decodes the ggml dtypes F32, F16, BF16, Q4_0, Q4_1,
+Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K; a startup notice lists
+the 2-D tensors of the `.gguf` checkpoint file by ggml dtype and what the
+weight mode (`--fp32`, `--int8`, `--int4`) does to each dtype. The `.gguf`
+tests read only fixture files that `TNNetGGUFWriter` or
+`tools/make_pico_gguf_fixture.py` wrote. No run has loaded a `.gguf`
+checkpoint file that llama.cpp wrote, and no run has compared the output of
+a real `.gguf` checkpoint file with its safetensors original or with
+llama.cpp. None of the tested models below is a `.gguf` checkpoint file.
 
 ### Tested models
 
@@ -162,7 +184,7 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--system "msg"` | initial system prompt | none |
 | `--int8` | int8 weight-only quantized inference (`pQuantizeInt8`) — less RAM **and** faster than fp32 on both CPU (fused AVX2 int8 kernels) and GPU: the quantized codes stay resident on the device (see below) | **on** |
 | `--fp32` | full-precision fp32 weights — more RAM, slower. Also switches the KV-cache default to fp32 | off |
-| `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations), and a layer whose block scales are all exact in half (zero or a normal half; on Qwen3.5-4B 169 of 169 int4 layers, on Qwen3.5-0.8B 126 of 127) holds them as half there, 18 instead of 20 bytes per 32 weights, with the same results (the `_hs` kernels; the startup notice counts those layers; `NEURAL_INT4_HALF_SCALES=0` keeps FP32 scales). Output quality below `--int8` | off |
+| `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. For a `.gguf` checkpoint file the startup notice of each load states the count of 2-D tensors per ggml dtype, and the `--int4` notice counts the int4 layers by route (loaded directly from the Q4_0 blocks, quantized from the rows by the loader, requantized from int8). On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations), and a layer whose block scales are all exact in half (zero or a normal half; on Qwen3.5-4B 169 of 169 int4 layers, on Qwen3.5-0.8B 126 of 127) holds them as half there, 18 instead of 20 bytes per 32 weights, with the same results (the `_hs` kernels; the startup notice counts those layers; `NEURAL_INT4_HALF_SCALES=0` keeps FP32 scales). Output quality below `--int8` | off |
 | `--kv-int8` | int8-quantized KV cache (per-row scale = max\|row\|/127): ~1/4 the KV RAM at long context, identical on CPU and GPU. Slightly lossy logits (drift on the order of e-2, greedy argmax stable); the FP32 K/V buffers are never allocated | **on** whenever the weights are int8 |
 | `--kv-fp32` | keep the bit-exact FP32 KV cache while the weights stay int8 | off |
 | `--low-memory` | drop each conv/linear layer's concatenated weight cache (`FConcatedWeights`) and compute per-neuron straight from the weights — less RAM, somewhat slower forward (`pLowMemory`). **Overridden by `--gpu`** (see below) | **on** |

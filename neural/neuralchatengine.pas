@@ -32,8 +32,9 @@ Coded by Claude (AI).
 //   - Config readers: config.json (model_type, max_position_embeddings)
 //     and generation_config.json (the checkpoint author's recommended
 //     sampling defaults), plus ApplySamplingDefaults, the per-parameter
-//     precedence resolver (explicit flag > generation_config > built-in
-//     fallback; --greedy hard-overrides everything).
+//     precedence resolver (explicit flag > generation_config, or the
+//     general.sampling.* metadata of a .gguf > built-in fallback; --greedy
+//     hard-overrides everything).
 //   - TChatEngine.LoadModel: tokenizer + chat-format autodetection +
 //     BuildFromPretrained (inference-only, int8 by default) + optional
 //     OpenCL offload + the TNNetStreamingDecoder KV-cache session +
@@ -313,7 +314,8 @@ type
 
   // Sampling-relevant fields of a HuggingFace generation_config.json, each
   // with a presence flag (an absent field must not override anything).
-  // Filled by ReadGenerationConfig, consumed by ApplySamplingDefaults.
+  // Filled by ReadGenerationConfig or ReadGGUFChatSettings, consumed by
+  // ApplySamplingDefaults.
   TGenConfigDefaults = record
     Found: boolean;              // file existed and parsed
     HasDoSample: boolean;        DoSample: boolean;
@@ -329,7 +331,10 @@ type
     Architecture: string;        // general.architecture: llama, qwen2, gemma2
     ContextLength: integer;      // <arch>.context_length
     ChatTemplate: string;        // tokenizer.chat_template ('' when absent)
-    GenCfg: TGenConfigDefaults;  // sampling defaults; not read: Found = false
+    GenCfg: TGenConfigDefaults;  // general.sampling.*; Found = false if none
+    MatrixGGMLTypes: array of integer; // distinct ggml dtypes of the 2-D tensors
+    MatrixCounts: array of integer;    // 2-D tensors per MatrixGGMLTypes entry
+    VectorCount: integer;        // 1-D tensors (norm gains, biases)
   end;
 
   // Text sinks. OnToken carries streamed reply text (print it live, or
@@ -435,7 +440,7 @@ type
     Grammar: TChatGrammarProcessor;   // --grammar; nil without it
     ChatFormat: TNeuralChatFormat;
     RawMode: boolean;            // FormatName 'raw': no chat template at all
-    GenCfg: TGenConfigDefaults;  // model's generation_config.json (if any)
+    GenCfg: TGenConfigDefaults;  // generation_config.json or GGUF metadata
     ReuseOK: boolean;            // KV-cache reuse sound for this architecture?
     // Cache checkpoints, the hybrid/recurrent counterpart of ReuseOK. A
     // recurrent layer's state has no per-position history to truncate, so a
@@ -812,9 +817,13 @@ procedure ApplySamplingDefaults(var Opt: TChatOptions;
 // ApplySamplingDefaults: the sampling defaults LoadModel resolves.
 procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
   out Cfg: TGenConfigDefaults);
-// Architecture, context length and chat template of a .gguf checkpoint file,
-// read through CreateLlamaGGUFReader (raises for an architecture it refuses).
+// Architecture, context length, chat template, general.sampling.* and tensor
+// dtype counts of a .gguf checkpoint file, read through CreateLlamaGGUFReader.
 function ReadGGUFChatSettings(const GGUFFile: string): TGGUFChatSettings;
+// The LoadModel notice for a .gguf: the 2-D tensor counts of the checkpoint
+// file by ggml dtype, and what WeightMode does to each dtype.
+function GGUFWeightDTypeNotice(const Settings: TGGUFChatSettings;
+  WeightMode: TChatWeightMode): string;
 // A microsecond clock for timing spans shorter than GetTickCount64's
 // millisecond: CLOCK_MONOTONIC on Linux, QueryPerformanceCounter on Windows,
 // gettimeofday (not monotonic) on other Unix. Only differences mean anything.
@@ -1135,9 +1144,12 @@ end;
 procedure PrintChatOptionsHelp();
 begin
   WriteLn('Options:');
-  WriteLn('  Sampling defaults come from the model''s generation_config.json when');
-  WriteLn('  present; otherwise top-p 0.2 + repetition-penalty 1.05. Explicit');
-  WriteLn('  flags override the config; --greedy overrides everything.');
+  WriteLn('  <model-dir> may be a .gguf checkpoint file (general.architecture llama,');
+  WriteLn('  qwen2 or gemma2), or a directory with one .gguf and no config.json.');
+  WriteLn('  Sampling defaults come from the model''s generation_config.json (from');
+  WriteLn('  the general.sampling.* metadata of a .gguf) when present; otherwise');
+  WriteLn('  top-p 0.2 + repetition-penalty 1.05. Explicit flags override the');
+  WriteLn('  config; --greedy overrides everything.');
   WriteLn('  --greedy              deterministic argmax: no sampler, no temperature,');
   WriteLn('                        no penalties (CPU/GPU parity + debugging)');
   WriteLn('  --temperature X       sampling temperature (1.0 = off)');
@@ -2051,12 +2063,13 @@ begin
 end;
 
 // Resolves the effective sampling settings in Opt. Per parameter the
-// precedence is: explicit CLI flag > generation_config.json > built-in
-// fallback (csFallbackTopP / csFallbackRepetitionPenalty). --greedy is a hard
-// override of everything, including explicit sampling flags - it is the
-// deterministic argmax parity/debug mode. A config with do_sample=false means
-// the model author recommends greedy: it contributes greedy defaults (explicit
-// flags still override individually, matching the per-parameter rule).
+// precedence is: explicit CLI flag > generation_config.json (GGUF metadata
+// for a .gguf) > built-in fallback (csFallbackTopP /
+// csFallbackRepetitionPenalty). --greedy is a hard override of everything,
+// including explicit sampling flags - it is the deterministic argmax
+// parity/debug mode. A config with do_sample=false means the model author
+// recommends greedy: it contributes greedy defaults (explicit flags still
+// override individually, matching the per-parameter rule).
 // Sampler choice from a config: top_p is preferred over top_k because this
 // library's plain top-k draws UNIFORMLY among the K most probable tokens; a
 // config top_k maps to the HF-style WEIGHTED top-k when no top_p is given.
@@ -2125,6 +2138,8 @@ function ReadGGUFChatSettings(const GGUFFile: string): TGGUFChatSettings;
 var
   Reader: TNNetGGUFReader;
   Config: TLlamaConfig;
+  TensorPos, MaxTensorPos, TypePos, GGMLType: integer;
+  TensorName: string;
 begin
   Result := Default(TGGUFChatSettings);
   Reader := CreateLlamaGGUFReader(GGUFFile, Config);
@@ -2132,9 +2147,79 @@ begin
     Result.Architecture := Config.ModelType;
     Result.ContextLength := Config.MaxPositions;
     Result.ChatTemplate := Reader.GetMetaString('tokenizer.chat_template', '');
+    with Result.GenCfg do
+    begin
+      HasTemperature := Reader.HasMetaKey('general.sampling.temp');
+      Temperature := Reader.GetMetaFloat('general.sampling.temp', 1.0);
+      HasTopK := Reader.HasMetaKey('general.sampling.top_k');
+      TopK := Reader.GetMetaInt('general.sampling.top_k', 0);
+      HasTopP := Reader.HasMetaKey('general.sampling.top_p');
+      TopP := Reader.GetMetaFloat('general.sampling.top_p', 0);
+      HasRepetitionPenalty := Reader.HasMetaKey('general.sampling.penalty_repeat');
+      RepetitionPenalty :=
+        Reader.GetMetaFloat('general.sampling.penalty_repeat', 1.0);
+      Found := HasTemperature or HasTopK or HasTopP or HasRepetitionPenalty;
+    end;
+    MaxTensorPos := Reader.Count - 1;
+    for TensorPos := 0 to MaxTensorPos do
+    begin
+      TensorName := Reader.TensorName(TensorPos);
+      if Reader.DimCount(TensorName) = 1 then
+      begin
+        Inc(Result.VectorCount);
+        continue;
+      end;
+      GGMLType := Reader.TensorGGMLType(TensorName);
+      TypePos := 0;
+      while (TypePos <= High(Result.MatrixGGMLTypes)) and
+        (Result.MatrixGGMLTypes[TypePos] <> GGMLType) do Inc(TypePos);
+      if TypePos > High(Result.MatrixGGMLTypes) then
+      begin
+        SetLength(Result.MatrixGGMLTypes, TypePos + 1);
+        SetLength(Result.MatrixCounts, TypePos + 1);
+        Result.MatrixGGMLTypes[TypePos] := GGMLType;
+        Result.MatrixCounts[TypePos] := 0;
+      end;
+      Inc(Result.MatrixCounts[TypePos]);
+    end;
   finally
     Reader.Free;
   end;
+end;
+
+function GGUFWeightDTypeNotice(const Settings: TGGUFChatSettings;
+  WeightMode: TChatWeightMode): string;
+var
+  TypePos: integer;
+  DTypeName, ToFP32, Action: string;
+begin
+  Result := '[checkpoint file 2-D tensors by ggml dtype:';
+  for TypePos := 0 to High(Settings.MatrixGGMLTypes) do
+  begin
+    DTypeName := GGMLTypeName(Settings.MatrixGGMLTypes[TypePos]);
+    if DTypeName = 'F32' then ToFP32 := ''
+    else if (DTypeName = 'F16') or (DTypeName = 'BF16') then
+      ToFP32 := 'converted to FP32'
+    else ToFP32 := 'dequantized to FP32';
+    case WeightMode of
+      cwmFP32:
+        if ToFP32 = '' then Action := 'kept as FP32' else Action := ToFP32;
+      cwmInt8: Action := 'quantized to int8 per row';
+      cwmInt4: Action := 'quantized to Q4_0 int4 or to int8 per row';
+    end;
+    if (WeightMode <> cwmFP32) and (ToFP32 <> '') then
+      Action := ToFP32 + ', then ' + Action;
+    if (WeightMode = cwmInt4) and (DTypeName = 'Q4_0') then
+      Action := 'copied as Q4_0 int4 blocks, or ' + Action;
+    if TypePos > 0 then Result := Result + ';';
+    Result := Result + Format(' %s x %d: %s',
+      [DTypeName, Settings.MatrixCounts[TypePos], Action]);
+  end;
+  Result := Result + Format('; %d 1-D tensors (norm gains, biases) load as FP32',
+    [Settings.VectorCount]);
+  if WeightMode = cwmInt4 then
+    Result := Result + '; the --int4 notice below counts the int4 layers';
+  Result := Result + ']';
 end;
 
 { TChatEngine }
@@ -2731,6 +2816,7 @@ var
   GGUFFile: string;             // the .gguf checkpoint file Opt.ModelDir names
   IsGGUF: boolean;              // ResolvePretrainedGGUFFile found GGUFFile
   GGUFSettings: TGGUFChatSettings;
+  SamplingSource: string;       // where the sampling defaults come from
   StopIds: TNeuralIntegerArray; // --grammar: the ids that end a reply
   LoadStart: QWord;             // per-phase load wall clock (tokenizer,
                                 // checkpoint + caches, GPU weight upload)
@@ -3007,6 +3093,7 @@ begin
       ' the load; on --gpu the packed codes stay resident on the device;' +
       ' output quality below int8]');
   end;
+  if IsGGUF then Notice(GGUFWeightDTypeNotice(GGUFSettings, Opt.WeightMode));
   if Opt.LowMemory then
     Notice('[low-memory forward (default) - concatenated weight cache dropped,' +
       ' per-neuron compute, not compatible with GPU,' +
@@ -3514,10 +3601,12 @@ begin
     if Opt.RepetitionPenalty <> 1.0 then
       Line := Line + Format(', repetition-penalty %.2f',
         [Opt.RepetitionPenalty]);
+    if IsGGUF then SamplingSource := 'general.sampling.* in the GGUF metadata'
+    else SamplingSource := 'generation_config.json';
     if GenCfg.Found then
-      Notice(Line + ' - flags > generation_config.json > fallback]')
+      Notice(Line + ' - flags > ' + SamplingSource + ' > fallback]')
     else
-      Notice(Line + ' - flags > built-in fallback (no generation_config.json)]');
+      Notice(Line + ' - flags > built-in fallback (no ' + SamplingSource + ')]');
   end;
 
   // End-of-turn marker as a token-id stop sequence (single id when the

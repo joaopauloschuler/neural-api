@@ -700,6 +700,7 @@ type
     procedure TestLlamaInt4RowImportLoad;
     procedure TestLlamaChatInt4RowImport;
     procedure TestChatEngineLoadsGGUF;
+    procedure TestChatEngineGGUFSamplingDefaults;
     procedure TestChatLogitAgreementPico;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
@@ -9227,6 +9228,10 @@ begin
         Engine.ModelType);
       AssertEquals('EOS from tokenizer.ggml.eos_token_id', 1,
         Engine.Tokenizer.EosId);
+      AssertTrue('dtype notice: ' + FNotices,
+        Pos('[checkpoint file 2-D tensors by ggml dtype: Q8_0 x 15: ' +
+          'dequantized to FP32; 5 1-D tensors (norm gains, biases) load as ' +
+          'FP32]', FNotices) > 0);
       GGUFIds := Copy(Engine.CachedTokens);
     finally
       Engine.Free;
@@ -9270,6 +9275,9 @@ begin
       AssertTrue('--int4 notice: ' + FNotices,
         Pos('(10 loaded directly from the checkpoint Q4_0 blocks, ' +
           '3 quantized from the checkpoint rows', FNotices) > 0);
+      AssertTrue('--int4 dtype notice: ' + FNotices,
+        Pos('Q4_0 x 15: copied as Q4_0 int4 blocks, or dequantized to FP32, ' +
+          'then quantized to Q4_0 int4 or to int8 per row;', FNotices) > 0);
     finally
       Engine.Free;
     end;
@@ -9277,6 +9285,69 @@ begin
     DeleteFile(Q4Path);
     RemoveDir(Q4Dir);
     RemoveChatModelDir(Dir);
+  end;
+end;
+
+// TChatEngine.LoadModel: general.sampling.top_k = 7 of a .gguf sets top-k 7, a
+// typed --top-k wins, a file without the key gets the fallback. By Claude (AI).
+procedure TTestNeuralPretrained.TestChatEngineGGUFSamplingDefaults;
+var
+  Engine: TChatEngine;
+
+  function LoadEngine(const FixtureName: string;
+    const Flags: array of string): TChatEngine;
+  var
+    Args: TStringList;
+    Opt: TChatOptions;
+    ArgPos: integer;
+    ErrorMsg: string;
+  begin
+    Result := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(FixturePath(FixtureName));
+      Args.Add('--fp32'); Args.Add('--cpu'); Args.Add('--serial');
+      Args.Add('--prefill-window'); Args.Add('0');
+      for ArgPos := 0 to High(Flags) do Args.Add(Flags[ArgPos]);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Result.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel ' + FixtureName + ': ' + ErrorMsg,
+        Result.LoadModel(Opt, ErrorMsg));
+    finally
+      Args.Free;
+    end;
+  end;
+
+begin
+  Engine := LoadEngine('tiny_llama_chat_top_k7.gguf', []);
+  try
+    AssertEquals('top-k from general.sampling.top_k', 7, Engine.Opt.TopK);
+    AssertTrue('a metadata top_k is the weighted top-k',
+      Engine.Opt.WeightedTopK);
+    AssertTrue('the sampling notice names the GGUF metadata: ' + FNotices,
+      Pos('flags > general.sampling.* in the GGUF metadata > fallback]',
+        FNotices) > 0);
+  finally
+    Engine.Free;
+  end;
+  Engine := LoadEngine('tiny_llama_chat_top_k7.gguf', ['--top-k', '3']);
+  try
+    AssertEquals('--top-k wins over the metadata', 3, Engine.Opt.TopK);
+    AssertFalse('--top-k is the uniform top-k', Engine.Opt.WeightedTopK);
+  finally
+    Engine.Free;
+  end;
+  Engine := LoadEngine('tiny_llama_chat.gguf', []);
+  try
+    AssertEquals('no metadata: no top-k', 0, Engine.Opt.TopK);
+    AssertEquals('no metadata: fallback top-p', csFallbackTopP,
+      Engine.Opt.TopP, 1e-6);
+    AssertTrue('the fallback notice: ' + FNotices,
+      Pos('(no general.sampling.* in the GGUF metadata)]', FNotices) > 0);
+  finally
+    Engine.Free;
   end;
 end;
 

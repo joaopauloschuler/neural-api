@@ -14,7 +14,8 @@ neural-api/bin/x86_64-linux/bin/ChatTerminal q2/ --gpu
 The conversation is kept as a multi-turn history rendered through the
 chat-template engine (`neural/neuralchat.pas`): the chat format is
 auto-detected by fingerprinting `tokenizer_config.json`'s `chat_template`
-(`DetectChatFormatFromConfigFile`) and each turn re-renders the whole
+(`DetectChatFormatFromConfigFile`; for a `.gguf` checkpoint file, its
+`tokenizer.chat_template` metadata through `DetectChatFormat`) and each turn re-renders the whole
 history (system prompt + user/assistant turns + generation prompt) and
 encodes it with the HF tokenizer (`EncodeChat`). The assistant reply
 **streams** to stdout as it decodes (delta printing with a BPE/UTF-8 prefix

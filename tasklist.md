@@ -105,7 +105,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         for every other architecture (25875).
         `BuildLlamaFromGGUFEx` (26065, "llama" only) and `BuildFromGGUFEx`
         (26092) call it, then the Llama builder; `ReadGGUFChatSettings`
-        (neuralchatengine.pas:2124) and ChatServer.lpr's
+        (neuralchatengine.pas:2137) and ChatServer.lpr's
         `PrepareDecisionAdapter` (442) call it for the metadata only.
         `BuildFromGGUFEx` takes `pWeightOwner`, `pLoRAAdapterDir` and
         `pOmitLMHead` with the meaning they have in `BuildFromPretrained`,
@@ -119,28 +119,35 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `ConfigFileName` skips the check. `CreatePretrainedTensorReader` (19428)
         returns a `TNNetGGUFReader` (ggml tensor names) for the `.gguf`
         extension.
-      - `TChatEngine.LoadModel` (neuralchatengine.pas:2727) calls
-        `ResolvePretrainedGGUFFile(Opt.ModelDir, ...)` first (2762). For a
-        model directory it reads `tokenizer.json` (2776, required),
-        `tokenizer_config.json` (2835, chat template through
-        `DetectChatFormatFromConfigFile`), `config.json` (2862
-        `max_position_embeddings`, 2890 `model_type`) and
-        `generation_config.json` (2120, in `ApplyModelSamplingDefaults`).
-        For a `.gguf` it reads none of them: `ReadGGUFChatSettings` (2124,
+      - `TChatEngine.LoadModel` (neuralchatengine.pas:2812) calls
+        `ResolvePretrainedGGUFFile(Opt.ModelDir, ...)` first (2848). For a
+        model directory it reads `tokenizer.json` (2862, required),
+        `tokenizer_config.json` (2921, chat template through
+        `DetectChatFormatFromConfigFile`), `config.json` (2948
+        `max_position_embeddings`, 2976 `model_type`) and
+        `generation_config.json` (2133, in `ApplyModelSamplingDefaults`).
+        For a `.gguf` it reads none of them: `ReadGGUFChatSettings` (2137,
         one reader through `CreateLlamaGGUFReader`) returns the architecture
-        (`ModelType`, 2889), `<arch>.context_length` (2860) and
-        `tokenizer.chat_template` (`DetectChatFormat`, 2831), and
-        `Tokenizer.LoadFromGGUF` (2788) loads the tokenizer; its
-        `TGGUFChatSettings.GenCfg` (328) is left `Found = false` and
-        `LoadModel` passes it to `ApplySamplingDefaults` (3497).
-        `ReadChatAttachmentConfig` (3564) reads `config.json` only for
-        `ModelType` "gemma4", which no `.gguf` architecture is. It calls
-        `BuildFromPretrained` four times (3050, 3089, 3143, 3152); the last
-        two pass `pWeightOwner` for the prefill twins, which borrow for all
-        three `.gguf` architectures. EOS is `Tokenizer.EosId` (3546); the
-        end-of-turn stop comes from `EndOfTurnMarker(ChatFormat)` (3525).
-        `TestChatEngineLoadsGGUF` (tests/TestNeuralPretrained.pas:9156) loads
-        `tests/fixtures/tiny_llama_chat.gguf` (written by
+        (`ModelType`, 2975), `<arch>.context_length` (2946),
+        `tokenizer.chat_template` (`DetectChatFormat`, 2917), the
+        `general.sampling.{temp,top_k,top_p,penalty_repeat}` keys in
+        `TGGUFChatSettings.GenCfg` (334; `Found = false` when none is
+        present; `TGenConfigDefaults` has no min-p field, so
+        `general.sampling.min_p` is not read), which `LoadModel` passes to
+        `ApplySamplingDefaults` (3585), and the count of 2-D tensors per
+        ggml dtype, which `GGUFWeightDTypeNotice` (2190) turns into one
+        notice per load (3096) stating what the weight mode does to each
+        dtype. `TNeuralHFTokenizer.LoadFromGGUF` (2874) loads the
+        tokenizer. `ReadChatAttachmentConfig` (3653) reads `config.json`
+        only for `ModelType` "gemma4", which no `.gguf` architecture is. It
+        calls `BuildFromPretrained` four times (3137, 3176, 3230, 3239); the
+        last two pass `pWeightOwner` for the prefill twins, which borrow for
+        all three `.gguf` architectures. EOS is `Tokenizer.EosId` (3635);
+        the end-of-turn stop comes from `EndOfTurnMarker(ChatFormat)` (3614).
+        `TestChatEngineLoadsGGUF` (tests/TestNeuralPretrained.pas:9157) loads
+        `tests/fixtures/tiny_llama_chat.gguf` and
+        `TestChatEngineGGUFSamplingDefaults` (9293) loads
+        `tests/fixtures/tiny_llama_chat_top_k7.gguf` (both written by
         `tools/make_pico_gguf_fixture.py --chat-only`).
       - GGUF carries the same facts as metadata: `tokenizer.ggml.*`,
         `tokenizer.chat_template`, `<arch>.context_length`,
@@ -182,29 +189,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       listed. Testing rule (owner, 2026-12-20): a subtask ends when the
       programs it touched compile and the tests it names pass, together with
       the existing tests of the routines it changed; it does not run the
-      whole suite. The default and -dAVX2 suites run once, after GA7.
-  - [ ] GA7. Sampling defaults, notices and docs for a `.gguf`.
-        `ReadGGUFChatSettings` (2124) fills `TGGUFChatSettings.GenCfg`, which
-        `LoadModel` passes to `ApplySamplingDefaults` for a `.gguf` (3497):
-        `general.sampling.temp`, `top_k`,
-        `top_p`, `penalty_repeat` fill `TGenConfigDefaults`; a file without
-        them leaves `Found = false` and `ApplySamplingDefaults` uses the
-        built-in fallback; the sampling notice (3518-3520) names
-        "GGUF metadata" instead of `generation_config.json`. One notice per
-        load states the ggml dtype counts of the weight tensors and what the
-        chosen weight mode does to them (e.g. "Q4_K x 168: dequantized, then
-        int8 per row"). Rewrite examples/ChatTerminal/README.md:33-38 (move
-        `.gguf` out of "planned (coded)", list the three architectures; the
-        text states that the tests read fixture files only, and that no run
-        compared a real `.gguf` with its safetensors original or with
-        llama.cpp), the `--int4` row (README.md:165), and the
-        ChatTerminal.md / ChatServer.md model-path text; `PrintChatOptionsHelp`
-        (1135) says `<model-dir>` may be a `.gguf` file. Tests:
-        `TestChatEngineGGUFSamplingDefaults` (fixture variant with
-        `general.sampling.top_k = 7`: `Opt.TopK = 7` without a flag, flag
-        wins when given) and the dtype notice text in
-        `TestChatEngineLoadsGGUF`. After this subtask the default and -dAVX2
-        suites run once (the testing rule above).
+      whole suite. The default and -dAVX2 suites run once, before GA8
+      starts.
   - [ ] GA8. A real `.gguf` in ChatTerminal (Colab, CPU High-RAM). No speed
         or memory measurement (owner, 2026-12-20). Run `ChatTerminal FILE.gguf
         --greedy -p "..." --max-new-tokens 128` on
@@ -215,7 +201,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         wrong token ids show as unreadable output; that is a defect to fix
         in this subtask); the `--int4` run on the Q4_0 file reports every
         projection layer as loaded directly from the Q4_0 blocks; the report
-        quotes the six generated texts. Depends on GA7.
+        quotes the six generated texts.
         DEFERRED by the owner on 2026-12-20, not part of this subtask: the
         comparison against llama.cpp. That is `pip install llama-cpp-python`,
         a new `tools/gguf_llamacpp_reference.py` (loads the `.gguf`, renders
@@ -245,7 +231,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
       build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
       mapping and a tensor rename inside `CreateLlamaGGUFReader`. Feature B
-      does not need GA7-GA9. Every subtask has the same three parts.
+      does not need GA8 or GA9. Every subtask has the same three parts.
       (1) Pico: extend `tools/make_pico_gguf_fixture.py` to convert the
       existing `tests/fixtures/tiny_<family>.safetensors` into
       `tiny_<family>_f32.gguf` with llama.cpp's tensor names and metadata

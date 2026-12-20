@@ -66,7 +66,8 @@ PER-REQUEST SAMPLING: temperature, top_p, top_k, min_p, repetition_penalty,
 frequency_penalty, presence_penalty and max_tokens (or the newer
 max_completion_tokens) may be set per request; each ABSENT field falls back
 to the value resolved at server launch (explicit CLI flag >
-generation_config.json > built-in fallback - the ChatTerminal precedence).
+generation_config.json, or general.sampling.* of a .gguf > built-in
+fallback - the ChatTerminal precedence).
 Absence is tracked at the JSON level, so 0.0 in a request is an explicit
 value, not "unset". A request "stop" field is IGNORED (the engine already
 stops on EOS + the chat format's end-of-turn marker); ignoring is noted on
@@ -130,7 +131,9 @@ begin
   WriteLn;
   WriteLn('<model-dir> holds config.json, model.safetensors (or a sharded');
   WriteLn('index / pytorch_model.bin), tokenizer.json and (for chat-format');
-  WriteLn('autodetection) tokenizer_config.json.');
+  WriteLn('autodetection) tokenizer_config.json. <model-dir> may instead be a');
+  WriteLn('.gguf checkpoint file: it holds the weights, the tokenizer and, when');
+  WriteLn('present, the chat template and the sampling defaults in one file.');
   WriteLn;
   WriteLn('An OpenAI-style HTTP server: POST /v1/chat/completions,');
   WriteLn('POST /v1/completions, GET /v1/models. Request fields temperature, top_p,');

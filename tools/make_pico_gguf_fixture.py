@@ -38,6 +38,10 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       same context, so a model directory holds exactly the weights of the
       file. Written by write_gguf_file (no gguf package needed).
 
+  tests/fixtures/tiny_llama_chat_top_k7.gguf
+      tiny_llama_chat.gguf plus the metadata key general.sampling.top_k = 7
+      (TestChatEngineGGUFSamplingDefaults).
+
 Run from the repository root:
   /home/bpsa/x/bin/python tools/make_pico_gguf_fixture.py
   python3 tools/make_pico_gguf_fixture.py --chat-only   (tiny_llama_chat.* only)
@@ -367,6 +371,9 @@ def write_chat_fixture():
         else:
             tensors.append((gguf_name, GGML_F32, data.shape, data.tobytes()))
     write_gguf_file(os.path.join(FIX, "tiny_llama_chat.gguf"), metadata,
+                    tensors)
+    write_gguf_file(os.path.join(FIX, "tiny_llama_chat_top_k7.gguf"),
+                    metadata + [("general.sampling.top_k", GGUF_INT32, 7)],
                     tensors)
     save_file(dequantized, os.path.join(FIX, "tiny_llama_chat.safetensors"))
     with open(os.path.join(FIX, "tiny_llama_chat_config.json"), "w") as f:
