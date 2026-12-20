@@ -9691,7 +9691,7 @@ var
   procedure WriteFile(const Arch, ScalingType: string; Factor: single;
     SlidingWindow: integer = 0; const FloatKey: string = '';
     FloatValue: single = 0; const IntKey: string = ''; IntValue: integer = 0;
-    const ExtraTensor: string = '');
+    const ExtraTensor: string = ''; KeyLength: integer = 0);
   const
     cBlockTensors: array[0..8] of string = ('attn_norm', 'attn_q', 'attn_k',
       'attn_v', 'attn_output', 'ffn_gate', 'ffn_up', 'ffn_down', 'ffn_norm');
@@ -9720,6 +9720,8 @@ var
         Writer.AddMetaFloat32(Arch + '.' + FloatKey, FloatValue);
       if IntKey <> '' then
         Writer.AddMetaUInt32(Arch + '.' + IntKey, IntValue);
+      if KeyLength > 0 then
+        Writer.AddMetaUInt32(Arch + '.attention.key_length', KeyLength);
       Writer.AddTensorFlat('token_embd.weight', [2, 2], Dummy, gwF32);
       Writer.AddTensorFlat('output_norm.weight', [4], Dummy, gwF32);
       if ExtraTensor <> '' then
@@ -9928,6 +9930,12 @@ begin
         Raised := Pos('must be in [1, head_dim=2]', E.Message) > 0;
     end;
     AssertTrue('phi3 rope.dimension_count > head_dim must raise', Raised);
+    // 14 / 46 as a single gives Trunc(46 * factor) = 13.
+    WriteFile('phi3', 'none', 1.0, 0, '', 0, 'rope.dimension_count', 14, '',
+      {KeyLength=}46);
+    CreateLlamaGGUFReader(GGUFPath, Config).Free;
+    AssertEquals('phi3 rotary channels of dimension_count 14, head_dim 46', 14,
+      Trunc(46 * Config.PartialRotaryFactor));
     WriteFile('phi3', 'yarn', 4.0);
     Raised := false;
     try

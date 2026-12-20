@@ -26040,12 +26040,11 @@ begin
         ImportError('GGUF import: ' + MetaKey('rope.dimension_count') + '=' +
           IntToStr(RotaryDims) + ' must be in [1, head_dim=' +
           IntToStr(HeadDim) + ']: ' + FileName);
+      // The builder takes Trunc(head_dim * factor) rotary channels; a single
+      // count / head_dim can truncate to count - 1 (46 * (14/46) gives 13).
       Config.PartialRotaryFactor := RotaryDims / HeadDim;
-      // The builder takes Trunc(head_dim * factor) rotary channels.
       if Trunc(HeadDim * Config.PartialRotaryFactor) <> RotaryDims then
-        ImportError('GGUF import: ' + MetaKey('rope.dimension_count') + '=' +
-          IntToStr(RotaryDims) + ' is not representable as a partial ' +
-          'rotary factor of head_dim=' + IntToStr(HeadDim) + ': ' + FileName);
+        Config.PartialRotaryFactor := (RotaryDims + 0.5) / HeadDim;
       Config.SlidingWindow := integer(Reader.GetMetaInt(
         MetaKey('attention.sliding_window'), 0));
       ReadRopeScalingMeta;

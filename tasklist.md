@@ -297,6 +297,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `phi3.attention.sliding_window` equal to the HF `sliding_window`
         (2047 for Phi-3-mini-4k, from memory); absent means full attention;
         the builder applies the window on every layer, as for safetensors;
+        a file written before llama.cpp's converter wrote this key (the
+        Microsoft file dates from April 2024, from memory) builds full attention, so its
+        logits differ from the safetensors build past 2047 tokens only;
         (d) `phi3.rope.scaling.original_context_length`, if present, equals
         `phi3.context_length` for the 4k file (the reader raises otherwise);
         (e) the file has `phi3.attention.layer_norm_rms_epsilon` (reader
