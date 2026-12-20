@@ -10659,7 +10659,7 @@ var
     CosineCount: integer;
   MaxDiff, MaxRefLogit, MinCosine, MeanCosine, CosineSum, Dot, NormR, NormG,
     Cosine: double;
-  QuantTypes, CosineLine: string;
+  QuantTypes, CosineLine, TokenizerMismatch: string;
 
   function EffectiveHeadDim(const C: TLlamaConfig): integer;
   begin
@@ -10840,22 +10840,48 @@ begin
   TokR := TNeuralHFTokenizer.Create();
   try
     TokG.LoadFromGGUF(GGUFFile);
-    TokR.LoadFromFile(RefDir + 'tokenizer.json');
+    // A mismatch is asserted after the logits, which use the reference ids;
+    // a tokenizer.json this tokenizer cannot load leaves the GGUF ids printed.
+    TokenizerMismatch := '';
+    try
+      TokR.LoadFromFile(RefDir + 'tokenizer.json');
+    except
+      on E: EHFTokenizerError do
+      begin
+        TokenizerMismatch := 'tokenizer.json not loaded: ' + E.Message;
+        FreeAndNil(TokR);
+      end;
+    end;
     for TextPos := 0 to High(Texts) do
     begin
       IdsG := TokG.Encode(Texts[TextPos]);
+      if not Assigned(TokR) then
+      begin
+        CosineLine := 'gguf ids of text ' + IntToStr(TextPos) + ':';
+        for TokenPos := 0 to High(IdsG) do
+          CosineLine := CosineLine + ' ' + IntToStr(IdsG[TokenPos]);
+        WriteLn(CosineLine);
+        continue;
+      end;
       IdsR := TokR.Encode(Texts[TextPos]);
-      AssertEquals('token count of text ' + IntToStr(TextPos),
-        Length(IdsR), Length(IdsG));
-      for TokenPos := 0 to High(IdsR) do
-        AssertEquals('text ' + IntToStr(TextPos) + ' token ' +
-          IntToStr(TokenPos), IdsR[TokenPos], IdsG[TokenPos]);
+      TokenPos := 0;
+      while (TokenPos <= High(IdsR)) and (TokenPos <= High(IdsG)) and
+        (IdsR[TokenPos] = IdsG[TokenPos]) do Inc(TokenPos);
+      if (TokenPos <= High(IdsR)) or (TokenPos <= High(IdsG)) then
+        TokenizerMismatch := TokenizerMismatch + Format('text %d: %d ids ' +
+          'gguf, %d safetensors, first difference at token %d; ',
+          [TextPos, Length(IdsG), Length(IdsR), TokenPos]);
     end;
-    WriteLn('tokenizer ids equal on ', Length(Texts), ' texts');
+    if TokenizerMismatch = '' then
+      WriteLn('tokenizer ids equal on ', Length(Texts), ' texts')
+    else
+      WriteLn('tokenizer ids differ: ', TokenizerMismatch);
     // The logit prompts: the chat prompt and two plain texts, as ids.
+    if not Assigned(TokR) then TokR := TokG;
     Prompts[0] := TokR.Encode(ChatPrompt);
     Prompts[1] := TokR.Encode(TokenizerTexts[0]);
     Prompts[2] := TokR.Encode(TokenizerTexts[2]);
+    if TokR = TokG then TokR := nil;
   finally
     TokR.Free;
     TokG.Free;
@@ -10949,6 +10975,7 @@ begin
       AssertTrue('max |logit diff| ' + FloatToStr(MaxDiff) + ' above ' +
         FloatToStr(ExactRelLogitTol) + ' x max |ref logit| ' +
         FloatToStr(MaxRefLogit), MaxDiff <= ExactRelLogitTol * MaxRefLogit);
+    AssertEquals('tokenizer ids', '', TokenizerMismatch);
   finally
     for PromptPos := 0 to LogitPromptCount - 1 do
       LogitsG[PromptPos].Free;
