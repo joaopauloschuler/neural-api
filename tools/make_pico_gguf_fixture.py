@@ -47,7 +47,7 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       (head_dim=6 decoupled from hidden=8 / heads=2, TIED head) converted
       to GGUF with general.architecture "qwen3", qwen3.attention.key_length
       and blk.N.attn_q_norm / attn_k_norm. The q/k rows stay in HF order
-      (NEOX rope, like "qwen2"); no real "qwen3" file has confirmed that.
+      (NEOX rope, like "qwen2"), as in Qwen3-0.6B-Q4_K_M.gguf.
       Written by write_gguf_file (no gguf package needed).
 
   tests/fixtures/tiny_gemma_f32.gguf
@@ -55,16 +55,16 @@ Writes, with the `gguf` Python package (the llama.cpp reference writer):
       layers, head_dim 6 decoupled from hidden 8 / heads 2, TIED head: its
       lm_head.weight equals the embedding and is not written) converted to
       GGUF with general.architecture "gemma" and the llama tensor names
-      (post_attention_layernorm -> ffn_norm). q/k rows in HF order, norm
-      gains raw; no real "gemma" file has confirmed either.
+      (post_attention_layernorm -> ffn_norm). q/k rows in HF order and
+      norm gains stored as 1 + w, as in gemma-1.1-2b-it-Q8_0.gguf.
 
   tests/fixtures/tiny_gemma3_f32.gguf
       The EXISTING tests/fixtures/tiny_gemma3.safetensors checkpoint (3
       layers, sliding_window_pattern 3, window 4, head_dim 6, TIED head)
       converted to GGUF with general.architecture "gemma3", the sandwich and
       q/k norm tensors, gemma3.rope.freq_base_swa and
-      gemma3.attention.sliding_window_pattern. q/k rows in HF order, norm
-      gains raw; no real "gemma3" file has confirmed either.
+      gemma3.attention.sliding_window_pattern. q/k rows in HF order and
+      norm gains stored as 1 + w, as in gemma-3-1b-it-BF16.gguf.
 
   tests/fixtures/tiny_olmo2_f32.gguf
       The EXISTING tests/fixtures/tiny_olmo2.safetensors checkpoint (2
@@ -191,8 +191,8 @@ def llama_gguf_tensors(cfg, weights, arch="llama"):
     permuted like convert_hf_to_gguf.py for "llama" (and "granite" when
     GRANITE_QK_PERMUTED). weights maps HF tensor names to
     float32 arrays (HF [out, in] row layout, q/k in HF rotate_half order);
-    norm gains are written raw (no +1 for gemma/gemma3, as the gemma2
-    reader)."""
+    gemma and gemma3 norm gains are written as 1 + w, as llama.cpp's Gemma
+    converters store them."""
     n_head = cfg["num_attention_heads"]
     n_kv = cfg["num_key_value_heads"]
     block_names = dict(HF_TO_GGUF)
@@ -210,6 +210,7 @@ def llama_gguf_tensors(cfg, weights, arch="llama"):
             del block_names[hf_suffix]
         block_names.update(PHI3_HF_TO_GGUF)
     permuted = arch == "llama" or (arch == "granite" and GRANITE_QK_PERMUTED)
+    gemma_gain = arch in ("gemma", "gemma3")
     yield "token_embd.weight", weights["model.embed_tokens.weight"], True
     for b in range(cfg["num_hidden_layers"]):
         hf_p = "model.layers.%d." % b
@@ -220,8 +221,12 @@ def llama_gguf_tensors(cfg, weights, arch="llama"):
                 data = permute_qk(data, n_head)
             elif permuted and hf_suffix == "self_attn.k_proj.weight":
                 data = permute_qk(data, n_kv)
+            elif gemma_gain and hf_suffix.endswith("norm.weight"):
+                data = data + 1
             yield gg_p + gg_suffix, data, data.ndim == 2
-    yield "output_norm.weight", weights["model.norm.weight"], False
+    final_norm = weights["model.norm.weight"]
+    yield "output_norm.weight", final_norm + 1 if gemma_gain else final_norm, \
+        False
     if not cfg["tie_word_embeddings"]:
         yield "output.weight", weights["lm_head.weight"], True
 

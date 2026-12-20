@@ -1137,7 +1137,7 @@ function BuildLlamaFromGGUF(const FileName: string;
   pQuantizeInt8: boolean = false): TNNet;
 
 // Opens a "llama"/"qwen2"/"qwen3"/"gemma"/"gemma2"/"gemma3"/"olmo2"/"phi3"/"granite" .gguf, fills Config from <arch>.*, renames
-// its tensors to the HF names and registers the "llama" q/k de-interleave; caller owns it.
+// its tensors to HF names, registers the "llama" q/k de-interleave and the Gemma gain offset -1; caller owns it.
 function CreateLlamaGGUFReader(const FileName: string;
   out Config: TLlamaConfig): TNNetGGUFReader;
 
@@ -25888,7 +25888,7 @@ const
   GraniteQKInterleaved = false;
 var
   Reader: TNNetGGUFReader;
-  Arch, GGUFPrefix, HFPrefix: string;
+  Arch, GGUFPrefix, HFPrefix, TensorNameAt: string;
   BlockCnt, HeadDim, NumLayersM1, RotaryDims, TensorMaxPos, TensorPos: integer;
   HasRopeFactorTensor: boolean;
 
@@ -26229,6 +26229,19 @@ begin
       end;
     end;
 
+    // llama.cpp's Gemma converters store every RMSNorm gain as 1 + w; the
+    // builder adds the 1 itself (RMSNormAddOne), so the reader serves w.
+    if (Arch = 'gemma') or (Arch = 'gemma2') or (Arch = 'gemma3') then
+    begin
+      TensorMaxPos := Reader.Count - 1;
+      for TensorPos := 0 to TensorMaxPos do
+      begin
+        TensorNameAt := Reader.TensorName(TensorPos);
+        if Copy(TensorNameAt, Length(TensorNameAt) - 10, 11) = 'norm.weight' then
+          Reader.RegisterValueOffset(TensorNameAt, -1.0);
+      end;
+    end;
+
     // llama.cpp's convert script permutes the q/k rows from HF rotate_half
     // into the interleaved rotary layout for "llama"; the reader undoes it so
     // the core builder receives HF-order rows. qwen2, qwen3, gemma, gemma2,
@@ -26354,7 +26367,8 @@ var
     end;
   end;
 
-  // Writes a 1-D norm gain [Cols]; always F32 (the llama.cpp convention).
+  // Writes a 1-D norm gain [Cols]; always F32 (the llama.cpp convention),
+  // and for gemma2 as 1 + w, the gain llama.cpp's Gemma converters store.
   procedure WriteNorm(const HFName, GGUFName: string; Cols: integer);
   var
     V: TNNetVolume;
@@ -26364,6 +26378,7 @@ var
       if V.Size <> Cols then
         ImportError('Llama GGUF export: norm "' + HFName + '" has ' +
           IntToStr(V.Size) + ' elements, expected ' + IntToStr(Cols) + '.');
+      if Gemma2 then V.Add(1.0);
       Writer.AddTensorFlat(GGUFName, [Cols], V, gwF32);
     finally
       V.Free;

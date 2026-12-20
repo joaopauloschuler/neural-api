@@ -10040,14 +10040,24 @@ end;
 // more than the 1e-4 gate, so a dropped or misrouted delta FAILS here.
 // Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestBuildFromGGUFGemma2RoundTrip;
+const
+  GainNames: array[0..4, 0..1] of string = (
+    ('blk.0.attn_norm.weight', 'model.layers.0.input_layernorm.weight'),
+    ('blk.0.post_attention_norm.weight',
+     'model.layers.0.post_attention_layernorm.weight'),
+    ('blk.0.ffn_norm.weight', 'model.layers.0.pre_feedforward_layernorm.weight'),
+    ('blk.0.post_ffw_norm.weight',
+     'model.layers.0.post_feedforward_layernorm.weight'),
+    ('output_norm.weight', 'model.norm.weight'));
 var
   NNRef, NNG: TNNet;
   Config, ConfigG: TLlamaConfig;
   GGUFPath: string;
-  Input, OutR, OutG: TNNetVolume;
+  Input, OutR, OutG, StoredGain, HFGain: TNNetVolume;
   i, s, SeqLen, Vocab, SDPACnt: integer;
   MaxDiff: double;
   Reader: TNNetSafeTensorsReader;
+  RawGGUF: TNNetGGUFReader;
 begin
   RandSeed := 424242;
   GGUFPath := GetTempDir(false) + 'cai_buildfromgguf_gemma2_' +
@@ -10059,6 +10069,24 @@ begin
       Config.VocabSize := integer(
         Reader.DimSize('model.embed_tokens.weight', 0));
     SaveLlamaToGGUF(Reader, Config, GGUFPath);
+    // llama.cpp's Gemma converters store every RMSNorm gain as 1 + w.
+    RawGGUF := TNNetGGUFReader.Create(GGUFPath);
+    StoredGain := TNNetVolume.Create;
+    HFGain := TNNetVolume.Create;
+    try
+      for i := 0 to High(GainNames) do
+      begin
+        RawGGUF.LoadTensorFlat(GainNames[i][0], StoredGain);
+        Reader.LoadTensorFlat(GainNames[i][1], HFGain);
+        HFGain.Add(1.0);
+        AssertEquals(GainNames[i][0] + ' is stored as 1 + w', 0,
+          MaxAbsVolumeDiff(StoredGain, HFGain), 1e-6);
+      end;
+    finally
+      HFGain.Free;
+      StoredGain.Free;
+      RawGGUF.Free;
+    end;
   finally
     Reader.Free;
   end;

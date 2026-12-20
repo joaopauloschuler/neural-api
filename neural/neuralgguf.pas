@@ -58,6 +58,9 @@ unit neuralgguf;
 //                           de-interleaved, i.e. back in HF order. A 1-D
 //                           target (a per-row q/k bias) is permuted the
 //                           same way (RowLen=1).
+//   RegisterValueOffset   - llama.cpp's Gemma converters store each RMSNorm
+//                           gain as 1 + w; registering a tensor with
+//                           offset -1 makes LoadTensorFlat serve w.
 //
 // This unit is coded by Claude (AI).
 {$mode objfpc}{$H+}
@@ -175,11 +178,14 @@ type
     FGGMLTypes: array of integer;        // parallel to inherited FTensors
     FDeinterleaveNames: array of string; // RegisterRowDeinterleave targets
     FDeinterleaveHeadDim: array of integer;
+    FValueOffsetNames: array of string;  // RegisterValueOffset targets
+    FValueOffsets: array of TNeuralFloat;
     procedure ParseFile(Stream: TFileStream);
     function ReadHeaderString(Stream: TFileStream): string;
     procedure ReadMetaValue(Stream: TFileStream; var Meta: TGGUFMetaValue);
     function FindMeta(const pKey: string): integer;
     function DeinterleaveHeadDimFor(const pName: string): integer;
+    function ValueOffsetFor(const pName: string): TNeuralFloat;
     // Resolves and range-checks a row request shared by the row-streaming
     // loaders, and returns the stored bytes per row. Coded by Claude (AI).
     function ValidateRowStreamRange(const pName: string;
@@ -226,6 +232,9 @@ type
     // hf_row[p + HeadDim/2] = stored[2p+1]) and serve HF-order rows.
     procedure RegisterRowDeinterleave(const pName: string;
       HeadDim: integer);
+    // Marks a tensor whose stored values carry a constant offset;
+    // LoadTensorFlat serves stored + Offset (Gemma norm gains: -1).
+    procedure RegisterValueOffset(const pName: string; Offset: TNeuralFloat);
 
     procedure LoadTensorFlat(const pName: string;
       Dest: TNNetVolume); override;
@@ -1584,6 +1593,33 @@ begin
   FDeinterleaveHeadDim[High(FDeinterleaveHeadDim)] := HeadDim;
 end;
 
+procedure TNNetGGUFReader.RegisterValueOffset(const pName: string;
+  Offset: TNeuralFloat);
+var
+  Idx: integer;
+begin
+  Idx := FindTensor(pName);
+  if Idx < 0 then
+    raise EGGUFError.CreateFmt(
+      'gguf: cannot register a value offset for missing tensor "%s": %s',
+      [pName, FFileName]);
+  SetLength(FValueOffsetNames, Length(FValueOffsetNames) + 1);
+  SetLength(FValueOffsets, Length(FValueOffsets) + 1);
+  FValueOffsetNames[High(FValueOffsetNames)] := pName;
+  FValueOffsets[High(FValueOffsets)] := Offset;
+end;
+
+function TNNetGGUFReader.ValueOffsetFor(const pName: string): TNeuralFloat;
+var
+  i, NamesHi: integer;
+begin
+  NamesHi := High(FValueOffsetNames);
+  for i := 0 to NamesHi do
+    if FValueOffsetNames[i] = pName then
+      exit(FValueOffsets[i]);
+  Result := 0;
+end;
+
 function TNNetGGUFReader.DeinterleaveHeadDimFor(
   const pName: string): integer;
 var
@@ -1734,6 +1770,8 @@ begin
   // it stays on LoadTensorFlat (biases are loaded whole anyway).
   if Result and (DeinterleaveHeadDimFor(pName) > 0) then
     Result := Length(FTensors[Idx].Shape) = 2;
+  // Value-offset targets are applied by LoadTensorFlat only.
+  if Result and (ValueOffsetFor(pName) <> 0) then Result := false;
 end;
 
 function TNNetGGUFReader.ValidateRowStreamRange(const pName: string;
@@ -1799,6 +1837,7 @@ begin
   // single elements along ne[0], which is not a row view.
   if Result and (DeinterleaveHeadDimFor(pName) > 0) then
     Result := Length(FTensors[Idx].Shape) = 2;
+  if Result and (ValueOffsetFor(pName) <> 0) then Result := false;
 end;
 
 procedure TNNetGGUFReader.LoadTensorPackedRowsQ4_0(const pName: string;
@@ -1943,6 +1982,7 @@ procedure TNNetGGUFReader.LoadTensorFlat(const pName: string;
   Dest: TNNetVolume);
 var
   Idx, GGMLType, HeadDim: integer;
+  ValueOffset: TNeuralFloat;
   NumElements: Int64;
   Rows, RowLen, r, SrcRow, RowBytes, rRowLen, RowsM1: Int64;
   Tmp: array of TNeuralFloat;
@@ -1975,31 +2015,35 @@ begin
     Rows := FTensors[Idx].Shape[0];
     LoadTensorRowsFlat(pName, 0, integer(Rows),
       integer(NumElements div Rows), Dest);
-    exit;
-  end;
-  Dest.ReSize(integer(NumElements), 1, 1);
-  if NumElements = 0 then exit;
-  ReadGGMLSpanInto(GGMLType, FDataStarts[0] + FTensors[Idx].DataBegin,
-    NumElements, Dest, 0);
-  if HeadDim > 0 then
+  end
+  else
   begin
-    // 1-D bias form: the permutation runs over single ELEMENTS along ne[0],
-    // which is not a row view, so it is shuffled after the decode. These
-    // targets are bias vectors, so the temporary is negligible.
-    Rows := FTensors[Idx].Shape[0];
-    RowLen := NumElements div Rows;
-    SetLength(Tmp, NumElements);
-    Move(Dest.FData[0], Tmp[0], NumElements * csNeuralFloatSize);
-    RowsM1 := Rows - 1;
-    RowBytes := RowLen * csNeuralFloatSize;   // invariant, hoisted (#5)
-    rRowLen := 0;                             // = r * RowLen, carried (#6)
-    for r := 0 to RowsM1 do
+    Dest.ReSize(integer(NumElements), 1, 1);
+    if NumElements = 0 then exit;
+    ReadGGMLSpanInto(GGMLType, FDataStarts[0] + FTensors[Idx].DataBegin,
+      NumElements, Dest, 0);
+    if HeadDim > 0 then
     begin
-      SrcRow := GGUFDeinterleavedSrcRow(r, HeadDim);
-      Move(Tmp[SrcRow * RowLen], Dest.FData[rRowLen], RowBytes);
-      Inc(rRowLen, RowLen);
+      // 1-D bias form: the permutation runs over single ELEMENTS along ne[0],
+      // which is not a row view, so it is shuffled after the decode. These
+      // targets are bias vectors, so the temporary is negligible.
+      Rows := FTensors[Idx].Shape[0];
+      RowLen := NumElements div Rows;
+      SetLength(Tmp, NumElements);
+      Move(Dest.FData[0], Tmp[0], NumElements * csNeuralFloatSize);
+      RowsM1 := Rows - 1;
+      RowBytes := RowLen * csNeuralFloatSize;   // invariant, hoisted (#5)
+      rRowLen := 0;                             // = r * RowLen, carried (#6)
+      for r := 0 to RowsM1 do
+      begin
+        SrcRow := GGUFDeinterleavedSrcRow(r, HeadDim);
+        Move(Tmp[SrcRow * RowLen], Dest.FData[rRowLen], RowBytes);
+        Inc(rRowLen, RowLen);
+      end;
     end;
   end;
+  ValueOffset := ValueOffsetFor(pName);
+  if ValueOffset <> 0 then Dest.Add(ValueOffset);
 end;
 
 { TNNetGGUFWriter }
