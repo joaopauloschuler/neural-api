@@ -16,7 +16,10 @@ tests/fixtures/synth/check-edits.json (tools/synth_check_edits_fixture.py): the 
 (the studio's Apply) on 7 scores of deterministic instruments, and the spectrogram's numbers. Against
 tests/fixtures/synth/check-compare.json (tools/synth_check_compare_fixture.py): the --compare table and text
 of two pairs, the check of a WAV file rendered here, the picture's sizes and spectrogram colours.
-Runs about 81 s on an 8-core Colab VM (the 3 pieces 17 s, 8 test scores 4 s each, threads 6 s).
+A score checked twice (the same text, bars and hop) is checked once per run (KeptChecked). The default
+run takes one random piece (bright), bar 1 of breakthrough on 1 and 8 threads and the edits of the voice
+and bass scores; TTestNeuralSynthCheckSlow (NEURAL_SLOW_TESTS=1) takes all three pieces, bars 1-2 and
+the edits of all 7 scores.
 Coded by Claude (AI).
 *)
 
@@ -25,7 +28,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, Math, fpcunit, testregistry, fpjson, jsonparser, sha1,
+  Classes, SysUtils, StrUtils, Math, fpcunit, testregistry, fpjson, jsonparser, sha1,
   neuralvolume, neuralsynthdsp, neuralsynththeory, neuralsynthscore, neuralsynthrender, neuralsynthcheck,
   neuralsynthcatalogue, neuralsynthpicture, SynthMeasures;
 
@@ -71,6 +74,17 @@ type
     procedure TestWavReaderRefusals;
   end;
 
+  // The cases the default run leaves out; registered only when SynthSlowTests.
+  TTestNeuralSynthCheckSlow = class(TTestCase)
+  published
+    // Bars 1-2 of breakthrough.
+    procedure TestSameReportOnAnyThreadCount;
+    // horizon, breakthrough and bright.
+    procedure TestPiecesWithinTheOriginalsRange;
+    // All 7 scores of check-edits.json.
+    procedure TestEditsMatchPython;
+  end;
+
 implementation
 
 const
@@ -92,6 +106,10 @@ const
     ('`arp.volume: -2`', '`"arp": {"volume": -2}`'),
     ('`octave: 5`', '`"octave": 5`'),
     ('`settings: {sub: 0.3}`', '`"settings": {"sub": 0.3}`'));
+  // TestPiecesWithinTheOriginalsRange's piece in the default run.
+  csDefaultPiece = 'beds/bright.json';
+  // TestEditsMatchPython's scores in the default run (the two that TestCompareMatchesPython checks too).
+  csDefaultEdits: array[0..1] of string = ('voice', 'bass');
   // The original's test score (tests/test_music_check.py _score): 10 bars, a build and a lift.
   csBaseScore = '{"key": "A minor", "tempo": 120, "progression": "i VI III VII", "sections": [' +
     '{"name": "intro", "bars": 2}, {"name": "build", "bars": 4}, {"name": "lift", "bars": 4}], "tracks": {' +
@@ -102,11 +120,21 @@ const
     '"riser": {"instrument": "riser", "only": ["build"], "steps": ". | . | x | -"}, ' +
     '"hat": {"instrument": "hat", "only": ["lift"], "steps": "..x. ..x. ..x. ..x."}}}';
 
+type
+  // A check KeptChecked made: Key (the score's text, name and bars), its report (and hop) and render.
+  // Coded by Claude (AI).
+  TKeptCheck = record
+    Key: string;
+    Report: TSynthCheckReport;
+    Render: TSynthRender;
+  end;
+
 var
   CheckFixture: TJSONObject = nil;
   RenderFixture: TJSONObject = nil;
   GoodChecked: boolean = False;
   GoodReport: TSynthCheckReport;
+  KeptChecks: array of TKeptCheck;
 
 function Fixture: TJSONObject;
 begin
@@ -142,6 +170,47 @@ begin
     Options.HasBars := True;
   end;
   Result := SynthCheckScore(Score, Options, Render);
+end;
+
+{ SynthCheckScore (csTestThreads, Bars when given, Hop) of the score ScoreText named Origin, and its render;
+  checked once per run for the same text, name, bars and hop (0: the hop SynthCheckFrameHop gives). }
+function KeptChecked(const ScoreText, Origin: string; const Bars: string; Hop: integer;
+  out Render: TSynthRender): TSynthCheckReport;
+var
+  Key: string;
+  KeptPos: integer;
+  Score: TSynthScore;
+  Options: TSynthRenderOptions;
+begin
+  Key := ScoreText + '|' + ChangeFileExt(ExtractFileName(Origin), '') + '|' + Bars;
+  for KeptPos := 0 to High(KeptChecks) do
+    if (KeptChecks[KeptPos].Key = Key) and ((Hop = KeptChecks[KeptPos].Report.Spectrogram.Hop) or ((Hop = 0) and
+      (KeptChecks[KeptPos].Report.Spectrogram.Hop = SynthCheckFrameHop(KeptChecks[KeptPos].Report.Seconds)))) then
+    begin
+      Render := KeptChecks[KeptPos].Render;
+      Exit(KeptChecks[KeptPos].Report);
+    end;
+  Score := SynthReadScore(ScoreText, Origin);
+  Options := SynthDefaultRenderOptions;
+  Options.ThreadCount := csTestThreads;
+  if Bars <> '' then
+  begin
+    Options.Bars := SynthParseBarRange(Bars, Score);
+    Options.HasBars := True;
+  end;
+  Result := SynthCheckScore(Score, Options, Hop, Render);
+  SetLength(KeptChecks, Length(KeptChecks) + 1);
+  KeptChecks[High(KeptChecks)].Key := Key;
+  KeptChecks[High(KeptChecks)].Report := Result;
+  KeptChecks[High(KeptChecks)].Render := Render;
+end;
+
+// KeptChecked without its render, at the default hop.
+function KeptChecked(const ScoreText, Origin: string; const Bars: string = ''): TSynthCheckReport;
+var
+  Render: TSynthRender;
+begin
+  Result := KeptChecked(ScoreText, Origin, Bars, 0, Render);
 end;
 
 // The original's test score with its top-level keys replaced by Changes' (a JSON object).
@@ -354,8 +423,8 @@ begin
   Expected := Fixture.Objects[Name];
   // render_check_bars: bars 2-3 of render_check (bar-range mode: the hooks' offsets, the excerpt).
   if Name = 'render_check_bars' then
-    Report := Checked(SynthReadScore(RenderFacts.Objects['render_check'].Objects['score'].AsJSON, 'render_check'), '2-3')
-  else Report := Checked(SynthReadScore(RenderFacts.Objects[Name].Objects['score'].AsJSON, Name));
+    Report := KeptChecked(RenderFacts.Objects['render_check'].Objects['score'].AsJSON, 'render_check', '2-3')
+  else Report := KeptChecked(RenderFacts.Objects[Name].Objects['score'].AsJSON, Name);
   AssertEquals(Name + ' verdict', Expected.Strings['verdict'], SynthCheckVerdict(Report));
   AssertEquals(Name + ' key heard', Expected.Objects['facts'].Strings['key_heard'], Report.Facts.KeyHeard);
   AssertEquals(Name + ' seconds', Expected.Floats['seconds'], Report.Seconds, 1e-9);
@@ -444,7 +513,8 @@ begin
   AssertHas('text', 'verdict: needs work', SynthCheckText(Report));
 end;
 
-procedure TTestNeuralSynthCheck.TestSameReportOnAnyThreadCount;
+// Bars of breakthrough (random drums, pads, a filter) checked on 1 and on 8 threads: the same report.
+procedure CheckSameReportOnAnyThreadCount(const Bars: string);
 var
   Score: TSynthScore;
   Options: TSynthRenderOptions;
@@ -452,26 +522,35 @@ var
   One, Eight: TSynthCheckReport;
   OneJson, EightJson: TJSONObject;
 begin
-  // Two bars of breakthrough (random drums, pads, a filter) on 1 and on 8 threads.
   Score := SynthLoadScore(SynthScorePath('beds/breakthrough.json'));
   Options := SynthDefaultRenderOptions;
-  Options.Bars := SynthParseBarRange('1-2', Score);
+  Options.Bars := SynthParseBarRange(Bars, Score);
   Options.HasBars := True;
   Options.ThreadCount := 1;
   One := SynthCheckScore(Score, Options, Render);
   Options.ThreadCount := csTestThreads;
   Eight := SynthCheckScore(Score, Options, Render);
-  AssertEquals('text', SynthCheckText(One), SynthCheckText(Eight));
+  TAssert.AssertEquals('text', SynthCheckText(One), SynthCheckText(Eight));
   OneJson := SynthCheckJSON(One);
   EightJson := SynthCheckJSON(Eight);
   try
     OneJson.Delete('timings');
     EightJson.Delete('timings');
-    AssertEquals('JSON', OneJson.AsJSON, EightJson.AsJSON);
+    TAssert.AssertEquals('JSON', OneJson.AsJSON, EightJson.AsJSON);
   finally
     OneJson.Free;
     EightJson.Free;
   end;
+end;
+
+procedure TTestNeuralSynthCheck.TestSameReportOnAnyThreadCount;
+begin
+  CheckSameReportOnAnyThreadCount('1');
+end;
+
+procedure TTestNeuralSynthCheckSlow.TestSameReportOnAnyThreadCount;
+begin
+  CheckSameReportOnAnyThreadCount('1-2');
 end;
 
 procedure TTestNeuralSynthCheck.TestNumberFormats;
@@ -498,20 +577,24 @@ begin
   AssertEquals('0', '0', SynthShortText(0));
 end;
 
-procedure TTestNeuralSynthCheck.TestPiecesWithinTheOriginalsRange;
+// The pieces of check.json, or only csDefaultPiece unless IsFull, within the original's range.
+procedure CheckPiecesWithinTheOriginalsRange(IsFull: boolean);
 var
   Piece, Seeded: TJSONObject;
   Report: TSynthCheckReport;
   Names: TStringList;
   Values: TSynthSignal;
-  PiecePos, SeedPos, NamePos, OutsideCount: integer;
+  PiecePos, SeedPos, NamePos, OutsideCount, PieceCount: integer;
   Low, High, Value, Margin: Double;
   KeysHeard, Outside: string;
 begin
   Outside := '';
+  PieceCount := 0;
   for PiecePos := 0 to Fixture.Arrays['pieces'].Count - 1 do
   begin
     Piece := Fixture.Arrays['pieces'].Objects[PiecePos];
+    if not IsFull and (Piece.Strings['file'] <> csDefaultPiece) then Continue;
+    Inc(PieceCount);
     Report := Checked(SynthLoadScore(SynthScorePath(Piece.Strings['file'])), Piece.Strings['bars']);
     // Every seed of the original gives the same findings; ours, the same.
     for SeedPos := 0 to Piece.Arrays['reports'].Count - 1 do
@@ -544,7 +627,7 @@ begin
         for SeedPos := 0 to Piece.Arrays['reports'].Count - 1 do
         begin
           Seeded := Piece.Arrays['reports'].Objects[SeedPos];
-          AssertTrue(Piece.Strings['file'] + ' ' + Names[NamePos], JsonNumber(Seeded, Names[NamePos], Value));
+          TAssert.AssertTrue(Piece.Strings['file'] + ' ' + Names[NamePos], JsonNumber(Seeded, Names[NamePos], Value));
           Low := Min(Low, Value);
           High := Max(High, Value);
         end;
@@ -562,8 +645,20 @@ begin
       Names.Free;
     end;
   end;
-  if Outside <> '' then Fail(Outside);
+  if IsFull then TAssert.AssertEquals('pieces', 3, PieceCount) else TAssert.AssertEquals('pieces', 1, PieceCount);
+  if Outside <> '' then TAssert.Fail(Outside);
 end;
+
+procedure TTestNeuralSynthCheck.TestPiecesWithinTheOriginalsRange;
+begin
+  CheckPiecesWithinTheOriginalsRange(False);
+end;
+
+procedure TTestNeuralSynthCheckSlow.TestPiecesWithinTheOriginalsRange;
+begin
+  CheckPiecesWithinTheOriginalsRange(True);
+end;
+
 
 function Good: TSynthCheckReport;
 begin
@@ -784,7 +879,8 @@ begin
   end;
 end;
 
-procedure TTestNeuralSynthCheck.TestEditsMatchPython;
+// The edits of check-edits.json's scores, or only csDefaultEdits' unless IsFull, equal the original's.
+procedure CheckEditsMatchPython(IsFull: boolean);
 var
   Cases, Expected, Finding: TJSONObject;
   Edits, Ops: TJSONArray;
@@ -796,35 +892,48 @@ begin
   EditCount := 0;
   for CasePos := 0 to Cases.Count - 1 do
   begin
+    if not IsFull and not AnsiMatchText(Cases.Names[CasePos], csDefaultEdits) then Continue;
     Expected := Cases.Objects[Cases.Names[CasePos]];
-    Report := Checked(SynthReadScore(Expected.Objects['score'].AsJSON, Cases.Names[CasePos] + '.json'));
-    AssertEquals(Cases.Names[CasePos] + ' verdict', Expected.Strings['verdict'], SynthCheckVerdict(Report));
-    AssertEquals(Cases.Names[CasePos] + ' findings', Expected.Arrays['findings'].Count, Length(Report.Findings));
+    Report := KeptChecked(Expected.Objects['score'].AsJSON, Cases.Names[CasePos] + '.json');
+    TAssert.AssertEquals(Cases.Names[CasePos] + ' verdict', Expected.Strings['verdict'], SynthCheckVerdict(Report));
+    TAssert.AssertEquals(Cases.Names[CasePos] + ' findings', Expected.Arrays['findings'].Count, Length(Report.Findings));
     for FindingPos := 0 to High(Report.Findings) do
     begin
       Finding := Expected.Arrays['findings'].Objects[FindingPos];
       Where := Format('%s finding %d (%s)', [Cases.Names[CasePos], FindingPos, Finding.Strings['topic']]);
-      AssertEquals(Where + ' topic', Finding.Strings['topic'], Report.Findings[FindingPos].Topic);
-      AssertEquals(Where + ' fixes', Finding.Integers['fixes'], Length(Report.Findings[FindingPos].Fixes));
+      TAssert.AssertEquals(Where + ' topic', Finding.Strings['topic'], Report.Findings[FindingPos].Topic);
+      TAssert.AssertEquals(Where + ' fixes', Finding.Integers['fixes'], Length(Report.Findings[FindingPos].Fixes));
       Edits := Finding.Arrays['edits'];
-      AssertEquals(Where + ' edits', Edits.Count, Length(Report.Findings[FindingPos].Edits));
+      TAssert.AssertEquals(Where + ' edits', Edits.Count, Length(Report.Findings[FindingPos].Edits));
       for EditPos := 0 to Edits.Count - 1 do
       begin
-        AssertEquals(Where + ' fix of edit', Edits.Objects[EditPos].Integers['fix'], Report.Findings[FindingPos].Edits[EditPos].FixIndex);
-        AssertEquals(Where + ' label', Edits.Objects[EditPos].Strings['label'], Report.Findings[FindingPos].Edits[EditPos].EditLabel);
+        TAssert.AssertEquals(Where + ' fix of edit', Edits.Objects[EditPos].Integers['fix'], Report.Findings[FindingPos].Edits[EditPos].FixIndex);
+        TAssert.AssertEquals(Where + ' label', Edits.Objects[EditPos].Strings['label'], Report.Findings[FindingPos].Edits[EditPos].EditLabel);
         Ops := GetJSON(Report.Findings[FindingPos].Edits[EditPos].Ops) as TJSONArray;
         try
           Difference := JSONDifference(Edits.Objects[EditPos].Arrays['ops'], Ops, 'ops');
         finally
           Ops.Free;
         end;
-        AssertEquals(Where + ' ' + Edits.Objects[EditPos].Strings['label'], '', Difference);
+        TAssert.AssertEquals(Where + ' ' + Edits.Objects[EditPos].Strings['label'], '', Difference);
         Inc(EditCount);
       end;
     end;
   end;
-  AssertTrue('edits compared', EditCount >= 20);
+  if IsFull then TAssert.AssertTrue('edits compared', EditCount >= 20)
+  else TAssert.AssertTrue('edits compared', EditCount >= 2);
 end;
+
+procedure TTestNeuralSynthCheck.TestEditsMatchPython;
+begin
+  CheckEditsMatchPython(False);
+end;
+
+procedure TTestNeuralSynthCheckSlow.TestEditsMatchPython;
+begin
+  CheckEditsMatchPython(True);
+end;
+
 
 procedure TTestNeuralSynthCheck.TestSpectrogramMatchesPython;
 var
@@ -835,7 +944,7 @@ var
   Python, Largest: Double;
 begin
   Expected := CheckEdits.Objects['spectrogram'];
-  Report := Checked(SynthReadScore(Expected.Objects['score'].AsJSON, 'loop_check.json'));
+  Report := KeptChecked(Expected.Objects['score'].AsJSON, 'loop_check.json');
   AssertEquals('rows', Expected.Integers['rows'], Report.Spectrogram.Rows);
   AssertEquals('columns', Expected.Integers['columns'], Report.Spectrogram.Columns);
   AssertEquals('hop', Expected.Integers['hop'], Report.Spectrogram.Hop);
@@ -872,7 +981,6 @@ var
   Reports: array[0..1] of TSynthCheckReport;
   Docs: array[0..1] of TJSONObject;
   Rows, Expected: TJSONArray;
-  Options: TSynthRenderOptions;
   Render: TSynthRender;
   Picture: TNNetVolume;
   Side: integer;
@@ -882,11 +990,9 @@ begin
   begin
     Pair := CheckCompare.Arrays['pairs'].Objects[PairPos];
     Hop := Pair.Integers['hop'];
-    Options := SynthDefaultRenderOptions;
-    Options.ThreadCount := csTestThreads;
     for Side := 0 to 1 do
       with Pair.Objects[Copy('ab', Side + 1, 1)] do
-        Reports[Side] := SynthCheckScore(SynthReadScore(Objects['score'].AsJSON, Strings['name'] + '.json'), Options, Hop, Render);
+        Reports[Side] := KeptChecked(Objects['score'].AsJSON, Strings['name'] + '.json', '', Hop, Render);
     Docs[0] := SynthCheckJSON(Reports[0]);
     Docs[1] := SynthCheckJSON(Reports[1]);
     Rows := SynthCheckCompareJSON(Docs[0], Docs[1]);
@@ -951,7 +1057,8 @@ var
 begin
   Expected := CheckCompare.Objects['audio'];
   WavName := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'loop_check.wav';
-  Render := SynthRenderScore(SynthReadScore(Expected.Objects['score'].AsJSON, 'loop_check.json'), SynthDefaultRenderOptions);
+  // The render of the check of loop_check (TestLoopCheckMatchesPython's, TestSpectrogramMatchesPython's).
+  KeptChecked(Expected.Objects['score'].AsJSON, 'loop_check.json', '', 0, Render);
   SynthWriteRenderWav(WavName, Render);
   try
     AssertEquals('the WAV the original checked', Expected.Strings['wav_sha1'], SHA1Print(SHA1File(WavName)));
@@ -1125,6 +1232,7 @@ end;
 
 initialization
   RegisterTest(TTestNeuralSynthCheck);
+  if SynthSlowTests then RegisterTest(TTestNeuralSynthCheckSlow);
 
 finalization
   FreeAndNil(CheckFixture);
