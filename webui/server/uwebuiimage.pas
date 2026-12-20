@@ -925,6 +925,7 @@ end;
 procedure TWebUIQwenImagePipeline.PipelinePhase(
   Phase: TQwenImage21PipelinePhase);
 begin
+  if Phase in [qppLoadTransformer, qppLoadVae] then ReturnFreedHostMemory();
   case Phase of
     qppLoadVisionTower: DoStage(wisReadVisionEncoder);
     qppLoadVaeEncoder: DoStage(wisReadImageEncoder);

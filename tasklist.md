@@ -8919,10 +8919,32 @@ modified; limits come from the model and the software, not from the test card.
         (the example's): about 108 s of 263.9 s, with the files in the page cache. The diagnosis said
         133 s of a 207 s picture on an L4; measured here: about 108 s of 264 s.
       - Every task: the PNG md5s above for the same commands and bodies.
-- [ ] Q1 Web UI: return freed host memory before the builds in the Qwen path
+- [x] Q1 Web UI: return freed host memory before the builds in the Qwen path
       (`ReturnFreedHostMemory` in `TWebUIQwenImagePipeline.PipelinePhase`, as the SD path does).
-- [ ] Q2 The Qwen VAE nets set the output sharing flag before the build, not after
+      Done 2026-12-19: called before `qppLoadTransformer` and `qppLoadVae` (the SD path's two loads).
+      One 1024 picture in a fresh `WebUIServer --gpu` (Q0's body; Q0's 1024 pictures came after a 256
+      one): PNG md5 `e0cfa4798ac148380ea5583fda4745c8`, equal. Host sampled at the loads: 1176 MB
+      before the image network (Q0 second 1024: 6413), 904 MB before the image decoder (Q0: 5602);
+      decoder interval max 3420 MB (Q0: 6666, with Q2). RSS kept after the picture 3346 MB (Q0:
+      5025 / 5310). VmHWM 9797 MB (Q0: 9794; its peak is step 1, which Q1 does not touch). Wall
+      275.9 s (Q0: 265.7 s; +5.3 s in the image network interval, +1.5 s in the decoder interval;
+      the trim's own time was not measured apart). The effect on a second picture's peak was not run.
+- [x] Q2 The Qwen VAE nets set the output sharing flag before the build, not after
       (each `PrepareNet` before `BuildQwenImage21Vae*Net`). Inferred: 1-2 GB while a tile net is built.
+      Done 2026-12-19 in `TQwenImage21VaeDecoder.PrepareNet` and `TQwenImage21VaeEncoder.PrepareNet`
+      (the only builders of these nets; the example, the web UI and the tests reach them through
+      `Decode`/`Encode`): with the flag set, `TNNet.RegisterLayer` releases each planned output as the
+      layer is added; set after, the build allocated every activation and the first forward freed them.
+      Example 1024 (Q0's command): PNG md5 `88d49c24b72e57271c043f3d2df37173`, equal; host in the VAE
+      decode 3611 MB before, sampled max 3612 MB (Q0: 5430); card 1788 MiB (unchanged); decode 9.2 s
+      (Q0: 10.3); VmHWM 9734 MB (unchanged, in denoise); total 269.4 s (Q0: 268.4). Pico GPU md5 equal.
+      The 15 `TestQwenImage21Vae*` tests: 14 pass; `TestQwenImage21VaeDecoderOpenCLSharedOutputs`
+      ("bytes saved" 2713600 expected, 2535424 got) fails the same way without this change (checked on
+      the VM with the unchanged unit): an earlier failure, not examined.
+      Build note: the example (-O3) and the web UI (-O4; same defines) share `bin/x86_64-linux/units`;
+      an incremental build mixes them and changes the picture (an example so built gave the web UI's
+      md5), so the -O level is the likely cause of Q0's example/web UI difference (inferred). Measure
+      each program right after its own `lazbuild -B`.
 - [ ] Q3 The weightless layers of the transformer block attach inference-only
       (`InferenceOnlyUnlessTrainable` in `AddQwenImage21Block`). Inferred: 0.9-1.9 GB at 1024x1024.
 - [ ] Q4 Host output sharing on the step and prefix nets (needs Q3; `ShareHostOutputsByLiveness` in

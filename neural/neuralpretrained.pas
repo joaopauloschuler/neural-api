@@ -81319,11 +81319,12 @@ begin
   CheckQwenImage21VaeImageSize(FConfig, ImageW, ImageH);
   ReleaseNet();
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwenImage21VaeEncoderNet(FNet, FConfig, ImageW, ImageH);
   FNet.BuildWeightOwner := nil;
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNetImageW := ImageW;
   FNetImageH := ImageH;
 end;
@@ -81473,6 +81474,8 @@ begin
   FNetPhases.LatentH := LatentH;
   PhaseStart := Now();
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwenImage21VaeDecoderNet(FNet, FConfig, LatentW, LatentH);
   FNet.BuildWeightOwner := nil;
@@ -81481,7 +81484,6 @@ begin
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
   FNetPhases.ThreadsMs := (Now() - PhaseStart) * MSecsPerDay;
   FNet.LayerProfiling := FLayerProfiling;
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   {$IFDEF OpenCL}
   if Assigned(FOpenCLContextNet) then
   begin
