@@ -717,6 +717,7 @@ type
     procedure TestBuildFromGGUFOlmo2LogitParity;
     procedure TestBuildFromGGUFPhi3LogitParity;
     procedure TestBuildFromGGUFGraniteLogitParity;
+    procedure TestGGUFRealCheckpointAgainstSafeTensors;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
     procedure TestBuildFromGGUFRejectsUnknownArch;
     procedure TestBuildFromGGUFWeightOwnerTwin;
@@ -10588,6 +10589,318 @@ begin
   AssertTrue('SaveLlamaToGGUF must refuse an olmo2 config', Raised);
   AssertFalse('SaveLlamaToGGUF wrote no olmo2 file', FileExists(GGUFPath));
   DeleteFile(GGUFPath);
+end;
+
+// Opt-in (NEURAL_GGUF_FILE, NEURAL_GGUF_REFERENCE_DIR): a real .gguf against
+// its safetensors original - TLlamaConfig, tokenizer ids, FP32 logits.
+procedure TTestNeuralPretrained.TestGGUFRealCheckpointAgainstSafeTensors;
+const
+  // F32 / F16 / BF16 weights: the logits may differ by this share of the
+  // largest reference |logit| (BF16 -> F16 rounding of tiny weights only).
+  ExactRelLogitTol = 1e-3;
+  // Quantized weights: Q4_K_M noise keeps each logit row nearly parallel to
+  // the reference row; a wrong row order, norm offset or scale turns it.
+  QuantMinRowCosine = 0.9;
+  MaxPromptTokens = 32;
+  TokenizerTexts: array[0..4] of string = (
+    'Hello, world! How are you today?',
+    'The quick brown fox jumps over the lazy dog. 1234567890 3.14159',
+    'Grüße aus Köln: naïve café, Ελληνικά, Привет, 日本語のテキスト, ' +
+      '한국어, emoji 🚀🎉.',
+    '  leading spaces,'#9'tabs'#10'and new lines'#10#10'  def f(x):'#10 +
+      '      return x**2',
+    'What is the capital of France? Answer in one sentence.');
+  LogitPromptCount = 3;
+var
+  GGUFFile, RefDir: string;
+  GGUFReader: TNNetGGUFReader;
+  ConfigG, ConfigR: TLlamaConfig;
+  TokG, TokR: TNeuralHFTokenizer;
+  RefFormat, GGUFFormat: TNeuralChatFormat;
+  ChatPrompt: string;
+  Texts: array of string;
+  Prompts: array[0..LogitPromptCount - 1] of TNeuralIntegerArray;
+  LogitsG: array[0..LogitPromptCount - 1] of TNNetVolume;
+  IdsG, IdsR: TNeuralIntegerArray;
+  Mismatches: TStringList;
+  NN: TNNet;
+  Input, OutR: TNNetVolume;
+  IsQuantized: boolean;
+  TensorPos, TextPos, PromptPos, TokenPos, SeqLen, Vocab, VocabPos,
+    LogitPos, ArgMaxR, ArgMaxG, Top1Agree, PositionCount, TensorType: integer;
+  MaxDiff, MaxRefLogit, MinCosine, Dot, NormR, NormG, Cosine: double;
+  QuantTypes: string;
+
+  function EffectiveHeadDim(const C: TLlamaConfig): integer;
+  begin
+    if C.HeadDim > 0 then Result := C.HeadDim
+    else Result := C.HiddenSize div C.NumHeads;
+  end;
+
+  function RotaryDims(const C: TLlamaConfig): integer;
+  begin
+    if (C.PartialRotaryFactor <= 0) or (C.PartialRotaryFactor >= 1) then
+      Result := EffectiveHeadDim(C)
+    else Result := Trunc(EffectiveHeadDim(C) * C.PartialRotaryFactor);
+  end;
+
+  procedure CheckInt(const Name: string; G, R: Int64);
+  begin
+    if G <> R then
+      Mismatches.Add(Name + ': gguf ' + IntToStr(G) + ', safetensors ' +
+        IntToStr(R));
+  end;
+
+  procedure CheckFloat(const Name: string; G, R: double);
+  begin
+    if Abs(G - R) > 1e-5 * Max(1.0, Abs(R)) then
+      Mismatches.Add(Name + ': gguf ' + FloatToStr(G) + ', safetensors ' +
+        FloatToStr(R));
+  end;
+
+  procedure CheckBool(const Name: string; G, R: boolean);
+  begin
+    if G <> R then
+      Mismatches.Add(Name + ': gguf ' + BoolToStr(G, true) +
+        ', safetensors ' + BoolToStr(R, true));
+  end;
+
+  // Runs every prompt through NN (input width SeqLen, zero-padded); Dest[p]
+  // receives the (SeqLen,1,vocab) logits of prompt p.
+  procedure ComputePromptLogits(NN: TNNet;
+    var Dest: array of TNNetVolume);
+  var
+    PromptIdx, IdPos: integer;
+  begin
+    for PromptIdx := 0 to High(Dest) do
+    begin
+      Input.Fill(0);
+      for IdPos := 0 to High(Prompts[PromptIdx]) do
+        Input.FData[IdPos] := Prompts[PromptIdx][IdPos];
+      NN.Compute(Input);
+      NN.GetOutput(Dest[PromptIdx]);
+    end;
+  end;
+
+begin
+  GGUFFile := GetEnvironmentVariable('NEURAL_GGUF_FILE');
+  RefDir := GetEnvironmentVariable('NEURAL_GGUF_REFERENCE_DIR');
+  if (GGUFFile = '') or (RefDir = '') then
+    Ignore('no real checkpoint (set NEURAL_GGUF_FILE and ' +
+      'NEURAL_GGUF_REFERENCE_DIR)');
+  RefDir := IncludeTrailingPathDelimiter(RefDir);
+
+  // ---- TLlamaConfig, field by field ----
+  GGUFReader := CreateLlamaGGUFReader(GGUFFile, ConfigG);
+  try
+    IsQuantized := false;
+    QuantTypes := '';
+    for TensorPos := 0 to GGUFReader.Count - 1 do
+    begin
+      TensorType := GGUFReader.TensorGGMLType(GGUFReader.TensorName(TensorPos));
+      // ggml F32, F16, BF16
+      if not (TensorType in [0, 1, 30]) then
+      begin
+        IsQuantized := true;
+        if Pos(' ' + GGMLTypeName(TensorType), QuantTypes) = 0 then
+          QuantTypes := QuantTypes + ' ' + GGMLTypeName(TensorType);
+      end;
+    end;
+    GGUFFormat := DetectChatFormat(GGUFReader.GetMetaString(
+      'tokenizer.chat_template', ''));
+  finally
+    GGUFReader.Free;
+  end;
+  ConfigR := ReadLlamaConfigFromJSONFile(RefDir + 'config.json');
+  WriteLn('gguf config: ', LlamaConfigToString(ConfigG));
+  WriteLn('safetensors config: ', LlamaConfigToString(ConfigR));
+  Mismatches := TStringList.Create;
+  try
+    // HeadDim 0 means hidden/heads; PartialRotaryFactor is compared as the
+    // rotary channel count the builder takes; floats to 1e-5 relative.
+    if ConfigG.ModelType <> ConfigR.ModelType then
+      Mismatches.Add('ModelType: gguf ' + ConfigG.ModelType +
+        ', safetensors ' + ConfigR.ModelType);
+    CheckInt('HiddenSize', ConfigG.HiddenSize, ConfigR.HiddenSize);
+    CheckInt('IntermediateSize', ConfigG.IntermediateSize,
+      ConfigR.IntermediateSize);
+    CheckInt('NumLayers', ConfigG.NumLayers, ConfigR.NumLayers);
+    CheckInt('NumHeads', ConfigG.NumHeads, ConfigR.NumHeads);
+    CheckInt('NumKVHeads', ConfigG.NumKVHeads, ConfigR.NumKVHeads);
+    CheckInt('VocabSize', ConfigG.VocabSize, ConfigR.VocabSize);
+    CheckInt('MaxPositions', ConfigG.MaxPositions, ConfigR.MaxPositions);
+    CheckInt('HeadDim (effective)', EffectiveHeadDim(ConfigG),
+      EffectiveHeadDim(ConfigR));
+    CheckInt('rotary dims', RotaryDims(ConfigG), RotaryDims(ConfigR));
+    CheckInt('SlidingWindow', ConfigG.SlidingWindow, ConfigR.SlidingWindow);
+    CheckInt('SlidingWindowPattern', ConfigG.SlidingWindowPattern,
+      ConfigR.SlidingWindowPattern);
+    CheckInt('RopeScaling.Mode', Ord(ConfigG.RopeScaling.Mode),
+      Ord(ConfigR.RopeScaling.Mode));
+    CheckFloat('RopeScaling.Factor', ConfigG.RopeScaling.Factor,
+      ConfigR.RopeScaling.Factor);
+    CheckFloat('RmsNormEps', ConfigG.RmsNormEps, ConfigR.RmsNormEps);
+    CheckFloat('RopeTheta', ConfigG.RopeTheta, ConfigR.RopeTheta);
+    CheckFloat('RopeLocalTheta', ConfigG.RopeLocalTheta,
+      ConfigR.RopeLocalTheta);
+    CheckFloat('EmbedScale', ConfigG.EmbedScale, ConfigR.EmbedScale);
+    CheckFloat('QueryPreAttnScalar', ConfigG.QueryPreAttnScalar,
+      ConfigR.QueryPreAttnScalar);
+    CheckFloat('AttnLogitSoftCap', ConfigG.AttnLogitSoftCap,
+      ConfigR.AttnLogitSoftCap);
+    CheckFloat('FinalLogitSoftCap', ConfigG.FinalLogitSoftCap,
+      ConfigR.FinalLogitSoftCap);
+    CheckFloat('EmbeddingMultiplier', ConfigG.EmbeddingMultiplier,
+      ConfigR.EmbeddingMultiplier);
+    CheckFloat('ResidualMultiplier', ConfigG.ResidualMultiplier,
+      ConfigR.ResidualMultiplier);
+    CheckFloat('AttentionMultiplier', ConfigG.AttentionMultiplier,
+      ConfigR.AttentionMultiplier);
+    CheckFloat('LogitsScaling', ConfigG.LogitsScaling, ConfigR.LogitsScaling);
+    CheckBool('TieWordEmbeddings', ConfigG.TieWordEmbeddings,
+      ConfigR.TieWordEmbeddings);
+    CheckBool('QKVBias', ConfigG.QKVBias, ConfigR.QKVBias);
+    CheckBool('QKNorm', ConfigG.QKNorm, ConfigR.QKNorm);
+    CheckBool('GegluFFN', ConfigG.GegluFFN, ConfigR.GegluFFN);
+    CheckBool('RMSNormAddOne', ConfigG.RMSNormAddOne, ConfigR.RMSNormAddOne);
+    CheckBool('SandwichNorm', ConfigG.SandwichNorm, ConfigR.SandwichNorm);
+    CheckBool('AltSlidingWindow', ConfigG.AltSlidingWindow,
+      ConfigR.AltSlidingWindow);
+    CheckBool('FusedQKVGateUp', ConfigG.FusedQKVGateUp,
+      ConfigR.FusedQKVGateUp);
+    CheckBool('PostNormReordered', ConfigG.PostNormReordered,
+      ConfigR.PostNormReordered);
+    CheckBool('QKNormFullWidth', ConfigG.QKNormFullWidth,
+      ConfigR.QKNormFullWidth);
+    CheckBool('InterleavedRotary', ConfigG.InterleavedRotary,
+      ConfigR.InterleavedRotary);
+    CheckBool('IsMoE', ConfigG.IsMoE, ConfigR.IsMoE);
+    WriteLn('config mismatches: ', Mismatches.Count, ' ',
+      Mismatches.CommaText);
+    AssertEquals('TLlamaConfig mismatches: ' + Mismatches.CommaText, 0,
+      Mismatches.Count);
+  finally
+    Mismatches.Free;
+  end;
+
+  // ---- tokenizer ids: GGUF metadata vs tokenizer.json ----
+  RefFormat := DetectChatFormatFromConfigFile(RefDir + 'tokenizer_config.json');
+  WriteLn('chat format: gguf ', ChatFormatName(GGUFFormat), ', safetensors ',
+    ChatFormatName(RefFormat));
+  if RefFormat = cfUnknown then RefFormat := cfChatML;
+  ChatPrompt := ApplyChatTemplate(RefFormat,
+    [ChatMessage('user', TokenizerTexts[High(TokenizerTexts)])]);
+  SetLength(Texts, Length(TokenizerTexts) + 1);
+  for TextPos := 0 to High(TokenizerTexts) do
+    Texts[TextPos] := TokenizerTexts[TextPos];
+  Texts[High(Texts)] := ChatPrompt;
+  TokG := TNeuralHFTokenizer.Create();
+  TokR := TNeuralHFTokenizer.Create();
+  try
+    TokG.LoadFromGGUF(GGUFFile);
+    TokR.LoadFromFile(RefDir + 'tokenizer.json');
+    for TextPos := 0 to High(Texts) do
+    begin
+      IdsG := TokG.Encode(Texts[TextPos]);
+      IdsR := TokR.Encode(Texts[TextPos]);
+      AssertEquals('token count of text ' + IntToStr(TextPos),
+        Length(IdsR), Length(IdsG));
+      for TokenPos := 0 to High(IdsR) do
+        AssertEquals('text ' + IntToStr(TextPos) + ' token ' +
+          IntToStr(TokenPos), IdsR[TokenPos], IdsG[TokenPos]);
+    end;
+    WriteLn('tokenizer ids equal on ', Length(Texts), ' texts');
+    // The logit prompts: the chat prompt and two plain texts, as ids.
+    Prompts[0] := TokR.Encode(ChatPrompt);
+    Prompts[1] := TokR.Encode(TokenizerTexts[0]);
+    Prompts[2] := TokR.Encode(TokenizerTexts[2]);
+  finally
+    TokR.Free;
+    TokG.Free;
+  end;
+
+  // ---- FP32 logits: one net at a time, so peak RAM holds one net ----
+  SeqLen := 1;
+  for PromptPos := 0 to LogitPromptCount - 1 do
+  begin
+    if Length(Prompts[PromptPos]) > MaxPromptTokens then
+      SetLength(Prompts[PromptPos], MaxPromptTokens);
+    SeqLen := Max(SeqLen, Length(Prompts[PromptPos]));
+  end;
+  Input := TNNetVolume.Create(SeqLen, 1, 1);
+  OutR := TNNetVolume.Create;
+  for PromptPos := 0 to LogitPromptCount - 1 do
+    LogitsG[PromptPos] := TNNetVolume.Create;
+  try
+    NN := BuildFromGGUFEx(GGUFFile, ConfigG, SeqLen, {pTrainable=}false);
+    try
+      ComputePromptLogits(NN, LogitsG);
+    finally
+      NN.Free;
+    end;
+    NN := BuildFromPretrained(RefDir, SeqLen, {pTrainable=}false);
+    try
+      MaxDiff := 0;
+      MaxRefLogit := 0;
+      MinCosine := 1;
+      Top1Agree := 0;
+      PositionCount := 0;
+      for PromptPos := 0 to LogitPromptCount - 1 do
+      begin
+        Input.Fill(0);
+        for TokenPos := 0 to High(Prompts[PromptPos]) do
+          Input.FData[TokenPos] := Prompts[PromptPos][TokenPos];
+        NN.Compute(Input);
+        NN.GetOutput(OutR);
+        AssertEquals('logit volume size', OutR.Size, LogitsG[PromptPos].Size);
+        Vocab := OutR.Depth;
+        for TokenPos := 0 to High(Prompts[PromptPos]) do
+        begin
+          Dot := 0; NormR := 0; NormG := 0;
+          ArgMaxR := 0; ArgMaxG := 0;
+          for VocabPos := 0 to Vocab - 1 do
+          begin
+            LogitPos := TokenPos * Vocab + VocabPos;
+            MaxDiff := Max(MaxDiff, Abs(OutR.FData[LogitPos] -
+              LogitsG[PromptPos].FData[LogitPos]));
+            MaxRefLogit := Max(MaxRefLogit, Abs(OutR.FData[LogitPos]));
+            Dot := Dot + OutR.FData[LogitPos] *
+              LogitsG[PromptPos].FData[LogitPos];
+            NormR := NormR + Sqr(OutR.FData[LogitPos]);
+            NormG := NormG + Sqr(LogitsG[PromptPos].FData[LogitPos]);
+            if OutR.FData[LogitPos] >
+              OutR.FData[TokenPos * Vocab + ArgMaxR] then ArgMaxR := VocabPos;
+            if LogitsG[PromptPos].FData[LogitPos] >
+              LogitsG[PromptPos].FData[TokenPos * Vocab + ArgMaxG] then
+              ArgMaxG := VocabPos;
+          end;
+          Cosine := Dot / Max(Sqrt(NormR * NormG), 1e-30);
+          MinCosine := Min(MinCosine, Cosine);
+          if ArgMaxR = ArgMaxG then Inc(Top1Agree);
+          Inc(PositionCount);
+        end;
+      end;
+    finally
+      NN.Free;
+    end;
+    WriteLn(Format('logits: quantized=%s%s max|diff|=%.6g max|ref|=%.6g ' +
+      'min row cosine=%.6f top-1 agreement=%d/%d', [BoolToStr(IsQuantized,
+      true), QuantTypes, MaxDiff, MaxRefLogit, MinCosine, Top1Agree,
+      PositionCount]));
+    if IsQuantized then
+      AssertTrue('min logit row cosine ' + FloatToStr(MinCosine) +
+        ' below ' + FloatToStr(QuantMinRowCosine),
+        MinCosine >= QuantMinRowCosine)
+    else
+      AssertTrue('max |logit diff| ' + FloatToStr(MaxDiff) + ' above ' +
+        FloatToStr(ExactRelLogitTol) + ' x max |ref logit| ' +
+        FloatToStr(MaxRefLogit), MaxDiff <= ExactRelLogitTol * MaxRefLogit);
+  finally
+    for PromptPos := 0 to LogitPromptCount - 1 do
+      LogitsG[PromptPos].Free;
+    OutR.Free;
+    Input.Free;
+  end;
 end;
 
 // GGUF export-DRIFT for gemma2 (mirror of TestGGUFLlamaQ8AndF16ImportDrift):
