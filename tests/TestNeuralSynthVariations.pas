@@ -5,7 +5,9 @@ tests/fixtures/synth/variations.json, made by tools/synth_variations_fixture.py 
 Python original (studio_app/variations.py): for the original test's small score and the
 17 templates, every kind's candidates (name, label, ops within a relative 1e-9, the
 resulting score as the SHA-1 of its JSON), make_variations for every first kind and
-shuffles 0, 1 and 7 (and one of 6), and the refusals.
+shuffles 0, 1 and 7 (and one of 6), and the refusals. The default run makes every variation
+call on the small score and the first and last call on each template;
+TTestNeuralSynthVariationsSlow (NEURAL_SLOW_TESTS=1) makes all 16 calls on every template.
 Coded by Claude (AI).
 *)
 
@@ -18,13 +20,18 @@ uses
   neuralsynthscore, neuralsynthvariations, SynthMeasures, TestNeuralSynthEdit;
 
 type
-  TTestNeuralSynthVariations = class(TTestCase)
-  private
+  // The fixture, read for each test, and the scores it names.
+  TSynthVariationsCase = class(TTestCase)
+  protected
     FFixture: TJSONObject;
     function ScoreText(const Name: string): string;
-  protected
     procedure SetUp; override;
     procedure TearDown; override;
+    // make_variations' calls of the fixture (on the templates only the first and last unless IsFull).
+    procedure CheckMakeVariations(IsFull: boolean);
+  end;
+
+  TTestNeuralSynthVariations = class(TSynthVariationsCase)
   published
     // Every kind's candidates of 18 scores: names, labels, ops and results equal the original's.
     procedure TestCandidatePools;
@@ -34,6 +41,13 @@ type
     procedure TestRefusals;
   end;
 
+  // Registered only when SynthSlowTests.
+  TTestNeuralSynthVariationsSlow = class(TSynthVariationsCase)
+  published
+    // make_variations: all 16 calls on every template.
+    procedure TestMakeVariations;
+  end;
+
 implementation
 
 function Bytes(Data: TJSONData): string;
@@ -41,18 +55,18 @@ begin
   Result := SynthJSONBytes(Data.AsString);
 end;
 
-function TTestNeuralSynthVariations.ScoreText(const Name: string): string;
+function TSynthVariationsCase.ScoreText(const Name: string): string;
 begin
   if Name = 'vari' then Result := Bytes(FFixture.Find('vari'))
   else Result := SynthLoadScoreText(SynthScorePath('beds/' + Name + '.json'));
 end;
 
-procedure TTestNeuralSynthVariations.SetUp;
+procedure TSynthVariationsCase.SetUp;
 begin
   FFixture := TJSONObject(SynthParseScoreJSON(SynthLoadScoreText(SynthFixturePath('variations.json')), 'variations.json'));
 end;
 
-procedure TTestNeuralSynthVariations.TearDown;
+procedure TSynthVariationsCase.TearDown;
 begin
   FreeAndNil(FFixture);
 end;
@@ -112,7 +126,7 @@ begin
   AssertTrue('candidates compared', Compared > 300);
 end;
 
-procedure TTestNeuralSynthVariations.TestMakeVariations;
+procedure TSynthVariationsCase.CheckMakeVariations(IsFull: boolean);
 var
   Scores, Makes, Chosen, Row: TJSONArray;
   Call: TJSONObject;
@@ -128,6 +142,7 @@ begin
     Makes := FFixture.Objects['makes'].Arrays[Name];
     for CallPos := 0 to Makes.Count - 1 do
     begin
+      if not IsFull and (Name <> 'vari') and (CallPos <> 0) and (CallPos <> Makes.Count - 1) then Continue;
       Call := Makes.Objects[CallPos];
       First := '';
       if Call.Find('first').JSONType = jtString then First := Bytes(Call.Find('first'));
@@ -144,6 +159,16 @@ begin
       end;
     end;
   end;
+end;
+
+procedure TTestNeuralSynthVariations.TestMakeVariations;
+begin
+  CheckMakeVariations(False);
+end;
+
+procedure TTestNeuralSynthVariationsSlow.TestMakeVariations;
+begin
+  CheckMakeVariations(True);
 end;
 
 procedure TTestNeuralSynthVariations.TestRefusals;
@@ -172,4 +197,5 @@ end;
 
 initialization
   RegisterTest(TTestNeuralSynthVariations);
+  if SynthSlowTests then RegisterTest(TTestNeuralSynthVariationsSlow);
 end.
