@@ -96,6 +96,7 @@ const
   GGML_TYPE_Q4_K = 12;
   GGML_TYPE_Q5_K = 13;
   GGML_TYPE_Q6_K = 14;
+  GGML_TYPE_BF16 = 30;
 
   // Q8_0 block geometry: 32 elements stored as f16 scale + 32 int8.
   GGUF_Q8_0_BLOCK_ELEMS = 32;
@@ -256,13 +257,13 @@ type
 
 type
   // The ggml dtype a writer encodes a 2-D matrix tensor as. F32 is the
-  // lossless default; F16 halves the file (round-to-nearest-even via
-  // EncodeF16); Q8_0 quantizes 32-element blocks to an f16 scale + 32 int8
-  // (~4x smaller, the dominant weight-only quant); Q4_0 quantizes the same
-  // 32-element blocks to an f16 scale + 32 nibbles (~8x smaller). 1-D norm
-  // gains always stay F32 (the llama.cpp convention), whatever the matrix
-  // dtype.
-  TGGUFWriteDType = (gwF32, gwF16, gwQ8_0, gwQ4_0);
+  // lossless default; F16 and BF16 halve the file (round-to-nearest-even via
+  // EncodeF16 / EncodeBF16); Q8_0 quantizes 32-element blocks to an f16
+  // scale + 32 int8 (~4x smaller, the dominant weight-only quant); Q4_0
+  // quantizes the same 32-element blocks to an f16 scale + 32 nibbles (~8x
+  // smaller). 1-D norm gains always stay F32 (the llama.cpp convention),
+  // whatever the matrix dtype.
+  TGGUFWriteDType = (gwF32, gwF16, gwQ8_0, gwQ4_0, gwBF16);
 
   // One tensor queued in a TNNetGGUFWriter: its ggml name, the row-major
   // shape (the writer reverses it to the ggml contiguous-first order on
@@ -280,8 +281,8 @@ type
   // and the tensor section with ggml's REVERSED dimension order and 32-byte
   // data alignment. Metadata is queued through the typed Add* methods
   // (insertion order is preserved); tensors through AddTensorFlat (which
-  // encodes F32/F16/Q8_0 and reverses the shape). SaveToFile emits the file
-  // once. A file written here re-imports through TNNetGGUFReader /
+  // encodes F32/F16/BF16/Q8_0/Q4_0 and reverses the shape). SaveToFile emits
+  // the file once. A file written here re-imports through TNNetGGUFReader /
   // BuildLlamaFromGGUF and loads with the Python "gguf" package.
   // Coded by Claude (AI).
   TNNetGGUFWriter = class
@@ -321,10 +322,10 @@ type
     // [out, in], the same view the reader serves); the writer reverses it to
     // ggml's contiguous-first order on disk. Src supplies the elements in
     // flat row-major order (prod(pShape) must equal Src.Size). pDType picks
-    // the ggml encoding: gwF32/gwF16/gwQ8_0. Q8_0 requires the contiguous
-    // (last) dimension to be a multiple of 32. Data is copied, so Src may be
-    // freed/reused immediately. gwQ4_0, like gwQ8_0, needs the contiguous
-    // dimension to be a multiple of 32.
+    // the ggml encoding: gwF32/gwF16/gwBF16/gwQ8_0. Q8_0 requires the
+    // contiguous (last) dimension to be a multiple of 32. Data is copied, so
+    // Src may be freed/reused immediately. gwQ4_0, like gwQ8_0, needs the
+    // contiguous dimension to be a multiple of 32.
     procedure AddTensorFlat(const pName: string; const pShape: array of Int64;
       Src: TNNetVolume; pDType: TGGUFWriteDType = gwF32);
     // Queues a Q8_0 tensor built DIRECTLY from int8 weight-only storage
@@ -399,7 +400,7 @@ function GGMLByteSize(TypeId: integer; NumElements: Int64): Int64;
 begin
   case TypeId of
     GGML_TYPE_F32: Result := NumElements * 4;
-    GGML_TYPE_F16: Result := NumElements * 2;
+    GGML_TYPE_F16, GGML_TYPE_BF16: Result := NumElements * 2;
     GGML_TYPE_Q8_0:
       Result := (NumElements div GGUF_Q8_0_BLOCK_ELEMS) *
         GGUF_Q8_0_BLOCK_BYTES;
@@ -433,7 +434,7 @@ end;
 function GGMLBlockElems(TypeId: integer): integer;
 begin
   case TypeId of
-    GGML_TYPE_F32, GGML_TYPE_F16: Result := 1;
+    GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16: Result := 1;
     GGML_TYPE_Q8_0: Result := GGUF_Q8_0_BLOCK_ELEMS;
     GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
     GGML_TYPE_Q6_K: Result := GGUF_QK_K;
@@ -1594,14 +1595,15 @@ begin
 end;
 
 // TRUE for the ggml dtypes this reader decodes (the LoadTensorFlat set).
-// All of them row-scope: F32/F16 are raw scalars and every supported
+// All of them row-scope: F32/F16/BF16 are raw scalars and every supported
 // quant packs whole blocks along the contiguous axis with ne[0] a
 // validated multiple of the block size, so no block ever straddles a
 // row boundary. Coded by Claude (AI).
 function GGMLRowStreamable(TypeId: integer): boolean;
 begin
   Result := (TypeId = GGML_TYPE_F32) or (TypeId = GGML_TYPE_F16) or
-    (TypeId = GGML_TYPE_Q8_0) or (TypeId = GGML_TYPE_Q2_K) or
+    (TypeId = GGML_TYPE_BF16) or (TypeId = GGML_TYPE_Q8_0) or
+    (TypeId = GGML_TYPE_Q2_K) or
     (TypeId = GGML_TYPE_Q3_K) or (TypeId = GGML_TYPE_Q4_K) or
     (TypeId = GGML_TYPE_Q5_K) or (TypeId = GGML_TYPE_Q6_K) or
     (TypeId = GGML_TYPE_Q4_0) or (TypeId = GGML_TYPE_Q4_1) or
@@ -1627,6 +1629,9 @@ begin
       // ElemCnt is a whole number of rows bounded by the caller's chunking, so
       // it always fits an integer here.
       TNNetVolume.DecodeF16(TNeuralFloatArrPtr(Outp),
+        TNeuralHalfArrPtr(Raw), integer(ElemCnt));
+    GGML_TYPE_BF16:
+      TNNetVolume.DecodeBF16(TNeuralFloatArrPtr(Outp),
         TNeuralHalfArrPtr(Raw), integer(ElemCnt));
     GGML_TYPE_Q8_0:
     begin
@@ -1743,7 +1748,8 @@ begin
   if not GGMLRowStreamable(GGMLType) then
     raise EGGUFError.CreateFmt(
       'gguf: tensor "%s" has unsupported ggml dtype %s (supported: F32, ' +
-      'F16, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q4_0, Q4_1, Q5_0, Q5_1): %s',
+      'F16, BF16, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q4_0, Q4_1, Q5_0, ' +
+      'Q5_1): %s',
       [pName, GGMLTypeName(GGMLType), FFileName]);
   NumElements := ElementCount(pName);
   if (FirstRow < 0) or (RowCount <= 0) or (RowSize <= 0) or
@@ -1756,12 +1762,11 @@ begin
   HeadDim := DeinterleaveHeadDimFor(pName);
   // Quantized rows are only block-aligned at TRUE ne[0] boundaries, and
   // the de-interleave permutation is defined on true rows too - both need
-  // RowSize = ne[0]. Plain F32/F16 without de-interleave is a raw
+  // RowSize = ne[0]. Plain F32/F16/BF16 without de-interleave is a raw
   // contiguous scalar range, so any RowSize consistent with the flat
   // element count (validated above) reads correctly and is allowed.
   if (RowSize <> InnerDim) and
-     (((GGMLType <> GGML_TYPE_F32) and (GGMLType <> GGML_TYPE_F16)) or
-      (HeadDim > 0)) then
+     ((GGMLBlockElems(GGMLType) <> 1) or (HeadDim > 0)) then
     raise EGGUFError.CreateFmt(
       'gguf: row streaming on "%s" (%s%s) needs RowSize = the ' +
       'contiguous dimension %d, got %d: %s',
@@ -1773,8 +1778,8 @@ begin
       'tensor "%s" (%s) - use LoadTensorFlat: %s',
       [pName, ShapeAsString(pName), FFileName]);
   // With RowSize a whole number of blocks (= ne[0] for quantized dtypes;
-  // any RowSize for the scalar F32/F16), row r spans exactly this many bytes
-  // starting at DataBegin + r*Result.
+  // any RowSize for the scalar F32/F16/BF16), row r spans exactly this many
+  // bytes starting at DataBegin + r*Result.
   Result := GGMLByteSize(GGMLType, RowSize);
 end;
 
@@ -1948,7 +1953,8 @@ begin
   if not GGMLRowStreamable(GGMLType) then
     raise EGGUFError.CreateFmt(
       'gguf: tensor "%s" has unsupported ggml dtype %s (supported: F32, ' +
-      'F16, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q4_0, Q4_1, Q5_0, Q5_1): %s',
+      'F16, BF16, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q4_0, Q4_1, Q5_0, ' +
+      'Q5_1): %s',
       [pName, GGMLTypeName(GGMLType), FFileName]);
   NumElements := ElementCount(pName);
   if NumElements > High(integer) then
@@ -2204,6 +2210,13 @@ begin
       // build narrows 8 singles per iteration through F16C. NumElements is
       // checked equal to Src.Size above, so it fits an integer.
       TNNetVolume.EncodeF16(TNeuralHalfArrPtr(@Pending.Data[0]),
+        TNeuralFloatArrPtr(@Src.FData[0]), integer(NumElements));
+    end;
+    gwBF16:
+    begin
+      Pending.GGMLType := GGML_TYPE_BF16;
+      SetLength(Pending.Data, NumElements * 2);
+      TNNetVolume.EncodeBF16(TNeuralHalfArrPtr(@Pending.Data[0]),
         TNeuralFloatArrPtr(@Src.FData[0]), integer(NumElements));
     end;
     gwQ8_0:

@@ -695,6 +695,7 @@ type
     procedure TestGGUFLlamaQ8AndF16ImportDrift;
     procedure TestGGUFWriterRoundTrip;
     procedure TestGGUFQ4_0PackedRowStreaming;
+    procedure TestGGUFReaderDecodesBF16;
     procedure TestLlamaGGUFQ4_0DirectInt4Load;
     procedure TestLlamaInt4RowImportLoad;
     procedure TestLlamaChatInt4RowImport;
@@ -8561,6 +8562,119 @@ begin
   finally
     NNG.Free;
     NNRef.Free;
+  end;
+end;
+
+// TNNetGGUFReader decodes ggml BF16: one matrix written by TNNetGGUFWriter
+// as gwBF16 and as gwF32 reads back, through LoadTensorFlat and through
+// LoadTensorRowsFlat, as the F32 values rounded to the nearest-even BF16.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGGUFReaderDecodesBF16;
+const
+  Rows = 3;
+  Cols = 16;
+  // Source bits -> expected BF16 bits: 1/3 (rounds up), -2.5 (exact), 0,
+  // 3e38, 1e-30, 1+2^-8 (tie, stays even), 1+3*2^-8 (tie, rounds to even),
+  // -0.1 (rounds up in magnitude).
+  cSpecialCount = 8;
+  cSourceBits: array[0..cSpecialCount - 1] of Cardinal = ($3EAAAAAB,
+    $C0200000, $00000000, $7F61B1E6, $0DA24260, $3F808000, $3F818000,
+    $BDCCCCCD);
+  cBF16Bits: array[0..cSpecialCount - 1] of Cardinal = ($3EAB0000,
+    $C0200000, $00000000, $7F620000, $0DA20000, $3F800000, $3F820000,
+    $BDCD0000);
+
+  // Round-to-nearest-even of a finite single to its top 16 bits.
+  function RoundedToBF16(Value: single): single;
+  var
+    Bits: Cardinal;
+  begin
+    Bits := PCardinal(@Value)^;
+    Bits := (Bits + $7FFF + ((Bits shr 16) and 1)) and $FFFF0000;
+    Result := PSingle(@Bits)^;
+  end;
+
+  procedure AssertBitsEqual(const Msg: string; Expected, Actual: single);
+  begin
+    AssertEquals(Msg, IntToHex(PCardinal(@Expected)^, 8),
+      IntToHex(PCardinal(@Actual)^, 8));
+  end;
+
+var
+  Writer: TNNetGGUFWriter;
+  Reader: TNNetGGUFReader;
+  Src, ReadF32, ReadBF16, ReadRows: TNNetVolume;
+  Expected: array of single;
+  GGUFPath: string;
+  ElemCnt: integer;
+begin
+  for ElemCnt := 0 to cSpecialCount - 1 do
+    AssertBitsEqual('RoundedToBF16 of special ' + IntToStr(ElemCnt),
+      PSingle(@cBF16Bits[ElemCnt])^,
+      RoundedToBF16(PSingle(@cSourceBits[ElemCnt])^));
+  GGUFPath := GetTempDir(false) + 'cai_gguf_bf16_' +
+    IntToStr(Random(1000000)) + '.gguf';
+  Src := TNNetVolume.Create(Rows * Cols, 1, 1);
+  ReadF32 := TNNetVolume.Create;
+  ReadBF16 := TNNetVolume.Create;
+  ReadRows := TNNetVolume.Create;
+  try
+    for ElemCnt := 0 to Rows * Cols - 1 do
+      if ElemCnt < cSpecialCount then
+        Src.FData[ElemCnt] := PSingle(@cSourceBits[ElemCnt])^
+      else
+        Src.FData[ElemCnt] := Sin(0.37 * ElemCnt) * (1.0 + 7.0 * ElemCnt);
+    Writer := TNNetGGUFWriter.Create(GGUFPath);
+    try
+      Writer.AddMetaString('general.architecture', 'llama');
+      Writer.AddTensorFlat('w.bf16', [Rows, Cols], Src, gwBF16);
+      Writer.AddTensorFlat('w.f32', [Rows, Cols], Src, gwF32);
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+    end;
+    Reader := TNNetGGUFReader.Create(GGUFPath);
+    try
+      AssertEquals('BF16 tensor ggml type', GGML_TYPE_BF16,
+        Reader.TensorGGMLType('w.bf16'));
+      AssertTrue('BF16 tensor streams rows',
+        Reader.CanStreamTensorRows('w.bf16'));
+      Reader.LoadTensorFlat('w.f32', ReadF32);
+      Reader.LoadTensorFlat('w.bf16', ReadBF16);
+      AssertEquals('F32 element count', Rows * Cols, ReadF32.Size);
+      AssertEquals('BF16 element count', Rows * Cols, ReadBF16.Size);
+      SetLength(Expected, Rows * Cols);
+      for ElemCnt := 0 to Rows * Cols - 1 do
+      begin
+        AssertBitsEqual('F32 element ' + IntToStr(ElemCnt),
+          Src.FData[ElemCnt], ReadF32.FData[ElemCnt]);
+        Expected[ElemCnt] := RoundedToBF16(ReadF32.FData[ElemCnt]);
+        AssertBitsEqual('LoadTensorFlat BF16 element ' + IntToStr(ElemCnt),
+          Expected[ElemCnt], ReadBF16.FData[ElemCnt]);
+      end;
+      // Rows 1..2 with RowSize = ne[0].
+      Reader.LoadTensorRowsFlat('w.bf16', 1, 2, Cols, ReadRows);
+      AssertEquals('row-stream element count', 2 * Cols, ReadRows.Size);
+      for ElemCnt := 0 to 2 * Cols - 1 do
+        AssertBitsEqual('LoadTensorRowsFlat BF16 element ' +
+          IntToStr(Cols + ElemCnt), Expected[Cols + ElemCnt],
+          ReadRows.FData[ElemCnt]);
+      // A scalar dtype also serves rows narrower than ne[0]: elements 8..39.
+      Reader.LoadTensorRowsFlat('w.bf16', 1, 4, Cols div 2, ReadRows);
+      AssertEquals('half-row element count', 2 * Cols, ReadRows.Size);
+      for ElemCnt := 0 to 2 * Cols - 1 do
+        AssertBitsEqual('LoadTensorRowsFlat half-row BF16 element ' +
+          IntToStr(Cols div 2 + ElemCnt), Expected[Cols div 2 + ElemCnt],
+          ReadRows.FData[ElemCnt]);
+    finally
+      Reader.Free;
+    end;
+  finally
+    ReadRows.Free;
+    ReadBF16.Free;
+    ReadF32.Free;
+    Src.Free;
+    DeleteFile(GGUFPath);
   end;
 end;
 

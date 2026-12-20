@@ -1122,8 +1122,8 @@ function BuildLlamaFromSafeTensors(const FileName: string;
 // rows from HF's rotate_half layout into the interleaved-pair rotary
 // layout, so the reader de-interleaves those rows back to HF order at
 // load (TNNetGGUFReader.RegisterRowDeinterleave).
-// Tensor dtypes F32/F16/Q8_0 are decoded (Q8_0 dequantizes to FP32 at
-// load); other ggml quantizations are rejected with a clear error.
+// Tensor dtypes F32/F16/BF16, Q8_0, Q4_0/1, Q5_0/1 and Q2_K..Q6_K decode to
+// FP32 at load; other ggml dtypes are rejected with a clear error.
 // pTrainable/pQuantizeInt8 behave exactly as in
 // BuildLlamaFromSafeTensorsWithConfig (pQuantizeInt8 re-quantizes the
 // dequantized weights into the int8 weight-only storage).

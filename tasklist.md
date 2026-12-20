@@ -88,17 +88,15 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (plan written 2026-11-30, revised 2026-12-20; replaces the old "GGUF
       import beyond Llama" entry together with Feature B below). Revision of
       2026-12-20, by the owner's decisions: line numbers re-read on branch
-      a21; the BF16 decode is its own subtask (GA10); the comparison against
-      llama.cpp is deferred (see GA8); each subtask tests only the code it
-      touched. No subtask of this entry compares a `.gguf` with its
+      a21; the comparison against llama.cpp is deferred (see GA8); each
+      subtask tests only the code it touched. No subtask of this entry compares a `.gguf` with its
       safetensors original. In this entry "checkpoint file"
       means the `.gguf` on disk and "net" means the loaded `TNNet`; "llama"
       in quotes is a metadata string, Llama builder is
       `BuildLlamaFromTensorReaderWithConfig` (neuralpretrained.pas:24414).
       State of the code, read on branch a21:
-      - `TNNetGGUFReader` (neuralgguf.pas:168) decodes F32, F16, Q4_0, Q4_1,
-        Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K. It does not decode BF16
-        (GA10).
+      - `TNNetGGUFReader` (neuralgguf.pas:168) decodes F32, F16, BF16, Q4_0,
+        Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K.
       - `CreateLlamaGGUFReader` (neuralpretrained.pas:25836) opens the
         checkpoint file, fills `TLlamaConfig` from `<arch>.*` for `general.
         architecture` "llama", "qwen2", "gemma2", renames the ggml tensor
@@ -168,18 +166,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       programs it touched compile and the tests it names pass, together with
       the existing tests of the routines it changed; it does not run the
       whole suite. The default and -dAVX2 suites run once, after GA7.
-  - [ ] GA10. `TNNetGGUFReader` decodes BF16 (added 2026-12-20; runs here,
-        on the local box). `GGMLTypeName` (neuralgguf.pas:391)
-        names ggml type 30 and `LoadTensorFlat` raises on it. Add
-        `GGML_TYPE_BF16 = 30` to `DecodeGGMLSpan` (neuralgguf.pas:1615)
-        through `TNNetVolume.DecodeBF16` (neuralvolume.pas:836), and to the
-        row-streaming path (`LoadTensorRowsFlat`) so `--int8` and `--int4`
-        loads read BF16 rows. `TNNetGGUFWriter` gains a BF16 tensor write if
-        it has none, so the fixture comes from the writer. Test in
-        TestNeuralPretrained.pas: `TestGGUFReaderDecodesBF16` writes one
-        tensor as BF16 and as F32 and asserts the BF16 read equals the F32
-        values rounded to BF16, through `LoadTensorFlat` and through
-        `LoadTensorRowsFlat`. Depends on: nothing.
   - [ ] GA6. `TChatEngine.LoadModel` loads a `.gguf`. Add to
         neuralchatengine.pas `ReadGGUFChatSettings(const GGUFFile: string):
         TGGUFChatSettings` (architecture, context length, chat template text,
@@ -3563,8 +3549,6 @@ Confirmed by reading the code, not reproduced by a run:
       width-1 Whisper decoder would read past the position table at any
       position above 0. No program builds a width-1 Whisper decoder today.
       Fixed by WT3.
-- [ ] `TNNetGGUFReader` does not decode BF16. `GGMLTypeName` names the dtype
-      and `LoadTensorFlat` raises on it. Fixed by GA10 of GGUF Feature A.
 - [ ] int8 input uses one scale for the whole input volume. The codes of one
       token depend on which other tokens share its prefill window. Fixed by
       IA2 (one scale per token for pointwise layers).
@@ -5227,9 +5211,6 @@ Open points left by removed tasks:
       Not part of "GGUF Feature A" (section Infrastructure): a Q8_0 tensor has
       one scale per 32-element block and the int8 weight rows hold one scale per
       row, so the direct load needs block scales in the int8 storage first.
-      `TNNetGGUFReader` does not decode ggml BF16 (type
-      id 30); `GGMLTypeName` names it and `LoadTensorFlat` raises (subtask GA10
-      adds the decode).
 - [ ] Tokenizer follow-ups for neuralhftokenizer.pas: GGUF tokenizer
       (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3096).
       The "gpt2" path reads the `tokenizer.ggml.pre` metadata string through
