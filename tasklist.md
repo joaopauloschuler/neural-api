@@ -126,283 +126,72 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `job wait`; `schu-colab pull` the logs; `schu-colab stop NAME`;
       `schu-colab cost NAME` goes in the report.
 
-- [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
-      (plan written 2026-11-30; the line numbers inside GB1-GB6 were read on
-      branch a20 and have moved). `CreateLlamaGGUFReader` (neuralpretrained.
-      pas) raises for everything except "llama", "qwen2", "qwen3", "gemma",
-      "gemma2", "gemma3", "olmo2", "phi3", "granite".
-      Rule for this list: an architecture gets a subtask when
-      `ReadLlamaConfigFromJSONFile` (20546) and the Llama builder already
-      build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
-      mapping and a tensor rename inside `CreateLlamaGGUFReader`. Every
-      subtask has the same three parts.
-      (1) Pico: extend `tools/make_pico_gguf_fixture.py` to convert the
-      existing `tests/fixtures/tiny_<family>.safetensors` into
-      `tiny_<family>_f32.gguf` with llama.cpp's tensor names and metadata
-      keys; new test `TestBuildFromGGUF<Family>LogitParity`: logits within
-      1e-4 of the safetensors build of the same fixture. (2) The mapping.
-      Take the family flags from the `ReadLlamaConfigFromJSONFile` branch of
-      that family; where the same flag block is needed twice, move it into a
-      routine both call instead of copying it. (3) Colab, CPU High-RAM
-      (procedure in Feature A): `pip install gguf` and `gguf-dump` on the
-      real file first, to confirm key and tensor names before coding against
-      them; then `TestGGUFRealCheckpointAgainstSafeTensors` on the named
-      file. No subtask writes that opt-in test today. It is skipped unless
-      `NEURAL_GGUF_FILE` and `NEURAL_GGUF_REFERENCE_DIR` are set, and it
-      compares the `TLlamaConfig`, the tokenizer ids and the FP32 logits of
-      the `.gguf` build with those of the safetensors build. Part (3) waits
-      for the owner's word; parts (1) and (2) do not. Add the
-      architecture to the error text of `CreateLlamaGGUFReader` and to the
-      README list.
-      `SaveLlamaToGGUFEx` is not extended here. llama.cpp's converter
-      permutes the q/k rows of "llama" into the interleaved rotary layout
-      (`permute_qk` in `tools/make_pico_gguf_fixture.py` copies it; no real
-      "llama" checkpoint file has been loaded) and stores the q/k rows and
-      biases of "qwen2" in HF order (two real Qwen2.5-0.5B-Instruct files
-      answer correctly only without the de-interleave).
-      `CreateLlamaGGUFReader` de-interleaves "llama" only, so "qwen3",
-      "gemma", "gemma2", "gemma3", "olmo2", "phi3" and "granite" are read in
-      HF order, which no real file of them has checked ("granite" flips with
-      the constant `GraniteQKInterleaved`). Part (3) of each subtask shows
-      the row order of its architecture.
-  - [ ] GB1. "qwen3", part (3) only; waits for the owner's word.
-        `CreateLlamaGGUFReader` maps "qwen3", and
-        `TestBuildFromGGUFQwen3LogitParity` covers the mapping on
-        `tests/fixtures/tiny_qwen3_f32.gguf`, a file that
-        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
-        "qwen3" checkpoint file has loaded. Real files:
-        unsloth/Qwen3-0.6B-GGUF `Qwen3-0.6B-Q4_K_M.gguf` and the F16 file of
-        the same repo, vs the safetensors of unsloth/Qwen3-0.6B. The gguf
-        0.19.0 package (`constants.py`) confirms the architecture name
-        "qwen3", the tensor names `blk.N.attn_q_norm.weight` /
-        `attn_k_norm.weight` and the spelling of the `<arch>.*` keys; it does
-        not say what llama.cpp's converter writes. `gguf-dump` on the real
-        file must check these assumptions of the reader and the fixture:
-        (a) the file has `qwen3.attention.key_length` (128 for Qwen3-0.6B;
-        without it the reader takes hidden/heads = 64); (b) the q/k rows are
-        in HF order, not the interleaved "llama" layout; (c) the q/k norm
-        gains are the HF values, with no offset added; (d) a tied head has
-        no `output.weight`; (e) the file has
-        `qwen3.attention.layer_norm_rms_epsilon` (the reader's default is
-        1e-6); (f) the file has no q/k/v bias tensors (the build would
-        refuse them as unexpected tensors); (g) the file has no
-        `qwen3.rope.scaling.type` other than "none" or "linear" (the reader
-        maps "linear" with `qwen3.rope.scaling.factor` as for "llama" and
-        raises for any other type, e.g. "yarn", which the safetensors path
-        applies). Chat
-        format detection is already `cfQwen` / `cfChatML`.
-  - [ ] GB2. "gemma" (Gemma 1), part (3) only; waits for the owner's word.
-        `CreateLlamaGGUFReader` maps "gemma" (flags from
-        `SetGemmaFamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
-        calls), and `TestBuildFromGGUFGemmaLogitParity` covers the mapping
-        on `tests/fixtures/tiny_gemma_f32.gguf`, a file that
-        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
-        "gemma" checkpoint file has loaded. Real file: a `gemma-1.1-2b-it`
-        Q4_K_M from an ungated GGUF mirror (e.g. bartowski or
-        lmstudio-community; list the candidate repos on Colab and confirm
-        the name) vs the matching ungated safetensors mirror. The gguf 0.19.0
-        package confirms the architecture name "gemma", its tensor list (the
-        llama set: `attn_norm`, `ffn_norm`, no `output`, no post norms; so
-        HF `post_attention_layernorm` is `ffn_norm`) and the key spellings
-        `gemma.attention.key_length`, `.layer_norm_rms_epsilon`,
-        `.sliding_window`, `gemma.attn_logit_softcapping`,
-        `gemma.final_logit_softcapping`; it does not say what llama.cpp's
-        converter writes. `gguf-dump` on the real file must check these
-        assumptions of the reader and the fixture: (a) the RMSNorm gains
-        (`attn_norm`, `ffn_norm`, `output_norm`) are the raw HF values;
-        llama.cpp's Gemma converters may add 1 before writing (unchecked
-        recollection); the reader treats "gemma", "gemma2" and "gemma3"
-        alike (RMSNormAddOne on raw values), so a +1 file would need all
-        three changed; (b) the q/k rows are in HF order, not the interleaved
-        "llama" layout; (c) the file has `gemma.attention.key_length` (256
-        for gemma-1.1-2b, equal to hidden/heads; the 7B has 256 with
-        hidden 3072 / 16 heads, both from memory, so without the key the
-        reader would take 192); (d) the file has `gemma.attention.layer_norm_rms_epsilon`
-        (reader default 1e-6) and `gemma.rope.freq_base` (default 10000);
-        (e) the head is tied: no `output.weight`; (f) the file has no
-        `gemma.attention.sliding_window` > 0, no non-zero soft-cap key and
-        no `gemma.attention.query_pre_attn_scalar` other than head_dim (the
-        reader raises on each); (g) `gemma.rope.scaling.type` is absent,
-        "none" or "linear" (others raise); (h) the MLP is tanh-GELU gated
-        (GGUF has no activation key; the reader assumes it); (i) the file
-        has no bias tensors (the build refuses them as unexpected tensors).
-        `SaveLlamaToGGUFEx` refuses a gemma config (its message says it
-        is not a Gemma-2 config; the test checks that no file is written)
-        and is not extended.
-  - [ ] GB3. "gemma3", part (3) only; waits for the owner's word.
-        `CreateLlamaGGUFReader` maps "gemma3" (Config.ModelType
-        "gemma3_text"; flags from `SetGemmaFamilyDefaults`, which
-        `ReadLlamaConfigFromJSONFile` also calls), and
-        `TestBuildFromGGUFGemma3LogitParity` covers the mapping on
-        `tests/fixtures/tiny_gemma3_f32.gguf`, a file that
-        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
-        "gemma3" checkpoint file has loaded. Real file:
-        unsloth/gemma-3-1b-it-GGUF `gemma-3-1b-it-Q4_K_M.gguf` vs the
-        safetensors of unsloth/gemma-3-1b-it. The 4B and larger files keep
-        the vision tower in a separate mmproj file, which this subtask
-        ignores. The gguf 0.19.0 package (`constants.py`) confirms the
-        architecture name "gemma3", the tensor names (`attn_q_norm`,
-        `attn_k_norm`, `post_attention_norm`, `ffn_norm`, `post_ffw_norm`)
-        and the key spellings `gemma3.attention.sliding_window_pattern`,
-        `gemma3.rope.freq_base_swa`, `gemma3.attention.key_length`,
-        `gemma3.attn_logit_softcapping`; it does not say what llama.cpp's
-        converter writes. `gguf-dump` on the real file must check these
-        assumptions of the reader and the fixture: (a) the RMSNorm gains
-        (all four sandwich norms, the q/k norms and `output_norm`) are the
-        raw HF values; llama.cpp's Gemma converters may add 1 before
-        writing (unchecked recollection); the reader treats "gemma2" and
-        "gemma3" alike (RMSNormAddOne on raw values), so a +1 file would
-        need both changed; (b) the q/k rows are in HF order, not the
-        interleaved "llama" layout; (c) the file has
-        `gemma3.attention.key_length` (head_dim 256 in the gemma-3-1b HF
-        config, from memory); (d) the file has
-        `gemma3.attention.sliding_window` (reader default 4096; 512 in the
-        gemma-3-1b HF config, from memory); (e) `gemma3.attention.sliding_window_pattern`, if
-        present, is a uint32 N (every Nth layer global); the reader reads
-        it with `GetMetaInt`, default 6; an array of per-layer booleans
-        would not be read; (f) `gemma3.rope.freq_base_swa`, if present, is
-        the local theta (reader default 10000; `gemma3.rope.freq_base`
-        default 1e6); (g) the file has no `gemma3.attention.
-        query_pre_attn_scalar` (constants.py has no such key; the reader
-        and the fixture use it as the "gemma2" path does, default 256,
-        which equals head_dim for gemma-3-1b); (h) the file has no
-        soft-cap keys (reader default 0; a key that is present is applied);
-        (i) a tied head has no `output.weight`; (j) the file has
-        `gemma3.attention.layer_norm_rms_epsilon` (reader default 1e-6);
-        (k) `gemma3.rope.scaling.type` is absent, "none" or "linear" (the
-        reader fills `RopeScaling` from it as `ReadLlamaConfigFromJSONFile`
-        does from `rope_scaling`, and raises for other types). `SaveLlamaToGGUFEx` refuses a gemma3 config (the
-        test checks it) and is not extended.
-  - [ ] GB4. "phi3", part (3) only; waits for the owner's word.
-        `CreateLlamaGGUFReader` maps "phi3" (flags from
-        `SetPhi3FamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
-        calls), and `TestBuildFromGGUFPhi3LogitParity` covers the mapping on
-        `tests/fixtures/tiny_phi3_f32.gguf`, a file that
-        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
-        "phi3" checkpoint file has loaded. Real file:
-        microsoft/Phi-3-mini-4k-instruct-gguf `Phi-3-mini-4k-instruct-q4.gguf`
-        (2.2 GB) vs the safetensors of microsoft/Phi-3-mini-4k-instruct.
-        The gguf 0.19.0 package confirms the architecture name "phi3", its
-        tensor list (`attn_qkv`, `ffn_up`, no `ffn_gate`, plus optional
-        `attn_q`/`attn_k`/`attn_v`, `rope_factors_long`,
-        `rope_factors_short`), the HF mapping `self_attn.qkv_proj` ->
-        `attn_qkv` and `mlp.gate_up_proj` -> `ffn_up` (`tensor_mapping.py`)
-        and the key spellings `phi3.rope.dimension_count`,
-        `.attention.sliding_window`, `.rope.scaling.attn_factor`,
-        `.rope.scaling.original_context_length`; it does not say what
-        llama.cpp's converter writes. `gguf-dump` on the real file must
-        check these assumptions of the reader and the fixture: (a) the
-        fused q|k|v rows of `attn_qkv` and the gate|up rows of `ffn_up` are
-        in HF order (gate first), not permuted; (b) the file has
-        `phi3.rope.dimension_count` = int(partial_rotary_factor * head_dim)
-        (96 for Phi-3-mini; absent means full rotary); (c) the file has
-        `phi3.attention.sliding_window` equal to the HF `sliding_window`
-        (2047 for Phi-3-mini-4k, from memory); absent means full attention;
-        the builder applies the window on every layer, as for safetensors;
-        a file written before llama.cpp's converter wrote this key (the
-        Microsoft file dates from April 2024, from memory) builds full attention, so its
-        logits differ from the safetensors build past 2047 tokens only;
-        (d) `phi3.rope.scaling.original_context_length`, if present, equals
-        `phi3.context_length` for the 4k file (the reader raises otherwise);
-        (e) the file has `phi3.attention.layer_norm_rms_epsilon` (reader
-        default 1e-5) and `phi3.rope.freq_base` (default 10000); (f) an
-        untied head has `output.weight`; (g) the file has no bias tensors
-        and no separate `attn_q`/`attn_k`/`attn_v` (the reader requires
-        `attn_qkv`; bias tensors are refused as unexpected tensors); (h)
-        `phi3.rope.scaling.type` is absent, "none" or "linear" (others
-        raise); (i) the MLP is SwiGLU (GGUF has no activation key).
-        OPEN, LongRoPE (the 128k checkpoints): `ReadLlamaConfigFromJSONFile`
-        builds it from safetensors (`rsmLongRoPE`, long_factor table, static
-        long-context import), but the GGUF reader raises on any
-        `rope_factors_*` tensor, on `phi3.rope.scaling.attn_factor` and on
-        an `original_context_length` other than `context_length`. A mapping
+- [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder.
+      `CreateLlamaGGUFReader` (neuralpretrained.pas) reads "llama",
+      "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "olmo2", "phi3" and
+      "granite" and raises for every other value. Facts from `gguf-dump`
+      and from `TestGGUFRealCheckpointAgainstSafeTensors` on the real files
+      that examples/ChatTerminal/README.md names:
+      - llama.cpp's converter permutes the q/k rows of "llama" and
+        "granite" into the interleaved rotary layout, and the reader
+        de-interleaves both. "qwen2", "qwen3", "gemma", "gemma2",
+        "gemma3", "olmo2" and "phi3" store q/k (and the fused q|k|v and
+        gate|up of "phi3") in HF order.
+      - "gemma", "gemma2" and "gemma3" store every RMSNorm gain as 1 + w
+        (the q/k norms of "gemma3" too). The reader subtracts 1 through
+        `TNNetGGUFReader.RegisterValueOffset`, and `SaveLlamaToGGUFEx`
+        writes 1 + w for "gemma2".
+      - The Phi-3-mini-4k-instruct `.gguf` files of April 2024 have no
+        `phi3.attention.sliding_window` key, so their build has full
+        attention where the safetensors build has a 2047-token window.
+        They match the safetensors of revision ff07dc01 of
+        microsoft/Phi-3-mini-4k-instruct; the weights after the July 2024
+        update differ.
+  - [ ] GB2. "gemma" (Gemma 1): tokenizer ids. bartowski/gemma-1.1-2b-it
+        `.gguf` files have no `tokenizer.ggml.add_space_prefix` key, and
+        `LoadFromGGUF` then prepends "▁" to the text. The tokenizer.json
+        of unsloth/gemma-1.1-2b-it has a Replace normalizer and no
+        prepend. Result: the first id differs on all six test texts
+        ("Hello" gives 25957 "▁Hello" from the file and 4521 "Hello" from
+        tokenizer.json). Config and logits match (Q8_0: mean row cosine
+        0.999960). Open question: what llama.cpp reads from an absent key
+        for a "gemma" file (unchecked). ChatTerminal answers the France
+        question correctly from both files.
+  - [ ] GB4. "phi3", OPEN, LongRoPE (the 128k checkpoints):
+        `ReadLlamaConfigFromJSONFile` builds it from safetensors
+        (`rsmLongRoPE`, long_factor table, static long-context import),
+        but the GGUF reader raises on any `rope_factors_*` tensor, on
+        `phi3.rope.scaling.attn_factor` and on an
+        `original_context_length` other than `context_length`. A mapping
         needs the meaning of llama.cpp's stored factors and attn_factor
-        (unchecked) and a builder exception for the factor tensors.
-        `SaveLlamaToGGUFEx` refuses a phi3 config (the test checks that no
-        file is written) and is not extended. Chat format detection reads
-        the template string only (`tokenizer.chat_template` of the file vs
-        `tokenizer_config.json` of a directory), so a phi3 `.gguf` gets the
-        same `cfPhi3` result when the file carries the HF template.
-  - [ ] GB5. "olmo2", part (3) only; waits for the owner's word.
-        `CreateLlamaGGUFReader` maps "olmo2" (flags from
-        `SetOlmo2FamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
-        calls), and `TestBuildFromGGUFOlmo2LogitParity` covers the mapping
-        on `tests/fixtures/tiny_olmo2_f32.gguf`, a file that
-        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
-        "olmo2" checkpoint file has loaded. Real file: a Q4_K_M of
-        allenai/OLMo-2-0425-1B from an ungated GGUF repo (list the
-        candidate repos on Colab and confirm the name) vs the safetensors
-        of allenai/OLMo-2-0425-1B. The gguf 0.19.0 package confirms the
-        architecture name "olmo2", its tensor list (no `attn_norm` /
-        `ffn_norm`), the tensor names `post_attention_norm`,
-        `post_ffw_norm`, `attn_q_norm`, `attn_k_norm` (`tensor_mapping.py`
-        maps the HF olmo2 names to them) and the key spellings
-        `olmo2.attention.layer_norm_rms_epsilon`, `.key_length`,
-        `.sliding_window`, `.clamp_kqv`; it does not say what llama.cpp's
-        converter writes. `gguf-dump` on the real file must check these
-        assumptions of the reader and the fixture: (a) the q/k rows are in
-        HF order, not the interleaved "llama" layout; (b) the q/k norm
-        gains are the raw HF full-width vectors (q: heads*head_dim, k:
-        kv_heads*head_dim), not per-head; (c) the file has no
-        `olmo2.attention.key_length`, or one equal to hidden/heads (the
-        reader stores it in `HeadDim`, where the safetensors path leaves
-        0; both build the same net, but a field-by-field config compare
-        must allow it); (d) the file has
-        `olmo2.attention.layer_norm_rms_epsilon` (reader default 1e-5, the
-        HF Olmo2Config default); (e) the file has `olmo2.rope.freq_base`
-        (reader default 10000); (f) an untied head has `output.weight` and
-        a tied one has none; (g) the file has no bias tensors and no
-        `attn_norm` / `ffn_norm` tensors (the build refuses them as
-        unexpected tensors); (h) `olmo2.rope.scaling.type` is absent,
-        "none" or "linear" (others raise); (i) the file has no
-        `olmo2.attention.sliding_window` and no `olmo2.attention.
-        clamp_kqv` (the reader raises on either); (j) the MLP is SwiGLU
-        (GGUF has no activation key; the reader assumes it, as
-        `ReadLlamaConfigFromJSONFile` requires "silu"). `SaveLlamaToGGUFEx`
-        refuses an olmo2 config (the test checks it) and is not extended.
-  - [ ] GB6. "granite" (dense), part (3) only; waits for the owner's word.
-        `CreateLlamaGGUFReader` maps "granite" (defaults from
-        `SetGraniteFamilyDefaults`, which `ReadLlamaConfigFromJSONFile` also
-        calls), and `TestBuildFromGGUFGraniteLogitParity` covers the mapping
-        on `tests/fixtures/tiny_granite_f32.gguf`, a file that
-        `tools/make_pico_gguf_fixture.py` writes, not llama.cpp. No real
-        "granite" checkpoint file has loaded. Real file:
-        ibm-granite/granite-3.3-2b-instruct-GGUF Q4_K_M vs the safetensors
-        of ibm-granite/granite-3.3-2b-instruct. The gguf 0.19.0 package
-        confirms the architecture name "granite", its tensor list (the llama
-        set, no bias tensors) and the float32 keys `granite.attention.scale`,
-        `.embedding_scale`, `.residual_scale`, `.logit_scale`; it does not
-        say what llama.cpp's converter writes. `gguf-dump` on the real file
-        must check these assumptions of the reader and the fixture: (a) FIRST:
-        the q/k rows are in HF order (`GraniteQKInterleaved` in the reader
-        and `GRANITE_QK_PERMUTED` in the fixture tool are false); an
-        unchecked recollection says the converter's GraniteModel subclasses
-        LlamaModel, which permutes q/k, and llama.cpp gives "granite" the
-        interleaved "llama" rope type; if so, set both to true; (b) the four
-        keys hold the HF attention_multiplier, embedding_multiplier,
-        residual_multiplier and logits_scaling unchanged, and llama.cpp
-        divides the logits by `granite.logit_scale` as HF does by
-        logits_scaling (the reader keeps the HF divisor); (c) an absent key
-        means the HF value was absent: the reader takes the defaults of
-        `ReadLlamaConfigFromJSONFile` (attention 0 = 1/sqrt(head_dim), the
-        others 1.0; `logit_scale` 0 raises); (d) the file has no
-        `granite.attention.key_length`, or one equal to hidden/heads; (e) the
-        file has `granite.attention.layer_norm_rms_epsilon` (reader default
-        1e-6) and `granite.rope.freq_base` (default 1e7); (f) a tied head has
-        no `output.weight`; (g) the file has no bias tensors (refused as
-        unexpected tensors), no `granite.attention.sliding_window` (raises)
-        and no `granite.rope.scaling.type` other than "none" or "linear"
-        (others raise); (h) the MLP is SwiGLU (GGUF has no activation key).
-        `SaveLlamaToGGUFEx` refuses a config whose Granite / MiniCPM
-        multipliers are not the no-op values (the test checks the message
-        and that no file is written) and is not extended.
+        (unchecked) and a builder exception for the factor tensors. No
+        128k file was examined.
+  - [ ] GB5. "olmo2": the safetensors reference tokenizer.
+        `TNeuralHFTokenizer.LoadFromFile` refuses the tokenizer.json of
+        allenai/OLMo-2-0425-1B ("Unsupported Split pre_tokenizer behavior
+        "Removed" (only Isolated, invert=false)"), so a safetensors
+        directory of OLMo-2-0425-1B does not load in ChatTerminal. The
+        `.gguf` ids ("dbrx" split) equal the ids of transformers on five
+        texts.
   - [ ] GB7. Chat formats for the new architectures (Colab, CPU High-RAM).
         DEFERRED with the llama.cpp comparison of "GGUF Feature A", which
         this subtask needs. `TestGGUFChatAgainstLlamaCpp` (written by that
-        comparison) on the real files of GB1, GB3,
-        GB4: same prompt ids, same first 16 greedy ids. Fixes land in
-        `DetectChatFormat` or the renderer of that format in neuralchat.pas.
-        Depends on the deferred llama.cpp comparison, GB1, GB3, GB4.
+        comparison) on the real files of "qwen3", "gemma3", "phi3" and
+        "granite": same prompt ids, same first 16 greedy ids. Fixes land
+        in `DetectChatFormat` or the renderer of that format in
+        neuralchat.pas. Seen on the real files:
+        - granite-3.3-2b-instruct: the template (in the `.gguf` and in
+          tokenizer_config.json) uses `<|start_of_role|>`,
+          `<|end_of_role|>` and `<|end_of_text|>`; `DetectChatFormat`
+          returns `cfUnknown`, ChatTerminal falls back to ChatML and
+          prints `<|im_end|>` as text, then a second invented turn.
+        - Phi-3-mini-4k-instruct-q4.gguf: detected as `cfPhi3`; after
+          "The capital of France is Paris." ChatTerminal goes on with an
+          invented "Instruction 2" instead of stopping. The file marks
+          `<|end|>` (32007) as a user-defined token; generation_config.json
+          of the repo lists 32000, 32001 and 32007 as end ids.
+        - OLMo-2-0425-1B (base model) has no template; ChatTerminal falls
+          back to ChatML.
   - Out of scope here, with the reason:
     - Qwen2 sliding-window attention: `ReadLlamaConfigFromJSONFile` rejects
       `use_sliding_window` for safetensors too, so no builder exists.
@@ -411,10 +200,25 @@ tools under `tools/` need no approval when they help the Pascal coding.
       llama.cpp stacks the experts into 3-D slabs under other names and the
       smallest real Mixtral file is about 26 GB. Open one subtask per
       architecture after GB1-GB6, starting with the smallest real file.
-    - "qwen35" / "qwen35moe" (the Qwen3.5/3.6 hybrid, HF `qwen3_5`):
-      llama.cpp lists both names; this plan did not establish its tensor
-      names for the gated-DeltaNet layers. Open question: run `gguf-dump` on
-      one real file in the GB1 Colab session and record the names here.
+    - "qwen35" / "qwen35moe" (the Qwen3.5/3.6 hybrid, HF `qwen3_5`): no
+      builder reads the gated-DeltaNet layers from a `.gguf`. Tensor names
+      of unsloth/Qwen3.5-0.8B-GGUF `Qwen3.5-0.8B-Q4_K_M.gguf` (320 tensors,
+      tied head, no `output.weight`): keys `qwen35.block_count` 24,
+      `.embedding_length` 1024, `.feed_forward_length` 3584,
+      `.attention.head_count` 8, `.head_count_kv` 2, `.key_length` and
+      `.value_length` 256, `.rope.dimension_count` 64,
+      `.rope.dimension_sections` [11, 11, 10, 0], `.rope.freq_base` 1e7,
+      `.full_attention_interval` 4, `.ssm.conv_kernel` 4,
+      `.ssm.state_size` 128, `.ssm.group_count` 16, `.ssm.time_step_rank`
+      16, `.ssm.inner_size` 2048. The 18 linear-attention blocks have
+      `attn_norm`, `attn_qkv` [1024 -> 6144], `attn_gate` [1024 -> 2048],
+      `ssm_conv1d` [4, 6144], `ssm_alpha` and `ssm_beta` [1024 -> 16],
+      `ssm_a` [16], `ssm_dt.bias` [16], `ssm_norm` [128], `ssm_out`
+      [2048 -> 1024], `post_attention_norm`, `ffn_gate`, `ffn_up`,
+      `ffn_down`. The 6 full-attention blocks (blk.3, 7, 11, 15, 19, 23)
+      have `attn_norm`, `attn_q` [1024 -> 4096], `attn_k` and `attn_v`
+      [1024 -> 512], `attn_q_norm` and `attn_k_norm` [256], `attn_output`
+      [2048 -> 1024], `post_attention_norm` and the three `ffn_*`.
       Image input for these checkpoints is planned from the safetensors
       directory only (entry "Image input for ChatTerminal / ChatServer",
       VI1-VI14); llama.cpp keeps the tower in a separate mmproj file.
@@ -892,7 +696,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `Qwen3VLCheckTokenIds` (108609) refuses video ids and no frame
       decoder exists.
     - `.gguf` checkpoints: llama.cpp keeps the tower in a separate mmproj
-      file (GGUF Feature B lists "qwen35" as not examined).
+      file (GGUF Feature B lists the "qwen35" tensor names; no builder reads them).
     - EXIF orientation: transformers' `load_image` applies
       `exif_transpose`; FPImage's JPEG reader ignores EXIF, so a rotated
       phone photo is encoded unrotated. WebP: no FPImage reader.

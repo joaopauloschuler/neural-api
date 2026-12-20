@@ -97,13 +97,44 @@ and on the GPU `cai_dot_product_int4_splitk` multiplies the FP32 input, so
 the two paths do different arithmetic; the same comparison is not checked
 on a safetensors model directory. "Checked" in these runs means two things
 only: the text is readable, and the `--gpu` text
-equals the `--cpu` text. No run has compared the output of a `.gguf`
-checkpoint file with its safetensors original or with llama.cpp. Only the
-`qwen2` architecture and the `gpt2` tokenizer path have run on a real
-`.gguf` checkpoint file; the `llama`, `qwen3`, `gemma`, `gemma2`, `gemma3`,
-`olmo2`, `phi3` and `granite` architectures and the `llama` and `t5` tokenizer paths have run on
-fixture files only. None of the tested models below is a `.gguf`
-checkpoint file.
+equals the `--cpu` text. The qwen2 runs above did not compare against
+the safetensors original.
+
+On a Colab CPU High-RAM VM, `TestGGUFRealCheckpointAgainstSafeTensors`
+(tests/TestNeuralPretrained.pas; set `NEURAL_GGUF_FILE` to the `.gguf`
+checkpoint file and `NEURAL_GGUF_REFERENCE_DIR` to the safetensors
+directory) has run on the `.gguf` checkpoint files below. It compares the
+`TLlamaConfig` of the two builds, the ids of `LoadFromGGUF` with those of
+the directory's tokenizer.json on six texts (ASCII, digits, non-ASCII
+with emoji, whitespace and code, the France question, and that question
+rendered through the chat template), and the FP32 logits of both builds
+on three prompts of up to 32 tokens. "Cosine" is the cosine of a logit
+row of the `.gguf` build with the safetensors row at the same position:
+an F32, F16 or BF16 file passes when every row has cosine >= 0.9999; a
+quantized file passes when the mean after position 0 is >= 0.95. "Top-1"
+counts the positions where both builds give the same most likely next
+token. The answer column is ChatTerminal with `--cpu --greedy -p "What is
+the capital of France? Answer in one sentence." --max-new-tokens 48` on
+the Q4 file (int8 weights, the default).
+
+| Architecture | `.gguf` repo and files | Safetensors directory | Config | Tokenizer ids | Logits | ChatTerminal answer |
+|---|---|---|---|---|---|---|
+| qwen3 | unsloth/Qwen3-0.6B-GGUF: `Qwen3-0.6B-BF16.gguf`, `Qwen3-0.6B-Q4_K_M.gguf` | unsloth/Qwen3-0.6B | equal | equal | BF16: max abs diff 0, top-1 61/61. Q4_K_M: mean cosine 0.983, min 0.928, top-1 49/61 | `<think>` "Okay, the user is asking for the capital of France. ... France's capital is Paris. ..." (48 tokens end inside the thinking block; chat format chatml) |
+| gemma3 | unsloth/gemma-3-1b-it-GGUF: `gemma-3-1b-it-BF16.gguf`, `gemma-3-1b-it-Q4_K_M.gguf` | unsloth/gemma-3-1b-it | equal | equal | BF16: max abs diff 0, top-1 59/59. Q4_K_M: mean 0.985, min 0.919, top-1 50/59 | "The capital of France is Paris." |
+| gemma2 | bartowski/gemma-2-2b-it-GGUF: `gemma-2-2b-it-Q8_0.gguf`, `gemma-2-2b-it-Q4_K_M.gguf` | unsloth/gemma-2-2b-it | equal | equal | Q8_0: mean 0.99995, min 0.99985, top-1 56/56. Q4_K_M: mean 0.996, min 0.984, top-1 49/56 | "The capital of France is Paris." |
+| gemma | bartowski/gemma-1.1-2b-it-GGUF: `gemma-1.1-2b-it-Q8_0.gguf`, `gemma-1.1-2b-it-Q4_K_M.gguf` | unsloth/gemma-1.1-2b-it | equal | differ at the first token of every text (the file has no `tokenizer.ggml.add_space_prefix`; `LoadFromGGUF` prepends "▁", tokenizer.json does not); the test fails | Q8_0: mean 0.99996, min 0.99985, top-1 53/56. Q4_K_M: mean 0.998, min 0.983, top-1 54/56 | "The capital of France is Paris." |
+| phi3 | microsoft/Phi-3-mini-4k-instruct-gguf: `Phi-3-mini-4k-instruct-fp16.gguf`, `Phi-3-mini-4k-instruct-q4.gguf` | microsoft/Phi-3-mini-4k-instruct at revision ff07dc01615f8113924aed013115ab2abd32115b (April 2024; the later weights differ from these files) | equal except the sliding window: the files have no `phi3.attention.sliding_window`, so the `.gguf` build has full attention where the safetensors build has 2047 tokens | equal | fp16: max abs diff 0, top-1 62/62. q4 (Q4_K, Q5_K, Q6_K), run before `DetectChatFormat` gave the file `cfPhi3`, so its chat prompt was rendered as phi4mini: mean 0.988, min 0.822, top-1 53/56 | "The capital of France is Paris.", then an invented "Instruction 2 ..." until the token limit (chat format phi3) |
+| granite | ibm-granite/granite-3.3-2b-instruct-GGUF: `granite-3.3-2b-instruct-f16.gguf`, `granite-3.3-2b-instruct-Q4_K_M.gguf` | ibm-granite/granite-3.3-2b-instruct | equal | equal | f16: max abs diff 0.00014, cosine 1.000000, top-1 73/73. Q4_K_M: mean 0.969, min 0.834, top-1 59/73 | "The capital of France is Paris. <\|im_end\|>", then an invented second turn (the Granite template is not detected; ChatML fallback) |
+| olmo2 | allenai/OLMo-2-0425-1B-GGUF: `OLMo-2-0425-1B-F16.gguf`, `OLMo-2-0425-1B-Q4_K_M.gguf` | allenai/OLMo-2-0425-1B | equal | not compared: `TNeuralHFTokenizer` refuses the directory's tokenizer.json (Split behavior "Removed"); the `.gguf` ids equal those of transformers on five texts; the test fails | F16: max abs diff 0.062 (max abs logit 45.9), min cosine 0.999999, top-1 61/61. Q4_K_M: mean 0.995, min 0.885, top-1 52/61 | base model, no template (ChatML fallback): "What is the capital of France? Answer in one sentence. Paris", repeated |
+
+The Gemma and Phi-3 files use the `llama` (SentencePiece) tokenizer path,
+the others the `gpt2` path. Not run on a real file: the `llama`
+architecture, the `t5` tokenizer path, a Phi-3
+128k (LongRoPE) file, any comparison with llama.cpp's own output, and
+`--gpu`. A quantized file is judged by the mean cosine after position 0
+because the first row has no context: Qwen3-0.6B Q4_K_M gives 0.26 there,
+and transformers loading the same `.gguf` gives the same figure. None of
+the tested models below is a `.gguf` checkpoint file.
 
 ### Tested models
 
