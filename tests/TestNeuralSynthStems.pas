@@ -2,7 +2,7 @@ unit TestNeuralSynthStems;
 (*
 Tests for neuralsynthstems.pas and the kept-stem hooks of neuralsynthrender.pas (the
 studio's fast re-render, task S12): the mix of kept stems equals the full render bit for
-bit on bar 1 of enigma (every template under NEURAL_SLOW_TESTS=1,
+bit on a two-bar loop (bar 1 of every template under NEURAL_SLOW_TESTS=1,
 TTestNeuralSynthStemsSlow); after an edit only the tracks whose key changed render
 again and the result equals a full render of the edited score (a volume-only edit within
 a stated tolerance); a mute mixes kept stems at the whole piece's gain and length.
@@ -20,7 +20,7 @@ uses
 type
   TTestNeuralSynthStems = class(TTestCase)
   published
-    // Bar 1 of enigma (a duck, an echo, the master low-pass); TestEditRendersOnlyItsTrack mixes a reverb's kept stem.
+    // csRemixScore (a duck, an echo, the master low-pass); TestEditRendersOnlyItsTrack mixes a reverb's kept stem.
     procedure TestRemixOfKeptStemsEqualsRender;
     procedure TestEditRendersOnlyItsTrack;
     procedure TestMuteMixesKeptStems;
@@ -42,6 +42,11 @@ const
     ' "bass": {"instrument": "synth_bass", "steps": ".1.1 .1.1", "volume": -3,' +
     ' "duck": {"to": "kick", "depth": 0.5}},' +
     ' "pluck": {"instrument": "pluck", "steps": "1 3 5 3", "reverb": {"size": 0.6, "mix": 0.3}}}}';
+  // Two bars looped: a bass ducking under the kick, an echoed pluck, the master's low-pass.
+  csRemixScore = '{"key": "A minor", "tempo": 120, "progression": "i VI", "bars": 2, "master": {"lowpass": 6000},' +
+    ' "tracks": {"kick": {"instrument": "kick", "steps": "x... x... x... x..."},' +
+    ' "bass": {"instrument": "synth_bass", "steps": ".1.1 .1.1", "duck": {"to": "kick", "depth": 0.5}},' +
+    ' "pluck": {"instrument": "pluck", "steps": "1 3 5 3", "echo": {"delay": 0.75, "feedback": 0.35, "repeats": 2}}}}';
   // A stem scaled to a new volume against one rendered at it: the finished samples (rounded
   // to Single) may differ by a Single step where the product rounds the other way.
   csScaledTolerance = 1e-6;
@@ -139,9 +144,9 @@ begin
   end;
 end;
 
-{ Bar 1 of the score Text (named Name) rendered with its stems kept, then again from them only, then mixed from
-  them by SynthMixTrackStems: both equal the render bit for bit, at its gain, with its warnings. }
-procedure CheckRemixEqualsRender(const Name, Text: string);
+{ Bars (all when empty) of the score Text (named Name) rendered with its stems kept, then again from them only, then
+  mixed from them by SynthMixTrackStems: both equal the render bit for bit, at its gain, with its warnings. }
+procedure CheckRemixEqualsRender(const Name, Text, Bars: string);
 var
   Score: TSynthScore;
   Options: TSynthRenderOptions;
@@ -162,8 +167,11 @@ begin
     Filter.Score := Score;
     Options := SynthDefaultRenderOptions;
     Options.ThreadCount := 8;
-    Options.HasBars := True;
-    Options.Bars := SynthParseBarRange('1', Score);
+    if Bars <> '' then
+    begin
+      Options.HasBars := True;
+      Options.Bars := SynthParseBarRange(Bars, Score);
+    end;
     Options.OnStemRendered := @Stems.StemRendered;
     Full := SynthRenderScore(Score, Options);
     TAssert.AssertEquals(Name + ': every track rendered', Length(Score.Tracks), Length(Stems.RenderedNames));
@@ -189,7 +197,7 @@ end;
 
 procedure TTestNeuralSynthStems.TestRemixOfKeptStemsEqualsRender;
 begin
-  CheckRemixEqualsRender('enigma.json', FileText(SynthScorePath('beds/enigma.json')));
+  CheckRemixEqualsRender('remix', csRemixScore, '');
 end;
 
 procedure TTestNeuralSynthStemsSlow.TestRemixOfKeptStemsEqualsRenderOnTemplates;
@@ -203,7 +211,7 @@ begin
   AssertTrue('the template folder', FindFirst(Dir + '*.json', faAnyFile, Found) = 0);
   try
     repeat
-      CheckRemixEqualsRender(Found.Name, FileText(Dir + Found.Name));
+      CheckRemixEqualsRender(Found.Name, FileText(Dir + Found.Name), '1');
       Inc(Count);
     until FindNext(Found) <> 0;
   finally
