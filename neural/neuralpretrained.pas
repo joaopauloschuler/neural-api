@@ -9848,6 +9848,7 @@ type
     FStepSourceLayer: TNNetLayer;
     FParallel: boolean;
     FMaxThreads: integer;
+    FShareHostOutputs: boolean;
     // LayerProfiling: wall time of the last EncodePrefix and of every
     // PredictVelocity since it, in ms.
     FLayerProfiling: boolean;
@@ -9861,6 +9862,7 @@ type
     // PrepareStepPass arms each rebuilt step pass (EnableStepPassOpenCL).
     FOpenCLEnabled: boolean;
     FOpenCLHasSharedKernel: boolean;
+    FShareOpenCLOutputs: boolean;
     // Prefix K/V uploads to OpenCL memory (LoadStepPrefix) so far.
     FPrefixKVUploadCount: integer;
     // Arms the image-in net, StepNet and the output net in BlockStore[0]'s
@@ -9960,6 +9962,10 @@ type
     // Blocks' prefix K/V uploads to OpenCL memory since Create: one per block
     // per EncodePrefix, however many steps follow.
     property PrefixKVUploadCount: integer read FPrefixKVUploadCount;
+    // TNNet.ShareOpenCLOutputsByLiveness on StepNet, read when it is (re)built;
+    // true unless NEURAL_OPENCL_SHARE_OUTPUTS=0.
+    property ShareOpenCLOutputs: boolean read FShareOpenCLOutputs
+      write FShareOpenCLOutputs;
     {$ENDIF}
     property Config: TQwenImage21TransformerConfig read FConfig;
     property WeightFormat: TQwenImage21WeightFormat read FWeightFormat;
@@ -9990,6 +9996,10 @@ type
     property Parallel: boolean read FParallel write FParallel;
     // Worker cap for those passes; 0 = every CPU thread.
     property MaxThreads: integer read FMaxThreads write FMaxThreads;
+    // TNNet.ShareHostOutputsByLiveness on PrefixNet and StepNet, read when each
+    // is (re)built; true unless NEURAL_SHARE_HOST_OUTPUTS=0.
+    property ShareHostOutputs: boolean read FShareHostOutputs
+      write FShareHostOutputs;
     // TNNet.LayerProfiling on every pass (OpenCL drained per layer: slower);
     // ProfileReport then covers the last EncodePrefix and the steps after it.
     property LayerProfiling: boolean read FLayerProfiling
@@ -81356,11 +81366,12 @@ begin
   CheckQwenImage21VaeImageSize(FConfig, ImageW, ImageH);
   ReleaseNet();
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwenImage21VaeEncoderNet(FNet, FConfig, ImageW, ImageH);
   FNet.BuildWeightOwner := nil;
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNetImageW := ImageW;
   FNetImageH := ImageH;
 end;
@@ -81510,6 +81521,8 @@ begin
   FNetPhases.LatentH := LatentH;
   PhaseStart := Now();
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwenImage21VaeDecoderNet(FNet, FConfig, LatentW, LatentH);
   FNet.BuildWeightOwner := nil;
@@ -81518,7 +81531,6 @@ begin
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
   FNetPhases.ThreadsMs := (Now() - PhaseStart) * MSecsPerDay;
   FNet.LayerProfiling := FLayerProfiling;
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   {$IFDEF OpenCL}
   if Assigned(FOpenCLContextNet) then
   begin
@@ -110873,8 +110885,9 @@ begin
   Block.Norm1 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create(Config.Eps,
       {pElementwiseAffine=}false).SetTrainable(pTrainable), XInput);
-  Block.Modulated1 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Norm1, Modulation.OnePlusScale1));
+  Block.Modulated1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Norm1, Modulation.OnePlusScale1),
+    pTrainable));
   Block.QProj := NN.AddLayerAfter(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable),
@@ -110897,13 +110910,16 @@ begin
   Block.QRope := TNNetAxialRotaryEmbedding.Create(csQwenImage21RopeTheta,
     Config.AxesDims[0] div 2, Config.AxesDims[1] div 2,
     Config.AxesDims[2] div 2, HeadDim);
-  NN.AddLayerAfter(Block.QRope, Block.QNorm);
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(Block.QRope, pTrainable),
+    Block.QNorm);
   Block.KRope := TNNetAxialRotaryEmbedding.Create(csQwenImage21RopeTheta,
     Config.AxesDims[0] div 2, Config.AxesDims[1] div 2,
     Config.AxesDims[2] div 2, HeadDim);
-  NN.AddLayerAfter(Block.KRope, Block.KNorm);
-  Block.QKV := NN.AddLayer(
-    TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]));
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(Block.KRope, pTrainable),
+    Block.KNorm);
+  Block.QKV := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]),
+    pTrainable));
   Block.Attn := TNNetFusedSDPA.Create(Config.NumHeads, Config.NumHeads,
     HeadDim, {pCausalMask=}Mode <> qibStep, {pWindow=}0, {pScoreSoftCap=}0,
     {pCachedForwardNonCausal=}Mode = qibStep);
@@ -110920,28 +110936,33 @@ begin
   Block.OutProj := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable));
-  Block.Gated1 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.OutProj, Modulation.TanhGate1));
-  Block.Residual1 := NN.AddLayer(TNNetSum.Create([Block.Gated1, XInput]));
+  Block.Gated1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.OutProj, Modulation.TanhGate1),
+    pTrainable));
+  Block.Residual1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([Block.Gated1, XInput]), pTrainable));
   // ---- SwiGLU MLP branch: out(silu(gate_layer(h)) * proj(h)) ----
   Block.Norm2 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create(Config.Eps,
       {pElementwiseAffine=}false).SetTrainable(pTrainable),
     Block.Residual1);
-  Block.Modulated2 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Norm2, Modulation.OnePlusScale2));
+  Block.Modulated2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Norm2, Modulation.OnePlusScale2),
+    pTrainable));
   Block.GateUp := NN.AddLayerAfter(
     TNNetPointwiseConvLinear.Create(2 * Config.MlpHidden,
       {pSuppressBias=}1).SetTrainable(pTrainable),
     Block.Modulated2);
-  Block.SwiGLU := NN.AddLayer(TNNetSwiGLU.Create());
+  Block.SwiGLU := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSwiGLU.Create(), pTrainable));
   Block.Down := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable));
-  Block.Gated2 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Down, Modulation.TanhGate2));
-  Block.Residual2 := NN.AddLayer(TNNetSum.Create([Block.Gated2,
-    Block.Residual1]));
+  Block.Gated2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Down, Modulation.TanhGate2),
+    pTrainable));
+  Block.Residual2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([Block.Gated2, Block.Residual1]), pTrainable));
   Result := Block.Residual2;
   if not pTrainable then NN.SetTrainable();
 end;
@@ -117919,6 +117940,10 @@ begin
   FInt8Input := pInt8Input;
   FParallel := true;
   FMaxThreads := 0;
+  FShareHostOutputs := DefaultShareHostOutputs();
+  {$IFDEF OpenCL}
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
+  {$ENDIF}
   Folder := IncludeTrailingPathDelimiter(TransformerFolder);
   FConfig := ReadQwenImage21TransformerConfig(Folder + 'config.json');
   WeightsFile := SafeTensorsFolderWeightsFile(Folder,
@@ -118309,12 +118334,16 @@ begin
       FreeAndNil(FPrefixInput);
     end;
     FPrefixNet := TNNet.Create();
+    FPrefixNet.ShareHostOutputsByLiveness := FShareHostOutputs;
     FPrefixNet.BuildWeightOwner := FBlockStore[0];
     if HasImages
       then BuildBlockNet(FPrefixNet, TokenCount, qibBlockCausalPrefix, 0,
         FPrefixBlock)
       else BuildBlockNet(FPrefixNet, TokenCount, qibPrefix, 0, FPrefixBlock);
     FPrefixNet.BuildWeightOwner := nil;
+    // Copied into the prefix cache after each forward: kept out of the plan.
+    FPrefixBlock.KRope.OutputPinned := true;
+    FPrefixBlock.VProj.OutputPinned := true;
     if FInt8Input then FPrefixNet.EnableInt8Input();
     PrepareInferenceThreads(FPrefixNet, FParallel, FMaxThreads);
     if HasImages then
@@ -118406,6 +118435,12 @@ begin
     // Block 0 copies img_in's output inside OpenCL memory when it is there.
     FImageInNet.KeepLastOutputOnOpenCL := true;
     FStepNet := TNNet.Create();
+    // Only its last layer is read from outside (the next block, the output net,
+    // the First-Block Cache); the host and OpenCL plans keep that one.
+    FStepNet.ShareHostOutputsByLiveness := FShareHostOutputs;
+    {$IFDEF OpenCL}
+    FStepNet.ShareOpenCLOutputsByLiveness := FShareOpenCLOutputs;
+    {$ENDIF}
     FStepNet.BuildWeightOwner := FBlockStore[0];
     BuildBlockNet(FStepNet, TokenCount, qibStep, PrefixCapacity, FStepBlock);
     FStepNet.BuildWeightOwner := nil;

@@ -1296,6 +1296,15 @@ type
     // The same skipping threshold with the int8 step pass on OpenCL and on
     // the CPU: same skip count, latents within 1e-4.
     procedure TestQwenImage21FirstBlockCacheOpenCL;
+    // TNNetChannelMulByLayer, TNNetAxialRotaryEmbedding and TNNetSwiGLU share
+    // host outputs: bit-identical to unshared over passes with new inputs.
+    procedure TestQwenImage21BlockLayersShareHostOutputs;
+    // The pico transformer's prefix and step nets with ShareHostOutputs on and
+    // off: the same latents bit for bit, First-Block Cache off and skipping.
+    procedure TestQwenImage21TransformerShareHostOutputs;
+    // The same on OpenCL (int4) with ShareOpenCLOutputs on and off: the same
+    // latents bit for bit; the shared step net holds fewer OpenCL bytes.
+    procedure TestQwenImage21TransformerShareOpenCLOutputs;
     // MultiDiffusion on the pico pipeline: a canvas of one window is bit for
     // bit the plain Denoise; wider canvases plan 3 (4 circular) windows.
     procedure TestQwenImage21PanoramaOneWindowParity;
@@ -36216,6 +36225,8 @@ begin
     LoadOracleTokenTensor(RefRoot, 'latents_1', Latents);
     OnOpenCL := TQwenImage21Transformer.Create(QwenImage21TransformerFolder(),
       qiwInt8);
+    // The sentinels below need each layer's own host output, allocated at build.
+    OnOpenCL.ShareHostOutputs := false;
     AssertTrue('transformer arms OpenCL',
       OnOpenCL.EnableOpenCL(PlatformId, DeviceId));
     OnOpenCL.EncodePrefix(Embeds);
@@ -36356,6 +36367,7 @@ begin
     AssertOneActivationTransferPerStep(OnOpenCL, 'shared kernels');
     OnPrivate := TQwenImage21Transformer.Create(QwenImage21TransformerFolder(),
       qiwInt8);
+    OnPrivate.ShareHostOutputs := false;
     AssertTrue('transformer arms OpenCL with private kernels',
       OnPrivate.EnableOpenCL(PlatformId, DeviceId, {pHasSharedKernel=}false));
     OnPrivate.EncodePrefix(Embeds);
@@ -39778,6 +39790,320 @@ begin
     Pipeline.Free;
   end;
 end;
+
+// Input (8,1,32) -> pointwise conv A -> channel mean B; A x B -> axial RoPE
+// (two 16-wide heads) -> pointwise conv (64) -> SwiGLU -> pointwise conv.
+function BuildBlockLayersShareTestNet(): TNNet;
+const
+  TokenCount = 8;
+var
+  Projection: TNNetLayer;
+  Rope: TNNetAxialRotaryEmbedding;
+  PosT, PosH, PosW: array[0..TokenCount - 1] of integer;
+  TokenPos: integer;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer(TNNetInput.Create(TokenCount, 1, 32));
+  Projection := Result.AddLayer(TNNetPointwiseConvLinear.Create(32));
+  Result.AddLayer(TNNetAvgChannel.Create());
+  Result.AddLayer(TNNetChannelMulByLayer.Create(Projection,
+    Result.GetLastLayer()));
+  Rope := TNNetAxialRotaryEmbedding.Create(10000, 2, 3, 3, 16);
+  Result.AddLayer(Rope);
+  for TokenPos := 0 to TokenCount - 1 do
+  begin
+    PosT[TokenPos] := TokenPos mod 2;
+    PosH[TokenPos] := TokenPos div 4 - 1;
+    PosW[TokenPos] := TokenPos mod 4;
+  end;
+  Rope.SetPositions(PosT, PosH, PosW);
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(64));
+  Result.AddLayer(TNNetSwiGLU.Create());
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(32));
+  Result.SetTrainable(false);
+end;
+
+procedure TTestNeuralPretrained.TestQwenImage21BlockLayersShareHostOutputs;
+var
+  NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  Layer: TNNetLayer;
+  PassPos, ElementPos, LayerPos, OtherPos, CheckedCount: integer;
+  WasPoisoned, SharesStorage: boolean;
+  FirstOutput: TNNetVolume;
+  SumSqr: TNeuralFloat;
+begin
+  RandSeed := 424242;
+  NetOff := BuildBlockLayersShareTestNet();
+  NetOn := BuildBlockLayersShareTestNet();
+  Input := TNNetVolume.Create(8, 1, 32);
+  FirstOutput := TNNetVolume.Create;
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  try
+    NetOn.CopyWeights(NetOff);
+    NetOn.ShareHostOutputsByLiveness := true;
+    for PassPos := 0 to 2 do
+    begin
+      // A new input each pass: a stale read of reused storage would show.
+      for ElementPos := 0 to Input.Size - 1 do
+        Input.Raw[ElementPos] := 0.9 * Sin(ElementPos * 0.071 + 1.3 * PassPos) +
+          0.1;
+      NetOff.Compute(Input, 0, {Parallel=}PassPos = 2);
+      NetOn.Compute(Input, 0, {Parallel=}PassPos = 2);
+      AssertEquals('pass ' + IntToStr(PassPos) + ': shared vs private', 0,
+        MaxAbsVolumeDiff(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+      // Not two all-zero outputs: nonzero, and a new input changes it.
+      if PassPos = 0 then FirstOutput.Copy(NetOff.GetLastLayer().Output);
+      if PassPos = 1 then
+        AssertTrue('passes 0 and 1 give different outputs',
+          MaxAbsVolumeDiff(FirstOutput, NetOff.GetLastLayer().Output) > 0);
+    end;
+    SumSqr := NetOff.GetLastLayer().Output.GetSumSqr();
+    AssertTrue('the output is not zero (sum of squares ' +
+      FloatToStr(SumSqr) + ')', SumSqr > 0);
+    CheckedCount := 0;
+    for LayerPos := 0 to NetOn.GetLastLayerIdx() do
+    begin
+      Layer := NetOn.Layers[LayerPos];
+      if not ((Layer is TNNetChannelMulByLayer) or
+        (Layer is TNNetAxialRotaryEmbedding) or (Layer is TNNetSwiGLU)) then
+        continue;
+      Inc(CheckedCount);
+      AssertTrue(Layer.ClassName + ' shares', Layer.CanShareHostOutput());
+      SharesStorage := false;
+      for OtherPos := 0 to NetOn.GetLastLayerIdx() do
+        if (OtherPos <> LayerPos) and (Pointer(Layer.Output.FData) =
+          Pointer(NetOn.Layers[OtherPos].Output.FData)) then
+          SharesStorage := true;
+      AssertTrue(Layer.ClassName + ' holds storage another layer also uses',
+        SharesStorage);
+    end;
+    AssertEquals('checked layers', 3, CheckedCount);
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    FirstOutput.Free;
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestQwenImage21TransformerShareHostOutputs;
+const
+  TokenIds: array[0..13] of integer = (11, 48, 85, 122, 159, 196, 233, 270,
+    7, 44, 81, 118, 155, 192);
+  ImageSide = 64;
+  GridH = ImageSide div csQwenImage21PixelsPerLatent;
+  GridW = GridH;
+  StepCount = 6;
+  // As TestQwenImage21FirstBlockCacheReference: the pico skips near 1.
+  SkipThreshold = 1.0;
+var
+  Pipeline: TQwenImage21Pipeline;
+  Transformer: TQwenImage21Transformer;
+  Embeds, Initial, Velocity: TNNetVolume;
+  Latents: array[boolean, boolean] of TNNetVolume;
+  SkipCounts: array[boolean, boolean] of integer;
+  IsShared, HasCache: boolean;
+
+  procedure RunSteps(pShared, pCache: boolean);
+  var
+    StepPos: integer;
+    What: string;
+  begin
+    What := BoolToStr(pShared, 'shared', 'private') + ', cache ' +
+      BoolToStr(pCache, 'on', 'off');
+    Transformer.ShareHostOutputs := pShared;
+    if pCache then Transformer.FirstBlockCache.Threshold := SkipThreshold;
+    Transformer.FirstBlockCache.Reset();
+    Latents[pShared, pCache].Copy(Initial);
+    Transformer.EncodePrefix(Embeds);
+    Pipeline.Scheduler.SetTimesteps(StepCount,
+      Pipeline.Scheduler.ShiftForImageSeqLen(GridH * GridW));
+    for StepPos := 0 to StepCount - 1 do
+    begin
+      Transformer.PredictVelocity(Latents[pShared, pCache],
+        Pipeline.Scheduler.Sigma[StepPos], GridH, GridW, Velocity);
+      Pipeline.Scheduler.Step(Latents[pShared, pCache], Velocity, StepPos);
+    end;
+    SkipCounts[pShared, pCache] := Transformer.FirstBlockCache.SkippedStepCount;
+    AssertEquals(What + ': prefix net shares', pShared,
+      Transformer.PrefixNet.HostSharedOutputLayerCount() > 0);
+    AssertEquals(What + ': step net shares', pShared,
+      Transformer.StepNet.HostSharedOutputLayerCount() > 0);
+    // The next run builds both nets again with its own ShareHostOutputs.
+    Transformer.ReleasePasses();
+    Transformer.FirstBlockCache.Threshold := 0;
+  end;
+
+begin
+  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
+    FixturePath('tiny_qwenimage21/model_index.json')));
+  Embeds := TNNetVolume.Create;
+  Initial := TNNetVolume.Create;
+  Velocity := TNNetVolume.Create;
+  for IsShared := false to true do
+    for HasCache := false to true do
+      Latents[IsShared, HasCache] := TNNetVolume.Create;
+  try
+    Pipeline.LoadComponents();
+    Transformer := Pipeline.LoadedTransformer;
+    Pipeline.EncodeTokenIds(TokenIds, 5, Embeds);
+    FillFirstBlockCacheLatents(Pipeline, ImageSide, Initial);
+    for IsShared := false to true do
+      for HasCache := false to true do
+        RunSteps(IsShared, HasCache);
+    AssertEquals('cache off: nothing skipped', 0, SkipCounts[true, false]);
+    AssertTrue('cache on: steps skipped', SkipCounts[true, true] > 0);
+    AssertEquals('cache on: the same skips', SkipCounts[false, true],
+      SkipCounts[true, true]);
+    for HasCache := false to true do
+      AssertEquals('cache ' + BoolToStr(HasCache, 'on', 'off') +
+        ': shared vs private latents', 0,
+        MaxAbsVolumeDiff(Latents[true, HasCache], Latents[false, HasCache]), 0);
+  finally
+    for IsShared := false to true do
+      for HasCache := false to true do
+        Latents[IsShared, HasCache].Free;
+    Velocity.Free;
+    Initial.Free;
+    Embeds.Free;
+    Pipeline.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestQwenImage21TransformerShareOpenCLOutputs;
+{$IFDEF OpenCL}
+const
+  TokenIds: array[0..13] of integer = (11, 48, 85, 122, 159, 196, 233, 270,
+    7, 44, 81, 118, 155, 192);
+  ImageSide = 64;
+  GridH = ImageSide div csQwenImage21PixelsPerLatent;
+  GridW = GridH;
+  StepCount = 6;
+  SkipThreshold = 1.0;
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pipeline: TQwenImage21Pipeline;
+  Transformer: TQwenImage21Transformer;
+  Embeds, Initial, Velocity: TNNetVolume;
+  Latents: array[boolean, boolean] of TNNetVolume;
+  SkipCounts: array[boolean, boolean] of integer;
+  StepNetBytes: array[boolean] of int64;
+  IsShared, HasCache: boolean;
+
+  procedure RunSteps(pShared, pCache: boolean);
+  const
+    // The classes Q5 made shareable: each must hold a slot of the net.
+    SlotClasses: array[0..3] of TClass = (TNNetTokenLayerNorm,
+      TNNetChannelMulByLayer, TNNetSwiGLU, TNNetAxialRotaryEmbedding);
+  var
+    StepPos, LayerPos, ClassPos: integer;
+    What, SharingClasses: string;
+    StepNet: TNNet;
+    HoldsSlot: boolean;
+  begin
+    What := BoolToStr(pShared, 'shared', 'private') + ', cache ' +
+      BoolToStr(pCache, 'on', 'off');
+    Transformer.ShareOpenCLOutputs := pShared;
+    if pCache then Transformer.FirstBlockCache.Threshold := SkipThreshold;
+    Transformer.FirstBlockCache.Reset();
+    Latents[pShared, pCache].Copy(Initial);
+    Transformer.EncodePrefix(Embeds);
+    Pipeline.Scheduler.SetTimesteps(StepCount,
+      Pipeline.Scheduler.ShiftForImageSeqLen(GridH * GridW));
+    for StepPos := 0 to StepCount - 1 do
+    begin
+      Transformer.PredictVelocity(Latents[pShared, pCache],
+        Pipeline.Scheduler.Sigma[StepPos], GridH, GridW, Velocity);
+      Pipeline.Scheduler.Step(Latents[pShared, pCache], Velocity, StepPos);
+    end;
+    SkipCounts[pShared, pCache] := Transformer.FirstBlockCache.SkippedStepCount;
+    StepNet := Transformer.StepNet;
+    // After the steps: the block swaps kept the shared buffers.
+    AssertEquals(What + ': step net shares OpenCL outputs', pShared,
+      StepNet.OpenCLSharedOutputLayerCount() > 0);
+    StepNetBytes[pShared] := StepNet.OpenCLBufferBytes();
+    for ClassPos := Low(SlotClasses) to High(SlotClasses) do
+    begin
+      HoldsSlot := false;
+      for LayerPos := 0 to StepNet.GetLastLayerIdx() do
+        if StepNet.Layers[LayerPos].InheritsFrom(SlotClasses[ClassPos]) and
+          StepNet.OpenCLOutputInSharedSlot(LayerPos) then HoldsSlot := true;
+      AssertEquals(What + ': a ' + SlotClasses[ClassPos].ClassName +
+        ' holds a slot', pShared, HoldsSlot);
+    end;
+    if pShared and not pCache then
+    begin
+      SharingClasses := '';
+      for LayerPos := 0 to StepNet.GetLastLayerIdx() do
+        if StepNet.Layers[LayerPos].CanShareOpenCLOutput() then
+          SharingClasses := SharingClasses + ' ' +
+            StepNet.Layers[LayerPos].ClassName;
+      WriteLn('  Qwen-Image-2.1 step net: ', StepNet.OpenCLSharedOutputLayerCount(),
+        ' of ', StepNet.CountLayers(), ' layers in ',
+        StepNet.OpenCLSharedOutputBytes(), ' shared bytes (',
+        StepNet.OpenCLSharedOutputPrivateBytes(), ' private); OpenCL bytes ',
+        StepNetBytes[false], ' unshared, ', StepNetBytes[true], ' shared;',
+        ' sharing:', SharingClasses);
+    end;
+    Transformer.ReleasePasses();
+    Transformer.FirstBlockCache.Threshold := 0;
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Pipeline := TQwenImage21Pipeline.Create(ExtractFileDir(
+    FixturePath('tiny_qwenimage21/model_index.json')));
+  Embeds := TNNetVolume.Create;
+  Initial := TNNetVolume.Create;
+  Velocity := TNNetVolume.Create;
+  for IsShared := false to true do
+    for HasCache := false to true do
+      Latents[IsShared, HasCache] := TNNetVolume.Create;
+  try
+    Pipeline.TransformerFormat := qiwInt4;
+    Pipeline.EnableOpenCL(PlatformId, DeviceId);
+    Pipeline.LoadComponents();
+    AssertTrue('transformer on OpenCL', Pipeline.TransformerOnOpenCL);
+    Transformer := Pipeline.LoadedTransformer;
+    Pipeline.EncodeTokenIds(TokenIds, 5, Embeds);
+    FillFirstBlockCacheLatents(Pipeline, ImageSide, Initial);
+    for IsShared := false to true do
+      for HasCache := false to true do
+        RunSteps(IsShared, HasCache);
+    AssertEquals('cache off: nothing skipped', 0, SkipCounts[true, false]);
+    AssertTrue('cache on: steps skipped', SkipCounts[true, true] > 0);
+    AssertEquals('cache on: the same skips', SkipCounts[false, true],
+      SkipCounts[true, true]);
+    AssertTrue('shared step net holds fewer OpenCL bytes',
+      StepNetBytes[true] < StepNetBytes[false]);
+    for HasCache := false to true do
+      AssertEquals('cache ' + BoolToStr(HasCache, 'on', 'off') +
+        ': shared vs private latents', 0,
+        MaxAbsVolumeDiff(Latents[true, HasCache], Latents[false, HasCache]), 0);
+  finally
+    for IsShared := false to true do
+      for HasCache := false to true do
+        Latents[IsShared, HasCache].Free;
+    Velocity.Free;
+    Initial.Free;
+    Embeds.Free;
+    Pipeline.Free;
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 procedure TTestNeuralPretrained.TestQwenImage21FirstBlockCacheOpenCL;
 {$IFDEF OpenCL}
