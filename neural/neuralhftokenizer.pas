@@ -3086,7 +3086,8 @@ procedure TNeuralHFTokenizer.LoadFromGGUF(const FileName: string);
 // legacy llama_token_type values shipped in tokenizer.ggml.token_type):
 //   1 = NORMAL, 2 = UNKNOWN, 3 = CONTROL, 4 = USER_DEFINED, 5 = UNUSED,
 //   6 = BYTE. CONTROL / UNKNOWN / USER_DEFINED pieces are exposed as added
-//   tokens so they round-trip verbatim and Decode(skip_special) drops them.
+//   tokens so they round-trip verbatim; Decode(skip_special) drops them,
+//   except the "gpt2" path's USER_DEFINED pieces, which are not special.
 var
   Reader: TNNetGGUFReader;
   Model: string;

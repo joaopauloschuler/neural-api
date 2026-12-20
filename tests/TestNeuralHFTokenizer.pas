@@ -2153,6 +2153,9 @@ const
     'smollm', 'gpt-2', 'default');
   csSavedPre: array[0..5] of string = ('qwen2', 'llama-bpe', 'llama-bpe',
     'smollm', 'gpt-2', 'gpt-2');
+  csDigitPre: array[0..3] of string = ('llama-bpe', 'qwen2', 'smollm',
+    'gpt-2');
+  csDigitIds: array[0..3] of integer = (1, 2, 2, 1);
 var
   Root: TJSONData;
   Group: TJSONObject;
@@ -2207,6 +2210,23 @@ begin
       finally
         Gguf.Free;
         Src.Free;
+      end;
+    end;
+    // The qwen2 and digits fixtures merge no digit pair, so the loop above
+    // cannot tell their splits from cl100k's; the cl100k vocabulary merges
+    // "12", which only the qwen2 and smollm splits break into two ids.
+    for NameCnt := 0 to High(csDigitPre) do
+    begin
+      WriteTokenizerGGUFFromJSON(
+        FixturePath('tiny_bpe_split_cl100k_tokenizer.json'), GGUFPath, 'gpt2',
+        csDigitPre[NameCnt], {bos=}-1, {eos=}0, {unk=}-1);
+      Gguf := TNeuralHFTokenizer.Create();
+      try
+        Gguf.LoadFromGGUF(GGUFPath);
+        AssertEquals('pre "' + csDigitPre[NameCnt] + '": ids of "12"',
+          csDigitIds[NameCnt], Length(Gguf.Encode('12')));
+      finally
+        Gguf.Free;
       end;
     end;
   finally
