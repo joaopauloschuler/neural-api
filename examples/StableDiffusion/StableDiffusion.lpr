@@ -1741,6 +1741,9 @@ begin
       WriteLn('Sigmas:   Karras (rho 7)');
     if (Opt.SamplerName = 'auto') and (Pipeline.SamplerNotice <> '') then
       WriteLn('Notice:   ', Pipeline.SamplerNotice);
+    if (Opt.NegativePrompt <> '') and (Pipeline.CFGGuidanceScale <= 1) then
+      WriteLn('Notice:   guidance <= 1 runs no negative pass; --negative ',
+        'has no effect');
     if Pipeline.TextEncoderCount > 1 then
     begin
       // The pipeline's constructor checks both widths against the UNet's.

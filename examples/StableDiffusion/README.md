@@ -543,6 +543,7 @@ LCM-LoRA or LCM-distilled checkpoint has been run yet.
 | Stable Diffusion 2.x (e.g. `stabilityai/stable-diffusion-2-1`, 768x768, `v_prediction`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
 | Stable Diffusion x4 upscaler (`stabilityai/stable-diffusion-x4-upscaler`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
 | SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, 1024x1024) | coded; pico parity against diffusers (`TestStableDiffusionXL*`); the real checkpoint matches diffusers at 128x128 in the opt-in `TestStableDiffusionXLRealCheckpointAgainstDiffusers`; the example generates the prompt's picture at 1024x1024 with `--gpu`; see [SDXL](#sdxl) |
+| SDXL-Turbo (`stabilityai/sdxl-turbo`, 512x512, 1-4 steps, guidance 0) | the real checkpoint matches diffusers at 128x128, 1 and 4 steps of Euler a, in the opt-in `TestStableDiffusionXLRealCheckpointAgainstDiffusers`; the example generates the prompt's picture at 512x512 with `--gpu`; see [SDXL-Turbo](#sdxl-turbo) |
 | SDXL refiner (`stabilityai/stable-diffusion-xl-refiner-1.0`) | refused (its folder has no `text_encoder/`) |
 
 What SD 2.x changes, and how the pipeline reads it from the folder:
@@ -648,6 +649,39 @@ against `--vae-tile 0`: PSNR 40.96 dB at 512, 36.82 dB at 256. The L4
 `--vae-tile 0` total holds a 46.0 s load text encoder stage; that stage took
 8.1 s and 8.0 s in the L4 512 and 256 runs. Without `--gpu` the pipeline
 computes on one thread (99% CPU in `/usr/bin/time -v`).
+
+### SDXL-Turbo
+
+`stabilityai/sdxl-turbo` is an SDXL folder whose scheduler config names
+`EulerAncestralDiscreteScheduler` with "trailing" spacing and whose UNet has
+`sample_size` 64, so the example picks Euler a and 512x512 by itself. It is
+distilled for 1 to 4 steps without CFG: give `--steps` and `--guidance 0`
+(the SDXL default 5.0 runs two UNet passes per step). At guidance 1 or below
+the pipeline runs one UNet pass per step, on the prompt alone, as diffusers
+does; `--negative` then has no effect and the program says so.
+
+```
+StableDiffusion --model ~/models/sdxl-turbo \
+  --prompt "a photo of an astronaut riding a horse on mars" \
+  --steps 4 --guidance 0 --gpu --int8
+```
+
+Colab L4, built with `-dOpenCL`, that prompt, seed 42, 512x512, `--stats`;
+every picture shows an astronaut in a white suit riding a brown horse over red
+Mars ground, dust behind the horse:
+
+| Flags | Steps | s/step | Total s | Peak host MB | Peak GPU MB |
+| --- | --- | --- | --- | --- | --- |
+| `--gpu` | 1 | 9.09 | 236.2 | 31000 | 11014 |
+| `--gpu` | 4 | 3.36 | 212.8 | 30807 | 12492 |
+| `--gpu --int8` | 1 | 1.68 | 33.8 | 3946 | 5860 |
+| `--gpu --int8` | 4 | 1.21 | 37.0 | 3946 | 6204 |
+
+s/step is the denoise stage over the steps; the first UNet pass uploads the
+weights (FP32: 10231 MB), so the 1-step rows are slower per step. Peak host MB
+is the largest `peak MB` stage row (denoise for FP32, load UNet for `--int8`).
+The FP32 UNet load takes 162 s to 171 s of the total. The `--int8` PNG
+against the FP32 one: 29.1 dB at 1 step, 31.1 dB at 4 steps.
 
 ## FreeU (`--freeu`)
 
