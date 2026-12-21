@@ -493,174 +493,161 @@ tools under `tools/` need no approval when they help the Pascal coding.
       "sibling tensors" means the extra tensors bitsandbytes stores next to
       it, and "decode" means turning the 4-bit codes into FP32 values.
       State of the code, read on branch a20:
-      - `DequantizeNF4` (neuralnf4.pas:101) decodes a whole tensor from packed
+      - `DequantizeNF4` (neuralnf4.pas) decodes a whole tensor from packed
         codes and an FP32 absmax array with the built-in NF4 codebook
         `cNF4Code`. It has no FP4 codebook and no way to start at an element
         other than 0.
-      - `IsNF4QuantizedTensor` (neuralpretrained.pas:21284) and
-        `LoadNF4QuantizedTensorFlat` (21308) are called from two places only:
-        `LoadLlamaLinearWeights` (21647, 21704, 21718, 21830, 21845) and
-        `StageTensorSlabFlat` (21522). So the builders that load every linear
-        through `LoadLlamaLinearWeights` accept the form the fixture
-        `pico_nf4_linear.safetensors` has (U8 `weight` + F32 `weight.absmax`,
-        nothing else); every other importer raises 'unsupported dtype "U8"'
-        from `TNNetSafeTensorsReader.LoadTensorFlat` (neuralsafetensors.pas:
-        1195) or fails its `[out, in]` shape check. The route is in the
-        Llama linear loader, not in the tensor reader.
-      - `LoadNF4QuantizedTensorFlat` raises (21318-21328) when
-        `.nested_absmax`, `.nested_quant_map`, `.quant_state.bitsandbytes__nf4`
-        or `.quant_state.bitsandbytes__fp4` exists, or `.absmax` is not F32.
+      - `IsNF4QuantizedTensor` and `LoadNF4QuantizedTensorFlat`
+        (neuralpretrained.pas) are called from two places only:
+        `LoadLlamaLinearWeights` (five uses) and `StageTensorSlabFlat`. So
+        the builders that load every linear through `LoadLlamaLinearWeights`
+        accept the form the fixture `pico_nf4_linear.safetensors` has (U8
+        `weight` + F32 `weight.absmax`, nothing else); every other importer
+        raises 'unsupported dtype "U8"' from
+        `TNNetSafeTensorsReader.LoadTensorFlat` or fails its `[out, in]`
+        shape check. The route is in the Llama linear loader, not in the
+        tensor reader.
+      - `LoadNF4QuantizedTensorFlat` raises when `.nested_absmax`,
+        `.nested_quant_map`, `.quant_state.bitsandbytes__nf4` or
+        `.quant_state.bitsandbytes__fp4` exists, or `.absmax` is not F32.
         It takes the block size as the constant 64 and never reads
         `.quant_map`.
       - A quantized linear answers `CanStreamTensorRows` false, so
-        `LoadLlamaLinearWeights` switches off the direct int8 route (21704)
-        and the row-stream route (21830), decodes the whole `[SrcRows,
-        InDim]` tensor to FP32 per call, and takes the FP32 route
-        (`EnsureWritableImportWeights`, 21730).
-      - `TNNetLoRAMergeReader.ReadAdapterModules` (22508-22514) refuses a
-        base tensor whose dtype is not F32/F16/BF16, so a LoRA adapter over
-        a bnb 4-bit file raises.
+        `LoadLlamaLinearWeights` switches off the direct int8 route and the
+        row-stream route, decodes the whole `[SrcRows, InDim]` tensor to
+        FP32 per call, and takes the FP32 route
+        (`EnsureWritableImportWeights`).
+      - `TNNetLoRAMergeReader.ReadAdapterModules` refuses a base tensor
+        whose dtype is not F32/F16/BF16, so a LoRA adapter over a bnb 4-bit
+        file raises.
       - Nothing reads `quantization_config` from `config.json`, and nothing
         handles the bitsandbytes 8-bit form (`grep` for `SCB`, `load_in_8bit`
         in `neural/` finds nothing): an 8-bit file raises 'unsupported dtype
         "I8"'.
-      - Tensors bitsandbytes leaves unquantized (embeddings, LM head, norms,
-        biases) need no code: `ReadElementsInto` (neuralsafetensors.pas:1155)
-        decodes F32, F16 and BF16 per tensor, so mixed dtypes in one file
-        already load.
-      What a bnb 4-bit file holds. Read in the local transformers 5.17.0
-      source (`quantizers/quantizer_bnb_4bit.py`, `get_weight_conversions`):
-      the loader collects seven keys per quantized linear: `weight`,
-      `weight.absmax`, `weight.quant_map`, `weight.nested_absmax`,
-      `weight.nested_quant_map`, `weight.quant_state.bitsandbytes__nf4`,
-      `weight.quant_state.bitsandbytes__fp4`. bitsandbytes itself is not
-      installed in `~/x`, so everything in the next list is RECALLED from
-      `bitsandbytes/functional.py` (`QuantState.as_dict`, `quantize_4bit`,
-      `dequantize_4bit`) and BN1 checks each line against the real library
-      before any Pascal changes:
-      - `weight`: U8, shape `[ceil(n/2), 1]`, two codes per byte, high
-        nibble = even element, over the matrix flattened row-major.
-      - `weight.quant_map`: F32 `[16]`, the codebook (NF4 or FP4 values).
-      - `weight.quant_state.bitsandbytes__<type>`: U8 `[len]`, the UTF-8
-        bytes of a JSON object with `quant_type`, `blocksize` (64), `dtype`
-        (dtype of the original weight, e.g. "float16"), `shape` (`[out,
-        in]`), and for double quantization `nested_blocksize` (256),
-        `nested_dtype`, `nested_offset`. bitsandbytes writes it for EVERY
-        quantized linear, single or double.
-      - Single quantization: `weight.absmax` is F32 `[ceil(n/64)]`. Decode:
-        `quant_map[code] * absmax[element div 64]`.
-      - Double quantization (`bnb_4bit_use_double_quant`): `weight.absmax` is
-        U8 `[ceil(n/64)]`, `weight.nested_absmax` F32 `[ceil(blocks/256)]`,
-        `weight.nested_quant_map` F32 `[256]`. Decode of block b:
-        `absmax[b] = nested_quant_map[code_b] * nested_absmax[b div 256] +
-        nested_offset`.
-      - Open question for BN1: whether `weight.quant_map` of an FP4 file
-        holds the values the bitsandbytes FP4 kernel multiplies by, in the
-        kernel's code order. If not, the FP4 codebook is a constant taken
-        from the kernel instead of from the file.
-      Consequence, if the recalled list holds: the present guard refuses
-      every real bnb 4-bit file, not only the double-quantized ones, because
-      `quant_state.bitsandbytes__nf4` is always there. The form the fixture
-      `pico_nf4_linear.safetensors` has is a form bitsandbytes never writes.
+      - Tensors bitsandbytes leaves unquantized (embeddings, norms, biases)
+        need no code: `ReadElementsInto` (neuralsafetensors.pas) decodes
+        F32, F16 and BF16 per tensor, so mixed dtypes in one file already
+        load.
+      What a bnb 4-bit file holds (bitsandbytes 0.51.0, transformers
+      5.24.1; `tools/make_pico_bnb_fixture.py` prints the listing, and its
+      numpy decode `decode_bnb4bit`, the specification to port, is
+      bit-equal to `bnb.functional.dequantize_4bit` for every FP32-source
+      linear). `X` is the quantized linear's name, e.g. `...q_proj.weight`:
+      - Sibling tensors: `X.absmax`, `X.quant_map`,
+        `X.quant_state.bitsandbytes__nf4` or `__fp4`; with double
+        quantization also `X.nested_absmax` and `X.nested_quant_map`. A bare
+        `bnb.nn.Linear4bit` state dict and `save_pretrained` give the same
+        keys and dtypes.
+      - `X`: U8 `[ceil(n/2), 1]`, n the element count of the `[out, in]`
+        matrix flattened row-major; the high nibble holds the even element.
+        For an odd n the low nibble of the last byte is padding (the code of
+        0.0).
+      - `X.quant_map`: F32 `[16]`, bit-equal to the bitsandbytes codebook in
+        code order, so the reader takes the codebook from the file. NF4:
+        ascending, -1 to 1, code 7 = 0. FP4 codes 0-7: 0, 1/192, 2/3, 1,
+        1/3, 1/2, 1/6, 1/4; codes 8-15 are the same values negated.
+      - `X.quant_state.bitsandbytes__<type>`: U8 `[len]`, UTF-8 JSON, present
+        for every quantized linear: `quant_type`, `blocksize` (64), `dtype`
+        (of the source weight: "float32", "float16"), `shape` (`[out,
+        in]`); with double quantization also `nested_blocksize` (256),
+        `nested_dtype` ("float32"), `nested_offset` (a number).
+      - Single quantization: `X.absmax` F32 `[ceil(n/64)]`, also for an F16
+        source. Decode in FP32: `quant_map[code] * absmax[element div 64]`.
+      - Double quantization: `X.absmax` U8 `[ceil(n/64)]`, `X.nested_absmax`
+        F32 `[ceil(blocks/256)]`, `X.nested_quant_map` F32 `[256]`. Decode
+        of block b in FP32: `absmax[b] = nested_quant_map[code_b] *
+        nested_absmax[b div 256] + nested_offset`.
+      - bitsandbytes decodes into the `dtype` of `quant_state`. For an F16
+        source its result is the FP32 decode rounded to F16: per element
+        within 2^-11 of |value|. With `quant_state.dtype` set to float32 it
+        gives the FP32 decode bit-equal.
+      - transformers quantizes every `nn.Linear` and GPT-2 `Conv1D` of the
+        blocks; embeddings, norms and biases stay F32, and a tied LM head
+        has no tensor in the file. A `Conv1D` weight (`[in, out]` in the
+        module) is stored as a quantized linear in `[out, in]` order:
+        `transformer.h.0.attn.c_attn.weight` has `shape` `[48, 16]`.
+      - The 8-bit form (`load_in_8bit`): `weight` I8 `[out, in]`, `SCB` F32
+        `[out]`, `weight_format` U8 scalar, beside each other under the
+        module name.
+      Consequence: the present guard refuses every real bnb 4-bit file, not
+      only the double-quantized ones, because `quant_state.bitsandbytes__*`
+      is always there. The form the fixture `pico_nf4_linear.safetensors`
+      has is a form bitsandbytes never writes.
+      Fixtures in `tests/fixtures/pico_bnb/` (`tools/make_pico_bnb_fixture.py`
+      on a Colab CUDA session, byte-identical on a second run):
+      `llama_nf4_dq.safetensors` + `_config.json` + `_ref.safetensors`
+      (pico Llama, hidden 32, intermediate 33, NF4 with double quantization;
+      `down_proj` row 1 starts inside a block on a low nibble, `gate_proj`
+      ends in a partial block; `input_ids` and FP32 `logits`, smallest
+      argmax margin 0.37); `gpt2_nf4.*` (pico GPT-2, NF4); `variants.safetensors`
+      (`[5, 39]` linears `nf4`, `fp4`, `fp4_dq`, `nf4_f16`, `nf4_dq_f16`;
+      `nf4_dq_big` `[131, 127]`, 260 blocks, two nested blocks; unquantized
+      `plain_f16`); `variants_ref.safetensors` (bitsandbytes decode of each
+      small linear as F32; `nf4_dq_big.weight_rows` for
+      `nf4_dq_big.row_index` 0, 1, 128, 129, 130 and
+      `nf4_dq_big.absmax_decoded`); `int8_keys.safetensors`.
       Design decisions for the subtasks:
       - The decode moves into a tensor reader, `TNNetBnb4bitReader`, built
-        the way `TNNetGGUFReader` (neuralgguf.pas:168) serves its quantized
+        the way `TNNetGGUFReader` (neuralgguf.pas) serves its quantized
         dtypes: logical `[out, in]` shape, FP32 from `LoadTensorFlat`, FP32
         row ranges from `LoadTensorRowsFlat`. `CreatePretrainedTensorReader`
-        (19064, 170 call sites) returns it, so every builder that opens its
+        (170 call sites) returns it, so every builder that opens its
         checkpoint there accepts a bnb 4-bit file without a change, the
         direct int8 and int4 row routes work, and the Llama loader keeps no
-        NF4 branch. The three places that call
-        `TNNetSafeTensorsReader.Create` directly (neuralpretrained.pas:79790,
-        79931, 115848) and `.bin` files (`TNNetTorchBinReader`) stay as they
-        are.
-      - Int4 weights: `TNNetVolumeQuant4` (neuralvolume.pas:1117) is the
-        Q4_0 layout: codes `(q - 8) * scale`, 16 evenly spaced levels, one
-        scale per block of 32 inside a row. NF4 and FP4 have 16 unevenly
-        spaced levels and one absmax per block of 64 over the flattened
-        matrix, so no scale makes a Q4_0 block equal to an NF4 block and the
-        copy that `NeuralImportInt4FromQ4_0` does for GGUF Q4_0 is not
-        possible. Under `--int4` the route is: the reader decodes rows to
-        FP32, `NeuralImportInt4FromRows` quantizes each row to Q4_0. The
-        weights are quantized twice; BN6 measures the cost. With row
-        streaming the FP32 held during load is one chunk of about 4 MB of
-        rows (`ChunkRows`, 21748), not the tensor. Keeping the NF4 codes in
-        the loaded `TNNet` would need a new weight row format with its own
-        kernels; this entry does not plan it.
+        NF4 branch. The three places in neuralpretrained.pas that call
+        `TNNetSafeTensorsReader.Create` directly and `.bin` files
+        (`TNNetTorchBinReader`) stay as they are.
+      - Int4 weights: `TNNetVolumeQuant4` (neuralvolume.pas) is the Q4_0
+        layout: codes `(q - 8) * scale`, 16 evenly spaced levels, one scale
+        per block of 32 inside a row. NF4 and FP4 have 16 unevenly spaced
+        levels and one absmax per block of 64 over the flattened matrix, so
+        no scale makes a Q4_0 block equal to an NF4 block and the copy that
+        `NeuralImportInt4FromQ4_0` does for GGUF Q4_0 is not possible. Under
+        `--int4` the route is: the reader decodes rows to FP32,
+        `NeuralImportInt4FromRows` quantizes each row to Q4_0. The weights
+        are quantized twice; BN6 measures the cost. With row streaming the
+        FP32 held during load is one chunk of about 4 MB of rows
+        (`ChunkRows`), not the tensor. Keeping the NF4 codes in the loaded
+        `TNNet` would need a new weight row format with its own kernels;
+        this entry does not plan it.
       - `quantization_config` in `config.json`: the reader does not read it.
         `quant_state` states type, block size, shape and nesting per tensor;
         `bnb_4bit_compute_dtype` only sets the dtype bitsandbytes computes
         in. The reference tool of BN6 reads it to configure transformers.
-      - bitsandbytes 8-bit files (`load_in_8bit`; keys `weight` I8, `SCB`,
-        `weight_format`, read in `quantizer_bnb_8bit.py:173`): decoding is
-        not in this entry. BN4 makes the reader factory raise an error that
-        names the format. For a later entry: transformers decodes it as
-        `weight * SCB[row] / 127` (`integrations/bitsandbytes.py`,
-        `dequantize_bnb_weight`).
-      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies
-      to BN1 and BN6 with these differences: machine `schu-colab new NAME
-      --gpu T4` (bitsandbytes needs CUDA on the versions where its CPU 4-bit
-      kernels are missing; T4 is the cheapest CUDA machine); the recipe adds
-      `pip: [bitsandbytes, accelerate, peft]`. Repository names below are
-      RECALLED: `unsloth/SmolLM2-135M-Instruct-bnb-4bit`,
+      - bitsandbytes 8-bit files: decoding is not in this entry. BN4 makes
+        the reader factory raise an error that names the format. For a
+        later entry: transformers decodes it as `weight * SCB[row] / 127`
+        (`integrations/bitsandbytes.py`, `dequantize_bnb_weight`).
+      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
+      BN6, on a session with CUDA and `pip: [bitsandbytes, accelerate,
+      peft]`. Repositories (exist, ungated):
+      `unsloth/SmolLM2-135M-Instruct-bnb-4bit`,
       `unsloth/Qwen2.5-0.5B-Instruct-bnb-4bit`,
-      `unsloth/gemma-2-2b-it-bnb-4bit`; BN1 checks that each exists and is
-      ungated, and replaces a missing one with another `*-bnb-4bit`
-      repository of the same base model. Subtasks run in this order; each
+      `unsloth/gemma-2-2b-it-bnb-4bit`. Subtasks run in this order; each
       local one ends with lazbuild -B and the default and -dAVX2 suites
       passing under the 3 GB cap.
-  - [ ] BN1. The format, settled with real bitsandbytes, and pico fixtures
-        from it (Colab, T4). New `tools/make_pico_bnb_fixture.py` (replaces
-        `tools/make_pico_nf4_fixture.py`'s safetensors output; the
-        `pico_nf4.json` part stays). It builds one random `LlamaForCausalLM`
-        (hidden 64, intermediate 272, 1 layer, 4 heads, 2 KV heads, vocab
-        64, 32 positions; `gate_proj` then has 272 absmax blocks, which is
-        two nested blocks), and writes under `tests/fixtures/pico_bnb/`
-        five folders through `BitsAndBytesConfig` + `save_pretrained`:
-        `nf4`, `nf4_dq`, `fp4`, `fp4_dq` quantized from the float32 net and
-        `nf4_dq_f16` quantized from the float16 net. Per folder:
-        `model.safetensors`, `config.json`, `dequant.safetensors` (F32, same
-        names, `bnb.functional.dequantize_4bit` of every quantized linear),
-        `logits.json` (transformers logits for three fixed id sequences,
-        `bnb_4bit_compute_dtype` float32), `listing.json` (name, dtype,
-        shape of every tensor and the decoded `quant_state` text). It also
-        writes `pico_bnb/int8_keys.safetensors` (three tensors
-        `model.layers.0.self_attn.q_proj.weight` I8, `.SCB`,
-        `.weight_format`, made with numpy). The tool carries its own numpy
-        decode following the recalled list above and prints, per folder, max
-        |numpy decode - `dequant.safetensors`|. Also on the VM: download the
-        three recalled repositories and print the listing of one quantized
-        linear of each. Acceptance: the numpy decode is within 1e-6 of
-        bitsandbytes in the four float32 folders, and the measured max
-        relative difference of `nf4_dq_f16` is written into this entry
-        (bitsandbytes decodes into the `dtype` of `quant_state`, so that
-        reference is FP16); every recalled line above and the FP4 open
-        question is marked confirmed or corrected in this entry; the
-        committed files total under 1 MB; the three repository names are
-        confirmed or replaced here. If a line was wrong, correct BN2-BN6 in
-        this entry before closing BN1. Depends on: nothing.
   - [ ] BN2. Decode of an element range with a given codebook, and the
         absmax of double quantization. In neuralnf4.pas add
         `DequantizeBnb4bit(Codes: PByte; Codebook, Absmax: PSingle;
         FirstElement, NumElements: Int64; Dest: PSingle; BlockSize: Int64)`:
         `Codes` and `Absmax` point at the byte and the block scale that hold
-        element `FirstElement`. It is the loop of `DequantizeNF4` (101-153)
-        with the codebook as a parameter and a start inside a block and
-        inside a byte; that loop already handles a block that starts on a
-        low nibble. `DequantizeNF4` becomes a call to it with `cNF4Code` and
+        element `FirstElement`. It is the loop of `DequantizeNF4` with the
+        codebook as a parameter and a start inside a block and inside a
+        byte; that loop already handles a block that starts on a low
+        nibble. `DequantizeNF4` becomes a call to it with `cNF4Code` and
         `FirstElement` 0, so the three `TestNF4Dequant*` tests stay
         unchanged. Add `DecodeBnbNestedAbsmax(AbsmaxCodes: PByte;
         NestedQuantMap, NestedAbsmax: PSingle; FirstBlock, NumBlocks,
         NestedBlockSize: Int64; NestedOffset: single; Dest: PSingle)` with
-        the formula BN1 confirmed. Correct the unit header (19-25), which
-        says double quantization is unsupported. Tests in
-        TestNeuralPretrained.pas: `TestBnb4bitDequantElementRange` (n = 200,
-        block sizes 64 and 7: every `(FirstElement, NumElements)` range is
-        bit-equal to the same span of the whole decode) and
-        `TestBnbNestedAbsmaxAgainstBitsandbytes` (for `gate_proj` of
-        `pico_bnb/nf4_dq`: `DecodeBnbNestedAbsmax` then `DequantizeBnb4bit`
-        on the raw tensors gives `dequant.safetensors` within 1e-6).
-        Depends on BN1.
+        the formula above. Correct the unit header, which says double
+        quantization is unsupported. Tests in TestNeuralPretrained.pas:
+        `TestBnb4bitDequantElementRange` (n = 200, block sizes 64 and 7:
+        every `(FirstElement, NumElements)` range is bit-equal to the same
+        span of the whole decode) and
+        `TestBnbNestedAbsmaxAgainstBitsandbytes` (`nf4_dq_big` of
+        `variants.safetensors`: `DecodeBnbNestedAbsmax` gives
+        `nf4_dq_big.absmax_decoded`, then `DequantizeBnb4bit` gives
+        `nf4_dq_big.weight_rows`, within 1e-6). Depends on: nothing.
   - [ ] BN3. `TNNetBnb4bitReader = class(TNNetSafeTensorsReader)` in
         neuralnf4.pas (the unit gains `neuralsafetensors`, `neuralvolume`,
         `fpjson`; `TNNetGGUFReader` is the model for a format unit that owns
@@ -672,29 +659,31 @@ tools under `tools/` need no approval when they help the Pascal coding.
         expected dtype and element count (a missing one, or a `weight`
         stored in another `bnb_4bit_quant_storage` dtype, raises
         `ENF4Error` naming the tensor); keeps per quantized linear the
-        codebook, the block size, and for double quantization
-        `nested_quant_map`, `nested_absmax` and the offset; sets the
-        `FTensors` entry of `X` to the logical shape and to dtype 'NF4' or
-        'FP4'; removes the sibling tensors from the name table (the
-        compaction `RemoveTensorsWithPrefix`, neuralsafetensors.pas:965,
-        does for a prefix). It does not hold a whole absmax array per
-        tensor: a 7B checkpoint has about 1e8 blocks. Overrides:
+        codebook (`X.quant_map`), the block size, and for double
+        quantization `nested_quant_map`, `nested_absmax` and the offset;
+        sets the `FTensors` entry of `X` to the logical shape and to dtype
+        'NF4' or 'FP4'; removes the sibling tensors from the name table (the
+        compaction `RemoveTensorsWithPrefix` in neuralsafetensors.pas does
+        for a prefix). It does not hold a whole absmax array per tensor: a
+        7B checkpoint has about 1e8 blocks. Overrides:
         `CanStreamTensorRows` (true for a quantized linear, inherited
         otherwise), `LoadTensorRowsFlat` (reads the code bytes and the
         absmax span of the requested elements through a staging buffer of
         `NeuralLoaderStageBytes`, then BN2's two routines), `LoadTensorFlat`
         (the same over all rows). Public `QuantizedTensorCount`,
-        `QuantType(const pName)`, `IsDoubleQuantized(const pName)`. Tests:
-        `TestBnb4bitReaderAgainstBitsandbytes` (five folders: every tensor
-        of `dequant.safetensors` equals `LoadTensorFlat` within 1e-6, for
-        `nf4_dq_f16` within the relative number BN1 recorded; `DimSize`
-        gives `[out, in]`; `HasTensor` is false for each sibling tensor; an
-        F16 embedding of `nf4_dq_f16` loads through the inherited path) and
-        `TestBnb4bitReaderRowRanges` (rows 0..0, a middle range with an odd
-        first row, and the last row of `gate_proj` are bit-equal to the same
-        rows of `LoadTensorFlat`). Depends on BN2.
+        `QuantType(const pName)`, `IsDoubleQuantized(const pName)`. Tests
+        read `variants.safetensors`:
+        `TestBnb4bitReaderAgainstBitsandbytes` (each `<name>.weight` of
+        `variants_ref.safetensors` equals `LoadTensorFlat` within 1e-6, for
+        `nf4_f16` and `nf4_dq_f16` within 2^-11 of |reference| per element;
+        `DimSize` gives `[out, in]`; `HasTensor` is false for each sibling
+        tensor; `plain_f16` loads through the inherited path) and
+        `TestBnb4bitReaderRowRanges` (row 1 of `down_proj` of
+        `llama_nf4_dq`, rows 128-130 of `nf4_dq_big` and the last row of
+        `gate_proj` are bit-equal to the same rows of `LoadTensorFlat`).
+        Depends on BN2.
   - [ ] BN4. `CreatePretrainedTensorReader` returns the reader, and the old
-        route goes. In neuralpretrained.pas:19064, after the safetensors
+        route goes. In `CreatePretrainedTensorReader`, after the safetensors
         reader opens: if any tensor name ends in
         `.quant_state.bitsandbytes__nf4` / `__fp4`, free it and return
         `TNNetBnb4bitReader.Create(FileName)`; if any name ends in `.SCB`
@@ -702,63 +691,59 @@ tools under `tools/` need no approval when they help the Pascal coding.
         file is a bitsandbytes 8-bit (LLM.int8) checkpoint and that the
         4-bit form or the original loads. Add the unit variable
         `NeuralPretrainedBnb4bitTensorCount` beside
-        `NeuralImportInt4LayerCount` (19005, same zero-before, read-after
-        use); the factory adds `QuantizedTensorCount` to it. Delete
-        `IsNF4QuantizedTensor`, `LoadNF4QuantizedTensorFlat` (declarations
-        566-571, bodies 21278-21355) and their five uses in
-        `LoadLlamaLinearWeights`; `StageTensorSlabFlat` (21522) keeps only
+        `NeuralImportInt4LayerCount` (same zero-before, read-after use); the
+        factory adds `QuantizedTensorCount` to it. `LoadConv1DWeights` gains
+        a branch for a quantized linear: the reader gives it `[out, in]`,
+        where a plain `Conv1D` weight is `[in, out]`. Delete
+        `IsNF4QuantizedTensor`, `LoadNF4QuantizedTensorFlat` and their five
+        uses in `LoadLlamaLinearWeights`; `StageTensorSlabFlat` keeps only
         `Reader.LoadTensorFlat`; correct the comments that list packed NF4
-        among the readers with no row view (21574, 21826, 24916, 76405).
-        Delete `TestNF4ImporterLinearParity`,
-        `TestNF4ImporterRejectsDoubleQuant` and the fixtures
-        `pico_nf4_linear.*`, `pico_nf4_doublequant.safetensors`. In
-        `TChatEngine.LoadModel` (neuralchatengine.pas:2341-2354) zero the
-        counter before the build and, when it is above 0, print one
-        `Notice` after it: the count, and that under `--int8` / `--int4`
-        the rows are quantized a second time. Tests:
-        `TestBuildFromPretrainedBnb4bitLogitParity` (`BuildFromPretrained`
-        on each of the five folders, FP32: logits within 1e-4 of
-        `logits.json`, and for `nf4_dq_f16` equal argmax with max |logit
-        difference| < 0.05; the counter reads 7; with `pQuantizeInt8` the
-        argmax equals the FP32 argmax at every position and no projection
-        layer holds FP32 weights; with `NeuralImportInt4FromRows` set,
+        among the readers with no row view. Delete
+        `TestNF4ImporterLinearParity`, `TestNF4ImporterRejectsDoubleQuant`,
+        the fixtures `pico_nf4_linear.*`, `pico_nf4_doublequant.safetensors`
+        and the safetensors output of `tools/make_pico_nf4_fixture.py` (its
+        `pico_nf4.json` stays). In `TChatEngine.LoadModel`
+        (neuralchatengine.pas) zero the counter before the build and, when
+        it is above 0, print one `Notice` after it: the count, and that
+        under `--int8` / `--int4` the rows are quantized a second time.
+        Tests: `TestBuildFromPretrainedBnb4bitLogitParity` (`llama_nf4_dq`,
+        FP32: logits within 1e-4 of its `_ref` file; the counter reads 7;
+        with `pQuantizeInt8` the argmax equals the FP32 argmax at every
+        position and no projection layer holds FP32 weights; with
+        `NeuralImportInt4FromRows` set,
         `NeuralImportInt4FromRowsLayerCount` is above 0 and
-        `NeuralImportInt4LayerCount` stays 0) and
-        `TestBnb8bitCheckpointRaises`
+        `NeuralImportInt4LayerCount` stays 0),
+        `TestBuildGPT2Bnb4bitLogitParity` (`gpt2_nf4`, FP32: logits within
+        1e-4 of its `_ref` file) and `TestBnb8bitCheckpointRaises`
         (`int8_keys.safetensors`). Depends on BN3.
   - [ ] BN5. A LoRA adapter over a bnb 4-bit file (the usual pairing: QLoRA
         adapters name a `*-bnb-4bit` repository as their base).
-        `TNNetLoRAMergeReader.ReadAdapterModules` (22508-22514) tests the
-        base dtype against F32/F16/BF16; replace that test with
-        `FBase.CanStreamTensorRows(BaseName)`, which is the same condition
-        for `TNNetSafeTensorsReader` (neuralsafetensors.pas:1228) and is
-        also true for a quantized linear of `TNNetBnb4bitReader`. Check
-        first that `TNNetGGUFReader` bases still behave as
-        `TestLoRAMergeRejectsUnsupportedAdapters` expects, and keep the
-        refusal for them if that test needs it. Test
+        `TNNetLoRAMergeReader.ReadAdapterModules` keeps its base dtype test
+        and adds 'NF4' and 'FP4' to the accepted list (a
+        `FBase.CanStreamTensorRows(BaseName)` test would also accept the
+        quantized dtypes of a GGUF base, whose rows stream). Tests:
+        `TestLoRAMergeRefusesQuantizedGGUFBase` and
         `TestLoRAMergeOverBnb4bitBase`: the test writes a rank-2 adapter for
-        `q_proj` and `v_proj` of `pico_bnb/nf4_dq` with
+        `q_proj` and `v_proj` of `llama_nf4_dq` with
         `TNNetSafeTensorsWriter` plus an `adapter_config.json`; the merged
         `LoadTensorFlat` and a middle `LoadTensorRowsFlat` range equal the
         reader's rows plus `(alpha / r) * B @ A` computed in the test,
         within 1e-6; `BuildFromPretrained(..., pLoRAAdapterDir)` builds and
         its logits differ from the adapter-free build. Depends on BN4.
   - [ ] BN6. Real bnb 4-bit files against bitsandbytes and transformers
-        (Colab, T4). New `tools/bnb_reference.py`, run on the VM per
+        (Colab, CUDA). New `tools/bnb_reference.py`, run on the VM per
         repository: loads it with transformers + bitsandbytes on CUDA with
         the file's `quantization_config` but `bnb_4bit_compute_dtype`
         float32; saves `dequantize_4bit` of the seven quantized linears of
         the first and the last block as F32 safetensors, with
         `quant_state.dtype` set to float32 first so that the reference is
-        FP32 (RECALLED that `dequantize_4bit` picks its kernel from that
-        field; if it does not, keep the file's dtype and use the relative
-        number of BN1); saves logits for 64 fixed ids, the ids of one fixed
+        the FP32 decode; saves logits for 64 fixed ids, the ids of one fixed
         two-message chat rendered with the repository's template, and 32
         greedy ids. New opt-in test
         `TestBnb4bitRealCheckpointAgainstBitsandbytes` (`NEURAL_BNB_DIR`,
-        `NEURAL_BNB_REFERENCE`; the `NEURAL_KOKORO82M_DIR` pattern,
-        TestNeuralPretrained.pas:26464). Acceptance on the three
-        repositories BN1 confirmed: (a) every saved tensor equals
+        `NEURAL_BNB_REFERENCE`; the `NEURAL_KOKORO82M_DIR` pattern in
+        TestNeuralPretrained.pas). Acceptance on the three repositories
+        above: (a) every saved tensor equals
         `TNNetBnb4bitReader.LoadTensorFlat` within 1e-6; (b)
         `BuildFromPretrained` FP32 has the transformers argmax at all 64
         positions and max |logit difference| < 0.05; (c) `TChatEngine` with
