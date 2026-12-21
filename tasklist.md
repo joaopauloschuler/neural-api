@@ -230,9 +230,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       have `attn_norm`, `attn_q` [1024 -> 4096], `attn_k` and `attn_v`
       [1024 -> 512], `attn_q_norm` and `attn_k_norm` [256], `attn_output`
       [2048 -> 1024], `post_attention_norm` and the three `ffn_*`.
-      Image input for these checkpoints is planned from the safetensors
-      directory only (entry "Image input for ChatTerminal / ChatServer",
-      VI1-VI14); llama.cpp keeps the tower in a separate mmproj file.
+      Image input for these checkpoints works from the safetensors
+      directory only (`TChatEngine`, model_type `qwen3_5`); llama.cpp keeps
+      the tower in a separate mmproj file.
     - "starcoder2", "gpt2", "phi2", "falcon", "mamba", "rwkv6",
       "deepseek2", "command-r", "t5", "bert": their safetensors builders
       take a file name and build outside the Llama builder
@@ -244,491 +244,69 @@ tools under `tools/` need no approval when they help the Pascal coding.
       does not decode (see the BitNet entry below).
     - "glm4", "minicpm", "smollm3", "gemma3n", "lfm2": not examined.
 
-- [ ] Image input for ChatTerminal / ChatServer on the multimodal Qwen3.5 /
-      Qwen3.6 / Qwen3.8 checkpoints (`Qwen3_5ForConditionalGeneration`,
-      model_type `qwen3_5`; plan rewritten 2026-11-30, it replaces the five
-      unnumbered pieces this entry held). Terms used here: "checkpoint" is the
-      model directory on disk and "cache checkpoint" is a
-      `TNNetDecoderStateCheckpoint` of `TChatEngine`; "text net" is the loaded
-      language `TNNet`; "tower" is a `TQwen3VLVisionTower`; a "row" is one
-      position of the prompt sequence, either a token id or one merged image
-      embedding (an "image row"); "rope position" is the value an M-RoPE
-      layer rotates a row by. Reference: transformers 5.17
-      `models/qwen3_5/modeling_qwen3_5.py`, `models/qwen3_vl/
-      processing_qwen3_vl.py`, `models/qwen2_vl/image_processing_pil_qwen2_vl.py`
-      (installed in the `~/x` venv; line numbers below are of that copy).
-      State of the code, read on branch a20:
-      - Tower. `TQwen3VLVisionTower` (neuralpretrained.pas:9291, body 115639)
-        holds FP32 weights in a one-merge-group net and builds a grid-sized
-        net per image size (`PrepareNet` 115736). `Qwen3_5VisionModel`
-        (modeling_qwen3_5.py:1124) is the same graph without DeepStack
-        mergers, and `LoadQwen3VLVisionTowerWeights` (115558) already counts
-        tensors for an empty DeepStack list. Two things stop it loading a
-        qwen3_5 checkpoint: `ReadQwen3VLConfigFromJSONFile` (108555) raises
-        unless model_type is `qwen3_vl`, and `ReadQwen3VLVisionConfig`
-        (108502) fills `DeepStackIndexes` with (8, 16, 24) when the key is
-        absent, which is the qwen3_5 case. The tower runs on the CPU only:
-        `TQwenImage21Pipeline` (117868-117891) never arms it in an OpenCL
-        context, so no OpenCL path for the tower exists to reuse.
-      - Preprocessing. `Qwen3VLSmartResize` (115123), `Qwen3VLPreprocessImage`
-        (115180) and `ReadQwen3VLImageProcessorConfig` (115044) implement
-        `Qwen2VLImageProcessorPil`, except that `Qwen3VLPreprocessImage`
-        raises when the image is not already at the resized size.
-        `ResizeImagePIL` (neuralimageresize.pas:25, `irfBicubic`,
-        `RoundToBytes`) is PIL's 8-bit bicubic resize, the processor's
-        `resample`. Image rows of an H x W image: `Qwen3VLSmartResize(H, W,
-        PatchSize * MergeSize, MinPixels, MaxPixels)` gives H' x W', the
-        patch grid is (H' / PatchSize) x (W' / PatchSize), and
-        `Qwen3VLImageSlotCount` (108697) returns grid area / MergeSize^2 (with
-        the config defaults 16 and 2: H' * W' / 1024 rows).
-      - Image decoding. `LoadImageFromFileIntoVolume` (neuraldatasets.pas:2974)
-        decodes BMP, PCX, JPEG, PNG, GIF, PNM, PSD, TGA and TIFF through
-        FPImage, from a file name only. No routine decodes from a stream, and
-        there is no WebP reader.
-      - Text net. `BuildLlamaFromTensorReaderWithConfig` skips `model.visual.*`
-        and `mtp.*` in its unexpected-tensor check (25387-25393; line 22500 is
-        the LoRA merge reader refusing an adapter that targets them). The
-        qwen3_5 branch of `ReadLlamaConfigFromJSONFile` (20569-20630) reads
-        neither `mrope_section` nor `mrope_interleaved` and leaves
-        `MRoPEEnabled` false. If a caller set `MRoPEEnabled` today, the raise
-        "M-RoPE has no partial rotary" (`CreateRoPELayerForConfig`, 20153)
-        would not fire: `LlamaAttnHoistPlan` (23953) sends M-RoPE with
-        partial rotary to the per-head split/concat path (24465-24610), which
-        builds a depth-64 M-RoPE layer per head and gives up
-        `TNNetFusedSDPA`. `TNNetMRotaryEmbedding` (neuralnetwork.pas:9681)
-        takes no `pRotaryTileDims`, raises when no positions are set
-        (58816), and its OpenCL forward writes a host-built angle table on
-        every position change (58636).
-      - Rope positions (`get_rope_index`, modeling_qwen3_5.py:1378). Text
-        rows advance one position each, equal on the three axes. An image
-        whose merged grid is h x w and whose first row falls at position p
-        gives its row (r, c) the triple (p, p + r, p + c); the row after the
-        image is at p + max(h, w). `BuildQwen2VLMRoPEPositionIds`
-        (neuralpretrained.pas:108368, the N-image overload) computes exactly
-        this. A text row after the images therefore sits at its row index
-        plus the sum of (max(h, w) - h * w) over the images before it; HF
-        keeps that sum as `rope_deltas` for the decode steps (1544).
-        `TNNetStreamingDecoder.StepForward` (neuraldecode.pas:6329) writes
-        its `AbsPos` argument to the position layers only (the KV cache
-        length is separate), so a caller may pass a rope position there.
-      - Splice. `LlavaAssembleEmbeddings` (107384) copies rows out of the
-        FP32 embedding table for one whole sequence and one image, and its
-        callers then run `Layers[i].Compute` in a loop; it does not fit a
-        streamed window. The code to reuse is the Qwen3-VL one:
-        `Qwen3VLExpandImagePads` (108707) and the sequence inside
-        `Qwen3VLEncodeHiddenStatesWithImages` (108883-108895): `Compute` to
-        layer 1, overwrite the image rows of the embedding output,
-        `MarkOutputWrittenOnRAM`, `ComputeFromFilledInput(2, ...)`.
-      - `TChatEngine` (neuralchatengine.pas:316) identifies a prompt by its
-        integer ids everywhere: `CachedTokens`, `CommonPrefixLen`,
-        `TokenPrefixHash` (1250), `TTokenPrefixGuard`, the cache checkpoints
-        (`CheckpointInfo`) and the conversation slots (`TCacheResumePoint`).
-        `FeedPrefillLadder` (2029) writes ids into the window volumes and
-        passes the row index as `AbsPos`; the decode loop does the same
-        (3544-3546). `ChatReply` (2790) and `RenderMessagePrefix` (2857) both
-        encode through `EncodeChat`. qwen3_5 is a hybrid (recurrent
-        gated-DeltaNet layers), so it resumes from cache checkpoints and
-        slots, not from an arbitrary prefix, and re-feeds image rows often.
-      - Chat template (tests/fixtures/qwen3_5_chat_template.jinja:8-18, same
-        in the qwen3_8 file): an image content part renders as
-        `<|vision_start|><|image_pad|><|vision_end|>` with no separator
-        before the next part; `Qwen3VLProcessor.replace_image_token` then
-        repeats `<|image_pad|>` once per image row. `RenderChatMLCore`
-        (neuralchat.pas:761) takes `TChatMessage.Content` as one string.
-      - ChatServer. `ContentNodeToText` (ChatServer.lpr:196) rejects every
-        part that is not `text`, and `--selftest` asserts it (1746-1752). The
-        program links `fphttpserver` only; `neuralhfhub.pas:116` shows
-        `fphttpclient` + `opensslsockets` already work in this repository.
-      Design decisions the subtasks share:
-      - An image row enters the engine's id arrays as a negative row key
-        derived from a hash of the image, so `CachedTokens`, the prefix hash,
-        the guard, the cache checkpoints and the slots keep working on
-        integers without change, and two different images never compare
-        equal.
-      - The text net of a vision-enabled engine is built with
-        `TNNetInterleavedMRotaryEmbedding` layers in place of
-        `TNNetRotaryEmbedding`. With no 3-D positions set, the M-RoPE layer
-        rotates by row index + `PositionOffset`, which is the parent's
-        result bit for bit, so text windows keep using `StepForward`.
-      - `TChatEngine` creates the tower on the first image, not in
-        `LoadModel`.
-      - Until VI12, `--gpu` leaves vision off (plain RoPE build, a notice,
-        images refused), so the CPU path is complete before any OpenCL work.
-      Colab subtasks (VI10, VI11, VI13) follow the "Colab procedure"
-      paragraph of GGUF Feature A above. What differs: the `hf:` items fetch
-      the whole `Qwen/Qwen3.5-0.8B` repository into `/content/models/
-      Qwen3.5-0.8B/`; the VM also needs `pip install -U transformers torch
-      pillow` for the reference (transformers >= 5.17, the first with
-      `qwen3_5`); test images are PNG files written by the reference script
-      (FPImage's JPEG decoder is not bit-equal to libjpeg, and PNG is
-      lossless). Subtasks run in this order; each ends with lazbuild -B and
-      the default and -dAVX2 suites passing, plus the PoCL suite when the
-      subtask touches OpenCL code.
-  - [ ] VI1. qwen3_5 multimodal config and tower from a pico checkpoint.
-        (a) `ReadQwen3VLVisionConfig` (108502) takes the family's default
-        DeepStack list as a parameter, and `ReadQwen3VLConfigFromJSONFile`
-        (108555) accepts `qwen3_5` and `qwen3_5_moe` beside `qwen3_vl`,
-        passing an empty default for the two new types. (b) Move the
-        `mrope_section` read of the qwen3_vl branch (20450-20496) into one
-        routine and call it from the qwen3_5 branch (20569) too: sections
-        from `rope_parameters.mrope_section` (transformers default
-        [11, 11, 10]), `MRoPEInterleaved` from `mrope_interleaved`, and the
-        check becomes 2 * section sum = rotary dims (`Trunc(HeadDim *
-        PartialRotaryFactor)`), not head_dim. `MRoPEEnabled` stays false, so
-        no existing build changes. (c) New `tools/qwen3_5_vl_tiny_fixture.py`
-        (the pattern of `tools/qwen3_5_tiny_fixture.py` and
-        `tools/make_pico_qwen3vl_image_text_fixture.py`; run under `ulimit -v
-        2097152` in the `~/x` venv): a random
-        `Qwen3_5ForConditionalGeneration` with a real tower (depth 2, hidden
-        16, 2 heads, patch 16, merge 2, `out_hidden_size` = text hidden) and
-        a text decoder whose rotary dims hold at least 4 pairs (e.g.
-        head_dim 32, factor 0.25, `mrope_section` [2, 1, 1]); vocabulary =
-        the 400 entries of `tiny_bpe_split_qwen35_tokenizer.json` plus
-        `<|vision_start|>`, `<|image_pad|>`, `<|vision_end|>`. It writes
-        `tests/fixtures/tiny_qwen3_5_vl.safetensors`, `_config.json`,
-        `_preprocessor_config.json`, `_tokenizer.json`, and
-        `tiny_qwen3_5_vl_io.json` holding, in float64, for the cases "one
-        image", "two images" and "text only": the expanded ids,
-        `image_grid_thw`, the (3, L) positions, each image's
-        `pooler_output`, the (L, vocab) logits, and 8 greedy ids from
-        `generate`. Tests in TestNeuralPretrained.pas (next to
-        `TestQwen3VLVisionConfig`, 1274): `TestQwen35VLConfig` (sections,
-        `ImageTokenId`, `Vision` fields, `Length(DeepStackIndexes) = 0`; the
-        `tiny_qwenimage21` config still yields its DeepStack list) and
-        `TestQwen35VLVisionTowerParity` (`TQwen3VLVisionTower.
-        CreateFromReader` on the pico, prefix `model.visual.`: `Merged`
-        within 1e-4 of `pooler_output` for every fixture image). Depends on:
-        nothing.
-  - [ ] VI2. The image processor resizes. Add to neuralpretrained.pas
-        `Qwen3VLResizeImageForProcessor(Image: TNNetVolume; const Processor:
-        TQwen3VLImageProcessorConfig; Resized: TNNetVolume)`: a (W, H, 3)
-        image in 0..255 to the `Qwen3VLSmartResize` size through
-        `ResizeImagePIL(..., irfBicubic, {RoundToBytes=}true)`, a copy when
-        the size already fits. `Qwen3VLPreprocessImage` keeps raising on a
-        size mismatch (`TQwenImage21Pipeline` resizes on its own and relies
-        on it); add `TQwen3VLVisionTower.EncodeResized(Image, Merged)` that
-        calls the new routine and then `Encode`. Extend the VI1 tool with
-        three images that need a resize (one below `min_pixels`, one above a
-        `max_pixels` the fixture preprocessor config sets low, one whose
-        sides are not multiples of 32) and their `Qwen2VLImageProcessorPil`
-        `pixel_values` and `image_grid_thw`. Test
-        `TestQwen3VLPreprocessResizeParity` (next to
-        `TestQwen3VLVisionPreprocessParity`, 39634): grids equal and patch
-        rows within 1e-5 of `pixel_values`. Depends on VI1.
-  - [ ] VI3. `TNNetMRotaryEmbedding` takes partial rotary and runs without
-        3-D positions. In neuralnetwork.pas: (a) `Create` (9716, body 58552)
-        gains `pRotaryTileDims: integer = 0`, passed to the inherited
-        constructor, which already zeroes the pass-through thetas
-        (`BuildThetaCache`, 58300); it requires `pRotaryHeadDim > 0`, and the
-        section-sum check (58566) compares against `pRotaryTileDims` when it
-        is set. `BuildPairSections` (58741 and the interleaved override
-        58756) sizes `FPairSection` to the tile's pair count and gives the
-        pass-through pairs section 0; the `Compute` check at 58823 follows.
-        The two layer factories (146684-146685, 147147-147148) pass
-        `St[7]`. (b) New `ClearPositions()`; with no positions set,
-        `Compute` (58853), `Backpropagate` (58906) and `ComputeOpenCL`
-        (58683) use the row index on all three axes instead of raising. A
-        non-empty position set of the wrong length still raises. Tests in
-        tests/TestNeuralNumerical.pas next to `TestMRoPETiledMatchesPerHead`
-        (2075): `TestMRoPEPartialRotaryMatchesPerHead` (one tiled layer with
-        head dim 16, rotary dims 8, distinct T/H/W positions, equals bit for
-        bit the per-head [M-RoPE over the 8-wide slice | pass-through]
-        wiring, for the contiguous and the interleaved class, forward and
-        backward) and `TestMRoPEWithoutPositionsEqualsRoPE` (same
-        constructor arguments, no positions, `PositionOffset` 5: output
-        bit-equal to `TNNetRotaryEmbedding`, full and partial rotary).
-        Depends on: nothing.
-  - [ ] VI4. The Llama builder builds qwen3_5 with M-RoPE on the fused path.
-        `CreateRoPELayerForConfig` (20142): delete the raise at 20152-20153
-        and pass `pRotaryTileDims` to both M-RoPE constructors.
-        `LlamaAttnHoistPlan` (23942): `PerHeadOnly` no longer includes
-        `Config.MRoPEEnabled and not FullRotary`. `BuildFromPretrained`
-        (declaration 18505, body 118629) gains `pImageInput: boolean =
-        false` with the meaning it has in
-        `BuildQwen3VLTextEncoderFromSafeTensors` (108594-108601): in the
-        Llama branch (118898) it sets `MRoPEEnabled` and raises when the
-        config has no M-RoPE sections; every other branch raises when it is
-        true; a borrowing build (`pWeightOwner`) must match its owner. Tests
-        in TestNeuralPretrained.pas next to `TestQwen35LogitParity` (697):
-        `TestQwen35TextOnlyMRoPEEqualsRoPE` (the `tiny_qwen3_5_vl` text
-        case built with and without `pImageInput`: logits bit-equal, and
-        both nets hold the same number of `TNNetFusedSDPA` layers) and
-        `TestQwen35VLLogitParity` (a full-width `pImageInput` build, images
-        through the VI1 tower, rows through
-        `Qwen3VLEncodeHiddenStatesWithImages` with `DropCount` 0: positions
-        equal to the fixture's and logits within 1e-4, cases "one image" and
-        "two images"). That routine returns the last layer's rows, which are
-        logits on a net built with its LM head; if its name then claims the
-        wrong thing, rename it in this subtask. Depends on VI1, VI3.
-  - [ ] VI5. Streamed windows that hold image rows. (a) neuralnetwork.pas:
-        one `TNNet` routine for the sequence at 108883-108895 (embedding
-        lookup to layer 1, replace the marked rows of its output from a
-        (rows, 1, hidden) volume, continue from layer 2 to an end layer);
-        `Qwen3VLEncodeHiddenStatesWithImages` calls it for its `Merged`
-        rows. `LlavaRunLogits` and `Qwen2VLRunLogits` stay as they are (they
-        inject a whole assembled sequence). (b) neuraldecode.pas:
-        `TNNetStreamingDecoder` (1325) gains one step that takes the window
-        ids, the per-row (T, H, W) rope positions, the replacement rows and
-        which rows they replace, and a stop-at-hidden flag: it calls
-        `SetPositions` with `PositionOffset` 0 on every collected rope that
-        is a `TNNetMRotaryEmbedding`, raises if the net has any other
-        position layer, runs the routine of (a), then `ClearPositions`, so
-        the next `StepForward` is a text step again. Test
-        `TestQwen35VLStreamedDecodeParity` (next to
-        `TestQwen35StreamedDecodeParity`, 699), on the "two images" case:
-        the prompt fed one row per step on a width-1 net, and again in
-        windows of 4 on a width-4 borrowing twin (windows that start and end
-        inside an image) with a snapshot handoff to the width-1 net; the
-        LM-head input of every row within 1e-4 of the VI4 full forward; then
-        8 greedy `StepForward` steps at rope position = row index + the
-        position delta, ids equal to the fixture's `generate` ids. Depends
-        on VI4.
-  - [ ] VI6. `TChatEngine` takes images (CPU). neuralchatengine.pas and
-        neuralchat.pas. (a) `TChatOptions` (175) gains `NoVision`
-        (`--no-vision`, `ParseArgs` 845, `PrintChatOptionsHelp` 617).
-        `LoadModel` (2099) sets a public `VisionEnabled` when the config
-        read by `ReadQwen3VLConfigFromJSONFile` has a tower and an
-        `image_token_id`, the model_type is `qwen3_5` or `qwen3_5_moe`,
-        and none of `NoVision`, `Gpu`, `OmitLMHead`, raw mode holds; one
-        notice states the outcome and the reason. The four
-        `BuildFromPretrained` calls (2351, 2376, 2430, 2439) pass
-        `pImageInput = VisionEnabled`. (b) neuralchat.pas: a constant for
-        the placeholder `<|vision_start|><|image_pad|><|vision_end|>` and a
-        predicate for the formats that render it (`cfQwen3_5`,
-        `cfQwen3_8`); a front end puts the placeholder in
-        `TChatMessage.Content` where the image belongs. (c) A `ChatReply`
-        overload takes the images as (W, H, 3) volumes in 0..255, the k-th
-        image for the k-th placeholder. One private routine, used by
-        `ChatReply` (2790) and `RenderMessagePrefix` (2857) alike, encodes
-        the messages, expands each `<|image_pad|>` with
-        `Qwen3VLExpandImagePads` to the row count of its image, and
-        replaces the image rows by row keys: negative integers from
-        `SplitMix64` over a 64-bit hash of the image's pixels, size and
-        processor pixel limits, a different key per row. A placeholder
-        count that differs from the image count raises `ENeuralChatError`;
-        a prompt with no images is encoded exactly as today. (d) The engine
-        creates the tower on the first image (`CreateFromReader` on the
-        checkpoint's weights file, `ReadQwen3VLImageProcessorConfig` on
-        `preprocessor_config.json` or `processor_config.json` in the model
-        directory), runs `EncodeResized` for an image whose rows the
-        prefill has to feed, and calls `ReleaseNet` after the last image of
-        the call. (e) `GenerateFromIds` (3044): `Chain.Reset` (3330)
-        receives the prompt with the image rows removed (a negative id
-        would index outside the penalty tables). `FeedPrefillLadder` (2029)
-        and the decode step (3546) take the rope position of a row from
-        `BuildQwen2VLMRoPEPositionIds` over the expanded ids: a window
-        without image rows goes through `StepForwardToHidden` at the rope
-        position of its first row, a window with image rows through the VI5
-        step with `<|image_pad|>` as the id of those rows. A prompt without
-        images runs the code path of today. Tests in TestNeuralPretrained.pas
-        next to `TestQwen35ChatPrefillWindowParity` (746), on a model
-        directory made from the `tiny_qwen3_5_vl` files:
-        `TestQwen35VLChatReplyParity` (`--fp32 --greedy`, the "one image"
-        and "two images" prompts given as ids and images: generated ids
-        equal the fixture's; the same with `--prefill-window 4
-        --prefill-tail-window 2`), `TestQwen35VLChatTextOnlyUnchanged` (a
-        text prompt gives the same ids with and without `--no-vision`),
-        `TestQwen35VLChatImageKeys` (the same text with a second image of
-        the same size: `LastReusedTokens` does not pass the first image row
-        and the ids equal a fresh engine's; a repetition penalty of 1.1
-        raises nothing), and `TestQwen35VLChatRefusals` (`--no-vision`,
-        `--gpu`, a count mismatch, a text-only fixture: each raises with
-        its reason). Depends on VI2, VI5.
-  - [ ] VI7. Image embeddings survive across calls, and every resume route
-        is covered. The engine keeps the `Merged` volume of the last images
-        by image hash (capacity 8 images; the oldest unused one is freed
-        first), so a re-prefill of rows the cache checkpoint or slot route
-        did not cover does not run the tower again; a public counter
-        `VisionTowerEncodes` counts tower forwards. Tests:
-        `TestQwen35VLChatEmbeddingReuse` (turn 2 of a conversation whose
-        turn 1 held the image: ids equal a fresh engine's and
-        `VisionTowerEncodes` stays 1, with and without `--no-cache-reuse`),
-        `TestQwen35VLChatCheckpointResume` (`--cache-checkpoints 8`: an
-        image in the first user message, three turns; the cache-checkpoint
-        resume lands after the image rows and the ids equal a fresh
-        engine's), `TestQwen35VLChatSlots` (`--kv-slots 2`, two
-        conversations with different images of the same size, alternated
-        twice: `LastResumeRoute = crrSlot` on the returns and ids equal
-        fresh engines'). A defect any of these shows in the row-key or
-        position code of VI6 is fixed here. Depends on VI6.
-  - [ ] VI8. ChatTerminal attaches images. examples/ChatTerminal/
-        ChatTerminal.lpr: `/image FILE` (`ParseReplCommand`, 169) loads the
-        file with `LoadImageFromFileIntoVolume` (3 channels, alpha dropped
-        as PIL `convert("RGB")` does) and queues it for the next user
-        message, whose content then starts with one placeholder per queued
-        image followed by the typed text; `--image FILE` (repeatable) does
-        the same for `-p`. The REPL keeps each conversation image for the
-        prompts of later turns and frees them on `/reset`. A load error, or
-        `/image` on an engine with `VisionEnabled` false, prints the
-        reason and queues nothing. `--image-max-pixels N` (a `TChatOptions`
-        field) lowers the processor's `MaxPixels` so a large image costs
-        fewer rows on the CPU; the value is part of the image hash. Update
-        `PrintChatOptionsHelp`, examples/ChatTerminal/README.md (line 39
-        calls the tower out of scope) and ChatTerminal.md. Tests:
-        `ChatTerminal --selftest` gains the `/image` parse checks (next to
-        the checks at 632-650); `TestChatVisionFlagParsing` in
-        TestNeuralPretrained.pas (next to
-        `TestQwen35ChatCheckpointFlagErrors`, 765: `--no-vision`,
-        `--image-max-pixels` with a non-number and with a value below one
-        merge group both fail with a message); `TestQwen35VLChatMaxPixels`
-        (a lower limit gives fewer prompt rows, and the row count equals
-        `Qwen3VLImageSlotCount` of the resized grid). Depends on VI6.
-  - [ ] VI9. ChatServer accepts `image_url` parts. ChatServer.lpr:
-        `ContentNodeToText` (196) becomes a routine that returns the text
-        and the image sources of a content array (rename it to say so): an
-        `image_url` part (`{"url": ...}` object or a bare string) appends
-        the placeholder with no separator around it, as the template does,
-        and records its URL; `text` parts keep today's newline join; other
-        types stay rejected. A `data:image/...;base64,` URL is decoded with
-        the FCL `base64` unit and a new
-        `LoadImageFromStreamIntoVolume` in neuraldatasets.pas (beside 2974,
-        reusing `LoadImageIntoVolume`). An `http://` or `https://` URL is
-        fetched with `TFPHTTPClient` only when the new `--image-fetch` flag
-        is given (off by default: the server would otherwise fetch any
-        address a client names), with a 20 MB body limit and a 30 s
-        timeout. `image_url.detail` is ignored. The handlers at 680 and 773
-        answer 400 with the reason when the engine has `VisionEnabled`
-        false, when decoding fails, or when a system message carries an
-        image; `/v1/completions` and `/v1/systemone` take no images. Update
-        the header comment, `PrintUsage` and ChatServer.md. Tests:
-        `--selftest` replaces the rejection check at 1746-1752 with: a PNG
-        data URL parses to one image and a content that starts with the
-        placeholder; two images and a text part keep their order; a
-        malformed base64 payload, an `http` URL without `--image-fetch` and
-        an `input_audio` part are each rejected by name.
-        `TestLoadImageFromStreamIntoVolume` in
-        tests/TestNeuralImagePreprocess.pas (a PNG fixture read through a
-        `TMemoryStream` equals `LoadImageFromFileIntoVolume`, value for
-        value). Depends on VI6.
-  - [ ] VI10. Real checkpoint against transformers (Colab, CPU High-RAM,
-        `Qwen/Qwen3.5-0.8B`). New `tools/qwen3_5_vl_reference.py`: writes
-        two PNG files (448x448 colour blocks; 1600x1200, above the default
-        pixel limit, with drawn digits), loads the checkpoint in float32
-        with `Qwen2VLImageProcessorPil`, and stores as JSON + `.npy`, per
-        image and for one two-image prompt: `pixel_values`,
-        `image_grid_thw`, `pooler_output`, the expanded prompt ids, the
-        (3, L) positions, the logits of the last prompt row, and 32 greedy
-        ids (`do_sample=False`, thinking off). New opt-in test
-        `TestQwen35VLRealCheckpointAgainstTransformers`, skipped unless
-        `NEURAL_QWEN35_VL_DIR` and `NEURAL_QWEN35_VL_REF` are set (the
-        `NEURAL_KOKORO82M_DIR` pattern). Acceptance, per image: grid equal
-        and patch rows within 1e-5; `Merged` against `pooler_output`: max
-        |difference| below 1e-3 of the reference's max |value| and row
-        cosine above 0.9999; `TChatEngine` `--fp32 --greedy --reasoning
-        off`: prompt row count and row positions equal, last-row logits
-        with the same argmax and max |difference| < 0.1, and the first 16
-        generated ids equal. The run also records what this plan could not
-        read locally and corrects VI1-VI9 code that assumed otherwise: the
-        checkpoint's `vision_config` (depth, hidden, `out_hidden_size`),
-        its `mrope_section`, which processor file it ships and that file's
-        pixel limits and mean/std, and the ids of the three vision tokens.
-        Depends on VI7.
-  - [ ] VI11. Front ends on the real checkpoint, cost, and docs (Colab, CPU
-        High-RAM, same VM class and checkpoint). Runs: `ChatTerminal DIR
-        --image a.png -p "..." --greedy --stats` under `--fp32`, default
-        `--int8` and `--int4`; ChatServer with one `curl` request carrying
-        the PNG as a data URL, and one carrying an `https` URL of a public
-        PNG with `--image-fetch`. Measurements for the README: tower load
-        time, tower time per image at 448x448 and at the default pixel
-        limit, prompt rows per image, peak RSS (`/usr/bin/time -v`) before
-        and after the first image, how many of 32 ids under `--int8` and
-        `--int4` equal the `--fp32` ids, and text-only prefill and decode
-        tok/s of a 2000-token prompt with vision on against `--no-vision`.
-        Acceptance: the ChatServer reply text for the data URL equals
-        ChatTerminal's for the same image and prompt under `--greedy`; the
-        fetched-URL request answers 200; text-only prefill and decode tok/s
-        with vision on are within 3% of `--no-vision`. If the prefill is
-        slower, this subtask gives `TNNetMRotaryEmbedding` a `ComputeRange`
-        (its `ChunkEligible` returns false today, 58545, while the parent
-        layer splits across threads) and measures again. Then the README
-        table gains the image rows, and the Qwen3.5 row leaves "planned
-        (coded)" for image input. Depends on VI8, VI9, VI10.
-  - [ ] VI12. Images with `--gpu`: the text net on OpenCL, the tower on the
-        CPU. `TNNetMRotaryEmbedding` with no positions set must cost what
-        `TNNetRotaryEmbedding` costs in OpenCL: today `ComputeOpenCL`
-        (58636) rebuilds and writes its angle table whenever
-        `PositionOffset` changes, which is every decode step (the B1d3
-        follow-up of the Qwen-Image entry describes the same write). Give
-        the layer the parent's `cai_rope` route (`TNNetRoPECL`, theta
-        table resident, offset as a kernel argument) for the no-positions
-        case and keep the angle-table route for windows with 3-D positions;
-        `OpenCLOutputBuffer` / `OpenCLOutputKernel` answer for whichever
-        route ran last. Then `LoadModel` drops `Gpu` from the
-        `VisionEnabled` conditions, and the VI5 step reads the embedding
-        output back with `ForceOutputOnRAM` before it replaces rows. Tests
-        (PoCL): `TestQwen35VLChatOpenCLParity` (the VI6 reply test under
-        `--gpu`: ids equal the CPU ids, with and without `--prefill-window
-        4`), `TestMRoPEWithoutPositionsOpenCLEqualsRoPE` (output within
-        1e-6 of `TNNetRotaryEmbedding` on OpenCL, and the layer's OpenCL
-        write count over 8 width-1 steps equals the parent's). Depends on
-        VI7.
-  - [ ] VI13. `--gpu` on the real checkpoint (Colab, L4, `Qwen/Qwen3.5-
-        0.8B`). `ChatTerminal DIR --gpu --greedy --stats`, default `--int8`
-        and `--int4`, with `--image a.png` and text-only. Acceptance: with
-        the image, the first 32 generated ids under `--gpu` equal those
-        under `--cpu` in each weight mode; text-only decode tok/s with
-        vision on is within 3% of `--gpu --no-vision`. The README gains the
-        L4 numbers (tower time on the CPU of that VM, prefill tok/s over
-        the image rows, decode tok/s). Depends on VI11, VI12.
-  - [ ] VI14. The tower on OpenCL. `TQwen3VLVisionTower` gets the arming
-        the Qwen-Image nets use (`CreateOpenCLContextNet` 108917,
-        `ArmWeightOwnerInOpenCLContext` 108929, then
-        `EnableOpenCLInContextOf` on each grid-sized net in `PrepareNet`),
-        sharing the engine's context under `--gpu`. Its layers are
-        `TNNetPointwiseConvLinear`, `TNNetFusedSDPA`,
-        `TNNetAxialRotaryEmbedding`, LayerNorm and GELU; a layer class with
-        no OpenCL forward stays on the host and is listed in the report.
-        Test (PoCL) `TestQwen35VLVisionTowerOpenCLParity`: `Merged` within
-        1e-4 of the CPU tower on the VI1 images. Then on Colab L4, same
-        checkpoint: tower time per image at the default pixel limit, CPU
-        against OpenCL, and device memory held by the tower. Acceptance:
-        the OpenCL tower is faster than the CPU tower of the same VM and
-        the 16 greedy ids of VI10 are unchanged; otherwise the engine keeps
-        the CPU tower and the README says why. Depends on VI13.
-  - Other chat checkpoints, with the reason for each:
-    - `qwen3_5_moe` (Qwen3.6-35B-A3B): comes with VI1-VI9. It shares the
-      tower class (`Qwen3_5MoeVisionModel` is the same module text), the
-      M-RoPE code and the template. No VI subtask runs a real MoE
-      checkpoint: the smallest one needs an A100 High-RAM VM. Open one
-      Colab subtask after VI13 if the owner wants that row tested.
-    - Qwen3.8-27B (`qwen3_5`, format `cfQwen3_8`): same code; VI10-VI13
-      measure the 0.8B checkpoint only.
-    - `qwen3_vl` (Qwen3-VL chat checkpoints): `BuildFromPretrained` loads
-      their text decoder, but images also need the DeepStack rows added
-      after the first decoder blocks (`pDeepStackInputs`, 24727), per
-      streamed window. Not in this plan; VI5's step is where it would go.
-    - `qwen2_vl` / `qwen2_5_vl`, LLaVA, PaliGemma, Gemma-3 multimodal,
-      Llama-4: `TChatEngine` does not load these model types
-      (`BuildFromPretrained` dispatch, 118765-118908). Out of scope. The
-      Qwen2-VL tower still lacks window attention (see the Qwen2-VL
-      follow-ups entry).
-  - Out of scope here, with the reason:
-    - Video parts (`<|video_pad|>`, timestamps, two-frame patches):
-      `Qwen3VLCheckTokenIds` (108609) refuses video ids and no frame
-      decoder exists.
-    - `.gguf` checkpoints: llama.cpp keeps the tower in a separate mmproj
-      file (GGUF Feature B lists the "qwen35" tensor names; no builder reads them).
-    - EXIF orientation: transformers' `load_image` applies
-      `exif_transpose`; FPImage's JPEG reader ignores EXIF, so a rotated
-      phone photo is encoded unrotated. WebP: no FPImage reader.
-    - `add_vision_id` ("Picture N: " labels): the template leaves it off by
-      default and no front end sets it.
-    - An int8 tower: VI11 measures the FP32 tower's RSS first.
-  - Open questions (VI10 answers the first three on the VM):
-    - The real `Qwen/Qwen3.5-0.8B` `vision_config`, `mrope_section` and
-      processor file were not read on this box (no download, no cached
-      copy). The plan assumes the transformers defaults: tower depth 27,
-      hidden 1152, about 410 M parameters (1.6 GB FP32), `mrope_section`
-      [11, 11, 10], `max_pixels` 1003520 (980 image rows at the limit).
-    - Whether the repository ships `preprocessor_config.json` or only
-      `processor_config.json`; `ReadQwen3VLImageProcessorConfig` reads
-      both shapes.
-    - Whether FP32 greedy ids stay equal to transformers' for 16 tokens on
-      both images; a near-tie in the logits would need the comparison to
-      stop at the first position whose top-2 margin is below 0.1.
-    - Whether the engine should also free the tower's FP32 weights after
-      an idle period; nothing in this plan frees them once loaded.
-
+- [ ] Image input for chat on the multimodal Qwen3.5 checkpoints: follow-ups.
+      The feature is built (VI1-VI14 of the earlier plan, commits e684f4be to
+      4baf366c on branch a20; the plan text is in git history). `TChatEngine`
+      takes images for model_type `qwen3_5` on the CPU and under `--gpu`
+      (text model and `TQwen3VLVisionTower` on OpenCL); ChatTerminal and
+      ChatServer use it. Verified on `Qwen/Qwen3.5-0.8B` against transformers
+      5.17 (CPU, fp32, greedy: equal prompt ids, image row counts and 16
+      generated ids for one image, two images, an image below `min_pixels`
+      and text only); `--gpu` ids equal the CPU ids in fp32 and int8.
+      Measurements and the verified/not verified list:
+      examples/ChatTerminal/README.md, "Qwen3.5 image input: what is
+      verified". Tools: tools/qwen3_5_vl_tiny_fixture.py,
+      tools/qwen3_5_vl_real_oracle.py, tools/Qwen35VLChatIds.lpr.
+      Open, each independent:
+  - [ ] Reasoning default. `ResolveReasoningEffort` (neuralchat.pas) turns
+        thinking on for every format except Gemma 4; the Qwen3.5-0.8B
+        template turns it on only when `enable_thinking` is true. Decide
+        whether the default comes from the template. Not specific to images.
+  - [ ] Web UI. `webui/server/uwebuichat.pas` calls the Gemma-only
+        `ReadChatAttachmentConfig` overload and `ParseRequestMessages` with
+        its defaults, so on a Qwen3.5 checkpoint it lists no image kind,
+        joins text parts with a line break and accepts an image in a system
+        message. The engine's reserved-token check already covers it.
+  - [ ] `--int4` prefill on Qwen3.5. Windowed prefill and token-by-token
+        prefill give the same ids but final logits 8e-3 apart on the pico
+        fixture, with and without images (Gemma 4 passes 1e-5). Cause not
+        looked for; no int4 window test exists for Qwen3.5.
+  - [ ] First-image time under `--gpu`. Of 10.6 s to the first token for a
+        768-row image, the forward is 0.16 s; the tower load is 2.8 s and
+        `TQwen3VLVisionTower.PrepareNet` about 4.5 s (host-side build of the
+        grid-sized net 1.8 s, OpenCL arming 0.7 s, first weight upload 2 s).
+        A second image with another grid pays the build and arming again.
+  - [ ] CPU memory. One 234-row image raises peak RSS from 2.43 GB to
+        6.85 GB (0.8B checkpoint, int8 text weights). Not investigated.
+  - [ ] The CPU retry after an OpenCL failure in
+        `TChatEngine.EncodeQwen3VLPatches` was read but never run.
+  - [ ] Small items: `--image-tokens N` on a checkpoint without vision is
+        accepted silently (`ImageTokensProblem`); the load notice says
+        "resized to MinPixels..MaxPixels" although a small N can end below
+        the minimum; the real checkpoints name the torchvision image
+        processor, whose pixels differ from the PIL resize the Pascal code
+        reproduces by at most one 8-bit step (no id changed in any run);
+        the same image twice in one request runs the tower twice; the
+        Gemma 4 text-part join is a line break where its template uses none.
+  - Not run: checkpoints larger than 0.8B, a real `qwen3_5_moe` checkpoint,
+    Qwen3.8-27B, an image at the 65536-patch upper limit, peak RSS under
+    `--gpu`, an opt-in test against a real checkpoint (the comparison is the
+    two tools above).
+  - Out of scope, with the reason: `qwen3_vl` chat (needs DeepStack rows per
+    streamed window); video parts (no frame decoder); `.gguf` (the tower is
+    in a separate mmproj file); EXIF orientation and WebP (FPImage reads
+    neither); `add_vision_id`; an int8 tower; remote image URLs (decided
+    against: the server fetches nothing).
+- [ ] OpenCL suite on an NVIDIA GPU: seven tests fail on a Colab L4 at
+      commit 097ddb93 and unchanged at 4baf366c (the CPU suite passes there:
+      4372 tests, 0 failures). Five miss a tolerance by a small factor:
+      `TestBicubicUpsampleBackwardOpenCLParity` (1.4e-6 against 1e-6),
+      `FusedSDPANonCausalOpenCLParity`, `FusedSDPAFlashCausalOpenCLParity`,
+      `TestActivationOpenCLExtremeInputs` (Sin at scale 1000),
+      `TestTiledGemmInt8OpenCLParity`. Two differ more:
+      `TestRoPEOpenCLExtremeInputs` (1.9e-3 at position 32760 against 1e-4)
+      and `TestConvRowBiasOpenCLParity` (a byte count, 108860 against 36284).
+      Not investigated.
 - [ ] SDXL text-to-image in `TStableDiffusionPipeline` (diffusers
       `StableDiffusionXLPipeline`; plan written 2026-11-30, it replaces
       the three-line item this entry held). Terms used here: a "slot"
@@ -5784,16 +5362,15 @@ Open points left by removed tasks:
         takes the MERGED visual tokens as input (precomputed). Reuse the landed
         `TQwen3VLVisionTower` / `TQwen3VLVisionMergerLayers` (2x2 patch merger,
         two-frame patch embed); build the variable-grid window-attention mask. Then drop the precomputed-embeds shortcut.
-        The processor resize this needs is VI2 of the image-input entry below
-        (`Qwen3VLResizeImageForProcessor`).
+        The processor resize this needs exists: `Qwen3VLResizeImageForProcessor`.
   - [ ] Qwen2.5-VL specifics (the temporal M-RoPE section for VIDEO, the per-frame
         time_interval, the windowed full-attention layer pattern, MRoPE rope_deltas for
         incremental decode) — the M-RoPE index builder already has the temporal slot.
   - [ ] Multi-modality prompts (images + video in one prompt; the N-still-image
         M-RoPE position overload already exists) and a multi-image Qwen2VLRunLogits
-        (it takes ONE VisualTokens block + one ImageGridH/W today). VI5 of the
-        image-input entry below adds the `TNNet` row-replacement routine and the
-        streamed step a multi-image and an incremental-decode route can call.
+        (it takes ONE VisualTokens block + one ImageGridH/W today). The
+        streamed step with per-row positions exists (`TNNetStreamingDecoder.StepForward`
+        with `PosT, PosH, PosW`); a multi-image and an incremental-decode route can call it.
   - [ ] Real-checkpoint parity (Qwen/Qwen2-VL-2B-Instruct) + an examples/Qwen2VLDescribe
         that captions a tiny CPU image (ulimit-bounded).
 - [ ] CLIPSeg text-prompted zero-shot segmentation importer follow-ups
@@ -6226,9 +5803,9 @@ Open points left by removed tasks:
     - [ ] B1d3 follow-up: Qwen2-VL/Qwen3-VL decode: M-RoPE is per head there and the
           positions change every token, so the blocking table write
           waits ~900 times per token (no worse than before; a
-          non-blocking write would be safe in current graphs). VI12 of the
-          entry "Image input for ChatTerminal / ChatServer" removes this write
-          for text rows (no 3-D positions set); rows with 3-D positions keep it.
+          non-blocking write would be safe in current graphs). Commit 0d4f7b65
+          removed this write for text rows (no 3-D positions set:
+          `TNNetMRoPECL.RotateByRowIndex`); rows with 3-D positions keep it.
       Risks from B1a (not measured): the tiled int4/int8 OpenCL kernel streams
       the whole weight matrix once per 16-token tile (~35 GB of int4 codes per
       block at 4096 tokens unless L2 absorbs it; a wider token tile is the likely
