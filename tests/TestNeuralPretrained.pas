@@ -78144,6 +78144,7 @@ procedure TTestNeuralPretrained.TestBnb4bitDequantElementRange;
 const
   cElementCount = 200;
   cBlockSizes: array[0..1] of integer = (64, 7);
+  cGuardValue = -12345.0;
 var
   PkBytes: array of byte;
   Absmax, Whole, Want, Got: array of single;
@@ -78157,7 +78158,8 @@ begin
     PkBytes[Element] := Random(256);
   SetLength(Whole, cElementCount);
   SetLength(Want, cElementCount);
-  SetLength(Got, cElementCount);
+  // One spare element past the longest range catches a write beyond the range.
+  SetLength(Got, cElementCount + 1);
   for BlockSizeIdx := 0 to High(cBlockSizes) do
     for CodebookIdx := 0 to 1 do
     begin
@@ -78194,14 +78196,16 @@ begin
       for FirstElement := 0 to cElementCount - 1 do
         for ElementCount := 1 to cElementCount - FirstElement do
         begin
+          Got[ElementCount] := cGuardValue;
           DequantizeBnb4bit(@PkBytes[FirstElement shr 1], @Codebook[0],
             @Absmax[FirstElement div BlockSize], FirstElement, ElementCount,
             @Got[0], BlockSize);
-          if not CompareMem(@Got[0], @Whole[FirstElement],
-            ElementCount * SizeOf(single)) then
+          if (Got[ElementCount] <> cGuardValue) or not CompareMem(@Got[0],
+            @Whole[FirstElement], ElementCount * SizeOf(single)) then
             Fail('bnb4 range bs=' + IntToStr(BlockSize) + ' codebook ' +
               IntToStr(CodebookIdx) + ' first ' + IntToStr(FirstElement) +
-              ' count ' + IntToStr(ElementCount) + ' differs from the whole decode');
+              ' count ' + IntToStr(ElementCount) +
+              ' differs from the whole decode or writes past the range');
         end;
     end;
 end;

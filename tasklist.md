@@ -492,10 +492,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
       "sibling tensors" means the extra tensors bitsandbytes stores next to
       it, and "decode" means turning the 4-bit codes into FP32 values.
       State of the code, read on branch a20:
-      - `DequantizeNF4` (neuralnf4.pas) decodes a whole tensor from packed
-        codes and an FP32 absmax array with the built-in NF4 codebook
-        `cNF4Code`. It has no FP4 codebook and no way to start at an element
-        other than 0.
+      - `DequantizeBnb4bit` (neuralnf4.pas) decodes an element range with a
+        codebook given by pointer; `DequantizeNF4` is its whole-tensor call
+        with `cNF4Code`. `DecodeBnbNestedAbsmax` decodes a block range of
+        double-quantized absmax codes to FP32.
       - `IsNF4QuantizedTensor` and `LoadNF4QuantizedTensorFlat`
         (neuralpretrained.pas) are called from two places only:
         `LoadLlamaLinearWeights` (five uses) and `StageTensorSlabFlat`. So
