@@ -1378,6 +1378,8 @@ type
     procedure TestQwen3VLVisionTowerParity;
     procedure TestQwen35VLConfig;
     procedure TestQwen35VLVisionTowerParity;
+    procedure TestQwen35TextOnlyMRoPEEqualsRoPE;
+    procedure TestQwen35VLLogitParity;
     procedure TestQwen3VLPreprocessResizeParity;
     procedure TestQwen3VLInterleavedMRoPESections;
     procedure TestQwen3VLImageRopePositions;
@@ -45401,15 +45403,16 @@ begin
   end;
 end;
 
-// Reads case CaseObj of tiny_qwen3vl_image_text_io.json: token ids and the
+// Reads an image-text case CaseObj: the token ids (key IdsKey) and the
 // merged grid of every image.
 procedure ReadQwen3VLImageTextCase(CaseObj: TJSONObject; Merge: integer;
-  var TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray);
+  var TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  const IdsKey: string = 'token_ids');
 var
   IdsArr, GridArr: TJSONArray;
   TokenPos, ImagePos: integer;
 begin
-  IdsArr := TJSONArray(CaseObj.Find('token_ids'));
+  IdsArr := TJSONArray(CaseObj.Find(IdsKey));
   SetLength(TokenIds, IdsArr.Count);
   for TokenPos := 0 to IdsArr.Count - 1 do
     TokenIds[TokenPos] := IdsArr.Integers[TokenPos];
@@ -45516,6 +45519,188 @@ begin
     end;
   finally
     Image.Free;
+  end;
+end;
+
+// The model case labelled CaseLabel of tiny_qwen3_5_vl_io.json (Root).
+function FindQwen35VLModelCase(Root: TJSONData;
+  const CaseLabel: string): TJSONObject;
+var
+  Cases: TJSONArray;
+  CasePos: integer;
+begin
+  Cases := TJSONArray(TJSONObject(Root).Find('model_cases'));
+  for CasePos := 0 to Cases.Count - 1 do
+  begin
+    Result := TJSONObject(Cases.Items[CasePos]);
+    if Result.Get('label', '') = CaseLabel then exit;
+  end;
+  raise Exception.Create('tiny_qwen3_5_vl_io.json has no case ' + CaseLabel);
+end;
+
+// The text_only case of tiny_qwen3_5_vl through BuildFromPretrained with and
+// without pImageInput (no positions set): logits bit-equal, same fused layout.
+procedure TTestNeuralPretrained.TestQwen35TextOnlyMRoPEEqualsRoPE;
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  Nets: array[boolean] of TNNet;
+  Input, Expected: TNNetVolume;
+  FusedCount, MRoPECount: array[boolean] of integer;
+  ImageInput: boolean;
+  TokenPos, LayerCnt: integer;
+  MaxDiff: double;
+begin
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Nets[false] := nil;
+  Nets[true] := nil;
+  Input := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'text_only');
+    ReadQwen3VLImageTextCase(CaseObj, 2, TokenIds, MergedHeights,
+      MergedWidths, 'input_ids');
+    Input.ReSize(Length(TokenIds), 1, 1);
+    for TokenPos := 0 to High(TokenIds) do
+      Input.FData[TokenPos] := TokenIds[TokenPos];
+    for ImageInput := false to true do
+    begin
+      Nets[ImageInput] := BuildFromPretrained(
+        FixturePath('tiny_qwen3_5_vl.safetensors'), Length(TokenIds),
+        {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+        false, nil, '', false, ImageInput);
+      FusedCount[ImageInput] := 0;
+      MRoPECount[ImageInput] := 0;
+      for LayerCnt := 0 to Nets[ImageInput].GetLastLayerIdx() do
+      begin
+        if Nets[ImageInput].Layers[LayerCnt] is TNNetFusedSDPA then
+          Inc(FusedCount[ImageInput]);
+        if Nets[ImageInput].Layers[LayerCnt] is
+           TNNetInterleavedMRotaryEmbedding then
+          Inc(MRoPECount[ImageInput]);
+      end;
+      Nets[ImageInput].Compute(Input);
+    end;
+    AssertEquals('layer count', Nets[false].CountLayers(),
+      Nets[true].CountLayers());
+    AssertEquals('one fused attention per full layer', 1, FusedCount[false]);
+    AssertEquals('same fused attention count', FusedCount[false],
+      FusedCount[true]);
+    AssertEquals('no M-RoPE without pImageInput', 0, MRoPECount[false]);
+    AssertEquals('hoisted q and k M-RoPE', 2, MRoPECount[true]);
+    MaxDiff := MaxAbsVolumeDiff(Nets[false].GetLastLayer().Output,
+      Nets[true].GetLastLayer().Output);
+    AssertTrue('M-RoPE without positions vs RoPE: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be 0', MaxDiff = 0);
+    LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+    MaxDiff := MaxAbsVolumeDiff(Nets[true].GetLastLayer().Output, Expected);
+    AssertTrue('text_only vs oracle: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Input.Free;
+    Nets[true].Free;
+    Nets[false].Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// tiny_qwen3_5_vl built with pImageInput: the oracle image_rows on the
+// <|image_pad|> rows, positions and logits vs transformers (float64).
+procedure TTestNeuralPretrained.TestQwen35VLLogitParity;
+const
+  csCaseLabels: array[0..1] of string = ('one_image', 'two_images');
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  ImageRows, PosArr: TJSONArray;
+  Config: TQwen3VLConfig;
+  NN: TNNet;
+  Images: array of TQwen3VLImageEmbeds;
+  TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  PosT, PosH, PosW: TNeuralIntegerArray;
+  Mask: TQwen3VLImagePadMask;
+  Logits, Expected: TNNetVolume;
+  CasePos, ImagePos, TokenPos, LastRow: integer;
+  CaseLabel: string;
+  MaxDiff: double;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  NN := nil;
+  Images := nil;
+  Logits := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    for CasePos := 0 to High(csCaseLabels) do
+    begin
+      CaseLabel := csCaseLabels[CasePos];
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      ReadQwen3VLImageTextCase(CaseObj, Config.Vision.SpatialMergeSize,
+        TokenIds, MergedHeights, MergedWidths, 'input_ids');
+      SetLength(PosT, Length(TokenIds));
+      SetLength(PosH, Length(TokenIds));
+      SetLength(PosW, Length(TokenIds));
+      BuildQwen2VLMRoPEPositionIds(TokenIds, Config.ImageTokenId,
+        MergedHeights, MergedWidths, PosT, PosH, PosW);
+      PosArr := TJSONArray(CaseObj.Find('positions'));
+      for TokenPos := 0 to High(TokenIds) do
+      begin
+        AssertEquals(CaseLabel + ' T position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[0]).Integers[TokenPos], PosT[TokenPos]);
+        AssertEquals(CaseLabel + ' H position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[1]).Integers[TokenPos], PosH[TokenPos]);
+        AssertEquals(CaseLabel + ' W position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[2]).Integers[TokenPos], PosW[TokenPos]);
+      end;
+      ImageRows := TJSONArray(CaseObj.Find('image_rows'));
+      SetLength(Images, ImageRows.Count);
+      for ImagePos := 0 to High(Images) do
+      begin
+        Images[ImagePos].Merged := TNNetVolume.Create;
+        LoadOracleTokenTensorObject(ImageRows.Items[ImagePos],
+          CaseLabel + ' image_rows', Images[ImagePos].Merged);
+        Images[ImagePos].GridH :=
+          MergedHeights[ImagePos] * Config.Vision.SpatialMergeSize;
+        Images[ImagePos].GridW :=
+          MergedWidths[ImagePos] * Config.Vision.SpatialMergeSize;
+      end;
+      NN := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+        Length(TokenIds), {pTrainable=}false,
+        FixturePath('tiny_qwen3_5_vl_config.json'), false, nil, '', false,
+        {pImageInput=}true);
+      Qwen3VLEncodeHiddenStatesWithImages(NN, Config, TokenIds, Images,
+        {DropCount=}0, Logits, Mask);
+      LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+      MaxDiff := MaxAbsVolumeDiff(Logits, Expected);
+      WriteLn('Qwen3.5-VL ', CaseLabel, ' logit max abs diff: ', MaxDiff:0:10);
+      AssertTrue(CaseLabel + ': max |logit diff| = ' + FloatToStr(MaxDiff) +
+        ' must be < 1e-4', MaxDiff < 1e-4);
+      LastRow := Length(TokenIds) - 1;
+      AssertEquals(CaseLabel + ' greedy id', TJSONArray(
+        CaseObj.Find('greedy_ids')).Integers[0],
+        Logits.GetClassOnPixel(LastRow, 0));
+      FreeAndNil(NN);
+      FreeQwen3VLImageEmbeds(Images);
+    end;
+  finally
+    FreeQwen3VLImageEmbeds(Images);
+    NN.Free;
+    Expected.Free;
+    Logits.Free;
+    RefRoot.Free;
+    RefJson.Free;
   end;
 end;
 

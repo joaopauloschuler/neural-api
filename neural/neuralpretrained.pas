@@ -937,14 +937,13 @@ type
                                // an MoE expert, whose width is IntermediateSize);
                                // 0 = use IntermediateSize.
     // Qwen2-VL M-RoPE (Multimodal Rotary Position Embedding): when
-    // MRoPEEnabled the Q/K rotary layers (hoisted to the whole projection
-    // when the rotary is full-width) are TNNetMRotaryEmbedding
+    // MRoPEEnabled the Q/K rotary layers are TNNetMRotaryEmbedding
     // (the 3-D temporal/height/width index variant) instead of the scalar
     // TNNetRotaryEmbedding. MRoPESectionT/H/W are the channel-pair counts
-    // (mrope_section) summing to head_dim/2. The per-token 3-D positions are
-    // supplied at run time by Qwen2VLRunLogits (text tokens get the same
-    // scalar in all three sections, so they fall back to 1-D RoPE). Every
-    // other family leaves MRoPEEnabled false (ordinary 1-D RoPE).
+    // (mrope_section) summing to rotary_dim/2. The per-token 3-D positions are
+    // set at run time by Qwen2VLSetMRoPEPositions (text tokens get the same
+    // scalar in all three sections, so they fall back to 1-D RoPE). Only the
+    // image builds (Qwen2-VL, Qwen3-VL and qwen3_5 pImageInput) set it.
     MRoPEEnabled: boolean;
     MRoPESectionT, MRoPESectionH, MRoPESectionW: integer;
     // Qwen3-VL: pairs take their section from TNNetInterleavedMRotaryEmbedding.
@@ -18863,11 +18862,13 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // vocab x hidden LM head; a tied embedding still loads); only the model types
 // PretrainedModelTypeUsesLlamaBuilderDirectly accepts. A twin borrowing from
 // such a net must pass it too.
+// pImageInput: qwen3_5 / qwen3_5_moe only; the rotary layers are M-RoPE layers
+// (TNNetMRotaryEmbedding) for image rows. A twin must match its owner.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
 
 // True when Path is a .gguf file, or a directory with no config.json and exactly
 // one *.gguf (GGUFFile); a directory with several raises EPretrainedImportError.
@@ -20552,7 +20553,7 @@ end;
 // schedule / scaling is identical either way; only the per-token rotary index
 // differs. Coded by Claude (AI).
 // pRotaryHeadDim > 0 requests the head-tiled full-width layer and
-// pRotaryTileDims > 0 the partial rotary within each tile (M-RoPE: full only).
+// pRotaryTileDims > 0 the partial rotary within each tile.
 function CreateRoPELayerForConfig(const Config: TLlamaConfig;
   Base: TNeuralFloat; const S: TRoPEScalingConfig;
   pRotaryHeadDim: integer = 0;
@@ -20563,18 +20564,16 @@ begin
     if S.Mode = rsmLongRoPE then
       ImportError('CreateRoPELayerForConfig: M-RoPE + LongRoPE is not ' +
         'supported (no Qwen2-VL config combines them).');
-    if pRotaryTileDims > 0 then
-      ImportError('CreateRoPELayerForConfig: M-RoPE has no partial rotary.');
     if Config.MRoPEInterleaved then
       Result := TNNetInterleavedMRotaryEmbedding.Create(Base,
         Config.MRoPESectionT, Config.MRoPESectionH, Config.MRoPESectionW,
         S.Mode, S.Factor, S.OriginalContextLen, S.YarnAlpha, S.YarnBeta,
-        S.YarnAttnFactor, S.YarnTruncate, pRotaryHeadDim)
+        S.YarnAttnFactor, S.YarnTruncate, pRotaryHeadDim, pRotaryTileDims)
     else
       Result := TNNetMRotaryEmbedding.Create(Base, Config.MRoPESectionT,
         Config.MRoPESectionH, Config.MRoPESectionW, S.Mode, S.Factor,
         S.OriginalContextLen, S.YarnAlpha, S.YarnBeta, S.YarnAttnFactor,
-        S.YarnTruncate, pRotaryHeadDim);
+        S.YarnTruncate, pRotaryHeadDim, pRotaryTileDims);
   end
   else
     Result := CreateRoPEFromScaling(Base, S, pRotaryHeadDim, pRotaryTileDims);
@@ -24429,13 +24428,10 @@ function LlamaAttnHoistPlan(const Config: TLlamaConfig;
 var
   PerHeadOnly, FullRotary, PartialOK: boolean;
 begin
-  // The two variants that genuinely need a layer PER HEAD between the
-  // projection and the SDPA, and can therefore hoist nothing:
-  //  - partial M-RoPE (TNNetMRotaryEmbedding tiles only a full-rotary head);
-  //  - Llama-4's QK-L2 norm: applied AFTER RoPE, per head.
+  // Llama-4's QK-L2 norm needs a layer PER HEAD between the projection and
+  // the SDPA (it is applied AFTER RoPE), so it hoists nothing.
   FullRotary := RotaryDims >= HeadDim;
-  PerHeadOnly := (Config.MRoPEEnabled and not FullRotary) or
-    Config.Llama4QKL2Norm;
+  PerHeadOnly := Config.Llama4QKL2Norm;
   // LongRoPE can NEVER be hoisted, at any rotary width: CreateRoPEFromScaling
   // routes it to CreateLongRoPE, whose signature carries no head dim, so a
   // hoisted layer would run its frequency schedule over the WHOLE projection
@@ -120915,7 +120911,7 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
 var
   LlamaReader: TNNetSafeTensorsReader;
   ConfigPath, WeightsPath, ModelType, ArchName, GGUFFile: string;
@@ -120959,6 +120955,9 @@ begin
       ImportError('BuildFromPretrained: ConfigFileName "' + ConfigFileName +
         '" given with the .gguf checkpoint ' + GGUFFile +
         '; a .gguf carries its own configuration.');
+    if pImageInput then
+      ImportError('BuildFromPretrained: pImageInput needs a qwen3_5 / ' +
+        'qwen3_5_moe config.json checkpoint, not the .gguf ' + GGUFFile + '.');
     Exit(BuildFromGGUFEx(GGUFFile, IgnoredLlamaConfig, pSeqLen, pTrainable,
       pQuantizeInt8, pWeightOwner, pLoRAAdapterDir, pOmitLMHead));
   end;
@@ -121054,6 +121053,16 @@ begin
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot merge a LoRA adapter - only the model types built directly ' +
       'by the Llama builder can (PretrainedModelTypeUsesLlamaBuilderDirectly).');
+  if pImageInput and (ModelType <> 'qwen3_5') and
+    (ModelType <> 'qwen3_5_moe') then
+    ImportError('BuildFromPretrained: model_type "' + ModelType +
+      '" cannot be built with pImageInput - only qwen3_5 and qwen3_5_moe can ' +
+      '(qwen3_vl: BuildQwen3VLTextEncoderFromSafeTensors).');
+  if Assigned(pWeightOwner) and
+    (Qwen3VLEncoderTakesImages(pWeightOwner) <> pImageInput) then
+    ImportError('BuildFromPretrained: pImageInput must match the weight ' +
+      'owner (its rotary layers are M-RoPE layers exactly when it was built ' +
+      'with pImageInput).');
   if pOmitLMHead and
     (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
@@ -121196,6 +121205,14 @@ begin
     // skipped (TEXT decoder only). See BuildQwen35FromSafeTensorsEx.
   begin
     IgnoredLlamaConfig := ReadLlamaConfigFromJSONFile(ConfigPath);
+    if pImageInput then
+    begin
+      if IgnoredLlamaConfig.MRoPESectionT + IgnoredLlamaConfig.MRoPESectionH +
+         IgnoredLlamaConfig.MRoPESectionW = 0 then
+        ImportError('BuildFromPretrained: ' + ConfigPath + ' has no ' +
+          'mrope_section, so the net cannot take image rows.');
+      IgnoredLlamaConfig.MRoPEEnabled := true;
+    end;
     // A borrowing build never opens the checkpoint.
     if Assigned(pWeightOwner) then LlamaReader := nil
     else if pLoRAAdapterDir <> '' then
