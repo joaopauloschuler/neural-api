@@ -557,10 +557,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       - The 8-bit form (`load_in_8bit`): `weight` I8 `[out, in]`, `SCB` F32
         `[out]`, `weight_format` U8 scalar, beside each other under the
         module name.
-      Consequence: the present guard refuses every real bnb 4-bit file, not
-      only the double-quantized ones, because `quant_state.bitsandbytes__*`
-      is always there. The form the fixture `pico_nf4_linear.safetensors`
-      has is a form bitsandbytes never writes.
+      The fixture `pico_nf4_linear.safetensors` of the old route has no
+      `quant_state`, a form bitsandbytes never writes.
       Fixtures in `tests/fixtures/pico_bnb/` (`tools/make_pico_bnb_fixture.py`
       on a Colab CUDA session, byte-identical on a second run):
       `llama_nf4_dq.safetensors` + `_config.json` + `_ref.safetensors`
@@ -602,10 +600,11 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `quant_state` states type, block size, shape and nesting per tensor;
         `bnb_4bit_compute_dtype` only sets the dtype bitsandbytes computes
         in. The reference tool of BN6 reads it to configure transformers.
-      - bitsandbytes 8-bit files: decoding is not in this entry. BN4 makes
-        the reader factory raise an error that names the format. For a
-        later entry: transformers decodes it as `weight * SCB[row] / 127`
-        (`integrations/bitsandbytes.py`, `dequantize_bnb_weight`).
+      - bitsandbytes 8-bit files: decoding is not in this entry;
+        `CreatePretrainedTensorReader` raises an error that names the
+        format. For a later entry: transformers decodes it as
+        `weight * SCB[row] / 127` (`integrations/bitsandbytes.py`,
+        `dequantize_bnb_weight`).
       Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
       BN6, on a session with CUDA and `pip: [bitsandbytes, accelerate,
       peft]`. Repositories (exist, ungated):
