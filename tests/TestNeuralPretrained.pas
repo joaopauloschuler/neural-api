@@ -46083,8 +46083,7 @@ end;
 
 // An image reply on tiny_qwen3_5_vl runs end to end, and the prompt the engine
 // expands from the '<|image|>' markers is the fixture's input_ids (a negative
-// content key at every <|image_pad|> row). Ids only: the rope positions of
-// image rows are not the reference ones yet. Coded by Claude (AI).
+// content key at every <|image_pad|> row). Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestQwen35VLChatImagePromptIds;
 var
   Dir: string;
