@@ -1380,6 +1380,7 @@ type
     procedure TestQwen35VLVisionTowerParity;
     procedure TestQwen35TextOnlyMRoPEEqualsRoPE;
     procedure TestQwen35VLLogitParity;
+    procedure TestQwen35VLStreamedDecodeParity;
     procedure TestQwen3VLPreprocessResizeParity;
     procedure TestQwen3VLInterleavedMRoPESections;
     procedure TestQwen3VLImageRopePositions;
@@ -45699,6 +45700,207 @@ begin
     NN.Free;
     Expected.Free;
     Logits.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// tiny_qwen3_5_vl on KV-cache sessions: the prompt in windows of 1 and of 4
+// rows with per-row (T, H, W) positions, the oracle image_rows put in by
+// OverrideNextRows, the width-4 state handed to the width-1 session, then
+// greedy steps at row index + rope_delta: greedy ids and the last prompt
+// row's logits vs transformers.
+procedure TTestNeuralPretrained.TestQwen35VLStreamedDecodeParity;
+const
+  WindowLen = 4;
+  MaxCacheRows = 64;
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Config: TQwen3VLConfig;
+  Twin1, Twin4: TNNet;
+  Session1, Session4: TNNetStreamingDecoder;
+
+  // Feeds the CaseLabel prompt in windows as wide as Session's net (the rest
+  // one row at a time on Session1), then decodes on Session1.
+  procedure CheckCase(const CaseLabel: string; Session: TNNetStreamingDecoder);
+  var
+    CaseObj: TJSONObject;
+    ImageRowsData: TJSONData;
+    GreedyArr: TJSONArray;
+    ImageRowVolumes: array of TNNetVolume;
+    TokenIds, MergedHeights, MergedWidths, PosT, PosH, PosW: TNeuralIntegerArray;
+    RowSources: array of TNeuralFloatArrPtr;
+    Expected, Window, StepIn: TNNetVolume;
+    Snap: TNNetDecoderSessionSnapshot;
+    PromptLen, Width, FedPos, TokenPos, ImagePos, ImageRow, Vocab: integer;
+    RopeDelta, GreedyPos, NextId: integer;
+    Mode: string;
+
+    // Checks the last prompt row (row Row of Src) and takes its greedy id.
+    procedure CheckLastPromptRow(Src: TNNetVolume; Row: integer);
+    var
+      TokenOut: integer;
+      MaxDiff: double;
+    begin
+      MaxDiff := 0;
+      for TokenOut := 0 to Vocab - 1 do
+        MaxDiff := Max(MaxDiff, Abs(Src.FData[Row * Vocab + TokenOut] -
+          Expected.FData[(PromptLen - 1) * Vocab + TokenOut]));
+      WriteLn('Qwen3.5-VL streamed ', Mode, ' last logits max abs diff: ',
+        MaxDiff:0:10);
+      AssertTrue(Mode + ': last prompt row max |logit diff| = ' +
+        FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+      NextId := Src.GetClassOnPixel(Row, 0);
+    end;
+
+    // One window of S from FedPos: image rows put in, per-row positions.
+    procedure FeedWindow(S: TNNetStreamingDecoder; WindowWidth: integer);
+    var
+      WindowRow, OverrideCount: integer;
+      OverrideRows: array of integer;
+      OverrideSources: array of TNeuralFloatArrPtr;
+    begin
+      Window.ReSize(WindowWidth, 1, 1);
+      SetLength(OverrideRows, WindowWidth);
+      SetLength(OverrideSources, WindowWidth);
+      OverrideCount := 0;
+      for WindowRow := 0 to WindowWidth - 1 do
+      begin
+        Window.FData[WindowRow] := TokenIds[FedPos + WindowRow];
+        if RowSources[FedPos + WindowRow] <> nil then
+        begin
+          OverrideRows[OverrideCount] := WindowRow;
+          OverrideSources[OverrideCount] := RowSources[FedPos + WindowRow];
+          Inc(OverrideCount);
+        end;
+      end;
+      if OverrideCount > 0 then
+      begin
+        SetLength(OverrideRows, OverrideCount);
+        SetLength(OverrideSources, OverrideCount);
+        TNNetEmbedding(S.Net.Layers[1]).OverrideNextRows(OverrideRows,
+          OverrideSources);
+      end;
+      if FedPos + WindowWidth = PromptLen then
+      begin
+        S.StepForward(Window, Copy(PosT, FedPos, WindowWidth),
+          Copy(PosH, FedPos, WindowWidth), Copy(PosW, FedPos, WindowWidth));
+        CheckLastPromptRow(S.Output(), WindowWidth - 1);
+      end
+      else
+        S.StepForwardToHidden(Window, Copy(PosT, FedPos, WindowWidth),
+          Copy(PosH, FedPos, WindowWidth), Copy(PosW, FedPos, WindowWidth));
+      Inc(FedPos, WindowWidth);
+    end;
+
+  begin
+    ImageRowVolumes := nil;
+    Snap := nil;
+    Expected := TNNetVolume.Create;
+    Window := TNNetVolume.Create;
+    StepIn := TNNetVolume.Create(1, 1, 1);
+    try
+      Width := Session.Net.GetFirstLayer().Output.SizeX;
+      Mode := CaseLabel + ' width ' + IntToStr(Width);
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      ReadQwen3VLImageTextCase(CaseObj, Config.Vision.SpatialMergeSize,
+        TokenIds, MergedHeights, MergedWidths, 'input_ids');
+      PromptLen := Length(TokenIds);
+      SetLength(PosT, PromptLen);
+      SetLength(PosH, PromptLen);
+      SetLength(PosW, PromptLen);
+      BuildQwen2VLMRoPEPositionIds(TokenIds, Config.ImageTokenId,
+        MergedHeights, MergedWidths, PosT, PosH, PosW);
+      LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+      Vocab := Expected.Depth;
+      RopeDelta := CaseObj.Get('rope_delta', 0);
+      GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+      ImageRowsData := CaseObj.Find('image_rows');
+      if ImageRowsData is TJSONArray then
+      begin
+        SetLength(ImageRowVolumes, ImageRowsData.Count);
+        for ImagePos := 0 to High(ImageRowVolumes) do
+        begin
+          ImageRowVolumes[ImagePos] := TNNetVolume.Create;
+          LoadOracleTokenTensorObject(ImageRowsData.Items[ImagePos],
+            Mode + ' image_rows', ImageRowVolumes[ImagePos]);
+        end;
+      end;
+      SetLength(RowSources, PromptLen);
+      ImagePos := -1;
+      ImageRow := 0;
+      for TokenPos := 0 to PromptLen - 1 do
+      begin
+        RowSources[TokenPos] := nil;
+        if TokenIds[TokenPos] <> Config.ImageTokenId then continue;
+        if (TokenPos = 0) or (TokenIds[TokenPos - 1] <> Config.ImageTokenId) then
+        begin
+          Inc(ImagePos);
+          ImageRow := 0;
+        end;
+        RowSources[TokenPos] := TNeuralFloatArrPtr(@ImageRowVolumes[ImagePos].
+          FData[ImageRow * ImageRowVolumes[ImagePos].Depth]);
+        Inc(ImageRow);
+      end;
+      FedPos := 0;
+      Session.Reset();
+      while PromptLen - FedPos >= Width do FeedWindow(Session, Width);
+      if Session <> Session1 then
+      begin
+        Snap := Session.Snapshot();
+        Session1.RestoreSnapshot(Snap);
+      end;
+      while FedPos < PromptLen do FeedWindow(Session1, 1);
+      for GreedyPos := 0 to GreedyArr.Count - 1 do
+      begin
+        if GreedyPos > 0 then
+        begin
+          StepIn.FData[0] := NextId;
+          Session1.StepForward(StepIn, PromptLen + GreedyPos - 1 + RopeDelta);
+          NextId := Session1.Output().GetClassOnPixel(0, 0);
+        end;
+        AssertEquals(Mode + ' greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos], NextId);
+      end;
+    finally
+      for ImagePos := 0 to High(ImageRowVolumes) do
+        ImageRowVolumes[ImagePos].Free;
+      Snap.Free;
+      StepIn.Free;
+      Window.Free;
+      Expected.Free;
+    end;
+  end;
+
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Twin1 := nil;
+  Twin4 := nil;
+  Session1 := nil;
+  Session4 := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Twin1 := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+      1, {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+      false, nil, '', false, {pImageInput=}true);
+    Twin4 := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+      WindowLen, {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+      false, {pWeightOwner=}Twin1, '', false, {pImageInput=}true);
+    Session1 := TNNetStreamingDecoder.Create(Twin1, MaxCacheRows);
+    Session4 := TNNetStreamingDecoder.Create(Twin4, MaxCacheRows);
+    CheckCase('two_images', Session1);
+    CheckCase('two_images', Session4);
+    CheckCase('text_only', Session4);
+  finally
+    Session4.Free;
+    Session1.Free;
+    Twin4.Free;
+    Twin1.Free;
     RefRoot.Free;
     RefJson.Free;
   end;
