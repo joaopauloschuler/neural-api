@@ -766,6 +766,7 @@ type
     procedure TestBuildGPT2Bnb4bitLogitParity;
     procedure TestBnb8bitCheckpointRaises;
     procedure TestLoRAMergeOverBnb4bitBase;
+    procedure TestBnb4bitRealCheckpointAgainstBitsandbytes;
     procedure TestLoRAMergeRefusesQuantizedGGUFBase;
     procedure TestShardedReaderMatchesSingleFile;
     procedure TestShardedLlamaLogitsBitIdentical;
@@ -78848,6 +78849,254 @@ begin
     Merged.Free;
     Reader.Free;
     NN.Free;
+  end;
+end;
+
+// Opt-in (NEURAL_BNB_DIR, NEURAL_BNB_REFERENCE from tools/bnb_reference.py): a real
+// bnb 4-bit checkpoint against bitsandbytes and transformers in FP32.
+procedure TTestNeuralPretrained.TestBnb4bitRealCheckpointAgainstBitsandbytes;
+const
+  GreedyCompareCount = 16;
+  MaxLogitDiffLimit = 0.05;
+  // A reference top-2 gap below this is a near-tie: the argmax may differ.
+  NearTieGap = 1e-3;
+var
+  Dir, RefPath, ErrorMsg, Name, NoticeLine: string;
+  RefReader, Reader: TNNetSafeTensorsReader;
+  BnbReader: TNNetBnb4bitReader;
+  SummaryJson: TJSONData;
+  Summary, Linears, LinearInfo: TJSONObject;
+  Messages: TJSONArray;
+  Msgs: TChatMessages;
+  RefPromptIds, RefGreedyIds, RefLogitIds, PromptIds, Generated: TNeuralIntegerArray;
+  RefLogits, Whole, Got, RefRows, RowIndex, Input, Logits: TNNetVolume;
+  Engine: TChatEngine;
+  Args, Notices: TStringList;
+  Opt: TChatOptions;
+  NN: TNNet;
+  LinearPos, RowPos, Row, InDim, IdPos, Vocab, Position, PositionCount,
+    RefArgMax, GotArgMax, ElementPos, NearTies: integer;
+  Sum, SumSq, SumAbs, RefSum, RefSumSq, MaxDiff, Gap: double;
+  StartTime: TDateTime;
+
+  function ReadIds(const TensorName: string): TNeuralIntegerArray;
+  var
+    Ids: TNNetVolume;
+    IdIdx: integer;
+  begin
+    Ids := TNNetVolume.Create;
+    try
+      RefReader.LoadTensorFlat(TensorName, Ids);
+      Result := nil;
+      SetLength(Result, Ids.Size);
+      for IdIdx := 0 to Ids.Size - 1 do Result[IdIdx] := Round(Ids.FData[IdIdx]);
+    finally
+      Ids.Free;
+    end;
+  end;
+
+  function RowArgMax(V: TNNetVolume; RowIdx: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    Result := 0;
+    for VocabPos := 1 to Vocab - 1 do
+      if V.FData[RowIdx * Vocab + VocabPos] > V.FData[RowIdx * Vocab + Result] then
+        Result := VocabPos;
+  end;
+
+  // Reference logit of Token1 minus that of Token2 at logit row RowIdx.
+  function RefGap(RowIdx, Token1, Token2: integer): double;
+  begin
+    Result := RefLogits.FData[RowIdx * Vocab + Token1] -
+      RefLogits.FData[RowIdx * Vocab + Token2];
+  end;
+
+begin
+  Dir := GetEnvironmentVariable('NEURAL_BNB_DIR');
+  RefPath := GetEnvironmentVariable('NEURAL_BNB_REFERENCE');
+  if (Dir = '') or (RefPath = '') then
+    Ignore('no real checkpoint (set NEURAL_BNB_DIR and NEURAL_BNB_REFERENCE)');
+  Dir := IncludeTrailingPathDelimiter(Dir);
+  StartTime := Now();
+  RefReader := TNNetSafeTensorsReader.Create(RefPath);
+  Reader := nil;
+  SummaryJson := nil;
+  Engine := nil;
+  NN := nil;
+  Args := TStringList.Create;
+  Notices := TStringList.Create;
+  RefLogits := TNNetVolume.Create;
+  Whole := TNNetVolume.Create;
+  Got := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  RowIndex := TNNetVolume.Create;
+  Input := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  try
+    // ---- (a) decoded linears: rows bit-equal, whole-tensor sums ----
+    Reader := CreatePretrainedTensorReader(Dir + 'model.safetensors');
+    AssertTrue('the factory returns TNNetBnb4bitReader',
+      Reader is TNNetBnb4bitReader);
+    BnbReader := TNNetBnb4bitReader(Reader);
+    SummaryJson := GetJSON(RefReader.MetadataValue('bnb_reference'));
+    Summary := SummaryJson as TJSONObject;
+    AssertEquals('quantized linears (bitsandbytes Linear4bit count)',
+      Summary.Integers['quantized_linears'], BnbReader.QuantizedTensorCount);
+    Linears := Summary.Objects['linears'];
+    for LinearPos := 0 to Linears.Count - 1 do
+    begin
+      Name := Linears.Names[LinearPos];
+      LinearInfo := Linears.Items[LinearPos] as TJSONObject;
+      AssertEquals(Name + ' dtype', UpperCase(LinearInfo.Strings['quant_type']),
+        BnbReader.GetDType(Name));
+      AssertEquals(Name + ' double quantization',
+        LinearInfo.Booleans['double_quant'], BnbReader.IsDoubleQuantized(Name));
+      AssertEquals(Name + ' out', LinearInfo.Arrays['shape'].Integers[0],
+        BnbReader.DimSize(Name, 0));
+      InDim := LinearInfo.Arrays['shape'].Integers[1];
+      AssertEquals(Name + ' in', InDim, BnbReader.DimSize(Name, 1));
+      BnbReader.LoadTensorFlat(Name, Whole);
+      Sum := 0; SumSq := 0; SumAbs := 0;
+      for ElementPos := 0 to Whole.Size - 1 do
+      begin
+        Sum := Sum + Whole.FData[ElementPos];
+        SumSq := SumSq + Sqr(double(Whole.FData[ElementPos]));
+        SumAbs := SumAbs + Abs(Whole.FData[ElementPos]);
+      end;
+      RefSum := LinearInfo.Floats['sum'];
+      RefSumSq := LinearInfo.Floats['sum_sq'];
+      AssertTrue(Name + ' sum ' + FloatToStr(Sum) + ' want ' + FloatToStr(RefSum),
+        Abs(Sum - RefSum) <= 1e-9 * SumAbs);
+      AssertTrue(Name + ' sum of squares ' + FloatToStr(SumSq) + ' want ' +
+        FloatToStr(RefSumSq), Abs(SumSq - RefSumSq) <= 1e-9 * SumSq);
+      RefReader.LoadTensorFlat(Name + '.rows', RefRows);
+      RefReader.LoadTensorFlat(Name + '.row_index', RowIndex);
+      for RowPos := 0 to RowIndex.Size - 1 do
+      begin
+        Row := Round(RowIndex.FData[RowPos]);
+        BnbReader.LoadTensorRowsFlat(Name, Row, 1, InDim, Got);
+        AssertTrue(Name + ' row ' + IntToStr(Row) + ' bit-equal to bitsandbytes',
+          CompareMem(@Got.FData[0], @RefRows.FData[RowPos * InDim],
+          InDim * SizeOf(single)));
+        AssertTrue(Name + ' row ' + IntToStr(Row) + ' equals LoadTensorFlat',
+          CompareMem(@Got.FData[0], @Whole.FData[Row * InDim],
+          InDim * SizeOf(single)));
+      end;
+    end;
+    WriteLn(Format('bnb real: %d quantized linears (%s); %d linears decoded ' +
+      'bit-equal to bitsandbytes', [BnbReader.QuantizedTensorCount,
+      BnbReader.GetDType(Linears.Names[0]), Linears.Count]));
+    FreeAndNil(Reader);
+    Whole.ReSize(1, 1, 1);
+
+    // ---- (b) prompt ids, (c) greedy ids: TChatEngine --greedy --fp32 ----
+    RefPromptIds := ReadIds('prompt_ids');
+    RefGreedyIds := ReadIds('greedy_ids');
+    RefLogitIds := ReadIds('logit_ids');
+    RefReader.LoadTensorFlat('logits', RefLogits);
+    Vocab := RefReader.DimSize('logits', 1);
+    Messages := Summary.Arrays['messages'];
+    SetLength(Msgs, Messages.Count);
+    for IdPos := 0 to Messages.Count - 1 do
+      Msgs[IdPos] := ChatMessage(Messages.Objects[IdPos].Strings['role'],
+        Messages.Objects[IdPos].Strings['content']);
+    Args.Add(Dir);
+    Args.Add('--greedy'); Args.Add('--fp32'); Args.Add('--cpu');
+    Args.Add('--ctx'); Args.Add('256');
+    // CachedTokens holds every generated id but the last.
+    Args.Add('--max-new-tokens'); Args.Add(IntToStr(GreedyCompareCount + 1));
+    AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParseArgs(Args, Opt));
+    Engine := TChatEngine.Create();
+    FNotices := '';
+    Engine.OnNotice := @CaptureNotice;
+    AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+    Notices.Text := FNotices;
+    for IdPos := 0 to Notices.Count - 1 do
+      if Pos('bnb 4-bit', Notices[IdPos]) > 0 then NoticeLine := Notices[IdPos];
+    WriteLn('bnb real notice: ', NoticeLine);
+    PromptIds := EncodeChat(Engine.Tokenizer, Engine.ChatFormat, Msgs,
+      ChatTemplateOptions({AddGenerationPrompt=}true,
+        {ContinueFinalMessage=}false, Engine.Opt.ReasoningEffort));
+    WriteLn(Format('bnb real: chat format %s, prompt %d ids (reference %d)',
+      [ChatFormatName(Engine.ChatFormat), Length(PromptIds),
+      Length(RefPromptIds)]));
+    IdPos := 0;
+    while (IdPos <= High(RefPromptIds)) and (IdPos <= High(PromptIds)) and
+      (RefPromptIds[IdPos] = PromptIds[IdPos]) do Inc(IdPos);
+    AssertTrue(Format('prompt ids: %d, reference %d, first difference at ' +
+      'id %d', [Length(PromptIds), Length(RefPromptIds), IdPos]),
+      (IdPos = Length(RefPromptIds)) and (IdPos = Length(PromptIds)));
+    Engine.GenerateFromIds(PromptIds, Engine.Opt);
+    Generated := Copy(Engine.CachedTokens, Length(PromptIds), GreedyCompareCount);
+    FreeAndNil(Engine);
+    AssertEquals('generated ids (no early stop)', GreedyCompareCount,
+      Length(Generated));
+    IdPos := 0;
+    while (IdPos < GreedyCompareCount) and
+      (Generated[IdPos] = RefGreedyIds[IdPos]) do Inc(IdPos);
+    WriteLn(Format('bnb real: %d of the first %d greedy ids equal the ' +
+      'reference before the first difference', [IdPos, GreedyCompareCount]));
+    if IdPos < GreedyCompareCount then
+    begin
+      // Later ids follow a different prefix; only this one is judged.
+      Gap := RefGap(Length(PromptIds) - 1 + IdPos, RefGreedyIds[IdPos],
+        Generated[IdPos]);
+      WriteLn(Format('bnb real: greedy id %d is %d, reference %d, reference ' +
+        'logit gap %.6g', [IdPos, Generated[IdPos], RefGreedyIds[IdPos], Gap]));
+      AssertTrue('greedy id ' + IntToStr(IdPos) + ' differs outside a ' +
+        'near-tie: reference gap ' + FloatToStr(Gap), Gap < NearTieGap);
+    end;
+
+    // ---- logits of BuildFromPretrained FP32 over logit_ids ----
+    PositionCount := Length(RefLogitIds);
+    NN := BuildFromPretrained(Dir + 'model.safetensors', PositionCount,
+      {pTrainable=}false, Dir + 'config.json', {pQuantizeInt8=}false);
+    Input.ReSize(PositionCount, 1, 1);
+    for IdPos := 0 to PositionCount - 1 do Input.FData[IdPos] := RefLogitIds[IdPos];
+    NN.Compute(Input);
+    NN.GetOutput(Logits);
+    AssertEquals('logit count', RefLogits.Size, Logits.Size);
+    MaxDiff := 0;
+    for ElementPos := 0 to RefLogits.Size - 1 do
+      MaxDiff := Max(MaxDiff, Abs(Logits.FData[ElementPos] -
+        RefLogits.FData[ElementPos]));
+    NearTies := 0;
+    for Position := 0 to PositionCount - 1 do
+    begin
+      RefArgMax := RowArgMax(RefLogits, Position);
+      GotArgMax := RowArgMax(Logits, Position);
+      if RefArgMax <> GotArgMax then
+      begin
+        Gap := RefGap(Position, RefArgMax, GotArgMax);
+        WriteLn(Format('bnb real: logit row %d argmax %d, reference %d, ' +
+          'reference gap %.6g', [Position, GotArgMax, RefArgMax, Gap]));
+        AssertTrue('argmax of logit row ' + IntToStr(Position) + ' differs ' +
+          'outside a near-tie: reference gap ' + FloatToStr(Gap),
+          Gap < NearTieGap);
+        Inc(NearTies);
+      end;
+    end;
+    WriteLn(Format('bnb real: %d logit rows, max |logit diff| %.6g, argmax ' +
+      'equal on %d, near-ties %d; %.1f s', [PositionCount, MaxDiff,
+      PositionCount - NearTies, NearTies, (Now() - StartTime) * SecsPerDay]));
+    AssertTrue('max |logit diff| ' + FloatToStr(MaxDiff) + ' below ' +
+      FloatToStr(MaxLogitDiffLimit), MaxDiff < MaxLogitDiffLimit);
+  finally
+    NN.Free;
+    Engine.Free;
+    SummaryJson.Free;
+    Reader.Free;
+    Logits.Free;
+    Input.Free;
+    RowIndex.Free;
+    RefRows.Free;
+    Got.Free;
+    Whole.Free;
+    RefLogits.Free;
+    Notices.Free;
+    Args.Free;
+    RefReader.Free;
   end;
 end;
 
