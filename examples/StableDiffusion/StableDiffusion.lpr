@@ -26,8 +26,9 @@ Each component is loaded when its stage starts and freed when it ends, so
 only one is in memory at a time. --repeat N > 1 makes N images from one
 prompt encode and keeps the three components loaded. --int8 stores the UNet
 and text encoder weights in int8. --stats prints a per-image stage table
-(wall ms; host<->OpenCL MB with --gpu). --embedding FILE[:TOKEN] (repeatable)
-loads a textual inversion concept, as diffusers load_textual_inversion.
+(wall ms; host<->OpenCL MB with --gpu; peak resident MB on Linux).
+--embedding FILE[:TOKEN] (repeatable) loads a textual inversion concept, as
+diffusers load_textual_inversion.
 --lora FILE[:SCALE] (repeatable) merges a LoRA into the UNet and text encoder
 weights as they load, as diffusers load_lora_weights + fuse_lora.
 --ip-adapter FILE --ip-image PNG [--ip-scale S] adds an image prompt through an
@@ -124,7 +125,7 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF}
   Classes, SysUtils, Math,
   {$IFDEF OpenCL}neuralopencl,{$ENDIF}
   neuralnetwork, neuralvolume, neuraldatasets, neuraldiffusion,
-  neuralimageresize, neuralpretrained;
+  neuralimageresize, neuralpretrained, neuralthread;
 
 const
   PicoModelFolder = '../../tests/fixtures/tiny_sd15';
@@ -242,11 +243,22 @@ type
     EncodeEmptyNegative: boolean;
   end;
 
+  TStableDiffusionPhasePeaks = array[TStableDiffusionPipelinePhase] of int64;
+
   // Prints the pipeline's stages and steps as they run.
   TStableDiffusionReporter = class(TObject)
+  private
+    // The phase OnPhase started last (sdphDone: none).
+    FOpenPhase: TStableDiffusionPipelinePhase;
   public
     // Read by OnStep for the pass of a highres fix.
     Pipeline: TStableDiffusionPipeline;
+    // Set by the caller: OnPhase resets VmHWM at each phase start (--stats).
+    TracksPeaks: boolean;
+    // VmHWM in kB of each phase since ClearPhasePeaks (largest run; -1: none).
+    PhasePeakKB: TStableDiffusionPhasePeaks;
+    constructor Create();
+    procedure ClearPhasePeaks();
     procedure OnPhase(Phase: TStableDiffusionPipelinePhase);
     procedure OnStep(StepIndex, StepCount: integer; Timestep: double;
       Latents: TNNetVolume);
@@ -261,49 +273,114 @@ const
     'VAE decode', 'done');
   BytesPerMB = 1024 * 1024;
 
+// Sets VmHWM back to the current RSS (Linux 4.0 and later); false when
+// /proc/self/clear_refs is not writable.
+function ResetPeakRss(): boolean;
+var
+  ClearRefs: TFileStream;
+  Command: char;
+begin
+  Result := false;
+  if not FileExists('/proc/self/clear_refs') then exit;
+  Command := '5';
+  try
+    ClearRefs := TFileStream.Create('/proc/self/clear_refs', fmOpenWrite);
+    try
+      ClearRefs.WriteBuffer(Command, 1);
+      Result := true;
+    finally
+      ClearRefs.Free;
+    end;
+  except
+    Result := false;
+  end;
+end;
+
+constructor TStableDiffusionReporter.Create();
+begin
+  inherited Create;
+  FOpenPhase := sdphDone;
+  ClearPhasePeaks();
+end;
+
+procedure TStableDiffusionReporter.ClearPhasePeaks();
+var
+  Phase: TStableDiffusionPipelinePhase;
+begin
+  for Phase := Low(TStableDiffusionPipelinePhase) to
+    High(TStableDiffusionPipelinePhase) do PhasePeakKB[Phase] := -1;
+end;
+
 procedure TStableDiffusionReporter.OnPhase(
   Phase: TStableDiffusionPipelinePhase);
 begin
+  if TracksPeaks then
+  begin
+    if FOpenPhase <> sdphDone then
+      PhasePeakKB[FOpenPhase] := Max(PhasePeakKB[FOpenPhase],
+        ProcessStatusKB('VmHWM'));
+    // Unreadable or not resettable: no peaks rather than a whole-process one.
+    TracksPeaks := ResetPeakRss();
+    if not TracksPeaks then ClearPhasePeaks();
+    FOpenPhase := Phase;
+  end;
   WriteLn('  ', PhaseNames[Phase]);
 end;
 
 // The --stats table of image ImageNumber: one row per phase that ran (the
 // prompt rows only when HasEncode), then the PNG save and the sum.
+// PhasePeakKB < 0 everywhere: no peak column.
 procedure PrintStageTable(const Stats: TStableDiffusionImageStats;
-  ImageNumber: integer; HasEncode: boolean; PngSaveMs: double);
+  ImageNumber: integer; HasEncode: boolean; PngSaveMs: double;
+  const PhasePeakKB: TStableDiffusionPhasePeaks);
 var
   Phase: TStableDiffusionPipelinePhase;
   TotalMs: double;
   Detail: string;
+  HasPeaks: boolean;
 
-  procedure AddRow(const Stage, Ms, Pct, RowDetail: string);
+  procedure AddRow(const Stage, Ms, Pct, PeakMB, RowDetail: string);
   begin
-    WriteLn(TrimRight(Format('  %-18s %10s %6s  %s', [Stage, Ms, Pct,
-      RowDetail])));
+    if HasPeaks then
+      WriteLn(TrimRight(Format('  %-18s %10s %6s %8s  %s', [Stage, Ms, Pct,
+        PeakMB, RowDetail])))
+    else
+      WriteLn(TrimRight(Format('  %-18s %10s %6s  %s', [Stage, Ms, Pct,
+        RowDetail])));
   end;
 
-  procedure AddTimedRow(const Stage: string; Ms: double;
+  procedure AddTimedRow(const Stage: string; Ms: double; PeakKB: int64;
     const RowDetail: string);
   var
     Share: double;
+    PeakMB: string;
   begin
     if TotalMs > 0 then Share := 100.0 * Ms / TotalMs else Share := 0;
-    AddRow(Stage, Format('%.1f', [Ms]), Format('%.1f', [Share]), RowDetail);
+    if PeakKB >= 0 then PeakMB := IntToStr(PeakKB div 1024) else PeakMB := '';
+    AddRow(Stage, Format('%.1f', [Ms]), Format('%.1f', [Share]), PeakMB,
+      RowDetail);
   end;
 
 begin
+  HasPeaks := false;
+  for Phase := Low(TStableDiffusionPipelinePhase) to sdphDecode do
+    HasPeaks := HasPeaks or (PhasePeakKB[Phase] >= 0);
   TotalMs := PngSaveMs;
   for Phase := Low(TStableDiffusionPipelinePhase) to sdphDecode do
     if HasEncode or not (Phase in [sdphLoadTextEncoder, sdphEncodePrompt]) then
       TotalMs := TotalMs + Stats.PhaseMs[Phase];
-  WriteLn('Stages of image ', ImageNumber, ' (wall time):');
-  AddRow('Stage', 'ms', '%', '');
+  if HasPeaks then
+    WriteLn('Stages of image ', ImageNumber,
+      ' (wall time; peak MB: peak resident memory of the process in the stage):')
+  else WriteLn('Stages of image ', ImageNumber, ' (wall time):');
+  AddRow('Stage', 'ms', '%', 'peak MB', '');
   for Phase := Low(TStableDiffusionPipelinePhase) to sdphDecode do
   begin
     if not HasEncode and (Phase in [sdphLoadTextEncoder, sdphEncodePrompt]) then
     begin
       if Phase = sdphEncodePrompt then
-        AddRow(PhaseRowNames[Phase], '-', '-', 'encoded once, before image 1');
+        AddRow(PhaseRowNames[Phase], '-', '-', '-',
+          'encoded once, before image 1');
       continue;
     end;
     // A load the kept components skipped is left out.
@@ -324,10 +401,11 @@ begin
       Detail := Trim(Detail + Format('  up %.2f MB, down %.2f MB',
         [Stats.PhaseUploadBytes[Phase] / BytesPerMB,
          Stats.PhaseDownloadBytes[Phase] / BytesPerMB]));
-    AddTimedRow(PhaseRowNames[Phase], Stats.PhaseMs[Phase], Detail);
+    AddTimedRow(PhaseRowNames[Phase], Stats.PhaseMs[Phase],
+      PhasePeakKB[Phase], Detail);
   end;
-  AddTimedRow('PNG save', PngSaveMs, '');
-  AddRow('sum of stages', Format('%.1f', [TotalMs]), '100.0', '');
+  AddTimedRow('PNG save', PngSaveMs, -1, '');
+  AddRow('sum of stages', Format('%.1f', [TotalMs]), '100.0', '', '');
 end;
 
 procedure TStableDiffusionReporter.OnStep(StepIndex, StepCount: integer;
@@ -620,7 +698,8 @@ begin
     '(default FP32)');
   WriteLn('  --stats           after each image, a stage table (wall ms; ',
     'with --gpu also');
-  WriteLn('                    the host<->OpenCL MB of each stage)');
+  WriteLn('                    the host<->OpenCL MB of each stage; on Linux ',
+    'the peak resident MB)');
   WriteLn('  --gpu             run the nets on OpenCL (needs a build with ',
     '-dOpenCL)');
   WriteLn('  --gpu-platform N  OpenCL platform index (default 0)');
@@ -1665,6 +1744,7 @@ begin
     Pipeline.OnPhase := @Reporter.OnPhase;
     Pipeline.OnStep := @Reporter.OnStep;
     Reporter.Pipeline := Pipeline;
+    Reporter.TracksPeaks := Opt.UseStats;
     WriteLn('Model:    ', Opt.ModelFolder);
     WriteLn('Prompt:   "', Opt.Prompt, '"');
     WriteLn(Format('Image:    %dx%d, %d steps, guidance %.2f, seed %d, %s',
@@ -2020,8 +2100,12 @@ begin
       WriteLn(Format('Total:    %.1f s', [(Now() - StartTime) * 86400.0]));
       WriteLn('Wrote ', ImageFile);
       if Opt.UseStats then
+      begin
         PrintStageTable(Pipeline.ImageStats, ImagePos + 1,
-          (Opt.RepeatCount = 1) or (ImagePos = 0), PngSaveMs);
+          (Opt.RepeatCount = 1) or (ImagePos = 0), PngSaveMs,
+          Reporter.PhasePeakKB);
+        Reporter.ClearPhasePeaks();
+      end;
       // The seed wraps from High(cardinal) to 0.
       {$PUSH}{$Q-}{$R-}
       Inc(Seed);

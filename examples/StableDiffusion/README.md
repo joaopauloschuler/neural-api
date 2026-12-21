@@ -1380,7 +1380,7 @@ StableDiffusion [--model DIR] [options]
   --controlnet-scale S ControlNet conditioning scale (default 1.0)
   --int8            UNet and text encoder weights in int8 (default FP32)
   --stats           after each image, a stage table (wall ms; with --gpu also
-                    the host<->OpenCL MB of each stage)
+                    the host<->OpenCL MB of each stage; on Linux the peak resident MB)
   --gpu             run the nets on OpenCL (build with -dOpenCL)
   --gpu-platform N  OpenCL platform index (default 0)
   --gpu-device N    OpenCL device index (default 0)
@@ -1407,17 +1407,20 @@ After each image, `--stats` prints the wall time of every stage that ran, from
 was built for this image; with `--repeat` the prompt rows appear only for
 image 1, which encoded the prompt. The denoise row gives the UNet passes (two
 per step with guidance). With `--gpu` the table also gives the host<->OpenCL
-megabytes moved in each stage. Pico folder, `--repeat 2 --stats --steps 2
---gpu` on PoCL (CPU OpenCL), image 2:
+megabytes moved in each stage. On Linux the `peak MB` column is the peak
+resident memory of the process during the stage: at each stage start the
+example writes `5` to `/proc/self/clear_refs` and at its end reads `VmHWM`;
+elsewhere the column is absent. Pico folder, `--repeat 2 --stats --steps 2`,
+image 2:
 
 ```
-Stages of image 2 (wall time):
-  Stage                      ms      %
-  encode prompt               -      -  encoded once, before image 1
-  denoise                  19.0   79.2  4 UNet passes x 4.8 ms  up 0.63 MB, down 0.63 MB
-  VAE decode                2.0    8.3  up 0.00 MB, down 0.00 MB
-  PNG save                  3.0   12.5
-  sum of stages            24.0  100.0
+Stages of image 2 (wall time; peak MB: peak resident memory of the process in the stage):
+  Stage                      ms      %  peak MB
+  encode prompt               -      -        -  encoded once, before image 1
+  denoise                  24.0   80.0       14  4 UNet passes x 6.0 ms
+  VAE decode                4.0   13.3       14
+  PNG save                  2.0    6.7
+  sum of stages            30.0  100.0
 ```
 
 ## Limits
