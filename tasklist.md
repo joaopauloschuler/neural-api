@@ -414,35 +414,22 @@ tools under `tools/` need no approval when they help the Pascal coding.
       XL9, XL10, XL-MEM, XL11, XL12, XL13.
   - [x] XL0. The checkpoint facts above, read on Colab from the Hub
         files of `stable-diffusion-xl-base-1.0` and `sdxl-turbo`.
-  - [ ] XL1. Pico folder, oracle, UNet parity. New
-        `tools/make_pico_sdxl_pipeline_fixture.py`, importing
-        `train_clip_bpe`, `write_tokenizer`, `perturb`, `chw`, `rounded`
-        from make_pico_sd_pipeline_fixture.py, saves a random-weight
-        `StableDiffusionXLPipeline` to `tests/fixtures/tiny_sdxl/` (below
-        1 MB): `text_encoder` 3 blocks, hidden 16, quick_gelu;
-        `text_encoder_2` 3 blocks, hidden 24, gelu, `projection_dim` 20;
-        `tokenizer_2` pad "!"; UNet `sample_size` 8, (`DownBlock2D`,
-        `CrossAttnDownBlock2D`), `use_linear_projection`,
-        `transformer_layers_per_block` [1, 2], `attention_head_dim`
-        [2, 4], `cross_attention_dim` 40, "text_time",
-        `addition_time_embed_dim` 8,
-        `projection_class_embeddings_input_dim` 68; a two-block VAE,
-        `scaling_factor` 0.13025; the checkpoint's scheduler;
-        `force_zeros_for_empty_prompt` true. It writes
-        `tests/fixtures/tiny_sdxl_pipeline_io.json` (float64): per slot
-        the `input_ids` of three prompts (one holding "!"), hidden states
-        N - 1 and N - 2, slot 1 `text_embeds`; `prompt_embeds` and
-        `pooled_prompt_embeds` of a prompt and of ""; `unet_check`
-        (inputs and output of one `unet(...)` call); per step `latents`,
-        `timesteps`, `noise_pred_0`, `latents_after` (convention of
-        `tiny_sd15_samplers_io.json`) and `image`, guidance 5.0, for the
-        runs: zero negative; negative "blurry"; `original_size` (24, 40),
-        `crops_coords_top_left` (2, 4), `target_size` (16, 16),
-        `negative_original_size` (8, 8), `negative_target_size` (16,
-        16); `clip_skip` 1; 32x16. Test `TestSDUNetSDXLDiffusersParity`:
-        `BuildSDUNetFromSafeTensors` on `tiny_sdxl/unet`,
-        `SDUNetDenoiseSDXL` on `unet_check` within 1e-4; a failure is a
-        `BuildSDUNet` defect fixed here. Depends on nothing.
+  - [x] XL1. Pico folder, oracle, UNet parity.
+        `tools/make_pico_sdxl_pipeline_fixture.py` writes the pico folder
+        (text encoders 3 blocks, hidden 16 and 24, `projection_dim` 20;
+        UNet `sample_size` 8, `cross_attention_dim` 40, pooled width 20,
+        time ids embed dim 8; Euler) and
+        `tests/fixtures/tiny_sdxl_pipeline_io.json`: `tokens` (per slot
+        `tokenizer` / `tokenizer_2`, per prompt `input_ids`,
+        `hidden_state_n1`, `hidden_state_n2`, slot 1 `text_embeds`),
+        `embeds` (`prompt_embeds`, `pooled_prompt_embeds` of the prompt
+        and of ""), `unet_check`, and `runs` (`zero_negative`,
+        `negative_blurry`, `micro_conditioning`, `clip_skip_1`,
+        `size_32x16`; each with its pipeline `arguments`, `latents`,
+        `timesteps`, `add_time_ids`, `negative_add_time_ids`,
+        `noise_pred_0`, `latents_after`, `image`). Test
+        `TestSDUNetSDXLDiffusersParity` runs `tiny_sdxl/unet` through
+        `SDUNetDenoiseSDXL` within 1e-4; `BuildSDUNet` needed no change.
   - [ ] XL2. `BuildClipTextTower` overload with `out HiddenStateLayers:
         TNNetLayerRefArr` (index k: the position-embedding layer, then
         the last layer of each `AddClipEncoderBlock`); the old signature

@@ -1534,6 +1534,9 @@ type
     procedure TestSDUNetParity;
     procedure TestSDUNetLinearProjParity;
     procedure TestSDUNetSDXLParity;
+    // tiny_sdxl/unet (tools/make_pico_sdxl_pipeline_fixture.py) through
+    // SDUNetDenoiseSDXL on unet_check of tiny_sdxl_pipeline_io.json, 1e-4.
+    procedure TestSDUNetSDXLDiffusersParity;
     procedure TestSDUNetPerBlockHeadsParity;
     procedure TestSDUNetClassEmbedOnlyCrossParity;
     // TripoSR backbone: pico build + shapes, post-processor plane independence,
@@ -53945,6 +53948,59 @@ end;
 // count is exercised on the down/mid/up paths. Verifies the list parses into
 // HeadsPerBlock (differing values), the net builds, and SDUNetDenoise's predicted
 // noise matches the numpy float64 oracle end-to-end (< 1e-4).
+procedure TTestNeuralPretrained.TestSDUNetSDXLDiffusersParity;
+var
+  NN: TNNet;
+  Config: TSDUNetConfig;
+  OracleRoot: TJSONData;
+  UNetCheck: TJSONObject;
+  Latent, EncStates, PooledText, TimeIdsVolume, Noise, Expected: TNNetVolume;
+  TimeIds: array[0..5] of TNeuralFloat;
+  TimeIdPos: integer;
+  MaxDiff: double;
+begin
+  NN := BuildSDUNetFromSafeTensors(
+    FixturePath('tiny_sdxl/unet/diffusion_pytorch_model.safetensors'), Config,
+    {pTrainable=}false);
+  OracleRoot := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Latent := TNNetVolume.Create;
+  EncStates := TNNetVolume.Create;
+  PooledText := TNNetVolume.Create;
+  TimeIdsVolume := TNNetVolume.Create;
+  Noise := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    AssertTrue('text_time', Config.UseAddEmbedding);
+    AssertTrue('use_linear_projection', Config.UseLinearProjection);
+    AssertEquals('pooled text dim', 20, Config.AdditionEmbedTextDim);
+    AssertEquals('mid transformer layers', 2,
+      Config.TransformerLayersPerBlock[Config.NumBlockOut - 1]);
+    UNetCheck := TJSONObject(OracleRoot).Objects['unet_check'];
+    LoadNestedOracleVolume(UNetCheck.Arrays['sample'], true, Latent);
+    LoadNestedOracleVolume(UNetCheck.Arrays['encoder_hidden_states'], true,
+      EncStates);
+    LoadNestedOracleVolume(UNetCheck.Arrays['text_embeds'], true, PooledText);
+    LoadNestedOracleVolume(UNetCheck.Arrays['time_ids'], true, TimeIdsVolume);
+    LoadNestedOracleVolume(UNetCheck.Arrays['output'], true, Expected);
+    AssertEquals('text states length', Config.TextSeqLen, EncStates.SizeX);
+    for TimeIdPos := 0 to 5 do
+      TimeIds[TimeIdPos] := TimeIdsVolume.FData[TimeIdPos];
+    SDUNetDenoiseSDXL(NN, Config, Latent, EncStates, PooledText,
+      UNetCheck.Get('timestep', 0), TimeIds, Noise);
+    MaxDiff := MaxAbsVolumeDiff(Noise, Expected);
+    AssertTrue('SDXL unet max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Noise.Free;
+    TimeIdsVolume.Free;
+    PooledText.Free;
+    EncStates.Free;
+    Latent.Free;
+    OracleRoot.Free;
+    NN.Free;
+  end;
+end;
+
 procedure TTestNeuralPretrained.TestSDUNetPerBlockHeadsParity;
 var
   NN: TNNet;
