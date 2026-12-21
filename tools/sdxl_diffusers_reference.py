@@ -140,6 +140,8 @@ def main():
     seconds["pipeline_call"] = time.time() - started
     for hook in hooks:
         hook.remove()
+    if args.step_noise:
+        scheduler_module.randn_tensor = draw
     first = unet_outputs[0]
     if args.guidance > 1:
         uncond, cond = first.chunk(2)

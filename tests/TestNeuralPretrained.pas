@@ -1674,8 +1674,8 @@ type
     // AddLoRA on tiny_sdxl against tiny_sdxl_lora_io.json (PEFT and kohya files
     // on the UNet and both text encoders); every key merged, slot keys apart.
     procedure TestStableDiffusionXLLoRAParity;
-    // Opt-in: the real SDXL base folder (NEURAL_SDXL_DIR) against the output of
-    // tools/sdxl_diffusers_reference.py (NEURAL_SDXL_REFERENCE_DIR).
+    // Opt-in: a real SDXL base or Turbo folder (NEURAL_SDXL_DIR) against the
+    // output of tools/sdxl_diffusers_reference.py (NEURAL_SDXL_REFERENCE_DIR).
     procedure TestStableDiffusionXLRealCheckpointAgainstDiffusers;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
@@ -59772,6 +59772,8 @@ type
     KeptStepCount: integer;
     // The reference's noise of every step, one after the other (ReplayStepNoise).
     StepNoise: TNNetVolume;
+    // Calls of ReplayStepNoise; each one must ask for the next step.
+    NoiseDrawCount: integer;
     CreatedTick: QWord;
     constructor Create();
     destructor Destroy(); override;
@@ -59819,6 +59821,10 @@ end;
 procedure TSDXLStepProbe.ReplayStepNoise(StepIndex: integer;
   Noise: TNNetVolume);
 begin
+  if StepIndex <> NoiseDrawCount then
+    raise Exception.Create('noise asked for step ' + IntToStr(StepIndex) +
+      ' after ' + IntToStr(NoiseDrawCount) + ' draws');
+  Inc(NoiseDrawCount);
   if (StepIndex + 1) * Noise.Size > StepNoise.Size then
     raise Exception.Create('step_noise.npy holds no noise for step ' +
       IntToStr(StepIndex));
@@ -59963,6 +59969,13 @@ begin
     CheckRelative('(c) step-0 guided noise', Probe.FirstGuidedNoise, 5e-4);
     AssertEquals('(c) steps kept', Probe.KeptStepCount,
       Probe.StepLatents.Count);
+    if Assigned(Pipeline.OnAncestralNoise) then
+    begin
+      AssertEquals('(c) step_noise.npy holds one noise per step',
+        StepCount * GridX * GridY * 4, Probe.StepNoise.Size);
+      AssertEquals('(c) one noise draw per step run',
+        Probe.StepLatents.Count, Probe.NoiseDrawCount);
+    end;
     // Each step starts from the pipeline's own latents of the step before.
     FailedSteps := '';
     for StepPos := 0 to Probe.StepLatents.Count - 1 do
