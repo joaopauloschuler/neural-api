@@ -3384,6 +3384,7 @@ begin
       NeuralImportInt4FromRows := Opt.WeightMode = cwmInt4;
       NeuralImportInt4LayerCount := 0;
       NeuralImportInt4FromRowsLayerCount := 0;
+      NeuralPretrainedBnb4bitTensorCount := 0;
       if Opt.LoRAAdapterDir <> '' then
         Notice('[LoRA adapter ' + Opt.LoRAAdapterDir + ' merged into the' +
           ' weights as they load]');
@@ -3395,6 +3396,10 @@ begin
         {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput);
       Int4DirectLayerCount := NeuralImportInt4LayerCount;
       Int4RowLayerCount := NeuralImportInt4FromRowsLayerCount;
+      if NeuralPretrainedBnb4bitTensorCount > 0 then
+        Notice(Format('[bnb 4-bit checkpoint: %d quantized linears decoded to' +
+          ' FP32; under --int8 / --int4 their rows are quantized a second' +
+          ' time]', [NeuralPretrainedBnb4bitTensorCount]));
       // --prefill-window: the width-N twin borrows NN's weights
       // (BuildFromPretrained with pWeightOwner: one checkpoint read, no weight
       // storage of its own) once NN's weight state is final, below. Model

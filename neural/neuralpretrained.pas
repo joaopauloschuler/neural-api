@@ -603,6 +603,8 @@ procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
 // reader, so every Build*FromSafeTensors* importer in this unit accepts a
 // single-file or sharded checkpoint of either format through this helper.
 // A ".gguf" extension gets TNNetGGUFReader with the ggml tensor names.
+// A safetensors file a bitsandbytes 4-bit save_pretrained wrote gets
+// TNNetBnb4bitReader; a bitsandbytes 8-bit one raises EPretrainedImportError.
 function CreatePretrainedTensorReader(
   const FileName: string): TNNetSafeTensorsReader;
 
@@ -19511,6 +19513,9 @@ var
   // Layers whose FP32-row int4 import a loader committed; it only grows, like
   // NeuralImportInt4LayerCount.
   NeuralImportInt4FromRowsLayerCount: integer = 0;
+  // Quantized linears of the bnb 4-bit files CreatePretrainedTensorReader
+  // opened; it only grows, like NeuralImportInt4LayerCount.
+  NeuralPretrainedBnb4bitTensorCount: integer = 0;
 
 implementation
 
@@ -19598,6 +19603,45 @@ begin
   Result := TJSONObject(Root);
 end;
 
+// True when a tensor of Reader is the quant_state of a bitsandbytes 4-bit
+// quantized linear.
+function HasBnb4bitQuantState(Reader: TNNetSafeTensorsReader): boolean;
+var
+  TensorIdx: integer;
+  LinearName, QuantType: string;
+begin
+  Result := false;
+  for TensorIdx := 0 to Reader.Count - 1 do
+    if SplitBnb4bitQuantStateName(Reader.TensorName(TensorIdx), LinearName,
+      QuantType) then
+      exit(true);
+end;
+
+// Raises when Reader holds a bitsandbytes 8-bit linear: X.weight I8 beside
+// X.SCB and X.weight_format.
+procedure RaiseIfBnb8bitCheckpoint(Reader: TNNetSafeTensorsReader);
+const
+  cScbSuffix = '.SCB';
+var
+  TensorIdx: integer;
+  TensorName, ModuleName: string;
+begin
+  for TensorIdx := 0 to Reader.Count - 1 do
+  begin
+    TensorName := Reader.TensorName(TensorIdx);
+    if Copy(TensorName, Length(TensorName) - Length(cScbSuffix) + 1,
+      Length(cScbSuffix)) <> cScbSuffix then continue;
+    ModuleName := Copy(TensorName, 1, Length(TensorName) - Length(cScbSuffix));
+    if Reader.HasTensor(ModuleName + '.weight_format') and
+       Reader.HasTensor(ModuleName + '.weight') and
+       (Reader.GetDType(ModuleName + '.weight') = 'I8') then
+      ImportError('"' + Reader.FileName + '" is a bitsandbytes 8-bit ' +
+        '(load_in_8bit) checkpoint ("' + ModuleName + '.weight" is I8 with ' +
+        'SCB row scales); this format is not supported. Load its bitsandbytes ' +
+        '4-bit form or the original checkpoint.');
+  end;
+end;
+
 function CreatePretrainedTensorReader(
   const FileName: string): TNNetSafeTensorsReader;
 const
@@ -19617,7 +19661,22 @@ begin
   else if Ext = '.gguf' then
     Result := TNNetGGUFReader.Create(FileName)
   else
+  begin
     Result := TNNetSafeTensorsReader.Create(FileName);
+    try
+      RaiseIfBnb8bitCheckpoint(Result);
+      if HasBnb4bitQuantState(Result) then
+      begin
+        FreeAndNil(Result);
+        Result := TNNetBnb4bitReader.Create(FileName);
+        Inc(NeuralPretrainedBnb4bitTensorCount,
+          TNNetBnb4bitReader(Result).QuantizedTensorCount);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  end;
 end;
 
 function ReadGPT2Config(Reader: TNNetSafeTensorsReader;
@@ -19905,18 +19964,49 @@ begin
   end;
 end;
 
+// Copies Rows rows of RowSize elements of Src into the weights of Layer:
+// neuron NeuronBase + r receives row r verbatim.
+procedure CopySlabRowsToNeurons(Src: TNNetVolume; Rows, RowSize: integer;
+  Layer: TNNetLayer; NeuronBase: integer);
+var
+  RowCnt, MaxRowPos, SrcBase, RowBytes: integer;
+begin
+  MaxRowPos := Rows - 1;
+  RowBytes := RowSize * csNeuralFloatSize;
+  SrcBase := 0;
+  for RowCnt := 0 to MaxRowPos do
+  begin
+    Move(Src.FData[SrcBase],
+      Layer.FArrNeurons[NeuronBase + RowCnt].Weights.FData[0], RowBytes);
+    Inc(SrcBase, RowSize);
+  end;
+end;
+
 procedure LoadConv1DWeights(Reader: TNNetSafeTensorsReader;
   Layer: TNNetLayer; const WName, BName: string; InDim, OutDim: integer);
 var
   W, B: TNNetVolume;
   j, OutDimM1: integer;
+  IsQuantizedLinear: boolean;
 begin
   EnsureWritableImportWeights(Layer);
   if not Reader.HasTensor(WName) then
     ImportError('GPT-2 import: missing tensor "' + WName + '".');
   if not Reader.HasTensor(BName) then
     ImportError('GPT-2 import: missing tensor "' + BName + '".');
-  if (Reader.DimCount(WName) <> 2) or
+  // bitsandbytes transposes a Conv1D weight before it quantizes it. The dtype
+  // decides, not the shape: attn.c_proj is square.
+  IsQuantizedLinear := IsBnb4bitDType(Reader.GetDType(WName));
+  if IsQuantizedLinear then
+  begin
+    if (Reader.DimCount(WName) <> 2) or
+       (Reader.DimSize(WName, 0) <> OutDim) or
+       (Reader.DimSize(WName, 1) <> InDim) then
+      ImportError('GPT-2 import: bnb 4-bit "' + WName + '" must have shape [' +
+        IntToStr(OutDim) + ', ' + IntToStr(InDim) + '] (bitsandbytes stores ' +
+        'a Conv1D weight as [out, in]), got ' + Reader.ShapeAsString(WName));
+  end
+  else if (Reader.DimCount(WName) <> 2) or
      (Reader.DimSize(WName, 0) <> InDim) or
      (Reader.DimSize(WName, 1) <> OutDim) then
     ImportError('GPT-2 import: "' + WName + '" must have shape [' +
@@ -19944,9 +20034,13 @@ begin
           IntToStr(InDim) + '.');
       Layer.FArrNeurons[j].BiasWeight := B.FData[j];
     end;
-    // HF Conv1D stores [in, out]: neuron j is COLUMN j of the slab.
-    CopySlabColumnsToNeurons(W, {SrcBase=}0, {Stride=}OutDim, {Rows=}InDim,
-      {ColBase=}0, {ColCount=}OutDim, Layer, {NeuronBase=}0);
+    if IsQuantizedLinear then
+      CopySlabRowsToNeurons(W, {Rows=}OutDim, {RowSize=}InDim, Layer,
+        {NeuronBase=}0)
+    else
+      // HF Conv1D stores [in, out]: neuron j is COLUMN j of the slab.
+      CopySlabColumnsToNeurons(W, {SrcBase=}0, {Stride=}OutDim, {Rows=}InDim,
+        {ColBase=}0, {ColCount=}OutDim, Layer, {NeuronBase=}0);
   finally
     B.Free;
     W.Free;
@@ -43836,7 +43930,7 @@ procedure LoadLinearWeights(Reader: TNNetSafeTensorsReader;
   HasBias: boolean);
 var
   W, B: TNNetVolume;
-  j, OutDimM1, SrcBase, RowBytes: integer;
+  j, OutDimM1: integer;
 begin
   EnsureWritableImportWeights(Layer);
   if not Reader.HasTensor(WName) then
@@ -43864,19 +43958,14 @@ begin
           IntToStr(OutDim) + '], got ' + Reader.ShapeAsString(BName));
       Reader.LoadTensorFlat(BName, B);
     end;
+    CopySlabRowsToNeurons(W, {Rows=}OutDim, {RowSize=}InDim, Layer,
+      {NeuronBase=}0);
     OutDimM1 := OutDim - 1;
-    RowBytes := InDim * csNeuralFloatSize;
-    SrcBase := 0;   // #12: carry the source row base (step InDim)
     for j := 0 to OutDimM1 do
-    begin
-      // #13: neuron j's weights are HF row j verbatim - one contiguous copy.
-      Move(W.FData[SrcBase], Layer.FArrNeurons[j].Weights.FData[0], RowBytes);
-      Inc(SrcBase, InDim);
       if HasBias then
         Layer.FArrNeurons[j].BiasWeight := B.FData[j]
       else
         Layer.FArrNeurons[j].BiasWeight := 0;
-    end;
   finally
     B.Free;
     W.Free;

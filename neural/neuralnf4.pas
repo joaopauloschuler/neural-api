@@ -98,6 +98,11 @@ type
 // True for the dtypes TNNetBnb4bitReader reports for a quantized linear.
 function IsBnb4bitDType(const DType: string): boolean;
 
+// True when TensorName is X.quant_state.bitsandbytes__nf4 or __fp4, the tensor
+// every quantized linear X of a bnb 4-bit file has; returns X and 'nf4'/'fp4'.
+function SplitBnb4bitQuantStateName(const TensorName: string;
+  out LinearName, QuantType: string): boolean;
+
 // The 16-level NF4 codebook value for a raw 4-bit nibble (index 0..15).
 function NF4Code(Nibble: byte): single;
 
@@ -244,17 +249,29 @@ begin
   Result := (DType = 'NF4') or (DType = 'FP4');
 end;
 
-{ TNNetBnb4bitReader }
-
 const
   cBnbQuantStateMarker = '.quant_state.bitsandbytes__';
   cBnbNestedQuantMapSize = 256;
 
+function SplitBnb4bitQuantStateName(const TensorName: string;
+  out LinearName, QuantType: string): boolean;
+var
+  MarkerPos: integer;
+begin
+  MarkerPos := Pos(cBnbQuantStateMarker, TensorName);
+  LinearName := Copy(TensorName, 1, MarkerPos - 1);
+  QuantType := Copy(TensorName, MarkerPos + Length(cBnbQuantStateMarker),
+    MaxInt);
+  Result := (MarkerPos > 0) and ((QuantType = 'nf4') or (QuantType = 'fp4'));
+end;
+
+{ TNNetBnb4bitReader }
+
 constructor TNNetBnb4bitReader.Create(const pFileName: string);
 var
   SiblingNames: TStringList;
-  TensorIdx, WriteIdx, MarkerPos, TensorsHi: integer;
-  QuantStateName, QuantTypeSuffix: string;
+  TensorIdx, WriteIdx, TensorsHi: integer;
+  QuantStateName, LinearName, QuantType: string;
 begin
   inherited Create(pFileName);
   SiblingNames := TStringList.Create;
@@ -265,14 +282,8 @@ begin
     for TensorIdx := 0 to TensorsHi do
     begin
       QuantStateName := FTensors[TensorIdx].Name;
-      MarkerPos := Pos(cBnbQuantStateMarker, QuantStateName);
-      if MarkerPos = 0 then continue;
-      QuantTypeSuffix := Copy(QuantStateName,
-        MarkerPos + Length(cBnbQuantStateMarker), MaxInt);
-      if (QuantTypeSuffix <> 'nf4') and (QuantTypeSuffix <> 'fp4') then
-        continue;
-      AddLinear(Copy(QuantStateName, 1, MarkerPos - 1), QuantStateName,
-        QuantTypeSuffix, SiblingNames);
+      if SplitBnb4bitQuantStateName(QuantStateName, LinearName, QuantType) then
+        AddLinear(LinearName, QuantStateName, QuantType, SiblingNames);
     end;
     if SiblingNames.Count = 0 then exit;
     WriteIdx := 0;

@@ -498,36 +498,20 @@ tools under `tools/` need no approval when they help the Pascal coding.
         double-quantized absmax codes to FP32.
       - `TNNetBnb4bitReader` (neuralnf4.pas) opens a bnb 4-bit file: each
         quantized linear reports dtype 'NF4' or 'FP4' and shape `[out, in]`,
-        loads as FP32 whole or by rows, and hides its sibling tensors;
-        nothing constructs it outside the tests yet.
-      - `IsNF4QuantizedTensor` and `LoadNF4QuantizedTensorFlat`
-        (neuralpretrained.pas) are called from two places only:
-        `LoadLlamaLinearWeights` (five uses) and `StageTensorSlabFlat`. So
-        the builders that load every linear through `LoadLlamaLinearWeights`
-        accept the form the fixture `pico_nf4_linear.safetensors` has (U8
-        `weight` + F32 `weight.absmax`, nothing else); every other importer
-        raises 'unsupported dtype "U8"' from
-        `TNNetSafeTensorsReader.LoadTensorFlat` or fails its `[out, in]`
-        shape check. The route is in the Llama linear loader, not in the
-        tensor reader.
-      - `LoadNF4QuantizedTensorFlat` raises when `.nested_absmax`,
-        `.nested_quant_map`, `.quant_state.bitsandbytes__nf4` or
-        `.quant_state.bitsandbytes__fp4` exists, or `.absmax` is not F32.
-        It takes the block size as the constant 64 and never reads
-        `.quant_map`.
-      - Through `TNNetSafeTensorsReader`, a quantized linear answers
-        `CanStreamTensorRows` false, so
-        `LoadLlamaLinearWeights` switches off the direct int8 route and the
-        row-stream route, decodes the whole `[SrcRows, InDim]` tensor to
-        FP32 per call, and takes the FP32 route
-        (`EnsureWritableImportWeights`).
+        loads as FP32 whole or by rows, and hides its sibling tensors.
+        `CreatePretrainedTensorReader` returns it for a bnb 4-bit file and
+        adds its count to `NeuralPretrainedBnb4bitTensorCount`;
+        `TChatEngine.LoadModel` prints that count. The factory raises for a
+        bitsandbytes 8-bit file. `LoadConv1DWeights` loads a quantized
+        linear as `[out, in]`.
+      - The old route, `IsNF4QuantizedTensor` and
+        `LoadNF4QuantizedTensorFlat` (neuralpretrained.pas, used in
+        `LoadLlamaLinearWeights` and `StageTensorSlabFlat`), is dead for a
+        file the factory opens: the bnb reader hides `.absmax`.
       - `TNNetLoRAMergeReader.ReadAdapterModules` refuses a base tensor
         whose dtype is not F32/F16/BF16, so a LoRA adapter over a bnb 4-bit
         file raises.
-      - Nothing reads `quantization_config` from `config.json`, and nothing
-        handles the bitsandbytes 8-bit form (`grep` for `SCB`, `load_in_8bit`
-        in `neural/` finds nothing): an 8-bit file raises 'unsupported dtype
-        "I8"'.
+      - Nothing reads `quantization_config` from `config.json`.
       - Tensors bitsandbytes leaves unquantized (embeddings, norms, biases)
         need no code: `ReadElementsInto` (neuralsafetensors.pas) decodes
         F32, F16 and BF16 per tensor, so mixed dtypes in one file already
@@ -630,41 +614,15 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `unsloth/gemma-2-2b-it-bnb-4bit`. Subtasks run in this order; each
       local one ends with lazbuild -B and the default and -dAVX2 suites
       passing under the 3 GB cap.
-  - [ ] BN4. `CreatePretrainedTensorReader` returns the reader, and the old
-        route goes. In `CreatePretrainedTensorReader`, after the safetensors
-        reader opens: if any tensor name ends in
-        `.quant_state.bitsandbytes__nf4` / `__fp4`, free it and return
-        `TNNetBnb4bitReader.Create(FileName)`; if any name ends in `.SCB`
-        beside an I8 `weight`, raise `EPretrainedImportError` saying the
-        file is a bitsandbytes 8-bit (LLM.int8) checkpoint and that the
-        4-bit form or the original loads. Add the unit variable
-        `NeuralPretrainedBnb4bitTensorCount` beside
-        `NeuralImportInt4LayerCount` (same zero-before, read-after use); the
-        factory adds `QuantizedTensorCount` to it. `LoadConv1DWeights` gains
-        a branch for a quantized linear: the reader gives it `[out, in]`,
-        where a plain `Conv1D` weight is `[in, out]`. The branch tests the
-        dtype ('NF4'/'FP4'), not the shape: `attn.c_proj` is square. Delete
-        `IsNF4QuantizedTensor`, `LoadNF4QuantizedTensorFlat` and their five
-        uses in `LoadLlamaLinearWeights`; `StageTensorSlabFlat` keeps only
-        `Reader.LoadTensorFlat`; correct the comments that list packed NF4
-        among the readers with no row view. Delete
+  - [ ] BN4. The old route goes. Delete `IsNF4QuantizedTensor`,
+        `LoadNF4QuantizedTensorFlat` and their five uses in
+        `LoadLlamaLinearWeights`; `StageTensorSlabFlat` keeps only
+        `Reader.LoadTensorFlat`; correct the comments that describe the old
+        route or list packed NF4 among the readers with no row view. Delete
         `TestNF4ImporterLinearParity`, `TestNF4ImporterRejectsDoubleQuant`,
         the fixtures `pico_nf4_linear.*`, `pico_nf4_doublequant.safetensors`
-        and the safetensors output of `tools/make_pico_nf4_fixture.py` (its
-        `pico_nf4.json` stays). In `TChatEngine.LoadModel`
-        (neuralchatengine.pas) zero the counter before the build and, when
-        it is above 0, print one `Notice` after it: the count, and that
-        under `--int8` / `--int4` the rows are quantized a second time.
-        Tests: `TestBuildFromPretrainedBnb4bitLogitParity` (`llama_nf4_dq`,
-        FP32: logits within 1e-4 of its `_ref` file; the counter reads 7;
-        with `pQuantizeInt8` the argmax equals the FP32 argmax at every
-        position and no projection layer holds FP32 weights; with
-        `NeuralImportInt4FromRows` set,
-        `NeuralImportInt4FromRowsLayerCount` is above 0 and
-        `NeuralImportInt4LayerCount` stays 0),
-        `TestBuildGPT2Bnb4bitLogitParity` (`gpt2_nf4`, FP32: logits within
-        1e-4 of its `_ref` file) and `TestBnb8bitCheckpointRaises`
-        (`int8_keys.safetensors`). Depends on: nothing.
+        and the part of `tools/make_pico_nf4_fixture.py` that writes them
+        (its `pico_nf4.json` stays). Depends on: nothing.
   - [ ] BN5. A LoRA adapter over a bnb 4-bit file (the usual pairing: QLoRA
         adapters name a `*-bnb-4bit` repository as their base).
         `TNNetLoRAMergeReader.ReadAdapterModules` keeps its base dtype test

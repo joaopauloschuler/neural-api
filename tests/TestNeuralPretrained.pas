@@ -762,6 +762,9 @@ type
     procedure TestBnb4bitReaderAgainstBitsandbytes;
     procedure TestBnb4bitReaderRowRanges;
     procedure TestBnb4bitReaderSurvivesRename;
+    procedure TestBuildFromPretrainedBnb4bitLogitParity;
+    procedure TestBuildGPT2Bnb4bitLogitParity;
+    procedure TestBnb8bitCheckpointRaises;
     procedure TestNF4ImporterLinearParity;
     procedure TestNF4ImporterRejectsDoubleQuant;
     procedure TestShardedReaderMatchesSingleFile;
@@ -78538,6 +78541,200 @@ begin
     RefReader.Free;
     Reader.Free;
   end;
+end;
+
+// Max |logit difference| between Logits, a (SeqLen, 1, vocab) net output, and
+// the transformers logits of the pico_bnb reference file RefFile.
+function MaxBnb4bitLogitDiff(const RefFile: string; Logits: TNNetVolume): double;
+var
+  RefReader: TNNetSafeTensorsReader;
+  RefLogits: TNNetVolume;
+  Element: integer;
+begin
+  RefReader := TNNetSafeTensorsReader.Create(RefFile);
+  RefLogits := TNNetVolume.Create;
+  try
+    RefReader.LoadTensorFlat('logits', RefLogits);
+    if RefLogits.Size <> Logits.Size then
+      raise Exception.CreateFmt('%s: %d reference logits, the net gave %d',
+        [RefFile, RefLogits.Size, Logits.Size]);
+    Result := 0;
+    for Element := 0 to RefLogits.Size - 1 do
+      Result := Max(Result, Abs(Logits.FData[Element] - RefLogits.FData[Element]));
+  finally
+    RefLogits.Free;
+    RefReader.Free;
+  end;
+end;
+
+// Computes NN on the input_ids of the pico_bnb reference file RefFile into
+// Logits.
+procedure ComputeBnb4bitReferenceInput(NN: TNNet; const RefFile: string;
+  Logits: TNNetVolume);
+var
+  RefReader: TNNetSafeTensorsReader;
+  InputIds: TNNetVolume;
+begin
+  RefReader := TNNetSafeTensorsReader.Create(RefFile);
+  InputIds := TNNetVolume.Create;
+  try
+    RefReader.LoadTensorFlat('input_ids', InputIds);
+    NN.Compute(InputIds);
+    NN.GetOutput(Logits);
+  finally
+    InputIds.Free;
+    RefReader.Free;
+  end;
+end;
+
+// BuildFromPretrained on the pico bnb 4-bit Llama (NF4, double quantization):
+// FP32 logits match transformers; int8 and int4 builds keep the FP32 argmax.
+procedure TTestNeuralPretrained.TestBuildFromPretrainedBnb4bitLogitParity;
+const
+  cSeqLen = 8;
+  cVocab = 32;
+var
+  WeightsPath, ConfigPath, RefPath: string;
+  NN: TNNet;
+  Reader: TNNetSafeTensorsReader;
+  FP32Logits, QuantLogits: TNNetVolume;
+  MaxDiff: double;
+  LayerPos: integer;
+
+  function PositionArgMax(Logits: TNNetVolume; Position: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    Result := 0;
+    for VocabPos := 1 to cVocab - 1 do
+      if Logits.FData[Position * cVocab + VocabPos] >
+         Logits.FData[Position * cVocab + Result] then Result := VocabPos;
+  end;
+
+  procedure AssertSameArgMax(const BuildName: string);
+  var
+    PositionPos: integer;
+  begin
+    ComputeBnb4bitReferenceInput(NN, RefPath, QuantLogits);
+    for PositionPos := 0 to cSeqLen - 1 do
+      AssertEquals(BuildName + ' argmax at position ' + IntToStr(PositionPos),
+        PositionArgMax(FP32Logits, PositionPos),
+        PositionArgMax(QuantLogits, PositionPos));
+  end;
+
+begin
+  WeightsPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq.safetensors');
+  ConfigPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_config.json');
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_ref.safetensors');
+  NN := nil;
+  Reader := nil;
+  FP32Logits := TNNetVolume.Create;
+  QuantLogits := TNNetVolume.Create;
+  try
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false);
+    AssertEquals('quantized linears counted', 7,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, FP32Logits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, FP32Logits);
+    AssertTrue('FP32 logit parity: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}true);
+    for LayerPos := 0 to NN.CountLayers() - 1 do
+      if NN.Layers[LayerPos] is TNNetPointwiseConvLinear then
+        AssertTrue('projection layer ' + IntToStr(LayerPos) + ' holds int8',
+          TNNetPointwiseConvLinear(NN.Layers[LayerPos]).WeightsQuantizedInt8);
+    AssertSameArgMax('int8');
+    FreeAndNil(NN);
+
+    NeuralImportInt4FromRows := true;
+    NeuralImportInt4FromRowsLayerCount := 0;
+    NeuralImportInt4LayerCount := 0;
+    try
+      NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+        ConfigPath, {pQuantizeInt8=}true);
+    finally
+      NeuralImportInt4FromRows := false;
+    end;
+    AssertTrue('int4 layers quantized from the decoded rows',
+      NeuralImportInt4FromRowsLayerCount > 0);
+    AssertEquals('no Q4_0 block copied', 0, NeuralImportInt4LayerCount);
+    AssertSameArgMax('int4');
+
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    Reader := CreatePretrainedTensorReader(FixturePath('tiny_llama_q8.safetensors'));
+    AssertFalse('an ordinary checkpoint gets the plain reader',
+      Reader is TNNetBnb4bitReader);
+    AssertEquals('an ordinary checkpoint counts nothing', 0,
+      NeuralPretrainedBnb4bitTensorCount);
+  finally
+    Reader.Free;
+    QuantLogits.Free;
+    FP32Logits.Free;
+    NN.Free;
+  end;
+end;
+
+// BuildFromPretrained on the pico bnb 4-bit GPT-2: the Conv1D weights arrive
+// as [out, in], so a transposed (square) attn.c_proj breaks the logit parity.
+procedure TTestNeuralPretrained.TestBuildGPT2Bnb4bitLogitParity;
+var
+  RefPath: string;
+  NN: TNNet;
+  Logits: TNNetVolume;
+  MaxDiff: double;
+begin
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'gpt2_nf4_ref.safetensors');
+  NN := nil;
+  Logits := TNNetVolume.Create;
+  try
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(
+      FixturePath('pico_bnb' + DirectorySeparator + 'gpt2_nf4.safetensors'),
+      {pSeqLen=}8, {pTrainable=}false,
+      FixturePath('pico_bnb' + DirectorySeparator + 'gpt2_nf4_config.json'),
+      {pQuantizeInt8=}false);
+    AssertEquals('quantized linears counted', 4,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, Logits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, Logits);
+    AssertTrue('GPT-2 bnb 4-bit logit parity: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Logits.Free;
+    NN.Free;
+  end;
+end;
+
+// CreatePretrainedTensorReader refuses a bitsandbytes 8-bit file and names
+// the format.
+procedure TTestNeuralPretrained.TestBnb8bitCheckpointRaises;
+var
+  Reader: TNNetSafeTensorsReader;
+  RaisedMessage: string;
+begin
+  Reader := nil;
+  RaisedMessage := '';
+  try
+    Reader := CreatePretrainedTensorReader(
+      FixturePath('pico_bnb' + DirectorySeparator + 'int8_keys.safetensors'));
+  except
+    on E: EPretrainedImportError do RaisedMessage := E.Message;
+  end;
+  Reader.Free;
+  AssertTrue('raises EPretrainedImportError', RaisedMessage <> '');
+  AssertTrue('the message names the format: ' + RaisedMessage,
+    Pos('bitsandbytes 8-bit (load_in_8bit)', RaisedMessage) > 0);
+  AssertTrue('the message says it is not supported: ' + RaisedMessage,
+    Pos('not supported', RaisedMessage) > 0);
 end;
 
 // Importer-level NF4 parity: drives the BuildLlamaFromSafeTensors NF4 wiring
