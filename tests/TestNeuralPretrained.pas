@@ -59204,7 +59204,8 @@ begin
 end;
 
 // micro_conditioning end to end; then a 32x16 panorama of two 16x16 windows:
-// every window pass sees the add_embeds of the whole image's time ids.
+// every window pass sees the add_embeds of the whole image's time ids; a
+// cleared NegativeSizeConditioning follows SizeConditioning.
 procedure TTestNeuralPretrained.TestStableDiffusionXLSizeConditioning;
 var
   Root: TJSONData;
@@ -59213,6 +59214,7 @@ var
   Probe: TSDXLAddEmbedsProbe;
   Config: TSDUNetConfig;
   ExpectedInput: TNNetInput;
+  SizeAfterClear: TSDXLSizeConditioning;
   Embeds, Pooled, ZeroPooled, Latents: TNNetVolume;
   TimeIds: array[0..5] of TNeuralFloat;
   Width, Height, StepCount, PassPos, TimeIdPos: integer;
@@ -59265,6 +59267,13 @@ begin
         Probe.NegativeAddEmbeds[PassPos], ExpectedInput.Output));
     AssertTrue('window add_embeds max |diff| = ' + FloatToStr(MaxDiff),
       MaxDiff = 0);
+    Pipeline.NegativeSizeConditioning := Default(TSDXLSizeConditioning);
+    Pipeline.ClearNegativeSizeConditioning();
+    SizeAfterClear := Pipeline.SizeConditioning;
+    SizeAfterClear.CropTop := 7;
+    Pipeline.SizeConditioning := SizeAfterClear;
+    AssertEquals('cleared negative follows the prompt''s', 7,
+      Pipeline.NegativeSizeConditioning.CropTop);
   finally
     Pipeline.Conditioner := nil;
     ExpectedInput.Free;
@@ -59278,8 +59287,8 @@ begin
   end;
 end;
 
-// On tiny_sdxl: Denoise without a pooled vector, negative embeds without
-// theirs, NullTextInversion, DenoiseEdit and the four SD 1.x conditioners.
+// On tiny_sdxl: Denoise without a pooled vector (also after Generate), negative
+// embeds without theirs, NullTextInversion, DenoiseEdit, 4 SD 1.x conditioners.
 procedure TTestNeuralPretrained.TestStableDiffusionXLRefusals;
 const
   csRefusal = 'not supported on an SDXL unet';
@@ -59312,6 +59321,15 @@ begin
       on E: Exception do RefusalMessage := E.Message;
     end;
     AssertTrue('no pooled vector: ' + RefusalMessage,
+      Pos('pooled vector', RefusalMessage) > 0);
+    Pipeline.Generate('a', 16, 16, 1, 0, Image);
+    RefusalMessage := '';
+    try
+      Pipeline.GenerateFromEmbeds(Embeds, 16, 16, 1, 0, Image);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('pooled vector of Generate kept: ' + RefusalMessage,
       Pos('pooled vector', RefusalMessage) > 0);
     RefusalMessage := '';
     try

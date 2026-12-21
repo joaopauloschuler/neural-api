@@ -486,8 +486,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `SDUNetFillAddEmbeds(AddEmbeds, Config, PooledText, TimeIds)` (the
         `Net` overload calls it). Record `TSDXLSizeConditioning` (a side of
         0: the pass's), properties `SizeConditioning` and
-        `NegativeSizeConditioning` (unset: `SizeConditioning`).
-        `SetPooledPromptEmbeds(Pooled)`; `SetNegativePromptEmbeds(Embeds,
+        `NegativeSizeConditioning` (unset, or after
+        `ClearNegativeSizeConditioning`: `SizeConditioning`).
+        `SetPooledPromptEmbeds(Pooled)` (`Generate` sets its own and
+        unsets it); `SetNegativePromptEmbeds(Embeds,
         Pooled = nil)` needs `Pooled` on SDXL. `RunSteps` raises without a
         pooled vector and computes `FAddTimeIds` / `FNegativeAddTimeIds`
         from its Width x Height (the whole panorama, the highres size);

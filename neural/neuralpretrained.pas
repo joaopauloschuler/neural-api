@@ -13735,9 +13735,11 @@ type
     procedure SetNegativePromptEmbeds(Embeds: TNNetVolume;
       Pooled: TNNetVolume = nil);
     // SDXL: the prompt's pooled vector (EncodePrompt's PooledEmbeds) that
-    // Denoise and GenerateFromEmbeds read; Generate sets it.
+    // Denoise and GenerateFromEmbeds read; Generate sets its own and unsets it.
     procedure SetPooledPromptEmbeds(Pooled: TNNetVolume);
     procedure ClearNegativePrompt();
+    // NegativeSizeConditioning follows SizeConditioning again.
+    procedure ClearNegativeSizeConditioning();
     // Standard-normal (GridX, GridY, latent_channels) latents from Seed (FPC RNG;
     // the global RandSeed is restored). Torch's noise is not reproducible.
     procedure MakeInitialLatents(Width, Height: integer; Seed: cardinal;
@@ -113139,6 +113141,11 @@ begin
   FHasNegativeSizeConditioning := true;
 end;
 
+procedure TStableDiffusionPipeline.ClearNegativeSizeConditioning();
+begin
+  FHasNegativeSizeConditioning := false;
+end;
+
 procedure TStableDiffusionPipeline.ClearNegativePrompt();
 begin
   FNegativePrompt := '';
@@ -115244,6 +115251,8 @@ begin
     if FTextEncoderCount > 1 then SetPooledPromptEmbeds(PromptPooled);
     GenerateFromEmbeds(PromptEmbeds, Width, Height, StepCount, Seed, Image);
   finally
+    // A later GenerateFromEmbeds must not take this prompt's pooled vector.
+    FHasPooledPromptEmbeds := false;
     PromptPooled.Free;
     PromptEmbeds.Free;
   end;
@@ -116396,7 +116405,7 @@ var
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
   Pipeline.RefuseAddedConditioning('TStableDiffusionGLIGEN.BeginDenoise',
-    'its SDXL GLIGEN weights are not supported');
+    'its fusers exist for SD 1.x UNets only');
   if BoxCount() = 0 then
     ImportError('TStableDiffusionGLIGEN: call AddBox first.');
   FSkippedBranchLayers := nil;
