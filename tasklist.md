@@ -970,16 +970,12 @@ tools under `tools/` need no approval when they help the Pascal coding.
       means one (x, y) position of a volume (one token in a chat net), and
       "int8-input path" means a forward that multiplies weight codes by the
       codes of the int8 input copy.
-      Survey findings that the code contradicts:
-      - "Only `TNNetConvolution` reads the copy, so the flag changes nothing
-        on chat checkpoints" (help text, neuralchatengine.pas:671; README
-        row, examples/ChatTerminal/README.md:175; field comment, 270;
-        notice, 2527; commit aeedf515). A linear IS a `TNNetConvolution`
-        descendant, so every linear of a chat net takes the int8-input path
-        under `--cpu --int8 --experimental-int8-input`. Commit 371ac134
-        records it: "on Qwen3.5-4B (--cpu --low-memory) that was 169
-        TNNetPointwiseConvLinear layers". Not confirmed by a run in this
-        plan; IA1 pins it with a test.
+      Survey findings:
+      - A linear IS a `TNNetConvolution` descendant, so every linear of a
+        chat net takes the int8-input path under `--cpu --int8
+        --experimental-int8-input` (`TestLlamaChatInt8InputTakesInt8Path`).
+        `TNNet.EnableInt8Input` gives the copy only to a layer whose
+        `SupportsInt8Input` answers true.
       - `--int4 --cpu` always runs the int8-input path, with or without
         the flag: the int4 conversion enables the copy (92770; a link to
         an int4 owner does too, 93162) and
@@ -1053,9 +1049,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       | --- | --- | --- |
       | `TNNetConvolution` and descendants, int8 weights (every linear) | yes: `DotProductsTiledInt8Int8`, serial and chunked | neuralnetwork.pas:123763, 123281, 123363, 124756 |
       | the same, int4 weights | yes, and it is the only int4 forward: `DotProductsTiledInt4Int8` | neuralnetwork.pas:123767 |
-      | bank (`ComputeExpertsQuantizedInt8`, `ComputeMixtureQuantizedInt8`) | no: `DotProductInt8`, FP32 source; `EnableInt8Input` allocates a copy nothing reads | neuralnetwork.pas:122014, 122353 |
-      | `TNNetFullConnect` family (`ComputeQuantizedInt8Range`) | no; copy allocated and unread; no chat builder creates one | neuralnetwork.pas:126517 |
-      | `TNNetGroupedConvolutionLinear`, `TNNetDepthwiseConv` | no; copy allocated and unread; not on the chat path | neuralnetwork.pas:64765, 70596 |
+      | bank (`ComputeExpertsQuantizedInt8`, `ComputeMixtureQuantizedInt8`) | no: `DotProductInt8`, FP32 source, no copy | `TNNetMoEExpertBankGateUp`, `TNNetMoEExpertBankDown` |
+      | `TNNetFullConnect` family (`ComputeQuantizedInt8Range`) | no, and no copy; no chat builder creates one | neuralnetwork.pas |
+      | `TNNetGroupedConvolutionLinear`, `TNNetDepthwiseConv` | no, and no copy; not on the chat path | neuralnetwork.pas |
       | `TNNetEmbedding` | not applicable: a gather | neuralnetwork.pas:127597 |
       | any layer that runs on OpenCL | no: `ShouldComputeInt8Int8CPU` requires `not WillOpenCL()`; the copy is allocated and unread | neuralnetwork.pas:123741 |
 
@@ -1120,30 +1116,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       numbers mean nothing without it. Local subtasks run in this order;
       each ends with lazbuild -B and the default and -dAVX2 suites passing
       under the 3 GB cap.
-  - [ ] IA1. The texts say what the code does, and only a layer with an
-        int8-input path gets a copy. Add `function SupportsInt8Input():
-        boolean; virtual` to `TNNetLayerConcatedWeights` beside
-        `SupportsInt4Weights` (neuralnetwork.pas:1356): false there, true
-        on `TNNetConvolution` (beside 123731). `TNNet.EnableInt8Input`
-        (152117) calls the layer only when it answers true, so the count
-        it returns is the number of layers that can run the path. The
-        layer-level `EnableInt8Input` is unchanged (int4 conversion and
-        tests call it directly). Move `ShouldComputeQuantInt8InputCPU`
-        (17976) to the public section; it changes no state. Rewrite the
-        help text (neuralchatengine.pas:671-675), the field comment
-        (270-274), the notice (2527-2531) and the README row: every linear
-        runs int8 x int8 under `--cpu`; banks run int8 x FP32 (until IA3);
-        a layer that runs on OpenCL ignores the flag, and `LoadModel` says
-        so when `Opt.Gpu` is set; `--int4` on the CPU runs the int8-input
-        path without the flag. Keep "under construction" until IA5. Tests:
-        `TestNetEnableInt8InputCountsQuantizedLayers`
-        (TestNeuralLayers.pas:6064) expects 1 and a nil copy on the
-        `TNNetFullConnectLinear`; new `TestLlamaChatInt8InputTakesInt8Path`
-        in TestNeuralPretrained.pas: `tiny_llama` chat directory, `--cpu
-        --int8 --experimental-int8-input`; after one turn every linear of
-        `NN` answers `ShouldComputeQuantInt8InputCPU` true, the notice
-        count equals the number of linears, and `RunChatLogitAgreement`
-        against `--cpu --int8` gives 0 < `MaxRelDrift` < 5e-2.
   - [ ] IA2. One scale per row for pointwise layers.
         `DotProductsTiledInt8Int8` (neuralvolume.pas:16005) and
         `DotProductsTiledInt4Int8` (16072) read the scale of B column
@@ -1172,8 +1144,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         and `--cpu --int4`, each with and without `--prefill-window 4`: the
         greedy reply ids are equal, compared as `TChatTurnRecord`, line
         30); `TestQwenImage21TransformerQuantizedDrift` still passes, and
-        its comment records the new int8-input and int4 drift. Depends on
-        IA1.
+        its comment records the new int8-input and int4 drift.
   - [ ] IA3. The banks take the int8-input path. `SupportsInt8Input` and
         `Int8InputScalePerRow` answer true on `TNNetMoEExpertBankBase`
         (17367). `PrepareForward` of each bank (called by `Compute` and by
@@ -1225,8 +1196,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         ordinary unknown-option error, and
         `TestLlamaChatInt8InputTakesInt8Path` moves to
         `TNNet.EnableInt8Input` called directly. Test: ChatTerminal
-        `--selftest` passes and the notice assert of IA1 matches the new
-        text. Depends on IA4.
+        `--selftest` passes and the notice assert of
+        `TestLlamaChatInt8InputTakesInt8Path` matches the new text. Depends on IA4.
 
 - [ ] WhisperTranscribe cached decode — examples/WhisperTranscribe decodes
       through `DecodeSeq2SeqForcedPrefixCached` (plan written 2026-11-30;
@@ -2176,12 +2147,6 @@ Confirmed by reading the code, not reproduced by a run:
 - [ ] int8 input uses one scale for the whole input volume. The codes of one
       token depend on which other tokens share its prefill window. Fixed by
       IA2 (one scale per token for pointwise layers).
-- [ ] The help text, notice and README row of `--experimental-int8-input` say
-      that layers other than convolutions still run int8 x FP32. Every linear
-      of the Llama, GPT-2 and Mamba builders is a `TNNetPointwiseConvLinear`,
-      a `TNNetConvolution` descendant, and already takes the int8 x int8 path
-      under `--cpu` (commit 371ac134 records 169 such layers on Qwen3.5-4B).
-      Fixed by IA1, which adds the test.
 - [ ] `TNNetRoPECL.Rotate` (neuralnetwork.pas:47058-47065) copies and uploads
       the theta table on every call. The result is correct; the cost is 16
       enqueued writes per decoded token on qwen3_5. Fixed by QG5.

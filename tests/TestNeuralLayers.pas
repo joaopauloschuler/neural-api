@@ -6156,8 +6156,8 @@ begin
   end;
 end;
 
-// TNNet.EnableInt8Input arms the int8 input copy on int8-quantized weight
-// layers only, and TNNet.DisableInt8Input returns every layer to FP32 input.
+// TNNet.EnableInt8Input gives the int8 input copy to int8 layers that
+// SupportsInt8Input only; TNNet.DisableInt8Input returns them to FP32 input.
 procedure TTestNeuralLayers.TestNetEnableInt8InputCountsQuantizedLayers;
 var
   NN: TNNet;
@@ -6196,15 +6196,14 @@ begin
     NN.Compute(Input);
     BeforeOutput.Copy(ConvQuant.Output);
 
-    AssertEquals('Enabled int8-input layer count', 2, NN.EnableInt8Input());
+    AssertEquals('Enabled int8-input layer count', 1, NN.EnableInt8Input());
     AssertTrue('The FP32 convolution has no int8 input copy',
       ConvFP32.InputCopyInt8 = nil);
     AssertEquals('Quantized conv int8 input SizeX', 10, ConvQuant.InputCopyInt8.SizeX);
     AssertEquals('Quantized conv int8 input SizeY', 10, ConvQuant.InputCopyInt8.SizeY);
     AssertEquals('Quantized conv int8 input Depth', 4, ConvQuant.InputCopyInt8.Depth);
-    AssertEquals('FullConnect int8 input SizeX', 8, FullConnect.InputCopyInt8.SizeX);
-    AssertEquals('FullConnect int8 input SizeY', 8, FullConnect.InputCopyInt8.SizeY);
-    AssertEquals('FullConnect int8 input Depth', 5, FullConnect.InputCopyInt8.Depth);
+    AssertTrue('A fully connected layer has no int8-input forward',
+      FullConnect.InputCopyInt8 = nil);
 
     NN.Compute(Input);
     for NeuronCnt := 0 to MaxNeuronPos do
@@ -6224,7 +6223,6 @@ begin
     NN.DisableInt8Input();
     AssertTrue('Quantized conv int8 input is dropped', ConvQuant.InputCopyInt8 = nil);
     AssertTrue('Quantized conv int8 im2col is dropped', ConvQuant.InputPreparedInt8 = nil);
-    AssertTrue('FullConnect int8 input is dropped', FullConnect.InputCopyInt8 = nil);
     NN.Compute(Input);
     for RawPos := 0 to MaxRawPos do
       AssertTrue('Int8-weight output ' + IntToStr(RawPos) + ' is restored',

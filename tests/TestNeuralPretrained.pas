@@ -723,6 +723,7 @@ type
     procedure TestChatEngineLoadsGGUF;
     procedure TestChatEngineGGUFSamplingDefaults;
     procedure TestChatLogitAgreementPico;
+    procedure TestLlamaChatInt8InputTakesInt8Path;
     procedure TestLlamaChatFP16OpenCLParity;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
@@ -18031,6 +18032,74 @@ begin
     AssertTrue('int8 against fp32: drift ' + FloatToStr(MaxRelDrift) +
       ' in (0, 5e-2)', (MaxRelDrift > 0) and (MaxRelDrift < 5e-2));
   finally
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// --experimental-int8-input under --cpu --int8: every linear of tiny_llama runs
+// int8 x int8, the notice counts them, and the logits drift within 5e-2.
+procedure TTestNeuralPretrained.TestLlamaChatInt8InputTakesInt8Path;
+const
+  Ctx = '16';
+  PromptLen = 4;
+  TokenCount = 10;
+  PositionCount = 4;
+  Vocab = 11;
+var
+  Dir, ErrorMsg: string;
+  Engine: TChatEngine;
+  Args: TStringList;
+  Opt: TChatOptions;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, LayerPos, LinearCount: integer;
+  ArgmaxAgree, FirstFreeRunDiff: integer;
+  MaxRelDrift: double;
+begin
+  Dir := MakeChatModelDir('llama');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+  Engine := TChatEngine.Create();
+  Args := TStringList.Create();
+  try
+    // No EOS id in the vocabulary: both replies run to the token cap.
+    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+    Args.AddStrings([Dir, '--greedy', '--max-new-tokens', '4', '--cpu',
+      '--int8', '--experimental-int8-input', '--ctx', Ctx]);
+    AssertTrue('chat options parse', ParseArgs(Args, Opt));
+    FNotices := '';
+    Engine.OnNotice := @CaptureNotice;
+    ErrorMsg := '';
+    if not Engine.LoadModel(Opt, ErrorMsg) then Fail('LoadModel: ' + ErrorMsg);
+    Engine.GenerateFromIds(Prompt, Engine.Opt);
+    LinearCount := 0;
+    for LayerPos := 0 to Engine.NN.CountLayers() - 1 do
+      if Engine.NN.Layers[LayerPos] is TNNetConvolution then
+      begin
+        Inc(LinearCount);
+        AssertTrue('linear ' + IntToStr(LayerPos) + ' runs int8 x int8',
+          TNNetConvolution(Engine.NN.Layers[LayerPos]).
+            ShouldComputeQuantInt8InputCPU());
+      end;
+    AssertTrue('the net has linears', LinearCount > 0);
+    AssertTrue('the notice counts ' + IntToStr(LinearCount) + ' linears: ' +
+      FNotices, Pos('under construction - ' + IntToStr(LinearCount) +
+        ' layers hold an int8 copy', FNotices) > 0);
+    AssertEquals('no --gpu notice under --cpu', 0,
+      Pos('--experimental-int8-input with --gpu', FNotices));
+    RunChatLogitAgreement(Dir, ['--cpu', '--int8', '--ctx', Ctx],
+      ['--cpu', '--int8', '--experimental-int8-input', '--ctx', Ctx], '',
+      Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
+      FirstFreeRunDiff);
+    WriteLn(Format('  int8 input: %d linears, MaxRelDrift=%.3e ' +
+      'ArgmaxAgree=%d/%d', [LinearCount, MaxRelDrift, ArgmaxAgree,
+      PositionCount]));
+    AssertTrue('int8 input against FP32 input: drift ' +
+      FloatToStr(MaxRelDrift) + ' in (0, 5e-2)',
+      (MaxRelDrift > 0) and (MaxRelDrift < 5e-2));
+  finally
+    Args.Free;
+    Engine.Free;
     RemoveChatModelDir(Dir);
   end;
 end;

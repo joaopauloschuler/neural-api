@@ -282,10 +282,10 @@ type
                                  // change; the logits are not bit-exact. Needs
                                  // OpenCL: LoadModel clears it for --cpu
     ExperimentalInt8Input: boolean; // --experimental-int8-input: TNNet.EnableInt8Input
-                                 // after the weights are int8. Today only a
-                                 // TNNetConvolution has an int8 x int8 kernel;
-                                 // the LLM blocks arm an input copy nothing
-                                 // reads yet. Needs int8 or int4 weights
+                                 // after the weights are quantized: on the CPU
+                                 // every linear runs int8 x int8, the MoE expert
+                                 // banks stay int8 x FP32. A layer on OpenCL
+                                 // ignores it. Needs int8 or int4 weights
     PrefillWindow: integer;      // --prefill-window N: prefill the prompt N
                                  // tokens per forward on a width-N twin of
                                  // the net that borrows its weights (the
@@ -1401,10 +1401,11 @@ begin
   WriteLn('                        (the weights do not change; logits not bit-exact).');
   WriteLn('                        Needs --gpu');
   WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
-  WriteLn('                        (one scale per tensor) feeding the int8 weights on the');
-  WriteLn('                        CPU convolution path; other layers arm the copy but');
-  WriteLn('                        still run int8 x FP32. Needs int8 or int4');
-  WriteLn('                        weights; ignored with --fp32');
+  WriteLn('                        (one scale per tensor). With --cpu every linear runs');
+  WriteLn('                        int8 x int8; MoE expert banks run int8 x FP32. A layer');
+  WriteLn('                        that runs on OpenCL ignores it. --int4 on the CPU');
+  WriteLn('                        quantizes the activations without this flag. Needs');
+  WriteLn('                        int8 or int4 weights; ignored with --fp32');
   WriteLn('  --no-gpu-shared-kernel  give each layer private OpenCL kernels and command');
   WriteLn('                        queue instead of the net-wide shared ones (default:');
   WriteLn('                        shared, which is faster). Each layer then waits for');
@@ -3606,11 +3607,13 @@ begin
   // kernel). The armed count is the user's confirmation that ordering held.
   if Opt.ExperimentalInt8Input then
   begin
-    Notice('[--experimental-int8-input: under construction - int8 input copy' +
-      ' armed on ' + IntToStr(NN.EnableInt8Input()) + ' layers (the count is' +
-      ' every layer holding the copy, so with --int4 it includes the int4' +
-      ' layers, which arm it themselves); only TNNetConvolution runs' +
-      ' int8 x int8 today, the others still run int8 x FP32]');
+    Notice('[--experimental-int8-input: under construction - ' +
+      IntToStr(NN.EnableInt8Input()) + ' layers hold an int8 copy of their' +
+      ' input and multiply it by their quantized weights on the CPU (int4' +
+      ' layers do so without the flag); MoE expert banks run int8 x FP32]');
+    if Opt.Gpu then
+      Notice('[--experimental-int8-input with --gpu: a layer that runs on' +
+        ' OpenCL ignores the flag]');
     if Assigned(WindowNN) then WindowNN.EnableInt8Input();
     if Assigned(TailNN) then TailNN.EnableInt8Input();
   end;

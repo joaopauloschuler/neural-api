@@ -1376,6 +1376,9 @@ type
       // Whether this layer's forward has an int4 weight x int8 input kernel.
       // False here: only TNNetConvolution carries one. Coded by Claude (AI).
       function SupportsInt4Weights(): boolean; virtual;
+      // Whether this layer's CPU forward multiplies int8 weights by the int8
+      // input copy. False here: only TNNetConvolution has it. Coded by Claude (AI).
+      function SupportsInt8Input(): boolean; virtual;
       // Q4_0-quantizes the weights (from FP32, or from the int8 table by
       // requantizing) and enables the int8 input; needs SetPrevLayer. Coded by Claude (AI).
       procedure QuantizeWeightsInt4(); virtual;
@@ -18221,9 +18224,6 @@ type
       // The int4 twin: Q4_0 weight blocks against the same int8 input copy.
       // Coded by Claude (AI).
       function ShouldComputeInt4Int8CPU(): boolean;
-      // True when either quantized-weight kernel can run against the int8
-      // input copy - the one check the forward dispatch asks. Coded by Claude (AI).
-      function ShouldComputeQuantInt8InputCPU(): boolean;
       // Quantized weights x int8 input over the given position and neuron
       // ranges; FQuantInt4 picks the tiled kernel. Coded by Claude (AI).
       procedure DotProductsQuantInt8Input(BStart, BFinish, AStart,
@@ -18285,6 +18285,12 @@ type
         pSuppressBias, pDilation: integer); overload;
       destructor Destroy(); override;
       procedure Compute(); override;
+      // True for the NeuralInt8QuantizableClass descendants: the others may
+      // have a Compute that never reads the int8 input copy. Coded by Claude (AI).
+      function SupportsInt8Input(): boolean; override;
+      // True when either quantized-weight kernel can run against the int8
+      // input copy - the one check the forward dispatch asks. Coded by Claude (AI).
+      function ShouldComputeQuantInt8InputCPU(): boolean;
       // True for the plain convolution classes only: the descendants with a
       // forward of their own are not checked for writing the whole output.
       function CanShareHostOutput(): boolean; override;
@@ -23741,9 +23747,8 @@ type
       // Layers holding an open int4 import with some, not all, rows imported:
       // a load that left one is incomplete. Coded by Claude (AI).
       function PartialInt4QuantImportCount(): integer;
-      // Arms the int8 input copy on every int8-quantized weight layer, returning
-      // how many. Run it after the net is built and after QuantizeWeightsInt8 -
-      // a layer still holding FP32 weights is skipped. Coded by Claude (AI).
+      // Call after QuantizeWeightsInt8: allocates the int8 input copy of every int8
+      // layer that SupportsInt8Input; returns how many layers, int4 included, hold it.
       function EnableInt8Input(): integer;
       // Links every weight-bearing layer to the same-index layer of Owner
       // (TNNetLayer.LinkWeightsFrom; same architecture at another input width).
@@ -93699,6 +93704,11 @@ begin
   Result := false;
 end;
 
+function TNNetLayerConcatedWeights.SupportsInt8Input(): boolean;
+begin
+  Result := false;
+end;
+
 procedure TNNetLayerConcatedWeights.QuantizeWeightsInt4();
 var
   MaxQuantNeuronPos, NeuronCnt: integer;
@@ -124925,6 +124935,11 @@ begin
   Result := true;
 end;
 
+function TNNetConvolution.SupportsInt8Input(): boolean;
+begin
+  Result := NeuralInt8QuantizableClass(Self);
+end;
+
 function TNNetConvolution.ShouldComputeInt8Int8CPU(): boolean;
 begin
   // The OpenCL forward has its own int8 kernel and reads the FP32
@@ -153559,22 +153574,24 @@ end;
 function TNNet.EnableInt8Input(): integer;
 var
   LayerCnt: integer;
-  CurrentLayer: TNNetLayer;
+  CurrentLayer: TNNetLayerConcatedWeights;
   LastLayerIdx: integer;
 begin
   Result := 0;
   LastLayerIdx := GetLastLayerIdx();
   for LayerCnt := 0 to LastLayerIdx do
   begin
-    CurrentLayer := FLayers[LayerCnt];
-    if CurrentLayer is TNNetLayerConcatedWeights then
+    if FLayers[LayerCnt] is TNNetLayerConcatedWeights then
     begin
-      if TNNetLayerConcatedWeights(CurrentLayer).WeightsQuantizedInt8 then
-        CurrentLayer.EnableInt8Input();
-      // Count every layer holding the copy: what this call armed (it refuses
-      // without a prev layer) plus the int4 layers, which arm it themselves.
-      if Assigned(TNNetLayerConcatedWeights(CurrentLayer).InputCopyInt8)
-        then Inc(Result);
+      CurrentLayer := TNNetLayerConcatedWeights(FLayers[LayerCnt]);
+      if CurrentLayer.SupportsInt8Input() then
+      begin
+        if CurrentLayer.WeightsQuantizedInt8 then
+          CurrentLayer.EnableInt8Input();
+        // Count every layer holding the copy: what this call armed (it refuses
+        // without a prev layer) plus the int4 layers, which arm it themselves.
+        if Assigned(CurrentLayer.InputCopyInt8) then Inc(Result);
+      end;
     end;
   end;
 end;
