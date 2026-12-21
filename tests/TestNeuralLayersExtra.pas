@@ -207,6 +207,9 @@ type
     procedure TestMoEExpertBankInt8QuantizeSweep;
     procedure TestMoEExpertBankInt8ConstructionArming;
     procedure TestMoEExpertBankInt8BackpropagateRaises;
+    // int8 input copy on both banks (TNNet.EnableInt8Input).
+    procedure TestMoEExpertBankInt8InputParity;
+    procedure TestMoEExpertBankInt8InputChunkedParity;
     // Intra-layer chunking: the banks under a real parallel scheduler pass.
     procedure TestMoEExpertBankChunkedParityMultiToken;
     procedure TestMoEExpertBankChunkedParityDecode;
@@ -312,7 +315,13 @@ type
     // graph): same weights, same input, one net computed serially and a second,
     // never-computed net driven through ComputeParallel.
     procedure RunMoEBankChunkParity(TokenCnt, HiddenSize, ExpertCnt,
-      ExpertWidth, TopCnt: integer; QuantizeBanks: boolean; const Msg: string);
+      ExpertWidth, TopCnt: integer; QuantizeBanks: boolean; const Msg: string;
+      Int8Input: boolean = false);
+    // Both int8 banks with the int8 input copy against the int8 x FP32 path of
+    // the same net, within the half-step input bound of every output element.
+    procedure RunMoEBankInt8InputParity(TokenCnt, HiddenSize, ExpertCnt,
+      ExpertWidth, TopCnt: integer; ScaleInputByGate: boolean;
+      const Msg: string);
   end;
 
 implementation
@@ -9250,7 +9259,8 @@ end;
 // chunked run are separate nets holding identical weights.
 function BuildMoEBankChunkNet(TokenCnt, HiddenSize, ExpertCnt, ExpertWidth,
   TopCnt: integer; QuantizeBanks: boolean;
-  out BankGateUp, BankDown: TNNetLayer): TNNet;
+  out BankGateUp, BankDown: TNNetLayer;
+  ScaleInputByGate: boolean = false): TNNet;
 var
   InputLayer, GateConv, GateTopK: TNNetLayer;
 begin
@@ -9260,7 +9270,7 @@ begin
   Result.AddLayer(TNNetPointwiseSoftMax.Create());
   GateTopK := Result.AddLayer(TNNetTopKGate.Create(TopCnt, {pRenormalize=}true));
   BankGateUp := Result.AddLayer(TNNetMoEExpertBankGateUp.Create(
-    ExpertCnt, ExpertWidth, InputLayer, GateTopK));
+    ExpertCnt, ExpertWidth, InputLayer, GateTopK, ScaleInputByGate));
   BankDown := Result.AddLayer(TNNetMoEExpertBankDown.Create(ExpertCnt, HiddenSize));
   FillMoEBankLinear(GateConv, 4, 0);
   FillMoEBankLinear(BankGateUp, 1, 0);
@@ -9283,7 +9293,7 @@ end;
 // the down bank would emit zeros, so the prep hook is genuinely under test.
 procedure TTestNeuralLayersExtra.RunMoEBankChunkParity(TokenCnt, HiddenSize,
   ExpertCnt, ExpertWidth, TopCnt: integer; QuantizeBanks: boolean;
-  const Msg: string);
+  const Msg: string; Int8Input: boolean = false);
 const
   // Mirrors TNNetMoEExpertBankDown.ChunkBlockCount's csChunkRows.
   csDownChunkRows = 64;
@@ -9304,6 +9314,9 @@ begin
 
     SerialNN := BuildMoEBankChunkNet(TokenCnt, HiddenSize, ExpertCnt,
       ExpertWidth, TopCnt, QuantizeBanks, SerGateUp, SerDown);
+    if Int8Input then
+      AssertEquals(Msg + ' - serial banks hold the int8 input copy', 2,
+        SerialNN.EnableInt8Input());
     SerialNN.Compute(Input);
     SerialGateUp.Copy(SerGateUp.Output);
     SerialDown.Copy(SerDown.Output);
@@ -9312,6 +9325,9 @@ begin
 
     ChunkNN := BuildMoEBankChunkNet(TokenCnt, HiddenSize, ExpertCnt,
       ExpertWidth, TopCnt, QuantizeBanks, ChkGateUp, ChkDown);
+    if Int8Input then
+      AssertEquals(Msg + ' - chunked banks hold the int8 input copy', 2,
+        ChunkNN.EnableInt8Input());
     // Assert the chunk verdict BEFORE the pass: a serial fallback (single-core
     // box) would switch intra-layer threading back off.
     ChunkNN.EnableIntraLayerThreading(true);
@@ -9388,6 +9404,186 @@ begin
   RunMoEBankChunkParity(1, 530, 8, 64, 2, false, 'chunked ragged rows');
   RunMoEBankChunkParity(1, 530, 8, 64, 2, true, 'chunked ragged rows int8');
   RunMoEBankChunkParity(3, 530, 8, 64, 2, true, 'chunked ragged rows int8 x3');
+end;
+
+procedure TTestNeuralLayersExtra.TestMoEExpertBankInt8InputChunkedParity;
+begin
+  RunMoEBankChunkParity(1, 512, 8, 64, 2, true, 'chunked decode int8 input',
+    {Int8Input=}true);
+  RunMoEBankChunkParity(4, 256, 8, 64, 2, true, 'chunked prefill int8 input',
+    {Int8Input=}true);
+end;
+
+procedure TTestNeuralLayersExtra.RunMoEBankInt8InputParity(TokenCnt,
+  HiddenSize, ExpertCnt, ExpertWidth, TopCnt: integer;
+  ScaleInputByGate: boolean; const Msg: string);
+var
+  NN: TNNet;
+  Input, RefGateUp, RefDown, FP32InputDown: TNNetVolume;
+  BankGateUp, BankDown: TNNetLayer;
+  GateUpWeights, DownWeights: TNNetLayerConcatedWeights;
+  GateOutput: TNNetVolume;
+  DownBounds: TNeuralFloatDynArr;
+  TokenIdx, SlotIdx, ExpertIdx, RowIdx, OutPos, Pos: integer;
+  GateWeight, InputGate, CombineWeight: TNeuralFloat;
+  AbsUp, AbsGate, UpStep, GateStep, Bound, Diff, MaxBoundRatio: TNeuralFloat;
+
+  // For flat row MatrixRow of the bank filled with Salt: Step is the largest
+  // change half an input step per code causes in Gain * row . x + b, and
+  // AbsValue bounds the magnitude of that sum.
+  procedure RowBound(Salt, MatrixRow: integer; Source: TNNetVolume;
+    SourceBase, RowSize: integer; Gain, InputScale: TNeuralFloat;
+    out AbsValue, Step: TNeuralFloat);
+  var
+    ColIdx: integer;
+    Weight, SumAbsWeight, MaxAbsWeight, SumAbsSource, Dot: TNeuralFloat;
+  begin
+    SumAbsWeight := 0;
+    MaxAbsWeight := 0;
+    SumAbsSource := 0;
+    Dot := 0;
+    for ColIdx := 0 to RowSize - 1 do
+    begin
+      Weight := MoEBankWeightAt(Salt, MatrixRow, ColIdx);
+      SumAbsWeight := SumAbsWeight + Abs(Weight);
+      MaxAbsWeight := Max(MaxAbsWeight, Abs(Weight));
+      SumAbsSource := SumAbsSource + Abs(Source.FData[SourceBase + ColIdx]);
+      Dot := Dot + Weight * Source.FData[SourceBase + ColIdx];
+    end;
+    // MaxAbsWeight/254 is the half step of the weight codes.
+    Step := 0.5 * Gain * InputScale *
+      (SumAbsWeight + RowSize * MaxAbsWeight / 254);
+    AbsValue := Abs(Gain * Dot + MoEBankWeightAt(Salt + 3, MatrixRow, 7)) +
+      Gain * SumAbsSource * MaxAbsWeight / 254;
+  end;
+
+  procedure CheckWithin(const What: string; OutputPos: integer;
+    Actual, Expected, pBound: TNeuralFloat);
+  begin
+    Diff := Abs(Actual - Expected);
+    MaxBoundRatio := Max(MaxBoundRatio, Diff / pBound);
+    AssertTrue(Msg + ' - ' + What + ' at ' + IntToStr(OutputPos) + ': ' +
+      FloatToStr(Actual) + ' vs ' + FloatToStr(Expected) +
+      ' exceeds bound ' + FloatToStr(pBound), Diff <= pBound);
+  end;
+
+begin
+  Input := TNNetVolume.Create(TokenCnt, 1, HiddenSize);
+  RefGateUp := TNNetVolume.Create();
+  RefDown := TNNetVolume.Create();
+  FP32InputDown := TNNetVolume.Create();
+  NN := BuildMoEBankChunkNet(TokenCnt, HiddenSize, ExpertCnt, ExpertWidth,
+    TopCnt, {QuantizeBanks=}true, BankGateUp, BankDown, ScaleInputByGate);
+  try
+    GateUpWeights := TNNetLayerConcatedWeights(BankGateUp);
+    DownWeights := TNNetLayerConcatedWeights(BankDown);
+    // Each token has its own magnitude, so a scale of another row shows.
+    for Pos := 0 to Input.Size - 1 do
+      Input.FData[Pos] := Sin(Pos * 0.37) * 0.3 * (1 + Pos div HiddenSize);
+    NN.Compute(Input);
+    RefGateUp.Copy(BankGateUp.Output);
+    RefDown.Copy(BankDown.Output);
+    AssertTrue(Msg + ' - reference is non-trivial', RefDown.GetMaxAbs() > 1e-2);
+
+    // The gate|up bank alone first: the down bank then has an int8 x FP32
+    // reference over the very hidden state it quantizes in the second pass.
+    GateUpWeights.EnableInt8Input();
+    NN.Compute(Input);
+    FP32InputDown.Copy(BankDown.Output);
+    AssertEquals(Msg + ' - layers with the int8 input copy', 2,
+      NN.EnableInt8Input());
+    NN.Compute(Input);
+
+    MaxBoundRatio := 0;
+    GateOutput := NN.Layers[3].Output;
+    SetLength(DownBounds, HiddenSize);
+    for TokenIdx := 0 to TokenCnt - 1 do
+    begin
+      for RowIdx := 0 to HiddenSize - 1 do DownBounds[RowIdx] := 1e-5;
+      SlotIdx := 0;
+      for ExpertIdx := 0 to ExpertCnt - 1 do
+      begin
+        GateWeight := GateOutput.FData[TokenIdx * ExpertCnt + ExpertIdx];
+        if GateWeight = 0 then continue;
+        InputGate := 1;
+        CombineWeight := GateWeight;
+        if ScaleInputByGate then
+        begin
+          InputGate := GateWeight;
+          CombineWeight := 1;
+        end;
+        OutPos := (TokenIdx * TopCnt + SlotIdx) * ExpertWidth;
+        for RowIdx := 0 to ExpertWidth - 1 do
+        begin
+          RowBound(1, ExpertIdx * 2 * ExpertWidth + RowIdx, Input,
+            TokenIdx * HiddenSize, HiddenSize, InputGate,
+            GateUpWeights.InputCopyInt8.ScaleData.FData[TokenIdx], AbsUp, UpStep);
+          RowBound(1, (ExpertIdx * 2 + 1) * ExpertWidth + RowIdx, Input,
+            TokenIdx * HiddenSize, HiddenSize, InputGate,
+            GateUpWeights.InputCopyInt8.ScaleData.FData[TokenIdx], AbsGate, GateStep);
+          // up * swish(gate): |swish(g)| <= |g| and |swish'| < 1.1.
+          Bound := (AbsUp + UpStep) * 1.1 * GateStep + AbsGate * UpStep + 1e-5;
+          CheckWithin('gate|up output', OutPos + RowIdx,
+            BankGateUp.Output.FData[OutPos + RowIdx],
+            RefGateUp.FData[OutPos + RowIdx], Bound);
+        end;
+        for RowIdx := 0 to HiddenSize - 1 do
+        begin
+          RowBound(2, ExpertIdx * HiddenSize + RowIdx, BankGateUp.Output,
+            OutPos, ExpertWidth, CombineWeight,
+            DownWeights.InputCopyInt8.ScaleData.FData[TokenIdx], AbsUp, UpStep);
+          DownBounds[RowIdx] := DownBounds[RowIdx] + UpStep;
+        end;
+        Inc(SlotIdx);
+      end;
+      AssertEquals(Msg + ' - slots of token ' + IntToStr(TokenIdx), TopCnt,
+        SlotIdx);
+      for RowIdx := 0 to HiddenSize - 1 do
+      begin
+        OutPos := TokenIdx * HiddenSize + RowIdx;
+        CheckWithin('down output', OutPos, BankDown.Output.FData[OutPos],
+          FP32InputDown.FData[OutPos], DownBounds[RowIdx]);
+      end;
+    end;
+
+    // A drift of zero would mean a bank that never read its int8 input copy.
+    AssertTrue(Msg + ' - gate|up bank reads its int8 input copy',
+      RefGateUp.SumDiff(BankGateUp.Output) > 0);
+    AssertTrue(Msg + ' - down bank reads its int8 input copy',
+      FP32InputDown.SumDiff(BankDown.Output) > 0);
+    Diff := 0;
+    for Pos := 0 to RefDown.Size - 1 do
+      Diff := Max(Diff, Abs(RefDown.FData[Pos] - BankDown.Output.FData[Pos]));
+    WriteLn(Format('  %s: max |diff| / max |out| = %.3e, largest share of ' +
+      'the half-step bound = %.2f', [Msg, Diff / RefDown.GetMaxAbs(),
+      MaxBoundRatio]));
+    AssertTrue(Msg + ' - relative drift under 5e-2',
+      Diff < 5e-2 * RefDown.GetMaxAbs());
+
+    NN.DisableInt8Input();
+    NN.Compute(Input);
+    AssertEquals(Msg + ' - without the copy the int8 x FP32 path is back',
+      0, RefDown.SumDiff(BankDown.Output), 0);
+  finally
+    NN.Free;
+    Input.Free;
+    RefGateUp.Free;
+    RefDown.Free;
+    FP32InputDown.Free;
+  end;
+end;
+
+procedure TTestNeuralLayersExtra.TestMoEExpertBankInt8InputParity;
+begin
+  // Rows of 40 and 20 codes take the AVX2 kernel and its remainder loop.
+  RunMoEBankInt8InputParity({TokenCnt=}3, {HiddenSize=}40, {ExpertCnt=}5,
+    {ExpertWidth=}20, {TopCnt=}2, {ScaleInputByGate=}false,
+    'int8 input top-k');
+  RunMoEBankInt8InputParity(3, 40, 3, 20, 3, false, 'int8 input dense gate');
+  RunMoEBankInt8InputParity(3, 40, 5, 20, 2, true,
+    'int8 input top-k scale-input');
+  RunMoEBankInt8InputParity(3, 40, 3, 20, 3, true,
+    'int8 input dense gate scale-input');
 end;
 
 procedure TTestNeuralLayersExtra.TestMoEExpertBankChunkEligibility;

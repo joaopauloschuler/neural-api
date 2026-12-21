@@ -1007,7 +1007,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `PrepareChunkedForward` (124727), once, before any chunk runs.
       How it is quantized: `QuantizeInputInt8` (neuralnetwork.pas) asks
       `Int8InputScalePerRow`. True (a pointwise convolution, so every
-      linear): `QuantizeInt8RowTolerant` quantizes each row with the
+      linear, and a bank; a row of the down bank holds all expert slots of
+      one token): `QuantizeInt8RowTolerant` quantizes each row with the
       maximum of that row and `QuantizeInputInt8` stores the row's scale in
       `FInputCopyInt8.ScaleData`; `FInputScaleInt8` holds the largest row
       scale. False (a spatial convolution, whose column matrix gathers
@@ -1050,19 +1051,15 @@ tools under `tools/` need no approval when they help the Pascal coding.
       | --- | --- | --- |
       | `TNNetConvolution` and descendants, int8 weights (every linear) | yes: `DotProductsTiledInt8Int8`, serial and chunked | neuralnetwork.pas:123763, 123281, 123363, 124756 |
       | the same, int4 weights | yes, and it is the only int4 forward: `DotProductsTiledInt4Int8` | neuralnetwork.pas:123767 |
-      | bank (`ComputeExpertsQuantizedInt8`, `ComputeMixtureQuantizedInt8`) | no: `DotProductInt8`, FP32 source, no copy | `TNNetMoEExpertBankGateUp`, `TNNetMoEExpertBankDown` |
+      | bank (always int8 weights, also under `--int4`) | yes: `DotProductInt8Int8`, serial and chunked | `ComputeExpertsQuantizedInt8` of `TNNetMoEExpertBankGateUp`, `ComputeMixtureQuantizedInt8` of `TNNetMoEExpertBankDown` |
       | `TNNetFullConnect` family (`ComputeQuantizedInt8Range`) | no, and no copy; no chat builder creates one | neuralnetwork.pas |
       | `TNNetGroupedConvolutionLinear`, `TNNetDepthwiseConv` | no, and no copy; not on the chat path | neuralnetwork.pas |
       | `TNNetEmbedding` | not applicable: a gather | neuralnetwork.pas:127597 |
       | any layer that runs on OpenCL | no: `ShouldComputeInt8Int8CPU` requires `not WillOpenCL()`; the copy is allocated and unread | neuralnetwork.pas:123741 |
 
-      Ranking of the missing consumers for a chat decode step: the banks
-      are the only one on the path of a tested checkpoint
-      (`Qwen/Qwen3-30B-A3B-Thinking-2507`, `allenai/OLMoE-1B-7B-0125-
-      Instruct`), and there they are the FFN of every block, more
-      multiply-accumulates than the attention linears (from the layer
-      shapes; unverified, no timing recorded). `TNNetFullConnect`, grouped
-      and depthwise convolutions are on no chat path and get no subtask.
+      Ranking of the missing consumers for a chat decode step: none is
+      left. `TNNetFullConnect`, grouped and depthwise convolutions are on no
+      chat path and get no subtask.
       Recorded speed numbers: one linear 4096 -> 4096 on the 1-core local
       VM, 64 / 256 tokens: int8 x FP32 43 / 263 ms, int8-input path 21 /
       163 ms, int4 22 / 94 ms (item B0 of the Qwen-Image entry); a
@@ -1114,32 +1111,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       numbers mean nothing without it. Local subtasks run in this order;
       each ends with lazbuild -B and the default and -dAVX2 suites passing
       under the 3 GB cap.
-  - [ ] IA3. The banks take the int8-input path. `SupportsInt8Input` and
-        `Int8InputScalePerRow` answer true on `TNNetMoEExpertBankBase`
-        (17367). `PrepareForward` of each bank (called by `Compute` and by
-        `PrepareChunkedForward`, 121917-121935, before any chunk) calls
-        `QuantizeInputInt8` when the copy exists. In
-        `TNNetMoEExpertBankGateUp.ComputeExpertsQuantizedInt8` (122014) and
-        `TNNetMoEExpertBankDown.ComputeMixtureQuantizedInt8` (122353) the
-        dot becomes `TNNetVolume.DotProductInt8Int8` over the row of
-        `FInputCopyInt8` times `ScalePtr[row] * (the row's input scale)`
-        when the copy exists, else today's `DotProductInt8`; hoist the
-        test out of the row loops (rule #20). First step: confirm that
-        `Int8InputSource` (92920, `FPrevLayer.Output`) is `FSourceLayer`'s
-        output for the gate|up bank (`inherited SetPrevLayer(FSourceLayer)`,
-        121748) and the gate|up output for the down bank; override it if
-        not. Int4 banks are not planned (`SupportsInt4Weights` stays
-        false), so under `--int4` a bank keeps int8 weights. Tests in
-        tests/TestNeuralLayersExtra.pas beside `TestMoEExpertBankInt8Parity`
-        (203): `TestMoEExpertBankInt8InputParity` (output within the
-        half-step input bound of the int8 x FP32 output, the bound
-        `AssertInt8Int8ConvMatches` computes, TestNeuralLayers.pas:5059;
-        dense and top-k routing, `FScaleInputByGate` on and off) and
-        `TestMoEExpertBankInt8InputChunkedParity` (chunked equals serial
-        bit for bit, decode and 4 tokens); in TestNeuralPretrained.pas the
-        `tiny_qwen3_moe` and `tiny_olmoe` nets with `EnableInt8Input`
-        against the same int8 net without it: relative logit drift < 5e-2
-        and a count equal to linears + banks.
   - [ ] IA4. Real checkpoints on a CPU (Colab, CPU High-RAM). Run the
         accuracy criterion on `Qwen/Qwen2.5-0.5B-Instruct` and the speed
         criterion on `Qwen/Qwen2.5-1.5B-Instruct` as stated above; repeat
@@ -1156,7 +1127,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         without the flag, the ratio, `MaxRelDrift` and argmax agreement
         against `--int8` and against `--fp32`, the per-role range table,
         `schu-colab cost`. Ends when both criteria have a number and a pass
-        or fail. The OLMoE run depends on IA3.
+        or fail.
   - [ ] IA5. Texts follow the measurements. Both criteria passed: remove
         "under construction" from the help text, the notice, the field
         comment and the README row, and state the measured ratio and
@@ -1586,10 +1557,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         chain and multiplies each chain by its routing weight (66349-66366):
         every token pays for all `n_routed_experts` experts. It does not
         use `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
-        (neuralnetwork.pas:17448, 17548), which the Llama builder uses
-        (`BuildMixtralMoEBranch`, neuralpretrained.pas:23107). So the
-        half path of the banks and subtask IA3 (it changes the banks) do
-        not reach a DeepSeek net today.
+        (neuralnetwork.pas), which the Llama builder uses
+        (`BuildMixtralMoEBranch`, neuralpretrained.pas). So the half path
+        and the int8-input path of the banks do not reach a DeepSeek net
+        today.
       - It has no `pWeightOwner`, `pLoRAAdapterDir`, `pOmitLMHead`;
         `BuildFromPretrained` raises for `pWeightOwner` on a model_type
         outside `PretrainedModelTypeCanBuildWeightTwin` and for the other two
@@ -1781,9 +1752,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       true`: the reference does not renormalize at all (v2:101-116), the
       DeepSeek builder does (66346-66348), and no known V2 checkpoint sets
       it (RECALLED), so DV5 makes the reader raise for that combination.
-      Ordering with other entries: IA3 changes the inside of the
-      banks and DV3 only creates them, so either order works; the int8 rows
-      of DV8 are measured again after IA3 only if the owner asks. "GGUF
+      Ordering with other entries: "GGUF
       Feature B" keeps "deepseek2" out of scope; nothing here changes that.
       Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
       DV8 with the differences stated there. Local subtasks DV1-DV7 run in

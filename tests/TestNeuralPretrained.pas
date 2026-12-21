@@ -781,6 +781,7 @@ type
     procedure TestQwen3LogitParity;
     procedure TestQwen3MoeLogitParity;
     procedure TestQwen3MoeFP16OpenCLParity;
+    procedure TestMoEInt8InputLogitDrift;
     procedure TestQwen3MoeMixedLogitParity;
     procedure TestLlama4ConfigParity;
     procedure TestLlama4LogitParity;
@@ -12867,6 +12868,73 @@ begin
   try
     AssertLogitParityWithFixture(NN,
       FixturePath('tiny_qwen3_moe_logits.json'), 16, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The int8 tiny_qwen3_moe and tiny_olmoe nets with TNNet.EnableInt8Input
+// against the same net before the call: every linear and every bank takes it.
+procedure TTestNeuralPretrained.TestMoEInt8InputLogitDrift;
+const
+  SeqLen = 8;
+
+  procedure CheckNet(NN: TNNet; const Config: TLlamaConfig;
+    const What: string);
+  var
+    Input, LogitsFP32Input, LogitsInt8Input: TNNetVolume;
+    LayerPos, TokenPos, LinearCount, BankCount: integer;
+    RelativeDrift: double;
+  begin
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    LogitsFP32Input := TNNetVolume.Create();
+    LogitsInt8Input := TNNetVolume.Create();
+    try
+      LinearCount := 0;
+      BankCount := 0;
+      for LayerPos := 0 to NN.GetLastLayerIdx() do
+        if NN.Layers[LayerPos] is TNNetConvolution then Inc(LinearCount)
+        else if NN.Layers[LayerPos] is TNNetMoEExpertBankBase then
+          Inc(BankCount);
+      AssertEquals(What + ': banks', 2 * Config.NumLayers, BankCount);
+      for TokenPos := 0 to SeqLen - 1 do
+        Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+      NN.Compute(Input);
+      NN.GetOutput(LogitsFP32Input);
+      AssertEquals(What + ': linears + banks hold the int8 input copy',
+        LinearCount + BankCount, NN.EnableInt8Input());
+      NN.Compute(Input);
+      NN.GetOutput(LogitsInt8Input);
+      RelativeDrift := MaxAbsVolumeDiff(LogitsFP32Input, LogitsInt8Input) /
+        LogitsFP32Input.GetMaxAbs();
+      WriteLn(Format('  %s int8 input, %d linears + %d banks: max |diff| / ' +
+        'max |logit| = %.3e', [What, LinearCount, BankCount, RelativeDrift]));
+      AssertTrue(What + ': relative drift ' + FloatToStr(RelativeDrift) +
+        ' in (0, 5e-2)', (RelativeDrift > 0) and (RelativeDrift < 5e-2));
+    finally
+      LogitsInt8Input.Free;
+      LogitsFP32Input.Free;
+      Input.Free;
+    end;
+  end;
+
+var
+  NN: TNNet;
+  Config: TLlamaConfig;
+begin
+  NN := BuildQwen3MoeFromSafeTensorsEx(FixturePath('tiny_qwen3_moe.safetensors'),
+    Config, SeqLen, {pTrainable=}false,
+    FixturePath('tiny_qwen3_moe_config.json'), {pQuantizeInt8=}true);
+  try
+    CheckNet(NN, Config, 'tiny_qwen3_moe');
+  finally
+    NN.Free;
+  end;
+  NN := BuildOlmoeFromSafeTensorsEx(FixturePath('tiny_olmoe.safetensors'),
+    Config, SeqLen, {pTrainable=}false,
+    FixturePath('tiny_olmoe_config.json'), {pQuantizeInt8=}true);
+  try
+    CheckNet(NN, Config, 'tiny_olmoe');
   finally
     NN.Free;
   end;

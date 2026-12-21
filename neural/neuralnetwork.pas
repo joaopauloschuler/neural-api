@@ -1376,8 +1376,8 @@ type
       // Whether this layer's forward has an int4 weight x int8 input kernel.
       // False here: only TNNetConvolution carries one. Coded by Claude (AI).
       function SupportsInt4Weights(): boolean; virtual;
-      // Whether this layer's CPU forward multiplies int8 weights by the int8
-      // input copy. False here: only TNNetConvolution has it. Coded by Claude (AI).
+      // Whether this layer's CPU forward multiplies int8 weights by the int8 input
+      // copy. False here; TNNetConvolution and TNNetMoEExpertBankBase override it.
       function SupportsInt8Input(): boolean; virtual;
       // Q4_0-quantizes the weights (from FP32, or from the int8 table by
       // requantizing) and enables the int8 input; needs SetPrevLayer. Coded by Claude (AI).
@@ -17608,6 +17608,9 @@ type
       // and tokens per pass. The down bank copies the last three from its
       // gate|up bank in SetPrevLayer.
       FNumExperts, FExpertWidth, FTopK, FTokenCnt: integer;
+      // Runs once per CPU forward, before any chunk: builds the neuron array and,
+      // when the int8 input copy exists, quantizes the input into it.
+      procedure PrepareForward(); virtual;
     {$IFDEF OpenCL}
     protected
       // Single-launch device forward helper; its entry point depends on the
@@ -17659,6 +17662,9 @@ type
       function OpenCLCastFP16LaunchCount(): integer; override;
     {$ENDIF}
     public
+      function SupportsInt8Input(): boolean; override;
+      // True: one row is one token, on both banks.
+      function Int8InputScalePerRow(): boolean; override;
       // Raises: both banks are inference-only.
       procedure Backpropagate(); override;
       property NumExperts: integer read FNumExperts;
@@ -17731,13 +17737,13 @@ type
       // the neuron array, the slot map and the zeroing of the slots the router
       // left empty. Shared by Compute and PrepareChunkedForward, so the chunked
       // path (which never calls Compute) builds the routing exactly once.
-      procedure PrepareForward();
+      procedure PrepareForward(); override;
       // The by-expert forward proper, over the EXPERT slice
       // [StartExpert..FinExpert], once the slot map is built. The banks leave
       // FShouldConcatWeights false, so there is no inherited int8 forward to
-      // fall back on: the quantized variant streams FQuantTable's codes per row
-      // with DotProductInt8 and applies the row scale once, exactly as
-      // TNNetFullConnect.ComputeQuantizedInt8Range does.
+      // fall back on: the quantized variant multiplies FQuantTable's codes by
+      // the int8 input copy when it exists (DotProductInt8Int8), else by the
+      // FP32 source (DotProductInt8), and applies the scales once per row.
       procedure ComputeExperts(StartExpert, FinExpert: integer);
       procedure ComputeExpertsQuantizedInt8(StartExpert, FinExpert: integer);
       // Chunked forward over the EXPERT axis: expert e writes only the output
@@ -17800,9 +17806,8 @@ type
       // The gate-weighted mixture over the work-item slice [StartRange..
       // FinRange] of the (token x hidden-row-block) index space, NBlocks blocks
       // per token, token-major. NBlocks = 1 makes an item a whole token, which
-      // is the serial Compute() case. The quantized variant streams
-      // FQuantTable's codes per down row with DotProductInt8; there is no
-      // inherited int8 forward here either (see the gate|up bank).
+      // is the serial Compute() case. The quantized variant picks its input
+      // like the gate|up bank's; there is no inherited int8 forward here either.
       procedure ComputeMixture(StartRange, FinRange, NBlocks: integer);
       procedure ComputeMixtureQuantizedInt8(StartRange, FinRange,
         NBlocks: integer);
@@ -122864,6 +122869,22 @@ begin
 end;
 {$ENDIF}
 
+function TNNetMoEExpertBankBase.SupportsInt8Input(): boolean;
+begin
+  Result := true;
+end;
+
+function TNNetMoEExpertBankBase.Int8InputScalePerRow(): boolean;
+begin
+  Result := true;
+end;
+
+procedure TNNetMoEExpertBankBase.PrepareForward();
+begin
+  if High(FArrNeurons) < FNeurons.Count - 1 then BuildArrNeurons();
+  if FQuantInt8 and Assigned(FInputCopyInt8) then QuantizeInputInt8();
+end;
+
 procedure TNNetMoEExpertBankBase.Backpropagate();
 begin
   raise Exception.Create(ClassName + '.Backpropagate: layer ' +
@@ -123031,11 +123052,10 @@ end;
 procedure TNNetMoEExpertBankGateUp.PrepareForward();
 var
   TokenIdx, SlotIdx: integer;
-  MaxTokenPos, MaxNeuronPos: integer;
+  MaxTokenPos: integer;
   SlotSize: integer;
 begin
-  MaxNeuronPos := FNeurons.Count - 1;
-  if High(FArrNeurons) < MaxNeuronPos then BuildArrNeurons();
+  inherited PrepareForward();
   BuildSlotMap();
   SlotSize := FTopK * FExpertWidth;
   MaxTokenPos := FTokenCnt - 1;
@@ -123171,10 +123191,8 @@ begin
   end;
 end;
 
-// int8 twin of ComputeExperts: DotProductInt8 streams the row's codes straight
-// against the FP32 source row (no dequantized copy, no scratch buffer) and the
-// per-row scale is applied once to the raw code sum. Biases stay FP32 and are
-// added exactly as the FP32 nest does. Coded by Claude (AI).
+// int8 twin of ComputeExperts: per-row scales meet the raw code sum once and
+// biases stay FP32. The int8 input copy, when it exists, replaces the source.
 procedure TNNetMoEExpertBankGateUp.ComputeExpertsQuantizedInt8(StartExpert,
   FinExpert: integer);
 var
@@ -123182,11 +123200,14 @@ var
   MaxPairPos, MaxWidthPos: integer;
   RowBase, GateRowBase, OutBase, SlotSize: integer;
   UpCodeBase, GateCodeBase, VS: integer;
-  UpVal, GateVal, SigVal, InScale: TNeuralFloat;
+  UpVal, GateVal, SigVal, InScale, RowInputScale: TNeuralFloat;
   SrcPtr: TNeuralFloatArrPtr;
   SrcVol: TNNetVolume;
   CodesPtr: TNeuralInt8ArrPtr;
   ScalePtr: TNeuralFloatArrPtr;
+  HasInputCopyInt8: boolean;
+  InputCodesPtr, TokenCodesPtr: TNeuralInt8ArrPtr;
+  InputScalePtr: TNeuralFloatArrPtr;
 begin
   CodesPtr := FQuantTable.DataPtr;   // #13: table bases hoisted out of the nest
   ScalePtr := FQuantTable.ScalePtr;
@@ -123195,6 +123216,14 @@ begin
   SlotSize := FTopK * FExpertWidth;
   MaxWidthPos := FExpertWidth - 1;
   InScale := 1.0;
+  HasInputCopyInt8 := Assigned(FInputCopyInt8);
+  InputCodesPtr := nil;
+  InputScalePtr := nil;
+  if HasInputCopyInt8 then
+  begin
+    InputCodesPtr := FInputCopyInt8.DataPtr;
+    InputScalePtr := FInputCopyInt8.ScalePtr;
+  end;
   for ExpertIdx := StartExpert to FinExpert do
   begin
     MaxPairPos := FExpertStart[ExpertIdx + 1] - 1;
@@ -123205,27 +123234,50 @@ begin
       PairIdx := FExpertPairs[PairPos];
       TokenIdx := PairIdx div FTopK;
       SlotIdx := PairIdx - TokenIdx * FTopK;
-      SrcPtr := SrcVol.GetRawPtr(TokenIdx * FVectorSize);
       OutBase := TokenIdx * SlotSize + SlotIdx * FExpertWidth;
       UpCodeBase := RowBase * VS;        // #6: first up row's code offset
       GateCodeBase := GateRowBase * VS;  // #6: first gate row's code offset
       // expert(g*x): see ComputeExperts.
       if FScaleInputByGate then InScale := FSlotGate[PairIdx];
-      for WidthIdx := 0 to MaxWidthPos do
+      if HasInputCopyInt8 then
       begin
-        UpVal := TNNetVolume.DotProductInt8(
-            TNeuralInt8ArrPtr(@CodesPtr^[UpCodeBase]), SrcPtr, VS) *
-          (ScalePtr^[RowBase + WidthIdx] * InScale) +
-          FArrNeurons[RowBase + WidthIdx].FBiasWeight;
-        GateVal := TNNetVolume.DotProductInt8(
-            TNeuralInt8ArrPtr(@CodesPtr^[GateCodeBase]), SrcPtr, VS) *
-          (ScalePtr^[GateRowBase + WidthIdx] * InScale) +
-          FArrNeurons[GateRowBase + WidthIdx].FBiasWeight;
-        // SwiGLU: up * swish(gate) - the scalar form of TNNetSwiGLU.
-        SigVal := 1 / (1 + NeuralExp(-GateVal));
-        FOutput.FData[OutBase + WidthIdx] := UpVal * (GateVal * SigVal);
-        Inc(UpCodeBase, VS);             // #6: next up row's code offset
-        Inc(GateCodeBase, VS);           // #6: next gate row's code offset
+        TokenCodesPtr := TNeuralInt8ArrPtr(@InputCodesPtr^[TokenIdx * VS]);
+        RowInputScale := InputScalePtr^[TokenIdx] * InScale;
+        for WidthIdx := 0 to MaxWidthPos do
+        begin
+          UpVal := TNNetVolume.DotProductInt8Int8(
+              TNeuralInt8ArrPtr(@CodesPtr^[UpCodeBase]), TokenCodesPtr, VS) *
+            (ScalePtr^[RowBase + WidthIdx] * RowInputScale) +
+            FArrNeurons[RowBase + WidthIdx].FBiasWeight;
+          GateVal := TNNetVolume.DotProductInt8Int8(
+              TNeuralInt8ArrPtr(@CodesPtr^[GateCodeBase]), TokenCodesPtr, VS) *
+            (ScalePtr^[GateRowBase + WidthIdx] * RowInputScale) +
+            FArrNeurons[GateRowBase + WidthIdx].FBiasWeight;
+          SigVal := 1 / (1 + NeuralExp(-GateVal));
+          FOutput.FData[OutBase + WidthIdx] := UpVal * (GateVal * SigVal);
+          Inc(UpCodeBase, VS);
+          Inc(GateCodeBase, VS);
+        end;
+      end
+      else
+      begin
+        SrcPtr := SrcVol.GetRawPtr(TokenIdx * FVectorSize);
+        for WidthIdx := 0 to MaxWidthPos do
+        begin
+          UpVal := TNNetVolume.DotProductInt8(
+              TNeuralInt8ArrPtr(@CodesPtr^[UpCodeBase]), SrcPtr, VS) *
+            (ScalePtr^[RowBase + WidthIdx] * InScale) +
+            FArrNeurons[RowBase + WidthIdx].FBiasWeight;
+          GateVal := TNNetVolume.DotProductInt8(
+              TNeuralInt8ArrPtr(@CodesPtr^[GateCodeBase]), SrcPtr, VS) *
+            (ScalePtr^[GateRowBase + WidthIdx] * InScale) +
+            FArrNeurons[GateRowBase + WidthIdx].FBiasWeight;
+          // SwiGLU: up * swish(gate) - the scalar form of TNNetSwiGLU.
+          SigVal := 1 / (1 + NeuralExp(-GateVal));
+          FOutput.FData[OutBase + WidthIdx] := UpVal * (GateVal * SigVal);
+          Inc(UpCodeBase, VS);             // #6: next up row's code offset
+          Inc(GateCodeBase, VS);           // #6: next gate row's code offset
+        end;
       end;
     end;
   end;
@@ -123382,12 +123434,9 @@ end;
 procedure TNNetMoEExpertBankDown.Compute();
 var
   StartTime: double;
-  MaxNeuronPos: integer;
 begin
   if FBank = nil then exit;
   StartTime := Now();
-  MaxNeuronPos := FNeurons.Count - 1;
-  if High(FArrNeurons) < MaxNeuronPos then BuildArrNeurons();
   {$IFDEF OpenCL}
   if WillOpenCL() then
   begin
@@ -123402,6 +123451,7 @@ begin
   FOutputOnOpenCL := false;
   FOutputOnRAM := true;
   {$ENDIF}
+  PrepareForward();
   // Quantized weights: QuantizeWeightsInt8 released the per-neuron FP32 rows,
   // so the FP32 nest would read shrunk storage.
   // One work item per token: the serial pass has no reason to split rows.
@@ -123419,10 +123469,10 @@ begin
   FOutputOnOpenCL := false;
   FOutputOnRAM := true;
   {$ENDIF}
-  // The chunk path never calls Compute; only the neuron array needs building,
-  // since every chunk reads the gate|up bank's already-finished slot map.
+  // The chunk path never calls Compute. Every chunk reads the gate|up bank's
+  // already-finished slot map, so no routing is prepared here.
   if FBank = nil then exit;
-  if High(FArrNeurons) < FNeurons.Count - 1 then BuildArrNeurons();
+  PrepareForward();
 end;
 
 procedure TNNetMoEExpertBankDown.ComputeRange(StartRange, FinRange: integer);
@@ -123526,25 +123576,35 @@ begin
   end;
 end;
 
-// int8 twin of ComputeMixture: DotProductInt8 streams the down row's codes
-// straight against the gate|up bank's FP32 slot hidden state, with the per-row
-// scale applied once to the raw code sum. Coded by Claude (AI).
+// int8 twin of ComputeMixture: per-row scales meet the raw code sum once. The
+// int8 input copy, when it exists, replaces the gate|up bank's FP32 output.
 procedure TNNetMoEExpertBankDown.ComputeMixtureQuantizedInt8(StartRange,
   FinRange, NBlocks: integer);
 var
   ItemIdx, TokenIdx, SlotIdx, HiddenIdx, ExpertIdx: integer;
   MaxSlotPos, MaxHiddenPos, StartHidden, FinHidden, RowsPerBlock: integer;
   PairBase, OutBase, RowBase, CodeBase, VS: integer;
-  GateWeight: TNeuralFloat;
+  GateWeight, InputScale: TNeuralFloat;
   HidPtr: TNeuralFloatArrPtr;
   HidVol: TNNetVolume;
   CodesPtr: TNeuralInt8ArrPtr;
   ScalePtr: TNeuralFloatArrPtr;
+  HasInputCopyInt8: boolean;
+  InputCodesPtr, SlotCodesPtr: TNeuralInt8ArrPtr;
+  InputScalePtr: TNeuralFloatArrPtr;
 begin
   CodesPtr := FQuantTable.DataPtr;   // #13: table bases hoisted out of the nest
   ScalePtr := FQuantTable.ScalePtr;
   VS := FQuantVectorSize;
   HidVol := FPrevLayer.FOutput;
+  HasInputCopyInt8 := Assigned(FInputCopyInt8);
+  InputCodesPtr := nil;
+  InputScalePtr := nil;
+  if HasInputCopyInt8 then
+  begin
+    InputCodesPtr := FInputCopyInt8.DataPtr;
+    InputScalePtr := FInputCopyInt8.ScalePtr;
+  end;
   MaxHiddenPos := FHiddenSize - 1;
   RowsPerBlock := (FHiddenSize + NBlocks - 1) div NBlocks;
   for ItemIdx := StartRange to FinRange do
@@ -123575,19 +123635,39 @@ begin
       // See ComputeMixture.
       if FUnitCombine then GateWeight := 1.0
       else GateWeight := FBank.FSlotGate[PairBase + SlotIdx];
-      HidPtr := HidVol.GetRawPtr((PairBase + SlotIdx) * FExpertWidth);
       RowBase := ExpertIdx * FHiddenSize;
       // #6: code offset of the block's FIRST row, not the expert's first row.
       CodeBase := (RowBase + StartHidden) * VS;
-      for HiddenIdx := StartHidden to FinHidden do
+      if HasInputCopyInt8 then
       begin
-        FOutput.FData[OutBase + HiddenIdx] :=
-          FOutput.FData[OutBase + HiddenIdx] +
-          GateWeight * (TNNetVolume.DotProductInt8(
-              TNeuralInt8ArrPtr(@CodesPtr^[CodeBase]), HidPtr, VS) *
-            ScalePtr^[RowBase + HiddenIdx] +
-            FArrNeurons[RowBase + HiddenIdx].FBiasWeight);
-        Inc(CodeBase, VS);             // #6: next row's code offset
+        // One input row is one token: all its slots share one scale.
+        InputScale := InputScalePtr^[TokenIdx];
+        SlotCodesPtr := TNeuralInt8ArrPtr(
+          @InputCodesPtr^[(PairBase + SlotIdx) * VS]);
+        for HiddenIdx := StartHidden to FinHidden do
+        begin
+          FOutput.FData[OutBase + HiddenIdx] :=
+            FOutput.FData[OutBase + HiddenIdx] +
+            GateWeight * (TNNetVolume.DotProductInt8Int8(
+                TNeuralInt8ArrPtr(@CodesPtr^[CodeBase]), SlotCodesPtr, VS) *
+              (ScalePtr^[RowBase + HiddenIdx] * InputScale) +
+              FArrNeurons[RowBase + HiddenIdx].FBiasWeight);
+          Inc(CodeBase, VS);
+        end;
+      end
+      else
+      begin
+        HidPtr := HidVol.GetRawPtr((PairBase + SlotIdx) * FExpertWidth);
+        for HiddenIdx := StartHidden to FinHidden do
+        begin
+          FOutput.FData[OutBase + HiddenIdx] :=
+            FOutput.FData[OutBase + HiddenIdx] +
+            GateWeight * (TNNetVolume.DotProductInt8(
+                TNeuralInt8ArrPtr(@CodesPtr^[CodeBase]), HidPtr, VS) *
+              ScalePtr^[RowBase + HiddenIdx] +
+              FArrNeurons[RowBase + HiddenIdx].FBiasWeight);
+          Inc(CodeBase, VS);             // #6: next row's code offset
+        end;
       end;
     end;
   end;

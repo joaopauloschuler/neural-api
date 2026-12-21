@@ -283,9 +283,9 @@ type
                                  // OpenCL: LoadModel clears it for --cpu
     ExperimentalInt8Input: boolean; // --experimental-int8-input: TNNet.EnableInt8Input
                                  // after the weights are quantized: on the CPU
-                                 // every linear runs int8 x int8, the MoE expert
-                                 // banks stay int8 x FP32. A layer on OpenCL
-                                 // ignores it. Needs int8 or int4 weights
+                                 // every linear and every MoE expert bank runs
+                                 // int8 x int8. A layer on OpenCL ignores it.
+                                 // Needs int8 or int4 weights
     PrefillWindow: integer;      // --prefill-window N: prefill the prompt N
                                  // tokens per forward on a width-N twin of
                                  // the net that borrows its weights (the
@@ -1401,11 +1401,12 @@ begin
   WriteLn('                        (the weights do not change; logits not bit-exact).');
   WriteLn('                        Needs --gpu');
   WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
-  WriteLn('                        (one scale per token). With --cpu every linear runs');
-  WriteLn('                        int8 x int8; MoE expert banks run int8 x FP32. A layer');
-  WriteLn('                        that runs on OpenCL ignores it. --int4 on the CPU');
-  WriteLn('                        quantizes the activations without this flag. Needs');
-  WriteLn('                        int8 or int4 weights; ignored with --fp32');
+  WriteLn('                        (one scale per token). With --cpu every linear and');
+  WriteLn('                        every MoE expert bank multiplies them by its quantized');
+  WriteLn('                        weights. A layer that runs on OpenCL ignores it.');
+  WriteLn('                        --int4 on the CPU does so in the int4 linears without');
+  WriteLn('                        this flag; the expert banks keep int8 weights and');
+  WriteLn('                        need it. Ignored with --fp32');
   WriteLn('  --no-gpu-shared-kernel  give each layer private OpenCL kernels and command');
   WriteLn('                        queue instead of the net-wide shared ones (default:');
   WriteLn('                        shared, which is faster). Each layer then waits for');
@@ -3616,7 +3617,7 @@ begin
         ' runs on the CPU multiplies it by its quantized weights'
     else
       Line := Line + ' and multiply it by their quantized weights (int4' +
-        ' layers do so without the flag); MoE expert banks run int8 x FP32';
+        ' layers do so without the flag)';
     Notice('[--experimental-int8-input: under construction - ' + Line + ']');
     if Assigned(WindowNN) then WindowNN.EnableInt8Input();
     if Assigned(TailNN) then TailNN.EnableInt8Input();
