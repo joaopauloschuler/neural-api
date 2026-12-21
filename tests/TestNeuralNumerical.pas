@@ -89793,6 +89793,9 @@ begin
       CheckStep('decode step 1', 1, 6, [], [], []);
       CheckStep('decode step 2', 1, 7, [], [], []);
       CheckStep('decode step 3', 1, 8, [], [], []);
+      CheckStep('text window after decode', 2, 9, [], [], []);
+      CheckStep('image window extending the cached rows', 3, 0, [4, 5, 6],
+        [4, 5, 6], [4, 5, 7]);
       CheckStep('image window after decode', 3, 0, [9, 9, 9], [9, 9, 10],
         [9, 10, 9]);
     finally

@@ -6908,6 +6908,17 @@ type
     // The kernel of the last forward, so a layer that leaves its result in
     // FBufY can name the queue that produced it. Nil before the first forward.
     FOutputKernel: TNeuralKernel;
+    // cai_rope on the same queue, with the per-pair theta table it reads: the
+    // host copy FTheta and FBufTheta in OpenCL memory always hold equal values.
+    FRoPEKernel: cl_kernel;
+    FTheta: TNNetVolume;
+    FBufTheta: cl_mem;
+    FCapTheta: csize_t;
+    // Runs Kernel (cai_mrope or cai_rope: the same argument list, the fourth
+    // integer being HalfTile or PositionOffset) over SeqLen*HalfDepth pairs.
+    procedure RunRotation(Kernel: cl_kernel; X, Y: TNNetVolume;
+      SeqLen, Depth, HalfDepth, FourthArgument: integer; OutScale: TNeuralFloat;
+      TableBuffer, pExternalSrc: cl_mem; pKeepResultOnOpenCL: boolean);
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
@@ -6924,6 +6935,12 @@ type
       Y: TNNetVolume; SeqLen, Depth, HalfDepth, HalfTile: integer;
       OutScale: TNeuralFloat; pAngleChanged: boolean;
       pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
+    // TNNetRoPECL.Rotate into this helper's result buffer: row t turns pair k by
+    // (t + PositionOffset) * Theta[k]; Theta is uploaded only when it changed.
+    procedure RotateByRowIndex(X: TNNetVolume; const Theta: array of TNeuralFloat;
+      Y: TNNetVolume; SeqLen, Depth, HalfDepth, PositionOffset: integer;
+      OutScale: TNeuralFloat; pExternalSrc: cl_mem = nil;
+      pKeepResultOnOpenCL: boolean = false);
   end;
 
   /// OpenCL forward helper for the token-gather embedding layer (TNNetEmbedding).
@@ -9820,6 +9837,9 @@ type
       Row: integer): integer; inline;
     {$IFDEF OpenCL}
     procedure ComputeOpenCL();
+    // The forward with positions set: angle table built and cached on the host.
+    procedure RotateByAngleTable(SourceBuffer: cl_mem;
+      SeqLen, Depth, HalfD: integer; KeepOnOpenCL: boolean);
     {$ENDIF}
   public
     // The section (0=T,1=H,2=W) whose position rotates channel-pair k.
@@ -47661,13 +47681,18 @@ end;
 constructor TNNetMRoPECL.Create(NN: TNNet);
 begin
   inherited Create(NN, 'cai_mrope');
+  FRoPEKernel := FKernel.CreateKernel('cai_rope');
+  FTheta := TNNetVolume.Create();
 end;
 
 destructor TNNetMRoPECL.Destroy();
 begin
   if Assigned(FBufX)     then clReleaseMemObject(FBufX);
   if Assigned(FBufAngle) then clReleaseMemObject(FBufAngle);
+  if Assigned(FBufTheta) then clReleaseMemObject(FBufTheta);
   if Assigned(FBufY)     then clReleaseMemObject(FBufY);
+  if Assigned(FRoPEKernel) then clReleaseKernel(FRoPEKernel);
+  FTheta.Free;
   inherited Destroy();
 end;
 
@@ -47684,7 +47709,7 @@ end;
 function TNNetMRoPECL.BufferBytes(): int64;
 begin
   Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufAngle) +
-    OpenCLMemBytes(FBufY);
+    OpenCLMemBytes(FBufTheta) + OpenCLMemBytes(FBufY);
 end;
 
 procedure TNNetMRoPECL.AdoptResultBuffer(Buffer: cl_mem; Bytes: csize_t);
@@ -47698,30 +47723,60 @@ procedure TNNetMRoPECL.Rotate(X: TNNetVolume; Angle: TNNetVolume;
   OutScale: TNeuralFloat; pAngleChanged: boolean;
   pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
 var
-  bufX, bufY, bufAngle: cl_mem;
-  k: cl_kernel;
-  fOutScale: single;
+  bufAngle: cl_mem;
 begin
-  k := FKernel.Kernel;
-  fOutScale := OutScale;
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
   // A blocking write: the caller rewrites (and may resize) Angle on the host
   // in a later forward, which must not race a write still in the queue.
   bufAngle := FKernel.EnsureWriteBuffer(FBufAngle, FCapAngle, Angle,
     pAngleChanged, {pBlocking=}true);
-  bufY     := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
-  clSetKernelArg(k, 0, csLongintSize, @SeqLen);
-  clSetKernelArg(k, 1, csLongintSize, @Depth);
-  clSetKernelArg(k, 2, csLongintSize, @HalfDepth);
-  clSetKernelArg(k, 3, csLongintSize, @HalfTile);
-  clSetKernelArg(k, 4, csNeuralFloatSize, @fOutScale);
-  clSetKernelArg(k, 5, csCLMemSize, @bufAngle);
-  clSetKernelArg(k, 6, csCLMemSize, @bufX);
-  clSetKernelArg(k, 7, csCLMemSize, @bufY);
+  RunRotation(FKernel.Kernel, X, Y, SeqLen, Depth, HalfDepth, HalfTile,
+    OutScale, bufAngle, pExternalSrc, pKeepResultOnOpenCL);
+end;
+
+procedure TNNetMRoPECL.RotateByRowIndex(X: TNNetVolume;
+  const Theta: array of TNeuralFloat; Y: TNNetVolume;
+  SeqLen, Depth, HalfDepth, PositionOffset: integer; OutScale: TNeuralFloat;
+  pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
+var
+  ThetaChanged: boolean;
+  bufTheta: cl_mem;
+begin
+  ThetaChanged := (FTheta.Size <> HalfDepth) or ((HalfDepth > 0) and
+    not CompareMem(@FTheta.FData[0], @Theta[0], HalfDepth * csNeuralFloatSize));
+  if ThetaChanged then
+  begin
+    FTheta.ReSize(HalfDepth, 1, 1);
+    Move(Theta[0], FTheta.FData[0], HalfDepth * csNeuralFloatSize);
+  end;
+  // Blocking for the same reason as Rotate; a decode step uploads nothing.
+  bufTheta := FKernel.EnsureWriteBuffer(FBufTheta, FCapTheta, FTheta,
+    ThetaChanged, {pBlocking=}true);
+  RunRotation(FRoPEKernel, X, Y, SeqLen, Depth, HalfDepth, PositionOffset,
+    OutScale, bufTheta, pExternalSrc, pKeepResultOnOpenCL);
+end;
+
+procedure TNNetMRoPECL.RunRotation(Kernel: cl_kernel; X, Y: TNNetVolume;
+  SeqLen, Depth, HalfDepth, FourthArgument: integer; OutScale: TNeuralFloat;
+  TableBuffer, pExternalSrc: cl_mem; pKeepResultOnOpenCL: boolean);
+var
+  bufX, bufY: cl_mem;
+  fOutScale: single;
+begin
+  fOutScale := OutScale;
+  if pExternalSrc <> nil
+    then bufX := pExternalSrc
+    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
+  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  clSetKernelArg(Kernel, 0, csLongintSize, @SeqLen);
+  clSetKernelArg(Kernel, 1, csLongintSize, @Depth);
+  clSetKernelArg(Kernel, 2, csLongintSize, @HalfDepth);
+  clSetKernelArg(Kernel, 3, csLongintSize, @FourthArgument);
+  clSetKernelArg(Kernel, 4, csNeuralFloatSize, @fOutScale);
+  clSetKernelArg(Kernel, 5, csCLMemSize, @TableBuffer);
+  clSetKernelArg(Kernel, 6, csCLMemSize, @bufX);
+  clSetKernelArg(Kernel, 7, csCLMemSize, @bufY);
   // One work-item per (token, channel-pair).
-  FKernel.RunKernel(k, SeqLen * HalfDepth);
+  FKernel.RunKernel(Kernel, SeqLen * HalfDepth);
   FOutputKernel := FKernel;
   // Keeping the result means no read back: it waits in FBufY until a consumer
   // binds it or a host reader calls ForceOutputOnRAM.
@@ -59242,16 +59297,12 @@ begin
   FAngleCacheRows := 0;
 end;
 
-// OpenCL M-RoPE forward: the host resolves one head's per-(token,pair) angle
-// table, cai_mrope rotates every head with it; bit-faithful to Compute().
+// OpenCL M-RoPE forward: without positions every axis uses the row index, so
+// cai_rope runs on FTheta; else RotateByAngleTable. Bit-faithful to Compute().
 procedure TNNetMRotaryEmbedding.ComputeOpenCL();
 var
   SeqLen, Depth, HalfD: integer;
-  HalfTile, HalfTileM1: integer;
-  pos, k, StartRow, p, baseRow: integer;
-  SectionPos: array[0..2] of integer;
-  CanReuse, KeepOnOpenCL: boolean;
-  FAngleCacheRowsM1, SeqLenM1: integer;
+  KeepOnOpenCL: boolean;
   SourceBuffer: cl_mem;
 begin
   if ShouldBindPrevOutputOnOpenCL() then
@@ -59268,6 +59319,34 @@ begin
   Depth := FPrevLayer.FOutput.Depth;
   SeqLen := FPrevLayer.FOutput.SizeX;
   HalfD := Depth shr 1; // #15: div 2, dimension is non-negative
+  // Match FOutput to the active prefix length. SetPrevLayer sized it to the
+  // FULL sequence, but an incremental forward only resolves SeqLen tokens, and
+  // a read back covers the WHOLE volume. ReSize is a no-op when SeqLen is full.
+  FOutput.ReSize(SeqLen, 1, Depth);
+  // Inference keeps the result in OpenCL memory (a host reader calls
+  // ForceOutputOnRAM); a forced trainable forward reads it back to RAM.
+  KeepOnOpenCL := not FIsTrainable;
+  if Length(FPosT) = 0 then
+    FMRoPECL.RotateByRowIndex(FPrevLayer.FOutput, FTheta, FOutput,
+      SeqLen, Depth, HalfD, FPositionOffset, FOutScale, SourceBuffer,
+      KeepOnOpenCL)
+  else
+    RotateByAngleTable(SourceBuffer, SeqLen, Depth, HalfD, KeepOnOpenCL);
+  FOutputOnOpenCL := KeepOnOpenCL;
+  FOutputOnRAM := not KeepOnOpenCL;
+end;
+
+// The host resolves one head's per-(token,pair) angle table from the set
+// positions, cai_mrope rotates every head with it.
+procedure TNNetMRotaryEmbedding.RotateByAngleTable(SourceBuffer: cl_mem;
+  SeqLen, Depth, HalfD: integer; KeepOnOpenCL: boolean);
+var
+  HalfTile, HalfTileM1: integer;
+  pos, k, StartRow, p, baseRow: integer;
+  SectionPos: array[0..2] of integer;
+  CanReuse: boolean;
+  FAngleCacheRowsM1, SeqLenM1: integer;
+begin
   HalfTile := RotaryTileDepth(Depth) shr 1;
   HalfTileM1 := HalfTile - 1;
   // Decide whether the cached prefix is still valid for this forward. It is when
@@ -59279,9 +59358,8 @@ begin
   FAngleCacheRowsM1 := FAngleCacheRows - 1;
   if CanReuse then
     for p := 0 to FAngleCacheRowsM1 do
-      if (FCachedPosT[p] <> AxisRowPosition(FPosT, p)) or
-         (FCachedPosH[p] <> AxisRowPosition(FPosH, p)) or
-         (FCachedPosW[p] <> AxisRowPosition(FPosW, p)) then
+      if (FCachedPosT[p] <> FPosT[p]) or (FCachedPosH[p] <> FPosH[p]) or
+         (FCachedPosW[p] <> FPosW[p]) then
       begin
         CanReuse := false;
         break;
@@ -59295,24 +59373,15 @@ begin
   for pos := StartRow to SeqLenM1 do
   begin
     baseRow := pos * HalfTile; // #11: row base, invariant across k
-    SectionPos[0] := AxisRowPosition(FPosT, pos) + FPositionOffset;
-    SectionPos[1] := AxisRowPosition(FPosH, pos) + FPositionOffset;
-    SectionPos[2] := AxisRowPosition(FPosW, pos) + FPositionOffset;
+    SectionPos[0] := FPosT[pos] + FPositionOffset;
+    SectionPos[1] := FPosH[pos] + FPositionOffset;
+    SectionPos[2] := FPosW[pos] + FPositionOffset;
     for k := 0 to HalfTileM1 do
       FAngleTable.FData[baseRow + k] := SectionPos[FPairSection[k]] * FTheta[k];
   end;
-  // Match FOutput to the active prefix length. SetPrevLayer sized it to the
-  // FULL sequence, but an incremental forward only resolves SeqLen tokens, and
-  // a read back covers the WHOLE volume. ReSize is a no-op when SeqLen is full.
-  FOutput.ReSize(SeqLen, 1, Depth);
-  // Inference keeps the result in OpenCL memory (a host reader calls
-  // ForceOutputOnRAM); a forced trainable forward reads it back to RAM.
-  KeepOnOpenCL := not FIsTrainable;
   FMRoPECL.Rotate(FPrevLayer.FOutput, FAngleTable, FOutput,
     SeqLen, Depth, HalfD, HalfTile, FOutScale,
     {pAngleChanged=}StartRow < SeqLen, SourceBuffer, KeepOnOpenCL);
-  FOutputOnOpenCL := KeepOnOpenCL;
-  FOutputOnRAM := not KeepOnOpenCL;
   // Snapshot what the now-resolved SeqLen rows assumed, so the next forward can
   // detect unchanged positions or a pure extension.
   FCachedHalfD := HalfD;
@@ -59323,18 +59392,8 @@ begin
     SetLength(FCachedPosH, SeqLen);
     SetLength(FCachedPosW, SeqLen);
   end;
-  // Row indices without positions, else a bulk raw-integer snapshot
-  // (Appendix-C): three contiguous plain-array copies.
-  if Length(FPosT) = 0 then
-  begin
-    for p := 0 to SeqLenM1 do
-    begin
-      FCachedPosT[p] := p;
-      FCachedPosH[p] := p;
-      FCachedPosW[p] := p;
-    end;
-  end
-  else if SeqLen > 0 then
+  // Bulk raw-integer snapshot (Appendix-C): three contiguous plain-array copies.
+  if SeqLen > 0 then
   begin
     Move(FPosT[0], FCachedPosT[0], SeqLen * csIntegerSize);
     Move(FPosH[0], FCachedPosH[0], SeqLen * csIntegerSize);
