@@ -559,26 +559,19 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `--edit-prompt`, `--null-text`, `--controlnet` exit 1 with the
         pipeline's message; a tiny_sd15 image is byte-identical to the
         one before XL9.
-  - [x] XL10. Real checkpoint against diffusers (Colab, CPU High-RAM,
-        8 vCPU, 51 GB). `tools/sdxl_diffusers_reference.py --model DIR
-        --out DIR --prompt P [--negative N] --width W --height H --steps S
-        --guidance G --seed K` (float32, CPU, `add_watermarker=False`,
-        Euler from the folder's config, latents from
-        `torch.Generator(K)` passed in) writes `reference.json`
-        (arguments, scheduler config, timesteps, seconds) and `.npy`
-        files: both slots' ids, prompt embeds, pooled vector, the
-        negative pair, unit-noise latents, step-0 guided noise, latents
-        per step (XL1 scale), image; latents and image channel-last.
-        Opt-in test `TestStableDiffusionXLRealCheckpointAgainstDiffusers`
+  - [x] XL10. Real checkpoint against diffusers (Colab, CPU High-RAM).
+        `tools/sdxl_diffusers_reference.py` runs diffusers
+        `StableDiffusionXLPipeline` (float32, CPU, Euler, latents from
+        `torch.Generator(seed)` passed in) and writes `reference.json`
+        and `.npy` files (ids, prompt embeds, pooled vector, unit-noise
+        latents, step-0 guided noise, latents per step, image). The
+        opt-in test `TestStableDiffusionXLRealCheckpointAgainstDiffusers`
         (ignored unless `NEURAL_SDXL_DIR` and `NEURAL_SDXL_REFERENCE_DIR`
-        are set; sizes and steps come from `reference.json`): (a) ids of
-        both slots equal; (b) prompt embeds and pooled vector max |diff|
-        at most 1e-3 x max |reference|; (c) from the reference latents,
-        the step-0 guided noise and the latents after step 0 at most
-        2e-3 x max |reference| (`OnStep` ends `Denoise` after step 0);
-        (d) the decode of the reference's last latents, whole: PSNR
-        above 35 dB; with `VaeTileSize` half the image side (512 from
-        1024 up): above 20 dB (35 dB at 512). Run on Colab:
+        are set) checks, as max |diff| / max |reference|: (a) ids of both
+        slots equal; (b) prompt embeds and pooled vector at most 1e-4;
+        (c) from the reference latents, step-0 guided noise and latents
+        after step 0 at most 5e-4; (d) whole-image decode of the
+        reference's last latents, PSNR above 35 dB. Run on Colab:
         `python tools/sdxl_diffusers_reference.py --model
         /content/models/sdxl-base --out /content/sdxl-ref-128 --prompt
         "a photo of an astronaut riding a horse on mars" --width 128
@@ -586,22 +579,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `NEURAL_SDXL_DIR=/content/models/sdxl-base
         NEURAL_SDXL_REFERENCE_DIR=/content/sdxl-ref-128 ./RunTestsAVX2
         --suite=TestStableDiffusionXLRealCheckpointAgainstDiffusers`.
-        Size 128x128: the test runs every Pascal stage on one thread
-        (`TStableDiffusionPipeline` computes serially), one UNet pass
-        takes 28.7 s at 128x128 and 81 s at 256x256, and 512x512 did not
-        reach the end of step 0 in 5 minutes. Result at 128x128, 10
-        steps, guidance 5.0, seed 42 (diffusers 0.43.0, transformers
-        5.24.1, torch 2.14.1+cpu): (a) equal; (b) prompt embeds 2.5e-7,
-        pooled vector 3.3e-6 (relative); (c) guided noise 1.2e-5,
-        latents after step 0 7.9e-6 (relative); (d) whole decode PSNR
-        125 dB (max |diff| 7.4e-6), `VaeTileSize` 64 (tiles of 8 latents)
-        24.4 dB (max |diff| 0.82). Test: 3 min 5 s wall, peak RSS 11.1
-        GB; stages: text encoders 36 s (slot 1 23 s), UNet load 31 s, two
-        UNet passes 57 s, whole decode 19 s, tiled decode 40 s. diffusers
-        on the same VM: one batch-2 UNet call 2.5 s at 128x128, 5.8 s at
-        256x256, 20 s at 512x512; the tool's peak RSS 14.7 GB at 512x512.
-        No library change was needed. Open: PSNR with `VaeTileSize` 512
-        at 1024x1024 (needs the 1024 decode of XL-MEM / XL11).
+        At 128x128 (diffusers 0.43.0): (b) 2.5e-7 and 3.3e-6; (c)
+        1.2e-5 and 7.9e-6; (d) 125 dB. One UNet pass takes 28.7 s at
+        128x128, so 128x128 is the size that fits the 5-minute limit.
   - [ ] XL-MEM. CPU VAE decode memory at 1024x1024 (Colab, VM of XL10).
         `TStableDiffusionReporter.OnPhase` writes `5` to
         `/proc/self/clear_refs` at each stage start; `PrintStageTable`
@@ -611,13 +591,19 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `--vae-tile 512`. As the VAE stage peaks decide: tile the VAE by
         default above a size, or free the CPU forward scratch of
         `TNNetConvolution` (item "On the CPU (no OpenCL)" of "Stable
-        Diffusion memory left after the 2026-12-15 fix"). Depends on
-        XL10.
+        Diffusion memory left after the 2026-12-15 fix"). Also report
+        the PSNR of the `--vae-tile 512` image against the `--vae-tile 0`
+        image: XL10 checks only the whole-image decode on the real
+        checkpoint. Depends on XL10.
   - [ ] XL11. Memory and time at 1024x1024 (Colab, VM of XL10).
         `/usr/bin/time -v StableDiffusion` as in XL-MEM, `--steps 4
         --stats`, with `--vae-tile 512`; `--int8 --vae-tile 512`;
         `--int8 --vae-tile 256`: peak RSS, seconds per UNet pass, VAE
-        decode seconds, the stage holding the peak. Then 20 steps FP32
+        decode seconds, the stage holding the peak. On the CPU
+        `TStableDiffusionPipeline` runs the text encoders, UNet and VAE
+        with `TNNet.Compute` (`Parallel` false, no intra-layer
+        threading), so the example computes on one thread; one UNet pass
+        took 28.7 s at 128x128 in XL10. Then 20 steps FP32
         and `--int8`, one seed, `--vae-tile 512`: PSNR int8 against
         FP32. Acceptance: the `--int8` peak at least 5 GB below FP32
         (else find and fix what keeps FP32 UNet weights alive); table and

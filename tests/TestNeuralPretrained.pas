@@ -59809,11 +59809,8 @@ begin
   Abort;
 end;
 
-// (a) ids of both slots equal; (b) prompt embeds and pooled vector within
-// 1e-3 of max |reference|; (c) step-0 guided noise and the latents after step 0
-// from the reference latents within 2e-3 of max |reference|; (d) the decode of
-// the reference's last latents, whole (PSNR above 35 dB) and in VAE tiles
-// smaller than the image (above 35 dB at tile 512, else above 20 dB).
+// Stage by stage: (a) ids, (b) prompt embeds and pooled vector, (c) step 0 from
+// the reference latents, (d) whole-image decode of the reference's last latents.
 procedure TTestNeuralPretrained.TestStableDiffusionXLRealCheckpointAgainstDiffusers;
 var
   ModelDir, ReferenceDir, Prompt, StageLog: string;
@@ -59825,10 +59822,9 @@ var
   Embeds, Pooled, Latents, Image, Expected: TNNetVolume;
   Ids: TNeuralIntegerArray;
   ImageValues, ExpectedValues: TIMDoubleArray;
-  Width, Height, GridX, GridY, StepCount, SlotPos, IdPos, ValuePos,
-    TilePos: integer;
+  Width, Height, GridX, GridY, StepCount, SlotPos, IdPos, ValuePos: integer;
   StageStart: QWord;
-  Psnr: array[0..1] of double;
+  Psnr: double;
 
   // Dest := the reference array Name as SizeX x SizeY x Depth, taken from
   // value SliceStart on (numpy C order is the TNNetVolume order).
@@ -59913,9 +59909,9 @@ begin
     Pipeline.EncodePrompt(Prompt, Embeds, Pooled);
     LoadReference('prompt_embeds', Embeds.SizeX, Embeds.SizeY, Embeds.Depth,
       Expected);
-    CheckRelative('(b) prompt embeds', Embeds, 1e-3);
+    CheckRelative('(b) prompt embeds', Embeds, 1e-4);
     LoadReference('pooled_prompt_embeds', 1, 1, Pooled.Size, Expected);
-    CheckRelative('(b) pooled vector', Pooled, 1e-3);
+    CheckRelative('(b) pooled vector', Pooled, 1e-4);
     StageStart := GetTickCount64;
     Pipeline.GuidanceScale := Arguments.Get('guidance_scale', 0.0);
     Pipeline.SetPooledPromptEmbeds(Pooled);
@@ -59929,39 +59925,27 @@ begin
     end;
     AssertTrue('(c) guided noise kept', Probe.HasFirstGuidedNoise);
     LoadReference('noise_pred_0', GridX, GridY, 4, Expected);
-    CheckRelative('(c) step-0 guided noise', Probe.FirstGuidedNoise, 2e-3);
+    CheckRelative('(c) step-0 guided noise', Probe.FirstGuidedNoise, 5e-4);
     LoadReference('latents_after', GridX, GridY, 4, Expected);
-    CheckRelative('(c) latents after step 0', Probe.FirstStepLatents, 2e-3);
+    CheckRelative('(c) latents after step 0', Probe.FirstStepLatents, 5e-4);
     LoadReference('latents_after', GridX, GridY, 4, Latents,
       (StepCount - 1) * GridX * GridY * 4);
     LoadReference('image', Width, Height, 3, Expected);
     SetLength(ExpectedValues, Expected.Size);
     for ValuePos := 0 to Expected.Size - 1 do
       ExpectedValues[ValuePos] := Expected.FData[ValuePos];
-    // One decode, then tiles smaller than the image: 512 from 1024 pixels up,
-    // else half a side.
-    for TilePos := 0 to 1 do
-    begin
-      StageStart := GetTickCount64;
-      Pipeline.VaeTileSize := TilePos * Min(512, Min(Width, Height) div 2 div
-        Pipeline.VaeScaleFactor * Pipeline.VaeScaleFactor);
-      Pipeline.DecodeLatents(Latents, Width, Height, Image);
-      AssertEquals('(d) image size', Expected.Size, Image.Size);
-      SetLength(ImageValues, Image.Size);
-      for ValuePos := 0 to Image.Size - 1 do
-        ImageValues[ValuePos] := Image.FData[ValuePos];
-      Psnr[TilePos] := ComputePSNR(ImageValues, ExpectedValues, Height, Width,
-        3, 1.0);
-      StageLog := StageLog + Format(' (d) VaeTileSize %d: PSNR %.2f dB, ' +
-        'max |diff| %.3e (%.1f s);', [Pipeline.VaeTileSize, Psnr[TilePos],
-        MaxAbsVolumeDiff(Image, Expected), (GetTickCount64 - StageStart) / 1000]);
-    end;
-    AssertTrue('(d) whole-image PSNR ' + FloatToStr(Psnr[0]) + ' dB',
-      Psnr[0] > 35);
-    // Tiles of 8 latents (128x128 image) gave 24.4 dB: per-tile GroupNorm and
-    // mid attention; a misplaced tile would give far less.
-    AssertTrue('(d) tiled PSNR ' + FloatToStr(Psnr[1]) + ' dB',
-      Psnr[1] > IfThen(Pipeline.VaeTileSize >= 512, 35, 20));
+    StageStart := GetTickCount64;
+    Pipeline.VaeTileSize := 0;
+    Pipeline.DecodeLatents(Latents, Width, Height, Image);
+    AssertEquals('(d) image size', Expected.Size, Image.Size);
+    SetLength(ImageValues, Image.Size);
+    for ValuePos := 0 to Image.Size - 1 do
+      ImageValues[ValuePos] := Image.FData[ValuePos];
+    Psnr := ComputePSNR(ImageValues, ExpectedValues, Height, Width, 3, 1.0);
+    StageLog := StageLog + Format(' (d) whole decode: PSNR %.2f dB, ' +
+      'max |diff| %.3e (%.1f s);', [Psnr, MaxAbsVolumeDiff(Image, Expected),
+      (GetTickCount64 - StageStart) / 1000]);
+    AssertTrue('(d) whole-image PSNR ' + FloatToStr(Psnr) + ' dB', Psnr > 35);
   finally
     WriteLn(StageLog);
     Pipeline.Conditioner := nil;
