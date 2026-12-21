@@ -851,8 +851,9 @@ type
       // this layer's half output copy for forward pass pPass.
       procedure PublishOpenCLHalfOutputCopy(pPass: Int64; pSourceBuffer,
         pHalfBuffer: cl_mem; pElementCount: integer; pCastKernel: TNeuralKernel);
-      // cai_f32_to_half launches of this layer's FDotCL so far (0 without one).
-      function OpenCLCastFP16LaunchCount(): integer;
+      // cai_f32_to_half launches of this layer so far: FDotCL's here (0 without
+      // one), the bank helper's in the MoE expert banks.
+      function OpenCLCastFP16LaunchCount(): integer; virtual;
       // Tiled-GEMM launches of this layer's FDotCL so far (0 without one): the
       // test hook proving a window forward took the tiled int8/int4 kernel.
       function OpenCLTiledGemmLaunchCount(): integer;
@@ -1469,8 +1470,8 @@ type
     public
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
-      // Whether this layer wants the FP16 activation kernels. False here: the
-      // half B operand is only wired for TNNetConvolution, which overrides this.
+      // Whether this layer wants the FP16 activation kernels. False here:
+      // TNNetConvolution and TNNetMoEExpertBankBase override this.
       // Coded by Claude (AI).
       function ShouldOpenCLFP16(): boolean; virtual;
       // Interleaves FQuantTable's codes into the device layout and arms
@@ -7102,8 +7103,9 @@ type
 
   // OpenCL forward helper shared by both fused MoE expert banks. pGateUp picks
   // the gate|up entry points (cai_moe_expert_gateup*) over the down ones
-  // (cai_moe_expert_down*), pInt8 the per-row int8 twin of either; both are
-  // fixed at construction from the layer's role and quantization state.
+  // (cai_moe_expert_down*), pInt8 the per-row int8 twin of either, pFP16 its
+  // half-source _h twin when the OpenCL device built it (ReadsHalfSource); all
+  // are fixed at construction.
   // The expert bank is RESIDENT and IMMUTABLE: the whole weight block (plus the
   // per-row scales and the packed biases) is uploaded ONCE by the Arm* methods
   // and never re-uploaded, exactly as the int8 TNNetFullConnect device path
@@ -7126,9 +7128,17 @@ type
     FUseBias: integer;
     // cai_moe_build_slot_map on the same queue (gate|up role only).
     FSlotMapKernel: cl_kernel;
+    // cai_f32_to_half on the same queue and the half copy it writes; both stay
+    // nil without ReadsHalfSource.
+    FCastFP16Kernel: cl_kernel;
+    FBufHalfSource: cl_mem;
+    FCapHalfSource: csize_t;
+    FCastFP16LaunchCount: integer;
     procedure EnsureSlotMapBuffers(TokenCnt, TopK: integer);
+    // Casts pSrcFP32 into FBufHalfSource, which it returns.
+    function CastSourceToHalf(pSrcFP32: cl_mem; ElementCount: integer): cl_mem;
   public
-    constructor Create(NN: TNNet; pGateUp, pInt8: boolean);
+    constructor Create(NN: TNNet; pGateUp, pInt8, pFP16: boolean);
     destructor Destroy(); override;
     // Uploads the int8 code block (NumRows*VS bytes, row-major) and the NumRows
     // per-row scales. Blocking: the caller's storage may go away on return.
@@ -7150,10 +7160,15 @@ type
       TokenCnt, NumExperts, TopK: integer);
     // One launch over SlotMapOwner's slot map; binds pExternalSrc, else uploads
     // Source. Flag is ScaleInputByGate (gate|up) or UnitCombine (down).
+    // pHalfSrc is a half copy of the source to read instead of casting one.
     procedure Compute(SlotMapOwner: TNNetMoEExpertBankCL; Source: TNNetVolume;
       pExternalSrc: cl_mem; OutVol: TNNetVolume;
-      TokenCnt, TopK, OutWidth, InWidth, Flag: integer);
+      TokenCnt, TopK, OutWidth, InWidth, Flag: integer; pHalfSrc: cl_mem = nil);
     function BufferBytes(): int64; override;
+    // True when the bound entry point is an _h one.
+    function ReadsHalfSource(): boolean;
+    property HalfSourceBuffer: cl_mem read FBufHalfSource;
+    property CastFP16LaunchCount: integer read FCastFP16LaunchCount;
   end;
   {$ENDIF}
 
@@ -17620,6 +17635,9 @@ type
       // per-neuron rows and never concatenates).
       procedure ArmOpenCLWeightsFP32();
       procedure ArmOpenCLWeights();
+      // Creates FBankCL for the current quantization mode, with the half-source
+      // entry point when pFP16 and available, and sets FFP16Active to match.
+      procedure CreateBankCL(pFP16: boolean);
       // Re-arms when the weights changed or the quantization mode flipped.
       procedure ArmOpenCLWeightsIfStale();
       // The verdict both banks share; each adds its own geometry check.
@@ -17632,6 +17650,9 @@ type
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
       function OpenCLBufferBytes(): int64; override;
+      // True under TNNet.OpenCLFP16, with int8 and with FP32 weights.
+      function ShouldOpenCLFP16(): boolean; override;
+      function OpenCLCastFP16LaunchCount(): integer; override;
     {$ENDIF}
     public
       // Raises: both banks are inference-only.
@@ -21754,7 +21775,8 @@ type
       {$IFDEF OpenCL}
       // FP16 ACTIVATION MODE. When true, an int8 or int4 convolution, or an
       // inference-only pointwise one with FP32 weights, runs its device forward
-      // with the half B operand (the _h kernels) instead of the FP32 one.
+      // with the half B operand (the _h kernels) instead of the FP32 one; so do
+      // the MoE expert banks, int8 or FP32, with their source.
       // Weights keep their format, and the result the layer
       // hands back to the CPU stays Single - only the column matrix inside
       // OpenCL memory narrows. Read by TNNetLayerConcatedWeights.EnableOpenCL,
@@ -23731,7 +23753,8 @@ type
       // Returns every layer to the FP32 input path. Coded by Claude (AI).
       procedure DisableInt8Input();
       {$IFDEF OpenCL}
-      // FP16 activation mode for convolutions (see FOpenCLFP16). Set it
+      // FP16 activation mode of convolutions and MoE expert banks (see
+      // FOpenCLFP16). Set it
       // BEFORE EnableOpenCL; afterwards it has no effect.
       property OpenCLFP16: boolean
         read FOpenCLFP16 write FOpenCLFP16; // Coded by Claude (AI).
@@ -47465,20 +47488,28 @@ end;
 
 { TNNetMoEExpertBankCL }
 
-constructor TNNetMoEExpertBankCL.Create(NN: TNNet; pGateUp, pInt8: boolean);
+constructor TNNetMoEExpertBankCL.Create(NN: TNNet;
+  pGateUp, pInt8, pFP16: boolean);
+var
+  EntryPoint: string;
 begin
-  if pGateUp then
+  if pGateUp then EntryPoint := 'cai_moe_expert_gateup'
+  else EntryPoint := 'cai_moe_expert_down';
+  if pInt8 then EntryPoint := EntryPoint + '_int8';
+  if pFP16 then
   begin
-    if pInt8
-      then inherited Create(NN, 'cai_moe_expert_gateup_int8')
-      else inherited Create(NN, 'cai_moe_expert_gateup');
+    inherited Create(NN, EntryPoint + '_h');
+    if Assigned(FKernel.Kernel) then
+      FCastFP16Kernel := FKernel.CreateKernel('cai_f32_to_half');
+    if not ReadsHalfSource() then
+    begin
+      // The OpenCL device rejected a half kernel: bind the FP32-source one.
+      NN.FreeKernelIfNotShared(FKernelName, FKernel);
+      FKernelName := EntryPoint;
+      FKernel := NN.GetKernel(FKernelName);
+    end;
   end
-  else
-  begin
-    if pInt8
-      then inherited Create(NN, 'cai_moe_expert_down_int8')
-      else inherited Create(NN, 'cai_moe_expert_down');
-  end;
+  else inherited Create(NN, EntryPoint);
   FGateUp := pGateUp;
   FInt8 := pInt8;
   FUseBias := 0;
@@ -47490,6 +47521,8 @@ end;
 destructor TNNetMoEExpertBankCL.Destroy();
 begin
   if Assigned(FSlotMapKernel) then clReleaseKernel(FSlotMapKernel);
+  if Assigned(FCastFP16Kernel) then clReleaseKernel(FCastFP16Kernel);
+  if Assigned(FBufHalfSource) then clReleaseMemObject(FBufHalfSource);
   if Assigned(FBufW)          then clReleaseMemObject(FBufW);
   if Assigned(FBufScales)     then clReleaseMemObject(FBufScales);
   if Assigned(FBufBias)       then clReleaseMemObject(FBufBias);
@@ -47576,16 +47609,37 @@ begin
   FKernel.RunKernel(k, TokenCnt);
 end;
 
+function TNNetMoEExpertBankCL.ReadsHalfSource(): boolean;
+begin
+  Result := Assigned(FCastFP16Kernel);
+end;
+
+function TNNetMoEExpertBankCL.CastSourceToHalf(pSrcFP32: cl_mem;
+  ElementCount: integer): cl_mem;
+begin
+  FKernel.EnsureBuffer(FBufHalfSource, FCapHalfSource, CL_MEM_READ_WRITE,
+    csize_t(ElementCount) * csHalfSize);
+  // Same in-order queue as the bank launch that reads it, so no wait is needed.
+  if FKernel.RunF32ToHalf(FCastFP16Kernel, pSrcFP32, FBufHalfSource,
+    ElementCount) = CL_SUCCESS then Inc(FCastFP16LaunchCount);
+  Result := FBufHalfSource;
+end;
+
 procedure TNNetMoEExpertBankCL.Compute(SlotMapOwner: TNNetMoEExpertBankCL;
   Source: TNNetVolume; pExternalSrc: cl_mem; OutVol: TNNetVolume;
-  TokenCnt, TopK, OutWidth, InWidth, Flag: integer);
+  TokenCnt, TopK, OutWidth, InWidth, Flag: integer; pHalfSrc: cl_mem = nil);
 var
   bufSrc, bufO: cl_mem;
   k: cl_kernel;
 begin
   k := FKernel.Kernel;
-  // Blocking: the host source may be rewritten before this queue drains.
-  bufSrc := BindOrUploadSource(Source, pExternalSrc, {pBlocking=}true);
+  if pHalfSrc <> nil then bufSrc := pHalfSrc
+  else
+  begin
+    // Blocking: the host source may be rewritten before this queue drains.
+    bufSrc := BindOrUploadSource(Source, pExternalSrc, {pBlocking=}true);
+    if ReadsHalfSource() then bufSrc := CastSourceToHalf(bufSrc, Source.Size);
+  end;
   bufO := ReserveResult(OutVol);
   clSetKernelArg(k,  0, csLongintSize, @TokenCnt);
   clSetKernelArg(k,  1, csLongintSize, @TopK);
@@ -47615,7 +47669,7 @@ end;
 function TNNetMoEExpertBankCL.BufferBytes(): int64;
 begin
   Result := inherited BufferBytes() + int64(FCapW) + FCapScales + FCapBias +
-    FCapSlotExpert + FCapSlotGate + FCapSlotCount;
+    FCapSlotExpert + FCapSlotGate + FCapSlotCount + FCapHalfSource;
 end;
 
 { TNNetRoPECL }
@@ -122645,6 +122699,23 @@ begin
   end;
 end;
 
+function TNNetMoEExpertBankBase.ShouldOpenCLFP16(): boolean;
+begin
+  Result := Assigned(FNN) and FNN.FOpenCLFP16;
+end;
+
+function TNNetMoEExpertBankBase.OpenCLCastFP16LaunchCount(): integer;
+begin
+  if Assigned(FBankCL) then Result := FBankCL.CastFP16LaunchCount
+  else Result := 0;
+end;
+
+procedure TNNetMoEExpertBankBase.CreateBankCL(pFP16: boolean);
+begin
+  FBankCL := TNNetMoEExpertBankCL.Create(FNN, IsGateUpBank(), FQuantInt8, pFP16);
+  FFP16Active := FBankCL.ReadsHalfSource();
+end;
+
 procedure TNNetMoEExpertBankBase.ArmOpenCLWeights();
 begin
   if not Assigned(FBankCL) then exit;
@@ -122657,7 +122728,8 @@ begin
     ForceOutputOnRAM();
     FOutputOnOpenCL := false;
     FreeAndNil(FBankCL);
-    FBankCL := TNNetMoEExpertBankCL.Create(FNN, IsGateUpBank(), FQuantInt8);
+    // TNNet.OpenCLFP16 is read by EnableOpenCL only, so keep its verdict.
+    CreateBankCL(FFP16Active);
   end;
   // The kernels stride the bank by FVectorSize, so an int8 table whose row
   // width says otherwise must not be uploaded: stay unarmed (CPU forward).
@@ -122705,8 +122777,7 @@ begin
   // (see TNNetDepthwiseConv.EnableOpenCL for the same reasoning).
   FHasOpenCL := true;
   if not OpenCLBankReady() then exit;
-  if not Assigned(FBankCL) then
-    FBankCL := TNNetMoEExpertBankCL.Create(FNN, IsGateUpBank(), FQuantInt8);
+  if not Assigned(FBankCL) then CreateBankCL(ShouldOpenCLFP16());
   // Armed unconditionally, NOT on FShouldOpenCL: TNNet.ForceOpenCL runs after
   // EnableOpenCL, so a verdict-checked arm would leave a forced layer (the
   // parity tests) with no resident weights.
@@ -123171,8 +123242,9 @@ end;
 // OpenCL memory. Coded by Claude (AI).
 procedure TNNetMoEExpertBankGateUp.ComputeOpenCL();
 var
-  SourceBuffer: cl_mem;
+  SourceBuffer, HalfSourceBuffer: cl_mem;
   ScaleInputFlag: integer;
+  SharesHalfSourceCopy: boolean;
 begin
   ArmOpenCLWeightsIfStale();
   if ShouldBuildSlotMapOnOpenCL() then
@@ -123200,9 +123272,23 @@ begin
     SourceBuffer := nil;
     FPrevLayer.ForceOutputOnRAM();
   end;
+  // The router linear and this bank read the same source: the first of them to
+  // run in a forward pass casts it to half and the other binds that copy.
+  SharesHalfSourceCopy := FFP16Active and (SourceBuffer <> nil) and
+    (FNN.FOpenCLHalfCopyPass <> 0);
+  HalfSourceBuffer := nil;
+  if SharesHalfSourceCopy then
+    HalfSourceBuffer := FPrevLayer.OpenCLHalfOutputCopy(
+      FNN.FOpenCLHalfCopyPass, SourceBuffer, FPrevLayer.FOutput.Size,
+      FBankCL.OutputKernel());
   if FScaleInputByGate then ScaleInputFlag := 1 else ScaleInputFlag := 0;
   FBankCL.Compute(FBankCL, FPrevLayer.FOutput, SourceBuffer, FOutput,
-    FTokenCnt, FTopK, FExpertWidth, FVectorSize, ScaleInputFlag);
+    FTokenCnt, FTopK, FExpertWidth, FVectorSize, ScaleInputFlag,
+    HalfSourceBuffer);
+  if SharesHalfSourceCopy and (HalfSourceBuffer = nil) then
+    FPrevLayer.PublishOpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
+      SourceBuffer, FBankCL.HalfSourceBuffer, FPrevLayer.FOutput.Size,
+      FBankCL.OutputKernel());
   FSlotMapOnOpenCL := true;
   FOutputOnOpenCL := true;
   FOutputOnRAM := false;

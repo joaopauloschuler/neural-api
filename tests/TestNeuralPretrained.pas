@@ -778,6 +778,7 @@ type
     procedure TestQwen2LogitParity;
     procedure TestQwen3LogitParity;
     procedure TestQwen3MoeLogitParity;
+    procedure TestQwen3MoeFP16OpenCLParity;
     procedure TestQwen3MoeMixedLogitParity;
     procedure TestLlama4ConfigParity;
     procedure TestLlama4LogitParity;
@@ -12868,6 +12869,101 @@ begin
     NN.Free;
   end;
 end;
+
+// The tiny_qwen3_moe forward on OpenCL with TNNet.OpenCLFP16 against the same
+// forward without it, with FP32 and with int8 weights. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen3MoeFP16OpenCLParity;
+{$IFDEF OpenCL}
+const
+  SeqLen = 4;
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  procedure ComputeLogits(QuantizeInt8, HalfActivations: boolean;
+    Logits: TNNetVolume);
+  var
+    NN: TNNet;
+    Config: TLlamaConfig;
+    Input: TNNetVolume;
+    What: string;
+    LayerPos, TokenPos, BankCount: integer;
+    IsGateUp: boolean;
+  begin
+    What := Format('int8 %s, half activations %s',
+      [BoolToStr(QuantizeInt8, 'on', 'off'),
+       BoolToStr(HalfActivations, 'on', 'off')]);
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    NN := BuildQwen3MoeFromSafeTensorsEx(
+      FixturePath('tiny_qwen3_moe.safetensors'), Config, SeqLen,
+      {pTrainable=}false, FixturePath('tiny_qwen3_moe_config.json'),
+      QuantizeInt8);
+    try
+      NN.OpenCLFP16 := HalfActivations;
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      NN.ForceOpenCL(true);
+      for TokenPos := 0 to SeqLen - 1 do
+        Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+      NN.Compute(Input);
+      NN.GetOutput(Logits);
+      BankCount := 0;
+      for LayerPos := 0 to NN.GetLastLayerIdx() do
+      begin
+        IsGateUp := NN.Layers[LayerPos] is TNNetMoEExpertBankGateUp;
+        if not (IsGateUp or (NN.Layers[LayerPos] is TNNetMoEExpertBankDown)) then
+          continue;
+        Inc(BankCount);
+        AssertEquals(What + ': bank FP16Active', HalfActivations,
+          TNNetLayerConcatedWeights(NN.Layers[LayerPos]).FP16Active);
+        AssertTrue(What + ': bank ran on OpenCL',
+          NN.Layers[LayerPos].ForwardGPUCnt > 0);
+        // The gate|up bank binds the half copy the router linear cast.
+        AssertEquals(What + ': casts of bank ' + IntToStr(LayerPos),
+          Ord(HalfActivations and not IsGateUp),
+          NN.Layers[LayerPos].OpenCLCastFP16LaunchCount());
+      end;
+      AssertEquals(What + ': banks', 2 * Config.NumLayers, BankCount);
+    finally
+      NN.Free;
+      Input.Free;
+    end;
+  end;
+
+var
+  LogitsFP32, LogitsFP16: TNNetVolume;
+  QuantizeInt8: boolean;
+  RelativeDrift: double;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  LogitsFP32 := TNNetVolume.Create();
+  LogitsFP16 := TNNetVolume.Create();
+  try
+    for QuantizeInt8 := false to true do
+    begin
+      ComputeLogits(QuantizeInt8, false, LogitsFP32);
+      ComputeLogits(QuantizeInt8, true, LogitsFP16);
+      RelativeDrift := MaxAbsVolumeDiff(LogitsFP32, LogitsFP16) /
+        LogitsFP32.GetMaxAbs();
+      WriteLn(Format('  tiny_qwen3_moe fp16, int8 weights %s: max |diff| / ' +
+        'max |logit| = %.3e', [BoolToStr(QuantizeInt8, 'on', 'off'),
+        RelativeDrift]));
+      AssertTrue('relative drift ' + FloatToStr(RelativeDrift) +
+        ' in (0, 1e-2)', (RelativeDrift > 0) and (RelativeDrift < 1e-2));
+    end;
+  finally
+    LogitsFP16.Free;
+    LogitsFP32.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
 
 // Verifies the Qwen3-MoE MIXED dense/MoE stack import path (the follow-up to
 // TestQwen3MoeLogitParity, which only covers the uniform all-MoE stack).

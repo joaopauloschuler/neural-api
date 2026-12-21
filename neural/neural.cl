@@ -8285,6 +8285,215 @@ __kernel void cai_moe_expert_gateup_int8
   FOut[pair * FExpertWidth + w] = result;
 } // end of kernel
 
+// The loop of cai_moe_expert_down and cai_moe_expert_down_int8 over a half
+// hidden state, read through vload_half; CodesAreWeights as in
+// cai_moe_expert_gateup_h_body. Coded by Claude (AI).
+static inline void cai_moe_expert_down_h_body
+(
+  const int FTokenCnt,
+  const int FTopK,
+  const int FHiddenSize,
+  const int FExpertWidth,
+  const int FUnitCombine,
+  const int FUseBias,
+  __global const int*   FSlotExpert,
+  __global const float* FSlotGate,
+  __global const int*   FSlotCount,
+  __global const half*  FHidden,
+  __global const float* FWeights,
+  __global const char*  FCodes,
+  const int CodesAreWeights,
+  __global const float* FScales,
+  __global const float* FBias,
+  __global float* FOut
+)
+{
+  const int h = get_global_id(0);
+  const int t = get_global_id(1);
+  if ((h >= FHiddenSize) || (t >= FTokenCnt)) return;
+
+  const int PairBase = t * FTopK;
+  const int SlotCnt = FSlotCount[t];
+  float acc = 0.0f;
+
+  for (int j = 0; j < SlotCnt; j++)
+  {
+    const int e = FSlotExpert[PairBase + j];
+    const float g = (FUnitCombine != 0) ? 1.0f : FSlotGate[PairBase + j];
+    const int row = e * FHiddenSize + h;
+    // 64-bit offset: a whole bank can exceed 2^31 weights.
+    const long wBase = (long)row * FExpertWidth;
+    const int hBase = (PairBase + j) * FExpertWidth;
+    float d = 0.0f;
+    for (int i = 0; i < FExpertWidth; i++)
+    {
+      d = mad(CodesAreWeights ? convert_float(FCodes[wBase + i])
+        : FWeights[wBase + i], vload_half(hBase + i, FHidden), d);
+    }
+    if (CodesAreWeights) d *= FScales[row];
+    if (FUseBias != 0) d += FBias[row];
+    acc = mad(g, d, acc);
+  }
+
+  FOut[t * FHiddenSize + h] = acc;
+}
+
+// cai_moe_expert_down with a half source. Coded by Claude (AI).
+__kernel void cai_moe_expert_down_h
+(
+  const int FTokenCnt,
+  const int FTopK,
+  const int FHiddenSize,
+  const int FExpertWidth,
+  const int FUnitCombine,
+  const int FUseBias,
+  __global const int*   FSlotExpert,
+  __global const float* FSlotGate,
+  __global const int*   FSlotCount,
+  __global const half*  FHidden,
+  __global const float* FWeights,
+  __global const float* FBias,
+  __global float* FOut
+)
+{
+  cai_moe_expert_down_h_body(FTokenCnt, FTopK, FHiddenSize, FExpertWidth,
+    FUnitCombine, FUseBias, FSlotExpert, FSlotGate, FSlotCount, FHidden, FWeights, 0, 0,
+    0, FBias, FOut);
+} // end of kernel
+
+// cai_moe_expert_down_int8 with a half source. Coded by Claude (AI).
+__kernel void cai_moe_expert_down_int8_h
+(
+  const int FTokenCnt,
+  const int FTopK,
+  const int FHiddenSize,
+  const int FExpertWidth,
+  const int FUnitCombine,
+  const int FUseBias,
+  __global const int*   FSlotExpert,
+  __global const float* FSlotGate,
+  __global const int*   FSlotCount,
+  __global const half*  FHidden,
+  __global const char*  FCodes,
+  __global const float* FBias,
+  __global float* FOut,
+  __global const float* FScales
+)
+{
+  cai_moe_expert_down_h_body(FTokenCnt, FTopK, FHiddenSize, FExpertWidth,
+    FUnitCombine, FUseBias, FSlotExpert, FSlotGate, FSlotCount, FHidden, 0, FCodes, 1,
+    FScales, FBias, FOut);
+} // end of kernel
+
+// The loop of cai_moe_expert_gateup and cai_moe_expert_gateup_int8 over a half
+// source, read through vload_half. CodesAreWeights, a compile-time constant at
+// both call sites, picks FCodes with FScales over FWeights. Coded by Claude (AI).
+static inline void cai_moe_expert_gateup_h_body
+(
+  const int FTokenCnt,
+  const int FTopK,
+  const int FExpertWidth,
+  const int FVectorSize,
+  const int FScaleInput,
+  const int FUseBias,
+  __global const int*   FSlotExpert,
+  __global const float* FSlotGate,
+  __global const int*   FSlotCount,
+  __global const half*  FSource,
+  __global const float* FWeights,
+  __global const char*  FCodes,
+  const int CodesAreWeights,
+  __global const float* FScales,
+  __global const float* FBias,
+  __global float* FOut
+)
+{
+  const int w = get_global_id(0);
+  const int pair = get_global_id(1);
+  if ((w >= FExpertWidth) || (pair >= FTokenCnt * FTopK)) return;
+
+  const int t = pair / FTopK;
+  const int j = pair - t * FTopK;
+  float result = 0.0f;
+  if (j < FSlotCount[t])
+  {
+    const int e = FSlotExpert[pair];
+    const float s = (FScaleInput != 0) ? FSlotGate[pair] : 1.0f;
+    const int upRow = e * 2 * FExpertWidth + w;
+    const int gateRow = upRow + FExpertWidth;
+    // 64-bit offsets: a whole bank can exceed 2^31 weights.
+    const long upBase = (long)upRow * FVectorSize;
+    const long gateBase = (long)gateRow * FVectorSize;
+    const int srcBase = t * FVectorSize;
+    float up = 0.0f;
+    float g = 0.0f;
+    for (int i = 0; i < FVectorSize; i++)
+    {
+      const float x = vload_half(srcBase + i, FSource);
+      up = mad(CodesAreWeights ? convert_float(FCodes[upBase + i])
+        : FWeights[upBase + i], x, up);
+      g = mad(CodesAreWeights ? convert_float(FCodes[gateBase + i])
+        : FWeights[gateBase + i], x, g);
+    }
+    up *= CodesAreWeights ? FScales[upRow] * s : s;
+    g *= CodesAreWeights ? FScales[gateRow] * s : s;
+    if (FUseBias != 0)
+    {
+      up += FBias[upRow];
+      g += FBias[gateRow];
+    }
+    result = up * (g * (1.0f / (1.0f + exp(-g))));
+  }
+  FOut[pair * FExpertWidth + w] = result;
+}
+
+// cai_moe_expert_gateup with a half source. Coded by Claude (AI).
+__kernel void cai_moe_expert_gateup_h
+(
+  const int FTokenCnt,
+  const int FTopK,
+  const int FExpertWidth,
+  const int FVectorSize,
+  const int FScaleInput,
+  const int FUseBias,
+  __global const int*   FSlotExpert,
+  __global const float* FSlotGate,
+  __global const int*   FSlotCount,
+  __global const half*  FSource,
+  __global const float* FWeights,
+  __global const float* FBias,
+  __global float* FOut
+)
+{
+  cai_moe_expert_gateup_h_body(FTokenCnt, FTopK, FExpertWidth, FVectorSize,
+    FScaleInput, FUseBias, FSlotExpert, FSlotGate, FSlotCount, FSource, FWeights, 0, 0,
+    0, FBias, FOut);
+} // end of kernel
+
+// cai_moe_expert_gateup_int8 with a half source. Coded by Claude (AI).
+__kernel void cai_moe_expert_gateup_int8_h
+(
+  const int FTokenCnt,
+  const int FTopK,
+  const int FExpertWidth,
+  const int FVectorSize,
+  const int FScaleInput,
+  const int FUseBias,
+  __global const int*   FSlotExpert,
+  __global const float* FSlotGate,
+  __global const int*   FSlotCount,
+  __global const half*  FSource,
+  __global const char*  FCodes,
+  __global const float* FBias,
+  __global float* FOut,
+  __global const float* FScales
+)
+{
+  cai_moe_expert_gateup_h_body(FTokenCnt, FTopK, FExpertWidth, FVectorSize,
+    FScaleInput, FUseBias, FSlotExpert, FSlotGate, FSlotCount, FSource, 0, FCodes, 1,
+    FScales, FBias, FOut);
+} // end of kernel
+
 // Upper bound on the k of cai_topk_gate (its private selection buffers). The
 // host checks it before launching and keeps a larger k on the CPU.
 #define CAI_TOPK_GATE_MAX_K 32

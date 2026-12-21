@@ -2600,6 +2600,12 @@ type
     procedure TestFusedSDPAOpenCLExtremeScores;
   end;
 
+{$IFDEF OpenCL}
+// The first device of the first OpenCL platform; false when there is none.
+function AcquireFirstOpenCLDevice(out APlatform: cl_platform_id;
+  out ADevice: cl_device_id): boolean;
+{$ENDIF}
+
 implementation
 
 type
@@ -42509,11 +42515,6 @@ begin
     NN.Free; ChainedNN.Free; Input.Free; Desired.Free; TrainedOutput.Free;
   end;
 end;
-
-{$IFDEF OpenCL}
-function AcquireFirstOpenCLDevice(out APlatform: cl_platform_id;
-  out ADevice: cl_device_id): boolean; forward;
-{$ENDIF}
 
 // Fills every weight and bias of Cell with uniform values in [-0.3, 0.3).
 procedure RandomizeRecurrentCellWeights(Cell: TNNetLayer);

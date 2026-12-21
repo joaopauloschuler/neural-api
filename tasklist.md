@@ -818,7 +818,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       prints the notice with the layer count.
       `TNNet.FOpenCLFP16` (neuralnetwork.pas) is read by
       `TNNetConvolution.ShouldOpenCLFP16` (true for int8 and int4 weights, and
-      for FP32 weights when the layer is pointwise and not trainable) and
+      for FP32 weights when the layer is pointwise and not trainable), by
+      `TNNetMoEExpertBankBase.ShouldOpenCLFP16` (int8 and FP32 weights) and
       by `TNNet.PrepareForwardPass` (the pass id of the shared half copy).
       examples/GemmBench has its own switch (`--b fp16`, int8 and int4
       rows). No other program reads it.
@@ -836,6 +837,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `CreateFP32WeightsKernel` pick the `_h` entry point, and
       `TNNetConvolutionBase.EnableOpenCL` picks `cai_im2col_h`.
       With half block scales the int4 names end in `_h_hs`.
+      A bank has no `TDotProductSharedKernel`: `TNNetMoEExpertBankCL.Create`
+      picks the `_h` entry point and casts with its own `cai_f32_to_half`
+      handle; it falls back to the FP32-source kernel when the OpenCL device
+      rejects one of the two, and `FFP16Active` follows.
       `TEasyOpenCL` compiles one program from neural.cl; a kernel the OpenCL
       device rejects comes back unassigned and the layer keeps the FP32 B
       operand, or the FP32 block scales when only the `_h_hs` split-K kernel
@@ -846,8 +851,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       source or an uploaded B operand (`PrepareBOperand`, neuralopencl.pas);
       `cai_im2col_h` writes half while it gathers. Buffers that hold
       half: `FInputBufferBsFP16` of each `TDotProductSharedKernel`;
+      `FBufHalfSource` of each `TNNetMoEExpertBankCL`;
       `TNNetLayer.FOpenCLHalfCopy` (neuralnetwork.pas), which is a
-      reference to the `FInputBufferBsFP16` of the first consumer of a source
+      reference to the half buffer of the first consumer of a source
       in the forward pass.
       What stays FP32, and why that matters: every kernel accumulates in
       `float`; the split-K partials (a raw slab sum can exceed 65504, the
@@ -877,14 +883,14 @@ tools under `tools/` need no approval when they help the Pascal coding.
       | spatial convolution, int8 or int4 weights: `cai_im2col_h` + the kernels of the linear row | yes (not on the chat path) | neural.cl |
       | linear, int4 weights: `cai_dot_product_int4_splitk_h` + `cai_dot_product_int8_splitk_reduce`, `_int4_tiled_h`, `_int4_tiled_h_splitk`, `_int4_tiled_h_block`, each with an `_h_hs` twin for half block scales | yes | neural.cl |
       | linear, FP32 weights: `cai_dot_product_h`, `cai_dot_product_tiled_h` | yes | neural.cl |
-      | bank, int8 or FP32 weights: `cai_moe_expert_gateup[_int8]`, `cai_moe_expert_down[_int8]` | no | neuralnetwork.pas:46974; neural.cl:7495, 7554, 7379, 7431 |
+      | bank, int8 or FP32 weights: `cai_moe_expert_gateup_h`, `cai_moe_expert_gateup_int8_h`, `cai_moe_expert_down_h`, `cai_moe_expert_down_int8_h` | yes | neural.cl |
       | `TNNetFullConnect`, int8 weights | no (`ShouldOpenCLFP16` is false, 93467); no chat builder creates one | neuralnetwork.pas:126551 |
       | attention: `cai_sdpa_decode_split[_int8]` | not applicable: it reads the KV cache, not weights | neural.cl:6133, 7181 |
       | `TNNetEmbedding` gather | not applicable: no B operand | neural.cl:3891 |
 
-      The missing consumer is the banks: in a qwen3_moe or olmoe block the
+      In a qwen3_moe or olmoe block the
       banks do more multiply-accumulates (from the layer shapes) than the four
-      attention linears, which have the half path; the bank kernels are one
+      attention linears; the bank kernels are one
       scalar loop per work-item (item "Follow-ups of the `TNNetTopKGate`"
       below).
       Recorded measurement: the owner measured +10.2% decode speed on a 27B
@@ -926,29 +932,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       For FH8: `cai_dot_product_int8_splitk_reduce` does the residual add,
       and the kernels `cai_dot_product_int4_*_h_hs` read half block scales
       under `--int4 --experimental-fp16`.
-  - [ ] FH7. Half path for the banks. `TNNetMoEExpertBankCL`
-        (neuralnetwork.pas:6998) is not a `TDotProductSharedKernel`, so it
-        gets its own `_h` twins: `cai_moe_expert_gateup_h`,
-        `cai_moe_expert_gateup_int8_h`, `cai_moe_expert_down_h`,
-        `cai_moe_expert_down_int8_h` (the loops of neural.cl:7495, 7554,
-        7379, 7431 with `vload_half` on the source). The gate|up bank reads
-        the block's normed source, which the router linear also reads: it
-        binds `FSourceLayer.OpenCLHalfOutputCopy` when a consumer
-        published one in this pass, else it casts with
-        `TEasyOpenCL.RunF32ToHalf` and publishes. The down bank casts the
-        gate|up output (one consumer, so no sharing). `TNNetMoEExpertBankBase` overrides
-        `ShouldOpenCLFP16` and picks the entry point in
-        `TNNetMoEExpertBankCL.Create` (121596, 121645) the way it picks the
-        int8 one. First step: read `TNNetMoEExpertBankBase.EnableOpenCL`
-        (121636) and `TNNetMoEExpertBankCL.Compute` (46974) and confirm that
-        a bank can reach the net's `cai_f32_to_half` kernel without a
-        `TDotProductSharedKernel`; this plan did not verify it. Tests:
-        `TestMoEExpertBankFP16OpenCLParity` in tests/TestNeuralLayersExtra.pas
-        beside `TestMoEExpertBankInt8Parity` (203): int8 and FP32 banks,
-        decode and 4 tokens, max |difference| to the CPU < 1e-2, cast count
-        through `OpenCLCastFP16LaunchCount`; `TestQwen3MoeLogitParity`
-        fixture (`tiny_qwen3_moe`) run with `OpenCLFP16`: logits within
-        1e-2 relative of the OpenCL run without it.
   - [ ] FH8. Real checkpoints on a GPU (Colab, L4). First step: load
         `Qwen/Qwen2.5-0.5B-Instruct` with `--gpu --experimental-fp16` and
         read the layer count in the notice for each weight mode; a count
@@ -971,8 +954,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `schu-colab cost`. Ends when every weight mode has both numbers and
         a pass or fail against the two criteria. The owner's 27B number
         needs more than the 24 GB of an L4 for the int8 codes; repeating it
-        on `--gpu A100` is not part of FH8 (decided 2026-11-30). Depends on
-        FH7.
+        on `--gpu A100` is not part of FH8 (decided 2026-11-30).
   - [ ] FH9. Texts follow the measurements. For each weight mode that
         passed FH8, remove "under construction" from the help text
         (neuralchatengine.pas:667), the startup notice (2488), the field
@@ -1666,7 +1648,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         use `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
         (neuralnetwork.pas:17448, 17548), which the Llama builder uses
         (`BuildMixtralMoEBranch`, neuralpretrained.pas:23107). So the
-        reduced-precision subtasks FH7 and IA3 (they change the banks) do
+        half path of the banks and subtask IA3 (it changes the banks) do
         not reach a DeepSeek net today.
       - It has no `pWeightOwner`, `pLoRAAdapterDir`, `pOmitLMHead`;
         `BuildFromPretrained` raises for `pWeightOwner` on a model_type
@@ -1859,7 +1841,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       true`: the reference does not renormalize at all (v2:101-116), the
       DeepSeek builder does (66346-66348), and no known V2 checkpoint sets
       it (RECALLED), so DV5 makes the reader raise for that combination.
-      Ordering with other entries: FH7 and IA3 change the inside of the
+      Ordering with other entries: IA3 changes the inside of the
       banks and DV3 only creates them, so either order works; the int8 rows
       of DV8 are measured again after IA3 only if the owner asks. "GGUF
       Feature B" keeps "deepseek2" out of scope; nothing here changes that.

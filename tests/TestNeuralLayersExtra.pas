@@ -201,6 +201,7 @@ type
     procedure TestMoEExpertBankBackpropagateRaises;
     // int8 weight storage on both banks.
     procedure TestMoEExpertBankInt8Parity;
+    procedure TestMoEExpertBankFP16OpenCLParity;
     procedure TestMoEExpertBankInt8ParityDenseGate;
     procedure TestMoEExpertBankInt8DetectsSwappedHalves;
     procedure TestMoEExpertBankInt8QuantizeSweep;
@@ -315,6 +316,11 @@ type
   end;
 
 implementation
+
+{$IFDEF OpenCL}
+uses
+  cl, TestNeuralNumerical;
+{$ENDIF}
 
 procedure TTestNeuralLayersExtra.TestDetectAnomalyCleanForwardBackward;
 var
@@ -8970,6 +8976,141 @@ begin
     {ExpertWidth=}4, {TopCnt=}2, {UniformRouting=}false, 'int8 k<E',
     {QuantizeBanks=}true, {SwapBankHalves=}false, csMoEBankInt8Tolerance);
 end;
+
+// Both banks under TNNet.OpenCLFP16 against the CPU. The router linear, the
+// gate|up bank and a late linear read one resident source. Coded by Claude (AI).
+procedure TTestNeuralLayersExtra.TestMoEExpertBankFP16OpenCLParity;
+{$IFDEF OpenCL}
+const
+  HiddenSize = 24;
+  ExpertCnt = 5;
+  ExpertWidth = 16;
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  // Compares Actual with Expected and returns the largest |difference|.
+  function CheckParity(const What: string; Expected, Actual: TNNetVolume):
+    TNeuralFloat;
+  var
+    Pos: integer;
+  begin
+    AssertEquals(What + ': size', Expected.Size, Actual.Size);
+    AssertTrue(What + ': the CPU output is not zero', Expected.GetMaxAbs() > 1e-2);
+    Result := 0;
+    for Pos := 0 to Expected.Size - 1 do
+      Result := Max(Result, Abs(Expected.FData[Pos] - Actual.FData[Pos]));
+    AssertTrue(What + ': max |difference| to the CPU ' + FloatToStr(Result) +
+      ' must be < 1e-2', Result < 1e-2);
+  end;
+
+  // HalfRouter: the router linear reads a half B, so it casts the source;
+  // otherwise it is trainable, reads FP32 and leaves the cast to the bank.
+  procedure RunCase(TokenCnt: integer; QuantizeBanks, HalfRouter: boolean);
+  var
+    NN: TNNet;
+    Input: TNNetVolume;
+    Source, RouterLinear, Router, BankGateUp, BankDown, LateLinear: TNNetLayer;
+    Checked: array[0..2] of TNNetLayer;
+    CastCounts: array[0..3] of integer;
+    OutCPU: array[0..2] of TNNetVolume;
+    What: string;
+    Pos: integer;
+    GateUpDiff, DownDiff: TNeuralFloat;
+  begin
+    What := Format('%s banks, %d token(s), half router %s',
+      [IfThen(QuantizeBanks, 'int8', 'FP32'), TokenCnt,
+       BoolToStr(HalfRouter, 'yes', 'no')]);
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(TokenCnt, 1, HiddenSize);
+    for Pos := 0 to High(OutCPU) do OutCPU[Pos] := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(TokenCnt, 1, HiddenSize));
+      Source := NN.AddLayer(TNNetPointwiseConvLinear.Create(HiddenSize));
+      RouterLinear := NN.AddLayer(TNNetPointwiseConvLinear.Create(ExpertCnt));
+      NN.AddLayer(TNNetPointwiseSoftMax.Create());
+      Router := NN.AddLayer(TNNetTopKGate.Create({TopCnt=}2, {pRenormalize=}true));
+      BankGateUp := NN.AddLayer(TNNetMoEExpertBankGateUp.Create(ExpertCnt,
+        ExpertWidth, Source, Router));
+      BankDown := NN.AddLayer(TNNetMoEExpertBankDown.Create(ExpertCnt, HiddenSize));
+      LateLinear := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(HiddenSize),
+        Source);
+      NN.SetTrainable(false, {pLowMemory=}false);
+      if not HalfRouter then RouterLinear.SetTrainable(true);
+      FillMoEBankLinear(Source, 5, 0);
+      FillMoEBankLinear(RouterLinear, 4, 0);
+      FillMoEBankLinear(BankGateUp, 1, 0);
+      FillMoEBankLinear(BankDown, 2, 0);
+      FillMoEBankLinear(LateLinear, 6, 0);
+      if QuantizeBanks then
+      begin
+        TNNetLayerConcatedWeights(BankGateUp).QuantizeWeightsInt8();
+        TNNetLayerConcatedWeights(BankDown).QuantizeWeightsInt8();
+      end;
+      for Pos := 0 to Input.Size - 1 do Input.FData[Pos] := Sin(Pos * 0.37) * 0.3;
+      Checked[0] := BankGateUp; Checked[1] := BankDown; Checked[2] := LateLinear;
+      NN.Compute(Input);
+      for Pos := 0 to High(Checked) do OutCPU[Pos].Copy(Checked[Pos].Output);
+
+      NN.OpenCLFP16 := true;
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      NN.ForceOpenCL(true);
+      AssertTrue(What + ': gate|up FP16Active',
+        TNNetLayerConcatedWeights(BankGateUp).FP16Active);
+      AssertTrue(What + ': down FP16Active',
+        TNNetLayerConcatedWeights(BankDown).FP16Active);
+      AssertEquals(What + ': the router linear reads a half B', HalfRouter,
+        TNNetLayerConcatedWeights(RouterLinear).FP16Active);
+      // The source, the late linear and both banks, plus a half router linear.
+      AssertEquals(What + ': layers counted', 4 + Ord(HalfRouter),
+        NN.CountOpenCLFP16Layers());
+      NN.Compute(Input);
+      CastCounts[0] := RouterLinear.OpenCLCastFP16LaunchCount();
+      CastCounts[1] := BankGateUp.OpenCLCastFP16LaunchCount();
+      CastCounts[2] := BankDown.OpenCLCastFP16LaunchCount();
+      CastCounts[3] := LateLinear.OpenCLCastFP16LaunchCount();
+      AssertEquals(What + ': router casts', Ord(HalfRouter), CastCounts[0]);
+      AssertEquals(What + ': gate|up casts', 1 - Ord(HalfRouter), CastCounts[1]);
+      AssertEquals(What + ': down casts', 1, CastCounts[2]);
+      AssertEquals(What + ': the late linear binds the shared copy', 0,
+        CastCounts[3]);
+      AssertTrue(What + ': gate|up ran on OpenCL', BankGateUp.ForwardGPUCnt > 0);
+      AssertTrue(What + ': down ran on OpenCL', BankDown.ForwardGPUCnt > 0);
+      for Pos := 0 to High(Checked) do Checked[Pos].ForceOutputOnRAM();
+      GateUpDiff := CheckParity(What + ', gate|up', OutCPU[0], BankGateUp.Output);
+      DownDiff := CheckParity(What + ', down', OutCPU[1], BankDown.Output);
+      CheckParity(What + ', late linear', OutCPU[2], LateLinear.Output);
+      // 0 would mean that the FP32-source kernel ran.
+      AssertTrue(What + ': the half source changes the output', DownDiff > 0);
+      WriteLn('  MoE bank FP16 OpenCL (', What, '): gate|up max|diff|=',
+        GateUpDiff:0:9, ' down max|diff|=', DownDiff:0:9);
+    finally
+      for Pos := 0 to High(OutCPU) do OutCPU[Pos].Free;
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+
+var
+  QuantizeBanks, HalfRouter: boolean;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for QuantizeBanks := false to true do
+    for HalfRouter := false to true do
+    begin
+      RunCase({TokenCnt=}1, QuantizeBanks, HalfRouter);
+      RunCase({TokenCnt=}4, QuantizeBanks, HalfRouter);
+    end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
 
 procedure TTestNeuralLayersExtra.TestMoEExpertBankInt8ParityDenseGate;
 begin
