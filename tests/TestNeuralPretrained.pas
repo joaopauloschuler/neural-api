@@ -724,6 +724,7 @@ type
     procedure TestChatEngineGGUFSamplingDefaults;
     procedure TestChatLogitAgreementPico;
     procedure TestLlamaChatInt8InputTakesInt8Path;
+    procedure TestLlamaChatInt8InputPrefillWindowParity;
     procedure TestLlamaChatFP16OpenCLParity;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
@@ -18101,6 +18102,96 @@ begin
     Engine.Free;
     RemoveChatModelDir(Dir);
   end;
+end;
+
+// The int8-input path under --int8 (tiny_llama) and --int4 (tiny_llama_chat,
+// rows of 32): --prefill-window 4 gives the greedy reply ids of width-1 prefill.
+procedure TTestNeuralPretrained.TestLlamaChatInt8InputPrefillWindowParity;
+const
+  Ctx = 16;
+  PromptLen = 7;
+  MaxNew = 8;
+  WindowLen = 4;
+var
+  Dir: string;
+
+  // Every linear of Net takes the int8-input path.
+  procedure CheckInt8InputLinears(Net: TNNet; const NetName: string);
+  var
+    LayerPos, LinearCount: integer;
+  begin
+    LinearCount := 0;
+    for LayerPos := 0 to Net.GetLastLayerIdx() do
+      if Net.Layers[LayerPos] is TNNetConvolution then
+      begin
+        Inc(LinearCount);
+        AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+          ' takes the int8-input path', TNNetConvolution(Net.Layers[LayerPos]).
+          ShouldComputeQuantInt8InputCPU());
+      end;
+    AssertTrue(NetName + ' has linears', LinearCount > 0);
+  end;
+
+  procedure RunTurn(const WeightFlags: array of string; PrefillWindow,
+    Vocab: integer; out Turn: TChatTurnRecord);
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    ErrorMsg: string;
+    Prompt: TNeuralIntegerArray;
+    TokenPos: integer;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.AddStrings([Dir, '--greedy', '--cpu', '--ctx', IntToStr(Ctx),
+        '--max-new-tokens', IntToStr(MaxNew), '--prefill-window',
+        IntToStr(PrefillWindow)]);
+      Args.AddStrings(WeightFlags);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      ErrorMsg := '';
+      if not Engine.LoadModel(Opt, ErrorMsg) then Fail('LoadModel: ' + ErrorMsg);
+      SetLength(Prompt, PromptLen);
+      for TokenPos := 0 to PromptLen - 1 do
+        Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      Turn.Reply := Engine.GenerateFromIds(Prompt, Engine.Opt);
+      Turn.Completion := Engine.LastCompletionTokens;
+      Turn.Cached := Copy(Engine.CachedTokens);
+      CheckInt8InputLinears(Engine.NN, WeightFlags[0] + ' net');
+      if PrefillWindow > 0 then
+        CheckInt8InputLinears(Engine.WindowNN, WeightFlags[0] + ' window net');
+      AssertEquals(WeightFlags[0] + ': prefill windows fed',
+        Ord(PrefillWindow > 0), Engine.LastPrefillWindows);
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  procedure CheckWeightMode(const Stem: string;
+    const WeightFlags: array of string; Vocab: integer);
+  var
+    Reference, Windowed: TChatTurnRecord;
+  begin
+    Dir := MakeChatModelDir(Stem);
+    try
+      // No EOS id in the vocabulary: every reply runs to the token cap.
+      WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+      RunTurn(WeightFlags, 0, Vocab, Reference);
+      RunTurn(WeightFlags, WindowLen, Vocab, Windowed);
+      AssertEquals(WeightFlags[0] + ': reply tokens', MaxNew,
+        Reference.Completion);
+      AssertSameChatTurn(Reference, Windowed, WeightFlags[0]);
+    finally
+      RemoveChatModelDir(Dir);
+    end;
+  end;
+
+begin
+  CheckWeightMode('llama', ['--int8', '--experimental-int8-input'],
+    {Vocab=}11);
+  CheckWeightMode('llama_chat', ['--int4'], {Vocab=}8);
 end;
 
 // --gpu --experimental-fp16 against --gpu under --int8, --fp32 (tiny_llama) and
@@ -39307,7 +39398,7 @@ end;
 // int8 and int4 block weights (and int8 x int8 projections) against the FP32
 // transformer: the step block links the stored int8 table by reference (no
 // table bytes of its own), and the velocity drifts less than the stated share
-// of its largest FP32 value (measured 0.19% int8, 0.45% int8 x int8, 3.1% int4).
+// of its largest FP32 value (measured 0.19% int8, 0.30% int8 x int8, 3.0% int4).
 procedure TTestNeuralPretrained.TestQwenImage21TransformerQuantizedDrift;
 var
   RefRoot: TJSONData;

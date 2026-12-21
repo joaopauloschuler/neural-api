@@ -83180,7 +83180,8 @@ var
       else if MaxAbs < 1 then Tol := 1e-4 else Tol := 1e-4 * MaxAbs;
       AssertTrue(Prefix + aName + ' device vs dequantized FP32: max |diff| = ' +
         FloatToStr(MaxDiffGPU) + ' must be < ' + FloatToStr(Tol), MaxDiffGPU < Tol);
-      // The CPU int4 route also quantizes the input (int8, one scale per tensor).
+      // The CPU int4 route also quantizes the input (int8, one scale per row; a spatial
+      // convolution: one scale for the whole input).
       if MaxAbs < 1 then Tol := 2e-2 else Tol := 2e-2 * MaxAbs;
       AssertTrue(Prefix + aName + ' CPU int4 x int8 vs dequantized FP32: ' +
         'max |diff| = ' + FloatToStr(MaxDiffCPU) + ' must be < ' + FloatToStr(Tol),

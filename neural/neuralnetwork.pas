@@ -1305,8 +1305,8 @@ type
       // Int8 copy of the forward input (Int8InputSource), nil until
       // EnableInt8Input sizes it: most layers never run an int8 input.
       FInputCopyInt8: TNNetVolumeQuant8;
-      // The one scale shared by every element of FInputCopyInt8: a dot product
-      // carries one scale per operand, not one per element.
+      // The largest row scale of FInputCopyInt8; without Int8InputScalePerRow
+      // every row holds this one scale.
       FInputScaleInt8: TNeuralFloat;
       // Creates FInputCopyInt8 sized as the previous layer's output grown by
       // pPadding on each side. Keeps an existing one. Coded by Claude (AI).
@@ -1408,9 +1408,11 @@ type
       // allocate. Call AFTER SetPrevLayer. Coded by Claude (AI).
       procedure EnableInt8Input(); override;
       procedure DisableInt8Input(); override;
-      // Quantizes the whole Int8InputSource into FInputCopyInt8 with ONE
-      // per-tensor scale kept in FInputScaleInt8. Needs EnableInt8Input.
-      // Coded by Claude (AI).
+      // True when each (x, y) row of the int8 input copy has its own scale;
+      // False here: one scale for the whole input.
+      function Int8InputScalePerRow(): boolean; virtual;
+      // Quantizes Int8InputSource into FInputCopyInt8, codes and row scales
+      // (see Int8InputScalePerRow). Needs EnableInt8Input.
       procedure QuantizeInputInt8();
       // Quantizes ONE weight row straight into the armed int8 container:
       // row NeuronIdx receives codes Round(v*127/max|row|) over the
@@ -18034,6 +18036,9 @@ type
       procedure EnableInt8Input(); override;
       procedure DisableInt8Input(); override;
       procedure ArmInt4InputPlanes(); override;
+      // True on a pointwise convolution; a spatial one gathers several input
+      // rows into one column, so their codes share a scale.
+      function Int8InputScalePerRow(): boolean; override;
       // Byte im2col: FInputCopyInt8 -> FInputPreparedInt8 in exactly the layout
       // of PrepareInputForConvolutionFast. Needs EnableInt8Input. Coded by Claude (AI).
       procedure PrepareInputForConvolutionInt8();
@@ -93990,10 +93995,17 @@ begin
   FInputScaleInt8 := 1;
 end;
 
+function TNNetLayerConcatedWeights.Int8InputScalePerRow(): boolean;
+begin
+  Result := false;
+end;
+
 procedure TNNetLayerConcatedWeights.QuantizeInputInt8();
 var
   Source: TNNetVolume;
-  MaxAbs: TNeuralFloat;
+  ScaleData: TNeuralFloatArrPtr;
+  RowScale, LargestScale: TNeuralFloat;
+  RowPos, MaxRowPos, RowBase, RowSize: integer;
 begin
   if not Assigned(FInputCopyInt8) then
   begin
@@ -94010,23 +94022,32 @@ begin
       IntToStr(FInputCopyInt8.Size) + '.');
     exit;
   end;
-  MaxAbs := TNNetVolume.MaxAbsFinite(Source.DataPtr, Source.Size);
-  // The QuantizeInt8 scale, unchanged: codes are Round(v * 127/MaxAbs), so a
-  // code dequantizes as code * MaxAbs/127.
-  FInputScaleInt8 := MaxAbs / 127;
-  if FInputScaleInt8 > 0 then
+  if Int8InputScalePerRow() then
   begin
-    TNNetVolume.QuantizeInt8(FInputCopyInt8.DataPtr, Source.DataPtr,
-      Source.Size, MaxAbs);
+    RowSize := FInputCopyInt8.Depth;
+    MaxRowPos := FInputCopyInt8.ScaleCount - 1;
+    ScaleData := FInputCopyInt8.ScalePtr;
+    LargestScale := 0;
+    RowBase := 0;
+    for RowPos := 0 to MaxRowPos do
+    begin
+      // False is a zero row: its unit scale is not a magnitude.
+      if QuantizeInt8RowTolerant(TNeuralFloatArrPtr(@Source.FData[RowBase]),
+        RowSize, @FInputCopyInt8.FData[RowBase], RowScale) then
+        if RowScale > LargestScale then LargestScale := RowScale;
+      ScaleData^[RowPos] := RowScale;
+      Inc(RowBase, RowSize);
+    end;
+    if LargestScale > 0
+      then FInputScaleInt8 := LargestScale
+      else FInputScaleInt8 := 1;
   end
   else
   begin
-    // Zero (or nothing finite) input: zero codes with unit scale, the
-    // QuantizeWeightsInt8 zero-row convention.
-    FInputCopyInt8.Fill(0);
-    FInputScaleInt8 := 1;
+    QuantizeInt8RowTolerant(Source.DataPtr, Source.Size,
+      @FInputCopyInt8.FData[0], FInputScaleInt8);
+    FInputCopyInt8.ScaleData.Fill(FInputScaleInt8);
   end;
-  FInputCopyInt8.ScaleData.Fill(FInputScaleInt8);
 end;
 
 procedure TNNetLayerConcatedWeights.ImportInt8QuantRow(NeuronIdx: integer;
@@ -124972,10 +124993,10 @@ procedure TNNetConvolution.DotProductsQuantInt8Input(BStart, BFinish, AStart,
 begin
   if FQuantInt4
   then FOutputRaw.DotProductsTiledInt4Int8(FNeurons.Count, BStart, BFinish,
-    FVectorSize, FQuantTableInt4, FInputPreparedInt8, FInputScaleInt8,
+    FVectorSize, FQuantTableInt4, FInputPreparedInt8,
     FTileSizeD, FTileSizeX, AStart, AFinish)
   else FOutputRaw.DotProductsTiledInt8Int8(FNeurons.Count, BStart, BFinish,
-    FVectorSize, FQuantTable, FInputPreparedInt8, FInputScaleInt8,
+    FVectorSize, FQuantTable, FInputPreparedInt8,
     FTileSizeD, FTileSizeX, AStart, AFinish);
 end;
 
@@ -125127,6 +125148,11 @@ begin
     then FInputPreparedInt8.Free;
   FInputPreparedInt8 := nil;
   inherited DisableInt8Input();
+end;
+
+function TNNetConvolutionBase.Int8InputScalePerRow(): boolean;
+begin
+  Result := FPointwise;
 end;
 
 procedure TNNetConvolutionBase.PrepareInputForConvolutionInt8();

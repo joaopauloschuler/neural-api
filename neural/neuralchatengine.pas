@@ -1401,7 +1401,7 @@ begin
   WriteLn('                        (the weights do not change; logits not bit-exact).');
   WriteLn('                        Needs --gpu');
   WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
-  WriteLn('                        (one scale per tensor). With --cpu every linear runs');
+  WriteLn('                        (one scale per token). With --cpu every linear runs');
   WriteLn('                        int8 x int8; MoE expert banks run int8 x FP32. A layer');
   WriteLn('                        that runs on OpenCL ignores it. --int4 on the CPU');
   WriteLn('                        quantizes the activations without this flag. Needs');

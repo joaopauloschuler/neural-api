@@ -1005,30 +1005,30 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `QuantizeInputInt8`; `Compute` reaches it through
       `ComputeQuantInt8InputCPU` (124756) and the chunk scheduler through
       `PrepareChunkedForward` (124727), once, before any chunk runs.
-      How it is quantized: `QuantizeInputInt8` (92938) takes ONE maximum
-      over the whole input volume (`TNNetVolume.MaxAbsFinite`, all rows,
-      all channels), scale = max / 127, symmetric, round to nearest, codes
-      in [-127, 127], NaN -> 0, +/-Inf -> +/-127
-      (`TNNetVolume.QuantizeInt8`, neuralvolume.pas:15709). The scale lives
-      in `FInputScaleInt8` and is copied into every element of
-      `FInputCopyInt8.ScaleData`, which has one slot per row
-      (neuralvolume.pas:21656). The kernels do not read that plane: they
-      take the scale as the `BScale` parameter.
+      How it is quantized: `QuantizeInputInt8` (neuralnetwork.pas) asks
+      `Int8InputScalePerRow`. True (a pointwise convolution, so every
+      linear): `QuantizeInt8RowTolerant` quantizes each row with the
+      maximum of that row and `QuantizeInputInt8` stores the row's scale in
+      `FInputCopyInt8.ScaleData`; `FInputScaleInt8` holds the largest row
+      scale. False (a spatial convolution, whose column matrix gathers
+      several input rows into one): one maximum over the whole input, and
+      every slot of `ScaleData` holds that scale. Scale = max / 127,
+      symmetric, round to nearest, codes in [-127, 127], NaN -> 0, +/-Inf
+      -> +/-127, a zero row -> zero codes with scale 1. The tile loops read
+      the scale of B column `CntB` from `VBs.ScalePtr`.
       What the code does about range: nothing more than the maximum. No
-      clipping, no percentile, no scale per row, no scale per channel.
-      For a transformer that has two costs a convolution does not have.
-      (a) Across tokens: in a prefill window of N tokens one large token
-      sets the scale of all N, so the codes of a token depend on which
-      other tokens share its window, and a width-N forward differs from N
-      width-1 forwards. (b) Inside a token: the inputs of q/k/v and
-      gate/up are RMSNorm outputs, but the input of `o_proj` (attention
-      output) and of `down_proj` (the SwiGLU product) are not normalized,
-      and a channel 127 times larger than the others leaves the others at
-      code 0. Neither cost is measured on a chat checkpoint. Recorded
-      numbers: Qwen-Image transformer velocity drift 0.19% int8 weights,
-      0.45% with the int8-input path, 3.1% int4
-      (`TestQwenImage21TransformerQuantizedDrift`,
-      TestNeuralPretrained.pas:34152).
+      clipping, no percentile, no scale per channel. Effect on a
+      transformer: (a) Across tokens: none. The codes of a token depend on that token only, so a
+      width-N prefill window and N width-1 forwards produce the same
+      codes (`TestLlamaChatInt8InputPrefillWindowParity`). (b) Inside a
+      token: the inputs of q/k/v and gate/up are RMSNorm outputs, but the
+      input of `o_proj` (attention output) and of `down_proj` (the SwiGLU
+      product) are not normalized, and a channel 127 times larger than the
+      others leaves the others at code 0. IA4 measures cost (b) on a chat
+      checkpoint. Recorded numbers: Qwen-Image transformer velocity drift
+      0.19% int8 weights, 0.30% with the int8-input path, 3.0% int4
+      (`TestQwenImage21TransformerQuantizedDrift` in
+      TestNeuralPretrained.pas).
       Kernels on `TNNetVolume`: `DotProductInt8Int8`
       (neuralvolume.pas:15556; AVX2 `AVXDotProductInt8Int8`, 2547,
       `vpmaddubsw` + `vpmaddwd`, 32 codes per iteration, exact int32;
@@ -1097,7 +1097,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       Not planned, with the reason: one shared int8 copy per source (the
       q, k and v linears each quantize the same input; that is `FSize`
       elements of work per layer against `FNumAs * FSize` for the GEMM); a
-      VNNI kernel (open question below); clipping the range (IA4 measures
+      VNNI kernel (decision below); clipping the range (IA4 measures
       first).
       Decided 2026-11-30: no `vpdpbusd` (AVX-512 VNNI / AVX-VNNI) twin of
       `AVXDotProductInt8Int8` is planned. It would be a third kernel path
@@ -1106,9 +1106,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       local or the Colab CPU is verified. Reopen it only if IA4 shows the
       integer dot product at half or more of the decode step on a CPU
       that has the instruction.
-      Open question: Item "B0 step
-      2" of the Qwen-Image entry (awaiting approval) wraps the same tile
-      loops IA2 changes; whichever is done second rebases on the first.
       Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
       IA4 with these differences: machine `schu-colab new NAME --gpu CPU
       --high-mem`; the recipe fetches safetensors model folders; the first
@@ -1116,35 +1113,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       numbers mean nothing without it. Local subtasks run in this order;
       each ends with lazbuild -B and the default and -dAVX2 suites passing
       under the 3 GB cap.
-  - [ ] IA2. One scale per row for pointwise layers.
-        `DotProductsTiledInt8Int8` (neuralvolume.pas:16005) and
-        `DotProductsTiledInt4Int8` (16072) read the scale of B column
-        `CntB` from `VBs.ScalePtr` instead of the `BScale` parameter, and
-        the parameter goes (callers: neuralnetwork.pas:123767-123771 and
-        the tests). Both layers already fill that plane on every forward
-        (92974, 123987), so a spatial convolution keeps one scale for the
-        whole input with no other change: its column matrix copies codes of
-        several pixels into one row, so those codes must share a scale.
-        Add `function Int8InputScalePerRow(): boolean; virtual` to
-        `TNNetLayerConcatedWeights` (false; `TNNetConvolutionBase` answers
-        `FPointwise`). When true, `QuantizeInputInt8` (92938) quantizes
-        each row of `Int8InputSource` with `QuantizeInt8RowTolerant`
-        (92557, the routine the weight rows use: row maximum, codes, zero-
-        row convention) and stores that row's scale in `ScaleData`;
-        `FInputScaleInt8` then holds the largest row scale. No allocation
-        (rule #17): the loop writes into the existing copy. The inner
-        kernels do not change, so no AVX work. Effect: a token's codes
-        depend on that token only, so a prefill window and width-1 decode
-        produce the same codes. Tests: `TestConvolutionInt8InputPerRowScale`
-        in TestNeuralLayers.pas (pointwise, 4 rows, row 0 multiplied by
-        1000: rows 1..3 of the output are bit-equal to a 1-row net with
-        linked weights fed that row alone; a 3x3 layer keeps one scale);
-        the same for int4 weights; `TestLlamaChatInt8InputPrefillWindowParity`
-        in TestNeuralPretrained.pas (`--cpu --int8 --experimental-int8-input`
-        and `--cpu --int4`, each with and without `--prefill-window 4`: the
-        greedy reply ids are equal, compared as `TChatTurnRecord`, line
-        30); `TestQwenImage21TransformerQuantizedDrift` still passes, and
-        its comment records the new int8-input and int4 drift.
   - [ ] IA3. The banks take the int8-input path. `SupportsInt8Input` and
         `Int8InputScalePerRow` answer true on `TNNetMoEExpertBankBase`
         (17367). `PrepareForward` of each bank (called by `Compute` and by
@@ -1170,7 +1138,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         bit for bit, decode and 4 tokens); in TestNeuralPretrained.pas the
         `tiny_qwen3_moe` and `tiny_olmoe` nets with `EnableInt8Input`
         against the same int8 net without it: relative logit drift < 5e-2
-        and a count equal to linears + banks. Depends on IA2.
+        and a count equal to linears + banks.
   - [ ] IA4. Real checkpoints on a CPU (Colab, CPU High-RAM). Run the
         accuracy criterion on `Qwen/Qwen2.5-0.5B-Instruct` and the speed
         criterion on `Qwen/Qwen2.5-1.5B-Instruct` as stated above; repeat
@@ -1187,7 +1155,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         without the flag, the ratio, `MaxRelDrift` and argmax agreement
         against `--int8` and against `--fp32`, the per-role range table,
         `schu-colab cost`. Ends when both criteria have a number and a pass
-        or fail. Depends on IA2 (IA3 for the OLMoE run).
+        or fail. The OLMoE run depends on IA3.
   - [ ] IA5. Texts follow the measurements. Both criteria passed: remove
         "under construction" from the help text, the notice, the field
         comment and the README row, and state the measured ratio and
@@ -2144,9 +2112,6 @@ Confirmed by reading the code, not reproduced by a run:
       width-1 Whisper decoder would read past the position table at any
       position above 0. No program builds a width-1 Whisper decoder today.
       Fixed by WT3.
-- [ ] int8 input uses one scale for the whole input volume. The codes of one
-      token depend on which other tokens share its prefill window. Fixed by
-      IA2 (one scale per token for pointwise layers).
 - [ ] `TNNetRoPECL.Rotate` (neuralnetwork.pas:47058-47065) copies and uploads
       the theta table on every call. The result is correct; the cost is 16
       enqueued writes per decoded token on qwen3_5. Fixed by QG5.
@@ -5026,9 +4991,7 @@ Open points left by removed tasks:
     - [ ] B0 step 2, awaiting user approval. Proposed fix:
           - Option A, no code: run Qwen-Image with `--int8-input`. The probe shows
             1.6-2.1x on the int8 projections (263 -> 163 ms, 1016 -> 478 ms). Risk: one
-            per-tensor activation scale per projection; image quality is unchecked.
-            Subtask IA2 of the entry "`--experimental-int8-input` finished"
-            replaces it with one scale per token on pointwise layers.
+            activation scale per token of each projection; image quality is unchecked.
           - Option B: one A row x 4 B rows (tokens) register-blocked micro-kernel per
             format, as pointer-form `TNNetVolume` class methods with an AVX2 body and
             a Pascal fallback (OPTIMIZATION-GUIDE "Authoring a new TNNetVolume
