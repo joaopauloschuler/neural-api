@@ -304,10 +304,10 @@ type
                                  // LoadModel resolves it (1 when no tail
                                  // twin was built)
     ImageSoftTokens: integer;    // --image-tokens N: soft tokens per attached
-                                 // image on a Gemma 4 checkpoint (70, 140,
-                                 // 280, 560 or 1120; 0 = the checkpoint's
-                                 // vision_soft_tokens_per_image); unused
-                                 // on a Qwen3.5 checkpoint
+                                 // image. Gemma 4: 70, 140, 280, 560 or 1120;
+                                 // Qwen3.5: at most N rows per image. 0 = the
+                                 // checkpoint's own setting. LoadModel and
+                                 // ChatReply refuse a value the family rejects
     NoVision: boolean;           // --no-vision: no image attachments, a
                                  // multimodal checkpoint loads text-only
     Host: string;              // ChatServer only: HTTP listen address
@@ -395,7 +395,8 @@ type
                                  // settings: budget or pixel limits)
     Count: integer;              // soft tokens = placeholder rows
     Data: TNNetVolume;           // the attachment's data (the caller's)
-    ImageSoftTokenBudget: integer; // Gemma 4 images: soft tokens at most
+    ImageSoftTokenBudget: integer; // images: soft tokens at most (Gemma 4: the
+                                 // budget; Qwen3.5: --image-tokens, 0 = none)
     // Qwen3.5: the merged patch grid (image_grid_thw H and W over the merge
     // size); 0 x 0 otherwise.
     MergedGridH, MergedGridW: integer;
@@ -638,7 +639,7 @@ type
     function LoadModel(const AOpt: TChatOptions; out ErrorMsg: string): boolean;
     // One assistant reply from an assembled message list: renders the chat
     // template, encodes, generates. Raises ENeuralChatError on a template
-    // error (e.g. a system prompt on a format without a system role).
+    // error or a refused prompt (CheckQwen3VLMessageText), state untouched.
     function ChatReply(const Msgs: TChatMessages;
       const GenOpt: TChatOptions): string; overload;
     // The same with pictures and sound clips: Attachments in the order their
@@ -783,6 +784,17 @@ type
     // Msgs itself when the two are the same text or no vision tower is on.
     function MessagesWithImagePlaceholders(
       const Msgs: TChatMessages): TChatMessages;
+    // Qwen3.5 with vision on: raises ENeuralChatError when a message spells a
+    // reserved vision token or the image markers do not match ImageCount.
+    procedure CheckQwen3VLMessageText(const Msgs: TChatMessages;
+      ImageCount: integer);
+    // The placeholder texts the tokenizer must encode, for the refusals.
+    function PlaceholderTextNames(): string;
+    // '' when the loaded family takes --image-tokens ImageTokens, else why not.
+    function ImageTokensProblem(ImageTokens: integer): string;
+    // The checkpoint's Qwen3.5 processor, MaxPixels capped at ImageRowCap rows.
+    function Qwen3VLImageProcessor(
+      ImageRowCap: integer): TQwen3VLImageProcessorConfig;
     // Count and key of an attachment (a clip: its log-mel too).
     procedure PrepareSoftSource(const Attachment: TChatAttachment;
       const GenOpt: TChatOptions; var Source: TChatSoftSource);
@@ -1475,11 +1487,17 @@ begin
   WriteLn('                        Shares the weights like the width-N twin and');
   WriteLn('                        holds its own activations and KV cache; not built');
   WriteLn('                        on the full-second-build fallback');
-  WriteLn('  --image-tokens N      soft tokens per attached image on a Gemma 4 /');
-  WriteLn('                        MedGemma 2 checkpoint: 70, 140, 280, 560 or 1120');
-  WriteLn('                        (default 0 = the checkpoint''s own budget)');
+  WriteLn('  --image-tokens N      soft tokens per attached image. Gemma 4 /');
+  WriteLn('                        MedGemma 2: exactly 70, 140, 280, 560 or 1120.');
+  WriteLn('                        Qwen3.5: at most N per image (the image is scaled');
+  WriteLn('                        down to N x (patch x merge)^2 pixels, never above');
+  WriteLn('                        the checkpoint''s max_pixels; N below its minimum');
+  WriteLn('                        is an error). Default 0 = the checkpoint''s own');
+  WriteLn('                        setting');
   WriteLn('  --no-vision           no image attachments: a Gemma 4 or Qwen3.5');
-  WriteLn('                        checkpoint with a vision tower loads text-only');
+  WriteLn('                        checkpoint with a vision tower loads text-only.');
+  WriteLn('                        Qwen3.5 image input runs on the CPU: with OpenCL');
+  WriteLn('                        offload on (--gpu) it is off as with --no-vision');
   WriteLn('  --serial              serial layer loop (default: layer-graph parallel');
   WriteLn('                        forward across independent layers; the parallel');
   WriteLn('                        path also threads large conv/linear layers');
@@ -1716,11 +1734,10 @@ begin
     else if Arg = '--image-tokens' then
     begin
       if not NextInt(Arg, IVal) then exit(false);
-      if (IVal <> 0) and (IVal <> 70) and (IVal <> 140) and (IVal <> 280) and
-        (IVal <> 560) and (IVal <> 1120) then
+      // The family-specific values: LoadModel (ImageTokensProblem).
+      if IVal < 0 then
       begin
-        Opt.ErrorMsg := '--image-tokens: must be 70, 140, 280, 560 or 1120' +
-          ' (0 = the checkpoint''s default)';
+        Opt.ErrorMsg := '--image-tokens: must be 0 or more';
         exit(false);
       end;
       Opt.ImageSoftTokens := IVal;
@@ -3208,6 +3225,12 @@ begin
   end;
   ImageInput := HasMM and MMConfig.HasVision and
     (MMConfig.Family = cafQwen3VL);
+  ErrorMsg := ImageTokensProblem(Opt.ImageSoftTokens);
+  if ErrorMsg <> '' then
+  begin
+    FreeAndNil(Tokenizer);
+    exit;
+  end;
   // A window must leave room in the cache for at least one more token: the
   // prompt is at most CtxLen-1 tokens and the last one is never prefilled.
   // A value the user typed that cannot be honoured is an error, not a
@@ -3902,7 +3925,7 @@ begin
     if MMConfig.HasVision and (MMConfig.Family = cafQwen3VL) then
       Line := Format('images (resized to %d..%d pixels)',
         [MMConfig.Qwen3VLProcessor.MinPixels,
-         MMConfig.Qwen3VLProcessor.MaxPixels])
+         Qwen3VLImageProcessor(Opt.ImageSoftTokens).MaxPixels])
     else if MMConfig.HasVision then
     begin
       Cnt := Opt.ImageSoftTokens;
@@ -3918,8 +3941,8 @@ begin
       Notice('[attachments: ' + Line + '; the towers load at first use]')
     else
       Notice('[attachments: ' + Line + ' by placeholder ids only - the' +
-        ' tokenizer does not encode the ' + MMConfig.ImagePlaceholderText +
-        ' / ' + ChatAttachmentMarker(cakAudio) + ' markers to them]');
+        ' tokenizer does not encode the ' + PlaceholderTextNames() +
+        ' markers to them]');
   end;
 
   Loaded := true;
@@ -3942,10 +3965,93 @@ begin
       raise ENeuralChatError.Create('TChatEngine.ChatReply: attachments need' +
         ' a checkpoint with a vision or audio tower that is on');
     raise ENeuralChatError.Create('TChatEngine.ChatReply: the tokenizer does' +
-      ' not encode ' + MMConfig.ImagePlaceholderText + ' / ' +
-      ChatAttachmentMarker(cakAudio) + ' to the placeholder ids of config.json');
+      ' not encode ' + PlaceholderTextNames() +
+      ' to the placeholder ids of config.json');
   end;
   Result := ReplyFromMessages(Msgs, Attachments, GenOpt);
+end;
+
+function TChatEngine.PlaceholderTextNames(): string;
+begin
+  Result := '';
+  if MMConfig.HasVision then Result := MMConfig.ImagePlaceholderText;
+  if MMConfig.HasAudio then
+  begin
+    if Result <> '' then Result := Result + ' / ';
+    Result := Result + ChatAttachmentMarker(cakAudio);
+  end;
+end;
+
+procedure TChatEngine.CheckQwen3VLMessageText(const Msgs: TChatMessages;
+  ImageCount: integer);
+const
+  // Typed, the tokenizer encodes each to its special id.
+  csReservedVisionTexts: array[0..4] of string = ('<|image_pad|>',
+    '<|video_pad|>', '<|vision_start|>', '<|vision_end|>', '<|vision_pad|>');
+var
+  MsgPos, TextPos, MarkerCount, SearchFrom: integer;
+  Marker: string;
+begin
+  if not (HasMM and MMConfig.HasVision and (MMConfig.Family = cafQwen3VL)) then
+    exit;
+  Marker := ChatAttachmentMarker(cakImage);
+  MarkerCount := 0;
+  for MsgPos := 0 to High(Msgs) do
+  begin
+    for TextPos := 0 to High(csReservedVisionTexts) do
+      if Pos(csReservedVisionTexts[TextPos], Msgs[MsgPos].Content) > 0 then
+        raise ENeuralChatError.CreateFmt('message %d (%s) contains the' +
+          ' reserved text %s: attach images instead', [MsgPos,
+          Msgs[MsgPos].Role, csReservedVisionTexts[TextPos]]);
+    SearchFrom := Pos(Marker, Msgs[MsgPos].Content);
+    while SearchFrom > 0 do
+    begin
+      Inc(MarkerCount);
+      SearchFrom := Pos(Marker, Msgs[MsgPos].Content,
+        SearchFrom + Length(Marker));
+    end;
+  end;
+  if MarkerCount <> ImageCount then
+    raise ENeuralChatError.CreateFmt('the messages hold %d %s markers and %d' +
+      ' images are attached', [MarkerCount, Marker, ImageCount]);
+end;
+
+function TChatEngine.ImageTokensProblem(ImageTokens: integer): string;
+const
+  csGemma4ImageSoftTokenBudgets: array[0..4] of integer =
+    (70, 140, 280, 560, 1120);
+var
+  UnitPixels, MinRows, MaxRows, BudgetPos: integer;
+begin
+  Result := '';
+  if (ImageTokens = 0) or not (HasMM and MMConfig.HasVision) then exit;
+  if ImageTokens < 0 then exit('--image-tokens: must be 0 or more');
+  if MMConfig.Family = cafQwen3VL then
+  begin
+    UnitPixels := Sqr(MMConfig.Qwen3VLProcessor.PatchSize *
+      MMConfig.Qwen3VLProcessor.MergeSize);
+    MinRows := (MMConfig.Qwen3VLProcessor.MinPixels + UnitPixels - 1) div
+      UnitPixels;
+    MaxRows := MMConfig.Qwen3VLProcessor.MaxPixels div UnitPixels;
+    if ImageTokens < MinRows then
+      Result := Format('--image-tokens %d: this Qwen3.5 checkpoint gives an' +
+        ' image %d to %d rows; N (at most N rows per image) must be 0 or %d' +
+        ' or more', [ImageTokens, MinRows, MaxRows, MinRows]);
+    exit;
+  end;
+  for BudgetPos := 0 to High(csGemma4ImageSoftTokenBudgets) do
+    if ImageTokens = csGemma4ImageSoftTokenBudgets[BudgetPos] then exit;
+  Result := Format('--image-tokens %d: a Gemma 4 checkpoint takes 70, 140,' +
+    ' 280, 560 or 1120 (0 = the checkpoint''s default)', [ImageTokens]);
+end;
+
+function TChatEngine.Qwen3VLImageProcessor(
+  ImageRowCap: integer): TQwen3VLImageProcessorConfig;
+begin
+  Result := MMConfig.Qwen3VLProcessor;
+  if ImageRowCap > 0 then
+    Result.MaxPixels := Min(Result.MaxPixels, int64(ImageRowCap) *
+      Sqr(Result.PatchSize * Result.MergeSize));
 end;
 
 function TChatEngine.MessagesWithImagePlaceholders(
@@ -3976,7 +4082,12 @@ var
   // Tokenizer timing (microseconds), kept in locals because GenerateFromIds
   // zeroes the Last* fields; copied to LastEncodeUs etc. after it returns.
   EncodeStartUs, EncodeUs, BoundaryStartUs, BoundaryUs: Int64;
+  AttachmentPos, ImageCount: integer;
 begin
+  ImageCount := 0;
+  for AttachmentPos := 0 to High(Attachments) do
+    if Attachments[AttachmentPos].Kind = cakImage then Inc(ImageCount);
+  CheckQwen3VLMessageText(Msgs, ImageCount);
   EncodeStartUs := ChatClockMicroseconds();
   ChatMsgs := MessagesWithImagePlaceholders(Msgs);
   PromptIds := EncodeChat(Tokenizer, ChatFormat, ChatMsgs,
@@ -4078,6 +4189,7 @@ var
   Processor: TQwen3VLImageProcessorConfig;
   // What sizes the soft tokens of an image, part of its key.
   SizeSettings: array of Int64;
+  BudgetProblem: string;
 begin
   Source.Kind := Attachment.Kind;
   Source.Count := 0;
@@ -4101,12 +4213,22 @@ begin
         ' (W,H,3) RGB');
     // The sizes Qwen3VLResizeImageForProcessor and Gemma4PreprocessImage
     // resize to, without the pixels: EncodeSoftSource preprocesses.
+    BudgetProblem := ImageTokensProblem(GenOpt.ImageSoftTokens);
+    if BudgetProblem <> '' then raise ENeuralChatError.Create(BudgetProblem);
     if MMConfig.Family = cafQwen3VL then
     begin
-      Processor := MMConfig.Qwen3VLProcessor;
+      Source.ImageSoftTokenBudget := GenOpt.ImageSoftTokens;
+      Processor := Qwen3VLImageProcessor(Source.ImageSoftTokenBudget);
       Qwen3VLSmartResize(Attachment.Data.SizeY, Attachment.Data.SizeX,
         Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
         Processor.MaxPixels, ResizedH, ResizedW);
+      // The tower preprocesses again with the checkpoint's limits: the size
+      // must be one they keep.
+      if int64(ResizedH) * ResizedW < Processor.MinPixels then
+        raise ENeuralChatError.CreateFmt('TChatEngine: a %dx%d image resizes' +
+          ' to %dx%d, below the %d pixels of the vision tower (raise' +
+          ' --image-tokens or crop it)', [Attachment.Data.SizeX,
+          Attachment.Data.SizeY, ResizedW, ResizedH, Processor.MinPixels]);
       Source.Count := Qwen3VLImageSlotCount(ResizedH div Processor.PatchSize,
         ResizedW div Processor.PatchSize, Processor.MergeSize);
       Source.MergedGridH := ResizedH div
@@ -4197,8 +4319,8 @@ begin
     try
       if MMConfig.Family = cafQwen3VL then
       begin
-        Qwen3VLResizeImageForProcessor(Source.Data, MMConfig.Qwen3VLProcessor,
-          TowerInput);
+        Qwen3VLResizeImageForProcessor(Source.Data,
+          Qwen3VLImageProcessor(Source.ImageSoftTokenBudget), TowerInput);
         Qwen3VLVisionTower.Encode(TowerInput, Source.Tokens, []);
       end
       else

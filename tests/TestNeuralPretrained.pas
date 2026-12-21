@@ -912,6 +912,8 @@ type
     procedure TestGemma4ChatAttachments;
     procedure TestQwen35VLChatTextOnlyUnchanged;
     procedure TestQwen35VLChatRefusals;
+    procedure TestQwen35VLChatReservedTokens;
+    procedure TestQwen35VLChatImageTokenBudget;
     procedure TestQwen35VLChatImagePromptIds;
     procedure TestQwen35VLChatReplyParity;
     procedure TestQwen35VLChatSecondTurnConsistency;
@@ -46104,6 +46106,145 @@ begin
     RemoveChatModelDir(TextDir);
     Img.Free;
     Wave.Free;
+  end;
+end;
+
+// On tiny_qwen3_5_vl the engine refuses a typed reserved vision token (with
+// or without an image), a typed <|image|> with no image and a replayed
+// assistant message that spells one, and answers text afterwards.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatReservedTokens;
+const
+  csReservedTexts: array[0..4] of string = ('<|image_pad|>', '<|video_pad|>',
+    '<|vision_start|>', '<|vision_end|>', '<|vision_pad|>');
+var
+  Dir: string;
+  Engine: TChatEngine;
+  Img: TNNetVolume;
+  TextPos: integer;
+
+  function RefusalText(const Msgs: TChatMessages;
+    const Attachments: array of TChatAttachment): string;
+  begin
+    Result := '';
+    try
+      Engine.ChatReply(Msgs, Attachments, Engine.Opt);
+    except
+      on E: ENeuralChatError do Result := E.Message;
+    end;
+  end;
+
+begin
+  Img := TNNetVolume.Create(40, 30, 3);
+  Img.Fill(128);
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  try
+    Engine := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    for TextPos := 0 to High(csReservedTexts) do
+    begin
+      AssertTrue(csReservedTexts[TextPos] + ' typed, no image', Pos(
+        csReservedTexts[TextPos], RefusalText([ChatMessage('user', 'Hi ' +
+        csReservedTexts[TextPos])], [])) > 0);
+      AssertTrue(csReservedTexts[TextPos] + ' typed with an image', Pos(
+        csReservedTexts[TextPos], RefusalText([ChatMessage('user',
+        ChatAttachmentMarker(cakImage) + 'Hi ' + csReservedTexts[TextPos])],
+        [ChatAttachment(cakImage, Img)])) > 0);
+    end;
+    AssertTrue('a typed <|image|> without an image', RefusalText(
+      [ChatMessage('user', ChatAttachmentMarker(cakImage) + 'Hi')], []) <> '');
+    AssertTrue('a replayed assistant message with <|vision_end|>', RefusalText(
+      [ChatMessage('user', 'Hi'), ChatMessage('assistant', 'a<|vision_end|>'),
+       ChatMessage('user', 'Say hi.')], []) <> '');
+    AssertEquals('a replayed plain assistant message', '', RefusalText(
+      [ChatMessage('user', 'Hi'), ChatMessage('assistant', 'Hello.'),
+       ChatMessage('user', 'Say hi.')], []));
+    AssertTrue('a text reply after the refusals',
+      Engine.LastCompletionTokens >= 1);
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    Img.Free;
+  end;
+end;
+
+// --image-tokens N on tiny_qwen3_5_vl (1024 pixels per row, 2..6 rows): N below
+// 2 is refused at load and before any state change; N caps the rows of a
+// 96x64 image (6 rows at 0). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatImageTokenBudget;
+var
+  Dir, ErrorMsg: string;
+  Engine, Refuser: TChatEngine;
+  Img: TNNetVolume;
+  GenOpt, LoadOpt: TChatOptions;
+  Args: TStringList;
+  CachedBefore: TNeuralIntegerArray;
+  TokenPos: integer;
+  WasRefused: boolean;
+
+  function ImageRowsOfReply(const Opt: TChatOptions): integer;
+  var
+    CachedPos: integer;
+  begin
+    Engine.ChatReply([ChatMessage('user', ChatAttachmentMarker(cakImage) +
+      'Hi')], [ChatAttachment(cakImage, Img)], Opt);
+    AssertTrue('a reply', Engine.LastCompletionTokens >= 1);
+    Result := 0;
+    for CachedPos := 0 to High(Engine.CachedTokens) do
+      if Engine.CachedTokens[CachedPos] < 0 then Inc(Result);
+  end;
+
+begin
+  Img := TNNetVolume.Create(96, 64, 3);
+  for TokenPos := 0 to Img.Size - 1 do
+    Img.FData[TokenPos] := (TokenPos * 37) mod 256;
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Refuser := nil;
+  Args := TStringList.Create;
+  try
+    Args.AddStrings([Dir, '--format', 'qwen3_5', '--fp32', '--cpu',
+      '--image-tokens', '1']);
+    AssertTrue('--image-tokens 1 parses', ParseArgs(Args, LoadOpt));
+    Refuser := TChatEngine.Create();
+    AssertFalse('--image-tokens 1 refused at load',
+      Refuser.LoadModel(LoadOpt, ErrorMsg));
+    AssertTrue('the refusal names the range 2 to 6: ' + ErrorMsg,
+      Pos('2 to 6', ErrorMsg) > 0);
+
+    FNotices := '';
+    Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    AssertTrue('the load notice: the checkpoint''s limits',
+      Pos('2048..6144 pixels', FNotices) > 0);
+    GenOpt := Engine.Opt;
+    AssertEquals('0: the checkpoint''s 6 rows', 6, ImageRowsOfReply(GenOpt));
+    CachedBefore := Copy(Engine.CachedTokens);
+    GenOpt.ImageSoftTokens := 1;
+    WasRefused := false;
+    try
+      ImageRowsOfReply(GenOpt);
+    except
+      on E: ENeuralChatError do WasRefused := true;
+    end;
+    AssertTrue('N = 1 refused', WasRefused);
+    AssertEquals('the refusal left the cache', Length(CachedBefore),
+      Length(Engine.CachedTokens));
+    for TokenPos := 0 to High(CachedBefore) do
+      AssertEquals('cached id ' + IntToStr(TokenPos), CachedBefore[TokenPos],
+        Engine.CachedTokens[TokenPos]);
+    GenOpt.ImageSoftTokens := 3;
+    AssertTrue('N = 3: at most 3 rows', ImageRowsOfReply(GenOpt) <= 3);
+    GenOpt.ImageSoftTokens := 100;
+    AssertEquals('N = 100: the checkpoint''s 6 rows', 6,
+      ImageRowsOfReply(GenOpt));
+  finally
+    Engine.Free;
+    Refuser.Free;
+    Args.Free;
+    RemoveChatModelDir(Dir);
+    Img.Free;
   end;
 end;
 

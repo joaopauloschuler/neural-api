@@ -162,8 +162,9 @@ begin
   WriteLn('                        and benchmarking). Combines with --system; in');
   WriteLn('                        --format raw the prompt is completed verbatim');
   WriteLn('  --image F / --audio F attach a picture or a .wav clip to the first');
-  WriteLn('                        message (Gemma 4 / MedGemma 2; repeatable, kept');
-  WriteLn('                        in that order before the text)');
+  WriteLn('                        message (Gemma 4 / MedGemma 2: pictures and clips;');
+  WriteLn('                        multimodal Qwen3.5: pictures, on the CPU only;');
+  WriteLn('                        repeatable, kept in that order before the text)');
   WriteLn;
   PrintChatOptionsHelp();
   WriteLn;

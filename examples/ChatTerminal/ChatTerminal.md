@@ -71,7 +71,7 @@ family; the default int8 weights save memory *and* run faster than fp32
 | Flag | Meaning | Default |
 | --- | --- | --- |
 | `-p "prompt"` | one-shot: answer this single prompt, print the reply and exit without opening the REPL (see below) | interactive REPL |
-| `--image F` / `--audio F` | attach a picture (png/jpeg/bmp) or a clip (`.wav`, resampled to 16 kHz, up to 30 s) to the first message (the `-p` prompt or the first REPL line); repeatable, in order. Gemma 4 checkpoints with the towers only (see *Attachments* below) | none |
+| `--image F` / `--audio F` | attach a picture (png/jpeg/bmp) or a clip (`.wav`, resampled to 16 kHz, up to 30 s) to the first message (the `-p` prompt or the first REPL line); repeatable, in order. Gemma 4 checkpoints with the towers, and multimodal Qwen3.5 checkpoints (pictures only; see *Attachments* below) | none |
 
 **`-p "prompt"` — one-shot mode.** With `-p` the program answers that single
 prompt and exits instead of opening the REPL: stdin is never read, so it
@@ -122,6 +122,20 @@ image+audio cases are identical to those of the standalone driver.
 ```
 $ ChatTerminal medgemma-2-E4B-it/ --greedy --image derm.jpg -p "Describe the lesion."
 ```
+
+**Attachments (multimodal Qwen3.5).** A `qwen3_5` / `qwen3_5_moe`
+checkpoint with a `vision_config` and a `preprocessor_config.json` takes
+pictures the same way (no audio). The engine resizes each picture to the
+processor's `min_pixels`..`max_pixels` and expands its marker to
+`<|vision_start|>`, one row per merged patch and `<|vision_end|>`. The
+vision tower runs on the CPU: with OpenCL offload on (`--gpu`) image input is
+off, as with `--no-vision`. `--image-tokens N` caps the rows per image: the
+engine lowers `max_pixels` to N x (patch_size x merge_size)^2, never above the
+checkpoint's own; an N below the checkpoint's minimum rows is an error; 0
+keeps the checkpoint's limits. A message that spells `<|image_pad|>`,
+`<|video_pad|>`, `<|vision_start|>`, `<|vision_end|>` or `<|vision_pad|>`,
+or holds a different number of `<|image|>` markers than attached pictures, is
+refused, and the engine stays usable.
 
 ## Sample session
 

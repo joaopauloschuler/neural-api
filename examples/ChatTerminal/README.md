@@ -271,6 +271,23 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--serial` | classic in-order serial layer loop, fully single-threaded, instead of the layer-graph parallel forward that also threads large conv/linear layers internally (see below) | parallel on |
 | `--max-threads N` | cap the parallel forward at N worker threads (the pool becomes `Min(N, cpu threads)`, and per-layer chunk counts follow it); ignored with `--serial` | all CPU threads |
 | `--selftest` | run the program's own offline unit checks and exit (see the program's page) | — |
+| `--image-tokens N` | soft tokens per attached image. Gemma 4 / MedGemma 2: exactly 70, 140, 280, 560 or 1120. Qwen3.5: at most N rows per image — the engine lowers the processor's `max_pixels` to N x (patch_size x merge_size)^2, never above the checkpoint's own; an N below the checkpoint's minimum rows stops the program with an error naming the legal range. Other values for Gemma 4 also stop the program before the model loads | 0 (the checkpoint's own setting) |
+| `--no-vision` | load a Gemma 4 or Qwen3.5 checkpoint with a vision tower text-only: no image attachments | off |
+
+**Image input.** Gemma 4 / MedGemma 2 checkpoints with their towers take
+pictures and `.wav` clips; multimodal Qwen3.5 checkpoints (`qwen3_5` /
+`qwen3_5_moe` with a `vision_config` and a `preprocessor_config.json`) take
+pictures. The Qwen3.5 vision tower runs on the CPU: with OpenCL offload on
+(`--gpu`) image input is off for Qwen3.5, as with `--no-vision`.
+ChatTerminal attaches files with `--image F` and `/image F`; ChatServer takes
+`image_url` content parts whose URL is a `data:image/...;base64,` URI only (it
+fetches no URL and reads no path). On Qwen3.5 the engine refuses a message
+that spells a reserved vision token (`<|image_pad|>`, `<|video_pad|>`,
+`<|vision_start|>`, `<|vision_end|>`, `<|vision_pad|>`) or whose `<|image|>`
+markers do not match the attached pictures; ChatServer joins the text parts of
+one content array with nothing (the Qwen3.5 chat template does the same; a
+line break for every other checkpoint) and refuses an image in a system
+message.
 
 The model is always built with `pTrainable=false` — neither program trains,
 so the per-layer error buffers and each neuron's optimizer-state volumes

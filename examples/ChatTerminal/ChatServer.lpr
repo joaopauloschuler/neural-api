@@ -1037,6 +1037,32 @@ begin
   finally
     Req.Free;
   end;
+  // Qwen3.5 (HandleChatCompletions): text parts joined with nothing, no image
+  // in a system message.
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"text","text":"a"},' +
+    '{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},' +
+    '{"type":"text","text":"b"},{"type":"text","text":"c"}]}]}');
+  try
+    Check(ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg, '', false) and
+      (Msgs[0].Content = 'a<|image|>bc'),
+      'Qwen3.5: text parts join with no separator');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"system","content":[' +
+    '{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]},' +
+    '{"role":"user","content":"Hi"}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg, '', false) and
+      (Pos('system message', ErrMsg) > 0),
+      'Qwen3.5: an image in a system message rejected');
+    Check(ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Length(ReqAtts) = 1), 'other families: an image in a system message' +
+      ' kept');
+  finally
+    Req.Free;
+  end;
   Req := ParseObj('{"messages":[{"role":"user","content":[' +
     '{"type":"image_url","image_url":"data:image/webp;base64,AAAA"}]}]}');
   try
