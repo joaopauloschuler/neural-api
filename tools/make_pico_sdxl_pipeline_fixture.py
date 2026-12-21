@@ -36,7 +36,9 @@ RANDOM-weight folder shaped like stabilityai/stable-diffusion-xl-base-1.0
                     time_ids [1][6], output (C,H,W)
     runs            per RUNS entry, guidance GUIDANCE, STEPS Euler steps: its
                     pipeline arguments, latents (C,H,W, before init_noise_sigma),
-                    timesteps, add_time_ids, negative_add_time_ids, noise_pred_0,
+                    timesteps, add_time_ids, negative_add_time_ids, prompt_embeds
+                    and pooled_prompt_embeds (the UNet's conditional inputs),
+                    noise_pred_0,
                     latents_after (divided by sqrt(sigma_next^2 + 1), the
                     tiny_sd15_samplers_io.json convention) and image (H,W,3)
 
@@ -253,11 +255,13 @@ def run_oracle(pipe, name, arguments):
     factor = pipe.vae_scale_factor
     latents = torch.randn((1, 4, height // factor, width // factor),
                           generator=generator, dtype=torch.float64)
-    captured, added = [], []
+    captured, added, conditional = [], [], []
 
     def unet_hook(_module, args, kwargs, output):
         if not captured:
             added.append(kwargs["added_cond_kwargs"]["time_ids"].tolist())
+            conditional.append((kwargs["encoder_hidden_states"][1],
+                                kwargs["added_cond_kwargs"]["text_embeds"][1]))
         captured.append(output[0].detach().clone())
     hook = pipe.unet.register_forward_hook(unet_hook, with_kwargs=True)
     after = []
@@ -281,6 +285,8 @@ def run_oracle(pipe, name, arguments):
             "latents": rounded(chw(latents[0])),
             "timesteps": [int(t) for t in scheduler.timesteps],
             "negative_add_time_ids": time_ids[0], "add_time_ids": time_ids[1],
+            "prompt_embeds": rounded(conditional[0][0].tolist()),
+            "pooled_prompt_embeds": rounded(conditional[0][1].tolist()),
             "noise_pred_0": rounded(chw((uncond + GUIDANCE * (cond - uncond))[0])),
             "latents_after": after,
             "image": rounded(result.images[0].tolist())}

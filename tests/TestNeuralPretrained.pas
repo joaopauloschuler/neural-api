@@ -1642,6 +1642,13 @@ type
     procedure TestStableDiffusionUpscalerParity;
     procedure TestStableDiffusionUpscalerOpenCL;
     procedure TestStableDiffusion2LCMParity;
+    // tiny_sdxl (tools/make_pico_sdxl_pipeline_fixture.py) against
+    // tiny_sdxl_pipeline_io.json: config and refusals, both slots' ids, prompt
+    // embeds and pooled vector (1e-4), clip_skip 1 (1e-4).
+    procedure TestStableDiffusionXLConfig;
+    procedure TestStableDiffusionXLTokens;
+    procedure TestStableDiffusionXLEmbeds;
+    procedure TestStableDiffusionXLClipSkipParity;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
     procedure TestICLightOffsetMerge;
@@ -58670,6 +58677,265 @@ end;
 procedure TTestNeuralPretrained.TestStableDiffusion2LCMParity;
 begin
   CheckSDLCMParity('tiny_sd2', 'tiny_sd2_lcm_io.json');
+end;
+
+// Two slots, SDXL defaults; a null text_encoder (the refiner), textual
+// inversion and LoRA files are refused.
+procedure TTestNeuralPretrained.TestStableDiffusionXLConfig;
+var
+  Pipeline: TStableDiffusionPipeline;
+  IndexRoot: TJSONData;
+  IndexLines: TStringList;
+  Folder: string;
+  Raised: boolean;
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  try
+    AssertEquals('two slots', 2, Pipeline.TextEncoderCount);
+    AssertEquals('default size', 16, Pipeline.DefaultImageSize);
+    AssertEquals('guidance', 5.0, Pipeline.GuidanceScale, 1e-6);
+    AssertTrue('Euler', Pipeline.Sampler = smEuler);
+    AssertTrue('force zeros', Pipeline.ForceZerosForEmptyPrompt);
+    AssertEquals('max tokens', 77, Pipeline.MaxTokenCount);
+    Raised := false;
+    try
+      Pipeline.LoadTextualInversion(
+        FixturePath('tiny_sd15_ti/pico_cat.safetensors'));
+    except
+      Raised := true;
+    end;
+    AssertTrue('textual inversion refused', Raised);
+    Raised := false;
+    try
+      Pipeline.AddLoRA(FixturePath('tiny_sd15_lora/peft.safetensors'));
+    except
+      Raised := true;
+    end;
+    AssertTrue('LoRA refused', Raised);
+  finally
+    Pipeline.Free;
+  end;
+  // The constructor refuses a null text_encoder before reading any component.
+  Folder := IncludeTrailingPathDelimiter(GetTempDir(false) + 'cai_sdxl_refiner');
+  ForceDirectories(Folder);
+  IndexLines := TStringList.Create;
+  IndexRoot := nil;
+  try
+    IndexLines.LoadFromFile(FixturePath('tiny_sdxl/model_index.json'));
+    IndexRoot := GetJSON(IndexLines.Text);
+    TJSONObject(IndexRoot).Arrays['text_encoder'].Items[0] := TJSONNull.Create;
+    TJSONObject(IndexRoot).Arrays['text_encoder'].Items[1] := TJSONNull.Create;
+    IndexLines.Text := IndexRoot.FormatJSON();
+    IndexLines.SaveToFile(Folder + 'model_index.json');
+  finally
+    IndexRoot.Free;
+    IndexLines.Free;
+  end;
+  Raised := false;
+  try
+    TStableDiffusionPipeline.Create(Folder).Free;
+  except
+    on E: Exception do
+      Raised := Pos('null text_encoder', E.Message) > 0;
+  end;
+  AssertTrue('null text_encoder refused', Raised);
+end;
+
+// TokenizePrompt per slot: tokenizer_2 pads with "!" (id 0), as diffusers.
+procedure TTestNeuralPretrained.TestStableDiffusionXLTokens;
+const
+  csTokenizerKeys: array[0..1] of string = ('tokenizer', 'tokenizer_2');
+var
+  Root: TJSONData;
+  Cases, ExpectedIds: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Ids: TNeuralIntegerArray;
+  SlotPos, CasePos, IdPos: integer;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  try
+    for SlotPos := 0 to 1 do
+    begin
+      Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays[
+        csTokenizerKeys[SlotPos]];
+      for CasePos := 0 to Cases.Count - 1 do
+      begin
+        ExpectedIds := Cases.Objects[CasePos].Arrays['input_ids'];
+        Ids := Pipeline.TokenizePrompt(Cases.Objects[CasePos].Get('prompt', ''),
+          SlotPos);
+        AssertEquals('slot ' + IntToStr(SlotPos) + ' case ' + IntToStr(CasePos) +
+          ' count', ExpectedIds.Count, Length(Ids));
+        for IdPos := 0 to ExpectedIds.Count - 1 do
+          AssertEquals('slot ' + IntToStr(SlotPos) + ' case ' +
+            IntToStr(CasePos) + ' id ' + IntToStr(IdPos),
+            ExpectedIds.Integers[IdPos], Ids[IdPos]);
+      end;
+    end;
+  finally
+    Pipeline.Free;
+    Root.Free;
+  end;
+end;
+
+// EncodePrompts with pooled vectors, all prompts in one load: encode_prompt's
+// prompt embeds and pooled vector (embeds section), and per token prompt the
+// hidden states N - 1 of both slots side by side and slot 1's text_embeds.
+procedure TTestNeuralPretrained.TestStableDiffusionXLEmbeds;
+var
+  Root: TJSONData;
+  EmbedCases, Slot0Cases, Slot1Cases: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Prompts: array of string;
+  Embeds, Pooled: array of TNNetVolume;
+  Expected, Slot0, Slot1: TNNetVolume;
+  CaseCount, CasePos, TokenPos, DepthPos, Slot0Depth, Slot1Depth: integer;
+  MaxDiff, ExpectedValue: double;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  EmbedCases := TJSONObject(Root).Arrays['embeds'];
+  Slot0Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays['tokenizer'];
+  Slot1Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays[
+    'tokenizer_2'];
+  CaseCount := EmbedCases.Count + Slot0Cases.Count;
+  SetLength(Prompts, CaseCount);
+  SetLength(Embeds, CaseCount);
+  SetLength(Pooled, CaseCount);
+  for CasePos := 0 to CaseCount - 1 do
+  begin
+    if CasePos < EmbedCases.Count then
+      Prompts[CasePos] := EmbedCases.Objects[CasePos].Get('prompt', '')
+    else
+      Prompts[CasePos] := Slot0Cases.Objects[CasePos - EmbedCases.Count].Get(
+        'prompt', '');
+    Embeds[CasePos] := TNNetVolume.Create;
+    Pooled[CasePos] := TNNetVolume.Create;
+  end;
+  Expected := TNNetVolume.Create;
+  Slot0 := TNNetVolume.Create;
+  Slot1 := TNNetVolume.Create;
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  MaxDiff := 0;
+  try
+    Pipeline.EncodePrompts(Prompts, Embeds, Pooled);
+    for CasePos := 0 to CaseCount - 1 do
+    begin
+      AssertEquals('embeds tokens', 77, Embeds[CasePos].SizeX);
+      AssertEquals('embeds width', 40, Embeds[CasePos].Depth);
+      AssertEquals('pooled width', 20, Pooled[CasePos].Size);
+      if CasePos < EmbedCases.Count then
+      begin
+        LoadNestedOracleVolume(EmbedCases.Objects[CasePos].Arrays[
+          'prompt_embeds'], false, Expected);
+        MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Embeds[CasePos],
+          Expected));
+        MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled[CasePos],
+          EmbedCases.Objects[CasePos].Arrays['pooled_prompt_embeds']));
+      end
+      else
+      begin
+        LoadNestedOracleVolume(Slot0Cases.Objects[CasePos -
+          EmbedCases.Count].Arrays['hidden_state_n1'], false, Slot0);
+        LoadNestedOracleVolume(Slot1Cases.Objects[CasePos -
+          EmbedCases.Count].Arrays['hidden_state_n1'], false, Slot1);
+        Slot0Depth := Slot0.Depth;
+        Slot1Depth := Slot1.Depth;
+        AssertEquals('slot widths', 40, Slot0Depth + Slot1Depth);
+        for TokenPos := 0 to Embeds[CasePos].SizeX - 1 do
+          for DepthPos := 0 to 39 do
+          begin
+            if DepthPos < Slot0Depth then
+              ExpectedValue := Slot0.FData[TokenPos * Slot0Depth + DepthPos]
+            else
+              ExpectedValue := Slot1.FData[TokenPos * Slot1Depth + DepthPos -
+                Slot0Depth];
+            MaxDiff := MaxKeepingNaN(MaxDiff, Abs(Embeds[CasePos].FData[
+              TokenPos * 40 + DepthPos] - ExpectedValue));
+          end;
+        MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled[CasePos],
+          Slot1Cases.Objects[CasePos - EmbedCases.Count].Arrays['text_embeds']));
+      end;
+    end;
+    AssertTrue('SDXL embeds max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff < 1e-4);
+  finally
+    Pipeline.Free;
+    Slot1.Free;
+    Slot0.Free;
+    Expected.Free;
+    for CasePos := 0 to CaseCount - 1 do
+    begin
+      Pooled[CasePos].Free;
+      Embeds[CasePos].Free;
+    end;
+    Root.Free;
+  end;
+end;
+
+// ClipSkip = 1 vs the clip_skip_1 run's conditional UNet inputs; the pooled
+// vector stays at clip skip 0. Unkept, then kept (LoadComponents).
+procedure TTestNeuralPretrained.TestStableDiffusionXLClipSkipParity;
+var
+  Root: TJSONData;
+  ClipSkipRun, PlainCase: TJSONObject;
+  Runs: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Got, Pooled, Plain, Expected: TNNetVolume;
+  RunPos, KeptCnt: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Runs := TJSONObject(Root).Arrays['runs'];
+  ClipSkipRun := nil;
+  for RunPos := 0 to Runs.Count - 1 do
+    if Runs.Objects[RunPos].Get('name', '') = 'clip_skip_1' then
+      ClipSkipRun := Runs.Objects[RunPos];
+  PlainCase := TJSONObject(Root).Arrays['embeds'].Objects[0];
+  Got := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Plain := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  MaxDiff := 0;
+  try
+    AssertTrue('clip_skip_1 run', Assigned(ClipSkipRun));
+    AssertEquals('run clip skip', 1, TJSONObject(ClipSkipRun.Objects[
+      'arguments']).Get('clip_skip', 0));
+    for KeptCnt := 0 to 1 do
+    begin
+      if KeptCnt = 1 then Pipeline.LoadComponents(16, 16);
+      Pipeline.ClipSkip := 0;
+      Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Plain);
+      Pipeline.ClipSkip := 1;
+      Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Got, Pooled);
+      LoadNestedOracleVolume(ClipSkipRun.Arrays['prompt_embeds'], false,
+        Expected);
+      AssertEquals('embeds size', Expected.Size, Got.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Got, Expected));
+      AssertEquals('pooled width', 20, Pooled.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled,
+        ClipSkipRun.Arrays['pooled_prompt_embeds']));
+      MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled,
+        PlainCase.Arrays['pooled_prompt_embeds']));
+      AssertTrue('skip changes the embeds', MaxAbsVolumeDiff(Got, Plain) > 1e-3);
+    end;
+    AssertTrue('clip skip max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
+    Raised := false;
+    try
+      Pipeline.ClipSkip := Pipeline.TextConfig.Text.NumLayers;
+    except
+      Raised := true;
+    end;
+    AssertTrue('ClipSkip = num_hidden_layers refused', Raised);
+  finally
+    Pipeline.Free;
+    Expected.Free;
+    Plain.Free;
+    Pooled.Free;
+    Got.Free;
+    Root.Free;
+  end;
 end;
 
 // One UNet call with the guidance-scale embedding (time_embedding.cond_proj)

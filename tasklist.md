@@ -452,38 +452,36 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `EncodePromptList`, `EncodeTokenIds`, `PromptWordTokens`,
         `TokenizePromptChunks`, `SetClipSkip` and `TextConfig` use slot
         0; property `TextEncoderCount`.
-  - [ ] XL4. Open an SDXL folder and encode prompts.
+  - [x] XL4. Open an SDXL folder and encode prompts.
         `IsStableDiffusionPipelineClass` accepts
         `StableDiffusionXLPipeline`. On `UseAddEmbedding` the constructor
-        fills slot 1, sets `FTextEncoderCount` 2, and raises unless: one
-        `model_max_length`; slot 0 + slot 1 hidden =
-        `CrossAttentionDim`; slot 1 `ProjectionDim` =
-        `AdditionEmbedTextDim`; `text_encoder` not null (the refiner);
-        no non-null `latents_mean`. New property
-        `ForceZerosForEmptyPrompt` (from `model_index.json`, default
-        true); `GuidanceScale` 5.0. The "SDXL is not supported yet" raise
-        moves to `RunSteps` (XL5 removes it). `AcquireTextEncoder` builds
-        per the design decision through the XL2 overload and keeps the
-        hidden-state and projection layers in the slot;
-        `EncodeTokenIdLists` returns the hidden state (after
-        `ForceOutputOnRAM`) and, when asked, the pooled row
-        (`ClipCopyTokenRow`). `EncodePromptList` gets `const
-        PooledEmbeds: array of TNNetVolume` (empty: none); it lays out
-        and weights each slot, raises when the slots disagree on a chunk
-        count, and concatenates along the depth. New overloads
+        fills slot 1 (`tokenizer_2`, `text_encoder_2`), sets
+        `TextEncoderCount` 2 and `GuidanceScale` 5.0, and raises on two
+        `model_max_length`s, slot hiddens not summing to
+        `CrossAttentionDim`, slot 1 `ProjectionDim` <>
+        `AdditionEmbedTextDim`, a non-null vae `latents_mean`; any folder
+        with a null `text_encoder` (the refiner) raises. Property
+        `ForceZerosForEmptyPrompt` (model_index.json, default true; read
+        by nothing yet). `RefuseAddedConditioning`, called by `RunSteps`
+        and `NullTextInversion`, refuses an SDXL UNet (XL5 removes it).
+        `TSDTextEncoderSlot.NetHiddenState` / `NetProjection`: on two
+        slots `AcquireTextEncoder` builds slot 0 with N - 1 - `ClipSkip`
+        blocks, slot 1 with N blocks and `text_projection`, and pins
+        hidden state N - 1 - `ClipSkip`. `EncodeTokenIdLists(...,
+        PooledRows)` reads that layer and the projected eos row.
+        `EncodePromptList(Prompts, Embeds, PooledEmbeds, ...)` encodes
+        each slot, raises when the slots need different chunk counts, and
+        joins them with `ConcatVolumesOnDepth`. Overloads
         `EncodePrompt(Prompt, PromptEmbeds, PooledEmbeds)`,
         `EncodePrompts(Prompts, Embeds, PooledEmbeds)`. `SetClipSkip`
-        bounds by the smaller slot; `LoadTextualInversion` raises on two
-        slots. The web UI catalogue (`webui/catalogue/image/`) has no
-        SDXL entry. Tests (`CreateSDPipeline('tiny_sdxl')`):
-        `TestStableDiffusionXLConfig` (two slots, `DefaultImageSize` 16,
-        `GuidanceScale` 5.0, `smEuler`, `ForceZerosForEmptyPrompt`;
-        `text_encoder` null and `LoadTextualInversion` raise);
-        `TestStableDiffusionXLTokens` (both slots' ids, pads included);
-        `TestStableDiffusionXLEmbeds` (prompt embeds and pooled vector of
-        a prompt and of "", 1e-4); `TestStableDiffusionXLClipSkipParity`
-        (`clip_skip` 1 within 1e-4, pooled vector as at `clip_skip` 0).
-        Depends on XL1-XL3.
+        bounds by the smaller slot; `LoadTextualInversion` and `AddLoRA`
+        raise on two slots (XL8 lifts the LoRA one). Each run of
+        `tiny_sdxl_pipeline_io.json` holds `prompt_embeds` and
+        `pooled_prompt_embeds` (the UNet's conditional inputs). Tests:
+        `TestStableDiffusionXLConfig`, `TestStableDiffusionXLTokens`,
+        `TestStableDiffusionXLEmbeds` (also the "!" prompt from the
+        tokens section), `TestStableDiffusionXLClipSkipParity` (unkept
+        and kept).
   - [ ] XL5. Added conditioning in the denoise loop; `Generate` works.
         `TSDUNetConditioningInputs.AddEmbeds: TNNetLayer`, set by
         `SDUNetConditioningInputs` on `UseAddEmbedding`;
