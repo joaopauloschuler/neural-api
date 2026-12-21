@@ -2431,6 +2431,23 @@ the code and not tested:
       section of one builder in neuralpretrained.pas.
 - [ ] The header of tools/make_pico_nf4_fixture.py says bitsandbytes is
       not importable; tools/make_pico_bnb_fixture.py runs it on Colab.
+- [ ] Test fixtures named `/tmp/cai_...` have the same name in every test
+      process, so two RunTests processes at once collide ("No
+      tokenizer.json found in /tmp/cai_chat_...", `EFCreateError` "Bad file
+      number"). Seen with 12 processes in `TestGemma4ChatPrefillWindowParity`,
+      `TestQwen35VLChatReplyParity`, `TestQwen35VLChatReservedTokens`,
+      `TestQwen35VLChatEmbeddingReuse`,
+      `TestQwen35ChatPrefillWindowInt8KVParity`, `TestICLightOffsetMerge`
+      and `TestStableDiffusionICLightParity`; each passes alone.
+- [ ] Several chat tests in tests/TestNeuralPretrained.pas build their
+      assertion message from `ErrorMsg` / `Opt.ErrorMsg` before the call
+      that fills it, so a failure never shows the error text.
+- [ ] `TestBnb4bitRealCheckpointAgainstBitsandbytes` (opt-in) on
+      gemma-2-2b-it-bnb-4bit takes 131 s with the -dAVX2 build and more
+      than 5 minutes with the default build.
+- [ ] `DequantizeNF4`, `NF4Code` and `NF4_DEFAULT_BLOCKSIZE` (neuralnf4.pas)
+      have no caller in neural/; only tests use them. Owner decides: keep
+      as public routines or remove with their tests.
 - [ ] `schu-colab push` copies local build products (tests/RunTests,
       tests/RunTestsAVX2) over the ones built on the Colab VM; a test run
       after a push without a rebuild uses the old binary.
