@@ -977,6 +977,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `--int4` case (count > 0, full argmax agreement, `MaxRelDrift` <
         1e-2 against `--int4 --gpu`); `TestLlamaBorrowedTwinInt4OpenCLParity`
         (16814) repeated with `OpenCLFP16` proves the borrowing twin.
+        `TestLlamaChatFP16OpenCLParity` today asserts that `--int4` counts 0
+        layers and prints the "ignored" notice: replace those asserts.
         Depends on FH4.
   - [ ] FH6. Half path for FP32-weight linears. New entry points
         `cai_dot_product_h` (twin of neural.cl:140 that reads B through
@@ -995,7 +997,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TestTiledGemmFP32OpenCLParity`, 83355; max |difference| to the CPU
         < 1e-2 and `FP16Active` true; a trainable layer and a 3x3 layer keep
         `FP16Active` false); the `--fp32` case of
-        `TestLlamaChatFP16OpenCLParity`. Depends on FH3.
+        `TestLlamaChatFP16OpenCLParity`. That test today asserts that
+        `--fp32` counts 0 layers and prints the "ignored" notice: replace
+        those asserts. Depends on FH3.
   - [ ] FH7. Half path for the banks. `TNNetMoEExpertBankCL`
         (neuralnetwork.pas:6998) is not a `TDotProductSharedKernel`, so it
         gets its own `_h` twins: `cai_moe_expert_gateup_h`,
