@@ -2390,6 +2390,51 @@ the code and not tested:
 
 ## Bugs
 
+- [ ] The plain-Llama branch of the config reader (neuralpretrained.pas)
+      reads `rope_theta` only at the top level of `config.json`. A config
+      written by transformers 5 keeps it inside `rope_parameters`, so the
+      importer uses 10000 where SmolLM2 specifies 100000, and the greedy
+      `--fp32` text changes.
+- [ ] `--int4` gives degenerate text on SmolLM2-135M (`ChatTerminal
+      --greedy --int4`, with and without `--kv-fp32`, `--cpu` and `--gpu`).
+      The bitsandbytes 4-bit file and an exact FP32 copy of it give the
+      same text, so the checkpoint format is not the cause; `--fp32` and
+      `--int8` answer correctly.
+- [ ] `ChatTerminal unsloth/gemma-2-2b-it-bnb-4bit --fp32 --gpu` fails with
+      OpenCL error -4 ("Failed to execute kernel", `TDotProductCL.Compute`)
+      at a host peak of 43 GB. `--fp32 --cpu`, `--int8 --gpu` and `--int4
+      --gpu` answer correctly.
+- [ ] `--gpu --fp32` on Qwen2.5-0.5B-Instruct (a 1 GB checkpoint) peaks at
+      8.5 GB of host memory, against 1.2 GB under `--gpu --int8`.
+- [ ] SmolLM2's chat template adds a default system message when the chat
+      has none; the ChatML rendering of `TChatEngine` omits it (45 prompt
+      ids against 66 from transformers).
+- [ ] `TNeuralHFTokenizer` prints Gemma's two-space token (id 139) as the
+      literal "▁▁" in streamed output (gemma-2-2b, `--cpu --int4`).
+- [ ] `EncodeF16` (neuralsafetensors.pas) rounds half up on the subnormal
+      path; the normal range rounds to nearest-even.
+- [ ] `TNNetBnb4bitReader` (neuralnf4.pas), malformed input: a
+      `quant_state` suffix other than `nf4`/`fp4` is skipped without an
+      error and its tensor stays visible as U8; a non-integer `blocksize`
+      is truncated; a `shape` whose product overflows Int64 is not refused.
+- [ ] `pLoRAAdapterDir` reaches `TNNetLoRAMergeReader` only on the Llama
+      route of `BuildFromPretrained` and on `BuildFromGGUFEx`: the GPT-2
+      builder cannot take a LoRA adapter. No test builds a LoRA adapter
+      over an F32/F16 `.gguf` base.
+- [ ] The Qwen-Image 2.1 constructors open their checkpoints with
+      `TNNetSafeTensorsReader.Create`, not `CreatePretrainedTensorReader`,
+      so a bitsandbytes 4-bit file of that family raises "unsupported
+      dtype".
+- [ ] `CreateBare` of `TNNetSafeTensorsReader` is a protected constructor;
+      FPC warns "Constructor should be public" on every build.
+- [ ] FPC reports a block of "Local variable not used" notes in the var
+      section of one builder in neuralpretrained.pas.
+- [ ] The header of tools/make_pico_nf4_fixture.py says bitsandbytes is
+      not importable; tools/make_pico_bnb_fixture.py runs it on Colab.
+- [ ] `schu-colab push` copies local build products (tests/RunTests,
+      tests/RunTestsAVX2) over the ones built on the Colab VM; a test run
+      after a push without a rebuild uses the old binary.
+
 - [ ] Possible trap (not changed, awaits user decision): `TVolume.Copy`
       (neural/neuralvolume.pas) calls `ReSize` only when `Size` differs,
       so copying a 2048x512x1 volume into a 1024x1024x1 one keeps the
