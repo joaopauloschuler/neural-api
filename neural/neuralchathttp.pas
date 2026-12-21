@@ -120,14 +120,18 @@ type
   end;
 
 // Flattens a message "content" node (a string or an array of text, image_url
-// and input_audio parts) to text, each attachment its marker, appended to Atts.
+// and input_audio parts, text parts joined by PartSeparator) to text, each
+// attachment its marker, appended to Atts.
 function ContentNodeToText(ContentNode: TJSONData; MsgIdx: integer;
   out Text: string; var Atts: TRequestAttachments;
-  out ErrMsg: string): boolean;
+  out ErrMsg: string; const PartSeparator: string = LineEnding): boolean;
 // Reads the "messages" array of a chat completions request into TChatMessages
-// and its attachments (prompt order); false + ErrMsg when malformed.
+// and its attachments (prompt order); false + ErrMsg when malformed or, unless
+// ImagesInSystemOK, when a system message holds an image.
 function ParseRequestMessages(Req: TJSONObject; out Msgs: TChatMessages;
-  out Atts: TRequestAttachments; out ErrMsg: string): boolean; overload;
+  out Atts: TRequestAttachments; out ErrMsg: string;
+  const PartSeparator: string = LineEnding;
+  ImagesInSystemOK: boolean = true): boolean; overload;
 // The same without the attachment list: their markers stay in the text.
 function ParseRequestMessages(Req: TJSONObject; out Msgs: TChatMessages;
   out ErrMsg: string): boolean; overload;
@@ -250,7 +254,7 @@ end;
 
 function ContentNodeToText(ContentNode: TJSONData; MsgIdx: integer;
   out Text: string; var Atts: TRequestAttachments;
-  out ErrMsg: string): boolean;
+  out ErrMsg: string; const PartSeparator: string): boolean;
 var
   Parts: TJSONArray;
   Part: TJSONObject;
@@ -282,7 +286,7 @@ begin
     exit;
   end;
   // The OpenAI content-parts form current SDKs send by default; consecutive
-  // text parts are joined with newlines, any other part type is rejected.
+  // text parts are joined with PartSeparator, any other part type is rejected.
   Parts := TJSONArray(ContentNode);
   PrevText := false;
   for PartIdx := 0 to Parts.Count - 1 do
@@ -331,7 +335,7 @@ begin
     end;
     if not TextFreeOfMarkers(TextNode.AsString, Where + '.text', ErrMsg) then
       exit;
-    if PrevText then Text := Text + LineEnding;
+    if PrevText then Text := Text + PartSeparator;
     Text := Text + TextNode.AsString;
     PrevText := true;
   end;
@@ -339,14 +343,15 @@ begin
 end;
 
 function ParseRequestMessages(Req: TJSONObject; out Msgs: TChatMessages;
-  out Atts: TRequestAttachments; out ErrMsg: string): boolean;
+  out Atts: TRequestAttachments; out ErrMsg: string;
+  const PartSeparator: string; ImagesInSystemOK: boolean): boolean;
 var
   Node: TJSONData;
   Arr: TJSONArray;
   Item: TJSONObject;
   RoleNode: TJSONData;
   Content: string;
-  MessageIdx: integer;
+  MessageIdx, AttCount, AttIdx: integer;
 begin
   Result := false;
   ErrMsg := '';
@@ -380,8 +385,18 @@ begin
       ErrMsg := Format('messages[%d].role must be a non-empty string', [MessageIdx]);
       exit;
     end;
+    AttCount := Length(Atts);
     if not ContentNodeToText(Item.Find('content'), MessageIdx, Content, Atts,
-      ErrMsg) then exit;
+      ErrMsg, PartSeparator) then exit;
+    if not ImagesInSystemOK and (RoleNode.AsString = 'system') then
+      for AttIdx := AttCount to High(Atts) do
+        if Atts[AttIdx].Kind = cakImage then
+        begin
+          ErrMsg := Format('messages[%d]: this model''s chat template takes' +
+            ' no image in a system message - put it in a user message',
+            [MessageIdx]);
+          exit;
+        end;
     Msgs[MessageIdx] := ChatMessage(RoleNode.AsString, Content);
   end;
   Result := true;
@@ -881,7 +896,8 @@ var
   Msgs: TChatMessages;
   ReqAtts: TRequestAttachments;
   Atts: TChatAttachments;
-  ErrMsg: string;
+  ErrMsg, PartSeparator: string;
+  IsQwen3VL: boolean;
 begin
   if Engine.RawMode then
   begin
@@ -889,15 +905,20 @@ begin
       ' (no chat template) - use POST /v1/completions');
     exit;
   end;
-  if not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) then
+  // The Qwen3.5 template joins text parts with nothing and refuses an image
+  // in a system message.
+  IsQwen3VL := Engine.MMConfig.Family = cafQwen3VL;
+  if IsQwen3VL then PartSeparator := '' else PartSeparator := LineEnding;
+  if not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg, PartSeparator,
+    not IsQwen3VL) then
   begin
     SendError(AResponse, 400, ErrMsg);
     exit;
   end;
   if (Length(ReqAtts) > 0) and not (Engine.HasMM and Engine.MMMarkersOK) then
   begin
-    SendError(AResponse, 400, 'image_url / input_audio parts need a Gemma 4' +
-      ' checkpoint with a vision or audio tower');
+    SendError(AResponse, 400, 'image_url / input_audio parts need a' +
+      ' checkpoint with a vision or audio tower that is on');
     exit;
   end;
   if not DecodeRequestAttachments(ReqAtts, Atts, ErrMsg) then

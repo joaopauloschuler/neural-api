@@ -937,14 +937,13 @@ type
                                // an MoE expert, whose width is IntermediateSize);
                                // 0 = use IntermediateSize.
     // Qwen2-VL M-RoPE (Multimodal Rotary Position Embedding): when
-    // MRoPEEnabled the Q/K rotary layers (hoisted to the whole projection
-    // when the rotary is full-width) are TNNetMRotaryEmbedding
+    // MRoPEEnabled the Q/K rotary layers are TNNetMRotaryEmbedding
     // (the 3-D temporal/height/width index variant) instead of the scalar
     // TNNetRotaryEmbedding. MRoPESectionT/H/W are the channel-pair counts
-    // (mrope_section) summing to head_dim/2. The per-token 3-D positions are
-    // supplied at run time by Qwen2VLRunLogits (text tokens get the same
-    // scalar in all three sections, so they fall back to 1-D RoPE). Every
-    // other family leaves MRoPEEnabled false (ordinary 1-D RoPE).
+    // (mrope_section) summing to rotary_dim/2. The per-token 3-D positions are
+    // set at run time by Qwen2VLSetMRoPEPositions (text tokens get the same
+    // scalar in all three sections, so they fall back to 1-D RoPE). Only the
+    // image builds (Qwen2-VL, Qwen3-VL and qwen3_5 pImageInput) set it.
     MRoPEEnabled: boolean;
     MRoPESectionT, MRoPESectionH, MRoPESectionW: integer;
     // Qwen3-VL: pairs take their section from TNNetInterleavedMRotaryEmbedding.
@@ -9417,6 +9416,8 @@ type
     Text: TLlamaConfig;    // the Qwen3 text decoder (text_config)
     ImageTokenId: integer; // image_token_id (<|image_pad|>); -1 = absent
     VideoTokenId: integer; // video_token_id (<|video_pad|>); -1 = absent
+    VisionStartTokenId: integer; // vision_start_token_id; -1 = absent
+    VisionEndTokenId: integer;   // vision_end_token_id; -1 = absent
     Vision: TQwen3VLVisionConfig; // Depth = 0 when vision_config is absent
   end;
 
@@ -9428,7 +9429,7 @@ type
     PatchSize, TemporalPatchSize, MergeSize: integer;
   end;
 
-// Reads a HF Qwen3-VL config.json: text_config through
+// Reads a HF Qwen3-VL or Qwen3.5 config.json: text_config through
 // ReadLlamaConfigFromJSONFile plus the wrapper's token ids and vision_config.
 function ReadQwen3VLConfigFromJSONFile(const FileName: string): TQwen3VLConfig;
 
@@ -9447,6 +9448,11 @@ procedure Qwen3VLSmartResize(Height, Width, Factor: integer;
 procedure Qwen3VLPreprocessImage(Image: TNNetVolume;
   const Processor: TQwen3VLImageProcessorConfig; Patches: TNNetVolume;
   out GridH, GridW: integer);
+
+// Image (W,H,3|4) in 0..255 to Resized (W',H',3) at the smart_resize size, PIL
+// 8-bit bicubic; alpha dropped as Image.convert("RGB"). Resized may be Image.
+procedure Qwen3VLResizeImageForProcessor(Image: TNNetVolume;
+  const Processor: TQwen3VLImageProcessorConfig; Resized: TNNetVolume);
 
 // Grid (row, col) of every patch in block-major order (the 2-D RoPE positions).
 procedure BuildQwen3VLVisionPositions(GridH, GridW, MergeSize: integer;
@@ -9511,6 +9517,11 @@ type
     FParallel: boolean;
     FMaxThreads: integer;
     FShareHostOutputs: boolean;
+    {$IFDEF OpenCL}
+    // Not owned: the armed net whose OpenCL context Net and WeightOwner use.
+    FOpenCLContextNet: TNNet;
+    FOpenCLHasSharedKernel, FWeightOwnerOnOpenCL: boolean;
+    {$ENDIF}
     procedure LoadFromReader(Reader: TNNetSafeTensorsReader;
       const Prefix: string);
   public
@@ -9530,10 +9541,23 @@ type
     // Preprocesses Image (see Qwen3VLPreprocessImage) and runs EncodePatches.
     procedure Encode(Image, Merged: TNNetVolume;
       const DeepStack: array of TNNetVolume);
+    // Encode of an image of any size, resized first by
+    // Qwen3VLResizeImageForProcessor.
+    procedure EncodeResized(Image, Merged: TNNetVolume;
+      const DeepStack: array of TNNetVolume);
     // Patches as Qwen3VLPreprocessImage writes them; DeepStack needs one
     // volume per deepstack_visual_indexes entry.
     procedure EncodePatches(Patches: TNNetVolume; GridH, GridW: integer;
       Merged: TNNetVolume; const DeepStack: array of TNNetVolume);
+    {$IFDEF OpenCL}
+    // Next Net runs in ContextNet's OpenCL context (WeightOwner uploads then);
+    // ContextNet must stay armed while the tower encodes.
+    procedure EnableOpenCLInContextOf(ContextNet: TNNet;
+      pHasSharedKernel: boolean);
+    // Back to the CPU forward; frees Net and WeightOwner's OpenCL buffers.
+    procedure DisableOpenCL();
+    function OpenCLEnabled(): boolean;
+    {$ENDIF}
     property Config: TQwen3VLVisionConfig read FConfig;
     property Processor: TQwen3VLImageProcessorConfig read FProcessor;
     property WeightOwner: TNNet read FWeightOwner;
@@ -9616,6 +9640,10 @@ function CreateOpenCLContextNet(pPlatform: cl_platform_id;
 // so the borrowing nets armed after it use its OpenCL weights.
 procedure ArmWeightOwnerInOpenCLContext(WeightOwner, ContextNet: TNNet;
   pHasSharedKernel: boolean);
+
+// Frees WeightOwner's OpenCL buffers and the weight caches that served them;
+// the host weights stay for the CPU forward.
+procedure DisarmWeightOwnerFromOpenCL(WeightOwner: TNNet);
 {$ENDIF}
 
 // The Qwen-Image-2.1 text-to-image ChatML prompt (system message, user Prompt,
@@ -18854,11 +18882,13 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // vocab x hidden LM head; a tied embedding still loads); only the model types
 // PretrainedModelTypeUsesLlamaBuilderDirectly accepts. A twin borrowing from
 // such a net must pass it too.
+// pImageInput: qwen3_5 / qwen3_5_moe only; the rotary layers are M-RoPE layers
+// (TNNetMRotaryEmbedding) for image rows. A twin must match its owner.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
 
 // True when Path is a .gguf file, or a directory with no config.json and exactly
 // one *.gguf (GGUFFile); a directory with several raises EPretrainedImportError.
@@ -20543,7 +20573,7 @@ end;
 // schedule / scaling is identical either way; only the per-token rotary index
 // differs. Coded by Claude (AI).
 // pRotaryHeadDim > 0 requests the head-tiled full-width layer and
-// pRotaryTileDims > 0 the partial rotary within each tile (M-RoPE: full only).
+// pRotaryTileDims > 0 the partial rotary within each tile.
 function CreateRoPELayerForConfig(const Config: TLlamaConfig;
   Base: TNeuralFloat; const S: TRoPEScalingConfig;
   pRotaryHeadDim: integer = 0;
@@ -20554,18 +20584,16 @@ begin
     if S.Mode = rsmLongRoPE then
       ImportError('CreateRoPELayerForConfig: M-RoPE + LongRoPE is not ' +
         'supported (no Qwen2-VL config combines them).');
-    if pRotaryTileDims > 0 then
-      ImportError('CreateRoPELayerForConfig: M-RoPE has no partial rotary.');
     if Config.MRoPEInterleaved then
       Result := TNNetInterleavedMRotaryEmbedding.Create(Base,
         Config.MRoPESectionT, Config.MRoPESectionH, Config.MRoPESectionW,
         S.Mode, S.Factor, S.OriginalContextLen, S.YarnAlpha, S.YarnBeta,
-        S.YarnAttnFactor, S.YarnTruncate, pRotaryHeadDim)
+        S.YarnAttnFactor, S.YarnTruncate, pRotaryHeadDim, pRotaryTileDims)
     else
       Result := TNNetMRotaryEmbedding.Create(Base, Config.MRoPESectionT,
         Config.MRoPESectionH, Config.MRoPESectionW, S.Mode, S.Factor,
         S.OriginalContextLen, S.YarnAlpha, S.YarnBeta, S.YarnAttnFactor,
-        S.YarnTruncate, pRotaryHeadDim);
+        S.YarnTruncate, pRotaryHeadDim, pRotaryTileDims);
   end
   else
     Result := CreateRoPEFromScaling(Base, S, pRotaryHeadDim, pRotaryTileDims);
@@ -20642,6 +20670,44 @@ begin
   Config.LogitsScaling := 1.0;
 end;
 
+// Config.MRoPESectionT/H/W := RopeParams.mrope_section (nil/absent: Default-
+// Section), checked to sum to RotaryDims/2 when RotaryDims > 0; interleaved.
+procedure ReadInterleavedMRoPESection(RopeParams: TJSONObject;
+  RotaryDims: integer; const DefaultSection: array of integer;
+  const FamilyName: string; var Config: TLlamaConfig);
+var
+  SectionArr: TJSONArray;
+  PairCount, SectionPos, MaxSectionPos: integer;
+begin
+  SectionArr := nil;
+  if RopeParams <> nil then
+    SectionArr := TJSONArray(RopeParams.Find('mrope_section', jtArray));
+  if SectionArr <> nil then
+  begin
+    PairCount := 0;
+    MaxSectionPos := SectionArr.Count - 1;
+    for SectionPos := 0 to MaxSectionPos do
+      Inc(PairCount, SectionArr.Integers[SectionPos]);
+    if (RotaryDims > 0) and (2 * PairCount <> RotaryDims) then
+      ImportError('Llama import: ' + FamilyName + ' mrope_section sums to ' +
+        IntToStr(PairCount) + ' channel pairs, expected rotary dims/2 = ' +
+        IntToStr(RotaryDims div 2) + '.');
+    if SectionArr.Count <> 3 then
+      ImportError('Llama import: ' + FamilyName + ' mrope_section has ' +
+        IntToStr(SectionArr.Count) + ' entries, expected 3.');
+    Config.MRoPESectionT := SectionArr.Integers[0];
+    Config.MRoPESectionH := SectionArr.Integers[1];
+    Config.MRoPESectionW := SectionArr.Integers[2];
+  end;
+  if Config.MRoPESectionT + Config.MRoPESectionH + Config.MRoPESectionW = 0 then
+  begin
+    Config.MRoPESectionT := DefaultSection[0];
+    Config.MRoPESectionH := DefaultSection[1];
+    Config.MRoPESectionW := DefaultSection[2];
+  end;
+  Config.MRoPEInterleaved := true;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -20655,8 +20721,6 @@ var
   LayerTypeStr: string;
   FullAttnInterval: integer;
   TieFromWrapper: boolean;
-  MRoPESectionArr: TJSONArray;
-  MRoPEPairCount, MaxSectionPos: integer;
   i: integer;
   MoEMax: integer;
   DimModelBase: integer;
@@ -20936,37 +21000,13 @@ begin
               'scaling) reduces to 1-D RoPE for text.');
           Result.RopeTheta := TJSONObject(RopeParamsField).Get('rope_theta',
             Result.RopeTheta);
-          if TJSONObject(RopeParamsField).Find('mrope_section') is TJSONArray then
-          begin
-            MRoPESectionArr :=
-              TJSONArray(TJSONObject(RopeParamsField).Find('mrope_section'));
-            MRoPEPairCount := 0;
-            MaxSectionPos := MRoPESectionArr.Count - 1;
-            for i := 0 to MaxSectionPos do
-              Inc(MRoPEPairCount, MRoPESectionArr.Integers[i]);
-            if (Result.HeadDim > 0) and
-               (2 * MRoPEPairCount <> Result.HeadDim) then
-              ImportError('Llama import: Qwen3-VL mrope_section sums to ' +
-                IntToStr(MRoPEPairCount) + ' channel pairs, expected ' +
-                'head_dim/2 = ' + IntToStr(Result.HeadDim div 2) + '.');
-            if MRoPESectionArr.Count <> 3 then
-              ImportError('Llama import: Qwen3-VL mrope_section has ' +
-                IntToStr(MRoPESectionArr.Count) + ' entries, expected 3.');
-            Result.MRoPESectionT := MRoPESectionArr.Integers[0];
-            Result.MRoPESectionH := MRoPESectionArr.Integers[1];
-            Result.MRoPESectionW := MRoPESectionArr.Integers[2];
-          end;
-        end;
+        end
+        else
+          RopeParamsField := nil;
         // The sections are used only when the image encoder sets
         // MRoPEEnabled; transformers' default mrope_section is [24, 20, 20].
-        if Result.MRoPESectionT + Result.MRoPESectionH +
-           Result.MRoPESectionW = 0 then
-        begin
-          Result.MRoPESectionT := 24;
-          Result.MRoPESectionH := 20;
-          Result.MRoPESectionW := 20;
-        end;
-        Result.MRoPEInterleaved := true;
+        ReadInterleavedMRoPESection(TJSONObject(RopeParamsField),
+          Result.HeadDim, [24, 20, 20], 'Qwen3-VL', Result);
       end;
     end
     else if ModelType = 'qwen3_moe' then
@@ -21102,6 +21142,12 @@ begin
          (Result.PartialRotaryFactor > 1) then
         ImportError('Llama import: config partial_rotary_factor must be ' +
           'in (0, 1], got ' + FloatToStr(Result.PartialRotaryFactor) + '.');
+      // Read for image input; MRoPEEnabled stays false (text-only import).
+      // transformers' default mrope_section is [11, 11, 10].
+      if not (FloatField is TJSONObject) then FloatField := nil;
+      ReadInterleavedMRoPESection(TJSONObject(FloatField),
+        Trunc(Result.HeadDim * Result.PartialRotaryFactor), [11, 11, 10],
+        'Qwen3.5', Result);
       // Linear-attention (gated DeltaNet) geometry; HF defaults.
       Result.LinearNumKHeads := Obj.Get('linear_num_key_heads', 16);
       Result.LinearNumVHeads := Obj.Get('linear_num_value_heads', 32);
@@ -24402,13 +24448,10 @@ function LlamaAttnHoistPlan(const Config: TLlamaConfig;
 var
   PerHeadOnly, FullRotary, PartialOK: boolean;
 begin
-  // The two variants that genuinely need a layer PER HEAD between the
-  // projection and the SDPA, and can therefore hoist nothing:
-  //  - partial M-RoPE (TNNetMRotaryEmbedding tiles only a full-rotary head);
-  //  - Llama-4's QK-L2 norm: applied AFTER RoPE, per head.
+  // Llama-4's QK-L2 norm needs a layer PER HEAD between the projection and
+  // the SDPA (it is applied AFTER RoPE), so it hoists nothing.
   FullRotary := RotaryDims >= HeadDim;
-  PerHeadOnly := (Config.MRoPEEnabled and not FullRotary) or
-    Config.Llama4QKL2Norm;
+  PerHeadOnly := Config.Llama4QKL2Norm;
   // LongRoPE can NEVER be hoisted, at any rotary width: CreateRoPEFromScaling
   // routes it to CreateLongRoPE, whose signature carries no head dim, so a
   // hoisted layer would run its frequency schedule over the WHOLE projection
@@ -81924,15 +81967,9 @@ end;
 
 // Disarmed, the low-memory convolutions drop the host caches arming built.
 procedure TQwenImage21VaeDecoder.ReleaseOpenCLWeights();
-var
-  LayerPos, MaxLayerPos: integer;
 begin
   if not FWeightOwnerOnOpenCL then exit;
-  FWeightOwner.DisableOpenCL();
-  MaxLayerPos := FWeightOwner.GetLastLayerIdx();
-  for LayerPos := 0 to MaxLayerPos do
-    if FWeightOwner.Layers[LayerPos] is TNNetConvolution then
-      FWeightOwner.Layers[LayerPos].FlushWeightCache();
+  DisarmWeightOwnerFromOpenCL(FWeightOwner);
   FWeightOwnerOnOpenCL := false;
 end;
 {$ENDIF}
@@ -110177,9 +110214,10 @@ begin
   end;
 end;
 
-// vision_config with the transformers Qwen3VLVisionConfig defaults; Depth = 0
-// when Obj is nil.
-function ReadQwen3VLVisionConfig(Obj: TJSONObject): TQwen3VLVisionConfig;
+// vision_config with the transformers Qwen3VLVisionConfig defaults and the
+// family's DefaultDeepStackIndexes; Depth = 0 when Obj is nil.
+function ReadQwen3VLVisionConfig(Obj: TJSONObject;
+  const DefaultDeepStackIndexes: array of integer): TQwen3VLVisionConfig;
 var
   IndexArr: TJSONArray;
   RopeObj: TJSONObject;
@@ -110222,7 +110260,12 @@ begin
   end;
   IndexArr := TJSONArray(Obj.Find('deepstack_visual_indexes', jtArray));
   if IndexArr = nil then
-    Result.DeepStackIndexes := TNeuralIntegerArray.Create(8, 16, 24)
+  begin
+    SetLength(Result.DeepStackIndexes, Length(DefaultDeepStackIndexes));
+    MaxIndexPos := High(DefaultDeepStackIndexes);
+    for IndexPos := 0 to MaxIndexPos do
+      Result.DeepStackIndexes[IndexPos] := DefaultDeepStackIndexes[IndexPos];
+  end
   else
   begin
     SetLength(Result.DeepStackIndexes, IndexArr.Count);
@@ -110238,9 +110281,12 @@ var
   Root: TJSONData;
 begin
   Result.Text := ReadLlamaConfigFromJSONFile(FileName);
-  if Result.Text.ModelType <> 'qwen3_vl' then
+  if (Result.Text.ModelType <> 'qwen3_vl') and
+     (Result.Text.ModelType <> 'qwen3_5') and
+     (Result.Text.ModelType <> 'qwen3_5_moe') then
     ImportError('Qwen3-VL import: config model_type is "' +
-      Result.Text.ModelType + '", expected "qwen3_vl".');
+      Result.Text.ModelType + '", expected "qwen3_vl", "qwen3_5" or ' +
+      '"qwen3_5_moe".');
   JsonText := TStringList.Create;
   Root := nil;
   try
@@ -110248,8 +110294,17 @@ begin
     Root := GetJSON(JsonText.Text);
     Result.ImageTokenId := TJSONObject(Root).Get('image_token_id', -1);
     Result.VideoTokenId := TJSONObject(Root).Get('video_token_id', -1);
-    Result.Vision := ReadQwen3VLVisionConfig(
-      TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)));
+    Result.VisionStartTokenId :=
+      TJSONObject(Root).Get('vision_start_token_id', -1);
+    Result.VisionEndTokenId := TJSONObject(Root).Get('vision_end_token_id', -1);
+    // Qwen3.5 has no DeepStack mergers; Qwen3-VL defaults to blocks 8/16/24.
+    if Result.Text.ModelType = 'qwen3_vl' then
+      Result.Vision := ReadQwen3VLVisionConfig(
+        TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)),
+        [8, 16, 24])
+    else
+      Result.Vision := ReadQwen3VLVisionConfig(
+        TJSONObject(TJSONObject(Root).Find('vision_config', jtObject)), []);
   finally
     Root.Free;
     JsonText.Free;
@@ -110270,6 +110325,9 @@ begin
   if ConfigFileName <> '' then ConfigPath := ConfigFileName
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadQwen3VLConfigFromJSONFile(ConfigPath);
+  if Config.Text.ModelType <> 'qwen3_vl' then
+    ImportError('Qwen3-VL text encoder: ' + ConfigPath + ' has model_type "' +
+      Config.Text.ModelType + '", expected "qwen3_vl".');
   DeepStackInputs := 0;
   if pImageInput then
   begin
@@ -110611,6 +110669,17 @@ procedure ArmWeightOwnerInOpenCLContext(WeightOwner, ContextNet: TNNet;
 begin
   WeightOwner.ForceOpenCL(true);
   WeightOwner.EnableOpenCLInContextOf(ContextNet, pHasSharedKernel);
+end;
+
+procedure DisarmWeightOwnerFromOpenCL(WeightOwner: TNNet);
+var
+  LayerPos, MaxLayerPos: integer;
+begin
+  WeightOwner.DisableOpenCL();
+  MaxLayerPos := WeightOwner.GetLastLayerIdx();
+  for LayerPos := 0 to MaxLayerPos do
+    if WeightOwner.Layers[LayerPos] is TNNetConvolution then
+      WeightOwner.Layers[LayerPos].FlushWeightCache();
 end;
 {$ENDIF}
 
@@ -117438,6 +117507,34 @@ begin
     end;
 end;
 
+procedure Qwen3VLResizeImageForProcessor(Image: TNNetVolume;
+  const Processor: TQwen3VLImageProcessorConfig; Resized: TNNetVolume);
+var
+  Rgb: TNNetVolume;
+  ResizedH, ResizedW: integer;
+begin
+  if (Image.Depth <> 3) and (Image.Depth <> 4) then
+    ImportError('Qwen3VLResizeImageForProcessor: expected an RGB or RGBA ' +
+      'image, got ' + IntToStr(Image.Depth) + ' channels.');
+  Qwen3VLSmartResize(Image.SizeY, Image.SizeX,
+    Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
+    Processor.MaxPixels, ResizedH, ResizedW);
+  if Image.Depth = 3 then
+    ResizeImagePIL(Image, Resized, ResizedW, ResizedH, irfBicubic,
+      {RoundToBytes=}true)
+  else
+  begin
+    Rgb := TNNetVolume.Create;
+    try
+      Rgb.CopyChannels(Image, [0, 1, 2]);
+      ResizeImagePIL(Rgb, Resized, ResizedW, ResizedH, irfBicubic,
+        {RoundToBytes=}true);
+    finally
+      Rgb.Free;
+    end;
+  end;
+end;
+
 procedure Qwen3VLInterpolatePositionTable(Table: TNNetVolume;
   GridH, GridW, MergeSize: integer; Dest: TNNetVolume);
 var
@@ -117944,9 +118041,47 @@ begin
     FConfig.SpatialMergeSize, FPositionRows);
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
   FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
+  {$IFDEF OpenCL}
+  if Assigned(FOpenCLContextNet) then
+  begin
+    if not FWeightOwnerOnOpenCL then
+    begin
+      ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
+        FOpenCLHasSharedKernel);
+      FWeightOwnerOnOpenCL := true;
+    end;
+    FNet.ShareOpenCLOutputsByLiveness := DefaultShareOpenCLOutputs();
+    FNet.EnableOpenCLInContextOf(FOpenCLContextNet, FOpenCLHasSharedKernel);
+  end;
+  {$ENDIF}
   FNetGridH := GridH;
   FNetGridW := GridW;
 end;
+
+{$IFDEF OpenCL}
+procedure TQwen3VLVisionTower.EnableOpenCLInContextOf(ContextNet: TNNet;
+  pHasSharedKernel: boolean);
+begin
+  if (ContextNet = FOpenCLContextNet) and
+     (pHasSharedKernel = FOpenCLHasSharedKernel) then exit;
+  DisableOpenCL();
+  FOpenCLContextNet := ContextNet;
+  FOpenCLHasSharedKernel := pHasSharedKernel;
+end;
+
+procedure TQwen3VLVisionTower.DisableOpenCL();
+begin
+  ReleaseNet();
+  if FWeightOwnerOnOpenCL then DisarmWeightOwnerFromOpenCL(FWeightOwner);
+  FWeightOwnerOnOpenCL := false;
+  FOpenCLContextNet := nil;
+end;
+
+function TQwen3VLVisionTower.OpenCLEnabled(): boolean;
+begin
+  Result := Assigned(FOpenCLContextNet);
+end;
+{$ENDIF}
 
 procedure TQwen3VLVisionTower.ReleaseNet();
 begin
@@ -117963,6 +118098,20 @@ var
 begin
   Qwen3VLPreprocessImage(Image, FProcessor, FPatches, GridH, GridW);
   EncodePatches(FPatches, GridH, GridW, Merged, DeepStack);
+end;
+
+procedure TQwen3VLVisionTower.EncodeResized(Image, Merged: TNNetVolume;
+  const DeepStack: array of TNNetVolume);
+var
+  Resized: TNNetVolume;
+begin
+  Resized := TNNetVolume.Create;
+  try
+    Qwen3VLResizeImageForProcessor(Image, FProcessor, Resized);
+    Encode(Resized, Merged, DeepStack);
+  finally
+    Resized.Free;
+  end;
 end;
 
 procedure TQwen3VLVisionTower.EncodePatches(Patches: TNNetVolume;
@@ -120865,7 +121014,7 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
 var
   LlamaReader: TNNetSafeTensorsReader;
   ConfigPath, WeightsPath, ModelType, ArchName, GGUFFile: string;
@@ -120909,6 +121058,9 @@ begin
       ImportError('BuildFromPretrained: ConfigFileName "' + ConfigFileName +
         '" given with the .gguf checkpoint ' + GGUFFile +
         '; a .gguf carries its own configuration.');
+    if pImageInput then
+      ImportError('BuildFromPretrained: pImageInput needs a qwen3_5 / ' +
+        'qwen3_5_moe config.json checkpoint, not the .gguf ' + GGUFFile + '.');
     Exit(BuildFromGGUFEx(GGUFFile, IgnoredLlamaConfig, pSeqLen, pTrainable,
       pQuantizeInt8, pWeightOwner, pLoRAAdapterDir, pOmitLMHead));
   end;
@@ -121004,6 +121156,16 @@ begin
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot merge a LoRA adapter - only the model types built directly ' +
       'by the Llama builder can (PretrainedModelTypeUsesLlamaBuilderDirectly).');
+  if pImageInput and (ModelType <> 'qwen3_5') and
+    (ModelType <> 'qwen3_5_moe') then
+    ImportError('BuildFromPretrained: model_type "' + ModelType +
+      '" cannot be built with pImageInput - only qwen3_5 and qwen3_5_moe can ' +
+      '(qwen3_vl: BuildQwen3VLTextEncoderFromSafeTensors).');
+  if Assigned(pWeightOwner) and
+    (Qwen3VLEncoderTakesImages(pWeightOwner) <> pImageInput) then
+    ImportError('BuildFromPretrained: pImageInput must match the weight ' +
+      'owner (its rotary layers are M-RoPE layers exactly when it was built ' +
+      'with pImageInput).');
   if pOmitLMHead and
     (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
@@ -121146,6 +121308,14 @@ begin
     // skipped (TEXT decoder only). See BuildQwen35FromSafeTensorsEx.
   begin
     IgnoredLlamaConfig := ReadLlamaConfigFromJSONFile(ConfigPath);
+    if pImageInput then
+    begin
+      if IgnoredLlamaConfig.MRoPESectionT + IgnoredLlamaConfig.MRoPESectionH +
+         IgnoredLlamaConfig.MRoPESectionW = 0 then
+        ImportError('BuildFromPretrained: ' + ConfigPath + ' has no ' +
+          'mrope_section, so the net cannot take image rows.');
+      IgnoredLlamaConfig.MRoPEEnabled := true;
+    end;
     // A borrowing build never opens the checkpoint.
     if Assigned(pWeightOwner) then LlamaReader := nil
     else if pLoRAAdapterDir <> '' then

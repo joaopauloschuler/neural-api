@@ -2901,8 +2901,9 @@ var
   Root: TJSONData;
   RootObj: TJSONObject;
   Cnt: integer;
-  FormatName, Template: string;
+  FormatName, Template, Qwen35Template: string;
 begin
+  Qwen35Template := '';
   // Raw-bytes load: some authentic templates embed non-ASCII bytes
   // (e.g. DeepSeek U+FF5C / U+2581) that drive format detection.
   Root := LoadFixtureJSON(FixturePath('chat_template_cases.json'));
@@ -2916,10 +2917,21 @@ begin
       AssertTrue(FormatName + ': template pinned', Template <> '');
       AssertEquals('detect ' + FormatName, FormatName,
         ChatFormatName(DetectChatFormat(Template)));
+      if FormatName = 'qwen3_5' then Qwen35Template := Template;
     end;
   finally
     Root.Free;
   end;
+  // The Qwen/Qwen3.5-0.8B release template has the same history line
+  // without the 'preserve_thinking' clause.
+  Qwen35Template := StringReplace(Qwen35Template,
+    '(preserve_thinking is defined and preserve_thinking is true) or ' +
+    '(loop.index0 > ns.last_query_index)', 'loop.index0 > ns.last_query_index',
+    []);
+  AssertTrue('qwen3_5 template without preserve_thinking built',
+    (Qwen35Template <> '') and (Pos('preserve_thinking', Qwen35Template) = 0));
+  AssertEquals('detect qwen3_5 without preserve_thinking', 'qwen3_5',
+    ChatFormatName(DetectChatFormat(Qwen35Template)));
   AssertTrue('garbage detects as unknown',
     DetectChatFormat('hello world') = cfUnknown);
 end;

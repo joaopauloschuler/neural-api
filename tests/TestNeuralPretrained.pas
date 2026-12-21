@@ -377,6 +377,8 @@ type
     // ids directly).
     function MakeChatModelDir(const Stem: string): string;
     function MakeQwen35ChatModelDir(): string;
+    // tiny_qwen3_5_vl with its own tokenizer and preprocessor_config.json.
+    function MakeQwen35VLChatModelDir(): string;
     procedure RemoveChatModelDir(const Dir: string);
     // TChatEngine.OnNotice sink: every notice line appended to FNotices.
     procedure CaptureNotice(const S: string);
@@ -394,6 +396,10 @@ type
     // tiny_gemma4 (sliding window 3, two KV-shared layers, PLE): three greedy
     // turns per window {0, 4 + tail 2, 6, the default}; same ids and logits.
     procedure RunGemma4ChatPrefillWindowParity(const ExtraArgs: array of string);
+    // tiny_qwen3_5_vl, case two_images through ChatReply: windows 4 + tail 2
+    // against token by token under ExtraArgs; same ids and final logits.
+    procedure RunQwen35VLChatPrefillWindowParity(
+      const ExtraArgs: array of string);
     // Two greedy chat turns with --prefill-window 6 --prefill-tail-window 2
     // against the token-by-token prefill; per-stage window counts asserted.
     procedure RunQwen35ChatPrefillLadderParity(const ExtraArgs: array of string);
@@ -909,6 +915,18 @@ type
     procedure TestEmbeddingRowOverridesOneShot;
     procedure TestGemma4MultimodalOpenCL;
     procedure TestGemma4ChatAttachments;
+    procedure TestQwen35VLChatTextOnlyUnchanged;
+    procedure TestQwen35VLChatRefusals;
+    procedure TestQwen35VLChatReservedTokens;
+    procedure TestQwen35VLChatImageTokenBudget;
+    procedure TestQwen35VLChatImagePromptIds;
+    procedure TestQwen35VLChatReplyParity;
+    procedure TestQwen35VLChatPrefillWindowInt8Parity;
+    // two_images through ChatReply under --gpu against the CPU engine, token
+    // by token and with windows 4 + tail 2: same ids, final logits within 1e-3.
+    procedure TestQwen35VLChatOpenCLParity;
+    procedure TestQwen35VLChatSecondTurnConsistency;
+    procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -1377,6 +1395,15 @@ type
     procedure TestQwen3VLVisionRope;
     procedure TestQwen3VLVisionTensorSet;
     procedure TestQwen3VLVisionTowerParity;
+    procedure TestQwen35VLConfig;
+    procedure TestQwen35VLVisionTowerParity;
+    // Merged of both fixture images with Net on OpenCL (every layer forced)
+    // equals the CPU tower's within 1e-4; every layer class reached OpenCL.
+    procedure TestQwen35VLVisionTowerOpenCLParity;
+    procedure TestQwen35TextOnlyMRoPEEqualsRoPE;
+    procedure TestQwen35VLLogitParity;
+    procedure TestQwen35VLStreamedDecodeParity;
+    procedure TestQwen3VLPreprocessResizeParity;
     procedure TestQwen3VLInterleavedMRoPESections;
     procedure TestQwen3VLImageRopePositions;
     procedure TestQwen3VLTextEncoderWithImagesParity;
@@ -15623,6 +15650,15 @@ begin
   Result := MakeChatModelDir('qwen3_5');
 end;
 
+function TTestNeuralPretrained.MakeQwen35VLChatModelDir(): string;
+begin
+  Result := MakeChatModelDir('qwen3_5_vl');
+  CopyFileTo(FixturePath('tiny_qwen3_5_vl_tokenizer.json'),
+    Result + 'tokenizer.json');
+  CopyFileTo(FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'),
+    Result + 'preprocessor_config.json');
+end;
+
 procedure TTestNeuralPretrained.CaptureNotice(const S: string);
 begin
   FNotices := FNotices + S + LineEnding;
@@ -15633,6 +15669,7 @@ begin
   DeleteFile(Dir + 'model.safetensors');
   DeleteFile(Dir + 'config.json');
   DeleteFile(Dir + 'tokenizer.json');
+  DeleteFile(Dir + 'preprocessor_config.json');
   RemoveDir(Dir);
 end;
 
@@ -22359,7 +22396,7 @@ var
   TextCfg: TGemma4Config;
   Dir: string;
   ImgA, ImgB, WaveA, WaveB: TNNetVolume;
-  Engine, Fresh: TChatEngine;
+  Engine, Fresh, Refed: TChatEngine;
   KeyIds: TNeuralIntegerArray;
   i: integer;
   Raised: boolean;
@@ -22492,6 +22529,7 @@ begin
   Dir := MakeChatModelDir('gemma4mm');
   Engine := nil;
   Fresh := nil;
+  Refed := nil;
   try
     FNotices := '';
     Engine := NewChatSlotEngine(Dir, 256, 2,
@@ -22520,7 +22558,7 @@ begin
     CheckTurn(Engine, ImgB, WaveA, 'B+A');
     AssertEquals('another picture diverges at its first row',
       FirstKeyAt(Engine), Engine.LastPrefixTokens);
-    AssertEquals('both encoded after the picture', 2,
+    AssertEquals('the picture encoded, the clip''s soft tokens kept', 1,
       Engine.LastEncodedAttachments);
 
     // clip B with picture B: the picture is in the reused prefix
@@ -22540,6 +22578,29 @@ begin
     // the last-user count moved past both expansions
     AssertEquals('slot point at id 7 of the prompt as given',
       Engine.LastPromptTokens - 2, Engine.LastReusedTokens);
+
+    AssertEquals('the other conversation''s soft tokens dropped', 0,
+      Engine.RetainedAttachmentCount());
+
+    // --no-cache-reuse feeds the whole prompt again: the soft tokens of the
+    // attachments the cached conversation holds come back without a tower run
+    Refed := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
+      IntToStr(MaxNew), '--no-cache-reuse']);
+    Turn(Refed, ImgA, WaveA);
+    AssertEquals('re-fed turn 1 encodes both', 2, Refed.LastEncodedAttachments);
+    AssertEquals('both kept', 2, Refed.RetainedAttachmentCount());
+    Turn(Refed, ImgA, WaveA);
+    CheckTurn(Refed, ImgA, WaveA, 'A+A re-fed');
+    AssertEquals('re-fed from the start', 0, Refed.LastReusedTokens);
+    AssertEquals('re-fed: nothing encoded', 0, Refed.LastEncodedAttachments);
+    Turn(Refed, ImgA, WaveB);
+    AssertEquals('re-fed: only the new clip encoded', 1,
+      Refed.LastEncodedAttachments);
+    AssertEquals('the picture and the new clip kept', 2,
+      Refed.RetainedAttachmentCount());
+    Refed.GenerateFromIds([2, 5, 7, 9, 4, 11, 6], Refed.Opt);
+    AssertEquals('a conversation without them keeps none', 0,
+      Refed.RetainedAttachmentCount());
 
     // the windowed prefill gives the same ids
     Fresh := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
@@ -22598,6 +22659,7 @@ begin
   finally
     Engine.Free;
     Fresh.Free;
+    Refed.Free;
     RemoveChatModelDir(Dir);
     ImgA.Free; ImgB.Free; WaveA.Free; WaveB.Free;
   end;
@@ -45096,6 +45158,396 @@ begin
   end;
 end;
 
+// tiny_qwen3_5_vl_config.json through ReadQwen3VLConfigFromJSONFile: no
+// DeepStack, the vision fields, token ids, mrope_section read but not enabled.
+procedure TTestNeuralPretrained.TestQwen35VLConfig;
+var
+  Config: TQwen3VLConfig;
+  ConfigJson: TStringList;
+  ConfigRoot: TJSONData;
+  RopeObj: TJSONObject;
+  TempFile, ErrorText: string;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  AssertEquals('text model_type', 'qwen3_5', Config.Text.ModelType);
+  AssertEquals('image token', 405, Config.ImageTokenId);
+  AssertEquals('video token', 406, Config.VideoTokenId);
+  AssertEquals('no deepstack', 0, Length(Config.Vision.DeepStackIndexes));
+  AssertEquals('depth', 2, Config.Vision.Depth);
+  AssertEquals('hidden', 16, Config.Vision.Hidden);
+  AssertEquals('heads', 2, Config.Vision.NumHeads);
+  AssertEquals('head dim', 8, Config.Vision.HeadDim);
+  AssertEquals('intermediate', 32, Config.Vision.IntermediateSize);
+  AssertEquals('patch', 16, Config.Vision.PatchSize);
+  AssertEquals('temporal patch', 2, Config.Vision.TemporalPatchSize);
+  AssertEquals('merge', 2, Config.Vision.SpatialMergeSize);
+  AssertEquals('position table', 9, Config.Vision.NumPositionEmbeddings);
+  AssertEquals('out hidden', 16, Config.Vision.OutHidden);
+  AssertTrue('tanh GELU', Config.Vision.HiddenAct = chaGeluTanh);
+  AssertEquals('vision rope theta', 10000, Config.Vision.RopeTheta, 1e-3);
+  AssertEquals('partial rotary', 0.25, Config.Text.PartialRotaryFactor, 1e-7);
+  AssertEquals('mrope T', 2, Config.Text.MRoPESectionT);
+  AssertEquals('mrope H', 1, Config.Text.MRoPESectionH);
+  AssertEquals('mrope W', 1, Config.Text.MRoPESectionW);
+  AssertTrue('mrope interleaved', Config.Text.MRoPEInterleaved);
+  AssertFalse('M-RoPE stays off for text', Config.Text.MRoPEEnabled);
+  // Qwen3-VL keeps its listed DeepStack blocks, and [8, 16, 24] when absent.
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwenimage21/text_encoder/config.json'));
+  AssertEquals('qwen3_vl deepstack count', 2,
+    Length(Config.Vision.DeepStackIndexes));
+  AssertEquals('qwen3_vl deepstack 1', 2, Config.Vision.DeepStackIndexes[1]);
+  ConfigJson := TStringList.Create;
+  ConfigRoot := nil;
+  TempFile := '';
+  try
+    ConfigJson.LoadFromFile(
+      FixturePath('tiny_qwenimage21/text_encoder/config.json'));
+    ConfigRoot := GetJSON(ConfigJson.Text);
+    TJSONObject(TJSONObject(ConfigRoot).Find('vision_config')).Delete(
+      'deepstack_visual_indexes');
+    TempFile := WriteTempJSON(ConfigRoot.AsJSON);
+    Config := ReadQwen3VLConfigFromJSONFile(TempFile);
+    AssertEquals('qwen3_vl default deepstack count', 3,
+      Length(Config.Vision.DeepStackIndexes));
+    AssertEquals('qwen3_vl default deepstack 2', 24,
+      Config.Vision.DeepStackIndexes[2]);
+    DeleteFile(TempFile);
+    // 2 * sum(mrope_section) must equal the rotary dims (32 * 0.25 = 8).
+    FreeAndNil(ConfigRoot);
+    ConfigJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_config.json'));
+    ConfigRoot := GetJSON(ConfigJson.Text);
+    RopeObj := TJSONObject(TJSONObject(TJSONObject(ConfigRoot).Find(
+      'text_config')).Find('rope_parameters'));
+    RopeObj.Delete('mrope_section');
+    RopeObj.Add('mrope_section', GetJSON('[2, 1, 2]'));
+    TempFile := WriteTempJSON(ConfigRoot.AsJSON);
+    ErrorText := '';
+    try
+      ReadQwen3VLConfigFromJSONFile(TempFile);
+    except
+      on E: EPretrainedImportError do ErrorText := E.Message;
+    end;
+    AssertTrue('a section not summing to rotary dims/2 is refused: ' +
+      ErrorText, Pos('mrope_section sums to 5', ErrorText) > 0);
+  finally
+    if TempFile <> '' then DeleteFile(TempFile);
+    ConfigRoot.Free;
+    ConfigJson.Free;
+  end;
+end;
+
+// TQwen3VLVisionTower on tiny_qwen3_5_vl (prefix model.visual.) against the
+// oracle image_rows of every image of every model case.
+procedure TTestNeuralPretrained.TestQwen35VLVisionTowerParity;
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Cases, ImageNames, ImageRows, Pixels: TJSONArray;
+  CaseObj, ImageObj: TJSONObject;
+  Image, Merged, Expected: TNNetVolume;
+  CasePos, ImagePos, PixelPos, EncodedCount: integer;
+  ImageName: string;
+  MaxDiff: double;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Tower := nil;
+  Image := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_qwen3_5_vl.safetensors'));
+  try
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Cases := TJSONArray(TJSONObject(RefRoot).Find('model_cases'));
+    EncodedCount := 0;
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := TJSONObject(Cases.Items[CasePos]);
+      ImageNames := TJSONArray(CaseObj.Find('image_names'));
+      ImageRows := TJSONArray(CaseObj.Find('image_rows'));
+      for ImagePos := 0 to ImageNames.Count - 1 do
+      begin
+        ImageName := ImageNames.Strings[ImagePos];
+        // uint8 HWC row-major is the (W,H,3) volume order.
+        ImageObj := TJSONObject(TJSONObject(TJSONObject(RefRoot).Find(
+          'images')).Find(ImageName));
+        Pixels := TJSONArray(ImageObj.Find('pixels'));
+        Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+          ImageObj.Get('channels', 0));
+        AssertEquals(ImageName + ' pixel count', Image.Size, Pixels.Count);
+        for PixelPos := 0 to Pixels.Count - 1 do
+          Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+        Tower.Encode(Image, Merged, []);
+        LoadOracleTokenTensorObject(ImageRows.Items[ImagePos],
+          ImageName + ' image_rows', Expected);
+        AssertEquals(ImageName + ' rows', Expected.SizeX, Merged.SizeX);
+        AssertEquals(ImageName + ' depth', Expected.Depth, Merged.Depth);
+        MaxDiff := MaxAbsVolumeDiff(Merged, Expected);
+        AssertTrue(CaseObj.Get('label', '') + ' ' + ImageName +
+          ': max |diff| = ' + FloatToStr(MaxDiff) + ' must be < 1e-4',
+          MaxDiff < 1e-4);
+        Inc(EncodedCount);
+      end;
+    end;
+    AssertTrue('images A and B encoded', EncodedCount >= 2);
+  finally
+    Reader.Free;
+    Expected.Free;
+    Merged.Free;
+    Image.Free;
+    Tower.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestQwen35VLVisionTowerOpenCLParity;
+{$IFDEF OpenCL}
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  ContextNet: TNNet;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  ImagesObj, ImageObj: TJSONObject;
+  Pixels: TJSONArray;
+  Image, Patches, CPUMerged, OpenCLMerged: TNNetVolume;
+  ImagePos, PixelPos, LayerPos, GridH, GridW: integer;
+  Layer: TNNetLayer;
+  ImageName: string;
+  MaxDiff: double;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Tower := nil;
+  ContextNet := nil;
+  Image := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  CPUMerged := TNNetVolume.Create;
+  OpenCLMerged := TNNetVolume.Create;
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_qwen3_5_vl.safetensors'));
+  try
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    ContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
+    AssertTrue('OpenCL context net', Assigned(ContextNet));
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    ImagesObj := TJSONObject(TJSONObject(RefRoot).Find('images'));
+    AssertTrue('two fixture images', ImagesObj.Count >= 2);
+    for ImagePos := 0 to ImagesObj.Count - 1 do
+    begin
+      ImageName := ImagesObj.Names[ImagePos];
+      ImageObj := TJSONObject(ImagesObj.Items[ImagePos]);
+      Pixels := TJSONArray(ImageObj.Find('pixels'));
+      Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+        ImageObj.Get('channels', 0));
+      for PixelPos := 0 to Pixels.Count - 1 do
+        Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+      Qwen3VLPreprocessImage(Image, Tower.Processor, Patches, GridH, GridW);
+      Tower.EncodePatches(Patches, GridH, GridW, CPUMerged, []);
+      Tower.EnableOpenCLInContextOf(ContextNet, true);
+      // The pico layers are below every size verdict: force them all.
+      Tower.PrepareNet(GridH, GridW);
+      Tower.Net.ForceOpenCL(true);
+      Tower.Net.EnableOpenCLInContextOf(ContextNet, true);
+      Tower.EncodePatches(Patches, GridH, GridW, OpenCLMerged, []);
+      for LayerPos := 0 to Tower.Net.GetLastLayerIdx() do
+      begin
+        Layer := Tower.Net.Layers[LayerPos];
+        if (Layer is TNNetInput) or (Layer is TNNetReshape) then continue;
+        AssertTrue(ImageName + ': layer ' + IntToStr(LayerPos) + ' ' +
+          Layer.ClassName + ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+      end;
+      MaxDiff := MaxAbsVolumeDiff(CPUMerged, OpenCLMerged);
+      WriteLn('Qwen3.5-VL tower image ', ImageName, ' (', GridH, 'x', GridW,
+        ' patches): OpenCL vs CPU max |diff| ', MaxDiff);
+      AssertEquals(ImageName + ' rows', CPUMerged.SizeX, OpenCLMerged.SizeX);
+      AssertTrue(ImageName + ': max |diff| = ' + FloatToStr(MaxDiff) +
+        ' must be < 1e-4', MaxDiff < 1e-4);
+      Tower.DisableOpenCL();
+    end;
+  finally
+    Reader.Free;
+    OpenCLMerged.Free;
+    CPUMerged.Free;
+    Patches.Free;
+    Image.Free;
+    Tower.Free;
+    ContextNet.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Qwen3VLResizeImageForProcessor against PIL's bicubic bytes and the
+// Qwen2VLImageProcessorPil patches of four resize cases; one EncodeResized.
+procedure TTestNeuralPretrained.TestQwen3VLPreprocessResizeParity;
+const
+  csRelativeTolerance = 1e-4;
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Cases, Pixels, ResizedPixels, GridArr, ShapeArr, FirstRow: TJSONArray;
+  CaseObj, ImageObj, ValuesObj: TJSONObject;
+  Image, Resized, Patches, Merged: TNNetVolume;
+  CasePos, PixelPos, GridH, GridW, ValuePos: integer;
+  FramePixels, FrameCount: integer;
+  CaseLabel: string;
+  ByteDiff, MaxByteDiff: TNeuralFloat;
+  ByteMismatchCount: integer;
+  PatchSum, PatchAbsSum: double;
+
+  procedure AssertRelative(const What: string; Expected, Actual: double);
+  begin
+    AssertTrue(CaseLabel + ' ' + What + ': expected ' + FloatToStr(Expected) +
+      ', got ' + FloatToStr(Actual), Abs(Actual - Expected) <=
+      csRelativeTolerance * Max(1.0, Abs(Expected)));
+  end;
+
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  // The file holds the limits only as size.shortest_edge / longest_edge.
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  AssertEquals('min pixels from size', 2048, Processor.MinPixels);
+  AssertEquals('max pixels from size', 6144, Processor.MaxPixels);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Reader := nil;
+  Tower := nil;
+  Image := TNNetVolume.Create;
+  Resized := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Cases := TJSONArray(TJSONObject(RefRoot).Find('resize_cases'));
+    AssertEquals('resize cases', 4, Cases.Count);
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      CaseObj := TJSONObject(Cases.Items[CasePos]);
+      CaseLabel := CaseObj.Get('label', '');
+      // uint8 HWC row-major is the (W,H,C) volume order.
+      ImageObj := TJSONObject(CaseObj.Find('image'));
+      Pixels := TJSONArray(ImageObj.Find('pixels'));
+      Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+        ImageObj.Get('channels', 0));
+      AssertEquals(CaseLabel + ' pixel count', Image.Size, Pixels.Count);
+      for PixelPos := 0 to Pixels.Count - 1 do
+        Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+      Qwen3VLResizeImageForProcessor(Image, Processor, Resized);
+      AssertEquals(CaseLabel + ' width', CaseObj.Get('resized_width', 0),
+        Resized.SizeX);
+      AssertEquals(CaseLabel + ' height', CaseObj.Get('resized_height', 0),
+        Resized.SizeY);
+      AssertEquals(CaseLabel + ' channels', 3, Resized.Depth);
+      ResizedPixels := TJSONArray(CaseObj.Find('resized_pixels'));
+      AssertEquals(CaseLabel + ' resized count', Resized.Size,
+        ResizedPixels.Count);
+      MaxByteDiff := 0;
+      ByteMismatchCount := 0;
+      for PixelPos := 0 to ResizedPixels.Count - 1 do
+      begin
+        ByteDiff := Abs(Resized.FData[PixelPos] -
+          ResizedPixels.Integers[PixelPos]);
+        if ByteDiff <> 0 then Inc(ByteMismatchCount);
+        MaxByteDiff := Max(MaxByteDiff, ByteDiff);
+      end;
+      AssertTrue(CaseLabel + ': ' + IntToStr(ByteMismatchCount) +
+        ' resized bytes differ from PIL, max |diff| = ' +
+        FloatToStr(MaxByteDiff), ByteMismatchCount = 0);
+      Qwen3VLPreprocessImage(Resized, Processor, Patches, GridH, GridW);
+      GridArr := TJSONArray(TJSONArray(CaseObj.Find('image_grid_thw')).Items[0]);
+      AssertEquals(CaseLabel + ' grid h', GridArr.Integers[1], GridH);
+      AssertEquals(CaseLabel + ' grid w', GridArr.Integers[2], GridW);
+      ValuesObj := TJSONObject(CaseObj.Find('pixel_values'));
+      ShapeArr := TJSONArray(ValuesObj.Find('shape'));
+      AssertEquals(CaseLabel + ' patch rows', ShapeArr.Integers[0],
+        Patches.SizeX);
+      // HF rows are (C, T, P, P) with the still image repeated over the T
+      // frames; Patches holds one frame, (C, P, P).
+      FramePixels := Processor.PatchSize * Processor.PatchSize;
+      FrameCount := Processor.TemporalPatchSize;
+      AssertEquals(CaseLabel + ' patch depth', ShapeArr.Integers[1],
+        FrameCount * Patches.Depth);
+      PatchSum := 0;
+      PatchAbsSum := 0;
+      for ValuePos := 0 to Patches.Size - 1 do
+      begin
+        PatchSum := PatchSum + Patches.FData[ValuePos];
+        PatchAbsSum := PatchAbsSum + Abs(Patches.FData[ValuePos]);
+      end;
+      AssertRelative('sum', ValuesObj.Get('sum', 0.0), FrameCount * PatchSum);
+      AssertRelative('abs_sum', ValuesObj.Get('abs_sum', 0.0),
+        FrameCount * PatchAbsSum);
+      FirstRow := TJSONArray(ValuesObj.Find('first_row'));
+      AssertEquals(CaseLabel + ' row 0 length', FrameCount * Patches.Depth,
+        FirstRow.Count);
+      for ValuePos := 0 to FirstRow.Count - 1 do
+        AssertRelative('row 0 value ' + IntToStr(ValuePos),
+          FirstRow.Floats[ValuePos], Patches.FData[
+          (ValuePos div (FrameCount * FramePixels)) * FramePixels +
+          ValuePos mod FramePixels]);
+    end;
+    // The tower: the last case (RGBA 52x44 -> 2x4 grid) at its original size.
+    Reader := TNNetSafeTensorsReader.Create(
+      FixturePath('tiny_qwen3_5_vl.safetensors'));
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    Tower.EncodeResized(Image, Merged, []);
+    AssertEquals(CaseLabel + ' merged rows', GridH * GridW div 4, Merged.SizeX);
+  finally
+    Merged.Free;
+    Patches.Free;
+    Resized.Free;
+    Image.Free;
+    Tower.Free;
+    Reader.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
 // The interleaved M-RoPE pair -> axis map against transformers'
 // recomposition_frequencies for four mrope_section values; the contiguous
 // TNNetMRotaryEmbedding map is unchanged; the class survives a save/load.
@@ -45164,15 +45616,16 @@ begin
   end;
 end;
 
-// Reads case CaseObj of tiny_qwen3vl_image_text_io.json: token ids and the
+// Reads an image-text case CaseObj: the token ids (key IdsKey) and the
 // merged grid of every image.
 procedure ReadQwen3VLImageTextCase(CaseObj: TJSONObject; Merge: integer;
-  var TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray);
+  var TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  const IdsKey: string = 'token_ids');
 var
   IdsArr, GridArr: TJSONArray;
   TokenPos, ImagePos: integer;
 begin
-  IdsArr := TJSONArray(CaseObj.Find('token_ids'));
+  IdsArr := TJSONArray(CaseObj.Find(IdsKey));
   SetLength(TokenIds, IdsArr.Count);
   for TokenPos := 0 to IdsArr.Count - 1 do
     TokenIds[TokenPos] := IdsArr.Integers[TokenPos];
@@ -45279,6 +45732,1191 @@ begin
     end;
   finally
     Image.Free;
+  end;
+end;
+
+// The model case labelled CaseLabel of tiny_qwen3_5_vl_io.json (Root).
+function FindQwen35VLModelCase(Root: TJSONData;
+  const CaseLabel: string): TJSONObject;
+var
+  Cases: TJSONArray;
+  CasePos: integer;
+begin
+  Cases := TJSONArray(TJSONObject(Root).Find('model_cases'));
+  for CasePos := 0 to Cases.Count - 1 do
+  begin
+    Result := TJSONObject(Cases.Items[CasePos]);
+    if Result.Get('label', '') = CaseLabel then exit;
+  end;
+  raise Exception.Create('tiny_qwen3_5_vl_io.json has no case ' + CaseLabel);
+end;
+
+// The text_only case of tiny_qwen3_5_vl through BuildFromPretrained with and
+// without pImageInput (no positions set): logits bit-equal, same fused layout.
+procedure TTestNeuralPretrained.TestQwen35TextOnlyMRoPEEqualsRoPE;
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  Nets: array[boolean] of TNNet;
+  Input, Expected: TNNetVolume;
+  FusedCount, MRoPECount: array[boolean] of integer;
+  ImageInput: boolean;
+  TokenPos, LayerCnt: integer;
+  MaxDiff: double;
+begin
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Nets[false] := nil;
+  Nets[true] := nil;
+  Input := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'text_only');
+    ReadQwen3VLImageTextCase(CaseObj, 2, TokenIds, MergedHeights,
+      MergedWidths, 'input_ids');
+    Input.ReSize(Length(TokenIds), 1, 1);
+    for TokenPos := 0 to High(TokenIds) do
+      Input.FData[TokenPos] := TokenIds[TokenPos];
+    for ImageInput := false to true do
+    begin
+      Nets[ImageInput] := BuildFromPretrained(
+        FixturePath('tiny_qwen3_5_vl.safetensors'), Length(TokenIds),
+        {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+        false, nil, '', false, ImageInput);
+      FusedCount[ImageInput] := 0;
+      MRoPECount[ImageInput] := 0;
+      for LayerCnt := 0 to Nets[ImageInput].GetLastLayerIdx() do
+      begin
+        if Nets[ImageInput].Layers[LayerCnt] is TNNetFusedSDPA then
+          Inc(FusedCount[ImageInput]);
+        if Nets[ImageInput].Layers[LayerCnt] is
+           TNNetInterleavedMRotaryEmbedding then
+          Inc(MRoPECount[ImageInput]);
+      end;
+      Nets[ImageInput].Compute(Input);
+    end;
+    AssertEquals('layer count', Nets[false].CountLayers(),
+      Nets[true].CountLayers());
+    AssertEquals('one fused attention per full layer', 1, FusedCount[false]);
+    AssertEquals('same fused attention count', FusedCount[false],
+      FusedCount[true]);
+    AssertEquals('no M-RoPE without pImageInput', 0, MRoPECount[false]);
+    AssertEquals('hoisted q and k M-RoPE', 2, MRoPECount[true]);
+    MaxDiff := MaxAbsVolumeDiff(Nets[false].GetLastLayer().Output,
+      Nets[true].GetLastLayer().Output);
+    AssertTrue('M-RoPE without positions vs RoPE: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be 0', MaxDiff = 0);
+    LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+    MaxDiff := MaxAbsVolumeDiff(Nets[true].GetLastLayer().Output, Expected);
+    AssertTrue('text_only vs oracle: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Input.Free;
+    Nets[true].Free;
+    Nets[false].Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// tiny_qwen3_5_vl built with pImageInput: the oracle image_rows on the
+// <|image_pad|> rows, positions and logits vs transformers (float64).
+procedure TTestNeuralPretrained.TestQwen35VLLogitParity;
+const
+  csCaseLabels: array[0..1] of string = ('one_image', 'two_images');
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  ImageRows, PosArr: TJSONArray;
+  Config: TQwen3VLConfig;
+  NN: TNNet;
+  Images: array of TQwen3VLImageEmbeds;
+  TokenIds, MergedHeights, MergedWidths: TNeuralIntegerArray;
+  PosT, PosH, PosW: TNeuralIntegerArray;
+  Mask: TQwen3VLImagePadMask;
+  Logits, Expected: TNNetVolume;
+  CasePos, ImagePos, TokenPos, LastRow: integer;
+  CaseLabel: string;
+  MaxDiff: double;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  NN := nil;
+  Images := nil;
+  Logits := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    for CasePos := 0 to High(csCaseLabels) do
+    begin
+      CaseLabel := csCaseLabels[CasePos];
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      ReadQwen3VLImageTextCase(CaseObj, Config.Vision.SpatialMergeSize,
+        TokenIds, MergedHeights, MergedWidths, 'input_ids');
+      SetLength(PosT, Length(TokenIds));
+      SetLength(PosH, Length(TokenIds));
+      SetLength(PosW, Length(TokenIds));
+      BuildQwen2VLMRoPEPositionIds(TokenIds, Config.ImageTokenId,
+        MergedHeights, MergedWidths, PosT, PosH, PosW);
+      PosArr := TJSONArray(CaseObj.Find('positions'));
+      for TokenPos := 0 to High(TokenIds) do
+      begin
+        AssertEquals(CaseLabel + ' T position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[0]).Integers[TokenPos], PosT[TokenPos]);
+        AssertEquals(CaseLabel + ' H position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[1]).Integers[TokenPos], PosH[TokenPos]);
+        AssertEquals(CaseLabel + ' W position ' + IntToStr(TokenPos),
+          TJSONArray(PosArr.Items[2]).Integers[TokenPos], PosW[TokenPos]);
+      end;
+      ImageRows := TJSONArray(CaseObj.Find('image_rows'));
+      SetLength(Images, ImageRows.Count);
+      for ImagePos := 0 to High(Images) do
+      begin
+        Images[ImagePos].Merged := TNNetVolume.Create;
+        LoadOracleTokenTensorObject(ImageRows.Items[ImagePos],
+          CaseLabel + ' image_rows', Images[ImagePos].Merged);
+        Images[ImagePos].GridH :=
+          MergedHeights[ImagePos] * Config.Vision.SpatialMergeSize;
+        Images[ImagePos].GridW :=
+          MergedWidths[ImagePos] * Config.Vision.SpatialMergeSize;
+      end;
+      NN := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+        Length(TokenIds), {pTrainable=}false,
+        FixturePath('tiny_qwen3_5_vl_config.json'), false, nil, '', false,
+        {pImageInput=}true);
+      Qwen3VLEncodeHiddenStatesWithImages(NN, Config, TokenIds, Images,
+        {DropCount=}0, Logits, Mask);
+      LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+      MaxDiff := MaxAbsVolumeDiff(Logits, Expected);
+      WriteLn('Qwen3.5-VL ', CaseLabel, ' logit max abs diff: ', MaxDiff:0:10);
+      AssertTrue(CaseLabel + ': max |logit diff| = ' + FloatToStr(MaxDiff) +
+        ' must be < 1e-4', MaxDiff < 1e-4);
+      LastRow := Length(TokenIds) - 1;
+      AssertEquals(CaseLabel + ' greedy id', TJSONArray(
+        CaseObj.Find('greedy_ids')).Integers[0],
+        Logits.GetClassOnPixel(LastRow, 0));
+      FreeAndNil(NN);
+      FreeQwen3VLImageEmbeds(Images);
+    end;
+  finally
+    FreeQwen3VLImageEmbeds(Images);
+    NN.Free;
+    Expected.Free;
+    Logits.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// tiny_qwen3_5_vl on KV-cache sessions: the prompt in windows of 1 and of 4
+// rows with per-row (T, H, W) positions, the oracle image_rows put in by
+// OverrideNextRows, the width-4 state handed to the width-1 session, then
+// greedy steps at row index + rope_delta: greedy ids and the last prompt
+// row's logits vs transformers.
+procedure TTestNeuralPretrained.TestQwen35VLStreamedDecodeParity;
+const
+  WindowLen = 4;
+  MaxCacheRows = 64;
+var
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Config: TQwen3VLConfig;
+  Twin1, Twin4: TNNet;
+  Session1, Session4: TNNetStreamingDecoder;
+
+  // Feeds the CaseLabel prompt in windows as wide as Session's net (the rest
+  // one row at a time on Session1), then decodes on Session1.
+  procedure CheckCase(const CaseLabel: string; Session: TNNetStreamingDecoder);
+  var
+    CaseObj: TJSONObject;
+    ImageRowsData: TJSONData;
+    GreedyArr: TJSONArray;
+    ImageRowVolumes: array of TNNetVolume;
+    TokenIds, MergedHeights, MergedWidths, PosT, PosH, PosW: TNeuralIntegerArray;
+    RowSources: array of TNeuralFloatArrPtr;
+    Expected, Window, StepIn: TNNetVolume;
+    Snap: TNNetDecoderSessionSnapshot;
+    PromptLen, Width, FedPos, TokenPos, ImagePos, ImageRow, Vocab: integer;
+    RopeDelta, GreedyPos, NextId: integer;
+    Mode: string;
+
+    // Checks the last prompt row (row Row of Src) and takes its greedy id.
+    procedure CheckLastPromptRow(Src: TNNetVolume; Row: integer);
+    var
+      TokenOut: integer;
+      MaxDiff: double;
+    begin
+      MaxDiff := 0;
+      for TokenOut := 0 to Vocab - 1 do
+        MaxDiff := Max(MaxDiff, Abs(Src.FData[Row * Vocab + TokenOut] -
+          Expected.FData[(PromptLen - 1) * Vocab + TokenOut]));
+      WriteLn('Qwen3.5-VL streamed ', Mode, ' last logits max abs diff: ',
+        MaxDiff:0:10);
+      AssertTrue(Mode + ': last prompt row max |logit diff| = ' +
+        FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+      NextId := Src.GetClassOnPixel(Row, 0);
+    end;
+
+    // One window of S from FedPos: image rows put in, per-row positions.
+    procedure FeedWindow(S: TNNetStreamingDecoder; WindowWidth: integer);
+    var
+      WindowRow, OverrideCount: integer;
+      OverrideRows: array of integer;
+      OverrideSources: array of TNeuralFloatArrPtr;
+    begin
+      Window.ReSize(WindowWidth, 1, 1);
+      SetLength(OverrideRows, WindowWidth);
+      SetLength(OverrideSources, WindowWidth);
+      OverrideCount := 0;
+      for WindowRow := 0 to WindowWidth - 1 do
+      begin
+        Window.FData[WindowRow] := TokenIds[FedPos + WindowRow];
+        if RowSources[FedPos + WindowRow] <> nil then
+        begin
+          OverrideRows[OverrideCount] := WindowRow;
+          OverrideSources[OverrideCount] := RowSources[FedPos + WindowRow];
+          Inc(OverrideCount);
+        end;
+      end;
+      if OverrideCount > 0 then
+      begin
+        SetLength(OverrideRows, OverrideCount);
+        SetLength(OverrideSources, OverrideCount);
+        TNNetEmbedding(S.Net.Layers[1]).OverrideNextRows(OverrideRows,
+          OverrideSources);
+      end;
+      if FedPos + WindowWidth = PromptLen then
+      begin
+        S.StepForward(Window, Copy(PosT, FedPos, WindowWidth),
+          Copy(PosH, FedPos, WindowWidth), Copy(PosW, FedPos, WindowWidth));
+        CheckLastPromptRow(S.Output(), WindowWidth - 1);
+      end
+      else
+        S.StepForwardToHidden(Window, Copy(PosT, FedPos, WindowWidth),
+          Copy(PosH, FedPos, WindowWidth), Copy(PosW, FedPos, WindowWidth));
+      Inc(FedPos, WindowWidth);
+    end;
+
+  begin
+    ImageRowVolumes := nil;
+    Snap := nil;
+    Expected := TNNetVolume.Create;
+    Window := TNNetVolume.Create;
+    StepIn := TNNetVolume.Create(1, 1, 1);
+    try
+      Width := Session.Net.GetFirstLayer().Output.SizeX;
+      Mode := CaseLabel + ' width ' + IntToStr(Width);
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      ReadQwen3VLImageTextCase(CaseObj, Config.Vision.SpatialMergeSize,
+        TokenIds, MergedHeights, MergedWidths, 'input_ids');
+      PromptLen := Length(TokenIds);
+      SetLength(PosT, PromptLen);
+      SetLength(PosH, PromptLen);
+      SetLength(PosW, PromptLen);
+      BuildQwen2VLMRoPEPositionIds(TokenIds, Config.ImageTokenId,
+        MergedHeights, MergedWidths, PosT, PosH, PosW);
+      LoadOracleTokenTensor(CaseObj, 'logits', Expected);
+      Vocab := Expected.Depth;
+      RopeDelta := CaseObj.Get('rope_delta', 0);
+      GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+      ImageRowsData := CaseObj.Find('image_rows');
+      if ImageRowsData is TJSONArray then
+      begin
+        SetLength(ImageRowVolumes, ImageRowsData.Count);
+        for ImagePos := 0 to High(ImageRowVolumes) do
+        begin
+          ImageRowVolumes[ImagePos] := TNNetVolume.Create;
+          LoadOracleTokenTensorObject(ImageRowsData.Items[ImagePos],
+            Mode + ' image_rows', ImageRowVolumes[ImagePos]);
+        end;
+      end;
+      SetLength(RowSources, PromptLen);
+      ImagePos := -1;
+      ImageRow := 0;
+      for TokenPos := 0 to PromptLen - 1 do
+      begin
+        RowSources[TokenPos] := nil;
+        if TokenIds[TokenPos] <> Config.ImageTokenId then continue;
+        if (TokenPos = 0) or (TokenIds[TokenPos - 1] <> Config.ImageTokenId) then
+        begin
+          Inc(ImagePos);
+          ImageRow := 0;
+        end;
+        RowSources[TokenPos] := TNeuralFloatArrPtr(@ImageRowVolumes[ImagePos].
+          FData[ImageRow * ImageRowVolumes[ImagePos].Depth]);
+        Inc(ImageRow);
+      end;
+      FedPos := 0;
+      Session.Reset();
+      while PromptLen - FedPos >= Width do FeedWindow(Session, Width);
+      if Session <> Session1 then
+      begin
+        Snap := Session.Snapshot();
+        Session1.RestoreSnapshot(Snap);
+      end;
+      while FedPos < PromptLen do FeedWindow(Session1, 1);
+      for GreedyPos := 0 to GreedyArr.Count - 1 do
+      begin
+        if GreedyPos > 0 then
+        begin
+          StepIn.FData[0] := NextId;
+          Session1.StepForward(StepIn, PromptLen + GreedyPos - 1 + RopeDelta);
+          NextId := Session1.Output().GetClassOnPixel(0, 0);
+        end;
+        AssertEquals(Mode + ' greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos], NextId);
+      end;
+    finally
+      for ImagePos := 0 to High(ImageRowVolumes) do
+        ImageRowVolumes[ImagePos].Free;
+      Snap.Free;
+      StepIn.Free;
+      Window.Free;
+      Expected.Free;
+    end;
+  end;
+
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Twin1 := nil;
+  Twin4 := nil;
+  Session1 := nil;
+  Session4 := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    Twin1 := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+      1, {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+      false, nil, '', false, {pImageInput=}true);
+    Twin4 := BuildFromPretrained(FixturePath('tiny_qwen3_5_vl.safetensors'),
+      WindowLen, {pTrainable=}false, FixturePath('tiny_qwen3_5_vl_config.json'),
+      false, {pWeightOwner=}Twin1, '', false, {pImageInput=}true);
+    Session1 := TNNetStreamingDecoder.Create(Twin1, MaxCacheRows);
+    Session4 := TNNetStreamingDecoder.Create(Twin4, MaxCacheRows);
+    CheckCase('two_images', Session1);
+    CheckCase('two_images', Session4);
+    CheckCase('text_only', Session4);
+  finally
+    Session4.Free;
+    Session1.Free;
+    Twin4.Free;
+    Twin1.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// Image Name of tiny_qwen3_5_vl_io.json (Root) as a (W,H,3) volume: the
+// fixture's uint8 HWC row-major pixels are the volume order.
+procedure LoadQwen35VLFixtureImage(Root: TJSONData; const Name: string;
+  Image: TNNetVolume);
+var
+  ImageObj: TJSONObject;
+  Pixels: TJSONArray;
+  PixelPos: integer;
+begin
+  ImageObj := TJSONObject(TJSONObject(TJSONObject(Root).Find('images')).Find(
+    Name));
+  Pixels := TJSONArray(ImageObj.Find('pixels'));
+  Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+    ImageObj.Get('channels', 0));
+  for PixelPos := 0 to Pixels.Count - 1 do
+    Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+end;
+
+// TChatEngine on the tiny_qwen3_5_vl checkpoint with vision on and with
+// --no-vision: the vision engine builds M-RoPE nets (twins included) and a
+// text-only greedy reply is the same ids both ways. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatTextOnlyUnchanged;
+var
+  Dir: string;
+  Vision, TextOnly: TChatEngine;
+  Msgs: TChatMessages;
+  TokenPos: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Vision := nil;
+  TextOnly := nil;
+  try
+    FNotices := '';
+    Vision := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6', '--prefill-window', '8',
+      '--prefill-tail-window', '3']);
+    TextOnly := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6', '--prefill-window', '8',
+      '--prefill-tail-window', '3', '--no-vision']);
+    AssertTrue('vision on: attachments', Vision.HasMM);
+    AssertTrue('vision on: <|image_pad|> is the placeholder',
+      Vision.MMMarkersOK);
+    AssertTrue('vision on: M-RoPE net', Qwen3VLEncoderTakesImages(Vision.NN));
+    AssertTrue('vision on: M-RoPE window twin',
+      Qwen3VLEncoderTakesImages(Vision.WindowNN));
+    AssertTrue('vision on: M-RoPE tail twin',
+      Qwen3VLEncoderTakesImages(Vision.TailNN));
+    AssertFalse('--no-vision: attachments off', TextOnly.HasMM);
+    AssertFalse('--no-vision: plain net',
+      Qwen3VLEncoderTakesImages(TextOnly.NN));
+    AssertTrue('--no-vision announced',
+      Pos('[image attachments off: --no-vision]', FNotices) > 0);
+    Msgs := [ChatMessage('user', 'Say hi.')];
+    Vision.ChatReply(Msgs, Vision.Opt);
+    TextOnly.ChatReply(Msgs, TextOnly.Opt);
+    AssertTrue('a reply', Vision.LastCompletionTokens >= 1);
+    AssertEquals('same cached ids', Length(TextOnly.CachedTokens),
+      Length(Vision.CachedTokens));
+    for TokenPos := 0 to High(Vision.CachedTokens) do
+      AssertEquals('id ' + IntToStr(TokenPos), TextOnly.CachedTokens[TokenPos],
+        Vision.CachedTokens[TokenPos]);
+  finally
+    Vision.Free;
+    TextOnly.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// What TChatEngine refuses around Qwen3.5 images, each refusal leaving the
+// engine usable: images under --no-vision, markers and images that do not
+// pair up, audio, images on a text-only qwen3_5 checkpoint; and the vision-off
+// decision (only --no-vision turns vision off). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatRefusals;
+var
+  Dir, TextDir: string;
+  Engine: TChatEngine;
+  Img, Wave: TNNetVolume;
+  PixelPos: integer;
+
+  function Refused(const Content: string;
+    const Attachments: array of TChatAttachment): boolean;
+  begin
+    Result := false;
+    try
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments, Engine.Opt);
+    except
+      on E: ENeuralChatError do Result := true;
+    end;
+  end;
+
+  procedure CheckUsable(const What: string);
+  begin
+    Engine.ChatReply([ChatMessage('user', 'Say hi.')], Engine.Opt);
+    AssertTrue(What + ': a text reply after the refusal',
+      Engine.LastCompletionTokens >= 1);
+  end;
+
+begin
+  AssertEquals('vision on without --no-vision', '',
+    ChatVisionOffReason(false));
+  AssertTrue('--no-vision', ChatVisionOffReason(true) <> '');
+  Img := TNNetVolume.Create(40, 30, 3);
+  for PixelPos := 0 to Img.Size - 1 do
+    Img.FData[PixelPos] := (PixelPos * 37) mod 256;
+  Wave := TNNetVolume.Create(1600, 1, 1);
+  Wave.Fill(0.1);
+  Dir := MakeQwen35VLChatModelDir();
+  TextDir := MakeQwen35ChatModelDir();
+  Engine := nil;
+  try
+    Engine := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2', '--no-vision']);
+    AssertTrue('--no-vision: an image refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img)]));
+    CheckUsable('--no-vision');
+    FreeAndNil(Engine);
+
+    Engine := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    AssertTrue('two markers, one image refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'and' +
+        ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img)]));
+    AssertTrue('one marker, two images refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img), ChatAttachment(cakImage, Img)]));
+    AssertTrue('an audio attachment refused',
+      Refused(ChatAttachmentMarker(cakAudio) + 'Hi',
+        [ChatAttachment(cakAudio, Wave)]));
+    CheckUsable('vision on');
+    AssertEquals('no override left', 0,
+      TNNetEmbedding(Engine.NN.Layers[1]).PendingRowOverrides());
+    FreeAndNil(Engine);
+
+    FNotices := '';
+    Engine := NewChatSlotEngine(TextDir, 16, 0, []);
+    AssertFalse('text-only qwen3_5: attachments off', Engine.HasMM);
+    AssertEquals('text-only qwen3_5: nothing to report', 0,
+      Pos('attachments off', FNotices));
+    AssertFalse('text-only qwen3_5: plain net',
+      Qwen3VLEncoderTakesImages(Engine.NN));
+    AssertTrue('text-only qwen3_5: an image refused',
+      Refused(ChatAttachmentMarker(cakImage) + 'Hi',
+        [ChatAttachment(cakImage, Img)]));
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    RemoveChatModelDir(TextDir);
+    Img.Free;
+    Wave.Free;
+  end;
+end;
+
+// On tiny_qwen3_5_vl the engine refuses a typed reserved vision token (with
+// or without an image), a typed <|image|> with no image and a replayed
+// assistant message that spells one, and answers text afterwards.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatReservedTokens;
+const
+  csReservedTexts: array[0..4] of string = ('<|image_pad|>', '<|video_pad|>',
+    '<|vision_start|>', '<|vision_end|>', '<|vision_pad|>');
+var
+  Dir: string;
+  Engine: TChatEngine;
+  Img: TNNetVolume;
+  TextPos: integer;
+
+  function RefusalText(const Msgs: TChatMessages;
+    const Attachments: array of TChatAttachment): string;
+  begin
+    Result := '';
+    try
+      Engine.ChatReply(Msgs, Attachments, Engine.Opt);
+    except
+      on E: ENeuralChatError do Result := E.Message;
+    end;
+  end;
+
+begin
+  Img := TNNetVolume.Create(40, 30, 3);
+  Img.Fill(128);
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  try
+    Engine := NewChatSlotEngine(Dir, 96, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    for TextPos := 0 to High(csReservedTexts) do
+    begin
+      AssertTrue(csReservedTexts[TextPos] + ' typed, no image', Pos(
+        csReservedTexts[TextPos], RefusalText([ChatMessage('user', 'Hi ' +
+        csReservedTexts[TextPos])], [])) > 0);
+      AssertTrue(csReservedTexts[TextPos] + ' typed with an image', Pos(
+        csReservedTexts[TextPos], RefusalText([ChatMessage('user',
+        ChatAttachmentMarker(cakImage) + 'Hi ' + csReservedTexts[TextPos])],
+        [ChatAttachment(cakImage, Img)])) > 0);
+    end;
+    AssertTrue('a typed <|image|> without an image', RefusalText(
+      [ChatMessage('user', ChatAttachmentMarker(cakImage) + 'Hi')], []) <> '');
+    AssertTrue('a replayed assistant message with <|vision_end|>', RefusalText(
+      [ChatMessage('user', 'Hi'), ChatMessage('assistant', 'a<|vision_end|>'),
+       ChatMessage('user', 'Say hi.')], []) <> '');
+    AssertEquals('a replayed plain assistant message', '', RefusalText(
+      [ChatMessage('user', 'Hi'), ChatMessage('assistant', 'Hello.'),
+       ChatMessage('user', 'Say hi.')], []));
+    AssertTrue('a text reply after the refusals',
+      Engine.LastCompletionTokens >= 1);
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    Img.Free;
+  end;
+end;
+
+// --image-tokens N on tiny_qwen3_5_vl (1024 pixels per row, 2..6 rows): N below
+// 2 is refused at load and before any state change; N caps the rows of a
+// 96x64 image (6 rows at 0). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatImageTokenBudget;
+var
+  Dir, ErrorMsg: string;
+  Engine, Refuser: TChatEngine;
+  Img: TNNetVolume;
+  GenOpt, LoadOpt: TChatOptions;
+  Args: TStringList;
+  CachedBefore: TNeuralIntegerArray;
+  TokenPos: integer;
+  WasRefused: boolean;
+
+  function ImageRowsOfReply(const Opt: TChatOptions): integer;
+  var
+    CachedPos: integer;
+  begin
+    Engine.ChatReply([ChatMessage('user', ChatAttachmentMarker(cakImage) +
+      'Hi')], [ChatAttachment(cakImage, Img)], Opt);
+    AssertTrue('a reply', Engine.LastCompletionTokens >= 1);
+    Result := 0;
+    for CachedPos := 0 to High(Engine.CachedTokens) do
+      if Engine.CachedTokens[CachedPos] < 0 then Inc(Result);
+  end;
+
+begin
+  Img := TNNetVolume.Create(96, 64, 3);
+  for TokenPos := 0 to Img.Size - 1 do
+    Img.FData[TokenPos] := (TokenPos * 37) mod 256;
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Refuser := nil;
+  Args := TStringList.Create;
+  try
+    Args.AddStrings([Dir, '--format', 'qwen3_5', '--fp32', '--cpu',
+      '--image-tokens', '1']);
+    AssertTrue('--image-tokens 1 parses', ParseArgs(Args, LoadOpt));
+    Refuser := TChatEngine.Create();
+    AssertFalse('--image-tokens 1 refused at load',
+      Refuser.LoadModel(LoadOpt, ErrorMsg));
+    AssertTrue('the refusal names the range 2 to 6: ' + ErrorMsg,
+      Pos('2 to 6', ErrorMsg) > 0);
+
+    FNotices := '';
+    Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '2']);
+    AssertTrue('the load notice: the checkpoint''s limits',
+      Pos('2048..6144 pixels', FNotices) > 0);
+    GenOpt := Engine.Opt;
+    AssertEquals('0: the checkpoint''s 6 rows', 6, ImageRowsOfReply(GenOpt));
+    CachedBefore := Copy(Engine.CachedTokens);
+    GenOpt.ImageSoftTokens := 1;
+    WasRefused := false;
+    try
+      ImageRowsOfReply(GenOpt);
+    except
+      on E: ENeuralChatError do WasRefused := true;
+    end;
+    AssertTrue('N = 1 refused', WasRefused);
+    AssertEquals('the refusal left the cache', Length(CachedBefore),
+      Length(Engine.CachedTokens));
+    for TokenPos := 0 to High(CachedBefore) do
+      AssertEquals('cached id ' + IntToStr(TokenPos), CachedBefore[TokenPos],
+        Engine.CachedTokens[TokenPos]);
+    GenOpt.ImageSoftTokens := 3;
+    AssertTrue('N = 3: at most 3 rows', ImageRowsOfReply(GenOpt) <= 3);
+    // smart_resize's max_pixels branch: 32x32, below min_pixels, kept as HF does.
+    GenOpt.ImageSoftTokens := 2;
+    AssertEquals('N = 2: 1 row', 1, ImageRowsOfReply(GenOpt));
+    GenOpt.ImageSoftTokens := 100;
+    AssertEquals('N = 100: the checkpoint''s 6 rows', 6,
+      ImageRowsOfReply(GenOpt));
+  finally
+    Engine.Free;
+    Refuser.Free;
+    Args.Free;
+    RemoveChatModelDir(Dir);
+    Img.Free;
+  end;
+end;
+
+// An image reply on tiny_qwen3_5_vl runs end to end, and the prompt the engine
+// expands from the '<|image|>' markers is the fixture's input_ids (a negative
+// content key at every <|image_pad|> row). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatImagePromptIds;
+var
+  Dir: string;
+  Engine: TChatEngine;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+
+  procedure CheckCase(const CaseLabel, Content: string);
+  var
+    CaseObj: TJSONObject;
+    InputIds, ImageNames: TJSONArray;
+    Images: array of TNNetVolume;
+    Attachments: array of TChatAttachment;
+    ImagePos, TokenPos, ImagePadId: integer;
+  begin
+    CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+    ImagePadId := TJSONObject(RefRoot).Get('image_token_id', -1);
+    ImageNames := TJSONArray(CaseObj.Find('image_names'));
+    InputIds := TJSONArray(CaseObj.Find('input_ids'));
+    SetLength(Images, ImageNames.Count);
+    SetLength(Attachments, ImageNames.Count);
+    for ImagePos := 0 to High(Images) do Images[ImagePos] := nil;
+    try
+      for ImagePos := 0 to High(Images) do
+      begin
+        Images[ImagePos] := TNNetVolume.Create;
+        LoadQwen35VLFixtureImage(RefRoot, ImageNames.Strings[ImagePos],
+          Images[ImagePos]);
+        Attachments[ImagePos] := ChatAttachment(cakImage, Images[ImagePos]);
+      end;
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments,
+        Engine.Opt);
+      AssertTrue(CaseLabel + ': a reply', Engine.LastCompletionTokens >= 1);
+      AssertEquals(CaseLabel + ': prompt tokens', InputIds.Count,
+        Engine.LastPromptTokens);
+      for TokenPos := 0 to InputIds.Count - 1 do
+        if InputIds.Integers[TokenPos] = ImagePadId then
+          AssertTrue(CaseLabel + ': key at <|image_pad|> ' + IntToStr(TokenPos),
+            Engine.CachedTokens[TokenPos] < 0)
+        else
+          AssertEquals(CaseLabel + ': prompt id ' + IntToStr(TokenPos),
+            InputIds.Integers[TokenPos], Engine.CachedTokens[TokenPos]);
+    finally
+      for ImagePos := 0 to High(Images) do Images[ImagePos].Free;
+    end;
+  end;
+
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    FNotices := '';
+    Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '3']);
+    CheckCase('one_image', ChatAttachmentMarker(cakImage) +
+      'What is in the picture?');
+    AssertEquals('one_image: one image encoded', 1,
+      Engine.LastEncodedAttachments);
+    AssertTrue('vision tower loaded', Pos('vision tower loaded', FNotices) > 0);
+    CheckCase('two_images', ChatAttachmentMarker(cakImage) + 'and' +
+      ChatAttachmentMarker(cakImage) + 'Which one is red?');
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+type
+  TChatAttachments = array of TChatAttachment;
+
+// The user message of case CaseObj (its only message) with an image marker per
+// image part, and its images as attachments (Images: owned by the caller).
+procedure LoadQwen35VLCaseMessage(Root: TJSONData; CaseObj: TJSONObject;
+  out Content: string; var Images: array of TNNetVolume;
+  out Attachments: TChatAttachments);
+var
+  ContentData: TJSONData;
+  Part: TJSONObject;
+  PartPos, ImagePos: integer;
+begin
+  ContentData := TJSONObject(TJSONArray(CaseObj.Find('messages')).Items[0]).
+    Find('content');
+  Content := '';
+  SetLength(Attachments, 0);
+  if ContentData.JSONType = jtString then
+  begin
+    Content := ContentData.AsString;
+    exit;
+  end;
+  ImagePos := 0;
+  for PartPos := 0 to ContentData.Count - 1 do
+  begin
+    Part := TJSONObject(ContentData.Items[PartPos]);
+    if Part.Get('type', '') = 'image' then
+    begin
+      Images[ImagePos] := TNNetVolume.Create;
+      LoadQwen35VLFixtureImage(Root, Part.Get('image', ''), Images[ImagePos]);
+      SetLength(Attachments, ImagePos + 1);
+      Attachments[ImagePos] := ChatAttachment(cakImage, Images[ImagePos]);
+      Inc(ImagePos);
+      Content := Content + ChatAttachmentMarker(cakImage);
+    end
+    else Content := Content + Part.Get('text', '');
+  end;
+end;
+
+// ChatReply on tiny_qwen3_5_vl with the fixture's messages and images: the
+// reply ids are the reference greedy_ids, token by token and with prefill
+// windows of 4 and tail windows of 2. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatReplyParity;
+const
+  csCaseLabels: array[0..2] of string = ('one_image', 'two_images',
+    'text_only');
+  GreedyCount = 8;
+var
+  Dir: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Engine: TChatEngine;
+  WindowRun: boolean;
+
+  procedure CheckCase(const CaseLabel: string);
+  var
+    CaseObj: TJSONObject;
+    GreedyArr: TJSONArray;
+    Content, Mode: string;
+    Images: array[0..1] of TNNetVolume;
+    Attachments: TChatAttachments;
+    PromptLen, GreedyPos: integer;
+  begin
+    Mode := CaseLabel;
+    if WindowRun then Mode := Mode + ' windows 4/2';
+    Images[0] := nil;
+    Images[1] := nil;
+    try
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments, Engine.Opt);
+      GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+      PromptLen := Engine.LastPromptTokens;
+      AssertEquals(Mode + ': prompt tokens', TJSONArray(
+        CaseObj.Find('input_ids')).Count, PromptLen);
+      // CachedTokens ends one id before the last sampled one.
+      AssertTrue(Mode + ': ' + IntToStr(GreedyCount) + ' ids decoded',
+        Length(Engine.CachedTokens) >= PromptLen + GreedyCount);
+      if WindowRun and (CaseLabel <> 'text_only') then
+        AssertTrue(Mode + ': windows used', Engine.LastPrefillWindows > 0);
+      for GreedyPos := 0 to GreedyCount - 1 do
+        AssertEquals(Mode + ' greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos],
+          Engine.CachedTokens[PromptLen + GreedyPos]);
+    finally
+      Images[0].Free;
+      Images[1].Free;
+    end;
+  end;
+
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    for WindowRun := false to true do
+    begin
+      if WindowRun then
+        Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+          '--max-new-tokens', IntToStr(GreedyCount + 1), '--prefill-window',
+          '4', '--prefill-tail-window', '2'])
+      else
+        Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+          '--max-new-tokens', IntToStr(GreedyCount + 1)]);
+      CheckCase('one_image');
+      CheckCase('two_images');
+      if not WindowRun then CheckCase('text_only');
+      FreeAndNil(Engine);
+    end;
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.RunQwen35VLChatPrefillWindowParity(
+  const ExtraArgs: array of string);
+const
+  MaxNew = 8;
+var
+  Dir, Content, ModeName: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  GreedyArr: TJSONArray;
+  Images: array[0..1] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Engine: TChatEngine;
+  Turns: array[0..1] of TChatTurnRecord;
+  Logits: array[0..1] of TNNetVolume;
+  WindowRun: boolean;
+  EngineArgs: array of string;
+  RunPos, ArgPos, PromptLen, GreedyPos, SameAsFP32: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Images[0] := nil;
+  Images[1] := nil;
+  Logits[0] := TNNetVolume.Create();
+  Logits[1] := TNNetVolume.Create();
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'two_images');
+    LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+    for WindowRun := false to true do
+    begin
+      RunPos := Ord(WindowRun);
+      EngineArgs := ['--format', 'qwen3_5', '--max-new-tokens',
+        IntToStr(MaxNew)];
+      if WindowRun then
+        Insert(['--prefill-window', '4', '--prefill-tail-window', '2'],
+          EngineArgs, Length(EngineArgs));
+      for ArgPos := 0 to High(ExtraArgs) do
+        Insert(ExtraArgs[ArgPos], EngineArgs, Length(EngineArgs));
+      Engine := NewChatSlotEngine(Dir, 128, 0, EngineArgs);
+      ModeName := ChatWeightModeName(Engine.Opt.WeightMode);
+      AssertTrue(ModeName + ': quantized weights',
+        Engine.Opt.WeightMode <> cwmFP32);
+      Turns[RunPos].Reply := Engine.ChatReply([ChatMessage('user', Content)],
+        Attachments, Engine.Opt);
+      Turns[RunPos].Completion := Engine.LastCompletionTokens;
+      Turns[RunPos].Cached := Copy(Engine.CachedTokens);
+      Logits[RunPos].Copy(Engine.Session.Output());
+      AssertEquals(ModeName + ': windows used', WindowRun,
+        Engine.LastPrefillWindows > 0);
+      PromptLen := Engine.LastPromptTokens;
+      FreeAndNil(Engine);
+    end;
+    GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+    SameAsFP32 := 0;
+    for GreedyPos := 0 to Length(Turns[0].Cached) - PromptLen - 1 do
+      if (GreedyPos < GreedyArr.Count) and (GreedyArr.Integers[GreedyPos] =
+        Turns[0].Cached[PromptLen + GreedyPos]) then Inc(SameAsFP32);
+    WriteLn('Qwen3.5-VL two_images --', ModeName, ': ', SameAsFP32,
+      ' of ', Length(Turns[0].Cached) - PromptLen,
+      ' decoded ids equal the fp32 reference; logit diff ',
+      MaxAbsVolumeDiff(Logits[0], Logits[1]));
+    AssertSameChatTurn(Turns[0], Turns[1], ModeName + ' windows 4/2');
+    AssertEquals(ModeName + ' windows 4/2: final logits', 0,
+      MaxAbsVolumeDiff(Logits[0], Logits[1]), 1e-5);
+  finally
+    Engine.Free;
+    Images[0].Free;
+    Images[1].Free;
+    Logits[0].Free;
+    Logits[1].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestQwen35VLChatPrefillWindowInt8Parity;
+begin
+  RunQwen35VLChatPrefillWindowParity(['--int8', '--kv-int8']);
+end;
+
+procedure TTestNeuralPretrained.TestQwen35VLChatOpenCLParity;
+{$IFDEF OpenCL}
+const
+  MaxNew = 8;
+  Devices: array[0..1] of string = ('--cpu', '--gpu');
+var
+  Dir, Content, Mode: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  GreedyArr: TJSONArray;
+  Images: array[0..1] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Engine: TChatEngine;
+  Turns: array[0..1] of TChatTurnRecord;
+  Logits: array[0..1] of TNNetVolume;
+  WindowRun: boolean;
+  EngineArgs: array of string;
+  DevicePos, PromptLen, GreedyPos: integer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Images[0] := nil;
+  Images[1] := nil;
+  Logits[0] := TNNetVolume.Create();
+  Logits[1] := TNNetVolume.Create();
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'two_images');
+    GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+    LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+    for WindowRun := false to true do
+    begin
+      if WindowRun then Mode := 'windows 4/2' else Mode := 'token by token';
+      for DevicePos := 0 to 1 do
+      begin
+        EngineArgs := ['--format', 'qwen3_5', '--max-new-tokens',
+          IntToStr(MaxNew + 1), Devices[DevicePos]];
+        if WindowRun then
+          Insert(['--prefill-window', '4', '--prefill-tail-window', '2'],
+            EngineArgs, Length(EngineArgs));
+        Engine := NewChatSlotEngine(Dir, 128, 0, EngineArgs);
+        AssertEquals(Mode + ': OpenCL on for ' + Devices[DevicePos],
+          DevicePos = 1, Assigned(Engine.GpuCL));
+        Turns[DevicePos].Reply := Engine.ChatReply(
+          [ChatMessage('user', Content)], Attachments, Engine.Opt);
+        Turns[DevicePos].Completion := Engine.LastCompletionTokens;
+        Turns[DevicePos].Cached := Copy(Engine.CachedTokens);
+        Logits[DevicePos].Copy(Engine.Session.Output());
+        AssertEquals(Mode + ': two images encoded', 2,
+          Engine.LastEncodedAttachments);
+        if DevicePos = 1 then
+        begin
+          AssertAllOnDevice(Engine.NN, TNNetInterleavedMRotaryEmbedding,
+            Mode + ' width-1 net');
+          AssertTrue(Mode + ': vision tower on OpenCL',
+            Engine.QwenVisionTower.OpenCLEnabled());
+          AssertAllOnDevice(Engine.QwenVisionTower.Net, TNNetFusedSDPA,
+            Mode + ' vision tower net');
+          if WindowRun then
+            AssertAllOnDevice(Engine.WindowNN, TNNetInterleavedMRotaryEmbedding,
+              Mode + ' window net');
+        end;
+        PromptLen := Engine.LastPromptTokens;
+        FreeAndNil(Engine);
+      end;
+      AssertSameChatTurn(Turns[0], Turns[1], Mode + ' OpenCL vs CPU');
+      for GreedyPos := 0 to MaxNew - 1 do
+        AssertEquals(Mode + ' OpenCL greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos], Turns[1].Cached[PromptLen + GreedyPos]);
+      WriteLn('Qwen3.5-VL two_images OpenCL vs CPU, ', Mode,
+        ': final logit diff ', MaxAbsVolumeDiff(Logits[0], Logits[1]));
+      AssertEquals(Mode + ': final logits', 0,
+        MaxAbsVolumeDiff(Logits[0], Logits[1]), 1e-3);
+    end;
+  finally
+    Engine.Free;
+    Images[0].Free;
+    Images[1].Free;
+    Logits[0].Free;
+    Logits[1].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Turn 2 of an image conversation on tiny_qwen3_5_vl resumes turn 1's cached
+// prefix (image rows included) and decodes the ids a fresh engine decodes from
+// the whole two-turn conversation. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatSecondTurnConsistency;
+var
+  Dir, Content, Reply: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Warm, Fresh: TChatEngine;
+  Images: array[0..0] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  TokenPos, LastImageRow: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Warm := nil;
+  Fresh := nil;
+  Images[0] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'one_image'), Content, Images, Attachments);
+    Warm := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Fresh := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Msgs := [ChatMessage('user', Content)];
+    Reply := Warm.ChatReply(Msgs, Attachments, Warm.Opt);
+    Msgs := [Msgs[0], ChatMessage('assistant', Reply),
+      ChatMessage('user', 'Say hi.')];
+    Warm.ChatReply(Msgs, Attachments, Warm.Opt);
+    WriteLn('Qwen3.5-VL turn 2: ', Warm.LastReusedTokens, ' of ',
+      Warm.LastPromptTokens, ' prompt ids reused (',
+      ChatResumeRouteName(Warm.LastResumeRoute), ')');
+    LastImageRow := -1;
+    for TokenPos := 0 to High(Warm.CachedTokens) do
+      if Warm.CachedTokens[TokenPos] < 0 then LastImageRow := TokenPos;
+    AssertTrue('turn 2 reuses the image rows', LastImageRow >= 0);
+    AssertTrue('turn 2 reuses the image rows',
+      Warm.LastReusedTokens > LastImageRow);
+    Fresh.ChatReply(Msgs, Attachments, Fresh.Opt);
+    AssertEquals('fresh engine reused nothing', 0, Fresh.LastReusedTokens);
+    AssertTrue('turn 2: a reply', Warm.LastCompletionTokens >= 1);
+    AssertEquals('turn 2 cached ids', Length(Fresh.CachedTokens),
+      Length(Warm.CachedTokens));
+    for TokenPos := 0 to High(Warm.CachedTokens) do
+      AssertEquals('turn 2 id ' + IntToStr(TokenPos),
+        Fresh.CachedTokens[TokenPos], Warm.CachedTokens[TokenPos]);
+  finally
+    Warm.Free;
+    Fresh.Free;
+    Images[0].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// Under --no-cache-reuse turn 2 of an image conversation on tiny_qwen3_5_vl
+// feeds the image rows again from the soft tokens the engine kept (no tower
+// run) and decodes the ids of a fresh engine; a conversation without the
+// image frees them. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatEmbeddingReuse;
+var
+  Dir, Content, Reply: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Refed, Fresh: TChatEngine;
+  Images: array[0..0] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  TokenPos: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Refed := nil;
+  Fresh := nil;
+  Images[0] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'one_image'), Content, Images, Attachments);
+    Refed := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6', '--no-cache-reuse']);
+    Fresh := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Msgs := [ChatMessage('user', Content)];
+    Reply := Refed.ChatReply(Msgs, Attachments, Refed.Opt);
+    AssertEquals('turn 1 encodes the image', 1, Refed.LastEncodedAttachments);
+    AssertEquals('turn 1 keeps its soft tokens', 1,
+      Refed.RetainedAttachmentCount());
+    Msgs := [Msgs[0], ChatMessage('assistant', Reply),
+      ChatMessage('user', 'Say hi.')];
+    Refed.ChatReply(Msgs, Attachments, Refed.Opt);
+    AssertEquals('turn 2 re-fed from the start', 0, Refed.LastReusedTokens);
+    AssertEquals('turn 2 encodes nothing', 0, Refed.LastEncodedAttachments);
+    Fresh.ChatReply(Msgs, Attachments, Fresh.Opt);
+    AssertEquals('fresh engine encodes the image', 1,
+      Fresh.LastEncodedAttachments);
+    AssertTrue('turn 2: a reply', Refed.LastCompletionTokens >= 1);
+    AssertEquals('turn 2 cached ids', Length(Fresh.CachedTokens),
+      Length(Refed.CachedTokens));
+    for TokenPos := 0 to High(Refed.CachedTokens) do
+      AssertEquals('turn 2 id ' + IntToStr(TokenPos),
+        Fresh.CachedTokens[TokenPos], Refed.CachedTokens[TokenPos]);
+    Refed.ChatReply([ChatMessage('user', 'Say hi.')], Refed.Opt);
+    AssertEquals('a conversation without the image keeps none', 0,
+      Refed.RetainedAttachmentCount());
+  finally
+    Refed.Free;
+    Fresh.Free;
+    Images[0].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
   end;
 end;
 
