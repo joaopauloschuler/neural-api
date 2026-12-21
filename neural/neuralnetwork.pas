@@ -23725,6 +23725,9 @@ type
       // BEFORE EnableOpenCL; afterwards it has no effect.
       property OpenCLFP16: boolean
         read FOpenCLFP16 write FOpenCLFP16; // Coded by Claude (AI).
+      // Layers whose FP16Active is true. Call it after EnableOpenCL, which
+      // resolves FP16Active; 0 before. Coded by Claude (AI).
+      function CountOpenCLFP16Layers(): integer;
       {$ENDIF}
       // HF resize_token_embeddings equivalent: grows/shrinks the token
       // vocabulary of an imported causal LM IN PLACE. The FIRST
@@ -153456,6 +153459,22 @@ begin
     end;
   end;
 end;
+
+{$IFDEF OpenCL}
+function TNNet.CountOpenCLFP16Layers(): integer;
+var
+  LayerCnt: integer;
+  LastLayerIdx: integer;
+begin
+  Result := 0;
+  LastLayerIdx := GetLastLayerIdx();
+  for LayerCnt := 0 to LastLayerIdx do
+  begin
+    if (FLayers[LayerCnt] is TNNetLayerConcatedWeights) and
+      TNNetLayerConcatedWeights(FLayers[LayerCnt]).FP16Active then Inc(Result);
+  end;
+end;
+{$ENDIF}
 
 procedure TNNet.DisableInt8Input();
 var

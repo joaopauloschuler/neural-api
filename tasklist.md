@@ -925,21 +925,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       For FH3, FH4 and FH8: `cai_dot_product_int8_splitk_reduce` does the
       residual add, and the kernels `cai_dot_product_int4_*_hs` read half
       block scales under `--int4 --experimental-fp16`.
-  - [ ] FH1. `LoadModel` reports how many layers took the half path, and a
-        chat-level PoCL test covers it. Add `TNNet.CountOpenCLFP16Layers():
-        integer` (layers whose `FP16Active` is true, neuralnetwork.pas:1463)
-        beside `TNNet.EnableInt8Input` (152117), and print the count in the
-        notice at neuralchatengine.pas:2488 after `EnableOpenCL`, the way the
-        int8-input notice prints its count (2527). New test
-        `TestLlamaChatFP16OpenCLParity` in TestNeuralPretrained.pas, built
-        like `TestQwen35ChatPrefillWindowInt8WeightsOpenCLParity` (16429):
-        `tiny_llama` chat directory, `--gpu --int8 --experimental-fp16`
-        against `--gpu --int8` through `RunChatLogitAgreement`, once with
-        width-1 decode and once with `--prefill-window 4`. It asserts: the
-        count equals the number of linears that have an OpenCL kernel, on
-        `NN` and on the window twin; full argmax agreement; `MaxRelDrift` <
-        1e-2; and with `--int4` or `--fp32` the count is 0 and the "ignored"
-        notice appears (FH5 and FH6 change those two asserts).
   - [ ] FH3. Preparation with no change of behaviour: the B-operand code
         stops being int8-only. In neuralopencl.pas rename
         `PrepareInt8BOperand` (2910) to `PrepareBOperand` (FH4 and FH6 call
@@ -992,7 +977,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `--int4` case (count > 0, full argmax agreement, `MaxRelDrift` <
         1e-2 against `--int4 --gpu`); `TestLlamaBorrowedTwinInt4OpenCLParity`
         (16814) repeated with `OpenCLFP16` proves the borrowing twin.
-        Depends on FH4, FH1.
+        Depends on FH4.
   - [ ] FH6. Half path for FP32-weight linears. New entry points
         `cai_dot_product_h` (twin of neural.cl:140 that reads B through
         `vload_half`) and `cai_dot_product_tiled_h` (wrapper over the body
@@ -1010,7 +995,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TestTiledGemmFP32OpenCLParity`, 83355; max |difference| to the CPU
         < 1e-2 and `FP16Active` true; a trainable layer and a 3x3 layer keep
         `FP16Active` false); the `--fp32` case of
-        `TestLlamaChatFP16OpenCLParity`. Depends on FH3, FH1.
+        `TestLlamaChatFP16OpenCLParity`. Depends on FH3.
   - [ ] FH7. Half path for the banks. `TNNetMoEExpertBankCL`
         (neuralnetwork.pas:6998) is not a `TDotProductSharedKernel`, so it
         gets its own `_h` twins: `cai_moe_expert_gateup_h`,
@@ -1033,12 +1018,12 @@ tools under `tools/` need no approval when they help the Pascal coding.
         decode and 4 tokens, max |difference| to the CPU < 1e-2, cast count
         through `OpenCLCastFP16LaunchCount`; `TestQwen3MoeLogitParity`
         fixture (`tiny_qwen3_moe`) run with `OpenCLFP16`: logits within
-        1e-2 relative of the OpenCL run without it. Depends on FH3, FH1.
+        1e-2 relative of the OpenCL run without it. Depends on FH3.
   - [ ] FH8. Real checkpoints on a GPU (Colab, L4). First step: load
         `Qwen/Qwen2.5-0.5B-Instruct` with `--gpu --experimental-fp16` and
-        read the FH1 count for each weight mode; a count of 0 means the
-        NVIDIA driver rejected an `_h` kernel: record the build log and
-        stop. Then, per weight mode (`--int8`, `--int4`, `--fp32`):
+        read the layer count in the notice for each weight mode; a count
+        of 0 means the NVIDIA driver rejected an `_h` kernel: record the
+        build log and stop. Then, per weight mode (`--int8`, `--int4`, `--fp32`):
         accuracy with `TestChatReducedPrecisionRealCheckpoint` on
         `Qwen/Qwen2.5-0.5B-Instruct` (criterion above); speed with
         `tools/chat_ab_speed.py` on `Qwen/Qwen2.5-7B-Instruct` for `--int8`
@@ -1056,7 +1041,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `schu-colab cost`. Ends when every weight mode has both numbers and
         a pass or fail against the two criteria. The owner's 27B number
         needs more than the 24 GB of an L4 for the int8 codes; repeating it
-        on `--gpu A100` is not part of FH8 (decided 2026-11-30). Depends on FH1,
+        on `--gpu A100` is not part of FH8 (decided 2026-11-30). Depends on
         FH5, FH6, FH7.
   - [ ] FH9. Texts follow the measurements. For each weight mode that
         passed FH8, remove "under construction" from the help text

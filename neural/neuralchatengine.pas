@@ -3535,11 +3535,6 @@ begin
     if Opt.WeightMode = cwmInt4 then
       Notice('[--int4 with --gpu: cai_dot_product_int4_splitk reads the' +
         ' packed codes at half the int8 traffic; activations stay FP32]');
-    if Opt.ExperimentalFP16 then
-      Notice('[--experimental-fp16: under construction -' +
-        ' half-precision activations in the int8 matmuls; weights stay' +
-        ' int8, logits are not bit-exact. A device that rejects' +
-        ' cai_dot_product_int8_h keeps the FP32 activations]');
     LoadStart := GetTickCount64();
     // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the
     // half kernel, so it must be assigned before the call below: that is
@@ -3568,6 +3563,13 @@ begin
     end;
     Notice(Format('GPU weights uploaded in %.1fs.',
       [(GetTickCount64() - LoadStart) / 1000]));
+    // After EnableOpenCL, which decides per layer whether the half kernel runs.
+    if Opt.ExperimentalFP16 then
+      Notice('[--experimental-fp16: under construction -' +
+        ' half-precision activations in the int8 matmuls of ' +
+        IntToStr(NN.CountOpenCLFP16Layers()) + ' layers; weights stay' +
+        ' int8, logits are not bit-exact. A device that rejects' +
+        ' cai_dot_product_int8_h keeps the FP32 activations (0 layers)]');
     if Opt.WeightMode = cwmInt4 then
     begin
       Int4Layers := 0;

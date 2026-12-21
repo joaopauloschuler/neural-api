@@ -723,6 +723,7 @@ type
     procedure TestChatEngineLoadsGGUF;
     procedure TestChatEngineGGUFSamplingDefaults;
     procedure TestChatLogitAgreementPico;
+    procedure TestLlamaChatFP16OpenCLParity;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
     procedure TestQwen35ChatProfileSyncReport;
@@ -17937,6 +17938,156 @@ begin
     RemoveChatModelDir(Dir);
   end;
 end;
+
+// --gpu --int8 --experimental-fp16 against --gpu --int8 on tiny_llama, one
+// token per forward and with --prefill-window 4; --int4 and --fp32 ignore it.
+procedure TTestNeuralPretrained.TestLlamaChatFP16OpenCLParity;
+{$IFDEF OpenCL}
+const
+  Ctx = 16;
+  PromptLen = 6;
+  TokenCount = 8;
+  PositionCount = 4;
+  Vocab = 11;
+  LinearCount = 13; // q, k, v, o, gate+up, down of 2 blocks and the LM head
+  MaxDriftLimit = 1e-2;
+  WindowChoices: array[0..1] of integer = (0, 4);
+var
+  Dir: string;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, Choice: integer;
+  HasOpenCLDevice: boolean;
+
+  // Every linear of Net has an OpenCL kernel, ran on it (the LM head only when
+  // LMHeadRuns) and is counted by CountOpenCLFP16Layers.
+  procedure CheckFP16Linears(Net: TNNet; const NetName: string;
+    LMHeadRuns: boolean);
+  var
+    LayerPos, OpenCLLinearCount: integer;
+    Layer: TNNetLayer;
+  begin
+    OpenCLLinearCount := 0;
+    for LayerPos := 0 to Net.GetLastLayerIdx() do
+    begin
+      Layer := Net.Layers[LayerPos];
+      if (Layer is TNNetPointwiseConvLinear) and Layer.HasOpenCL then
+      begin
+        Inc(OpenCLLinearCount);
+        if LMHeadRuns or (LayerPos < Net.GetLastLayerIdx()) then
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+      end;
+    end;
+    AssertEquals(NetName + ': linears with an OpenCL kernel', LinearCount,
+      OpenCLLinearCount);
+    AssertEquals(NetName + ': layers on the half path', OpenCLLinearCount,
+      Net.CountOpenCLFP16Layers());
+  end;
+
+  // Loads WeightFlag with --experimental-fp16; checks the counts and the notice.
+  procedure CheckFP16Load(const WeightFlag: string; WindowLen: integer);
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    ErrorMsg: string;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(Dir);
+      Args.Add('--greedy'); Args.Add('--gpu'); Args.Add(WeightFlag);
+      Args.Add('--experimental-fp16');
+      Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
+      Args.Add('--max-new-tokens'); Args.Add('2');
+      Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Engine.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+      HasOpenCLDevice := Assigned(Engine.GpuCL);
+      if not HasOpenCLDevice then exit;
+      AssertEquals(WeightFlag + ': window twin', WindowLen > 0,
+        Assigned(Engine.WindowNN));
+      if WeightFlag = '--int8' then
+      begin
+        Engine.GenerateFromIds(Prompt, Engine.Opt);
+        CheckFP16Linears(Engine.NN, 'net', true);
+        // A prefill window stops before the LM head.
+        if WindowLen > 0 then
+          CheckFP16Linears(Engine.WindowNN, 'window twin', false);
+        AssertTrue('the notice prints the count: ' + FNotices,
+          Pos('int8 matmuls of ' + IntToStr(LinearCount) + ' layers',
+          FNotices) > 0);
+      end
+      else
+      begin
+        AssertEquals(WeightFlag + ': layers on the half path', 0,
+          Engine.NN.CountOpenCLFP16Layers());
+        if WindowLen > 0 then
+          AssertEquals(WeightFlag + ': twin layers on the half path', 0,
+            Engine.WindowNN.CountOpenCLFP16Layers());
+        AssertTrue(WeightFlag + ': the ignored notice: ' + FNotices,
+          Pos('[--experimental-fp16 ignored: ', FNotices) > 0);
+      end;
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  procedure CheckFP16Agreement(WindowLen: integer);
+  var
+    CaseName: string;
+    MaxRelDrift: double;
+    ArgmaxAgree, FirstFreeRunDiff: integer;
+  begin
+    CaseName := 'prefill window ' + IntToStr(WindowLen);
+    RunChatLogitAgreement(Dir,
+      ['--gpu', '--int8', '--ctx', IntToStr(Ctx),
+       '--prefill-window', IntToStr(WindowLen)],
+      ['--gpu', '--int8', '--ctx', IntToStr(Ctx),
+       '--prefill-window', IntToStr(WindowLen), '--experimental-fp16'],
+      '', Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
+      FirstFreeRunDiff);
+    WriteLn(Format('  fp16 %s: MaxRelDrift=%.3e ArgmaxAgree=%d/%d',
+      [CaseName, MaxRelDrift, ArgmaxAgree, PositionCount]));
+    // 0 would mean that both sides ran the same kernels.
+    AssertTrue(CaseName + ': drift ' + FloatToStr(MaxRelDrift) +
+      ' in (0, 1e-2)', (MaxRelDrift > 0) and (MaxRelDrift < MaxDriftLimit));
+    AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
+  end;
+
+begin
+  Dir := MakeChatModelDir('llama');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+  try
+    // No EOS id in the vocabulary: both replies run to the token cap.
+    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+    for Choice := 0 to High(WindowChoices) do
+    begin
+      CheckFP16Load('--int8', WindowChoices[Choice]);
+      if not HasOpenCLDevice then
+      begin
+        AssertTrue('no OpenCL device: SKIP', true);
+        exit;
+      end;
+      CheckFP16Agreement(WindowChoices[Choice]);
+    end;
+    CheckFP16Load('--int4', 4);
+    CheckFP16Load('--fp32', 4);
+  finally
+    RemoveChatModelDir(Dir);
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
 
 // Opt-in: NEURAL_CHAT_CHECK_DIR names a checkpoint folder; the flag sets and
 // limits come from NEURAL_CHAT_CHECK_{REF_FLAGS,FLAGS,MAX_DRIFT,MIN_AGREE}.
