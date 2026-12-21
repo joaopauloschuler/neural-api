@@ -20,6 +20,17 @@ uses
 const
   csTopLogits = 20;
 
+type
+  // Writes the engine's notices (tower load and encode times) to stderr.
+  TNoticeToStdErr = class
+    procedure Write(const S: string);
+  end;
+
+procedure TNoticeToStdErr.Write(const S: string);
+begin
+  WriteLn(StdErr, S);
+end;
+
 var
   Opt: TChatOptions;
   Args: TStringList;
@@ -30,6 +41,9 @@ var
   ArgPos, FilePos, PromptLen, ImagePadId, TokenPos, NewTokens,
     ImageRows: integer;
   Kind: TChatAttachmentKind;
+  NoticePrinter: TNoticeToStdErr;
+  FirstAttachmentMs: double;
+  FirstTTFTMs, FirstPrefillMs: int64;
 
   function IdsJson(const Ids: TNeuralIntegerArray; FirstPos, LastPos: integer): string;
   var
@@ -88,6 +102,8 @@ begin
   end;
   Args.Free;
   Engine := TChatEngine.Create();
+  NoticePrinter := TNoticeToStdErr.Create();
+  Engine.OnNotice := @NoticePrinter.Write;
   if not Engine.LoadModel(Opt, ErrorMsg) then
   begin
     WriteLn(StdErr, 'Error: ', ErrorMsg);
@@ -108,6 +124,9 @@ begin
   Engine.Opt.MaxNewTokens := 1;
   Engine.ChatReply([ChatMessage('user', Content)], Attachments, Engine.Opt);
   WriteLn('{"top_logits": ', TopLogitsJson(Engine.Session.Output()), ',');
+  FirstAttachmentMs := Engine.LastAttachmentMs;
+  FirstTTFTMs := Engine.LastTTFTMs;
+  FirstPrefillMs := Engine.LastPrefillMs;
   // CachedTokens ends one id before the last sampled one.
   Engine.Opt.MaxNewTokens := NewTokens + 1;
   Reply := Engine.ChatReply([ChatMessage('user', Content)], Attachments,
@@ -121,10 +140,14 @@ begin
   WriteLn(Format(' "attachment_ms": %.0f, "prefill_ms": %d, "decode_ms": %d,' +
     ' "decode_tokens": %d,', [Engine.LastAttachmentMs, Engine.LastPrefillMs,
     Engine.LastDecodeMs, Engine.LastDecodeTokens]));
+  // Turn 1 encodes the attachments (towers loaded included); turn 2 reuses them.
+  WriteLn(Format(' "turn1_attachment_ms": %.0f, "turn1_prefill_ms": %d,' +
+    ' "turn1_ttft_ms": %d,', [FirstAttachmentMs, FirstPrefillMs, FirstTTFTMs]));
   WriteLn(' "input_ids": ', IdsJson(Engine.CachedTokens, 0, PromptLen - 1), ',');
   WriteLn(' "generated_ids": ', IdsJson(Engine.CachedTokens, PromptLen,
     High(Engine.CachedTokens)), ',');
   WriteLn(' "reply": "', StringToJSONString(Reply), '"}');
   for TokenPos := 0 to High(Attachments) do Attachments[TokenPos].Data.Free;
   Engine.Free;
+  NoticePrinter.Free;
 end.
