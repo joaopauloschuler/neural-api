@@ -1030,11 +1030,12 @@ static inline void cai_tiled_stage_b_conv(const cai_conv_gather G,
 }
 
 // Tiled body of the FP32-weight and implicit-GEMM entry points; the
-// call-site constant BIsConv picks the B stage from Bf or the gather from Bf
-// through G. Coded by Claude (AI).
+// call-site constant BIsConv picks the B stage from Bf (from Bh when the
+// constant BIsHalf) or the gather from Bf through G. Coded by Claude (AI).
 static inline void cai_dot_product_tiled_body(const int FNumAs,
   const int FNumBs, const int FSize, const int ActFN,
   __global const float* Af, __global const float* Bf,
+  __global const half* Bh, const int BIsHalf,
   const int BIsConv, const cai_conv_gather G,
   __global float* FResultBuffer, const int UseBias,
   __global const float* FRowBias, __local float* Bs)
@@ -1072,7 +1073,7 @@ static inline void cai_dot_product_tiled_body(const int FNumAs,
       cai_tiled_stage_b_conv(PG, FSize, k0, Bf, Bs, lid, FirstY, FirstX,
         FirstD);
     else
-      cai_tiled_stage_b(FNumBs, FSize, b0, k0, Bf, 0, 0, Bs, lid,
+      cai_tiled_stage_b(FNumBs, FSize, b0, k0, Bf, Bh, BIsHalf, Bs, lid,
         CAI_TILED_LANES);
     barrier(CLK_LOCAL_MEM_FENCE);
 
@@ -1139,7 +1140,7 @@ __kernel void cai_dot_product_tiled
   __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
   const cai_conv_gather NoGather = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0};
   cai_dot_product_tiled_body(FNumAs, FNumBs, FSize, ActFN, FInputBufferAs,
-    FInputBufferBs, 0, NoGather, FResultBuffer, UseBias, FRowBias, Bs);
+    FInputBufferBs, 0, 0, 0, NoGather, FResultBuffer, UseBias, FRowBias, Bs);
 }
 
 #define CAI_CODES_LANES 128
@@ -1430,7 +1431,7 @@ __kernel void cai_conv_implicit_tiled
     Stride, PaddingX, PaddingY, DilationX, DilationY, PixelStride, OutFrames,
     FrameStep, UpsampleFold};
   cai_dot_product_tiled_body(FNumAs, FNumBs, FSize, ActFN, FInputBufferAs,
-    FSrc, 1, G, FResultBuffer, UseBias, FRowBias, Bs);
+    FSrc, 0, 0, 1, G, FResultBuffer, UseBias, FRowBias, Bs);
 }
 
 // Untiled twin of cai_conv_implicit_tiled (same arguments), one work-item per
@@ -1678,11 +1679,12 @@ __kernel void cai_conv_modulate_weights
 
 // int4 body: the int8 lane map, one Q4_0 block per K-step (blocks [StepFirst,
 // StepEnd)), weight = (code - 8) * scale; RawPartials as cai_codes_int8_body.
-// ScalesHalf (compile-time) reads the block scales from SH (half) instead of
-// FBlockScales (float).
+// The compile-time constants BIsHalf and ScalesHalf read B from Bh and the
+// block scales from SH (both half) instead of Bf and FBlockScales (float).
 static inline void cai_codes_int4_body(const int FNumAs, const int FNumBs,
   const int FSize, const int ActFN, __global const uchar* FPackedAs,
-  __global const float* Bf, const int RowsAligned, const int StepFirst,
+  __global const float* Bf, __global const half* Bh, const int BIsHalf,
+  const int RowsAligned, const int StepFirst,
   const int StepEnd, const int RawPartials, __global float* R,
   const int UseBias, __global const float* Bias,
   __global const float* FScales, __global const float* FBlockScales,
@@ -1726,8 +1728,8 @@ static inline void cai_codes_int4_body(const int FNumAs, const int FNumBs,
       S += FNumAs;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
-    cai_tiled_stage_b(FNumBs, FSize, b0, blk * CAI_TILED_KSTEP, Bf, 0, 0, Bs,
-      lid, CAI_CODES_LANES);
+    cai_tiled_stage_b(FNumBs, FSize, b0, blk * CAI_TILED_KSTEP, Bf, Bh,
+      BIsHalf, Bs, lid, CAI_CODES_LANES);
     barrier(CLK_LOCAL_MEM_FENCE);
     #pragma unroll
     for (int p = 0; p < CAI_TILED_KSTEP / 2; p += 2)
@@ -1747,19 +1749,20 @@ static inline void cai_codes_int4_body(const int FNumAs, const int FNumBs,
 // cai_codes_int8_launch.
 static inline void cai_codes_int4_launch(const int FNumAs, const int FNumBs,
   const int FSize, const int ActFN, __global const uchar* FPackedAs,
-  __global const float* Bf, const int StepFirst, const int StepEnd,
-  const int RawPartials, __global float* R, const int UseBias,
+  __global const float* Bf, __global const half* Bh, const int BIsHalf,
+  const int StepFirst, const int StepEnd, const int RawPartials,
+  __global float* R, const int UseBias,
   __global const float* Bias, __global const float* FScales,
   __global const float* FBlockScales, __global const half* SH,
   const int ScalesHalf, __local float* Bs)
 {
   if ((FNumAs & (CAI_CODES_ROWS_PER_LANE - 1)) == 0)
-    cai_codes_int4_body(FNumAs, FNumBs, FSize, ActFN, FPackedAs, Bf, 1,
-      StepFirst, StepEnd, RawPartials, R, UseBias, Bias, FScales,
+    cai_codes_int4_body(FNumAs, FNumBs, FSize, ActFN, FPackedAs, Bf, Bh,
+      BIsHalf, 1, StepFirst, StepEnd, RawPartials, R, UseBias, Bias, FScales,
       FBlockScales, SH, ScalesHalf, Bs);
   else
-    cai_codes_int4_body(FNumAs, FNumBs, FSize, ActFN, FPackedAs, Bf, 0,
-      StepFirst, StepEnd, RawPartials, R, UseBias, Bias, FScales,
+    cai_codes_int4_body(FNumAs, FNumBs, FSize, ActFN, FPackedAs, Bf, Bh,
+      BIsHalf, 0, StepFirst, StepEnd, RawPartials, R, UseBias, Bias, FScales,
       FBlockScales, SH, ScalesHalf, Bs);
 }
 
@@ -1789,8 +1792,8 @@ void cai_dot_product_int4_tiled
 {
   __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
   cai_codes_int4_launch(FNumAs, FNumBs, FSize, ActFN, FPackedAs,
-    FInputBufferBs, 0, FSize / CAI_TILED_KSTEP, 0, FResultBuffer, UseBias,
-    FRowBias, FScales, FBlockScales, 0, 0, Bs);
+    FInputBufferBs, 0, 0, 0, FSize / CAI_TILED_KSTEP, 0, FResultBuffer,
+    UseBias, FRowBias, FScales, FBlockScales, 0, 0, Bs);
 } // end of kernel
 
 // HALF BLOCK SCALE twin of cai_dot_product_int4_tiled (FBlockScales holds one
@@ -1813,8 +1816,8 @@ void cai_dot_product_int4_tiled_hs
 {
   __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
   cai_codes_int4_launch(FNumAs, FNumBs, FSize, ActFN, FPackedAs,
-    FInputBufferBs, 0, FSize / CAI_TILED_KSTEP, 0, FResultBuffer, UseBias,
-    FRowBias, FScales, 0, FBlockScales, 1, Bs);
+    FInputBufferBs, 0, 0, 0, FSize / CAI_TILED_KSTEP, 0, FResultBuffer,
+    UseBias, FRowBias, FScales, 0, FBlockScales, 1, Bs);
 } // end of kernel
 
 // Q4_0 twin of cai_dot_product_int8_tiled_splitk; the partials carry the block
@@ -1836,8 +1839,9 @@ void cai_dot_product_int4_tiled_splitk
   int StepFirst, StepEnd;
   cai_codes_split_steps(FSize, StepsPerSplit, &StepFirst, &StepEnd);
   cai_codes_int4_launch(FNumAs, FNumBs, FSize, 0, FPackedAs, FInputBufferBs,
-    StepFirst, StepEnd, 1, FPartialBuffer + get_group_id(2) * FNumAs * FNumBs,
-    0, 0, 0, FBlockScales, 0, 0, Bs);
+    0, 0, StepFirst, StepEnd, 1,
+    FPartialBuffer + get_group_id(2) * FNumAs * FNumBs, 0, 0, 0,
+    FBlockScales, 0, 0, Bs);
 } // end of kernel
 
 // HALF BLOCK SCALE twin of cai_dot_product_int4_tiled_splitk. Coded by Claude (AI).
@@ -1858,8 +1862,9 @@ void cai_dot_product_int4_tiled_hs_splitk
   int StepFirst, StepEnd;
   cai_codes_split_steps(FSize, StepsPerSplit, &StepFirst, &StepEnd);
   cai_codes_int4_launch(FNumAs, FNumBs, FSize, 0, FPackedAs, FInputBufferBs,
-    StepFirst, StepEnd, 1, FPartialBuffer + get_group_id(2) * FNumAs * FNumBs,
-    0, 0, 0, 0, FBlockScales, 1, Bs);
+    0, 0, StepFirst, StepEnd, 1,
+    FPartialBuffer + get_group_id(2) * FNumAs * FNumBs, 0, 0, 0, 0,
+    FBlockScales, 1, Bs);
 } // end of kernel
 
 // BLOCK GRID of the code kernels (the _block entry points): a work-group of
