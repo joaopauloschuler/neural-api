@@ -1,42 +1,28 @@
 unit neuralnf4;
-// Pure-Pascal NF4 (bitsandbytes 4-bit NormalFloat) dequant-at-load helper, the
-// format `bnb-4bit` HF checkpoints (Linear4bit, e.g. a 4-bit Llama/Qwen) ship
-// their weight matrices in. NF4 is bitsandbytes' nonlinear 4-bit quantization:
+// Decode of bitsandbytes 4-bit weights (NF4 and FP4, single and double
+// quantization) into FP32, the format of `bnb-4bit` HF checkpoints
+// (Linear4bit, e.g. a 4-bit Llama/Qwen):
 //
-//   - Values are grouped in BLOCKS (default 64 elements). Each block shares one
-//     FP32 `absmax` scale = max(|w|) over the block. The 4-bit code is an index
-//     into a fixed 16-level nonlinear codebook (the standard-normal quantiles
-//     baked into bitsandbytes create_normal_map()); index 7 is exactly 0.0.
+//   - The weight matrix, flattened row-major, is split into BLOCKS (64 elements
+//     in bitsandbytes). Each block shares one FP32 `absmax` scale. The 4-bit
+//     code indexes a 16-value codebook (NF4: standard-normal quantiles, code 7
+//     is exactly 0.0; FP4: a 4-bit float table); checkpoints ship it as the
+//     `quant_map` tensor, so DequantizeBnb4bit takes the codebook as a pointer.
 //
-//       Dequantized element = NF4_CODE[nibble] * absmax_block.
+//       Decoded element = codebook[code] * absmax[element div BlockSize].
 //
-//   - Two 4-bit indices are packed per byte, HIGH nibble FIRST: for packed byte
-//     B, element 2*i comes from (B shr 4) and element 2*i+1 from (B and $0F)
-//     (matching bitsandbytes' kDequantizeBlockwise nibble order and the HF
-//     Linear4bit storage; this is the OPPOSITE order to MXFP4, whose low nibble
-//     is the even element).
+//   - Two codes per byte, HIGH nibble FIRST: for packed byte B, element 2*i
+//     comes from (B shr 4) and element 2*i+1 from (B and $0F) (bitsandbytes'
+//     kDequantizeBlockwise order; the OPPOSITE of MXFP4, whose low nibble is
+//     the even element).
 //
-//   - bitsandbytes optionally DOUBLE-QUANTIZES the absmax values themselves (an
-//     int8 quant of the absmax with a nested absmax + a mean offset). That path
-//     is NOT yet supported here: callers must pass the already-dequantized FP32
-//     absmax. DequantizeNF4 only consumes single-quant FP32 absmax; the
-//     importer is responsible for detecting `*.nested_absmax` /
-//     `*.quant_state.*` double-quant metadata and raising a clear error rather
-//     than silently producing garbage.
+//   - With double quantization the absmax values are themselves U8 codes:
+//     DecodeBnbNestedAbsmax turns them into FP32 with the nested codebook, one
+//     nested absmax per NestedBlockSize blocks and a constant offset.
 //
-// The HF safetensors for bnb-4bit store the packed weight as `weight` (uint8,
-// shape [ceil(n/2),1]) plus `weight.absmax` (the per-block scales, fp32 when
-// not double-quantized) and `weight.quant_map` (the 16-level codebook). This
-// helper takes the packed byte stream + the FP32 absmax array and expands them
-// into a caller-provided FP32 buffer, the same dequant-at-load contract as the
-// MXFP4 helper in neuralmxfp4.pas and the GGUF Q8_0/Q4_K helpers in
-// neuralgguf.pas, but kept in its own unit (NF4 is a bitsandbytes format, not a
-// ggml dtype and not MX). BuildLlamaFromSafeTensors family consumes this when a
-// checkpoint stores its projection/MLP weights as bnb-4bit blocks.
-//
-// Verified against a numpy reconstruction of the published bitsandbytes NF4
-// codebook + block-absmax formula (bitsandbytes is not importable in the CPU
-// venv); see tools/make_pico_nf4_fixture.py and the TestNF4Dequant* tests.
+// DequantizeNF4 is the whole-tensor decode with the built-in NF4 codebook.
+// tools/make_pico_bnb_fixture.py holds the numpy reference (`decode_bnb4bit`)
+// and writes the bitsandbytes fixtures the TestBnb* tests read.
 //
 // This unit is coded by Claude (AI).
 {$mode objfpc}{$H+}
@@ -56,16 +42,19 @@ type
 // The 16-level NF4 codebook value for a raw 4-bit nibble (index 0..15).
 function NF4Code(Nibble: byte): single;
 
-// Dequantizes a packed NF4 weight into Dest (NumElements FP32 values).
-//   Packed:      packed nibble bytes, ceil(NumElements/2) bytes. Within each
-//                byte the HIGH nibble is the even element, the LOW nibble the
-//                odd element.
-//   Absmax:      one FP32 scale per block, ceil(NumElements/BlockSize) entries.
-//                Must already be FP32 (double-quant must be expanded upstream).
-//   NumElements: number of dequantized FP32 values to produce.
-//   BlockSize:   elements per absmax block (bitsandbytes default 64).
-//   Dest:        caller-provided FP32 buffer, NumElements singles.
-// Raises ENF4Error on a nil pointer, non-positive count or non-positive block.
+// Decodes elements FirstElement..FirstElement+NumElements-1 into Dest[0..];
+// Codes and Absmax point at the byte and the FP32 block scale of FirstElement.
+procedure DequantizeBnb4bit(Codes: PByte; Codebook, Absmax: PSingle;
+  FirstElement, NumElements: Int64; Dest: PSingle; BlockSize: Int64);
+
+// FP32 absmax of blocks FirstBlock..FirstBlock+NumBlocks-1 into Dest[0..]; the
+// pointers hold block FirstBlock's U8 code and its nested absmax.
+procedure DecodeBnbNestedAbsmax(AbsmaxCodes: PByte;
+  NestedQuantMap, NestedAbsmax: PSingle; FirstBlock, NumBlocks,
+  NestedBlockSize: Int64; NestedOffset: single; Dest: PSingle);
+
+// Decodes a whole NF4 weight of NumElements (Codes: ceil(NumElements/2) bytes,
+// Absmax: one FP32 scale per block) into Dest. Raises ENF4Error on bad input.
 procedure DequantizeNF4(const Codes: PByte; const Absmax: PSingle;
   NumElements: Int64; Dest: PSingle; BlockSize: Int64 = NF4_DEFAULT_BLOCKSIZE);
 
@@ -98,60 +87,94 @@ begin
   Result := cNF4Code[Nibble and $0F];
 end;
 
-procedure DequantizeNF4(const Codes: PByte; const Absmax: PSingle;
-  NumElements: Int64; Dest: PSingle; BlockSize: Int64 = NF4_DEFAULT_BLOCKSIZE);
+procedure DequantizeBnb4bit(Codes: PByte; Codebook, Absmax: PSingle;
+  FirstElement, NumElements: Int64; Dest: PSingle; BlockSize: Int64);
 var
-  i, iEnd, iPairEnd, Blk, NumElementsM1: Int64;
+  Element, BlockEnd, PairEnd, LastElement, FirstByte: Int64;
   PackedByte: byte;
   ScaleVal: single;
   SrcByte: PByte;
+  DestElement: PSingle;
 begin
-  if (Codes = nil) or (Absmax = nil) or (Dest = nil) then
-    raise ENF4Error.Create('DequantizeNF4: nil pointer.');
-  if NumElements <= 0 then
-    raise ENF4Error.Create('DequantizeNF4: NumElements must be positive.');
+  if (Codes = nil) or (Codebook = nil) or (Absmax = nil) or (Dest = nil) then
+    raise ENF4Error.Create('DequantizeBnb4bit: nil pointer.');
+  if (FirstElement < 0) or (NumElements <= 0) then
+    raise ENF4Error.Create('DequantizeBnb4bit: FirstElement must be >= 0 ' +
+      'and NumElements positive.');
   if BlockSize <= 0 then
-    raise ENF4Error.Create('DequantizeNF4: BlockSize must be positive.');
-  NumElementsM1 := NumElements - 1;
+    raise ENF4Error.Create('DequantizeBnb4bit: BlockSize must be positive.');
+  LastElement := FirstElement + NumElements - 1;
+  FirstByte := FirstElement shr 1;
+  DestElement := Dest;
   // Block-outer: the absmax scale is block-invariant, so load it once per block
-  // instead of paying an Int64 hardware divide (i div BlockSize) per element.
-  i := 0;
-  Blk := 0;
-  while i <= NumElementsM1 do
+  // instead of an Int64 divide (Element div BlockSize) per element.
+  Element := FirstElement;
+  BlockEnd := (FirstElement div BlockSize) * BlockSize + BlockSize - 1;
+  while Element <= LastElement do
   begin
-    ScaleVal := (Absmax + Blk)^;
-    iEnd := i + BlockSize - 1;
-    if iEnd > NumElementsM1 then iEnd := NumElementsM1;
-    // Re-derived per block, so an odd BlockSize (block starting on a LOW
-    // nibble) still addresses the right byte.
-    SrcByte := Codes + (i shr 1);
-    // Head: only reachable with an odd BlockSize, where a block can start on a
-    // LOW nibble. Consuming it leaves the pair loop byte-aligned.
-    if (i and 1) = 1 then
+    ScaleVal := Absmax^;
+    if BlockEnd > LastElement then BlockEnd := LastElement;
+    // Re-derived per block, so a block starting on a LOW nibble (odd BlockSize
+    // or an odd FirstElement) still addresses the right byte.
+    SrcByte := Codes + ((Element shr 1) - FirstByte);
+    if (Element and 1) = 1 then
     begin
-      Dest[i] := cNF4Code[SrcByte^ and $0F] * ScaleVal;
+      DestElement^ := Codebook[SrcByte^ and $0F] * ScaleVal;
+      Inc(DestElement);
       Inc(SrcByte);
-      Inc(i);
+      Inc(Element);
     end;
-    // Two elements per byte, HIGH nibble first: one load feeds both, so the
-    // per-element parity test is gone (#20).
-    iPairEnd := iEnd - 1;
-    while i <= iPairEnd do
+    // Two elements per byte, HIGH nibble first: one load feeds both.
+    PairEnd := BlockEnd - 1;
+    while Element <= PairEnd do
     begin
       PackedByte := SrcByte^;
-      Dest[i]     := cNF4Code[PackedByte shr 4] * ScaleVal;
-      Dest[i + 1] := cNF4Code[PackedByte and $0F] * ScaleVal;
+      DestElement[0] := Codebook[PackedByte shr 4] * ScaleVal;
+      DestElement[1] := Codebook[PackedByte and $0F] * ScaleVal;
+      Inc(DestElement, 2);
       Inc(SrcByte);
-      Inc(i, 2);
+      Inc(Element, 2);
     end;
-    // Tail: a lone even element (odd block length or the last partial block).
-    if i <= iEnd then
+    // Tail: a lone even element (odd span or the range ends inside a byte).
+    if Element <= BlockEnd then
     begin
-      Dest[i] := cNF4Code[SrcByte^ shr 4] * ScaleVal;
-      Inc(i);
+      DestElement^ := Codebook[SrcByte^ shr 4] * ScaleVal;
+      Inc(DestElement);
+      Inc(Element);
     end;
-    Inc(Blk);
+    Inc(Absmax);
+    BlockEnd := Element + BlockSize - 1;
   end;
+end;
+
+procedure DecodeBnbNestedAbsmax(AbsmaxCodes: PByte;
+  NestedQuantMap, NestedAbsmax: PSingle; FirstBlock, NumBlocks,
+  NestedBlockSize: Int64; NestedOffset: single; Dest: PSingle);
+var
+  BlockIdx, FirstNested: Int64;
+  Scaled: single;
+begin
+  if (AbsmaxCodes = nil) or (NestedQuantMap = nil) or (NestedAbsmax = nil) or
+    (Dest = nil) then
+    raise ENF4Error.Create('DecodeBnbNestedAbsmax: nil pointer.');
+  if (FirstBlock < 0) or (NumBlocks <= 0) or (NestedBlockSize <= 0) then
+    raise ENF4Error.Create('DecodeBnbNestedAbsmax: FirstBlock must be >= 0, ' +
+      'NumBlocks and NestedBlockSize positive.');
+  FirstNested := FirstBlock div NestedBlockSize;
+  for BlockIdx := 0 to NumBlocks - 1 do
+  begin
+    // Product rounded to FP32 before the offset, as bitsandbytes computes it.
+    Scaled := NestedQuantMap[AbsmaxCodes[BlockIdx]] *
+      NestedAbsmax[(FirstBlock + BlockIdx) div NestedBlockSize - FirstNested];
+    Dest[BlockIdx] := Scaled + NestedOffset;
+  end;
+end;
+
+procedure DequantizeNF4(const Codes: PByte; const Absmax: PSingle;
+  NumElements: Int64; Dest: PSingle; BlockSize: Int64 = NF4_DEFAULT_BLOCKSIZE);
+begin
+  DequantizeBnb4bit(Codes, @cNF4Code[0], Absmax, 0, NumElements, Dest,
+    BlockSize);
 end;
 
 end.

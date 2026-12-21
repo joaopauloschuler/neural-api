@@ -625,28 +625,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `unsloth/gemma-2-2b-it-bnb-4bit`. Subtasks run in this order; each
       local one ends with lazbuild -B and the default and -dAVX2 suites
       passing under the 3 GB cap.
-  - [ ] BN2. Decode of an element range with a given codebook, and the
-        absmax of double quantization. In neuralnf4.pas add
-        `DequantizeBnb4bit(Codes: PByte; Codebook, Absmax: PSingle;
-        FirstElement, NumElements: Int64; Dest: PSingle; BlockSize: Int64)`:
-        `Codes` and `Absmax` point at the byte and the block scale that hold
-        element `FirstElement`. It is the loop of `DequantizeNF4` with the
-        codebook as a parameter and a start inside a block and inside a
-        byte; that loop already handles a block that starts on a low
-        nibble. `DequantizeNF4` becomes a call to it with `cNF4Code` and
-        `FirstElement` 0, so the three `TestNF4Dequant*` tests stay
-        unchanged. Add `DecodeBnbNestedAbsmax(AbsmaxCodes: PByte;
-        NestedQuantMap, NestedAbsmax: PSingle; FirstBlock, NumBlocks,
-        NestedBlockSize: Int64; NestedOffset: single; Dest: PSingle)` with
-        the formula above. Correct the unit header, which says double
-        quantization is unsupported. Tests in TestNeuralPretrained.pas:
-        `TestBnb4bitDequantElementRange` (n = 200, block sizes 64 and 7:
-        every `(FirstElement, NumElements)` range is bit-equal to the same
-        span of the whole decode) and
-        `TestBnbNestedAbsmaxAgainstBitsandbytes` (`nf4_dq_big` of
-        `variants.safetensors`: `DecodeBnbNestedAbsmax` gives
-        `nf4_dq_big.absmax_decoded`, then `DequantizeBnb4bit` gives
-        `nf4_dq_big.weight_rows`, within 1e-6). Depends on: nothing.
   - [ ] BN3. `TNNetBnb4bitReader = class(TNNetSafeTensorsReader)` in
         neuralnf4.pas (the unit gains `neuralsafetensors`, `neuralvolume`,
         `fpjson`; `TNNetGGUFReader` is the model for a format unit that owns
@@ -668,7 +646,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `CanStreamTensorRows` (true for a quantized linear, inherited
         otherwise), `LoadTensorRowsFlat` (reads the code bytes and the
         absmax span of the requested elements through a staging buffer of
-        `NeuralLoaderStageBytes`, then BN2's two routines), `LoadTensorFlat`
+        `NeuralLoaderStageBytes`, then `DecodeBnbNestedAbsmax` and
+        `DequantizeBnb4bit` of neuralnf4.pas), `LoadTensorFlat`
         (the same over all rows). Public `QuantizedTensorCount`,
         `QuantType(const pName)`, `IsDoubleQuantized(const pName)`. Tests
         read `variants.safetensors`:
@@ -680,7 +659,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TestBnb4bitReaderRowRanges` (row 1 of `down_proj` of
         `llama_nf4_dq`, rows 128-130 of `nf4_dq_big` and the last row of
         `gate_proj` are bit-equal to the same rows of `LoadTensorFlat`).
-        Depends on BN2.
+        Depends on: nothing.
   - [ ] BN4. `CreatePretrainedTensorReader` returns the reader, and the old
         route goes. In `CreatePretrainedTensorReader`, after the safetensors
         reader opens: if any tensor name ends in

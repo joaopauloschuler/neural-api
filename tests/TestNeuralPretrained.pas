@@ -757,6 +757,8 @@ type
     // element counts that do not fill the last block.
     procedure TestNF4DequantBlockOuterBitExact;
     procedure TestNF4DequantFixtureParity;
+    procedure TestBnb4bitDequantElementRange;
+    procedure TestBnbNestedAbsmaxAgainstBitsandbytes;
     procedure TestNF4ImporterLinearParity;
     procedure TestNF4ImporterRejectsDoubleQuant;
     procedure TestShardedReaderMatchesSingleFile;
@@ -78133,6 +78135,175 @@ begin
     end;
   finally
     RefJson.Free;
+  end;
+end;
+
+// Every (FirstElement, NumElements) range of DequantizeBnb4bit is bit-equal to
+// the same span of the whole decode, which matches the per-element formula.
+procedure TTestNeuralPretrained.TestBnb4bitDequantElementRange;
+const
+  cElementCount = 200;
+  cBlockSizes: array[0..1] of integer = (64, 7);
+var
+  PkBytes: array of byte;
+  Absmax, Whole, Want, Got: array of single;
+  Codebook: array[0..15] of single;
+  BlockSizeIdx, CodebookIdx, BlockSize, BlockCount, Element, FirstElement,
+    ElementCount, Code: integer;
+begin
+  RandSeed := 20261221;
+  SetLength(PkBytes, (cElementCount + 1) div 2);
+  for Element := 0 to High(PkBytes) do
+    PkBytes[Element] := Random(256);
+  SetLength(Whole, cElementCount);
+  SetLength(Want, cElementCount);
+  SetLength(Got, cElementCount);
+  for BlockSizeIdx := 0 to High(cBlockSizes) do
+    for CodebookIdx := 0 to 1 do
+    begin
+      BlockSize := cBlockSizes[BlockSizeIdx];
+      BlockCount := (cElementCount + BlockSize - 1) div BlockSize;
+      SetLength(Absmax, BlockCount);
+      for Element := 0 to BlockCount - 1 do
+        Absmax[Element] := 0.3 + 0.17 * Element;
+      for Code := 0 to 15 do
+        if CodebookIdx = 0 then
+          Codebook[Code] := NF4Code(Code)
+        else
+          Codebook[Code] := 0.37 * Code - 2.1 + 0.001 * Code * Code;
+      for Element := 0 to cElementCount - 1 do
+      begin
+        if (Element and 1) = 0 then
+          Code := PkBytes[Element shr 1] shr 4
+        else
+          Code := PkBytes[Element shr 1] and $0F;
+        Want[Element] := Codebook[Code] * Absmax[Element div BlockSize];
+      end;
+      DequantizeBnb4bit(@PkBytes[0], @Codebook[0], @Absmax[0], 0,
+        cElementCount, @Whole[0], BlockSize);
+      for Element := 0 to cElementCount - 1 do
+        AssertTrue('bnb4 whole decode bs=' + IntToStr(BlockSize) + ' elem ' +
+          IntToStr(Element), Whole[Element] = Want[Element]);
+      if CodebookIdx = 0 then
+      begin
+        DequantizeNF4(@PkBytes[0], @Absmax[0], cElementCount, @Got[0],
+          BlockSize);
+        AssertTrue('DequantizeNF4 equals DequantizeBnb4bit',
+          CompareMem(@Got[0], @Whole[0], cElementCount * SizeOf(single)));
+      end;
+      for FirstElement := 0 to cElementCount - 1 do
+        for ElementCount := 1 to cElementCount - FirstElement do
+        begin
+          DequantizeBnb4bit(@PkBytes[FirstElement shr 1], @Codebook[0],
+            @Absmax[FirstElement div BlockSize], FirstElement, ElementCount,
+            @Got[0], BlockSize);
+          if not CompareMem(@Got[0], @Whole[FirstElement],
+            ElementCount * SizeOf(single)) then
+            Fail('bnb4 range bs=' + IntToStr(BlockSize) + ' codebook ' +
+              IntToStr(CodebookIdx) + ' first ' + IntToStr(FirstElement) +
+              ' count ' + IntToStr(ElementCount) + ' differs from the whole decode');
+        end;
+    end;
+end;
+
+// nf4_dq_big of the pico_bnb fixtures (bitsandbytes 0.51.0, 260 blocks, two
+// nested blocks): nested absmax and rows 0, 1, 128-130 bit-equal to bitsandbytes.
+procedure TTestNeuralPretrained.TestBnbNestedAbsmaxAgainstBitsandbytes;
+const
+  cName = 'nf4_dq_big.weight';
+  cRows: array[0..4] of integer = (0, 1, 128, 129, 130);
+var
+  Reader, RefReader: TNNetSafeTensorsReader;
+  PkBytes, AbsmaxCodes, QuantStateBytes, RowIndexBytes: TBytes;
+  QuantMap, NestedAbsmax, NestedQuantMap, RefAbsmax, RefRows: TNNetVolume;
+  QuantStateJson: TJSONData;
+  QuantState: TJSONObject;
+  QuantStateText: string;
+  Absmax, Row: array of single;
+  BlockSize, NestedBlockSize, RowCount, InDim, BlockCount, RowIdx, Element,
+    FirstElement, FirstBlock: integer;
+  NestedOffset: single;
+begin
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  QuantMap := TNNetVolume.Create;
+  NestedAbsmax := TNNetVolume.Create;
+  NestedQuantMap := TNNetVolume.Create;
+  RefAbsmax := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  QuantStateJson := nil;
+  try
+    Reader.LoadTensorRawBytes(cName + '.quant_state.bitsandbytes__nf4',
+      QuantStateBytes);
+    SetString(QuantStateText, PAnsiChar(@QuantStateBytes[0]),
+      Length(QuantStateBytes));
+    QuantStateJson := GetJSON(QuantStateText);
+    QuantState := QuantStateJson as TJSONObject;
+    BlockSize := QuantState.Integers['blocksize'];
+    NestedBlockSize := QuantState.Integers['nested_blocksize'];
+    NestedOffset := QuantState.Floats['nested_offset'];
+    RowCount := QuantState.Arrays['shape'].Integers[0];
+    InDim := QuantState.Arrays['shape'].Integers[1];
+    AssertEquals('row count', 131, RowCount);
+    AssertEquals('absmax dtype', 'U8', Reader.GetDType(cName + '.absmax'));
+    Reader.LoadTensorRawBytes(cName, PkBytes);
+    Reader.LoadTensorRawBytes(cName + '.absmax', AbsmaxCodes);
+    Reader.LoadTensorFlat(cName + '.quant_map', QuantMap);
+    Reader.LoadTensorFlat(cName + '.nested_absmax', NestedAbsmax);
+    Reader.LoadTensorFlat(cName + '.nested_quant_map', NestedQuantMap);
+    RefReader.LoadTensorFlat('nf4_dq_big.absmax_decoded', RefAbsmax);
+    RefReader.LoadTensorFlat('nf4_dq_big.weight_rows', RefRows);
+    RefReader.LoadTensorRawBytes('nf4_dq_big.row_index', RowIndexBytes);
+    BlockCount := Length(AbsmaxCodes);
+    AssertEquals('block count', (RowCount * InDim + BlockSize - 1) div BlockSize,
+      BlockCount);
+    AssertEquals('reference absmax count', BlockCount, RefAbsmax.Size);
+
+    SetLength(Absmax, BlockCount);
+    DecodeBnbNestedAbsmax(@AbsmaxCodes[0], @NestedQuantMap.FData[0],
+      @NestedAbsmax.FData[0], 0, BlockCount, NestedBlockSize, NestedOffset,
+      @Absmax[0]);
+    for Element := 0 to BlockCount - 1 do
+      AssertTrue('nested absmax block ' + IntToStr(Element) + ' got ' +
+        FloatToStr(Absmax[Element]) + ' want ' +
+        FloatToStr(RefAbsmax.FData[Element]),
+        Absmax[Element] = RefAbsmax.FData[Element]);
+    // A block range that starts inside the first nested block and crosses into
+    // the second.
+    FirstBlock := 250;
+    SetLength(Row, BlockCount - FirstBlock);
+    DecodeBnbNestedAbsmax(@AbsmaxCodes[FirstBlock], @NestedQuantMap.FData[0],
+      @NestedAbsmax.FData[FirstBlock div NestedBlockSize], FirstBlock,
+      BlockCount - FirstBlock, NestedBlockSize, NestedOffset, @Row[0]);
+    AssertTrue('nested absmax block range',
+      CompareMem(@Row[0], @Absmax[FirstBlock], Length(Row) * SizeOf(single)));
+
+    SetLength(Row, InDim);
+    for RowIdx := 0 to High(cRows) do
+    begin
+      AssertEquals('row_index ' + IntToStr(RowIdx), cRows[RowIdx],
+        PInt64(@RowIndexBytes[RowIdx * SizeOf(Int64)])^);
+      FirstElement := cRows[RowIdx] * InDim;
+      DequantizeBnb4bit(@PkBytes[FirstElement shr 1], @QuantMap.FData[0],
+        @Absmax[FirstElement div BlockSize], FirstElement, InDim, @Row[0],
+        BlockSize);
+      for Element := 0 to InDim - 1 do
+        AssertTrue('row ' + IntToStr(cRows[RowIdx]) + ' elem ' +
+          IntToStr(Element) + ' got ' + FloatToStr(Row[Element]) + ' want ' +
+          FloatToStr(RefRows.FData[RowIdx * InDim + Element]),
+          Row[Element] = RefRows.FData[RowIdx * InDim + Element]);
+    end;
+  finally
+    QuantStateJson.Free;
+    RefRows.Free;
+    RefAbsmax.Free;
+    NestedQuantMap.Free;
+    NestedAbsmax.Free;
+    QuantMap.Free;
+    RefReader.Free;
+    Reader.Free;
   end;
 end;
 
