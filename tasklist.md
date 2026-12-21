@@ -496,6 +496,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         codebook given by pointer; `DequantizeNF4` is its whole-tensor call
         with `cNF4Code`. `DecodeBnbNestedAbsmax` decodes a block range of
         double-quantized absmax codes to FP32.
+      - `TNNetBnb4bitReader` (neuralnf4.pas) opens a bnb 4-bit file: each
+        quantized linear reports dtype 'NF4' or 'FP4' and shape `[out, in]`,
+        loads as FP32 whole or by rows, and hides its sibling tensors;
+        nothing constructs it outside the tests yet.
       - `IsNF4QuantizedTensor` and `LoadNF4QuantizedTensorFlat`
         (neuralpretrained.pas) are called from two places only:
         `LoadLlamaLinearWeights` (five uses) and `StageTensorSlabFlat`. So
@@ -625,41 +629,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `unsloth/gemma-2-2b-it-bnb-4bit`. Subtasks run in this order; each
       local one ends with lazbuild -B and the default and -dAVX2 suites
       passing under the 3 GB cap.
-  - [ ] BN3. `TNNetBnb4bitReader = class(TNNetSafeTensorsReader)` in
-        neuralnf4.pas (the unit gains `neuralsafetensors`, `neuralvolume`,
-        `fpjson`; `TNNetGGUFReader` is the model for a format unit that owns
-        its reader). `Create(pFileName)` calls the inherited constructor,
-        so single files and `model.safetensors.index.json` shards both
-        open, then for every tensor named `X.quant_state.bitsandbytes__nf4`
-        or `__fp4`: parses the JSON; checks `X` is U8 with `ceil(n/2)` bytes
-        and that the sibling tensors the JSON implies exist with the
-        expected dtype and element count (a missing one, or a `weight`
-        stored in another `bnb_4bit_quant_storage` dtype, raises
-        `ENF4Error` naming the tensor); keeps per quantized linear the
-        codebook (`X.quant_map`), the block size, and for double
-        quantization `nested_quant_map`, `nested_absmax` and the offset;
-        sets the `FTensors` entry of `X` to the logical shape and to dtype
-        'NF4' or 'FP4'; removes the sibling tensors from the name table (the
-        compaction `RemoveTensorsWithPrefix` in neuralsafetensors.pas does
-        for a prefix). It does not hold a whole absmax array per tensor: a
-        7B checkpoint has about 1e8 blocks. Overrides:
-        `CanStreamTensorRows` (true for a quantized linear, inherited
-        otherwise), `LoadTensorRowsFlat` (reads the code bytes and the
-        absmax span of the requested elements through a staging buffer of
-        `NeuralLoaderStageBytes`, then `DecodeBnbNestedAbsmax` and
-        `DequantizeBnb4bit` of neuralnf4.pas), `LoadTensorFlat`
-        (the same over all rows). Public `QuantizedTensorCount`,
-        `QuantType(const pName)`, `IsDoubleQuantized(const pName)`. Tests
-        read `variants.safetensors`:
-        `TestBnb4bitReaderAgainstBitsandbytes` (each `<name>.weight` of
-        `variants_ref.safetensors` equals `LoadTensorFlat` within 1e-6, for
-        `nf4_f16` and `nf4_dq_f16` within 2^-11 of |reference| per element;
-        `DimSize` gives `[out, in]`; `HasTensor` is false for each sibling
-        tensor; `plain_f16` loads through the inherited path) and
-        `TestBnb4bitReaderRowRanges` (row 1 of `down_proj` of
-        `llama_nf4_dq`, rows 128-130 of `nf4_dq_big` and the last row of
-        `gate_proj` are bit-equal to the same rows of `LoadTensorFlat`).
-        Depends on: nothing.
   - [ ] BN4. `CreatePretrainedTensorReader` returns the reader, and the old
         route goes. In `CreatePretrainedTensorReader`, after the safetensors
         reader opens: if any tensor name ends in
@@ -694,7 +663,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `NeuralImportInt4LayerCount` stays 0),
         `TestBuildGPT2Bnb4bitLogitParity` (`gpt2_nf4`, FP32: logits within
         1e-4 of its `_ref` file) and `TestBnb8bitCheckpointRaises`
-        (`int8_keys.safetensors`). Depends on BN3.
+        (`int8_keys.safetensors`). Depends on: nothing.
   - [ ] BN5. A LoRA adapter over a bnb 4-bit file (the usual pairing: QLoRA
         adapters name a `*-bnb-4bit` repository as their base).
         `TNNetLoRAMergeReader.ReadAdapterModules` keeps its base dtype test

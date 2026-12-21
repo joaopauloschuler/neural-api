@@ -759,6 +759,9 @@ type
     procedure TestNF4DequantFixtureParity;
     procedure TestBnb4bitDequantElementRange;
     procedure TestBnbNestedAbsmaxAgainstBitsandbytes;
+    procedure TestBnb4bitReaderAgainstBitsandbytes;
+    procedure TestBnb4bitReaderRowRanges;
+    procedure TestBnb4bitReaderSurvivesRename;
     procedure TestNF4ImporterLinearParity;
     procedure TestNF4ImporterRejectsDoubleQuant;
     procedure TestShardedReaderMatchesSingleFile;
@@ -78306,6 +78309,232 @@ begin
     NestedQuantMap.Free;
     NestedAbsmax.Free;
     QuantMap.Free;
+    RefReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// TNNetBnb4bitReader on the [5, 39] linears of the pico_bnb variants: dtype,
+// [out, in] shape and FP32 decode equal to bitsandbytes; siblings hidden.
+procedure TTestNeuralPretrained.TestBnb4bitReaderAgainstBitsandbytes;
+const
+  cMaxLinearPos = 4;
+  cLinears: array[0..cMaxLinearPos] of string = ('nf4', 'fp4', 'fp4_dq',
+    'nf4_f16', 'nf4_dq_f16');
+  cDTypes: array[0..cMaxLinearPos] of string = ('NF4', 'FP4', 'FP4', 'NF4',
+    'NF4');
+  cMaxSuffixPos = 5;
+  cSiblingSuffixes: array[0..cMaxSuffixPos] of string = ('.absmax',
+    '.quant_map', '.nested_absmax', '.nested_quant_map',
+    '.quant_state.bitsandbytes__nf4', '.quant_state.bitsandbytes__fp4');
+var
+  Reader, Int8Reader: TNNetBnb4bitReader;
+  RefReader, PlainReader: TNNetSafeTensorsReader;
+  Got, Want: TNNetVolume;
+  RawBytes: TBytes;
+  LinearIdx, SuffixIdx, Element: integer;
+  Name: string;
+  IsF16Source, Raised: boolean;
+  Value: single;
+begin
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  PlainReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Int8Reader := nil;
+  Got := TNNetVolume.Create;
+  Want := TNNetVolume.Create;
+  try
+    AssertEquals('quantized linears', 6, Reader.QuantizedTensorCount);
+    AssertEquals('visible tensors: 6 linears + plain_f16', 7, Reader.Count);
+    for LinearIdx := 0 to cMaxLinearPos do
+    begin
+      Name := cLinears[LinearIdx] + '.weight';
+      AssertEquals(Name + ' dtype', cDTypes[LinearIdx], Reader.GetDType(Name));
+      AssertTrue(Name + ' IsBnb4bitDType', IsBnb4bitDType(Reader.GetDType(Name)));
+      AssertEquals(Name + ' dims', 2, Reader.DimCount(Name));
+      AssertEquals(Name + ' out', 5, Reader.DimSize(Name, 0));
+      AssertEquals(Name + ' in', 39, Reader.DimSize(Name, 1));
+      AssertEquals(Name + ' double quantization',
+        Pos('_dq', Name) > 0, Reader.IsDoubleQuantized(Name));
+      AssertTrue(Name + ' streams rows', Reader.CanStreamTensorRows(Name));
+      for SuffixIdx := 0 to cMaxSuffixPos do
+        AssertFalse(Name + cSiblingSuffixes[SuffixIdx] + ' hidden',
+          Reader.HasTensor(Name + cSiblingSuffixes[SuffixIdx]));
+      Reader.LoadTensorFlat(Name, Got);
+      RefReader.LoadTensorFlat(Name, Want);
+      AssertEquals(Name + ' size', Want.Size, Got.Size);
+      // bitsandbytes rounds the FP32 decode of an F16 source to nearest F16.
+      IsF16Source := Pos('_f16', Name) > 0;
+      for Element := 0 to Want.Size - 1 do
+      begin
+        Value := Got.FData[Element];
+        if IsF16Source then Value := DecodeF16(EncodeF16(Value));
+        AssertTrue(Name + ' elem ' + IntToStr(Element) + ' got ' +
+          FloatToStr(Value) + ' want ' + FloatToStr(Want.FData[Element]),
+          Value = Want.FData[Element]);
+      end;
+    end;
+    // An unquantized tensor loads through TNNetSafeTensorsReader.
+    AssertEquals('plain_f16 dtype', 'F16', Reader.GetDType('plain_f16'));
+    AssertFalse('plain_f16 is no quantized linear',
+      Reader.IsDoubleQuantized('plain_f16'));
+    Reader.LoadTensorFlat('plain_f16', Got);
+    PlainReader.LoadTensorFlat('plain_f16', Want);
+    AssertEquals('plain_f16 size', 32, Got.Size);
+    AssertTrue('plain_f16 values',
+      CompareMem(@Got.FData[0], @Want.FData[0], 32 * SizeOf(single)));
+    Reader.LoadTensorRawBytes('plain_f16', RawBytes);
+    AssertEquals('plain_f16 raw bytes', 64, Length(RawBytes));
+    Raised := false;
+    try
+      Reader.LoadTensorRawBytes('nf4.weight', RawBytes);
+    except
+      on E: ENF4Error do Raised := true;
+    end;
+    AssertTrue('raw bytes of a quantized linear raise', Raised);
+    // The bitsandbytes 8-bit form has no quant_state sibling.
+    Int8Reader := TNNetBnb4bitReader.Create(
+      FixturePath('pico_bnb' + DirectorySeparator + 'int8_keys.safetensors'));
+    AssertEquals('int8_keys quantized linears', 0,
+      Int8Reader.QuantizedTensorCount);
+    AssertEquals('int8_keys tensors', 3, Int8Reader.Count);
+    AssertEquals('int8_keys weight dtype', 'I8',
+      Int8Reader.GetDType('model.layers.0.self_attn.q_proj.weight'));
+  finally
+    Want.Free;
+    Got.Free;
+    Int8Reader.Free;
+    RefReader.Free;
+    PlainReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// LoadTensorRowsFlat of a quantized linear equals the same rows of
+// LoadTensorFlat for every row range, and bitsandbytes across nested blocks.
+procedure TTestNeuralPretrained.TestBnb4bitReaderRowRanges;
+const
+  cDownProj = 'model.layers.0.mlp.down_proj.weight';
+  cGateProj = 'model.layers.0.mlp.gate_proj.weight';
+  cBigName = 'nf4_dq_big.weight';
+  cBigInDim = 127;
+var
+  Reader, BigReader: TNNetBnb4bitReader;
+  RefReader: TNNetSafeTensorsReader;
+  Whole, Got, RefRows, RowIndex: TNNetVolume;
+  OutDim, InDim, FirstRow, RowCount, RefRowIdx, SavedStageBytes: integer;
+begin
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'llama_nf4_dq.safetensors'));
+  BigReader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Whole := TNNetVolume.Create;
+  Got := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  RowIndex := TNNetVolume.Create;
+  SavedStageBytes := NeuralLoaderStageBytes;
+  try
+    AssertEquals('llama_nf4_dq quantized linears', 7,
+      Reader.QuantizedTensorCount);
+    OutDim := Reader.DimSize(cDownProj, 0);
+    InDim := Reader.DimSize(cDownProj, 1);
+    AssertEquals('down_proj out', 32, OutDim);
+    AssertEquals('down_proj in', 33, InDim);
+    Reader.LoadTensorFlat(cDownProj, Whole);
+    for FirstRow := 0 to OutDim - 1 do
+      for RowCount := 1 to OutDim - FirstRow do
+      begin
+        Reader.LoadTensorRowsFlat(cDownProj, FirstRow, RowCount, InDim, Got);
+        if (Got.Size <> RowCount * InDim) or not CompareMem(@Got.FData[0],
+          @Whole.FData[FirstRow * InDim], Got.Size * SizeOf(single)) then
+          Fail('down_proj rows ' + IntToStr(FirstRow) + ' count ' +
+            IntToStr(RowCount) + ' differ from LoadTensorFlat');
+      end;
+    // 5-byte staging chunks: 10 elements, starting on odd elements here.
+    NeuralLoaderStageBytes := 5;
+    Reader.LoadTensorRowsFlat(cDownProj, 1, 3, InDim, Got);
+    AssertTrue('down_proj rows 1-3 in small chunks', CompareMem(@Got.FData[0],
+      @Whole.FData[InDim], 3 * InDim * SizeOf(single)));
+    Reader.LoadTensorFlat(cDownProj, Got);
+    AssertTrue('down_proj whole in small chunks', CompareMem(@Got.FData[0],
+      @Whole.FData[0], Whole.Size * SizeOf(single)));
+    NeuralLoaderStageBytes := SavedStageBytes;
+    // gate_proj ends in a partial block.
+    OutDim := Reader.DimSize(cGateProj, 0);
+    InDim := Reader.DimSize(cGateProj, 1);
+    Reader.LoadTensorFlat(cGateProj, Whole);
+    Reader.LoadTensorRowsFlat(cGateProj, OutDim - 1, 1, InDim, Got);
+    AssertTrue('gate_proj last row', CompareMem(@Got.FData[0],
+      @Whole.FData[(OutDim - 1) * InDim], InDim * SizeOf(single)));
+    // nf4_dq_big rows 128-130 cross the nested-absmax block boundary.
+    RefReader.LoadTensorFlat('nf4_dq_big.weight_rows', RefRows);
+    RefReader.LoadTensorFlat('nf4_dq_big.row_index', RowIndex);
+    for RefRowIdx := 0 to RowIndex.Size - 1 do
+    begin
+      BigReader.LoadTensorRowsFlat(cBigName, Round(RowIndex.FData[RefRowIdx]),
+        1, cBigInDim, Got);
+      AssertTrue('nf4_dq_big row ' + FloatToStr(RowIndex.FData[RefRowIdx]),
+        CompareMem(@Got.FData[0], @RefRows.FData[RefRowIdx * cBigInDim],
+        cBigInDim * SizeOf(single)));
+    end;
+    AssertEquals('row_index[2]', 128, Round(RowIndex.FData[2]));
+    BigReader.LoadTensorRowsFlat(cBigName, 128, 3, cBigInDim, Got);
+    AssertTrue('nf4_dq_big rows 128-130', CompareMem(@Got.FData[0],
+      @RefRows.FData[2 * cBigInDim], 3 * cBigInDim * SizeOf(single)));
+  finally
+    NeuralLoaderStageBytes := SavedStageBytes;
+    RowIndex.Free;
+    RefRows.Free;
+    Got.Free;
+    Whole.Free;
+    RefReader.Free;
+    BigReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// The per-linear state of TNNetBnb4bitReader survives RenameTensorPrefix,
+// RenameTensor and a RemoveTensorsWithPrefix that compacts the tensor list.
+procedure TTestNeuralPretrained.TestBnb4bitReaderSurvivesRename;
+var
+  Reader: TNNetBnb4bitReader;
+  RefReader: TNNetSafeTensorsReader;
+  Got, Want: TNNetVolume;
+  Element: integer;
+begin
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Got := TNNetVolume.Create;
+  Want := TNNetVolume.Create;
+  try
+    AssertEquals('renamed by prefix', 1,
+      Reader.RenameTensorPrefix('nf4.', 'model.nf4.'));
+    // fp4.weight and fp4_dq.weight sit before nf4.weight in the list.
+    AssertEquals('removed by prefix', 2, Reader.RemoveTensorsWithPrefix('fp4'));
+    AssertFalse('fp4.weight removed', Reader.HasTensor('fp4.weight'));
+    Reader.RenameTensor('nf4_dq_f16.weight', 'model.nf4_dq_f16.weight');
+    AssertEquals('renamed dtype', 'NF4', Reader.GetDType('model.nf4.weight'));
+    Reader.LoadTensorFlat('model.nf4.weight', Got);
+    RefReader.LoadTensorFlat('nf4.weight', Want);
+    AssertTrue('renamed nf4.weight decode', (Got.Size = Want.Size) and
+      CompareMem(@Got.FData[0], @Want.FData[0], Want.Size * SizeOf(single)));
+    AssertTrue('renamed nf4_dq_f16 double quantized',
+      Reader.IsDoubleQuantized('model.nf4_dq_f16.weight'));
+    Reader.LoadTensorRowsFlat('model.nf4_dq_f16.weight', 2, 2, 39, Got);
+    RefReader.LoadTensorFlat('nf4_dq_f16.weight', Want);
+    for Element := 0 to Got.Size - 1 do
+      AssertTrue('renamed nf4_dq_f16 rows 2-3 elem ' + IntToStr(Element),
+        DecodeF16(EncodeF16(Got.FData[Element])) = Want.FData[2 * 39 + Element]);
+  finally
+    Want.Free;
+    Got.Free;
     RefReader.Free;
     Reader.Free;
   end;

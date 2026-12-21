@@ -21,6 +21,8 @@ unit neuralnf4;
 //     nested absmax per NestedBlockSize blocks and a constant offset.
 //
 // DequantizeNF4 is the whole-tensor decode with the built-in NF4 codebook.
+// TNNetBnb4bitReader serves the quantized linears of a bitsandbytes 4-bit
+// safetensors checkpoint as FP32 [out, in] tensors.
 // tools/make_pico_bnb_fixture.py holds the numpy reference (`decode_bnb4bit`)
 // and writes the bitsandbytes fixtures the TestBnb* tests read.
 //
@@ -30,14 +32,71 @@ unit neuralnf4;
 interface
 
 uses
-  SysUtils;
+  Classes, SysUtils, neuralvolume, neuralsafetensors;
 
 const
   // Default NF4 block size in bitsandbytes (elements sharing one absmax).
   NF4_DEFAULT_BLOCKSIZE = 64;
 
 type
-  ENF4Error = class(Exception);
+  // An ESafeTensorsError, so importer handlers of reader errors catch it.
+  ENF4Error = class(ESafeTensorsError);
+
+  // One quantized linear of a TNNetBnb4bitReader: its codebook, block layout
+  // and the sibling tensors its decode reads.
+  TBnb4bitLinear = record
+    // The code tensor's shard and DataBegin: renames and list compaction
+    // leave both unchanged, so they find this record from FTensors.
+    CodeShard: integer;
+    CodeDataBegin: Int64;
+    BlockSize: Int64;
+    Codebook: array[0..15] of single;
+    Absmax: TSafeTensorInfo;  // F32 scales, or U8 codes with double quantization
+    IsDoubleQuantized: boolean;
+    NestedBlockSize: Int64;
+    NestedOffset: single;
+    NestedQuantMap: array[0..255] of single;
+    NestedAbsmax: array of single;
+  end;
+
+  { TNNetBnb4bitReader }
+  // A safetensors reader (single file or sharded index) for checkpoints a
+  // bitsandbytes 4-bit save_pretrained wrote. Each quantized linear X reports
+  // dtype 'NF4' or 'FP4' and the shape [out, in] of X.quant_state, and loads
+  // as FP32 (whole or by rows); its sibling tensors (X.absmax, X.quant_map,
+  // X.quant_state.*, X.nested_*) leave the tensor list. Other tensors load
+  // through TNNetSafeTensorsReader. Raises ENF4Error on an inconsistent file.
+  TNNetBnb4bitReader = class(TNNetSafeTensorsReader)
+  private
+    FLinears: array of TBnb4bitLinear;
+    // FLinears index of the quantized linear pName; -1 for any other name.
+    function FindLinear(const pName: string): integer;
+    // Validates the quantized linear pName and its sibling tensors, appends
+    // its FLinears record and adds the sibling names to SiblingNames.
+    procedure AddLinear(const pName, pQuantStateName, pQuantType: string;
+      SiblingNames: TStringList);
+    // Decodes elements FirstElement.. of FLinears[LinearIdx] into Dest[0..],
+    // reading code bytes and absmax blocks in chunks of NeuralLoaderStageBytes.
+    procedure DecodeElementRange(LinearIdx: integer; const CodeInfo:
+      TSafeTensorInfo; FirstElement, NumElements: Int64; Dest: PSingle);
+  public
+    constructor Create(const pFileName: string);
+    function QuantizedTensorCount: integer;
+    // True when pName is a quantized linear whose absmax is itself quantized.
+    function IsDoubleQuantized(const pName: string): boolean;
+    procedure LoadTensorFlat(const pName: string;
+      Dest: TNNetVolume); override;
+    function CanStreamTensorRows(const pName: string): boolean; override;
+    procedure LoadTensorRowsFlat(const pName: string;
+      FirstRow, RowCount, RowSize: integer; Dest: TNNetVolume); override;
+    // Raises for a quantized linear: its stored bytes are packed codes, not
+    // the [out, in] values its shape states.
+    procedure LoadTensorRawBytes(const pName: string;
+      out Dest: TBytes); override;
+  end;
+
+// True for the dtypes TNNetBnb4bitReader reports for a quantized linear.
+function IsBnb4bitDType(const DType: string): boolean;
 
 // The 16-level NF4 codebook value for a raw 4-bit nibble (index 0..15).
 function NF4Code(Nibble: byte): single;
@@ -59,6 +118,9 @@ procedure DequantizeNF4(const Codes: PByte; const Absmax: PSingle;
   NumElements: Int64; Dest: PSingle; BlockSize: Int64 = NF4_DEFAULT_BLOCKSIZE);
 
 implementation
+
+uses
+  fpjson, jsonparser;
 
 const
   // bitsandbytes NF4 codebook (functional.py create_normal_map, quant_type
@@ -175,6 +237,309 @@ procedure DequantizeNF4(const Codes: PByte; const Absmax: PSingle;
 begin
   DequantizeBnb4bit(Codes, @cNF4Code[0], Absmax, 0, NumElements, Dest,
     BlockSize);
+end;
+
+function IsBnb4bitDType(const DType: string): boolean;
+begin
+  Result := (DType = 'NF4') or (DType = 'FP4');
+end;
+
+{ TNNetBnb4bitReader }
+
+const
+  cBnbQuantStateMarker = '.quant_state.bitsandbytes__';
+  cBnbNestedQuantMapSize = 256;
+
+constructor TNNetBnb4bitReader.Create(const pFileName: string);
+var
+  SiblingNames: TStringList;
+  TensorIdx, WriteIdx, MarkerPos, TensorsHi: integer;
+  QuantStateName, QuantTypeSuffix: string;
+begin
+  inherited Create(pFileName);
+  SiblingNames := TStringList.Create;
+  try
+    SiblingNames.Sorted := true;
+    SiblingNames.Duplicates := dupIgnore;
+    TensorsHi := High(FTensors);
+    for TensorIdx := 0 to TensorsHi do
+    begin
+      QuantStateName := FTensors[TensorIdx].Name;
+      MarkerPos := Pos(cBnbQuantStateMarker, QuantStateName);
+      if MarkerPos = 0 then continue;
+      QuantTypeSuffix := Copy(QuantStateName,
+        MarkerPos + Length(cBnbQuantStateMarker), MaxInt);
+      if (QuantTypeSuffix <> 'nf4') and (QuantTypeSuffix <> 'fp4') then
+        continue;
+      AddLinear(Copy(QuantStateName, 1, MarkerPos - 1), QuantStateName,
+        QuantTypeSuffix, SiblingNames);
+    end;
+    if SiblingNames.Count = 0 then exit;
+    WriteIdx := 0;
+    for TensorIdx := 0 to TensorsHi do
+    begin
+      if SiblingNames.IndexOf(FTensors[TensorIdx].Name) >= 0 then continue;
+      if WriteIdx <> TensorIdx then FTensors[WriteIdx] := FTensors[TensorIdx];
+      Inc(WriteIdx);
+    end;
+    SetLength(FTensors, WriteIdx);
+    InvalidateTensorIndex;
+  finally
+    SiblingNames.Free;
+  end;
+end;
+
+procedure TNNetBnb4bitReader.AddLinear(const pName, pQuantStateName,
+  pQuantType: string; SiblingNames: TStringList);
+var
+  QuantStateJson: TJSONData;
+  QuantState: TJSONObject;
+  ShapeArr: TJSONArray;
+  QuantStateBytes: TBytes;
+  QuantStateText: string;
+  Linear: TBnb4bitLinear;
+  CodeInfo: TSafeTensorInfo;
+  OutDim, InDim, ElementTotal, BlockCount: Int64;
+  CodeIdx: integer;
+
+  // Info of the sibling tensor pName + Suffix; raises unless it is DType with
+  // ExpectedCount elements stored in ExpectedCount * ByteSize bytes.
+  function SiblingInfo(const Suffix, DType: string; ByteSize: integer;
+    ExpectedCount: Int64): TSafeTensorInfo;
+  var
+    SiblingIdx, DimIdx: integer;
+    Found: Int64;
+  begin
+    SiblingIdx := FindTensor(pName + Suffix);
+    if SiblingIdx < 0 then
+      raise ENF4Error.CreateFmt('bnb 4-bit: tensor "%s%s" of the quantized ' +
+        'linear "%s" is missing: %s', [pName, Suffix, pName, FFileName]);
+    Result := FTensors[SiblingIdx];
+    Found := 1;
+    for DimIdx := 0 to High(Result.Shape) do
+      Found := Found * Result.Shape[DimIdx];
+    if (Result.DType <> DType) or (Found <> ExpectedCount) or
+       (Result.DataEnd - Result.DataBegin <> ExpectedCount * ByteSize) then
+      raise ENF4Error.CreateFmt('bnb 4-bit: tensor "%s" must be %s with %d ' +
+        'elements, found %s %s in %d bytes: %s', [Result.Name, DType,
+        ExpectedCount, Result.DType, ShapeAsString(Result.Name),
+        Result.DataEnd - Result.DataBegin, FFileName]);
+    if Suffix <> '' then SiblingNames.Add(Result.Name);
+  end;
+
+  function JsonPositiveInt(const Key: string): Int64;
+  var
+    Value: TJSONData;
+  begin
+    Value := QuantState.Find(Key);
+    if (Value = nil) or (Value.JSONType <> jtNumber) or (Value.AsInt64 <= 0) then
+      raise ENF4Error.CreateFmt('bnb 4-bit: "%s" needs a positive integer ' +
+        '"%s": %s', [pQuantStateName, Key, FFileName]);
+    Result := Value.AsInt64;
+  end;
+
+  procedure ReadFloats(const Info: TSafeTensorInfo; Count: integer;
+    Dest: PSingle);
+  begin
+    ReadTensorBytes(Info, 0, Int64(Count) * SizeOf(single), Dest);
+  end;
+
+begin
+  Linear := Default(TBnb4bitLinear);
+  inherited LoadTensorRawBytes(pQuantStateName, QuantStateBytes);
+  SetString(QuantStateText, PAnsiChar(QuantStateBytes),
+    Length(QuantStateBytes));
+  try
+    QuantStateJson := GetJSON(QuantStateText);
+  except
+    on E: Exception do
+      raise ENF4Error.CreateFmt('bnb 4-bit: "%s" is not valid JSON (%s): %s',
+        [pQuantStateName, E.Message, FFileName]);
+  end;
+  try
+    if not (QuantStateJson is TJSONObject) then
+      raise ENF4Error.CreateFmt('bnb 4-bit: "%s" is not a JSON object: %s',
+        [pQuantStateName, FFileName]);
+    QuantState := TJSONObject(QuantStateJson);
+    if QuantState.Get('quant_type', '') <> pQuantType then
+      raise ENF4Error.CreateFmt('bnb 4-bit: "%s" states quant_type "%s", ' +
+        'expected "%s": %s', [pQuantStateName, QuantState.Get('quant_type', ''),
+        pQuantType, FFileName]);
+    ShapeArr := TJSONArray(QuantState.Find('shape', jtArray));
+    if (ShapeArr = nil) or (ShapeArr.Count <> 2) or
+       (ShapeArr.Items[0].JSONType <> jtNumber) or
+       (ShapeArr.Items[1].JSONType <> jtNumber) or
+       (ShapeArr.Items[0].AsInt64 <= 0) or (ShapeArr.Items[1].AsInt64 <= 0) then
+      raise ENF4Error.CreateFmt('bnb 4-bit: "%s" needs a "shape" of two ' +
+        'positive integers [out, in]: %s', [pQuantStateName, FFileName]);
+    OutDim := ShapeArr.Items[0].AsInt64;
+    InDim := ShapeArr.Items[1].AsInt64;
+    ElementTotal := OutDim * InDim;
+    Linear.BlockSize := JsonPositiveInt('blocksize');
+    BlockCount := (ElementTotal + Linear.BlockSize - 1) div Linear.BlockSize;
+    Linear.IsDoubleQuantized := QuantState.Find('nested_blocksize') <> nil;
+    if Linear.IsDoubleQuantized then
+    begin
+      Linear.NestedBlockSize := JsonPositiveInt('nested_blocksize');
+      if (QuantState.Find('nested_offset') = nil) or
+         (QuantState.Find('nested_offset').JSONType <> jtNumber) then
+        raise ENF4Error.CreateFmt('bnb 4-bit: "%s" needs a number ' +
+          '"nested_offset": %s', [pQuantStateName, FFileName]);
+      Linear.NestedOffset := QuantState.Find('nested_offset').AsFloat;
+    end;
+  finally
+    QuantStateJson.Free;
+  end;
+  SiblingNames.Add(pQuantStateName);
+  CodeInfo := SiblingInfo('', 'U8', 1, (ElementTotal + 1) div 2);
+  Linear.CodeShard := CodeInfo.Shard;
+  Linear.CodeDataBegin := CodeInfo.DataBegin;
+  ReadFloats(SiblingInfo('.quant_map', 'F32', SizeOf(single), 16), 16,
+    @Linear.Codebook[0]);
+  if Linear.IsDoubleQuantized then
+  begin
+    Linear.Absmax := SiblingInfo('.absmax', 'U8', 1, BlockCount);
+    ReadFloats(SiblingInfo('.nested_quant_map', 'F32', SizeOf(single),
+      cBnbNestedQuantMapSize), cBnbNestedQuantMapSize,
+      @Linear.NestedQuantMap[0]);
+    SetLength(Linear.NestedAbsmax, (BlockCount + Linear.NestedBlockSize - 1) div
+      Linear.NestedBlockSize);
+    ReadFloats(SiblingInfo('.nested_absmax', 'F32', SizeOf(single),
+      Length(Linear.NestedAbsmax)), Length(Linear.NestedAbsmax),
+      @Linear.NestedAbsmax[0]);
+  end
+  else
+  begin
+    Linear.Absmax := SiblingInfo('.absmax', 'F32', SizeOf(single), BlockCount);
+    if HasTensor(pName + '.nested_absmax') or
+       HasTensor(pName + '.nested_quant_map') then
+      raise ENF4Error.CreateFmt('bnb 4-bit: "%s" has nested absmax tensors ' +
+        'but "%s" states no double quantization: %s', [pName, pQuantStateName,
+        FFileName]);
+  end;
+  CodeIdx := FindTensor(pName);
+  FTensors[CodeIdx].DType := UpperCase(pQuantType);
+  SetLength(FTensors[CodeIdx].Shape, 2);
+  FTensors[CodeIdx].Shape[0] := OutDim;
+  FTensors[CodeIdx].Shape[1] := InDim;
+  SetLength(FLinears, Length(FLinears) + 1);
+  FLinears[High(FLinears)] := Linear;
+end;
+
+function TNNetBnb4bitReader.FindLinear(const pName: string): integer;
+var
+  TensorIdx, LinearIdx: integer;
+begin
+  Result := -1;
+  TensorIdx := FindTensor(pName);
+  if (TensorIdx < 0) or not IsBnb4bitDType(FTensors[TensorIdx].DType) then
+    exit;
+  for LinearIdx := 0 to High(FLinears) do
+    if (FLinears[LinearIdx].CodeShard = FTensors[TensorIdx].Shard) and
+       (FLinears[LinearIdx].CodeDataBegin = FTensors[TensorIdx].DataBegin) then
+      exit(LinearIdx);
+end;
+
+function TNNetBnb4bitReader.QuantizedTensorCount: integer;
+begin
+  Result := Length(FLinears);
+end;
+
+function TNNetBnb4bitReader.IsDoubleQuantized(const pName: string): boolean;
+var
+  LinearIdx: integer;
+begin
+  LinearIdx := FindLinear(pName);
+  Result := (LinearIdx >= 0) and FLinears[LinearIdx].IsDoubleQuantized;
+end;
+
+procedure TNNetBnb4bitReader.DecodeElementRange(LinearIdx: integer;
+  const CodeInfo: TSafeTensorInfo; FirstElement, NumElements: Int64;
+  Dest: PSingle);
+var
+  Codes, AbsmaxCodes: TBytes;
+  AbsmaxValues: array of single;
+  ChunkElements, ChunkFirst, ChunkCount, ChunkLast, FirstByte, FirstBlock,
+    BlockCount, Done: Int64;
+begin
+  // One code byte holds two elements, so a chunk's codes fill at most one
+  // NeuralLoaderStageBytes buffer.
+  ChunkElements := Int64(NeuralLoaderStageBytes) * 2;
+  if ChunkElements > NumElements then ChunkElements := NumElements;
+  if ChunkElements < 1 then ChunkElements := 1;
+  with FLinears[LinearIdx] do
+  begin
+    SetLength(Codes, ChunkElements div 2 + 1);
+    SetLength(AbsmaxValues, ChunkElements div BlockSize + 2);
+    if IsDoubleQuantized then SetLength(AbsmaxCodes, Length(AbsmaxValues));
+    Done := 0;
+    while Done < NumElements do
+    begin
+      ChunkFirst := FirstElement + Done;
+      ChunkCount := NumElements - Done;
+      if ChunkCount > ChunkElements then ChunkCount := ChunkElements;
+      ChunkLast := ChunkFirst + ChunkCount - 1;
+      FirstByte := ChunkFirst shr 1;
+      FirstBlock := ChunkFirst div BlockSize;
+      BlockCount := ChunkLast div BlockSize - FirstBlock + 1;
+      ReadTensorBytes(CodeInfo, FirstByte, (ChunkLast shr 1) - FirstByte + 1,
+        @Codes[0]);
+      if IsDoubleQuantized then
+      begin
+        ReadTensorBytes(Absmax, FirstBlock, BlockCount, @AbsmaxCodes[0]);
+        DecodeBnbNestedAbsmax(@AbsmaxCodes[0], @NestedQuantMap[0],
+          @NestedAbsmax[FirstBlock div NestedBlockSize], FirstBlock,
+          BlockCount, NestedBlockSize, NestedOffset, @AbsmaxValues[0]);
+      end
+      else
+        ReadTensorBytes(Absmax, FirstBlock * SizeOf(single),
+          BlockCount * SizeOf(single), @AbsmaxValues[0]);
+      DequantizeBnb4bit(@Codes[0], @Codebook[0], @AbsmaxValues[0], ChunkFirst,
+        ChunkCount, Dest + Done, BlockSize);
+      Inc(Done, ChunkCount);
+    end;
+  end;
+end;
+
+procedure TNNetBnb4bitReader.LoadTensorFlat(const pName: string;
+  Dest: TNNetVolume);
+begin
+  if FindLinear(pName) < 0 then
+    inherited LoadTensorFlat(pName, Dest)
+  else
+    LoadTensorRowsFlat(pName, 0, DimSize(pName, 0), DimSize(pName, 1), Dest);
+end;
+
+function TNNetBnb4bitReader.CanStreamTensorRows(const pName: string): boolean;
+begin
+  Result := (FindLinear(pName) >= 0) or inherited CanStreamTensorRows(pName);
+end;
+
+procedure TNNetBnb4bitReader.LoadTensorRowsFlat(const pName: string;
+  FirstRow, RowCount, RowSize: integer; Dest: TNNetVolume);
+var
+  LinearIdx, NumElements: integer;
+begin
+  LinearIdx := FindLinear(pName);
+  if LinearIdx < 0 then
+  begin
+    inherited LoadTensorRowsFlat(pName, FirstRow, RowCount, RowSize, Dest);
+    exit;
+  end;
+  NumElements := RowRangeElementCount(pName, FirstRow, RowCount, RowSize);
+  Dest.ReSize(NumElements, 1, 1);
+  DecodeElementRange(LinearIdx, GetInfo(pName), Int64(FirstRow) * RowSize,
+    NumElements, PSingle(@Dest.FData[0]));
+end;
+
+procedure TNNetBnb4bitReader.LoadTensorRawBytes(const pName: string;
+  out Dest: TBytes);
+begin
+  if FindLinear(pName) >= 0 then
+    raise ENF4Error.CreateFmt('bnb 4-bit: "%s" is a quantized linear; its ' +
+      'stored bytes are packed 4-bit codes, not the %s values its shape ' +
+      'states: %s', [pName, ShapeAsString(pName), FFileName]);
+  inherited LoadTensorRawBytes(pName, Dest);
 end;
 
 end.
