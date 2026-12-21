@@ -515,14 +515,13 @@ tools under `tools/` need no approval when they help the Pascal coding.
         vector vs FP32 in (0, 0.1), image in (0, 0.03)),
         `TestStableDiffusionXLOpenCL` (-dOpenCL; FP32 and int8, kept and
         unkept: embeds, pooled vector, image vs CPU < 1e-4).
-  - [ ] XL7. img2img. No change to `TStableDiffusionImg2Img` is
-        expected; a failing assertion is a defect fixed here. The XL1
-        tool gets `--img2img-only`: `StableDiffusionXLImg2ImgPipeline`
-        (`requires_aesthetics_score` false: six time ids), strength 0.6,
-        noises injected as for `tiny_sd15_img2img_io.json`; output
-        `tests/fixtures/tiny_sdxl_img2img_io.json`. Test
+  - [x] XL7. img2img; no library change was needed. The XL1 tool's
+        `--img2img-only` writes `tests/fixtures/tiny_sdxl_img2img_io.json`
+        (`StableDiffusionXLImg2ImgPipeline`, six time ids, 16x12 image,
+        Euler 5 steps at strength 0.6, noise and VAE sample injected).
+        `CheckSD15ConditionedParity` sets the pooled vector on SDXL. Test
         `TestStableDiffusionXLImg2ImgParity`: latents per step and image
-        within 1e-4. Depends on XL5.
+        within 1e-4.
   - [ ] XL8. LoRA. `SDTextEncoderLoRAStripPrefixes` (`text_encoder.`,
         `lora_te_`, `lora_te1_`) moves into `TSDTextEncoderSlot`; slot 1
         gets `text_encoder_2.`, `lora_te2_`. `SDUNetLoRAStripPrefixes`

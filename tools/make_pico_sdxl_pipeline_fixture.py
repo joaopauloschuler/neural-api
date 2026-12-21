@@ -41,32 +41,47 @@ RANDOM-weight folder shaped like stabilityai/stable-diffusion-xl-base-1.0
                     noise_pred_0,
                     latents_after (divided by sqrt(sigma_next^2 + 1), the
                     tiny_sd15_samplers_io.json convention) and image (H,W,3)
+  tests/fixtures/tiny_sdxl_img2img_io.json
+    StableDiffusionXLImg2ImgPipeline (six time ids: no aesthetic score) on a
+    16x12 init_image, STRENGTH_STEPS Euler steps at strength STRENGTH, the
+    layout of tiny_sd15_img2img_io.json with one case at the top level: the
+    noise ("latents") and the unit noise of the image latent sample are
+    injected; timesteps run, add_time_ids, latents_after, image
 
 The pipeline is reloaded from the saved folder and run in float64, latents
-passed explicitly so torch's RNG does not matter.
+passed explicitly (or injected) so torch's RNG does not matter.
 
 Coded by Claude (AI).
 
 Usage (from the repo root, inside the `x` venv):
   python tools/make_pico_sdxl_pipeline_fixture.py
+  python tools/make_pico_sdxl_pipeline_fixture.py --img2img-only
+(--img2img-only keeps the committed folder and writes only the img2img file.)
 """
 import json
 import os
 import shutil
+import sys
 
 import torch
 from safetensors.torch import load_file, save_file
 from diffusers import (AutoencoderKL, EulerDiscreteScheduler,
+                       StableDiffusionXLImg2ImgPipeline,
                        StableDiffusionXLPipeline, UNet2DConditionModel)
+import diffusers.pipelines.stable_diffusion_xl.pipeline_stable_diffusion_xl_img2img as xl_img2img_module
 from transformers import (CLIPTextConfig, CLIPTextModel,
                           CLIPTextModelWithProjection, CLIPTokenizer)
 
 from make_pico_sd_pipeline_fixture import (FIXTURES, PROMPT, chw, perturb,
                                            rounded, train_clip_bpe,
                                            write_tokenizer)
+from make_pico_sd_conditioning_fixtures import (IMG2IMG_HEIGHT, IMG2IMG_WIDTH,
+                                                STRENGTH, STRENGTH_STEPS,
+                                                byte_image, hwc)
 
 PICO_DIR = os.path.join(FIXTURES, "tiny_sdxl")
 IO_FILE = os.path.join(FIXTURES, "tiny_sdxl_pipeline_io.json")
+IMG2IMG_IO = os.path.join(FIXTURES, "tiny_sdxl_img2img_io.json")
 SEED = 20261221
 SAMPLE_SIZE = 8          # latent grid; the default image is 8 * 2 = 16
 STEPS = 3
@@ -303,6 +318,53 @@ def make_oracle():
         json.dump(payload, f)
 
 
+def make_img2img_oracle():
+    image = byte_image(torch.Generator().manual_seed(SEED + 30), 3,
+                       IMG2IMG_WIDTH, IMG2IMG_HEIGHT)
+    generator = torch.Generator().manual_seed(SEED + 31)
+    shape = (1, 4, IMG2IMG_HEIGHT // 2, IMG2IMG_WIDTH // 2)
+    noise = torch.randn(shape, generator=generator, dtype=torch.float64)
+    image_noise = torch.randn(shape, generator=generator, dtype=torch.float64)
+    xl_img2img_module.retrieve_latents = (
+        lambda output, generator=None, sample_mode="sample":
+        output.latent_dist.mean + output.latent_dist.std * image_noise)
+    xl_img2img_module.randn_tensor = lambda *args, **kwargs: noise.clone()
+    pipe = StableDiffusionXLImg2ImgPipeline.from_pretrained(
+        PICO_DIR, torch_dtype=torch.float64, add_watermarker=False)
+    pipe.set_progress_bar_config(disable=True)
+    assert not pipe.config.requires_aesthetics_score
+    scheduler = pipe.scheduler
+    added, after = [], []
+
+    def unet_hook(_module, _args, kwargs, _output):
+        if not added:
+            added.append(kwargs["added_cond_kwargs"]["time_ids"].tolist())
+    hook = pipe.unet.register_forward_hook(unet_hook, with_kwargs=True)
+
+    def on_step_end(_pipe, _step, _t, kwargs):
+        sigma = float(scheduler.sigmas[scheduler.step_index])
+        after.append(rounded(chw(kwargs["latents"][0] / (sigma ** 2 + 1) ** 0.5)))
+        return kwargs
+    result = pipe(PROMPT, image=image, strength=STRENGTH,
+                  num_inference_steps=STRENGTH_STEPS, guidance_scale=GUIDANCE,
+                  output_type="np", callback_on_step_end=on_step_end)
+    hook.remove()
+    # get_timesteps keeps the last steps.
+    timesteps = [int(t) for t in scheduler.timesteps][-len(after):]
+    print("img2img", timesteps, "time ids", added[0][1])
+    payload = {"width": IMG2IMG_WIDTH, "height": IMG2IMG_HEIGHT,
+               "steps": STRENGTH_STEPS, "guidance_scale": GUIDANCE,
+               "strength": STRENGTH, "prompt": PROMPT, "init_image": hwc(image),
+               "latents": rounded(chw(noise[0])),
+               "image_sample_noise": rounded(chw(image_noise[0])),
+               "timesteps": timesteps, "add_time_ids": added[0][1],
+               "latents_after": after, "image": rounded(result.images[0].tolist())}
+    with open(IMG2IMG_IO, "w") as f:
+        json.dump(payload, f)
+
+
 if __name__ == "__main__":
-    build_folder()
-    make_oracle()
+    if "--img2img-only" not in sys.argv:
+        build_folder()
+        make_oracle()
+    make_img2img_oracle()

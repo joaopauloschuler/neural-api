@@ -1669,6 +1669,8 @@ type
     procedure TestStableDiffusionXLKeepLoaded;
     procedure TestStableDiffusionXLInt8;
     procedure TestStableDiffusionXLOpenCL;
+    // TStableDiffusionImg2Img on tiny_sdxl against tiny_sdxl_img2img_io.json.
+    procedure TestStableDiffusionXLImg2ImgParity;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
     procedure TestICLightOffsetMerge;
@@ -55931,11 +55933,12 @@ end;
 procedure TTestNeuralPretrained.CheckSD15ConditionedParity(
   Pipeline: TStableDiffusionPipeline; const Expected: TJSONObject);
 var
-  Embeds, Initial, Image, ExpectedImage: TNNetVolume;
+  Embeds, Pooled, Initial, Image, ExpectedImage: TNNetVolume;
   ImageWidth, ImageHeight: integer;
   MaxDiff: double;
 begin
   Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   ExpectedImage := TNNetVolume.Create;
@@ -55945,7 +55948,14 @@ begin
     ImageHeight := TJSONObject(FSD15Oracle).Get('height', ImageWidth);
     Pipeline.GuidanceScale := Expected.Get('guidance_scale',
       TJSONObject(FSD15Oracle).Get('guidance_scale', 0.0));
-    Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
+    if Pipeline.UNetConfig.UseAddEmbedding then
+    begin
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      Pipeline.SetPooledPromptEmbeds(Pooled);
+    end
+    else
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
     LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['latents'], true,
       Initial);
     FSD15StepMaxDiff := 0;
@@ -55968,6 +55978,7 @@ begin
     ExpectedImage.Free;
     Image.Free;
     Initial.Free;
+    Pooled.Free;
     Embeds.Free;
   end;
 end;
@@ -59589,6 +59600,39 @@ end;
 begin
 end;
 {$ENDIF}
+
+// StableDiffusionXLImg2ImgPipeline float64 (injected noise and VAE sample, a
+// 16x12 image, Euler at strength 0.6): latents per step and image < 1e-4.
+procedure TTestNeuralPretrained.TestStableDiffusionXLImg2ImgParity;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Img2Img: TStableDiffusionImg2Img;
+  SourceImage, ImageNoise: TNNetVolume;
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sdxl_img2img_io.json');
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  Img2Img := TStableDiffusionImg2Img.Create();
+  SourceImage := TNNetVolume.Create;
+  ImageNoise := TNNetVolume.Create;
+  try
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['init_image'],
+      false, SourceImage);
+    SourceImage.Mul(255);
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays[
+      'image_sample_noise'], true, ImageNoise);
+    Img2Img.SetImage(SourceImage);
+    Img2Img.SetSampleNoise(ImageNoise);
+    Img2Img.Strength := TJSONObject(FSD15Oracle).Get('strength', 0.0);
+    Pipeline.Conditioner := Img2Img;
+    CheckSD15ConditionedParity(Pipeline, TJSONObject(FSD15Oracle));
+  finally
+    ImageNoise.Free;
+    SourceImage.Free;
+    Pipeline.Free;
+    Img2Img.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
 
 // One UNet call with the guidance-scale embedding (time_embedding.cond_proj)
 // vs diffusers float64; a plain SD UNet config has no guidance input.
