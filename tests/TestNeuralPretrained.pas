@@ -17939,8 +17939,8 @@ begin
   end;
 end;
 
-// --gpu --int8 --experimental-fp16 against --gpu --int8 on tiny_llama, one
-// token per forward and with --prefill-window 4; --int4 and --fp32 ignore it.
+// --gpu --experimental-fp16 against --gpu under --int8 (tiny_llama) and --int4
+// (tiny_llama_chat, rows of 32), prefill windows 0 and 4; --fp32 ignores it.
 procedure TTestNeuralPretrained.TestLlamaChatFP16OpenCLParity;
 {$IFDEF OpenCL}
 const
@@ -17948,20 +17948,19 @@ const
   PromptLen = 6;
   TokenCount = 8;
   PositionCount = 4;
-  Vocab = 11;
-  LinearCount = 13; // q, k, v, o, gate+up, down of 2 blocks and the LM head
+  // q, k, v, o, gate+up, down of 2 blocks and the LM head, in both checkpoints.
+  LinearCount = 13;
   MaxDriftLimit = 1e-2;
   WindowChoices: array[0..1] of integer = (0, 4);
 var
   Dir: string;
   Prompt: TNeuralIntegerArray;
-  TokenPos, Choice: integer;
   HasOpenCLDevice: boolean;
 
   // Every linear of Net has an OpenCL kernel, ran on it (the LM head only when
-  // LMHeadRuns) and is counted by CountOpenCLFP16Layers.
+  // LMHeadRuns), is int4 iff IsInt4, and is counted by CountOpenCLFP16Layers.
   procedure CheckFP16Linears(Net: TNNet; const NetName: string;
-    LMHeadRuns: boolean);
+    LMHeadRuns, IsInt4: boolean);
   var
     LayerPos, OpenCLLinearCount: integer;
     Layer: TNNetLayer;
@@ -17973,6 +17972,8 @@ var
       if (Layer is TNNetPointwiseConvLinear) and Layer.HasOpenCL then
       begin
         Inc(OpenCLLinearCount);
+        AssertEquals(NetName + ' linear ' + IntToStr(LayerPos) + ' is int4',
+          IsInt4, TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4);
         if LMHeadRuns or (LayerPos < Net.GetLastLayerIdx()) then
           AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
             ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
@@ -18010,15 +18011,17 @@ var
       if not HasOpenCLDevice then exit;
       AssertEquals(WeightFlag + ': window twin', WindowLen > 0,
         Assigned(Engine.WindowNN));
-      if WeightFlag = '--int8' then
+      if WeightFlag <> '--fp32' then
       begin
         Engine.GenerateFromIds(Prompt, Engine.Opt);
-        CheckFP16Linears(Engine.NN, 'net', true);
+        CheckFP16Linears(Engine.NN, WeightFlag + ' net', true,
+          WeightFlag = '--int4');
         // A prefill window stops before the LM head.
         if WindowLen > 0 then
-          CheckFP16Linears(Engine.WindowNN, 'window twin', false);
+          CheckFP16Linears(Engine.WindowNN, WeightFlag + ' window twin', false,
+            WeightFlag = '--int4');
         AssertTrue('the notice prints the count: ' + FNotices,
-          Pos('int8 matmuls of ' + IntToStr(LinearCount) + ' layers',
+          Pos('int8 and int4 matmuls of ' + IntToStr(LinearCount) + ' layers',
           FNotices) > 0);
       end
       else
@@ -18037,17 +18040,17 @@ var
     end;
   end;
 
-  procedure CheckFP16Agreement(WindowLen: integer);
+  procedure CheckFP16Agreement(const WeightFlag: string; WindowLen: integer);
   var
     CaseName: string;
     MaxRelDrift: double;
     ArgmaxAgree, FirstFreeRunDiff: integer;
   begin
-    CaseName := 'prefill window ' + IntToStr(WindowLen);
+    CaseName := WeightFlag + ' prefill window ' + IntToStr(WindowLen);
     RunChatLogitAgreement(Dir,
-      ['--gpu', '--int8', '--ctx', IntToStr(Ctx),
+      ['--gpu', WeightFlag, '--ctx', IntToStr(Ctx),
        '--prefill-window', IntToStr(WindowLen)],
-      ['--gpu', '--int8', '--ctx', IntToStr(Ctx),
+      ['--gpu', WeightFlag, '--ctx', IntToStr(Ctx),
        '--prefill-window', IntToStr(WindowLen), '--experimental-fp16'],
       '', Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
       FirstFreeRunDiff);
@@ -18059,29 +18062,40 @@ var
     AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
   end;
 
-begin
-  Dir := MakeChatModelDir('llama');
-  SetLength(Prompt, PromptLen);
-  for TokenPos := 0 to PromptLen - 1 do
-    Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
-  try
-    // No EOS id in the vocabulary: both replies run to the token cap.
-    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
-    for Choice := 0 to High(WindowChoices) do
-    begin
-      CheckFP16Load('--int8', WindowChoices[Choice]);
-      if not HasOpenCLDevice then
+  // Load and agreement checks of WeightFlag on the tiny_<Stem> checkpoint for
+  // every prefill window; --fp32 checks the load only.
+  procedure CheckWeightMode(const Stem, WeightFlag: string; Vocab: integer);
+  var
+    TokenPos, Choice: integer;
+  begin
+    Dir := MakeChatModelDir(Stem);
+    try
+      SetLength(Prompt, PromptLen);
+      for TokenPos := 0 to PromptLen - 1 do
+        Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      // No EOS id in the vocabulary: both replies run to the token cap.
+      WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+      for Choice := 0 to High(WindowChoices) do
       begin
-        AssertTrue('no OpenCL device: SKIP', true);
-        exit;
+        CheckFP16Load(WeightFlag, WindowChoices[Choice]);
+        if not HasOpenCLDevice then exit;
+        if WeightFlag <> '--fp32' then
+          CheckFP16Agreement(WeightFlag, WindowChoices[Choice]);
       end;
-      CheckFP16Agreement(WindowChoices[Choice]);
+    finally
+      RemoveChatModelDir(Dir);
     end;
-    CheckFP16Load('--int4', 4);
-    CheckFP16Load('--fp32', 4);
-  finally
-    RemoveChatModelDir(Dir);
   end;
+
+begin
+  CheckWeightMode('llama', '--int8', {Vocab=}11);
+  if not HasOpenCLDevice then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    exit;
+  end;
+  CheckWeightMode('llama_chat', '--int4', {Vocab=}8);
+  CheckWeightMode('llama', '--fp32', {Vocab=}11);
 end;
 {$ELSE}
 begin
@@ -19881,57 +19895,89 @@ begin
   end;
 end;
 
-// Same under OpenCL (PoCL here): the borrowed twin armed in the owner's
-// context holds the owner's resident int4 codes, runs its projections on the
-// device and matches a twin that uploaded its own copy. Coded by Claude (AI).
+// Same under OpenCL, with FP32 and half activations: the twin holds the
+// owner's resident int4 codes and matches a twin that uploaded its own copy.
 procedure TTestNeuralPretrained.TestLlamaBorrowedTwinInt4OpenCLParity;
 {$IFDEF OpenCL}
 const
   SeqLen = 4;
+  LinearCount = 13; // q, k, v, o, gate+up, down of 2 blocks and the LM head
 var
-  Owner, Reference, Twin: TNNet;
-  Input, OutReference, OutTwin: TNNetVolume;
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
-  T, Vocab: integer;
+  OutFP32, OutFP16: TNNetVolume;
+  HalfDrift: TNeuralFloat;
+
+  // Leaves the borrowing twin's logits in OutTwin; HalfActivations sets
+  // TNNet.OpenCLFP16 on the owner and on both width-SeqLen nets.
+  procedure CheckBorrowedTwin(HalfActivations: boolean; OutTwin: TNNetVolume);
+  var
+    Owner, Reference, Twin: TNNet;
+    Input, OutReference: TNNetVolume;
+    What: string;
+    T, Vocab, HalfLayerCount: integer;
+  begin
+    What := 'borrowed int4, half activations ' +
+      BoolToStr(HalfActivations, 'on', 'off');
+    if HalfActivations then HalfLayerCount := LinearCount
+    else HalfLayerCount := 0;
+    Owner := BuildLlamaInt4FixtureTwin(1);
+    Reference := nil; Twin := nil;
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutReference := TNNetVolume.Create();
+    try
+      Reference := BuildLlamaInt4FixtureTwin(SeqLen);
+      Twin := BuildLlamaInt4FixtureTwin(SeqLen, Owner);
+      Owner.OpenCLFP16 := HalfActivations;
+      Reference.OpenCLFP16 := HalfActivations;
+      Twin.OpenCLFP16 := HalfActivations;
+      Owner.EnableOpenCL(PlatformId, DeviceId);
+      Reference.EnableOpenCL(PlatformId, DeviceId);
+      Twin.EnableOpenCLInContextOf(Owner);
+      AssertWeightsLinked(Twin, Owner, What);
+      AssertDeviceWeightsBorrowed(Twin, What);
+      AssertEquals(What + ': the twin sized no weight storage', 0,
+        Twin.WeightElementsSized());
+      AssertEquals(What + ': layers of the twin on the half path',
+        HalfLayerCount, Twin.CountOpenCLFP16Layers());
+      Vocab := Owner.GetLastLayer().Output.Depth;
+      for T := 0 to SeqLen - 1 do Input.FData[T] := (3 * T + 1) mod Vocab;
+      Reference.Compute(Input);
+      Reference.GetOutput(OutReference);
+      Twin.Compute(Input);
+      Twin.GetOutput(OutTwin);
+      AssertAllOnDevice(Twin, TNNetPointwiseConvLinear, What);
+      AssertEquals(What + ': twin vs its own-copy twin: bit-identical', 0.0,
+        MaxAbsVolumeDiff(OutReference, OutTwin), 0.0);
+    finally
+      OutReference.Free;
+      Input.Free;
+      Twin.Free; // the borrower before its owner
+      Reference.Free;
+      Owner.Free;
+    end;
+  end;
+
 begin
   if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
   begin
     AssertTrue('no OpenCL device: SKIP', true);
     Exit;
   end;
-  Owner := BuildLlamaInt4FixtureTwin(1);
-  Reference := nil; Twin := nil;
-  Input := TNNetVolume.Create(SeqLen, 1, 1);
-  OutReference := TNNetVolume.Create();
-  OutTwin := TNNetVolume.Create();
+  OutFP32 := TNNetVolume.Create();
+  OutFP16 := TNNetVolume.Create();
   try
-    Reference := BuildLlamaInt4FixtureTwin(SeqLen);
-    Twin := BuildLlamaInt4FixtureTwin(SeqLen, Owner);
-    Owner.EnableOpenCL(PlatformId, DeviceId);
-    Reference.EnableOpenCL(PlatformId, DeviceId);
-    Twin.EnableOpenCLInContextOf(Owner);
-    AssertWeightsLinked(Twin, Owner, 'borrowed int4 device');
-    AssertDeviceWeightsBorrowed(Twin, 'borrowed int4 device');
-    AssertEquals('the twin sized no weight storage', 0,
-      Twin.WeightElementsSized());
-    Vocab := Owner.GetLastLayer().Output.Depth;
-    for T := 0 to SeqLen - 1 do Input.FData[T] := (3 * T + 1) mod Vocab;
-    Reference.Compute(Input);
-    Reference.GetOutput(OutReference);
-    Twin.Compute(Input);
-    Twin.GetOutput(OutTwin);
-    AssertAllOnDevice(Twin, TNNetPointwiseConvLinear, 'borrowed int4 twin');
-    AssertEquals('borrowed int4 device twin vs its own-copy device twin: ' +
-      'bit-identical', 0.0, MaxAbsVolumeDiff(OutReference, OutTwin), 0.0);
-    FreeAndNil(Twin);
+    CheckBorrowedTwin(false, OutFP32);
+    CheckBorrowedTwin(true, OutFP16);
+    // 0 would mean that both twins ran the same kernels.
+    HalfDrift := MaxAbsVolumeDiff(OutFP32, OutFP16);
+    WriteLn(Format('  borrowed int4 twin, half against FP32 activations: ' +
+      'max |diff|=%.3e', [HalfDrift]));
+    AssertTrue('half activations: drift ' + FloatToStr(HalfDrift) +
+      ' in (0, 1e-2)', (HalfDrift > 0) and (HalfDrift < 1e-2));
   finally
-    OutTwin.Free;
-    OutReference.Free;
-    Input.Free;
-    Twin.Free;
-    Reference.Free;
-    Owner.Free;
+    OutFP16.Free;
+    OutFP32.Free;
   end;
 end;
 {$ELSE}

@@ -811,16 +811,16 @@ tools under `tools/` need no approval when they help the Pascal coding.
         Pascal code queries the extension. A half-arithmetic variant is not
         planned.
       State of the code, read on branch a20.
-      Where the flag is read: `ParseArgs` sets `Opt.ExperimentalFP16`
-      (neuralchatengine.pas:987). `TChatEngine.LoadModel` clears it without
-      `--gpu` (2274) and for every weight mode other than `--int8` (2279),
-      prints the notice (2488) and assigns `TNNet.OpenCLFP16` on `NN`,
-      `WindowNN` and `TailNN` before each `EnableOpenCL` (2497, 2502, 2513).
+      Where the flag is read: `ParseArgs` (neuralchatengine.pas) sets
+      `Opt.ExperimentalFP16`. `TChatEngine.LoadModel` clears it without
+      `--gpu` and for `--fp32`, assigns `TNNet.OpenCLFP16` on `NN`,
+      `WindowNN` and `TailNN` before it enables OpenCL on that net, and
+      prints the notice with the layer count.
       `TNNet.FOpenCLFP16` (neuralnetwork.pas) has two readers:
       `TNNetConvolutionBase.ShouldOpenCLFP16` (true for int8 and int4 weights
       when the net has the flag) and `TNNet.PrepareForwardPass` (the pass id of
       the shared half copy). examples/GemmBench has its own switch (`--b
-      fp16`). No other program reads it.
+      fp16`, int8 and int4 rows). No other program reads it.
       How a layer selects the kernel: `TNNetLayerConcatedWeights.EnableOpenCL`
       asks `ShouldOpenCLFP16`, fetches `cai_dot_product_int8_h` (int8 weights)
       or `cai_dot_product_int4_splitk_h` (int4 weights) from the net's kernel
@@ -869,7 +869,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       | --- | --- | --- |
       | linear, int8 weights: `cai_dot_product_int8_h`, `_splitk_h` + `_splitk_reduce`, `_tiled_h`, `_tiled_h_splitk`, `_tiled_h_block` | yes | neural.cl |
       | spatial convolution, int8 or int4 weights: `cai_im2col_h` + the kernels of the linear row | yes (not on the chat path) | neural.cl |
-      | linear, int4 weights: `cai_dot_product_int4_splitk_h` + `cai_dot_product_int8_splitk_reduce`, `_int4_tiled_h`, `_int4_tiled_h_splitk`, `_int4_tiled_h_block`, each with an `_h_hs` twin for half block scales | yes; `LoadModel` clears the flag for `--int4` until FH5 | neural.cl |
+      | linear, int4 weights: `cai_dot_product_int4_splitk_h` + `cai_dot_product_int8_splitk_reduce`, `_int4_tiled_h`, `_int4_tiled_h_splitk`, `_int4_tiled_h_block`, each with an `_h_hs` twin for half block scales | yes | neural.cl |
       | linear, FP32 weights: `cai_dot_product`, `cai_dot_product_tiled` | no | neuralopencl.pas:1399; neural.cl:140, 1105 |
       | bank, int8 or FP32 weights: `cai_moe_expert_gateup[_int8]`, `cai_moe_expert_down[_int8]` | no | neuralnetwork.pas:46974; neural.cl:7495, 7554, 7379, 7431 |
       | `TNNetFullConnect`, int8 weights | no (`ShouldOpenCLFP16` is false, 93467); no chat builder creates one | neuralnetwork.pas:126551 |
@@ -924,18 +924,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       For FH8: `cai_dot_product_int8_splitk_reduce` does the residual add,
       and the kernels `cai_dot_product_int4_*_h_hs` read half block scales
       under `--int4 --experimental-fp16`.
-  - [ ] FH5. `--int4 --gpu --experimental-fp16` in the chat engine and in
-        GemmBench. neuralchatengine.pas:2279 clears the flag only for
-        `--fp32`; help text (667-670), the field comment (264-269), the
-        notice and the README row (examples/ChatTerminal/README.md:174)
-        say int8 and int4. examples/GemmBench/GemmBench.lpr: `--b fp16`
-        runs the int4 rows (remove the two "int4 has no FP16-B kernel"
-        messages, 609-612). Test: `TestLlamaChatFP16OpenCLParity` gains the
-        `--int4` case (count > 0, full argmax agreement, `MaxRelDrift` <
-        1e-2 against `--int4 --gpu`); `TestLlamaBorrowedTwinInt4OpenCLParity`
-        (16814) repeated with `OpenCLFP16` proves the borrowing twin.
-        `TestLlamaChatFP16OpenCLParity` today asserts that `--int4` counts 0
-        layers and prints the "ignored" notice: replace those asserts.
   - [ ] FH6. Half path for FP32-weight linears. New entry points
         `cai_dot_product_h` (twin of `cai_dot_product` that reads B through
         `vload_half`) and `cai_dot_product_tiled_h` (wrapper over
@@ -948,7 +936,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         backward reads the FP32 host input, and a spatial FP32 convolution
         takes the implicit GEMM, which has no B buffer. `FFP16Active` is
         resolved against the kernel the layer's weight mode launches.
-        `LoadModel` stops clearing the flag for `--fp32`; texts as in FH5.
+        `LoadModel` stops clearing the flag for `--fp32`; the help text,
+        the field comment, the notices and the README row name FP32 weights
+        too.
         Tests: `TestPointwiseFP32FP16OpenCLParity` in
         TestNeuralNumerical.pas (untiled and tiled shapes of
         `TestTiledGemmFP32OpenCLParity`, 83355; max |difference| to the CPU
@@ -1003,7 +993,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         a pass or fail against the two criteria. The owner's 27B number
         needs more than the 24 GB of an L4 for the int8 codes; repeating it
         on `--gpu A100` is not part of FH8 (decided 2026-11-30). Depends on
-        FH5, FH6, FH7.
+        FH6, FH7.
   - [ ] FH9. Texts follow the measurements. For each weight mode that
         passed FH8, remove "under construction" from the help text
         (neuralchatengine.pas:667), the startup notice (2488), the field

@@ -405,7 +405,7 @@ begin
     Check(ParseArgs(Args, Opt) and not Opt.GpuSharedKernel,
       '--no-gpu-shared-kernel parses');
 
-    // FP32 activations in the int8 matmuls unless --experimental-fp16 asks for halves.
+    // FP32 activations in the int8 and int4 matmuls unless --experimental-fp16 asks for halves.
     Args.Clear;
     Args.Add('/tmp/model');
     Check(ParseArgs(Args, Opt) and not Opt.ExperimentalFP16,
