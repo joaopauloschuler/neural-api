@@ -923,6 +923,9 @@ type
     // Single. Asserts the FP16 route was actually taken, then checks parity at
     // half's own tolerance rather than the FP32 path's. Coded by Claude (AI).
     procedure TestInt8ConvFP16OpenCLParity;
+    // The untiled split-K under TNNet.OpenCLFP16 with slab sums above half's
+    // 65504: the output is finite and matches the CPU. Coded by Claude (AI).
+    procedure TestInt8SplitKFP16PartialRange;
     // EnableOpenCL -> forward -> DisableOpenCL, three times over a net of the
     // layers that own a device buffer AND a borrowed kernel handle. Guards the
     // teardown: every cycle must still run ON the device and still match the
@@ -82640,8 +82643,7 @@ end;
 // asserted, and the first matters more: TNNetConvolutionBase.FP16Active proves
 // the half kernels ran, because a silent fallback to the FP32 B operand would
 // pass a parity check trivially. Tolerance is half's, not the FP32 path's - the
-// B operand carries ~5e-4 relative error by construction, and the split-K cases
-// add half-rounded slab partials on top. Coded by Claude (AI).
+// B operand carries ~5e-4 relative error by construction. Coded by Claude (AI).
 procedure TTestNeuralNumerical.TestInt8ConvFP16OpenCLParity;
 {$IFDEF OpenCL}
   procedure RunConvFP16(const aName: string; pInputSize, pInputDepth,
@@ -82717,14 +82719,114 @@ begin
   RunConvFP16('3x3 pad0 s1 linear', 8, 3, 16, 3, 0, 1, false);   // device im2col_h
   RunConvFP16('5x5 pad2 s2 relu', 8, 3, 16, 5, 2, 2, true);      // device im2col_h
   RunConvFP16('1x1 pointwise linear', 8, 3, 16, 1, 0, 1, false); // cai_f32_to_half
-  // Split-K in FP16 (cai_dot_product_int8_splitk_h + its reduce twin). The
-  // cases above all have FSize <= 75, one slab, so they never reach it. Depth
-  // 64 over 3x3 makes FSize 576 - four slabs of 128 - while 16 neurons over a
-  // 4x4 output leave 256 work-items, below the thread target of any device
-  // including a 1-unit one. Both passes now carry half partials, so this is
-  // also the only case that reads FPartialBuffer as half.
+  // FSize 576 is long enough for split-K, and the 16 output columns reach
+  // csTiledGemmMinColumns: the tiled GEMM runs here where the OpenCL device
+  // allows its work-group. TestInt8SplitKFP16PartialRange covers the untiled
+  // cai_dot_product_int8_splitk_h.
   RunConvFP16('splitk 3x3 d64 relu', 4, 64, 16, 3, 1, 1, true);
   RunConvFP16('splitk 3x3 d64 linear', 4, 64, 16, 3, 1, 1, false);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+{$IFDEF OpenCL}
+// Launches of pKernelName since ClearOpenCLKernelProfile; needs
+// SetOpenCLEventProfiling(true) before EnableOpenCL. Coded by Claude (AI).
+function OpenCLKernelLaunches(const pKernelName: string): Int64;
+var
+  Table: TOpenCLKernelProfileArray;
+  RowPos: integer;
+begin
+  Result := 0;
+  Table := OpenCLKernelProfileTable();
+  for RowPos := 0 to High(Table) do
+    if Table[RowPos].KernelName = pKernelName then
+      Result := Result + Table[RowPos].LaunchCount;
+end;
+{$ENDIF}
+
+// FSize 576 over 4 slabs, every weight positive, every input element 40: each
+// slab sum exceeds 65504, the largest finite half. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestInt8SplitKFP16PartialRange;
+{$IFDEF OpenCL}
+const
+  cInputValue = 40;
+var
+  NN: TNNet;
+  Input, OutCPU: TNNetVolume;
+  Conv: TNNetConvolutionLinear;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  NeuronCnt, WeightPos, OutputPos, MinColumnsWas: integer;
+  DeviceValue, RelDiff, MaxRelDiff: TNeuralFloat;
+  ProfilingWas: boolean;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  RandSeed := 20260706;
+  MinColumnsWas := TiledGemmMinColumns();
+  ProfilingWas := OpenCLEventProfiling();
+  NN := TNNet.Create();
+  Input := TNNetVolume.Create(4, 4, 64);
+  OutCPU := TNNetVolume.Create();
+  try
+    // The 16 output columns reach csTiledGemmMinColumns: without this the
+    // tiled GEMM runs and the untiled split-K does not.
+    SetTiledGemmMinColumns(0);
+    SetOpenCLEventProfiling(true);
+    NN.AddLayer(TNNetInput.Create(4, 4, 64, 1));
+    Conv := TNNetConvolutionLinear.Create(16, 3, 1, 1);
+    NN.AddLayer(Conv);
+    Input.Fill(cInputValue);
+    for NeuronCnt := 0 to Conv.Neurons.Count - 1 do
+      for WeightPos := 0 to Conv.Neurons[NeuronCnt].Weights.Size - 1 do
+        Conv.Neurons[NeuronCnt].Weights.Raw[WeightPos] :=
+          Abs(Conv.Neurons[NeuronCnt].Weights.Raw[WeightPos]) + 0.01;
+    NN.UpdateWeights();
+    Conv.SetTrainable(False, False);
+    NN.QuantizeWeightsInt8();
+    NN.Compute(Input);
+    OutCPU.Copy(NN.GetLastLayer.Output);
+
+    NN.ForceOpenCL(True);
+    NN.OpenCLFP16 := True; // before EnableOpenCL: it sizes the half B buffer
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    try
+      ClearOpenCLKernelProfile();
+      NN.Compute(Input);
+      NN.GetLastLayer.ForceOutputOnRAM();
+      AssertEquals('cai_dot_product_int8_splitk_h launches', 1,
+        OpenCLKernelLaunches('cai_dot_product_int8_splitk_h'));
+      MaxRelDiff := 0;
+      for OutputPos := 0 to OutCPU.Size - 1 do
+      begin
+        DeviceValue := NN.GetLastLayer.Output.Raw[OutputPos];
+        AssertFalse('output ' + IntToStr(OutputPos) + ' must be finite',
+          IsNan(DeviceValue) or IsInfinite(DeviceValue));
+        RelDiff := Abs(OutCPU.Raw[OutputPos] - DeviceValue) /
+          Abs(OutCPU.Raw[OutputPos]);
+        if RelDiff > MaxRelDiff then MaxRelDiff := RelDiff;
+      end;
+    finally
+      NN.ForceOpenCL(False);
+    end;
+    WriteLn('  Int8SplitKFP16PartialRange: max relative |diff|=', MaxRelDiff:0:9);
+    AssertTrue('OpenCL vs CPU: max relative |diff| = ' + FloatToStr(MaxRelDiff) +
+      ' must be < 1e-2', MaxRelDiff < 1e-2);
+  finally
+    OutCPU.Free;
+    Input.Free;
+    NN.Free;
+    ClearOpenCLKernelProfile();
+    SetOpenCLEventProfiling(ProfilingWas);
+    SetTiledGemmMinColumns(MinColumnsWas);
+  end;
 end;
 {$ELSE}
 begin
@@ -83084,18 +83186,6 @@ var
   DeviceId: cl_device_id;
   ProfilingWas, FuseWas: boolean;
 
-  function Launches(const pKernelName: string): Int64;
-  var
-    Table: TOpenCLKernelProfileArray;
-    RowPos: integer;
-  begin
-    Result := 0;
-    Table := OpenCLKernelProfileTable();
-    for RowPos := 0 to High(Table) do
-      if Table[RowPos].KernelName = pKernelName then
-        Result := Result + Table[RowPos].LaunchCount;
-  end;
-
   procedure RunCase(pSecondReader: boolean);
   var
     NN: TNNet;
@@ -83145,7 +83235,7 @@ var
         ClearOpenCLKernelProfile();
         for PassCnt := 1 to cPasses do NN.Compute(Input);
         AssertEquals(Mode + 'off: cai_volume_sum launches', 2 * cPasses,
-          Launches('cai_volume_sum'));
+          OpenCLKernelLaunches('cai_volume_sum'));
         OutOff.Copy(NN.GetLastLayer.Output);
 
         SetOpenCLFuseResidual(true);
@@ -83153,9 +83243,9 @@ var
         ClearOpenCLKernelProfile();
         for PassCnt := 1 to cPasses do NN.Compute(Input);
         AssertEquals(Mode + 'on: cai_volume_sum launches',
-          (2 - Fusions) * cPasses, Launches('cai_volume_sum'));
+          (2 - Fusions) * cPasses, OpenCLKernelLaunches('cai_volume_sum'));
         AssertEquals(Mode + 'on: reduce launches', 2 * cPasses,
-          Launches('cai_dot_product_int8_splitk_reduce'));
+          OpenCLKernelLaunches('cai_dot_product_int8_splitk_reduce'));
         AssertTrue(Mode + 'the first sum counts OpenCL forwards',
           Sum1.ForwardGPUCnt = 2 * (cPasses + 1));
         MaxDiff := 0;

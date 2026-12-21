@@ -840,39 +840,31 @@ tools under `tools/` need no approval when they help the Pascal coding.
       B operand (`PrepareInt8BOperand`, neuralopencl.pas:2910);
       `cai_im2col_h` (4050) writes half while it gathers. Buffers that hold
       half: `FInputBufferBsFP16` of each `TDotProductSharedKernel`;
-      `FPartialBuffer` of the untiled split-K when `FFP16Activations` is set
-      (2861); `TNNetLayer.FOpenCLHalfCopy` (neuralnetwork.pas:153895), which
-      is a reference to the `FInputBufferBsFP16` of the first consumer of a
-      source in the forward pass (commit 7b9b7a3e).
+      `TNNetLayer.FOpenCLHalfCopy` (neuralnetwork.pas), which is a
+      reference to the `FInputBufferBsFP16` of the first consumer of a source
+      in the forward pass (commit 7b9b7a3e).
       What stays FP32, and why that matters: every kernel accumulates in
-      `float`; the result buffer, the row scales, the bias, the output of
-      every layer (so the residual stream that `TNNetSum` carries) and the
-      FP32 KV cache stay FP32 (`--kv-int8`, the default with int8 weights,
-      stores int8 codes with one scale per row). A half B is a copy made per
+      `float`; the split-K partials (a raw slab sum can exceed 65504, the
+      largest finite half), the result buffer, the row scales, the bias, the
+      output of every layer (so the residual stream that `TNNetSum` carries)
+      and the FP32 KV cache stay FP32 (`--kv-int8`, the default with int8
+      weights, stores int8 codes with one scale per row). A half B is a copy made per
       GEMM from FP32 data. So the rounding of half (about 5e-4 relative per
       element, neural.cl:391) enters once per GEMM input and is not stored
       back; the residual stream is never limited to the half range of 65504.
       Prefill and decode take different kernels. A decode step has `FNumBs =
-      1`: `ComputeResidentCodes` (neuralopencl.pas:3127) runs the untiled
+      1`: `ComputeResidentCodes` (neuralopencl.pas) runs the untiled
       split-K pair `cai_dot_product_int8_splitk_h` +
-      `cai_dot_product_int8_splitk_reduce_h` when `FNumAs` is below the
-      thread target (`Int8SplitCount`, 2799) and the single pass
+      `cai_dot_product_int8_splitk_reduce` when `FNumAs` is below the
+      thread target (`Int8SplitCount`) and the single pass
       `cai_dot_product_int8_h` otherwise (the LM head). A prefill window of
       16 or more columns runs `cai_dot_product_int8_tiled_h`, its `_block`
       grid or `cai_dot_product_int8_tiled_h_splitk`.
-      Suspected defect, not verified by a run (FH2 settles it):
-      `cai_dot_product_int8_splitk_h` (neural.cl:580) stores each raw slab
-      sum as half. A slab of L codes sums to at most L * 127 * max|b|; with
-      the smallest slab (`csInt8SplitKMinSlab` = 128) that passes 65504 at
-      |b| = 4.1 when all terms have one sign, and at an RMS of about 45 for
-      random signs. `vstore_half` then writes infinity and the output row is
-      not finite. The kernel comment (neural.cl:761) names the ceiling; no
-      test feeds a large B. The tiled twin keeps FP32 partials (1356).
       Map of the GEMMs a chat decode step can run on OpenCL:
 
       | Layer / kernel | Half path | Where |
       | --- | --- | --- |
-      | linear, int8 weights: `cai_dot_product_int8_h`, `_splitk_h` + `_splitk_reduce_h`, `_tiled_h`, `_tiled_h_splitk`, `_tiled_h_block` | yes | neural.cl:393, 580, 764, 1335, 1358, 2082 |
+      | linear, int8 weights: `cai_dot_product_int8_h`, `_splitk_h` + `_splitk_reduce`, `_tiled_h`, `_tiled_h_splitk`, `_tiled_h_block` | yes | neural.cl |
       | spatial convolution, int8 weights: `cai_im2col_h` + the kernels above | yes (not on the chat path) | neural.cl:4050 |
       | linear, int4 weights: `cai_dot_product_int4_splitk`, `_int4_tiled`, `_int4_tiled_splitk`, `_int4_tiled_block` | no; `PrepareForComputeInt4` sets `FFP16Activations := false` | neuralopencl.pas:1617; neural.cl:654, 1740, 1764, 2105 |
       | linear, FP32 weights: `cai_dot_product`, `cai_dot_product_tiled` | no | neuralopencl.pas:1399; neural.cl:140, 1105 |
@@ -948,24 +940,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `NN` and on the window twin; full argmax agreement; `MaxRelDrift` <
         1e-2; and with `--int4` or `--fp32` the count is 0 and the "ignored"
         notice appears (FH5 and FH6 change those two asserts).
-  - [ ] FH2. Range of the untiled split-K partials. First step: new test
-        `TestInt8SplitKFP16PartialRange` in TestNeuralNumerical.pas, the
-        'splitk 3x3 d64' case of `TestInt8ConvFP16OpenCLParity` (82329) with
-        every weight positive and every input element 40; it asserts a
-        finite output within 1e-2 relative of the CPU output. If it passes
-        unchanged, the analysis above is wrong: keep the test, correct this
-        entry, stop. If it fails: `cai_dot_product_int8_splitk_h`
-        (neural.cl:580) writes `float` partials, `PrepareSplitK`
-        (neuralopencl.pas:2851-2861) sizes `FPartialBuffer` in FP32 for both
-        modes and binds the FP32 `cai_dot_product_int8_splitk_reduce`;
-        remove `cai_dot_product_int8_splitk_reduce_h` (764) and
-        `FSplitKReduceFP16Kernel`. This is what the tiled twin
-        `cai_dot_product_int8_tiled_h_splitk` already does. Cost by
-        arithmetic, unmeasured: the partials are `Splits * FNumAs` elements
-        against `FNumAs * FSize` weight bytes, under 1% of the bytes at 8
-        splits and `FSize` 5120; FH8 measures the decode speed after this
-        change. Existing `TestInt8ConvFP16OpenCLParity` and
-        `TestInt8SplitKOpenCLParity` stay green. Depends on: nothing.
   - [ ] FH3. Preparation with no change of behaviour: the B-operand code
         stops being int8-only. In neuralopencl.pas rename
         `PrepareInt8BOperand` (2910) to `PrepareBOperand` (FH4 and FH6 call
@@ -985,7 +959,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TestInt4OpenCLParity`, `TestTiledGemmInt4OpenCLParity`,
         `TestTiledGemmFP32OpenCLParity`, `TestTiledGemmInt8OpenCLParity`,
         `TestInt8ConvFP16OpenCLParity` and `TestFP16HalfSourceCopyShared`
-        pass unchanged on PoCL. Depends on FH2.
+        pass unchanged on PoCL.
   - [ ] FH4. Half path for int4 weights in `TDotProductSharedKernel`. New
         entry points in neural.cl: `cai_dot_product_int4_splitk_h` (the
         decode kernel; twin of 654 that reads B through `vload_half`, FP32
@@ -1083,7 +1057,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         a pass or fail against the two criteria. The owner's 27B number
         needs more than the 24 GB of an L4 for the int8 codes; repeating it
         on `--gpu A100` is not part of FH8 (decided 2026-11-30). Depends on FH1,
-        FH2, FH5, FH6, FH7.
+        FH5, FH6, FH7.
   - [ ] FH9. Texts follow the measurements. For each weight mode that
         passed FH8, remove "under construction" from the help text
         (neuralchatengine.pas:667), the startup notice (2488), the field
@@ -2244,11 +2218,6 @@ subtask that settles it.
 
 Suspected, unconfirmed:
 
-- [ ] Half overflow in the split-K partials. `cai_dot_product_int8_splitk_h`
-      (neural.cl) stores raw slab sums as half. By arithmetic a sum can exceed
-      65504 and become infinite when activations are large (about |b| > 4
-      with same-sign terms at the smallest slab). Settled by FH2, which writes
-      the test first.
 - [ ] `LoadFromGGUF` "llama" tokenizer path on a real vocabulary. The
       "llama" branch of `LoadFromGGUF` (neuralhftokenizer.pas) ranks the merges with
       `ReconstructBPEMerges` by the merged piece's score, highest first, then

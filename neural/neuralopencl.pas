@@ -471,7 +471,7 @@ type
       /// a STORAGE format here: the kernels read it with vload_half and
       /// accumulate in float, so the result buffer, the scales and the bias stay
       /// FP32 and the round trip to the CPU is Single-precision in both modes.
-      /// The split-K partials narrow the same way (see FSplitKFP16Kernel).
+      /// The split-K partials stay FP32 too: a raw slab sum can exceed 65504.
       /// FFP16Kernel is net-owned and INJECTED at Create time like FInt8Kernel;
       /// the cl_kernel handles below are bound against its program and released
       /// here. FFP16Activations is the resolved verdict - PrepareForComputeInt8
@@ -482,12 +482,9 @@ type
       FFP16Activations: boolean;
       FInputBufferBsFP16: cl_mem;
       FCapBsFP16: csize_t;
-      /// Both split-K passes have a half twin: pass 1 writes its raw slab sums
-      /// as half, so pass 2 must read FPartialBuffer as half too. The buffer is
-      /// sized in half bytes in that mode, which is why PrepareSplitK derives
-      /// its element size from FFP16Activations. Coded by Claude (AI).
+      /// Pass 1 that reads a half B; pass 2 is FSplitKReduceKernel in every
+      /// mode. Coded by Claude (AI).
       FSplitKFP16Kernel: cl_kernel;
-      FSplitKReduceFP16Kernel: cl_kernel;
       FCastFP16Kernel: cl_kernel;
       FCastFP16LaunchCount: integer;
       /// Last (shape, buffer, kernel) tuple bound into the split-K entry points
@@ -688,7 +685,7 @@ type
         pExternalSrc: cl_mem; var err: integer): cl_mem;
       /// The shared body of ComputeInt8 and ComputeInt4: B operand, bias,
       /// tiled, split-K or single-pass launch against the resident codes.
-      /// pResidual and pTarget (both or neither): the FP32 split-K pair adds
+      /// pResidual and pTarget (both or neither): the split-K pair adds
       /// pResidual and writes pTarget, and sets FLastResidualFused; every other
       /// launch ignores them. Coded by Claude (AI).
       procedure ComputeResidentCodes(VBs: TNNetVolume; pActFN: longint;
@@ -1241,8 +1238,6 @@ begin
   if Assigned(FSplitKKernel)       then clReleaseKernel(FSplitKKernel);
   if Assigned(FSplitKReduceKernel) then clReleaseKernel(FSplitKReduceKernel);
   if Assigned(FSplitKFP16Kernel)   then clReleaseKernel(FSplitKFP16Kernel);
-  if Assigned(FSplitKReduceFP16Kernel) then
-    clReleaseKernel(FSplitKReduceFP16Kernel);
   if Assigned(FCastFP16Kernel)     then clReleaseKernel(FCastFP16Kernel);
   if Assigned(FSplitKInt4Kernel)   then clReleaseKernel(FSplitKInt4Kernel);
   if Assigned(FMainKernel)         then clReleaseKernel(FMainKernel);
@@ -1280,7 +1275,6 @@ begin
   FSplitKKernel := nil;
   FSplitKReduceKernel := nil;
   FSplitKFP16Kernel := nil;
-  FSplitKReduceFP16Kernel := nil;
   FCastFP16Kernel := nil;
   FCapPartial := 0;
   FCapBsFP16 := 0;
@@ -3247,15 +3241,13 @@ end;
 
 function TDotProductSharedKernel.PrepareSplitK(pSplits: integer): boolean;
 var
-  NeededPartial, PartialElementSize: csize_t;
+  NeededPartial: csize_t;
 begin
   Result := false;
   if not Assigned(FInt8Kernel) then exit;
-  // Both passes have an FP16 twin: pass 1 stores its raw slab sums as half, so
-  // pass 2 must read them as half and FPartialBuffer is sized in half bytes.
+  // Pass 1 depends on the mode; its partials are FP32 and pass 2 is shared.
   if FInt4Ready then
   begin
-    // Pass 1 reads the packed nibbles; pass 2 is the shared FP32 reduce.
     if not Assigned(FSplitKInt4Kernel) then
     begin
       if FHalfBlockScales
@@ -3265,11 +3257,6 @@ begin
           FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk');
     end;
     if not Assigned(FSplitKInt4Kernel) then exit;
-    if not Assigned(FSplitKReduceKernel) then
-      FSplitKReduceKernel :=
-        FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce');
-    if not Assigned(FSplitKReduceKernel) then exit;
-    PartialElementSize := SizeOf(TNeuralFloat);
   end
   else if FFP16Activations then
   begin
@@ -3277,25 +3264,19 @@ begin
       FSplitKFP16Kernel :=
         FFP16Kernel.CreateKernel('cai_dot_product_int8_splitk_h');
     if not Assigned(FSplitKFP16Kernel) then exit;
-    if not Assigned(FSplitKReduceFP16Kernel) then
-      FSplitKReduceFP16Kernel :=
-        FFP16Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce_h');
-    if not Assigned(FSplitKReduceFP16Kernel) then exit;
-    PartialElementSize := csHalfSize;
   end
   else
   begin
     if not Assigned(FSplitKKernel) then
       FSplitKKernel := FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk');
     if not Assigned(FSplitKKernel) then exit;
-    if not Assigned(FSplitKReduceKernel) then
-      FSplitKReduceKernel :=
-        FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce');
-    if not Assigned(FSplitKReduceKernel) then exit;
-    PartialElementSize := SizeOf(TNeuralFloat);
   end;
+  if not Assigned(FSplitKReduceKernel) then
+    FSplitKReduceKernel :=
+      FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce');
+  if not Assigned(FSplitKReduceKernel) then exit;
 
-  NeededPartial := csize_t(FNumAs) * FNumBs * pSplits * PartialElementSize;
+  NeededPartial := csize_t(FNumAs) * FNumBs * pSplits * SizeOf(TNeuralFloat);
   if (FPartialBuffer = nil) or (NeededPartial > FCapPartial) then
   begin
     if Assigned(FPartialBuffer) then clReleaseMemObject(FPartialBuffer);
@@ -3674,9 +3655,7 @@ begin
     if FInt4Ready then K := FSplitKInt4Kernel
     else if FFP16Activations then K := FSplitKFP16Kernel
     else K := FSplitKKernel;
-    if FFP16Activations
-      then KReduce := FSplitKReduceFP16Kernel
-      else KReduce := FSplitKReduceKernel;
+    KReduce := FSplitKReduceKernel;
     // Shape, codes, scales, partial and result stay bound across launches of
     // the same shape; only the four arguments below change per call.
     err := err or BindSplitKInvariantArgs(K, KReduce, Splits);
@@ -3684,9 +3663,9 @@ begin
     err := err or clSetKernelArg(KReduce, 3, csLongintSize, @FActFun);
     err := err or clSetKernelArg(KReduce, 6, csLongintSize, @UseBias);
     err := err or clSetKernelArg(KReduce, 7, csCLMemSize, @FBiasBuffer);
-    // The FP32 reduce takes the residual add (arguments 5, 9, 10, set only when
-    // they change); the half-partial twin has neither argument.
-    if (KReduce = FSplitKReduceKernel) and (err = CL_SUCCESS) then
+    // Pass 2 takes the residual add: arguments 5, 9, 10, set only when they
+    // change.
+    if err = CL_SUCCESS then
     begin
       if Assigned(pResidual) and Assigned(pTarget) then
       begin
