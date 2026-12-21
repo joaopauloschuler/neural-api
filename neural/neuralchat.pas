@@ -514,17 +514,20 @@ begin
   // is the 'You are Qwen, created by Alibaba Cloud' default-system string the
   // Qwen2/2.5/3 templates embed for the no-system case.
   // Qwen3.5/3.6 is ChatML-framed too; its template is the only ChatML-family
-  // one that carries the 'preserve_thinking' flag identifier (and the XML-ish
-  // '<function=' tool-call literal), so that pair is tested before both the
-  // cfQwen literal and the generic '<|im_start|>' branch. Older Qwen2/2.5/3
-  // templates contain neither, so their detection is unchanged.
+  // one that carries the 'preserve_thinking' flag identifier, or (in the
+  // Qwen3.5-0.8B release revision, which has no 'preserve_thinking') the
+  // XML-ish '<function=' tool-call literal beside 'enable_thinking'; both are
+  // tested before the cfQwen literal and the generic '<|im_start|>' branch.
+  // Older Qwen2/2.5/3 templates have neither, so their detection is unchanged.
   // Qwen3.8 keeps 'preserve_thinking' and adds the 'reasoning_effort'
   // identifier, which no earlier Qwen template has, so it is tested first.
   if (Pos('<|im_start|>', ChatTemplate) > 0) and
     (Pos('reasoning_effort', ChatTemplate) > 0) then
     Result := cfQwen3_8
   else if (Pos('<|im_start|>', ChatTemplate) > 0) and
-    (Pos('preserve_thinking', ChatTemplate) > 0) then
+    ((Pos('preserve_thinking', ChatTemplate) > 0) or
+     ((Pos('<function=', ChatTemplate) > 0) and
+      (Pos('enable_thinking', ChatTemplate) > 0))) then
     Result := cfQwen3_5
   else if (Pos('<|im_start|>', ChatTemplate) > 0) and
     (Pos('You are Qwen, created by Alibaba Cloud', ChatTemplate) > 0) then
