@@ -98,7 +98,7 @@ bin/x86_64-linux/bin/WebUIServer
 ```
 
 With plain `fpc` (the line `scripts/BuildExamples.sh` uses; that script also
-compiles this program, so CI checks the build):
+compiles this program):
 
 ```bash
 fpc -B -Mobjfpc -Sh -O2 -Funeural -Fu<lazutils>/lib/x86_64-linux \
