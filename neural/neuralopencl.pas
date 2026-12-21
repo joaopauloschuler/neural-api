@@ -688,6 +688,9 @@ type
       /// half block scales; pCodesKernel is the TNeuralKernel that builds it.
       function CodesKernelName(const pBaseName: string;
         out pCodesKernel: TNeuralKernel): string;
+      /// Binds the int4 split-K pass 1 of the armed B and block scale formats;
+      /// false when the device rejects it.
+      function PrepareInt4SplitKKernel(): boolean;
       /// FInputBufferBs, (re)allocated grow-only for FNumBs x FSize floats.
       function EnsureInputBufferBs(): cl_mem;
       /// The gather source: pExternalSrc when given (borrowed), otherwise
@@ -1719,9 +1722,14 @@ begin
   FGroupSizeA := 0;
   FGroupSizeB := 0;
 
+  PrepareFP16BOperandBuffer(pFP16);
+
   BlockCount := FNumAs * (FSize div 32);
   FHalfBlockScales := pHalfScales and
     BlockScalesExactInHalf(pBlockScales, BlockCount);
+  // A device that rejects the half-scale kernel keeps the FP32 block scales.
+  if FHalfBlockScales and (not PrepareInt4SplitKKernel()) then
+    FHalfBlockScales := false;
   NeededPacked := csize_t(FNumAs) * (FSize div 2);
   NeededBlockScales := csize_t(BlockCount) * csNeuralFloatSize;
   NeededScales := FNumAs * csNeuralFloatSize;
@@ -1742,7 +1750,6 @@ begin
   end;
   FScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededScales);
   FResultBuffer := FDotProductKernel.CreateOutputBuffer(NeededResult);
-  PrepareFP16BOperandBuffer(pFP16);
   FCapCodes := NeededPacked;
   FCapBlockScales := NeededBlockScales;
   FCapScales := NeededScales;
@@ -1816,6 +1823,12 @@ begin
   FResultBuffer := FDotProductKernel.CreateOutputBuffer(NeededResult);
   FCapResult := NeededResult;
   PrepareFP16BOperandBuffer(pFP16);
+  // Owner's block scale format can need a kernel this B format does not have.
+  if Owner.FInt4Ready and (not PrepareInt4SplitKKernel()) then
+  begin
+    UnprepareForCompute();
+    exit;
+  end;
   FPreviousComputeTime := 0;
   FInt8Ready := Owner.FInt8Ready;
   FInt4Ready := Owner.FInt4Ready;
@@ -3235,23 +3248,29 @@ begin
   if Result > MaxSplits then Result := MaxSplits;
 end;
 
+function TDotProductSharedKernel.PrepareInt4SplitKKernel(): boolean;
+var
+  KernelName: string;
+  CodesKernel: TNeuralKernel;
+begin
+  if not Assigned(FSplitKInt4Kernel) then
+  begin
+    KernelName := CodesKernelName('cai_dot_product_int4_splitk', CodesKernel);
+    FSplitKInt4Kernel := CodesKernel.CreateKernel(KernelName);
+  end;
+  Result := Assigned(FSplitKInt4Kernel);
+end;
+
 function TDotProductSharedKernel.PrepareSplitK(pSplits: integer): boolean;
 var
   NeededPartial: csize_t;
-  KernelName: string;
-  CodesKernel: TNeuralKernel;
 begin
   Result := false;
   if not Assigned(FInt8Kernel) then exit;
   // Pass 1 depends on the mode; its partials are FP32 and pass 2 is shared.
   if FInt4Ready then
   begin
-    if not Assigned(FSplitKInt4Kernel) then
-    begin
-      KernelName := CodesKernelName('cai_dot_product_int4_splitk', CodesKernel);
-      FSplitKInt4Kernel := CodesKernel.CreateKernel(KernelName);
-    end;
-    if not Assigned(FSplitKInt4Kernel) then exit;
+    if not PrepareInt4SplitKKernel() then exit;
   end
   else if FFP16Activations then
   begin

@@ -834,7 +834,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       With half block scales the int4 names end in `_h_hs`.
       `TEasyOpenCL` compiles one program from neural.cl; a kernel the OpenCL
       device rejects comes back unassigned and the layer keeps the FP32 B
-      operand.
+      operand, or the FP32 block scales when only the `_h_hs` split-K kernel
+      is rejected.
       Where FP32 becomes half: only in OpenCL memory. The host has no half
       type (`csHalfSize`, neuralopencl.pas) and uploads FP32.
       `cai_f32_to_half` (launched by `TEasyOpenCL.RunF32ToHalf`) casts a bound
@@ -877,11 +878,11 @@ tools under `tools/` need no approval when they help the Pascal coding.
 
       Ranking of the two missing consumers by decode time. No per-layer
       decode timing is recorded in `docs/` or in this file, so the ranking is
-      by multiply-accumulate count from the layer shapes and is unverified:
+      by multiply-accumulate count from the layer shapes:
       (1) banks: in a qwen3_moe or olmoe block the banks do more
       multiply-accumulates than the four attention linears (which already
       have the half path); the bank kernels are one scalar loop per work-item
-      and their throughput is itself unmeasured (item "Follow-ups of the `TNNetTopKGate`" below). (2) FP32 linears: all
+      (item "Follow-ups of the `TNNetTopKGate`" below). (2) FP32 linears: all
       linears, but `--fp32` is not the default and the 4-byte weight halves
       the share of B.
       Recorded measurement: the owner measured +10.2% decode speed on a 27B
@@ -963,7 +964,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `cai_moe_expert_down_int8_h` (the loops of neural.cl:7495, 7554,
         7379, 7431 with `vload_half` on the source). The gate|up bank reads
         the block's normed source, which the router linear also reads: it
-        binds `FSourceLayer.OpenCLHalfOutputCopy` (153895) when a consumer
+        binds `FSourceLayer.OpenCLHalfOutputCopy` when a consumer
         published one in this pass, else it casts with
         `TEasyOpenCL.RunF32ToHalf` and publishes. The down bank casts the
         gate|up output (one consumer, so no sharing). `TNNetMoEExpertBankBase` overrides
