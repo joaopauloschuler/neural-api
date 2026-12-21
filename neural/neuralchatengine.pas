@@ -394,16 +394,21 @@ type
     Key: UInt64;                 // hash of the content (and the image size
                                  // settings: budget or pixel limits)
     Count: integer;              // soft tokens = placeholder rows
-    Patches: TNNetVolume;        // owned: image patches (Gemma4PreprocessImage)
-    PosX, PosY: TNeuralIntegerArray;
-    // Qwen3.5: the image at the processor's size (owned) and its merged patch
-    // grid (image_grid_thw H and W over the merge size); 0 x 0 otherwise.
-    Resized: TNNetVolume;
+    Data: TNNetVolume;           // the attachment's data (the caller's)
+    ImageSoftTokenBudget: integer; // Gemma 4 images: soft tokens at most
+    // Qwen3.5: the merged patch grid (image_grid_thw H and W over the merge
+    // size); 0 x 0 otherwise.
     MergedGridH, MergedGridW: integer;
     Mel: TNNetVolume;            // owned: audio log-mel (Gemma4AudioLogMel)
     Mask: TNeuralBooleanArray;
     Tokens: TNNetVolume;         // owned: the soft tokens, nil until a prefill
                                  // window needs one of them
+  end;
+
+  // The encoded soft tokens (owned) of the attachment whose key is Key.
+  TChatRetainedSoftTokens = record
+    Key: UInt64;
+    Tokens: TNNetVolume;
   end;
 
   { TChatEngine }
@@ -581,9 +586,10 @@ type
     // content, so the cache, the checkpoints and the conversation slots match
     // a picture by what it shows, never by its placeholder id alone; the
     // prefill feeds the pad id there and writes the soft tokens over its
-    // embedding row. A tower loads, and an attachment is encoded, only when
-    // a prefill window reaches one of its rows: an attachment inside the
-    // reused prefix costs its preprocessing and hash only.
+    // embedding row. A tower loads, and an attachment is preprocessed and
+    // encoded, only when a prefill window reaches one of its rows: an image
+    // inside the reused prefix costs its hash only (a clip, its log-mel too).
+    // The engine keeps the soft tokens of the attachments CachedTokens holds.
     HasMM: boolean;              // the checkpoint has a vision or audio tower
     MMMarkersOK: boolean;        // the tokenizer encodes each marker to its
                                  // placeholder id (ChatReply with attachments)
@@ -623,6 +629,8 @@ type
     OnPrefillStep: TChatNotifyEvent;
     constructor Create();
     destructor Destroy(); override;
+    // Attachments whose encoded soft tokens the engine keeps.
+    function RetainedAttachmentCount(): integer;
     // Loads tokenizer + model + KV-cache session from AOpt.ModelDir (a model
     // directory or a .gguf checkpoint file) and resolves the sampling
     // defaults into Opt. Emits progress through OnNotice. False + ErrorMsg on
@@ -755,6 +763,8 @@ type
     AudioTower: TGemma4AudioTower;
     SoftSources: array of TChatSoftSource;
     SoftSourceOf, SoftRowOf: TNeuralIntegerArray;
+    // Across calls: the soft tokens of attachments CachedTokens holds.
+    RetainedSoftTokens: array of TChatRetainedSoftTokens;
     // Qwen3.5 images: the (T, H, W) rope positions of the prompt rows of the
     // call in progress, row + RopeDelta after them; empty = the row index.
     RopeT, RopeH, RopeW: TNeuralIntegerArray;
@@ -773,11 +783,16 @@ type
     // Msgs itself when the two are the same text or no vision tower is on.
     function MessagesWithImagePlaceholders(
       const Msgs: TChatMessages): TChatMessages;
-    // Count and key of an attachment, and its tower input.
+    // Count and key of an attachment (a clip: its log-mel too).
     procedure PrepareSoftSource(const Attachment: TChatAttachment;
       const GenOpt: TChatOptions; var Source: TChatSoftSource);
+    // Source.Tokens: the retained soft tokens of its key, else the tower's.
     procedure EncodeSoftSource(var Source: TChatSoftSource);
     procedure ClearSoftSources();
+    // Keeps the soft tokens of the SoftSources and RetainedSoftTokens whose
+    // first row CachedTokens holds, and frees the others.
+    procedure RetainSoftTokensOfCachedTokens();
+    procedure FreeRetainedSoftTokens();
     // Writes Tokens[FirstPos..FirstPos+Count-1] into InV, the pad id at the
     // attachment rows, whose soft tokens it arms on ASession's embedding;
     // returns that embedding (nil when nothing was armed). The caller clears
@@ -2487,6 +2502,7 @@ begin
   VisionTower := nil;
   Qwen3VLVisionTower := nil;
   AudioTower := nil;
+  SetLength(RetainedSoftTokens, 0);
   Loaded := false;
   {$IFDEF OpenCL}
   GpuCL := nil;
@@ -2514,6 +2530,7 @@ begin
   FreeAndNil(TailIn);
   FreeAndNil(TransferSnap);
   ClearSoftSources();
+  FreeRetainedSoftTokens();
   FreeAndNil(VisionTower);
   FreeAndNil(Qwen3VLVisionTower);
   FreeAndNil(AudioTower);
@@ -2998,6 +3015,7 @@ end;
 procedure TChatEngine.ResetLiveState();
 begin
   SetLength(CachedTokens, 0);
+  FreeRetainedSoftTokens();
   ClearLivePoints();
   Session.Reset();
   if Assigned(WindowSession) then WindowSession.Reset();
@@ -3660,6 +3678,7 @@ begin
   StateReuseOK := Session.SSMCount > 0;
   FreeCheckpoints();
   SetLength(CachedTokens, 0);
+  FreeRetainedSoftTokens();
   // --cache-checkpoints: resolved here because the default follows the
   // OpenCL decision above (a fallen-back --gpu counts as CPU).
   if Opt.CacheCheckpoints < 0 then
@@ -4055,21 +4074,19 @@ end;
 procedure TChatEngine.PrepareSoftSource(const Attachment: TChatAttachment;
   const GenOpt: TChatOptions; var Source: TChatSoftSource);
 var
-  Budget: integer;
+  PatchSize, PoolK, ResizedH, ResizedW, TargetH, TargetW: integer;
   Processor: TQwen3VLImageProcessorConfig;
   // What sizes the soft tokens of an image, part of its key.
   SizeSettings: array of Int64;
 begin
   Source.Kind := Attachment.Kind;
   Source.Count := 0;
-  Source.Patches := nil;
-  Source.Resized := nil;
+  Source.Data := Attachment.Data;
+  Source.ImageSoftTokenBudget := 0;
   Source.MergedGridH := 0;
   Source.MergedGridW := 0;
   Source.Mel := nil;
   Source.Tokens := nil;
-  SetLength(Source.PosX, 0);
-  SetLength(Source.PosY, 0);
   SetLength(Source.Mask, 0);
   if Attachment.Data = nil then
     raise ENeuralChatError.Create('TChatEngine: an attachment without data');
@@ -4082,30 +4099,35 @@ begin
       (Attachment.Data.SizeY < 1) then
       raise ENeuralChatError.Create('TChatEngine: an image attachment must be' +
         ' (W,H,3) RGB');
+    // The sizes Qwen3VLResizeImageForProcessor and Gemma4PreprocessImage
+    // resize to, without the pixels: EncodeSoftSource preprocesses.
     if MMConfig.Family = cafQwen3VL then
     begin
       Processor := MMConfig.Qwen3VLProcessor;
-      Source.Resized := TNNetVolume.Create();
-      Qwen3VLResizeImageForProcessor(Attachment.Data, Processor,
-        Source.Resized);
-      Source.Count := Qwen3VLImageSlotCount(
-        Source.Resized.SizeY div Processor.PatchSize,
-        Source.Resized.SizeX div Processor.PatchSize, Processor.MergeSize);
-      Source.MergedGridH := Source.Resized.SizeY div
+      Qwen3VLSmartResize(Attachment.Data.SizeY, Attachment.Data.SizeX,
+        Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
+        Processor.MaxPixels, ResizedH, ResizedW);
+      Source.Count := Qwen3VLImageSlotCount(ResizedH div Processor.PatchSize,
+        ResizedW div Processor.PatchSize, Processor.MergeSize);
+      Source.MergedGridH := ResizedH div
         (Processor.PatchSize * Processor.MergeSize);
-      Source.MergedGridW := Source.Resized.SizeX div
+      Source.MergedGridW := ResizedW div
         (Processor.PatchSize * Processor.MergeSize);
       SizeSettings := [Processor.MinPixels, Processor.MaxPixels];
     end
     else
     begin
-      Budget := GenOpt.ImageSoftTokens;
-      if Budget <= 0 then Budget := MMConfig.Gemma4.VisionSoftTokensPerImage;
-      Source.Patches := TNNetVolume.Create();
-      Gemma4PreprocessImage(Attachment.Data, MMConfig.Gemma4.Vision.PatchSize,
-        Budget, MMConfig.Gemma4.Vision.PoolingKernelSize, Source.Patches,
-        Source.PosX, Source.PosY, Source.Count);
-      SizeSettings := [Budget];
+      Source.ImageSoftTokenBudget := GenOpt.ImageSoftTokens;
+      if Source.ImageSoftTokenBudget <= 0 then
+        Source.ImageSoftTokenBudget := MMConfig.Gemma4.VisionSoftTokensPerImage;
+      PatchSize := MMConfig.Gemma4.Vision.PatchSize;
+      PoolK := MMConfig.Gemma4.Vision.PoolingKernelSize;
+      Gemma4ImageTargetSize(Attachment.Data.SizeY, Attachment.Data.SizeX,
+        PatchSize, Source.ImageSoftTokenBudget * PoolK * PoolK, PoolK,
+        TargetH, TargetW);
+      Source.Count := ((TargetH div PatchSize) * (TargetW div PatchSize)) div
+        (PoolK * PoolK);
+      SizeSettings := [Source.ImageSoftTokenBudget];
     end;
   end
   else
@@ -4132,8 +4154,20 @@ var
   StartMs, LoadMs: QWord;
   Reader: TNNetSafeTensorsReader;
   What: string;
+  RetainedPos, PatchedSoftTokens: integer;
+  TowerInput: TNNetVolume;
+  PosX, PosY: TNeuralIntegerArray;
 begin
   if Assigned(Source.Tokens) then exit;
+  for RetainedPos := 0 to High(RetainedSoftTokens) do
+    if RetainedSoftTokens[RetainedPos].Key = Source.Key then
+    begin
+      // Source owns them for the call; RetainSoftTokensOfCachedTokens hands
+      // them back.
+      Source.Tokens := RetainedSoftTokens[RetainedPos].Tokens;
+      Delete(RetainedSoftTokens, RetainedPos, 1);
+      exit;
+    end;
   StartMs := GetTickCount64();
   if ((Source.Kind = cakImage) and (VisionTower = nil) and
       (Qwen3VLVisionTower = nil)) or
@@ -4159,11 +4193,25 @@ begin
   Source.Tokens := TNNetVolume.Create();
   if Source.Kind = cakImage then
   begin
-    if Assigned(Source.Resized) then
-      Qwen3VLVisionTower.Encode(Source.Resized, Source.Tokens, [])
-    else
-      VisionTower.Encode(Source.Patches, Source.PosX, Source.PosY,
-        Source.Tokens);
+    TowerInput := TNNetVolume.Create();
+    try
+      if MMConfig.Family = cafQwen3VL then
+      begin
+        Qwen3VLResizeImageForProcessor(Source.Data, MMConfig.Qwen3VLProcessor,
+          TowerInput);
+        Qwen3VLVisionTower.Encode(TowerInput, Source.Tokens, []);
+      end
+      else
+      begin
+        Gemma4PreprocessImage(Source.Data, MMConfig.Gemma4.Vision.PatchSize,
+          Source.ImageSoftTokenBudget,
+          MMConfig.Gemma4.Vision.PoolingKernelSize, TowerInput, PosX, PosY,
+          PatchedSoftTokens);
+        VisionTower.Encode(TowerInput, PosX, PosY, Source.Tokens);
+      end;
+    finally
+      TowerInput.Free;
+    end;
     What := 'image';
   end
   else
@@ -4186,8 +4234,6 @@ var
 begin
   for SourceCnt := 0 to High(SoftSources) do
   begin
-    FreeAndNil(SoftSources[SourceCnt].Patches);
-    FreeAndNil(SoftSources[SourceCnt].Resized);
     FreeAndNil(SoftSources[SourceCnt].Mel);
     FreeAndNil(SoftSources[SourceCnt].Tokens);
   end;
@@ -4198,6 +4244,71 @@ begin
   SetLength(RopeH, 0);
   SetLength(RopeW, 0);
   RopeDelta := 0;
+end;
+
+procedure TChatEngine.RetainSoftTokensOfCachedTokens();
+var
+  Candidates: array of TChatRetainedSoftTokens;
+  FirstRowIds: TNeuralIntegerArray;
+  InCache: array of boolean;
+  CandidateCount, CandidatePos, SourceCnt, TokenPos, KeptPos: integer;
+  IsKept: boolean;
+begin
+  Candidates := Copy(RetainedSoftTokens);
+  CandidateCount := Length(Candidates);
+  SetLength(Candidates, CandidateCount + Length(SoftSources));
+  for SourceCnt := 0 to High(SoftSources) do
+    if Assigned(SoftSources[SourceCnt].Tokens) then
+    begin
+      Candidates[CandidateCount].Key := SoftSources[SourceCnt].Key;
+      Candidates[CandidateCount].Tokens := SoftSources[SourceCnt].Tokens;
+      SoftSources[SourceCnt].Tokens := nil;
+      Inc(CandidateCount);
+    end;
+  SetLength(RetainedSoftTokens, 0);
+  if CandidateCount = 0 then exit;
+  SetLength(FirstRowIds, CandidateCount);
+  SetLength(InCache, CandidateCount);
+  for CandidatePos := 0 to CandidateCount - 1 do
+  begin
+    FirstRowIds[CandidatePos] := SoftTokenKeyId(Candidates[CandidatePos].Key, 0);
+    InCache[CandidatePos] := false;
+  end;
+  for TokenPos := 0 to High(CachedTokens) do
+    if CachedTokens[TokenPos] < 0 then
+      for CandidatePos := 0 to CandidateCount - 1 do
+        if CachedTokens[TokenPos] = FirstRowIds[CandidatePos] then
+          InCache[CandidatePos] := true;
+  for CandidatePos := 0 to CandidateCount - 1 do
+  begin
+    // The same picture twice in one call was encoded twice: keep one.
+    IsKept := false;
+    if InCache[CandidatePos] then
+    begin
+      IsKept := true;
+      for KeptPos := 0 to High(RetainedSoftTokens) do
+        if RetainedSoftTokens[KeptPos].Key = Candidates[CandidatePos].Key then
+          IsKept := false;
+    end;
+    if IsKept then
+      Insert(Candidates[CandidatePos], RetainedSoftTokens,
+        Length(RetainedSoftTokens))
+    else Candidates[CandidatePos].Tokens.Free;
+  end;
+end;
+
+procedure TChatEngine.FreeRetainedSoftTokens();
+var
+  RetainedPos: integer;
+begin
+  for RetainedPos := 0 to High(RetainedSoftTokens) do
+    RetainedSoftTokens[RetainedPos].Tokens.Free;
+  SetLength(RetainedSoftTokens, 0);
+end;
+
+function TChatEngine.RetainedAttachmentCount(): integer;
+begin
+  Result := Length(RetainedSoftTokens);
 end;
 
 procedure TChatEngine.BuildRopePositions(const PromptIds: TNeuralIntegerArray);
@@ -4373,8 +4484,6 @@ begin
     SetLength(SoftSources, Length(Attachments));
     for Next := 0 to High(SoftSources) do
     begin
-      SoftSources[Next].Patches := nil;
-      SoftSources[Next].Resized := nil;
       SoftSources[Next].Mel := nil;
       SoftSources[Next].Tokens := nil;
     end;
@@ -4523,6 +4632,7 @@ begin
     try
       SaveLiveConversation(-1);
       SetLength(CachedTokens, 0);
+      FreeRetainedSoftTokens();
       ClearLivePoints();
       SetLength(DecisionPrefixIds, 0);
       ActiveSession := PlanPrefillLadder(PrefixLen, WindowLen, WindowCount,
@@ -4622,6 +4732,7 @@ begin
       // CachedTokens lists the branch before it is fed; a failure clears it.
       SetLength(CachedTokens, LastPos + 1);
       Move(BranchIds[0], CachedTokens[PrefixLen], BranchLen * csIntegerSize);
+      RetainSoftTokensOfCachedTokens();
       FeedPrefillLadder(CachedTokens, PrefixLen, LastPos, InV, @CopyHiddenRows,
         LastPrefillWindows, LastPrefillTailWindows);
       InV.FData[0] := BranchIds[BranchLen - 1];
@@ -5340,6 +5451,7 @@ begin
     // it is not.
     SetLength(CachedTokens, Len - 1);
     if Len > 1 then Move(Tokens[0], CachedTokens[0], (Len - 1) * csIntegerSize);
+    RetainSoftTokensOfCachedTokens();
     // End-of-reply checkpoint for the next call's resume. Taken HERE, after
     // the decode loop, so the session holds exactly the tokens CachedTokens
     // lists (positions 0..Len-2) - the two must agree or the prefix test

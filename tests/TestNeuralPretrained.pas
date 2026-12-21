@@ -915,6 +915,7 @@ type
     procedure TestQwen35VLChatImagePromptIds;
     procedure TestQwen35VLChatReplyParity;
     procedure TestQwen35VLChatSecondTurnConsistency;
+    procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -22381,7 +22382,7 @@ var
   TextCfg: TGemma4Config;
   Dir: string;
   ImgA, ImgB, WaveA, WaveB: TNNetVolume;
-  Engine, Fresh: TChatEngine;
+  Engine, Fresh, Refed: TChatEngine;
   KeyIds: TNeuralIntegerArray;
   i: integer;
   Raised: boolean;
@@ -22514,6 +22515,7 @@ begin
   Dir := MakeChatModelDir('gemma4mm');
   Engine := nil;
   Fresh := nil;
+  Refed := nil;
   try
     FNotices := '';
     Engine := NewChatSlotEngine(Dir, 256, 2,
@@ -22542,7 +22544,7 @@ begin
     CheckTurn(Engine, ImgB, WaveA, 'B+A');
     AssertEquals('another picture diverges at its first row',
       FirstKeyAt(Engine), Engine.LastPrefixTokens);
-    AssertEquals('both encoded after the picture', 2,
+    AssertEquals('the picture encoded, the clip''s soft tokens kept', 1,
       Engine.LastEncodedAttachments);
 
     // clip B with picture B: the picture is in the reused prefix
@@ -22562,6 +22564,29 @@ begin
     // the last-user count moved past both expansions
     AssertEquals('slot point at id 7 of the prompt as given',
       Engine.LastPromptTokens - 2, Engine.LastReusedTokens);
+
+    AssertEquals('the other conversation''s soft tokens dropped', 0,
+      Engine.RetainedAttachmentCount());
+
+    // --no-cache-reuse feeds the whole prompt again: the soft tokens of the
+    // attachments the cached conversation holds come back without a tower run
+    Refed := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
+      IntToStr(MaxNew), '--no-cache-reuse']);
+    Turn(Refed, ImgA, WaveA);
+    AssertEquals('re-fed turn 1 encodes both', 2, Refed.LastEncodedAttachments);
+    AssertEquals('both kept', 2, Refed.RetainedAttachmentCount());
+    Turn(Refed, ImgA, WaveA);
+    CheckTurn(Refed, ImgA, WaveA, 'A+A re-fed');
+    AssertEquals('re-fed from the start', 0, Refed.LastReusedTokens);
+    AssertEquals('re-fed: nothing encoded', 0, Refed.LastEncodedAttachments);
+    Turn(Refed, ImgA, WaveB);
+    AssertEquals('re-fed: only the new clip encoded', 1,
+      Refed.LastEncodedAttachments);
+    AssertEquals('the picture and the new clip kept', 2,
+      Refed.RetainedAttachmentCount());
+    Refed.GenerateFromIds([2, 5, 7, 9, 4, 11, 6], Refed.Opt);
+    AssertEquals('a conversation without them keeps none', 0,
+      Refed.RetainedAttachmentCount());
 
     // the windowed prefill gives the same ids
     Fresh := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
@@ -22620,6 +22645,7 @@ begin
   finally
     Engine.Free;
     Fresh.Free;
+    Refed.Free;
     RemoveChatModelDir(Dir);
     ImgA.Free; ImgB.Free; WaveA.Free; WaveB.Free;
   end;
@@ -46330,6 +46356,68 @@ begin
         Fresh.CachedTokens[TokenPos], Warm.CachedTokens[TokenPos]);
   finally
     Warm.Free;
+    Fresh.Free;
+    Images[0].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// Under --no-cache-reuse turn 2 of an image conversation on tiny_qwen3_5_vl
+// feeds the image rows again from the soft tokens the engine kept (no tower
+// run) and decodes the ids of a fresh engine; a conversation without the
+// image frees them. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatEmbeddingReuse;
+var
+  Dir, Content, Reply: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Refed, Fresh: TChatEngine;
+  Images: array[0..0] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  TokenPos: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Refed := nil;
+  Fresh := nil;
+  Images[0] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'one_image'), Content, Images, Attachments);
+    Refed := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6', '--no-cache-reuse']);
+    Fresh := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Msgs := [ChatMessage('user', Content)];
+    Reply := Refed.ChatReply(Msgs, Attachments, Refed.Opt);
+    AssertEquals('turn 1 encodes the image', 1, Refed.LastEncodedAttachments);
+    AssertEquals('turn 1 keeps its soft tokens', 1,
+      Refed.RetainedAttachmentCount());
+    Msgs := [Msgs[0], ChatMessage('assistant', Reply),
+      ChatMessage('user', 'Say hi.')];
+    Refed.ChatReply(Msgs, Attachments, Refed.Opt);
+    AssertEquals('turn 2 re-fed from the start', 0, Refed.LastReusedTokens);
+    AssertEquals('turn 2 encodes nothing', 0, Refed.LastEncodedAttachments);
+    Fresh.ChatReply(Msgs, Attachments, Fresh.Opt);
+    AssertEquals('fresh engine encodes the image', 1,
+      Fresh.LastEncodedAttachments);
+    AssertTrue('turn 2: a reply', Refed.LastCompletionTokens >= 1);
+    AssertEquals('turn 2 cached ids', Length(Fresh.CachedTokens),
+      Length(Refed.CachedTokens));
+    for TokenPos := 0 to High(Refed.CachedTokens) do
+      AssertEquals('turn 2 id ' + IntToStr(TokenPos),
+        Fresh.CachedTokens[TokenPos], Refed.CachedTokens[TokenPos]);
+    Refed.ChatReply([ChatMessage('user', 'Say hi.')], Refed.Opt);
+    AssertEquals('a conversation without the image keeps none', 0,
+      Refed.RetainedAttachmentCount());
+  finally
+    Refed.Free;
     Fresh.Free;
     Images[0].Free;
     RemoveChatModelDir(Dir);
