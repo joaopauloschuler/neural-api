@@ -542,7 +542,7 @@ LCM-LoRA or LCM-distilled checkpoint has been run yet.
 | Stable Diffusion 1.x (e.g. `runwayml/stable-diffusion-v1-5`) | coded; pico parity against diffusers; no real checkpoint run yet |
 | Stable Diffusion 2.x (e.g. `stabilityai/stable-diffusion-2-1`, 768x768, `v_prediction`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
 | Stable Diffusion x4 upscaler (`stabilityai/stable-diffusion-x4-upscaler`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
-| SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, 1024x1024) | coded; pico parity against diffusers (`TestStableDiffusionXL*`); see [SDXL](#sdxl) |
+| SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, 1024x1024) | coded; pico parity against diffusers (`TestStableDiffusionXL*`); the real checkpoint matches diffusers at 128x128 in the opt-in `TestStableDiffusionXLRealCheckpointAgainstDiffusers`; the example generates the prompt's picture at 1024x1024 with `--gpu`; see [SDXL](#sdxl) |
 | SDXL refiner (`stabilityai/stable-diffusion-xl-refiner-1.0`) | refused (its folder has no `text_encoder/`) |
 
 What SD 2.x changes, and how the pipeline reads it from the folder:
@@ -621,6 +621,32 @@ prints the pipeline's `Error:` line and exits with code 1. IP-Adapter
 supported on SDXL. A refiner folder (no
 `text_encoder/`) and a VAE with `latents_mean` are refused when the folder
 opens.
+
+### Time and memory at 1024x1024
+
+`stable-diffusion-xl-base-1.0`, prompt "a photo of an astronaut riding a horse
+on mars", seed 42, Euler, guidance 5.0, 1024x1024, 20 steps, `--stats`, built
+with `-dOpenCL`. MB is 1024 x 1024 bytes (the MiB of `nvidia-smi`).
+
+| Flags | Machine | s/step | Total s | Peak host MB | Peak GPU MB | VAE decode s |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--gpu` | Colab A100 40 GB | 6.80 | 272.6 | 31587 | 18754 | 1.03 |
+| `--gpu --int8` | Colab A100 40 GB | 6.52 | 174.0 | 4752 | 16366 | 1.03 |
+| `--gpu --int8` | Colab L4 | 6.50 | 212.8 | 4924 | 15920 | 1.89 |
+| `--gpu --int8 --vae-tile 512` | Colab L4 | 6.53 | 171.5 | 4702 | 15920 | 3.83 |
+| `--gpu --int8 --vae-tile 256` | Colab L4 | 6.56 | 168.6 | 4702 | 15920 | 2.52 |
+
+s/step is the denoise stage over 20 (two UNet passes per step). Peak host MB
+is the whole-run peak: on the A100 rows the maximum resident size of
+`/usr/bin/time -v` (their stage table has no `peak MB` column), on the L4 rows
+the largest `peak MB` row (load UNet). Peak GPU MB is the largest `nvidia-smi`
+memory.used sample (one per second), reached in the denoise in every run. With
+`--int8` the UNet loads in 22.1 s instead of 101.8 s. Tiled decode against
+`--vae-tile 0`: PSNR 40.96 dB at 512, 36.82 dB at 256. In the L4 `--vae-tile 0`
+run the load text encoder stage took 46.0 s, 8.0 s and 8.1 s in the two tiled
+runs. Without `--gpu` the pipeline computes on one thread (99% CPU in
+`/usr/bin/time -v`): one FP32 UNet pass took 17.4 s at 128x128 and 59.3 s at
+256x256 on the CPU of the Colab A100 VM.
 
 ## FreeU (`--freeu`)
 

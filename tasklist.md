@@ -610,14 +610,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         against tile 256: 39.12 dB. The three PNGs show the astronaut of
         XL12; the differences sit on edges and the gravel, with no seams at
         the tile borders.
-  - [ ] XL11. Memory and time at 1024x1024 in README.md "## SDXL", from
-        the `--gpu` runs at 1024x1024, 20 steps, already recorded in XL12
-        (FP32 and `--int8`, un-tiled) and XL-MEM (`--int8`, `--vae-tile`
-        0, 512 and 256): seconds per step, VAE decode seconds, peak host
-        memory per stage from the `--stats` `peak MB` column and the stage
-        that holds it, whole-run peak from `/usr/bin/time -v` on runs
-        without `--stats`, peak GPU memory, PSNR of `--int8` against FP32
-        and of each tile size against `--vae-tile 0`. Depends on XL-MEM.
+  - [x] XL11. examples/StableDiffusion/README.md "### Time and memory at
+        1024x1024" (under "## SDXL") holds the XL12 and XL-MEM `--gpu` runs.
   - [x] XL12. `--gpu` on the real checkpoint (Colab A100 40 GB).
         examples/StableDiffusion built with lazbuild (`-dOpenCL`), prompt
         of XL10, seed 42, Euler, guidance 5.0. Agreement, PSNR of the
@@ -694,7 +688,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `denoising_end` / `denoising_start`. XL4 refuses its folder.
     - Single-file checkpoints: a separate entry for SD 1.5 and SDXL.
     - `*.fp16.safetensors`: the F16 item; XL10 uses the F32 files.
-    - Attention slicing: XL11 decides whether SDXL needs it.
+    - Attention slicing: open whether SDXL wants it. At 1024x1024 with
+      `--gpu` the GPU memory peaks in the denoise: 18.3 GiB FP32 and
+      16.0 GiB `--int8` on the A100, 15.9 GiB `--int8` on the L4.
 - [ ] bitsandbytes 4-bit checkpoints as `save_pretrained` writes them (NF4
       and FP4, with and without double quantization) load through
       `BuildFromPretrained`, ChatTerminal and ChatServer (plan written
