@@ -462,8 +462,8 @@ var
   ChunkElements, ChunkFirst, ChunkCount, ChunkLast, FirstByte, FirstBlock,
     BlockCount, Done: Int64;
 begin
-  // One code byte holds two elements, so a chunk's codes fill at most one
-  // NeuralLoaderStageBytes buffer.
+  // One code byte holds two elements, so a chunk reads at most
+  // NeuralLoaderStageBytes + 1 code bytes (the + 1 when it starts odd).
   ChunkElements := Int64(NeuralLoaderStageBytes) * 2;
   if ChunkElements > NumElements then ChunkElements := NumElements;
   if ChunkElements < 1 then ChunkElements := 1;

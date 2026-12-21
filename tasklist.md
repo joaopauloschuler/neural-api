@@ -515,7 +515,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `.quant_state.bitsandbytes__fp4` exists, or `.absmax` is not F32.
         It takes the block size as the constant 64 and never reads
         `.quant_map`.
-      - A quantized linear answers `CanStreamTensorRows` false, so
+      - Through `TNNetSafeTensorsReader`, a quantized linear answers
+        `CanStreamTensorRows` false, so
         `LoadLlamaLinearWeights` switches off the direct int8 route and the
         row-stream route, decodes the whole `[SrcRows, InDim]` tensor to
         FP32 per call, and takes the FP32 route
