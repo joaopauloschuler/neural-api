@@ -139,6 +139,25 @@ keeps the checkpoint's limits. A message that spells `<|image_pad|>`,
 or holds a different number of `<|image|>` markers than attached pictures, is
 refused, and the engine stays usable.
 
+```
+$ ChatTerminal Qwen3.5-0.8B/ --greedy --reasoning-effort off --image-tokens 256 \
+    --max-new-tokens 32 --image photo.png -p "Describe the picture in detail."
+...
+[image photo.png 640x480 attached to the next message]
+[vision tower loaded in 2.8s, kept for the next attachments]
+[image attachment: 234 soft tokens in 9.9s]
+This is a colorful, abstract digital artwork featuring three geometric shapes set against a vibrant, blurred background.
+...
+```
+
+That run is CPU, int8 weights; `--fp32`, and `--gpu` with either weight mode,
+print the same reply. In the REPL, `/image photo.png`, the question, then a
+follow-up question without an image: the second turn resumes from a cache
+checkpoint (`--stats`: 247 of 309 prompt tokens reused) instead of encoding
+the picture again. What is verified on which checkpoint, and the measured
+tower times and memory, are under *Qwen3.5 image input* in
+[README.md](README.md).
+
 ## Sample session
 
 ```

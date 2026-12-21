@@ -146,7 +146,7 @@ row: through ChatServer's `POST /v1/systemone`):
 | Qwen/Qwen2.5-{0.5B,1.5B,3B,7B,14B,32B}-Instruct | qwen2 |
 | Qwen/Qwen3-0.6B | qwen3 |
 | Qwen/Qwen3-30B-A3B-Thinking-2507 | qwen3_moe |
-| Qwen/Qwen3.5-0.8B | qwen3_5 |
+| Qwen/Qwen3.5-0.8B (also with an image: `--image`, ChatServer `image_url`; see *Qwen3.5 image input* below) | qwen3_5 |
 | Qwen/Qwen3.5-4B | qwen3_5 |
 | Qwen/Qwen3.6-27B | qwen3_5 |
 | Qwen/Qwen3.8-27B | qwen3_5 |
@@ -290,6 +290,43 @@ markers do not match the attached pictures; ChatServer joins the text parts of
 one content array with nothing (the Qwen3.5 chat template does the same; a
 line break for every other checkpoint) and refuses an image in a system
 message.
+
+**Qwen3.5 image input: what is verified.** On Qwen/Qwen3.5-0.8B the engine's
+greedy ids for image prompts equal those of Hugging Face transformers (CPU,
+FP32), and under `--gpu` they equal the CPU's. ChatTerminal (`--image`,
+`/image`) and ChatServer (`image_url` with a `data:` URI) have run on that
+checkpoint on the CPU and under `--gpu`: with a 640x480 photo, `--greedy
+--reasoning-effort off --image-tokens 256` and 32 new tokens, ChatServer's
+reply text equals ChatTerminal's (`--fp32`, CPU and `--gpu`), ChatServer answers
+an `https://` image URL and an image in a system message with a 400 that says
+why, and a second REPL turn without the image resumes from a cache checkpoint
+(247 of 309 prompt tokens reused). Not verified: larger Qwen3.5 checkpoints,
+the `qwen3_5_moe` variant, video, remote image URLs (refused by design), and
+the web UI.
+
+Measured on Qwen/Qwen3.5-0.8B with ChatTerminal, `--greedy --reasoning-effort
+off`, default weights (int8) unless the row says otherwise. Measurement
+conditions: a Colab VM with an Intel Xeon at 2.20 GHz (12 CPU threads, all used
+by the default parallel forward) and an NVIDIA L4 for `--gpu`. Times are the
+program's own notices and `--stats` lines, three runs each; peak RSS is
+`/usr/bin/time -v`, one run.
+
+| What | CPU | `--gpu` |
+| --- | --- | --- |
+| vision tower load (`[vision tower loaded in ...]`) | 2.8 s, 2.8 s, 2.8 s | 2.8 s, 2.8 s, 2.8 s |
+| 448x448 picture: 196 image rows; tower time as the first image of the process | 8.2 s, 8.7 s, 9.0 s | 5.6 s, 5.6 s, 5.6 s |
+| 1024x768 picture at the checkpoint's limits (`--image-tokens 0`): 768 image rows; tower time as the second image | 25.5 s, 26.1 s, 25.7 s | 5.1 s, 5.1 s, 5.1 s |
+| 640x480 photo with `--image-tokens 256`: 234 image rows; tower time as the only image | 9.4 s (`--fp32`), 9.9 s (int8), 10.2 s (`--int4`), one run each | 5.9 s in each weight mode, one run each |
+| peak RSS, text-only one-shot ("Describe the picture in detail.", 32 new tokens) | 2.43 GB; with `--no-vision` 2.43 GB (the tower loads at the first image only) | not measured |
+| peak RSS, the same one-shot with the 640x480 photo (`--image-tokens 256`) | 6.85 GB | not measured |
+| text-only prefill, 1733-token prompt, multimodal build (M-RoPE, no image) vs `--no-vision` | 68.8, 68.8, 68.8 vs 70.8, 69.4, 69.2 tokens/s | not repeated here (decode 160.1 vs 160.4 tokens/s, measured for commit 0d4f7b65) |
+| text-only decode, same runs (32 new tokens) | 40.1, 40.6, 39.7 vs 20.8, 41.7, 39.8 tokens/s | |
+| greedy ids of the photo prompt equal to `--fp32` (CPU, 32 new tokens) | int8 32 of 32; `--int4` 24 of 32 (the first 22 equal) | |
+
+Under `--gpu`, 196 rows as the first image take 5.6 s and 768 rows as the
+second 5.1 s, so most of the first image's time is not per-row work; how it
+splits was not measured. The `--int4` reply under `--gpu` differs from the CPU `--int4` reply in one
+word ("shapes against" for "shapes set against"); the `--fp32` and int8 replies are equal on both.
 
 The model is always built with `pTrainable=false` — neither program trains,
 so the per-layer error buffers and each neuron's optimizer-state volumes
