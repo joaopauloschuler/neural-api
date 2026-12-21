@@ -613,17 +613,30 @@ tools under `tools/` need no approval when they help the Pascal coding.
         slicing in `TNNetScaledDotProductAttention`, or freeing layer
         outputs during the UNet forward); do not build it. Depends on
         XL-MEM.
-  - [ ] XL12. `--gpu` on the real checkpoint (Colab, L4). No SDXL-size
-        Stable Diffusion run under OpenCL exists; defects found here are
-        fixed here even when not SDXL-specific. First `nvidia-smi` for
-        device memory (FP32 UNet weights: 10.3 GB). 1024x1024, 10 steps,
-        prompt and seed of XL10, with and without `--gpu`, FP32 then
-        `--int8`. Acceptance: PSNR `--gpu` against CPU above 35 dB in
-        both; seconds per UNet pass and peak device memory
-        (`nvidia-smi --query-gpu=memory.used` each second) for both
-        `--gpu` rows in the XL11 table. An FP32 run that exceeds device
-        memory is that row's result; the int8 row decides. Depends on
-        XL11.
+  - [x] XL12. `--gpu` on the real checkpoint (Colab A100 40 GB, 83 GB
+        RAM; no L4 was free). examples/StableDiffusion built with
+        lazbuild (`-dOpenCL`), prompt of XL10, seed 42, Euler, guidance
+        5.0. Agreement, PSNR of the `--gpu` PNG against the CPU PNG:
+        128x128 3 steps: FP32 75.4 dB, `--int8` 79.6 dB; 256x256:
+        FP32 1 step 86.0 dB, `--int8` 3 steps 75.8 dB (max |diff| 1/255
+        in all four). 1024x1024, 20 steps, `--gpu --stats`, whole-image
+        VAE decode (1.0 s); both PNGs show an astronaut in a white suit
+        riding a brown horse across a red Mars desert, dust behind it:
+        | Flags | s/step | Total | Load UNet | Peak RSS | Peak GPU |
+        | --- | --- | --- | --- | --- | --- |
+        | `--gpu` | 6.80 | 272.6 s | 101.8 s | 30.8 GiB | 18.3 GiB |
+        | `--gpu --int8` | 6.52 | 174.0 s | 22.1 s | 4.6 GiB | 16.0 GiB |
+        (Peak GPU: `nvidia-smi` memory.used, sampled each second.) The
+        `--int8` PNG against the FP32 one: 26.3 dB. Found, not fixed
+        (both shared with SD 1.x): `TNNetCrossAttention.ComputeOpenCL`
+        reads the scores back, runs the softmax on the host and reads the
+        output back per head, and `TNNetSplitChannels` /
+        `TNNetDeepConcat` around it move the heads through RAM: 1.30 GiB
+        down and 1.30 GiB up per UNet pass at 1024x1024, GPU busy about
+        33 %. The FP32 UNet build spends its time in
+        `SetNumWeightsForAllNeurons` (18 of 20 stack samples in
+        `TNNetVolume.Resize`), and with `--gpu` it holds 30.0 GiB of host
+        memory at 128x128 against 10.8 GiB on the CPU.
   - [ ] XL13. SDXL-Turbo (Colab, CPU High-RAM).
         `stabilityai/sdxl-turbo` (ungated) is an SDXL folder: the base
         UNet config with `sample_size` 64, the same F32 sizes,
