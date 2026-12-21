@@ -23079,11 +23079,17 @@ begin
           '" is not in the target_modules of ' + ConfigName + '.');
       DType := FBase.GetDType(BaseName);
       BaseDimCount := FBase.DimCount(BaseName);
-      if ((DType <> 'F32') and (DType <> 'F16') and (DType <> 'BF16')) or
+      // A bnb 4-bit base serves decoded FP32, as PEFT merges into
+      // dequantize_bnb_weight(weight); a quantized GGUF base is refused.
+      if ((DType <> 'F32') and (DType <> 'F16') and (DType <> 'BF16') and
+        not IsBnb4bitDType(DType)) or
         ((BaseDimCount <> 2) and (BaseDimCount <> 4)) then
-        ImportError('LoRA merge: base tensor "' + BaseName + '" (dtype ' +
-          DType + ', shape ' + FBase.ShapeAsString(BaseName) +
-          ') is not a dense F32/F16/BF16 matrix or convolution kernel.');
+        ImportError('LoRA merge: base tensor "' + BaseName + '" has dtype ' +
+          DType + ' and shape ' + FBase.ShapeAsString(BaseName) +
+          '; a LoRA adapter merges only into an F32/F16/BF16 matrix or ' +
+          'convolution kernel or an NF4/FP4 linear of a bitsandbytes 4-bit ' +
+          'file. A quantized GGUF base is not supported: use the F32/F16 ' +
+          'GGUF or the safetensors checkpoint.');
       Module.AName := AdapterKey;
       Module.BName := BName;
       Module.OutDim := integer(FBase.DimSize(BaseName, 0));

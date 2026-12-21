@@ -3,7 +3,7 @@
 
 Coded by Claude (AI).
 
-Needs CUDA, torch, bitsandbytes and transformers (run it on a Colab GPU VM).
+Needs CUDA, torch, bitsandbytes, transformers and peft (run it on a Colab GPU VM).
 Run from the repository root:
 
     python3 tools/make_pico_bnb_fixture.py [--seed N] [--out DIR]
@@ -29,6 +29,10 @@ Writes flat files into tests/fixtures/pico_bnb/:
   int8_keys.safetensors
       the state dict of one bnb.nn.Linear8bitLt under
       model.layers.0.self_attn.q_proj (weight I8, SCB, weight_format).
+  llama_nf4_dq_lora/adapter_config.json, adapter_model.safetensors, ref.safetensors
+      a PEFT LoRA (r 2, lora_alpha 4, q_proj and v_proj, nonzero B) over the
+      pico bnb Llama, written by PEFT's save_pretrained; ref.safetensors holds
+      `input_ids` and the PEFT logits (adapter unmerged, compute dtype float32).
 
 `decode_bnb4bit` below is the format specification in numpy; the tool asserts
 that it equals the bitsandbytes decode of every quantized linear it writes.
@@ -44,6 +48,7 @@ import bitsandbytes as bnb
 import bitsandbytes.functional as bnbf
 from safetensors.numpy import load_file
 from safetensors.torch import save_file
+from peft import LoraConfig, get_peft_model
 from transformers import (BitsAndBytesConfig, GPT2Config, GPT2LMHeadModel,
                           LlamaConfig, LlamaForCausalLM)
 
@@ -52,6 +57,11 @@ DEFAULT_OUT = "tests/fixtures/pico_bnb"
 INPUT_IDS = [1, 7, 30, 12, 4, 25, 18, 9]
 MIN_ARGMAX_MARGIN = 0.3     # smallest top1 - top2 logit gap of the pico Llama
 QS_SUFFIX = ".quant_state.bitsandbytes__"
+LORA_DIR = "llama_nf4_dq_lora"
+LORA_SEED = 8               # chosen for its argmax margin (0.30) in the adapted logits
+LORA_FACTOR_STD = 0.3       # A and B values; PEFT's zero B would change nothing
+MIN_LORA_LOGIT_CHANGE = 0.5
+MIN_LORA_ARGMAX_MARGIN = 0.25
 
 
 def decode_bnb4bit(tensors, name):
@@ -219,7 +229,7 @@ def quantized_save(model, tag, out_dir, logits_check):
             name = module_name + ".weight"
             print_listing(tag, tensors, name)
             check_decode(tensors, name, bnb_decode(module.weight).float().cpu().numpy(), 1e-6)
-    return tensors
+    return tensors, quantized, logits
 
 
 def quantized_names(tensors):
@@ -243,7 +253,50 @@ def write_llama(out_dir, seed):
         margin = argmax_margin(logits)
         print(f"[llama_nf4_dq] smallest argmax margin {margin:.4f}")
         assert margin >= MIN_ARGMAX_MARGIN, "pick another --seed"
-    quantized_save(model, "llama_nf4_dq", out_dir, logits_check)
+    _, quantized, logits = quantized_save(model, "llama_nf4_dq", out_dir, logits_check)
+    write_llama_lora(out_dir, quantized, logits)
+
+
+def write_llama_lora(out_dir, quantized, base_logits):
+    """PEFT LoRA over the bnb Llama `quantized`; its files and logits."""
+    lora_config = LoraConfig(task_type="CAUSAL_LM", r=2, lora_alpha=4,
+                             lora_dropout=0.0, target_modules=["q_proj", "v_proj"])
+    peft_model = get_peft_model(quantized, lora_config).eval()
+    gen = torch.Generator().manual_seed(LORA_SEED)
+    with torch.no_grad():
+        for name, param in peft_model.named_parameters():
+            if ".lora_A." in name or ".lora_B." in name:
+                param.copy_(torch.randn(param.shape, generator=gen) * LORA_FACTOR_STD)
+        ids = torch.tensor([INPUT_IDS])
+        logits = peft_model(input_ids=ids.cuda()).logits.float().cpu()
+    change = (logits - base_logits).abs().max().item()
+    margin = argmax_margin(logits[0])
+    print(f"[{LORA_DIR}] max |logit change| {change:.4f}, argmax changed at "
+          f"{(logits.argmax(-1) != base_logits.argmax(-1)).sum().item()} of "
+          f"{len(INPUT_IDS)} positions, smallest argmax margin {margin:.4f}")
+    assert change >= MIN_LORA_LOGIT_CHANGE and margin >= MIN_LORA_ARGMAX_MARGIN, \
+        "pick another LORA_SEED"
+    lora_dir = os.path.join(out_dir, LORA_DIR)
+    os.makedirs(lora_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        peft_model.save_pretrained(tmp)
+        with open(os.path.join(tmp, "adapter_model.safetensors"), "rb") as f:
+            adapter_bytes = f.read()
+        with open(os.path.join(tmp, "adapter_config.json")) as f:
+            adapter_config = json.load(f)
+    # Deterministic: the temp path of the base and the set order of the targets.
+    adapter_config["base_model_name_or_path"] = None
+    adapter_config["target_modules"] = sorted(adapter_config["target_modules"])
+    with open(os.path.join(lora_dir, "adapter_model.safetensors"), "wb") as f:
+        f.write(adapter_bytes)
+    with open(os.path.join(lora_dir, "adapter_config.json"), "w") as f:
+        json.dump(adapter_config, f, indent=2, sort_keys=True)
+        f.write("\n")
+    save_file({"input_ids": ids, "logits": logits.contiguous()},
+              os.path.join(lora_dir, "ref.safetensors"))
+    for key, value in sorted(load_file(os.path.join(lora_dir,
+                                                    "adapter_model.safetensors")).items()):
+        print(f"  {key}: {value.dtype} {list(value.shape)}")
 
 
 def write_gpt2(out_dir, seed):
@@ -251,7 +304,7 @@ def write_gpt2(out_dir, seed):
     config = GPT2Config(n_embd=16, n_layer=1, n_head=2, vocab_size=32,
                         n_positions=16, initializer_range=0.3)
     model = GPT2LMHeadModel(config).eval()
-    tensors = quantized_save(model, "gpt2_nf4", out_dir, lambda logits: None)
+    tensors, _, _ = quantized_save(model, "gpt2_nf4", out_dir, lambda logits: None)
     # Conv1D stores [in, out]; compare the file's decode with W and W^T.
     for module in ("transformer.h.0.attn.c_attn", "transformer.h.0.mlp.c_fc"):
         original = model.get_submodule(module).weight.detach().numpy()
@@ -277,8 +330,10 @@ def main():
     write_gpt2(args.out, args.seed)
     print("NF4 codebook:", bnbf.get_4bit_type("nf4", device="cpu").tolist())
     print("FP4 codebook:", bnbf.get_4bit_type("fp4", device="cpu").tolist())
-    for file_name in sorted(os.listdir(args.out)):
-        print(f"{file_name}: {os.path.getsize(os.path.join(args.out, file_name))} bytes")
+    for root, _, file_names in sorted(os.walk(args.out)):
+        for file_name in sorted(file_names):
+            path = os.path.join(root, file_name)
+            print(f"{os.path.relpath(path, args.out)}: {os.path.getsize(path)} bytes")
 
 
 if __name__ == "__main__":

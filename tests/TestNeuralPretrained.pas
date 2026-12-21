@@ -765,6 +765,8 @@ type
     procedure TestBuildFromPretrainedBnb4bitLogitParity;
     procedure TestBuildGPT2Bnb4bitLogitParity;
     procedure TestBnb8bitCheckpointRaises;
+    procedure TestLoRAMergeOverBnb4bitBase;
+    procedure TestLoRAMergeRefusesQuantizedGGUFBase;
     procedure TestShardedReaderMatchesSingleFile;
     procedure TestShardedLlamaLogitsBitIdentical;
     procedure TestDistilGPT2LogitParity;
@@ -78585,6 +78587,31 @@ begin
   end;
 end;
 
+// The first position whose argmax over VocabSize logits differs between
+// Expected and Got (both [positions * VocabSize]); -1 when none does.
+function FirstArgMaxMismatch(Expected, Got: TNNetVolume;
+  VocabSize: integer): integer;
+var
+  PositionPos, MaxPositionPos: integer;
+
+  function PositionArgMax(Logits: TNNetVolume; Position: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    Result := 0;
+    for VocabPos := 1 to VocabSize - 1 do
+      if Logits.FData[Position * VocabSize + VocabPos] >
+         Logits.FData[Position * VocabSize + Result] then Result := VocabPos;
+  end;
+
+begin
+  MaxPositionPos := Expected.Size div VocabSize - 1;
+  for PositionPos := 0 to MaxPositionPos do
+    if PositionArgMax(Expected, PositionPos) <>
+       PositionArgMax(Got, PositionPos) then exit(PositionPos);
+  Result := -1;
+end;
+
 // BuildFromPretrained on the pico bnb 4-bit Llama (NF4, double quantization):
 // FP32 logits match transformers; int8 and int4 builds keep the FP32 argmax.
 procedure TTestNeuralPretrained.TestBuildFromPretrainedBnb4bitLogitParity;
@@ -78599,25 +78626,11 @@ var
   MaxDiff: double;
   LayerPos: integer;
 
-  function PositionArgMax(Logits: TNNetVolume; Position: integer): integer;
-  var
-    VocabPos: integer;
-  begin
-    Result := 0;
-    for VocabPos := 1 to cVocab - 1 do
-      if Logits.FData[Position * cVocab + VocabPos] >
-         Logits.FData[Position * cVocab + Result] then Result := VocabPos;
-  end;
-
   procedure AssertSameArgMax(const BuildName: string);
-  var
-    PositionPos: integer;
   begin
     ComputeBnb4bitReferenceInput(NN, RefPath, QuantLogits);
-    for PositionPos := 0 to cSeqLen - 1 do
-      AssertEquals(BuildName + ' argmax at position ' + IntToStr(PositionPos),
-        PositionArgMax(FP32Logits, PositionPos),
-        PositionArgMax(QuantLogits, PositionPos));
+    AssertEquals(BuildName + ': first position whose argmax differs', -1,
+      FirstArgMaxMismatch(FP32Logits, QuantLogits, cVocab));
   end;
 
 begin
@@ -78733,6 +78746,171 @@ begin
     Pos('bitsandbytes 8-bit (load_in_8bit)', RaisedMessage) > 0);
   AssertTrue('the message says it is not supported: ' + RaisedMessage,
     Pos('not supported', RaisedMessage) > 0);
+end;
+
+// A PEFT LoRA (pico_bnb/llama_nf4_dq_lora) over the pico bnb 4-bit Llama
+// merges as decode(base) + delta: logits match PEFT; int8 keeps the argmax.
+procedure TTestNeuralPretrained.TestLoRAMergeOverBnb4bitBase;
+const
+  cSeqLen = 8;
+  cVocab = 32;
+  QName = 'model.layers.0.self_attn.q_proj.weight';
+  KName = 'model.layers.0.self_attn.k_proj.weight';
+  AdapterQPrefix = 'base_model.model.model.layers.0.self_attn.q_proj.';
+  cLoRAScale = 2.0; // lora_alpha 4 / r 2
+  cFirstRow = 5;
+  cRowCount = 7;
+var
+  WeightsPath, ConfigPath, AdapterDir, RefPath: string;
+  NN: TNNet;
+  Reader: TNNetLoRAMergeReader;
+  BnbReader: TNNetBnb4bitReader;
+  Merged, Expected, Rows, AdaptedLogits, BaseLogits, QuantLogits: TNNetVolume;
+  MaxDiff: double;
+  ElemPos, RowSize: integer;
+begin
+  WeightsPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq.safetensors');
+  ConfigPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_config.json');
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_lora' + DirectorySeparator + 'ref.safetensors');
+  AdapterDir := ExtractFilePath(RefPath);
+  NN := nil;
+  Reader := nil;
+  Merged := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Rows := TNNetVolume.Create;
+  AdaptedLogits := TNNetVolume.Create;
+  BaseLogits := TNNetVolume.Create;
+  QuantLogits := TNNetVolume.Create;
+  try
+    Reader := TNNetLoRAMergeReader.Create(
+      CreatePretrainedTensorReader(WeightsPath), AdapterDir);
+    AssertEquals('adapted tensors', 2, Reader.AdaptedTensorCount);
+    AssertEquals('adapted quantized linear dtype', 'F32', Reader.GetDType(QName));
+    AssertEquals('unadapted quantized linear dtype', 'NF4',
+      Reader.GetDType(KName));
+    // Whole tensor and a row range against decode(base) + scale * B @ A.
+    Reader.LoadTensorFlat(QName, Merged);
+    BnbReader := TNNetBnb4bitReader.Create(WeightsPath);
+    try
+      BnbReader.LoadTensorFlat(QName, Expected);
+    finally
+      BnbReader.Free;
+    end;
+    AddExpectedLoRADelta(Expected, AdapterDir + 'adapter_model.safetensors',
+      AdapterQPrefix + 'lora_A.weight', AdapterQPrefix + 'lora_B.weight',
+      cLoRAScale);
+    AssertEquals('merged size', Expected.Size, Merged.Size);
+    for ElemPos := 0 to Expected.Size - 1 do
+      AssertEquals('merged element ' + IntToStr(ElemPos),
+        Expected.FData[ElemPos], Merged.FData[ElemPos], 1e-6);
+    RowSize := integer(Reader.DimSize(QName, 1));
+    Reader.LoadTensorRowsFlat(QName, cFirstRow, cRowCount, RowSize, Rows);
+    AssertEquals('row range size', cRowCount * RowSize, Rows.Size);
+    for ElemPos := 0 to Rows.Size - 1 do
+      AssertEquals('row range element ' + IntToStr(ElemPos),
+        Expected.FData[cFirstRow * RowSize + ElemPos], Rows.FData[ElemPos],
+        1e-6);
+    FreeAndNil(Reader);
+
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false, {pWeightOwner=}nil, AdapterDir);
+    AssertEquals('quantized linears counted', 7,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, AdaptedLogits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, AdaptedLogits);
+    AssertTrue('LoRA over bnb 4-bit vs PEFT: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false);
+    ComputeBnb4bitReferenceInput(NN, RefPath, BaseLogits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, BaseLogits);
+    AssertTrue('the adapter moves the logits: max |diff| to the adapter-free ' +
+      'build = ' + FloatToStr(MaxDiff) + ' must be > 1e-2', MaxDiff > 1e-2);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}true, {pWeightOwner=}nil, AdapterDir);
+    ComputeBnb4bitReferenceInput(NN, RefPath, QuantLogits);
+    AssertEquals('int8: first position whose argmax differs', -1,
+      FirstArgMaxMismatch(AdaptedLogits, QuantLogits, cVocab));
+  finally
+    QuantLogits.Free;
+    BaseLogits.Free;
+    AdaptedLogits.Free;
+    Rows.Free;
+    Expected.Free;
+    Merged.Free;
+    Reader.Free;
+    NN.Free;
+  end;
+end;
+
+// A LoRA adapter over a Q8_0 GGUF base raises, naming the dtype and the
+// unsupported quantized GGUF base.
+procedure TTestNeuralPretrained.TestLoRAMergeRefusesQuantizedGGUFBase;
+const
+  QName = 'model.layers.0.self_attn.q_proj.weight';
+  AdapterQPrefix = 'base_model.model.model.layers.0.self_attn.q_proj.';
+var
+  GGUFPath, AdapterDir, QDType, RaisedMessage: string;
+  GGUFReader: TNNetGGUFReader;
+  Writer: TNNetSafeTensorsWriter;
+  ConfigText: TStringList;
+  Config: TLlamaConfig;
+  OutDim, InDim: integer;
+begin
+  GGUFPath := FixturePath('tiny_llama_q8.gguf');
+  GGUFReader := CreateLlamaGGUFReader(GGUFPath, Config);
+  try
+    QDType := GGUFReader.GetDType(QName);
+    OutDim := integer(GGUFReader.DimSize(QName, 0));
+    InDim := integer(GGUFReader.DimSize(QName, 1));
+  finally
+    GGUFReader.Free;
+  end;
+  AssertEquals('q_proj dtype of the GGUF fixture', 'Q8_0', QDType);
+  AdapterDir := GetTempDir(false) + 'cai_lora_gguf_' +
+    IntToStr(Random(1000000)) + DirectorySeparator;
+  AssertTrue('temp adapter dir', ForceDirectories(AdapterDir));
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.Text := '{"peft_type": "LORA", "r": 2, "lora_alpha": 4, ' +
+      '"target_modules": ["q_proj"]}';
+    ConfigText.SaveToFile(AdapterDir + 'adapter_config.json');
+    Writer := TNNetSafeTensorsWriter.Create(
+      AdapterDir + 'adapter_model.safetensors');
+    try
+      AddRandomLoRAFactor(Writer, AdapterQPrefix + 'lora_A.weight', 2, InDim);
+      AddRandomLoRAFactor(Writer, AdapterQPrefix + 'lora_B.weight', OutDim, 2);
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+    end;
+    RaisedMessage := '';
+    try
+      BuildFromGGUFEx(GGUFPath, Config, {pSeqLen=}0, {pTrainable=}false,
+        {pQuantizeInt8=}false, {pWeightOwner=}nil, AdapterDir).Free;
+    except
+      on E: EPretrainedImportError do RaisedMessage := E.Message;
+    end;
+    AssertTrue('a LoRA adapter over a Q8_0 GGUF base must be refused',
+      RaisedMessage <> '');
+    AssertTrue('the message names the dtype: ' + RaisedMessage,
+      Pos('dtype Q8_0', RaisedMessage) > 0);
+    AssertTrue('the message refuses a quantized GGUF base: ' + RaisedMessage,
+      Pos('A quantized GGUF base is not supported', RaisedMessage) > 0);
+  finally
+    DeleteFile(AdapterDir + 'adapter_model.safetensors');
+    DeleteFile(AdapterDir + 'adapter_config.json');
+    RemoveDir(AdapterDir);
+    ConfigText.Free;
+  end;
 end;
 
 // Verifies ReadRaftConfigFromJSONFile on the committed pico RAFT config.

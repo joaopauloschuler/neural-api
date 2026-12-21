@@ -504,9 +504,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TChatEngine.LoadModel` prints that count. The factory raises for a
         bitsandbytes 8-bit file. `LoadConv1DWeights` loads a quantized
         linear as `[out, in]`.
-      - `TNNetLoRAMergeReader.ReadAdapterModules` refuses a base tensor
-        whose dtype is not F32/F16/BF16, so a LoRA adapter over a bnb 4-bit
-        file raises.
+      - A LoRA adapter merges over a bnb 4-bit file (`TNNetLoRAMergeReader`
+        adds the delta to the decoded FP32); a quantized GGUF base is refused.
       - Nothing reads `quantization_config` from `config.json`.
       - Tensors bitsandbytes leaves unquantized (embeddings, norms, biases)
         need no code: `ReadElementsInto` (neuralsafetensors.pas) decodes
@@ -565,7 +564,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `plain_f16`); `variants_ref.safetensors` (bitsandbytes decode of each
       small linear as F32; `nf4_dq_big.weight_rows` for
       `nf4_dq_big.row_index` 0, 1, 128, 129, 130 and
-      `nf4_dq_big.absmax_decoded`); `int8_keys.safetensors`.
+      `nf4_dq_big.absmax_decoded`); `int8_keys.safetensors`;
+      `llama_nf4_dq_lora/` (PEFT LoRA on `q_proj`/`v_proj` and its logits).
       Design decisions for the subtasks:
       - The decode moves into a tensor reader, `TNNetBnb4bitReader`, built
         the way `TNNetGGUFReader` (neuralgguf.pas) serves its quantized
@@ -607,20 +607,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `unsloth/gemma-2-2b-it-bnb-4bit`. Subtasks run in this order; each
       local one ends with lazbuild -B and the default and -dAVX2 suites
       passing under the 3 GB cap.
-  - [ ] BN5. A LoRA adapter over a bnb 4-bit file (the usual pairing: QLoRA
-        adapters name a `*-bnb-4bit` repository as their base).
-        `TNNetLoRAMergeReader.ReadAdapterModules` keeps its base dtype test
-        and adds 'NF4' and 'FP4' to the accepted list (a
-        `FBase.CanStreamTensorRows(BaseName)` test would also accept the
-        quantized dtypes of a GGUF base, whose rows stream). Tests:
-        `TestLoRAMergeRefusesQuantizedGGUFBase` and
-        `TestLoRAMergeOverBnb4bitBase`: the test writes a rank-2 adapter for
-        `q_proj` and `v_proj` of `llama_nf4_dq` with
-        `TNNetSafeTensorsWriter` plus an `adapter_config.json`; the merged
-        `LoadTensorFlat` and a middle `LoadTensorRowsFlat` range equal the
-        reader's rows plus `(alpha / r) * B @ A` computed in the test,
-        within 1e-6; `BuildFromPretrained(..., pLoRAAdapterDir)` builds and
-        its logits differ from the adapter-free build. Depends on: nothing.
   - [ ] BN6. Real bnb 4-bit files against bitsandbytes and transformers
         (Colab, CUDA). New `tools/bnb_reference.py`, run on the VM per
         repository: loads it with transformers + bitsandbytes on CUDA with
