@@ -3607,13 +3607,17 @@ begin
   // kernel). The armed count is the user's confirmation that ordering held.
   if Opt.ExperimentalInt8Input then
   begin
-    Notice('[--experimental-int8-input: under construction - ' +
-      IntToStr(NN.EnableInt8Input()) + ' layers hold an int8 copy of their' +
-      ' input and multiply it by their quantized weights on the CPU (int4' +
-      ' layers do so without the flag); MoE expert banks run int8 x FP32]');
-    if Opt.Gpu then
-      Notice('[--experimental-int8-input with --gpu: a layer that runs on' +
-        ' OpenCL ignores the flag]');
+    Line := IntToStr(NN.EnableInt8Input()) + ' layers hold an int8 copy of' +
+      ' their input';
+    // Whether a layer runs on OpenCL can change per forward (WillOpenCL), so
+    // with OpenCL on the notice claims no count of int8 x int8 layers.
+    if OpenCLOn then
+      Line := Line + '; a layer that runs on OpenCL ignores it, a layer that' +
+        ' runs on the CPU multiplies it by its quantized weights'
+    else
+      Line := Line + ' and multiply it by their quantized weights (int4' +
+        ' layers do so without the flag); MoE expert banks run int8 x FP32';
+    Notice('[--experimental-int8-input: under construction - ' + Line + ']');
     if Assigned(WindowNN) then WindowNN.EnableInt8Input();
     if Assigned(TailNN) then TailNN.EnableInt8Input();
   end;

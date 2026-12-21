@@ -18084,9 +18084,8 @@ begin
     AssertTrue('the net has linears', LinearCount > 0);
     AssertTrue('the notice counts ' + IntToStr(LinearCount) + ' linears: ' +
       FNotices, Pos('under construction - ' + IntToStr(LinearCount) +
-        ' layers hold an int8 copy', FNotices) > 0);
-    AssertEquals('no --gpu notice under --cpu', 0,
-      Pos('--experimental-int8-input with --gpu', FNotices));
+        ' layers hold an int8 copy of their input and multiply it by their' +
+        ' quantized weights', FNotices) > 0);
     RunChatLogitAgreement(Dir, ['--cpu', '--int8', '--ctx', Ctx],
       ['--cpu', '--int8', '--experimental-int8-input', '--ctx', Ctx], '',
       Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
