@@ -436,23 +436,21 @@ tools under `tools/` need no approval when they help the Pascal coding.
         by `ClipExtractEmbedding` and `EncodePooledPhrases`. Test
         `TestClipTextTowerHiddenStates`: both pico text encoders, hidden
         states N - 1 and N - 2 and slot 1 `text_embeds`, within 1e-4.
-  - [ ] XL3. Text encoder slots, no change of behaviour. New record
-        `TSDTextEncoderSlot` (tokenizer and text encoder folder names,
-        `Config: TClipConfig`, `PadToken`, `Tokenizer`, kept `Net`,
-        `NetSeqLen`, `NetClipSkip`), `FTextEncoderSlots: array[0..1]`,
-        `FTextEncoderCount` = 1. Slot 0 takes over `FTextConfig`,
-        `FPadToken`, `FTokenizer`, `FTextEncoder`, `FTextEncoderSeqLen`,
-        `FTextEncoderClipSkip`; one routine fills a slot in the
-        constructor. `EnsureTokenizer`, `AcquireTextEncoder`,
-        `EncodeTokenIdLists`, `PromptTextIds`, `LayoutPromptChunks`,
-        `TokenizePrompt` take a `SlotPos` (public `TokenizePrompt`
-        defaults to 0); `SetTextEncoderInt8`, `FreeKeptComponents`,
-        `LoadComponents`, `LoRAsChanged` loop over the slots. Textual
-        inversion and `EncodePooledPhrases` stay on slot 0;
-        `FMaxTokenCount` stays one field; `TextConfig` reads slot 0; new
-        property `TextEncoderCount`. No new test; the existing Stable
-        Diffusion pipeline tests pass untouched. Depends on XL2 (order
-        only).
+  - [x] XL3. Text encoder slots. Record `TSDTextEncoderSlot`
+        (`TokenizerFolder`, `TextEncoderFolder`, `Config`, `PadToken`,
+        `Tokenizer`, `Net`, `NetSeqLen`, `NetClipSkip`),
+        `FTextEncoderSlots: array[0..1]`, `FTextEncoderCount` (1).
+        `ReadTextEncoderSlot(SlotPos, TokenizerFolder, TextEncoderFolder,
+        out SlotMaxTokenCount)` fills a slot in the constructor.
+        `EnsureTokenizer`, `AcquireTextEncoder`, `EncodeTokenIdLists`,
+        `PromptTextIds`, `LayoutPromptChunks` take a `SlotPos`;
+        `TokenizePrompt(Prompt; SlotPos = 0)`. `FreeTextEncoderNets`
+        frees every slot's net (`SetTextEncoderInt8`,
+        `FreeKeptComponents`, `LoRAsChanged`); `LoadComponents` acquires
+        every slot. Textual inversion, `EncodePooledPhrases`,
+        `EncodePromptList`, `EncodeTokenIds`, `PromptWordTokens`,
+        `TokenizePromptChunks`, `SetClipSkip` and `TextConfig` use slot
+        0; property `TextEncoderCount`.
   - [ ] XL4. Open an SDXL folder and encode prompts.
         `IsStableDiffusionPipelineClass` accepts
         `StableDiffusionXLPipeline`. On `UseAddEmbedding` the constructor

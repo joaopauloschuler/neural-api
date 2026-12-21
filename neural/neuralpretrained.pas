@@ -13283,6 +13283,19 @@ type
   // sets betas, spacing and prediction type, and its _class_name the Sampler
   // (DiffusersSchedulerSampler: DDIM, PNDM, Euler, Euler a, DPM++ 2M, LCM;
   // other classes run DDIM and say so in SamplerNotice).
+  // One tokenizer and its text encoder of a TStableDiffusionPipeline: folder
+  // names, configs, the tokenizer (loaded on first use) and the kept net.
+  TSDTextEncoderSlot = record
+    TokenizerFolder, TextEncoderFolder: string;
+    Config: TClipConfig;
+    // The pad token text (special_tokens_map.json wins over tokenizer_config.json).
+    PadToken: string;
+    Tokenizer: TNeuralHFTokenizer;
+    // Set by LoadComponents: the net and the token count and clip skip it was built for.
+    Net: TNNet;
+    NetSeqLen, NetClipSkip: integer;
+  end;
+
   // Latents are (Width, Height, latent_channels) / VaeScaleFactor. Coded by Claude (AI).
   TStableDiffusionPipeline = class(TObject)
   private
@@ -13294,13 +13307,11 @@ type
     FKarrasSigmas: boolean;
     FUNetConfig: TSDUNetConfig;
     FVaeConfig: TVaeDecoderConfig;
-    FTextConfig: TClipConfig;
-    // tokenizer_config.json: model_max_length (capped at the text positions);
-    // the pad token text (special_tokens_map.json wins); FTokenizer is loaded
-    // by the first TokenizePrompt.
+    // Slots 0 .. FTextEncoderCount - 1 are in use.
+    FTextEncoderSlots: array[0..1] of TSDTextEncoderSlot;
+    FTextEncoderCount: integer;
+    // tokenizer_config.json: model_max_length (capped at the text positions).
     FMaxTokenCount: integer;
-    FPadToken: string;
-    FTokenizer: TNeuralHFTokenizer;
     // Textual inversion concepts in load order: the token as given and its
     // flat [N, hidden] vectors, the token embedding rows after the vocab.
     FInversionTokens: array of string;
@@ -13326,13 +13337,12 @@ type
     // only when its token count or latent grid changes; nil until built.
     FKeepComponents: boolean;
     FUNetInt8, FTextEncoderInt8: boolean;
-    FTextEncoder, FUNet, FVaeDecoder, FVaeEncoder: TNNet;
+    FUNet, FVaeDecoder, FVaeEncoder: TNNet;
     // While kept: the weights of the size-bound nets above, read once at a
     // 1x1 latent grid; each size builds a net borrowing them (BuildWeightOwner).
     FUNetOwner, FVaeDecoderOwner, FVaeEncoderOwner: TNNet;
     FUNetOwnerIPAdapterFile, FUNetOwnerGLIGENFile: string;
     FWeightFileLoadCount: integer;
-    FTextEncoderSeqLen, FTextEncoderClipSkip: integer;
     FUNetGridX, FUNetGridY, FUNetTextSeqLen: integer;
     FUNetWithControl, FUNetWithAdapter: boolean;
     // The kept FUNet / FVaeDecoder / FVaeEncoder was armed with
@@ -13416,10 +13426,17 @@ type
     FOpenCLDevices: TEasyOpenCL;
     {$ENDIF}
     function ComponentFolder(const Component: string): string;
-    // Loads tokenizer/, registers the pad token as special and the textual
-    // inversion tokens.
-    procedure EnsureTokenizer();
-    // Adds Token, Token_1, ... of concept ConceptPos to FTokenizer; raises
+    // Slot SlotPos := the configs of TokenizerFolder and TextEncoderFolder;
+    // SlotMaxTokenCount := its model_max_length (capped at the text positions).
+    procedure ReadTextEncoderSlot(SlotPos: integer; const TokenizerFolder,
+      TextEncoderFolder: string; out SlotMaxTokenCount: integer);
+    // Loads slot SlotPos's tokenizer, registers the pad token as special and
+    // (slot 0) the textual inversion tokens.
+    procedure EnsureTokenizer(SlotPos: integer);
+    // Frees the kept net of every slot.
+    procedure FreeTextEncoderNets();
+    function GetTextConfig(): TClipConfig;
+    // Adds Token, Token_1, ... of concept ConceptPos to slot 0's tokenizer; raises
     // unless their ids are the embedding rows after the text encoder vocab.
     procedure RegisterInversionTokens(ConceptPos: integer);
     // Charges the open phase to ImageStats, then starts Phase (EndPhase: none)
@@ -13467,7 +13484,7 @@ type
     function UNetStepConfig(GridX, GridY, TextSeqLen: integer): TSDUNetConfig;
     // The kept net of that shape, or a new one (kept when ComponentsLoaded)
     // after starting its load phase; ReleaseComponent ends its use.
-    function AcquireTextEncoder(SeqLen, ClipSkip: integer): TNNet;
+    function AcquireTextEncoder(SlotPos, SeqLen, ClipSkip: integer): TNNet;
     function AcquireUNet(GridX, GridY, TextSeqLen: integer;
       WithControl, WithAdapter: boolean; const IPAdapterFile,
       GLIGENFile: string; out DeepCacheLayout: TSDUNetDeepCacheLayout): TNNet;
@@ -13492,15 +13509,16 @@ type
     // Frees Net, or (kept) frees its shared activations (TNNet.ReleaseHostOutputs).
     procedure ReleaseComponent(Net: TNNet);
     procedure FreeKeptComponents();
-    // Builds text_encoder/ once for every list; Embeds[i] := its hidden state
-    // ClipSkip blocks before the last, through final_layer_norm.
-    procedure EncodeTokenIdLists(const TokenLists: array of TNeuralIntegerArray;
+    // Builds slot SlotPos's text encoder once for every list; Embeds[i] := its
+    // hidden state ClipSkip blocks before the last, through final_layer_norm.
+    procedure EncodeTokenIdLists(SlotPos: integer;
+      const TokenLists: array of TNeuralIntegerArray;
       const Embeds: array of TNNetVolume; ClipSkip: integer);
-    // Prompt's ids without bos/eos after ExpandInversionTokens, one weight per
-    // id (ParseSDPromptWeights spans when PromptWeighting, else all 1).
+    // Prompt's slot SlotPos ids without bos/eos after ExpandInversionTokens, one
+    // weight per id (ParseSDPromptWeights spans when PromptWeighting, else all 1).
     // Chunk i holds TextIds[ChunkStarts[i] .. ChunkStarts[i + 1] - 1]: runs of
     // MaxTokenCount - 2 ids, and every A1111 BREAK closes the current chunk.
-    procedure PromptTextIds(const Prompt: string;
+    procedure PromptTextIds(SlotPos: integer; const Prompt: string;
       out TextIds: TNeuralIntegerArray; out Weights: TNeuralFloatDynArr;
       out ChunkStarts: TNeuralIntegerArray);
     // Prompt after ExpandInversionTokens as weighted spans (one span of weight 1
@@ -13512,7 +13530,9 @@ type
       MaxChunkCount: integer): integer;
     // ChunkCount chunks of [bos] + ids + [eos] + pads, flat, split at ChunkStarts
     // (nil: every MaxTokenCount - 2 ids); weights 1 off the text or TextWeights nil.
-    procedure LayoutPromptChunks(const TextIds: TNeuralIntegerArray;
+    // bos, eos and pad are slot SlotPos's.
+    procedure LayoutPromptChunks(SlotPos: integer;
+      const TextIds: TNeuralIntegerArray;
       const TextWeights: TNeuralFloatDynArr;
       const ChunkStarts: TNeuralIntegerArray; ChunkCount: integer;
       out ChunkIds: TNeuralIntegerArray; out ChunkWeights: TNeuralFloatDynArr);
@@ -13628,8 +13648,10 @@ type
     // drops a kept UNet, not the weights it borrows.
     procedure EnableFreeU(S1, S2, B1, B2: TNeuralFloat);
     procedure DisableFreeU();
-    // [bos] + ids (truncated) + [eos], padded with the pad token to MaxTokenCount.
-    function TokenizePrompt(const Prompt: string): TNeuralIntegerArray;
+    // [bos] + ids (truncated) + [eos], padded with the pad token to MaxTokenCount,
+    // in slot SlotPos's tokenizer.
+    function TokenizePrompt(const Prompt: string;
+      SlotPos: integer = 0): TNeuralIntegerArray;
     // The flat ids EncodePrompt feeds the text encoder (chunks of MaxTokenCount,
     // at least MinChunkCount) and one weight per id.
     function TokenizePromptChunks(const Prompt: string;
@@ -13767,7 +13789,10 @@ type
     // scheduler_config.json _class_name.
     property SchedulerClassName: string read FSchedulerClassName;
     property UNetConfig: TSDUNetConfig read FUNetConfig;
-    property TextConfig: TClipConfig read FTextConfig;
+    // Slot 0's text encoder config.
+    property TextConfig: TClipConfig read GetTextConfig;
+    // The text encoder slots in use.
+    property TextEncoderCount: integer read FTextEncoderCount;
     property MaxTokenCount: integer read FMaxTokenCount;
     // A1111 "(word:1.3)" / "(word)" / "[word]" weights in prompts (default true;
     // false reads brackets as text).
@@ -111829,21 +111854,9 @@ end;
 constructor TStableDiffusionPipeline.Create(const ModelFolder: string);
 var
   JsonText: TStringList;
-  Root, Node: TJSONData;
-  Obj: TJSONObject;
-  IndexFile, TokenizerConfigFile, SpecialTokensFile: string;
+  Root: TJSONData;
+  IndexFile: string;
   CachePos: integer;
-
-  procedure ReadPadToken(Config: TJSONObject);
-  var
-    PadNode: TJSONData;
-  begin
-    PadNode := Config.Find('pad_token');
-    if PadNode is TJSONString then FPadToken := PadNode.AsString
-    else if PadNode is TJSONObject then
-      FPadToken := TJSONObject(PadNode).Get('content', FPadToken);
-  end;
-
 begin
   inherited Create;
   FModelFolder := IncludeTrailingPathDelimiter(ModelFolder);
@@ -111871,8 +111884,6 @@ begin
   FHighResStrength := 0.5;
   FGeneratePassCount := 1;
   IndexFile := FModelFolder + 'model_index.json';
-  TokenizerConfigFile := ComponentFolder('tokenizer') + 'tokenizer_config.json';
-  SpecialTokensFile := ComponentFolder('tokenizer') + 'special_tokens_map.json';
   JsonText := TStringList.Create;
   Root := nil;
   try
@@ -111894,38 +111905,12 @@ begin
       FSchedulerClassName := TJSONObject(Root).Get('_class_name', '');
     FreeAndNil(Root);
     SelectSamplerFromConfig(JsonText.Text);
-    FTextConfig := ReadClipConfigFromJSONFile(ComponentFolder('text_encoder') +
-      'config.json');
-    FMaxTokenCount := FTextConfig.TextMaxPositions;
-    FPadToken := '<|endoftext|>';
-    if FileExists(TokenizerConfigFile) then
-    begin
-      JsonText.LoadFromFile(TokenizerConfigFile);
-      Root := GetJSON(JsonText.Text);
-      if Root is TJSONObject then
-      begin
-        Obj := TJSONObject(Root);
-        // Some exports store model_max_length as a huge sentinel float.
-        Node := Obj.Find('model_max_length');
-        if (Node is TJSONNumber) and (Node.AsFloat >= 2) and
-          (Node.AsFloat < FMaxTokenCount) then
-          FMaxTokenCount := Round(Node.AsFloat);
-        ReadPadToken(Obj);
-      end;
-      FreeAndNil(Root);
-    end;
-    // transformers lets special_tokens_map.json override tokenizer_config.json
-    // (SD 2.x: "!" over "<|endoftext|>").
-    if FileExists(SpecialTokensFile) then
-    begin
-      JsonText.LoadFromFile(SpecialTokensFile);
-      Root := GetJSON(JsonText.Text);
-      if Root is TJSONObject then ReadPadToken(TJSONObject(Root));
-    end;
   finally
     Root.Free;
     JsonText.Free;
   end;
+  ReadTextEncoderSlot(0, 'tokenizer', 'text_encoder', FMaxTokenCount);
+  FTextEncoderCount := 1;
   FUNetConfig := ReadSDUNetConfigFromJSONFile(ComponentFolder('unet') +
     'config.json');
   FDeepCacheBranch := FUNetConfig.LayersPerBlock;
@@ -111948,15 +111933,95 @@ begin
       IntToStr(FUNetConfig.InChannels) + '/' +
       IntToStr(FUNetConfig.OutChannels) + ' do not fit vae latent_channels ' +
       IntToStr(FVaeConfig.LatentChannels) + '.');
-  if FTextConfig.Text.HiddenSize <> FUNetConfig.CrossAttentionDim then
+  if FTextEncoderSlots[0].Config.Text.HiddenSize <>
+    FUNetConfig.CrossAttentionDim then
     ImportError('TStableDiffusionPipeline: text encoder hidden_size ' +
-      IntToStr(FTextConfig.Text.HiddenSize) + ' <> unet cross_attention_dim ' +
+      IntToStr(FTextEncoderSlots[0].Config.Text.HiddenSize) +
+      ' <> unet cross_attention_dim ' +
       IntToStr(FUNetConfig.CrossAttentionDim) + '.');
+end;
+
+procedure TStableDiffusionPipeline.ReadTextEncoderSlot(SlotPos: integer;
+  const TokenizerFolder, TextEncoderFolder: string;
+  out SlotMaxTokenCount: integer);
+var
+  JsonText: TStringList;
+  Root, Node: TJSONData;
+  Obj: TJSONObject;
+  TokenizerConfigFile, SpecialTokensFile: string;
+
+  procedure ReadPadToken(Config: TJSONObject);
+  var
+    PadNode: TJSONData;
+  begin
+    PadNode := Config.Find('pad_token');
+    if PadNode is TJSONString then
+      FTextEncoderSlots[SlotPos].PadToken := PadNode.AsString
+    else if PadNode is TJSONObject then
+      FTextEncoderSlots[SlotPos].PadToken := TJSONObject(PadNode).Get(
+        'content', FTextEncoderSlots[SlotPos].PadToken);
+  end;
+
+begin
+  FTextEncoderSlots[SlotPos].TokenizerFolder := TokenizerFolder;
+  FTextEncoderSlots[SlotPos].TextEncoderFolder := TextEncoderFolder;
+  TokenizerConfigFile := ComponentFolder(TokenizerFolder) +
+    'tokenizer_config.json';
+  SpecialTokensFile := ComponentFolder(TokenizerFolder) +
+    'special_tokens_map.json';
+  FTextEncoderSlots[SlotPos].Config := ReadClipConfigFromJSONFile(
+    ComponentFolder(TextEncoderFolder) + 'config.json');
+  SlotMaxTokenCount := FTextEncoderSlots[SlotPos].Config.TextMaxPositions;
+  FTextEncoderSlots[SlotPos].PadToken := '<|endoftext|>';
+  JsonText := TStringList.Create;
+  Root := nil;
+  try
+    if FileExists(TokenizerConfigFile) then
+    begin
+      JsonText.LoadFromFile(TokenizerConfigFile);
+      Root := GetJSON(JsonText.Text);
+      if Root is TJSONObject then
+      begin
+        Obj := TJSONObject(Root);
+        // Some exports store model_max_length as a huge sentinel float.
+        Node := Obj.Find('model_max_length');
+        if (Node is TJSONNumber) and (Node.AsFloat >= 2) and
+          (Node.AsFloat < SlotMaxTokenCount) then
+          SlotMaxTokenCount := Round(Node.AsFloat);
+        ReadPadToken(Obj);
+      end;
+      FreeAndNil(Root);
+    end;
+    // transformers lets special_tokens_map.json override tokenizer_config.json
+    // (SD 2.x: "!" over "<|endoftext|>").
+    if FileExists(SpecialTokensFile) then
+    begin
+      JsonText.LoadFromFile(SpecialTokensFile);
+      Root := GetJSON(JsonText.Text);
+      if Root is TJSONObject then ReadPadToken(TJSONObject(Root));
+    end;
+  finally
+    Root.Free;
+    JsonText.Free;
+  end;
+end;
+
+function TStableDiffusionPipeline.GetTextConfig(): TClipConfig;
+begin
+  Result := FTextEncoderSlots[0].Config;
+end;
+
+procedure TStableDiffusionPipeline.FreeTextEncoderNets();
+var
+  SlotPos: integer;
+begin
+  for SlotPos := 0 to FTextEncoderCount - 1 do
+    FreeAndNil(FTextEncoderSlots[SlotPos].Net);
 end;
 
 destructor TStableDiffusionPipeline.Destroy();
 var
-  CachePos: integer;
+  CachePos, SlotPos: integer;
 begin
   UnloadComponents();
   for CachePos := 0 to High(FDeepCaches) do FDeepCaches[CachePos].Free;
@@ -111967,7 +112032,8 @@ begin
   {$IFDEF OpenCL}
   FOpenCLDevices.Free;
   {$ENDIF}
-  FTokenizer.Free;
+  for SlotPos := 0 to FTextEncoderCount - 1 do
+    FTextEncoderSlots[SlotPos].Tokenizer.Free;
   FInversionVectors.Free;
   FNegativePromptEmbeds.Free;
   FScheduler.Free;
@@ -112116,14 +112182,14 @@ end;
 
 procedure TStableDiffusionPipeline.SetTextEncoderInt8(Value: boolean);
 begin
-  if Value <> FTextEncoderInt8 then FreeAndNil(FTextEncoder);
+  if Value <> FTextEncoderInt8 then FreeTextEncoderNets();
   FTextEncoderInt8 := Value;
 end;
 
 procedure TStableDiffusionPipeline.FreeKeptComponents();
 begin
   Inc(FComponentEpoch);
-  FreeAndNil(FTextEncoder);
+  FreeTextEncoderNets();
   FreeAndNil(FUNet);
   FreeAndNil(FVaeDecoder);
   FreeAndNil(FVaeEncoder);
@@ -112136,7 +112202,7 @@ end;
 procedure TStableDiffusionPipeline.LoadComponents(Width, Height: integer);
 var
   DeepCacheLayout: TSDUNetDeepCacheLayout;
-  GridX, GridY: integer;
+  GridX, GridY, SlotPos: integer;
 begin
   BeginOpenCLWatch();
   try
@@ -112145,7 +112211,8 @@ begin
     LatentGridFor(Width, Height, GridX, GridY);
     FKeepComponents := true;
     try
-      AcquireTextEncoder(FMaxTokenCount, FClipSkip);
+      for SlotPos := 0 to FTextEncoderCount - 1 do
+        AcquireTextEncoder(SlotPos, FMaxTokenCount, FClipSkip);
       AcquireUNet(GridX, GridY, FMaxTokenCount,
         ActiveConditioner().UNetWithControl(),
         ActiveConditioner().UNetWithAdapter(),
@@ -112184,22 +112251,23 @@ begin
   Result.TextSeqLen := TextSeqLen;
 end;
 
-function TStableDiffusionPipeline.AcquireTextEncoder(SeqLen,
+function TStableDiffusionPipeline.AcquireTextEncoder(SlotPos, SeqLen,
   ClipSkip: integer): TNNet;
 var
   Reader: TNNetSafeTensorsReader;
   ExtraTokenRows: TNNetVolume;
   SkippedConfig: TClipConfig;
 begin
-  if Assigned(FTextEncoder) and (FTextEncoderSeqLen = SeqLen) and
-    (FTextEncoderClipSkip = ClipSkip) then
-    exit(FTextEncoder);
+  if Assigned(FTextEncoderSlots[SlotPos].Net) and
+    (FTextEncoderSlots[SlotPos].NetSeqLen = SeqLen) and
+    (FTextEncoderSlots[SlotPos].NetClipSkip = ClipSkip) then
+    exit(FTextEncoderSlots[SlotPos].Net);
   DoPhase(sdphLoadTextEncoder);
   // The old net goes first: peak memory stays one text encoder.
-  FreeAndNil(FTextEncoder);
+  FreeAndNil(FTextEncoderSlots[SlotPos].Net);
   ExtraTokenRows := nil;
   Reader := CreatePretrainedTensorReader(SafeTensorsFolderWeightsFile(
-    ComponentFolder('text_encoder'), 'model'));
+    ComponentFolder(FTextEncoderSlots[SlotPos].TextEncoderFolder), 'model'));
   Inc(FWeightFileLoadCount);
   if Length(FLoRAFiles) > 0 then
   begin
@@ -112210,12 +112278,12 @@ begin
       SDTextEncoderLoRAStripPrefixes, [], {SkipUnprefixed=}true);
   end;
   try
-    if FInversionVectors.Count > 0 then
+    if (SlotPos = 0) and (FInversionVectors.Count > 0) then
     begin
       ExtraTokenRows := TNNetVolume.Create();
       FInversionVectors.ConcatInto(ExtraTokenRows);
     end;
-    SkippedConfig := FTextConfig;
+    SkippedConfig := FTextEncoderSlots[SlotPos].Config;
     Dec(SkippedConfig.Text.NumLayers, ClipSkip);
     Result := BuildClipTextTower(Reader, SkippedConfig, SeqLen, '',
       {pTrainable=}false, ExtraTokenRows, FTextEncoderInt8);
@@ -112231,9 +112299,9 @@ begin
   end;
   if FKeepComponents then
   begin
-    FTextEncoder := Result;
-    FTextEncoderSeqLen := SeqLen;
-    FTextEncoderClipSkip := ClipSkip;
+    FTextEncoderSlots[SlotPos].Net := Result;
+    FTextEncoderSlots[SlotPos].NetSeqLen := SeqLen;
+    FTextEncoderSlots[SlotPos].NetClipSkip := ClipSkip;
   end;
 end;
 
@@ -112768,7 +112836,7 @@ end;
 
 procedure TStableDiffusionPipeline.LoRAsChanged();
 begin
-  FreeAndNil(FTextEncoder);
+  FreeTextEncoderNets();
   FreeAndNil(FUNet);
   FreeAndNil(FUNetOwner);
   Inc(FComponentEpoch);
@@ -112860,29 +112928,34 @@ begin
   else Result := Token + '_' + IntToStr(VectorPos);
 end;
 
-procedure TStableDiffusionPipeline.EnsureTokenizer();
+procedure TStableDiffusionPipeline.EnsureTokenizer(SlotPos: integer);
 var
   Folder: string;
+  Tokenizer: TNeuralHFTokenizer;
   ConceptPos, MaxConceptPos: integer;
 begin
-  if Assigned(FTokenizer) then exit;
-  Folder := ComponentFolder('tokenizer');
-  FTokenizer := TNeuralHFTokenizer.Create();
+  if Assigned(FTextEncoderSlots[SlotPos].Tokenizer) then exit;
+  Folder := ComponentFolder(FTextEncoderSlots[SlotPos].TokenizerFolder);
+  Tokenizer := TNeuralHFTokenizer.Create();
+  FTextEncoderSlots[SlotPos].Tokenizer := Tokenizer;
   try
     // transformers prefers the fast tokenizer.json when the folder has one.
     if FileExists(Folder + 'tokenizer.json') then
-      FTokenizer.LoadFromFile(Folder + 'tokenizer.json')
+      Tokenizer.LoadFromFile(Folder + 'tokenizer.json')
     else
-      FTokenizer.LoadCLIPVocabAndMerges(Folder + 'vocab.json',
+      Tokenizer.LoadCLIPVocabAndMerges(Folder + 'vocab.json',
         Folder + 'merges.txt');
     // transformers splits the pad token out of prompts (SD 2.x: every "!").
-    if FTokenizer.TokenToId(FPadToken) >= 0 then
-      FTokenizer.AddSpecialToken(FPadToken);
-    MaxConceptPos := High(FInversionTokens);
-    for ConceptPos := 0 to MaxConceptPos do
-      RegisterInversionTokens(ConceptPos);
+    if Tokenizer.TokenToId(FTextEncoderSlots[SlotPos].PadToken) >= 0 then
+      Tokenizer.AddSpecialToken(FTextEncoderSlots[SlotPos].PadToken);
+    if SlotPos = 0 then
+    begin
+      MaxConceptPos := High(FInversionTokens);
+      for ConceptPos := 0 to MaxConceptPos do
+        RegisterInversionTokens(ConceptPos);
+    end;
   except
-    FreeAndNil(FTokenizer);
+    FreeAndNil(FTextEncoderSlots[SlotPos].Tokenizer);
     raise;
   end;
 end;
@@ -112891,24 +112964,26 @@ procedure TStableDiffusionPipeline.RegisterInversionTokens(
   ConceptPos: integer);
 var
   FirstId, TokenId, PriorPos, MaxPriorPos, VectorPos, MaxVectorPos: integer;
+  EncoderConfig: TClipConfig;
 begin
-  FirstId := FTextConfig.TextVocabSize;
+  EncoderConfig := FTextEncoderSlots[0].Config;
+  FirstId := EncoderConfig.TextVocabSize;
   MaxPriorPos := ConceptPos - 1;
   for PriorPos := 0 to MaxPriorPos do
     Inc(FirstId, FInversionVectors[PriorPos].Size div
-      FTextConfig.Text.HiddenSize);
+      EncoderConfig.Text.HiddenSize);
   MaxVectorPos := FInversionVectors[ConceptPos].Size div
-    FTextConfig.Text.HiddenSize - 1;
+    EncoderConfig.Text.HiddenSize - 1;
   for VectorPos := 0 to MaxVectorPos do
   begin
-    TokenId := FTokenizer.AddToken(
+    TokenId := FTextEncoderSlots[0].Tokenizer.AddToken(
       InversionTokenName(FInversionTokens[ConceptPos], VectorPos));
     if TokenId <> FirstId + VectorPos then
       ImportError('TStableDiffusionPipeline: textual inversion token "' +
         InversionTokenName(FInversionTokens[ConceptPos], VectorPos) +
         '" got tokenizer id ' + IntToStr(TokenId) + ', but its embedding ' +
         'row is ' + IntToStr(FirstId + VectorPos) + ' (the tokenizer and ' +
-        'text_encoder vocab_size ' + IntToStr(FTextConfig.TextVocabSize) +
+        'text_encoder vocab_size ' + IntToStr(EncoderConfig.TextVocabSize) +
         ' disagree).');
   end;
 end;
@@ -112955,22 +113030,23 @@ begin
         ImportError('LoadTextualInversion: "' + TensorName + '" has shape ' +
           Reader.ShapeAsString(TensorName) + ', not [N, hidden].');
       Hidden := Reader.DimSize(TensorName, DimCount - 1);
-      if Hidden <> FTextConfig.Text.HiddenSize then
+      if Hidden <> FTextEncoderSlots[0].Config.Text.HiddenSize then
         ImportError('LoadTextualInversion: ' + FileName + ' holds vectors ' +
           'of width ' + IntToStr(Hidden) + ', the text encoder hidden_size ' +
-          'is ' + IntToStr(FTextConfig.Text.HiddenSize) +
+          'is ' + IntToStr(FTextEncoderSlots[0].Config.Text.HiddenSize) +
           ' (an embedding trained for another model?).');
       Reader.LoadTensorFlat(TensorName, Vectors);
     finally
       Reader.Free;
     end;
-    EnsureTokenizer();
+    EnsureTokenizer(0);
     MaxVectorPos := Vectors.Size div Hidden - 1;
     for VectorPos := 0 to MaxVectorPos do
     begin
       CandidateToken := InversionTokenName(Result, VectorPos);
-      if (FTokenizer.TokenToId(CandidateToken) >= 0) or
-        (FTokenizer.TokenToId(LowerCase(CandidateToken)) >= 0) then
+      if (FTextEncoderSlots[0].Tokenizer.TokenToId(CandidateToken) >= 0) or
+        (FTextEncoderSlots[0].Tokenizer.TokenToId(
+          LowerCase(CandidateToken)) >= 0) then
         ImportError('LoadTextualInversion: token "' + CandidateToken +
           '" is already in the tokenizer; pass another token.');
     end;
@@ -112984,14 +113060,14 @@ begin
     except
       SetLength(FInversionTokens, ConceptPos);
       FInversionVectors.Delete(ConceptPos);
-      FreeAndNil(FTokenizer);
+      FreeAndNil(FTextEncoderSlots[0].Tokenizer);
       raise;
     end;
   finally
     Vectors.Free;
   end;
   // A kept encoder lacks the new rows; a negative prompt may use the token.
-  FreeAndNil(FTextEncoder);
+  FreeAndNil(FTextEncoderSlots[0].Net);
   if FNegativePrompt <> '' then FHasNegativePromptEmbeds := false;
 end;
 
@@ -113006,15 +113082,15 @@ var
 begin
   Result := Prompt;
   if Length(FInversionTokens) = 0 then exit;
-  EnsureTokenizer();
-  TextIds := FTokenizer.Encode(Prompt);
+  EnsureTokenizer(0);
+  TextIds := FTextEncoderSlots[0].Tokenizer.Encode(Prompt);
   MaxIdPos := High(TextIds);
-  ConceptId := FTextConfig.TextVocabSize;
+  ConceptId := FTextEncoderSlots[0].Config.TextVocabSize;
   MaxConceptPos := High(FInversionTokens);
   for ConceptPos := 0 to MaxConceptPos do
   begin
     VectorCount := FInversionVectors[ConceptPos].Size div
-      FTextConfig.Text.HiddenSize;
+      FTextEncoderSlots[0].Config.Text.HiddenSize;
     IsUsed := false;
     for IdPos := 0 to MaxIdPos do
       if TextIds[IdPos] = ConceptId then IsUsed := true;
@@ -113211,14 +113287,14 @@ begin
   SetLength(Result, RunEnd + 1);
 end;
 
-function TStableDiffusionPipeline.TokenizePrompt(
-  const Prompt: string): TNeuralIntegerArray;
+function TStableDiffusionPipeline.TokenizePrompt(const Prompt: string;
+  SlotPos: integer): TNeuralIntegerArray;
 var
   Weights: TNeuralFloatDynArr;
 begin
-  EnsureTokenizer();
-  LayoutPromptChunks(FTokenizer.Encode(ExpandInversionTokens(Prompt)), nil, nil,
-    1, Result, Weights);
+  EnsureTokenizer(SlotPos);
+  LayoutPromptChunks(SlotPos, FTextEncoderSlots[SlotPos].Tokenizer.Encode(
+    ExpandInversionTokens(Prompt)), nil, nil, 1, Result, Weights);
 end;
 
 function TStableDiffusionPipeline.PromptSpans(
@@ -113244,7 +113320,7 @@ var
   PlainText, TokenText: string;
   SpanPos, MaxSpanPos, IdPos, MaxIdPos, TrimStart, TrimLength: integer;
 begin
-  PromptTextIds(Prompt, TextIds, Weights, ChunkStarts);
+  PromptTextIds(0, Prompt, TextIds, Weights, ChunkStarts);
   if Length(ChunkStarts) > 2 then
     ImportError('TStableDiffusionPipeline.PromptWordTokens: "' + Prompt +
       '" takes ' + IntToStr(High(ChunkStarts)) + ' chunks; word alignment ' +
@@ -113256,14 +113332,14 @@ begin
     if not Spans[SpanPos].IsChunkBreak then
       PlainText := PlainText + Spans[SpanPos].Text;
   Words := PlainText.Split([' ']);
-  LayoutPromptChunks(TextIds, nil, nil, 1, ChunkIds, ChunkWeights);
+  LayoutPromptChunks(0, TextIds, nil, nil, 1, ChunkIds, ChunkWeights);
   TokenIds := Copy(ChunkIds, 0, Length(TextIds) + 2);
   SetLength(TokenTextLengths, Length(TextIds));
   MaxIdPos := High(TextIds);
   for IdPos := 0 to MaxIdPos do
   begin
     // tokenizer.decode([id]).strip("#") of the reference.
-    TokenText := Trim(FTokenizer.Decode([TextIds[IdPos]]));
+    TokenText := Trim(FTextEncoderSlots[0].Tokenizer.Decode([TextIds[IdPos]]));
     TrimStart := 1;
     TrimLength := Length(TokenText);
     while (TrimLength > 0) and (TokenText[TrimStart] = '#') do
@@ -113311,7 +113387,8 @@ begin
   end;
 end;
 
-procedure TStableDiffusionPipeline.PromptTextIds(const Prompt: string;
+procedure TStableDiffusionPipeline.PromptTextIds(SlotPos: integer;
+  const Prompt: string;
   out TextIds: TNeuralIntegerArray; out Weights: TNeuralFloatDynArr;
   out ChunkStarts: TNeuralIntegerArray);
 var
@@ -113340,7 +113417,7 @@ var
   end;
 
 begin
-  EnsureTokenizer();
+  EnsureTokenizer(SlotPos);
   Spans := PromptSpans(Prompt);
   TextIds := nil;
   Weights := nil;
@@ -113356,7 +113433,7 @@ begin
       AddSegmentChunks(true);
       continue;
     end;
-    SpanIds := FTokenizer.Encode(Spans[SpanPos].Text);
+    SpanIds := FTextEncoderSlots[SlotPos].Tokenizer.Encode(Spans[SpanPos].Text);
     SetLength(TextIds, TextCount + Length(SpanIds));
     SetLength(Weights, TextCount + Length(SpanIds));
     MaxIdPos := High(SpanIds);
@@ -113380,18 +113457,21 @@ begin
     Result := Min(Result, Max(MaxChunkCount, MinChunkCount));
 end;
 
-procedure TStableDiffusionPipeline.LayoutPromptChunks(
+procedure TStableDiffusionPipeline.LayoutPromptChunks(SlotPos: integer;
   const TextIds: TNeuralIntegerArray; const TextWeights: TNeuralFloatDynArr;
   const ChunkStarts: TNeuralIntegerArray; ChunkCount: integer;
   out ChunkIds: TNeuralIntegerArray; out ChunkWeights: TNeuralFloatDynArr);
 var
+  Tokenizer: TNeuralHFTokenizer;
   PadId, ChunkTextCount, ChunkPos, MaxChunkPos, ChunkStart, TextStart: integer;
   TextCount, TokenPos, MaxTokenPos, StartedChunkCount: integer;
 begin
-  EnsureTokenizer();
-  PadId := FTokenizer.TokenToId(FPadToken);
+  EnsureTokenizer(SlotPos);
+  Tokenizer := FTextEncoderSlots[SlotPos].Tokenizer;
+  PadId := Tokenizer.TokenToId(FTextEncoderSlots[SlotPos].PadToken);
   if PadId < 0 then
-    ImportError('TStableDiffusionPipeline: pad token "' + FPadToken +
+    ImportError('TStableDiffusionPipeline: pad token "' +
+      FTextEncoderSlots[SlotPos].PadToken +
       '" is not in the tokenizer vocabulary.');
   ChunkTextCount := FMaxTokenCount - 2;
   SetLength(ChunkIds, ChunkCount * FMaxTokenCount);
@@ -113418,14 +113498,14 @@ begin
       TextStart := 0;
       TextCount := 0;
     end;
-    ChunkIds[ChunkStart] := FTokenizer.BosId;
+    ChunkIds[ChunkStart] := Tokenizer.BosId;
     for TokenPos := 1 to TextCount do
       ChunkIds[ChunkStart + TokenPos] := TextIds[TextStart + TokenPos - 1];
     if Length(TextWeights) > 0 then
       for TokenPos := 1 to TextCount do
         ChunkWeights[ChunkStart + TokenPos] :=
           TextWeights[TextStart + TokenPos - 1];
-    ChunkIds[ChunkStart + TextCount + 1] := FTokenizer.EosId;
+    ChunkIds[ChunkStart + TextCount + 1] := Tokenizer.EosId;
     MaxTokenPos := FMaxTokenCount - 1;
     for TokenPos := TextCount + 2 to MaxTokenPos do
       ChunkIds[ChunkStart + TokenPos] := PadId;
@@ -113438,8 +113518,8 @@ var
   TextIds, ChunkStarts: TNeuralIntegerArray;
   TextWeights: TNeuralFloatDynArr;
 begin
-  PromptTextIds(Prompt, TextIds, TextWeights, ChunkStarts);
-  LayoutPromptChunks(TextIds, TextWeights, ChunkStarts,
+  PromptTextIds(0, Prompt, TextIds, TextWeights, ChunkStarts);
+  LayoutPromptChunks(0, TextIds, TextWeights, ChunkStarts,
     PromptChunkCount(High(ChunkStarts), MinChunkCount, FMaxPromptChunkCount),
     Result, Weights);
 end;
@@ -113503,7 +113583,7 @@ begin
   ChunkCount := Max(MinChunkCount, 1);
   for PromptPos := 0 to MaxPromptPos do
   begin
-    PromptTextIds(Prompts[PromptPos], TextIdLists[PromptPos],
+    PromptTextIds(0, Prompts[PromptPos], TextIdLists[PromptPos],
       TextWeightLists[PromptPos], ChunkStartLists[PromptPos]);
     OwnChunkCounts[PromptPos] := PromptChunkCount(
       High(ChunkStartLists[PromptPos]), MinChunkCount, MaxChunkCount);
@@ -113534,7 +113614,7 @@ begin
         ' tokens) were cut (' + IntToStr(OwnChunkCount) + ' chunks of ' +
         IntToStr(FMaxTokenCount - 2) + ').';
     end;
-    LayoutPromptChunks(TextIdLists[PromptPos], TextWeightLists[PromptPos],
+    LayoutPromptChunks(0, TextIdLists[PromptPos], TextWeightLists[PromptPos],
       ChunkStartLists[PromptPos], OwnChunkCount, ChunkIds,
       ChunkWeightLists[PromptPos]);
     for ChunkPos := 0 to OwnChunkCount - 1 do
@@ -113546,7 +113626,7 @@ begin
   for ListPos := 0 to MaxListPos do ChunkEmbeds[ListPos] := TNNetVolume.Create();
   OwnEmbeds := TNNetVolume.Create();
   try
-    EncodeTokenIdLists(TokenLists, ChunkEmbeds, FClipSkip);
+    EncodeTokenIdLists(0, TokenLists, ChunkEmbeds, FClipSkip);
     TokenSize := ChunkEmbeds[0].Depth;
     ChunkValueCount := FMaxTokenCount * TokenSize;
     for PromptPos := 0 to MaxPromptPos do
@@ -113588,14 +113668,14 @@ end;
 procedure TStableDiffusionPipeline.SetClipSkip(Value: integer);
 begin
   if Value = FClipSkip then exit;
-  if (Value < 0) or (Value >= FTextConfig.Text.NumLayers) then
+  if (Value < 0) or (Value >= FTextEncoderSlots[0].Config.Text.NumLayers) then
     ImportError('TStableDiffusionPipeline: ClipSkip=' + IntToStr(Value) +
-      ' is outside 0..' + IntToStr(FTextConfig.Text.NumLayers - 1) + '.');
+      ' is outside 0..' + IntToStr(FTextEncoderSlots[0].Config.Text.NumLayers - 1) + '.');
   FClipSkip := Value;
   if FNegativeEmbedsFromPrompt then FHasNegativePromptEmbeds := false;
 end;
 
-procedure TStableDiffusionPipeline.EncodeTokenIdLists(
+procedure TStableDiffusionPipeline.EncodeTokenIdLists(SlotPos: integer;
   const TokenLists: array of TNeuralIntegerArray;
   const Embeds: array of TNNetVolume; ClipSkip: integer);
 var
@@ -113610,7 +113690,7 @@ begin
     for ListPos := 0 to MaxListPos do
       if Length(TokenLists[ListPos]) <> SeqLen then
         ImportError('TStableDiffusionPipeline: token lists differ in length.');
-    TextNet := AcquireTextEncoder(SeqLen, ClipSkip);
+    TextNet := AcquireTextEncoder(SlotPos, SeqLen, ClipSkip);
     TokenIds := TNNetVolume.Create(SeqLen, 1, 1);
     try
       DoPhase(sdphEncodePrompt);
@@ -113643,7 +113723,7 @@ begin
   MaxTokenPos := High(TokenIds);
   for TokenPos := 0 to MaxTokenPos do TokenList[TokenPos] := TokenIds[TokenPos];
   ClearPhaseStats([sdphLoadTextEncoder, sdphEncodePrompt]);
-  EncodeTokenIdLists([TokenList], [PromptEmbeds], FClipSkip);
+  EncodeTokenIdLists(0, [TokenList], [PromptEmbeds], FClipSkip);
 end;
 
 procedure TStableDiffusionPipeline.EncodePooledPhrases(
@@ -113666,8 +113746,8 @@ begin
   TokenIds := TNNetVolume.Create();
   PooledRows := TNNetVolumeList.Create();
   try
-    EncodeTokenIdLists(TokenLists, States, {ClipSkip=}0);
-    Hidden := FTextConfig.Text.HiddenSize;
+    EncodeTokenIdLists(0, TokenLists, States, {ClipSkip=}0);
+    Hidden := FTextEncoderSlots[0].Config.Text.HiddenSize;
     Pooled.ReSize(MaxPhrasePos + 1, 1, Hidden);
     PooledRows.AddVolumes(MaxPhrasePos + 1, 1, 1, Hidden);
     for PhrasePos := 0 to MaxPhrasePos do
@@ -113676,7 +113756,7 @@ begin
       TokenIds.ReSize(MaxTokenPos + 1, 1, 1);
       for TokenPos := 0 to MaxTokenPos do
         TokenIds.FData[TokenPos] := TokenLists[PhrasePos][TokenPos];
-      EosPos := ClipTextEosPosition(TokenIds, FTextConfig.EosTokenId);
+      EosPos := ClipTextEosPosition(TokenIds, FTextEncoderSlots[0].Config.EosTokenId);
       ClipCopyTokenRow(States[PhrasePos], EosPos, PooledRows[PhrasePos]);
     end;
     PooledRows.ConcatInto(Pooled);
@@ -114767,7 +114847,7 @@ begin
       MinChunkCount := 1;
       if (CFGGuidanceScale > 1) and FNegativeEmbedsFromPrompt then
       begin
-        PromptTextIds(FNegativePrompt, NegativeIds, NegativeWeights,
+        PromptTextIds(0, FNegativePrompt, NegativeIds, NegativeWeights,
           NegativeChunkStarts);
         MinChunkCount := PromptChunkCount(High(NegativeChunkStarts), 1,
           FMaxPromptChunkCount);
