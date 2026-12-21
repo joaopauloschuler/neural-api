@@ -634,8 +634,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `Notice` text go into `examples/ChatTerminal/README.md`; start
         ChatServer once on the bnb directory and record that it answers one
         request. A failed (a)-(c) is a defect to fix in this subtask.
-        `--gpu` is not measured: after the load the `TNNet` holds FP32,
-        int8 or int4 rows like any other checkpoint. Depends on: nothing.
+        Depends on: nothing.
 
 - [ ] SentencePiece `precompiled_charsmap`: `TNeuralHFTokenizer` applies it
       from a `tokenizer.json` (`"Precompiled"` normalizer) and from a raw
