@@ -179,7 +179,8 @@ begin
     if (CustomRows < 1) or (CustomReduction < 1) then
       PrintUsageAndHalt('--rows and --reduction go together and must be positive');
     if RunInt4 and (CustomReduction mod 32 <> 0) then
-      PrintUsageAndHalt('int4 needs --reduction to be a multiple of 32 (add --int8)');
+      PrintUsageAndHalt('the int4 rows need --reduction to be a multiple ' +
+        'of 32; --int8 without --int4 times the int8 rows alone');
   end;
 end;
 
