@@ -46241,6 +46241,9 @@ begin
         Engine.CachedTokens[TokenPos]);
     GenOpt.ImageSoftTokens := 3;
     AssertTrue('N = 3: at most 3 rows', ImageRowsOfReply(GenOpt) <= 3);
+    // smart_resize's max_pixels branch: 32x32, below min_pixels, kept as HF does.
+    GenOpt.ImageSoftTokens := 2;
+    AssertEquals('N = 2: 1 row', 1, ImageRowsOfReply(GenOpt));
     GenOpt.ImageSoftTokens := 100;
     AssertEquals('N = 100: the checkpoint''s 6 rows', 6,
       ImageRowsOfReply(GenOpt));

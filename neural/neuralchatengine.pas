@@ -4222,13 +4222,6 @@ begin
       Qwen3VLSmartResize(Attachment.Data.SizeY, Attachment.Data.SizeX,
         Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
         Processor.MaxPixels, ResizedH, ResizedW);
-      // The tower preprocesses again with the checkpoint's limits: the size
-      // must be one they keep.
-      if int64(ResizedH) * ResizedW < Processor.MinPixels then
-        raise ENeuralChatError.CreateFmt('TChatEngine: a %dx%d image resizes' +
-          ' to %dx%d, below the %d pixels of the vision tower (raise' +
-          ' --image-tokens or crop it)', [Attachment.Data.SizeX,
-          Attachment.Data.SizeY, ResizedW, ResizedH, Processor.MinPixels]);
       Source.Count := Qwen3VLImageSlotCount(ResizedH div Processor.PatchSize,
         ResizedW div Processor.PatchSize, Processor.MergeSize);
       Source.MergedGridH := ResizedH div
@@ -4276,9 +4269,10 @@ var
   StartMs, LoadMs: QWord;
   Reader: TNNetSafeTensorsReader;
   What: string;
-  RetainedPos, PatchedSoftTokens: integer;
-  TowerInput: TNNetVolume;
+  RetainedPos, PatchedSoftTokens, GridH, GridW: integer;
+  TowerInput, Patches: TNNetVolume;
   PosX, PosY: TNeuralIntegerArray;
+  Processor: TQwen3VLImageProcessorConfig;
 begin
   if Assigned(Source.Tokens) then exit;
   for RetainedPos := 0 to High(RetainedSoftTokens) do
@@ -4316,12 +4310,18 @@ begin
   if Source.Kind = cakImage then
   begin
     TowerInput := TNNetVolume.Create();
+    Patches := TNNetVolume.Create();
     try
       if MMConfig.Family = cafQwen3VL then
       begin
-        Qwen3VLResizeImageForProcessor(Source.Data,
-          Qwen3VLImageProcessor(Source.ImageSoftTokenBudget), TowerInput);
-        Qwen3VLVisionTower.Encode(TowerInput, Source.Tokens, []);
+        Processor := Qwen3VLImageProcessor(Source.ImageSoftTokenBudget);
+        Qwen3VLResizeImageForProcessor(Source.Data, Processor, TowerInput);
+        // The max_pixels branch of smart_resize can end below min_pixels;
+        // transformers keeps that size, and MinPixels 0 keeps it here.
+        Processor.MinPixels := 0;
+        Qwen3VLPreprocessImage(TowerInput, Processor, Patches, GridH, GridW);
+        Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Source.Tokens,
+          []);
       end
       else
       begin
@@ -4332,6 +4332,7 @@ begin
         VisionTower.Encode(TowerInput, PosX, PosY, Source.Tokens);
       end;
     finally
+      Patches.Free;
       TowerInput.Free;
     end;
     What := 'image';
