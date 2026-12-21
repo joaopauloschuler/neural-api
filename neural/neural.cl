@@ -8285,9 +8285,8 @@ __kernel void cai_moe_expert_gateup_int8
   FOut[pair * FExpertWidth + w] = result;
 } // end of kernel
 
-// The loop of cai_moe_expert_down and cai_moe_expert_down_int8 over a half
-// hidden state, read through vload_half; CodesAreWeights as in
-// cai_moe_expert_gateup_h_body. Coded by Claude (AI).
+// Body of the cai_moe_expert_down[_int8]_h kernels. The compile-time constant
+// CodesAreWeights picks FCodes and FScales over FWeights. Coded by Claude (AI).
 static inline void cai_moe_expert_down_h_body
 (
   const int FTokenCnt,
@@ -8385,9 +8384,8 @@ __kernel void cai_moe_expert_down_int8_h
     FScales, FBias, FOut);
 } // end of kernel
 
-// The loop of cai_moe_expert_gateup and cai_moe_expert_gateup_int8 over a half
-// source, read through vload_half. CodesAreWeights, a compile-time constant at
-// both call sites, picks FCodes with FScales over FWeights. Coded by Claude (AI).
+// Body of the cai_moe_expert_gateup[_int8]_h kernels; CodesAreWeights as in
+// cai_moe_expert_down_h_body. Coded by Claude (AI).
 static inline void cai_moe_expert_gateup_h_body
 (
   const int FTokenCnt,

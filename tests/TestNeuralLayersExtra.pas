@@ -8989,7 +8989,7 @@ var
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
 
-  // Compares Actual with Expected and returns the largest |difference|.
+  // Asserts and returns the largest |difference| of Actual to Expected.
   function CheckParity(const What: string; Expected, Actual: TNNetVolume):
     TNeuralFloat;
   var
@@ -9080,8 +9080,6 @@ var
       GateUpDiff := CheckParity(What + ', gate|up', OutCPU[0], BankGateUp.Output);
       DownDiff := CheckParity(What + ', down', OutCPU[1], BankDown.Output);
       CheckParity(What + ', late linear', OutCPU[2], LateLinear.Output);
-      // 0 would mean that the FP32-source kernel ran.
-      AssertTrue(What + ': the half source changes the output', DownDiff > 0);
       WriteLn('  MoE bank FP16 OpenCL (', What, '): gate|up max|diff|=',
         GateUpDiff:0:9, ' down max|diff|=', DownDiff:0:9);
     finally

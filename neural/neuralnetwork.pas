@@ -7158,9 +7158,8 @@ type
     // in OpenCL memory (TokenCnt x NumExperts); no host transfer.
     procedure BuildSlotMapOnOpenCL(GateBuffer: cl_mem;
       TokenCnt, NumExperts, TopK: integer);
-    // One launch over SlotMapOwner's slot map; binds pExternalSrc, else uploads
-    // Source. Flag is ScaleInputByGate (gate|up) or UnitCombine (down).
-    // pHalfSrc is a half copy of the source to read instead of casting one.
+    // One launch over SlotMapOwner's slot map; reads pHalfSrc, else pExternalSrc,
+    // else uploads Source. Flag: ScaleInputByGate (gate|up), UnitCombine (down).
     procedure Compute(SlotMapOwner: TNNetMoEExpertBankCL; Source: TNNetVolume;
       pExternalSrc: cl_mem; OutVol: TNNetVolume;
       TokenCnt, TopK, OutWidth, InWidth, Flag: integer; pHalfSrc: cl_mem = nil);
@@ -23754,8 +23753,7 @@ type
       procedure DisableInt8Input();
       {$IFDEF OpenCL}
       // FP16 activation mode of convolutions and MoE expert banks (see
-      // FOpenCLFP16). Set it
-      // BEFORE EnableOpenCL; afterwards it has no effect.
+      // FOpenCLFP16). Set it BEFORE EnableOpenCL; afterwards it has no effect.
       property OpenCLFP16: boolean
         read FOpenCLFP16 write FOpenCLFP16; // Coded by Claude (AI).
       // Layers whose FP16Active is true. Call it after EnableOpenCL, which
