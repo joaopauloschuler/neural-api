@@ -301,8 +301,8 @@ reply text equals ChatTerminal's (`--fp32`, CPU and `--gpu`), ChatServer answers
 an `https://` image URL and an image in a system message with a 400 that says
 why, and a second REPL turn without the image resumes from a cache checkpoint
 (247 of 309 prompt tokens reused). Not verified: larger Qwen3.5 checkpoints,
-the `qwen3_5_moe` variant, video, remote image URLs (refused by design), and
-the web UI.
+the `qwen3_5_moe` variant, video, and the web UI. Remote image URLs are
+refused by design (the 400 above).
 
 Measured on Qwen/Qwen3.5-0.8B with ChatTerminal, `--greedy --reasoning-effort
 off`, default weights (int8) unless the row says otherwise. Measurement
@@ -320,13 +320,14 @@ program's own notices and `--stats` lines, three runs each; peak RSS is
 | peak RSS, text-only one-shot ("Describe the picture in detail.", 32 new tokens) | 2.43 GB; with `--no-vision` 2.43 GB (the tower loads at the first image only) | not measured |
 | peak RSS, the same one-shot with the 640x480 photo (`--image-tokens 256`) | 6.85 GB | not measured |
 | text-only prefill, 1733-token prompt, multimodal build (M-RoPE, no image) vs `--no-vision` | 68.8, 68.8, 68.8 vs 70.8, 69.4, 69.2 tokens/s | not repeated here (decode 160.1 vs 160.4 tokens/s, measured for commit 0d4f7b65) |
-| text-only decode, same runs (32 new tokens) | 40.1, 40.6, 39.7 vs 20.8, 41.7, 39.8 tokens/s | |
+| text-only decode, same runs (32 new tokens) | 40.1, 40.6, 39.7 vs 20.8 (one-run outlier, not repeated), 41.7, 39.8 tokens/s | |
 | greedy ids of the photo prompt equal to `--fp32` (CPU, 32 new tokens) | int8 32 of 32; `--int4` 24 of 32 (the first 22 equal) | |
 
 Under `--gpu`, 196 rows as the first image take 5.6 s and 768 rows as the
 second 5.1 s, so most of the first image's time is not per-row work; how it
-splits was not measured. The `--int4` reply under `--gpu` differs from the CPU `--int4` reply in one
-word ("shapes against" for "shapes set against"); the `--fp32` and int8 replies are equal on both.
+splits was not measured. The `--int4` reply under `--gpu` differs from the
+CPU `--int4` reply in one word ("shapes against" for "shapes set against");
+the `--fp32` and int8 replies are equal on both.
 
 The model is always built with `pTrainable=false` — neither program trains,
 so the per-layer error buffers and each neuron's optimizer-state volumes

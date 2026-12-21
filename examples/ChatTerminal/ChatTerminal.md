@@ -150,8 +150,8 @@ This is a colorful, abstract digital artwork featuring three geometric shapes se
 ...
 ```
 
-That run is CPU, int8 weights; `--fp32`, and `--gpu` with either weight mode,
-print the same reply. In the REPL, `/image photo.png`, the question, then a
+That run is CPU, int8 weights; `--fp32`, and `--gpu` with int8 or `--fp32`,
+print the same reply (`--int4` differs in a few words). In the REPL, `/image photo.png`, the question, then a
 follow-up question without an image: the second turn resumes from a cache
 checkpoint (`--stats`: 247 of 309 prompt tokens reused) instead of encoding
 the picture again. What is verified on which checkpoint, and the measured

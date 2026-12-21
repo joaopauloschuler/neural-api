@@ -50,16 +50,22 @@ decisions, see *Typed decisions* below), `GET /v1/models`. A message
 `content` is either a string or the OpenAI content-parts array
 (`[{"type":"text","text":"..."}, ...]`) that current SDKs such as
 openai-python and smolagents send by default; consecutive text parts are
-joined with newlines. On a Gemma 4 checkpoint with a vision / audio tower
-(google/medgemma-2-E4B-it, gemma-4-E2B/E4B-it) a part may also be a
-picture, `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`
+joined with a line break, except on a Qwen3.5 checkpoint, where they are
+joined with nothing (as its chat template does). On a Gemma 4 checkpoint
+with a vision / audio tower (google/medgemma-2-E4B-it, gemma-4-E2B/E4B-it)
+a part may also be a picture,
+`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`
 (png, jpeg or bmp), or a clip, `{"type":"input_audio","input_audio":
 {"data":"<base64>","format":"wav"}}` (any rate, resampled to 16 kHz, up to
-30 s). The attachment goes where its part is in the message. Only `data:`
+30 s). On a Qwen3.5 checkpoint with a vision tower (Qwen/Qwen3.5-0.8B) a
+part may be a picture in the same form; the tower runs on OpenCL under
+`--gpu`. The attachment goes where its part is in the message. Only `data:`
 URIs are taken: the server fetches no URL and reads no path. Any other
-part type, a non-data URL, another image type or audio format, or an
-attachment on a model without the towers, is a 400. The towers load at the
-first attachment and stay loaded; a picture is encoded once per request
+part type, a non-data URL, another image type or audio format, an
+attachment the checkpoint has no tower for (a clip on Qwen3.5), an
+attachment on a model without the towers or started with `--no-vision`,
+or, on a Qwen3.5 checkpoint, a picture in a system message, is a 400. The
+towers load at the first attachment and stay loaded; a picture is encoded once per request
 that needs it, and the prompt cache keys its rows by its content, so a
 next turn that resends the same conversation resumes after it (E4B int8 on
 a Ryzen AI MAX+ 395: an 1161-token image turn took 88 s, the follow-up
