@@ -253,6 +253,113 @@ __kernel void cai_dot_product
   }
 } // end of kernel
 
+// cai_dot_product with a half B, read through vload_half; the FP32 weights and
+// the float accumulator are unchanged. Same accuracy note as cai_dot_product_int8_h.
+__kernel void cai_dot_product_h
+(
+  const int FThreadCount,
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  int ActFN,
+  __global float* FInputBufferAs,
+  __global const half* FInputBufferBs,
+  __global float* FResultBuffer,
+  const int UseBias,
+  __global const float* FRowBias
+)
+{
+  const int a_id = get_global_id(0);
+  const int b_id = get_global_id(1);
+
+  if ( (a_id < FNumAs) && (b_id < FNumBs) )
+  {
+    const int VectBPos = b_id * FSize;
+
+    float DotProductResult = 0;
+    int i = 0;
+
+    const int FSizeMinus8  = FSize -  8;
+    const int FSizeMinus32 = FSize - 32;
+
+    while (i < FSizeMinus32)
+    {
+      const int startBPos = i + VectBPos;
+
+      DotProductResult =
+        mad(FInputBufferAs[a_id + (i+ 0)*FNumAs], vload_half(startBPos +  0, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 1)*FNumAs], vload_half(startBPos +  1, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 2)*FNumAs], vload_half(startBPos +  2, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 3)*FNumAs], vload_half(startBPos +  3, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 4)*FNumAs], vload_half(startBPos +  4, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 5)*FNumAs], vload_half(startBPos +  5, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 6)*FNumAs], vload_half(startBPos +  6, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 7)*FNumAs], vload_half(startBPos +  7, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 8)*FNumAs], vload_half(startBPos +  8, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+ 9)*FNumAs], vload_half(startBPos +  9, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+10)*FNumAs], vload_half(startBPos + 10, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+11)*FNumAs], vload_half(startBPos + 11, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+12)*FNumAs], vload_half(startBPos + 12, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+13)*FNumAs], vload_half(startBPos + 13, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+14)*FNumAs], vload_half(startBPos + 14, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+15)*FNumAs], vload_half(startBPos + 15, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+16)*FNumAs], vload_half(startBPos + 16, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+17)*FNumAs], vload_half(startBPos + 17, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+18)*FNumAs], vload_half(startBPos + 18, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+19)*FNumAs], vload_half(startBPos + 19, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+20)*FNumAs], vload_half(startBPos + 20, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+21)*FNumAs], vload_half(startBPos + 21, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+22)*FNumAs], vload_half(startBPos + 22, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+23)*FNumAs], vload_half(startBPos + 23, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+24)*FNumAs], vload_half(startBPos + 24, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+25)*FNumAs], vload_half(startBPos + 25, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+26)*FNumAs], vload_half(startBPos + 26, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+27)*FNumAs], vload_half(startBPos + 27, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+28)*FNumAs], vload_half(startBPos + 28, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+29)*FNumAs], vload_half(startBPos + 29, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+30)*FNumAs], vload_half(startBPos + 30, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+31)*FNumAs], vload_half(startBPos + 31, FInputBufferBs),
+        DotProductResult
+        ))))))))
+        ))))))))
+        ))))))))
+        ))))))));
+
+      i += 32;
+    }
+
+    while (i < FSizeMinus8)
+    {
+      const int startBPos = i + VectBPos;
+
+      DotProductResult =
+        mad(FInputBufferAs[a_id + (i+0)*FNumAs], vload_half(startBPos + 0, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+1)*FNumAs], vload_half(startBPos + 1, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+2)*FNumAs], vload_half(startBPos + 2, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+3)*FNumAs], vload_half(startBPos + 3, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+4)*FNumAs], vload_half(startBPos + 4, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+5)*FNumAs], vload_half(startBPos + 5, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+6)*FNumAs], vload_half(startBPos + 6, FInputBufferBs),
+        mad(FInputBufferAs[a_id + (i+7)*FNumAs], vload_half(startBPos + 7, FInputBufferBs),
+        DotProductResult))))))));
+      i += 8;
+    }
+
+    while (i < FSize)
+    {
+      DotProductResult =
+        mad(FInputBufferAs[a_id + i*FNumAs], vload_half(i + VectBPos, FInputBufferBs), DotProductResult);
+        i += 1;
+    }
+
+    // The fused bias and activation, in cai_dot_product's order.
+    if (UseBias != 0) DotProductResult += FRowBias[a_id];
+    DotProductResult = cai_fused_act(DotProductResult, ActFN);
+
+    FResultBuffer[b_id * FNumAs + a_id] = DotProductResult;
+  }
+} // end of kernel
+
 // Int8-weight twin of cai_dot_product: the A operand is per-output-row
 // symmetric int8 codes (dequantized value = code * FScales[a_id]) stored in
 // the SAME interleaved layout ([a_id + i*FNumAs], one byte per element), so
@@ -1233,6 +1340,26 @@ __kernel void cai_dot_product_tiled
   const cai_conv_gather NoGather = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0};
   cai_dot_product_tiled_body(FNumAs, FNumBs, FSize, ActFN, FInputBufferAs,
     FInputBufferBs, 0, 0, 0, NoGather, FResultBuffer, UseBias, FRowBias, Bs);
+}
+
+// cai_dot_product_tiled with a half B, read through vload_half while it is staged.
+__kernel void cai_dot_product_tiled_h
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int ActFN,
+  __global const float* FInputBufferAs,
+  __global const half* FInputBufferBs,
+  __global float* FResultBuffer,
+  const int UseBias,
+  __global const float* FRowBias
+)
+{
+  __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
+  const cai_conv_gather NoGather = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0};
+  cai_dot_product_tiled_body(FNumAs, FNumBs, FSize, ActFN, FInputBufferAs,
+    0, FInputBufferBs, 1, 0, NoGather, FResultBuffer, UseBias, FRowBias, Bs);
 }
 
 #define CAI_CODES_LANES 128

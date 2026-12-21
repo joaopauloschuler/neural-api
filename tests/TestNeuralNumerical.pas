@@ -74,6 +74,12 @@ type
     // and with the half one (TNNet.OpenCLFP16 when pFP16).
     procedure CheckInt4OpenCLParity(pFP16: boolean);
     procedure CheckTiledGemmInt4OpenCLParity(pFP16: boolean);
+    // One FP32-weight convolution, tiled and untiled, against its CPU forward;
+    // under pFP16 only an inference-only pointwise one reads a half B operand.
+    procedure CheckConvFP32OpenCLParity(const aName: string; pSizeX, pSizeY,
+      pDepth, pNeurons, pFeatureSize, pPadding: integer;
+      ActFn, ActDeriv: TNeuralActivationFunction; pSuppressBias: integer;
+      ExpectTiled: boolean; pFP16: boolean = false; pTrainable: boolean = false);
     // Shared input+weight finite-difference check for an asymmetric kernel.
     procedure RectangularConvGradientCheckXY(pFeatureSizeX, pFeatureSizeY: integer; const ALabel: string);
     // Shared CPU-vs-device forward comparison for the fused MoE expert banks.
@@ -767,7 +773,7 @@ type
     // (upsample, space/depth, pixel shuffle, flip, pad, crop): they reuse each
     // other's buffers and the output equals the unshared and the CPU nets.
     procedure TestGatherCopyShareOutputsByLiveness;
-    // Int8 or int4 FP16 consumers of one resident source share one half copy per
+    // FP16 consumers (int8, int4, FP32) of one resident source share a half copy per
     // forward (TNNet.ShareOpenCLHalfSourceCopies): casts counted, parity exact.
     procedure TestFP16HalfSourceCopyShared;
     // SuperPoint-shaped net with a pinned PadXY host tap: under sharing, the tap
@@ -989,6 +995,9 @@ type
     // FP32 tiled GEMM (cai_dot_product_tiled) for pointwise and 3x3 im2col
     // convolutions vs cai_dot_product and the CPU forward.
     procedure TestTiledGemmFP32OpenCLParity;
+    // The pointwise shapes with TNNet.OpenCLFP16 (cai_dot_product_h and _tiled_h);
+    // a trainable and a 3x3 layer keep the FP32 B operand.
+    procedure TestPointwiseFP32FP16OpenCLParity;
     // Implicit-GEMM convolution (cai_conv_implicit_tiled / cai_conv_implicit):
     // vs the CPU forward and vs the explicit cai_im2col path over padding,
     // stride, ragged reduction and small/large Cout, from a host and a
@@ -84402,108 +84411,148 @@ begin
 end;
 {$ENDIF}
 
+procedure TTestNeuralNumerical.CheckConvFP32OpenCLParity(const aName: string;
+  pSizeX, pSizeY, pDepth, pNeurons, pFeatureSize, pPadding: integer;
+  ActFn, ActDeriv: TNeuralActivationFunction; pSuppressBias: integer;
+  ExpectTiled: boolean; pFP16: boolean; pTrainable: boolean);
+{$IFDEF OpenCL}
+var
+  NN: TNNet;
+  Input, OutCPU, OutTiled, OutUntiled: TNNetVolume;
+  Conv: TNNetConvolution;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  i, TiledLaunches, ExpectedLaunches: integer;
+  Diff, MaxDiffCPU, MaxDiffKernels, MaxAbs, Tol: TNeuralFloat;
+  ExpectFP16: boolean;
+  Prefix: string;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  ExpectFP16 := pFP16 and (pFeatureSize = 1) and (not pTrainable);
+  if pFP16 then Prefix := 'ConvFP32FP16 ' else Prefix := 'TiledGemmFP32 ';
+  RandSeed := 20261001;
+  NN := TNNet.Create();
+  Input := TNNetVolume.Create(pSizeX, pSizeY, pDepth);
+  OutCPU := TNNetVolume.Create();
+  OutTiled := TNNetVolume.Create();
+  OutUntiled := TNNetVolume.Create();
+  try
+    NN.AddLayer(TNNetInput.Create(pSizeX, pSizeY, pDepth, 1));
+    Conv := TNNetConvolution.Create(pNeurons, pFeatureSize, pPadding, 1,
+      pSuppressBias);
+    Conv.ActivationFn := ActFn;
+    Conv.ActivationFnDerivative := ActDeriv;
+    NN.AddLayer(Conv);
+    for i := 0 to Input.Size - 1 do
+      Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
+    for i := 0 to Conv.Neurons.Count - 1 do
+      Conv.Neurons[i].BiasWeight := 0.25 * Cos(i * 0.11);
+    NN.UpdateWeights();
+    if not pTrainable then Conv.SetTrainable(False, False);
+    NN.Compute(Input);
+    OutCPU.Copy(NN.GetLastLayer.Output);
+
+    NN.ForceOpenCL(True);
+    NN.OpenCLFP16 := pFP16; // before EnableOpenCL: it sizes the half B buffer
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    try
+      AssertEquals(Prefix + aName + ' FP16Active', ExpectFP16, Conv.FP16Active);
+      SetTiledGemmMinColumns(csTiledGemmMinColumns);
+      NN.Compute(Input);
+      NN.Compute(Input); // resident weights and bias, re-bound arguments
+      OutTiled.Copy(NN.GetLastLayer.Output);
+      TiledLaunches := Conv.OpenCLTiledGemmLaunchCount();
+      SetTiledGemmMinColumns(0);
+      NN.Compute(Input);
+      OutUntiled.Copy(NN.GetLastLayer.Output);
+      AssertEquals(Prefix + aName +
+        ' switched-off path launched no tile', TiledLaunches,
+        Conv.OpenCLTiledGemmLaunchCount());
+    finally
+      SetTiledGemmMinColumns(csTiledGemmMinColumns);
+      NN.ForceOpenCL(False);
+    end;
+    AssertEquals(Prefix + aName + ' output size match', OutCPU.Size,
+      OutTiled.Size);
+    MaxDiffCPU := 0;
+    MaxDiffKernels := 0;
+    MaxAbs := 0;
+    for i := 0 to OutCPU.Size - 1 do
+    begin
+      Diff := Abs(OutCPU.Raw[i] - OutTiled.Raw[i]);
+      if Diff > MaxDiffCPU then MaxDiffCPU := Diff;
+      Diff := Abs(OutUntiled.Raw[i] - OutTiled.Raw[i]);
+      if Diff > MaxDiffKernels then MaxDiffKernels := Diff;
+      if Abs(OutCPU.Raw[i]) > MaxAbs then MaxAbs := Abs(OutCPU.Raw[i]);
+    end;
+    WriteLn('  ', Prefix, aName, ': tiled vs cpu max|diff|=',
+      MaxDiffCPU:0:9, ' tiled vs cai_dot_product max|diff|=',
+      MaxDiffKernels:0:9,
+      ' max|ref|=', MaxAbs:0:6, ' tiled launches=', TiledLaunches,
+      ' gpu forwards=', Conv.ForwardGPUCnt);
+    AssertTrue(Prefix + aName + ' ran on OpenCL: ForwardGPUCnt = ' +
+      IntToStr(Conv.ForwardGPUCnt) + ' must be 3', Conv.ForwardGPUCnt = 3);
+    if ExpectTiled then ExpectedLaunches := 2 else ExpectedLaunches := 0;
+    AssertEquals(Prefix + aName + ' tiled launches',
+      ExpectedLaunches, TiledLaunches);
+    // The host B operand is cast once per forward.
+    if ExpectFP16 then ExpectedLaunches := 3 else ExpectedLaunches := 0;
+    AssertEquals(Prefix + aName + ' casts to half', ExpectedLaunches,
+      Conv.OpenCLCastFP16LaunchCount());
+    if MaxAbs < 1 then Tol := 1e-5 else Tol := 1e-5 * MaxAbs;
+    AssertTrue(Prefix + aName +
+      ' tiled vs cai_dot_product: max |diff| = ' +
+      FloatToStr(MaxDiffKernels) + ' must be < ' + FloatToStr(Tol),
+      MaxDiffKernels < Tol);
+    if ExpectFP16 then Tol := 1e-2;
+    AssertTrue(Prefix + aName + ' tiled vs CPU: max |diff| = ' +
+      FloatToStr(MaxDiffCPU) + ' must be < ' + FloatToStr(Tol),
+      MaxDiffCPU < Tol);
+  finally
+    OutUntiled.Free;
+    OutTiled.Free;
+    OutCPU.Free;
+    Input.Free;
+    NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestPointwiseFP32FP16OpenCLParity;
+begin
+  // Untiled cai_dot_product_h, then cai_dot_product_tiled_h.
+  CheckConvFP32OpenCLParity('pointwise 1 col 1003x96 relu bias', 1, 1, 1003, 96, 1, 0,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, {pFP16=}true);
+  CheckConvFP32OpenCLParity('pointwise 7 col 1003x96 relu bias', 7, 1, 1003, 96, 1, 0,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, {pFP16=}true);
+  CheckConvFP32OpenCLParity('pointwise 32 col 100x63 relu bias', 32, 1, 100, 63, 1, 0,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, {pFP16=}true);
+  CheckConvFP32OpenCLParity('pointwise 16 col 1003x200 relu bias', 16, 1, 1003, 200, 1, 0,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, {pFP16=}true);
+  CheckConvFP32OpenCLParity('pointwise 130 col 96x257 identity nobias', 130, 1, 96, 257, 1, 0,
+    @Identity, @IdentityDerivative, 1, true, {pFP16=}true);
+  CheckConvFP32OpenCLParity('pointwise 32 col 100x64 relu bias', 32, 1, 100, 64, 1, 0,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, {pFP16=}true);
+  // FP16Active stays false.
+  CheckConvFP32OpenCLParity('trainable pointwise 7 col 100x64 relu bias', 7, 1, 100, 64, 1, 0,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, {pFP16=}true,
+    {pTrainable=}true);
+  CheckConvFP32OpenCLParity('3x3 9x7 px 13 ch x 70 relu bias', 9, 7, 13, 70, 3, 1,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, {pFP16=}true);
+end;
+
 // cai_dot_product_tiled vs cai_dot_product and the CPU forward: FP32 pointwise
 // and 3x3 im2col convolutions, a resident B operand, a shape change.
 procedure TTestNeuralNumerical.TestTiledGemmFP32OpenCLParity;
 {$IFDEF OpenCL}
-  procedure RunConv(const aName: string; pSizeX, pSizeY, pDepth, pNeurons,
-    pFeatureSize, pPadding: integer; ActFn: TNeuralActivationFunction;
-    ActDeriv: TNeuralActivationFunction; pSuppressBias: integer;
-    ExpectTiled: boolean);
-  var
-    NN: TNNet;
-    Input, OutCPU, OutTiled, OutUntiled: TNNetVolume;
-    Conv: TNNetConvolution;
-    PlatformId: cl_platform_id;
-    DeviceId: cl_device_id;
-    i, TiledLaunches, ExpectedLaunches: integer;
-    Diff, MaxDiffCPU, MaxDiffKernels, MaxAbs, Tol: TNeuralFloat;
-  begin
-    if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
-    begin
-      AssertTrue('no OpenCL device: SKIP', true);
-      Exit;
-    end;
-    RandSeed := 20261001;
-    NN := TNNet.Create();
-    Input := TNNetVolume.Create(pSizeX, pSizeY, pDepth);
-    OutCPU := TNNetVolume.Create();
-    OutTiled := TNNetVolume.Create();
-    OutUntiled := TNNetVolume.Create();
-    try
-      NN.AddLayer(TNNetInput.Create(pSizeX, pSizeY, pDepth, 1));
-      Conv := TNNetConvolution.Create(pNeurons, pFeatureSize, pPadding, 1,
-        pSuppressBias);
-      Conv.ActivationFn := ActFn;
-      Conv.ActivationFnDerivative := ActDeriv;
-      NN.AddLayer(Conv);
-      for i := 0 to Input.Size - 1 do
-        Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
-      for i := 0 to Conv.Neurons.Count - 1 do
-        Conv.Neurons[i].BiasWeight := 0.25 * Cos(i * 0.11);
-      NN.UpdateWeights();
-      Conv.SetTrainable(False, False);
-      NN.Compute(Input);
-      OutCPU.Copy(NN.GetLastLayer.Output);
-
-      NN.ForceOpenCL(True);
-      NN.EnableOpenCL(PlatformId, DeviceId);
-      try
-        SetTiledGemmMinColumns(csTiledGemmMinColumns);
-        NN.Compute(Input);
-        NN.Compute(Input); // resident weights and bias, re-bound arguments
-        OutTiled.Copy(NN.GetLastLayer.Output);
-        TiledLaunches := Conv.OpenCLTiledGemmLaunchCount();
-        SetTiledGemmMinColumns(0);
-        NN.Compute(Input);
-        OutUntiled.Copy(NN.GetLastLayer.Output);
-        AssertEquals('TiledGemmFP32 ' + aName +
-          ' switched-off path launched no tile', TiledLaunches,
-          Conv.OpenCLTiledGemmLaunchCount());
-      finally
-        SetTiledGemmMinColumns(csTiledGemmMinColumns);
-        NN.ForceOpenCL(False);
-      end;
-      AssertEquals('TiledGemmFP32 ' + aName + ' output size match', OutCPU.Size,
-        OutTiled.Size);
-      MaxDiffCPU := 0;
-      MaxDiffKernels := 0;
-      MaxAbs := 0;
-      for i := 0 to OutCPU.Size - 1 do
-      begin
-        Diff := Abs(OutCPU.Raw[i] - OutTiled.Raw[i]);
-        if Diff > MaxDiffCPU then MaxDiffCPU := Diff;
-        Diff := Abs(OutUntiled.Raw[i] - OutTiled.Raw[i]);
-        if Diff > MaxDiffKernels then MaxDiffKernels := Diff;
-        if Abs(OutCPU.Raw[i]) > MaxAbs then MaxAbs := Abs(OutCPU.Raw[i]);
-      end;
-      WriteLn('  TiledGemmFP32 ', aName, ': tiled vs cpu max|diff|=',
-        MaxDiffCPU:0:9, ' tiled vs cai_dot_product max|diff|=',
-        MaxDiffKernels:0:9,
-        ' max|ref|=', MaxAbs:0:6, ' tiled launches=', TiledLaunches,
-        ' gpu forwards=', Conv.ForwardGPUCnt);
-      AssertTrue('TiledGemmFP32 ' + aName + ' ran on OpenCL: ForwardGPUCnt = ' +
-        IntToStr(Conv.ForwardGPUCnt) + ' must be 3', Conv.ForwardGPUCnt = 3);
-      if ExpectTiled then ExpectedLaunches := 2 else ExpectedLaunches := 0;
-      AssertEquals('TiledGemmFP32 ' + aName + ' tiled launches',
-        ExpectedLaunches, TiledLaunches);
-      if MaxAbs < 1 then Tol := 1e-5 else Tol := 1e-5 * MaxAbs;
-      AssertTrue('TiledGemmFP32 ' + aName +
-        ' tiled vs cai_dot_product: max |diff| = ' +
-        FloatToStr(MaxDiffKernels) + ' must be < ' + FloatToStr(Tol),
-        MaxDiffKernels < Tol);
-      AssertTrue('TiledGemmFP32 ' + aName + ' tiled vs CPU: max |diff| = ' +
-        FloatToStr(MaxDiffCPU) + ' must be < ' + FloatToStr(Tol),
-        MaxDiffCPU < Tol);
-    finally
-      OutUntiled.Free;
-      OutTiled.Free;
-      OutCPU.Free;
-      Input.Free;
-      NN.Free;
-    end;
-  end;
-
   // Max |a - b| over two equally sized volumes.
   function MaxAbsDiff(A, B: TNNetVolume): TNeuralFloat;
   var
@@ -84630,30 +84679,30 @@ procedure TTestNeuralNumerical.TestTiledGemmFP32OpenCLParity;
   end;
 begin
   // Below the threshold: cai_dot_product, no tile.
-  RunConv('pointwise 7 col 1003x96 relu bias', 7, 1, 1003, 96, 1, 0,
+  CheckConvFP32OpenCLParity('pointwise 7 col 1003x96 relu bias', 7, 1, 1003, 96, 1, 0,
     @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false);
-  RunConv('3x3 3x5 px 13 ch x 40 identity bias', 3, 5, 13, 40, 3, 1,
+  CheckConvFP32OpenCLParity('3x3 3x5 px 13 ch x 40 identity bias', 3, 5, 13, 40, 3, 1,
     @Identity, @IdentityDerivative, 0, false);
   // One column tile; 200 rows = one 128-row tile + 72; 1003 = 31 K-steps + an
   // 11-wide remainder whose last 3 elements take the scalar loop.
-  RunConv('pointwise 16 col 1003x200 relu bias', 16, 1, 1003, 200, 1, 0,
+  CheckConvFP32OpenCLParity('pointwise 16 col 1003x200 relu bias', 16, 1, 1003, 200, 1, 0,
     @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true);
   // 130 columns = 8 tiles + 2; 257 rows = 2 tiles + 1; 96 = 3 K-steps exactly.
-  RunConv('pointwise 130 col 96x257 identity nobias', 130, 1, 96, 257, 1, 0,
+  CheckConvFP32OpenCLParity('pointwise 130 col 96x257 identity nobias', 130, 1, 96, 257, 1, 0,
     @Identity, @IdentityDerivative, 1, true);
   // 3x3 pad 1 over 9x7 px: 63 columns (3 tiles + 15), FSize 9*13 = 117
   // (3 K-steps + 21), 70 rows (a lane's second row past FNumAs).
-  RunConv('3x3 9x7 px 13 ch x 70 relu bias', 9, 7, 13, 70, 3, 1,
+  CheckConvFP32OpenCLParity('3x3 9x7 px 13 ch x 70 relu bias', 9, 7, 13, 70, 3, 1,
     @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true);
-  RunConv('3x3 9x7 px 13 ch x 70 identity nobias', 9, 7, 13, 70, 3, 1,
+  CheckConvFP32OpenCLParity('3x3 9x7 px 13 ch x 70 identity nobias', 9, 7, 13, 70, 3, 1,
     @Identity, @IdentityDerivative, 1, true);
-  RunConv('3x3 9x7 px 13 ch x 70 swish bias', 9, 7, 13, 70, 3, 1,
+  CheckConvFP32OpenCLParity('3x3 9x7 px 13 ch x 70 swish bias', 9, 7, 13, 70, 3, 1,
     @Swish, @SwishDerivative, 0, true);
   // The FP32 row gate (csTiledGemmFP32MinRows = 64): 63 rows stay on
   // cai_dot_product, 64 take the tile.
-  RunConv('pointwise 32 col 100x63 relu bias', 32, 1, 100, 63, 1, 0,
+  CheckConvFP32OpenCLParity('pointwise 32 col 100x63 relu bias', 32, 1, 100, 63, 1, 0,
     @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false);
-  RunConv('pointwise 32 col 100x64 relu bias', 32, 1, 100, 64, 1, 0,
+  CheckConvFP32OpenCLParity('pointwise 32 col 100x64 relu bias', 32, 1, 100, 64, 1, 0,
     @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true);
   RunResidentB();
   // Both GEMMs tiled (80 and 64 rows); then only Q.K^T (P.V has 48 rows).
@@ -85735,11 +85784,13 @@ procedure TTestNeuralNumerical.TestFP16HalfSourceCopyShared;
 {$IFDEF OpenCL}
 const
   cDepth = 32; // one Q4_0 block
+type
+  TWeightFormat = (wfInt8, wfInt4, wfFP32);
 var
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
 
-  function BuildNet(pTwoSources, pInt4: boolean): TNNet;
+  function BuildNet(pTwoSources: boolean; pWeights: TWeightFormat): TNNet;
   var
     A, C1, C2, B, D1, D2: TNNetLayer;
     LayerCnt, NeuronCnt, WeightCnt: integer;
@@ -85771,8 +85822,10 @@ var
       end;
       Result.Layers[LayerCnt].FlushWeightCache();
     end;
-    if pInt4 then Result.QuantizeWeightsInt4()
-    else Result.QuantizeWeightsInt8();
+    case pWeights of
+      wfInt4: Result.QuantizeWeightsInt4();
+      wfInt8: Result.QuantizeWeightsInt8();
+    end;
   end;
 
   function CastLaunches(NN: TNNet): integer;
@@ -85788,7 +85841,7 @@ var
   // pConsumers their FP16 consumers: the casts per forward with and without sharing.
   procedure RunCase(const aName: string; pTwoSources, pLiveness,
     pSharedKernel: boolean; pSources, pConsumers: integer;
-    pInt4: boolean = false);
+    pWeights: TWeightFormat = wfInt8);
   var
     NetCPU, NetOff, NetOn: TNNet;
     Inputs: array[0..1] of TNNetVolume;
@@ -85796,9 +85849,9 @@ var
     PassPos, InputPos, LayerCnt, OtherCnt, CastsOn, CastsOff, ReusedCount: integer;
     Diff, MaxAbs: TNeuralFloat;
   begin
-    NetCPU := BuildNet(pTwoSources, pInt4);
-    NetOff := BuildNet(pTwoSources, pInt4);
-    NetOn := BuildNet(pTwoSources, pInt4);
+    NetCPU := BuildNet(pTwoSources, pWeights);
+    NetOff := BuildNet(pTwoSources, pWeights);
+    NetOn := BuildNet(pTwoSources, pWeights);
     for InputPos := 0 to 1 do
     begin
       Inputs[InputPos] := TNNetVolume.Create(4, 4, cDepth);
@@ -85913,7 +85966,9 @@ begin
   RunCase('one source, two consumers', false, false, true, 2, 3);
   RunCase('two sources, liveness sharing', true, true, true, 4, 6);
   RunCase('int4, two sources, liveness sharing', true, true, true, 4, 6,
-    {pInt4=}true);
+    wfInt4);
+  RunCase('FP32 weights, two sources, liveness sharing', true, true, true, 4, 6,
+    wfFP32);
   RunCase('per-layer queues', false, false, false, 2, 3);
 end;
 {$ELSE}

@@ -17939,8 +17939,8 @@ begin
   end;
 end;
 
-// --gpu --experimental-fp16 against --gpu under --int8 (tiny_llama) and --int4
-// (tiny_llama_chat, rows of 32), prefill windows 0 and 4; --fp32 ignores it.
+// --gpu --experimental-fp16 against --gpu under --int8, --fp32 (tiny_llama) and
+// --int4 (tiny_llama_chat, rows of 32), prefill windows 0 and 4.
 procedure TTestNeuralPretrained.TestLlamaChatFP16OpenCLParity;
 {$IFDEF OpenCL}
 const
@@ -18011,29 +18011,16 @@ var
       if not HasOpenCLDevice then exit;
       AssertEquals(WeightFlag + ': window twin', WindowLen > 0,
         Assigned(Engine.WindowNN));
-      if WeightFlag <> '--fp32' then
-      begin
-        Engine.GenerateFromIds(Prompt, Engine.Opt);
-        CheckFP16Linears(Engine.NN, WeightFlag + ' net', true,
+      Engine.GenerateFromIds(Prompt, Engine.Opt);
+      CheckFP16Linears(Engine.NN, WeightFlag + ' net', true,
+        WeightFlag = '--int4');
+      // A prefill window stops before the LM head.
+      if WindowLen > 0 then
+        CheckFP16Linears(Engine.WindowNN, WeightFlag + ' window twin', false,
           WeightFlag = '--int4');
-        // A prefill window stops before the LM head.
-        if WindowLen > 0 then
-          CheckFP16Linears(Engine.WindowNN, WeightFlag + ' window twin', false,
-            WeightFlag = '--int4');
-        AssertTrue('the notice prints the count: ' + FNotices,
-          Pos('int8 and int4 matmuls of ' + IntToStr(LinearCount) + ' layers',
-          FNotices) > 0);
-      end
-      else
-      begin
-        AssertEquals(WeightFlag + ': layers on the half path', 0,
-          Engine.NN.CountOpenCLFP16Layers());
-        if WindowLen > 0 then
-          AssertEquals(WeightFlag + ': twin layers on the half path', 0,
-            Engine.WindowNN.CountOpenCLFP16Layers());
-        AssertTrue(WeightFlag + ': the ignored notice: ' + FNotices,
-          Pos('[--experimental-fp16 ignored: ', FNotices) > 0);
-      end;
+      AssertTrue('the notice prints the count: ' + FNotices,
+        Pos('matmuls (int8, int4 or FP32 weights) of ' +
+        IntToStr(LinearCount) + ' layers', FNotices) > 0);
     finally
       Args.Free;
       Engine.Free;
@@ -18063,7 +18050,7 @@ var
   end;
 
   // Load and agreement checks of WeightFlag on the tiny_<Stem> checkpoint for
-  // every prefill window; --fp32 checks the load only.
+  // every prefill window.
   procedure CheckWeightMode(const Stem, WeightFlag: string; Vocab: integer);
   var
     TokenPos, Choice: integer;
@@ -18079,8 +18066,7 @@ var
       begin
         CheckFP16Load(WeightFlag, WindowChoices[Choice]);
         if not HasOpenCLDevice then exit;
-        if WeightFlag <> '--fp32' then
-          CheckFP16Agreement(WeightFlag, WindowChoices[Choice]);
+        CheckFP16Agreement(WeightFlag, WindowChoices[Choice]);
       end;
     finally
       RemoveChatModelDir(Dir);

@@ -1254,8 +1254,8 @@ type
       // Borrowed cai_dot_product_int8 handle, injected into FDotCL at Create
       // time and released by this layer (FDotCL never owns it).
       FInt8Kernel: TNeuralKernel;
-      // Borrowed handle of the half-B kernel FFP16KernelName (int8_h, or
-      // int4_splitk_h under FQuantInt4), injected into FDotCL beside
+      // Borrowed handle of the half-B kernel FFP16KernelName (the weight mode's
+      // cai_dot_product _h entry point), injected into FDotCL beside
       // FInt8Kernel and released by this layer. Acquired only when
       // ShouldOpenCLFP16 passed. FFP16Active is the RESOLVED verdict for this
       // layer - the request survived and the handle bound - and every FP16
@@ -1470,8 +1470,8 @@ type
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
       // Whether this layer wants the FP16 activation kernels. False here: the
-      // half B operand is only wired for the quantized convolution, which
-      // overrides this. Coded by Claude (AI).
+      // half B operand is only wired for convolutions, which override this.
+      // Coded by Claude (AI).
       function ShouldOpenCLFP16(): boolean; virtual;
       // Interleaves FQuantTable's codes into the device layout and arms
       // FDotCL's resident int8 mode (cai_dot_product_int8) against VBs.
@@ -1480,7 +1480,7 @@ type
       // Repacks FQuantTableInt4 into the device layout and arms FDotCL's
       // resident int4 mode (cai_dot_product_int4_splitk) against VBs.
       procedure PrepareInt4DotCL(VBs: TNNetVolume);
-      // True when this layer runs its quantized forward with the FP16 B operand.
+      // True when this layer runs its OpenCL forward with the FP16 B operand.
       property FP16Active: boolean read FFP16Active;
       // Test hooks: the resident weight codes FDotCL holds (nil when unarmed)
       // and whether they are a retained reference to the owner's buffer.
@@ -18005,7 +18005,7 @@ type
       {$IFDEF OpenCL}
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
-      // The int8 or int4 convolution is the one layer wired for the FP16 B operand.
+      // True for int8 or int4 weights when the net has OpenCLFP16.
       // Coded by Claude (AI).
       function ShouldOpenCLFP16(): boolean; override;
       {$ENDIF}
@@ -18156,6 +18156,13 @@ type
       // Gathers FInputPrepared on OpenCL from the bound source (cai_im2col pads
       // it) or, when nil, from the host FInputCopy. Coded by Claude (AI).
       procedure BuildIm2ColOnOpenCL(pIm2ColSrcBuffer: cl_mem);
+      // True when the FP16 consumers of the bound source share one half copy.
+      function SharesHalfSourceCopy(pPrevOutputBuffer: cl_mem): boolean;
+      // The half copy another consumer cast from the bound source in this
+      // pass; nil when there is none, and FDotCL then casts its own.
+      function HalfSourceCopy(pPrevOutputBuffer: cl_mem): cl_mem;
+      // Publishes the half copy FDotCL has just cast from the bound source.
+      procedure PublishHalfSourceCopy(pPrevOutputBuffer: cl_mem);
       procedure ComputeOpenCL();
       // Int8 device forward: resident interleaved codes + per-row scales via
       // cai_dot_product_int8 (armed in EnableOpenCL); shares the fused
@@ -18172,6 +18179,9 @@ type
       // of FPrevLayer (a TNNetDeMaxPool that then skips its own forward).
       function WillFoldUpsampleOnOpenCL(): boolean;
       procedure DisableOpenCL(); override;
+      // Adds FP32 weights when pointwise and inference-only: the backward reads
+      // the FP32 host input, and a spatial FP32 forward has no B buffer.
+      function ShouldOpenCLFP16(): boolean; override;
       function OpenCLBufferBytes(): int64; override;
       function CanShareOpenCLOutput(): boolean; override;
       procedure AdoptOpenCLOutputBuffer(Buffer: cl_mem; Bytes: csize_t); override;
@@ -21745,9 +21755,10 @@ type
       // The owner layer index the next weight-bearing layer pairs with.
       FBuildWeightOwnerLayerPos: integer;
       {$IFDEF OpenCL}
-      // FP16 ACTIVATION MODE. When true, an int8 or int4 convolution runs its
-      // device forward with the half B operand (the _h kernels) instead of the
-      // FP32 one. Weights keep their codes, and the result the layer
+      // FP16 ACTIVATION MODE. When true, an int8 or int4 convolution, or an
+      // inference-only pointwise one with FP32 weights, runs its device forward
+      // with the half B operand (the _h kernels) instead of the FP32 one.
+      // Weights keep their format, and the result the layer
       // hands back to the CPU stays Single - only the column matrix inside
       // OpenCL memory narrows. Read by TNNetLayerConcatedWeights.EnableOpenCL,
       // so it must be set BEFORE TNNet.EnableOpenCL: that is what allocates the
@@ -23723,7 +23734,7 @@ type
       // Returns every layer to the FP32 input path. Coded by Claude (AI).
       procedure DisableInt8Input();
       {$IFDEF OpenCL}
-      // FP16 activation mode for int8 and int4 convolutions (see FOpenCLFP16). Set it
+      // FP16 activation mode for convolutions (see FOpenCLFP16). Set it
       // BEFORE EnableOpenCL; afterwards it has no effect.
       property OpenCLFP16: boolean
         read FOpenCLFP16 write FOpenCLFP16; // Coded by Claude (AI).
@@ -94340,8 +94351,6 @@ begin
   ReleaseIm2ColKernel();
 end;
 
-// The FP16 B operand is wired for the int8 and int4 convolutions only, and only
-// when the owning net asked for it. Coded by Claude (AI).
 function TNNetConvolutionBase.ShouldOpenCLFP16(): boolean;
 begin
   Result := (FQuantInt8 or FQuantInt4) and Assigned(FNN) and FNN.FOpenCLFP16;
@@ -94365,7 +94374,8 @@ begin
   else if FPointwise then
   begin
     if not BorrowOwnerOpenCLWeights(FInputPrepared.Size div FVectorSize) then
-      FDotCL.PrepareForCompute(FConcatedWInter, FInputPrepared, FVectorSize);
+      FDotCL.PrepareForCompute(FConcatedWInter, FInputPrepared, FVectorSize,
+        {GroupSizeA=}0, {GroupSizeB=}0, FFP16Active);
   end
   else
   begin
@@ -94438,7 +94448,7 @@ begin
   OwnerDotCL := TNNetConvolutionBase(FWeightOwner).LendOpenCLWeights();
   if not Assigned(OwnerDotCL) then exit;
   Result := FDotCL.PrepareForComputeBorrowingWeights(OwnerDotCL, pNumBs,
-    FVectorSize);
+    FVectorSize, FFP16Active);
   if Result then FAfterWeightUpdateHasBeenCalled := false;
 end;
 
@@ -94490,7 +94500,8 @@ begin
       if ShouldOpenCLFP16() then
       begin
         if FQuantInt4 then FFP16KernelName := 'cai_dot_product_int4_splitk_h'
-        else FFP16KernelName := 'cai_dot_product_int8_h';
+        else if FQuantInt8 then FFP16KernelName := 'cai_dot_product_int8_h'
+        else FFP16KernelName := 'cai_dot_product_h';
         FFP16Kernel := FNN.GetKernel(FFP16KernelName);
         FFP16Active := Assigned(FFP16Kernel) and Assigned(FFP16Kernel.Kernel);
         if not FFP16Active then
@@ -124594,13 +124605,37 @@ begin
       {PaddingX}0, {PaddingY}0, FDilationX, FDilationY, {NewSrc}true, nil);
 end;
 
+function TNNetConvolution.SharesHalfSourceCopy(
+  pPrevOutputBuffer: cl_mem): boolean;
+begin
+  Result := (pPrevOutputBuffer <> nil) and FDotCL.FP16Activations and
+    (FNN.FOpenCLHalfCopyPass <> 0);
+end;
+
+function TNNetConvolution.HalfSourceCopy(pPrevOutputBuffer: cl_mem): cl_mem;
+begin
+  if SharesHalfSourceCopy(pPrevOutputBuffer) then
+    Result := FPrevLayer.OpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
+      pPrevOutputBuffer, FInputPrepared.Size, FDotCL.DotProductKernel)
+  else Result := nil;
+end;
+
+procedure TNNetConvolution.PublishHalfSourceCopy(pPrevOutputBuffer: cl_mem);
+begin
+  if SharesHalfSourceCopy(pPrevOutputBuffer) then
+    FPrevLayer.PublishOpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
+      pPrevOutputBuffer, FDotCL.InputBufferBsFP16, FInputPrepared.Size,
+      FDotCL.DotProductKernel);
+end;
+
 procedure TNNetConvolution.ComputeOpenCL();
 var
   InputAVolume, BVolume: TNNetVolume;
   ActOpcode: integer;
   ActivationFunctionInOpenCL, WUpdated, OpenCLIm2Col: boolean;
   BiasVol: TNNetVolume;
-  PrevOutputBuffer, GatherSrcBuffer: cl_mem;
+  PrevOutputBuffer, GatherSrcBuffer, BOperandBuffer: cl_mem;
+  BOperandIsHalf: boolean;
   UpsampleFold: boolean;
   GatherSource: TNNetLayer;
 begin
@@ -124688,8 +124723,13 @@ begin
     // After an OpenCL im2col the B operand is already in FDotCL's buffer and
     // the host FInputPrepared may be unsized: nil passes no host volume.
     if OpenCLIm2Col then BVolume := nil else BVolume := FInputPrepared;
+    BOperandBuffer := HalfSourceCopy(PrevOutputBuffer);
+    BOperandIsHalf := BOperandBuffer <> nil;
+    if not BOperandIsHalf then BOperandBuffer := PrevOutputBuffer;
     FDotCL.Compute(InputAVolume, BVolume, ActOpcode, {NewVAs}WUpdated,
-      {NewVBs}(not OpenCLIm2Col), BiasVol, {NewVBias}WUpdated, PrevOutputBuffer);
+      {NewVBs}(not OpenCLIm2Col), BiasVol, {NewVBias}WUpdated, BOperandBuffer,
+      BOperandIsHalf);
+    if not BOperandIsHalf then PublishHalfSourceCopy(PrevOutputBuffer);
   end;
   FAfterWeightUpdateHasBeenCalled := false;
 
@@ -124726,7 +124766,7 @@ procedure TNNetConvolution.ComputeOpenCLQuantized(pPrevOutputBuffer: cl_mem;
   pIm2ColSrcBuffer: cl_mem);
 var
   ActOpcode: integer;
-  ActivationFunctionInOpenCL, OpenCLIm2Col, SharesHalfSource, Fused: boolean;
+  ActivationFunctionInOpenCL, OpenCLIm2Col, Fused: boolean;
   BiasVol: TNNetVolume;
   BOperandBuffer, ResidualBuffer, TargetBuffer: cl_mem;
   BOperandIsHalf: boolean;
@@ -124740,12 +124780,7 @@ begin
     FPrevLayer.OpenCLWaitOutputIfAnotherQueue(FDotCL.DotProductKernel);
   if OpenCLIm2Col then BuildIm2ColOnOpenCL(pIm2ColSrcBuffer);
   // Every FP16 consumer of one source binds the half copy the first one cast.
-  SharesHalfSource := (pPrevOutputBuffer <> nil) and FDotCL.FP16Activations and
-    (FNN.FOpenCLHalfCopyPass <> 0);
-  if SharesHalfSource then
-    BOperandBuffer := FPrevLayer.OpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
-      pPrevOutputBuffer, FInputPrepared.Size, FDotCL.DotProductKernel)
-  else BOperandBuffer := nil;
+  BOperandBuffer := HalfSourceCopy(pPrevOutputBuffer);
   BOperandIsHalf := BOperandBuffer <> nil;
   if not BOperandIsHalf then BOperandBuffer := pPrevOutputBuffer;
 
@@ -124762,10 +124797,7 @@ begin
     FDotCL.ComputeInt8(FInputPrepared, ActOpcode, {NewVBs}(not OpenCLIm2Col),
       BiasVol, {NewVBias}false, BOperandBuffer, BOperandIsHalf);
   // The compute call has just narrowed the bound source into its half B buffer.
-  if SharesHalfSource and (not BOperandIsHalf) then
-    FPrevLayer.PublishOpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
-      pPrevOutputBuffer, FDotCL.InputBufferBsFP16, FInputPrepared.Size,
-      FDotCL.DotProductKernel);
+  if not BOperandIsHalf then PublishHalfSourceCopy(pPrevOutputBuffer);
 
   if Assigned(FFusedResidualSum) then
   begin
@@ -125161,6 +125193,14 @@ procedure TNNetConvolution.DisableOpenCL();
 begin
   inherited DisableOpenCL();
   FreeDotProductCL(FBpDotCL);
+end;
+
+function TNNetConvolution.ShouldOpenCLFP16(): boolean;
+begin
+  Result := inherited ShouldOpenCLFP16();
+  if FQuantInt8 or FQuantInt4 then exit;
+  Result := FPointwise and (not FIsTrainable) and Assigned(FNN) and
+    FNN.FOpenCLFP16;
 end;
 
 function TNNetConvolution.OpenCLBufferBytes(): int64;

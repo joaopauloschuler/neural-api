@@ -277,11 +277,10 @@ type
                                  // queue - measurably slower here, kept as an
                                  // A/B knob for drivers that dislike sharing
     ExperimentalFP16: boolean;   // --experimental-fp16: half-precision B operand for the
-                                 // int8 and int4 OpenCL matmuls
-                                 // (TNNet.OpenCLFP16). The weight codes do not
+                                 // int8, int4 and FP32 weight OpenCL matmuls
+                                 // (TNNet.OpenCLFP16). The weights do not
                                  // change; the logits are not bit-exact. Needs
-                                 // OpenCL and int8 or int4 weights: LoadModel
-                                 // clears it for --cpu and --fp32
+                                 // OpenCL: LoadModel clears it for --cpu
     ExperimentalInt8Input: boolean; // --experimental-int8-input: TNNet.EnableInt8Input
                                  // after the weights are int8. Today only a
                                  // TNNetConvolution has an int8 x int8 kernel;
@@ -1398,9 +1397,9 @@ begin
   WriteLn('  --gpu-platform N      OpenCL platform index (default 0)');
   WriteLn('  --gpu-device N        OpenCL device index within the platform (default 0)');
   WriteLn('  --experimental-fp16   under construction: half-precision activations for');
-  WriteLn('                        the int8 and int4 OpenCL matmuls (weights keep');
-  WriteLn('                        their codes; logits not bit-exact). Needs --gpu');
-  WriteLn('                        and int8 or int4 weights; ignored with --fp32');
+  WriteLn('                        the OpenCL matmuls with int8, int4 or FP32 weights');
+  WriteLn('                        (the weights do not change; logits not bit-exact).');
+  WriteLn('                        Needs --gpu');
   WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
   WriteLn('                        (one scale per tensor) feeding the int8 weights on the');
   WriteLn('                        CPU convolution path; other layers arm the copy but');
@@ -3312,19 +3311,11 @@ begin
     Opt.LowMemory := false;
   end;
   {$ENDIF}
-  // The half B operand exists only inside the int8 and int4 OpenCL matmuls, so both
-  // conditions must hold. Reported and cleared here rather than left to do
-  // nothing silently at EnableOpenCL.
+  // The half B operand exists only inside the OpenCL matmuls. Reported and
+  // cleared here: without OpenCL nothing would read the flag.
   if Opt.ExperimentalFP16 and (not Opt.Gpu) then
   begin
     Notice('[--experimental-fp16 ignored: OpenCL offload is off]');
-    Opt.ExperimentalFP16 := false;
-  end;
-  if Opt.ExperimentalFP16 and (Opt.WeightMode = cwmFP32) then
-  begin
-    Notice('[--experimental-fp16 ignored: the half activations are wired for int8' +
-      ' and int4 weights only, and --' + ChatWeightModeName(Opt.WeightMode) +
-      ' was requested]');
     Opt.ExperimentalFP16 := false;
   end;
   if Opt.ExperimentalInt8Input and (Opt.WeightMode = cwmFP32) then
@@ -3567,9 +3558,9 @@ begin
     // After EnableOpenCL, which decides per layer whether the half kernel runs.
     if Opt.ExperimentalFP16 then
       Notice('[--experimental-fp16: under construction -' +
-        ' half-precision activations in the int8 and int4 matmuls of ' +
-        IntToStr(NN.CountOpenCLFP16Layers()) + ' layers; the weights keep' +
-        ' their codes, logits are not bit-exact. A layer whose half kernel' +
+        ' half-precision activations in the matmuls (int8, int4 or FP32' +
+        ' weights) of ' + IntToStr(NN.CountOpenCLFP16Layers()) + ' layers;' +
+        ' the weights do not change, logits are not bit-exact. A layer whose half kernel' +
         ' the OpenCL device rejects keeps the FP32 activations]');
     if Opt.WeightMode = cwmInt4 then
     begin
