@@ -2,6 +2,8 @@
 
 Text-to-image, image-to-image, depth-to-image, InstructPix2Pix image
 editing and x4 upscaling with a diffusers Stable Diffusion 1.x or 2.x folder, through `TStableDiffusionPipeline` in `neural/neuralpretrained.pas`.
+Text-to-image and image-to-image also run on an SDXL folder (see
+[SDXL](#sdxl)).
 
 One `Generate` call:
 
@@ -150,10 +152,11 @@ their deltas. The reader takes these key layouts:
 Linear and convolution modules both merge: a 1x1 `proj_in` / `proj_out` and a
 3x3 resnet conv (kohya LoCon: down [r, in, 3, 3], up [out, r, 1, 1]). Text
 encoder module names with and without `text_model.` both match. A LoRA whose
-module matches no tensor, DoRA, LyCORIS LoHa / LoKr, LoRA biases and SDXL
-`lora_te2_` keys are refused or skipped: a module that matches nothing raises,
-a tensor that is not part of a down/up pair raises, and text encoder 2 keys
-are left out. `--lora ~/loras/style.safetensors:0.7` sets SCALE 0.7.
+module matches no tensor, DoRA, LyCORIS LoHa / LoKr and LoRA biases are
+refused: a module that matches nothing raises, and a tensor that is not part
+of a down/up pair raises. On an SDXL folder, `text_encoder_2.` and `lora_te2_`
+keys merge into `text_encoder_2/`; a one-text-encoder folder leaves them out.
+`--lora ~/loras/style.safetensors:0.7` sets SCALE 0.7.
 
 The merge is tested against diffusers float64 `load_lora_weights` +
 `fuse_lora` on the pico folder (`TestStableDiffusionPipelineLoRA`: a PEFT file
@@ -539,7 +542,8 @@ LCM-LoRA or LCM-distilled checkpoint has been run yet.
 | Stable Diffusion 1.x (e.g. `runwayml/stable-diffusion-v1-5`) | coded; pico parity against diffusers; no real checkpoint run yet |
 | Stable Diffusion 2.x (e.g. `stabilityai/stable-diffusion-2-1`, 768x768, `v_prediction`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
 | Stable Diffusion x4 upscaler (`stabilityai/stable-diffusion-x4-upscaler`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
-| SDXL | not supported (the pipeline refuses `addition_embed_type` `text_time`) |
+| SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, 1024x1024) | coded; pico parity against diffusers (`TestStableDiffusionXL*`); see [SDXL](#sdxl) |
+| SDXL refiner (`stabilityai/stable-diffusion-xl-refiner-1.0`) | refused (its folder has no `text_encoder/`) |
 
 What SD 2.x changes, and how the pipeline reads it from the folder:
 
@@ -566,6 +570,57 @@ PNDM, DPM++ 2M, Euler and Euler a. Inpainting with `v_prediction` is not
 tested separately: it noises the image latents with the same scheduler call
 as img2img, which does not depend on the prediction type.
 
+## SDXL
+
+An SDXL folder (`model_index.json` names `StableDiffusionXLPipeline`) has two
+tokenizers and two text encoders: `tokenizer/` + `text_encoder/` (CLIP ViT-L)
+and `tokenizer_2/` + `text_encoder_2/` (OpenCLIP bigG with a projection).
+`TStableDiffusionPipeline` encodes each prompt with both, joins the two hidden
+states along the width, and takes the pooled vector from `text_encoder_2`. Each
+UNet pass gets the pooled vector and six size values (the time ids) through the
+UNet's `add_embedding`, as diffusers `StableDiffusionXLPipeline` does. Long
+prompts, A1111 weights, `BREAK` and `--clip-skip` apply to both text encoders.
+The start-up lines name both text encoders and the size conditioning.
+
+```
+StableDiffusion --model ~/models/stable-diffusion-xl-base-1.0 \
+  --prompt "a photo of an astronaut riding a horse on mars" --steps 30 --int8
+```
+
+The defaults come from the folder: guidance 5.0, the image size from the UNet
+`sample_size` (1024 for the base), the Euler scheduler. An empty `--negative`
+gives zero negative embeds and a zero pooled vector (`model_index.json`
+`force_zeros_for_empty_prompt`, property `ForceZerosForEmptyPrompt`);
+`--encode-empty-negative` encodes "" instead.
+
+The size conditioning (diffusers `original_size`, `crops_coords_top_left`,
+`target_size`; properties `SizeConditioning` and `NegativeSizeConditioning`):
+
+| Flag | Tells the UNet | Default |
+| --- | --- | --- |
+| `--original-size WxH` | the size of the source image | the image size |
+| `--crop TOP,LEFT` | the crop offset into it, in pixels | 0,0 |
+| `--target-size WxH` | the size of the result | the image size |
+| `--negative-original-size WxH`, `--negative-crop TOP,LEFT`, `--negative-target-size WxH` | the same, for the negative passes | the three above; once one is given, the others are the image size and 0,0 |
+
+"The image size" is the size of each denoising pass: the whole canvas with
+`--panorama`, the larger size in the highres pass. On a folder with one text
+encoder these flags and `--encode-empty-negative` stop the program with an
+error.
+
+Text-to-image, `--init-image`, `--repeat`, `--int8`, `--gpu`, `--panorama`,
+`--highres-scale`, `--invert-image` without `--null-text`, and `--lora`
+(diffusers/PEFT files and kohya files with diffusers module names) run on
+SDXL. `--freeu sdxl` is the diffusers SDXL preset (0.6,0.4,1.1,1.2).
+
+The pipeline refuses `--embedding` (textual inversion), `--edit-prompt`
+(Prompt-to-Prompt), `--null-text` and `--controlnet` on SDXL: the program
+prints the pipeline's `Error:` line and exits with code 1. `--ip-adapter` and
+`--gligen` stop the same way: an SD 1.x file does not fit the SDXL UNet, and
+the pipeline refuses both conditioners on SDXL. A refiner folder (no
+`text_encoder/`) and a VAE with `latents_mean` are refused when the folder
+opens.
+
 ## FreeU (`--freeu`)
 
 FreeU (Si et al. 2023, arXiv:2309.11497) reweights the two inputs of the first
@@ -579,7 +634,8 @@ does. At each skip connection of up block 0 (and 1), before the concat:
   `s1` (`s2`), as diffusers `fourier_filter(threshold=1)`.
 
 The presets of the FreeU paper are `--freeu sd15` (0.9,0.2,1.5,1.6) and
-`--freeu sd21` (0.9,0.2,1.4,1.6). A zero factor turns FreeU off, as in
+`--freeu sd21` (0.9,0.2,1.4,1.6); `--freeu sdxl` (0.6,0.4,1.1,1.2) is the one
+the diffusers FreeU docs give for SDXL. A zero factor turns FreeU off, as in
 diffusers.
 
 ```
@@ -1155,7 +1211,8 @@ gave the asked picture.
 
 ```
 StableDiffusion [--model DIR] [options]
-  --model DIR       diffusers StableDiffusionPipeline folder (default: the pico fixture)
+  --model DIR       diffusers StableDiffusionPipeline or StableDiffusionXLPipeline
+                    folder (default: the pico fixture)
   --prompt TEXT     prompt (default "a photo of an astronaut riding a horse on mars")
   --negative TEXT   negative prompt (default empty)
                     Both take A1111 weights: (word:1.3), (word) = x1.1, [word] = /1.1,
@@ -1168,14 +1225,23 @@ StableDiffusion [--model DIR] [options]
   --clip-skip N     skip the last N text encoder layers (diffusers clip_skip;
                     A1111 "Clip skip" N+1; default 0)
   --steps N         denoising steps (default 25; 4 with lcm)
-  --guidance G      classifier-free guidance scale (default 7.5, 1.0 with lcm;
-                    <= 1 turns it off); an LCM-distilled UNet embeds it
-                    (default 8.5)
+  --guidance G      classifier-free guidance scale (default 7.5, 5.0 on SDXL,
+                    1.0 with lcm; <= 1 turns it off); an LCM-distilled UNet
+                    embeds it (default 8.5)
   --width N         image width (default: the checkpoint's, 512 for SD 1.5,
                     768 for SD 2.1)
   --height N        image height (default: the checkpoint's)
   --size N          sets both --width and --height
   --seed N          noise seed (default 0)
+  --original-size WxH  SDXL size conditioning (diffusers original_size; default
+                    the image size)
+  --target-size WxH SDXL target_size (default the image size)
+  --crop TOP,LEFT   SDXL crops_coords_top_left in pixels (default 0,0)
+  --negative-original-size WxH, --negative-target-size WxH, --negative-crop TOP,LEFT
+                    the same for the negative passes (default: the values above;
+                    once one is given, the others default to the image size and 0,0)
+  --encode-empty-negative  SDXL: encode an empty --negative as "" instead of zeros
+                    (force_zeros_for_empty_prompt false)
   --sampler NAME    auto (default: from the scheduler config), ddim, pndm,
                     euler, euler-a, dpm++2m, dpm++2m-sde (diffusers
                     sde-dpmsolver++) or lcm (Latent Consistency; an
@@ -1277,7 +1343,8 @@ StableDiffusion [--model DIR] [options]
                     --edit-prompt by S (any mode)
   --freeu S1,S2,B1,B2 FreeU (diffusers enable_freeu): skip scales S1, S2 and
                     backbone scales B1, B2 of the first two up blocks; presets
-                    sd15 (0.9,0.2,1.5,1.6) and sd21 (0.9,0.2,1.4,1.6)
+                    sd15 (0.9,0.2,1.5,1.6), sd21 (0.9,0.2,1.4,1.6) and sdxl
+                    (0.6,0.4,1.1,1.2)
   --deepcache N     DeepCache: the whole UNet every N-th step, only its shallow
                     branch in between (default 1 = off; DeepCache's SD example uses 3)
   --deepcache-branch B shallow branch size, 0..layers_per_block: B resnets of
@@ -1359,6 +1426,9 @@ Stages of image 2 (wall time):
   `TestStableDiffusionPipelineSamplers` for PNDM, Euler and DPM-Solver++ 2M,
   `TestStableDiffusion2*` for SD 2.x; Euler a against diffusers with replayed
   noise in `TestNeuralDiffusion`). No real checkpoint has been run yet.
+* SDXL runs text-to-image and the options listed in [SDXL](#sdxl); textual
+  inversion, Prompt-to-Prompt, null-text inversion, ControlNet, IP-Adapter
+  and GLIGEN are refused on it, and so is the SDXL refiner.
 * Euler with `linspace` spacing rounds the timesteps to integers; diffusers
   keeps fractional ones when `T - 1` is not a multiple of `steps - 1`.
 * Width and height must each be a multiple of the VAE factor (8 for SD 1.5;

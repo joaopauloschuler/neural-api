@@ -1,14 +1,17 @@
 program StableDiffusion;
 (*
-StableDiffusion: text-to-image with a diffusers Stable Diffusion 1.x / 2.x folder
-through TStableDiffusionPipeline in neuralpretrained.pas.
+StableDiffusion: text-to-image with a diffusers Stable Diffusion 1.x / 2.x or
+SDXL folder through TStableDiffusionPipeline in neuralpretrained.pas.
 
   * no --model: runs the committed random pico folder tests/fixtures/tiny_sd15
     (16x16, random weights): this checks wiring and I/O only.
   * --model DIR: a diffusers StableDiffusionPipeline folder (model_index.json,
     text_encoder/, tokenizer/, unet/, vae/, scheduler/), e.g.
     runwayml/stable-diffusion-v1-5 with F32 *.safetensors weights (SD 2.x
-    folders are coded and pico-tested only).
+    folders are coded and pico-tested only), or a StableDiffusionXLPipeline
+    folder (also tokenizer_2/, text_encoder_2/), e.g.
+    stabilityai/stable-diffusion-xl-base-1.0. --original-size, --target-size,
+    --crop (and their --negative- twins) set the SDXL size conditioning.
 
 The scheduler config gives the betas, timestep spacing and prediction type,
 and its _class_name the sampler (DDIM, PNDM/PLMS, Euler, Euler a,
@@ -125,10 +128,11 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF}
 
 const
   PicoModelFolder = '../../tests/fixtures/tiny_sd15';
-  // --freeu presets of the FreeU paper (s1, s2, b1, b2).
-  FreeUPresetNames: array[0..1] of string = ('sd15', 'sd21');
-  FreeUPresetFactors: array[0..1, 0..3] of TNeuralFloat =
-    ((0.9, 0.2, 1.5, 1.6), (0.9, 0.2, 1.4, 1.6));
+  // --freeu presets (s1, s2, b1, b2): the FreeU paper's; sdxl from the
+  // diffusers FreeU docs.
+  FreeUPresetNames: array[0..2] of string = ('sd15', 'sd21', 'sdxl');
+  FreeUPresetFactors: array[0..2, 0..3] of TNeuralFloat =
+    ((0.9, 0.2, 1.5, 1.6), (0.9, 0.2, 1.4, 1.6), (0.6, 0.4, 1.1, 1.2));
   // --light names of TSDLightDirection.
   LightOptionNames: array[TSDLightDirection] of string =
     ('none', 'left', 'right', 'top', 'bottom');
@@ -230,6 +234,12 @@ type
     // --tile-upscale: the upscaled image) and --controlnet-scale.
     ControlNetFolder, ControlImageFile: string;
     ControlNetScale: double;
+    // SDXL --original-size, --target-size, --crop and their --negative-
+    // twins (HasNegativeSizeConditioning: one of those was given).
+    SizeConditioning, NegativeSizeConditioning: TSDXLSizeConditioning;
+    HasSizeConditioning, HasNegativeSizeConditioning: boolean;
+    // --encode-empty-negative clears ForceZerosForEmptyPrompt.
+    EncodeEmptyNegative: boolean;
   end;
 
   // Prints the pipeline's stages and steps as they run.
@@ -336,8 +346,9 @@ end;
 procedure PrintUsage();
 begin
   WriteLn('Usage: StableDiffusion [--model DIR] [options]');
-  WriteLn('  --model DIR       diffusers StableDiffusionPipeline folder ',
-    '(default: the pico fixture)');
+  WriteLn('  --model DIR       diffusers StableDiffusionPipeline or ',
+    'StableDiffusionXLPipeline');
+  WriteLn('                    folder (default: the pico fixture)');
   WriteLn('  --prompt TEXT     prompt (default "a photo of an astronaut ',
     'riding a horse on mars")');
   WriteLn('  --negative TEXT   negative prompt (default empty)');
@@ -357,7 +368,7 @@ begin
   WriteLn('                    A1111 "Clip skip" N+1; default 0)');
   WriteLn('  --steps N         denoising steps (default 25; 4 with lcm)');
   WriteLn('  --guidance G      classifier-free guidance scale (default 7.5, ',
-    '1.0 with lcm;');
+    '5.0 on SDXL, 1.0 with lcm;');
   WriteLn('                    <= 1 turns it off); an LCM-distilled UNet ',
     'embeds it (default 8.5)');
   WriteLn('  --width N         image width (default: the checkpoint''s, ',
@@ -365,6 +376,21 @@ begin
   WriteLn('  --height N        image height (default: the checkpoint''s)');
   WriteLn('  --size N          sets both --width and --height');
   WriteLn('  --seed N          noise seed (default 0)');
+  WriteLn('  --original-size WxH  SDXL size conditioning (diffusers ',
+    'original_size; default');
+  WriteLn('                    the image size)');
+  WriteLn('  --target-size WxH SDXL target_size (default the image size)');
+  WriteLn('  --crop TOP,LEFT   SDXL crops_coords_top_left in pixels (default ',
+    '0,0)');
+  WriteLn('  --negative-original-size WxH, --negative-target-size WxH, ',
+    '--negative-crop TOP,LEFT');
+  WriteLn('                    the same for the negative passes (default: ',
+    'the values above;');
+  WriteLn('                    once one is given, the others default to the ',
+    'image size and 0,0)');
+  WriteLn('  --encode-empty-negative  SDXL: encode an empty --negative as "" ',
+    'instead of zeros');
+  WriteLn('                    (force_zeros_for_empty_prompt false)');
   WriteLn('  --sampler NAME    auto (default: from the scheduler config), ddim,');
   WriteLn('                    pndm, euler, euler-a, dpm++2m, dpm++2m-sde ',
     '(diffusers');
@@ -530,7 +556,8 @@ begin
     'S1, S2 and backbone');
   WriteLn('                    scales B1, B2 of the first two up blocks; ',
     'presets sd15');
-  WriteLn('                    (0.9,0.2,1.5,1.6) and sd21 (0.9,0.2,1.4,1.6)');
+  WriteLn('                    (0.9,0.2,1.5,1.6), sd21 (0.9,0.2,1.4,1.6) and ',
+    'sdxl (0.6,0.4,1.1,1.2)');
   WriteLn('  --deepcache N     DeepCache: the whole UNet every N-th step, only ',
     'its shallow');
   WriteLn('                    branch in between (default 1 = off; ',
@@ -626,7 +653,7 @@ begin
     end;
   Parts := Spec.Split([',']);
   if Length(Parts) <> 4 then
-    raise Exception.Create('--freeu wants s1,s2,b1,b2, sd15 or sd21, not "' +
+    raise Exception.Create('--freeu wants s1,s2,b1,b2, sd15, sd21 or sdxl, not "' +
       Spec + '"');
   for FactorPos := 0 to 3 do
     Factors[FactorPos] := StrToFloat(Trim(Parts[FactorPos]),
@@ -643,6 +670,33 @@ begin
     not TryStrToInt(Trim(Parts[1]), Height) or (Width < 1) or (Height < 1) then
     raise Exception.Create(Option + ' wants WxH, e.g. 2048x512, not "' +
       Spec + '"');
+end;
+
+// A TOP,LEFT value of Option (e.g. 0,64): both sides >= 0.
+procedure ParseCropSpec(const Option, Spec: string; out Top, Left: integer);
+var
+  Parts: TStringArray;
+begin
+  Parts := Spec.Split([',']);
+  if (Length(Parts) <> 2) or not TryStrToInt(Trim(Parts[0]), Top) or
+    not TryStrToInt(Trim(Parts[1]), Left) or (Top < 0) or (Left < 0) then
+    raise Exception.Create(Option + ' wants TOP,LEFT, e.g. 0,64, not "' +
+      Spec + '"');
+end;
+
+// Size's original and target sizes (0: the pass's) and crop.
+function SizeConditioningText(const Size: TSDXLSizeConditioning): string;
+
+  function SideText(Width, Height: integer): string;
+  begin
+    if (Width = 0) or (Height = 0) then Result := 'the image size'
+    else Result := Format('%dx%d', [Width, Height]);
+  end;
+
+begin
+  Result := Format('original %s, crop top %d left %d, target %s',
+    [SideText(Size.OriginalWidth, Size.OriginalHeight), Size.CropTop,
+     Size.CropLeft, SideText(Size.TargetWidth, Size.TargetHeight)]);
 end;
 
 // --reweight value: WORD=SCALE pairs separated by commas, appended to Words
@@ -791,6 +845,11 @@ begin
   Opt.ControlNetFolder := '';
   Opt.ControlImageFile := '';
   Opt.ControlNetScale := 1.0;
+  Opt.SizeConditioning := Default(TSDXLSizeConditioning);
+  Opt.NegativeSizeConditioning := Default(TSDXLSizeConditioning);
+  Opt.HasSizeConditioning := false;
+  Opt.HasNegativeSizeConditioning := false;
+  Opt.EncodeEmptyNegative := false;
   SetLength(Opt.Embeddings, 0);
   Result := true;
   ArgPos := 1;
@@ -816,6 +875,43 @@ begin
     else if Arg = '--guidance' then
       Opt.GuidanceScale := StrToFloat(NextArg(), DefaultFormatSettings)
     else if Arg = '--seed' then Opt.Seed := StrToInt64(NextArg())
+    else if Arg = '--original-size' then
+    begin
+      ParseSizeSpec(Arg, NextArg(), Opt.SizeConditioning.OriginalWidth,
+        Opt.SizeConditioning.OriginalHeight);
+      Opt.HasSizeConditioning := true;
+    end
+    else if Arg = '--target-size' then
+    begin
+      ParseSizeSpec(Arg, NextArg(), Opt.SizeConditioning.TargetWidth,
+        Opt.SizeConditioning.TargetHeight);
+      Opt.HasSizeConditioning := true;
+    end
+    else if Arg = '--crop' then
+    begin
+      ParseCropSpec(Arg, NextArg(), Opt.SizeConditioning.CropTop,
+        Opt.SizeConditioning.CropLeft);
+      Opt.HasSizeConditioning := true;
+    end
+    else if Arg = '--negative-original-size' then
+    begin
+      ParseSizeSpec(Arg, NextArg(), Opt.NegativeSizeConditioning.OriginalWidth,
+        Opt.NegativeSizeConditioning.OriginalHeight);
+      Opt.HasNegativeSizeConditioning := true;
+    end
+    else if Arg = '--negative-target-size' then
+    begin
+      ParseSizeSpec(Arg, NextArg(), Opt.NegativeSizeConditioning.TargetWidth,
+        Opt.NegativeSizeConditioning.TargetHeight);
+      Opt.HasNegativeSizeConditioning := true;
+    end
+    else if Arg = '--negative-crop' then
+    begin
+      ParseCropSpec(Arg, NextArg(), Opt.NegativeSizeConditioning.CropTop,
+        Opt.NegativeSizeConditioning.CropLeft);
+      Opt.HasNegativeSizeConditioning := true;
+    end
+    else if Arg = '--encode-empty-negative' then Opt.EncodeEmptyNegative := true
     else if Arg = '--sampler' then Opt.SamplerName := LowerCase(NextArg())
     else if Arg = '--karras-sigmas' then Opt.KarrasSigmas := 1
     else if Arg = '--no-karras-sigmas' then Opt.KarrasSigmas := 0
@@ -1181,6 +1277,8 @@ var
   RelightPrompt: string;
   NegativeEmbeds: TNNetVolume;
   Image, PromptEmbeds: TNNetVolume;
+  // SDXL: the pooled vectors of the prompt and of --edit-prompt.
+  PooledEmbeds, EditPooledEmbeds: TNNetVolume;
   SourceImageFile: string;
   ComputeText, ImageFile, EmbeddingFile, EmbeddingToken, EditText: string;
   ImageWidth, ImageHeight, ImagePos, EmbeddingPos, LoRAPos: integer;
@@ -1235,6 +1333,19 @@ var
     end;
   end;
 
+  // EncodePrompts of Prompts into Embeds; on SDXL also their pooled vectors,
+  // the first one set on the pipeline for the passes that follow.
+  procedure EncodeRunPrompts(const Prompts: array of string;
+    const Embeds, Pooled: array of TNNetVolume);
+  begin
+    if Pipeline.TextEncoderCount > 1 then
+    begin
+      Pipeline.EncodePrompts(Prompts, Embeds, Pooled);
+      Pipeline.SetPooledPromptEmbeds(Pooled[0]);
+    end
+    else Pipeline.EncodePrompts(Prompts, Embeds);
+  end;
+
 begin
   Pipeline := TStableDiffusionPipeline.Create(Opt.ModelFolder);
   Reporter := TStableDiffusionReporter.Create;
@@ -1251,6 +1362,8 @@ begin
   ImageConditioner := nil;
   Image := TNNetVolume.Create;
   PromptEmbeds := TNNetVolume.Create;
+  PooledEmbeds := TNNetVolume.Create;
+  EditPooledEmbeds := TNNetVolume.Create;
   InvertImage := TNNetVolume.Create;
   InvertedLatents := TNNetVolume.Create;
   NullTextEmbeds := nil;
@@ -1262,6 +1375,15 @@ begin
   SourceWidth := 0;
   SourceHeight := 0;
   try
+    if (Pipeline.TextEncoderCount = 1) and (Opt.HasSizeConditioning or
+      Opt.HasNegativeSizeConditioning or Opt.EncodeEmptyNegative) then
+      raise Exception.Create('--original-size, --target-size, --crop, their ' +
+        '--negative- twins and --encode-empty-negative need an SDXL folder ' +
+        '(two text encoders); ' + Opt.ModelFolder + ' has one');
+    Pipeline.SizeConditioning := Opt.SizeConditioning;
+    if Opt.HasNegativeSizeConditioning then
+      Pipeline.NegativeSizeConditioning := Opt.NegativeSizeConditioning;
+    if Opt.EncodeEmptyNegative then Pipeline.ForceZerosForEmptyPrompt := false;
     ComputeText := 'CPU';
     if Opt.UseOpenCL then
     begin
@@ -1491,7 +1613,7 @@ begin
     else
     begin
       if StepCount < 1 then StepCount := 25;
-      if GuidanceScale < 0 then GuidanceScale := 7.5;
+      if GuidanceScale < 0 then GuidanceScale := Pipeline.GuidanceScale;
     end;
     InvertStepCount := Opt.InvertSteps;
     if InvertStepCount < 1 then InvertStepCount := StepCount;
@@ -1559,7 +1681,24 @@ begin
       WriteLn('Sigmas:   Karras (rho 7)');
     if (Opt.SamplerName = 'auto') and (Pipeline.SamplerNotice <> '') then
       WriteLn('Notice:   ', Pipeline.SamplerNotice);
-    if Opt.UseInt8 then WriteLn('Weights:  UNet int8, text encoder int8')
+    if Pipeline.TextEncoderCount > 1 then
+    begin
+      // The pipeline's constructor checks both widths against the UNet's.
+      WriteLn(Format('Text:     text_encoder (hidden %d) + text_encoder_2 ' +
+        '(hidden %d, pooled %d)', [Pipeline.TextConfig.Text.HiddenSize,
+        Pipeline.UNetConfig.CrossAttentionDim -
+        Pipeline.TextConfig.Text.HiddenSize,
+        Pipeline.UNetConfig.AdditionEmbedTextDim]));
+      WriteLn('Size:     ', SizeConditioningText(Pipeline.SizeConditioning));
+      if Opt.HasNegativeSizeConditioning then
+        WriteLn('Neg size: ',
+          SizeConditioningText(Pipeline.NegativeSizeConditioning));
+      if not Pipeline.ForceZerosForEmptyPrompt then
+        WriteLn('Negative: an empty --negative is encoded as ""');
+    end;
+    if Opt.UseInt8 and (Pipeline.TextEncoderCount > 1) then
+      WriteLn('Weights:  UNet int8, text encoders int8')
+    else if Opt.UseInt8 then WriteLn('Weights:  UNet int8, text encoder int8')
     else WriteLn('Weights:  FP32');
     if Pipeline.UNetConfig.UseFreeU then
       WriteLn(Format('FreeU:    s1 %.2f, s2 %.2f, b1 %.2f, b2 %.2f',
@@ -1802,7 +1941,7 @@ begin
           Pipeline.PanoramaWindowHeight)
       else Pipeline.LoadComponents(ImageWidth, ImageHeight);
       WriteLn(Format('Loaded:   %.1f s', [(Now() - StartTime) * 86400.0]));
-      Pipeline.EncodePrompt(Opt.Prompt, PromptEmbeds);
+      EncodeRunPrompts([Opt.Prompt], [PromptEmbeds], [PooledEmbeds]);
     end;
     Seed := Opt.Seed;
     for ImagePos := 0 to Opt.RepeatCount - 1 do
@@ -1817,8 +1956,8 @@ begin
       StartTime := Now();
       if Opt.EditPrompt <> '' then
       begin
-        Pipeline.EncodePrompts([Opt.Prompt, Opt.EditPrompt],
-          [PromptEmbeds, EditEmbeds]);
+        EncodeRunPrompts([Opt.Prompt, Opt.EditPrompt],
+          [PromptEmbeds, EditEmbeds], [PooledEmbeds, EditPooledEmbeds]);
         EditInitialLatents := nil;
         if Opt.InvertImageFile <> '' then
         begin
@@ -1838,7 +1977,7 @@ begin
       end
       else if Opt.InvertImageFile <> '' then
       begin
-        Pipeline.EncodePrompt(Opt.Prompt, PromptEmbeds);
+        EncodeRunPrompts([Opt.Prompt], [PromptEmbeds], [PooledEmbeds]);
         InvertForSampling();
         WriteLn(Format('Inverted latents: mean abs %.4f',
           [InvertedLatents.GetSumAbs() / InvertedLatents.Size]));
@@ -1894,6 +2033,8 @@ begin
     NullTextEmbeds.Free;
     InvertedLatents.Free;
     InvertImage.Free;
+    EditPooledEmbeds.Free;
+    PooledEmbeds.Free;
     PromptEmbeds.Free;
     Image.Free;
     Pipeline.Free;

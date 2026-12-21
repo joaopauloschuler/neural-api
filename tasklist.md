@@ -544,23 +544,21 @@ tools under `tools/` need no approval when they help the Pascal coding.
         SD 1.5 VAE item of "Found with real models (Colab L4,
         2026-12-14)". Test: the pico SD 1.5 VAE saved with old names
         decodes equal to the original. Depends on nothing.
-  - [ ] XL9. examples/StableDiffusion. New flags `--original-size WxH`,
-        `--target-size WxH`, `--crop TOP,LEFT`, the three with a
-        `--negative-` prefix, and `--encode-empty-negative`
-        (`ForceZerosForEmptyPrompt := false`); each raises on one slot.
-        The `--guidance` default comes from the pipeline. The
-        `EncodePrompts` + `GenerateFromEmbeds` paths of `Run` legal on
-        SDXL (`--repeat`, `--invert-image` without `--null-text`) use the
-        pooled overload and `SetPooledPromptEmbeds`. `--freeu sdxl`
-        preset (0.6, 0.4, 1.1, 1.2; closes the FreeU `sdxl` item). The
-        start-up lines print both text encoders. README.md: "## SDXL"
-        section, Checkpoints row, Limits.
-        Acceptance under the 3 GB cap: `StableDiffusion --model
-        tests/fixtures/tiny_sdxl --steps 2` writes a PNG and exits 0,
-        also with `--repeat 2 --stats`, `--negative blurry`,
-        `--init-image`, `--original-size 32x32 --crop 2,4`, `--int8`;
-        `--embedding`, `--edit-prompt`, `--null-text`, `--controlnet`
-        exit non-zero with the pipeline's message. Depends on XL5-XL8.
+  - [x] XL9. examples/StableDiffusion drives an SDXL folder. Flags
+        `--original-size WxH`, `--target-size WxH`, `--crop TOP,LEFT`,
+        their `--negative-` twins (`NegativeSizeConditioning`; sides not
+        given: the pass's size, crop 0,0) and `--encode-empty-negative`
+        (`ForceZerosForEmptyPrompt := false`); on one slot `Run` raises.
+        `--guidance` defaults to `Pipeline.GuidanceScale`; `--freeu sdxl`
+        (0.6, 0.4, 1.1, 1.2). `EncodeRunPrompts` (nested in `Run`) encodes
+        with the pooled overload and calls `SetPooledPromptEmbeds` on two
+        slots: the `--repeat` / kept path, `--invert-image`,
+        `--edit-prompt`. Start-up lines `Text:`, `Size:`, `Neg size:`.
+        README.md: "## SDXL", Checkpoints rows, Limits, Usage. On the pico
+        folder the acceptance runs exit 0 with a PNG; `--embedding`,
+        `--edit-prompt`, `--null-text`, `--controlnet` exit 1 with the
+        pipeline's message; a tiny_sd15 image is byte-identical to the
+        one before XL9.
   - [ ] XL10. Real checkpoint against diffusers (Colab, CPU High-RAM).
         Download the four F32 safetensors, six configs, two tokenizer
         folders. New `tools/sdxl_diffusers_reference.py --model DIR --out
@@ -4161,10 +4159,6 @@ Open points left by removed tasks:
         - [ ] FreeU follow-up: a with/without image pair from the GPU box on a
               real SD 1.5 checkpoint (`--freeu sd15`) for the README section,
               and its UNet pass time with and without FreeU.
-        - [ ] FreeU follow-up: an `sdxl` preset (0.6, 0.4, 1.1, 1.2 in the diffusers
-              FreeU docs); BuildSDUNet already applies FreeU to SDXL configs
-              (up blocks 0 and 1). Planned as part of XL9 of the entry "SDXL
-              text-to-image in `TStableDiffusionPipeline`" above.
       - [ ] DeepCache follow-ups (`TStableDiffusionPipeline.DeepCacheInterval`,
             examples/StableDiffusion `--deepcache N --deepcache-branch B`):
         - [ ] GPU box: SD 1.5, 50 steps DDIM, `--deepcache 2/3/5` (branch 0 and
