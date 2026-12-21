@@ -213,7 +213,7 @@ the program at start with a sentence that names the allowed ones:
 | `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 | `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
-| `classify` | `cai-image-classifier` | `server/uwebuiclassify.pas` (`TWebUIImageClassifier`, through `LoadTrainedClassifier` of `server/uwebuiclassifiers.pas`); one `trained_classifier` source, only in `added-models.json` (see there) |
+| `classify` | `cai-image-classifier` | `TWebUIImageClassifier` in `server/uwebuiclassify.pas` reads the saved input dimensions with `ReadTrainedClassifierFacts` and loads the network with `LoadTrainedClassifierNetwork` from `server/uwebuiclassifiers.pas`. One `trained_classifier` source, only in `added-models.json`. |
 
 ## Models that are part of the program (`bundled_file`)
 
@@ -309,7 +309,7 @@ only part of the use. The client rounds it and `total_ram_bytes` of
 whole) and compares those numbers, so the sentence never contradicts itself.
 When the estimate is larger it shows "<name> needs about <ram> GB of memory
 while it works (an estimate)." ("needs at least about <ram> GB of memory
-while it works." for a lower bound) followed by "This computer has <total>
+while it works." for a lower bound) followed by "The server has <total>
 GB. The program may become very slow or stop. Choose a smaller model, or use
 a computer with more memory." in the checkpoint panel (before the download),
 for the entry's size in the Models detail pane, and above the submit button of each
@@ -322,7 +322,7 @@ for memory. Where the two image numbers come from:
 | Entry | `ram_bytes` | Source |
 | --- | --- | --- |
 | `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`); activations come on top, so the real need is higher. Measured peak RSS (Colab L4, OpenCL on, 25 steps, 2026-12-15, a VM build with the VAE loading patch "patch 1" of `tasklist.md`): 7.2 GB for a fresh server's first 256 x 256 image; 14.8 GB for a 512 x 512 image made by that server after it had made the 256 x 256 one (a fresh server's 512 x 512 peak was not measured) |
-| `qwen-image-2.1` | 13600000000 | The peak RSS of 12.7 GB measured in `examples/QwenImage/README.md` ("Performance and memory"), read as GiB (the example prints RSS in MiB): one-shot loading, int4 transformer and int8 text encoder, 1024 x 1024, which is the mode the Image feature uses. That run had OpenCL for the transformer step pass and the VAE decode; a CPU-only run was not measured |
+| `qwen-image-2.1` | 17000000000 | The web UI server process's peak (VmHWM) after each picture, with the parts kept loaded (task Q6 of `tasklist.md`, 2026-12-19, Colab L4, OpenCL on, int4 transformer and int8 text encoder, 18 steps): 16535272, 16560616 and 16581900 KiB for 1024 x 1024, 1024 x 1024 and 256 x 256 pictures in one server (16.98 GB at most), in the image decoder's stage with all three parts resident. A CPU-only run was not measured |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.

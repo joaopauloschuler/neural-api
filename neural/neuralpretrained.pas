@@ -602,6 +602,7 @@ procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
 // transparently, and TNNetTorchBinReader subclasses the safetensors
 // reader, so every Build*FromSafeTensors* importer in this unit accepts a
 // single-file or sharded checkpoint of either format through this helper.
+// A ".gguf" extension gets TNNetGGUFReader with the ggml tensor names.
 function CreatePretrainedTensorReader(
   const FileName: string): TNNetSafeTensorsReader;
 
@@ -1121,11 +1122,12 @@ function BuildLlamaFromSafeTensors(const FileName: string;
 // rows from HF's rotate_half layout into the interleaved-pair rotary
 // layout, so the reader de-interleaves those rows back to HF order at
 // load (TNNetGGUFReader.RegisterRowDeinterleave).
-// Tensor dtypes F32/F16/Q8_0 are decoded (Q8_0 dequantizes to FP32 at
-// load); other ggml quantizations are rejected with a clear error.
+// Tensor dtypes F32/F16/BF16, Q8_0, Q4_0/1, Q5_0/1 and Q2_K..Q6_K decode to
+// FP32 at load; other ggml dtypes are rejected with a clear error.
 // pTrainable/pQuantizeInt8 behave exactly as in
 // BuildLlamaFromSafeTensorsWithConfig (pQuantizeInt8 re-quantizes the
 // dequantized weights into the int8 weight-only storage).
+// Builds through CreateLlamaGGUFReader; any architecture but "llama" raises.
 function BuildLlamaFromGGUFEx(const FileName: string;
   out Config: TLlamaConfig; pSeqLen: integer = 0;
   pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
@@ -1134,16 +1136,29 @@ function BuildLlamaFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
   pQuantizeInt8: boolean = false): TNNet;
 
+// Opens a "llama"/"qwen2"/"qwen3"/"gemma"/"gemma2"/"gemma3"/"olmo2"/"phi3"/"granite" .gguf, fills Config from <arch>.*, renames
+// its tensors to HF names, registers the "llama"/"granite" q/k de-interleave and the Gemma gain offset -1; caller owns it.
+function CreateLlamaGGUFReader(const FileName: string;
+  out Config: TLlamaConfig): TNNetGGUFReader;
+
 // ---- GENERIC GGUF IMPORT (architecture dispatch) -----------------------
-// Reads general.architecture from a .gguf file and dispatches to the right
-// builder so GGUF checkpoints beyond plain Llama import without the caller
+// Reads general.architecture from a .gguf file through CreateLlamaGGUFReader
+// so GGUF checkpoints beyond plain Llama import without the caller
 // having to know the family. The Llama-BACKBONE families (no new layer
 // type) are wired:
-//   llama  - delegates to BuildLlamaFromGGUFEx (the reference path).
+//   llama  - the plain Llama skeleton (llama.rope.scaling.type none/linear).
 //   qwen2  - the Llama skeleton + q/k/v projection biases (o_proj and the
 //            MLP stay bias-free); reads the qwen2.* metadata prefix and the
-//            blk.N.attn_{q,k,v}.bias tensors (q/k biases de-interleaved like
-//            their rows). use_sliding_window is NOT wired (rejected).
+//            blk.N.attn_{q,k,v}.bias tensors. llama.cpp stores qwen2 q/k rows
+//            in HF order (NEOX rope): no de-interleave. use_sliding_window is
+//            NOT wired (rejected). rope.scaling.type none/linear as llama.
+//   qwen3  - the Llama skeleton + per-head q/k RMSNorm (blk.N.attn_{q,k}_
+//            norm.weight), no biases, head_dim from qwen3.attention.key_length;
+//            read in HF q/k row order like qwen2 (no real file checked);
+//            rope.scaling.type none/linear as llama.
+//   gemma  - the Gemma-1 flags of SetGemmaFamilyDefaults (gated-GELU MLP,
+//            (1+w) RMSNorm, sqrt(d_model) embedding scale), the llama tensor
+//            set, HF q/k row order; sliding window and soft-cap keys raise.
 //   gemma2 - the Gemma-2 deltas matching BuildGemma2FromSafeTensors:
 //            gated-GELU MLP, zero-centered (1+w) RMSNorm, sqrt(d_model)
 //            embedding scale, sandwich norms (post_attention /
@@ -1153,18 +1168,41 @@ function BuildLlamaFromGGUF(const FileName: string;
 //            Read from the gemma2.* metadata prefix; the GGUF tensor set
 //            adds blk.N.{post_attention_norm,post_ffw_norm}.weight. Gemma's
 //            q/k rows are NOT permuted by llama.cpp (no de-interleave).
+//            rope.scaling.type none/linear as llama (gemma3 too).
+//   gemma3 - the gemma2 flags with the soft-caps off by default, plus the
+//            qwen3 q/k RMSNorm tensors, every gemma3.attention.
+//            sliding_window_pattern-th layer global (default 6) and
+//            gemma3.rope.freq_base_swa on sliding layers (default 10000);
+//            Config.ModelType "gemma3_text" (no real file checked).
+//   olmo2  - the OLMo-2 flags of ReadLlamaConfigFromJSONFile (reordered
+//            post-norm, full-width q/k RMSNorm): blk.N.post_attention_norm /
+//            post_ffw_norm and the qwen3 q/k norm tensors, no attn_norm /
+//            ffn_norm; HF q/k row order (no real file checked).
+//   phi3   - the Phi-3 flags of SetPhi3FamilyDefaults: blk.N.attn_qkv and
+//            the fused gate|up under blk.N.ffn_up, HF row order; partial
+//            rotary from phi3.rope.dimension_count, sliding window on every
+//            layer; LongRoPE (128k files) raises (no real file checked).
+//   granite - the llama tensor set plus the four multipliers of
+//            SetGraniteFamilyDefaults from granite.attention.scale,
+//            .embedding_scale, .residual_scale and .logit_scale (a divisor,
+//            as HF logits_scaling); HF q/k row order (no real file checked).
+//            granitemoe raises.
 // OUT OF SCOPE for v1 (raise a clear error listing the supported set):
 //   - starcoder2: it uses LayerNorm (not RMSNorm) with biases on EVERY
 //     projection AND a non-gated GELU MLP - more than a trivial flag on the
 //     RMSNorm Llama path, so it is deliberately skipped here.
-//   - qwen3 / gemma3 / phi3 / MoE / Mamba / RWKV / BERT / enc-dec etc.:
-//     either need q/k-norm, fused slabs, per-layer theta, or a different
-//     backbone; import those through their dedicated safetensors builders.
-// pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx.
+//   - MoE / Mamba / RWKV / BERT / enc-dec etc.:
+//     either need fused slabs or a different
+//     backbone; import those through their dedicated safetensors
+//     builders.
+// pSeqLen / pTrainable / pQuantizeInt8 behave as in BuildLlamaFromGGUFEx;
+// pWeightOwner / pLoRAAdapterDir / pOmitLMHead as in BuildFromPretrained.
 // Coded by Claude (AI).
 function BuildFromGGUFEx(const FileName: string;
   out Config: TLlamaConfig; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
+  pOmitLMHead: boolean = false): TNNet;
 
 function BuildFromGGUF(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
@@ -1183,11 +1221,12 @@ function BuildFromGGUF(const FileName: string;
 // token list, and matching scores/token_type arrays). Tensors carry the
 // ggml-canonical names (token_embd, blk.N.attn_q/k/v/output, blk.N.ffn_
 // gate/up/down, blk.N.attn_norm/ffn_norm, output_norm, output) with the
-// dims reversed; the q/k projection rows are permuted from HF rotate_half
-// into the interleaved-rotary layout llama.cpp expects (the inverse of the
-// reader's de-interleave), so a write -> BuildLlamaFromGGUF round-trip
+// dims reversed; for "llama" the q/k projection rows are permuted from HF
+// rotate_half into the interleaved-rotary layout llama.cpp expects (the
+// inverse of the reader's de-interleave; qwen2 and gemma2 keep HF order),
+// so a write -> BuildLlamaFromGGUF round-trip
 // reproduces logits. pDType selects the matrix encoding (gwF32 lossless,
-// gwF16, gwQ8_0, gwQ4_0); 1-D norm gains always stay F32.
+// gwF16, gwBF16, gwQ8_0, gwQ4_0); 1-D norm gains always stay F32.
 //
 // SCOPE: the Llama BACKBONE plus its qwen2 and gemma2 siblings - the three
 // families BuildFromGGUF can read back. The architecture is selected from the
@@ -1205,7 +1244,7 @@ function BuildFromGGUF(const FileName: string;
 // The optional Tokenizer argument, when non-nil, takes precedence over the
 // plain Tokens array and routes the FULL tokenizer block through
 // TNeuralHFTokenizer.SaveTokenizerToGGUF - a byte-level-BPE tokenizer emits a
-// "gpt2" block (vocab + merges + special ids), a Unigram one a scored "llama"
+// "gpt2" block (vocab + merges + special ids), a Unigram one a scored "t5"
 // block - so a GPT-2/Llama-3-vocab model exports end-to-end (weights + gpt2
 // tokenizer) in a single call and reads back self-contained through
 // LoadFromGGUF. The plain Tokens array path (minimal SentencePiece "llama"
@@ -1219,7 +1258,8 @@ procedure SaveLlamaToGGUFEx(Reader: TNNetSafeTensorsReader;
 procedure SaveLlamaToGGUF(Reader: TNNetSafeTensorsReader;
   const Config: TLlamaConfig; const FileName: string);
 // Convenience: export Llama weights + a full TNeuralHFTokenizer (gpt2 byte-
-// level-BPE or llama Unigram) block end-to-end through SaveTokenizerToGGUF.
+// level-BPE, t5 Unigram or llama SentencePiece-BPE) block end-to-end through
+// SaveTokenizerToGGUF.
 procedure SaveLlamaToGGUFExWithTokenizer(Reader: TNNetSafeTensorsReader;
   const Config: TLlamaConfig; Tokenizer: TNeuralHFTokenizer;
   const FileName: string; pDType: TGGUFWriteDType = gwF32);
@@ -1235,11 +1275,11 @@ procedure SaveLlamaToGGUFExWithTokenizer(Reader: TNNetSafeTensorsReader;
 // of the wired layers into an in-memory HF-named tensor source (de-fusing the
 // SwiGLU gate|up split and DE-permuting q/k from the interleaved-rotary neuron
 // layout back to HF rotate_half) and then rides the existing SaveLlamaToGGUFEx
-// emitter, so the q/k re-permute, reversed ggml dims and F32/F16/Q8_0 paths are
+// emitter, so the q/k re-permute, reversed ggml dims and dtype encodings are
 // shared byte-for-byte with the reader-source export. The same out-of-scope
 // architecture deltas (MoE/fused-qkv/sandwich/QK-norm/partial-rotary/per-layer
 // theta/soft-cap/embed-scale) are rejected loudly. pDType selects the on-disk
-// matrix encoding (gwF32 lossless default; gwF16/gwQ8_0 lossy). Q8_0 here
+// matrix encoding (gwF32 lossless; gwF16/gwBF16/gwQ8_0/gwQ4_0 lossy). Q8_0
 // re-quantizes from the FP32 layer weights (writing Q8_0 STRAIGHT from int8
 // quantized storage is a separate follow-up). Coded by Claude (AI).
 procedure SaveTNNetLlamaToGGUFEx(Net: TNNet;
@@ -9848,6 +9888,7 @@ type
     FStepSourceLayer: TNNetLayer;
     FParallel: boolean;
     FMaxThreads: integer;
+    FShareHostOutputs: boolean;
     // LayerProfiling: wall time of the last EncodePrefix and of every
     // PredictVelocity since it, in ms.
     FLayerProfiling: boolean;
@@ -9861,6 +9902,7 @@ type
     // PrepareStepPass arms each rebuilt step pass (EnableStepPassOpenCL).
     FOpenCLEnabled: boolean;
     FOpenCLHasSharedKernel: boolean;
+    FShareOpenCLOutputs: boolean;
     // Prefix K/V uploads to OpenCL memory (LoadStepPrefix) so far.
     FPrefixKVUploadCount: integer;
     // Arms the image-in net, StepNet and the output net in BlockStore[0]'s
@@ -9960,6 +10002,10 @@ type
     // Blocks' prefix K/V uploads to OpenCL memory since Create: one per block
     // per EncodePrefix, however many steps follow.
     property PrefixKVUploadCount: integer read FPrefixKVUploadCount;
+    // TNNet.ShareOpenCLOutputsByLiveness on StepNet, read when it is (re)built;
+    // true unless NEURAL_OPENCL_SHARE_OUTPUTS=0.
+    property ShareOpenCLOutputs: boolean read FShareOpenCLOutputs
+      write FShareOpenCLOutputs;
     {$ENDIF}
     property Config: TQwenImage21TransformerConfig read FConfig;
     property WeightFormat: TQwenImage21WeightFormat read FWeightFormat;
@@ -9990,6 +10036,10 @@ type
     property Parallel: boolean read FParallel write FParallel;
     // Worker cap for those passes; 0 = every CPU thread.
     property MaxThreads: integer read FMaxThreads write FMaxThreads;
+    // TNNet.ShareHostOutputsByLiveness on PrefixNet and StepNet, read when each
+    // is (re)built; true unless NEURAL_SHARE_HOST_OUTPUTS=0.
+    property ShareHostOutputs: boolean read FShareHostOutputs
+      write FShareHostOutputs;
     // TNNet.LayerProfiling on every pass (OpenCL drained per layer: slower);
     // ProfileReport then covers the last EncodePrefix and the steps after it.
     property LayerProfiling: boolean read FLayerProfiling
@@ -14793,10 +14843,11 @@ function ReadVaeEncoderConfigFromJSONFile(
 // every weight layer borrows its weights and Reader may be nil.
 function BuildVaeEncoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeEncoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeEncoderFromSafeTensors(const FileName: string;
   out Config: TVaeDecoderConfig; pTrainable: boolean = true;
@@ -18760,7 +18811,9 @@ function FastSAMSelectByText(VisionNet: TNNet;
 //     Path/model.safetensors.index.json if present, else
 //     Path/model.safetensors), or
 //   - a .safetensors / .safetensors.index.json FILE (config.json is read
-//     from the same directory unless ConfigFileName overrides it).
+//     from the same directory unless ConfigFileName overrides it), or
+//   - a .gguf file, or a directory ResolvePretrainedGGUFFile accepts (only with
+//     ConfigFileName empty; a .gguf file with one raises): BuildFromGGUFEx.
 // Supported model_types: gpt2 (n_head read from the config when present),
 // gpt_neo, gpt_neox, gptj, phi, llama, mistral, qwen2, qwen3, qwen3_moe,
 // qwen3_vl (text decoder only, 1-D RoPE; vision tower skipped),
@@ -18806,6 +18859,11 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
   pOmitLMHead: boolean = false): TNNet;
+
+// True when Path is a .gguf file, or a directory with no config.json and exactly
+// one *.gguf (GGUFFile); a directory with several raises EPretrainedImportError.
+function ResolvePretrainedGGUFFile(const Path: string;
+  out GGUFFile: string): boolean;
 
 // True for the model_type values BuildFromPretrained builds by calling the Llama
 // builder directly (llama, mistral, qwen*, ...; llama4, internlm2 wrap it).
@@ -19321,6 +19379,25 @@ begin
   raise EPretrainedImportError.Create(Msg);
 end;
 
+// Names (without the directory) of the files in Dir that match Mask, sorted;
+// the caller frees the list.
+function ListDirectoryFileNames(const Dir, Mask: string): TStringList;
+var
+  SearchRec: TSearchRec;
+begin
+  Result := TStringList.Create;
+  if FindFirst(IncludeTrailingPathDelimiter(Dir) + Mask,
+    faAnyFile and not faDirectory, SearchRec) = 0 then
+  try
+    repeat
+      Result.Add(SearchRec.Name);
+    until FindNext(SearchRec) <> 0;
+  finally
+    FindClose(SearchRec);
+  end;
+  Result.Sort;
+end;
+
 // The default of the importers' ShareHostOutputs: true unless the environment
 // sets NEURAL_SHARE_HOST_OUTPUTS=0.
 function DefaultShareHostOutputs(): boolean;
@@ -19393,6 +19470,8 @@ begin
      (Copy(LowerName, Length(LowerName) - Length(BinIndexSuffix) + 1,
        Length(BinIndexSuffix)) = BinIndexSuffix) then
     Result := TNNetTorchBinReader.Create(FileName)
+  else if Ext = '.gguf' then
+    Result := TNNetGGUFReader.Create(FileName)
   else
     Result := TNNetSafeTensorsReader.Create(FileName);
 end;
@@ -20494,6 +20573,75 @@ end;
 
 // ============================ LLAMA IMPORT =================================
 
+// Sets the Gemma flags of Config.ModelType "gemma", "gemma2" or "gemma3_text"
+// and the HF defaults of the values a checkpoint may override.
+procedure SetGemmaFamilyDefaults(var Config: TLlamaConfig);
+begin
+  // Gemma-1: gated-GELU MLP (tanh GELU), zero-centered (1+w) RMSNorm and the
+  // sqrt(d_model) embedding-output scale; Gemma-2 and Gemma-3 keep all three.
+  Config.GegluFFN := True;
+  Config.RMSNormAddOne := True;
+  Config.EmbedScale := Sqrt(Config.HiddenSize);
+  if (Config.ModelType <> 'gemma2') and (Config.ModelType <> 'gemma3_text') then
+    exit;
+  // Gemma-2 on top of Gemma-1: (a) sliding window (HF default 4096) on the
+  // even layers only (AltSlidingWindow, layer_types "sliding_attention" for
+  // bool((i+1) % 2)); (b) query_pre_attn_scalar (HF default 256) replaces
+  // head_dim in the score scaling; (c)/(d) attention / final logit soft-caps
+  // (HF defaults 50 / 30); (e) sandwich norms (post_attention_layernorm and
+  // post_feedforward_layernorm inside the residual branches).
+  Config.SandwichNorm := True;
+  Config.AltSlidingWindow := Config.ModelType = 'gemma2';
+  Config.SlidingWindow := 4096;
+  Config.QueryPreAttnScalar := 256;
+  if Config.ModelType = 'gemma2' then
+  begin
+    Config.AttnLogitSoftCap := 50.0;
+    Config.FinalLogitSoftCap := 30.0;
+    exit;
+  end;
+  // Gemma-3 (HF modeling_gemma3) keeps (a) to (e) except: the soft-caps
+  // default off (None); per-head q/k RMSNorm after the projection and before
+  // RoPE, zero-centered like every Gemma norm; every sliding_window_pattern-th
+  // layer ((i+1) mod N = 0, HF default 6) attends globally, the others use
+  // the window; rope_theta (default 1e6) on global layers and
+  // rope_local_base_freq (default 10000) on sliding layers.
+  Config.AttnLogitSoftCap := 0;
+  Config.FinalLogitSoftCap := 0;
+  Config.QKNorm := True;
+  Config.SlidingWindowPattern := 6;
+  Config.RopeTheta := 1000000.0;
+  Config.RopeLocalTheta := 10000.0;
+end;
+
+// Sets the OLMo-2 flags (reordered post-norm without input_layernorm,
+// full-width q/k RMSNorm before the head split) and the HF default eps 1e-5.
+procedure SetOlmo2FamilyDefaults(var Config: TLlamaConfig);
+begin
+  Config.PostNormReordered := True;
+  Config.QKNormFullWidth := True;
+  Config.RmsNormEps := 1.0e-5;
+end;
+
+// Sets the Phi-3 flag (fused bias-free qkv_proj / gate_up_proj slabs) and
+// the HF Phi3Config default eps 1e-5.
+procedure SetPhi3FamilyDefaults(var Config: TLlamaConfig);
+begin
+  Config.FusedQKVGateUp := True;
+  Config.RmsNormEps := 1.0e-5;
+end;
+
+// Sets the Granite rope_theta default 1e7 and the no-op multipliers
+// (AttentionMultiplier 0 keeps the 1/sqrt(head_dim) score scale).
+procedure SetGraniteFamilyDefaults(var Config: TLlamaConfig);
+begin
+  Config.RopeTheta := 10000000.0;
+  Config.EmbeddingMultiplier := 1.0;
+  Config.ResidualMultiplier := 1.0;
+  Config.AttentionMultiplier := 0;
+  Config.LogitsScaling := 1.0;
+end;
+
 function ReadLlamaConfigFromJSONFile(const FileName: string): TLlamaConfig;
 var
   JsonText: TStringList;
@@ -21043,13 +21191,7 @@ begin
     else if (ModelType = 'gemma') or (ModelType = 'gemma2') or
             (ModelType = 'gemma3_text') then
     begin
-      // Gemma-1 deltas (all load-time; see the BuildGemmaFromSafeTensors
-      // interface comment): gated-GELU MLP, zero-centered RMSNorm and the
-      // sqrt(d_model) embedding-output scale. Gemma-2 keeps all three and
-      // adds its own deltas below.
-      Result.GegluFFN := True;
-      Result.RMSNormAddOne := True;
-      Result.EmbedScale := Sqrt(Result.HiddenSize);
+      SetGemmaFamilyDefaults(Result);
       Result.QKVBias := Obj.Get('attention_bias', False);
       // The newer "hidden_activation" key wins over the legacy "hidden_act".
       // Older HF Gemma configs say "gelu" but Gemma means the TANH
@@ -21066,27 +21208,6 @@ begin
           'gelu_pytorch_tanh (Gemma''s MLP is gated GELU).');
       if (ModelType = 'gemma2') or (ModelType = 'gemma3_text') then
       begin
-        // Gemma-2 deltas on top of the Gemma-1 skeleton:
-        // (a) alternating local/global attention - sliding_window (HF
-        //     default 4096) applies to EVEN layers only (transformers'
-        //     Gemma2Config layer_types default: "sliding_attention" for
-        //     bool((i+1) % 2), i.e. layers 0, 2, ...);
-        // (b) query_pre_attn_scalar (HF default 256) replaces head_dim in
-        //     the attention score scaling - folded into W_q at load;
-        // (c) attention-logit soft-capping (attn_logit_softcapping, HF
-        //     default 50.0; null = off) inside every SDPA head;
-        // (d) final-logit soft-capping (final_logit_softcapping, HF
-        //     default 30.0; null = off) on the LM-head logits;
-        // (e) sandwich norms - post_attention_layernorm and
-        //     post_feedforward_layernorm INSIDE the residual branches.
-        // Gemma-3 (gemma3_text) keeps (b), (e) and the sliding window but
-        // REPLACES the soft-caps (c)/(d) with the per-head q/k RMSNorm
-        // (QKNorm, defaults below the shared block) and changes the
-        // local/global pattern from 1:1 to 5:1 with per-layer-type RoPE
-        // theta.
-        Result.SandwichNorm := True;
-        Result.AltSlidingWindow := (ModelType = 'gemma2');
-        Result.SlidingWindow := 4096;
         SlidingWindowField := Obj.Find('sliding_window');
         if (SlidingWindowField <> nil) and not SlidingWindowField.IsNull then
         begin
@@ -21096,7 +21217,6 @@ begin
               'positive integer or null, got ' +
               SlidingWindowField.AsJSON + '.');
         end;
-        Result.QueryPreAttnScalar := 256;
         FloatField := Obj.Find('query_pre_attn_scalar');
         if (FloatField <> nil) and not FloatField.IsNull then
         begin
@@ -21105,13 +21225,7 @@ begin
             ImportError('Llama import: config query_pre_attn_scalar must ' +
               'be positive, got ' + FloatField.AsJSON + '.');
         end;
-        // Soft-cap defaults: Gemma-2 ships 50/30; Gemma3TextConfig keeps
-        // the fields but defaults BOTH to None (the QK-norm replaces them).
-        // A non-null Gemma-3 value is still honored.
-        if ModelType = 'gemma2' then
-          Result.AttnLogitSoftCap := 50.0
-        else
-          Result.AttnLogitSoftCap := 0;
+        // A null soft-cap is off; a non-null Gemma-3 value is honored.
         FloatField := Obj.Find('attn_logit_softcapping');
         if FloatField <> nil then
         begin
@@ -21121,10 +21235,6 @@ begin
             ImportError('Llama import: config attn_logit_softcapping must ' +
               'be positive or null, got ' + FloatField.AsJSON + '.');
         end;
-        if ModelType = 'gemma2' then
-          Result.FinalLogitSoftCap := 30.0
-        else
-          Result.FinalLogitSoftCap := 0;
         FloatField := Obj.Find('final_logit_softcapping');
         if FloatField <> nil then
         begin
@@ -21136,23 +21246,11 @@ begin
         end;
         if ModelType = 'gemma3_text' then
         begin
-          // Gemma-3 deltas on top of the shared Gemma-2 machinery:
-          // (a) per-head learnable-scale RMSNorm on q/k AFTER the
-          //     projection and BEFORE RoPE (HF modeling_gemma3:
-          //     q_norm(q_proj(x)) then apply_rotary_pos_emb - the same
-          //     placement as Qwen3); the [head_dim] gains are
-          //     zero-centered (1+w) like every Gemma norm;
-          // (b) layer_types pattern: every Nth layer ((i+1) mod N = 0,
-          //     sliding_window_pattern, HF default 6) attends GLOBALLY,
-          //     the rest carry the sliding window (5:1 local:global);
-          // (c) per-layer-type RoPE theta: rope_theta (default 1e6) on
-          //     global layers, rope_local_base_freq (default 10000) on
-          //     sliding layers.
-          Result.QKNorm := True;
-          Result.RopeTheta := Obj.Get('rope_theta', 1000000.0);
-          Result.RopeLocalTheta := Obj.Get('rope_local_base_freq', 10000.0);
-          Result.SlidingWindowPattern :=
-            Obj.Get('sliding_window_pattern', 6);
+          Result.RopeTheta := Obj.Get('rope_theta', Result.RopeTheta);
+          Result.RopeLocalTheta := Obj.Get('rope_local_base_freq',
+            Result.RopeLocalTheta);
+          Result.SlidingWindowPattern := Obj.Get('sliding_window_pattern',
+            Result.SlidingWindowPattern);
           if Result.SlidingWindowPattern < 1 then
             ImportError('Llama import: config sliding_window_pattern must ' +
               'be a positive integer, got ' +
@@ -21167,8 +21265,8 @@ begin
       // and a Mistral-style sliding window (HF Phi3 routes
       // config.sliding_window through the SAME mask util as Mistral, on
       // every layer; null/absent = full attention).
-      Result.FusedQKVGateUp := True;
-      Result.RmsNormEps := Obj.Get('rms_norm_eps', 1.0e-5); // Phi3 default
+      SetPhi3FamilyDefaults(Result);
+      Result.RmsNormEps := Obj.Get('rms_norm_eps', Result.RmsNormEps);
       HiddenAct := Obj.Get('hidden_act', 'silu');
       if HiddenAct <> 'silu' then
         ImportError('Llama import: Phi-3 hidden_act "' + HiddenAct +
@@ -21197,16 +21295,12 @@ begin
     end
     else if ModelType = 'olmo2' then
     begin
-      // OLMo-2 deltas (see BuildOlmo2FromSafeTensors): reordered post-norm
-      // (x + Norm(Attn(x)), NO input_layernorm) and full-width q/k RMSNorm
-      // before the head split + RoPE. rms_norm_eps defaults to 1e-5 (the
-      // HF Olmo2Config default). attention_bias=true would put biases on
-      // ALL FOUR projections including o_proj (unlike Qwen2's q/k/v-only
-      // QKVBias) - no released OLMo-2 checkpoint uses it, so it is
-      // rejected rather than half-wired.
-      Result.PostNormReordered := True;
-      Result.QKNormFullWidth := True;
-      Result.RmsNormEps := Obj.Get('rms_norm_eps', 1.0e-5);
+      // OLMo-2 deltas (see BuildOlmo2FromSafeTensors): SetOlmo2FamilyDefaults.
+      // attention_bias=true would put biases on ALL FOUR projections
+      // including o_proj (unlike Qwen2's q/k/v-only QKVBias) - no released
+      // OLMo-2 checkpoint uses it, so it is rejected rather than half-wired.
+      SetOlmo2FamilyDefaults(Result);
+      Result.RmsNormEps := Obj.Get('rms_norm_eps', Result.RmsNormEps);
       if Obj.Get('attention_bias', False) then
         ImportError('Llama import: OLMo-2 attention_bias=true (biases on ' +
           'q/k/v AND o_proj) is not wired into this importer - every ' +
@@ -21331,13 +21425,17 @@ begin
       // the SDPA score scale) and logits_scaling (DIVIDE the final logits).
       // rope_theta defaults 10000000 (Granite's HF default), rms_norm_eps
       // 1e-6, tie_word_embeddings true (the released checkpoints tie).
-      Result.RopeTheta := Obj.Get('rope_theta', 10000000.0);
+      SetGraniteFamilyDefaults(Result);
+      Result.RopeTheta := Obj.Get('rope_theta', Result.RopeTheta);
       Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', True);
       Result.QKVBias := Obj.Get('attention_bias', False);
-      Result.EmbeddingMultiplier := Obj.Get('embedding_multiplier', 1.0);
-      Result.ResidualMultiplier := Obj.Get('residual_multiplier', 1.0);
-      Result.AttentionMultiplier := Obj.Get('attention_multiplier', 0.0);
-      Result.LogitsScaling := Obj.Get('logits_scaling', 1.0);
+      Result.EmbeddingMultiplier := Obj.Get('embedding_multiplier',
+        Result.EmbeddingMultiplier);
+      Result.ResidualMultiplier := Obj.Get('residual_multiplier',
+        Result.ResidualMultiplier);
+      Result.AttentionMultiplier := Obj.Get('attention_multiplier',
+        Result.AttentionMultiplier);
+      Result.LogitsScaling := Obj.Get('logits_scaling', Result.LogitsScaling);
       if Result.LogitsScaling = 0 then
         ImportError('Llama import: Granite logits_scaling must be non-zero ' +
           '(the final logits are DIVIDED by it).');
@@ -25784,176 +25882,13 @@ begin
     pDeepStackInputs);
 end;
 
-function BuildLlamaFromGGUFEx(const FileName: string;
-  out Config: TLlamaConfig; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+function CreateLlamaGGUFReader(const FileName: string;
+  out Config: TLlamaConfig): TNNetGGUFReader;
 var
   Reader: TNNetGGUFReader;
-  Arch, ScalingType, GGUFPrefix, HFPrefix: string;
-  BlockCnt, HeadDim, NumLayersM1: integer;
-  OK: boolean;
-
-  function RequiredMetaInt(const Key: string): integer;
-  var
-    V: Int64;
-  begin
-    V := Reader.GetMetaInt(Key, -1);
-    if V <= 0 then
-      ImportError('Llama GGUF import: metadata key "' + Key +
-        '" is missing or not a positive integer in ' + FileName + '.');
-    Result := integer(V);
-  end;
-
-  // Renames a ggml tensor name to its HF equivalent; Optional=true makes
-  // a missing tensor a no-op (the core builder reports missing REQUIRED
-  // tensors itself, with the HF name).
-  procedure Rename(const GGUFName, HFName: string; Optional: boolean);
-  begin
-    if Reader.HasTensor(GGUFName) then
-      Reader.RenameTensor(GGUFName, HFName)
-    else if not Optional then
-      ImportError('Llama GGUF import: missing tensor "' + GGUFName +
-        '" in ' + FileName + '.');
-  end;
-
-begin
-  Reader := TNNetGGUFReader.Create(FileName);
-  OK := false;
-  try
-    Arch := Reader.GetMetaString('general.architecture', '');
-    if Arch <> 'llama' then
-      ImportError('Llama GGUF import: general.architecture is "' + Arch +
-        '" - only "llama" is supported here: ' + FileName);
-    Config := Default(TLlamaConfig);
-    Config.ModelType := 'llama';
-    Config.HiddenSize := RequiredMetaInt('llama.embedding_length');
-    Config.IntermediateSize := RequiredMetaInt('llama.feed_forward_length');
-    Config.NumLayers := RequiredMetaInt('llama.block_count');
-    Config.NumHeads := RequiredMetaInt('llama.attention.head_count');
-    Config.NumKVHeads := integer(Reader.GetMetaInt(
-      'llama.attention.head_count_kv', Config.NumHeads));
-    Config.MaxPositions := RequiredMetaInt('llama.context_length');
-    Config.RmsNormEps := Reader.GetMetaFloat(
-      'llama.attention.layer_norm_rms_epsilon', 1e-5);
-    Config.RopeTheta := Reader.GetMetaFloat('llama.rope.freq_base', 10000.0);
-    Config.HeadDim := integer(Reader.GetMetaInt(
-      'llama.attention.key_length', 0));
-    Config.PartialRotaryFactor := 1.0;
-    Config.RopeScaling := DefaultRoPEScaling();
-    ScalingType := Reader.GetMetaString('llama.rope.scaling.type', 'none');
-    if ScalingType = 'linear' then
-    begin
-      Config.RopeScaling.Mode := rsmPositionInterpolation;
-      Config.RopeScaling.Factor := Reader.GetMetaFloat(
-        'llama.rope.scaling.factor', 1.0);
-      if Config.RopeScaling.Factor < 1 then
-        ImportError('Llama GGUF import: llama.rope.scaling.factor must ' +
-          'be >= 1, got ' + FloatToStr(Config.RopeScaling.Factor) + '.');
-      if Config.RopeScaling.Factor = 1.0 then
-        Config.RopeScaling.Mode := rsmNone;
-    end
-    else if ScalingType <> 'none' then
-      ImportError('Llama GGUF import: llama.rope.scaling.type "' +
-        ScalingType + '" is not supported (supported: none, linear): ' +
-        FileName);
-    // vocab_size: explicit key, else the embedding rows (the GGUF dims are
-    // served reversed, so dim 0 IS the vocab axis), else the token list.
-    Config.VocabSize := integer(Reader.GetMetaInt('llama.vocab_size', 0));
-    if Config.VocabSize <= 0 then
-    begin
-      if Reader.HasTensor('token_embd.weight') and
-         (Reader.DimCount('token_embd.weight') = 2) then
-        Config.VocabSize := integer(Reader.DimSize('token_embd.weight', 0))
-      else
-        Config.VocabSize := integer(Reader.GetMetaArrayCount(
-          'tokenizer.ggml.tokens'));
-    end;
-    if Config.VocabSize <= 0 then
-      ImportError('Llama GGUF import: cannot determine the vocab size ' +
-        '(no llama.vocab_size, no 2-D token_embd.weight, no ' +
-        'tokenizer.ggml.tokens) in ' + FileName + '.');
-    // llama.cpp omits "output.weight" when the LM head ties to the
-    // embedding table.
-    Config.TieWordEmbeddings := not Reader.HasTensor('output.weight');
-
-    // ---- ggml -> HF tensor names (the names the core builder expects) ----
-    Rename('token_embd.weight', 'model.embed_tokens.weight', false);
-    Rename('output_norm.weight', 'model.norm.weight', false);
-    Rename('output.weight', 'lm_head.weight', true);
-    NumLayersM1 := Config.NumLayers - 1;
-    for BlockCnt := 0 to NumLayersM1 do
-    begin
-      GGUFPrefix := 'blk.' + IntToStr(BlockCnt) + '.';
-      HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
-      Rename(GGUFPrefix + 'attn_norm.weight',
-        HFPrefix + 'input_layernorm.weight', false);
-      Rename(GGUFPrefix + 'attn_q.weight',
-        HFPrefix + 'self_attn.q_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_k.weight',
-        HFPrefix + 'self_attn.k_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_v.weight',
-        HFPrefix + 'self_attn.v_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_output.weight',
-        HFPrefix + 'self_attn.o_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_norm.weight',
-        HFPrefix + 'post_attention_layernorm.weight', false);
-      Rename(GGUFPrefix + 'ffn_gate.weight',
-        HFPrefix + 'mlp.gate_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_up.weight',
-        HFPrefix + 'mlp.up_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_down.weight',
-        HFPrefix + 'mlp.down_proj.weight', false);
-    end;
-    // llama.cpp's convert script permutes the q/k rows from HF rotate_half
-    // into the interleaved rotary layout; register the inverse so the core
-    // builder (which applies the rotate_half->interleaved permutation
-    // itself) receives HF-order rows.
-    if Config.HeadDim > 0 then
-      HeadDim := Config.HeadDim
-    else
-    begin
-      if (Config.HiddenSize mod Config.NumHeads) <> 0 then
-        ImportError('Llama GGUF import: llama.embedding_length=' +
-          IntToStr(Config.HiddenSize) + ' is not divisible by ' +
-          'llama.attention.head_count=' + IntToStr(Config.NumHeads) + '.');
-      HeadDim := Config.HiddenSize div Config.NumHeads;
-    end;
-    NumLayersM1 := Config.NumLayers - 1;
-    for BlockCnt := 0 to NumLayersM1 do
-    begin
-      HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
-      Reader.RegisterRowDeinterleave(
-        HFPrefix + 'self_attn.q_proj.weight', HeadDim);
-      Reader.RegisterRowDeinterleave(
-        HFPrefix + 'self_attn.k_proj.weight', HeadDim);
-    end;
-    OK := true;
-  finally
-    // The core builder takes ownership of the reader only when reached.
-    if not OK then Reader.Free;
-  end;
-  Result := BuildLlamaFromTensorReaderWithConfig(Reader, FileName, Config,
-    pSeqLen, pTrainable, pQuantizeInt8);
-end;
-
-function BuildLlamaFromGGUF(const FileName: string;
-  pSeqLen: integer = 0; pTrainable: boolean = true;
-  pQuantizeInt8: boolean = false): TNNet;
-var
-  IgnoredConfig: TLlamaConfig;
-begin
-  Result := BuildLlamaFromGGUFEx(FileName, IgnoredConfig, pSeqLen,
-    pTrainable, pQuantizeInt8);
-end;
-
-function BuildFromGGUFEx(const FileName: string;
-  out Config: TLlamaConfig; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
-var
-  Reader: TNNetGGUFReader;
-  Arch, GGUFPrefix, HFPrefix: string;
-  BlockCnt, HeadDim, NumLayersM1: integer;
-  OK: boolean;
+  Arch, GGUFPrefix, HFPrefix, TensorNameAt: string;
+  BlockCnt, HeadDim, NumLayersM1, RotaryDims, TensorMaxPos, TensorPos: integer;
+  HasRopeFactorTensor: boolean;
 
   function MetaKey(const Suffix: string): string;
   begin
@@ -25971,6 +25906,8 @@ var
     Result := integer(V);
   end;
 
+  // Optional=true makes a missing tensor a no-op (the core builder reports
+  // missing REQUIRED tensors itself, with the HF name).
   procedure Rename(const GGUFName, HFName: string; Optional: boolean);
   begin
     if Reader.HasTensor(GGUFName) then
@@ -25980,34 +25917,59 @@ var
         '" in ' + FileName + '.');
   end;
 
+  // <arch>.rope.scaling.type: "none" (or absent) and "linear" map to
+  // Config.RopeScaling; every other type raises.
+  procedure ReadRopeScalingMeta;
+  var
+    ScalingType: string;
+  begin
+    ScalingType := Reader.GetMetaString(MetaKey('rope.scaling.type'), 'none');
+    if ScalingType = 'linear' then
+    begin
+      Config.RopeScaling.Mode := rsmPositionInterpolation;
+      Config.RopeScaling.Factor := Reader.GetMetaFloat(
+        MetaKey('rope.scaling.factor'), 1.0);
+      if Config.RopeScaling.Factor < 1 then
+        ImportError('GGUF import: ' + MetaKey('rope.scaling.factor') +
+          ' must be >= 1, got ' + FloatToStr(Config.RopeScaling.Factor) +
+          '.');
+      if Config.RopeScaling.Factor = 1.0 then
+        Config.RopeScaling.Mode := rsmNone;
+    end
+    else if ScalingType <> 'none' then
+      ImportError('GGUF import: ' + MetaKey('rope.scaling.type') + ' "' +
+        ScalingType + '" is not supported (supported: none, linear): ' +
+        FileName);
+  end;
+
+  // Raises when <arch>.attention.sliding_window is set: no GGUF branch wires
+  // the window of these families.
+  procedure RefuseSlidingWindowMeta;
+  begin
+    // GetMetaInt reads a bool key as 0/1; GetMetaBool would raise on uint32.
+    if Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0 then
+      ImportError('GGUF import: ' + MetaKey('attention.sliding_window') +
+        ' is set; sliding-window attention of "' + Arch + '" is not wired ' +
+        'into this importer yet: ' + FileName);
+  end;
+
 begin
-  // The reference "llama" path stays in its dedicated builder; everything
-  // else is read here so the qwen2/gemma2 deltas live in one place.
   Reader := TNNetGGUFReader.Create(FileName);
   try
     Arch := Reader.GetMetaString('general.architecture', '');
-  finally
-    Reader.Free;
-  end;
-  if Arch = 'llama' then
-  begin
-    Result := BuildLlamaFromGGUFEx(FileName, Config, pSeqLen,
-      pTrainable, pQuantizeInt8);
-    Exit;
-  end;
-  if (Arch <> 'qwen2') and (Arch <> 'gemma2') then
-    ImportError('GGUF import: general.architecture "' + Arch +
-      '" is not supported by BuildFromGGUF (supported: llama, qwen2, ' +
-      'gemma2). starcoder2 (LayerNorm + full biases + non-gated GELU) and ' +
-      'the q/k-norm / fused-slab / MoE / non-Llama-backbone families are ' +
-      'out of scope for v1 - import those through their dedicated ' +
-      'safetensors builders: ' + FileName);
-
-  Reader := TNNetGGUFReader.Create(FileName);
-  OK := false;
-  try
+    if (Arch <> 'llama') and (Arch <> 'qwen2') and (Arch <> 'qwen3') and
+       (Arch <> 'gemma') and (Arch <> 'gemma2') and (Arch <> 'gemma3') and
+       (Arch <> 'olmo2') and (Arch <> 'phi3') and (Arch <> 'granite') then
+      ImportError('GGUF import: general.architecture "' + Arch +
+        '" is not supported by the GGUF builders (supported: llama, qwen2, ' +
+        'qwen3, gemma, gemma2, gemma3, olmo2, phi3, granite). starcoder2 (LayerNorm + full biases + non-gated ' +
+        'GELU) and the other fused-slab / MoE / non-Llama-backbone ' +
+        'families are out of scope for v1 - import those through their ' +
+        'dedicated safetensors builders: ' + FileName);
     Config := Default(TLlamaConfig);
-    Config.ModelType := Arch;
+    // HF model_type of the gemma3 text decoder, which the Llama builder takes.
+    if Arch = 'gemma3' then Config.ModelType := 'gemma3_text'
+    else Config.ModelType := Arch;
     Config.HiddenSize := RequiredMetaInt('embedding_length');
     Config.IntermediateSize := RequiredMetaInt('feed_forward_length');
     Config.NumLayers := RequiredMetaInt('block_count');
@@ -26015,8 +25977,12 @@ begin
     Config.NumKVHeads := integer(Reader.GetMetaInt(
       MetaKey('attention.head_count_kv'), Config.NumHeads));
     Config.MaxPositions := RequiredMetaInt('context_length');
-    Config.RmsNormEps := Reader.GetMetaFloat(
-      MetaKey('attention.layer_norm_rms_epsilon'), 1e-6);
+    if Arch = 'llama' then
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), 1e-5)
+    else
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), 1e-6);
     Config.RopeTheta := Reader.GetMetaFloat(MetaKey('rope.freq_base'), 10000.0);
     Config.HeadDim := integer(Reader.GetMetaInt(
       MetaKey('attention.key_length'), 0));
@@ -26037,8 +26003,11 @@ begin
           'tokenizer.ggml.tokens'));
     end;
     if Config.VocabSize <= 0 then
-      ImportError('GGUF import: cannot determine the vocab size in ' +
-        FileName + '.');
+      ImportError('GGUF import: cannot determine the vocab size ' +
+        '(no ' + MetaKey('vocab_size') + ', no 2-D token_embd.weight, no ' +
+        'tokenizer.ggml.tokens) in ' + FileName + '.');
+    // llama.cpp omits "output.weight" when the LM head ties to the
+    // embedding table.
     Config.TieWordEmbeddings := not Reader.HasTensor('output.weight');
 
     if Config.HeadDim > 0 then
@@ -26053,57 +26022,142 @@ begin
       HeadDim := Config.HiddenSize div Config.NumHeads;
     end;
 
-    if Arch = 'qwen2' then
+    if Arch = 'llama' then
+      ReadRopeScalingMeta
+    else if Arch = 'granite' then
     begin
-      // Qwen2: the Llama skeleton + q/k/v projection biases.
-      Config.QKVBias := True;
-      if Reader.GetMetaBool(MetaKey('attention.sliding_window'), False) or
-         (Reader.GetMetaInt(MetaKey('attention.sliding_window'), 0) > 0) then
-        ImportError('GGUF import: Qwen2 sliding-window attention is not ' +
-          'wired into this importer yet: ' + FileName);
+      // The defaults of ReadLlamaConfigFromJSONFile for absent keys; bias
+      // tensors stay unrenamed and are refused. GGUF has no hidden_act key.
+      SetGraniteFamilyDefaults(Config);
+      Config.RopeTheta := Reader.GetMetaFloat(MetaKey('rope.freq_base'),
+        Config.RopeTheta);
+      Config.AttentionMultiplier := Reader.GetMetaFloat(
+        MetaKey('attention.scale'), Config.AttentionMultiplier);
+      Config.EmbeddingMultiplier := Reader.GetMetaFloat(
+        MetaKey('embedding_scale'), Config.EmbeddingMultiplier);
+      Config.ResidualMultiplier := Reader.GetMetaFloat(
+        MetaKey('residual_scale'), Config.ResidualMultiplier);
+      // Kept as the HF logits_scaling divisor (llama.cpp's meaning unchecked).
+      Config.LogitsScaling := Reader.GetMetaFloat(MetaKey('logit_scale'),
+        Config.LogitsScaling);
+      if Config.LogitsScaling = 0 then
+        ImportError('GGUF import: ' + MetaKey('logit_scale') + ' must be ' +
+          'non-zero (the final logits are DIVIDED by it): ' + FileName);
+      ReadRopeScalingMeta;
+      RefuseSlidingWindowMeta;
     end
-    else // gemma2
+    else if (Arch = 'qwen2') or (Arch = 'qwen3') then
     begin
-      // The gemma2 path reuses the HF-verified Gemma-2 config flags
-      // (BuildGemma2FromSafeTensors is tested against HF float64 logits) AND
-      // is now round-trip-verified offline: SaveLlamaToGGUFEx emits the Gemma
-      // deltas (gated-GELU / sqrt(d) embed scale / sandwich-norm tensors /
-      // unpermuted NEOX q/k rows / sliding_window / query_pre_attn_scalar /
-      // attn+final soft-caps), and TestBuildFromGGUFGemma2RoundTrip exports
-      // the pico Gemma-2 fixture through the writer, reads it back here, and
-      // asserts next-token logits match the safetensors-built net to < 1e-4.
-      // The metadata key names below and the "no q/k de-interleave" choice
-      // follow llama.cpp's gemma2 convert convention.
-      // Gemma-2 deltas (match BuildGemma2FromSafeTensors): gated-GELU MLP,
-      // zero-centered RMSNorm, sqrt(d_model) embed scale, sandwich norms,
-      // 1:1 alternating local/global sliding window, query pre-attn scalar
-      // score scaling and attention/final logit soft-capping.
-      Config.GegluFFN := True;
-      Config.RMSNormAddOne := True;
-      Config.EmbedScale := Sqrt(Config.HiddenSize);
-      Config.SandwichNorm := True;
-      Config.AltSlidingWindow := True;
+      // Qwen2: the Llama skeleton + q/k/v projection biases. Qwen3: no
+      // biases, per-head RMSNorm on q/k (as ReadLlamaConfigFromJSONFile).
+      Config.QKVBias := Arch = 'qwen2';
+      Config.QKNorm := Arch = 'qwen3';
+      ReadRopeScalingMeta;
+      RefuseSlidingWindowMeta;
+    end
+    else if Arch = 'olmo2' then
+    begin
+      // The flags and defaults of ReadLlamaConfigFromJSONFile. GGUF has no
+      // hidden_act key (SwiGLU assumed); bias tensors stay unrenamed, so the
+      // builder refuses them as unexpected tensors.
+      SetOlmo2FamilyDefaults(Config);
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), Config.RmsNormEps);
+      ReadRopeScalingMeta;
+      RefuseSlidingWindowMeta;
+      if Reader.GetMetaFloat(MetaKey('attention.clamp_kqv'), 0) > 0 then
+        ImportError('GGUF import: ' + MetaKey('attention.clamp_kqv') +
+          ' (q/k/v clamping) is not wired into this importer: ' + FileName);
+    end
+    else if Arch = 'phi3' then
+    begin
+      // The flags of ReadLlamaConfigFromJSONFile; the window applies to every
+      // layer as there. GGUF has no hidden_act key (SwiGLU assumed).
+      SetPhi3FamilyDefaults(Config);
+      Config.RmsNormEps := Reader.GetMetaFloat(
+        MetaKey('attention.layer_norm_rms_epsilon'), Config.RmsNormEps);
+      RotaryDims := integer(Reader.GetMetaInt(MetaKey('rope.dimension_count'),
+        HeadDim));
+      if (RotaryDims < 1) or (RotaryDims > HeadDim) then
+        ImportError('GGUF import: ' + MetaKey('rope.dimension_count') + '=' +
+          IntToStr(RotaryDims) + ' must be in [1, head_dim=' +
+          IntToStr(HeadDim) + ']: ' + FileName);
+      // The builder takes Trunc(head_dim * factor) rotary channels; a single
+      // count / head_dim can truncate to count - 1 (46 * (14/46) gives 13).
+      Config.PartialRotaryFactor := RotaryDims / HeadDim;
+      if Trunc(HeadDim * Config.PartialRotaryFactor) <> RotaryDims then
+        Config.PartialRotaryFactor := (RotaryDims + 0.5) / HeadDim;
       Config.SlidingWindow := integer(Reader.GetMetaInt(
-        MetaKey('attention.sliding_window'), 4096));
-      // llama.cpp emits gemma2.attn_logit_softcapping /
-      // gemma2.final_logit_softcapping (HF defaults 50 / 30) and folds the
-      // query_pre_attn_scalar into the model's attention scale. The GGUF
-      // scale key is gemma2.attention.scale (1/sqrt(query_pre_attn_scalar));
-      // we keep the HF default (256) when absent.
+        MetaKey('attention.sliding_window'), 0));
+      ReadRopeScalingMeta;
+      // The 128k checkpoints carry LongRoPE as these keys and tensors.
+      HasRopeFactorTensor := false;
+      TensorMaxPos := Reader.Count - 1;
+      for TensorPos := 0 to TensorMaxPos do
+        if Pos('rope_factors_', Reader.TensorName(TensorPos)) > 0 then
+          HasRopeFactorTensor := true;
+      if HasRopeFactorTensor or
+         Reader.HasMetaKey(MetaKey('rope.scaling.attn_factor')) or
+         (Reader.GetMetaInt(MetaKey('rope.scaling.original_context_length'),
+           Config.MaxPositions) <> Config.MaxPositions) then
+        ImportError('GGUF import: LongRoPE of "phi3" (rope_factors_long / ' +
+          'rope_factors_short tensors, ' + MetaKey('rope.scaling.attn_factor') +
+          ' or an original_context_length other than context_length) is ' +
+          'not wired into this importer: ' + FileName);
+    end
+    else if Arch = 'gemma' then
+    begin
+      // Gemma-1: the flags of ReadLlamaConfigFromJSONFile; no window, no
+      // soft-caps, scores scaled by head_dim. GGUF has no hidden_act key
+      // (tanh GELU assumed); bias tensors stay unrenamed and are refused.
+      SetGemmaFamilyDefaults(Config);
+      ReadRopeScalingMeta;
+      RefuseSlidingWindowMeta;
+      if (Reader.GetMetaFloat(MetaKey('attn_logit_softcapping'), 0) <> 0) or
+         (Reader.GetMetaFloat(MetaKey('final_logit_softcapping'), 0) <> 0) then
+        ImportError('GGUF import: logit soft-capping of "gemma" is not ' +
+          'wired into this importer (Gemma-1 has none): ' + FileName);
+      if (Reader.GetMetaFloat(MetaKey('attention.query_pre_attn_scalar'),
+         HeadDim) <> HeadDim) then
+        ImportError('GGUF import: a query_pre_attn_scalar other than ' +
+          'head_dim is not wired for "gemma" (Gemma-1 scales scores by ' +
+          'head_dim): ' + FileName);
+    end
+    else // gemma2, gemma3
+    begin
+      // The flags and HF defaults of ReadLlamaConfigFromJSONFile, overridden
+      // by llama.cpp's <arch>.* keys; TestBuildFromGGUFGemma2RoundTrip and
+      // TestBuildFromGGUFGemma3LogitParity cover them.
+      SetGemmaFamilyDefaults(Config);
+      ReadRopeScalingMeta;
+      Config.SlidingWindow := integer(Reader.GetMetaInt(
+        MetaKey('attention.sliding_window'), Config.SlidingWindow));
       Config.QueryPreAttnScalar := Reader.GetMetaFloat(
-        MetaKey('attention.query_pre_attn_scalar'), 256.0);
+        MetaKey('attention.query_pre_attn_scalar'), Config.QueryPreAttnScalar);
       if Config.QueryPreAttnScalar <= 0 then
         Config.QueryPreAttnScalar := 256.0;
       Config.AttnLogitSoftCap := Reader.GetMetaFloat(
-        MetaKey('attn_logit_softcapping'), 50.0);
+        MetaKey('attn_logit_softcapping'), Config.AttnLogitSoftCap);
       Config.FinalLogitSoftCap := Reader.GetMetaFloat(
-        MetaKey('final_logit_softcapping'), 30.0);
-      if Config.RmsNormEps = 1e-6 then
-        Config.RmsNormEps := Reader.GetMetaFloat(
-          MetaKey('attention.layer_norm_rms_epsilon'), 1e-6);
+        MetaKey('final_logit_softcapping'), Config.FinalLogitSoftCap);
+      if Arch = 'gemma3' then
+      begin
+        Config.RopeTheta := Reader.GetMetaFloat(MetaKey('rope.freq_base'),
+          Config.RopeTheta);
+        Config.RopeLocalTheta := Reader.GetMetaFloat(
+          MetaKey('rope.freq_base_swa'), Config.RopeLocalTheta);
+        Config.SlidingWindowPattern := integer(Reader.GetMetaInt(
+          MetaKey('attention.sliding_window_pattern'),
+          Config.SlidingWindowPattern));
+        if Config.SlidingWindowPattern < 1 then
+          ImportError('GGUF import: ' +
+            MetaKey('attention.sliding_window_pattern') + ' must be a ' +
+            'positive integer, got ' + IntToStr(Config.SlidingWindowPattern) +
+            ': ' + FileName);
+      end;
     end;
 
-    // ---- ggml -> HF tensor names ----
+    // ---- ggml -> HF tensor names (the names the core builder expects) ----
     Rename('token_embd.weight', 'model.embed_tokens.weight', false);
     Rename('output_norm.weight', 'model.norm.weight', false);
     Rename('output.weight', 'lm_head.weight', true);
@@ -26112,22 +26166,49 @@ begin
     begin
       GGUFPrefix := 'blk.' + IntToStr(BlockCnt) + '.';
       HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
-      Rename(GGUFPrefix + 'attn_norm.weight',
-        HFPrefix + 'input_layernorm.weight', false);
-      Rename(GGUFPrefix + 'attn_q.weight',
-        HFPrefix + 'self_attn.q_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_k.weight',
-        HFPrefix + 'self_attn.k_proj.weight', false);
-      Rename(GGUFPrefix + 'attn_v.weight',
-        HFPrefix + 'self_attn.v_proj.weight', false);
+      // OLMo-2 has no pre-attention or pre-FFN norm.
+      if Arch <> 'olmo2' then
+        Rename(GGUFPrefix + 'attn_norm.weight',
+          HFPrefix + 'input_layernorm.weight', false);
+      // Phi-3: fused q|k|v rows and gate|up rows (llama.cpp stores the
+      // fused gate|up under ffn_up), both in HF row order.
+      if Arch = 'phi3' then
+      begin
+        Rename(GGUFPrefix + 'attn_qkv.weight',
+          HFPrefix + 'self_attn.qkv_proj.weight', false);
+        Rename(GGUFPrefix + 'ffn_up.weight',
+          HFPrefix + 'mlp.gate_up_proj.weight', false);
+      end
+      else
+      begin
+        Rename(GGUFPrefix + 'attn_q.weight',
+          HFPrefix + 'self_attn.q_proj.weight', false);
+        Rename(GGUFPrefix + 'attn_k.weight',
+          HFPrefix + 'self_attn.k_proj.weight', false);
+        Rename(GGUFPrefix + 'attn_v.weight',
+          HFPrefix + 'self_attn.v_proj.weight', false);
+        Rename(GGUFPrefix + 'ffn_gate.weight',
+          HFPrefix + 'mlp.gate_proj.weight', false);
+        Rename(GGUFPrefix + 'ffn_up.weight',
+          HFPrefix + 'mlp.up_proj.weight', false);
+      end;
       Rename(GGUFPrefix + 'attn_output.weight',
         HFPrefix + 'self_attn.o_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_gate.weight',
-        HFPrefix + 'mlp.gate_proj.weight', false);
-      Rename(GGUFPrefix + 'ffn_up.weight',
-        HFPrefix + 'mlp.up_proj.weight', false);
       Rename(GGUFPrefix + 'ffn_down.weight',
         HFPrefix + 'mlp.down_proj.weight', false);
+      if (Arch = 'gemma2') or (Arch = 'gemma3') or (Arch = 'olmo2') then
+      begin
+        Rename(GGUFPrefix + 'post_attention_norm.weight',
+          HFPrefix + 'post_attention_layernorm.weight', false);
+        Rename(GGUFPrefix + 'post_ffw_norm.weight',
+          HFPrefix + 'post_feedforward_layernorm.weight', false);
+        if Arch <> 'olmo2' then
+          Rename(GGUFPrefix + 'ffn_norm.weight',
+            HFPrefix + 'pre_feedforward_layernorm.weight', false);
+      end
+      else
+        Rename(GGUFPrefix + 'ffn_norm.weight',
+          HFPrefix + 'post_attention_layernorm.weight', false);
       if Arch = 'qwen2' then
       begin
         Rename(GGUFPrefix + 'attn_q.bias',
@@ -26136,26 +26217,34 @@ begin
           HFPrefix + 'self_attn.k_proj.bias', false);
         Rename(GGUFPrefix + 'attn_v.bias',
           HFPrefix + 'self_attn.v_proj.bias', false);
-        Rename(GGUFPrefix + 'ffn_norm.weight',
-          HFPrefix + 'post_attention_layernorm.weight', false);
       end
-      else // gemma2 sandwich-norm names
+      else if (Arch = 'qwen3') or (Arch = 'gemma3') or (Arch = 'olmo2') then
       begin
-        Rename(GGUFPrefix + 'post_attention_norm.weight',
-          HFPrefix + 'post_attention_layernorm.weight', false);
-        Rename(GGUFPrefix + 'ffn_norm.weight',
-          HFPrefix + 'pre_feedforward_layernorm.weight', false);
-        Rename(GGUFPrefix + 'post_ffw_norm.weight',
-          HFPrefix + 'post_feedforward_layernorm.weight', false);
+        Rename(GGUFPrefix + 'attn_q_norm.weight',
+          HFPrefix + 'self_attn.q_norm.weight', false);
+        Rename(GGUFPrefix + 'attn_k_norm.weight',
+          HFPrefix + 'self_attn.k_norm.weight', false);
       end;
     end;
 
-    // llama.cpp permutes q/k rows into the interleaved-rotary layout for the
-    // INTERLEAVED-rope families (llama/qwen2); Gemma uses NEOX rope and is
-    // stored in HF order, so it gets NO de-interleave.
-    if Arch = 'qwen2' then
+    // llama.cpp's Gemma converters store every RMSNorm gain as 1 + w; the
+    // builder adds the 1 itself (RMSNormAddOne), so the reader serves w.
+    if (Arch = 'gemma') or (Arch = 'gemma2') or (Arch = 'gemma3') then
     begin
-      NumLayersM1 := Config.NumLayers - 1;
+      TensorMaxPos := Reader.Count - 1;
+      for TensorPos := 0 to TensorMaxPos do
+      begin
+        TensorNameAt := Reader.TensorName(TensorPos);
+        if Copy(TensorNameAt, Length(TensorNameAt) - 10, 11) = 'norm.weight' then
+          Reader.RegisterValueOffset(TensorNameAt, -1.0);
+      end;
+    end;
+
+    // llama.cpp's convert script permutes the q/k rows of "llama" and
+    // "granite" from HF rotate_half into the interleaved rotary layout; the
+    // reader undoes it. qwen2, qwen3, gemma, gemma2, gemma3, olmo2 and phi3
+    // use NEOX rope and are stored in HF order.
+    if (Arch = 'llama') or (Arch = 'granite') then
       for BlockCnt := 0 to NumLayersM1 do
       begin
         HFPrefix := 'model.layers.' + IntToStr(BlockCnt) + '.';
@@ -26163,19 +26252,58 @@ begin
           HFPrefix + 'self_attn.q_proj.weight', HeadDim);
         Reader.RegisterRowDeinterleave(
           HFPrefix + 'self_attn.k_proj.weight', HeadDim);
-        // The q/k biases follow the same per-head interleave.
-        Reader.RegisterRowDeinterleave(
-          HFPrefix + 'self_attn.q_proj.bias', HeadDim);
-        Reader.RegisterRowDeinterleave(
-          HFPrefix + 'self_attn.k_proj.bias', HeadDim);
       end;
-    end;
-    OK := true;
-  finally
-    if not OK then Reader.Free;
+  except
+    Reader.Free;
+    raise;
+  end;
+  Result := Reader;
+end;
+
+function BuildLlamaFromGGUFEx(const FileName: string;
+  out Config: TLlamaConfig; pSeqLen: integer = 0;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+var
+  Reader: TNNetGGUFReader;
+begin
+  Reader := CreateLlamaGGUFReader(FileName, Config);
+  if Config.ModelType <> 'llama' then
+  begin
+    Reader.Free;
+    ImportError('Llama GGUF import: general.architecture is "' +
+      Config.ModelType + '" - only "llama" is supported here: ' + FileName);
   end;
   Result := BuildLlamaFromTensorReaderWithConfig(Reader, FileName, Config,
     pSeqLen, pTrainable, pQuantizeInt8);
+end;
+
+function BuildLlamaFromGGUF(const FileName: string;
+  pSeqLen: integer = 0; pTrainable: boolean = true;
+  pQuantizeInt8: boolean = false): TNNet;
+var
+  IgnoredConfig: TLlamaConfig;
+begin
+  Result := BuildLlamaFromGGUFEx(FileName, IgnoredConfig, pSeqLen,
+    pTrainable, pQuantizeInt8);
+end;
+
+function BuildFromGGUFEx(const FileName: string;
+  out Config: TLlamaConfig; pSeqLen: integer = 0;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
+  pOmitLMHead: boolean = false): TNNet;
+var
+  Reader: TNNetSafeTensorsReader;
+begin
+  Reader := CreateLlamaGGUFReader(FileName, Config);
+  // A borrowing build reads only the metadata: the owner net holds the
+  // weights.
+  if Assigned(pWeightOwner) then FreeAndNil(Reader)
+  else if pLoRAAdapterDir <> '' then
+    Reader := TNNetLoRAMergeReader.Create(Reader, pLoRAAdapterDir);
+  Result := BuildLlamaFromTensorReaderWithConfig(Reader, FileName, Config,
+    pSeqLen, pTrainable, pQuantizeInt8, pWeightOwner,
+    {pStopBeforeFinalNorm=}false, {pDeepStackInputs=}0, pOmitLMHead);
 end;
 
 function BuildFromGGUF(const FileName: string;
@@ -26236,7 +26364,8 @@ var
     end;
   end;
 
-  // Writes a 1-D norm gain [Cols]; always F32 (the llama.cpp convention).
+  // Writes a 1-D norm gain [Cols]; always F32 (the llama.cpp convention),
+  // and for gemma2 as 1 + w, the gain llama.cpp's Gemma converters store.
   procedure WriteNorm(const HFName, GGUFName: string; Cols: integer);
   var
     V: TNNetVolume;
@@ -26246,6 +26375,7 @@ var
       if V.Size <> Cols then
         ImportError('Llama GGUF export: norm "' + HFName + '" has ' +
           IntToStr(V.Size) + ' elements, expected ' + IntToStr(Cols) + '.');
+      if Gemma2 then V.Add(1.0);
       Writer.AddTensorFlat(GGUFName, [Cols], V, gwF32);
     finally
       V.Free;
@@ -26312,44 +26442,6 @@ var
     end;
   end;
 
-  // Writes a q/k bias [Rows], permuting the entries from HF rotate_half into
-  // llama.cpp's interleaved-rotary layout (the same per-head permutation
-  // WriteQKMatrix applies to the rows, here over a single column).
-  procedure WriteQKBias(const HFName, GGUFName: string; Rows: integer);
-  var
-    V, Perm: TNNetVolume;
-    HalfDim, hd, pp, srcRow, dstRow, RowsM1: integer;
-  begin
-    V := LoadHF(HFName);
-    Perm := TNNetVolume.Create;
-    try
-      if V.Size <> Rows then
-        ImportError('Llama GGUF export: q/k bias "' + HFName + '" has ' +
-          IntToStr(V.Size) + ' elements, expected ' + IntToStr(Rows) + '.');
-      if (Rows mod HeadDim) <> 0 then
-        ImportError('Llama GGUF export: q/k bias "' + HFName + '" length ' +
-          IntToStr(Rows) + ' not a multiple of head_dim ' +
-          IntToStr(HeadDim) + '.');
-      Perm.ReSize(Rows, 1, 1);
-      HalfDim := HeadDim shr 1;
-      RowsM1 := Rows - 1;
-      for srcRow := 0 to RowsM1 do
-      begin
-        hd := srcRow div HeadDim;
-        pp := srcRow mod HeadDim;
-        if pp < HalfDim then
-          dstRow := hd * HeadDim + 2 * pp
-        else
-          dstRow := hd * HeadDim + 2 * (pp - HalfDim) + 1;
-        Perm.FData[dstRow] := V.FData[srcRow];
-      end;
-      Writer.AddTensorFlat(GGUFName, [Rows], Perm, gwF32);
-    finally
-      Perm.Free;
-      V.Free;
-    end;
-  end;
-
 begin
   // A Gemma-2 export rides the SAME writer with a handful of deltas (gated-
   // GELU FFN, sqrt(d) embed scale, sandwich norms, query pre-attn scalar,
@@ -26367,7 +26459,7 @@ begin
             Config.AltSlidingWindow) then
       ImportError('Llama GGUF export: a gemma2 export (GegluFFN set) also ' +
         'requires RMSNormAddOne + SandwichNorm + AltSlidingWindow; this ' +
-        'config is only partially Gemma-2.');
+        'config is not a Gemma-2 config.');
     if Config.InterleavedRotary then
       ImportError('Llama GGUF export: gemma2 uses NEOX rope; ' +
         'InterleavedRotary must be off.');
@@ -26410,6 +26502,14 @@ begin
   if (not Gemma2) and (Config.RopeLocalTheta > 0) then
     ImportError('Llama GGUF export: per-layer RoPE theta (Gemma-3) is out ' +
       'of scope for v1.');
+  // 0 and 1 are the no-op values of the Granite / MiniCPM multipliers.
+  if ((Config.EmbeddingMultiplier <> 0) and (Config.EmbeddingMultiplier <> 1)) or
+     ((Config.ResidualMultiplier <> 0) and (Config.ResidualMultiplier <> 1)) or
+     (Config.AttentionMultiplier <> 0) or
+     ((Config.LogitsScaling <> 0) and (Config.LogitsScaling <> 1)) then
+    ImportError('Llama GGUF export: the Granite / MiniCPM multipliers ' +
+      '(embedding, residual, attention, logits scaling) are not written by ' +
+      'this exporter; a "llama" file without them would give other logits.');
 
   if Config.HeadDim > 0 then HeadDim := Config.HeadDim
   else HeadDim := Config.HiddenSize div Config.NumHeads;
@@ -26483,7 +26583,7 @@ begin
     // ---- a self-contained tokenizer block ----
     // A supplied TNeuralHFTokenizer takes precedence over the plain Tokens
     // array: it routes the full byte-level-BPE ("gpt2": vocab+merges+specials)
-    // or Unigram ("llama": vocab+scores) block through SaveTokenizerToGGUF, so
+    // or Unigram ("t5": vocab+scores) block through SaveTokenizerToGGUF, so
     // a model exported this way reads back self-contained through
     // TNeuralHFTokenizer.LoadFromGGUF. The plain Tokens array still emits the
     // minimal SentencePiece "llama" block (id-indexed pieces, zero scores).
@@ -26519,10 +26619,9 @@ begin
       GGUFBlock := 'blk.' + IntToStr(b) + '.';
       WriteNorm(BlockPrefix + 'input_layernorm.weight',
         GGUFBlock + 'attn_norm.weight', Config.HiddenSize);
-      // Gemma uses NEOX rope and is stored in HF row order, so its q/k rows are
-      // NOT permuted (no interleave); the interleaved-rope families (llama/
-      // qwen2) get the per-head row permutation that the reader undoes.
-      if Gemma2 then
+      // llama.cpp stores qwen2 and gemma2 (NEOX rope) q/k rows in HF order;
+      // only "llama" gets the per-head row permutation that the reader undoes.
+      if Arch <> 'llama' then
       begin
         WriteMatrix(BlockPrefix + 'self_attn.q_proj.weight',
           GGUFBlock + 'attn_q.weight', QWidth, Config.HiddenSize);
@@ -26538,13 +26637,13 @@ begin
       end;
       WriteMatrix(BlockPrefix + 'self_attn.v_proj.weight',
         GGUFBlock + 'attn_v.weight', KVWidth, Config.HiddenSize);
-      // Qwen2 q/k/v projection biases (o_proj stays bias-free). q/k biases are
-      // permuted into the interleaved-rotary layout like their matrix rows.
+      // Qwen2 q/k/v projection biases (o_proj stays bias-free), in HF order
+      // like the qwen2 q/k rows.
       if Config.QKVBias then
       begin
-        WriteQKBias(BlockPrefix + 'self_attn.q_proj.bias',
+        WriteBias(BlockPrefix + 'self_attn.q_proj.bias',
           GGUFBlock + 'attn_q.bias', QWidth);
-        WriteQKBias(BlockPrefix + 'self_attn.k_proj.bias',
+        WriteBias(BlockPrefix + 'self_attn.k_proj.bias',
           GGUFBlock + 'attn_k.bias', KVWidth);
         WriteBias(BlockPrefix + 'self_attn.v_proj.bias',
           GGUFBlock + 'attn_v.bias', KVWidth);
@@ -57794,31 +57893,27 @@ function OpenKokoroSnapshot(const SnapshotDir, VoiceName: string;
   out Config: TKokoroConfig;
   out Voice: TKokoroVoicePack): TNNetSafeTensorsReader;
 var
-  Dir, CheckpointFile, VoiceFile, Found: string;
-  SearchRec: TSearchRec;
-  CheckpointCount: integer;
+  Dir, CheckpointFile, VoiceFile: string;
+  CheckpointNames: TStringList;
 begin
   Dir := IncludeTrailingPathDelimiter(SnapshotDir);
   if not DirectoryExists(Dir) then
     ImportError('Kokoro: snapshot folder not found: ' + SnapshotDir);
   if not FileExists(Dir + 'config.json') then
     ImportError('Kokoro: no config.json in ' + SnapshotDir);
-  CheckpointCount := 0;
-  CheckpointFile := '';
-  Found := '';
-  if FindFirst(Dir + '*.pth', faAnyFile and not faDirectory, SearchRec) = 0 then
+  CheckpointNames := ListDirectoryFileNames(Dir, '*.pth');
   try
-    repeat
-      Inc(CheckpointCount);
-      CheckpointFile := Dir + SearchRec.Name;
-      Found := Found + ' ' + SearchRec.Name;
-    until FindNext(SearchRec) <> 0;
+    if CheckpointNames.Count <> 1 then
+    begin
+      CheckpointNames.Delimiter := ' ';
+      ImportError('Kokoro: expected exactly one *.pth in ' + SnapshotDir +
+        ', found ' + IntToStr(CheckpointNames.Count) + ': ' +
+        CheckpointNames.DelimitedText);
+    end;
+    CheckpointFile := Dir + CheckpointNames[0];
   finally
-    FindClose(SearchRec);
+    CheckpointNames.Free;
   end;
-  if CheckpointCount <> 1 then
-    ImportError('Kokoro: expected exactly one *.pth in ' + SnapshotDir +
-      ', found ' + IntToStr(CheckpointCount) + ':' + Found);
   VoiceFile := KokoroVoiceFileName(SnapshotDir, VoiceName);
   if not FileExists(VoiceFile) then
     ImportError('Kokoro: voice "' + VoiceName + '" not found (' + VoiceFile +
@@ -79676,7 +79771,7 @@ type
 
 // Returns Layer, switched to inference-only first when pTrainable is false so
 // that attaching it never sizes the backprop buffers.
-function VaeLayerTrainable(Layer: TNNetLayer; pTrainable: boolean): TNNetLayer;
+function InferenceOnlyUnlessTrainable(Layer: TNNetLayer; pTrainable: boolean): TNNetLayer;
 begin
   if not pTrainable then Layer.SetTrainable(false);
   Result := Layer;
@@ -79713,24 +79808,24 @@ var
 begin
   Refs.Shortcut := nil;
   Input := NN.GetLastLayer();
-  Refs.Norm1 := NN.AddLayer( VaeLayerTrainable(Norm1, pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
-  Refs.Conv1 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Refs.Norm1 := NN.AddLayer( InferenceOnlyUnlessTrainable(Norm1, pTrainable) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
+  Refs.Conv1 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     OutCh, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  Refs.Norm2 := NN.AddLayer( VaeLayerTrainable(Norm2, pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
-  Refs.Conv2 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Refs.Norm2 := NN.AddLayer( InferenceOnlyUnlessTrainable(Norm2, pTrainable) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
+  Refs.Conv2 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     OutCh, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
   Branch := NN.GetLastLayer();
   if InCh <> OutCh then
   begin
-    Refs.Shortcut := NN.AddLayerAfter(VaeLayerTrainable(
+    Refs.Shortcut := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
       TNNetConvolutionLinear.Create(OutCh, 1, 0, 1, 0), pTrainable), Input);
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetSum.Create([Branch, Refs.Shortcut]), pTrainable) );
   end
   else
-    NN.AddLayer( VaeLayerTrainable(TNNetSum.Create([Branch, Input]),
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Branch, Input]),
       pTrainable) );
 end;
 
@@ -79739,8 +79834,8 @@ end;
 function AddBottomRightZeroPad(NN: TNNet; Source: TNNetLayer;
   pTrainable: boolean): TNNetLayer;
 begin
-  NN.AddLayerAfter(VaeLayerTrainable(TNNetPadXY.Create(1, 1), pTrainable), Source);
-  Result := NN.AddLayer(VaeLayerTrainable(TNNetCrop.Create(1, 1,
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(TNNetPadXY.Create(1, 1), pTrainable), Source);
+  Result := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetCrop.Create(1, 1,
     Source.Output.SizeX + 1, Source.Output.SizeY + 1), pTrainable));
 end;
 
@@ -79750,7 +79845,7 @@ function AddVaeAsymmetricDownsample(NN: TNNet; OutCh: integer;
   pTrainable: boolean = true): TNNetLayer;
 begin
   AddBottomRightZeroPad(NN, NN.GetLastLayer(), pTrainable);
-  Result := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Result := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     OutCh, 3, {pad=}0, {stride=}2, {bias=}0), pTrainable) );
 end;
 
@@ -79798,12 +79893,12 @@ begin
   ResidualIn := NN.GetLastLayer();
   H := ResidualIn.Output.SizeY;
   W := ResidualIn.Output.SizeX;
-  Refs.Norm := NN.AddLayer( VaeLayerTrainable(Norm, pTrainable) );
+  Refs.Norm := NN.AddLayer( InferenceOnlyUnlessTrainable(Norm, pTrainable) );
   // Flatten the spatial grid row-major to (H*W, 1, C) tokens, exactly the
   // BuildClipVisionTower patch flatten.
-  NN.AddLayer( VaeLayerTrainable(TNNetReshape.Create(H * W, 1, Channels),
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReshape.Create(H * W, 1, Channels),
     pTrainable) );
-  Refs.QKV := NN.AddLayer( VaeLayerTrainable(
+  Refs.QKV := NN.AddLayer( InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(3 * Channels), pTrainable) );
   Refs.AttnOut := NN.AddMultiHeadSelfAttention({Heads=}1, {CausalMask=}false);
   // AddMultiHeadSelfAttention attaches its layers trainable: drop their error
@@ -79815,9 +79910,9 @@ begin
       NN.Layers[LayerPos].SetTrainable(false);
   end;
   // Fold the tokens back to the (W, H, C) grid (SizeX=W, SizeY=H).
-  NN.AddLayer( VaeLayerTrainable(TNNetReshape.Create(W, H, Channels),
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReshape.Create(W, H, Channels),
     pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(
+  NN.AddLayer( InferenceOnlyUnlessTrainable(
     TNNetSum.Create([NN.GetLastLayer(), ResidualIn]), pTrainable) );
 end;
 
@@ -79883,7 +79978,7 @@ begin
     NN.AddLayer( TNNetInput.Create(Config.LatentGrid, LatentGridYOf(Config),
       Config.LatentChannels) );
     // Undo the SD latent scaling, then post_quant_conv (1x1) + conv_in (3x3).
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetMulByConstant.Create(1.0 / Config.ScalingFactor), pTrainable) );
     PostQuant := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.LatentChannels, 1, 0, 1, 0).SetTrainable(pTrainable) );
@@ -79912,7 +80007,7 @@ begin
       if r < Config.NumBlockOut - 1 then
       begin
         // Nearest 2x upsample (TNNetDeMaxPool spacing 0) + 3x3 conv.
-        NN.AddLayer( VaeLayerTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
+        NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
         UpConv[r] := NN.AddLayer(
           TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
       end
@@ -79920,9 +80015,9 @@ begin
         UpConv[r] := nil;
     end;
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> RGB).
-    NormOut := NN.AddLayer( VaeLayerTrainable(
+    NormOut := NN.AddLayer( InferenceOnlyUnlessTrainable(
       CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
@@ -80114,15 +80209,15 @@ var
   Input: TNNetLayer;
 begin
   Input := NN.GetLastLayer();
-  Refs.Conv1 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionReLU.Create(
+  Refs.Conv1 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionReLU.Create(
     Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  Refs.Conv2 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionReLU.Create(
+  Refs.Conv2 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionReLU.Create(
     Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  Refs.Conv3 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Refs.Conv3 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetSum.Create([Refs.Conv3, Input]),
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Refs.Conv3, Input]),
     pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetReLU.Create(), pTrainable) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReLU.Create(), pTrainable) );
 end;
 
 function BuildTinyVaeDecoder(Reader: TNNetSafeTensorsReader;
@@ -80152,14 +80247,14 @@ begin
     NN.AddLayer( TNNetInput.Create(Config.LatentWidth, Config.LatentHeight,
       Config.LatentChannels) );
     // tanh((z / scaling + shift) / 3) * 3; the final * 3 is folded into ConvIn.
-    NN.AddLayer( VaeLayerTrainable(TNNetMulByConstant.Create(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetMulByConstant.Create(
       1.0 / (3.0 * Config.ScalingFactor)), pTrainable) );
     if Config.ShiftFactor <> 0 then
-      NN.AddLayer( VaeLayerTrainable(TNNetAddConstant.Create(
+      NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetAddConstant.Create(
         Config.ShiftFactor / 3.0), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(TNNetHyperbolicTangent.Create(),
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetHyperbolicTangent.Create(),
       pTrainable) );
-    ConvIn := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionReLU.Create(
+    ConvIn := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionReLU.Create(
       Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
     for StagePos := 0 to MaxStagePos do
     begin
@@ -80169,13 +80264,13 @@ begin
         AddTinyVaeBlock(NN, Channels, Blocks[StagePos][BlockPos], pTrainable);
       if StagePos < MaxStagePos then
       begin
-        NN.AddLayer( VaeLayerTrainable(TNNetDeMaxPool.Create(
+        NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeMaxPool.Create(
           Config.UpsampleFactor), pTrainable) );
-        StageConv[StagePos] := NN.AddLayer( VaeLayerTrainable(
+        StageConv[StagePos] := NN.AddLayer( InferenceOnlyUnlessTrainable(
           TNNetConvolutionLinear.Create(Channels, 3, 1, 1, 0), pTrainable) );
       end
       else
-        StageConv[StagePos] := NN.AddLayer( VaeLayerTrainable(
+        StageConv[StagePos] := NN.AddLayer( InferenceOnlyUnlessTrainable(
           TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0),
           pTrainable) );
     end;
@@ -80671,10 +80766,10 @@ end;
 function AddQwenImage21DupUp(NN: TNNet; Source: TNNetLayer; OutCh,
   TemporalFactor: integer; pTrainable: boolean): TNNetLayer;
 begin
-  NN.AddLayerAfter(VaeLayerTrainable(TNNetGatherChannels.Create(
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(TNNetGatherChannels.Create(
     QwenImage21DupUpChannels(Source.Output.Depth, OutCh, TemporalFactor)),
     pTrainable), Source);
-  Result := NN.AddLayer(VaeLayerTrainable(TNNetPixelShuffle.Create(2),
+  Result := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetPixelShuffle.Create(2),
     pTrainable));
 end;
 
@@ -80971,7 +81066,7 @@ begin
   Taps := QwenImage21AvgDownTaps(InCh, OutCh, TemporalFactor, SpatialFactor);
   if (Length(Taps) = 1) and (Taps[0] = 1) then exit(Source);
   Multiplier := OutCh div InCh;
-  Depthwise := NN.AddLayerAfter(VaeLayerTrainable(
+  Depthwise := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
     TNNetDepthwiseConvLinear.Create(Multiplier, SpatialFactor, {pad=}0,
     {stride=}SpatialFactor), pTrainable), Source);
   // A sized net borrows these weights from its BuildWeightOwner.
@@ -81007,7 +81102,7 @@ begin
     for ChannelPos := 0 to MaxChannelPos do
       Channels[ChannelPos] := (ChannelPos mod Multiplier) * InCh +
         ChannelPos div Multiplier;
-    Result := NN.AddLayer(VaeLayerTrainable(TNNetGatherChannels.Create(Channels),
+    Result := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetGatherChannels.Create(Channels),
       pTrainable));
   end;
 end;
@@ -81355,11 +81450,12 @@ begin
   CheckQwenImage21VaeImageSize(FConfig, ImageW, ImageH);
   ReleaseNet();
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwenImage21VaeEncoderNet(FNet, FConfig, ImageW, ImageH);
   FNet.BuildWeightOwner := nil;
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNetImageW := ImageW;
   FNetImageH := ImageH;
 end;
@@ -81509,6 +81605,8 @@ begin
   FNetPhases.LatentH := LatentH;
   PhaseStart := Now();
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwenImage21VaeDecoderNet(FNet, FConfig, LatentW, LatentH);
   FNet.BuildWeightOwner := nil;
@@ -81517,7 +81615,6 @@ begin
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
   FNetPhases.ThreadsMs := (Now() - PhaseStart) * MSecsPerDay;
   FNet.LayerProfiling := FLayerProfiling;
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   {$IFDEF OpenCL}
   if Assigned(FOpenCLContextNet) then
   begin
@@ -82271,20 +82368,24 @@ type
 // diffusers apply_freeu, then torch.cat: [the first Depth div 2 backbone channels
 // * BackboneScale | the rest | the skip with its low-frequency box * SkipScale].
 procedure AddSDFreeUSkipConcat(NN: TNNet; Backbone, Skip: TNNetLayer;
-  BackboneScale, SkipScale: TNeuralFloat);
+  BackboneScale, SkipScale: TNeuralFloat; pTrainable: boolean);
 var
   BackboneDepth, HalfDepth: integer;
   ScaledHalf, OtherHalf, FilteredSkip: TNNetLayer;
 begin
   BackboneDepth := Backbone.Output.Depth;
   HalfDepth := BackboneDepth div 2;
-  NN.AddLayerAfter(TNNetSplitChannels.Create(0, HalfDepth), Backbone);
-  ScaledHalf := NN.AddLayer(TNNetMulByConstant.Create(BackboneScale));
-  OtherHalf := NN.AddLayerAfter(TNNetSplitChannels.Create(HalfDepth,
-    BackboneDepth - HalfDepth), Backbone);
-  FilteredSkip := NN.AddLayerAfter(TNNetFreeUFourierFilter.Create(SkipScale),
-    Skip);
-  NN.AddLayer(TNNetDeepConcat.Create([ScaledHalf, OtherHalf, FilteredSkip]));
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+    TNNetSplitChannels.Create(0, HalfDepth), pTrainable), Backbone);
+  ScaledHalf := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetMulByConstant.Create(BackboneScale), pTrainable));
+  OtherHalf := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+    TNNetSplitChannels.Create(HalfDepth, BackboneDepth - HalfDepth),
+    pTrainable), Backbone);
+  FilteredSkip := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+    TNNetFreeUFourierFilter.Create(SkipScale), pTrainable), Skip);
+  NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetDeepConcat.Create([ScaledHalf, OtherHalf, FilteredSkip]), pTrainable));
 end;
 
 // One diffusers ResnetBlock2D with ADDITIVE timestep injection. Same pre-norm
@@ -82302,8 +82403,9 @@ begin
   Refs.GN1 := nil; Refs.Conv1 := nil; Refs.TimeProj := nil; Refs.GN2 := nil;
   Refs.Conv2 := nil; Refs.Shortcut := nil;
   Groups := Config.NormNumGroups;
-  Refs.GN1 := NN.AddLayerAfter( CreateGroupNorm(Groups, SDUNET_RES_EPS), Input );
-  NN.AddLayer( TNNetSiLU.Create() );
+  Refs.GN1 := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(
+    CreateGroupNorm(Groups, SDUNET_RES_EPS), pTrainable), Input );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
   Refs.Conv1 := NN.AddLayer(
     TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
   Conv1Out := NN.GetLastLayer();
@@ -82311,15 +82413,18 @@ begin
   // over the spatial grid -> gamma*h + beta. gamma is loaded as the CONSTANT
   // ones vector (zero weights, bias 1.0) so FiLM reduces to the diffusers
   // ADDITIVE injection h + time_emb_proj(SiLU(temb)); beta = time_emb_proj.
-  TSilu := NN.AddLayerAfter( TNNetSiLU.Create(), TimeCond );
+  TSilu := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable),
+    TimeCond );
   Refs.TimeProj := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(2 * OutCh).SetTrainable(pTrainable) );
   ModVec := Refs.TimeProj;
-  Injected := NN.AddLayer( TNNetFiLM.Create([Conv1Out, ModVec]) );
+  Injected := NN.AddLayer( InferenceOnlyUnlessTrainable(
+    TNNetFiLM.Create([Conv1Out, ModVec]), pTrainable) );
   // continue the main path from the injected hidden state.
-  NN.AddLayerAfter( CreateGroupNorm(Groups, SDUNET_RES_EPS), Injected );
+  NN.AddLayerAfter( InferenceOnlyUnlessTrainable(CreateGroupNorm(Groups, SDUNET_RES_EPS),
+    pTrainable), Injected );
   Refs.GN2 := NN.GetLastLayer();
-  NN.AddLayer( TNNetSiLU.Create() );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
   Refs.Conv2 := NN.AddLayer(
     TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
   Branch := NN.GetLastLayer();
@@ -82327,10 +82432,12 @@ begin
   begin
     Refs.Shortcut := NN.AddLayerAfter(
       [TNNetConvolutionLinear.Create(OutCh, 1, 0, 1, 0).SetTrainable(pTrainable)], Input);
-    NN.AddLayer( TNNetSum.Create([Branch, Refs.Shortcut]) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Branch, Refs.Shortcut]),
+      pTrainable) );
   end
   else
-    NN.AddLayer( TNNetSum.Create([Branch, Input]) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Branch, Input]),
+      pTrainable) );
 end;
 
 procedure LoadSDResnetBlock(Reader: TNNetSafeTensorsReader;
@@ -82374,7 +82481,7 @@ var
   X1, X2, Attn1Out, CrossOut: TNNetLayer;
   HeadOutputs, IPHeadOutputs: array of TNNetLayer;
   QChannels: array of integer;
-  HeadDim, Inner, HeadsM1, HeadDimM1: integer;
+  HeadDim, Inner, HeadsM1, HeadDimM1, LayerPos, MaxLayerPos: integer;
 
   // diffusers Attention of QueryIn over KVSource, plus the IP-Adapter image
   // tokens when KeyTokens is set; returns to_out.0.
@@ -82403,28 +82510,38 @@ var
     begin
       for DimPos := 0 to HeadDimM1 do
         QChannels[DimPos] := HeadPos * HeadDim + DimPos;
-      QSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels), AttnRefs.Q);
-      KSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels), AttnRefs.K);
-      VSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels), AttnRefs.V);
-      KVPack := NN.AddLayer(TNNetDeepConcat.Create([KSlice, VSlice]));
-      HeadOutputs[HeadPos] := NN.AddLayerAfter(
-        TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack), QSlice);
+      QSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.Q);
+      KSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.K);
+      VSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.V);
+      KVPack := NN.AddLayer(InferenceOnlyUnlessTrainable(
+        TNNetDeepConcat.Create([KSlice, VSlice]), pTrainable));
+      HeadOutputs[HeadPos] := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack),
+        pTrainable), QSlice);
       if KeyTokens <> nil then
       begin
-        KIPSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels),
-          AttnRefs.KIP);
-        VIPSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels),
-          AttnRefs.VIP);
-        KVPack := NN.AddLayer(TNNetDeepConcat.Create([KIPSlice, VIPSlice]));
-        IPHeadOutputs[HeadPos] := NN.AddLayerAfter(
-          TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack), QSlice);
+        KIPSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+          TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.KIP);
+        VIPSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+          TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.VIP);
+        KVPack := NN.AddLayer(InferenceOnlyUnlessTrainable(
+          TNNetDeepConcat.Create([KIPSlice, VIPSlice]), pTrainable));
+        IPHeadOutputs[HeadPos] := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+          TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack),
+          pTrainable), QSlice);
       end;
     end;
-    CrossHeads := NN.AddLayer( TNNetDeepConcat.Create(HeadOutputs) );
+    CrossHeads := NN.AddLayer( InferenceOnlyUnlessTrainable(
+      TNNetDeepConcat.Create(HeadOutputs), pTrainable) );
     if KeyTokens <> nil then
     begin
-      NN.AddLayer( TNNetDeepConcat.Create(IPHeadOutputs) );
-      NN.AddLayer( TNNetSum.Create([CrossHeads, NN.GetLastLayer()]) );
+      NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeepConcat.Create(IPHeadOutputs),
+        pTrainable) );
+      NN.AddLayer( InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([CrossHeads, NN.GetLastLayer()]), pTrainable) );
     end;
     AttnRefs.Out := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Channels).SetTrainable(pTrainable) );
@@ -82436,7 +82553,7 @@ var
   begin
     FfProj := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(2 * Inner).SetTrainable(pTrainable) );
-    NN.AddLayer( TNNetGEGLUErf.Create() );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetGEGLUErf.Create(), pTrainable) );
     FfOut := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Channels).SetTrainable(pTrainable) );
   end;
@@ -82452,24 +82569,26 @@ var
     ObjectCount := GLIGENObjects.Output.SizeX;
     FuserRefs.Linear := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(
       Channels).SetTrainable(pTrainable), GLIGENObjects);
-    NN.AddLayer( TNNetConcat.Create(VisualCount + ObjectCount, 1, Channels,
-      [X, FuserRefs.Linear]) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConcat.Create(VisualCount + ObjectCount,
+      1, Channels, [X, FuserRefs.Linear]), pTrainable) );
     FuserRefs.LN1 := NN.AddLayer(
       TNNetTokenLayerNorm.Create().SetTrainable(pTrainable) );
     Joint := FuserRefs.LN1;
     // Only the visual queries: the [:n_visual] crop of the attention output.
-    VisualNormed := NN.AddLayerAfter( TNNetCrop.Create(0, 0, VisualCount, 1),
-      Joint );
+    VisualNormed := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(
+      TNNetCrop.Create(0, 0, VisualCount, 1), pTrainable), Joint );
     AddTextAttention(VisualNormed, Joint, nil, nil, FuserRefs.Attn);
     FuserRefs.AttnGate := NN.AddLayer(
       TNNetGatedResidual.Create().SetTrainable(pTrainable) );
-    XAttn := NN.AddLayer( TNNetSum.Create([FuserRefs.AttnGate, X]) );
+    XAttn := NN.AddLayer( InferenceOnlyUnlessTrainable(
+      TNNetSum.Create([FuserRefs.AttnGate, X]), pTrainable) );
     FuserRefs.LN2 := NN.AddLayer(
       TNNetTokenLayerNorm.Create().SetTrainable(pTrainable) );
     AddGEGLUFeedForward(FuserRefs.FfProj, FuserRefs.FfOut);
     FuserRefs.FfGate := NN.AddLayer(
       TNNetGatedResidual.Create().SetTrainable(pTrainable) );
-    Result := NN.AddLayer( TNNetSum.Create([FuserRefs.FfGate, XAttn]) );
+    Result := NN.AddLayer( InferenceOnlyUnlessTrainable(
+      TNNetSum.Create([FuserRefs.FfGate, XAttn]), pTrainable) );
   end;
 
 begin
@@ -82498,8 +82617,18 @@ begin
     NN.AddMultiHeadSelfAttention(Heads, {CausalMask=}false);
     Refs.Self_Out := NN.GetLastLayer();
     Attn1Out := Refs.Self_Out;
+    // AddMultiHeadSelfAttention attaches its layers trainable; inference-only
+    // now, so ReleaseHostOutputs can free their outputs before the next block.
+    if not pTrainable then
+    begin
+      MaxLayerPos := NN.GetLastLayerIdx();
+      for LayerPos := Refs.Self_QKV.LayerIdx + 1 to MaxLayerPos do
+        NN.Layers[LayerPos].SetTrainable(false);
+      NN.ReleaseHostOutputs();
+    end;
   end;
-  X1 := NN.AddLayer( TNNetSum.Create([Attn1Out, Tokens]) );
+  X1 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Attn1Out, Tokens]),
+    pTrainable) );
   Refs.Fuser := Default(TSDGLIGENFuserLayers);
   if GLIGENObjects <> nil then
     X1 := AddGLIGENFuser(X1, Refs.Fuser);
@@ -82509,13 +82638,15 @@ begin
     TNNetTokenLayerNorm.Create().SetTrainable(pTrainable), X1);
   CrossOut := AddTextAttention(Refs.LN2, CrossStates,
     IPKeyTokens, IPValueTokens, Refs.Cross);
-  X2 := NN.AddLayer( TNNetSum.Create([CrossOut, X1]) );
+  X2 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([CrossOut, X1]),
+    pTrainable) );
 
   // ---- GEGLU feed-forward (pre-norm) ----
   Refs.LN3 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create().SetTrainable(pTrainable), X2);
   AddGEGLUFeedForward(Refs.FfProj, Refs.FfOut);
-  Result := NN.AddLayer( TNNetSum.Create([Refs.FfOut, X2]) );
+  Result := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Refs.FfOut, X2]),
+    pTrainable) );
   SetLength(HeadOutputs, 0);
   SetLength(IPHeadOutputs, 0);
   SetLength(QChannels, 0);
@@ -82535,14 +82666,15 @@ begin
   ResidualIn := Input;
   H := ResidualIn.Output.SizeY;
   W := ResidualIn.Output.SizeX;
-  Refs.GN := NN.AddLayerAfter( CreateGroupNorm(Config.NormNumGroups,
-    SDUNET_TR_EPS), Input );
+  Refs.GN := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(CreateGroupNorm(
+    Config.NormNumGroups, SDUNET_TR_EPS), pTrainable), Input );
   // A 1x1 conv is the same per-token map as nn.Linear (use_linear_projection);
   // only the stored tensor shape differs, which LoadSDTransformer2D handles.
   Refs.ProjIn := NN.AddLayer(
     TNNetConvolutionLinear.Create(Channels, 1, 0, 1, 0).SetTrainable(pTrainable) );
   // flatten the spatial grid row-major to (H*W,1,C) tokens.
-  NN.AddLayer( TNNetReshape.Create(H * W, 1, Channels) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReshape.Create(H * W, 1, Channels),
+    pTrainable) );
   Tokens := NN.GetLastLayer();
   if Depth < 1 then Depth := 1;
   SetLength(Refs.Blocks, Depth);
@@ -82553,10 +82685,12 @@ begin
       IPValueTokens, GLIGENObjects);
 
   // ---- fold tokens back to (W,H,C), proj_out, + residual ----
-  NN.AddLayerAfter( TNNetReshape.Create(W, H, Channels), Tokens );
+  NN.AddLayerAfter( InferenceOnlyUnlessTrainable(TNNetReshape.Create(W, H, Channels),
+    pTrainable), Tokens );
   Refs.ProjOut := NN.AddLayer(
     TNNetConvolutionLinear.Create(Channels, 1, 0, 1, 0).SetTrainable(pTrainable) );
-  NN.AddLayer( TNNetSum.Create([NN.GetLastLayer(), ResidualIn]) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([NN.GetLastLayer(), ResidualIn]), pTrainable) );
 end;
 
 // Loads one BasicTransformerBlock's norm1-3, attn1, attn2 (k/v from CrossDim) and
@@ -82720,27 +82854,29 @@ end;
 // only adds controlnet residuals into down_block_res_samples). The control input
 // is appended to CtrlInputs. No-op (returns HLayer) when pWithControl is false.
 function SDUNetSpliceControlSkip(NN: TNNet; HLayer: TNNetLayer;
-  GridX, GridY, Ch: integer; pWithControl: boolean;
+  GridX, GridY, Ch: integer; pWithControl, pTrainable: boolean;
   var CtrlInputs: array of TNNetLayer; var CtrlTop: integer): TNNetLayer;
 var
   Ctrl: TNNetLayer;
 begin
   if not pWithControl then begin Result := HLayer; Exit; end;
-  Ctrl := NN.AddLayer( TNNetInput.Create(GridX, GridY, Ch) );
+  Ctrl := NN.AddLayer( InferenceOnlyUnlessTrainable(
+    TNNetInput.Create(GridX, GridY, Ch), pTrainable) );
   CtrlInputs[CtrlTop] := Ctrl; Inc(CtrlTop);
-  Result := NN.AddLayerAfter( [TNNetSum.Create([HLayer, Ctrl])], HLayer );
+  Result := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([HLayer, Ctrl]), pTrainable)], HLayer );
 end;
 
 // T2I-Adapter main-path splice: Sum(HLayer, AdapterInputs[AdapterTop]) -- the
 // hidden state that flows DOWNSTREAM, unlike SDUNetSpliceControlSkip's skip
 // copy. No-op (returns HLayer) when pWithAdapter is false.
 function SDUNetSpliceAdapterMain(NN: TNNet; HLayer: TNNetLayer;
-  pWithAdapter: boolean; const AdapterInputs: array of TNNetLayer;
+  pWithAdapter, pTrainable: boolean; const AdapterInputs: array of TNNetLayer;
   var AdapterTop: integer): TNNetLayer;
 begin
   if not pWithAdapter then begin Result := HLayer; Exit; end;
-  Result := NN.AddLayerAfter( [TNNetSum.Create([HLayer,
-    AdapterInputs[AdapterTop]])], HLayer );
+  Result := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(TNNetSum.Create(
+    [HLayer, AdapterInputs[AdapterTop]]), pTrainable)], HLayer );
   Inc(AdapterTop);
 end;
 
@@ -82951,18 +83087,21 @@ begin
         Config.NumClassEmbeds, Config.TimeEmbedDim, {EncodeZero=}1, 0.02,
         pTrainable) );
     end;
-    TSin := NN.AddLayerAfter( TNNetSinusoidalTimeEmbedding.Create(d0), TInput );
+    TSin := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(
+      TNNetSinusoidalTimeEmbedding.Create(d0), pTrainable), TInput );
     if CondProj <> nil then
-      NN.AddLayer( TNNetSum.Create([TSin, CondProj]) );
+      NN.AddLayer( InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([TSin, CondProj]), pTrainable) );
     TFc0 := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
-    TSilu := NN.AddLayer( TNNetSiLU.Create() );
+    TSilu := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(),
+      pTrainable) );
     TFc2 := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
     TimeCond := TFc2;
     if ClassEmbedding <> nil then
-      TimeCond := NN.AddLayerAfter( [TNNetSum.Create([TFc2, ClassEmbedding])],
-        TFc2 );
+      TimeCond := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([TFc2, ClassEmbedding]), pTrainable)], TFc2 );
 
     // SDXL micro-conditioning (addition_embed_type=="text_time"): an input carries
     // the precomputed add_embeds vector [pooled_text(AdditionEmbedTextDim) |
@@ -82979,12 +83118,13 @@ begin
         TNNetInput.Create(1, 1, Config.AddEmbedsInputDim) );
       AddFc0 := NN.AddLayer(
         TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
-      AddSilu := NN.AddLayer( TNNetSiLU.Create() );
+      AddSilu := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(),
+        pTrainable) );
       AddFc2 := NN.AddLayer(
         TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
       // emb = time_emb + aug_emb (FiLM-free additive injection).
-      TimeCond := NN.AddLayerAfter( [TNNetSum.Create([TimeCond, AddFc2])],
-        AddFc2 );
+      TimeCond := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([TimeCond, AddFc2]), pTrainable)], AddFc2 );
     end;
 
     // IP-Adapter image tokens for to_k_ip, then the scaled ones for to_v_ip.
@@ -83030,7 +83170,7 @@ begin
     // conv_in skip (deferred until after the latent/timestep/text inputs so the
     // skip control inputs all sit at TNNetInput index >= 3).
     Skips[SkipTop] := SDUNetSpliceControlSkip(NN, ConvIn, CurGridX, CurGridY,
-      d0, pWithControl, CtrlInputs, CtrlTop);
+      d0, pWithControl, pTrainable, CtrlInputs, CtrlTop);
     SkipCh[SkipTop] := d0;
     SkipGridX[SkipTop] := CurGridX; SkipGridY[SkipTop] := CurGridY;
     Inc(SkipTop);
@@ -83063,9 +83203,9 @@ begin
         // in a plain block after it, in place on the last skip tensor).
         if (j = NumResnetM1) and (Config.DownHasAttn[i] or (i = nM1)) then
           HLayer := SDUNetSpliceAdapterMain(NN, HLayer, pWithAdapter,
-            AdapterInputs, AdapterTop);
+            pTrainable, AdapterInputs, AdapterTop);
         Skips[SkipTop] := SDUNetSpliceControlSkip(NN, HLayer, CurGridX,
-          CurGridY, OutCh, pWithControl, CtrlInputs, CtrlTop);
+          CurGridY, OutCh, pWithControl, pTrainable, CtrlInputs, CtrlTop);
         SkipCh[SkipTop] := OutCh;
         SkipGridX[SkipTop] := CurGridX; SkipGridY[SkipTop] := CurGridY;
         Inc(SkipTop);
@@ -83085,9 +83225,9 @@ begin
         CurGridY := (CurGridY + 1) div 2;
         if not Config.DownHasAttn[i] then
           HLayer := SDUNetSpliceAdapterMain(NN, HLayer, pWithAdapter,
-            AdapterInputs, AdapterTop);
+            pTrainable, AdapterInputs, AdapterTop);
         Skips[SkipTop] := SDUNetSpliceControlSkip(NN, HLayer, CurGridX,
-          CurGridY, OutCh, pWithControl, CtrlInputs, CtrlTop);
+          CurGridY, OutCh, pWithControl, pTrainable, CtrlInputs, CtrlTop);
         SkipCh[SkipTop] := OutCh;
         SkipGridX[SkipTop] := CurGridX; SkipGridY[SkipTop] := CurGridY;
         Inc(SkipTop);
@@ -83112,9 +83252,10 @@ begin
     // mid residual is ADDED into the value flowing into the up blocks.
     if pWithControl then
     begin
-      MidCtrlInput := NN.AddLayer( TNNetInput.Create(CurGridX, CurGridY, MidCh) );
-      HLayer := NN.AddLayerAfter( [TNNetSum.Create([HLayer, MidCtrlInput])],
-        HLayer );
+      MidCtrlInput := NN.AddLayer( InferenceOnlyUnlessTrainable(
+        TNNetInput.Create(CurGridX, CurGridY, MidCh), pTrainable) );
+      HLayer := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([HLayer, MidCtrlInput]), pTrainable)], HLayer );
     end;
 
     // ---- UP blocks ----
@@ -83140,9 +83281,10 @@ begin
         // FreeU acts on the first two up blocks (diffusers resolution_idx 0, 1).
         if Config.UseFreeU and (i <= 1) then
           AddSDFreeUSkipConcat(NN, HLayer, Skips[SkipTop],
-            Config.FreeUBackboneScale[i], Config.FreeUSkipScale[i])
+            Config.FreeUBackboneScale[i], Config.FreeUSkipScale[i], pTrainable)
         else
-          NN.AddLayerAfter( [TNNetDeepConcat.Create([HLayer, Skips[SkipTop]])], HLayer );
+          NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+            TNNetDeepConcat.Create([HLayer, Skips[SkipTop]]), pTrainable)], HLayer );
         HLayer := NN.GetLastLayer();
         AddSDResnetBlock(NN, Config, TimeCond, HLayer, ResnetIn + PoppedCh,
           OutCh, pTrainable, UpRes[i][j]);
@@ -83161,11 +83303,11 @@ begin
       begin
         // diffusers upsample_size: nearest 2x, then the next skip's size; for
         // an odd skip side that is the 2x grid minus its last row/column.
-        NN.AddLayer( TNNetDeMaxPool.Create(2) );
+        NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
         if (SkipGridX[SkipTop - 1] <> NN.GetLastLayer().Output.SizeX) or
           (SkipGridY[SkipTop - 1] <> NN.GetLastLayer().Output.SizeY) then
-          NN.AddLayer( TNNetCrop.Create(0, 0, SkipGridX[SkipTop - 1],
-            SkipGridY[SkipTop - 1]) );
+          NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetCrop.Create(0, 0,
+            SkipGridX[SkipTop - 1], SkipGridY[SkipTop - 1]), pTrainable) );
         UpSamp[i] := NN.AddLayer(
           TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
         HLayer := NN.GetLastLayer();
@@ -83175,8 +83317,9 @@ begin
     end;
 
     // ---- OUT ----
-    NormOut := NN.AddLayer( CreateGroupNorm(Config.NormNumGroups, SDUNET_RES_EPS) );
-    NN.AddLayer( TNNetSiLU.Create() );
+    NormOut := NN.AddLayer( InferenceOnlyUnlessTrainable(CreateGroupNorm(
+      Config.NormNumGroups, SDUNET_RES_EPS), pTrainable) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
@@ -86615,7 +86758,7 @@ end;
 
 function BuildVaeEncoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 var
   NN: TNNet;
   ConvIn, NormOut, ConvOut, QuantConv: TNNetLayer;
@@ -86642,6 +86785,8 @@ begin
   SetLength(DownConv, Config.NumBlockOut);
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     NN.BuildWeightOwner := pWeightOwner;
     // ---------------- Architecture ----------------
     NN.AddLayer( TNNetInput.Create(ImgGrid, ImgGridY, Config.OutChannels) );
@@ -86674,18 +86819,18 @@ begin
     AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2, pTrainable);
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> 2*lat) ->
     // quant_conv (1x1).
-    NormOut := NN.AddLayer( VaeLayerTrainable(
+    NormOut := NN.AddLayer( InferenceOnlyUnlessTrainable(
       CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 3, 1, 1, 0).SetTrainable(pTrainable) );
     QuantConv := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 1, 0, 1, 0).SetTrainable(pTrainable) );
     // DiagonalGaussianDistribution deterministic latent: take the mean (first
     // LatentChannels channels) and apply the SD scaling_factor.
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetSplitChannels.Create(0, Config.LatentChannels), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetMulByConstant.Create(Config.ScalingFactor), pTrainable) );
     if not pTrainable then NN.SetTrainable();
 
@@ -86736,13 +86881,15 @@ begin
 end;
 
 function BuildVaeEncoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 var
   Reader: TNNetSafeTensorsReader;
 begin
   Reader := CreatePretrainedTensorReader(FileName);
   try
-    Result := BuildVaeEncoder(Reader, Config, pTrainable);
+    Result := BuildVaeEncoder(Reader, Config, pTrainable, nil,
+      pShareHostOutputs);
   finally
     Reader.Free;
   end;
@@ -89733,38 +89880,38 @@ begin
   if Config.Bias then SuppressBias := 0 else SuppressBias := 1;
   Hidden := RestormerHiddenChannels(C, Config.FfnExpansionFactor);
   // --- attention: norm1 -> qkv 1x1 -> 3x3 depthwise -> MDTA -> project_out ---
-  Refs.Norm1 := NN.AddLayerAfter(VaeLayerTrainable(TNNetTokenLayerNorm.Create(
+  Refs.Norm1 := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(TNNetTokenLayerNorm.Create(
     cRestormerNormEps, true, not Config.BiasFreeNorm), pTrainable), Source);
-  Refs.Qkv := NN.AddLayer(VaeLayerTrainable(
+  Refs.Qkv := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(3 * C, SuppressBias), pTrainable));
   // Multiplier 1, pad 1, stride 1; its per-channel bias rides a ChannelBias.
-  Refs.QkvDw := NN.AddLayer(VaeLayerTrainable(
+  Refs.QkvDw := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetDepthwiseConvLinear.Create(1, 3, 1, 1), pTrainable));
   Refs.QkvDwBias := nil;
   if Config.Bias then
-    Refs.QkvDwBias := NN.AddLayer(VaeLayerTrainable(TNNetChannelBias.Create(),
+    Refs.QkvDwBias := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetChannelBias.Create(),
       pTrainable));
-  Refs.Attention := NN.AddLayer(VaeLayerTrainable(
+  Refs.Attention := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetTransposedChannelAttention.Create(Heads), pTrainable));
-  Refs.AttnOut := NN.AddLayer(VaeLayerTrainable(
+  Refs.AttnOut := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(C, SuppressBias), pTrainable));
-  AttnSum := NN.AddLayer(VaeLayerTrainable(
+  AttnSum := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetSum.Create([Refs.AttnOut, Source]), pTrainable));
   // --- GDFN: norm2 -> project_in 1x1 -> 3x3 depthwise -> gate -> project_out ---
-  Refs.Norm2 := NN.AddLayer(VaeLayerTrainable(TNNetTokenLayerNorm.Create(
+  Refs.Norm2 := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetTokenLayerNorm.Create(
     cRestormerNormEps, true, not Config.BiasFreeNorm), pTrainable));
-  Refs.FfnIn := NN.AddLayer(VaeLayerTrainable(
+  Refs.FfnIn := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(2 * Hidden, SuppressBias), pTrainable));
-  Refs.FfnDw := NN.AddLayer(VaeLayerTrainable(
+  Refs.FfnDw := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetDepthwiseConvLinear.Create(1, 3, 1, 1), pTrainable));
   Refs.FfnDwBias := nil;
   if Config.Bias then
-    Refs.FfnDwBias := NN.AddLayer(VaeLayerTrainable(TNNetChannelBias.Create(),
+    Refs.FfnDwBias := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetChannelBias.Create(),
       pTrainable));
-  NN.AddLayer(VaeLayerTrainable(TNNetGEGLUErf.Create(), pTrainable));
-  Refs.FfnOut := NN.AddLayer(VaeLayerTrainable(
+  NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetGEGLUErf.Create(), pTrainable));
+  Refs.FfnOut := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(C, SuppressBias), pTrainable));
-  Result := NN.AddLayer(VaeLayerTrainable(
+  Result := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetSum.Create([Refs.FfnOut, AttnSum]), pTrainable));
 end;
 
@@ -89956,7 +90103,7 @@ begin
     InputLayer := NN.AddLayer(TNNetInput.Create(Config.InputWidth,
       Config.InputHeight, Config.InpChannels));
     // torch builds OverlapPatchEmbed(inp_channels, dim): never biased.
-    PatchEmbed := NN.AddLayer(VaeLayerTrainable(
+    PatchEmbed := NN.AddLayer(InferenceOnlyUnlessTrainable(
       TNNetConvolutionLinear.Create(Config.Dim, 3, 1, 1, 1),
       pTrainable));
     Cur := PatchEmbed;
@@ -89967,10 +90114,10 @@ begin
         Config.Heads[LevelPos], Config.NumBlocks[LevelPos], Config, pTrainable,
         EncoderBlocks[LevelPos]);
       // Downsample: conv3x3 C -> C/2 (never biased), PixelUnshuffle(2) -> 2C.
-      DownConvs[LevelPos] := NN.AddLayer(VaeLayerTrainable(
+      DownConvs[LevelPos] := NN.AddLayer(InferenceOnlyUnlessTrainable(
         TNNetConvolutionLinear.Create(C div 2, 3, 1, 1, 1), pTrainable));
-      NN.AddLayer(VaeLayerTrainable(TNNetSpaceToDepth.Create(2), pTrainable));
-      Cur := NN.AddLayer(VaeLayerTrainable(TNNetGatherChannels.Create(
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetSpaceToDepth.Create(2), pTrainable));
+      Cur := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetGatherChannels.Create(
         RestormerPixelUnshuffleChannels(C div 2)), pTrainable));
       C := C * 2;
     end;
@@ -89979,16 +90126,16 @@ begin
     for LevelPos := 2 downto 0 do
     begin
       // Upsample: conv3x3 C -> 2C (never biased), PixelShuffle(2) -> C/2.
-      UpConvs[LevelPos] := NN.AddLayer(VaeLayerTrainable(
+      UpConvs[LevelPos] := NN.AddLayer(InferenceOnlyUnlessTrainable(
         TNNetConvolutionLinear.Create(2 * C, 3, 1, 1, 1), pTrainable));
-      NN.AddLayer(VaeLayerTrainable(TNNetPixelShuffle.Create(2), pTrainable));
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetPixelShuffle.Create(2), pTrainable));
       // torch.cat([up, skip], 1): C/2 + C/2 = C channels.
-      Cur := NN.AddLayer(VaeLayerTrainable(TNNetDeepConcat.Create(
+      Cur := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetDeepConcat.Create(
         [NN.GetLastLayer(), EncoderOut[LevelPos]]), pTrainable));
       ReduceConvs[LevelPos] := nil;
       if LevelPos > 0 then
       begin
-        ReduceConvs[LevelPos] := NN.AddLayer(VaeLayerTrainable(
+        ReduceConvs[LevelPos] := NN.AddLayer(InferenceOnlyUnlessTrainable(
           TNNetPointwiseConvLinear.Create(C div 2, SuppressBias), pTrainable));
         Cur := ReduceConvs[LevelPos];
         C := C div 2;
@@ -90000,15 +90147,15 @@ begin
       Config.NumRefinementBlocks, Config, pTrainable, RefinementBlocks);
     if Config.DualPixelTask then
     begin
-      SkipConv := NN.AddLayerAfter(VaeLayerTrainable(
+      SkipConv := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
         TNNetPointwiseConvLinear.Create(C, SuppressBias), pTrainable), PatchEmbed);
-      NN.AddLayer(VaeLayerTrainable(TNNetSum.Create([Cur, SkipConv]),
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetSum.Create([Cur, SkipConv]),
         pTrainable));
     end;
-    OutputConv := NN.AddLayer(VaeLayerTrainable(TNNetConvolutionLinear.Create(
+    OutputConv := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
       Config.OutChannels, 3, 1, 1, SuppressBias), pTrainable));
     if not Config.DualPixelTask then
-      NN.AddLayer(VaeLayerTrainable(TNNetSum.Create([OutputConv, InputLayer]),
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetSum.Create([OutputConv, InputLayer]),
         pTrainable));
 
     // ---------------- Weights ----------------
@@ -110822,8 +110969,9 @@ begin
   Block.Norm1 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create(Config.Eps,
       {pElementwiseAffine=}false).SetTrainable(pTrainable), XInput);
-  Block.Modulated1 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Norm1, Modulation.OnePlusScale1));
+  Block.Modulated1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Norm1, Modulation.OnePlusScale1),
+    pTrainable));
   Block.QProj := NN.AddLayerAfter(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable),
@@ -110846,13 +110994,16 @@ begin
   Block.QRope := TNNetAxialRotaryEmbedding.Create(csQwenImage21RopeTheta,
     Config.AxesDims[0] div 2, Config.AxesDims[1] div 2,
     Config.AxesDims[2] div 2, HeadDim);
-  NN.AddLayerAfter(Block.QRope, Block.QNorm);
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(Block.QRope, pTrainable),
+    Block.QNorm);
   Block.KRope := TNNetAxialRotaryEmbedding.Create(csQwenImage21RopeTheta,
     Config.AxesDims[0] div 2, Config.AxesDims[1] div 2,
     Config.AxesDims[2] div 2, HeadDim);
-  NN.AddLayerAfter(Block.KRope, Block.KNorm);
-  Block.QKV := NN.AddLayer(
-    TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]));
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(Block.KRope, pTrainable),
+    Block.KNorm);
+  Block.QKV := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]),
+    pTrainable));
   Block.Attn := TNNetFusedSDPA.Create(Config.NumHeads, Config.NumHeads,
     HeadDim, {pCausalMask=}Mode <> qibStep, {pWindow=}0, {pScoreSoftCap=}0,
     {pCachedForwardNonCausal=}Mode = qibStep);
@@ -110869,28 +111020,33 @@ begin
   Block.OutProj := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable));
-  Block.Gated1 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.OutProj, Modulation.TanhGate1));
-  Block.Residual1 := NN.AddLayer(TNNetSum.Create([Block.Gated1, XInput]));
+  Block.Gated1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.OutProj, Modulation.TanhGate1),
+    pTrainable));
+  Block.Residual1 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([Block.Gated1, XInput]), pTrainable));
   // ---- SwiGLU MLP branch: out(silu(gate_layer(h)) * proj(h)) ----
   Block.Norm2 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create(Config.Eps,
       {pElementwiseAffine=}false).SetTrainable(pTrainable),
     Block.Residual1);
-  Block.Modulated2 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Norm2, Modulation.OnePlusScale2));
+  Block.Modulated2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Norm2, Modulation.OnePlusScale2),
+    pTrainable));
   Block.GateUp := NN.AddLayerAfter(
     TNNetPointwiseConvLinear.Create(2 * Config.MlpHidden,
       {pSuppressBias=}1).SetTrainable(pTrainable),
     Block.Modulated2);
-  Block.SwiGLU := NN.AddLayer(TNNetSwiGLU.Create());
+  Block.SwiGLU := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSwiGLU.Create(), pTrainable));
   Block.Down := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(Hidden,
       {pSuppressBias=}1).SetTrainable(pTrainable));
-  Block.Gated2 := NN.AddLayer(
-    TNNetChannelMulByLayer.Create(Block.Down, Modulation.TanhGate2));
-  Block.Residual2 := NN.AddLayer(TNNetSum.Create([Block.Gated2,
-    Block.Residual1]));
+  Block.Gated2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetChannelMulByLayer.Create(Block.Down, Modulation.TanhGate2),
+    pTrainable));
+  Block.Residual2 := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([Block.Gated2, Block.Residual1]), pTrainable));
   Result := Block.Residual2;
   if not pTrainable then NN.SetTrainable();
 end;
@@ -111516,7 +111672,7 @@ begin
     EncoderConfig := FVaeEncoderConfig;
     EncoderConfig.LatentGrid := VaeGrid;
     Net := BuildVaeEncoderFromSafeTensorsEx(VaeWeightsFile, EncoderConfig,
-      {pTrainable=}false);
+      {pTrainable=}false, DefaultShareHostOutputs());
     try
       PrepareComponent(Net, {IsUNet=}false);
       MarigoldEncodePadded(Net, Padded, ImageLatent);
@@ -112142,13 +112298,13 @@ begin
   EncoderConfig.LatentGridY := GridY;
   if pWeightOwner <> nil then
     Result := BuildVaeEncoder(nil, EncoderConfig, {pTrainable=}false,
-      pWeightOwner)
+      pWeightOwner, FShareHostOutputs)
   else
   begin
     Inc(FWeightFileLoadCount);
     Result := BuildVaeEncoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
       ComponentFolder('vae'), 'diffusion_pytorch_model'), EncoderConfig,
-      {pTrainable=}false);
+      {pTrainable=}false, FShareHostOutputs);
   end;
   // EncodeVaeImage reads quant_conv (the moments) and the mean split after
   // Compute: they keep their outputs when the others share theirs.
@@ -117868,6 +118024,10 @@ begin
   FInt8Input := pInt8Input;
   FParallel := true;
   FMaxThreads := 0;
+  FShareHostOutputs := DefaultShareHostOutputs();
+  {$IFDEF OpenCL}
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
+  {$ENDIF}
   Folder := IncludeTrailingPathDelimiter(TransformerFolder);
   FConfig := ReadQwenImage21TransformerConfig(Folder + 'config.json');
   WeightsFile := SafeTensorsFolderWeightsFile(Folder,
@@ -118258,12 +118418,16 @@ begin
       FreeAndNil(FPrefixInput);
     end;
     FPrefixNet := TNNet.Create();
+    FPrefixNet.ShareHostOutputsByLiveness := FShareHostOutputs;
     FPrefixNet.BuildWeightOwner := FBlockStore[0];
     if HasImages
       then BuildBlockNet(FPrefixNet, TokenCount, qibBlockCausalPrefix, 0,
         FPrefixBlock)
       else BuildBlockNet(FPrefixNet, TokenCount, qibPrefix, 0, FPrefixBlock);
     FPrefixNet.BuildWeightOwner := nil;
+    // Copied into the prefix cache after each forward: kept out of the plan.
+    FPrefixBlock.KRope.OutputPinned := true;
+    FPrefixBlock.VProj.OutputPinned := true;
     if FInt8Input then FPrefixNet.EnableInt8Input();
     PrepareInferenceThreads(FPrefixNet, FParallel, FMaxThreads);
     if HasImages then
@@ -118355,6 +118519,12 @@ begin
     // Block 0 copies img_in's output inside OpenCL memory when it is there.
     FImageInNet.KeepLastOutputOnOpenCL := true;
     FStepNet := TNNet.Create();
+    // Only its last layer is read from outside (the next block, the output net,
+    // the First-Block Cache); the host and OpenCL plans keep that one.
+    FStepNet.ShareHostOutputsByLiveness := FShareHostOutputs;
+    {$IFDEF OpenCL}
+    FStepNet.ShareOpenCLOutputsByLiveness := FShareOpenCLOutputs;
+    {$ENDIF}
     FStepNet.BuildWeightOwner := FBlockStore[0];
     BuildBlockNet(FStepNet, TokenCount, qibStep, PrefixCapacity, FStepBlock);
     FStepNet.BuildWeightOwner := nil;
@@ -120661,6 +120831,36 @@ begin
     (ModelType = 'gemma4') or (ModelType = 'gemma4_text');
 end;
 
+function ResolvePretrainedGGUFFile(const Path: string;
+  out GGUFFile: string): boolean;
+var
+  GGUFNames: TStringList;
+begin
+  GGUFFile := '';
+  if DirectoryExists(Path) then
+  begin
+    if FileExists(IncludeTrailingPathDelimiter(Path) + 'config.json') then
+      Exit(false);
+    GGUFNames := ListDirectoryFileNames(Path, '*.gguf');
+    try
+      if GGUFNames.Count > 1 then
+      begin
+        GGUFNames.Delimiter := ' ';
+        ImportError('BuildFromPretrained: directory ' + Path + ' holds ' +
+          IntToStr(GGUFNames.Count) + ' .gguf files (' +
+          GGUFNames.DelimitedText + '); pass the path of one of them.');
+      end;
+      if GGUFNames.Count = 1 then
+        GGUFFile := IncludeTrailingPathDelimiter(Path) + GGUFNames[0];
+    finally
+      GGUFNames.Free;
+    end;
+  end
+  else if FileExists(Path) and (LowerCase(ExtractFileExt(Path)) = '.gguf') then
+    GGUFFile := Path;
+  Result := GGUFFile <> '';
+end;
+
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
@@ -120668,7 +120868,7 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pOmitLMHead: boolean = false): TNNet;
 var
   LlamaReader: TNNetSafeTensorsReader;
-  ConfigPath, WeightsPath, ModelType, ArchName: string;
+  ConfigPath, WeightsPath, ModelType, ArchName, GGUFFile: string;
   JsonText: TStringList;
   Root, ArchData: TJSONData;
   NumHeads, ArchCnt, ArchMaxIdx, Wav2Vec2Samples: integer;
@@ -120701,6 +120901,17 @@ var
   IgnoredDeepSeekV2Config: TDeepSeekV2Config;
   IgnoredWav2Vec2Config: TWav2Vec2Config;
 begin
+  // A directory with ConfigFileName keeps the config.json route below.
+  if ((ConfigFileName = '') or not DirectoryExists(Path)) and
+    ResolvePretrainedGGUFFile(Path, GGUFFile) then
+  begin
+    if ConfigFileName <> '' then
+      ImportError('BuildFromPretrained: ConfigFileName "' + ConfigFileName +
+        '" given with the .gguf checkpoint ' + GGUFFile +
+        '; a .gguf carries its own configuration.');
+    Exit(BuildFromGGUFEx(GGUFFile, IgnoredLlamaConfig, pSeqLen, pTrainable,
+      pQuantizeInt8, pWeightOwner, pLoRAAdapterDir, pOmitLMHead));
+  end;
   // ---- resolve the weights file and the config.json ----
   if DirectoryExists(Path) then
   begin
@@ -126910,7 +127121,7 @@ var
 
   function Trainable(Layer: TNNetLayer): TNNetLayer;
   begin
-    Result := VaeLayerTrainable(Layer, pTrainable);
+    Result := InferenceOnlyUnlessTrainable(Layer, pTrainable);
   end;
 
   function BlockName(const Part: string; Pos: integer): string;

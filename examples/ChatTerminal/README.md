@@ -34,9 +34,9 @@ It is planned (coded) to support: mixtral,
 gemma/2/3, recurrent_gemma, phi, gpt_oss, gpt_neo(x), gptj,
 gpt_bigcode, starcoder2, opt, cohere/cohere2, olmo2,
 granite/granitemoe, glm4, minicpm, bitnet, internlm2, falcon, rwkv,
-falcon_mamba, mamba2, nemotron_h, jamba, bloom, deepseek_v2,
-`.gguf` llama.cpp models and llama4/llama4_text (Llama 4 text-only —
-iRoPE + MoE, e.g. Llama-4-Scout; the vision tower is out of scope). Point it at a
+falcon_mamba, mamba2, nemotron_h, jamba, bloom and llama4/llama4_text
+(Llama 4 text-only — iRoPE + MoE, e.g. Llama-4-Scout; the vision tower is
+out of scope). Point it at a
 HuggingFace-style model directory (`config.json` + `model.safetensors` [or
 sharded index / pytorch_model.bin] + `tokenizer.json`
 [+ `tokenizer_config.json`]) and run either program:
@@ -48,6 +48,93 @@ git clone https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct q2
 neural-api/bin/x86_64-linux/bin/ChatTerminal q2/ --gpu
 neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 5000
 ```
+
+The model path may also be a `.gguf` checkpoint file (the llama.cpp
+format), or a directory that holds exactly one `.gguf` and no
+`config.json`. `TChatEngine.LoadModel` loads a `.gguf` checkpoint file whose
+`general.architecture` is `llama`, `qwen2`, `qwen3`, `gemma`, `gemma2`,
+`gemma3`, `olmo2`, `phi3` or `granite`, and refuses every other architecture. The `.gguf` checkpoint
+file replaces the JSON files of a model directory:
+`TNeuralHFTokenizer.LoadFromGGUF` reads the tokenizer from the
+`tokenizer.ggml.*` metadata (`tokenizer.ggml.model` `gpt2`: byte-level
+BPE; `llama`: SentencePiece BPE; `t5`: SentencePiece Unigram; any other
+value is refused), `tokenizer.chat_template` selects the chat format,
+`<arch>.context_length` takes the place of `max_position_embeddings` for
+the default `--ctx` (same 32768 cap), and
+`general.sampling.temp`, `top_k`, `top_p` and `penalty_repeat` supply the
+sampling defaults that `generation_config.json` supplies for a model
+directory. `TNNetGGUFReader` decodes the ggml dtypes F32, F16, BF16, Q4_0,
+Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K, and the load fails on
+a tensor of any other dtype. `TChatEngine.LoadModel` prints a startup notice
+that lists the 2-D tensors of the `.gguf` checkpoint file by ggml dtype and what the
+weight mode (`--fp32`, `--int8`, `--int4`) does to each dtype. The `.gguf`
+tests read only fixture files that `TNNetGGUFWriter`,
+`tools/make_pico_gguf_fixture.py` or `tools/make_kquant_gguf_fixture.py`
+wrote (the two tools write some of them with the `gguf` Python package of
+llama.cpp). On Colab, ChatTerminal has run two `.gguf` checkpoint files
+that the llama.cpp converter and quantizer wrote:
+`qwen2.5-0.5b-instruct-q4_k_m.gguf` and `qwen2.5-0.5b-instruct-q4_0.gguf`
+from the repository Qwen/Qwen2.5-0.5B-Instruct-GGUF (`general.architecture`
+`qwen2`, `tokenizer.ggml.model` `gpt2`). With `--cpu --greedy -p "What is
+the capital of France? Answer in two sentences." --max-new-tokens 128`,
+each of the two `.gguf` checkpoint files under each of `--fp32`, `--int8`
+and `--int4` printed "The capital of France is Paris." (six runs). Under
+`--int4`, `LoadLlamaLinearWeights` loads 120 of the 145 int4 layers of the
+Q4_0 `.gguf` checkpoint file directly from its Q4_0 blocks (q, k, v, o and
+down of the 24 blocks) and quantizes 25 from the rows (the 24 fused
+gate|up layers, which two calls fill, and the LM head, stored as Q8_0);
+it loads 0 int4 layers of the Q4_K_M `.gguf` checkpoint file directly. On
+an NVIDIA L4 with the Q4_K_M `.gguf` checkpoint file and `--greedy -p
+"Explain in one short paragraph why the sky is blue." --max-new-tokens
+128`, the `--gpu` text and the `--cpu` text are identical under `--int8`
+(67 tokens when re-encoded with the checkpoint's tokenizer.json;
+ChatTerminal prints no token ids, so the comparison is on the re-encoded
+text). Under `--int4` the `--gpu` text and the `--cpu` text are equal for
+the first 16 tokens and differ from token 17; both texts are readable.
+Read in the code and not tested: on the CPU the int4 layers multiply an
+int8 copy of their input (`TNNetLayerConcatedWeights.EnableInt8Input`),
+and on the GPU `cai_dot_product_int4_splitk` multiplies the FP32 input, so
+the two paths do different arithmetic; the same comparison is not checked
+on a safetensors model directory. "Checked" in these runs means two things
+only: the text is readable, and the `--gpu` text
+equals the `--cpu` text. The qwen2 runs above did not compare against
+the safetensors original.
+
+On a Colab CPU High-RAM VM, `TestGGUFRealCheckpointAgainstSafeTensors`
+(tests/TestNeuralPretrained.pas; set `NEURAL_GGUF_FILE` to the `.gguf`
+checkpoint file and `NEURAL_GGUF_REFERENCE_DIR` to the safetensors
+directory) has run on the `.gguf` checkpoint files below. It compares the
+`TLlamaConfig` of the two builds, the ids of `LoadFromGGUF` with those of
+the directory's tokenizer.json on six texts (ASCII, digits, non-ASCII
+with emoji, whitespace and code, the France question, and that question
+rendered through the chat template), and the FP32 logits of both builds
+on three prompts of up to 32 tokens. "Cosine" is the cosine of a logit
+row of the `.gguf` build with the safetensors row at the same position:
+an F32, F16 or BF16 file passes when every row has cosine >= 0.9999; a
+quantized file passes when the mean after position 0 is >= 0.95. "Top-1"
+counts the positions where both builds give the same most likely next
+token. The answer column is ChatTerminal with `--cpu --greedy -p "What is
+the capital of France? Answer in one sentence." --max-new-tokens 48` on
+the Q4 file (int8 weights, the default).
+
+| Architecture | `.gguf` repo and files | Safetensors directory | Config | Tokenizer ids | Logits | ChatTerminal answer |
+|---|---|---|---|---|---|---|
+| qwen3 | unsloth/Qwen3-0.6B-GGUF: `Qwen3-0.6B-BF16.gguf`, `Qwen3-0.6B-Q4_K_M.gguf` | unsloth/Qwen3-0.6B | equal | equal | BF16: max abs diff 0, top-1 61/61. Q4_K_M: mean cosine 0.983, min 0.928, top-1 49/61 | `<think>` "Okay, the user is asking for the capital of France. ... France's capital is Paris. ..." (48 tokens end inside the thinking block; chat format chatml) |
+| gemma3 | unsloth/gemma-3-1b-it-GGUF: `gemma-3-1b-it-BF16.gguf`, `gemma-3-1b-it-Q4_K_M.gguf` | unsloth/gemma-3-1b-it | equal | equal | BF16: max abs diff 0, top-1 59/59. Q4_K_M: mean 0.985, min 0.919, top-1 50/59 | "The capital of France is Paris." |
+| gemma2 | bartowski/gemma-2-2b-it-GGUF: `gemma-2-2b-it-f32.gguf`, `gemma-2-2b-it-Q8_0.gguf`, `gemma-2-2b-it-Q4_K_M.gguf` | unsloth/gemma-2-2b-it | equal | equal | f32: max abs diff 0, top-1 56/56. Q8_0: mean 0.99995, min 0.99985, top-1 56/56. Q4_K_M: mean 0.996, min 0.984, top-1 49/56 | "The capital of France is Paris." |
+| gemma | bartowski/gemma-1.1-2b-it-GGUF: `gemma-1.1-2b-it-Q8_0.gguf`, `gemma-1.1-2b-it-Q4_K_M.gguf` (`gemma-1.1-2b-it-f32.gguf` does not load: duplicate metadata key `tokenizer.chat_template`) | unsloth/gemma-1.1-2b-it | equal | equal on the five plain texts; the chat prompt differs after `<bos>`, 38 ids against 21: the files tag `<start_of_turn>` and `<end_of_turn>` as NORMAL tokens, so `LoadFromGGUF` encodes each as several pieces; the test fails | Q8_0: mean 0.99996, min 0.99985, top-1 53/56. Q4_K_M: mean 0.998, min 0.983, top-1 54/56 | "The capital of France is Paris." (Q4_K_M and Q8_0) |
+| phi3 | microsoft/Phi-3-mini-4k-instruct-gguf: `Phi-3-mini-4k-instruct-fp16.gguf`, `Phi-3-mini-4k-instruct-q4.gguf` | microsoft/Phi-3-mini-4k-instruct at revision ff07dc01615f8113924aed013115ab2abd32115b (April 2024; the later weights differ from these files) | equal except the sliding window: the files have no `phi3.attention.sliding_window`, so the `.gguf` build has full attention where the safetensors build has 2047 tokens | equal | fp16: max abs diff 0, top-1 62/62. q4 (Q4_K, Q5_K, Q6_K), run before `DetectChatFormat` gave the file `cfPhi3`, so its chat prompt was rendered as phi4mini: mean 0.988, min 0.822, top-1 53/56 | "The capital of France is Paris.", then an invented "Instruction 2 ..." until the token limit (chat format phi3) |
+| granite | ibm-granite/granite-3.3-2b-instruct-GGUF: `granite-3.3-2b-instruct-f16.gguf`, `granite-3.3-2b-instruct-Q4_K_M.gguf` | ibm-granite/granite-3.3-2b-instruct | equal | equal | f16: max abs diff 0.00014, cosine 1.000000, top-1 73/73. Q4_K_M: mean 0.969, min 0.834, top-1 59/73 | "The capital of France is Paris. <\|im_end\|>", then an invented second turn (the Granite template is not detected; ChatML fallback) |
+| olmo2 | allenai/OLMo-2-0425-1B-GGUF: `OLMo-2-0425-1B-F16.gguf`, `OLMo-2-0425-1B-Q4_K_M.gguf` | allenai/OLMo-2-0425-1B | equal | not compared: `TNeuralHFTokenizer` refuses the directory's tokenizer.json (Split behavior "Removed"); the `.gguf` ids equal those of transformers on five texts; the test fails | F16: max abs diff 0.062 (max abs logit 45.9), min cosine 0.999999, top-1 61/61. Q4_K_M: mean 0.995, min 0.885, top-1 52/61 | base model, no template (ChatML fallback): "What is the capital of France? Answer in one sentence. Paris", repeated |
+
+The Gemma and Phi-3 files use the `llama` (SentencePiece) tokenizer path,
+the others the `gpt2` path. Not run on a real file: the `llama`
+architecture, the `t5` tokenizer path, a Phi-3
+128k (LongRoPE) file, any comparison with llama.cpp's own output, and
+`--gpu`. A quantized file is judged by the mean cosine after position 0
+because the first row has no context: Qwen3-0.6B Q4_K_M gives 0.26 there,
+and transformers loading the same `.gguf` gives the same figure. None of
+the tested models below is a `.gguf` checkpoint file.
 
 ### Tested models
 
@@ -162,7 +249,7 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--system "msg"` | initial system prompt | none |
 | `--int8` | int8 weight-only quantized inference (`pQuantizeInt8`) — less RAM **and** faster than fp32 on both CPU (fused AVX2 int8 kernels) and GPU: the quantized codes stay resident on the device (see below) | **on** |
 | `--fp32` | full-precision fp32 weights — more RAM, slower. Also switches the KV-cache default to fp32 | off |
-| `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations), and a layer whose block scales are all exact in half (zero or a normal half; on Qwen3.5-4B 169 of 169 int4 layers, on Qwen3.5-0.8B 126 of 127) holds them as half there, 18 instead of 20 bytes per 32 weights, with the same results (the `_hs` kernels; the startup notice counts those layers; `NEURAL_INT4_HALF_SCALES=0` keeps FP32 scales). Output quality below `--int8` | off |
+| `--int4` | int4 (Q4_0, blocks of 32) weights on the convolution/projection layers, int8 elsewhere — half the weight RAM of `--int8`. A Q4_0 tensor of a `.gguf` checkpoint loads straight into the int4 rows (same codes, same block scales, no FP32 and no int8 row in between) whenever one call fills the whole layer; the loader quantizes every other row-streamable tensor of an int4 layer (F32/F16/BF16 safetensors, row-streamable `.gguf` types) straight from its rows to Q4_0, one rounding instead of int8 then int4; `TNNet.QuantizeWeightsInt4` requantizes the layers left int8 (e.g. a tensor that cannot stream rows) after the load. For a `.gguf` checkpoint file the startup notice of each load states the count of 2-D tensors per ggml dtype, and the `--int4` notice counts the int4 layers by route (loaded directly from the Q4_0 blocks, quantized from the rows by the loader, requantized from int8). On `--gpu` the packed codes stay resident on the device (`cai_dot_product_int4_splitk`, FP32 activations), and a layer whose block scales are all exact in half (zero or a normal half; on Qwen3.5-4B 169 of 169 int4 layers, on Qwen3.5-0.8B 126 of 127) holds them as half there, 18 instead of 20 bytes per 32 weights, with the same results (the `_hs` kernels; the startup notice counts those layers; `NEURAL_INT4_HALF_SCALES=0` keeps FP32 scales). Output quality below `--int8` | off |
 | `--kv-int8` | int8-quantized KV cache (per-row scale = max\|row\|/127): ~1/4 the KV RAM at long context, identical on CPU and GPU. Slightly lossy logits (drift on the order of e-2, greedy argmax stable); the FP32 K/V buffers are never allocated | **on** whenever the weights are int8 |
 | `--kv-fp32` | keep the bit-exact FP32 KV cache while the weights stay int8 | off |
 | `--low-memory` | drop each conv/linear layer's concatenated weight cache (`FConcatedWeights`) and compute per-neuron straight from the weights — less RAM, somewhat slower forward (`pLowMemory`). **Overridden by `--gpu`** (see below) | **on** |

@@ -3,8 +3,8 @@
 `ChatServer` (in this folder) is a minimal OpenAI-style HTTP server over the
 same shared engine (`neural/neuralchatengine.pas`, `TChatEngine`), so
 neural-api models can be called from any codebase that speaks the OpenAI
-REST shape. It takes the same command line as ChatTerminal — the model directory and
-the common flags in [README.md](README.md), minus the terminal-only
+REST shape. It takes the same command line as ChatTerminal — the model directory
+or `.gguf` checkpoint file, and the common flags in [README.md](README.md), minus the terminal-only
 one-shot `-p` — plus the server flags below:
 
 | Flag | Meaning | Default |

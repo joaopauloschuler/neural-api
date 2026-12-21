@@ -12,6 +12,7 @@ relative to the `webui/` folder.
 - [Engine settings](#engine-settings)
 - [Stopping the program](#stopping-the-program)
 - [Data folder](#data-folder)
+  - [Synth Music storage and recovery](#synth-music-storage-and-recovery)
 - [Windows](#windows)
 
 ## Command line options
@@ -30,7 +31,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login |
 | `--port N` | Listen port. Default `8090` (ChatServer uses 8080) |
 | `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
-| `--data-dir DIR` | Folder for the results (settings live in the browser). Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
+| `--data-dir DIR` | Folder for results, Synth Music projects and server settings. The default comes from `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
 | `--catalogue PATH` | The model list ([`CATALOGUE.md`](CATALOGUE.md)): a catalogue folder, or one catalogue file of version 1. Default: the folder `webui/catalogue`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the file, the entry and the field |
 | `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 and the videos of Image Enlarge and Cut Out (below; they also run the `ffprobe` in the same folder). Default: `ffmpeg` found on the `PATH` (`ffmpeg.exe` on Windows). A file that does not exist does not stop the start: the start-up line and `GET /api/system` say so, and Save as MP3 is off |
@@ -40,7 +41,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 when the precision is fp32 |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of every task but training a classifier on or off: chat models, the music model (T5 encoder and MusicGen decoder), the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode), Speak (Kokoro's stage A), Image Enlarge and Cut Out (pictures and videos), Transcribe (Whisper's encoder and decoder) and Classify. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
+| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: Turn OpenCL on or off for chat models, the music model (T5 encoder and MusicGen decoder), the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode), Speak (Kokoro's stage A), Image Enlarge (including 2× dataset transforms), Cut Out (pictures and videos), Transcribe (Whisper's encoder and decoder) and Classify. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
 | `--prefill-window N` | Engine setting `prefill_window`: chat prompt tokens per prefill forward (below). 0, or 2 to 256. Default 16 |
 | `--prefill-tail-window T` | Engine setting `prefill_tail_window`: 0 (automatic), 1 (no tail twin), or 2 to N-1. Default 0 |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
@@ -50,9 +51,9 @@ the port, the program stops with a sentence that says so and suggests
 | `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
-**ffmpeg.** "Save as MP3" on the Speak and Music screens and the Video modes
-of Image Enlarge and Cut Out run the program ffmpeg (by command line; the program does
-not link to its libraries). The server looks for it once at start and prints
+**ffmpeg.** The server runs ffmpeg for MP3 downloads in Speak, Music,
+Synth Music and Synth Sound and for the Video modes of Image Enlarge and
+Cut Out. The server looks for it once at start and prints
 one line, for example `ffmpeg:            /usr/bin/ffmpeg (version
 6.1.1-3ubuntu5), MP3 encoder libmp3lame, H.264 encoder libx264, ffprobe
 /usr/bin/ffprobe, VP9 encoder libvpx-vp9, Opus encoder libopus`, or
@@ -153,17 +154,20 @@ file from an earlier change that no longer fits is left out.
   an int8 UNet and text encoder, the Qwen-Image family an int4 transformer
   and an int8 text encoder, and both run the image decoder in fp32; MusicGen
   runs fp32.
-- `use_graphics_card`: OpenCL for every task but training a classifier.
+- `use_graphics_card`: OpenCL for model inference, including 2× dataset transforms.
+  Classifier training, cropping, padding and resize filters use the CPU.
 
 **When they apply**: all four are read when a chat model loads; only
 `use_graphics_card` when any other model loads (training a classifier uses
-none). A
-change is accepted at once, also while a job runs: the running job keeps the
-settings it started with, and the next job that needs the model in memory
+none). The server accepts a change at once. A running job keeps the
+settings it started with. By default the next job that needs the model
 unloads it and loads it again with the new settings through the usual
 `Unloaded <name>`, `Loading <name>` phases (`TWebUICheckpointSlot` keeps the
 settings each checkpoint was built with). A job reads the settings when it
-starts on the compute thread, never while another job runs.
+starts on the compute thread. A [Chat completion](API.md#chat) with
+`require_loaded: true` also checks the settings before queuing and
+refuses a mismatch. The [Synth screens](../README.md#ask-an-ai-agent)
+then offer **Load and ask** to reload with the current settings.
 
 ## Stopping the program
 
@@ -179,15 +183,16 @@ a browser that closes a connection mid-file cannot end the program.
 | Path | Holds |
 | --- | --- |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`), `classify` (`.png`: the picture classified, the answer in the record), or `transcript` (`.txt`) |
-| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`), `classify` (`.png`: the picture classified, the answer in the record), `transcript` (`.txt`), `synth` (`.wav`: a score rendered by `POST /api/synth`, its text beside it as `<id>.score.json`), `synth_sound` (`.wav`: a sound effect) or `synth_render` (`.wav`: a studio render) |
+| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint (none for `synth`, `synth_sound` and `synth_render`), time, size and the numbers the client shows |
+| `<data>/synth-sessions/<id>/` | One [Synth Music project](#synth-music-storage-and-recovery), including its draft, history and saved takes |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
 | `<data>/added-models.json` | The chat models the user added from Hugging Face and the classifiers trained here (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
 | `<data>/uploads/<id>.png` | An image the page sent (`POST /api/uploads`), stored as an 8-bit RGB or RGBA PNG this server wrote. Never under `outputs/`, so `/files/` never serves it |
-| `<data>/datasets/<id>/` | One picture dataset for training an image classifier: `dataset.json` (name, class names, counts, state) and the PNGs this server wrote in `training/<nnn>/` and `held-out/<nnn>/` (see [`API.md`](API.md#datasets)). Never under `outputs/`, so `/files/` never serves it. At start the server deletes the datasets that were still being sent |
+| `<data>/datasets/<id>/` | The server stores `dataset.json` (name, source, classes, counts, resolution, state) for each [image dataset](API.md#datasets). Uploads, Hub imports and transformed copies also have PNGs in `training/<nnn>/` and `held-out/<nnn>/`. Registered server folders keep their pictures in place. The server removes unfinished copies and uploads at startup. |
 | `<data>/classifiers/<folder>/` | One image classifier trained here: `classifier.nn`, `categories.json`, `training.json` (see [`API.md`](API.md#classifier-training)); listed through `added-models.json`. A `<folder>.partial/` is a training that has not ended; at start the server deletes those, and the `<folder>/` that `added-models.json` does not list (only when that file was read whole), and prints how many |
 
-`TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns this folder. An id is
+`TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns `outputs/`. An output id is
 `yyyymmdd-hhnnss-zzz` of the local time, with `-2`, `-3`, ... on a clash
 (only `a-z`, `0-9`, `-`; at most 64 characters). A job writes
 `<id>.<ext>.tmp`; publishing writes `<id>.json.tmp`, renames the file to
@@ -198,16 +203,70 @@ deletes its `.tmp` files. At start the server deletes every `*.tmp` left in
 the kind folders, then every file whose id has no `<id>.json` (the program
 stopped between the two renames), and prints how many.
 
-**Cap**: at most 200 outputs per kind (`csWebUIMaxOutputsPerKind`); the
-server never refuses to generate. Each publish deletes the oldest outputs of
+Except for [Synth Music previews](#synth-music-storage-and-recovery),
+the server keeps up to 200 outputs per kind
+(`csWebUIMaxOutputsPerKind`). Each publish deletes the oldest outputs of
 that kind beyond 200 (file and sidecar), but never the output it publishes
 (a clock that stepped back can sort it last). The Speak screen says so under
-its list. Delete keeps nothing else: there is no recycle bin.
+its list. Deleting an output from this store bypasses the Library's Trash.
 
 **Write errors**: an `EStreamError` or `EInOutError` while the job writes its
 file or while it publishes ends the job with "The output could not be written
 to <folder>. Free some disk space or check the folder's rights, then try
 again." `GenerateFailureText` is only for errors of the model.
+
+### Synth Music storage and recovery
+
+The [Library](../README.md#synth-music) lists projects from
+`<data>/synth-sessions/`, including older sessions. Each project's
+`session.json` holds the working draft, up to 50 undo or redo steps and
+take details. The server stores the original and kept scores in `versions/`,
+full listening WAVs in `masters/` and copies of new audio and score exports in
+`exports/`. Takes with the same render key share a WAV within the project.
+The server sets no automatic expiry or size limit on saved takes or Trash.
+
+Open **Storage** in the Library for totals across all readable projects,
+including Trash, temporary previews and legacy renders. Open **Storage**
+beside a project or in Studio for that project's files too. The project
+total includes other files in its folder. The Library total counts only
+files the server recognizes. When projects share a render, the server
+counts it once, under the project that first requested it.
+
+| Action | Scope and effect |
+| --- | --- |
+| **Apply limit** | All projects share a 250 MiB default limit for temporary previews in `outputs/synth_render/`. The server saves your positive MiB setting as bytes in `synth-sessions/preview-limit-bytes` and immediately removes the least recently used idle previews as needed. New or busy previews can put usage above the limit. |
+| **Clear temporary audio** | Removes idle previews across all projects. Both preview controls preserve saved takes, scores, exports and legacy renders. Playing again recreates a missing preview. See [Temporary previews](API.md#temporary-previews). |
+| **Clean up older files** | Lists old renders, mixes, section cuts, unused checks, processed inbox files and server exports over an hour old for one project. Keeps takes, history, notes and proposals. |
+| **Manage history** | Lists eligible and protected versions for one project. Deleting selected versions removes them from History, Undo and Redo. The server protects the original, current, starred, renamed and kept scores, plus scores that notes, proposals, hand-offs or variations need. |
+
+**Clean up older files** uses a separate 1 GB target for renders in one
+project. It keeps renders of the current, original and starred scores,
+then favours the newest variation batch and eight most recent versions.
+The shared preview limit still applies to temporary audio.
+
+**Trash** keeps files until you choose **Restore** or **Delete permanently**.
+Restore a project first, then restore any takes you moved to Trash separately.
+Deleting a take permanently keeps its score, history and any WAV another
+take uses. Deleting a project permanently removes its drafts, history, takes,
+notes, proposals, variations, checks and server exports. **Empty Trash**
+covers every page, even items outside the current filters.
+
+Deleting a project leaves browser downloads and shared render storage
+alone. A render in `outputs/synth_render/` can still contain the audio and
+a copy of the score. **Clear temporary audio** removes idle temporary
+previews across all projects. It leaves legacy renders in place.
+
+Review the list before confirming cleanup or permanent deletion. If the
+list changes, refresh and review it again. If a file is busy, stop playback
+or wait for the download or render to finish. After a partial deletion,
+review the remaining Trash and retry. The server cannot restore files it
+already deleted.
+
+After an interrupted save, refresh the Library before retrying. If a take
+shows **Audio unavailable** and its score still reads, choose **Download**
+and **New WAV** to render a new file from the score. A different server
+build can produce different audio. Keep a separate copy of the **Saved WAV**
+and **Score JSON** for takes you want to preserve.
 
 ## Windows
 

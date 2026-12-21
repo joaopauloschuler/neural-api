@@ -548,7 +548,8 @@ begin
   // trailing newline ('<|user|>\n'), cfPhi4Mini's do not -- test cfPhi3
   // first so the Phi-4-mini no-newline ChatML lands in its own branch.
   else if (Pos('<|end|>', ChatTemplate) > 0) and
-    (Pos('<|user|>' + #10, ChatTemplate) > 0) then Result := cfPhi3
+    ((Pos('<|user|>' + #10, ChatTemplate) > 0) or
+     (Pos('<|user|>'' + ''' + #10, ChatTemplate) > 0)) then Result := cfPhi3
   else if (Pos('<|end|>', ChatTemplate) > 0) and
     (Pos('<|user|>', ChatTemplate) > 0) then Result := cfPhi4Mini
   else if Pos('<|user|>', ChatTemplate) > 0 then Result := cfZephyr

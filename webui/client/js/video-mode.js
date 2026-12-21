@@ -375,7 +375,7 @@
           ' pages; Chrome, Edge and Firefox show it see-through, Safari does not.'
           : seeThroughUnavailableText ? 'No see-through video was made. ' + seeThroughUnavailableText : '';
         seeThroughNote.hidden = !noteText;
-        webui.setTextIfChanged(seeThroughNote, noteText);
+        webui.setErrorText(seeThroughNote, noteText, output.transparent_url ? '' : 'ffmpeg_missing');
       }
       if (player.getAttribute('data-output-id') !== output.id) {
         player.setAttribute('data-output-id', output.id);
@@ -422,12 +422,12 @@
       deleteText: function (output) {
         var source = outputSource(output);
         return source.name ? 'The ' + words.noun + ' of "' + webui.taskScreen.excerpt(source.name) +
-          '" is deleted from this computer.' : 'This ' + words.noun + ' is deleted from this computer.';
+          '" is deleted from the server.' : 'This ' + words.noun + ' is deleted from the server.';
       },
       deletedAnnouncement: 'Video deleted.',
       deleteFailureTitle: 'The video was not deleted.',
       keptText: function (maxKept) {
-        return 'This computer keeps your newest ' + maxKept + ' ' + words.nouns + '; older ones are deleted' +
+        return 'The server keeps your newest ' + maxKept + ' ' + words.nouns + '; older ones are deleted' +
           ' automatically. The videos you choose are not kept.';
       },
       fileName: fileName,

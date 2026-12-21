@@ -1,0 +1,1113 @@
+{
+ "source": "schu-video-generator",
+ "commit": "d809763",
+ "tool": "tools/synth_notes_fixture.py",
+ "cases": [
+  {
+   "name": "song",
+   "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"chorus\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+   "moments": [
+    0,
+    1.3,
+    3.999,
+    5.25,
+    9.5,
+    13.9,
+    18.5,
+    19.99,
+    23.2,
+    30
+   ],
+   "notes": [
+    {
+     "seconds": 0.0,
+     "bar": 1,
+     "beat": 1,
+     "section": "intro",
+     "bar_in_section": 1,
+     "frac": 0.0,
+     "version": 1
+    },
+    {
+     "seconds": 1.3,
+     "bar": 1,
+     "beat": 3,
+     "section": "intro",
+     "bar_in_section": 1,
+     "frac": 0.65,
+     "version": 1
+    },
+    {
+     "seconds": 3.998,
+     "bar": 2,
+     "beat": 4,
+     "section": "intro",
+     "bar_in_section": 2,
+     "frac": 0.999,
+     "version": 1
+    },
+    {
+     "seconds": 5.25,
+     "bar": 3,
+     "beat": 3,
+     "section": "verse",
+     "bar_in_section": 1,
+     "frac": 0.625,
+     "version": 1
+    },
+    {
+     "seconds": 9.5,
+     "bar": 5,
+     "beat": 4,
+     "section": "verse",
+     "bar_in_section": 3,
+     "frac": 0.75,
+     "version": 1
+    },
+    {
+     "seconds": 13.9,
+     "bar": 7,
+     "beat": 4,
+     "section": "chorus",
+     "bar_in_section": 1,
+     "frac": 0.95,
+     "version": 1
+    },
+    {
+     "seconds": 18.5,
+     "bar": 10,
+     "beat": 2,
+     "section": "chorus",
+     "bar_in_section": 4,
+     "frac": 0.25,
+     "version": 1
+    },
+    {
+     "seconds": 19.99,
+     "bar": 10,
+     "beat": 4,
+     "section": "chorus",
+     "bar_in_section": 4,
+     "frac": 0.995,
+     "version": 1
+    },
+    {
+     "seconds": 23.2,
+     "bar": 12,
+     "beat": 3,
+     "section": "outro",
+     "bar_in_section": 2,
+     "frac": 0.6,
+     "version": 1
+    },
+    {
+     "seconds": 23.998,
+     "bar": 12,
+     "beat": 4,
+     "section": "outro",
+     "bar_in_section": 2,
+     "frac": 0.999,
+     "version": 1
+    }
+   ],
+   "versions": [
+    {
+     "name": "insert pre before verse",
+     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"pre\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"chorus\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 1.3,
+       "bar": 1,
+       "beat": 3,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.65,
+       "moved": null
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "intro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": null
+      },
+      {
+       "seconds": 9.25,
+       "bar": 5,
+       "beat": 3,
+       "section": "verse",
+       "bar_in_section": 1,
+       "frac": 0.625,
+       "moved": "was bar 3 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 13.5,
+       "bar": 7,
+       "beat": 4,
+       "section": "verse",
+       "bar_in_section": 3,
+       "frac": 0.75,
+       "moved": "was bar 5 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 17.9,
+       "bar": 9,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 1,
+       "frac": 0.95,
+       "moved": "was bar 7 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 22.5,
+       "bar": 12,
+       "beat": 2,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.25,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 23.99,
+       "bar": 12,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.995,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 27.2,
+       "bar": 14,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.6,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 27.998,
+       "bar": 14,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      }
+     ]
+    },
+    {
+     "name": "remove verse",
+     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"chorus\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 1.3,
+       "bar": 1,
+       "beat": 3,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.65,
+       "moved": null
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "intro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": null
+      },
+      {
+       "seconds": 5.25,
+       "bar": 3,
+       "beat": 3,
+       "section": "chorus",
+       "bar_in_section": 1,
+       "frac": 0.625,
+       "moved": "the verse is gone: kept at bar 3 (in the chorus)"
+      },
+      {
+       "seconds": 9.5,
+       "bar": 5,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 3,
+       "frac": 0.75,
+       "moved": "the verse is gone: kept at bar 5 (in the chorus)"
+      },
+      {
+       "seconds": 5.9,
+       "bar": 3,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 1,
+       "frac": 0.95,
+       "moved": "was bar 7 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 10.5,
+       "bar": 6,
+       "beat": 2,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.25,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 11.99,
+       "bar": 6,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.995,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 15.2,
+       "bar": 8,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.6,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 15.998,
+       "bar": 8,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      }
+     ]
+    },
+    {
+     "name": "chorus 4 -> 2 bars",
+     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"chorus\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 1.3,
+       "bar": 1,
+       "beat": 3,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.65,
+       "moved": null
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "intro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": null
+      },
+      {
+       "seconds": 5.25,
+       "bar": 3,
+       "beat": 3,
+       "section": "verse",
+       "bar_in_section": 1,
+       "frac": 0.625,
+       "moved": null
+      },
+      {
+       "seconds": 9.5,
+       "bar": 5,
+       "beat": 4,
+       "section": "verse",
+       "bar_in_section": 3,
+       "frac": 0.75,
+       "moved": null
+      },
+      {
+       "seconds": 13.9,
+       "bar": 7,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 1,
+       "frac": 0.95,
+       "moved": null
+      },
+      {
+       "seconds": 14.5,
+       "bar": 8,
+       "beat": 2,
+       "section": "chorus",
+       "bar_in_section": 2,
+       "frac": 0.25,
+       "moved": "the chorus is 2 bars now: moved to its last bar"
+      },
+      {
+       "seconds": 15.99,
+       "bar": 8,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 2,
+       "frac": 0.995,
+       "moved": "the chorus is 2 bars now: moved to its last bar"
+      },
+      {
+       "seconds": 19.2,
+       "bar": 10,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.6,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 19.998,
+       "bar": 10,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      }
+     ]
+    },
+    {
+     "name": "intro 2 -> 3 bars",
+     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 3\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"chorus\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 1.3,
+       "bar": 1,
+       "beat": 3,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.65,
+       "moved": null
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "intro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": null
+      },
+      {
+       "seconds": 7.25,
+       "bar": 4,
+       "beat": 3,
+       "section": "verse",
+       "bar_in_section": 1,
+       "frac": 0.625,
+       "moved": "was bar 3 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 11.5,
+       "bar": 6,
+       "beat": 4,
+       "section": "verse",
+       "bar_in_section": 3,
+       "frac": 0.75,
+       "moved": "was bar 5 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 15.9,
+       "bar": 8,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 1,
+       "frac": 0.95,
+       "moved": "was bar 7 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 20.5,
+       "bar": 11,
+       "beat": 2,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.25,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 21.99,
+       "bar": 11,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.995,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 25.2,
+       "bar": 13,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.6,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 25.998,
+       "bar": 13,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      }
+     ]
+    },
+    {
+     "name": "rename chorus -> drop",
+     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"drop\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 1.3,
+       "bar": 1,
+       "beat": 3,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.65,
+       "moved": null
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "intro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": null
+      },
+      {
+       "seconds": 5.25,
+       "bar": 3,
+       "beat": 3,
+       "section": "verse",
+       "bar_in_section": 1,
+       "frac": 0.625,
+       "moved": null
+      },
+      {
+       "seconds": 9.5,
+       "bar": 5,
+       "beat": 4,
+       "section": "verse",
+       "bar_in_section": 3,
+       "frac": 0.75,
+       "moved": null
+      },
+      {
+       "seconds": 13.9,
+       "bar": 7,
+       "beat": 4,
+       "section": "drop",
+       "bar_in_section": 1,
+       "frac": 0.95,
+       "moved": "the chorus is gone: kept at bar 7 (in the drop)"
+      },
+      {
+       "seconds": 18.5,
+       "bar": 10,
+       "beat": 2,
+       "section": "drop",
+       "bar_in_section": 4,
+       "frac": 0.25,
+       "moved": "the chorus is gone: kept at bar 10 (in the drop)"
+      },
+      {
+       "seconds": 19.99,
+       "bar": 10,
+       "beat": 4,
+       "section": "drop",
+       "bar_in_section": 4,
+       "frac": 0.995,
+       "moved": "the chorus is gone: kept at bar 10 (in the drop)"
+      },
+      {
+       "seconds": 23.2,
+       "bar": 12,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.6,
+       "moved": null
+      },
+      {
+       "seconds": 23.998,
+       "bar": 12,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": null
+      }
+     ]
+    },
+    {
+     "name": "only the outro left",
+     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "outro",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": "the intro is gone: kept at bar 1 (in the outro)"
+      },
+      {
+       "seconds": 1.3,
+       "bar": 1,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 1,
+       "frac": 0.65,
+       "moved": "the intro is gone: kept at bar 1 (in the outro)"
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "the intro is gone: kept at bar 2 (in the outro)"
+      },
+      {
+       "seconds": 3.25,
+       "bar": 2,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.625,
+       "moved": "the verse is gone: kept at bar 2 (in the outro)"
+      },
+      {
+       "seconds": 3.5,
+       "bar": 2,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.75,
+       "moved": "the verse is gone: kept at bar 2 (in the outro)"
+      },
+      {
+       "seconds": 3.9,
+       "bar": 2,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.95,
+       "moved": "the chorus is gone: kept at bar 2 (in the outro)"
+      },
+      {
+       "seconds": 2.5,
+       "bar": 2,
+       "beat": 2,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.25,
+       "moved": "the chorus is gone: kept at bar 2 (in the outro)"
+      },
+      {
+       "seconds": 3.99,
+       "bar": 2,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.995,
+       "moved": "the chorus is gone: kept at bar 2 (in the outro)"
+      },
+      {
+       "seconds": 3.2,
+       "bar": 2,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.6,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      }
+     ]
+    },
+    {
+     "name": "verse 4 -> 1 bar",
+     "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 1\n    },\n    {\n      \"name\": \"chorus\",\n      \"bars\": 4\n    },\n    {\n      \"name\": \"outro\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 1.3,
+       "bar": 1,
+       "beat": 3,
+       "section": "intro",
+       "bar_in_section": 1,
+       "frac": 0.65,
+       "moved": null
+      },
+      {
+       "seconds": 3.998,
+       "bar": 2,
+       "beat": 4,
+       "section": "intro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": null
+      },
+      {
+       "seconds": 5.25,
+       "bar": 3,
+       "beat": 3,
+       "section": "verse",
+       "bar_in_section": 1,
+       "frac": 0.625,
+       "moved": null
+      },
+      {
+       "seconds": 5.5,
+       "bar": 3,
+       "beat": 4,
+       "section": "verse",
+       "bar_in_section": 1,
+       "frac": 0.75,
+       "moved": "the verse is 1 bar now: moved to its last bar"
+      },
+      {
+       "seconds": 7.9,
+       "bar": 4,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 1,
+       "frac": 0.95,
+       "moved": "was bar 7 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 12.5,
+       "bar": 7,
+       "beat": 2,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.25,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 13.99,
+       "bar": 7,
+       "beat": 4,
+       "section": "chorus",
+       "bar_in_section": 4,
+       "frac": 0.995,
+       "moved": "was bar 10 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 17.2,
+       "bar": 9,
+       "beat": 3,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.6,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 17.998,
+       "bar": 9,
+       "beat": 4,
+       "section": "outro",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "was bar 12 on v1; the sections before it changed length"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "six eight",
+   "score": "{\n  \"key\": \"D major\",\n  \"tempo\": 96,\n  \"time\": \"6/8\",\n  \"progression\": \"I IV\",\n  \"sections\": [\n    {\n      \"name\": \"a\",\n      \"bars\": 3\n    },\n    {\n      \"name\": \"b\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x.. x..\"\n    }\n  }\n}",
+   "moments": [
+    0,
+    0.9,
+    2.2,
+    4.7,
+    7.4,
+    9.0
+   ],
+   "notes": [
+    {
+     "seconds": 0.0,
+     "bar": 1,
+     "beat": 1,
+     "section": "a",
+     "bar_in_section": 1,
+     "frac": 0.0,
+     "version": 1
+    },
+    {
+     "seconds": 0.9,
+     "bar": 1,
+     "beat": 3,
+     "section": "a",
+     "bar_in_section": 1,
+     "frac": 0.48,
+     "version": 1
+    },
+    {
+     "seconds": 2.2,
+     "bar": 2,
+     "beat": 2,
+     "section": "a",
+     "bar_in_section": 2,
+     "frac": 0.1733,
+     "version": 1
+    },
+    {
+     "seconds": 4.7,
+     "bar": 3,
+     "beat": 4,
+     "section": "a",
+     "bar_in_section": 3,
+     "frac": 0.5067,
+     "version": 1
+    },
+    {
+     "seconds": 7.4,
+     "bar": 4,
+     "beat": 6,
+     "section": "b",
+     "bar_in_section": 1,
+     "frac": 0.9467,
+     "version": 1
+    },
+    {
+     "seconds": 9.0,
+     "bar": 5,
+     "beat": 5,
+     "section": "b",
+     "bar_in_section": 2,
+     "frac": 0.8,
+     "version": 1
+    }
+   ],
+   "versions": [
+    {
+     "name": "b first",
+     "score": "{\n  \"key\": \"D major\",\n  \"tempo\": 96,\n  \"time\": \"6/8\",\n  \"progression\": \"I IV\",\n  \"sections\": [\n    {\n      \"name\": \"b\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"a\",\n      \"bars\": 3\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x.. x..\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 3.75,
+       "bar": 3,
+       "beat": 1,
+       "section": "a",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": "was bar 1 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 4.65,
+       "bar": 3,
+       "beat": 3,
+       "section": "a",
+       "bar_in_section": 1,
+       "frac": 0.48,
+       "moved": "was bar 1 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 5.95,
+       "bar": 4,
+       "beat": 2,
+       "section": "a",
+       "bar_in_section": 2,
+       "frac": 0.1733,
+       "moved": "was bar 2 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 8.45,
+       "bar": 5,
+       "beat": 4,
+       "section": "a",
+       "bar_in_section": 3,
+       "frac": 0.5067,
+       "moved": "was bar 3 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 1.775,
+       "bar": 1,
+       "beat": 6,
+       "section": "b",
+       "bar_in_section": 1,
+       "frac": 0.9467,
+       "moved": "was bar 4 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 3.375,
+       "bar": 2,
+       "beat": 5,
+       "section": "b",
+       "bar_in_section": 2,
+       "frac": 0.8,
+       "moved": "was bar 5 on v1; the sections before it changed length"
+      }
+     ]
+    },
+    {
+     "name": "a 3 -> 1 bar",
+     "score": "{\n  \"key\": \"D major\",\n  \"tempo\": 96,\n  \"time\": \"6/8\",\n  \"progression\": \"I IV\",\n  \"sections\": [\n    {\n      \"name\": \"a\",\n      \"bars\": 1\n    },\n    {\n      \"name\": \"b\",\n      \"bars\": 2\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x.. x..\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "a",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 0.9,
+       "bar": 1,
+       "beat": 3,
+       "section": "a",
+       "bar_in_section": 1,
+       "frac": 0.48,
+       "moved": null
+      },
+      {
+       "seconds": 0.325,
+       "bar": 1,
+       "beat": 2,
+       "section": "a",
+       "bar_in_section": 1,
+       "frac": 0.1733,
+       "moved": "the a is 1 bar now: moved to its last bar"
+      },
+      {
+       "seconds": 0.95,
+       "bar": 1,
+       "beat": 4,
+       "section": "a",
+       "bar_in_section": 1,
+       "frac": 0.5067,
+       "moved": "the a is 1 bar now: moved to its last bar"
+      },
+      {
+       "seconds": 3.65,
+       "bar": 2,
+       "beat": 6,
+       "section": "b",
+       "bar_in_section": 1,
+       "frac": 0.9467,
+       "moved": "was bar 4 on v1; the sections before it changed length"
+      },
+      {
+       "seconds": 5.25,
+       "bar": 3,
+       "beat": 5,
+       "section": "b",
+       "bar_in_section": 2,
+       "frac": 0.8,
+       "moved": "was bar 5 on v1; the sections before it changed length"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "no sections",
+   "score": "{\n  \"key\": \"C major\",\n  \"tempo\": 100,\n  \"bars\": 4,\n  \"progression\": \"I V\",\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+   "moments": [
+    0,
+    3.1,
+    7.7,
+    9.9
+   ],
+   "notes": [
+    {
+     "seconds": 0.0,
+     "bar": 1,
+     "beat": 1,
+     "section": "main",
+     "bar_in_section": 1,
+     "frac": 0.0,
+     "version": 1
+    },
+    {
+     "seconds": 3.1,
+     "bar": 2,
+     "beat": 2,
+     "section": "main",
+     "bar_in_section": 2,
+     "frac": 0.2917,
+     "version": 1
+    },
+    {
+     "seconds": 7.7,
+     "bar": 4,
+     "beat": 1,
+     "section": "main",
+     "bar_in_section": 4,
+     "frac": 0.2083,
+     "version": 1
+    },
+    {
+     "seconds": 9.598,
+     "bar": 4,
+     "beat": 4,
+     "section": "main",
+     "bar_in_section": 4,
+     "frac": 0.999,
+     "version": 1
+    }
+   ],
+   "versions": [
+    {
+     "name": "bars 4 -> 2",
+     "score": "{\n  \"key\": \"C major\",\n  \"tempo\": 100,\n  \"bars\": 2,\n  \"progression\": \"I V\",\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  }\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "main",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": null
+      },
+      {
+       "seconds": 3.1,
+       "bar": 2,
+       "beat": 2,
+       "section": "main",
+       "bar_in_section": 2,
+       "frac": 0.2917,
+       "moved": null
+      },
+      {
+       "seconds": 2.9,
+       "bar": 2,
+       "beat": 1,
+       "section": "main",
+       "bar_in_section": 2,
+       "frac": 0.2083,
+       "moved": "the main is 2 bars now: moved to its last bar"
+      },
+      {
+       "seconds": 4.798,
+       "bar": 2,
+       "beat": 4,
+       "section": "main",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "the main is 2 bars now: moved to its last bar"
+      }
+     ]
+    },
+    {
+     "name": "sections written",
+     "score": "{\n  \"key\": \"C major\",\n  \"tempo\": 100,\n  \"progression\": \"I V\",\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    }\n  },\n  \"sections\": [\n    {\n      \"name\": \"x\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"y\",\n      \"bars\": 2\n    }\n  ]\n}",
+     "placed": [
+      {
+       "seconds": 0.0,
+       "bar": 1,
+       "beat": 1,
+       "section": "x",
+       "bar_in_section": 1,
+       "frac": 0.0,
+       "moved": "the main is gone: kept at bar 1 (in the x)"
+      },
+      {
+       "seconds": 3.1,
+       "bar": 2,
+       "beat": 2,
+       "section": "x",
+       "bar_in_section": 2,
+       "frac": 0.2917,
+       "moved": "the main is gone: kept at bar 2 (in the x)"
+      },
+      {
+       "seconds": 7.7,
+       "bar": 4,
+       "beat": 1,
+       "section": "y",
+       "bar_in_section": 2,
+       "frac": 0.2083,
+       "moved": "the main is gone: kept at bar 4 (in the y)"
+      },
+      {
+       "seconds": 9.598,
+       "bar": 4,
+       "beat": 4,
+       "section": "y",
+       "bar_in_section": 2,
+       "frac": 0.999,
+       "moved": "the main is gone: kept at bar 4 (in the y)"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

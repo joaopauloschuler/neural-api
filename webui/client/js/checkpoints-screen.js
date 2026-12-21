@@ -28,7 +28,7 @@
   };
   var OPEN_LICENCE_TEXT = 'Licence: free for any use.';
   var BUNDLED_TEXT = 'Part of the program';
-  var TRAINED_TEXT = 'Trained on this computer';
+  var TRAINED_TEXT = 'Trained on the server';
 
   // What the user chose; all but task and search stay in localStorage.
   var filters = { task: 'all', search: '', downloadedOnly: false, fits: true, maker: '', size: 'any', licence: 'any', sort: 'recommended' };
@@ -43,11 +43,11 @@
   var openRouteId = null;    // the entry id the pane's hash names
   var paneOpener = null;     // the row button that opened the pane
   var pendingOpener = null;  // the row button whose hash is on its way to open the pane
-  var pushedHash = null;     // the pane hash a row click added to the history, while it is current
   var pressedButton = null;  // the pane's action button last pressed, until its result shows
   var listScrollTop = 0;     // the list's scroll position while a narrow pane covers it
   var variantItems = newMap(); // entry id -> its item in the pane
   var pendingRouteId = null; // the entry #checkpoints/<task>/<id> asks for, until it can open
+  var routeCheck = null;
   var searchTimer = null;
   var shownTotalRamBytes;
   // Download job id -> entry id of downloads started on the Models screen.
@@ -151,7 +151,7 @@
       }));
       // One text per size: the group's name and maker with that size's own fields.
       group.searchTexts = group.entries.map(function (entry) {
-        return [group.name, group.maker, entry.name, entry.variant || '', entry.repo || '', entry.description || ''].join('\n').toLowerCase();
+        return [group.name, group.maker, entry.name, entry.variant || '', entry.repo || entry.model_folder || '', entry.description || ''].join('\n').toLowerCase();
       });
       if (group.maker) {
         makers[group.maker] = true;
@@ -247,7 +247,7 @@
     return filters.fits && hasTotalRam();
   }
 
-  // A bundled model whose file is missing or damaged is not on this computer.
+  // A bundled model whose file is missing or damaged is not on the server.
   function isLocal(entry) {
     return entry.state !== 'missing' && entry.state !== 'unusable';
   }
@@ -389,11 +389,6 @@
     }
   }
 
-  // The pane's hash: #checkpoints/<task or all>/<id>.
-  function paneHash(task, id) {
-    return '#checkpoints/' + task + '/' + encodeURIComponent(id);
-  }
-
   // A row adds the pane's hash to the history; the route opens the pane, so Back
   // closes it and a reload shows it again.
   function onRowOpen(key, button) {
@@ -401,13 +396,12 @@
     if (!group) {
       return;
     }
-    var hash = paneHash(filters.task, group.routeId);
+    var hash = parts.paneHash(filters.task, group.routeId);
     if (window.location.hash === hash) {
       openPane(key, button, group.routeId);
       return;
     }
     pendingOpener = button;
-    pushedHash = hash;
     window.location.hash = hash;
   }
 
@@ -448,7 +442,7 @@
     labelRow(row, 'all');
   }
 
-  // "0.5B Downloaded · in memory now", one span per variant on this computer.
+  // "0.5B Downloaded · in memory now", one span per variant on the server.
   function fillLocalRow(row, group) {
     var localEntries = group.entries.filter(isLocal);
     var texts = localEntries.map(function (entry) {
@@ -517,8 +511,8 @@
     var hiddenCount = isFitsActive() ? results.hiddenByMemory : 0;
     byId('checkpoints-hidden-line').hidden = hiddenCount === 0;
     byId('checkpoints-hidden-text').textContent = hiddenCount === 1
-      ? '1 model is hidden because it needs more memory than this computer has.'
-      : hiddenCount + ' models are hidden because they need more memory than this computer has.';
+      ? '1 model is hidden because it needs more memory than the server has.'
+      : hiddenCount + ' models are hidden because they need more memory than the server has.';
     var shownItems = results.shown.slice(0, shownRowCount);
     webui.placeRows(byId('checkpoints-all-list'), shownItems.map(function (item) {
       var row = rowOf(item.group, 'all');
@@ -542,22 +536,28 @@
   }
 
   // The one sentence (and button) for an empty list; hidden otherwise. While "On
-  // this computer" lists models, the sentences speak of the other models.
+  // the server" lists models, the sentences speak of the other models.
   function renderEmpty(localCount) {
     var text = '';
     var action = '';
     var isSearchMiss = false;
     var taskWord = filters.task === 'all' ? '' : parts.TASK_WORD[filters.task] + ' ';
     var noModel = localCount > 0 ? 'No other model' : 'No model';
-    if (filters.downloadedOnly) {
+    var noClassifiers = filters.task === 'classify' && !index.countByTask.classify;
+    if (noClassifiers) {
+      text = 'There are no trained classifiers yet.';
+    } else if (filters.downloadedOnly) {
       if (localCount === 0 && results.words.length > 0) {
         text = 'No model matches "' + filters.search.trim() + '". Check the spelling or clear the filters.';
         action = 'clear';
         isSearchMiss = true;
       } else if (localCount === 0) {
         text = filters.task === 'classify'
-          ? 'No trained model yet. Train one on the Train Image Classifiers screen.'
+          ? 'No trained classifier is ready. Clear the filters to see all classifiers.'
           : 'No ' + taskWord + 'model is downloaded yet. Clear "Downloaded only" to see every model.';
+        if (filters.task === 'classify') {
+          action = 'clear';
+        }
       }
     } else if ((index.countByTask[filters.task] || 0) === 0) {
       text = 'No ' + taskWord + 'model is in the list yet.';
@@ -569,10 +569,11 @@
       isSearchMiss = results.words.length > 0;
     } else if (results.shown.length === 0) {
       text = (localCount > 0 ? 'Every other matching model' : 'Every matching model') +
-        ' needs more memory than this computer has (' + webui.formatBytes(webui.system.total_ram_bytes) + ').';
+        ' needs more memory than the server has (' + webui.formatBytes(webui.system.total_ram_bytes) + ').';
       action = 'show-hidden';
     }
-    byId('checkpoints-empty').hidden = text === '';
+    byId('checkpoints-empty').hidden = text === '' || Boolean(byId('checkpoints-route-status').textContent);
+    byId('checkpoints-empty-train').hidden = !noClassifiers;
     webui.setTextIfChanged(byId('checkpoints-empty-text'), text);
     var button = byId('checkpoints-empty-action');
     button.hidden = action === '';
@@ -592,10 +593,15 @@
     }
     results = computeResults();
     shownTotalRamBytes = webui.system ? webui.system.total_ram_bytes : undefined;
+    var focused = document.activeElement;
     renderTools();
     renderAllBlock();
     var localCount = renderLocalBlock();
     renderEmpty(localCount);
+    // Back can restore a different task filter. Moving the focused row drops focus in WebKit.
+    if (focused && document.activeElement === document.body && focused.matches('.checkpoint-row-list [data-action="open"]')) {
+      focused.focus({ preventScroll: isWide() });
+    }
     if (isUserChange) {
       webui.setTextIfChanged(byId('checkpoints-result-count'),
         modelCountText(filters.downloadedOnly ? localCount : results.shown.length));
@@ -639,6 +645,9 @@
 
   // From GET /api/checkpoints/<id>: "12 voices", "Image sizes: 512 × 512, 768 × 512".
   function detailsText(entry) {
+    if (entry.classifier) {
+      return 'Model input ' + webui.classifierNetwork.inputText(entry.classifier) + ' px';
+    }
     if (entry.voices && entry.voices.length > 0) {
       return entry.voices.length === 1 ? '1 voice' : entry.voices.length + ' voices';
     }
@@ -730,17 +739,17 @@
   // A model that comes with the program (bundled) or was trained here has no Download or Delete here
   // (a trained one is deleted with the pane's Delete): state "bundled", or "unusable" with the server's sentence.
   function fillVariantItem(item, entry, group, groupLicence) {
-    var isOwnFile = entry.bundled || entry.trained_by_user;
+    var isOwnFile = entry.bundled || entry.trained_by_user || entry.model_folder;
     var isUnusable = isOwnFile && entry.state === 'unusable';
     item.setAttribute('data-state', isOwnFile ? (isUnusable ? 'unusable' : 'bundled')
       : DESIGN_ENTRY_STATE[entry.state] || 'not-downloaded');
     webui.fillFields(item, {
       name: entry.name,
-      size: entry.bundled ? BUNDLED_TEXT : entry.trained_by_user ? TRAINED_TEXT + ' · ' +
+      size: entry.model_folder ? parts.diskBytesText(entry.size_bytes) : entry.bundled ? BUNDLED_TEXT : entry.trained_by_user ? TRAINED_TEXT + ' · ' +
         parts.diskBytesText(entry.size_bytes) : webui.formatBytes(entry.size_bytes) + ' download',
       'memory-need': memoryNeedText(entry),
       description: entry.description && entry.description !== group.description ? entry.description : '',
-      details: detailsText(entry),
+      details: entry.model_folder ? (entry.external ? 'Server folder · ' : 'Uploaded copy · ') + entry.model_folder : detailsText(entry),
       'state-text': store.stateText(entry),
       error: isUnusable ? store.unusableText(entry) : entry.state === 'downloading' ? '' : store.errorText(entry),
       note: store.notes[entry.id] || ''
@@ -765,7 +774,7 @@
   }
 
   function renderPane() {
-    if (openGroupKey === null || !index) {
+    if (screen().hidden || openGroupKey === null || !index) {
       return;
     }
     var group = index.byKey[openGroupKey];
@@ -783,6 +792,10 @@
       'For ' + parts.SCREEN_TITLE_OF_TASK[group.task]);
     webui.setTextIfChanged(byId('checkpoint-pane-licence'), groupLicence);
     fillBadges(byId('checkpoint-pane-badges'), group, group.entries);
+    var entry = store.find(openRouteId);
+    webui.classifyView.showModelActions(entry);
+    byId('checkpoint-pane-chat').hidden = !(entry && entry.added_by_user && entry.task === 'chat' &&
+      entry.disk_state === 'on_disk');
     renderAddedActions(group);
     var list = byId('checkpoint-pane-variants');
     webui.placeRows(list, group.entries.map(function (entry) {
@@ -833,6 +846,7 @@
     paneOpener = opener;
     pressedButton = null;
     byId('checkpoint-pane-variants').textContent = '';
+    byId('checkpoint-pane').scrollTop = 0;
     screen().setAttribute('data-pane', 'open');
     markOpenRows();
     renderPane();
@@ -852,6 +866,7 @@
     var hadFocus = byId('checkpoint-pane').contains(document.activeElement);
     openGroupKey = null;
     openRouteId = null;
+    webui.classifyView.showModelActions(null);
     pressedButton = null;
     stopRenaming(false);
     screen().setAttribute('data-pane', 'closed');
@@ -893,7 +908,8 @@
     }
     block.setAttribute('data-state', paneRename.renamingId() === entry.id ? 'renaming' : 'idle');
     var removeButton = byId('checkpoint-pane-remove');
-    var removeLabel = entry.trained_by_user ? 'Delete' : 'Remove from list';
+    var removeLabel = entry.model_folder ? (entry.external ? 'Remove from library' : 'Delete uploaded copy')
+      : entry.trained_by_user ? 'Delete' : 'Remove from list';
     webui.setTextIfChanged(byId('checkpoint-pane-remove-label'), removeLabel);
     webui.setDisabledReason(removeButton, 'state', parts.removeBlockedReason(entry));
     [[byId('checkpoint-pane-rename'), 'Rename'], [removeButton, removeLabel]].forEach(function (pair) {
@@ -954,8 +970,7 @@
 
   // The hash loses the pane's id: Back when a row added that entry, else replaced.
   function leavePaneHash() {
-    if (pushedHash !== null && window.location.hash === pushedHash) {
-      pushedHash = null;
+    if (window.history.state && window.history.state.fromModelsList) {
       window.history.back();
     } else if (/^#checkpoints\/[^/]+\/./.test(window.location.hash)) {
       window.history.replaceState(null, '', taskHash());
@@ -963,27 +978,65 @@
   }
 
   function openRoutedEntry() {
-    if (pendingRouteId === null || !index) {
+    if (pendingRouteId === null || !index || routeCheck) {
       return;
     }
     var entry = store.find(pendingRouteId);
     var opener = pendingOpener;
-    // A list newer than this one is on its way (a model just added): it may hold the entry.
-    if (!entry && store.wantedCatalogueVersion !== null && store.wantedCatalogueVersion !== store.catalogueVersion) {
-      return;
-    }
     pendingRouteId = null;
     pendingOpener = null;
     if (!entry) {
       closePane(false);
-    } else if ((entry.group || entry.id) !== openGroupKey) {
-      openPane(entry.group || entry.id, opener, entry.id);
+      byId('checkpoints-route-status').textContent = 'WebUI could not find this model. Someone may have removed it.';
+      byId('checkpoints-empty').hidden = true;
+      return;
+    }
+    var key = entry.group || entry.id;
+    // View in Models can open the same hash again from Classify. Only the row's entry goes Back.
+    if (opener) {
+      window.history.replaceState({ fromModelsList: true }, '');
+    }
+    // The add dialog can open from an empty search. Keep the search when the new model matches.
+    if (!opener && filters.search && !matchingEntries(index.byKey[key], searchWords()).length) {
+      clearSearch();
+      refresh(false);
+    }
+    if (key !== openGroupKey) {
+      openPane(key, opener, entry.id);
     } else {
       openRouteId = entry.id;
+      renderPane();
       if (!byId('checkpoint-pane').contains(document.activeElement)) {
         byId('checkpoint-pane-heading').focus({ preventScroll: isWide() });
       }
     }
+  }
+
+  function clearRouteCheck() {
+    routeCheck = null;
+    pendingRouteId = null;
+    byId('checkpoints-route-status').textContent = '';
+  }
+
+  function checkRoute() {
+    var status = byId('checkpoints-route-status');
+    status.textContent = 'Reading the list of models…';
+    var check = store.refreshList();
+    routeCheck = check;
+    function finish(error) {
+      if (routeCheck !== check || screen().hidden) {
+        return;
+      }
+      routeCheck = null;
+      if (error && !store.find(pendingRouteId)) {
+        status.textContent = 'WebUI could not read the model list. ' + error.message;
+        pendingRouteId = null;
+      } else {
+        status.textContent = '';
+      }
+      onStoreChange();
+    }
+    check.then(function () { finish(); }, finish);
   }
 
   // {task, id} of a sub-path: [], [task], [task, id] with task one of TASKS or
@@ -1004,28 +1057,29 @@
   // #checkpoints, #checkpoints/<task>, #checkpoints/<task or all>/<id> (opens that
   // pane); isScreenChange: coming from another screen, where a task clears the search.
   function applyRoute(subPath, isScreenChange) {
+    clearRouteCheck();
     // #checkpoints/add: the add dialog (checkpoints-add.js) over the list as it is.
     if (subPath[0] === 'add') {
       onStoreChange();
       return;
     }
     var route = parseRoute(subPath);
-    if (window.location.hash !== pushedHash) {
-      pushedHash = null;
-    }
     if (route.task !== filters.task) {
       filters.task = route.task;
       shownRowCount = ROWS_PER_STEP;
     }
-    if (isScreenChange && route.task !== 'all' && filters.search !== '') {
-      filters.search = '';
-      byId('checkpoints-search').value = '';
-      shownRowCount = ROWS_PER_STEP;
+    if (isScreenChange && route.task !== 'all') {
+      clearSearch();
     }
     pendingRouteId = route.id;
     if (route.id === null) {
       pendingOpener = null;
       closePane(false);
+    }
+    if ((route.id && !store.find(route.id)) ||
+        (!route.id && filters.task === 'classify' && !store.byTask('classify').length)) {
+      closePane(false);
+      checkRoute();
     }
     if (index && index.version === store.catalogueVersion) {
       refresh(false);
@@ -1037,13 +1091,10 @@
 
   // ---------------------------------------------------------------- controls
 
-  function isTextField(element) {
-    var tag = element && element.tagName;
-    return tag === 'TEXTAREA' || tag === 'SELECT' || (element && element.isContentEditable) ||
-      (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].indexOf(element.type) < 0);
-  }
-
   function setFilter(name, value) {
+    if (!routeCheck) {
+      clearRouteCheck();
+    }
     filters[name] = value;
     if (SAVED_FILTERS.indexOf(name) >= 0) {
       saveFilters();
@@ -1051,9 +1102,17 @@
     refresh(true);
   }
 
-  function clearFilters() {
+  function clearSearch() {
+    window.clearTimeout(searchTimer);
+    if (filters.search) {
+      shownRowCount = ROWS_PER_STEP;
+    }
     filters.search = '';
     byId('checkpoints-search').value = '';
+  }
+
+  function clearFilters() {
+    clearSearch();
     filters.downloadedOnly = false;
     filters.maker = '';
     filters.size = 'any';
@@ -1081,12 +1140,13 @@
     });
     document.querySelectorAll('input[name="checkpoints-task"]').forEach(function (radio) {
       radio.addEventListener('change', function () {
-        var formerHash = window.location.hash;
         filters.task = radio.value;
-        window.history.replaceState(null, '', openRouteId !== null ? paneHash(filters.task, openRouteId) : taskHash());
-        if (pushedHash === formerHash) {
-          pushedHash = window.location.hash;
+        clearRouteCheck();
+        if (filters.task === 'classify' && !store.byTask('classify').length) {
+          checkRoute();
         }
+        window.history.replaceState(window.history.state, '',
+          openRouteId !== null ? parts.paneHash(filters.task, openRouteId) : taskHash());
         refresh(true);
       });
     });
@@ -1125,6 +1185,13 @@
       closePane(true);
     });
     byId('checkpoint-pane-rename').addEventListener('click', startRenaming);
+    byId('checkpoint-pane-chat').addEventListener('click', function () {
+      var entry = openAddedEntry();
+      if (entry && entry.task === 'chat' && entry.disk_state === 'on_disk') {
+        store.select('chat', entry.id);
+        window.location.hash = '#chat';
+      }
+    });
     byId('checkpoint-pane-remove').addEventListener('click', removeAddedModel);
     paneRename = parts.wireAddedRename({
       box: byId('checkpoint-pane-added'),
@@ -1135,17 +1202,7 @@
       cancel: byId('checkpoint-pane-rename-cancel'),
       renameButton: byId('checkpoint-pane-rename')
     });
-    // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
-    document.addEventListener('keydown', function (event) {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
-          screen().hidden || search.offsetParent === null || isTextField(event.target) ||
-          (event.target.closest && event.target.closest('.modal, .offcanvas'))) {
-        return;
-      }
-      event.preventDefault();
-      search.focus();
-      search.select();
-    });
+    webui.bindSearchShortcut(screen(), search);
     // Escape empties the search box when it holds text, else closes the pane.
     screen().addEventListener('keydown', function (event) {
       if (event.key !== 'Escape' || event.defaultPrevented) {
@@ -1207,6 +1264,8 @@
           store.fetch({ rescan: true }).catch(function () {});
         }
         applyRoute(event.detail.subPath, event.detail.isScreenChange);
+      } else {
+        webui.classifyView.showModelActions(null);
       }
     });
     if (!screen().hidden) {

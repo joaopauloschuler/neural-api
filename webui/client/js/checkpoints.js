@@ -50,6 +50,10 @@
     return Object.create(null);
   }
 
+  function paneHash(task, id) {
+    return '#checkpoints/' + task + '/' + encodeURIComponent(id);
+  }
+
   // Bytes on disk as formatBytes shows them, "under 1 MB" where that would read "0 MB".
   function diskBytesText(bytes) {
     return bytes < HALF_MB ? 'under 1 MB' : webui.formatBytes(bytes);
@@ -124,6 +128,7 @@
     failedDetailIds: newMap(),  // id -> true when that request failed, until the next fetch
     requestErrors: newMap(),    // id -> sentence of a failed download or delete request
     pins: newMap(),             // task -> {id, onChoose} while a view of this page fixes the task's model
+    unsavedSelections: newMap(), // task -> model id when the browser refuses to save the choice
     notes: newMap(),            // id -> note about a running delete, such as the wait for a busy compute lane
     statesCount: 0,             // GET /api/checkpoint-states replies applied so far
     listeners: [],
@@ -131,6 +136,19 @@
     isFetchWanted: false,
     isRescanWanted: false,
     lastSlotKey: null,
+
+    // A training or folder import can finish before the next system poll. Wait for
+    // the catalogue it requests, including a fetch queued behind an older one.
+    refreshList: async function () {
+      await webui.refreshSystem({ afterPending: true });
+      await this.fetchPromise;
+      if (!this.reply || this.wantedCatalogueVersion !== this.catalogueVersion) {
+        await (this.fetchPromise || this.fetch());
+      }
+      if (this.wantedCatalogueVersion !== this.catalogueVersion) {
+        throw new Error('The model list changed. Please try again.');
+      }
+    },
 
     // GET /api/catalogue when GET /api/system names another version, then GET
     // /api/checkpoint-states (options.rescan: ?rescan=1); a call during a fetch runs one more after it.
@@ -328,7 +346,7 @@
     },
 
     // The entry the task's panel offers: the recommended one, or when it needs more
-    // memory than this computer has, the largest of its group known to fit.
+    // memory than the server has, the largest of its group known to fit.
     offered: function (task) {
       var recommendedEntry = this.recommended(task);
       if (!recommendedEntry || !needsMoreMemory(recommendedEntry)) {
@@ -345,7 +363,7 @@
     // "Not downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%", "Downloaded", "Loading into memory",
     // "Downloaded · in memory now"; part of the program or trained here: "Ready", "Ready · in memory now", the unusable words.
     stateText: function (entry) {
-      if (entry.bundled || entry.trained_by_user) {
+      if (entry.bundled || entry.trained_by_user || entry.model_folder) {
         return entry.state === 'unusable' ? (entry.bundled ? 'Model file missing' : 'Damaged: cannot be used')
           : entry.state === 'loading' ? 'Loading into memory' : entry.state === 'loaded' ? 'Ready · in memory now' : 'Ready';
       }
@@ -391,7 +409,7 @@
     // "#checkpoints/<task>/<id>" of a download job's entry, or null when unknown.
     downloadJobHash: function (job) {
       var entry = this.find((job.result && job.result.checkpoint_id) || this.downloadEntryIds[job.id] || '');
-      return entry ? '#checkpoints/' + entry.task + '/' + encodeURIComponent(entry.id) : null;
+      return entry ? paneHash(entry.task, entry.id) : null;
     },
 
     // Entries of the task with every file on disk (loaded ones included).
@@ -447,7 +465,7 @@
           return entry.id === pin.id;
         })[0] || null;
       }
-      var rememberedId = webui.storage.get(STORAGE_PREFIX + task);
+      var rememberedId = this.unsavedSelections[task] || webui.storage.get(STORAGE_PREFIX + task);
       var pick = onDisk.filter(function (entry) {
         return entry.id === rememberedId;
       })[0] || onDisk.filter(function (entry) {
@@ -457,7 +475,9 @@
     },
 
     select: function (task, id) {
-      webui.storage.set(STORAGE_PREFIX + task, id);
+      var key = STORAGE_PREFIX + task;
+      webui.storage.set(key, id);
+      this.unsavedSelections[task] = webui.storage.get(key) === id ? null : id;
       this.notify();
     },
 
@@ -480,7 +500,7 @@
         return { state: 'ready', entry: readyEntry };
       }
       var offeredEntry = this.offered(task);
-      if (offeredEntry && offeredEntry.bundled) {
+      if (offeredEntry && (offeredEntry.bundled || offeredEntry.model_folder)) {
         return { state: 'unusable', entry: offeredEntry };
       }
       var downloadingEntry = this.byTask(task).filter(function (entry) {
@@ -621,7 +641,7 @@
       var name = this.find(id) ? this.find(id).name : id;
       var isTrained = Boolean(this.find(id) && this.find(id).trained_by_user);
       return this.unloadIfLoaded(id, isTrained ? 'Delete' : 'Remove from list').then(function () {
-        return webui.api.del('/api/added-models/' + encodeURIComponent(id), isKeepingFiles ? { keep_files: true } : undefined);
+        return webui.api.del('/api/added-models/' + encodeURIComponent(id), isKeepingFiles ? { keep_files: true } : {});
       }).then(function (reply) {
         webui.announce(name + (isTrained ? ' was deleted.' : ' was removed.') +
           (reply.freed_bytes > 0 ? ' ' + diskBytesText(reply.freed_bytes) + ' freed.' : ''));
@@ -664,14 +684,14 @@
     return gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb);
   }
 
-  // True when the entry's ram_bytes is above this computer's memory as both are shown.
+  // True when the entry's ram_bytes is above the server's memory as both are shown.
   function needsMoreMemory(entry) {
     var system = webui.system;
     return Boolean(entry && entry.ram_bytes && system && system.total_ram_bytes &&
       shownGB(entry.ram_bytes) > shownGB(system.total_ram_bytes));
   }
 
-  // "Qwen-Image 2.1 needs about 13 GB of memory ..." when needsMoreMemory(entry); else ''.
+  // "Qwen-Image 2.1 needs about 17 GB of memory ..." when needsMoreMemory(entry); else ''.
   function memoryWarning(entry) {
     if (!needsMoreMemory(entry)) {
       return '';
@@ -681,7 +701,7 @@
     return entry.name + (entry.ram_bytes_is_lower_bound
       ? ' needs at least about ' + need + ' of memory while it works.'
       : ' needs about ' + need + ' of memory while it works (an estimate).') +
-      ' This computer has ' + have + '. The program may become very slow or stop.' +
+      ' The server has ' + have + '. The program may become very slow or stop.' +
       ' Choose a smaller model, or use a computer with more memory.';
   }
 
@@ -693,7 +713,7 @@
       return Promise.resolve(true);
     }
     return webui.confirm({
-      title: entry.name + ' may not fit in this computer\'s memory',
+      title: entry.name + ' may not fit in the server\'s memory',
       text: text,
       acceptLabel: 'Try anyway',
       cancelLabel: 'Cancel'
@@ -745,6 +765,7 @@
 
   webui.checkpoints = store;
   store.confirmMemory = confirmMemory;
+  store.memoryWarning = memoryWarning;
   store.needsMoreMemory = needsMoreMemory;
 
   // ---------------------------------------------------------------- shared rendering
@@ -842,10 +863,19 @@
     var freedText = !hasFiles ? '' : entry.bytes_on_disk < HALF_MB ? 'This frees less than 1 MB of disk space. '
       : 'This frees up to ' + webui.formatBytes(entry.bytes_on_disk) + ' of disk space. ';
     var memoryText = entry.state === 'loaded' ? ' It is in memory now; the program frees that memory first.' : '';
+    if (entry.model_folder) {
+      return webui.confirm({
+        title: entry.external ? 'Remove ' + entry.name + ' from the library?' : 'Delete the uploaded copy of ' + entry.name + '?',
+        text: (entry.external ? 'The original files stay in the server folder.' :
+          'WebUI deletes the uploaded files from the server. Your computer keeps the originals.') + memoryText,
+        acceptLabel: entry.external ? 'Remove from library' : 'Delete uploaded copy',
+        cancelLabel: 'Keep'
+      });
+    }
     if (entry.trained_by_user) {
       return webui.confirm({
         title: 'Delete ' + entry.name + '?',
-        text: 'The trained model is deleted from this computer. ' + freedText +
+        text: 'The trained model is deleted from the server. ' + freedText +
           'Its dataset stays; to have the model again, train it again.' + memoryText,
         acceptLabel: 'Delete',
         cancelLabel: 'Keep'
@@ -941,6 +971,7 @@
 
   // The parts the Models screen (checkpoints-screen.js) shares with the panels.
   webui.checkpointParts = {
+    paneHash: paneHash,
     wireAddedRename: wireAddedRename,
     removeBlockedReason: removeBlockedReason,
     confirmRemoveAdded: confirmRemoveAdded,
@@ -1045,7 +1076,7 @@
       panel.setAttribute('data-checkpoint-id', entry.id);
       webui.fillFields(panel, {
         'missing-title': MISSING_TITLE[task],
-        description: entry.description + ' It downloads once and stays on this computer.',
+        description: entry.description + ' It downloads once and stays on the server.',
         name: entry.name,
         'download-label': downloadLabel(entry),
         error: store.errorText(entry)

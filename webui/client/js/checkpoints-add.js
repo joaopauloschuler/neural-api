@@ -1,6 +1,4 @@
-// "Add a model from Hugging Face" (#add-model-dialog), opened by the route
-// #checkpoints/add: step 1 asks for the name (POST /api/hub/inspect), step 2
-// shows what the server found and adds it (POST /api/added-models).
+// Add a model from a server folder, this computer or Hugging Face.
 (function () {
   'use strict';
 
@@ -18,6 +16,7 @@
   var ACCEPT_LABEL_WITHOUT_LICENCE = 'No licence is stated on Hugging Face. I have looked at the model page and I accept' +
     ' the risk of using this model.';
 
+  var folderOperation = null;
   var modal = null;
   var opener = null;          // the element that had the focus when the dialog opened
   var isOpenedByRoute = false; // the route came by a hash change, so closing goes Back
@@ -39,7 +38,7 @@
   function setStep(state) {
     content().setAttribute('data-state', state);
     var isBusy = state === 'checking' || state === 'adding';
-    byId('add-model-input').readOnly = state === 'checking';
+    byId('add-model-fields').disabled = isBusy;
     byId('add-model-name').readOnly = state === 'adding';
     byId('add-model-accept').disabled = state === 'adding';
     ['add-model-check', 'add-model-back', 'add-model-add', 'add-model-add-download'].forEach(function (buttonId) {
@@ -99,9 +98,96 @@
 
   // ---------------------------------------------------------------- step 1
 
+  function source() {
+    return byId('add-model-source').value;
+  }
+
+  function folderFiles() {
+    return Array.from(byId('add-model-upload').files).filter(function (file) {
+      return file.size && file.name.length <= 240 && file.webkitRelativePath.split('/').length === 2 &&
+        /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.(json|bin|safetensors|jinja)$/.test(file.name);
+    });
+  }
+
+  function showSource() {
+    var selected = source();
+    clearErrors();
+    showError('add-model-folder-error', '');
+    byId('add-model-hub').hidden = selected !== 'hub';
+    byId('add-model-folder').hidden = selected !== 'server' && selected !== 'client';
+    byId('add-model-server').hidden = selected !== 'server';
+    byId('add-model-client').hidden = selected !== 'client';
+    var button = byId('add-model-check');
+    button.hidden = !selected;
+    button.textContent = selected === 'hub' ? 'Check' : selected === 'client' ? 'Upload model' : 'Add model';
+  }
+
+  function cancelFolder() {
+    if (folderOperation) {
+      folderOperation.cancelled = true;
+      if (folderOperation.controller) {
+        folderOperation.controller.abort();
+      }
+      folderOperation = null;
+    }
+  }
+
+  async function addFolder() {
+    var body = { name: parts.trimAddedName(byId('add-model-folder-name').value) };
+    var files = source() === 'client' ? folderFiles() : null;
+    var problem = parts.addedNameProblem(body.name);
+    if (!files) {
+      body.path = byId('add-model-path').value.trim();
+      if (!body.path) {
+        problem = 'Enter a folder path on the server.';
+      }
+    } else if (!files.length) {
+      problem = 'Choose a folder with model files on this computer.';
+    }
+    showError('add-model-folder-error', problem || '');
+    if (problem) {
+      return;
+    }
+    var operation = {};
+    folderOperation = operation;
+    function current() {
+      return folderOperation === operation;
+    }
+    setStep('checking');
+    setStatus(files ? 'Starting upload…' : 'Checking the server folder…');
+    try {
+      var reply = files ? await webui.uploadFolder('/api/model-imports', operation, body, files,
+        byId('add-model-status'), current) : await webui.api.post('/api/model-imports', body, { timeoutMs: 0 });
+      if (reply) {
+        webui.announce(reply.checkpoint.name + ' was added.');
+        await store.refreshList();
+        if (current()) {
+          close(paneHashOf(reply.checkpoint.id));
+        }
+      }
+    } catch (error) {
+      if (current()) {
+        showError('add-model-folder-error', reply ? 'Model added. Refresh the list to see it.' : error.message);
+      }
+    } finally {
+      if (current()) {
+        folderOperation = null;
+        setStep('ask');
+        setStatus('');
+      }
+    }
+  }
+
   function check() {
     var text = byId('add-model-input').value.trim();
     if (content().getAttribute('data-state') !== 'ask') {
+      return;
+    }
+    if (!source()) {
+      return;
+    }
+    if (source() !== 'hub') {
+      addFolder();
       return;
     }
     clearErrors();
@@ -249,7 +335,7 @@
   function paneHashOf(id) {
     var entry = store.find(id);
     var isAll = returnHash === '#checkpoints' || /^#checkpoints\/all(\/|$)/.test(returnHash);
-    return '#checkpoints/' + (isAll || !entry ? 'all' : entry.task) + '/' + encodeURIComponent(id);
+    return parts.paneHash(isAll || !entry ? 'all' : entry.task, id);
   }
 
   // Below 576 px the example address does not fit the field: a shorter placeholder.
@@ -278,6 +364,10 @@
     clearErrors();
     setStatus('');
     setStep('ask');
+    byId('add-model-form').reset();
+    byId('add-model-selection').textContent = '';
+    byId('add-model-source').value = MODEL_NAME_TEXT.test(search) ? 'hub' : '';
+    showSource();
     byId('add-model-input').value = MODEL_NAME_TEXT.test(search) ? search : '';
     showPlaceholder();
     modal = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
@@ -323,11 +413,22 @@
 
   function start() {
     var dialogElement = byId('add-model-dialog');
+    byId('add-model-source').addEventListener('change', showSource);
+    byId('add-model-upload').addEventListener('change', function () {
+      var files = folderFiles();
+      var bytes = files.reduce(function (sum, file) { return sum + file.size; }, 0);
+      byId('add-model-selection').textContent = files.length + ' of ' + this.files.length +
+        ' files · ' + webui.formatBytes(bytes) + '. WebUI uploads supported model files in the top folder only.';
+      if (files.length && !byId('add-model-folder-name').value) {
+        byId('add-model-folder-name').value = files[0].webkitRelativePath.split('/')[0];
+      }
+    });
     dialogElement.addEventListener('shown.bs.modal', function () {
-      byId('add-model-input').focus();
+      byId(source() === 'hub' ? 'add-model-input' : 'add-model-source').focus();
     });
     dialogElement.addEventListener('hide.bs.modal', function () {
       isClosing = true;
+      cancelFolder();
     });
     dialogElement.addEventListener('hidden.bs.modal', onHidden);
     byId('add-model-form').addEventListener('submit', function (event) {
@@ -361,9 +462,7 @@
         return;
       }
       // A model another tab added is not in this page's list yet: read it first.
-      var listRead = store.find(listed.id) ? Promise.resolve() : webui.refreshSystem().then(function () {
-        return store.fetch();
-      }).catch(function () {});
+      var listRead = store.find(listed.id) ? Promise.resolve() : store.refreshList().catch(function () {});
       listRead.then(function () {
         close(paneHashOf(listed.id));
       });

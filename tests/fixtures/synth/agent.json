@@ -1,0 +1,430 @@
+{
+ "source": "schu-video-generator",
+ "commit": "d809763",
+ "tool": "tools/synth_agent_fixture.py",
+ "replies": [
+  {
+   "text": "summary: slower intro\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\nn1: made the intro slower\nn2: kept the bass",
+   "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n",
+   "explanations": {
+    "n1": "made the intro slower",
+    "n2": "kept the bass"
+   },
+   "summary": "slower intro"
+  },
+  {
+   "text": "**Summary:** **brighter kick**\n\nSome words.\n```\nnot this\n```\n```text\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n- **n3**: the kick is brighter\n* `n4` - second line\n• n5 – third\n  n6) fourth   \nn7 — fifth\nn1: first\nn1: again (ignored)\nn123456: too many digits\nn0: zero\n",
+   "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n",
+   "explanations": {
+    "n3": "the kick is brighter",
+    "n4": "second line",
+    "n5": "third",
+    "n6": "fourth",
+    "n7": "fifth",
+    "n1": "first",
+    "n0": "zero"
+   },
+   "summary": "brighter kick"
+  },
+  {
+   "text": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "explanations": {},
+   "summary": null
+  },
+  {
+   "text": "no block here\nn2. only a line\nsummary:   \n",
+   "score": null,
+   "explanations": {
+    "n2": "only a line"
+   },
+   "summary": ""
+  },
+  {
+   "text": "```json\n[{\"op\": \"set\", \"path\": \"tempo\", \"value\": 100}]\n```\nsummary: tempo 100\nn1:: colons\nn9:    \n",
+   "score": "[{\"op\": \"set\", \"path\": \"tempo\", \"value\": 100}]\n",
+   "explanations": {
+    "n1": ": colons",
+    "n9": ""
+   },
+   "summary": "tempo 100"
+  },
+  {
+   "text": "```text\nfirst: block\n```\n```json\n{\"a\": 1}\n```\n```\nlonger block here with more text\n```\n",
+   "score": "{\"a\": 1}\n",
+   "explanations": {},
+   "summary": null
+  },
+  {
+   "text": "summary: one\nSUMMARY: two\n```json\n{}\n```\r\nn1: windows line\r\n",
+   "score": "{}\n",
+   "explanations": {
+    "n1": "windows line"
+   },
+   "summary": "one"
+  },
+  {
+   "text": "``` json extra words\n{\"x\": 1}\n```",
+   "score": "{\"x\": 1}\n",
+   "explanations": {},
+   "summary": null
+  }
+ ],
+ "explanations": [
+  {
+   "given": {
+    "n1": "  a   line\twith  spaces "
+   },
+   "summary_given": "  a summary  ",
+   "explanations": {
+    "n1": "a line with spaces"
+   },
+   "summary": "a summary"
+  },
+  {
+   "given": {
+    "n2": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "summary_given": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "explanations": {
+    "n2": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+   },
+   "summary": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…"
+  },
+  {
+   "given": {
+    "n0": "zero"
+   },
+   "summary_given": null,
+   "error": "explanations: 'n0' is not a note id (n1, n2...)",
+   "summary": null
+  },
+  {
+   "given": {
+    "n1": "   "
+   },
+   "summary_given": "",
+   "error": "explanations.n1: one line of text",
+   "summary": null
+  },
+  {
+   "given": {
+    "n99999": "last"
+   },
+   "summary_given": "   ",
+   "explanations": {
+    "n99999": "last"
+   },
+   "summary": null
+  }
+ ],
+ "diffs": [
+  {
+   "name": "tempo",
+   "before": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "after": "{\n  \"key\": \"A minor\",\n  \"tempo\": 100,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "label": "set tempo 100",
+   "summary": {
+    "parent": 1,
+    "version": 2,
+    "label": "set tempo 100",
+    "changed_lines": 2,
+    "diff": "--- v1\n+++ v2\n@@ -2,3 +2,3 @@\n   \"key\": \"A minor\",\n-  \"tempo\": 120,\n+  \"tempo\": 100,\n   \"progression\": \"i VI III VII\","
+   }
+  },
+  {
+   "name": "same",
+   "before": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "after": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "label": "nothing",
+   "summary": {
+    "parent": 1,
+    "version": 2,
+    "label": "nothing",
+    "changed_lines": 0,
+    "diff": ""
+   }
+  },
+  {
+   "name": "sections",
+   "before": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "after": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"drop\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "label": "add a section",
+   "summary": {
+    "parent": 1,
+    "version": 2,
+    "label": "add a section",
+    "changed_lines": 4,
+    "diff": "--- v1\n+++ v2\n@@ -7,2 +7,6 @@\n       \"name\": \"intro\",\n+      \"bars\": 2\n+    },\n+    {\n+      \"name\": \"drop\",\n       \"bars\": 2"
+   }
+  },
+  {
+   "name": "long, popular lines",
+   "before": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"t0\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t1\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t2\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t3\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t4\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t5\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t6\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t7\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t8\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t9\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t10\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t11\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t12\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t13\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t14\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t15\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t16\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t17\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t18\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t19\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t20\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t21\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t22\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t23\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t24\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t25\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t26\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t27\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t28\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t29\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t30\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t31\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t32\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t33\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t34\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t35\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t36\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t37\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t38\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t39\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t40\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t41\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t42\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t43\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t44\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t45\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t46\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t47\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t48\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t49\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t50\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t51\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t52\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t53\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t54\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t55\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t56\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t57\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t58\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t59\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    }\n  }\n}",
+   "after": "{\n  \"key\": \"A minor\",\n  \"tempo\": 100,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"t0\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t1\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t2\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t3\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t4\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t5\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t6\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t7\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t8\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t9\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t10\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t11\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t12\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t13\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t14\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t15\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t16\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t17\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t18\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t19\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t20\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t21\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t22\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t23\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t24\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t25\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t26\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t27\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t28\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t29\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t30\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t31\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t32\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t33\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t34\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t35\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t36\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t37\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t38\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t39\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t40\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t41\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t42\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t43\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t44\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t45\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t46\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t47\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t48\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t49\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t50\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t51\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t52\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t53\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t54\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t55\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t56\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": -3\n    },\n    \"t57\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t58\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    },\n    \"t59\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\",\n      \"volume\": 0\n    }\n  }\n}",
+   "label": "many volumes",
+   "summary": {
+    "parent": 1,
+    "version": 2,
+    "label": "many volumes",
+    "changed_lines": 20,
+    "diff": "--- v1\n+++ v2\n@@ -2,3 +2,3 @@\n   \"key\": \"A minor\",\n-  \"tempo\": 120,\n+  \"tempo\": 100,\n   \"progression\": \"i VI III VII\",\n@@ -18,3 +18,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -53,3 +53,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -88,3 +88,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -123,3 +123,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -158,3 +158,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -193,3 +193,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -228,3 +228,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -263,3 +263,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },\n@@ -298,3 +298,3 @@\n       \"steps\": \"x... x... x... x...\",\n-      \"volume\": 0\n+      \"volume\": -3\n     },"
+   }
+  },
+  {
+   "name": "from empty",
+   "before": "",
+   "after": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+   "label": "all new",
+   "summary": {
+    "parent": 1,
+    "version": 2,
+    "label": "all new",
+    "changed_lines": 25,
+    "diff": "--- v1\n+++ v2\n@@ -0,0 +1,25 @@\n+{\n+  \"key\": \"A minor\",\n+  \"tempo\": 120,\n+  \"progression\": \"i VI III VII\",\n+  \"sections\": [\n+    {\n+      \"name\": \"intro\",\n+      \"bars\": 2\n+    },\n+    {\n+      \"name\": \"verse\",\n+      \"bars\": 4\n+    }\n+  ],\n+  \"tracks\": {\n+    \"kick\": {\n+      \"instrument\": \"kick\",\n+      \"steps\": \"x... x... x... x...\"\n+    },\n+    \"bass\": {\n+      \"instrument\": \"bass\",\n+      \"steps\": \"1 . 1 . 5 . 1 .\"\n+    }\n+  }\n+}"
+   }
+  }
+ ],
+ "headlines": [
+  {
+   "doc": {
+    "facts": {
+     "voice_share": 0.4251,
+     "bass_share": 0.125,
+     "highs_db": -17.5,
+     "lufs": -28.04,
+     "true_peak": -9.95
+    },
+    "findings": [
+     {
+      "topic": "voice range",
+      "level": "fix",
+      "text": "too much"
+     },
+     {
+      "topic": "bass",
+      "level": "note",
+      "text": "a lot"
+     },
+     {
+      "topic": "sections",
+      "level": "note",
+      "text": "the lift is flat"
+     },
+     {
+      "topic": "sections",
+      "level": "fix",
+      "text": "the lift drops"
+     },
+     {
+      "topic": "sections",
+      "level": "note",
+      "text": "the build is weak"
+     },
+     {
+      "topic": "bass",
+      "level": "ok",
+      "text": "fine after all"
+     }
+    ],
+    "sections": [
+     {
+      "name": "intro"
+     },
+     {
+      "name": "build",
+      "build_db": 2.25
+     },
+     {
+      "name": "lift",
+      "lift_db": -0.04
+     }
+    ]
+   },
+   "headline": [
+    {
+     "name": "voice",
+     "value": "43 %",
+     "level": "fix",
+     "title": "share of the sound in the voice's range (300 Hz-3 kHz); the loudest bar there must stay under the limit"
+    },
+    {
+     "name": "bass",
+     "value": "12 %",
+     "level": "ok",
+     "title": "share of the power under 150 Hz"
+    },
+    {
+     "name": "highs",
+     "value": "-18 dB",
+     "level": "ok",
+     "title": "level above 5 kHz against the whole"
+    },
+    {
+     "name": "build",
+     "value": "+2.2 dB",
+     "level": "note",
+     "title": "the build: the build is weak"
+    },
+    {
+     "name": "lift",
+     "value": "-0.0 dB",
+     "level": "fix",
+     "title": "the lift: the lift is flat; the lift drops"
+    },
+    {
+     "name": "loudness",
+     "value": "-28.0 LUFS",
+     "level": "ok",
+     "title": "integrated, as a video plays it at volume 0; true peak -9.9 dBTP"
+    }
+   ]
+  },
+  {
+   "doc": {
+    "facts": {
+     "voice_share": 0.005,
+     "bass_share": 0.995,
+     "highs_db": 0.5,
+     "lufs": -27.95,
+     "true_peak": -1.05
+    },
+    "findings": [],
+    "sections": []
+   },
+   "headline": [
+    {
+     "name": "voice",
+     "value": "0 %",
+     "level": "ok",
+     "title": "share of the sound in the voice's range (300 Hz-3 kHz); the loudest bar there must stay under the limit"
+    },
+    {
+     "name": "bass",
+     "value": "100 %",
+     "level": "ok",
+     "title": "share of the power under 150 Hz"
+    },
+    {
+     "name": "highs",
+     "value": "0 dB",
+     "level": "ok",
+     "title": "level above 5 kHz against the whole"
+    },
+    {
+     "name": "loudness",
+     "value": "-27.9 LUFS",
+     "level": "ok",
+     "title": "integrated, as a video plays it at volume 0; true peak -1.1 dBTP"
+    }
+   ]
+  }
+ ],
+ "prompts": [
+  {
+   "request": {
+    "format": 1,
+    "id": "r1",
+    "created": "2026-12-16T12:00:00",
+    "session": "s",
+    "instruction": "Polish the rhythm.",
+    "reply_format": "Reply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.",
+    "blank": false,
+    "for_narration": false,
+    "title": "calm",
+    "base": 2,
+    "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n\n",
+    "notes": [
+     {
+      "id": "n1",
+      "text": "this part drags",
+      "bar": 3,
+      "beat": 2,
+      "section": "verse",
+      "seconds": 4.25,
+      "made_on": "v1"
+     },
+     {
+      "id": "n2",
+      "text": "quote \"here\"",
+      "bar": 3,
+      "beat": 2,
+      "section": "verse",
+      "seconds": 9.95,
+      "made_on": "v1",
+      "moved": "was bar 2 on v1; the sections changed"
+     }
+    ],
+    "check": {
+     "verdict": "fine",
+     "level": "ok",
+     "headline": [],
+     "findings": [],
+     "text": "line one\nline two\n\n"
+    },
+    "diff": {
+     "parent": 1,
+     "version": 2,
+     "label": "set tempo 100",
+     "changed_lines": 2,
+     "diff": "--- v1\n+++ v2\n@@ -1 +1 @@"
+    }
+   },
+   "prompt": "# Music to change: calm (version v2)\n\nPolish the rhythm.\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## Notes\n- n1: bar 3, beat 2, in the verse (4.2 s): \"this part drags\"\n- n2: bar 3, beat 2, in the verse (9.9 s) (was bar 2 on v1; the sections changed): \"quote \"here\"\"\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n\n## The check report\n\n```text\nline one\nline two\n```\n\n## What changed from v1 to v2 (set tempo 100)\n\n```diff\n--- v1\n+++ v2\n@@ -1 +1 @@\n```\n"
+  },
+  {
+   "request": {
+    "format": 1,
+    "id": "r1",
+    "created": "2026-12-16T12:00:00",
+    "session": "s",
+    "instruction": "Polish the rhythm.",
+    "reply_format": "Reply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.",
+    "blank": false,
+    "for_narration": false,
+    "title": "",
+    "base": 1,
+    "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+    "notes": [],
+    "check": null,
+    "diff": null
+   },
+   "prompt": "# Music to change: a piece (version v1)\n\nPolish the rhythm.\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n"
+  },
+  {
+   "request": {
+    "format": 1,
+    "id": "r1",
+    "created": "2026-12-16T12:00:00",
+    "session": "s",
+    "instruction": "Polish the rhythm.",
+    "reply_format": "Reply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.",
+    "blank": false,
+    "for_narration": false,
+    "title": null,
+    "base": 4,
+    "score": "{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}",
+    "notes": [
+     {
+      "id": "n1",
+      "text": "this part drags",
+      "bar": 3,
+      "beat": 2,
+      "section": "verse",
+      "seconds": 4.25,
+      "made_on": "v1"
+     }
+    ],
+    "check": {
+     "verdict": "fine",
+     "level": "ok",
+     "headline": [],
+     "findings": [],
+     "text": null
+    },
+    "diff": null
+   },
+   "prompt": "# Music to change: a piece (version v4)\n\nPolish the rhythm.\n\nReply with: a first line `summary: <a few words naming the change>`; the full score in one ```json code block; then one line per note, `n1: what you changed and why`.\n\n## Notes\n- n1: bar 3, beat 2, in the verse (4.2 s): \"this part drags\"\n\n## The score\n\n```json\n{\n  \"key\": \"A minor\",\n  \"tempo\": 120,\n  \"progression\": \"i VI III VII\",\n  \"sections\": [\n    {\n      \"name\": \"intro\",\n      \"bars\": 2\n    },\n    {\n      \"name\": \"verse\",\n      \"bars\": 4\n    }\n  ],\n  \"tracks\": {\n    \"kick\": {\n      \"instrument\": \"kick\",\n      \"steps\": \"x... x... x... x...\"\n    },\n    \"bass\": {\n      \"instrument\": \"bass\",\n      \"steps\": \"1 . 1 . 5 . 1 .\"\n    }\n  }\n}\n```\n"
+  }
+ ]
+}

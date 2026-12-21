@@ -1,7 +1,7 @@
 # Task List — Feature & Enhancement Ideas
 
-Completed tasks were removed from this file on 2026-12-15 (task T1). Their
-text is in git history: commit 3e54b29c is the last commit that holds it.
+This file holds open work only. Completed tasks are removed; their text is
+in git history.
 
 ## Authorship convention (AI-coded classes)
 
@@ -84,328 +84,125 @@ or a real checkpoint runs on Google Colab through `../schu-colab`; the
 "Colab procedure" paragraph of GGUF Feature A gives the commands. Python
 tools under `tools/` need no approval when they help the Pascal coding.
 
-- [ ] GGUF Feature A — ChatTerminal / ChatServer load a `.gguf` checkpoint
-      (plan written 2026-11-30; replaces the old "GGUF import beyond Llama"
-      entry together with Feature B below). In this entry "checkpoint file"
-      means the `.gguf` on disk and "net" means the loaded `TNNet`; "llama"
-      in quotes is a metadata string, Llama builder is
-      `BuildLlamaFromTensorReaderWithConfig` (neuralpretrained.pas:24006).
-      State of the code, read on branch a20:
-      - `TNNetGGUFReader` (neuralgguf.pas:168) decodes F32, F16, Q4_0, Q4_1,
-        Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K. It does not decode BF16.
-      - `BuildFromGGUFEx` (neuralpretrained.pas:25590) builds `general.
-        architecture` "llama", "qwen2", "gemma2". Its only callers are in
-        `tests/TestNeuralPretrained.pas`. It has no `pWeightOwner`,
-        `pLoRAAdapterDir` or `pOmitLMHead` parameter, and it repeats the
-        metadata read and the rename loop of `BuildLlamaFromGGUFEx` (25428).
-      - `BuildFromPretrained` (118629) raises without a `config.json`;
-        `CreatePretrainedTensorReader` (19064) opens a `.gguf` with
-        `TNNetSafeTensorsReader`.
-      - `TChatEngine.LoadModel` (neuralchatengine.pas:2099) reads five files
-        from `Opt.ModelDir`: `tokenizer.json` (2123, required),
-        `tokenizer_config.json` (2164, chat template through
-        `DetectChatFormatFromConfigFile`), `config.json` (2189
-        `max_position_embeddings`, 2333 `model_type`), `generation_config.json`
-        (2755). It calls `BuildFromPretrained` four times (2351, 2376, 2430,
-        2439); the last two pass `pWeightOwner` for the prefill twins. EOS is
-        `Tokenizer.EosId` (3581); the end-of-turn stop is
-        `Tokenizer.Encode(EndOfTurnMarker(ChatFormat))` (2782).
-      - GGUF carries the same facts as metadata: `tokenizer.ggml.*`,
-        `tokenizer.chat_template`, `<arch>.context_length`,
-        `general.architecture`, `general.sampling.{temp,top_k,top_p,min_p,
-        penalty_repeat}` (newer files only).
-      - Weight modes need no new code path: with `pQuantizeInt8` the Llama
-        builder asks the reader for FP32 rows (`LoadTensorRowsFlat`) and
-        quantizes each row to int8, whatever the ggml dtype; under `--int4`
-        `LoadLlamaLinearWeights` copies Q4_0 tensors as they are
-        (`NeuralImportInt4FromQ4_0`) and quantizes the rows of every other
-        dtype (`NeuralImportInt4FromRows`). `--kv-int8` acts on the KV cache
-        only. So a Q4_K_M checkpoint file under the default `--int8` is
-        quantized twice (Q4_K, then int8 per row); GA8 measures what that costs.
-      - Never run against a file llama.cpp wrote: every GGUF test reads a file
-        from `TNNetGGUFWriter` or from `tools/make_pico_gguf_fixture.py`.
-        Suspected defect to settle in GA5: `BuildFromGGUFEx` (25797) calls
-        `RegisterRowDeinterleave` on the q/k rows and biases of "qwen2", and
-        `SaveLlamaToGGUFEx` permutes them on write, so
-        `TestBuildFromGGUFQwen2RoundTrip` passes either way. llama.cpp's
-        converter permutes q/k rows only for its `LlamaModel` class
-        ("llama"); if that holds for "qwen2", a real Qwen2.5 `.gguf` loads
-        with scrambled q/k rows.
-      Colab procedure for GA5, GA8, GA9 and every GB subtask (the local box
-      has a 3 GB cap and a nearly full disk, so real checkpoints are not
-      downloaded to it; `schu-colab guide` prints the rules):
-      `schu-colab new NAME --gpu CPU --high-mem` (GA9: `--gpu L4`);
+- [ ] GGUF Feature A — the llama.cpp comparison of `.gguf` checkpoint files
+      (DEFERRED by the owner; nobody starts it without the owner's word),
+      and the Colab procedure that Feature B and other entries use. In
+      Feature A and Feature B, "checkpoint file" means the `.gguf` on disk,
+      "net" means the loaded `TNNet`, "llama" in quotes is a metadata string,
+      and the Llama builder is `BuildLlamaFromTensorReaderWithConfig`
+      (neuralpretrained.pas). The examples/ChatTerminal README, paragraph on
+      the `.gguf` checkpoint file, states which real files ChatTerminal has
+      loaded and what was checked.
+      The llama.cpp comparison: `pip install llama-cpp-python`, a new
+      `tools/gguf_llamacpp_reference.py` (loads the `.gguf`, renders one
+      fixed two-message chat with the file's own template, writes prompt ids
+      and 32 greedy ids as JSON), an opt-in test
+      `TestGGUFChatAgainstLlamaCpp` (`NEURAL_GGUF_FILE`,
+      `NEURAL_GGUF_LLAMACPP_REF`: same prompt ids and same first 16
+      generated ids under `--greedy --fp32`) on the Q4_K_M files
+      qwen2.5-0.5b-instruct-q4_k_m.gguf (Qwen/Qwen2.5-0.5B-Instruct-GGUF),
+      SmolLM2-135M-Instruct-Q4_K_M.gguf (bartowski/SmolLM2-135M-Instruct-
+      GGUF), tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf (TheBloke/TinyLlama-1.1B-
+      Chat-v1.0-GGUF) and gemma-2-2b-it-Q4_K_M.gguf (bartowski/gemma-2-2b-it-
+      GGUF). No real "llama" checkpoint file has been loaded yet;
+      gemma-2-2b-it-Q4_K_M.gguf has (GGUF Feature B), but not against
+      llama.cpp. Testing rule (owner): the
+      work ends when the programs it touched compile and
+      the tests it names pass, together with the existing tests of the
+      routines it changed; it does not run the whole suite.
+      Colab procedure, for the llama.cpp comparison, every GB subtask and
+      the entries that point here (the local box has a 3 GB cap and a nearly
+      full disk, so real checkpoints are not downloaded to it; `schu-colab
+      guide` prints the rules): `schu-colab new NAME --gpu CPU --high-mem`
+      (`--gpu L4` for a GPU run);
       `schu-colab setup NAME --preset lazarus RECIPE.yaml`, where the subtask
       writes RECIPE.yaml with one `hf:` item per file, e.g. `{repo:
       Qwen/Qwen2.5-0.5B-Instruct-GGUF, file: qwen2.5-0.5b-instruct-q4_0.gguf,
-      dest: /content/models/}` (ungated repos only; if a file name below is
+      dest: /content/models/}` (ungated repos only; if a named file is
       wrong, list the repo and take the same quant type);
       `schu-colab push NAME /home/bpsa/app/neural-api /content/neural-api`;
       build with `schu-colab run NAME --cwd /content/neural-api -- lazbuild -B
       examples/ChatTerminal/ChatTerminal.lpi` and the lazbuild line of
       `tests/run_suite_capped.sh`; long runs through `schu-colab job start` /
       `job wait`; `schu-colab pull` the logs; `schu-colab stop NAME`;
-      `schu-colab cost NAME` goes in the report. Subtasks run in this order;
-      each ends with lazbuild -B and the default and -dAVX2 suites passing.
-  - [ ] GA1. One GGUF-to-Llama-config routine, and the GGUF builders take the
-        twin, LoRA and no-head parameters. Build
-        `CreateLlamaGGUFReader(FileName; out Config: TLlamaConfig):
-        TNNetGGUFReader` in neuralpretrained.pas: it opens the checkpoint
-        file, fills `Config` from `<arch>.*`, renames the ggml tensor names to
-        the HF names and registers the q/k de-interleave. Move into it the
-        bodies of `BuildLlamaFromGGUFEx` (25461-25570) and `BuildFromGGUFEx`
-        (25647-25813), which are near copies; "llama" becomes one more
-        `Arch` case (default `rms_norm_eps` 1e-5, `rope.scaling.type`
-        handling kept). Both builders then call it and
-        `BuildLlamaFromTensorReaderWithConfig`. Add `pWeightOwner`,
-        `pLoRAAdapterDir`, `pOmitLMHead` to `BuildFromGGUFEx`, with the
-        meaning they have in `BuildFromPretrained` (118901-118908): a
-        borrowing build passes a nil reader, a LoRA build wraps the reader in
-        `TNNetLoRAMergeReader`. Tests in TestNeuralPretrained.pas: the
-        existing GGUF tests unchanged; new `TestBuildFromGGUFWeightOwnerTwin`
-        (width-4 net borrowing from a width-1 net of `tiny_llama_q8.gguf`
-        gives logits bit-equal to a width-4 net built alone, and
-        `CountWeights` of the twin is what the safetensors twin test expects)
-        and `TestBuildFromGGUFOmitLMHead` (output depth = hidden size, equal
-        to the final-norm output of the full net). Depends on: nothing.
-  - [ ] GA2. `BuildFromPretrained` and `CreatePretrainedTensorReader` accept a
-        `.gguf`. Add `ResolvePretrainedGGUFFile(const Path: string; out
-        GGUFFile: string): boolean` (true for a `.gguf` file, and for a
-        directory that holds no `config.json` and exactly one `*.gguf`; a
-        directory with several raises `EPretrainedImportError` listing them).
-        `BuildFromPretrained` (118667) calls it before the `config.json`
-        check and returns `BuildFromGGUFEx(GGUFFile, ...)` with all its
-        parameters; `ConfigFileName` given with a `.gguf` raises.
-        `CreatePretrainedTensorReader` (19064) returns a `TNNetGGUFReader` for
-        the `.gguf` extension (ggml tensor names, no renaming). Update the
-        `BuildFromPretrained` declaration comment (18460). Tests:
-        `TestBuildFromPretrainedGGUFRoute` (file path and one-file directory
-        give logits bit-equal to `BuildFromGGUFEx`; `pWeightOwner` reaches the
-        GGUF builder) and `TestBuildFromPretrainedGGUFAmbiguousDir`. Depends
-        on GA1.
-  - [ ] GA3. `LoadFromGGUF` "gpt2" path reads `tokenizer.ggml.pre`.
-        neuralhftokenizer.pas:3130-3172 sets `FSplitPreTok` with
-        `FSplitDigitsMax := 3` for every file. Map the string onto the
-        fields the `tokenizer.json` loader already sets (1980-2125):
-        "qwen2" -> Split with `FSplitDigitsMax := 1`; "llama-bpe" (also
-        "llama3", "llama-v3") -> Split with 3; "smollm" -> `FDigitsPreTok` +
-        `FDigitsIndividual` + ByteLevel regex; "default" and "gpt-2" ->
-        ByteLevel regex only; absent key -> today's behaviour; any other
-        value raises EHFTokenizerError naming it. Token types: 3 (CONTROL)
-        stays `Special := true`; 4 (USER_DEFINED) becomes an added token with
-        `Special := false`, because `GenerateFromIds` decodes with
-        `SkipSpecialTokens=true` (3601) and would drop e.g. Qwen3's `<think>`.
-        `SaveTokenizerToGGUF` (3183) writes the matching `tokenizer.ggml.pre`.
-        Tests in TestNeuralHFTokenizer.pas: `TestLoadFromGGUFGpt2PreTokNames`
-        writes `tiny_bpe_split_qwen2_tokenizer.json`,
-        `tiny_bpe_split_cl100k_tokenizer.json` and
-        `tiny_bpe_digits_bytelevel_tokenizer.json` through
-        `WriteTokenizerGGUFFromJSON` (1791, extended with the `pre` string)
-        and asserts ids equal to `LoadFromFile` on the texts of
-        `hf_tokenizer_cases.json`; `TestLoadFromGGUFUnknownPreTokRaises`.
-        Depends on: nothing.
-  - [ ] GA4. `LoadFromGGUF` "llama" path tokenizes as SentencePiece BPE.
-        neuralhftokenizer.pas:3083 sets `FUnigram := true` for every "llama"
-        file. llama.cpp writes "llama" for SentencePiece vocabularies and
-        tokenizes them by merging the highest-score adjacent pair; TinyLlama,
-        Mistral and Gemma `.model` files are BPE-type. llama.cpp names Unigram
-        vocabularies "t5". Change: "llama" calls `ReconstructBPEMerges` (the
-        routine `LoadSentencePieceModel` uses for `model_type = 2`, line
-        2984) and keeps metaspace + byte fallback; "t5" takes today's Unigram
-        code; `SaveTokenizerToGGUF` writes "t5" for a Unigram tokenizer. Read
-        `tokenizer.ggml.add_space_prefix` (false -> `FMSPrependScheme` not
-        'always'). Tests: `TestLoadFromGGUFLlamaRoundTrip` (1905) moves to
-        "t5"; new `TestLoadFromGGUFLlamaSentencePieceBPE` writes
-        `tiny_bpe_metaspace_tokenizer.json` as "llama" with scores and asserts
-        ids equal to `LoadFromFile` on the `metaspace` group of
-        `hf_tokenizer_cases.json`.
-        Open question the Colab run of GA5 answers: whether the
-        `ReconstructBPEMerges` order equals llama.cpp's score order on a real
-        vocabulary. The "t5" branch made here does not apply a charsmap;
-        PC7 of the "SentencePiece `precompiled_charsmap`" entry (under
-        Bugs) adds that. Depends on: nothing.
-  - [ ] GA5. Real checkpoint files against their safetensors original (Colab,
-        CPU High-RAM). Add to TestNeuralPretrained.pas one opt-in test,
-        `TestGGUFRealCheckpointAgainstSafeTensors`, skipped unless
-        `NEURAL_GGUF_FILE` and `NEURAL_GGUF_REFERENCE_DIR` are set (the
-        `NEURAL_KOKORO82M_DIR` pattern, line 26464). It asserts: (a) every
-        field of the `TLlamaConfig` from `CreateLlamaGGUFReader` equals the one
-        from `ReadLlamaConfigFromJSONFile`, except `MaxPositions` when the
-        file states another context; (b) `LoadFromGGUF` ids equal
-        `LoadFromFile(tokenizer.json)` ids on every text of
-        `hf_tokenizer_cases.json`; (c) `BuildFromPretrained` on both, FP32,
-        64 fixed ids: for an F32/F16 file the argmax is equal at all 64
-        positions and max |logit difference| < 0.05; for a quantized file the
-        argmax is equal at >= 58 of 64 positions. Run it on: Qwen/Qwen2.5-
-        0.5B-Instruct-GGUF `qwen2.5-0.5b-instruct-{fp16,q8_0,q4_0,q4_k_m}.gguf`
-        vs Qwen/Qwen2.5-0.5B-Instruct; bartowski/SmolLM2-135M-Instruct-GGUF
-        `SmolLM2-135M-Instruct-{f16,Q4_K_M}.gguf` vs HuggingFaceTB/SmolLM2-
-        135M-Instruct ("llama" architecture, "smollm" pre-tokenizer);
-        TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF
-        `tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf` vs TinyLlama/TinyLlama-1.1B-
-        Chat-v1.0 (SentencePiece "llama" tokenizer); bartowski/gemma-2-2b-it-
-        GGUF `gemma-2-2b-it-Q4_K_M.gguf` vs unsloth/gemma-2-2b-it (closes the
-        old "cross-tool gemma2 parity" item). Fix what fails, in this order
-        of likelihood: the "qwen2" de-interleave (remove it in
-        `CreateLlamaGGUFReader` and the permutation in `SaveLlamaToGGUFEx`'s
-        `WriteQKMatrix`/`WriteQKBias` for "qwen2" together, so
-        `TestBuildFromGGUFQwen2RoundTrip` still passes); metadata keys the
-        gemma2 branch guesses (`attention.query_pre_attn_scalar`, 25734); a
-        BF16 tensor (add `GGML_TYPE_BF16 = 30` to `DecodeGGMLSpan` through
-        `TNNetVolume.DecodeBF16`). The subtask ends when all eight files pass
-        (a)-(c). Depends on GA1-GA4.
-  - [ ] GA6. `TChatEngine.LoadModel` loads a `.gguf`. Add to
-        neuralchatengine.pas `ReadGGUFChatSettings(const GGUFFile: string):
-        TGGUFChatSettings` (architecture, context length, chat template text,
-        `TGenConfigDefaults`), one `TNNetGGUFReader` open. In `LoadModel`
-        call `ResolvePretrainedGGUFFile(Opt.ModelDir, ...)` first; when it
-        returns true: `Tokenizer.LoadFromGGUF` replaces the `tokenizer.json`
-        requirement (2123-2134); `ChatFormat := DetectChatFormat(template)`
-        (neuralchat.pas:467) replaces `DetectChatFormatFromConfigFile`;
-        `<arch>.context_length` replaces `ReadConfigInt` (2189); `ModelType`
-        comes from the `Config.ModelType` the builder returns, so
-        `PretrainedModelTypeCanBuildWeightTwin(ModelType)` (2362) stays true and
-        the prefill twins borrow. The four `BuildFromPretrained` calls stay as
-        they are (GA2 routes them). `ReadModelType` and `ReadConfigInt` keep
-        their JSON-only job; do not add a second code path inside them. Also
-        ChatServer.lpr:1178 reads `config.json` for the decision-adapter width
-        check: use `CreateLlamaGGUFReader` there for a `.gguf`. Fixture:
-        extend `tools/make_pico_gguf_fixture.py` to write
-        `tests/fixtures/tiny_llama_chat.gguf` (the `tiny_llama_q8` weights as
-        Q8_0, a "gpt2" tokenizer block from
-        `tiny_bpe_split_qwen2_tokenizer.json`, a ChatML
-        `tokenizer.chat_template`, `llama.context_length` 64). Test
-        `TestChatEngineLoadsGGUF` (next to `TestLlamaChatInt4RowImport`,
-        8749): `LoadModel` succeeds with the file path as `ModelDir`;
-        `ChatFormat = cfChatML`; `Opt.CtxLen = 64`; `--greedy --fp32` ids
-        equal those of the same weights loaded from a `MakeChatModelDir`
-        directory; `--prefill-window 4` gives the same ids and the notice
-        "sharing the loaded weights"; `--int4` on a Q4_0 copy of the fixture
-        reports direct-loaded layers. Depends on GA1-GA4.
-  - [ ] GA7. Sampling defaults, notices and docs for a `.gguf`. `GenCfg` (2755)
-        comes from `ReadGGUFChatSettings`: `general.sampling.temp`, `top_k`,
-        `top_p`, `penalty_repeat` fill `TGenConfigDefaults`; a file without
-        them leaves `Found = false` and `ApplySamplingDefaults` uses the
-        built-in fallback; the sampling notice (2774-2777) names
-        "GGUF metadata" instead of `generation_config.json`. One notice per
-        load states the ggml dtype counts of the weight tensors and what the
-        chosen weight mode does to them (e.g. "Q4_K x 168: dequantized, then
-        int8 per row"). Rewrite examples/ChatTerminal/README.md:28-41 (move
-        `.gguf` out of "planned (coded)", list the three architectures and
-        the tested files of GA5), the `--int4` row (README.md:165), and the
-        ChatTerminal.md / ChatServer.md model-path text; `PrintChatOptionsHelp`
-        (617) says `<model-dir>` may be a `.gguf` file. Tests:
-        `TestChatEngineGGUFSamplingDefaults` (fixture variant with
-        `general.sampling.top_k = 7`: `Opt.TopK = 7` without a flag, flag
-        wins when given) and the dtype notice text in
-        `TestChatEngineLoadsGGUF`. Depends on GA6.
-  - [ ] GA8. ChatTerminal against llama.cpp on the same checkpoint file
-        (Colab, CPU High-RAM). On the VM `pip install llama-cpp-python`; a
-        short Python script (new, `tools/gguf_llamacpp_reference.py`) loads
-        the `.gguf`, renders one fixed two-message chat with the file's own
-        template, and writes prompt ids and 32 greedy ids as JSON. New opt-in
-        test `TestGGUFChatAgainstLlamaCpp` (`NEURAL_GGUF_FILE`,
-        `NEURAL_GGUF_LLAMACPP_REF`): `TChatEngine` with `--greedy --fp32`
-        produces the same prompt ids, and the same first 16 generated ids.
-        Files: the Q4_K_M files of GA5 for Qwen2.5-0.5B, SmolLM2-135M,
-        TinyLlama-1.1B, gemma-2-2b-it. Then measure with `ChatTerminal
-        FILE.gguf --greedy --stats -p "..." --max-new-tokens 128` on
-        `qwen2.5-0.5b-instruct-q4_k_m.gguf` and `-q4_0.gguf` under `--fp32`,
-        `--int8`, `--int4`: decode tok/s, peak RSS (`/usr/bin/time -v`), and
-        how many of the 128 ids equal the `--fp32` ids. Acceptance: the id
-        test passes on all four files; the README gets the 3x2 table; the
-        `--int4` run on the Q4_0 file reports every projection layer as
-        loaded directly from the Q4_0 blocks. Record llama.cpp's tok/s on the
-        same VM next to it. Depends on GA5-GA7.
-  - [ ] GA9. `--gpu` with a `.gguf` (Colab, L4). `ChatTerminal
-        qwen2.5-0.5b-instruct-q4_k_m.gguf --gpu --greedy --stats`, default
-        `--int8` and `--int4`, against the same flags with `--cpu`.
-        Acceptance: the first 32 generated ids are equal between `--gpu` and
-        `--cpu` in each weight mode, and decode tok/s for the four runs is in
-        the README table of GA8. No code change is expected; a difference is
-        a defect to fix in this subtask. Depends on GA8.
+      `schu-colab cost NAME` goes in the report.
 
-- [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
-      (plan written 2026-11-30). `BuildFromGGUFEx` (neuralpretrained.pas:
-      25639) raises for everything except "llama", "qwen2", "gemma2". Rule
-      for this list: an architecture gets a subtask when
-      `ReadLlamaConfigFromJSONFile` (20171) and the Llama builder already
-      build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
-      mapping and a tensor rename inside `CreateLlamaGGUFReader` (GA1).
-      Feature B therefore starts after GA1 and uses the opt-in test of GA5;
-      it does not need GA6-GA9. Every subtask has the same three parts.
-      (1) Pico: extend `tools/make_pico_gguf_fixture.py` to convert the
-      existing `tests/fixtures/tiny_<family>.safetensors` into
-      `tiny_<family>_f32.gguf` with llama.cpp's tensor names and metadata
-      keys; new test `TestBuildFromGGUF<Family>LogitParity`: logits within
-      1e-4 of the safetensors build of the same fixture. (2) The mapping.
-      Take the family flags from the `ReadLlamaConfigFromJSONFile` branch of
-      that family; where the same flag block is needed twice, move it into a
-      routine both call instead of copying it. (3) Colab, CPU High-RAM
-      (procedure in Feature A): `pip install gguf` and `gguf-dump` on the
-      real file first, to confirm key and tensor names before coding against
-      them; then `TestGGUFRealCheckpointAgainstSafeTensors` (a)-(c) on the
-      named file, which is the number that ends the subtask. Add the
-      architecture to the error text at 25640 and to the README list.
-      `SaveLlamaToGGUFEx` is not extended here. Whether llama.cpp permutes
-      q/k rows for an architecture follows from GA5: its converter permutes
-      for "llama" only, as far as this plan could establish.
-  - [ ] GB1. "qwen3". Flags: `QKNorm`, `QKVBias` false, `HeadDim` from
-        `qwen3.attention.key_length` (Qwen3-0.6B: 128 with hidden 1024).
-        Renames: `blk.N.attn_q_norm.weight` / `attn_k_norm.weight` ->
-        `self_attn.q_norm.weight` / `k_norm.weight` (read at 24978-25002).
-        Fixture `tiny_qwen3`. Real file: unsloth/Qwen3-0.6B-GGUF
-        `Qwen3-0.6B-Q4_K_M.gguf` and the F16 file vs unsloth/Qwen3-0.6B.
-        Chat format detection is already `cfQwen` / `cfChatML`. Depends on
-        GA1, GA5.
-  - [ ] GB2. "gemma" (Gemma 1). The "gemma2" branch without `SandwichNorm`,
-        `AltSlidingWindow`, the query scalar and the soft-caps: `GegluFFN`,
-        `RMSNormAddOne`, `EmbedScale = sqrt(hidden)`. Fixture `tiny_gemma`.
-        Real file: a `gemma-1.1-2b-it` Q4_K_M from an ungated mirror (e.g.
-        bartowski or lmstudio-community; confirm the repo exists) vs the
-        matching ungated safetensors mirror. Depends on GA1, GA5.
-  - [ ] GB3. "gemma3" (text weights; HF model_type `gemma3_text`). The
-        "gemma2" flags with the soft-caps off, plus `QKNorm` (same renames as
-        GB1), `SlidingWindowPattern` from `gemma3.attention.
-        sliding_window_pattern` (default 6), `RopeLocalTheta` from
-        `gemma3.rope.freq_base_swa` (default 10000), `RopeTheta` default 1e6.
-        Set `Config.ModelType := 'gemma3_text'` so
-        `PretrainedModelTypeUsesLlamaBuilderDirectly` accepts it. Fixture
-        `tiny_gemma3`. Real file: unsloth/gemma-3-1b-it-GGUF
-        `gemma-3-1b-it-Q4_K_M.gguf` vs unsloth/gemma-3-1b-it. The 4B and
-        larger files keep the vision tower in a separate mmproj file, which
-        this subtask ignores. Depends on GB1.
-  - [ ] GB4. "phi3". Flags: `FusedQKVGateUp`, `PartialRotaryFactor` from
-        `phi3.rope.dimension_count / head_dim`, `SlidingWindow` from
-        `phi3.attention.sliding_window`, `rms_norm_eps` default 1e-5.
-        Renames: `blk.N.attn_qkv.weight` -> `self_attn.qkv_proj.weight`
-        (24880) and `blk.N.ffn_up.weight` -> `mlp.gate_up_proj.weight`
-        (25332; llama.cpp stores the fused gate|up under `ffn_up` and writes
-        no `ffn_gate`). A file with `phi3.rope.scaling.attn_factor` or
-        `rope_factors_long` tensors (the 128k checkpoints) follows whatever
-        `ReadLlamaConfigFromJSONFile` does for "longrope" today. Fixture
-        `tiny_phi3`. Real file: microsoft/Phi-3-mini-4k-instruct-gguf
-        `Phi-3-mini-4k-instruct-q4.gguf` (2.2 GB) vs microsoft/Phi-3-mini-4k-
-        instruct. Depends on GA1, GA5.
-  - [ ] GB5. "olmo2". Flags: `PostNormReordered`, `QKNormFullWidth`.
-        Renames: `blk.N.post_attention_norm.weight` ->
-        `post_attention_layernorm.weight`, `blk.N.post_ffw_norm.weight` ->
-        `post_feedforward_layernorm.weight`, q/k norms as GB1; no
-        `attn_norm` / `ffn_norm`. Fixture `tiny_olmo2`. Real file: a Q4_K_M
-        of allenai/OLMo-2-0425-1B from an ungated GGUF repo (confirm its
-        name) vs allenai/OLMo-2-0425-1B. Depends on GB1.
-  - [ ] GB6. "granite" (dense). The "llama" mapping plus four scalars:
-        `granite.attention.scale` -> `AttentionMultiplier`,
-        `granite.embedding_scale` -> `EmbeddingMultiplier`,
-        `granite.residual_scale` -> `ResidualMultiplier`,
-        `granite.logit_scale` -> `LogitsScaling`. Fixture `tiny_granite`.
-        Real file: ibm-granite/granite-3.3-2b-instruct-GGUF Q4_K_M vs
-        ibm-granite/granite-3.3-2b-instruct. Depends on GA1, GA5.
+- [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder.
+      `CreateLlamaGGUFReader` (neuralpretrained.pas) reads "llama",
+      "qwen2", "qwen3", "gemma", "gemma2", "gemma3", "olmo2", "phi3" and
+      "granite" and raises for every other value. Facts from `gguf-dump`
+      and from `TestGGUFRealCheckpointAgainstSafeTensors` on the real files
+      that examples/ChatTerminal/README.md names:
+      - llama.cpp's converter permutes the q/k rows of "llama" and
+        "granite" into the interleaved rotary layout, and the reader
+        de-interleaves both. "qwen2", "qwen3", "gemma", "gemma2",
+        "gemma3", "olmo2" and "phi3" store q/k (and the fused q|k|v and
+        gate|up of "phi3") in HF order.
+      - "gemma", "gemma2" and "gemma3" store every RMSNorm gain as 1 + w
+        (the q/k norms of "gemma3" too). The reader subtracts 1 through
+        `TNNetGGUFReader.RegisterValueOffset`, and `SaveLlamaToGGUFEx`
+        writes 1 + w for "gemma2".
+      - The Phi-3-mini-4k-instruct `.gguf` files of April 2024 have no
+        `phi3.attention.sliding_window` key, so their build has full
+        attention where the safetensors build has a 2047-token window.
+        They match the safetensors of revision ff07dc01 of
+        microsoft/Phi-3-mini-4k-instruct; the weights after the July 2024
+        update differ.
+  - [ ] GB2. "gemma" (Gemma 1): special tokens of the bartowski/
+        gemma-1.1-2b-it-GGUF files. They tag `<start_of_turn>` (106) and
+        `<end_of_turn>` (107) NORMAL (token_type 1); only `<pad>`, `<eos>`,
+        `<bos>` (CONTROL) and `<unk>` (UNKNOWN) are not NORMAL. The
+        tokenizer.json of unsloth/gemma-1.1-2b-it has 217 added tokens, 106
+        and 107 special. `LoadFromGGUF` exposes only CONTROL, UNKNOWN and
+        USER_DEFINED pieces as added tokens, so it encodes
+        "<start_of_turn>" as 7 pieces (235322 "<", 2997 "start", 235298
+        "_", 559 "of", 235298, 15508 "turn", 235313 ">"): 38 ids from the
+        Q8_0 file against 21 from tokenizer.json on the chat prompt. The
+        five plain test texts give equal ids. The gemma-2-2b-it file tags
+        both CONTROL. A fix needs a rule for which NORMAL pieces become
+        added tokens (a Gemma name list, or every "<...>" piece): the
+        owner's decision. Config and logits match (Q8_0: mean row cosine
+        0.999960, min 0.999846, top-1 53/56).
+        gemma-1.1-2b-it-f32.gguf, the only unquantized file of the repo,
+        does not load: `TNNetGGUFReader` raises `duplicate metadata key
+        "tokenizer.chat_template"`. So "gemma" is judged by the quantized
+        bound only (mean row cosine >= 0.95). Whether llama.cpp loads that
+        file is unchecked.
+  - [ ] GB4. "phi3", OPEN, LongRoPE (the 128k checkpoints):
+        `ReadLlamaConfigFromJSONFile` builds it from safetensors
+        (`rsmLongRoPE`, long_factor table, static long-context import),
+        but the GGUF reader raises on any `rope_factors_*` tensor, on
+        `phi3.rope.scaling.attn_factor` and on an
+        `original_context_length` other than `context_length`. A mapping
+        needs the meaning of llama.cpp's stored factors and attn_factor
+        (unchecked) and a builder exception for the factor tensors. No
+        128k file was examined.
+  - [ ] GB5. "olmo2": the safetensors reference tokenizer.
+        `TNeuralHFTokenizer.LoadFromFile` refuses the tokenizer.json of
+        allenai/OLMo-2-0425-1B ("Unsupported Split pre_tokenizer behavior
+        "Removed" (only Isolated, invert=false)"), so a safetensors
+        directory of OLMo-2-0425-1B does not load in ChatTerminal. The
+        `.gguf` ids ("dbrx" split) equal the ids of transformers on five
+        texts.
   - [ ] GB7. Chat formats for the new architectures (Colab, CPU High-RAM).
-        `TestGGUFChatAgainstLlamaCpp` (GA8) on the real files of GB1, GB3,
-        GB4: same prompt ids, same first 16 greedy ids. Fixes land in
-        `DetectChatFormat` or the renderer of that format in neuralchat.pas.
-        Depends on GA8, GB1, GB3, GB4.
+        DEFERRED with the llama.cpp comparison of "GGUF Feature A", which
+        this subtask needs. `TestGGUFChatAgainstLlamaCpp` (written by that
+        comparison) on the real files of "qwen3", "gemma3", "phi3" and
+        "granite": same prompt ids, same first 16 greedy ids. Fixes land
+        in `DetectChatFormat` or the renderer of that format in
+        neuralchat.pas. Seen on the real files:
+        - granite-3.3-2b-instruct: the template (in the `.gguf` and in
+          tokenizer_config.json) uses `<|start_of_role|>`,
+          `<|end_of_role|>` and `<|end_of_text|>`; `DetectChatFormat`
+          returns `cfUnknown`, ChatTerminal falls back to ChatML and
+          prints `<|im_end|>` as text, then a second invented turn.
+        - Phi-3-mini-4k-instruct-q4.gguf: detected as `cfPhi3`; after
+          "The capital of France is Paris." ChatTerminal goes on with an
+          invented "Instruction 2" instead of stopping. The file marks
+          `<|end|>` (32007) as a user-defined token; generation_config.json
+          of the repo lists 32000, 32001 and 32007 as end ids.
+        - OLMo-2-0425-1B (base model) has no template; ChatTerminal falls
+          back to ChatML.
   - Out of scope here, with the reason:
     - Qwen2 sliding-window attention: `ReadLlamaConfigFromJSONFile` rejects
       `use_sliding_window` for safetensors too, so no builder exists.
@@ -413,18 +210,33 @@ tools under `tools/` need no approval when they help the Pascal coding.
       Mixtral, "qwen3moe", "granitemoe", "olmoe"): the builders exist, but
       llama.cpp stacks the experts into 3-D slabs under other names and the
       smallest real Mixtral file is about 26 GB. Open one subtask per
-      architecture after GB1-GB6, starting with the smallest real file.
-    - "qwen35" / "qwen35moe" (the Qwen3.5/3.6 hybrid, HF `qwen3_5`):
-      llama.cpp lists both names; this plan did not establish its tensor
-      names for the gated-DeltaNet layers. Open question: run `gguf-dump` on
-      one real file in the GB1 Colab session and record the names here.
+      architecture after GB2-GB7, starting with the smallest real file.
+    - "qwen35" / "qwen35moe" (the Qwen3.5/3.6 hybrid, HF `qwen3_5`): no
+      builder reads the gated-DeltaNet layers from a `.gguf`. Tensor names
+      of unsloth/Qwen3.5-0.8B-GGUF `Qwen3.5-0.8B-Q4_K_M.gguf` (320 tensors,
+      tied head, no `output.weight`): keys `qwen35.block_count` 24,
+      `.embedding_length` 1024, `.feed_forward_length` 3584,
+      `.attention.head_count` 8, `.head_count_kv` 2, `.key_length` and
+      `.value_length` 256, `.rope.dimension_count` 64,
+      `.rope.dimension_sections` [11, 11, 10, 0], `.rope.freq_base` 1e7,
+      `.full_attention_interval` 4, `.ssm.conv_kernel` 4,
+      `.ssm.state_size` 128, `.ssm.group_count` 16, `.ssm.time_step_rank`
+      16, `.ssm.inner_size` 2048. The 18 linear-attention blocks have
+      `attn_norm`, `attn_qkv` [1024 -> 6144], `attn_gate` [1024 -> 2048],
+      `ssm_conv1d` [4, 6144], `ssm_alpha` and `ssm_beta` [1024 -> 16],
+      `ssm_a` [16], `ssm_dt.bias` [16], `ssm_norm` [128], `ssm_out`
+      [2048 -> 1024], `post_attention_norm`, `ffn_gate`, `ffn_up`,
+      `ffn_down`. The 6 full-attention blocks (blk.3, 7, 11, 15, 19, 23)
+      have `attn_norm`, `attn_q` [1024 -> 4096], `attn_k` and `attn_v`
+      [1024 -> 512], `attn_q_norm` and `attn_k_norm` [256], `attn_output`
+      [2048 -> 1024], `post_attention_norm` and the three `ffn_*`.
       Image input for these checkpoints is planned from the safetensors
       directory only (entry "Image input for ChatTerminal / ChatServer",
       VI1-VI14); llama.cpp keeps the tower in a separate mmproj file.
     - "starcoder2", "gpt2", "phi2", "falcon", "mamba", "rwkv6",
       "deepseek2", "command-r", "t5", "bert": their safetensors builders
       take a file name and build outside the Llama builder
-      (`BuildStarCoder2FromSafeTensorsWithConfig` 29637 etc.), so each first
+      (`BuildStarCoder2FromSafeTensorsWithConfig` 29925 etc.), so each first
       needs a builder that accepts an open reader. Not planned. For
       "deepseek2" the safetensors side is the entry "DeepSeek-V3-family
       import" (DV1-DV8) below; it adds no GGUF path.
@@ -895,7 +707,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `Qwen3VLCheckTokenIds` (108609) refuses video ids and no frame
       decoder exists.
     - `.gguf` checkpoints: llama.cpp keeps the tower in a separate mmproj
-      file (GGUF Feature B lists "qwen35" as not examined).
+      file (GGUF Feature B lists the "qwen35" tensor names; no builder reads them).
     - EXIF orientation: transformers' `load_image` applies
       `exif_transpose`; FPImage's JPEG reader ignores EXIF, so a rotated
       phone photo is encoded unrotated. WebP: no FPImage reader.
@@ -1924,10 +1736,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (`LowercaseCP` covers Latin only; their users ALBERT, XLNet, RemBERT
       have no importer), `Nmt`, the `ByteLevel` normalizer, `Punctuation`,
       any `Replace` regex other than `\s+` and ` {2,}`.
-      Ordering with "GGUF Feature A": GA3 and GA4 change `LoadFromGGUF`
-      only; PC1-PC6 change `AddNormalizer`, `AddPreTokenizer`, the
-      metaspace-family branch of `EncodeSegment` and
-      `LoadSentencePieceModel`, so either group can go first. PC7 needs GA4.
+      Ordering with "GGUF Feature A": PC1-PC6 change `AddNormalizer`,
+      `AddPreTokenizer`, the metaspace-family branch of `EncodeSegment` and
+      `LoadSentencePieceModel`; no open subtask of Feature A changes them.
       Subtasks run in this order; each local one ends with lazbuild -B and
       the default and -dAVX2 suites passing under the 3 GB cap.
   - [ ] PC1. Charsmap reader, SentencePiece procedure, and the fixtures.
@@ -1979,8 +1790,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         PC1.
   - [ ] PC3. `AddNormalizer` keeps the order of a Sequence and accepts
         `Precompiled`, `Strip` and `Replace(Regex " {2,}")`. Replace
-        `FNormPrepend` and `FNormReplaceFrom/To` (used only at 1402, 1441,
-        1845-1858, 4850-4854) by one ordered list `FNormSteps` of
+        `FNormPrepend` and `FNormReplaceFrom/To` (used at 1402, 1441,
+        1845-1858, 4850-4854, and by the GGUF "llama" branch of
+        `LoadFromGGUF` and the "llama" test of `SaveTokenizerToGGUF`) by
+        one ordered list `FNormSteps` of
         `TNeuralHFNormStep` (kind: Unicode form, Prepend, literal Replace,
         space-run Replace, Strip left/right, Precompiled; text arguments),
         filled in file order, and one method `ApplyNormSteps(const Segment:
@@ -2068,11 +1881,14 @@ tools under `tools/` need no approval when they help the Pascal coding.
         converter source on the PC6 machine:
         `tokenizer.ggml.precompiled_charsmap` (uint8 array),
         `tokenizer.ggml.remove_extra_whitespaces`,
-        `tokenizer.ggml.add_space_prefix`. The "t5" branch that GA4 creates
-        loads them into the same fields PC5 sets; `SaveTokenizerToGGUF`
-        writes them. Test `TestLoadFromGGUFT5CharsMapRoundTrip`:
-        `toy_spm_nmt_nfkc.model` saved to GGUF and reloaded gives the PC1
-        SentencePiece ids on every text. Depends on GA4, PC5.
+        `tokenizer.ggml.add_space_prefix`. `TNeuralHFTokenizer.LoadFromGGUF`
+        (neuralhftokenizer.pas) reads `add_space_prefix` already and
+        sends "t5" to the Unigram code (`FUnigram := Model = 't5'`)
+        without a charsmap; PC7 loads the other two keys into the same
+        fields PC5 sets, and `SaveTokenizerToGGUF` writes them. Test
+        `TestLoadFromGGUFT5CharsMapRoundTrip`: `toy_spm_nmt_nfkc.model`
+        saved to GGUF and reloaded gives the PC1 SentencePiece ids on every
+        text. Depends on PC5.
 
 - [ ] Reduced-precision activations, shared part: one chat-level accuracy
       and speed harness for the two entries below (plan written 2026-11-30).
@@ -2082,7 +1898,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (`neural/neuralvolume.pas`, `neural/neuralnetwork.pas`). They share no
       kernel and no buffer. In one layer they exclude each other at run time:
       `TNNetConvolution.ShouldComputeInt8Int8CPU` (neuralnetwork.pas:123736)
-      requires `not WillOpenCL()`. The only code they share is RP1.
+      requires `not WillOpenCL()`. The only code they share is the harness
+      named below.
       In the three entries "linear" means a `TNNetPointwiseConvLinear` layer
       (the class every `nn.Linear` of the Llama, GPT-2 and Mamba builders
       becomes, LM head included: neuralpretrained.pas:24748, 19408-19677,
@@ -2091,9 +1908,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       neuralpretrained.pas:23158), "weight mode" means `--int8`, `--int4` or
       `--fp32`, and "B operand" means the activation matrix of a GEMM
       (`FNumBs` columns of `FSize` elements); the A operand is the weights.
-  - RP1 (done 2026-12-03; its text is in commit 3e54b29c): `RunChatLogitAgreement`,
-    `TestChatLogitAgreementPico` and `TestChatReducedPrecisionRealCheckpoint` in
-    tests/TestNeuralPretrained.pas, and `tools/chat_ab_speed.py`.
+  - The harness: `RunChatLogitAgreement`, `TestChatLogitAgreementPico` and
+    `TestChatReducedPrecisionRealCheckpoint` in tests/TestNeuralPretrained.pas,
+    and `tools/chat_ab_speed.py`.
 
 - [ ] `--experimental-fp16` finished: half-precision activations in every
       GEMM a chat decode step runs on OpenCL (plan written 2026-11-30;
@@ -2233,9 +2050,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       builds every `_h` kernel is not recorded in this repository; FH8
       checks it first. Local subtasks run in this order; each ends with
       lazbuild -B, the default and -dAVX2 suites and the PoCL suite passing.
-      Subtasks QG7, QG8, QG9 and QG13 of the entry "qwen3_5 checkpoints
-      under `--int4 --gpu`" below edit the int4 kernels FH3 and FH4 edit;
-      that entry states the order.
+      For FH3, FH4 and FH8: `cai_dot_product_int8_splitk_reduce` does the
+      residual add, and the kernels `cai_dot_product_int4_*_hs` read half
+      block scales under `--int4 --experimental-fp16`.
   - [ ] FH1. `LoadModel` reports how many layers took the half path, and a
         chat-level PoCL test covers it. Add `TNNet.CountOpenCLFP16Layers():
         integer` (layers whose `FP16Active` is true, neuralnetwork.pas:1463)
@@ -2250,8 +2067,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         count equals the number of linears that have an OpenCL kernel, on
         `NN` and on the window twin; full argmax agreement; `MaxRelDrift` <
         1e-2; and with `--int4` or `--fp32` the count is 0 and the "ignored"
-        notice appears (FH5 and FH6 change those two asserts). Depends on
-        RP1.
+        notice appears (FH5 and FH6 change those two asserts).
   - [ ] FH2. Range of the untiled split-K partials. First step: new test
         `TestInt8SplitKFP16PartialRange` in TestNeuralNumerical.pas, the
         'splitk 3x3 d64' case of `TestInt8ConvFP16OpenCLParity` (82329) with
@@ -2576,8 +2392,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         --int8 --experimental-int8-input`; after one turn every linear of
         `NN` answers `ShouldComputeQuantInt8InputCPU` true, the notice
         count equals the number of linears, and `RunChatLogitAgreement`
-        against `--cpu --int8` gives 0 < `MaxRelDrift` < 5e-2. Depends on
-        RP1.
+        against `--cpu --int8` gives 0 < `MaxRelDrift` < 5e-2.
   - [ ] IA2. One scale per row for pointwise layers.
         `DotProductsTiledInt8Int8` (neuralvolume.pas:16005) and
         `DotProductsTiledInt4Int8` (16072) read the scale of B column
@@ -3540,13 +3355,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
         this checkpoint. Write all numbers and `schu-colab cost` into this
         entry and the README row. Depends on DV6.
 
-- qwen3_5 checkpoints under `--int4 --gpu` (QG1-QG14): done 2026-12-04; its
-  text, with its list "Considered and left out" (ideas not built, with the
-  reasons), is in commit 3e54b29c. For FH3, FH4 and FH8: QG7 failed the keep
-  rule and was reverted, QG8 was not built; QG9 (the residual add in
-  `cai_dot_product_int8_splitk_reduce`) and QG13 (half block scales, kernels
-  `cai_dot_product_int4_*_hs`, used under `--int4 --experimental-fp16`) were kept.
-
 ## Suspected defects
 
 Reported on 2026-11-30 by the planning agents that wrote the high priority
@@ -3556,23 +3364,33 @@ subtask that settles it.
 
 Suspected, unconfirmed:
 
-- [ ] Qwen2 q/k rows from a llama.cpp `.gguf`. `BuildFromGGUFEx`
-      (neuralpretrained.pas:25797) calls `RegisterRowDeinterleave` on the q/k
-      rows and biases of "qwen2", and `SaveLlamaToGGUFEx` permutes them on
-      write, so `TestBuildFromGGUFQwen2RoundTrip` passes either way. If
-      llama.cpp's converter permutes q/k rows only for "llama", a real Qwen2.5
-      `.gguf` loads with scrambled q/k rows. Unconfirmed because no GGUF test
-      reads a file llama.cpp wrote. Settled by GA5.
 - [ ] Half overflow in the split-K partials. `cai_dot_product_int8_splitk_h`
       (neural.cl) stores raw slab sums as half. By arithmetic a sum can exceed
       65504 and become infinite when activations are large (about |b| > 4
       with same-sign terms at the smallest slab). Settled by FH2, which writes
       the test first.
-- [ ] `LoadFromGGUF` "llama" tokenizer path. neuralhftokenizer.pas:3083 sets
-      `FUnigram := true` for every "llama" file. llama.cpp writes "llama" for
-      SentencePiece BPE vocabularies (TinyLlama, Mistral, Gemma), so their ids
-      may differ from the ids `LoadSentencePieceModel` gives. Settled by GA4
-      and GA5.
+- [ ] `LoadFromGGUF` "llama" tokenizer path on a real vocabulary. The
+      "llama" branch of `LoadFromGGUF` (neuralhftokenizer.pas) ranks the merges with
+      `ReconstructBPEMerges` by the merged piece's score, highest first, then
+      by piece id; llama.cpp merges the adjacent pair whose piece has the
+      highest score, and among equal scores the leftmost pair, which a rank
+      table cannot express (`TestLoadFromGGUFLlamaMergeOrderFollowsScores`
+      covers distinct scores only). The branch also prepends U+2581
+      to every segment between special tokens, even one that starts with a
+      space; that llama.cpp does the same is recalled, not read. The real
+      Gemma, Gemma-2 and Gemma-3 `.gguf` files use "llama"; their ids equal
+      those of tokenizer.json on five plain texts (GGUF Feature B). The
+      deferred llama.cpp comparison of "GGUF Feature A" would check the ids
+      of a TinyLlama and a Gemma-2 file against llama.cpp; Mistral is in no
+      planned run.
+- [ ] `LoadSentencePieceModel` BPE split at U+2581. For `model_type = 2`
+      it sets the Metaspace pre-tokenizer with split (neuralhftokenizer.pas
+      2997-3000), so no merge crosses a U+2581; the GGUF "llama" branch and
+      HF's Llama tokenizer.json (Prepend + Replace, no pre-tokenizer) merge
+      over the whole segment. The ids differ when the vocabulary holds a
+      piece with U+2581 after its first codepoint, e.g. Llama's "▁▁" on a
+      run of spaces. Recalled, not read: the sentencepiece BPE encoder does
+      not pre-split. `TestSentencePieceBPEModelParity` uses a toy `.model`.
 - [ ] YaRN attention scale in the DeepSeek builder.
       `BuildDeepSeekV2FromSafeTensorsWithConfig` (neuralpretrained.pas:66300)
       uses the plain 1/sqrt(dn+dr) scale; the installed transformers reference
@@ -3609,9 +3427,6 @@ Confirmed by reading the code, not reproduced by a run:
       width-1 Whisper decoder would read past the position table at any
       position above 0. No program builds a width-1 Whisper decoder today.
       Fixed by WT3.
-- [ ] `TNNetGGUFReader` does not decode BF16. `GGMLTypeName` names the dtype
-      and `LoadTensorFlat` raises on it. Recorded in the state-of-code list of
-      GGUF Feature A; no subtask adds the decode.
 - [ ] int8 input uses one scale for the whole input volume. The codes of one
       token depend on which other tokens share its prefill window. Fixed by
       IA2 (one scale per token for pointwise layers).
@@ -3627,6 +3442,18 @@ Confirmed by reading the code, not reproduced by a run:
 - [ ] ChatTerminal `--profile` prints `LayerClassTimingReport` without
       `LayerProfiling`, so all OpenCL kernel time lands in one "OpenCL queue
       drain" line. Fixed by QG1.
+
+Seen on 2026-12-20 in the full suite on a Colab CPU High-RAM VM (GGUF
+Feature B run), not examined:
+
+- [ ] `TTestNeuralSynthStemsSlow.TestRemixOfKeptStemsEqualsRenderOnTemplates`
+      (`NEURAL_SLOW_TESTS=1` only) fails with "the template folder"
+      (`SynthFindTemplateDir`), in the plain and the -dAVX2 build. It passes
+      on the local VM. The folder is the repo's `examples/Synth/templates`;
+      likely the VM copy lacks it, or the binary ran where neither the
+      current folder nor the binary's folder or its parents hold it.
+- [ ] `TTestNeuralPretrained.TestQwenImage21ParallelMatchesSerial` fails
+      under -dAVX2 only: "transformer velocity" expected 0 but was 2.38e-7.
 
 Measured on 2026-12-03, Colab NVIDIA L4, tree before any QG change (the OpenCL
 suite had run only on PoCL before). The tests fail there; whether the limit or
@@ -3653,6 +3480,33 @@ the code is wrong is not examined:
       group totals of `--profile-sync` print as whole milliseconds (19.00,
       214.00 ms), so the layer timer appears to tick in milliseconds.
       Reported by the QG1 agent, not examined.
+
+Measured on Colab (NVIDIA L4 and the session's CPU); the cause is read in
+the code and not tested:
+
+- [ ] `--int4` text differs between `--gpu` and `--cpu`. `ChatTerminal
+      qwen2.5-0.5b-instruct-q4_k_m.gguf --greedy -p "Explain in one short
+      paragraph why the sky is blue." --max-new-tokens 128 --stats`: under
+      `--int8` the `--gpu` and `--cpu` texts are identical (67 tokens when
+      re-encoded with the checkpoint's tokenizer.json; ChatTerminal prints
+      no ids, so the comparison is on re-encoded text). Under `--int4` the
+      two texts are equal for the first 16 tokens and differ from token 17;
+      both texts are readable. The `--cpu --int4` text is the same with and
+      without `--max-fast-memory`. Likely cause: on the CPU,
+      `TNNetLayerConcatedWeights.FinishInt4WeightConversion` calls
+      `EnableInt8Input` (the int4 weights have no FP32-input CPU kernel), so
+      `TNNetConvolution.DotProductsQuantInt8Input` multiplies the int4
+      weights by int8 activations (`DotProductsTiledInt4Int8`); the OpenCL
+      kernel `cai_dot_product_int4_splitk` multiplies them by FP32
+      activations (`PrepareForComputeInt4` sets `FFP16Activations :=
+      false`). The two paths do different arithmetic. The difference comes
+      from the int4 paths, not from the `.gguf` loader; it is not checked on
+      a safetensors model directory. Settled by: the same comparison on a
+      safetensors model directory (Qwen/Qwen2.5-0.5B-Instruct, Colab
+      procedure of "GGUF Feature A" with `--gpu L4`). If the texts differ
+      there too, the owner decides between an FP32-input int4 kernel on the
+      CPU and int8 activations in the OpenCL int4 kernel. If they are equal
+      there, the `.gguf` int4 load becomes the next suspect.
 
 ## Bugs
 
@@ -3681,7 +3535,6 @@ the code is wrong is not examined:
       (gradient w.r.t. w_eff) without the 1/sigma factor its conv sibling now
       applies; its declaration comment calls this intended, but dL/dW =
       (1/sigma) dL/dw_eff under the same constant-sigma rule.
-- Moved to "High priority tasks" at the top of this file: SentencePiece `precompiled_charsmap` (PC1-PC7).
 
 ## Web UI (`webui/`) — open defects and untested paths
 
@@ -3855,14 +3708,6 @@ patches named below were never applied to this tree.
             build (FP32 rows plus `FConcatedWeights`, about 2 x 3.4 GB by
             layer sizes), which "Stable Diffusion memory, second task" step 2
             removed; the web UI at 256 x 256 was not measured again.
-      - [ ] `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
-            `AddSDTransformer2D` and `BuildSDUNet` attach their weightless
-            layers (GroupNorm, SiLU, FiLM, Sum, split, concat, attention,
-            reshape, upsample) as trainable, so during the UNet build each
-            sizes `OutputError` and `OutputErrorDeriv` at its output size
-            until the final `SetTrainable` frees them, and its output is not
-            released by the sharing plan while it builds. The VAE fix
-            (inference-only before attach) would apply here too.
       - [ ] On the CPU (no OpenCL), `TNNetConvolution` keeps its forward
             scratch per layer after each pass: the im2col `FInputPrepared`,
             the padded `FInputCopy`, `FOutputRaw` and `FBiasOutput`, all at
@@ -3899,25 +3744,18 @@ patches named below were never applied to this tree.
             sd-sc512a, sd-sc512b) are 3ffbe9cf.... Today (2026-12-15) six
             runs, of HEAD's source and of this step's, all gave
             88d943f7....
-      - [ ] Open: the host and card peaks of the high res fix come from its
-            UNet (load and denoising at the large size).
-      - [ ] Open: the VAE encoder's host outputs are not shared while it is
-            built (`BuildVaeEncoderNet` takes no `ShareHostOutputs`, the
-            decoder's builder does); the 768 encode phase reached 9.61 GB.
-            Not investigated further.
+      - [ ] Open: the card peak of the high res fix is the large UNet's
+            denoising (10669 MiB at 512 -> 1024 on a Colab T4, example).
       - [ ] Open: nothing tells the caller that a VAE pass was retried in
-            tiles (only the OpenCL ERROR lines are printed).
-      - Left out (step 4 of this task, done 2026-12-15): VAE tiles above
-            512 were measured and removed again: the UNet, not the VAE, sets
-            both peaks, and tiling changed the picture. Kept from step 4: a
-            VAE pass that fails is retried in halved tiles.
+            tiles (only the OpenCL ERROR lines are printed). The Stable
+            Diffusion pipeline retries a VAE pass that fails in halved tiles.
 - [ ] The page says nothing when the server process dies during a job. In the
       Stable Diffusion run above the kernel killed `WebUIServer`; the server
       log has no line about it, and the page kept showing the job as running
       with no message. The page could notice that the server stopped
       answering and say so (what happened, and to start the program again).
       (The run: Stable Diffusion 1.5 at 512 x 512 needed more than 53 GB of
-      RAM; fixed on 2026-12-15, that entry's text is in commit 3e54b29c.)
+      RAM.)
 - [ ] MusicGen small (300M parameters) peaks at 19.7 GB of RAM for one 8 s
       clip at the defaults (GPU 4,038 MiB) and still holds 19.2 GB after
       `POST /api/unload`. The catalogue gives no `ram_bytes` for it, so the
@@ -4107,8 +3945,6 @@ patches named below were never applied to this tree.
       `RandSeed` and calls `GenerateFromEmbeds`, the web UI calls
       `Generate(Prompt, ...)` after it; whether the encode draws from the RNG
       was not checked.
-      (The VAE decoder memory item was fixed on 2026-12-15; its text is in
-      commit 3e54b29c.)
 - [ ] Stable Diffusion sampler DPM++ 2M SDE (`dpm++2m-sde`,
       `smDPMSolverPP2M` with `dpaSDEDPMSolverPP`), with Karras sigmas, gives
       no picture with the real Stable Diffusion 1.5: abstract coloured
@@ -4304,8 +4140,6 @@ Open points left by removed tasks:
         share the blocks of their common prefix instead of one full KV copy per
         slot (vLLM-style); a large KV-cache rewrite.
 - [ ] Gradient checkpointing for training deeper nets in less memory
-- Moved to "High priority tasks" at the top of this file: GGUF Feature A (GA1-GA9).
-- Moved to "High priority tasks" at the top of this file: GGUF Feature B (GB1-GB7).
 - [ ] ONNX import
 - [ ] Gemma 4 import (TEXT decoder `BuildGemma4FromSafeTensors[Ex]` LANDED,
       model_type `gemma4`/`gemma4_text` - google/gemma-4-E2B/E4B-it,
@@ -4383,7 +4217,6 @@ Open points left by removed tasks:
       is forward-only — add backward through the dt/B/C RMSNorms for fine-tuning;
       (c) no Jamba-specific tokenizer demo (raw ids work); (d) no real-checkpoint
       slicer fixture (parity uses a random pico model).
-- Moved to "High priority tasks" at the top of this file: DeepSeek-V3-family import (DV1-DV8).
 - [ ] Nemotron-H-MoE importer follow-ups ('E' MoE block LANDED on the landed
       BuildNemotronHFromSafeTensors: DeepSeek-V3-style sparse non-gated relu2
       experts + always-on shared expert via the landed
@@ -4392,7 +4225,7 @@ Open points left by removed tasks:
       float64 HF oracle):
   - [ ] Nemotron-H-MoE grouped-routing follow-up: the importer REJECTS
         n_group>1 and moe_latent_size with a clear message
-        (neuralpretrained.pas:62769-62775). Updated 2026-11-30: n_group>1 is
+        (neuralpretrained.pas:62769-62775). n_group>1 is
         subtask DV7 of the entry "DeepSeek-V3-family import" above (the
         group parameters of DV2 on `TNNetTopKGate`, shared with the DeepSeek
         builder). Still open here and not planned: `moe_latent_size`
@@ -4863,7 +4696,6 @@ Open points left by removed tasks:
               per window), Prompt-to-Prompt, DDIM / null-text inversion.
         - [ ] T2I-Adapter over several windows reruns the adapter per window
               and step; keep per-window features if it shows in a profile.
-      - Moved to "High priority tasks" at the top of this file: SDXL text-to-image in `TStableDiffusionPipeline` (XL1-XL13).
       - [ ] F16 weights: the SD UNet / VAE / CLIP loaders are unverified on F16
             and *.fp16.safetensors variant files (pick the variant by name).
       - [ ] CLIP tokenizer.json (fast) path follow-ups:
@@ -5296,19 +5128,11 @@ Open points left by removed tasks:
       Not part of "GGUF Feature A" (section Infrastructure): a Q8_0 tensor has
       one scale per 32-element block and the int8 weight rows hold one scale per
       row, so the direct load needs block scales in the int8 storage first.
-      Corrected 2026-11-30: `TNNetGGUFReader` does not decode ggml BF16 (type
-      id 30); `GGMLTypeName` names it and `LoadTensorFlat` raises (subtask GA5
-      adds it if a real file needs it).
-- Moved to "High priority tasks" at the top of this file: Reduced-precision activations, shared part (RP1).
-- Moved to "High priority tasks" at the top of this file: `--experimental-fp16` finished (FH1-FH9).
-- Moved to "High priority tasks" at the top of this file: `--experimental-int8-input` finished (IA1-IA5).
 - [ ] Tokenizer follow-ups for neuralhftokenizer.pas: GGUF tokenizer
-      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3022).
-      Corrected 2026-11-30: GGUF does name the pre-tokenizer, in the
-      `tokenizer.ggml.pre` metadata string; `LoadFromGGUF` does not read it and
-      always wires the cl100k Split (`FSplitDigitsMax := 3`). That, and the
-      "llama" (SentencePiece) path using Unigram Viterbi for every file, are
-      subtasks GA3 and GA4 of "GGUF Feature A" (section Infrastructure).
+      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas).
+      The "gpt2" path reads the `tokenizer.ggml.pre` metadata string through
+      `ApplyGGUFPreTokenizerName` and raises for a value it does not
+      map. "llama" loads as SentencePiece BPE, "t5" as Unigram.
       Still DEFERRED and outside Feature A: `tokenizer.ggml.model` "bert"
       (WordPiece; llama.cpp uses it for embedding encoders, which ChatTerminal
       does not run) and "no_vocab" (the file has no tokenizer to load); both
@@ -5335,11 +5159,12 @@ Open points left by removed tasks:
 - [ ] GGUF writer follow-up: the llama-cpp-python parity arm of
       `tools/verify_gguf_writer.py` is wired but UNVERIFIED end-to-end (lib not
       installed here; pico demo GGUF may be too small for llama.cpp). The lib
-      runs on Colab: subtask GA8 of "GGUF Feature A" (section Infrastructure)
-      installs llama-cpp-python there; run this check in the same session on a
-      file `SaveLlamaToGGUFEx` wrote from the SmolLM2-135M safetensors and
-      confirm argmax/ranking agree. Note for that run: GA5 decides whether the
-      writer's q/k row permutation for `qwen2` matches llama.cpp.
+      runs on Colab: the llama.cpp comparison of "GGUF Feature A" (deferred
+      by the owner) installs llama-cpp-python there; run this check in the
+      same session on a file `SaveLlamaToGGUFEx` wrote from the SmolLM2-135M
+      safetensors and confirm argmax/ranking agree. `SaveLlamaToGGUFEx`
+      permutes the q/k rows for "llama" only and writes "qwen2" and "gemma2"
+      q/k rows in HF order, as `CreateLlamaGGUFReader` reads them.
 - [ ] Optimizer zoo expansion (SGD/Adam/AdamW + Lion + Adafactor exist now):
       REMAINING:
   - [ ] optional Adafactor follow-up: the omitted first-moment beta1 EMA + update
@@ -5414,7 +5239,6 @@ Open points left by removed tasks:
       TokenShift/WKV/SelectiveSSM/DiagonalSSM LANDED, commits 62165c1/cc1bfcb):
   - [ ] TNNetCrossWKV incremental path (two-source + asymmetric modes + receptance
         gate — non-trivial, deferred).
-- Moved to "High priority tasks" at the top of this file: WhisperTranscribe cached decode (WT1-WT7).
 - [ ] Streaming corpus loader with shuffle buffer: the landed packing
       pipeline materializes the whole token stream in RAM (neuraldatasets
       builds one concatenated Stream array). Read large text/token files
@@ -5709,7 +5533,7 @@ Open points left by removed tasks:
       LANDED, parity < 1e-4) -> VAE decoder (BuildVaeDecoderFromSafeTensors, LANDED)
       -> RGB, driven by the existing TNNetDiffusionScheduler DDIM/DPM-Solver++ loop
       with classifier-free guidance (PixArt uses a null/empty-caption uncond branch).
-      Steps 1 & 2 LANDED: examples/LatentTextToImage runs a CFG DDIM / DPM-Solver++(2M)
+      In the code: examples/LatentTextToImage runs a CFG DDIM / DPM-Solver++(2M)
       loop over the pico PixArt (regression TestLatentTextToImageSmoke) and decodes the
       (6,6,4) latent through a matched pico VAE decoder to a (12,12,3) RGB P6 PPM.
       Remaining steps:
@@ -5972,7 +5796,6 @@ Open points left by removed tasks:
         streamed step a multi-image and an incremental-decode route can call.
   - [ ] Real-checkpoint parity (Qwen/Qwen2-VL-2B-Instruct) + an examples/Qwen2VLDescribe
         that captions a tiny CPU image (ulimit-bounded).
-- Moved to "High priority tasks" at the top of this file: Image input for ChatTerminal / ChatServer on the multimodal Qwen3.5 checkpoints (VI1-VI14).
 - [ ] CLIPSeg text-prompted zero-shot segmentation importer follow-ups
       (BuildCLIPSegFromSafeTensors[WithConfig] + TCLIPSegConfig + RunCLIPSeg LANDED —
       frozen CLIP dual encoder + a FiLM-conditioned transposed-conv decoder emitting a
@@ -6084,14 +5907,14 @@ Open points left by removed tasks:
       a NEW Python oracle script in tools/, so ask the user before writing it.
       examples/ImageTo3D/README.md documents the download, flags
       (--mc-resolution, --threshold, --no-remove-bg, --gpu) and RAM needs.
-      Landed (mesh building blocks): neural/neuralmesh.pas with
+      In the code (mesh building blocks): neural/neuralmesh.pas with
       `TNNetTriangleMesh` (indexed vertices, optional per-vertex colours,
       SaveToPLY / LoadFromPLY / SaveToOBJ) and `MarchingCubes` (TNNetVolume or
       strided pointer overload, Bourke tables, per-slice edge caches so
       vertices are shared); `TNNetPLYWriter.AddListProperty` +
       `TNNetPLYReader.ReadFlatRow` for face lists; tests/TestNeuralMesh.pas
       (sphere, single cube, empty, random closed field, PLY/OBJ).
-      Landed (triplane query layer): `TNNetTriplaneSample(PointsSource,
+      In the code (triplane query layer): `TNNetTriplaneSample(PointsSource,
       Radius = 0.87, Pad, AlignCorners)`; triplane input (Wp, 3*Hp, Cp) with
       plane k (XY, XZ, YZ) on rows [k*Hp, (k+1)*Hp), so the 3 x 32 x 32 tokens
       reshape to (32, 96, 1024) and a 2x2 stride-2 transposed conv (kernel =
@@ -6186,7 +6009,7 @@ Open points left by removed tasks:
       user before writing it. examples/PortraitAnimation/README.md documents the
       download, flags (--source, --driving, --relative-motion, --stitching,
       --no-paste-back, --gpu) and RAM needs.
-- [ ] 3D Gaussian Splatting viewer follow-ups (arXiv:2308.04079). Landed:
+- [ ] 3D Gaussian Splatting viewer follow-ups (arXiv:2308.04079). In the code:
       neural/neuralply.pas (`TNNetPLYReader` / `TNNetPLYWriter`),
       neural/neuralgaussiansplat.pas (`TGaussianSplatScene`,
       `TGaussianSplatRasterizer` Preprocess / BinTiles / BlendTile / Render,
@@ -6609,7 +6432,7 @@ Open points left by removed tasks:
       7x7 stride-3 convolution, and SoftComp (Linear, then nn.Fold) IS a 7x7
       stride-3 transposed convolution, so build both from the existing conv and
       deconvolution layers; do not add Unfold/Fold layers for them.
-      Prerequisite DONE: `TNNetDeformableConv` external-offset mode
+      Prerequisite in the code: `TNNetDeformableConv` external-offset mode
       (`Create(..., OffsetSource, MaskSource, OffsetGroups)`, torchvision
       deform_conv2d channel order, gradient-checked); see the follow-ups item.
       Parity plan: a pico fixture from a tools/ script (fixture generation only, as
@@ -6848,8 +6671,8 @@ Open points left by removed tasks:
             offline weights with the `window_len` / `step` overlap of the
             reference `CoTrackerOnlinePredictor`; a real-checkpoint run on a
             real clip from the user's GPU box.
-- [ ] Real-checkpoint run of the photo -> OpenPose -> ControlNet path (code
-      DONE: `EstimateViTPoseInBox`, `EstimateMultiPersonPose`,
+- [ ] Real-checkpoint run of the photo -> OpenPose -> ControlNet path (code in
+      place: `EstimateViTPoseInBox`, `EstimateMultiPersonPose`,
       `DrawOpenPoseBodies`, examples/ControlNetCanny `--pose-photo --yolo
       --vitpose [--pose-out]`, examples/PoseEstimation `--openpose-out`; only
       the pico fixtures have run). On the user's GPU box: yolov8n +
@@ -7368,10 +7191,6 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       fix increases backward magnitude by `PoolSize` (=2 in practice), so
       existing learning rates may be off by 2x.
 
-## Vision / generative & accelerator batch 2026-06-27b
-
-- Moved to "High priority tasks" at the top of this file: bitsandbytes 4-bit checkpoints (BN1-BN6).
-
 ## Tiled VAE decode follow-ups (from 2e28a44b)
 
 - [ ] Size-agnostic VAE-decoder Compute path. `TiledVaeDecode`
@@ -7393,9 +7212,7 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
 
 ## Stable Diffusion on OpenCL: failures and device memory (high res fix on the kept path)
 
-- OpenCL output sharing for the Stable Diffusion nets: done 2026-12-15 (step 3
-      of "Stable Diffusion memory, second task"; its text is in commit
-      3e54b29c). Left open:
+- OpenCL output sharing for the Stable Diffusion nets:
       - [ ] Still private on the card: every layer whose
             `CanShareOpenCLOutput` is false after arming (which SD layers
             these are was not counted), Winograd convolutions, and every UNet
@@ -7415,20 +7232,17 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
 ## Web UI: Home in 4 columns, MP3, Video Enlarge, Video Frame Interpolation (approved by the owner on 2026-12-15)
 
 The owner's four ideas, in the order the owner approved. Each task is
-sized to one Opus coding agent, followed by the read-only review. They
-run after C6 of the classifier section below and before the third Stable
-Diffusion memory task. Rules for all four: `ffmpeg` is a program called
+sized to one Opus coding agent, followed by the read-only review. Rules
+for all four: `ffmpeg` is a program called
 by command line (no linking to its libraries); the server builds every
 command itself from fixed parts and its own file paths, and no text from
 a request ever reaches a command line; every limit comes from the
 software, none from one machine; where `ffmpeg` is missing the controls
 that need it are shown disabled with a reason sentence.
 
-- V1, V2 and V3 (done 2026-12-15; commits dd8462a6, 0224402e, ef0efc58;
-      their text is in commit 3e54b29c). For V4: V2's
-      `webui/server/uwebuiffmpeg.pas` runs ffmpeg (`TWebUIFfmpegRun`,
-      `FfmpegInputArguments` with a fixed demuxer); V3's frame loop is
-      `TWebUIVideoFrameLoop` (`webui/server/uwebuivideo.pas`;
+- For V4: `webui/server/uwebuiffmpeg.pas` runs ffmpeg (`TWebUIFfmpegRun`,
+      `FfmpegInputArguments` with a fixed demuxer); the frame loop of Video
+      Enlarge is `TWebUIVideoFrameLoop` (`webui/server/uwebuivideo.pas`;
       docs/ARCHITECTURE.md "Video Enlarge and the frame loop"): set
       `OutFrameRate` before `Start` for RIFE's higher rate and write several
       frames per frame read.
@@ -7457,225 +7271,39 @@ that need it are shown disabled with a reason sentence.
       between two frames). Before coding: run the example on Colab with
       real weights and report whether the weights download without a
       login, the time per frame and the memory. Then: a catalogue entry
-      for the model, a new task, and the frame loop of V3 with RIFE
+      for the model, a new task, and the frame loop of Video Enlarge with RIFE
       between each pair of frames (2x first; 4x and 8x only if they are
       measured to work), the new frame rate written into the MP4.
       AnimateDiff is not part of this: the library has no working
       AnimateDiff example (its importer is an open item further up), and
       it makes video from text, it does not interpolate.
 
-Open points left by removed tasks:
+Open points:
 
-- From V2 (MP3): the WAV stays the only file the item JSON names (no
+- MP3: the WAV stays the only file the item JSON names (no
   `mp3_url`); a request while ffmpeg is missing is refused even when the
   MP3 was made before.
-- From V3 (Video Enlarge): `/files/` sends a result above 2 GiB only by
+- Video Enlarge: `/files/` sends a result above 2 GiB only by
   byte ranges (playback), so Save is hidden for it; 200 videos are kept per
   kind, with no space accounting; no free-disk check.
-- From V5 (Video Cut Out, done 2026-12-15, commit 3e54b29c): Safari does
+- Video Cut Out: Safari does
   not show VP9's alpha (from documentation, not tested); RVM keeps objects
   in front of a person (a railing) as part of them.
 
-## Task list clean-up (owner's request of 2026-12-15: "The task list is becoming a history book")
-
-- [x] T1. Remove every completed task from this file, in the whole file
-      and not only in the web UI sections. Runs after V5 is committed
-      and before G1. Kept: every open task with its full text; every
-      task left behind, blocked or set aside, with its reason (so that
-      nobody repeats the check); the owner's decisions and rules that
-      open tasks still depend on; from a removed task, only the facts an
-      open task names or needs (moved into that open task as one or two
-      lines). A section whose tasks are all removed goes with them. The
-      removed text stays in git history; the commit that removes it is
-      named at the top of the file. No task is reworded, re-ordered or
-      re-numbered, and no code or other document is touched.
-      Done 2026-12-15: the 50 ticked entries removed (10,598 -> 7,773 lines);
-      what open tasks need from them is kept in short lines naming the removed task.
-
 ## Web UI: the graphics card and inference mode for every task that does not train (owner's request of 2026-12-15)
 
-The owner: "Are we using inference mode (we should on all non training
-tasks)?" and "opencl support for inference is very high". Found by
-reading `webui/server` on 2026-12-15: Chat, Music and Image ask the
-library for OpenCL through the `--gpu` setting; Enlarge, Cut Out (both
-for pictures and for videos), Speak, Text and Classify never ask, so
-they run on the CPU on a machine with a graphics card. Enlarge, Cut Out
-and Text set `SetTrainable(false)`; Classify only turns dropouts off;
-Chat, Speak, Music and Image call library loaders that were not read.
-Runs before the Synth tasks. Scope: `webui/` only; the limits of the
-other web UI tasks hold (few frames in video tests, model and GPU tests
-on Colab, no Windows build).
+- Open: Text on the graphics card (`--gpu`) is checked with one 30-second
+  part only.
 
-- [x] G1. Enlarge, Cut Out (+ videos), Speak, Text, Classify follow `--gpu`:
-      `TWebUIOpenCLSession` (uwebuioutputs; Image pipelines too) + `ReportCompute`;
-      Speak via `TKokoroSession` options. T4 vs 8 CPU threads, s: Enlarge
-      3.99/0.36, video 3.92/0.22 per frame; Cut Out 0.51/0.07, video 0.49/0.08
-      per frame; Text 19.7/2.0; Classify 0.080/0.008; Speak 1.79/1.86. Results:
-      pictures within 1 level, same text and classes, Speak SNR 30.6 dB.
-- Open: Text on the card checked with one 30-second part only.
-- [x] G2. Classify sets `SetTrainable(false)` after loading (same answer,
-      VmHWM 35 MB before and after with the small Shapes classifier). Chat,
-      Speak, Music and Image already build inference-only (`pTrainable` false
-      or `SetTrainable(false)` in the library loaders): no change.
+## Synth studio: the original's studio screen
 
-## Synth: the music and sound effect synthesizer of schu-video-generator in Pascal (queued by the owner on 2026-12-15)
+Parts of the original's studio (`src/vidgen/studio_app` of
+`../schu-video-generator`) that are not ported and not queued: save to
+project, OpenRouter, the MCP inbox, "under narration" and the narration
+demo (they need a voice recording), ambience loops, the 14 code-made
+beds, the video-side sound placement.
 
-Goal (the owner): give AI agents a way to produce music and sound
-effects. Source: `../schu-video-generator` (Python, MIT, same authors),
-the score-file renderer `src/vidgen/studio`, its building blocks in
-`src/vidgen/music.py` and `src/vidgen/sfx.py`, and `loudness.py`. Port
-from commit `d809763` (2026-11-30) of the source; a task that needs a
-later commit says so.
-
-Owner's decisions of 2026-12-15:
-- The port does not need to be compatible with the original. So: no
-  YAML reader and no copy of numpy's random generator. A score is JSON
-  with the same structure as the original's YAML (same keys, sections,
-  tracks); random numbers come from a small seeded generator of our own;
-  the same score and seed give the same samples in this program.
-- `Double` is allowed in the synthesizer units (the original computes in
-  float64, and a `Single` cannot hold the running phase of a long note).
-- The name is "Synth" (screen, output kind, units): "Music" already
-  means the neural MusicGen model in the web UI.
-- First version: tasks S1 to S7, then the check report S8. Ambience and
-  the full studio screen are not queued. The orchestral instruments were
-  not queued at first; the owner added them on 2026-12-15 ("Please add
-  another task so all instruments are ported"): task S4b.
-
-How it is checked, since sample equality with Python is not the aim:
-parts without randomness (filters, tones, fades, loudness, chords and
-note events of a score) are compared with the Python original within a
-tolerance, through fixtures made by a Python tool; everything else by
-properties, as the original's own tests mostly do (loudness on target,
-pitch in cents, share of energy per band, same output for the same
-seed). At the end of S7 the same few scores are rendered by both
-programs for the owner to listen to side by side.
-
-Where the code lives: units in `neural/` with no network dependency
-(`neuralsynth*.pas`), a command-line program in `examples/`, one unit
-in `webui/server`. Each ported unit carries the repository's usual
-header plus one line saying it is ported from the MIT-licensed
-schu-video-generator by the same authors. Each task is one Opus coding
-agent, then the read-only review. They run after V1-V5 above.
-
-- [x] S1. Done: `tools/synth_score_to_json.py --all` converted the 17
-      templates and 12 example scores to `tests/fixtures/synth/scores/`
-      (29/29 give the same score and events through the original's reader);
-      `tools/synth_fixture.py` wrote `dsp.json`, `parsed/` (19 non-orchestral
-      scores), `instruments-table.json`, `sounds.json`, `instruments.json`
-      (JSON, 1.2 MB). Format and fixtures: `tests/fixtures/synth/README.md`.
-      For S2: inputs are formulas (README); loudness `null` is -inf; some responses
-      are exactly 0 (highpass, K-weighting at 0 Hz): no division by zero there.
-      For S3: track order is JSON key order. Besides its listed sources S3 needs
-      the instrument table as data (`instruments-table.json`: 27 instruments; S4
-      adds the sound to the same table), from `effects.py` 209-346 the curve and
-      duck/gate/echo/reverb parsing with `is_off` and `EFFECTS`, and from
-      `render.py` `_track_events`, `_Voicer`, `_Skipped`, `_slot_at`, `_sub_note`
-      (imported by `events.py`). An orchestral instrument name is refused by the
-      reader with one sentence (the 10 marked scores in `scores/manifest.json`).
-- [x] S2. Done: `neural/neuralsynthdsp.pas` (filters, tone phase, fades, band sweep,
-      K-weighting, momentary and integrated loudness, finishing steps, WAV writer,
-      generator) over `TRealFFTPlan` of `neuralvolume.pas` (Double, any length:
-      Bluestein); `neuralaudio.WriteWav16Header` now shared with `SaveVolumeToWav16`.
-      `tests/TestNeuralSynthDsp.pas`: every `dsp.json` block within its tolerance
-      (largest 8.4e-8 of peak against 2e-7, `finish_sound`), the generator by properties.
-      For S4/S5/S6: `TSynthSignal` (array of Double), `TSynthChannels`; a gain is a local
-      `is nested` function (`SynthFiltered(Fft, X, @LocalGain)`); one `TSynthFFT` per thread,
-      one `TSynthRandom` per sound and seed (as the original); `SynthRandomInit(Rng, 'text')`
-      seeds with the text's CRC-32 (`zlib.crc32`). No `beta` yet (S6 `step_gravel`). Silence:
-      `NegInfinity`, test it with `IsInfinite` first (FPC raises on inf - inf or 10^inf).
-      For S5: a transform of n samples keeps up to 26 n Doubles in its `TSynthFFT` (600 s: about
-      2.5 GB): call `SynthFFTRelease` after the master filter and the loudness.
-- [x] S3. Done: `neural/neuralsynth{theory,patterns,instruments,score,events}.pas`, one per
-      original module. `tests/TestNeuralSynthScore.pas`: the 19 scores equal `parsed/` (structure
-      and 13286 events), the 10 orchestral refused, the table equals `instruments-table.json`,
-      steps / chords / voicings / events / refusals against the Python original; own strict JSON reader.
-      For S4/S4b: the table is code, `AddCatalogue` in `neuralsynthinstruments` (`SynthAddInstrument`,
-      `SynthAddSetting`); a sound goes in a new `TSynthInstrument` field set there.
-      For S4b: add the 17 there (`Choices`, `ReadValue`, `SlurCheck`, `Respond` exist); drop
-      `csSynthOrchestralNames` / `SynthIsOrchestral` and `InstrumentRefusal` in `neuralsynthscore`.
-      For S5: `SynthLoadScore` gives `TSynthScore`; effects and settings are in `TSynthTrackPart` (curve off:
-      no points); `SynthTrackStepEvents` = `_track_events`, `TSynthVoicer`, `SynthScoreNotes` = `events.py`.
-- [x] S4. Done: the sound of the 27 (`neuralsynthblocks` = music.py's blocks, `neuralsynthadditive` = phrases,
-      the sounds and `_pad_layers` in `neuralsynthinstruments`). `tests/TestNeuralSynthInstruments.pas`: 12 exact
-      within `exact_rule` (largest 3.4e-10), 12 non-default notes against the original, 15 random inside the widened
-      range (3 seeds), pitch, length, level, seeds, every setting end, slurs, reused result variables. No cache.
-      A sum such as `gate + 0.03` with a non-Double literal is Extended and can fall one sample short: tail
-      literals are typed Double and counts go through `SynthSampleCount(A, B)` (adds in Double); use `csSynthPi`.
-      For S4b: set `HitSound` / `NoteSound` in `AddCatalogue`; `Note` calls `SlurCheck(Values)`; `TSynthPhraseNote`
-      has no place yet for the choir's (syllable, vowel): add it. Same Double rules for literals.
-      For S5: `Hit(Fft, Settings, Held)`, `Note(Fft, Hz, n, Settings, SeedText, Phrase)`, `PadLayers(.., SubNote, text)`;
-      held := length / 48000 in Double, then n := `SynthSampleCount(held, ring)` as the original's int((held + ring) * RATE).
-      Pad seed text is Python's `str(tuple)`: `studio:<seed>:<track>:(57, 60, 64)`, `(57,)` for one note, or `:span<n>`.
-      Returned arrays may be shared (`Mono` does not copy): never scale a cached sound in place. No global state;
-      a per-track cache (render.py's `drums`, and for low analog basses, costly uncached) is S5's. Call
-      `SynthFFTRelease` after pads (about 17 MB per thread) and long notes. The table is filled at start-up only.
-      For S6: `SynthMeasuresOf`, `SynthExactErrors`, `SynthRangeCheck` in `tests/SynthMeasures.pas` (loudness
-      included); sample counts of `duration + tail` through `SynthSampleCount(A, B)`.
-- [ ] S4b. Orchestral instruments (added by the owner on 2026-12-15, so
-      that all 44 instruments of the original are ported). Runs after S4
-      and before S5. The 17 orchestral instruments with their playing
-      styles (strokes, slurs) and settings join S4's instrument table as
-      data and sound; the reader of S3 stops refusing their names and
-      the refusal sentence of S4 goes. `tools/synth_fixture.py` again
-      writes the `parsed/` data of the 10 orchestral example scores
-      (removed in S1, marked "orchestral" in `scores/manifest.json`) and
-      adds the 17 instruments to `instruments.json` and
-      `instruments-table.json` (measures, exact or a range over seeds,
-      as for the 27). Checked as S4: by properties per instrument, and
-      the 10 example scores parse equal to their `parsed/` data.
-- [ ] S5. Render pipeline and the 10 effects (`render.py`,
-      `effects.py`): canvas, hits, held chords, loop wrap, tails, a range
-      of bars, master filter and level; volume, pan, spread, width,
-      lowpass, highpass, duck, gate, echo, reverb. Checked: the JSON
-      templates render; loudness on target; the loop seam; determinism;
-      the limits (512 bars, 600 s) as software rules. Report time and
-      peak memory for a 60 s piece as an observation on one machine.
-- [ ] S6. Sound effects: the 41 named sounds with duration, pitch and
-      intensity, and their descriptions (`sfx.py`). Checked by the
-      original's properties (pitch follows the setting, intensity
-      changes the level, same seed same samples).
-- [ ] S7. What an AI agent calls, and the screen. A command-line program
-      in `examples/` (render a score, render a sound effect, list
-      instruments and effects, list and write templates; `--json`
-      answers; problems as sentences with their place). In the web UI: a
-      generate job that needs no model (split the base class so a job
-      can run without a catalogue entry), a route that takes the score
-      text or a sound effect name, an output kind `synth`, a selftest
-      case, and a simple "Synth" screen (score text box, template
-      picker, Render, player, recent list, problem list) built from the
-      existing task screen parts. The docs for agents: the score format
-      and a short cookbook in `examples/` beside the program. Then the
-      side-by-side renders for the owner.
-- [ ] S8. The check report in words, for agents that cannot listen
-      (`studio/check.py`, `measure.py`): loudness, voice-band share,
-      per-track shares, build and lift, seam, advice; in the
-      command-line program and the route. Two agents if S7 shows it is
-      too large for one.
-
-## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V5)
-
-The owner: "If is there a further optimization of Stable Diffusion that
-you see value in doing it, please queue this task." One coding agent,
-then the read-only review; same rules as the second task (same picture
-for a seed, no limit from one machine, measurements labelled as one
-machine's).
-- [ ] M1 The host peak of a large picture is now the loading of the sized
-      UNet, with the graphics card almost empty: 10.78 GB at 768 x 768
-      and 18.10 GB at 1024 x 1024 in the example program (L4, per-phase
-      sampling of step 4 of the second task); 23.2 GB through the web UI
-      server at 1024 x 1024. Not traced. Find what is allocated while the
-      sized net is built and armed (layer outputs before the sharing plan
-      applies, per-layer scratch, weights held on host and card) and
-      remove what the run does not need.
-- [ ] M2 `BuildVaeEncoderNet` does not share host outputs while it
-      builds, unlike the decoder's builder: the 768 x 768 encode phase of
-      the high res fix reached 9.61 GB.
-
-## Web UI: train an image classifier (owner's proposal of 2026-12-15; first version C1-C6 done)
-
-The first version (C1-C6) is complete: pictures, training and classifying work
-end to end in the web UI (checked on Colab on 2026-12-15).
+## Web UI: train an image classifier (owner's proposal of 2026-12-15)
 
 Visual proposal: https://claude.ai/artifact/NH6s4ZAfzxYPC61pLewN4i (screens
 "1 Pictures", "2 Network", "3 Train", "Lists"). Owner's decisions: picture
@@ -7698,14 +7326,9 @@ momentum, Adam, AdamW and Lion, default Adam (Adafactor and Muon left
 out); while a training job runs every other task waits (one compute
 slot); C13 is not built unless he says so.
 
-- [ ] C0 (read-only, before C8): find out how a Hugging Face image dataset
-      can be read without a Parquet reader: the dataset viewer service
-      (rows as JSON with picture links, class names, page size, limits,
-      which datasets it serves) against the Parquet files themselves.
-      Result: which datasets the first version can offer, and how.
 - [ ] C7 (set aside by the owner on 2026-12-15: "Forget 'datasets from
       colab' for now"; not built until he says so; CIFAR-10 and MNIST can
-      still be reached as Hugging Face datasets through C8) Server,
+      still be reached as Hugging Face datasets) Server,
       well-known sets as datasets. A download job fetches a
       set from its public source and writes it as one folder per category
       into the dataset store (its own training and test parts kept as the
@@ -7714,65 +7337,11 @@ slot); C13 is not built unless he says so.
       leaf and Tiny ImageNet archives if their sources allow it (check
       licences and addresses; pin them like model revisions). Progress
       "saving picture N of M", Stop, partial sets removed.
-- [ ] C8 Server, a Hugging Face image dataset as a dataset. Look-up route
-      (name or link -> category names, picture counts, parts, or the
-      sentence why it cannot train a classifier) and a download-and-
-      convert job into the dataset store, by the way C0 found. Same
-      address checks as models (`uwebuiaddedmodels.pas` refuses dataset
-      addresses today: share the parser, do not copy it).
-      Note for C8 and C9 (from C4, done): a dataset the server makes must
-      store its pictures at 64, as step 1 sends them, not up to 1024:
-      training stretches by nearest pixel, classify shrinks bilinearly.
-- [ ] C9 Client, the source "A dataset from Hugging Face" on step "1
-      Pictures" (the "well-known set" card waits with C7): the source cards, "Look
-      it up", "Download and convert" with progress, and the same table of
-      categories for all three sources.
-- [ ] C10 Server, a network built by hand. `POST /api/networks/check`
-      takes a JSON list of layers (convolution, max pool, average pool,
-      normalisation, dropout, fully connected; no Pascal class names from
-      the page) and answers each layer's output size and weight count and
-      the first error sentence; the server adds the input layer and the
-      final category layer itself. Owner's decision (2026-12-15): the
-      check really builds the network, layer by layer, with the library's
-      own layers and reads sizes and weight counts from them; no size
-      rules are copied into the server and nothing changes in `neural/`.
-      Before it adds a convolution or a fully connected layer the server
-      multiplies out that layer's weight count from its settings and the
-      real output size of the layer before it, and refuses above a
-      software limit (layer count and total weights; not a machine's
-      memory) with a sentence. The training job accepts such a list in
-      place of the ready-made network. To find out: how long one build
-      takes when the page asks after each change.
-      Notes from C3-C6 (done): the training job builds its network with
-      `THistoricalNets.AddSimpleImageClassifier` (replace that call); the
-      Classify view sends 64 and reads `classifier.input_side` nowhere
-      (change it if a network may take another side); step "2 Network"
-      (`.classifiers-step-later`) has no route yet.
-- [ ] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
-      stack of layer cards with settings, drag (plain HTML5, no library)
-      and up/down/remove buttons, output size and weight count from
-      C10's route on every change, starting stacks, the fixed first and
-      last cards, "Next: train" disabled with the first error as its
-      reason.
-- [ ] C12 Continue training a trained model, server and client. Server:
-      a training job may start from a trained model on a dataset with the
-      same categories (`InitialEpoch` continues the learning rate
-      schedule; "epochs" means more epochs), saves a new model and leaves
-      the old one, and extends the training record. Client: the "Starting
-      point" card on step 3 and "Train more" in the Trained models list.
-      The optimizer's state is never saved (owner's decision, 2026-12-15):
-      continuing starts the optimizer afresh on the saved weights.
-      Notes from C3, C5 and C6 (done): `training.json` holds the settings
-      and the epoch list, and the job starts a fresh `TNNet`; "Train again"
-      refills the form from the page's memory by job id or from
-      `result.settings` (that memory should hold the starting point too);
-      the "Starting point" card fits above the optimizer row; "Train more"
-      belongs in `tpl-trained-row` beside Rename.
 - [ ] C13 (optional, last) Classify with a downloaded model: a ViT from
       the Hub with its own category names (`BuildViTFromSafeTensors`,
       `ReadId2LabelFromJSONFile`), as catalogue entries of task
       `classify`.
-      Note from C6 (done): the Classify view takes any `classify` entry by
+      The Classify view takes any `classify` entry by
       id, but the Trained models list and the store's words assume
       `trained_by_user` (TASK_WORD 'trained'); a downloaded ViT needs its
       own side (not 64) and the Models screen's Download wording.
@@ -7784,18 +7353,24 @@ sources and licences of the plant leaf and Tiny ImageNet archives.
 `LoadFoldersAsClasses` / `LoadFoldersAsClassesProportional`, and the two
 copies of the layer list in `TNNet.CreateLayer`.
 
-Open points left by removed tasks (C1-C6, L1, L2):
+Open points:
 
-- Left as they are by the owner's decision (faults (3) to (5) of C3, not
-  authorised in L2): an exception out of `FitLoading` skips `FreeMemory`
-  and leaves the CSV file open; messages through `FMessageProc` ignore
+- Left as they are by the owner's decision (not authorised): an
+  exception out of `FitLoading` skips `FreeMemory` and leaves the CSV
+  file open; messages through `FMessageProc` ignore
   `Verbose`; an unreadable picture loads as a 1 x 1 volume without an
   error.
-- From C4: `GET /api/outputs/classify` writes its numbers in fpjson's `Str`
-  form, as the other features' floats still do; the sentence of an
-  `unusable` trained entry reads its two JSON files again, under the
+- Classify outputs: `GET /api/outputs/classify` writes its numbers in
+  fpjson's `Str` form, as the other features' floats still do; the
+  sentence of an `unusable` trained entry reads its two JSON files again,
+  under the
   checkpoints feature's lock; a `classify` output is not a source for
   Enlarge or Cut Out.
-- From C6: no "show more classes" control; Delete of a loaded but idle
-  model stays enabled (the page unloads it first); "Several pictures at
+- The Classify view: no "show more classes" control; Delete of a loaded
+  but idle model stays enabled (the page unloads it first); "Several pictures at
   once" is not built and has no task number.
+
+## Qwen Image memory and time
+
+Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
+the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).

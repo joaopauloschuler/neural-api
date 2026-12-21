@@ -212,6 +212,7 @@ function FusedSDPAFlashIndicesFit(QHeads, KVHeads, TokenCnt, CacheMax,
   Dk: integer): boolean;
 {$ENDIF OpenCL}
 
+const
   // TNNetRealFFT2D / TNNetInverseRealFFT2D norm selectors (FStruct[0]), as torch.fft.
   csFFTNormBackward = 0;  // forward unscaled, inverse scaled by 1/(H*W)
   csFFTNormOrtho    = 1;  // both scaled by 1/sqrt(H*W)
@@ -1819,6 +1820,7 @@ type
     constructor Create(PaddingX, PaddingY: integer; PadMode: TNNetPadMode;
       TrailingPaddingX: integer = -1); reintroduce; overload;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -1862,6 +1864,7 @@ type
   public
     constructor Create(StartX, StartY, LenX, LenY: integer); reintroduce; overload;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -2773,6 +2776,9 @@ type
     function ResultBuffer(): cl_mem;
     function OutputKernel(): TNeuralKernel;
     function BufferBytes(): int64; override;
+    // The next forwards write their result into a retained reference to
+    // Buffer (Bytes long) in place of the private result buffer.
+    procedure AdoptResultBuffer(Buffer: cl_mem; Bytes: csize_t);
   end;
 
   /// Base of the CL helpers that read one source - a bound resident buffer, or
@@ -2832,6 +2838,10 @@ type
     procedure DisableOpenCL(); override;
     function OpenCLOutputBuffer(): cl_mem; override;
     function OpenCLOutputKernel(): TNeuralKernel; override;
+    function OpenCLBufferBytes(): int64; override;
+    // FGLUGateCL writes its later results into Buffer; a descendant opts in
+    // through CanShareOpenCLOutput.
+    procedure AdoptOpenCLOutputBuffer(Buffer: cl_mem; Bytes: csize_t); override;
     {$ENDIF}
   end;
 
@@ -2860,6 +2870,7 @@ type
   public
     constructor Create(); override;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -2903,6 +2914,10 @@ type
   public
     constructor Create(); override;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
+    {$IFDEF OpenCL}
+    function CanShareOpenCLOutput(): boolean; override;
+    {$ENDIF}
     procedure Backpropagate(); override;
     // Frozen verdict: net-wide intra-layer threading is on and the forward
     // stays on the CPU (device forwards are whole-layer on worker 0).
@@ -5043,6 +5058,8 @@ type
     destructor Destroy(); override;
     function SaveStructureToString(): string; override;
     procedure Compute(); override;
+    // This class only: each subclass has forwards of its own.
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
     procedure AppendInputLayers(pList: TList); override;
     {$IFDEF OpenCL}
@@ -5912,6 +5929,7 @@ type
     function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
     function SaveStructureToString(): string; override;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
     procedure AppendInputLayers(pList: TList); override;
     {$IFDEF OpenCL}
@@ -6899,6 +6917,10 @@ type
     // The buffer the last call wrote Y into, and the kernel that wrote it.
     function ResultBuffer(): cl_mem;
     function OutputKernel(): TNeuralKernel;
+    function BufferBytes(): int64; override;
+    // The next forwards write their result into a retained reference to
+    // Buffer (Bytes long) in place of the private result buffer.
+    procedure AdoptResultBuffer(Buffer: cl_mem; Bytes: csize_t);
     // TNNetRoPECL.Rotate with one head's angle table [t*HalfTile + j] in place
     // of Theta; pAngleChanged=false reuses the table already in OpenCL memory.
     procedure Rotate(X: TNNetVolume; Angle: TNNetVolume;
@@ -9812,6 +9834,10 @@ type
     // bind; both are nil until EnableOpenCL and the first OpenCL forward.
     function OpenCLOutputBuffer(): cl_mem; override;
     function OpenCLOutputKernel(): TNeuralKernel; override;
+    function OpenCLBufferBytes(): int64; override;
+    // FMRoPECL writes its later results into Buffer; a descendant opts in
+    // through CanShareOpenCLOutput.
+    procedure AdoptOpenCLOutputBuffer(Buffer: cl_mem; Bytes: csize_t); override;
     // Drops the cached OpenCL angle-table prefix so the next device forward
     // rebuilds the whole table. Call it when starting a fresh sequence (the
     // incremental-decode prefix-reuse would otherwise assume the previous
@@ -9855,6 +9881,10 @@ type
     // pSectionT/H/W: channel-PAIR counts per axis (Qwen-Image-2.1: 8, 28, 28).
     constructor Create(pBase: TNeuralFloat;
       pSectionT, pSectionH, pSectionW, pRotaryHeadDim: integer); overload;
+    function CanShareHostOutput(): boolean; override;
+    {$IFDEF OpenCL}
+    function CanShareOpenCLOutput(): boolean; override;
+    {$ENDIF}
   end;
 
   /// 2-D axial Rotary Position Embedding for vision transformers (DINOv3).
@@ -10676,6 +10706,9 @@ type
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLBufferBytes(): int64; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
+      // FTokenNormCL writes its later results into Buffer; a descendant opts in
+      // through CanShareOpenCLOutput.
+      procedure AdoptOpenCLOutputBuffer(Buffer: cl_mem; Bytes: csize_t); override;
     {$ENDIF}
   end;
 
@@ -10766,6 +10799,10 @@ type
       function SupportsErrorOnlyBackprop(): boolean; override;
       procedure Compute(); override;
       function CanShareHostOutput(): boolean; override;
+      {$IFDEF OpenCL}
+      // As TNNetTokenRMSNorm: inference-only with FTokenNormCL.
+      function CanShareOpenCLOutput(): boolean; override;
+      {$ENDIF}
       procedure Backpropagate(); override;
       procedure InitDefault(); override;
       property ElementwiseAffine: boolean read FElementwiseAffine;
@@ -10871,7 +10908,6 @@ type
       function ChunkWorkCount(): integer; override;
       {$IFDEF OpenCL}
       function CanShareOpenCLOutput(): boolean; override;
-      procedure AdoptOpenCLOutputBuffer(Buffer: cl_mem; Bytes: csize_t); override;
       {$ENDIF}
   end;
 
@@ -14859,6 +14895,10 @@ type
       procedure DisableOpenCL(); override;
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
+      function OpenCLBufferBytes(): int64; override;
+      // FMulBuffer becomes a retained reference to Buffer; a descendant opts in
+      // through CanShareOpenCLOutput.
+      procedure AdoptOpenCLOutputBuffer(Buffer: cl_mem; Bytes: csize_t); override;
     {$ENDIF}
   end;
 
@@ -14882,8 +14922,10 @@ type
       {$IFDEF OpenCL}
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       function WillOpenCL(): boolean; override;
+      function CanShareOpenCLOutput(): boolean; override;
       {$ENDIF}
       procedure Compute(); override;
+      function CanShareHostOutput(): boolean; override;
       procedure Backpropagate(); override;
   end;
 
@@ -15845,6 +15887,7 @@ type
     {$ENDIF}
 
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -17933,6 +17976,9 @@ type
       // Arms FDotCL on FWeightOwner's lent weights (no upload); re-arming the
       // owner with changed weights leaves this layer on the old buffers.
       function BorrowOwnerOpenCLWeights(pNumBs: integer): boolean;
+      // True when the device gathers the column matrix of this armed layer, so
+      // the host FInputPrepared needs no storage. False here.
+      function ColumnMatrixBuiltOnDevice(): boolean; virtual;
       {$ENDIF}
       // True when the OpenCL forward may fold a nearest-2x FPrevLayer into
       // four 2x2 phase convs over its source. False here.
@@ -18104,6 +18150,7 @@ type
     protected
       // Inference FP32 forwards without Winograd, which writes the A buffer.
       function OpenCLWeightsShareable(): boolean; override;
+      function ColumnMatrixBuiltOnDevice(): boolean; override;
     public
       // True when the implicit-GEMM forward reads FPrevLayer's source instead
       // of FPrevLayer (a TNNetDeMaxPool that then skips its own forward).
@@ -20538,6 +20585,8 @@ type
 
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       function CalcOutputSize(pInputSize: integer): integer; virtual;
+      // False: SetPrevLayer sizes no FMaxPosX/FMaxPosY (two output-sized arrays).
+      function UsesMaxPositions(): boolean; virtual;
       procedure BackpropagateDefaultStride();
       procedure BackpropagateWithStride();
       procedure ComputePreviousLayerError(); override;
@@ -20895,30 +20944,6 @@ type
     procedure Backpropagate(); override;
   end;
 
-  /// True Global Mean Pooling: parameter-free per-channel arithmetic mean
-  // over EVERY (x,y) position. Output shape is 1 x 1 x Depth.
-  //
-  // IMPORTANT -- difference vs the sibling TNNetAvgChannel: this layer is
-  // EXACT on rectangular inputs (SizeX <> SizeY) and on 1D streams shaped
-  // (SeqLen,1,Depth): each output cell is sum(cells) / (SizeX*SizeY).
-  // TNNetAvgChannel instead inherits a square FPoolSize x FPoolSize pooling
-  // window from TNNetAvgPool and divides by FPoolSize*FPoolSize regardless
-  // of the actual input shape, so on a (SeqLen,1,Depth) volume it returns
-  // sum/SeqLen^2 instead of sum/SeqLen -- a known legacy simplification
-  // (see the notes in tools/make_pico_ecapa_fixture.py and tasklist.md)
-  // whose numeric semantics are pinned by the ECAPA / VAR text-cond parity
-  // fixtures, and which is therefore intentionally left untouched. Use THIS
-  // layer whenever a true mean over non-square inputs is required; the
-  // backward pass broadcasts the incoming gradient divided by the same
-  // SizeX*SizeY cell count to every input position. Never routed to OpenCL
-  // (the device avg-pool kernel only serves the exact TNNetAvgPool class).
-  // Coded by Claude (AI).
-  TNNetMeanChannel = class(TNNetGlobalSumPool)
-  public
-    procedure Compute(); override;
-    procedure Backpropagate(); override;
-  end;
-
   /// Adaptive average pooling: produces a fixed target output size
   // (OutX, OutY) regardless of the input spatial size, like PyTorch's
   // AdaptiveAvgPool2d. Depth is unchanged. For output index o along an
@@ -21024,6 +21049,7 @@ type
       {$ENDIF}
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       function CalcOutputSize(pInputSize: integer) : integer; override;
+      function UsesMaxPositions(): boolean; override;
       {$IFDEF OpenCL}
       // True unless the spacing is random (FSpacing = 1: a per-forward plan).
       function HasGatherCopyPlan(): boolean; override;
@@ -23829,6 +23855,8 @@ type
       function OpenCLResidualFusionCount(): integer;
       function OpenCLSharedOutputBytes(): int64;
       function OpenCLSharedOutputPrivateBytes(): int64;
+      // Layer LayerIdx writes its OpenCL output into one of this net's slots now.
+      function OpenCLOutputInSharedSlot(LayerIdx: integer): boolean;
       // Read when armed: dead outputs' OpenCL buffers are reused (one shared
       // queue only). Caller requirements: see TNNet.PlanOutputSlotsByLiveness.
       property ShareOpenCLOutputsByLiveness: boolean
@@ -28291,6 +28319,11 @@ begin
 end;
 {$ENDIF}
 
+function TNNetCrop.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetCrop.Compute;
 var
   StartTime: double;
@@ -28422,6 +28455,11 @@ begin
     FPaddingX, FPaddingY, FPadMode);
 end;
 {$ENDIF}
+
+function TNNetPadXY.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
 
 procedure TNNetPadXY.Compute;
 var
@@ -30106,6 +30144,18 @@ begin
   if Assigned(FGLUGateCL) then Result := FGLUGateCL.OutputKernel() else Result := nil;
 end;
 
+function TNNetGLUGateBase.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FGLUGateCL) then Result := Result + FGLUGateCL.BufferBytes();
+end;
+
+procedure TNNetGLUGateBase.AdoptOpenCLOutputBuffer(Buffer: cl_mem;
+  Bytes: csize_t);
+begin
+  FGLUGateCL.AdoptResultBuffer(Buffer, Bytes);
+end;
+
 procedure TNNetGLUGateBase.ComputeOpenCL();
 begin
   FPrevLayer.OpenCLWaitOutputIfAnotherQueue(FGLUGateCL.OutputKernel());
@@ -30347,6 +30397,11 @@ constructor TNNetGEGLUErf.Create();
 begin
   inherited Create();
   FGateActFlag := 3; // gelu-erf
+end;
+
+function TNNetGEGLUErf.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 procedure TNNetGEGLUErf.Compute();
@@ -30670,6 +30725,21 @@ begin
   ComputeRange(0, FOutput.Size - 1);
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
+
+// Every forward (whole range or chunks) writes each element from the input only;
+// the OpenCL path writes its own buffer, not the host output.
+function TNNetSwiGLU.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
+{$IFDEF OpenCL}
+// cai_glu_gate writes every (token, output channel) of the result buffer.
+function TNNetSwiGLU.CanShareOpenCLOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and Assigned(FGLUGateCL);
+end;
+{$ENDIF}
 
 function TNNetSwiGLU.ChunkEligible(): boolean;
 begin
@@ -37996,7 +38066,12 @@ begin
   Inc(FForwardCPUCnt);
   StartTime := Now();
   Prev := FPrevLayer.FOutput;
-  if CacheOverflows(Prev.SizeX) then exit;
+  if CacheOverflows(Prev.SizeX) then
+  begin
+    // Error path: the output is still written whole.
+    FOutput.Fill(0);
+    exit;
+  end;
   // A sink logit seeds the running max and joins the normalizer once per token.
   Sinks := SinkLogits();
   HasSink := Assigned(Sinks);
@@ -38490,6 +38565,12 @@ begin
       Inc(ValuePos, RowStride);
     end;
   end;
+end;
+
+function TNNetScaledDotProductAttention.CanShareHostOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and
+    (ClassType = TNNetScaledDotProductAttention);
 end;
 
 procedure TNNetScaledDotProductAttention.Compute();
@@ -42678,6 +42759,11 @@ begin
 end;
 {$ENDIF}
 
+function TNNetCrossAttention.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetCrossAttention.Compute();
 const
   // Minimum query SeqLen to offload to OpenCL; below this the kernel launch +
@@ -42695,6 +42781,8 @@ begin
   {$IFDEF OpenCL}
   if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM();
   if Assigned(FKVLayer) then FKVLayer.ForceOutputOnRAM();
+  // Both paths below write the whole host output.
+  MarkOutputWrittenOnRAM();
   {$ENDIF}
   {$IFDEF OpenCL}
   // Offload to the device when OpenCL is enabled and the query sequence is long
@@ -43146,6 +43234,13 @@ end;
 function TNNetResidentResultCL.BufferBytes(): int64;
 begin
   Result := OpenCLMemBytes(FBufY);
+end;
+
+procedure TNNetResidentResultCL.AdoptResultBuffer(Buffer: cl_mem;
+  Bytes: csize_t);
+begin
+  AdoptRetainedOpenCLBuffer(FBufY, Buffer);
+  FCapY := Bytes;
 end;
 
 { TNNetOneSourceCL }
@@ -47040,8 +47135,13 @@ begin
       Table[TableStarts[AxisPos] + CoordPos] :=
         CoordPos * Strides[AxisPos] + Bases[AxisPos];
   end;
+  {$IFDEF FPC}
   PlanLen := PackGatherCopyPlan(AxisCount, Extents,
     TableStarts[0..MaxAxisPos], Table, TableLen, PlanHost);
+  {$ELSE}
+  PlanLen := PackGatherCopyPlan(AxisCount, Extents,
+    Slice(TableStarts, AxisCount), Table, TableLen, PlanHost);
+  {$ENDIF}
   FKernel.EnsureBuffer(Buf, Cap, CL_MEM_READ_ONLY, PlanLen * csLongintSize);
   FKernel.WriteBuffer(Buf, PlanLen * csLongintSize, @PlanHost[0], CL_TRUE);
 end;
@@ -47586,6 +47686,18 @@ end;
 function TNNetMRoPECL.OutputKernel(): TNeuralKernel;
 begin
   Result := FOutputKernel;
+end;
+
+function TNNetMRoPECL.BufferBytes(): int64;
+begin
+  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufAngle) +
+    OpenCLMemBytes(FBufY);
+end;
+
+procedure TNNetMRoPECL.AdoptResultBuffer(Buffer: cl_mem; Bytes: csize_t);
+begin
+  AdoptRetainedOpenCLBuffer(FBufY, Buffer);
+  FCapY := Bytes;
 end;
 
 procedure TNNetMRoPECL.Rotate(X: TNNetVolume; Angle: TNNetVolume;
@@ -59112,6 +59224,18 @@ begin
   else Result := nil;
 end;
 
+function TNNetMRotaryEmbedding.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FMRoPECL) then Result := Result + FMRoPECL.BufferBytes();
+end;
+
+procedure TNNetMRotaryEmbedding.AdoptOpenCLOutputBuffer(Buffer: cl_mem;
+  Bytes: csize_t);
+begin
+  FMRoPECL.AdoptResultBuffer(Buffer, Bytes);
+end;
+
 procedure TNNetMRotaryEmbedding.ResetCache();
 begin
   FAngleCacheRows := 0;
@@ -59424,6 +59548,22 @@ begin
   inherited Create(pBase, pSectionT, pSectionH, pSectionW, rsmNone, 1.0, 0,
     1.0, 32.0, 0.0, true, pRotaryHeadDim);
 end;
+
+// The parent's host Compute writes every pair of every token from the input; its
+// OpenCL path leaves the host output unwritten. Positions are layer state.
+function TNNetAxialRotaryEmbedding.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
+{$IFDEF OpenCL}
+// cai_mrope writes both values of every pair: the whole output when Depth is even.
+function TNNetAxialRotaryEmbedding.CanShareOpenCLOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and Assigned(FMRoPECL) and
+    not Odd(FOutput.Depth);
+end;
+{$ENDIF}
 
 procedure TNNetAxialRotaryEmbedding.BuildThetaCache(pDepth: integer);
 var
@@ -65846,6 +65986,19 @@ end;
 function TNNetMulBySourceBase.OpenCLOutputKernel(): TNeuralKernel;
 begin
   Result := FMulKernel;
+end;
+
+function TNNetMulBySourceBase.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes() + OpenCLMemBytes(FMulBuffer) +
+    OpenCLMemBytes(FMulUploadBuffer);
+end;
+
+procedure TNNetMulBySourceBase.AdoptOpenCLOutputBuffer(Buffer: cl_mem;
+  Bytes: csize_t);
+begin
+  AdoptRetainedOpenCLBuffer(FMulBuffer, Buffer);
+  FMulBufSize := Bytes div csNeuralFloatSize;
 end;
 
 procedure TNNetMulBySourceBase.RunCellMulOpenCL(BufferA, BufferB: cl_mem;
@@ -89985,6 +90138,12 @@ begin
     (FMulUploadCapBytes >= csize_t(FOutput.Depth) * csNeuralFloatSize)));
 end;
 
+// cai_cell_mul writes every element of FMulBuffer (one work-item each).
+function TNNetChannelMulByLayer.CanShareOpenCLOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and Assigned(FMulBuffer);
+end;
+
 procedure TNNetChannelMulByLayer.ComputeOpenCL();
 var
   BufferWithChannels, BufferMul: cl_mem;
@@ -90030,6 +90189,13 @@ begin
   {$ENDIF}
   FOutput.MulChannels(FLayerB.Output);
   FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+// As TNNetCellMulByCell: the host forward copies all of A, then scales it in
+// place; the OpenCL product goes to FMulBuffer, not the host output.
+function TNNetChannelMulByLayer.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 procedure TNNetChannelMulByLayer.Backpropagate();
@@ -90859,6 +91025,12 @@ begin
   else Result := nil;
 end;
 
+procedure TNNetLayerNormBase.AdoptOpenCLOutputBuffer(Buffer: cl_mem;
+  Bytes: csize_t);
+begin
+  FTokenNormCL.AdoptResultBuffer(Buffer, Bytes);
+end;
+
 function TNNetLayerNormBase.BindOrStageSourceOnOpenCL(): cl_mem;
 begin
   if PrevOutputOnOpenCLSameSize() then
@@ -91246,6 +91418,12 @@ begin
 end;
 
 {$IFDEF OpenCL}
+// cai_volume_norm writes every token's whole segment, as for TNNetTokenRMSNorm.
+function TNNetTokenLayerNorm.CanShareOpenCLOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and Assigned(FTokenNormCL);
+end;
+
 // OpenCL per-token LayerNorm forward (mean and biased-variance reduction over
 // the Depth segment, then gamma .* x_hat + beta), the formula of Compute().
 procedure TNNetTokenLayerNorm.ComputeOpenCL();
@@ -91759,12 +91937,6 @@ end;
 function TNNetTokenRMSNorm.CanShareOpenCLOutput(): boolean;
 begin
   Result := (not FIsTrainable) and Assigned(FTokenNormCL);
-end;
-
-procedure TNNetTokenRMSNorm.AdoptOpenCLOutputBuffer(Buffer: cl_mem;
-  Bytes: csize_t);
-begin
-  FTokenNormCL.AdoptResultBuffer(Buffer, Bytes);
 end;
 
 // OpenCL per-token RMSNorm forward (sum-of-squares reduction over the FNormDim
@@ -93557,11 +93729,7 @@ end;
 
 procedure TNNetLayerConcatedWeights.CountInt4ImportedRow();
 begin
-  {$IFDEF FPC}
   if InterLockedIncrement(FQuantInt4ImportedRows) > FNeurons.Count then
-  {$ELSE}
-  if TInterLocked.Increment(FQuantInt4ImportedRows) > FNeurons.Count then
-  {$ENDIF}
     FErrorProc(ClassName + '.ImportInt4QuantRow: more rows imported than the ' +
       IntToStr(FNeurons.Count) + ' neurons - a row was imported twice.');
 end;
@@ -94085,10 +94253,10 @@ begin
   // TNNet.EnableOpenCL reaches every layer: a convolution the verdict left on
   // the CPU arrives here with nothing to prepare.
   if not Assigned(FDotCL) then exit;
-  // The quantized forwards keep the column matrix, so they arm against its
-  // host shape; SetPrevLayer leaves it empty on an inference-only layer.
+  // The quantized forwards arm against the column matrix's host shape and read
+  // only its size; storage is given at the end unless the device gathers it.
   if (FQuantInt8 or FQuantInt4) and (not FPointwise) then
-    FInputPrepared.ReSize(FOutputSizeX, FOutputSizeY, FVectorSize);
+    FInputPrepared.ReSizeWithoutData(FOutputSizeX, FOutputSizeY, FVectorSize);
   if FQuantInt8 then
     PrepareInt8DotCL(FInputPrepared)
   else if FQuantInt4 then
@@ -94122,6 +94290,10 @@ begin
     else FIm2ColKernelName := 'cai_im2col';
     FIm2ColKernel := FNN.GetKernel(FIm2ColKernelName);
   end;
+  // Per layer, so the armed net never holds every column matrix at once;
+  // PrepareInputForConvolutionFast also gives storage if the host builds it.
+  if (FQuantInt8 or FQuantInt4) and (not FPointwise) and
+    (not ColumnMatrixBuiltOnDevice()) then FInputPrepared.UnshareData();
 end;
 
 function TNNetConvolutionBase.OpenCLWeightsShareable(): boolean;
@@ -94145,6 +94317,11 @@ begin
     FAfterWeightUpdateHasBeenCalled := false;
   end;
   Result := FDotCL;
+end;
+
+function TNNetConvolutionBase.ColumnMatrixBuiltOnDevice(): boolean;
+begin
+  Result := false;
 end;
 
 // Runs after the inherited EnableOpenCL, so clearing the update flag keeps the
@@ -94968,6 +95145,11 @@ begin
 end;
 {$ENDIF}
 
+function TNNetFiLM.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetFiLM.Compute();
 var
   MaxOutputX: integer;
@@ -95478,49 +95660,6 @@ begin
     MaxY := PrevErr.SizeY - 1;
     // Rule #13 + loop interchange: pixel-outer so each PrevErr depth span is a
     // contiguous AVX add of the per-channel gradient vector (mirrors forward).
-    for Y := 0 to MaxY do
-      for X := 0 to MaxX do
-        TNNetVolume.Add(PrevErr.GetRawPtr(X, Y), FOutputError.DataPtr, Depth);
-  end;
-  FBackwardTime := FBackwardTime + (Now() - StartTime);
-  FPrevLayer.Backpropagate();
-end;
-
-{ TNNetMeanChannel }
-procedure TNNetMeanChannel.Compute();
-begin
-  // TNNetGlobalSumPool's forward is an exact SUM over every (x,y) position
-  // per depth; scaling it by the true cell count yields the exact arithmetic
-  // mean -- including rectangular (SizeX <> SizeY) and (SeqLen,1,Depth) 1D
-  // shapes, where TNNetAvgChannel's square-window division would under-scale
-  // the average (and the gradient) by a factor of SizeY.
-  inherited Compute();
-  FOutput.Divi(FPrevLayer.Output.SizeX * FPrevLayer.Output.SizeY);
-end;
-
-procedure TNNetMeanChannel.Backpropagate();
-var
-  StartTime: double;
-  X, Y, MaxX, MaxY, Depth: integer;
-  PrevErr: TNNetVolume;
-begin
-  Inc(FBackPropCallCurrentCnt);
-  if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
-  TestBackPropCallCurrCnt();
-  StartTime := Now();
-  if Assigned(FPrevLayer) and
-    (FPrevLayer.OutputError.Size > 0) and
-    (FPrevLayer.OutputError.Size = FPrevLayer.Output.Size) then
-  begin
-    PrevErr := FPrevLayer.OutputError;
-    Depth := FOutput.Depth;
-    MaxX := PrevErr.SizeX - 1;
-    MaxY := PrevErr.SizeY - 1;
-    // The mean's Jacobian is a uniform 1/N broadcast: pre-scale the
-    // (1,1,Depth) gradient by 1/(SizeX*SizeY) ONCE -- after the
-    // departing-branches guard, so branching nets never scale twice -- then
-    // reuse the base contiguous per-pixel scatter (AVX vector adds).
-    FOutputError.Divi(FPrevLayer.Output.SizeX * FPrevLayer.Output.SizeY);
     for Y := 0 to MaxY do
       for X := 0 to MaxX do
         TNNetVolume.Add(PrevErr.GetRawPtr(X, Y), FOutputError.DataPtr, Depth);
@@ -119110,14 +119249,17 @@ begin
     FOutput.ReSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
     SetOutputErrorSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
   end;
-  SetLength(FMaxPosX, 0);
-  SetLength(FMaxPosY, 0);
 end;
 
 { TNNetDeMaxPool }
 function TNNetDeMaxPool.CalcOutputSize(pInputSize: integer): integer;
 begin
   Result := pInputSize * FPoolSize;
+end;
+
+function TNNetDeMaxPool.UsesMaxPositions(): boolean;
+begin
+  Result := false;
 end;
 
 constructor TNNetDeMaxPool.Create(pPoolSize: integer; pSpacing: integer = 0;
@@ -123352,8 +123494,11 @@ begin
 
   FOutput.ReSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
   SetOutputErrorSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
-  SetLength(FMaxPosX, FOutput.Size);
-  SetLength(FMaxPosY, FOutput.Size);
+  if UsesMaxPositions() then
+  begin
+    SetLength(FMaxPosX, FOutput.Size);
+    SetLength(FMaxPosY, FOutput.Size);
+  end;
   if ((FStride = FPoolSize) and (FPadding = 0)) then
   begin
     MaxInputDivPool := Max(pPrevLayer.Output.SizeX, pPrevLayer.Output.SizeY) + 1;
@@ -123365,6 +123510,11 @@ begin
   {$IFDEF OpenCL}
   FShouldOpenCL := (Int64(FOutput.Size) >= cNeuralOpenCLMinWork);
   {$ENDIF}
+end;
+
+function TNNetPoolBase.UsesMaxPositions(): boolean;
+begin
+  Result := true;
 end;
 
 function TNNetPoolBase.CalcOutputSize(pInputSize: integer): integer;
@@ -124730,6 +124880,8 @@ begin
     FeatSizeYMax := FFeatureSizeY - 1;
 
     FInputPrepared.ReSize(FOutput.SizeX, FOutput.SizeY, FInputCopy.Depth * FFeatureSizeX * FFeatureSizeY);
+    // TNNetConvolutionBase.EnableOpenCL may have kept only the shape.
+    if not FInputPrepared.HasData() then FInputPrepared.UnshareData();
 
     // #12: across yCount both ends advance by a constant step - the source by
     // FDilationY FInputCopy rows, the destination by DepthFSize (an output
@@ -124942,6 +125094,11 @@ begin
 end;
 
 {$IFDEF OpenCL}
+function TNNetConvolution.ColumnMatrixBuiltOnDevice(): boolean;
+begin
+  Result := ShouldOpenCLIm2Col();
+end;
+
 // FBpDotCL is created lazily by BackpropagateOpenCL and keeps buffers plus a
 // pointer to the root TNeuralKernel, both of which belong to the context
 // TNNet.DisableOpenCL is tearing down. Coded by Claude (AI).
@@ -129294,7 +129451,7 @@ function TNNet.OpenCLBufferBytes(): int64;
 var
   LayerCnt, LastLayerIdx: integer;
   {$IFDEF OpenCL}
-  SlotPos, MaxSlotPos, MaxPlannedLayerPos: integer;
+  SlotPos, MaxSlotPos: integer;
   {$ENDIF}
 begin
   Result := 0;
@@ -129302,14 +129459,10 @@ begin
   for LayerCnt := 0 to LastLayerIdx do
     Result := Result + FLayers[LayerCnt].OpenCLBufferBytes();
   {$IFDEF OpenCL}
-  MaxPlannedLayerPos := Min(High(FOpenCLOutputPlan.SlotOfLayer), LastLayerIdx);
-  for LayerCnt := 0 to MaxPlannedLayerPos do
-  begin
-    SlotPos := FOpenCLOutputPlan.SlotOfLayer[LayerCnt];
-    if (SlotPos >= 0) and
-      (FLayers[LayerCnt].OpenCLOutputBuffer() = FOpenCLOutputSlots[SlotPos]) then
-      Result := Result - OpenCLMemBytes(FOpenCLOutputSlots[SlotPos]);
-  end;
+  for LayerCnt := 0 to LastLayerIdx do
+    if OpenCLOutputInSharedSlot(LayerCnt) then
+      Result := Result - OpenCLMemBytes(
+        FOpenCLOutputSlots[FOpenCLOutputPlan.SlotOfLayer[LayerCnt]]);
   MaxSlotPos := High(FOpenCLOutputSlots);
   for SlotPos := 0 to MaxSlotPos do
     Result := Result + OpenCLMemBytes(FOpenCLOutputSlots[SlotPos]);
@@ -147817,7 +147970,6 @@ begin
       'TNNetAdaptiveMaxPool':       Result := TNNetAdaptiveMaxPool.Create(St[0], St[1]);
       'TNNetMaxChannel':            Result := TNNetMaxChannel.Create();
       'TNNetGlobalSumPool':         Result := TNNetGlobalSumPool.Create();
-      'TNNetMeanChannel':           Result := TNNetMeanChannel.Create();
       'TNNetMaskedMean':            Result := TNNetMaskedMean.Create();
       'TNNetMaskedMax':             Result := TNNetMaskedMax.Create();
       'TNNetMinChannel':            Result := TNNetMinChannel.Create();
@@ -148284,7 +148436,6 @@ begin
       if S[0] = 'TNNetAdaptiveMaxPool' then Result := TNNetAdaptiveMaxPool.Create(St[0], St[1]) else
       if S[0] = 'TNNetMaxChannel' then Result := TNNetMaxChannel.Create() else
       if S[0] = 'TNNetGlobalSumPool' then Result := TNNetGlobalSumPool.Create() else
-      if S[0] = 'TNNetMeanChannel' then Result := TNNetMeanChannel.Create() else
       if S[0] = 'TNNetMaskedMean' then Result := TNNetMaskedMean.Create() else
       if S[0] = 'TNNetMaskedMax' then Result := TNNetMaskedMax.Create() else
       if S[0] = 'TNNetMinChannel' then Result := TNNetMinChannel.Create() else
@@ -152229,20 +152380,26 @@ begin
   end;
 end;
 
+function TNNet.OpenCLOutputInSharedSlot(LayerIdx: integer): boolean;
+var
+  SlotPos: integer;
+begin
+  Result := false;
+  if (LayerIdx < 0) or (LayerIdx > High(FOpenCLOutputPlan.SlotOfLayer)) or
+    (LayerIdx > GetLastLayerIdx()) then exit;
+  SlotPos := FOpenCLOutputPlan.SlotOfLayer[LayerIdx];
+  Result := (SlotPos >= 0) and
+    (FLayers[LayerIdx].OpenCLOutputBuffer() = FOpenCLOutputSlots[SlotPos]);
+end;
+
 function TNNet.OpenCLSharedOutputLayerCount(): integer;
 var
-  LayerCnt, MaxPlannedLayerPos, SlotPos: integer;
+  LayerCnt, LastLayerIdx: integer;
 begin
   Result := 0;
-  MaxPlannedLayerPos := Min(High(FOpenCLOutputPlan.SlotOfLayer),
-    GetLastLayerIdx());
-  for LayerCnt := 0 to MaxPlannedLayerPos do
-  begin
-    SlotPos := FOpenCLOutputPlan.SlotOfLayer[LayerCnt];
-    if (SlotPos >= 0) and
-      (FLayers[LayerCnt].OpenCLOutputBuffer() = FOpenCLOutputSlots[SlotPos]) then
-      Inc(Result);
-  end;
+  LastLayerIdx := GetLastLayerIdx();
+  for LayerCnt := 0 to LastLayerIdx do
+    if OpenCLOutputInSharedSlot(LayerCnt) then Inc(Result);
 end;
 
 function TNNet.OpenCLSharedOutputBytes(): int64;
@@ -152257,19 +152414,14 @@ end;
 
 function TNNet.OpenCLSharedOutputPrivateBytes(): int64;
 var
-  LayerCnt, MaxPlannedLayerPos, SlotPos: integer;
+  LayerCnt, LastLayerIdx: integer;
 begin
   Result := 0;
-  MaxPlannedLayerPos := Min(High(FOpenCLOutputPlan.SlotOfLayer),
-    GetLastLayerIdx());
-  for LayerCnt := 0 to MaxPlannedLayerPos do
-  begin
-    SlotPos := FOpenCLOutputPlan.SlotOfLayer[LayerCnt];
-    if (SlotPos >= 0) and
-      (FLayers[LayerCnt].OpenCLOutputBuffer() = FOpenCLOutputSlots[SlotPos]) then
+  LastLayerIdx := GetLastLayerIdx();
+  for LayerCnt := 0 to LastLayerIdx do
+    if OpenCLOutputInSharedSlot(LayerCnt) then
       Result := Result + int64(FLayers[LayerCnt].FOutput.Size) *
         csNeuralFloatSize;
-  end;
 end;
 {$ENDIF}
 
@@ -155373,7 +155525,8 @@ begin
     Result := false;
     exit;
   end;
-  if FOutputOnOpenCL and not(FOutputOnRAM) then
+  // No host storage (TNNet.ReleaseHostOutputs freed it): nothing reads it.
+  if FOutputOnOpenCL and not(FOutputOnRAM) and FOutput.HasData() then
   begin
     MoveOutputToRAM();
   end;
@@ -158798,6 +158951,7 @@ begin
     MaxY := FOutput.SizeY - 1;
 
     FInputPrepared.ReSize(FOutput.SizeX, FOutput.SizeY, FInputCopy.Depth * FFeatureSizeX * FFeatureSizeY);
+    if not FInputPrepared.HasData() then FInputPrepared.UnshareData();
 
     for OutputCntY := 0 to MaxY do
     begin

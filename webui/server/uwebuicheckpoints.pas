@@ -218,6 +218,8 @@ type
     Variant: string;              // '' = the group names no variant
     Maker: string;                // '' = not stated (version 1)
     LicenceKind: string;          // one of csWebUILicenceKinds; '' = not stated
+    ModelFolder: string;
+    IsUploadedModel: boolean;
     IsAddedByUser: boolean;       // false: read from the catalogue path
     AddedMs: int64;               // when the user added it (Unix ms)
     SourceName: string;           // the catalogue file the entry came from
@@ -549,9 +551,8 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleUnload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    // RemoveAddedEntry of a trained classifier, under its locks: unlists it,
-    // then deletes its folder below <data>/classifiers.
-    function RemoveTrainedEntry(Entry: TWebUICheckpointEntry;
+    // Unlists a trained classifier or uploaded chat model before removing its folder.
+    function RemoveOwnedEntry(Entry: TWebUICheckpointEntry;
       IsKeepingFiles: boolean; out FreedBytes: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean;
   public
@@ -742,6 +743,8 @@ function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;
 // The job error when the engine cannot build the kind of model Name is
 // (Reason: the engine's words); unlike the above, no damaged files.
 function CheckpointKindFailureText(const Name, Reason: string): string;
+// Extract only the OpenSSL loader's message. A Hub error can include a signed URL.
+function OpenSSLLoadError(const Detail: string): string;
 // The two-sentence failure text of a download of Entry that raised E while
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
@@ -857,6 +860,8 @@ function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
 var
   Problem: string;
 begin
+  if Entry.ModelFolder <> '' then
+    Exit(Format('The folder for %s is missing or has changed. Check its files and add it again.', [Entry.Name]));
   if Entry.IsTrainedByUser() then
   begin
     Problem := '';
@@ -898,9 +903,9 @@ const
     'maker', 'variants');
   // An item of added-models.json: one chat entry or trained classifier with
   // its own group.
-  csAddedEntryFields: array[0..10] of string = ('id', 'name', 'task', 'family',
+  csAddedEntryFields: array[0..12] of string = ('id', 'name', 'task', 'family',
     'description', 'size_bytes', 'licence', 'sources', 'maker',
-    'added_by_user', 'added_ms');
+    'added_by_user', 'added_ms', 'server_folder', 'uploaded_folder');
   csCatalogueFileExtension = '.json';
   // POST /api/checkpoints/<id> + this starts a download.
   csDownloadPathSuffix = '/download';
@@ -1657,14 +1662,32 @@ begin
     CurrentFolder := ExcludeTrailingPathDelimiter(ExtractFileDir(CurrentFolder));
 end;
 
+function OpenSSLLoadError(const Detail: string): string;
+var
+  LowerDetail: string;
+begin
+  LowerDetail := LowerCase(Detail);
+  if Pos('could not initialize openssl library', LowerDetail) > 0 then
+    Result := 'Could not initialize OpenSSL library'
+  else if Pos('failed to load openssl library', LowerDetail) > 0 then
+    Result := 'Failed to load OpenSSL library'
+  else Result := '';
+end;
+
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception): string;
 var
   Status: integer;
-  FileText: string;
+  FileText, LoadError: string;
 begin
   Status := HubStatusNotHttp;
   if E is EHubError then Status := EHubError(E).Status;
+  if (Status = HubStatusConnection) or (E is EInOutError) then
+  begin
+    LoadError := OpenSSLLoadError(E.Message);
+    if LoadError <> '' then Exit(Format('The download of %s stopped. %s.',
+      [Entry.Name, LoadError]));
+  end;
   FileText := FileName;
   if FileText = '' then FileText := 'a file';
   if E is EHubNoWeights then
@@ -1804,6 +1827,7 @@ end;
 
 function TWebUICheckpointEntry.SnapshotDir(SourcePos: integer): string;
 begin
+  if ModelFolder <> '' then Exit(ModelFolder);
   if Sources[SourcePos].LocalFilePath <> '' then
     Result := ExtractFileDir(Sources[SourcePos].LocalFilePath)
   else
@@ -1813,6 +1837,7 @@ end;
 
 function TWebUICheckpointEntry.ItemPath(const Item: TWebUICheckpointItem): string;
 begin
+  if ModelFolder <> '' then Exit(IncludeTrailingPathDelimiter(ModelFolder) + Item.FileName);
   if Item.Kind = wciLocalFile then Result := Sources[Item.SourcePos].LocalFilePath
   else
     Result := HubLocalPath(Sources[Item.SourcePos].RepoId, Item.FileName,
@@ -1870,7 +1895,14 @@ var
   ItemPos, FilePos: integer;
   Found: TStringList;
   IsComplete: boolean;
+  ProblemPath: string;
 begin
+  if ModelFolder <> '' then
+  begin
+    BytesOnDisk := 0;
+    if not IsSafeCheckpointPath(ExtractFileDrive(ModelFolder) + PathDelim,
+      ModelFolder + PathDelim + HubConfigFileName, ProblemPath) then Exit(wdsUnusable);
+  end;
   if LocalSourceField() <> '' then
   begin
     // Present and of the catalogue's size, else unusable (never partial).
@@ -1897,6 +1929,8 @@ begin
         if not AddWeightGroupFiles(Sources[ItemList[ItemPos].SourcePos],
           ItemList[ItemPos].Layouts, true, Found) then IsComplete := false;
       end
+      else if (ModelFolder <> '') and IsSymbolicLink(ItemPath(ItemList[ItemPos])) then
+        IsComplete := false
       else if FileExists(ItemPath(ItemList[ItemPos])) then
         Found.Add(ItemPath(ItemList[ItemPos]))
       else if ItemList[ItemPos].Kind <> wciOptional then
@@ -1906,6 +1940,7 @@ begin
     for FilePos := 0 to Found.Count - 1 do
       Inc(BytesOnDisk, Max(0, HubLocalFileSize(Found[FilePos])));
     if PresentFiles <> nil then PresentFiles.AddStrings(Found);
+    if (ModelFolder <> '') and (not IsComplete or (BytesOnDisk <> SizeBytes)) then Exit(wdsUnusable);
     if IsComplete then Result := wdsOnDisk
     else if Found.Count > 0 then Result := wdsPartial
     else Result := wdsMissing;
@@ -1948,7 +1983,13 @@ begin
   Result.Add('added_by_user', IsAddedByUser);
   Result.Add('bundled', IsBundled());
   Result.Add('trained_by_user', IsTrainedByUser());
-  Result.Add('repo', TextOrNullJSON(Sources[0].RepoId));
+  if ModelFolder = '' then Result.Add('repo', TextOrNullJSON(Sources[0].RepoId))
+  else
+  begin
+    Result.Add('repo', TJSONNull.Create());
+    Result.Add('model_folder', ModelFolder);
+    Result.Add('external', not IsUploadedModel);
+  end;
   Result.Add('can_edit', CanEdit);
   Result.Add('attachments', StringArrayJSON(AttachmentKinds));
 end;
@@ -2784,6 +2825,23 @@ var
     if not IsWholeNumberIn(Node, 0, High(int64)) then
       Fail('field "added_ms" must be a whole number of milliseconds.');
     Entry.AddedMs := Node.AsInt64;
+    Entry.ModelFolder := NeedString(EntryObject, 'server_folder', '', false);
+    Entry.IsUploadedModel := EntryObject.Find('uploaded_folder') <> nil;
+    if Entry.IsUploadedModel then
+    begin
+      if Entry.ModelFolder <> '' then Fail('choose one folder.');
+      Entry.ModelFolder := NeedString(EntryObject, 'uploaded_folder', '', true);
+      if (Length(Entry.ModelFolder) <> 36) or
+        (ExtractFileName(Entry.ModelFolder) <> Entry.ModelFolder) or
+        (Pos(':', Entry.ModelFolder) > 0) or (Pos(#0, Entry.ModelFolder) > 0) then
+        Fail('invalid upload folder.');
+      Entry.ModelFolder := ExpandFileName(ExtractFilePath(SourceName) +
+        'model-uploads' + PathDelim + Entry.ModelFolder);
+    end;
+    if (Entry.ModelFolder <> '') and ((Entry.Task <> 'chat') or
+      (Length(Entry.Sources) <> 1) or Entry.Sources[0].IsModelRepo or
+      (Entry.ModelFolder <> ExpandFileName(Entry.ModelFolder))) then
+      Fail('invalid model folder.');
   end;
 
 begin
@@ -4833,7 +4891,7 @@ begin
   try
     // The listed entry of that id: a rename lists a new one, a remove none.
     Entry := FCatalogue.FindById(Entry.Id);
-    if Entry = nil then Exit(0);
+    if (Entry = nil) or (Entry.ModelFolder <> '') then Exit(0);
     ForgetFinishedDownloads();
     Job := ActiveDownload(Entry.Id);
     if Job = nil then
@@ -4866,6 +4924,11 @@ begin
   end;
   Entry := FindEntryOr404(Id, AResponse);
   if Entry = nil then exit;
+  if Entry.ModelFolder <> '' then
+  begin
+    SendError(AResponse, 409, 'Remove the folder from Models instead.', 'folder_model');
+    exit;
+  end;
   if Entry.IsBundled() then
   begin
     SendError(AResponse, 409, Format('%s is part of this program, so there' +
@@ -4977,11 +5040,11 @@ begin
   end;
 end;
 
-function TWebUICheckpointFeature.RemoveTrainedEntry(
+function TWebUICheckpointFeature.RemoveOwnedEntry(
   Entry: TWebUICheckpointEntry; IsKeepingFiles: boolean; out FreedBytes: int64;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  Folder, DataDir, UnsafePath: string;
+  Folder, DataDir, UnsafePath, OwnedFile: string;
 begin
   FreedBytes := 0;
   Result := false;
@@ -4989,16 +5052,24 @@ begin
   ErrorCode := 'trained_by_user';
   if IsKeepingFiles then
   begin
+    if Entry.IsUploadedModel then
+    begin
+      ErrorCode := 'folder_model';
+      ErrorText := 'Removing the uploaded model also removes its files.';
+      exit;
+    end;
     ErrorText := Format('%s is a classifier trained here: its files go with' +
       ' it, so they cannot be kept.', [Entry.Name]);
     exit;
   end;
   if not CheckFilesIdle(Entry, false, 'removed', 'Remove from list', Status,
     ErrorCode, ErrorText) then exit;
-  // <data>/classifiers/<folder>/classifier.nn
+  // Only folders the program owns, below classifiers or model-uploads.
   Folder := Entry.SnapshotDir(0);
   DataDir := ExtractFileDir(ExtractFileDir(Folder));
-  if not IsSafeCheckpointPath(DataDir, Entry.Sources[0].LocalFilePath,
+  if Entry.IsUploadedModel then OwnedFile := Folder + PathDelim + HubConfigFileName
+  else OwnedFile := Entry.Sources[0].LocalFilePath;
+  if not IsSafeCheckpointPath(DataDir, OwnedFile,
     UnsafePath) then
   begin
     ErrorCode := 'unsafe_path';
@@ -5052,12 +5123,13 @@ begin
       ErrorText := NoSuchModelText(Id);
       Exit(false);
     end;
-    if Entry.IsTrainedByUser() then
+    if Entry.IsUploadedModel or Entry.IsTrainedByUser() then
     begin
-      Result := RemoveTrainedEntry(Entry, IsKeepingFiles, FreedBytes, Status,
+      Result := RemoveOwnedEntry(Entry, IsKeepingFiles, FreedBytes, Status,
         ErrorCode, ErrorText);
       exit;
     end;
+    if Entry.ModelFolder <> '' then IsKeepingFiles := true;
     Result := CheckFilesIdle(Entry, not IsKeepingFiles, 'removed',
       'Remove from list', Status, ErrorCode, ErrorText);
     if not Result then exit;
@@ -5099,6 +5171,11 @@ var
 begin
   Entry := FindEntryOr404(PathRest, AResponse);
   if Entry = nil then exit;
+  if Entry.ModelFolder <> '' then
+  begin
+    SendError(AResponse, 409, 'Remove the folder from Models instead.', 'folder_model');
+    exit;
+  end;
   if Entry.IsBundled() then
   begin
     SendError(AResponse, 409, Format('%s is part of this program, so it' +

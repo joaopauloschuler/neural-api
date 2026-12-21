@@ -46,9 +46,12 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuiselftest;
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuidatasetcatalogue, uwebuidatasetimports,
+  uwebuinetworks, uwebuidependencies,
+  uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -120,6 +123,7 @@ var
   OutputStore: TWebUIOutputStore;
   UploadStore: TWebUIUploadStore;
   DatasetStore: TWebUIDatasetStore;
+  SynthSessionStore: TWebUISynthSessionStore;
   CheckpointFeature: TWebUICheckpointFeature;
   Ffmpeg: TWebUIFfmpeg;
   VideoProber: TWebUIVideoProber;
@@ -186,6 +190,10 @@ begin
   DatasetStore := TWebUIDatasetStore.Create(IncludeTrailingPathDelimiter(
     Opt.DataDir) + csWebUIDatasetsFolder);
   OldDatasetCount := DatasetStore.LoadAll(UnreadableDatasetCount);
+  // The program file is compiled at every build: a rebuilt server renders again.
+  SynthStudioBuildStamp := {$I %DATE%} + ' ' + {$I %TIME%};
+  SynthSessionStore := TWebUISynthSessionStore.Create(
+    IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUISynthSessionsFolder);
   // A .partial folder is left by a program killed while training (a clean stop
   // acts as Stop: the best network of the ended epochs is kept and listed);
   // after LoadAddedModels: an unlisted trained folder goes too.
@@ -208,6 +216,9 @@ begin
   Handler.AddFeature(TWebUIOutputsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUISynthFeature.Create(OutputStore));
+  Handler.AddFeature(TWebUISynthStudioFeature.Create(SynthSessionStore,
+    OutputStore, Ffmpeg));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
@@ -218,12 +229,20 @@ begin
     UploadStore));
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
-  Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
+  Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore, Catalogue));
+  Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, DatasetStore));
+  Handler.AddFeature(TWebUIFolderImports.Create(Opt.DataDir, nil, Catalogue));
+  Handler.AddFeature(TWebUIDatasetCatalogueFeature.Create(Opt.DataDir,
+    Opt.TestHubEndpoint));
+  Handler.AddFeature(TWebUIHubDatasetsFeature.Create(DatasetStore,
+    Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
     DatasetStore, Opt.DataDir));
+  Handler.AddFeature(TWebUINetworksFeature.Create(DatasetStore));
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
+  Handler.AddFeature(TWebUIDependencies.Create(Ffmpeg));
   Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));
   Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,
@@ -294,11 +313,13 @@ begin
     if ExitCode = 0 then WriteLn('Stopping: cancelling the running jobs.');
   finally
     // Jobs are cancelled first so connection threads that wait on a job end,
-    // then the server waits for them, then the job threads stop.
+    // then the server waits for them, then the job threads stop (a running
+    // job and its OnEnded hook may use a feature), then the features go.
     Handler.RequestStop();
     JobSystem.Jobs.CancelAll();
     Server.Free;
     SignalStopHandler := nil;
+    JobSystem.StopWorkers();
     Handler.Free;
     JobSystem.Free;
     // Download jobs point at catalogue entries until the job system is gone;
@@ -307,6 +328,7 @@ begin
     OutputStore.Free;
     UploadStore.Free;
     DatasetStore.Free;
+    SynthSessionStore.Free;
     VideoProber.Free;
     Ffmpeg.Free;
   end;

@@ -80,6 +80,8 @@ function SynthPitchClass(const Name: string): integer;
 function SynthNoteNumber(const Text: string): integer;
 // A MIDI number as a note name (60 'C4'), spelled with flats or sharps.
 function SynthNoteName(Midi: integer; Flats: boolean = False): string;
+// A pitch class (0..11, or any integer modulo 12) as its letter name (C#, Db).
+function SynthPitchName(PitchClass: integer; Flats: boolean = False): string;
 // 440 * 2^((Midi - 69) / 12).
 function SynthNoteHz(Midi: Double): Double;
 // "A minor", "Am", "F# major", "Bb" (a bare note is major), "D dorian".
@@ -100,12 +102,14 @@ function SynthCloseVoicing(const Chord: TSynthChord; Octave: integer): TSynthInt
 // empty, else the inversion whose mean pitch is nearest Previous's.
 function SynthLedVoicing(const Chord: TSynthChord; Octave: integer; const Previous: TSynthIntegerArray): TSynthIntegerArray;
 
-// Python difflib.get_close_matches(Name, Known, n=1, cutoff=0.6): '' when none.
+// Python difflib.get_close_matches(Name, Known, n=MaxCount, cutoff=0.6): best first.
+function SynthClosestNames(const Name: string; const Known: array of string; MaxCount: integer): TStringArray;
+// The same with n=1: '' when none.
 function SynthClosestName(const Name: string; const Known: array of string): string;
 // "; did you mean 'x'?" for the closest known name, else ''.
 function SynthDidYouMean(const Name: string; const Known: array of string): string;
 // The names joined with ', '.
-function SynthJoinNames(const Names: array of string): string;
+function SynthJoinNames(const Names: array of string; const Separator: string = ', '): string;
 // A number as the score's writer reads it: shortest digits that read back the
 // same Double; WholeDot adds '.0' to a whole number (Python's repr of a float).
 function SynthNumberText(Value: Double; WholeDot: boolean = False): string;
@@ -122,9 +126,17 @@ function SynthSplitWords(const Text: string): TStringArray;
 function SynthCharLength(const Text: string; CharPos: integer): integer;
 // The 1-based character number of byte CharPos of UTF-8 Text.
 function SynthCharIndex(const Text: string; CharPos: integer): integer;
+// The first Count characters (code points) of UTF-8 Text.
+function SynthFirstChars(const Text: string; Count: integer): string;
 // A number written as text, as Python's float() reads it (digits required;
 // '_' between digits; no inf or nan); a too large one gives +-Infinity.
 function SynthReadNumber(const Text: string; out Value: Double): boolean;
+// Whether the sign bit of Value is set (-0.0 too).
+function SynthIsNegative(Value: Double): boolean;
+// f"{Value:.{Digits}f}" exactly as Python writes it (half to even on the exact binary value).
+function SynthFixedText(Value: Double; Digits: integer): string;
+// f"{Value:g}" as Python: six significant digits, trailing zeros dropped, exponent form outside 1e-4 to 1e6.
+function SynthShortText(Value: Double): string;
 procedure SynthSortIntegers(var Values: TSynthIntegerArray);
 // Python's floor modulo for a positive Modulus.
 function SynthFloorMod(Value, Modulus: integer): integer;
@@ -163,21 +175,192 @@ begin
   if Result < 0 then Inc(Result, Modulus);
 end;
 
+// ----- numbers as Python writes them ---------------------------------------------------------------
+
+// The exact decimal digits of |Value| (finite, a Double is a finite binary fraction): the point
+// is after the first PointPos digits; at least one digit before it.
+procedure ExactDecimal(Value: Double; out Digits: string; out PointPos: integer);
+var
+  Bits, Mantissa: QWord;
+  Exponent, Step, DigitPos, Carry, Factor, FractionCount: integer;
+  Numbers: array of byte;
+begin
+  Bits := PQWord(@Value)^ and QWord($7FFFFFFFFFFFFFFF);
+  Exponent := Bits shr 52;
+  Mantissa := Bits and ((QWord(1) shl 52) - 1);
+  if Exponent = 0 then Exponent := -1074
+  else
+  begin
+    Mantissa := Mantissa or (QWord(1) shl 52);
+    Exponent := Exponent - 1075;
+  end;
+  Numbers := nil;
+  repeat
+    SetLength(Numbers, Length(Numbers) + 1);
+    Numbers[High(Numbers)] := Mantissa mod 10;
+    Mantissa := Mantissa div 10;
+  until Mantissa = 0;
+  // M * 2^E: doubled E times, or M * 5^-E over 10^-E.
+  if Exponent >= 0 then Factor := 2 else Factor := 5;
+  if Exponent >= 0 then FractionCount := 0 else FractionCount := -Exponent;
+  for Step := 1 to Abs(Exponent) do
+  begin
+    Carry := 0;
+    for DigitPos := 0 to High(Numbers) do
+    begin
+      Carry := Numbers[DigitPos] * Factor + Carry;
+      Numbers[DigitPos] := Carry mod 10;
+      Carry := Carry div 10;
+    end;
+    while Carry > 0 do
+    begin
+      SetLength(Numbers, Length(Numbers) + 1);
+      Numbers[High(Numbers)] := Carry mod 10;
+      Carry := Carry div 10;
+    end;
+  end;
+  while Length(Numbers) <= FractionCount do
+  begin
+    SetLength(Numbers, Length(Numbers) + 1);
+    Numbers[High(Numbers)] := 0;
+  end;
+  SetLength(Digits, Length(Numbers));
+  for DigitPos := 0 to High(Numbers) do Digits[Length(Numbers) - DigitPos] := Chr(Ord('0') + Numbers[DigitPos]);
+  PointPos := Length(Numbers) - FractionCount;
+end;
+
+// The first Keep digits of Digits rounded half to even on the exact rest; one digit longer on a carry out.
+function RoundedDigits(const Digits: string; Keep: integer): string;
+var
+  RestPos, DigitPos: integer;
+  IsUp, IsAboveHalf: boolean;
+begin
+  Result := Copy(Digits, 1, Keep);
+  while Length(Result) < Keep do Result := Result + '0';
+  if Keep >= Length(Digits) then Exit;
+  IsAboveHalf := False;
+  for RestPos := Keep + 2 to Length(Digits) do
+    if Digits[RestPos] <> '0' then IsAboveHalf := True;
+  IsUp := (Digits[Keep + 1] > '5') or ((Digits[Keep + 1] = '5') and (IsAboveHalf or
+    ((Keep > 0) and Odd(Ord(Result[Keep]) - Ord('0')))));
+  if not IsUp then Exit;
+  DigitPos := Keep;
+  while (DigitPos >= 1) and (Result[DigitPos] = '9') do
+  begin
+    Result[DigitPos] := '0';
+    Dec(DigitPos);
+  end;
+  if DigitPos >= 1 then Result[DigitPos] := Succ(Result[DigitPos]) else Result := '1' + Result;
+end;
+
+function SynthIsNegative(Value: Double): boolean;
+begin
+  Result := PQWord(@Value)^ shr 63 = 1;
+end;
+
+function SynthFixedText(Value: Double; Digits: integer): string;
+var
+  Exact, Rounded: string;
+  PointPos: integer;
+begin
+  if IsNan(Value) then Exit('nan');
+  if IsInfinite(Value) then
+  begin
+    if Value > 0 then Exit('inf') else Exit('-inf');
+  end;
+  ExactDecimal(Value, Exact, PointPos);
+  Rounded := RoundedDigits(Exact, PointPos + Digits);
+  if Length(Rounded) > PointPos + Digits then Inc(PointPos);
+  Result := Copy(Rounded, 1, PointPos);
+  while (Length(Result) > 1) and (Result[1] = '0') do Delete(Result, 1, 1);
+  if Digits > 0 then Result := Result + '.' + Copy(Rounded, PointPos + 1, Digits);
+  if SynthIsNegative(Value) then Result := '-' + Result;
+end;
+
+function SynthShortText(Value: Double): string;
+var
+  Exact, Rounded, Mantissa, Fraction: string;
+  PointPos, FirstPos, Keep, Exponent: integer;
+begin
+  if IsNan(Value) then Exit('nan');
+  if IsInfinite(Value) then
+  begin
+    if Value > 0 then Exit('inf') else Exit('-inf');
+  end;
+  if Value = 0 then
+  begin
+    if SynthIsNegative(Value) then Exit('-0') else Exit('0');
+  end;
+  ExactDecimal(Value, Exact, PointPos);
+  FirstPos := 1;
+  while Exact[FirstPos] = '0' do Inc(FirstPos);
+  Keep := FirstPos - 1 + 6;
+  Rounded := RoundedDigits(Exact, Keep);
+  if Length(Rounded) > Keep then Inc(PointPos);
+  // A carry may move the first digit left (0999999.5 rounds to 1000000).
+  FirstPos := 1;
+  while Rounded[FirstPos] = '0' do Inc(FirstPos);
+  Exponent := PointPos - FirstPos;
+  Mantissa := Copy(Rounded, FirstPos, 6);
+  while Length(Mantissa) < 6 do Mantissa := Mantissa + '0';
+  if (Exponent >= -4) and (Exponent < 6) then
+  begin
+    if Exponent >= 0 then
+    begin
+      Result := Copy(Mantissa, 1, Exponent + 1);
+      Fraction := Copy(Mantissa, Exponent + 2, MaxInt);
+    end
+    else
+    begin
+      Result := '0';
+      Fraction := StringOfChar('0', -Exponent - 1) + Mantissa;
+    end;
+  end
+  else
+  begin
+    Result := Mantissa[1];
+    Fraction := Copy(Mantissa, 2, MaxInt);
+  end;
+  while (Fraction <> '') and (Fraction[Length(Fraction)] = '0') do Delete(Fraction, Length(Fraction), 1);
+  if Fraction <> '' then Result := Result + '.' + Fraction;
+  if (Exponent < -4) or (Exponent >= 6) then
+  begin
+    if Exponent < 0 then Result := Result + 'e-' else Result := Result + 'e+';
+    if Abs(Exponent) < 10 then Result := Result + '0';
+    Result := Result + IntToStr(Abs(Exponent));
+  end;
+  if SynthIsNegative(Value) then Result := '-' + Result;
+end;
+
 function SynthQuoted(const Text: string): string;
 begin
   Result := '''' + Text + '''';
 end;
 
-function SynthJoinNames(const Names: array of string): string;
+function SynthJoinNames(const Names: array of string; const Separator: string): string;
 var
   NamePos: integer;
 begin
   Result := '';
   for NamePos := 0 to High(Names) do
   begin
-    if NamePos > 0 then Result := Result + ', ';
+    if NamePos > 0 then Result := Result + Separator;
     Result := Result + Names[NamePos];
   end;
+end;
+
+function SynthFirstChars(const Text: string; Count: integer): string;
+var
+  BytePos, Chars: integer;
+begin
+  BytePos := 1;
+  Chars := 0;
+  while (BytePos <= Length(Text)) and (Chars < Count) do
+  begin
+    Inc(BytePos, SynthCharLength(Text, BytePos));
+    Inc(Chars);
+  end;
+  Result := Copy(Text, 1, BytePos - 1);
 end;
 
 function SynthSpaceAt(const Text: string; CharPos: integer): integer;
@@ -338,10 +521,10 @@ begin
   Digits := Whole + Fraction;
   LeadZeros := 0;
   while (LeadZeros < Length(Digits)) and (Digits[LeadZeros + 1] = '0') do Inc(LeadZeros);
-  if LeadZeros = Length(Digits) then Exit;
   IntDigits := Length(Whole);
   Magnitude := IntDigits - LeadZeros + Exponent;
-  if Magnitude >= 309 then Value := Infinity
+  if LeadZeros = Length(Digits) then Value := 0
+  else if Magnitude >= 309 then Value := Infinity
   else if Magnitude < -330 then Value := 0
   else
   begin
@@ -350,7 +533,8 @@ begin
     // A digit string too long for FPC's reader is refused as no number.
     if not TryStrToFloat(Whole + 'E' + IntToStr(Exponent), Value, SynthFormatSettings) then Exit(False);
   end;
-  if Negative then Value := -Value;
+  // The sign bit set, so that -0.0 stays negative as Python's float() keeps it.
+  if Negative then PQWord(@Value)^ := PQWord(@Value)^ or (QWord(1) shl 63);
 end;
 
 procedure SynthSortIntegers(var Values: TSynthIntegerArray);
@@ -481,24 +665,46 @@ begin
   Result := 2.0 * MatchedCount(0, Length(A), 0, Length(B)) / (Length(A) + Length(B));
 end;
 
-function SynthClosestName(const Name: string; const Known: array of string): string;
+function SynthClosestNames(const Name: string; const Known: array of string; MaxCount: integer): TStringArray;
 var
-  KnownPos: integer;
-  Score, BestScore: Double;
+  KnownPos, PlacePos, FoundCount: integer;
+  Score: Double;
+  Scores: array of Double;
 begin
-  Result := '';
-  BestScore := -1;
+  Result := nil;
+  SetLength(Result, MaxCount);
+  SetLength(Scores, MaxCount);
+  FoundCount := 0;
   for KnownPos := 0 to High(Known) do
   begin
     Score := SequenceRatio(Known[KnownPos], Name);
     if Score < 0.6 then Continue;
     // heapq.nlargest on (score, name): a tie goes to the larger name.
-    if (Score > BestScore) or ((Score = BestScore) and (Known[KnownPos] > Result)) then
+    PlacePos := FoundCount;
+    while (PlacePos > 0) and ((Score > Scores[PlacePos - 1]) or
+      ((Score = Scores[PlacePos - 1]) and (Known[KnownPos] > Result[PlacePos - 1]))) do
     begin
-      BestScore := Score;
-      Result := Known[KnownPos];
+      if PlacePos < MaxCount then
+      begin
+        Scores[PlacePos] := Scores[PlacePos - 1];
+        Result[PlacePos] := Result[PlacePos - 1];
+      end;
+      Dec(PlacePos);
     end;
+    if PlacePos >= MaxCount then Continue;
+    Scores[PlacePos] := Score;
+    Result[PlacePos] := Known[KnownPos];
+    if FoundCount < MaxCount then Inc(FoundCount);
   end;
+  SetLength(Result, FoundCount);
+end;
+
+function SynthClosestName(const Name: string; const Known: array of string): string;
+var
+  Closest: TStringArray;
+begin
+  Closest := SynthClosestNames(Name, Known, 1);
+  if Length(Closest) = 0 then Result := '' else Result := Closest[0];
 end;
 
 function SynthDidYouMean(const Name: string; const Known: array of string): string;
@@ -549,8 +755,12 @@ end;
 
 function SynthNoteName(Midi: integer; Flats: boolean): string;
 begin
-  if Flats then Result := csFlatNames[SynthFloorMod(Midi, 12)] else Result := csSharpNames[SynthFloorMod(Midi, 12)];
-  Result := Result + IntToStr(Floor(Midi / 12) - 1);
+  Result := SynthPitchName(Midi, Flats) + IntToStr(Floor(Midi / 12) - 1);
+end;
+
+function SynthPitchName(PitchClass: integer; Flats: boolean): string;
+begin
+  if Flats then Result := csFlatNames[SynthFloorMod(PitchClass, 12)] else Result := csSharpNames[SynthFloorMod(PitchClass, 12)];
 end;
 
 function SynthNoteHz(Midi: Double): Double;
@@ -858,7 +1068,11 @@ begin
           Break;
         end;
       if Found = csNoTone then
-        raise ESynthNotation.Create(Quoted + ': the chord has no ' + Slash + 'th to put in the bass');
+      begin
+        // The original writes "3th"; ours "3rd".
+        if Slash = '3' then Slash := '3rd' else Slash := Slash + 'th';
+        raise ESynthNotation.Create(Quoted + ': the chord has no ' + Slash + ' to put in the bass');
+      end;
       Result.Bass := (Result.Root + Found) mod 12;
       if Flats then Result.Name := Result.Name + '/' + csFlatNames[Result.Bass]
       else Result.Name := Result.Name + '/' + csSharpNames[Result.Bass];

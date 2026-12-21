@@ -809,6 +809,10 @@ type
   {$IFDEF FPC}
   { TNeuralImageLoadingFit }
   TNeuralImageLoadingFit = class(TNeuralDataLoadingFit)
+    private
+      FStrictImageLoading: boolean;
+      procedure LoadImagePair(FileNames: TFileNameList; ImageId: integer;
+        pInput, pOutput: TNNetVolume);
     protected
       FSizeX, FSizeY: integer;
       FTrainingFileNames, FValidationFileNames, FTestFileNames: TFileNameList;
@@ -831,7 +835,9 @@ type
         pBatchSize, Epochs: integer); overload;
 
       property SizeX:integer read FSizeX;
-      property SizeY:integer read FSizeX;
+      property SizeY:integer read FSizeY;
+      // Require decoded files to match SizeX and SizeY before any data augmentation.
+      property StrictImageLoading: boolean read FStrictImageLoading write FStrictImageLoading;
       property TrainingVolumeCacheEnabled: boolean read FTrainingVolumeCacheEnabled write FTrainingVolumeCacheEnabled;
       property TrainingVolumeCacheSize: integer read FTrainingVolumeCacheSize write FTrainingVolumeCacheSize;
       property TrainingVolumeCachePct: integer read FTrainingVolumeCachePct write FTrainingVolumeCachePct;
@@ -1071,74 +1077,83 @@ end;
 
 {$IFDEF FPC}
 { TNeuralImageLoadingFit }
+procedure TNeuralImageLoadingFit.LoadImagePair(FileNames: TFileNameList;
+  ImageId: integer; pInput, pOutput: TNNetVolume);
+var
+  AuxVolume: TNNetVolume;
+begin
+  if FStrictImageLoading then
+  begin
+    FileNames.GetImageVolumePairFromId(ImageId, pInput, pOutput, false, true);
+    if (pInput.SizeX <> FSizeX) or (pInput.SizeY <> FSizeY) then
+      raise Exception.CreateFmt('Image "%s" is %dx%d pixels. Expected %dx%d pixels.',
+        [ExtractFileName(FileNames[ImageId]), pInput.SizeX, pInput.SizeY, FSizeX, FSizeY]);
+    exit;
+  end;
+  AuxVolume := TNNetVolume.Create();
+  try
+    FileNames.GetImageVolumePairFromId(ImageId, AuxVolume, pOutput, false);
+    // CopyResizing keeps the destination shape on equal element counts when no resize is needed.
+    pInput.ReSize(FSizeX, FSizeY, AuxVolume.Depth);
+    pInput.CopyResizing(AuxVolume, FSizeX, FSizeY);
+    pInput.Tag := AuxVolume.Tag;
+  finally
+    AuxVolume.Free;
+  end;
+end;
+
 procedure TNeuralImageLoadingFit.GetTrainingProc(Idx: integer;
   ThreadId: integer; pInput, pOutput: TNNetVolume);
 var
-  AuxVolume: TNNetVolume;
-  CacheId: integer;
   LocalCacheVolume: TNNetVolume;
-  ImageId: integer;
-  MaxLen: integer;
+  ImageId, MaxLen: integer;
 begin
+  LocalCacheVolume := nil;
   if FTrainingVolumeCacheEnabled then
   begin
-    CacheId := Random(FTrainingVolumeCacheSize);
-    LocalCacheVolume := FTrainingVolumeCache[CacheId];
-    if ((LocalCacheVolume.Tag = -1) or (Random(1000)>FTrainingVolumeCachePct*10)) then
-    begin
-      AuxVolume := TNNetVolume.Create();
-      ImageId := TNeuralThreadList.GetRandomNumberOnWorkingRange(ThreadId, FThreadNum, FTrainingFileNames.Count, MaxLen);
-      ImageId := FTrainingSampleProcessedCnt.GetSmallestIdxInRange(ImageId, Min(MaxLen + 1, 100));
-      FTrainingFileNames.GetImageVolumePairFromId(ImageId, AuxVolume, pOutput, false);
-      pInput.CopyResizing(AuxVolume, FSizeX, FSizeY);
-      LocalCacheVolume.Copy(pInput);
-      LocalCacheVolume.Tag := AuxVolume.Tag;
-      pInput.Tag := AuxVolume.Tag;
-      AuxVolume.Free;
-    end
-    else
-    begin
-      pInput.Copy(LocalCacheVolume);
-      pOutput.ReSize(FTrainingFileNames.ClassCount);
-      pOutput.SetClassForSoftMax(LocalCacheVolume.Tag);
-      pInput.Tag := LocalCacheVolume.Tag;
-      pOutput.Tag := LocalCacheVolume.Tag;
+    LocalCacheVolume := FTrainingVolumeCache[Random(FTrainingVolumeCacheSize)];
+    {$IFDEF HASTHREADS}EnterCriticalSection(FCritSec);{$ENDIF}
+    try
+      if (LocalCacheVolume.Tag <> -1) and (Random(1000) <= FTrainingVolumeCachePct * 10) then
+      begin
+        pInput.ReSize(LocalCacheVolume);
+        pInput.Copy(LocalCacheVolume);
+        pOutput.ReSize(FTrainingFileNames.ClassCount);
+        pOutput.SetClassForSoftMax(LocalCacheVolume.Tag);
+        pInput.Tag := LocalCacheVolume.Tag;
+        pOutput.Tag := LocalCacheVolume.Tag;
+        exit;
+      end;
+    finally
+      {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSec);{$ENDIF}
     end;
-  end
-  else
+  end;
+
+  ImageId := TNeuralThreadList.GetRandomNumberOnWorkingRange(ThreadId, FThreadNum, FTrainingFileNames.Count, MaxLen);
+  ImageId := FTrainingSampleProcessedCnt.GetSmallestIdxInRange(ImageId, Min(MaxLen + 1, 100));
+  LoadImagePair(FTrainingFileNames, ImageId, pInput, pOutput);
+  if Assigned(LocalCacheVolume) then
   begin
-    AuxVolume := TNNetVolume.Create();
-    ImageId := TNeuralThreadList.GetRandomNumberOnWorkingRange(ThreadId, FThreadNum, FTrainingFileNames.Count, MaxLen);
-    ImageId := FTrainingSampleProcessedCnt.GetSmallestIdxInRange(ImageId, Min(MaxLen + 1, 100));
-    FTrainingFileNames.GetImageVolumePairFromId(ImageId, AuxVolume, pOutput, false);
-    pInput.CopyResizing(AuxVolume, FSizeX, FSizeY);
-    pInput.Tag := AuxVolume.Tag;
-    AuxVolume.Free;
+    {$IFDEF HASTHREADS}EnterCriticalSection(FCritSec);{$ENDIF}
+    try
+      LocalCacheVolume.Copy(pInput);
+      LocalCacheVolume.Tag := pInput.Tag;
+    finally
+      {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSec);{$ENDIF}
+    end;
   end;
 end;
 
 procedure TNeuralImageLoadingFit.GetValidationProc(Idx: integer;
   ThreadId: integer; pInput, pOutput: TNNetVolume);
-var
-  AuxVolume: TNNetVolume;
 begin
-  AuxVolume := TNNetVolume.Create();
-  FValidationFileNames.GetImageVolumePairFromId(Idx, AuxVolume, pOutput, false);
-  pInput.CopyResizing(AuxVolume, FSizeX, FSizeY);
-  pInput.Tag := AuxVolume.Tag;
-  AuxVolume.Free;
+  LoadImagePair(FValidationFileNames, Idx, pInput, pOutput);
 end;
 
 procedure TNeuralImageLoadingFit.GetTestProc(Idx: integer; ThreadId: integer;
   pInput, pOutput: TNNetVolume);
-var
-  AuxVolume: TNNetVolume;
 begin
-  AuxVolume := TNNetVolume.Create();
-  FTestFileNames.GetImageVolumePairFromId(Idx, AuxVolume, pOutput, false);
-  pInput.CopyResizing(AuxVolume, FSizeX, FSizeY);
-  pInput.Tag := AuxVolume.Tag;
-  AuxVolume.Free;
+  LoadImagePair(FTestFileNames, Idx, pInput, pOutput);
 end;
 
 constructor TNeuralImageLoadingFit.Create();
@@ -1167,15 +1182,20 @@ begin
   FValidationFileNames := pValidationFileNames;
   FTestFileNames       := pTestFileNames;
   FTrainingVolumeCache := TNNetVolumeList.Create;
-  FTrainingSampleProcessedCnt.Resize(FTrainingFileNames.Count);
-  if Not(FTrainingVolumeCacheEnabled) then FTrainingVolumeCacheSize := 1;
-  FTrainingVolumeCache.AddVolumes(FTrainingVolumeCacheSize, FSizeX, FSizeY, 3);
-  FTrainingVolumeCache.FillTag({TagId}0, {TagValue}-1);
-  FitLoading(pNN,
-    FTrainingFileNames.Count, FValidationFileNames.Count, FTestFileNames.Count,
-    pBatchSize, Epochs, @Self.GetTrainingProc, @Self.GetValidationProc, @Self.GetTestProc
-  );
-  FTrainingVolumeCache.Free;
+  try
+    FTrainingSampleProcessedCnt.Resize(FTrainingFileNames.Count);
+    if FTrainingVolumeCacheEnabled then
+    begin
+      FTrainingVolumeCache.AddVolumes(FTrainingVolumeCacheSize, FSizeX, FSizeY, 3);
+      FTrainingVolumeCache.FillTag({TagId}0, {TagValue}-1);
+    end;
+    FitLoading(pNN,
+      FTrainingFileNames.Count, FValidationFileNames.Count, FTestFileNames.Count,
+      pBatchSize, Epochs, @Self.GetTrainingProc, @Self.GetValidationProc, @Self.GetTestProc
+    );
+  finally
+    FreeAndNil(FTrainingVolumeCache);
+  end;
 end;
 {$ENDIF}
 
@@ -1485,9 +1505,20 @@ var
   CSVFile: TextFile;
   CurrentAccuracy, AccuracyWithInertia: TNeuralFloat;
   ValidationRecord: TNeuralFloat;
+  CSVFileOpen: boolean;
+
+  procedure CloseCSV();
+  begin
+    if not CSVFileOpen then exit;
+    CSVFileOpen := false;
+    CloseFile(CSVFile);
+  end;
+
 begin
   AllocateMemory(pNN, pBatchSize, pGetTrainingPair,
     pGetValidationPair, pGetTestPair);
+  CSVFileOpen := false;
+  try
   FMaxEpochs := Epochs;
   AccuracyWithInertia := 0;
   CurrentError := 0;
@@ -1509,6 +1540,7 @@ begin
 
   AssignFile(CSVFile, FileNameCSV);
   ReWrite(CSVFile);
+  CSVFileOpen := true;
   WriteLn(CSVFile, 'epoch,training accuracy,training loss,training error,validation accuracy,validation loss,validation error,learning rate,time,test accuracy,test loss,test error');
 
   if FVerbose then
@@ -1730,9 +1762,10 @@ begin
         );
     end;
 
-    CloseFile(CSVFile);
+    CloseCSV();
     AssignFile(CSVFile, FileNameCSV);
     Append(CSVFile);
+    CSVFileOpen := true;
 
     MessageProc(
       'Epoch time: ' + FloatToStrF( totalTimeSeconds*(TrainingCnt/(FStepSize*FLogEveryBatches))/60,ffFixed,1,4)+' minutes.' +
@@ -1786,9 +1819,15 @@ begin
     FNN.CopyWeights(FAvgWeight);
   end;
 
-  CloseFile(CSVFile);
+  CloseCSV();
   FMessageProc('Finished.');
-  FreeMemory();
+  finally
+    try
+      CloseCSV();
+    finally
+      FreeMemory();
+    end;
+  end;
 end;
 
 procedure TNeuralDataLoadingFit.FitLoading(pNN: TNNet; TrainingCnt,
@@ -1804,12 +1843,14 @@ begin
   FGetValidationProc := pGetValidationProc;
   FGetTestProc := pGetTestProc;
 
-  FitLoading(pNN, TrainingCnt, ValidationCnt, TestCnt, pBatchSize, Epochs,
-    vGetTrainingPair, vGetValidationPair, vGetTestPair);
-
-  FGetTrainingProc := nil;
-  FGetValidationProc := nil;
-  FGetTestProc := nil;
+  try
+    FitLoading(pNN, TrainingCnt, ValidationCnt, TestCnt, pBatchSize, Epochs,
+      vGetTrainingPair, vGetValidationPair, vGetTestPair);
+  finally
+    FGetTrainingProc := nil;
+    FGetValidationProc := nil;
+    FGetTestProc := nil;
+  end;
 end;
 
 function TNeuralFit.FitTrainingPair(Idx: integer; ThreadId: integer): TNNetVolumePair;
@@ -1905,7 +1946,7 @@ begin
   vOutput    := TNNetVolume.Create();
   vInputCopy := TNNetVolume.Create();
   vOutputError := TNNetVolume.Create();
-
+  try
   LocalHit := 0;
   LocalMiss := 0;
   LocalTotalLoss := 0;
@@ -2051,7 +2092,7 @@ begin
   FinalInertia := LocalNN.GetInertiaSum();
   if InitialWeightSum <> FinalWeightSum then
   begin
-    FErrorProc('Weights changed from '+FloatToStr(InitialWeightSum)+' to '+FloatToStr(FinalWeightSum));
+    FErrorProc('Weights changed from '+FloatToStr(FinalWeightSum)+' to '+FloatToStr(FinalWeightSum));
   end;
   if FinalInertia <> FinalInertia then
   begin
@@ -2059,27 +2100,32 @@ begin
   end;
   {$ENDIF}
   {$IFDEF HASTHREADS}EnterCriticalSection(FCritSec);{$ENDIF}
-  FGlobalHit       := FGlobalHit  + LocalHit;
-  FGlobalMiss      := FGlobalMiss + LocalMiss;
-  FGlobalTotalLoss := FGlobalTotalLoss + LocalTotalLoss;
-  FGlobalErrorSum  := FGlobalErrorSum  + LocalErrorSum;
+  try
+    FGlobalHit       := FGlobalHit  + LocalHit;
+    FGlobalMiss      := FGlobalMiss + LocalMiss;
+    FGlobalTotalLoss := FGlobalTotalLoss + LocalTotalLoss;
+    FGlobalErrorSum  := FGlobalErrorSum  + LocalErrorSum;
 
-  FNN.NNetForwardTime  := FNN.NNetForwardTime  + LocalNN.NNetForwardTime;
-  FNN.NNetBackwardTime := FNN.NNetBackwardTime + LocalNN.NNetBackwardTime;
-  // The tree above left the whole batch's deltas in thread 0, so only thread 0
-  // still has anything to add to FNN - one full-parameter pass under the lock
-  // instead of one per stride-4 thread.
-  {$IFDEF Debug}
-  if Index = 0 then FNN.SumDeltas(LocalNN);
-  {$ELSE}
-  if Index = 0 then FNN.SumDeltasNoChecks(LocalNN);
-  {$ENDIF}
-  {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSec);{$ENDIF}
-  vInputCopy.Free;
-  vInput.Free;
-  vOutput.Free;
-  vOutputError.Free;
-  pOutput.Free;
+    FNN.NNetForwardTime  := FNN.NNetForwardTime  + LocalNN.NNetForwardTime;
+    FNN.NNetBackwardTime := FNN.NNetBackwardTime + LocalNN.NNetBackwardTime;
+    // The tree above left the whole batch's deltas in thread 0, so only thread 0
+    // still has anything to add to FNN - one full-parameter pass under the lock
+    // instead of one per stride-4 thread.
+    {$IFDEF Debug}
+    if Index = 0 then FNN.SumDeltas(LocalNN);
+    {$ELSE}
+    if Index = 0 then FNN.SumDeltasNoChecks(LocalNN);
+    {$ENDIF}
+  finally
+    {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSec);{$ENDIF}
+  end;
+  finally
+    vInputCopy.Free;
+    vInput.Free;
+    vOutput.Free;
+    vOutputError.Free;
+    pOutput.Free;
+  end;
 end;
 
 procedure TNeuralDataLoadingFit.TestNNThread(index, threadnum: integer);
@@ -2087,7 +2133,7 @@ var
   BlockSize: integer;
   LocalNN: TNNet;
   vInput: TNNetVolume;
-  pOutput, vOutput, LocalFrequency: TNNetVolume;
+  pOutput, vOutput: TNNetVolume;
   vInputCopy: TNNetVolume;
   sumOutput: TNNetVolume;
   I: integer;
@@ -2104,8 +2150,7 @@ begin
   vOutput    := TNNetVolume.Create();
   sumOutput  := TNNetVolume.Create();
   vInputCopy := TNNetVolume.Create();
-  LocalFrequency := TNNetVolume.Create();
-
+  try
   LocalHit := 0;
   LocalMiss := 0;
   LocalTotalLoss := 0;
@@ -2201,18 +2246,22 @@ begin
   end; // of for
 
   {$IFDEF HASTHREADS}EnterCriticalSection(FCritSec);{$ENDIF}
-  FGlobalHit       := FGlobalHit + LocalHit;
-  FGlobalMiss      := FGlobalMiss + LocalMiss;
-  FGlobalTotalLoss := FGlobalTotalLoss + LocalTotalLoss;
-  FGlobalErrorSum  := FGlobalErrorSum + LocalErrorSum;
-  {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSec);{$ENDIF}
+  try
+    FGlobalHit       := FGlobalHit + LocalHit;
+    FGlobalMiss      := FGlobalMiss + LocalMiss;
+    FGlobalTotalLoss := FGlobalTotalLoss + LocalTotalLoss;
+    FGlobalErrorSum  := FGlobalErrorSum + LocalErrorSum;
+  finally
+    {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSec);{$ENDIF}
+  end;
 
-  LocalFrequency.Free;
-  vInputCopy.Free;
-  sumOutput.Free;
-  vInput.Free;
-  vOutput.Free;
-  pOutput.Free;
+  finally
+    vInputCopy.Free;
+    sumOutput.Free;
+    vInput.Free;
+    vOutput.Free;
+    pOutput.Free;
+  end;
 end;
 
 procedure TNeuralDataLoadingFit.AllocateMemory(pNN: TNNet;
@@ -2292,7 +2341,7 @@ end;
 
 procedure TNeuralDataLoadingFit.FreeMemory();
 begin
-  FProcs.Free;
+  FreeAndNil(FProcs);
   FGetTrainingPair := nil;
   FGetValidationPair := nil;
   FGetTestPair := nil;
@@ -3290,7 +3339,23 @@ var
   CurrentAccuracy, AccuracyWithInertia: TNeuralFloat;
   MaxDelta: TNeuralFloat;
   ValidationRecord: TNeuralFloat;
+  CSVFileOpen: boolean;
+
+  // zwj: closes the CSV log only when this Fit has it open, so the
+  // try/finally below can run safely from any exit path (the guard makes the
+  // call a no-op before ReWrite and after the mid-fit reopen/close).
+  procedure CloseCSV();
+  begin
+    if not CSVFileOpen then exit;
+    CSVFileOpen := false;
+    CloseFile(CSVFile);
+  end;
 begin
+  // zwj: without this try/finally, an exception raised mid-fit (a worker
+  // error, a callback, FSaveBest's file I/O) left the CSV handle open until
+  // the process ended, locking the .csv file on Windows.
+  CSVFileOpen := false;
+  try
   FRunning := true;
   FShouldQuit := false;
   FNN := pNN;
@@ -3360,6 +3425,7 @@ begin
 
   AssignFile(CSVFile, FileNameCSV);
   ReWrite(CSVFile);
+  CSVFileOpen := true;
   WriteLn(CSVFile, 'epoch,training accuracy,training loss,training error,validation accuracy,validation loss,validation error,learning rate,time,test accuracy,test loss,test error');
 
   FAvgWeights := nil;
@@ -3610,9 +3676,10 @@ begin
       end;
       if Assigned(FOnAfterEpoch) then FOnAfterEpoch(Self);
 
-      CloseFile(CSVFile);
+      CloseCSV();
       AssignFile(CSVFile, FileNameCSV);
       Append(CSVFile);
+      CSVFileOpen := true;
 
       MessageProc(
         'Epoch time: ' + FloatToStrF( totalTimeSeconds*(pImgVolumes.Count/(FStepSize*FLogEveryBatches))/60,ffFixed,1,4)+' minutes.' +
@@ -3666,9 +3733,12 @@ begin
   FreeAndNil(FAvgWeight);
   if Assigned(FAvgWeights) then FreeAndNil(FAvgWeights);
   FreeAndNil(FThreadNN);
-  CloseFile(CSVFile);
+  CloseCSV();
   FMessageProc('Finished.');
   FRunning := false;
+  finally
+    CloseCSV();
+  end;
 end;
 
 procedure TNeuralImageFit.BuildMixedSoftTarget(TargetVolume: TNNetVolume;

@@ -56,15 +56,18 @@ const
   // and lists and objects nested at most this deep (a score needs 7).
   csSynthMaxScoreBytes = 4194304;
   csSynthMaxScoreDepth = 32;
+  // The longest key (bytes) a score's JSON may hold.
+  csSynthMaxKeyBytes = 255;
   // The effects that run on a track's own sound (an off value switches one off).
   csSynthBusEffects: array[0..6] of string = ('width', 'lowpass', 'highpass', 'duck', 'gate', 'echo', 'reverb');
 
 type
-  { The problems of a refused score, each "place: sentence"; Message lists them. }
+  { The problems of a refused score, each "place: sentence"; Message lists them.
+    Places[i]: the place of Problems[i] alone (a key may itself hold ': '). }
   // Coded by Claude (AI).
   ESynthScoreProblems = class(Exception)
   public
-    Problems: TStringArray;
+    Problems, Places: TStringArray;
   end;
 
   TSynthCurvePoint = record
@@ -110,6 +113,15 @@ type
   TSynthReverb = record
     IsOn: boolean;
     Size, Mix, Tone, Predelay: Double;
+  end;
+
+  { A whole number written beyond Int64 (Python's int): fpjson holds it as a float;
+    Digits keeps it as written. }
+  // Coded by Claude (AI).
+  TSynthJSONLongInteger = class(TJSONFloatNumber)
+  public
+    Digits: string;
+    function Clone: TJSONData; override;
   end;
 
   TSynthFieldDefault = (sfdNone, sfdNumber, sfdWhole, sfdBoolean, sfdText);
@@ -206,9 +218,26 @@ type
 // Reads and checks a score from its JSON text (UTF-8 bytes); Origin names it in
 // the refusal. Raises ESynthScoreProblems listing every problem.
 function SynthReadScore(const ScoreText: string; const Origin: string = 'score'): TSynthScore;
+// SynthReadScore of parsed score JSON (SynthParseScoreJSON's, or fpjson's); Data stays the caller's.
+function SynthReadScoreData(Data: TJSONData; const Origin: string = 'score'): TSynthScore;
 // SynthReadScore of a file's bytes.
 function SynthLoadScore(const FileName: string): TSynthScore;
+// A score file's bytes (past the size limit only its size); refuses a missing or unreadable file as SynthLoadScore.
+function SynthLoadScoreText(const FileName: string): string;
+// Python's repr of a JSON value ('text', 7, 0.5, -0.0, None, True, [1, 'a'], {'a': 1}).
+function SynthPythonRepr(Data: TJSONData): string;
+// Python's repr of a text: in quotes, with its quotes, backslashes and ASCII control characters escaped.
+function SynthTextRepr(const Text: string): string;
+// Python's repr of a JSON number: an integer's digits (beyond Int64 as written), a float's shortest digits.
+function SynthNumberRepr(Data: TJSONData): string;
+{ A score's JSON text as fpjson values, read by SynthReadScore's own reader (strict JSON,
+  UTF-8 kept, its size and depth limits); nil for an empty text. Raises ESynthScoreProblems. }
+function SynthParseScoreJSON(const ScoreText: string; const Origin: string = 'score'): TJSONData;
 function SynthScoreBars(const Score: TSynthScore): integer;
+// Whether Name is a track's or a section's name: [a-z][a-z0-9_]*.
+function SynthIsScoreName(const Name: string): boolean;
+// The bytes of a JSON string or member name (UTF-8), with no code-page conversion.
+function SynthJSONBytes(const Value: TJSONStringType): string;
 // One pass in samples.
 function SynthScoreSamples(const Score: TSynthScore): Int64;
 // The position of the track's part for section SectionIndex, -1 when it rests there.
@@ -300,22 +329,17 @@ begin
   Result := (Data <> nil) and (Data.JSONType = jtNumber);
 end;
 
-threadvar
-  // The integer literals of the score being read that fpjson holds as floats
-  // (beyond QWord): their digits as written, Objects the JSON values.
-  LongIntegers: TStringList;
-
-// Whether Data is such an integer literal; Digits: as written.
+// Whether Data is an integer literal beyond Int64 (fpjson holds it as a float); Digits: as written.
 function LongInteger(Data: TJSONData; out Digits: string): boolean;
-var
-  LiteralPos: integer;
 begin
-  Digits := '';
-  Result := False;
-  if LongIntegers = nil then Exit;
-  LiteralPos := LongIntegers.IndexOfObject(Data);
-  Result := LiteralPos >= 0;
-  if Result then Digits := LongIntegers[LiteralPos];
+  Result := Data is TSynthJSONLongInteger;
+  if Result then Digits := TSynthJSONLongInteger(Data).Digits else Digits := '';
+end;
+
+function TSynthJSONLongInteger.Clone: TJSONData;
+begin
+  Result := TSynthJSONLongInteger.Create(AsFloat);
+  TSynthJSONLongInteger(Result).Digits := Digits;
 end;
 
 function IsIntegerLiteral(Data: TJSONData): boolean;
@@ -340,21 +364,72 @@ begin
   Result := (Data = nil) or (Data.JSONType = jtNull);
 end;
 
-// A value as the score's writer wrote it, for a refusal: text in quotes.
-function ReprOf(Data: TJSONData): string;
+function SynthTextRepr(const Text: string): string;
+var
+  Quote, Character: char;
+  CharPos: integer;
+begin
+  Quote := '''';
+  if (Pos('''', Text) > 0) and (Pos('"', Text) = 0) then Quote := '"';
+  Result := Quote;
+  for CharPos := 1 to Length(Text) do
+  begin
+    Character := Text[CharPos];
+    if Character = '\' then Result := Result + '\\'
+    else if Character = Quote then Result := Result + '\' + Quote
+    else if Character = #10 then Result := Result + '\n'
+    else if Character = #13 then Result := Result + '\r'
+    else if Character = #9 then Result := Result + '\t'
+    else if (Ord(Character) < 32) or (Ord(Character) = 127) then
+      Result := Result + '\x' + LowerCase(IntToHex(Ord(Character), 2))
+    else Result := Result + Character;
+  end;
+  Result := Result + Quote;
+end;
+
+function SynthNumberRepr(Data: TJSONData): string;
+begin
+  if LongInteger(Data, Result) then Exit;
+  case TJSONNumber(Data).NumberType of
+    ntFloat:
+      if (Data.AsFloat = 0) and SynthIsNegative(Data.AsFloat) then Result := '-0.0'
+      else Result := SynthNumberText(Data.AsFloat, True);
+    ntQWord: Result := IntToStr(TJSONQWordNumber(Data).AsQWord);
+  else
+    Result := IntToStr(Data.AsInt64);
+  end;
+end;
+
+function SynthPythonRepr(Data: TJSONData): string;
+var
+  ItemPos: integer;
 begin
   if Data = nil then Exit('None');
   case Data.JSONType of
-    jtString: Result := SynthQuoted(RawText(Data.AsString));
-    jtNumber:
-      if LongInteger(Data, Result) then
-      else if TJSONNumber(Data).NumberType = ntFloat then Result := SynthNumberText(Data.AsFloat, True)
-      else Result := Data.AsString;
+    jtString: Result := SynthTextRepr(RawText(Data.AsString));
+    jtNumber: Result := SynthNumberRepr(Data);
     jtBoolean: if Data.AsBoolean then Result := 'True' else Result := 'False';
-    jtNull: Result := 'None';
+    jtArray, jtObject:
+      begin
+        if Data.JSONType = jtArray then Result := '[' else Result := '{';
+        for ItemPos := 0 to Data.Count - 1 do
+        begin
+          if ItemPos > 0 then Result := Result + ', ';
+          if Data.JSONType = jtObject then
+            Result := Result + SynthTextRepr(RawText(TJSONObject(Data).Names[ItemPos])) + ': ';
+          Result := Result + SynthPythonRepr(Data.Items[ItemPos]);
+        end;
+        if Data.JSONType = jtArray then Result := Result + ']' else Result := Result + '}';
+      end;
   else
-    Result := RawText(Data.AsJSON);
+    Result := 'None';
   end;
+end;
+
+// A value as the score's writer wrote it, for a refusal (Python's repr).
+function ReprOf(Data: TJSONData): string;
+begin
+  Result := SynthPythonRepr(Data);
 end;
 
 // Python's str() of a value in a text place: text, an integer's digits, True,
@@ -368,9 +443,8 @@ begin
     case Data.JSONType of
       jtString: Text := RawText(Data.AsString);
       jtNumber:
-        if LongInteger(Data, Text) then
-        else if TJSONNumber(Data).NumberType = ntFloat then Result := False
-        else Text := Data.AsString;
+        if TJSONNumber(Data).NumberType = ntFloat then Result := LongInteger(Data, Text)
+        else Text := SynthNumberRepr(Data);
       jtBoolean: if Data.AsBoolean then Text := 'True' else Text := 'False';
       jtNull: Text := 'None';
     else
@@ -392,6 +466,16 @@ begin
   Result := (Name <> '') and (Name[1] in ['a'..'z']);
   for CharPos := 2 to Length(Name) do
     if not (Name[CharPos] in ['a'..'z', '0'..'9', '_']) then Result := False;
+end;
+
+function SynthIsScoreName(const Name: string): boolean;
+begin
+  Result := NameMatches(Name);
+end;
+
+function SynthJSONBytes(const Value: TJSONStringType): string;
+begin
+  Result := RawText(Value);
 end;
 
 function Member(Obj: TJSONObject; const Key: string): TJSONData;
@@ -468,7 +552,8 @@ type
   // Coded by Claude (AI).
   TScoreReader = class
   public
-    Problems: TStringList;
+    // Problems[i] is "Places[i]: sentence".
+    Problems, Places: TStringList;
     constructor Create;
     destructor Destroy; override;
     procedure Add(const Where, Message: string);
@@ -485,10 +570,12 @@ constructor TScoreReader.Create;
 begin
   inherited Create;
   Problems := TStringList.Create;
+  Places := TStringList.Create;
 end;
 
 destructor TScoreReader.Destroy;
 begin
+  Places.Free;
   Problems.Free;
   inherited Destroy;
 end;
@@ -496,6 +583,7 @@ end;
 procedure TScoreReader.Add(const Where, Message: string);
 begin
   Problems.Add(Where + ': ' + Message);
+  Places.Add(Where);
 end;
 
 function TypeWords(Data: TJSONData): string;
@@ -575,13 +663,14 @@ begin
     Add(Where, 'expected ' + What + ' as text, got ' + TypeWords(Value));
 end;
 
-// The problems without repeats (a score progression read in every section reports once).
-function UniqueProblems(Problems: TStringList): TStringArray;
+// The problems without repeats (a score progression read in every section reports once), and their places.
+function UniqueProblems(Problems, Places: TStringList; out UniquePlaces: TStringArray): TStringArray;
 var
   ProblemPos, Count: integer;
   Seen: TStringList;
 begin
   Result := nil;
+  UniquePlaces := nil;
   Count := 0;
   Seen := TStringList.Create;
   try
@@ -592,7 +681,9 @@ begin
       begin
         Seen.Add(Problems[ProblemPos]);
         SetLength(Result, Count + 1);
+        SetLength(UniquePlaces, Count + 1);
         Result[Count] := Problems[ProblemPos];
+        UniquePlaces[Count] := Places[ProblemPos];
         Inc(Count);
       end;
   finally
@@ -600,7 +691,7 @@ begin
   end;
 end;
 
-procedure RaiseProblems(const Origin: string; const Problems: TStringArray);
+procedure RaiseProblems(const Origin: string; const Problems, Places: TStringArray);
 var
   Text: string;
   ProblemPos: integer;
@@ -611,13 +702,23 @@ begin
   for ProblemPos := 0 to High(Problems) do Text := Text + LineEnding + '  - ' + Problems[ProblemPos];
   Error := ESynthScoreProblems.Create(Text);
   Error.Problems := Problems;
+  Error.Places := Places;
   raise Error;
+end;
+
+procedure RaiseUniqueProblems(const Origin: string; Reader: TScoreReader);
+var
+  Places: TStringArray;
+  Problems: TStringArray;
+begin
+  Problems := UniqueProblems(Reader.Problems, Reader.Places, Places);
+  RaiseProblems(Origin, Problems, Places);
 end;
 
 // ----- effects ---------------------------------------------------------------------------------
 
 const
-  csCurveWords = 'a number, {from: a, to: b} (a ramp over the section) or [[bar, value], ...] points (bars from the section''s start)';
+  csCurveWords = 'a number, {"from": a, "to": b} (a ramp over the section) or [[bar, value], ...] points (bars from the section''s start)';
 
 function IsOff(Value: TJSONData): boolean;
 var
@@ -654,7 +755,7 @@ begin
     Ramp := Reader.Mapping(Value, Where, csRampKeys, 'a ramp over the section');
     if not (HasMember(Ramp, 'from') and HasMember(Ramp, 'to')) then
     begin
-      Reader.Add(Where, 'a ramp needs from and to, e.g. {from: 800, to: 3200}');
+      Reader.Add(Where, 'a ramp needs from and to, e.g. {"from": 800, "to": 3200}');
       Exit;
     end;
     FromOk := Reader.Number(Member(Ramp, 'from'), Where + '.from', Low, High, FromValue);
@@ -926,21 +1027,23 @@ begin
   end;
   if Assigned(Setting.ReadValue) then
   begin
-    Refusal := Setting.ReadValue(TextOrRepr(Value), Found);
+    Refusal := Setting.ReadValue(TextOrRepr(Value), IsText(Value), Found);
     if Refusal <> '' then Reader.Add(Where, Refusal);
     Exit(Refusal = '');
   end;
   Result := Reader.Number(Value, Where, Setting.Low, Setting.High, Found, Length(Setting.Choices) > 0);
 end;
 
-// The same for a value written in a mark ([decay=0.3]): Written as it stands.
+// The same for a value written in a mark ([decay=0.3]): Written as it stands; the digits of a
+// setting that keeps them as text ([drawbars=888000000]) stay text (the original refuses them).
 function SettingFromMark(Reader: TScoreReader; const Setting: TSynthSetting; const Written, Where: string;
   out Found: Double): boolean;
 var
   Data: TJSONData;
   Number: Double;
 begin
-  if SynthReadNumber(Written, Number) then Data := TJSONFloatNumber.Create(Number)
+  if Setting.IsDigitsText then Data := TJSONString.Create(Written)
+  else if SynthReadNumber(Written, Number) then Data := TJSONFloatNumber.Create(Number)
   else Data := TJSONString.Create(Written);
   try
     Result := SettingFromData(Reader, Setting, Data, Where, Found);
@@ -1012,10 +1115,12 @@ begin
   Choices := nil;
   for SettingPos := 0 to High(Instrument.Settings) do
     for ChoicePos := 0 to High(Instrument.Settings[SettingPos].Choices) do
-    begin
-      SetLength(Choices, Length(Choices) + 1);
-      Choices[High(Choices)] := Instrument.Settings[SettingPos].Choices[ChoicePos];
-    end;
+      // A name two settings share (the choir's vowels and morphs) is listed once, as the original's dict keeps it.
+      if not InNames(Instrument.Settings[SettingPos].Choices[ChoicePos], Choices) then
+      begin
+        SetLength(Choices, Length(Choices) + 1);
+        Choices[High(Choices)] := Instrument.Settings[SettingPos].Choices[ChoicePos];
+      end;
   Steps := SynthCopyPattern(Steps);
   for BarPos := 0 to High(Steps) do
     for StepPos := 0 to High(Steps[BarPos]) do
@@ -1132,8 +1237,8 @@ begin
             ' can; write the notes without ( )')
         else if Step.Slur then
         begin
-          Refusal := Instrument.SlurCheck(Played);
-          if Refusal <> '' then Reader.Add(Where, Refusal);
+          Refusal := Instrument.SlurCheck(Instrument, Played);
+          if Refusal <> '' then Reader.Add(Where, Instrument.Name + ' ' + Refusal);
         end;
       end;
       Changes := nil;
@@ -1296,12 +1401,8 @@ end;
 
 function InstrumentRefusal(const Name: string): string;
 begin
-  if SynthIsOrchestral(Name) then
-    Result := SynthQuoted(Name) + ' is an orchestral instrument, which this version of Synth does not play yet; choose one of: ' +
-      SynthJoinNames(SynthInstrumentNames)
-  else
-    Result := 'unknown instrument ' + SynthQuoted(Name) + SynthDidYouMean(Name, SynthInstrumentNames) + ' (instruments: ' +
-      SynthJoinNames(SynthInstrumentNames) + ')';
+  Result := 'unknown instrument ' + SynthQuoted(Name) + SynthDidYouMean(Name, SynthInstrumentNames) + ' (instruments: ' +
+    SynthJoinNames(SynthInstrumentNames) + ')';
 end;
 
 // The instrument a section's changes name (the track's when none): one of the
@@ -1329,7 +1430,7 @@ begin
   end;
   if PlayChords and (Result.Kind <> sikPad) then
   begin
-    Reader.Add(Where + '.instrument', Result.Name + ' cannot hold chords and the track has play: chords (' +
+    Reader.Add(Where + '.instrument', Result.Name + ' cannot hold chords and the track has "play": "chords" (' +
       SynthJoinNames(SynthPadNames) + ' can)');
     Exit(nil);
   end;
@@ -1389,7 +1490,7 @@ begin
     else
       Place := Where + '.steps';
     if BeforePos < 0 then
-      Reader.Add(Place, 'starts with ''-'' in section ' + SynthQuoted(Sections[SectionPos].Name) + ', which starts the piece (loop: false): ' +
+      Reader.Add(Place, 'starts with ''-'' in section ' + SynthQuoted(Sections[SectionPos].Name) + ', which starts the piece ("loop": false): ' +
         'a hold needs a note before it (start with a note or x)')
     else
       Reader.Add(Place, 'starts with ''-'' in section ' + SynthQuoted(Sections[SectionPos].Name) + ' (holding on the note the track plays ' +
@@ -1431,9 +1532,9 @@ begin
   Track.PlayChords := IsText(PlayData) and (RawText(PlayData.AsString) = 'chords');
   if Track.PlayChords and (Instrument.Kind <> sikPad) then
     Reader.Add(Where + '.play', Instrument.Name + ' cannot hold chords (' + SynthJoinNames(SynthPadNames) + ' can); play chords in steps ' +
-      'with ''*'', e.g. steps: "*... *..."');
+      'with ''*'', e.g. "steps": "*... *..."');
   if Track.PlayChords and HasMember(Spec, 'steps') then
-    Reader.Add(Where, 'give steps or play: chords, not both');
+    Reader.Add(Where, 'give "steps" or "play": "chords", not both');
   if HasMember(Spec, 'rest') and HasMember(Spec, 'only') then
     Reader.Add(Where, 'give rest (sections where it is silent) or only (the sections it plays in), not both');
   Silent := nil;
@@ -1472,7 +1573,7 @@ begin
         ChangeText := SynthStrip(RawText(Change.AsString));
         if ChangeText = 'rest' then
         begin
-          Reader.Add(Where + '.sections.' + SectionName, 'to silence the track here, list the section in rest: (rest: [' + SectionName + '])');
+          Reader.Add(Where + '.sections.' + SectionName, 'to silence the track here, list the section in rest: ("rest": ["' + SectionName + '"])');
           Continue;
         end;
       end;
@@ -1484,8 +1585,8 @@ begin
     end;
     if not Track.PlayChords and (Part.Steps = nil) then
     begin
-      Reader.Add(Where, 'no steps for section ' + SynthQuoted(SectionName) + ': give steps (e.g. steps: "x... x... x... x..."), ' +
-        'play: chords (pads), or rest: [' + SectionName + ']');
+      Reader.Add(Where, 'no steps for section ' + SynthQuoted(SectionName) + ': give steps (e.g. "steps": "x... x... x... x..."), ' +
+        '"play": "chords" (pads), or "rest": ["' + SectionName + '"]');
       Continue;
     end;
     Part.SectionIndex := SectionPos;
@@ -1514,7 +1615,7 @@ begin
   Result := nil;
   if (Value = nil) or (Value.JSONType <> jtArray) or (Value.Count = 0) then
   begin
-    Reader.Add(Where, 'expected a list of notes, e.g. [D3, A3, D4, F4]');
+    Reader.Add(Where, 'expected a list of notes, e.g. ["D3", "A3", "D4", "F4"]');
     Exit;
   end;
   SetLength(Result, Value.Count);
@@ -1598,7 +1699,7 @@ begin
   else EntryCount := 0;
   if EntryCount = 0 then
   begin
-    Reader.Add(Loc, 'expected chords, e.g. "i VI III VII" or [Am, F, C, G] (Roman numerals of the key or chord names)');
+    Reader.Add(Loc, 'expected chords, e.g. "i VI III VII" or ["Am", "F", "C", "G"] (Roman numerals of the key or chord names)');
     Exit;
   end;
   Written := nil;
@@ -1617,7 +1718,7 @@ begin
         Spec := Reader.Mapping(Entry, Here, csChordKeys, 'chord settings');
         if not HasMember(Spec, 'chord') then
         begin
-          Reader.Add(Here, 'missing chord (e.g. {chord: Dm(add9), notes: [D3, A3, D4, E4, F4], bass: D2})');
+          Reader.Add(Here, 'missing chord (e.g. {"chord": "Dm(add9)", "notes": ["D3", "A3", "D4", "E4", "F4"], "bass": "D2"})');
           Continue;
         end;
         if HasMember(Spec, 'notes') then Notes := NoteList(Reader, Member(Spec, 'notes'), Here + '.notes');
@@ -1686,7 +1787,7 @@ begin
   begin
     if not HasMember(Top, 'bars') then
     begin
-      Reader.Add('bars', 'missing: give the length in bars (bars: 16) or a list of sections (sections: [{name: intro, bars: 4}, ...])');
+      Reader.Add('bars', 'missing: give the length in bars ("bars": 16) or a list of sections ("sections": [{"name": "intro", "bars": 4}, ...])');
       Exit;
     end;
     EntryCount := 1;
@@ -1697,7 +1798,7 @@ begin
       Reader.Add('bars', 'give either bars or sections (the sections'' bars add up to the length), not both');
     if (Raw.JSONType <> jtArray) or (Raw.Count = 0) then
     begin
-      Reader.Add('sections', 'expected a list of sections, e.g. [{name: intro, bars: 4}, {name: main, bars: 16}]');
+      Reader.Add('sections', 'expected a list of sections, e.g. [{"name": "intro", "bars": 4}, {"name": "main", "bars": 16}]');
       Exit;
     end;
     EntryCount := Raw.Count;
@@ -1825,7 +1926,7 @@ begin
     begin
       Target := Targets[TargetPos];
       if Target = Result[TrackPos].Name then
-        Reader.Add('tracks.' + Result[TrackPos].Name + '.duck', 'a track cannot duck under itself; name the kick (duck: kick) or beat')
+        Reader.Add('tracks.' + Result[TrackPos].Name + '.duck', 'a track cannot duck under itself; name the kick ("duck": "kick") or beat')
       else if (Target <> 'beat') and not InNames(Target, TrackNames) then
         Reader.Add('tracks.' + Result[TrackPos].Name + '.duck', 'no track ' + SynthQuoted(Target) +
           SynthDidYouMean(Target, JoinedNames(TrackNames, ['beat'])) + ' (tracks: ' + SynthJoinNames(TrackNames) + '; or beat: every beat)');
@@ -1845,8 +1946,10 @@ begin
     end;
   end;
   if Length(Pitched) > 0 then
-    Reader.Add('progression', 'missing: tracks ' + SynthJoinNames(Pitched) + ' play notes of the chords; give a progression ' +
-      '(e.g. progression: "i VI III VII") for the score or for sections ' + SynthJoinNames(Unchorded));
+    // The original's rule: a pitched track needs chords even when its steps are note names only.
+    Reader.Add('progression', 'missing: tracks ' + SynthJoinNames(Pitched) + ' are not drums, and a track that is not a drum ' +
+      'needs chords, even one that plays note names only; give a progression (e.g. "progression": "i VI III VII", or one ' +
+      'chord such as "progression": "Am" for a track of note names) for the score or for sections ' + SynthJoinNames(Unchorded));
 end;
 
 // 'N/D': 1-16 beats over 2, 4 or 8; False after a problem.
@@ -1899,7 +2002,11 @@ begin
 end;
 
 type
-  EScoreJson = class(Exception);
+  // Place: "line R, column C" of the fault.
+  EScoreJson = class(Exception)
+  public
+    Place: string;
+  end;
 
   { Reads a score's JSON text into fpjson values. Not fpjson's own reader: that
     one turns non-ASCII text into '?' unless the system code page is UTF-8,
@@ -1924,9 +2031,15 @@ type
   end;
 
 procedure TScoreJsonReader.Fail(BytePos: integer; const Message: string);
+var
+  Error: EScoreJson;
+  Place: string;
 begin
-  raise EScoreJson.Create('line ' + IntToStr(Line) + ', column ' +
-    IntToStr(SynthCharIndex(Copy(Text, LineStart, BytePos - LineStart + 1), BytePos - LineStart + 1)) + ': ' + Message);
+  Place := 'line ' + IntToStr(Line) + ', column ' +
+    IntToStr(SynthCharIndex(Copy(Text, LineStart, BytePos - LineStart + 1), BytePos - LineStart + 1));
+  Error := EScoreJson.Create(Place + ': ' + Message);
+  Error.Place := Place;
+  raise Error;
 end;
 
 procedure TScoreJsonReader.SkipSpace;
@@ -2076,9 +2189,10 @@ begin
   end;
   // Beyond about 1e308 a number is +-inf, as Python reads it; each place refuses it.
   SynthReadNumber(Token, Value);
-  Result := TJSONFloatNumber.Create(Value);
+  if not Whole then Exit(TJSONFloatNumber.Create(Value));
   // An integer beyond Int64 keeps its digits for the refusals (Python's int).
-  if Whole then LongIntegers.AddObject(Token, Result);
+  Result := TSynthJSONLongInteger.Create(Value);
+  TSynthJSONLongInteger(Result).Digits := Token;
 end;
 
 function TScoreJsonReader.ReadWord: TJSONData;
@@ -2123,8 +2237,9 @@ begin
       if (At > Size) or (Text[At] <> '"') then Fail(At, 'not valid JSON: expected a key in double quotes');
       NameAt := At;
       Name := ReadString;
-      if Length(Name) > 255 then
-        Fail(NameAt, 'a key of ' + IntToStr(Length(Name)) + ' bytes; a key is at most 255 bytes (255 letters a-z): write a shorter one');
+      if Length(Name) > csSynthMaxKeyBytes then
+        Fail(NameAt, 'a key of ' + IntToStr(Length(Name)) + ' bytes; a key is at most ' + IntToStr(csSynthMaxKeyBytes) +
+          ' bytes (' + IntToStr(csSynthMaxKeyBytes) + ' letters a-z): write a shorter one');
       if Obj.IndexOfName(Name) >= 0 then
         Fail(NameAt, 'the key ' + SynthQuoted(RawText(Name)) + ' is written twice in one object; write each key once (keep the value you mean)');
       SkipSpace;
@@ -2233,22 +2348,39 @@ var
 begin
   if Length(ScoreText) > csSynthMaxScoreBytes then
     RaiseProblems(Origin, ['score: the text is longer than ' + IntToStr(csSynthMaxScoreBytes) + ' bytes, the most a score ' +
-      'may hold (the longest example holds about 48000)']);
+      'may hold (the longest example holds about 48000)'], ['score']);
   Reader := TScoreJsonReader.Create;
   try
     try
       Result := Reader.Read(ScoreText);
     except
-      on E: EScoreJson do RaiseProblems(Origin, [E.Message]);
+      on E: EScoreJson do RaiseProblems(Origin, [E.Message], [E.Place]);
     end;
   finally
     Reader.Free;
   end;
 end;
 
+function SynthParseScoreJSON(const ScoreText: string; const Origin: string): TJSONData;
+begin
+  Result := ParseScoreJson(ScoreText, Origin);
+end;
+
 function SynthReadScore(const ScoreText: string; const Origin: string): TSynthScore;
 var
-  Data, Value, TracksData: TJSONData;
+  Data: TJSONData;
+begin
+  Data := ParseScoreJson(ScoreText, Origin);
+  try
+    Result := SynthReadScoreData(Data, Origin);
+  finally
+    Data.Free;
+  end;
+end;
+
+function SynthReadScoreData(Data: TJSONData; const Origin: string): TSynthScore;
+var
+  Value, TracksData: TJSONData;
   Reader: TScoreReader;
   Top, MasterObj, TracksObj: TJSONObject;
   KeyOk, TempoOk: boolean;
@@ -2260,17 +2392,13 @@ var
 begin
   Result := Default(TSynthScore);
   Result.Origin := Origin;
-  Data := nil;
-  Reader := nil;
-  LongIntegers := TStringList.Create;
+  Reader := TScoreReader.Create;
   try
-    Data := ParseScoreJson(ScoreText, Origin);
-    Reader := TScoreReader.Create;
     // null too, as the original reads it.
     if IsNull(Data) then
     begin
       Reader.Add('score', 'the file is empty');
-      RaiseProblems(Origin, UniqueProblems(Reader.Problems));
+      RaiseUniqueProblems(Origin, Reader);
     end;
     Top := nil;
     if Data.JSONType <> jtObject then
@@ -2280,8 +2408,8 @@ begin
     Value := Member(Top, 'version');
     if (Value <> nil) and not (IsNumber(Value) and (Value.AsFloat = csSynthScoreVersion)) then
       Reader.Add('version', 'this Synth reads score files of version ' + IntToStr(csSynthScoreVersion) + ', got ' + ReprOf(Value));
-    if not HasMember(Top, 'key') then Reader.Add('key', 'missing (e.g. key: A minor)');
-    if not HasMember(Top, 'tempo') then Reader.Add('tempo', 'missing (quarter notes per minute, e.g. tempo: 112)');
+    if not HasMember(Top, 'key') then Reader.Add('key', 'missing (e.g. "key": "A minor")');
+    if not HasMember(Top, 'tempo') then Reader.Add('tempo', 'missing (quarter notes per minute, e.g. "tempo": 112)');
     if not HasMember(Top, 'tracks') then Reader.Add('tracks', 'missing');
     KeyOk := False;
     if HasMember(Top, 'key') then
@@ -2320,7 +2448,7 @@ begin
     if not IsNull(TracksData) then
     begin
       if TracksData.JSONType = jtObject then TracksObj := TJSONObject(TracksData)
-      else Reader.Add('tracks', 'expected a mapping of track name to track (e.g. kick: {instrument: kick, steps: "x... x... x... x..."})');
+      else Reader.Add('tracks', 'expected an object of track name to track (e.g. "kick": {"instrument": "kick", "steps": "x... x... x... x..."})');
     end;
     // Stand-ins after a problem, so the rest of the score is still checked.
     if not KeyOk then Result.Key := SynthParseKey('C major');
@@ -2357,20 +2485,23 @@ begin
           Unchorded[High(Unchorded)] := Result.Sections[SectionPos].Name;
         end;
     Result.Tracks := ReadTracks(Reader, TracksObj, Result.Sections, Unchorded, Result.Loop);
-    if Reader.Problems.Count > 0 then RaiseProblems(Origin, UniqueProblems(Reader.Problems));
+    if Reader.Problems.Count > 0 then RaiseUniqueProblems(Origin, Reader);
   finally
     Reader.Free;
-    Data.Free;
-    FreeAndNil(LongIntegers);
   end;
 end;
 
 function SynthLoadScore(const FileName: string): TSynthScore;
+begin
+  Result := SynthReadScore(SynthLoadScoreText(FileName), FileName);
+end;
+
+function SynthLoadScoreText(const FileName: string): string;
 var
   Source: TFileStream;
   ScoreText: string;
 begin
-  if not FileExists(FileName) then RaiseProblems(FileName, ['file: there is no score file ' + SynthQuoted(FileName)]);
+  if not FileExists(FileName) then RaiseProblems(FileName, ['file: there is no score file ' + SynthQuoted(FileName)], ['file']);
   Source := nil;
   ScoreText := '';
   try
@@ -2380,12 +2511,12 @@ begin
       SetLength(ScoreText, Min(Source.Size, Int64(csSynthMaxScoreBytes) + 1));
       if ScoreText <> '' then Source.ReadBuffer(ScoreText[1], Length(ScoreText));
     except
-      on E: Exception do RaiseProblems(FileName, ['file: the score file cannot be read (' + E.Message + ')']);
+      on E: Exception do RaiseProblems(FileName, ['file: the score file cannot be read (' + E.Message + ')'], ['file']);
     end;
   finally
     Source.Free;
   end;
-  Result := SynthReadScore(ScoreText, FileName);
+  Result := ScoreText;
 end;
 
 // ----- the effects catalogue -------------------------------------------------------------------
@@ -2423,31 +2554,31 @@ var
   Effect: integer;
 begin
   Effect := AddEffect('volume', 'the track''s level in dB (0 = the instrument''s normal level); a curve fades or swells it',
-    'volume: {from: -18, to: 0}');
+    '"volume": {"from": -18, "to": 0}');
   AddField(Effect, 'value', sfdNumber, 0.0, False, '', True, -60.0, 24.0,
     'dB: a number or a curve');
   Effect := AddEffect('pan', 'where the track sits, -1 left .. 1 right',
-    'pan: -0.3');
+    '"pan": -0.3');
   AddField(Effect, 'value', sfdNumber, 0.0, False, '', True, -1.0, 1.0,
     'a number');
   Effect := AddEffect('spread', 'steps alternate sides: even steps this far left of pan, odd steps as far right (hats, ostinatos)',
-    'spread: 0.25');
+    '"spread": 0.25');
   AddField(Effect, 'value', sfdNumber, 0.0, False, '', True, 0.0, 1.0,
     'a number');
   Effect := AddEffect('width', 'stereo width of the track''s sound: 0 mono, 1 as it is, 2 extra wide (mid/side); a curve opens it up',
-    'width: 1.4');
+    '"width": 1.4');
   AddField(Effect, 'value', sfdNumber, 1.0, False, '', True, 0.0, 2.0,
     'a number or a curve');
   Effect := AddEffect('lowpass', 'a low-pass filter on the track (12 dB per octave); a curve is a filter sweep (the trance build: dark to bright)',
-    'lowpass: [[0, 800], [8, 3200]]');
+    '"lowpass": [[0, 800], [8, 3200]]');
   AddField(Effect, 'value', sfdNone, 0, False, '', True, 40.0, 16000.0,
     'Hz: a number or a curve');
   Effect := AddEffect('highpass', 'a high-pass filter on the track (12 dB per octave): thins it out; a curve sweeps it',
-    'highpass: {from: 600, to: 40}');
+    '"highpass": {"from": 600, "to": 40}');
   AddField(Effect, 'value', sfdNone, 0, False, '', True, 20.0, 8000.0,
     'Hz: a number or a curve');
   Effect := AddEffect('duck', 'side-chain ducking: the track dips at every hit of another track and swells back (the pumping pad)',
-    'duck: {to: kick, depth: 0.5, release: 0.15}   (or duck: kick)');
+    '"duck": {"to": "kick", "depth": 0.5, "release": 0.15}   (or "duck": "kick")');
   AddField(Effect, 'to', sfdText, 0, False, 'kick', False, 0, 0,
     'the track whose hits it ducks under, or beat (every beat)');
   AddField(Effect, 'depth', sfdNumber, 0.45, False, '', True, 0.0, 1.0,
@@ -2457,7 +2588,7 @@ begin
   AddField(Effect, 'follow', sfdBoolean, 0, False, '', False, 0, 0,
     'true: each dip follows the hit''s level (a soft o hit dips half as deep, an accent X 1.5 times, at most to silence); false: every hit dips as deep');
   Effect := AddEffect('gate', 'a rhythmic gate (trance gate): the sound passes on the pattern''s hits and is held down between them',
-    'gate: {steps: "X.xX .xX. X.xX .x-x", duty: 0.55}   (or gate: "x.x.x.x.")');
+    '"gate": {"steps": "X.xX .xX. X.xX .x-x", "duty": 0.55}   (or "gate": "x.x.x.x.")');
   AddField(Effect, 'steps', sfdNone, 0, False, '', False, 0, 0,
     'a drum pattern: x or X opens fully, o or x? opens to 0.4, - keeps it open a step longer, . closed');
   AddField(Effect, 'duty', sfdNumber, 0.55, False, '', True, 0.1, 1.0,
@@ -2465,7 +2596,7 @@ begin
   AddField(Effect, 'floor', sfdNumber, 0.08, False, '', True, 0.0, 1.0,
     'level between the hits (0 silent)');
   Effect := AddEffect('echo', 'echoes (delay) of every note, each quieter; ping-pong between the sides',
-    'echo: {delay: 0.75, feedback: 0.35, repeats: 2}');
+    '"echo": {"delay": 0.75, "feedback": 0.35, "repeats": 2}');
   AddField(Effect, 'delay', sfdNumber, 0.75, False, '', True, 0.05, 4.0,
     'beats between echoes (0.75 = a dotted eighth)');
   AddField(Effect, 'feedback', sfdNumber, 0.35, False, '', True, 0.0, 0.9,
@@ -2475,7 +2606,7 @@ begin
   AddField(Effect, 'pingpong', sfdBoolean, 0, True, '', False, 0, 0,
     'true: the echoes alternate sides; false: they stay where the note is');
   Effect := AddEffect('reverb', 'a room or hall around the track: a soft decaying tail, wider than the sound',
-    'reverb: {size: 2.5, mix: 0.3}');
+    '"reverb": {"size": 2.5, "mix": 0.3}');
   AddField(Effect, 'size', sfdNumber, 1.8, False, '', True, 0.2, 8.0,
     'seconds the tail takes to die away (-60 dB)');
   AddField(Effect, 'mix', sfdNumber, 0.2, False, '', True, 0.0, 1.0,

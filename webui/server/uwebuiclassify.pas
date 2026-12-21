@@ -58,14 +58,14 @@ type
     FFit: TNeuralImageLoadingFit;
     FInput: TNNetVolume;
     FCategoryNames: SysUtils.TStringArray;
-    FInputSide: integer;
+    FIsLegacyInput: boolean;
   public
     // Reads the classifier in Folder, inference only, on OpenCL's device;
     // raises with a sentence.
     constructor Create(const Folder: string; const OpenCL: TWebUIOpenCLChoice);
     destructor Destroy; override;
-    // Picture (W, H, 3 of 0..255; shrunk in place) -> Probabilities, one per
-    // category, computed as the held-out accuracy was measured.
+    // Picture (RGB, 0..255) to probabilities as in the held-out pass.
+    // Legacy classifiers may shrink Picture in place.
     procedure Classify(Picture, Probabilities: TNNetVolume);
     property CategoryNames: SysUtils.TStringArray read FCategoryNames;
   end;
@@ -125,6 +125,7 @@ const
 function ClassifierFactsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 var
   Facts: TWebUITrainedClassifierFacts;
+  Network, Start: TJSONObject;
 begin
   if not Entry.IsTrainedByUser() then Exit(nil);
   try
@@ -135,14 +136,19 @@ begin
   Result := TJSONObject.Create([
     'category_count', Length(Facts.CategoryNames),
     'categories', StringArrayJSON(Facts.CategoryNames),
-    'input_side', Facts.InputSide,
     'dataset_name', Facts.DatasetName,
     'held_out_accuracy', TWebUIPlainNumber.Create(Facts.HeldOutAccuracy),
     'held_out_counted', Facts.HeldOutCounted,
     'held_out_pictures', Facts.HeldOutPictures,
     'epochs_done', Facts.EpochsDone,
     'top_default', Min(csWebUIClassifyDefaultTop, Length(Facts.CategoryNames))]);
+  AddClassifierInputSize(Result, Facts.InputWidth, Facts.InputHeight);
   Result.Add('trained_ms', TJSONInt64Number.Create(Facts.TrainedMs));
+  // Absent for a model whose record does not say (trained before it did).
+  Network := TrainedNetworkFactsJSON(Facts);
+  if Network <> nil then Result.Add('network', Network);
+  Start := TrainedStartFactsJSON(Facts);
+  if Start <> nil then Result.Add('start_from', Start);
 end;
 
 function TrainedClassifierProblem(Entry: TWebUICheckpointEntry): string;
@@ -166,13 +172,13 @@ begin
   inherited Create(OpenCL);
   Facts := ReadTrainedClassifierFacts(Folder);
   FCategoryNames := Facts.CategoryNames;
-  FNN := LoadTrainedClassifierNetwork(Folder, Length(FCategoryNames));
+  FNN := LoadTrainedClassifierNetwork(Folder, Facts);
   // The held-out pass ran without dropout (TestNNThread).
   FNN.EnableDropouts(false);
   FNN.SetTrainable(false);
   EnableOpenCLOn(FNN);
-  FInputSide := Facts.InputSide;
-  FInput := TNNetVolume.Create;
+  FIsLegacyInput := Facts.IsLegacyInput;
+  FInput := TNNetVolume.Create(Facts.InputWidth, Facts.InputHeight, 3);
   FFit := TNeuralImageLoadingFit.Create();
   FFit.HideMessages();
   FFit.Verbose := false;
@@ -191,10 +197,9 @@ end;
 
 procedure TWebUIImageClassifier.Classify(Picture, Probabilities: TNNetVolume);
 begin
-  // As a dataset picture of the page's side, then as the training loader:
-  // nearest-pixel stretch, (v - 128) / 64 (= its v / 64 - 2).
-  ShrinkDatasetPicture(Picture, FInputSide);
-  FInput.CopyResizing(Picture, FInputSide, FInputSide);
+  // Legacy classifiers first shrank the long side at dataset import.
+  if FIsLegacyInput then ShrinkDatasetPicture(Picture, FInput.SizeX);
+  FInput.CopyResizing(Picture, FInput.SizeX, FInput.SizeY);
   FInput.RgbImgToNeuronalInput(csEncodeRGB);
   FFit.ClassifyImage(FNN, FInput, Probabilities);
 end;
@@ -249,6 +254,8 @@ begin
     ReadSplitImageSource(Color, Alpha, HasAlpha, FileName);
     Info.Add('width', Color.SizeX);
     Info.Add('height', Color.SizeY);
+    Info.Add('input_width', Classifier.FInput.SizeX);
+    Info.Add('input_height', Classifier.FInput.SizeY);
     RestartGeneratingClock();
     ReportStep(-1, 0, 1, 'Classifying');
     Classifier.Classify(Color, Probabilities);

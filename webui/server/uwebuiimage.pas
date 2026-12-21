@@ -32,9 +32,9 @@ Coded by Claude (AI).
 // The HTTP thread checks the request; a TWebUIImageJob (a TWebUIGenerateJob
 // of kind "image") loads the catalogue entry into the image pipeline of its
 // family when needed and writes a PNG into the output store. The families
-// differ only in a TWebUIImagePipeline subclass: Stable Diffusion keeps its
-// three networks between images (a new size rebuilds them from the weights in
-// memory), Qwen-Image 2.1 reads each part per image. A TWebUIImageEditJob
+// differ only in a TWebUIImagePipeline subclass: both keep their parts
+// between images (Stable Diffusion rebuilds its networks for a new size from
+// the weights in memory). A TWebUIImageEditJob
 // changes a source image (an upload or an output) by the prompt into an
 // "image" output with the input beside it (<id>.input.png, "input_url").
 
@@ -148,13 +148,20 @@ type
     function HighResPassStepCount(StepCount: integer): integer; override;
   end;
 
-  // Qwen-Image 2.1 as its README measures it: int4 transformer, int8 text
-  // encoder, each part read for its stage and freed after it.
+  // Qwen-Image 2.1: int4 transformer, int8 text encoder, fp32 VAE decoder,
+  // all kept loaded (LoadComponents); the last prompts' embeds are kept too.
   TWebUIQwenImagePipeline = class(TWebUIImagePipeline)
   private
     FPipeline: TQwenImage21Pipeline;
     FFolder: string;
+    // The text-to-image prompt (0) and negative prompt (1) last encoded.
+    FKeptPromptTexts: array[0..1] of string;
+    FKeptPromptEmbeds: array[0..1] of TNNetVolume;
     procedure PipelinePhase(Phase: TQwenImage21PipelinePhase);
+    // Embeds of the text-to-image Text; the text encoder runs only when Text
+    // is not the one last encoded in Slot (0: prompt, 1: negative prompt).
+    procedure EncodeKeptPrompt(const Text: string; Slot: integer;
+      Embeds: TNNetVolume);
     // Above guidance 1 the negative prompt in the template of ImageCount
     // condition images (0: none). Unlike examples/QwenImage and diffusers,
     // which guide only when a negative prompt is given, the web UI guides
@@ -333,7 +340,29 @@ function CreateWebUIImagePipeline(const Family, Folder: string;
 implementation
 
 uses
-  Math, neuraldatasets, neuralhftokenizer;
+  Math, neuraldatasets, neuralhftokenizer
+  {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
+
+// glibc keeps what the compute thread freed (the read weights, the nets of the
+// last size) in its arena; malloc_trim, looked up so musl libc still links.
+procedure ReturnFreedHostMemory();
+{$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}
+type
+  TMallocTrim = function(Pad: PtrUInt): longint; cdecl;
+var
+  LibC: TLibHandle;
+  MallocTrim: TMallocTrim;
+begin
+  LibC := LoadLibrary('libc.so.6');
+  if LibC = NilHandle then exit;
+  MallocTrim := TMallocTrim(GetProcedureAddress(LibC, 'malloc_trim'));
+  if Assigned(MallocTrim) then MallocTrim(0);
+  UnloadLibrary(LibC);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 // "prompt" (refused with EmptyText or TooLongFormat) and "negative_prompt" of
 // an image request; false with the refusal.
@@ -785,6 +814,7 @@ end;
 destructor TWebUIStableDiffusionPipeline.Destroy;
 begin
   FPipeline.Free;
+  ReturnFreedHostMemory();
   inherited Destroy;
 end;
 
@@ -793,6 +823,7 @@ procedure TWebUIStableDiffusionPipeline.PipelinePhase(
 begin
   // After Load the UNet and the VAE decoder borrow the kept weights
   // (WeightFileLoadCount stays); a longer prompt reads the text encoder again.
+  if Phase in [sdphLoadUNet, sdphLoadVae] then ReturnFreedHostMemory();
   case Phase of
     sdphLoadTextEncoder: DoStage(wisReadTextEncoder);
     sdphEncodePrompt: DoStage(wisEncodePrompt);
@@ -895,13 +926,20 @@ end;
 
 destructor TWebUIQwenImagePipeline.Destroy;
 begin
+  FKeptPromptEmbeds[0].Free;
+  FKeptPromptEmbeds[1].Free;
   FPipeline.Free;
+  ReturnFreedHostMemory();
   inherited Destroy;
 end;
 
 procedure TWebUIQwenImagePipeline.PipelinePhase(
   Phase: TQwenImage21PipelinePhase);
 begin
+  // qppDecode: the step nets are freed; qppDone: the image's nets before the
+  // kept parts wait for the next image.
+  if Phase in [qppLoadTransformer, qppLoadVae, qppDecode, qppDone] then
+    ReturnFreedHostMemory();
   case Phase of
     qppLoadVisionTower: DoStage(wisReadVisionEncoder);
     qppLoadVaeEncoder: DoStage(wisReadImageEncoder);
@@ -918,11 +956,35 @@ procedure TWebUIQwenImagePipeline.Load(Width, Height: integer);
 var
   TokenizerFile: string;
 begin
-  // The parts are read per image; the word list is checked here so a
-  // missing file fails the load, not the first image.
+  // LoadComponents skips a missing word list; checked so the load names it.
   TokenizerFile := FFolder + 'processor' + PathDelim + 'tokenizer.json';
   if not FileExists(TokenizerFile) then
     raise Exception.Create(TokenizerFile + ' is missing');
+  FPipeline.LoadComponents();
+end;
+
+procedure TWebUIQwenImagePipeline.EncodeKeptPrompt(const Text: string;
+  Slot: integer; Embeds: TNNetVolume);
+var
+  TokenIds: TNeuralIntegerArray;
+  DropCount: integer;
+  Encoded: TNNetVolume;
+begin
+  if (FKeptPromptEmbeds[Slot] = nil) or (FKeptPromptTexts[Slot] <> Text) then
+  begin
+    Encoded := TNNetVolume.Create();
+    try
+      TokenIds := FPipeline.TokenizePrompt(Text, DropCount);
+      FPipeline.EncodeTokenIds(TokenIds, DropCount, Encoded);
+    except
+      Encoded.Free;
+      raise;
+    end;
+    FKeptPromptEmbeds[Slot].Free;
+    FKeptPromptEmbeds[Slot] := Encoded;
+    FKeptPromptTexts[Slot] := Text;
+  end;
+  Embeds.Copy(FKeptPromptEmbeds[Slot]);
 end;
 
 procedure TWebUIQwenImagePipeline.SetGuidance(const NegativePrompt: string;
@@ -948,11 +1010,7 @@ begin
       FPipeline.EncodeEditTokenIds(TokenIds, DropCount, NegativeEmbeds,
         TextLengths);
     end
-    else
-    begin
-      TokenIds := FPipeline.TokenizePrompt(NegativePrompt, DropCount);
-      FPipeline.EncodeTokenIds(TokenIds, DropCount, NegativeEmbeds);
-    end;
+    else EncodeKeptPrompt(NegativePrompt, 1, NegativeEmbeds);
     FPipeline.SetNegativePromptEmbeds(NegativeEmbeds, TextLengths);
   finally
     NegativeEmbeds.Free;
@@ -962,11 +1020,18 @@ end;
 procedure TWebUIQwenImagePipeline.Generate(const Prompt,
   NegativePrompt: string; Width, Height, StepCount: integer; Guidance: double;
   Seed: cardinal; Image: TNNetVolume);
+var
+  PromptEmbeds: TNNetVolume;
 begin
+  // TQwenImage21Pipeline.Generate's EncodePrompt + GenerateFromEmbeds.
+  PromptEmbeds := TNNetVolume.Create();
   try
     SetGuidance(NegativePrompt, Guidance, 0);
-    FPipeline.Generate(Prompt, Width, Height, StepCount, Seed, Image);
+    EncodeKeptPrompt(Prompt, 0, PromptEmbeds);
+    FPipeline.GenerateFromEmbeds(PromptEmbeds, Width, Height, StepCount, Seed,
+      Image);
   finally
+    PromptEmbeds.Free;
     FPipeline.ClearNegativePrompt();
   end;
 end;
@@ -995,6 +1060,8 @@ begin
     PromptEmbeds.Free;
     FPipeline.ClearNegativePrompt();
     FPipeline.ClearConditionImages();
+    // LoadComponents would keep them from their first use.
+    FPipeline.UnloadImageEncoders();
   end;
 end;
 
@@ -1234,6 +1301,13 @@ begin
       // next job loads the model again.
       UnloadCheckpoint();
       raise EWebUIOutputError.Create(OpenCLFailureText());
+    end;
+    on EOutOfMemory do
+    begin
+      Image.Free;
+      // The kept parts leave the most room to the next try.
+      UnloadCheckpoint();
+      raise;
     end;
     on Exception do
     begin

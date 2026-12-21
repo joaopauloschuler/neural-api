@@ -22,11 +22,16 @@ Coded by Claude (AI).
 *)
 
 // uwebuiclassifiers -- training image classifiers in WebUIServer:
-//   GET  /api/classifier-training   the settings' defaults and limits
-//   POST /api/classifier-training   {"dataset": "<id>", "name"?, settings?}
+//   GET  /api/classifier-training   the settings' defaults and limits;
+//        ?dataset=<id>              + the trained models it can continue
+//        ?start_from=<model id>     + the datasets that model can train further on
+//   POST /api/classifier-training   {"dataset": "<id>", "name"?, settings?,
+//                                    "layers"? or "start_from"?}
 // The HTTP thread checks the request and reserves the dataset (uwebuidatasets)
 // until the job ends; a TWebUIClassifierTrainingJob (kind "training", compute
-// lane) builds the ready-made network, trains it with TNeuralImageLoadingFit
+// lane) builds the ready-made network or the request's layer list
+// (uwebuinetworks), or loads the trained model it continues, trains it with
+// TNeuralImageLoadingFit
 // over the dataset's training/ and held-out/ folders, keeps the network of
 // its best held-out accuracy in <data>/classifiers/<folder>/ and lists it as a
 // model of task "classify" (uwebuicheckpoints). "Category" is the code's word
@@ -44,8 +49,7 @@ uses
 const
   csWebUIClassifierTrainingPath = '/api/classifier-training';
   csWebUITrainingJobKind = 'training';
-  // The ready-made network's input side: pictures are stretched to a square
-  // of it (TNeuralImageLoadingFit), their shape not kept.
+  // Default preview size without a dataset. Training uses the dataset size.
   csWebUIClassifierInputSide = 64;
   // Beside csWebUIClassifierModelFile: the category names in network output
   // order, and the training record.
@@ -74,6 +78,9 @@ const
   csWebUIClassifierMinRate = 0.000001;
   csWebUIClassifierMaxRate = 1;
   csWebUIClassifierMaxEpochs = 500;
+  // The most epochs a chain of continued trainings holds in all: ten trainings
+  // of the most epochs one takes. Bounds a record's epoch list and stretches.
+  csWebUIClassifierMaxChainEpochs = 10 * csWebUIClassifierMaxEpochs;
   csWebUIClassifierMaxBatchSize = 1024;
   // CheckLearningRate reads a decay of 0.5 and more as 1 - decay.
   csWebUIClassifierMaxRateDecay = 0.49;
@@ -85,21 +92,33 @@ type
   TWebUIClassifierSettings = record
     OptimizerPos: integer;        // in csWebUIClassifierOptimizers
     LearningRate, LearningRateDecay, L2Decay, Momentum: double;
-    Epochs, BatchSize: integer;
+    Epochs, BatchSize, InputWidth, InputHeight: integer;
     HasFlip: boolean;
   end;
 
   // What a trained classifier's folder says about it (ReadTrainedClassifierFacts).
   TWebUITrainedClassifierFacts = record
     CategoryNames: SysUtils.TStringArray;
-    InputSide: integer;
+    InputWidth, InputHeight: integer;
+    IsLegacyInput: boolean;
     // The held-out pass: each answer the average over the picture, its flip
     // (HasFlip) and its centre crop (CropSize >= 2), when IsAveraged.
     IsAveraged, HasFlip: boolean;
     CropSize: integer;
-    DatasetName: string;
+    DatasetId, DatasetName: string;
+    // The record's network: NetworkKind '' when it has none (trained before
+    // the record kept it).
+    NetworkKind: string;
+    NetworkLayerCount: integer;
+    // The trained model this training continued, as it was then; StartId ''
+    // when it started from nothing.
+    StartId, StartName: string;
+    StartEpochs: integer;
     HeldOutAccuracy: double;
     HeldOutCounted, HeldOutPictures, EpochsDone: integer;
+    // The epoch whose network classifier.nn holds (best_epoch; EpochsDone for
+    // a record without it): a continued training goes on from it.
+    BestEpoch: integer;
     TrainedMs: int64;
   end;
 
@@ -112,6 +131,15 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleTrain(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    // The trained classifier listed as Id and its facts; false with the refusal.
+    function FindStart(const Id: string; out Entry: TWebUICheckpointEntry;
+      out Facts: TWebUITrainedClassifierFacts; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
+    // The classifiers that match Dataset's classes and size, newest first.
+    function StartingPointsJSON(const Dataset: TWebUIDataset): TJSONArray;
+    // Offer to resize the selected dataset, or the original when none was selected.
+    procedure AddMatchingDatasets(Reply: TJSONObject;
+      const Facts: TWebUITrainedClassifierFacts; ResizeDatasetId: string);
   public
     // Not owned; both must outlive the job system. DataDir: <data>.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -123,10 +151,9 @@ type
 // with a sentence when its files are missing, malformed or do not match.
 function LoadTrainedClassifier(const Folder: string;
   out CategoryNames: SysUtils.TStringArray): TNNet;
-// The network of the trained classifier in Folder, checked to take its input
-// and to have CategoryCount outputs; raises with a sentence.
+// Checks the network's input and output against the record and class names.
 function LoadTrainedClassifierNetwork(const Folder: string;
-  CategoryCount: integer): TNNet;
+  const Facts: TWebUITrainedClassifierFacts): TNNet;
 // Value rounded to the 7 significant digits of the library's single precision:
 // a typed setting, a rate the fit ran with, or an output, as it was.
 function SinglePrecisionNumber(Value: double): double;
@@ -134,12 +161,25 @@ function SinglePrecisionNumber(Value: double): double;
 // raises with a sentence when a file is missing, malformed or of another input.
 function ReadTrainedClassifierFacts(const Folder: string):
   TWebUITrainedClassifierFacts;
-// The settings of RequestObject (absent or null fields: the defaults), checked
-// against a dataset of TrainingCount training pictures; false with the refusal.
+// '' when CategoryNames (the classes of the trained model ModelName) are the
+// category names of Dataset in the same order, else the sentence of the first difference.
+function CategoryMismatchText(const ModelName: string;
+  const CategoryNames: SysUtils.TStringArray;
+  const Dataset: TWebUIDataset): string;
+// Keep input_side for older clients when both dimensions are equal.
+procedure AddClassifierInputSize(Reply: TJSONObject; Width, Height: integer);
+// {"kind", "layer_count"} of the network of Facts; nil when the record has none.
+function TrainedNetworkFactsJSON(const Facts: TWebUITrainedClassifierFacts):
+  TJSONObject;
+// {"id", "name", "epochs"} of the model the training of Facts continued; nil
+// when it started from nothing.
+function TrainedStartFactsJSON(const Facts: TWebUITrainedClassifierFacts):
+  TJSONObject;
+// Checks the training settings against Dataset's picture count and resolution.
 function CheckClassifierSettings(RequestObject: TJSONObject;
-  TrainingCount: integer; out Settings: TWebUIClassifierSettings;
+  const Dataset: TWebUIDataset; out Settings: TWebUIClassifierSettings;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
-// The GET /api/classifier-training reply without now_ms.
+// The defaults and limits shared by all GET /api/classifier-training replies.
 function ClassifierTrainingLimitsJSON(): TJSONObject;
 // Deletes below <DataDir>/classifiers the folders of trainings that never
 // ended and, when Catalogue.IsEveryAddedModelListed, the trained ones it lacks.
@@ -151,7 +191,7 @@ implementation
 
 uses
   Math, jsonparser, neuralvolume, neuralthread, neuraldatasets, neuralchathttp,
-  neuralhfhub, uwebuioutputs, uwebuisettings;
+  neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks;
 
 type
   // Raised with the sentence a failed training shows.
@@ -174,11 +214,19 @@ type
     FDataset: TWebUIDataset;
     FName: string;
     FSettings: TWebUIClassifierSettings;
+    FLayers: TWebUILayerSpecArray;
+    FIsOwnNetwork: boolean;       // FLayers came with the request
+    // The trained model this training continues ('' none): its name (at the
+    // submit, then at the start) and the epoch of its saved network, the
+    // fit's InitialEpoch.
+    FStartId, FStartName: string;
+    FStartEpochs: integer;
+    FStartRecord: TJSONObject;    // its training.json, read at the start
     FStepDelayMs: integer;
     FIsReserved: boolean;
     // While training (compute thread only).
     FFit: TWebUIClassifierFit;
-    FNN: THistoricalNets;
+    FNN: TNNet;
     // Training pictures of the epoch so far, and those the network got right.
     FEpochPictureCount, FEpochHitCount: integer;
     FEpochList: TJSONArray;
@@ -202,6 +250,18 @@ type
     procedure Evaluated(Epoch: integer; HeldOutLoss, HeldOutAccuracy: double);
     // "95.8% on 24 of 24 pictures".
     function HeldOutAccuracyText(Accuracy: double): string;
+    // {"kind": "ready_made" or "own", "layers"}: the record's and result's;
+    // a continued training's is its starting model's (null when it had none).
+    function NetworkJSON(): TJSONData;
+    // Reserves the starting model while it loads its network into FNN and
+    // reads its record; raises a sentence when it is gone or does not fit.
+    procedure TakeStart();
+    function StartFromJSON(): TJSONObject;
+    // The starting model's epochs, then this training's.
+    function AllEpochsJSON(): TJSONArray;
+    // The starting model's stretches (one made from an older record without
+    // them), then this training's with its settings.
+    function StretchesJSON(BatchSize: integer): TJSONArray;
     // The kept classifier's folder name below <data>/classifiers: lists it.
     function Publish(const PartialFolder, FolderName: string; Threads,
       BatchSize: integer): TWebUICheckpointEntry;
@@ -214,6 +274,8 @@ type
       ADatasets: TWebUIDatasetStore; ASlot: TWebUICheckpointSlot;
       const ADataDir: string; const ADataset: TWebUIDataset;
       const AName: string; const ASettings: TWebUIClassifierSettings;
+      const ALayers: TWebUILayerSpecArray; AIsOwnNetwork: boolean;
+      const AStartId, AStartName: string; AStartEpochs: integer;
       AStepDelayMs: integer);
     destructor Destroy; override;
   end;
@@ -232,29 +294,23 @@ type
 const
   csSettingsAdvice = ' Change it in the training settings, or leave it empty' +
     ' to use the default.';
-  csRequestFields: array[0..9] of string = ('dataset', 'name', 'optimizer',
+  csRequestFields: array[0..13] of string = ('dataset', 'name', 'optimizer',
     'learning_rate', 'epochs', 'batch_size', 'learning_rate_decay',
-    'l2_decay', 'momentum', 'flip');
+    'l2_decay', 'momentum', 'flip', 'layers', 'start_from', 'input_width',
+    'input_height');
   // The library's own best-model file and log, in the partial folder.
   csFitFileBase = 'fit';
 
-// The JSON of FileName; raises with a sentence when it cannot be read.
+// The JSON of FileName; raises EWebUITrainingError with a sentence when it
+// cannot be read.
 function ReadJSONFile(const FileName: string): TJSONData;
-var
-  Lines: TStringList;
 begin
-  Lines := TStringList.Create;
   try
-    try
-      Lines.LoadFromFile(FileName);
-      Result := GetJSON(Lines.Text);
-    except
-      on E: Exception do
-        raise EWebUITrainingError.CreateFmt('%s could not be read (%s).',
-          [FileName, E.Message]);
-    end;
-  finally
-    Lines.Free;
+    Result := uwebuioutputs.ReadJSONFile(FileName);
+  except
+    on E: Exception do
+      raise EWebUITrainingError.CreateFmt('%s could not be read (%s).',
+        [FileName, E.Message]);
   end;
 end;
 
@@ -288,14 +344,16 @@ end;
 
 function LoadTrainedClassifier(const Folder: string;
   out CategoryNames: SysUtils.TStringArray): TNNet;
+var
+  Facts: TWebUITrainedClassifierFacts;
 begin
-  CategoryNames := ReadClassifierCategoryNames(IncludeTrailingPathDelimiter(
-    Folder));
-  Result := LoadTrainedClassifierNetwork(Folder, Length(CategoryNames));
+  Facts := ReadTrainedClassifierFacts(Folder);
+  CategoryNames := Facts.CategoryNames;
+  Result := LoadTrainedClassifierNetwork(Folder, Facts);
 end;
 
 function LoadTrainedClassifierNetwork(const Folder: string;
-  CategoryCount: integer): TNNet;
+  const Facts: TWebUITrainedClassifierFacts): TNNet;
 var
   InputLayer: TNNetLayer;
   Prefix: string;
@@ -306,14 +364,15 @@ begin
     Result.LoadFromFile(Prefix + csWebUIClassifierModelFile);
     if Result.Layers.Count = 0 then InputLayer := nil
     else InputLayer := Result.Layers[0];
-    if (InputLayer = nil) or (InputLayer.Output.SizeX <>
-      csWebUIClassifierInputSide) or (InputLayer.Output.SizeY <>
-      csWebUIClassifierInputSide) or (InputLayer.Output.Depth <> 3) or
-      (Result.GetLastLayer().Output.Size <> CategoryCount) then
+    if not (InputLayer is TNNetInput) or
+      (InputLayer.Output.SizeX <> Facts.InputWidth) or
+      (InputLayer.Output.SizeY <> Facts.InputHeight) or
+      (InputLayer.Output.Depth <> 3) or
+      (Result.GetLastLayer().Output.Size <> Length(Facts.CategoryNames)) then
       raise EWebUITrainingError.CreateFmt('%s does not hold a network for' +
         ' %d x %d RGB pictures with %d outputs, one per class.',
-        [Prefix + csWebUIClassifierModelFile, csWebUIClassifierInputSide,
-        csWebUIClassifierInputSide, CategoryCount]);
+        [Prefix + csWebUIClassifierModelFile, Facts.InputWidth,
+        Facts.InputHeight, Length(Facts.CategoryNames)]);
   except
     Result.Free;
     raise;
@@ -322,9 +381,11 @@ end;
 
 function ReadTrainedClassifierFacts(const Folder: string):
   TWebUITrainedClassifierFacts;
+const
+  LegacyInputSide = 64;
 var
   Root: TJSONData;
-  TrainingRecord, Input, Pass, Dataset: TJSONObject;
+  TrainingRecord, Input, Pass, Dataset, Network, Start: TJSONObject;
   Averaged: TJSONArray;
   ItemPos: integer;
   Prefix, RecordName: string;
@@ -363,23 +424,37 @@ begin
   try
     if not (Root is TJSONObject) then Malformed('it is not an object');
     TrainingRecord := TJSONObject(Root);
-    // Only the input InputJSON describes: the classify job gives that one.
     Input := NeedObject(TrainingRecord, 'input');
-    Result.InputSide := NeedWhole(Input, 'side', 1, MaxInt);
-    if (Result.InputSide <> csWebUIClassifierInputSide) or
-      (NeedWhole(Input, 'depth', 1, MaxInt) <> 3) or
-      (Input.Get('encoding', '') <> 'csEncodeRGB') or
-      (Input.Get('resizing', '') <> 'stretched') then
-      Malformed(Format('its "input" is not %d x %d RGB pictures, stretched',
-        [csWebUIClassifierInputSide, csWebUIClassifierInputSide]));
+    if (NeedWhole(Input, 'depth', 1, MaxInt) <> 3) or
+      (Input.Get('encoding', '') <> 'csEncodeRGB') then
+      Malformed('the input must be RGB pictures');
+    Result.IsLegacyInput := Input.Find('side') <> nil;
+    if Result.IsLegacyInput then
+    begin
+      if (Input.Find('width') <> nil) or (Input.Find('height') <> nil) or
+        (NeedWhole(Input, 'side', 1, MaxInt) <> LegacyInputSide) or
+        (Input.Get('resizing', '') <> 'stretched') then
+        Malformed('legacy input must use pictures stretched to 64 x 64');
+      Result.InputWidth := LegacyInputSide;
+      Result.InputHeight := LegacyInputSide;
+    end
+    else
+    begin
+      Result.InputWidth := NeedWhole(Input, 'width', 1, MaxInt);
+      Result.InputHeight := NeedWhole(Input, 'height', 1, MaxInt);
+      if not IsValidClassifierInputSize(Result.InputWidth, Result.InputHeight)
+        or (Input.Get('resizing', '') <> 'none') then
+        Malformed('the input must have a supported size without resizing');
+    end;
     Pass := NeedObject(TrainingRecord, 'held_out_pass');
     if not (Pass.Find('averaged') is TJSONArray) then
       Malformed('"averaged" is not a list');
     Averaged := Pass.Arrays['averaged'];
     for ItemPos := 0 to Averaged.Count - 1 do
       if Averaged.Items[ItemPos].AsJSON = '"flip"' then Result.HasFlip := true
-      else if Averaged.Items[ItemPos].AsJSON = '"centre_crop"' then
-        Result.CropSize := NeedWhole(Pass, 'crop_size', 2, Result.InputSide - 1)
+      else if Result.IsLegacyInput and
+        (Averaged.Items[ItemPos].AsJSON = '"centre_crop"') then
+        Result.CropSize := NeedWhole(Pass, 'crop_size', 2, Result.InputWidth - 1)
       else if Averaged.Items[ItemPos].AsJSON <> '"picture"' then
         Malformed('"averaged" holds ' + Averaged.Items[ItemPos].AsJSON);
     Result.IsAveraged := Averaged.Count > 1;
@@ -387,25 +462,144 @@ begin
     Result.HeldOutCounted := NeedWhole(Pass, 'pictures_counted', 0,
       Result.HeldOutPictures);
     Dataset := NeedObject(TrainingRecord, 'dataset');
+    Result.DatasetId := Dataset.Get('id', '');
     Result.DatasetName := Dataset.Get('name', '');
+    if TrainingRecord.Find('network') is TJSONObject then
+    begin
+      Network := TrainingRecord.Objects['network'];
+      Result.NetworkKind := Network.Get('kind', '');
+      if ((Result.NetworkKind <> 'ready_made') and (Result.NetworkKind <> 'own'))
+        or not (Network.Find('layers') is TJSONArray) then
+        Malformed('"network" is not a ready-made or own list of layers');
+      Result.NetworkLayerCount := Network.Arrays['layers'].Count;
+    end;
+    if TrainingRecord.Find('start_from') is TJSONObject then
+    begin
+      Start := TrainingRecord.Objects['start_from'];
+      Result.StartId := Start.Get('id', '');
+      Result.StartName := Start.Get('name', '');
+      Result.StartEpochs := NeedWhole(Start, 'epochs', 1,
+        csWebUIClassifierMaxChainEpochs);
+      if Result.StartId = '' then Malformed('"start_from" names no model');
+    end;
     if not (TrainingRecord.Find('best_held_out_accuracy') is TJSONNumber) or
       not InRange(TrainingRecord.Floats['best_held_out_accuracy'], 0, 1) then
       Malformed('"best_held_out_accuracy" is not a number from 0 to 1');
     Result.HeldOutAccuracy := TrainingRecord.Floats['best_held_out_accuracy'];
+    // A continued training adds its epochs to those it started from.
     Result.EpochsDone := NeedWhole(TrainingRecord, 'epochs_done', 1,
-      csWebUIClassifierMaxEpochs);
+      csWebUIClassifierMaxChainEpochs);
+    Result.BestEpoch := Result.EpochsDone;
+    if TrainingRecord.Find('best_epoch') <> nil then
+      Result.BestEpoch := NeedWhole(TrainingRecord, 'best_epoch', 1,
+        Result.EpochsDone);
+    if (TrainingRecord.Find('epochs') is TJSONArray) and
+      (TrainingRecord.Arrays['epochs'].Count > csWebUIClassifierMaxChainEpochs)
+      then Malformed(Format('"epochs" lists more than %d epochs',
+      [csWebUIClassifierMaxChainEpochs]));
+    if (TrainingRecord.Find('stretches') is TJSONArray) and
+      (TrainingRecord.Arrays['stretches'].Count >
+      csWebUIClassifierMaxChainEpochs) then
+      Malformed(Format('"stretches" lists more than %d trainings',
+      [csWebUIClassifierMaxChainEpochs]));
     Result.TrainedMs := NeedWhole(TrainingRecord, 'trained_ms', 0, High(int64));
   finally
     Root.Free;
   end;
 end;
 
+function CategoryMismatchText(const ModelName: string;
+  const CategoryNames: SysUtils.TStringArray;
+  const Dataset: TWebUIDataset): string;
+const
+  csSameRule = ' A model trains further only on a dataset with the same' +
+    ' classes in the same order.';
+var
+  CategoryPos: integer;
+begin
+  Result := '';
+  if Length(CategoryNames) <> Length(Dataset.Categories) then
+    Exit(Format('%s has %d classes, but dataset %s has %d.', [ModelName,
+      Length(CategoryNames), Dataset.Name, Length(Dataset.Categories)]) +
+      csSameRule);
+  for CategoryPos := 0 to High(CategoryNames) do
+    if CategoryNames[CategoryPos] <> Dataset.Categories[CategoryPos].Name then
+      Exit(Format('Class %d of %s is "%s", but class %d of dataset %s is' +
+        ' "%s".', [CategoryPos + 1, ModelName, CategoryNames[CategoryPos],
+        CategoryPos + 1, Dataset.Name, Dataset.Categories[CategoryPos].Name]) +
+        csSameRule);
+end;
+
+procedure AddClassifierInputSize(Reply: TJSONObject; Width, Height: integer);
+begin
+  Reply.Add('input_width', Width);
+  Reply.Add('input_height', Height);
+  if Width = Height then Reply.Add('input_side', Width);
+end;
+
+function TrainedNetworkFactsJSON(const Facts: TWebUITrainedClassifierFacts):
+  TJSONObject;
+begin
+  if Facts.NetworkKind = '' then Exit(nil);
+  Result := TJSONObject.Create(['kind', Facts.NetworkKind, 'layer_count',
+    Facts.NetworkLayerCount]);
+end;
+
+function TrainedStartFactsJSON(const Facts: TWebUITrainedClassifierFacts):
+  TJSONObject;
+begin
+  if Facts.StartId = '' then Exit(nil);
+  Result := TJSONObject.Create(['id', Facts.StartId, 'name', Facts.StartName,
+    'epochs', Facts.StartEpochs]);
+end;
+
+function CheckDatasetInput(const Dataset: TWebUIDataset; InputWidth,
+  InputHeight: integer; const NetworkName: string; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  if not Dataset.Resolution.IsKnown() then
+    Exit(WebUIRefuse(409, 'dataset_unavailable', Format('The server could not' +
+      ' check the picture sizes in %s. Check that all pictures are readable,' +
+      ' then restart the server to scan them again.', [Dataset.Name]),
+      Status, ErrorCode, ErrorText));
+  if not Dataset.Resolution.IsUniform() then
+    Exit(WebUIRefuse(400, 'dataset_resolution_mixed', Format('Dataset %s has' +
+      ' pictures of different sizes. Choose a dataset where every training' +
+      ' and held-out picture has the same width and height.', [Dataset.Name]),
+      Status, ErrorCode, ErrorText));
+  if (InputWidth <> Dataset.Resolution.MinWidth) or
+    (InputHeight <> Dataset.Resolution.MinHeight) then
+    Exit(WebUIRefuse(400, 'input_size_mismatch', Format('%s takes %d x %d' +
+      ' pictures, but dataset %s has %d x %d pictures. Choose a dataset or' +
+      ' network with the same width and height.', [NetworkName, InputWidth,
+      InputHeight, Dataset.Name, Dataset.Resolution.MinWidth,
+      Dataset.Resolution.MinHeight]), Status, ErrorCode, ErrorText));
+  Result := true;
+end;
+
+function CanContinue(const ModelName: string;
+  const Facts: TWebUITrainedClassifierFacts; const Dataset: TWebUIDataset;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := CheckDatasetInput(Dataset, Facts.InputWidth, Facts.InputHeight,
+    ModelName, Status, ErrorCode, ErrorText);
+  if not Result then exit;
+  ErrorText := CategoryMismatchText(ModelName, Facts.CategoryNames, Dataset);
+  if ErrorText <> '' then
+  begin
+    Status := 400;
+    ErrorCode := 'categories_differ';
+    Result := false;
+  end;
+end;
+
 function CheckClassifierSettings(RequestObject: TJSONObject;
-  TrainingCount: integer; out Settings: TWebUIClassifierSettings;
+  const Dataset: TWebUIDataset; out Settings: TWebUIClassifierSettings;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
   Node: TJSONData;
-  OptimizerPos: integer;
+  NetworkError: TWebUINetworkError;
+  CategoryPos, TrainingCount, OptimizerPos: integer;
 
   function ReadSettingNumber(const Name, Caption: string; Low, High,
     Default: double; IsWhole: boolean; out Value: double): boolean;
@@ -423,6 +617,12 @@ begin
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
+  if not ReadClassifierInputSize(RequestObject, Dataset.Resolution,
+    Settings.InputWidth, Settings.InputHeight, NetworkError) then
+    Exit(WebUIRefuse(400, NetworkError.Code, NetworkError.Text, Status,
+      ErrorCode, ErrorText));
+  if not CheckDatasetInput(Dataset, Settings.InputWidth, Settings.InputHeight,
+    'The network', Status, ErrorCode, ErrorText) then Exit(false);
   Settings.OptimizerPos := csWebUIClassifierDefaultOptimizer;
   Node := FindRequestValue(RequestObject, 'optimizer');
   if Node <> nil then
@@ -464,6 +664,9 @@ begin
         ' false).', Status, ErrorCode, ErrorText));
     Settings.HasFlip := Node.AsBoolean;
   end;
+  TrainingCount := 0;
+  for CategoryPos := 0 to High(Dataset.Categories) do
+    Inc(TrainingCount, Dataset.Categories[CategoryPos].PictureCounts[wdpTraining]);
   if Settings.BatchSize > TrainingCount then
     Exit(WebUIRefuse(400, 'batch_size_too_large', Format('The batch size (%d)' +
       ' is larger than the %d training pictures of this dataset. Choose %d or' +
@@ -499,13 +702,13 @@ begin
       'learning_rate_min', csWebUIClassifierMinRate,
       'learning_rate_max', csWebUIClassifierMaxRate,
       'epochs_min', 1, 'epochs_max', csWebUIClassifierMaxEpochs,
+      'chain_epochs_max', csWebUIClassifierMaxChainEpochs,
       'batch_size_min', 1, 'batch_size_max', csWebUIClassifierMaxBatchSize,
       'learning_rate_decay_min', 0,
       'learning_rate_decay_max', csWebUIClassifierMaxRateDecay,
       'l2_decay_min', 0, 'l2_decay_max', csWebUIClassifierMaxL2Decay,
       'momentum_min', 0, 'momentum_max', csWebUIClassifierMaxMomentum]),
     'optimizers', Optimizers,
-    'input_side', csWebUIClassifierInputSide,
     'staircase_epochs', csWebUIClassifierStaircaseEpochs,
     'cpu_threads', NeuralDefaultThreadCount]);
 end;
@@ -582,25 +785,21 @@ begin
 end;
 
 // How a picture becomes the network's input, as the training record gives it.
-function InputJSON(): TJSONObject;
+function InputJSON(const Settings: TWebUIClassifierSettings): TJSONObject;
 begin
-  Result := TJSONObject.Create(['side', csWebUIClassifierInputSide,
-    'depth', 3, 'encoding', 'csEncodeRGB', 'resizing', 'stretched']);
+  Result := TJSONObject.Create(['width', Settings.InputWidth, 'height',
+    Settings.InputHeight, 'depth', 3, 'encoding', 'csEncodeRGB',
+    'resizing', 'none']);
 end;
 
-// How Fit measured the held-out accuracy: Counted of Count pictures, each
-// answer the average over the picture, its flip and its centre crop.
+// Each held-out prediction uses the whole picture and optionally its flip.
 function HeldOutPassJSON(Fit: TNeuralImageLoadingFit; Counted,
   Count: integer): TJSONObject;
 var
   Averaged: TJSONArray;
 begin
   Averaged := TJSONArray.Create(['picture']);
-  if Fit.MultipleSamplesAtValidation then
-  begin
-    if Fit.HasFlipX then Averaged.Add('flip');
-    if Fit.MaxCropSize >= 2 then Averaged.Add('centre_crop');
-  end;
+  if Fit.MultipleSamplesAtValidation and Fit.HasFlipX then Averaged.Add('flip');
   Result := TJSONObject.Create(['pictures_counted', Counted, 'pictures', Count,
     'averaged', Averaged, 'crop_size', Fit.MaxCropSize]);
 end;
@@ -654,7 +853,10 @@ constructor TWebUIClassifierTrainingJob.Create(
   ACatalogue: TWebUICheckpointCatalogue; ADatasets: TWebUIDatasetStore;
   ASlot: TWebUICheckpointSlot; const ADataDir: string;
   const ADataset: TWebUIDataset; const AName: string;
-  const ASettings: TWebUIClassifierSettings; AStepDelayMs: integer);
+  const ASettings: TWebUIClassifierSettings;
+  const ALayers: TWebUILayerSpecArray; AIsOwnNetwork: boolean;
+  const AStartId, AStartName: string; AStartEpochs: integer;
+  AStepDelayMs: integer);
 begin
   inherited Create(csWebUITrainingJobKind, WebUIJobTitle('Train', AName),
     wjlCompute);
@@ -665,6 +867,11 @@ begin
   FDataset := ADataset;
   FName := AName;
   FSettings := ASettings;
+  FLayers := ALayers;
+  FIsOwnNetwork := AIsOwnNetwork;
+  FStartId := AStartId;
+  FStartName := AStartName;
+  FStartEpochs := AStartEpochs;
   FStepDelayMs := AStepDelayMs;
   FIsReserved := true;
   FEpochList := TJSONArray.Create;
@@ -672,7 +879,12 @@ begin
     FDataset.Name]));
   // The title cuts a long name; the page's Trainings list shows it whole.
   SetResultValue('name', TJSONString.Create(FName));
-  SetResultValue('epoch_count', TJSONIntegerNumber.Create(FSettings.Epochs));
+  SetResultValue('input_width', TJSONIntegerNumber.Create(FSettings.InputWidth));
+  SetResultValue('input_height', TJSONIntegerNumber.Create(FSettings.InputHeight));
+  SetResultValue('epoch_count', TJSONIntegerNumber.Create(FStartEpochs +
+    FSettings.Epochs));
+  if FStartId <> '' then SetResultValue('start_from', StartFromJSON());
+  SetResultValue('network', NetworkJSON());
   SetResultValue('epochs', TJSONArray.Create);
   SetResultValue('classifier', TJSONNull.Create);
   SetResultValue('stopped', TJSONBoolean.Create(false));
@@ -683,6 +895,7 @@ begin
   // A job freed by a refused Submit never reached Finished.
   ReleaseDataset();
   FEpochList.Free;
+  FStartRecord.Free;
   inherited Destroy;
 end;
 
@@ -726,12 +939,14 @@ var
 begin
   // CurrentStep counts this batch only after the event.
   StepInEpoch := FFit.CurrentStep - FEpochStartStep + 1;
-  EpochPos := FFit.CurrentEpoch;
+  // Of this training's epochs; the detail counts on from the starting model's.
+  EpochPos := FFit.CurrentEpoch - FStartEpochs;
   Inc(FEpochHitCount, FFit.BatchHitCount);
   Inc(FEpochPictureCount, FFit.BatchHitCount + FFit.BatchMissCount);
   ReportProgress((EpochPos * FBatchesPerEpoch + StepInEpoch) /
     (FSettings.Epochs * FBatchesPerEpoch), StepInEpoch, FBatchesPerEpoch,
-    Format('Epoch %d of %d', [EpochPos + 1, FSettings.Epochs]));
+    Format('Epoch %d of %d', [FFit.CurrentEpoch + 1, FStartEpochs +
+    FSettings.Epochs]));
   if FStepDelayMs > 0 then Sleep(FStepDelayMs);
   // QuitFit set ShouldQuit, unless FitLoading's start cleared it again: the
   // fit leaves its loop before the next batch; the cut epoch is not kept.
@@ -754,7 +969,7 @@ begin
     'held_out_loss', WebUISettingNumber(HeldOutLoss),
     'learning_rate', SinglePrecisionNumber(FFit.CurrentLearningRate),
     'seconds', RoundTo((GetTickCount64() - FEpochStartTick) / 1000, -1)]));
-  SetResultValue('epochs', FEpochList.Clone);
+  SetResultValue('epochs', AllEpochsJSON());
   // The first epoch's network, then each better one; the network is the one
   // just measured (AvgWeightEpochCount 1).
   if (FBestEpoch = 0) or (HeldOutAccuracy > FBestAccuracy) then
@@ -778,8 +993,149 @@ begin
   end;
   // The training is complete once its last epoch is measured: a Stop from now
   // on is too late. A Stop during the pass ends the training here.
-  if Epoch >= FSettings.Epochs then EndCancel()
+  if Epoch >= FStartEpochs + FSettings.Epochs then EndCancel()
   else if CancelRequested then FFit.ShouldQuit := true;
+end;
+
+function TWebUIClassifierTrainingJob.NetworkJSON(): TJSONData;
+const
+  csNetworkKinds: array[boolean] of string = ('ready_made', 'own');
+begin
+  if FStartId = '' then
+    Result := TJSONObject.Create(['kind', csNetworkKinds[FIsOwnNetwork],
+      'layers', LayerSpecsJSON(FLayers)])
+  else if (FStartRecord <> nil) and (FStartRecord.Find('network') is
+    TJSONObject) then Result := FStartRecord.Objects['network'].Clone
+  else Result := TJSONNull.Create;
+end;
+
+// A copy of Data; null for nil.
+function CloneOrNull(Data: TJSONData): TJSONData;
+begin
+  if Data = nil then Result := TJSONNull.Create
+  else Result := Data.Clone;
+end;
+
+procedure TWebUIClassifierTrainingJob.TakeStart();
+var
+  Entry: TWebUICheckpointEntry;
+  Facts: TWebUITrainedClassifierFacts;
+  Folder, ErrorCode, Mismatch: string;
+  Status: integer;
+  Root: TJSONData;
+begin
+  // As BeginCheckpointLoad: a removal answers "in use" while it is reserved.
+  FCatalogue.FilesLock.Enter;
+  try
+    Entry := FCatalogue.FindById(FStartId);
+    if (Entry = nil) or not Entry.IsTrainedByUser() then
+      raise EWebUITrainingError.CreateFmt('%s was deleted before this training' +
+        ' started, so there is nothing to continue. Choose another starting' +
+        ' point, then train again.', [FStartName]);
+    FCatalogue.Reserve(FStartId);
+    // A rename while the training waited is taken.
+    FStartName := Entry.Name;
+    Folder := Entry.SnapshotDir(0);
+  finally
+    FCatalogue.FilesLock.Leave;
+  end;
+  try
+    Facts := ReadTrainedClassifierFacts(Folder);
+    if not CanContinue(FStartName, Facts, FDataset, Status, ErrorCode,
+      Mismatch) then raise EWebUITrainingError.Create(Mismatch);
+    // classifier.nn holds the best epoch's network: training goes on from it.
+    FStartEpochs := Facts.BestEpoch;
+    Root := ReadJSONFile(IncludeTrailingPathDelimiter(Folder) +
+      csWebUIClassifierRecordFile);
+    // ReadTrainedClassifierFacts read it as an object.
+    FStartRecord := Root as TJSONObject;
+    FNN := LoadTrainedClassifierNetwork(Folder, Facts);
+  finally
+    FCatalogue.Unreserve(FStartId);
+  end;
+end;
+
+function TWebUIClassifierTrainingJob.StartFromJSON(): TJSONObject;
+begin
+  Result := TJSONObject.Create(['id', FStartId, 'name', FStartName, 'epochs',
+    FStartEpochs]);
+end;
+
+function TWebUIClassifierTrainingJob.AllEpochsJSON(): TJSONArray;
+var
+  Carried: TJSONArray;
+  EpochPos: integer;
+begin
+  Result := TJSONArray.Create;
+  // Only the epochs up to the saved network's: the later ones are not in it.
+  if (FStartRecord <> nil) and (FStartRecord.Find('epochs') is TJSONArray) then
+  begin
+    Carried := FStartRecord.Arrays['epochs'];
+    for EpochPos := 0 to Carried.Count - 1 do
+      if (Carried.Items[EpochPos] is TJSONObject) and
+        (Carried.Objects[EpochPos].Get('epoch', 0) <= FStartEpochs) then
+        Result.Add(Carried.Items[EpochPos].Clone);
+  end;
+  for EpochPos := 0 to FEpochList.Count - 1 do
+    Result.Add(FEpochList.Items[EpochPos].Clone);
+end;
+
+// True when Stretches is a list of {first_epoch, epoch_count (whole numbers
+// of 1 and more), dataset, settings (objects)} items, as StretchesJSON writes.
+function IsStretchList(Stretches: TJSONData): boolean;
+var
+  ItemPos: integer;
+  Item: TJSONObject;
+begin
+  Result := Stretches is TJSONArray;
+  if Result then
+    for ItemPos := 0 to Stretches.Count - 1 do
+    begin
+      if not (Stretches.Items[ItemPos] is TJSONObject) then Exit(false);
+      Item := TJSONObject(Stretches.Items[ItemPos]);
+      if not (Item.Find('first_epoch') is TJSONIntegerNumber) or
+        not (Item.Find('epoch_count') is TJSONIntegerNumber) or
+        (Item.Integers['first_epoch'] < 1) or (Item.Integers['epoch_count'] < 1)
+        or not (Item.Find('dataset') is TJSONObject) or
+        not (Item.Find('settings') is TJSONObject) then Exit(false);
+    end;
+end;
+
+function TWebUIClassifierTrainingJob.StretchesJSON(
+  BatchSize: integer): TJSONArray;
+var
+  Stretch, Carried: TJSONObject;
+  Stretches: TJSONArray;
+  ItemPos, FirstEpoch: integer;
+begin
+  Result := TJSONArray.Create;
+  if FStartRecord <> nil then
+  begin
+    if IsStretchList(FStartRecord.Find('stretches')) then
+    begin
+      // The stretches up to the saved network's epoch, the last one cut there.
+      Stretches := FStartRecord.Arrays['stretches'];
+      for ItemPos := 0 to Stretches.Count - 1 do
+      begin
+        FirstEpoch := Stretches.Objects[ItemPos].Integers['first_epoch'];
+        if FirstEpoch > FStartEpochs then continue;
+        Carried := TJSONObject(Stretches.Objects[ItemPos].Clone);
+        Carried.Integers['epoch_count'] := Min(Carried.Integers['epoch_count'],
+          FStartEpochs - FirstEpoch + 1);
+        Result.Add(Carried);
+      end;
+    end
+    else
+      Result.Add(TJSONObject.Create(['first_epoch', 1, 'epoch_count',
+        FStartEpochs, 'dataset', CloneOrNull(FStartRecord.Find('dataset')),
+        'settings', CloneOrNull(FStartRecord.Find('settings'))]));
+  end;
+  Stretch := TJSONObject.Create(['first_epoch', FStartEpochs + 1,
+    'epoch_count', FEpochList.Count,
+    'dataset', TJSONObject.Create(['id', FDataset.Id, 'name', FDataset.Name]),
+    'settings', SettingsJSON(FSettings, BatchSize)]);
+  if FStartId <> '' then Stretch.Add('start_from', StartFromJSON());
+  Result.Add(Stretch);
 end;
 
 function TWebUIClassifierTrainingJob.Publish(const PartialFolder,
@@ -787,8 +1143,9 @@ function TWebUIClassifierTrainingJob.Publish(const PartialFolder,
 var
   Categories: TJSONArray;
   TrainingRecord, Item: TJSONObject;
-  CategoryPos: integer;
-  FinalFolder: string;
+  Network: TJSONData;
+  CategoryPos, EpochCount: integer;
+  FinalFolder, ContinuedText: string;
 begin
   Categories := TJSONArray.Create;
   TrainingRecord := TJSONObject.Create;
@@ -800,15 +1157,22 @@ begin
     TrainingRecord.Add('dataset', TJSONObject.Create(['id', FDataset.Id,
       'name', FDataset.Name]));
     TrainingRecord.Add('settings', SettingsJSON(FSettings, BatchSize));
+    // A starting model trained before the record kept its network has none.
+    Network := NetworkJSON();
+    if Network is TJSONObject then TrainingRecord.Add('network', Network)
+    else Network.Free;
+    if FStartId <> '' then TrainingRecord.Add('start_from', StartFromJSON());
+    TrainingRecord.Add('stretches', StretchesJSON(BatchSize));
     TrainingRecord.Add('threads', Threads);
-    TrainingRecord.Add('input', InputJSON());
+    TrainingRecord.Add('input', InputJSON(FSettings));
     TrainingRecord.Add('held_out_pass', HeldOutPassJSON(FFit, FHeldOutCounted,
       FHeldOutCount));
-    TrainingRecord.Add('epochs_done', FEpochList.Count);
+    EpochCount := FStartEpochs + FEpochList.Count;
+    TrainingRecord.Add('epochs_done', EpochCount);
     TrainingRecord.Add('best_epoch', FBestEpoch);
     TrainingRecord.Add('best_held_out_accuracy',
       WebUISettingNumber(FBestAccuracy));
-    TrainingRecord.Add('epochs', FEpochList.Clone);
+    TrainingRecord.Add('epochs', AllEpochsJSON());
     TrainingRecord.Add('trained_ms', TJSONInt64Number.Create(WebUIUnixMs()));
     if not WriteFileReplacing(PartialFolder + csWebUIClassifierCategoriesFile,
       Categories.FormatJSON()) or not WriteFileReplacing(PartialFolder +
@@ -818,13 +1182,18 @@ begin
       raise EWebUITrainingError.CreateFmt('The trained classifier could not be' +
         ' saved in %s. Check the free space and the rights of that folder.',
         [ExtractFileDir(ExcludeTrailingPathDelimiter(FinalFolder))]);
+    ContinuedText := '';
+    if FStartId <> '' then
+      ContinuedText := Format(' Continued from %s after its epoch %d.',
+        [FStartName, FStartEpochs]);
     Item := TJSONObject.Create([
       'name', FName,
       'task', csWebUIClassifyTask,
       'family', csWebUIImageClassifierFamily,
       'description', Format('Trained on %s: %d classes, %s, held-out' +
-        ' accuracy %s.', [FDataset.Name, Length(FDataset.Categories),
-        EpochCountText(FEpochList.Count), HeldOutAccuracyText(FBestAccuracy)]),
+        ' accuracy %s.%s', [FDataset.Name, Length(FDataset.Categories),
+        EpochCountText(EpochCount), HeldOutAccuracyText(FBestAccuracy),
+        ContinuedText]),
       'added_by_user', true]);
     Item.Add('size_bytes', TJSONInt64Number.Create(HubLocalFileSize(
       FinalFolder + csWebUIClassifierModelFile)));
@@ -848,7 +1217,6 @@ end;
 
 procedure TWebUIClassifierTrainingJob.Execute();
 var
-  TrainingFolders, HeldOutFolders: TClassesAndElements;
   TrainingList, HeldOutList, TestList: TFileNameList;
   Optimizer: TNeuralOptimizer;
   Callback: TWebUITrainingCallback;
@@ -856,27 +1224,13 @@ var
     FailureText: string;
   Threads, BatchSize, CategoryCount: integer;
   Entry: TWebUICheckpointEntry;
+  NetworkError: TWebUINetworkError;
   IsDone: boolean;
 
   function IsTaken(const Id: string): boolean;
   begin
     Result := DirectoryExists(ClassifiersFolder + Id) or
       DirectoryExists(ClassifiersFolder + Id + csWebUIPartialClassifierExtension);
-  end;
-
-  // The category folders of Part as a list of the fit, checked against the record.
-  function ListPart(Folders: TClassesAndElements;
-    Part: TWebUIDatasetPart): TFileNameList;
-  begin
-    Folders.LoadFoldersAsClasses(FDatasets.PartFolder(FDataset.Id, Part));
-    if Folders.GetClassesCount() <> CategoryCount then
-      raise EWebUITrainingError.CreateFmt('The %s folder of dataset %s has %d' +
-        ' class folders, but the dataset has %d classes. Delete the dataset and' +
-        ' make it again.', [csWebUIDatasetPartFolders[Part], FDataset.Name,
-        Folders.GetClassesCount(), CategoryCount]);
-    Result := TFileNameList.Create();
-    Folders.AddFileNamesTo(Result);
-    Result.ClassCount := CategoryCount;
   end;
 
 begin
@@ -895,8 +1249,6 @@ begin
       ' program writes classifiers only into a real folder. Replace the link' +
       ' with a folder, then train again.', [ClassifiersFolder]);
   ClassifiersFolder := ClassifiersFolder + PathDelim;
-  TrainingFolders := TClassesAndElements.Create();
-  HeldOutFolders := TClassesAndElements.Create();
   TrainingList := nil;
   HeldOutList := nil;
   TestList := TFileNameList.Create();
@@ -907,13 +1259,33 @@ begin
   IsDone := false;
   try
     try
-      TrainingList := ListPart(TrainingFolders, wdpTraining);
-      HeldOutList := ListPart(HeldOutFolders, wdpHeldOut);
+      if FStartId <> '' then
+      begin
+        TakeStart();
+        SetResultValue('start_from', StartFromJSON());
+        SetResultValue('network', NetworkJSON());
+        SetResultValue('epochs', AllEpochsJSON());
+      end;
+      TrainingList := TFileNameList.Create;
+      HeldOutList := TFileNameList.Create;
+      FDatasets.ListPictures(FDataset, TrainingList, HeldOutList);
       CheckCancelled();
+      // A continued training's network came from its starting model (TakeStart).
+      if FStartId = '' then
+      begin
+        FNN := TNNet.Create();
+        if not BuildClassifierNetwork(FNN, FLayers, CategoryCount,
+          FSettings.InputWidth, FSettings.InputHeight, nil, NetworkError) then
+          raise EWebUITrainingError.Create(NetworkError.Text);
+      end;
+      Threads := ClassifierTrainingThreadLimit(FNN);
+      if Threads = 0 then
+        raise EWebUITrainingError.Create('There is not enough memory for one' +
+          ' training worker. Choose a smaller network or close other programs' +
+          ' and try again.');
       // As AllocateMemory: each worker takes BatchSize div Threads pictures of a
       // batch from its own range of the training list, so each needs one picture.
-      Threads := Max(1, Min(NeuralDefaultThreadCount, Min(FSettings.BatchSize,
-        TrainingList.Count)));
+      Threads := Min(Threads, Min(FSettings.BatchSize, TrainingList.Count));
       BatchSize := (FSettings.BatchSize div Threads) * Threads;
       FHeldOutCount := HeldOutList.Count;
       FHeldOutCounted := FHeldOutCount;
@@ -932,17 +1304,21 @@ begin
           ' Check the free space and the rights of %s.', [PartialFolder,
           ClassifiersFolder]);
       FModelFile := PartialFolder + csWebUIClassifierModelFile;
-      FNN := THistoricalNets.Create();
-      FNN.AddSimpleImageClassifier(csWebUIClassifierInputSide, CategoryCount);
       FFit := TWebUIClassifierFit.Create();
       FFit.HideMessages();
       FFit.Verbose := false;
       FFit.FileNameBase := PartialFolder + csFitFileBase;
+      // Epoch numbers and the learning rate schedule go on from the starting
+      // model's epochs; the optimizer starts afresh (its state is never saved).
+      FFit.InitialEpoch := FStartEpochs;
       FFit.InitialLearningRate := FSettings.LearningRate;
       FFit.LearningRateDecay := FSettings.LearningRateDecay;
       FFit.StaircaseEpochs := csWebUIClassifierStaircaseEpochs;
       FFit.Inertia := FSettings.Momentum;
       FFit.L2Decay := FSettings.L2Decay;
+      FFit.StrictImageLoading := true;
+      FFit.HasResizing := false;
+      FFit.MaxCropSize := 0;
       FFit.HasFlipX := FSettings.HasFlip;
       FFit.MaxThreadNum := Threads;
       // The held-out accuracy and the kept network are each epoch's own.
@@ -955,16 +1331,16 @@ begin
       FFit.OnAfterStep := @AfterStep;
       Callback := TWebUITrainingCallback.Create(Self);
       FFit.AddCallback(Callback);
-      ReportProgress(0, 0, FBatchesPerEpoch, Format('Epoch 1 of %d',
-        [FSettings.Epochs]));
+      ReportProgress(0, 0, FBatchesPerEpoch, Format('Epoch %d of %d',
+        [FStartEpochs + 1, FStartEpochs + FSettings.Epochs]));
       SetCancelTarget(@QuitFit);
       try
-        FFit.FitLoading(FNN, csWebUIClassifierInputSide,
-          csWebUIClassifierInputSide, TrainingList, HeldOutList, TestList,
-          BatchSize, FSettings.Epochs);
+        FFit.FitLoading(FNN, FSettings.InputWidth, FSettings.InputHeight,
+          TrainingList, HeldOutList, TestList,
+          BatchSize, FStartEpochs + FSettings.Epochs);
       finally
         ClearCancelTarget();
-        // A worker's exception leaves the fit without its FreeMemory.
+        // Fall back to explicit cleanup only if FitLoading left the fit running.
         if FFit.Running then FFit.FreeMemory();
       end;
       if FSaveError <> '' then raise EWebUITrainingError.Create(FSaveError);
@@ -983,13 +1359,28 @@ begin
       IsDone := true;
       SetResultValue('classifier', TJSONObject.Create(['id', Entry.Id, 'name',
         Entry.Name]));
-      if CancelRequested then
+      if FStartId <> '' then
+      begin
+        Summary := Format('Continued "%s" (%s)', [FStartName,
+          EpochCountText(FStartEpochs)]);
+        if CancelRequested then
+          Summary := Summary + Format(' and stopped after %d of %d more epochs.',
+            [FEpochList.Count, FSettings.Epochs])
+        else if FEpochList.Count = 1 then
+          Summary := Summary + ' with 1 more epoch.'
+        else Summary := Summary + Format(' with %d more epochs.',
+          [FEpochList.Count]);
+      end
+      else if CancelRequested then
         Summary := Format('Stopped after %d of %d epochs.', [FEpochList.Count,
           FSettings.Epochs])
       else Summary := 'Trained ' + EpochCountText(FEpochList.Count) + '.';
-      SetResultValue('summary', TJSONString.Create(Summary + Format(' Kept the' +
-        ' network of epoch %d (held-out accuracy %s) as "%s".', [FBestEpoch,
-        HeldOutAccuracyText(FBestAccuracy), Entry.Name])));
+      Summary := Summary + Format(' Kept the network of epoch %d (held-out' +
+        ' accuracy %s) as "%s".', [FBestEpoch, HeldOutAccuracyText(
+        FBestAccuracy), Entry.Name]);
+      if FStartId <> '' then
+        Summary := Summary + Format(' "%s" is unchanged.', [FStartName]);
+      SetResultValue('summary', TJSONString.Create(Summary));
     except
       on E: EWebUIJobCancelled do
       begin
@@ -1021,8 +1412,6 @@ begin
     TestList.Free;
     HeldOutList.Free;
     TrainingList.Free;
-    HeldOutFolders.Free;
-    TrainingFolders.Free;
   end;
 end;
 
@@ -1045,11 +1434,129 @@ begin
   Handler.AddRoute('POST', csWebUIClassifierTrainingPath, @HandleTrain);
 end;
 
+// Why a model that goes on from its epoch StartEpoch takes no more than it can.
+function ChainLimitText(const ModelName: string; StartEpoch: integer): string;
+begin
+  Result := Format('%s goes on from its epoch %d, and a model trains at most' +
+    ' %d epochs in all, ', [ModelName, StartEpoch,
+    csWebUIClassifierMaxChainEpochs]);
+  if StartEpoch >= csWebUIClassifierMaxChainEpochs then
+    Result := Result + 'so it cannot be trained more.'
+  else Result := Result + Format('so it can take %d more. Choose %d or fewer' +
+    ' more epochs.', [csWebUIClassifierMaxChainEpochs - StartEpoch,
+    csWebUIClassifierMaxChainEpochs - StartEpoch]);
+end;
+
+function TWebUIClassifierTrainingFeature.FindStart(const Id: string;
+  out Entry: TWebUICheckpointEntry; out Facts: TWebUITrainedClassifierFacts;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Facts := Default(TWebUITrainedClassifierFacts);
+  // An id looked up in the catalogue, never a path.
+  Entry := FCatalogue.FindById(Id);
+  if Entry = nil then
+    Exit(WebUIRefuse(404, 'start_from_not_found', 'There is no trained model' +
+      ' of that id; it may have been deleted. Reload the page, then choose the' +
+      ' starting point again.', Status, ErrorCode, ErrorText));
+  if not Entry.IsTrainedByUser() or (Entry.Family <>
+    csWebUIImageClassifierFamily) then
+    Exit(WebUIRefuse(400, 'start_from_not_classifier', Format('%s is not a' +
+      ' classifier trained here, so training cannot continue from it. Choose' +
+      ' one of the trained models.', [Entry.Name]), Status, ErrorCode,
+      ErrorText));
+  try
+    Facts := ReadTrainedClassifierFacts(Entry.SnapshotDir(0));
+    if not FileExists(Entry.Sources[0].LocalFilePath) then
+      raise EWebUITrainingError.CreateFmt('its network file %s is missing',
+        [Entry.Sources[0].LocalFilePath]);
+  except
+    on E: EOutOfMemory do raise;
+    on E: Exception do
+      Exit(WebUIRefuse(409, 'start_from_unusable', TrainedEntryProblemText(
+        Entry, E.Message), Status, ErrorCode, ErrorText));
+  end;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := true;
+end;
+
+// The classifier and its saved network's epoch, input size and remaining epochs.
+function StartPointJSON(Entry: TWebUICheckpointEntry;
+  const Facts: TWebUITrainedClassifierFacts): TJSONObject;
+var
+  Network: TJSONObject;
+begin
+  Result := TJSONObject.Create(['id', Entry.Id, 'name', Entry.Name,
+    'input_width', Facts.InputWidth, 'input_height', Facts.InputHeight,
+    'epochs_done', Facts.EpochsDone, 'start_epoch', Facts.BestEpoch,
+    'more_epochs_max', Min(csWebUIClassifierMaxEpochs,
+    csWebUIClassifierMaxChainEpochs - Facts.BestEpoch),
+    'dataset_name', Facts.DatasetName]);
+  Network := TrainedNetworkFactsJSON(Facts);
+  if Network <> nil then Result.Add('network', Network);
+end;
+
+function TWebUIClassifierTrainingFeature.StartingPointsJSON(
+  const Dataset: TWebUIDataset): TJSONArray;
+var
+  Entries: TWebUICheckpointEntryArray;
+  Entry: TWebUICheckpointEntry;
+  Facts: TWebUITrainedClassifierFacts;
+  EntryPos, Status: integer;
+  ErrorCode, ErrorText: string;
+begin
+  Result := TJSONArray.Create;
+  if (Dataset.State <> wdsReady) or not Dataset.Resolution.IsUniform() then exit;
+  Entries := FCatalogue.Entries();
+  for EntryPos := High(Entries) downto 0 do
+    if Entries[EntryPos].IsTrainedByUser() and FindStart(Entries[EntryPos].Id,
+      Entry, Facts, Status, ErrorCode, ErrorText) and
+      CanContinue(Entry.Name, Facts, Dataset, Status, ErrorCode, ErrorText) then
+      Result.Add(StartPointJSON(Entry, Facts));
+end;
+
+procedure TWebUIClassifierTrainingFeature.AddMatchingDatasets(
+  Reply: TJSONObject; const Facts: TWebUITrainedClassifierFacts;
+  ResizeDatasetId: string);
+var
+  Datasets: TWebUIDatasetArray;
+  Dataset: TWebUIDataset;
+  Matches: TJSONArray;
+  Status: integer;
+  ErrorCode, ErrorText: string;
+  Item: TJSONObject;
+begin
+  Matches := TJSONArray.Create;
+  Reply.Add('datasets', Matches);
+  if ResizeDatasetId = '' then ResizeDatasetId := Facts.DatasetId;
+  Datasets := FDatasets.ReadyDatasets();
+  for Dataset in Datasets do
+    if CanContinue('The model', Facts, Dataset, Status, ErrorCode, ErrorText) then
+    begin
+      Item := TJSONObject.Create(['id', Dataset.Id, 'name', Dataset.Name,
+        'is_trained_on', Dataset.Id = Facts.DatasetId, 'input_width',
+        Facts.InputWidth, 'input_height', Facts.InputHeight]);
+      if Dataset.Id = Facts.DatasetId then Matches.Insert(0, Item)
+      else Matches.Add(Item);
+    end
+    else if (Dataset.Id = ResizeDatasetId) and Dataset.Resolution.IsKnown() and
+      (CategoryMismatchText('The model', Facts.CategoryNames, Dataset) = '') then
+      Reply.Add('resize_dataset', TJSONObject.Create(['id', Dataset.Id,
+        'name', Dataset.Name, 'state', csWebUIDatasetStateNames[Dataset.State],
+        'resolution', Dataset.Resolution.AsJSON()]));
+end;
+
 procedure TWebUIClassifierTrainingFeature.HandleSettings(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
 var
   Reply: TJSONObject;
+  Dataset: TWebUIDataset;
+  Entry: TWebUICheckpointEntry;
+  Facts: TWebUITrainedClassifierFacts;
+  DatasetId, StartId, ErrorCode, ErrorText: string;
+  Status: integer;
 begin
   if PathRest <> '' then
   begin
@@ -1057,7 +1564,34 @@ begin
       RequestPath(ARequest) + '.');
     exit;
   end;
+  DatasetId := ARequest.QueryFields.Values['dataset'];
+  StartId := ARequest.QueryFields.Values['start_from'];
+  if (DatasetId <> '') and not FDatasets.Find(DatasetId, Dataset) then
+  begin
+    SendError(AResponse, 404, 'There is no such dataset; it may have been' +
+      ' deleted. Reload the page, then choose a dataset.', 'dataset_not_found');
+    exit;
+  end;
+  Entry := nil;
+  if (StartId <> '') and not FindStart(StartId, Entry, Facts, Status,
+    ErrorCode, ErrorText) then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
   Reply := ClassifierTrainingLimitsJSON();
+  if DatasetId <> '' then
+    Reply.Add('starting_points', StartingPointsJSON(Dataset));
+  if Entry <> nil then
+  begin
+    AddClassifierInputSize(Reply, Facts.InputWidth, Facts.InputHeight);
+    Reply.Add('start_from', StartPointJSON(Entry, Facts));
+    AddMatchingDatasets(Reply, Facts, DatasetId);
+  end
+  else if DatasetId = '' then
+    AddClassifierInputSize(Reply, csWebUIClassifierInputSide, csWebUIClassifierInputSide)
+  else if Dataset.Resolution.IsUniform() then
+    AddClassifierInputSize(Reply, Dataset.Resolution.MinWidth, Dataset.Resolution.MinHeight);
   Reply.Add('now_ms', TJSONInt64Number.Create(WebUIUnixMs()));
   SendJSON(AResponse, 200, Reply);
 end;
@@ -1070,9 +1604,14 @@ var
   Node: TJSONData;
   Dataset: TWebUIDataset;
   Settings: TWebUIClassifierSettings;
-  FieldName, Name, ErrorCode, ErrorText: string;
-  Status, CategoryPos, TrainingCount, JobId: integer;
-  IsAccepted: boolean;
+  Layers: TWebUILayerSpecArray;
+  NetworkError: TWebUINetworkError;
+  Network: TJSONObject;
+  StartEntry: TWebUICheckpointEntry;
+  StartFacts: TWebUITrainedClassifierFacts;
+  FieldName, Name, StartId, StartName, ErrorCode, ErrorText: string;
+  Status, JobId, StartEpochs: integer;
+  IsAccepted, IsOwnNetwork: boolean;
 begin
   if PathRest <> '' then
   begin
@@ -1121,11 +1660,53 @@ begin
       end;
       Name := Trim(Name);
     end;
-    TrainingCount := 0;
-    for CategoryPos := 0 to High(Dataset.Categories) do
-      Inc(TrainingCount, Dataset.Categories[CategoryPos].PictureCounts[wdpTraining]);
-    IsAccepted := CheckClassifierSettings(RequestObject, TrainingCount,
+    StartId := '';
+    StartName := '';
+    StartEpochs := 0;
+    Node := FindRequestValue(RequestObject, 'start_from');
+    if Node <> nil then
+    begin
+      if not (Node is TJSONString) then
+      begin
+        SendError(AResponse, 400, '"start_from" must be the id of a trained' +
+          ' model, as a text.', 'start_from_invalid');
+        exit;
+      end;
+      if FindRequestValue(RequestObject, 'layers') <> nil then
+      begin
+        SendError(AResponse, 400, 'A training that continues a trained model' +
+          ' keeps that model''s network, so it takes no layers. Leave out' +
+          ' "layers", or start from nothing.', 'layers_with_start_from');
+        exit;
+      end;
+      if not FindStart(Node.AsString, StartEntry, StartFacts, Status,
+        ErrorCode, ErrorText) then
+      begin
+        SendError(AResponse, Status, ErrorText, ErrorCode);
+        exit;
+      end;
+      if not CanContinue(StartEntry.Name, StartFacts, Dataset, Status,
+        ErrorCode, ErrorText) then
+      begin
+        SendError(AResponse, Status, ErrorText, ErrorCode);
+        exit;
+      end;
+      StartId := StartEntry.Id;
+      StartName := StartEntry.Name;
+      StartEpochs := StartFacts.BestEpoch;
+    end;
+    IsAccepted := CheckClassifierSettings(RequestObject, Dataset,
       Settings, Status, ErrorCode, ErrorText);
+    if IsAccepted and (StartId <> '') and (StartEpochs + Settings.Epochs >
+      csWebUIClassifierMaxChainEpochs) then
+      IsAccepted := WebUIRefuse(400, 'epochs_beyond_chain', ChainLimitText(
+        StartName, StartEpochs), Status, ErrorCode, ErrorText);
+    Node := FindRequestValue(RequestObject, 'layers');
+    IsOwnNetwork := Node <> nil;
+    if not IsOwnNetwork then Layers := ReadyMadeLayerSpecs()
+    else if IsAccepted and not ReadNetworkLayers(Node, Layers, NetworkError) then
+      IsAccepted := WebUIRefuse(400, NetworkError.Code, NetworkError.Text,
+        Status, ErrorCode, ErrorText);
   finally
     RequestObject.Free;
   end;
@@ -1133,6 +1714,27 @@ begin
   begin
     SendError(AResponse, Status, ErrorText, ErrorCode);
     exit;
+  end;
+  // Check both ready-made and custom networks before queueing.
+  if StartId = '' then
+  begin
+    Network := CheckClassifierNetwork(Layers, Length(Dataset.Categories),
+      Settings.InputWidth, Settings.InputHeight);
+    if Network = nil then
+    begin
+      SendError(AResponse, 429, NetworkChecksBusyText(), 'network_check_busy');
+      exit;
+    end;
+    try
+      if not Network.Booleans['is_valid'] then
+      begin
+        SendError(AResponse, 400, Network.Objects['error'].Strings['message'],
+          Network.Objects['error'].Strings['code']);
+        exit;
+      end;
+    finally
+      Network.Free;
+    end;
   end;
   // Until the job ends: a delete of the dataset is refused meanwhile.
   if not FDatasets.Reserve(Dataset.Id) then
@@ -1144,7 +1746,8 @@ begin
   end;
   JobId := Handler.JobSystem.Submit(TWebUIClassifierTrainingJob.Create(
     FCatalogue, FDatasets, Handler.JobSystem.CheckpointSlot, FDataDir, Dataset,
-    Name, Settings, Handler.Options.TestStepDelayMs));
+    Name, Settings, Layers, IsOwnNetwork, StartId, StartName,
+    StartEpochs, Handler.Options.TestStepDelayMs));
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())

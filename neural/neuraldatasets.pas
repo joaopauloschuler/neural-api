@@ -133,7 +133,8 @@ type
       constructor Create();
       destructor Destroy(); override;
 
-      procedure GetImageVolumePairFromId(ImageId: integer; vInput, vOutput: TNNetVolume; ThreadDangerous: boolean = True);
+      procedure GetImageVolumePairFromId(ImageId: integer; vInput, vOutput: TNNetVolume;
+        ThreadDangerous: boolean = True; RequireDecode: boolean = False);
       procedure GetRandomImagePair(vInput, vOutput: TNNetVolume);
       function ThreadSafeLoadImageFromFileIntoVolume(ImageFileName:string; V:TNNetVolume):boolean;
 
@@ -192,8 +193,8 @@ type
   procedure ListImageFilesInFolder(const Dir: string; FileNames: TStringList);
 
   {$IFDEF FPC}
-  // M.LoadFromFile, but netpbm via a reader fixing the FPC 3.2 raw-PNM bug, and
-  // JPEG via the accurate IDCT without grayscale dithering: pixels equal PIL's.
+  // Allows concurrent readers. The PNM reader fixes FPC 3.2 raw raster loading.
+  // The JPEG reader uses accurate IDCT without grayscale dithering to match PIL.
   function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
   // Vol becomes (W,H,3) RGB, or (W,H,4) RGBA with pWithAlpha; 0..255 each. With
   // pFullPrecision a 16-bit image loads as sample / 257; 8-bit ones load the same.
@@ -203,10 +204,10 @@ type
   procedure LoadVolumeIntoImage(Vol:TNNetVolume; M: TFPMemoryImage);
   // A depth-4 volume saved as .png keeps its alpha channel (0..255 each).
   function SaveImageFromVolumeIntoFile(V:TNNetVolume; ImageFileName:string):boolean;
-  // V (0..255 each) as PNG whatever the file name's extension; a depth-4
-  // volume keeps its alpha channel.
+  // Write PNG regardless of the extension. Set pByteSamples for 8-bit RGB.
+  // A depth-4 volume always keeps its alpha channel as 8-bit RGBA.
   function SaveImageFromVolumeIntoPNGFile(V: TNNetVolume;
-    const FileName: string): boolean;
+    const FileName: string; pByteSamples: boolean = false): boolean;
   // Channel 0 of V, clamped to [0,1], as a 16-bit grayscale PNG (value*65535,
   // as diffusers export_depth_to_16bit_png). False when the save fails.
   function SaveGray16PNGFromVolume(V: TNNetVolume; const FileName: string): boolean;
@@ -2575,16 +2576,29 @@ begin
 end;
 
 { TFileNameList }
-procedure TFileNameList.GetImageVolumePairFromId(ImageId: integer; vInput, vOutput: TNNetVolume; ThreadDangerous: boolean = True);
+procedure TFileNameList.GetImageVolumePairFromId(ImageId: integer; vInput,
+  vOutput: TNNetVolume; ThreadDangerous, RequireDecode: boolean);
 var
   FileName: string;
   ClassId: integer;
+  Decoded: boolean;
 begin
   FileName := Self[ImageId];
-  ClassId := Self.Integers[Imageid];
-  if ThreadDangerous
-  then ThreadSafeLoadImageFromFileIntoVolume(FileName, vInput)
-  else LoadImageFromFileIntoVolume(FileName, vInput);
+  ClassId := Self.Integers[ImageId];
+  try
+    if ThreadDangerous
+    then Decoded := ThreadSafeLoadImageFromFileIntoVolume(FileName, vInput)
+    else Decoded := LoadImageFromFileIntoVolume(FileName, vInput);
+  except
+    on E: Exception do
+    begin
+      if not RequireDecode or (E is EOutOfMemory) then raise;
+      raise Exception.CreateFmt('Could not decode image "%s" (%s).',
+        [ExtractFileName(FileName), E.Message]);
+    end;
+  end;
+  if RequireDecode and not Decoded then
+    raise Exception.CreateFmt('Could not decode image "%s".', [ExtractFileName(FileName)]);
   vInput.Tag := ClassId;
   vOutput.Tag := ClassId;
   vInput.Divi(64);
@@ -3026,34 +3040,40 @@ end;
 
 function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
 var
-  Reader: TNNetReaderPNM;
-  JpegReader: TNNetReaderJPEG;
+  ImageStream: TFileStream;
+  ReaderClass: TFPCustomImageReaderClass;
+  Reader: TFPCustomImageReader;
   Ext: string;
 begin
   Ext := LowerCase(ExtractFileExt(ImageFileName));
   if (Ext = '.ppm') or (Ext = '.pgm') or (Ext = '.pbm') or (Ext = '.pnm') then
-  begin
-    Reader := TNNetReaderPNM.Create;
+    ReaderClass := TNNetReaderPNM
+  else if IsJpegFileExtension(Ext) then
+    ReaderClass := TNNetReaderJPEG
+  else
+    ReaderClass := M.FindReaderFromExtension(Ext);
+
+  // FPImage.LoadFromFile opens the file exclusively, even for reading.
+  ImageStream := TFileStream.Create(ImageFileName, fmOpenRead or fmShareDenyWrite);
+  try
+    Result := Assigned(ReaderClass);
+    if not Result then
+    begin
+      // FPC 3.2 probes the stream but returns false for an unknown extension.
+      M.LoadFromStream(ImageStream);
+      exit;
+    end;
+    Reader := ReaderClass.Create;
     try
-      M.LoadFromFile(ImageFileName, Reader);
-      Result := true;
+      if Reader is TNNetReaderJPEG then
+        TNNetReaderJPEG(Reader).Performance := jpBestQuality;
+      M.LoadFromStream(ImageStream, Reader);
     finally
       Reader.Free;
     end;
-  end
-  else if IsJpegFileExtension(Ext) then
-  begin
-    JpegReader := TNNetReaderJPEG.Create;
-    try
-      JpegReader.Performance := jpBestQuality;
-      M.LoadFromFile(ImageFileName, JpegReader);
-      Result := true;
-    finally
-      JpegReader.Free;
-    end;
-  end
-  else
-    Result := M.LoadFromFile(ImageFileName);
+  finally
+    ImageStream.Free;
+  end;
 end;
 
 function TFileNameList.ThreadSafeLoadImageFromFileIntoVolume(
@@ -3062,11 +3082,17 @@ var
   M: TFPMemoryImage;
 begin
   M := TFPMemoryImage.Create(1, 1);
-  {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
-  Result := LoadFPImageFromFile(M, ImageFileName);
-  {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
-  if Result then LoadImageIntoVolume(M, V);
-  M.Free;
+  try
+    {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
+    try
+      Result := LoadFPImageFromFile(M, ImageFileName);
+    finally
+      {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
+    end;
+    if Result then LoadImageIntoVolume(M, V);
+  finally
+    M.Free;
+  end;
 end;
 
 function LoadImageFromFileIntoVolume(ImageFileName:string; V:TNNetVolume):boolean;
@@ -3105,7 +3131,7 @@ begin
 end;
 
 function SaveImageFromVolumeIntoPNGFile(V: TNNetVolume;
-  const FileName: string): boolean;
+  const FileName: string; pByteSamples: boolean): boolean;
 var
   M: TFPMemoryImage;
   PngWriter: TFPWriterPNG;
@@ -3116,13 +3142,9 @@ begin
     M := TFPMemoryImage.Create(V.SizeX, V.SizeY);
     PngWriter := TFPWriterPNG.Create;
     LoadVolumeIntoImage(V, M);
-    if V.Depth = 4 then
-    begin
-      // The default PNG writer drops alpha. With UseAlpha, an alpha stored as
-      // byte shl 8 (never $FFFF) makes it write 8-bit colour type 6, RGBA.
-      PngWriter.UseAlpha := true;
-      PngWriter.WordSized := false;
-    end;
+    PngWriter.UseAlpha := V.Depth = 4;
+    // LoadVolumeIntoImage puts each rounded sample in the high byte.
+    if pByteSamples or PngWriter.UseAlpha then PngWriter.WordSized := false;
     M.SaveToFile(FileName, PngWriter);
     Result := true;
   finally
@@ -3319,11 +3341,18 @@ var
   LocalPicture: TPicture;
 begin
   LocalPicture := TPicture.Create;
-  {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
-  LocalPicture.LoadFromFile( ImageFileName );
-  {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
-  LoadPictureIntoVolume(LocalPicture, V);
-  LocalPicture.Free;
+  try
+    {$IFDEF HASTHREADS}EnterCriticalSection(FCritSecLoad);{$ENDIF}
+    try
+      LocalPicture.LoadFromFile(ImageFileName);
+    finally
+      {$IFDEF HASTHREADS}LeaveCriticalSection(FCritSecLoad);{$ENDIF}
+    end;
+    LoadPictureIntoVolume(LocalPicture, V);
+    Result := true;
+  finally
+    LocalPicture.Free;
+  end;
 end;
 
 function LoadImageFromFileIntoVolume(ImageFileName:string; V:TNNetVolume):boolean;
@@ -3331,10 +3360,13 @@ var
   LocalPicture: TPicture;
 begin
   LocalPicture := TPicture.Create;
-  LocalPicture.LoadFromFile( ImageFileName );
-  LoadPictureIntoVolume(LocalPicture, V);
-  LocalPicture.Free;
-  Result := true;
+  try
+    LocalPicture.LoadFromFile(ImageFileName);
+    LoadPictureIntoVolume(LocalPicture, V);
+    Result := true;
+  finally
+    LocalPicture.Free;
+  end;
 end;
 
 (*

@@ -1,10 +1,11 @@
 /*
  * classifiers-classify.js -- the Classify view of the Classifiers screen
- * (#classifiers/classify[/<model id>]): one picture, shrunk to 64 pixels in the
- * page, classified by a trained model with POST /api/classify on the shared picture
+ * (#classifiers/classify[/<model id>]): one picture classified by a trained
+ * model with POST /api/classify on the shared picture
  * screen (picture-screen.js); and the Trained models list of the lists view
  * (catalogue entries of task "classify" with trained_by_user; Rename and Delete
- * through /api/added-models/<id>, as on the Models screen). classifiers.js picks
+ * through /api/added-models/<id>, as on the Models screen; "Train more" opens step 3 of a
+ * dataset GET /api/classifier-training?start_from=<id> offers). classifiers.js picks
  * the view and calls open / close. See docs/CLIENT.md "Classifiers".
  */
 (function () {
@@ -13,18 +14,23 @@
   var webui = window.webui;
   var byId = webui.byId;
   var store = webui.checkpoints;
+  var designer = webui.classifierNetwork;
 
   var TASK = 'classify';
-  // The side step 1 shrinks dataset pictures to: the network sees a picture as training saw them.
-  var PICTURE_SIDE = 64;
   // The first two classes are called close when the first leads by less than this.
   var CLOSE_GAP = 0.15;
   var NAMED_CLASSES_MAX = 8;
 
   var routeModelId = null;  // the model id the open view's address names ('' = none); null while closed
+  var modelCheck = null;
+  var modelCheckError = '';
+  var paneModelId = null;   // the usable classifier in the Models detail pane
   var modelRows = {};       // Trained models list rows by model id
   var rowSerial = 0;        // makes the ids of a row's parts
   var rowRenames = {};      // the name box of each row (webui.checkpointParts.wireAddedRename) by model id
+  // Keep the last loadContinuation answer while refreshing (isStale), so the button does not flicker.
+  var trainMoreAnswers = {};
+  var trainMoreAsked = {};  // model ids with a request on its way
 
   function parts() {
     return webui.classifiers;
@@ -76,21 +82,25 @@
       ' close: ' + probabilityText(first.probability) + ' and ' + probabilityText(second.probability) + '.' : '';
   }
 
-  // The name of the model that answered: its name now, else the one the result kept (deleted since).
-  function answerModelName(output) {
+  // Older results have no input size. Only the model that answered can supply it.
+  function answerModelText(output, quoteName) {
     var kept = output.checkpoint || {};
     var entry = kept.id ? store.find(kept.id) : null;
-    return entry ? entry.name : kept.name || 'an unknown model';
+    var name = entry ? entry.name : kept.name || 'an unknown model';
+    var input = output.info && output.info.input_width ? output.info : entry && entry.classifier;
+    return (quoteName ? parts().quoted(name) : name) + (input ? ' (' + designer.inputText(input) + ' px input)' : '');
   }
 
-  // 'Answered by "Shapes C6".', with what sets it apart from the model of the address.
-  function answeredByText(output) {
+  // The result can arrive before the list of models or stay open while the chosen model changes.
+  function renderAnswerModel(output) {
     var kept = output.checkpoint || {};
-    var text = 'Answered by ' + parts().quoted(answerModelName(output));
-    if (!kept.id || !store.find(kept.id)) {
-      return text + ', a model deleted since.';
+    var text = 'Answered by ' + answerModelText(output, true);
+    if (store.reply && (!kept.id || !store.find(kept.id))) {
+      text += ', a model deleted since';
+    } else if (routeModelId && kept.id !== routeModelId) {
+      text += ', not by the model chosen above';
     }
-    return text + (kept.id === routeModelId ? '.' : ', not by the model chosen above.');
+    webui.setTextIfChanged(byId('classify-result-model'), text + '.');
   }
 
   // "Held-out accuracy 100% on 24 of 24 pictures" without its first words.
@@ -101,6 +111,13 @@
 
   function trainedText(facts) {
     return parts().addedText(facts.trained_ms, webui.jobs.serverNow());
+  }
+
+  // "your own network of 3 layers · continued from "Shapes" after its epoch 6"; '' when the record says neither.
+  function originText(facts) {
+    return [facts.network ? webui.classifierNetwork.networkWords(facts.network) : '', facts.start_from
+      ? 'continued from ' + parts().quoted(facts.start_from.name) + ' after its epoch ' + facts.start_from.epochs : '']
+      .filter(Boolean).join(' · ');
   }
 
   // ---------------------------------------------------------------- the result
@@ -125,12 +142,12 @@
     var close = closeText(categories);
     webui.setTextIfChanged(byId('classify-weak-note'), close);
     byId('classify-weak-note').hidden = !close;
-    webui.setTextIfChanged(byId('classify-result-model'), answeredByText(output));
+    renderAnswerModel(output);
   }
 
   // A card's line: "cat, 87% · Shapes C6".
   function cardText(output) {
-    return bestClassText(output) + ' · ' + answerModelName(output);
+    return bestClassText(output) + ' · ' + answerModelText(output, false);
   }
 
   // While it waits (a training runs, or another task): when it starts and why it waits.
@@ -146,7 +163,6 @@
     task: TASK,
     kind: 'classify',
     endpoint: '/api/classify',
-    sendSideMax: PICTURE_SIDE,
     isCardShowingInput: false,
     hasAgainAction: false,
     focusAfterDoneId: 'classify-again',
@@ -173,7 +189,7 @@
       },
       deleteTitle: 'Delete this result?',
       resultNoun: 'The classified picture',
-      deletedFilesText: ' and its classes are deleted from this computer.',
+      deletedFilesText: ' and its classes are deleted from the server.',
       deletedAnnouncement: 'Result deleted.',
       deleteLabel: 'Delete this result',
       deleteFailureTitle: 'The result was not deleted.',
@@ -200,9 +216,10 @@
       store.fetchDetails(entry.id).catch(function () {});
     }
     webui.setTextIfChanged(byId('classify-model-facts'), facts ? ['Trained on ' + parts().quoted(facts.dataset_name),
+      'input ' + designer.inputText(facts) + ' px',
       parts().count(facts.category_count, 'class', 'classes') + ': ' + parts().namedList(facts.categories,
-        NAMED_CLASSES_MAX), 'held-out accuracy ' + accuracyText(facts), 'trained ' + trainedText(facts)].join(' · ')
-      : '');
+        NAMED_CLASSES_MAX), 'held-out accuracy ' + accuracyText(facts), parts().count(facts.epochs_done, 'epoch'),
+      originText(facts), 'trained ' + trainedText(facts)].filter(Boolean).join(' · ') : '');
   }
 
   // The model of the address is the task's model; an address without one takes the last used.
@@ -210,7 +227,11 @@
     if (routeModelId === null) {
       return;
     }
-    if (!store.reply) {
+    if (modelCheckError && (routeModelId ? !store.find(routeModelId) : !store.onDisk(TASK).length)) {
+      showViewState('', modelCheckError);
+      return;
+    }
+    if (!store.reply || modelCheck) {
       showViewState('Reading the list of models…', '');
       return;
     }
@@ -226,7 +247,7 @@
     }
     var entry = store.find(routeModelId);
     if (!entry || entry.task !== TASK) {
-      showViewState('', 'There is no such trained model; it may have been deleted.');
+      showViewState('', 'WebUI could not find this classifier. Someone may have removed it.');
       return;
     }
     if (!isUsable(entry)) {
@@ -234,12 +255,30 @@
       return;
     }
     showViewState('', '');
+    byId('classify-view-model').href = webui.checkpointParts.paneHash(TASK, entry.id);
     renderFacts(entry);
+    var output = pictureScreen.taskScreen.currentOutput();
+    if (output) {
+      renderAnswerModel(output);
+    }
   }
 
   // Another model chosen in the view is another address.
   function chooseModel(modelId) {
     window.location.replace(classifyHash(modelId));
+  }
+
+  function checkModelList() {
+    var check = store.refreshList();
+    modelCheck = check;
+    function finish(error) {
+      if (modelCheck === check) {
+        modelCheck = null;
+        modelCheckError = error ? 'WebUI could not read the model list. ' + parts().failureText(error) : '';
+        renderView();
+      }
+    }
+    check.then(function () { finish(); }, finish);
   }
 
   // The address's model is this page's classify model (store.pin), whatever another tab chooses.
@@ -248,6 +287,11 @@
     routeModelId = modelId;
     byId('screen-classify').hidden = false;
     if (isNewModel) {
+      modelCheck = null;
+      modelCheckError = '';
+      if (modelId ? !store.find(modelId) : !store.onDisk(TASK).length) {
+        checkModelList();
+      }
       byId('classify-model-facts').textContent = '';
       store.pin(TASK, modelId || null, chooseModel);
       if (modelId) {
@@ -264,6 +308,7 @@
   function close(isLists) {
     if (routeModelId !== null) {
       routeModelId = null;
+      modelCheck = null;
       store.pin(TASK, null);
     }
     byId('screen-classify').hidden = true;
@@ -300,9 +345,10 @@
       return;
     }
     showModelsError('');
+    row.setAttribute('data-deleting', '');
     webui.setDisabledReason(button, 'deleting', true);
     webui.checkpointParts.confirmRemoveAdded(entry).then(function (isAccepted) {
-      if (!isAccepted) {
+      if (!isAccepted || !row.isConnected) {
         return null;
       }
       webui.setDisabledReason(button, 'deleting', 'Deleting this model…');
@@ -314,8 +360,72 @@
     }).catch(function (error) {
       showModelsError(parts().failureText(error));
     }).then(function () {
+      row.removeAttribute('data-deleting');
       webui.setDisabledReason(button, 'deleting', null);
     });
+  }
+
+  // Ask again when a dataset changes or the Models pane opens.
+  function askTrainMore(id) {
+    var kept = trainMoreAnswers[id];
+    if (trainMoreAsked[id] || (kept && !kept.isStale)) {
+      return;
+    }
+    var request = webui.classifierTraining.loadContinuation(id);
+    trainMoreAsked[id] = request;
+    trainMoreAnswers[id] = kept || null;
+    request.then(function (answer) {
+      if (trainMoreAsked[id] !== request) {
+        return;
+      }
+      delete trainMoreAsked[id];
+      trainMoreAnswers[id] = answer;
+      renderModels();
+      if (paneModelId === id) {
+        renderPaneTraining();
+      }
+    });
+  }
+
+  function renderTrainMore(id, button, transform) {
+    var answer = trainMoreAnswers[id];
+    var reason = answer ? answer.error : 'Looking for datasets with matching picture sizes and classes…';
+    webui.setDisabledReason(button, 'datasets', id ? reason : null);
+    designer.setTransformLink(transform, answer && answer.error && answer.resizeDataset, answer && answer.point);
+  }
+
+  function trainingDataset(id) {
+    var answer = trainMoreAnswers[id];
+    return answer && (answer.resizeDataset || answer.datasets && answer.datasets.find(function (dataset) {
+      return dataset.is_trained_on === true && dataset.id;
+    }));
+  }
+
+  function renderPaneTraining() {
+    renderTrainMore(paneModelId, byId('checkpoint-pane-train-more'), byId('checkpoint-pane-transform'));
+    var original = trainingDataset(paneModelId);
+    var link = byId('checkpoint-pane-dataset');
+    link.hidden = !original;
+    if (original) {
+      link.href = webui.datasetHash('image', original.id);
+      webui.setTextIfChanged(link, 'Training dataset ' + parts().quoted(original.name));
+    }
+  }
+
+  // The pane and the trained models list share the same check and disabled reason.
+  function showModelActions(entry) {
+    var id = entry && entry.task === TASK && entry.trained_by_user && isUsable(entry) ? entry.id : null;
+    if (paneModelId === id) {
+      return;
+    }
+    paneModelId = id;
+    byId('checkpoint-pane-classifier').hidden = !id;
+    if (id) {
+      byId('checkpoint-pane-classify').href = classifyHash(id);
+      trainMoreAnswers[id] = null;
+      askTrainMore(id);
+      renderPaneTraining();
+    }
   }
 
   function createModelRow(id) {
@@ -333,6 +443,12 @@
     webui.field(row, 'delete-reason').id = idPrefix + 'delete-reason';
     var deleteButton = row.querySelector('[data-action="delete"]');
     deleteButton.setAttribute('aria-describedby', idPrefix + 'delete-reason');
+    var trainMoreButton = row.querySelector('[data-action="train-more"]');
+    webui.field(row, 'train-more-reason').id = idPrefix + 'train-more-reason';
+    trainMoreButton.setAttribute('aria-describedby', idPrefix + 'train-more-reason');
+    trainMoreButton.addEventListener('click', function () {
+      webui.classifierTraining.trainMore(id);
+    });
     var renameButton = row.querySelector('[data-action="rename"]');
     rowRenames[id] = webui.checkpointParts.wireAddedRename({
       box: row,
@@ -363,19 +479,36 @@
       name: entry.name,
       state: isEntryUsable ? '' : store.stateText(entry),
       dataset: facts ? facts.dataset_name : '',
-      classes: facts ? facts.category_count.toLocaleString('en-US') : '',
-      accuracy: facts ? accuracyText(facts) : '',
-      trained: facts ? trainedText(facts) : '',
+      facts: facts ? originText(facts) : '',
+      classes: facts ? ' · ' + parts().count(facts.category_count, 'class', 'classes') +
+        ' · input ' + designer.inputText(facts) + ' px' : '',
+      accuracy: facts ? 'Held-out accuracy ' + accuracyText(facts) : '',
+      trained: facts ? 'Trained ' + trainedText(facts) : '',
       'classify-name': ' ' + entry.name,
       'rename-name': ' ' + entry.name,
+      'train-more-name': ' ' + entry.name,
       'delete-name': ' ' + entry.name
     });
+    webui.field(row, 'name').href = webui.checkpointParts.paneHash(TASK, entry.id);
+    var original = trainingDataset(entry.id);
+    var datasetLink = webui.field(row, 'dataset');
+    if (original && facts) {
+      datasetLink.href = webui.datasetHash('image', original.id);
+    } else {
+      datasetLink.removeAttribute('href');
+    }
     var classifyLink = row.querySelector('[data-action="classify"]');
     classifyLink.hidden = !isEntryUsable;
     if (classifyLink.getAttribute('href') !== classifyHash(entry.id)) {
       classifyLink.setAttribute('href', classifyHash(entry.id));
     }
     row.querySelector('[data-action="rename"]').hidden = !isEntryUsable;
+    var trainMoreButton = row.querySelector('[data-action="train-more"]');
+    trainMoreButton.hidden = !isEntryUsable;
+    if (isEntryUsable) {
+      askTrainMore(entry.id);
+    }
+    renderTrainMore(isEntryUsable ? entry.id : null, trainMoreButton, webui.field(row, 'transform'));
     webui.setDisabledReason(row.querySelector('[data-action="delete"]'), 'state',
       webui.checkpointParts.removeBlockedReason(entry));
   }
@@ -383,13 +516,14 @@
   // Newest first (the catalogue lists them in the order they were trained).
   function renderModels() {
     var entries = store.reply ? trainedModels().slice().reverse() : [];
+    var list = byId('classifiers-model-list');
     var keptRows = {};
-    webui.placeRows(byId('classifiers-model-list'), entries.map(function (entry) {
+    parts().placeDashboardRows('classifiers-all-models', entries, 'models', renderModels, function (entry) {
       var row = modelRows[entry.id] || createModelRow(entry.id);
       updateModelRow(row, entry);
       keptRows[entry.id] = row;
       return row;
-    }));
+    });
     modelRows = keptRows;
     Object.keys(rowRenames).forEach(function (id) {
       if (!modelRows[id]) {
@@ -397,14 +531,23 @@
       }
     });
     var usableCount = entries.filter(isUsable).length;
-    byId('classifiers-model-table-box').hidden = !entries.length;
-    byId('classifiers-models-empty').hidden = !store.reply || entries.length > 0;
+    list.hidden = !entries.length;
+    var empty = byId('classifiers-models-empty');
+    empty.hidden = entries.length > 0;
+    webui.setTextIfChanged(empty, store.reply ? 'Training saves the model with the best held-out accuracy here.' :
+      'Reading trained models…');
     webui.setTextIfChanged(byId('classifiers-models-count'), [usableCount ? usableCount + ' ready' : '',
       entries.length > usableCount ? (entries.length - usableCount) + ' damaged' : ''].filter(Boolean).join(' · '));
     byId('classifiers-classify-link').hidden = byId('classifiers-lists').hidden || !usableCount;
   }
 
   // ---------------------------------------------------------------- wiring
+
+  byId('checkpoint-pane-train-more').addEventListener('click', function () {
+    if (paneModelId) {
+      webui.classifierTraining.trainMore(paneModelId);
+    }
+  });
 
   byId('classify-again').addEventListener('click', function () {
     pictureScreen.choice.clear();
@@ -416,7 +559,32 @@
     renderModels();
     renderView();
   });
+  // Ready datasets come and go: the Train more buttons ask again then, not at every read of the list.
+  var readyDatasetsKey = null;
+  parts().onList(function () {
+    var key = parts().readyDatasetsKey();
+    if (key === readyDatasetsKey) {
+      return;
+    }
+    readyDatasetsKey = key;
+    Object.keys(trainMoreAnswers).forEach(function (id) {
+      delete trainMoreAsked[id];
+      if (trainMoreAnswers[id]) {
+        trainMoreAnswers[id].isStale = true;
+      }
+    });
+    if (paneModelId) {
+      askTrainMore(paneModelId);
+    }
+    renderModels();
+  });
   webui.jobs.subscribe(function (jobsStore, changes) {
+    if (paneModelId && changes.some(function (change) {
+      return change.job.state === 'done' &&
+        (change.job.kind === 'dataset_transform' || change.job.kind === 'dataset_download');
+    })) {
+      parts().refreshList();
+    }
     if (changes.some(function (change) {
       return change.job.kind === TASK;
     })) {
@@ -424,5 +592,5 @@
     }
   });
 
-  webui.classifyView = { open: open, close: close, hash: classifyHash };
+  webui.classifyView = { open: open, close: close, hash: classifyHash, showModelActions: showModelActions };
 })();

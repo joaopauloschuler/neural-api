@@ -88,6 +88,18 @@ type
   TWebUIRouteHandler = procedure(ARequest: TFPHTTPConnectionRequest;
     AResponse: TFPHTTPConnectionResponse; const PathRest: string) of object;
 
+  TWebUIFileUse = procedure(const FileName: string; IsOpen: boolean) of object;
+
+  // A read-only TMemoryStream over a request or response body, without copying it.
+  TStringBodyStream = class(TMemoryStream)
+  private
+    FText: string;
+  protected
+    function Realloc(var NewCapacity: PtrInt): Pointer; override;
+  public
+    constructor Create(const AText: string);
+  end;
+
   // Counts the requests of one route whose body is being read or answered;
   // at most Max at a time. Any thread.
   TWebUIBodySlots = class(TObject)
@@ -150,12 +162,13 @@ type
   public
     // Owned: the body of a route whose rule IsBinary (read-only), else nil.
     Body: TMemoryStream;
-    // The slots this request holds until it is freed; nil when none.
+    // The slots this request holds until ReleaseBody or destruction.
     HeldSlots: TWebUIBodySlots;
     // The route's slots were all in use: the body was not read (429).
     IsSlotRefused: boolean;
     // Not baComplete: the body was dropped and the request is refused.
     BodyArrival: TWebUIBodyArrival;
+    procedure ReleaseBody();
     destructor Destroy; override;
   end;
 
@@ -235,6 +248,9 @@ type
     EngineSettings: TWebUIEngineSettings;
     JobSystem: TWebUIJobSystem;   // not owned
     OutputsDir: string;           // <data>/outputs, served under /files/
+    // Match the resolved folder so escaped output URLs use the same handler.
+    HandledOutputDir: string;
+    OutputFileHandler: TWebUIRouteHandler;
     // Printed once by the first AcceptIdle, when the port is bound.
     ListeningText: string;
     constructor Create(const AOptions: TWebUIOptions;
@@ -318,6 +334,9 @@ function ParseByteRange(const RangeHeader: string; FileBytes: int64;
 // when missing or partial, 206/416 for a Range, else 200; no-cache.
 procedure ServeStaticFile(const RootDir, UrlPath: string;
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
+// FileName must come from ResolveStaticPath. FileUse tracks a response until the file closes.
+procedure ServeResolvedFile(const FileName: string; ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; FileUse: TWebUIFileUse = nil);
 // True when Text's arrays and objects nest at most MaxDepth deep (brackets in
 // strings, escapes included, do not count). One pass, no parsing.
 function IsJSONNestingWithin(const Text: string;
@@ -357,25 +376,15 @@ type
   TFileRangeStream = class(TStream)
   private
     FFile: TFileStream;
+    FFileUse: TWebUIFileUse;
     FStart, FLength, FPosition: int64;
   protected
     function GetSize: int64; override;
   public
-    constructor Create(AFile: TFileStream; AStart, ALength: int64);
+    constructor Create(AFile: TFileStream; AStart, ALength: int64; FileUse: TWebUIFileUse);
     destructor Destroy; override;
     function Read(var Buffer; Count: longint): longint; override;
     function Seek(const Offset: int64; Origin: TSeekOrigin): int64; override;
-  end;
-
-  // A read-only TMemoryStream over a string it keeps: the body bytes fcl-web
-  // read, without a second copy. Writing raises EStreamError.
-  TStringBodyStream = class(TMemoryStream)
-  private
-    FText: string;
-  protected
-    function Realloc(var NewCapacity: PtrInt): Pointer; override;
-  public
-    constructor Create(const AText: string);
   end;
 
 constructor TStringBodyStream.Create(const AText: string);
@@ -393,17 +402,24 @@ begin
   Result := nil;
 end;
 
-constructor TFileRangeStream.Create(AFile: TFileStream; AStart, ALength: int64);
+constructor TFileRangeStream.Create(AFile: TFileStream; AStart, ALength: int64;
+  FileUse: TWebUIFileUse);
 begin
   inherited Create;
+  if Assigned(FileUse) then FileUse(AFile.FileName, true);
+  FFileUse := FileUse;
   FFile := AFile;
   FStart := AStart;
   FLength := ALength;
 end;
 
 destructor TFileRangeStream.Destroy;
+var
+  FileName: string;
 begin
+  if Assigned(FFileUse) then FileName := FFile.FileName;
   FFile.Free;
+  if Assigned(FFileUse) then FFileUse(FileName, false);
   inherited Destroy;
 end;
 
@@ -462,10 +478,16 @@ end;
 
 { TWebUIConnectionRequest }
 
+procedure TWebUIConnectionRequest.ReleaseBody();
+begin
+  FreeAndNil(Body);
+  if HeldSlots <> nil then HeldSlots.Leave();
+  HeldSlots := nil;
+end;
+
 destructor TWebUIConnectionRequest.Destroy;
 begin
-  Body.Free;
-  if HeldSlots <> nil then HeldSlots.Leave();
+  ReleaseBody();
   inherited Destroy;
 end;
 
@@ -868,15 +890,18 @@ procedure ServeStaticFile(const RootDir, UrlPath: string;
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
 var
   FileName: string;
+begin
+  if ResolveStaticPath(RootDir, UrlPath, FileName) then ServeResolvedFile(FileName, ARequest, AResponse)
+  else SendPlainText(AResponse, 403, 'Forbidden');
+end;
+
+procedure ServeResolvedFile(const FileName: string; ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; FileUse: TWebUIFileUse);
+var
   FileStream: TFileStream;
   FileBytes, FirstByte, LastByte, BodyBytes: int64;
   RangeKind: TByteRangeKind;
 begin
-  if not ResolveStaticPath(RootDir, UrlPath, FileName) then
-  begin
-    SendPlainText(AResponse, 403, 'Forbidden');
-    exit;
-  end;
   if IsPartialFileName(FileName) or DirectoryExists(FileName) or
     not FileExists(FileName) then
   begin
@@ -909,7 +934,7 @@ begin
     begin
       SendPlainText(AResponse, 500, 'This file is larger than 2 GiB, which' +
         ' this server cannot send in one reply. Request a byte range below' +
-        ' 2 GiB, or open the file from the data folder on this computer.');
+        ' 2 GiB, or open the file from the data folder on the server.');
       exit;
     end;
     AResponse.ContentType := ContentTypeForFile(FileName);
@@ -928,9 +953,9 @@ begin
       exit;
     end;
     AResponse.FreeContentStream := true;
-    if RangeKind = brkRange then
+    if (RangeKind = brkRange) or Assigned(FileUse) then
       AResponse.ContentStream := TFileRangeStream.Create(FileStream, FirstByte,
-        BodyBytes)
+        BodyBytes, FileUse)
     else
       AResponse.ContentStream := FileStream;
     FileStream := nil;  // the response owns it now
@@ -1571,8 +1596,13 @@ end;
 
 procedure TWebUIHTTPHandler.HandleOutputFile(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  FileName: string;
 begin
-  ServeStaticFile(OutputsDir, PathRest, ARequest, AResponse);
+  if not ResolveStaticPath(OutputsDir, PathRest, FileName) then SendPlainText(AResponse, 403, 'Forbidden')
+  else if Assigned(OutputFileHandler) and SameFileName(ExtractFilePath(FileName), HandledOutputDir) then
+    OutputFileHandler(ARequest, AResponse, FileName)
+  else ServeResolvedFile(FileName, ARequest, AResponse);
 end;
 
 end.

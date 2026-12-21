@@ -8,13 +8,13 @@ Coded by Claude (AI).
 *)
 
 {$IFDEF FPC}
-  {$mode objfpc}{$H+}
+{$mode objfpc}{$H+}
 {$ENDIF}
 
 interface
 
 uses
-  Types, neuralvolume, pascoremath32;
+  Types, pascoremath32, neuralvolume;
 
 type
   // PIL's resample filters (Image.Resampling); the PIL integer codes map via

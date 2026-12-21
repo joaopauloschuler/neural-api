@@ -125,7 +125,7 @@ begin
   begin
     KokoroVoiceDisplay(VoiceId, VoiceName, Accent, Gender);
     Exit(WebUIRefuse(409, 'voice_not_downloaded', Format('The voice %s is not' +
-      ' on this computer. Choose another voice and press Speak again.',
+      ' on the server. Choose another voice and press Speak again.',
       [VoiceName]), Status, ErrorCode, ErrorText));
   end;
   Speed := 1;

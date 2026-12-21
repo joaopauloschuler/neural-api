@@ -1,25 +1,18 @@
-/*
- * classifiers.js -- the Classifiers screen (#classifiers): the Datasets list
- * (GET /api/datasets, Delete), and step 1 "Pictures" of a new classifier
- * (#classifiers/new): a folder of the user's read in the page (one sub-folder
- * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
- * sent one at a time into a new dataset, then finished by the server. The routes
- * pick the view; step 3 "Train" and the Trainings list are classifiers-train.js,
- * the Classify view and the Trained models list classifiers-classify.js.
- * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
- */
-(function () {
+// Classifiers selects an existing dataset. Only Datasets creates image import dialogs.
+window.webui.createImageDatasetForm = function (dialog) {
   'use strict';
 
   var webui = window.webui;
-  var byId = webui.byId;
+  var byId = dialog ? dialog.byId : webui.byId;
+  var dialogHub;
+
   var imageChoice = webui.imageChoice;
 
   var NEW_ROUTE = 'new';
+  var START_ROUTE = 'start';
+  var NETWORK_ROUTE = 'network';
   var TRAIN_ROUTE = 'train';
   var CLASSIFY_ROUTE = 'classify';
-  // Owner's decision for the first version: every picture is 64 x 64 for training.
-  var PICTURE_SIDE = 64;
   var MIN_CLASS_PICTURES = 2;
   // The server's categories_min, for the plan shown before GET /api/datasets has answered.
   var MIN_CLASSES = 2;
@@ -31,6 +24,7 @@
   var DELETE_RETRY_MS = 500;
   var DELETE_RETRIES_MAX = 6;
   var LIST_RETRY_MS = 5000;
+  var RECENT_ITEMS = 3;
   // Picture files by name; one the browser cannot open is refused when it is read.
   var PICTURE_NAME = /\.(png|jpe?g|jfif|gif|bmp|webp|avif|tiff?|heic|heif)$/i;
   // Server refusals of one picture (as POST /api/uploads); the send goes on without it.
@@ -40,13 +34,16 @@
   var NO_FOLDER_DROP_TEXT = 'This browser does not give the page a dropped folder. Press "Choose a folder" instead.';
   var ONE_FOLDER_TEXT = 'Drop one folder: the folder that holds a folder for each class.';
   var NO_FILES_TEXT = 'The folder holds no files. Choose the folder that holds a folder for each class.';
-  var SOURCE_WORDS = { folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
+  var SOURCE_WORDS = { server: 'Server folder', folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
+  // The import state with nothing chosen yet, by source.
+  var IDLE_STATES = { folder: 'empty', huggingface: 'hub' };
 
   var screen = null;
   var listReply = null;     // the last GET /api/datasets: {now_ms, datasets, limits}
   var listError = '';
   var listQueue = Promise.resolve();
   var listRetryTimer = 0;
+  var listListeners = [];
   var folder = null;        // {name, classes: [{name, records}], strayCount, deeperCount, otherNames}
   var plan = null;          // planFolder(folder) for the limits known
   var send = null;          // the send in progress (startSend)
@@ -107,7 +104,7 @@
 
   // ---------------------------------------------------------------- reading a folder
 
-  // records: [{parts (path below the chosen folder), getFile()}]; sub-folders are the classes.
+  // records: [{parts (path below the chosen folder), getFile()}]; subfolders are the classes.
   function sortFolder(folderName, records) {
     var classByName = {};
     var result = { name: folderName, classes: [], strayCount: 0, deeperCount: 0, otherNames: [] };
@@ -119,7 +116,7 @@
       return classByName[className];
     }
     records.forEach(function (record) {
-      // Every sub-folder is a class, also one without pictures (it gets its left-out sentence).
+      // Every subfolder is a class, also one without pictures (it gets its left-out sentence).
       if (record.isFolder || record.parts.length > 1) {
         classOf(record.parts[0]);
       }
@@ -273,12 +270,12 @@
     if (classCount < categoriesMin) {
       result.refusal = 'A classifier needs at least ' + categoriesMin + ' classes with ' +
         MIN_CLASS_PICTURES + ' or more pictures each, and this folder has ' + (classCount ? classCount : 'none') +
-        '. Choose a folder with a sub-folder of pictures for each class.';
+        '. Choose a folder with a subfolder of pictures for each class.';
     } else if (!limits) {
       return result;
     } else if (classCount > limits.categories_max) {
       result.refusal = 'This folder has ' + count(classCount, 'class', 'classes') + '; this program takes at most ' +
-        limits.categories_max.toLocaleString('en-US') + '. Choose a folder with fewer sub-folders.';
+        limits.categories_max.toLocaleString('en-US') + '. Choose a folder with fewer subfolders.';
     } else if (result.pictureCount > limits.pictures_max) {
       result.refusal = 'The classes of this folder hold ' + count(result.pictureCount, 'picture') +
         '; this program keeps at most ' + limits.pictures_max.toLocaleString('en-US') +
@@ -287,7 +284,7 @@
     return result;
   }
 
-  // ---------------------------------------------------------------- step 1: render
+  // ---------------------------------------------------------------- image import: render
 
   function pictures() {
     return byId('classifiers-pictures');
@@ -353,19 +350,21 @@
 
   // The reason Save waits; '' when the pictures can go.
   function saveReason() {
-    var datasetLimits = limits();
-    if (plan.refusal) {
-      return plan.refusal;
-    }
+    return plan.refusal || newDatasetReason(byId('classifiers-name').value);
+  }
+
+  // Why no new dataset named name can be made now (the store's limits and name rule); '' when it can.
+  function newDatasetReason(name, reply) {
+    reply = reply || listReply;
+    var datasetLimits = reply && reply.limits;
     if (!datasetLimits) {
       return 'The program\'s limits for datasets are not known yet, so the pictures wait. ' +
         (listError ? listError + ' The page asks again every few seconds.' : 'Wait until the program has answered.');
     }
-    if (listReply.datasets.length >= datasetLimits.datasets_max) {
+    if (reply.datasets.length >= datasetLimits.datasets_max) {
       return 'This program keeps at most ' + datasetLimits.datasets_max + ' datasets, and there are ' +
-        listReply.datasets.length + '. Delete a dataset you no longer need on the Train Image Classifiers screen, then try again.';
+        reply.datasets.length + '. Delete a dataset you no longer need on the Datasets screen, then try again.';
     }
-    var name = byId('classifiers-name').value;
     var problem = nameProblem(name, datasetLimits.name_chars_max);
     if (problem === 'empty') {
       return 'Type a name for the dataset.';
@@ -436,6 +435,7 @@
     }
     readSerial += 1;
     var serial = readSerial;
+    chooseSource('folder');
     showDropError('');
     setReadStatus('Reading the folder…');
     setStep('reading');
@@ -460,29 +460,53 @@
     showDropError('');
     showSendError('');
     showSendNote('');
-    setStep('empty');
+    setStep(IDLE_STATES[source()]);
     renderSaveReason();
   }
 
-  // ---------------------------------------------------------------- step 1: sending
+  // ---------------------------------------------------------------- image import: the source
+
+  function source() {
+    return byId('classifiers-source-hub').checked ? 'huggingface' : 'folder';
+  }
+
+  function chooseSource(sourceName) {
+    byId(sourceName === 'huggingface' ? 'classifiers-source-hub' : 'classifiers-source-folder').checked = true;
+    if (send || step() === 'reading' || step() === 'saved' || step() === 'downloading') {
+      return;
+    }
+    setStep(sourceName === 'huggingface' ? 'hub' : folder ? 'chosen' : 'empty');
+  }
+
+  // ---------------------------------------------------------------- image import: sending
 
   function datasetPath(datasetId) {
     return '/api/datasets/' + encodeURIComponent(datasetId);
   }
 
-  // A promise of {blob} or {problem}: the picture shrunk in the page; never rejects.
-  function preparePicture(item) {
-    return item.record.getFile().then(function (file) {
-      return imageChoice.readPicture(file, false);
-    }).then(function (picture) {
-      return imageChoice.shrunkPng(picture.bitmap, PICTURE_SIDE).finally(function () {
-        picture.bitmap.close();
+  // Keep the original dimensions, converting only when the server needs an upright PNG.
+  async function preparePicture(item) {
+    var picture;
+    try {
+      var file = await item.record.getFile();
+      var imageLimits = Object.assign({ taker: 'this program' }, limits());
+      picture = await imageChoice.readPicture(file);
+      var bitmap = picture.bitmap;
+      var problem = imageChoice.tooLargeText(bitmap.width, bitmap.height, imageLimits);
+      if (problem) {
+        return { problem: problem };
+      }
+      var blob = await imageChoice.fileToSend({
+        file: file, isSentAsIs: picture.isSentAsIs, bitmap: bitmap, width: bitmap.width, height: bitmap.height
       });
-    }).then(function (blob) {
-      return { blob: blob };
-    }, function () {
+      return { blob: blob, problem: imageChoice.tooManyBytesText(blob.size, imageLimits) };
+    } catch (error) {
       return { problem: 'this browser cannot open it as a picture.' };
-    });
+    } finally {
+      if (picture) {
+        picture.bitmap.close();
+      }
+    }
   }
 
   function wait(milliseconds) {
@@ -500,9 +524,8 @@
     if (current.isStopped) {
       return Promise.reject(stoppedError());
     }
-    var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos +
-      '?max_side=' + PICTURE_SIDE;
-    return webui.api.postFile(path, blob, { signal: current.controller.signal }).then(function () {
+    var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos;
+    return webui.api.postFile(path, blob, { signal: current.controller.signal, timeoutMs: 0 }).then(function () {
       return 'sent';
     }, function (error) {
       if (error.status === 400 && PICTURE_REFUSAL_CODES.indexOf(error.code) >= 0) {
@@ -538,7 +561,7 @@
       : 'Every picture has arrived; the program is putting the dataset in order.');
   }
 
-  // Sends the queue from pos; the next picture is shrunk while this one is on its way.
+  // Sends the queue from pos; the browser reads the next picture while this one is on its way.
   function sendFrom(current, pos, prepared) {
     if (current.isStopped) {
       return Promise.reject(stoppedError());
@@ -578,15 +601,15 @@
       MIN_CLASS_PICTURES + '.';
   }
 
-  function showSaved(dataset, sentSend) {
+  // Show the class counts before returning to the saved row on Datasets.
+  function showSaved(dataset, leftOut, refused) {
     webui.setTextIfChanged(byId('classifiers-saved-heading'), 'The dataset ' + quoted(dataset.name) + ' is saved.');
-    byId('classifiers-saved-train').setAttribute('href', trainHash(dataset.id));
+    dialog.saved(dataset.id);
+    byId('classifiers-again').hidden = source() !== 'folder';
     fillRows('classifiers-result-list', (dataset.categories || []).map(function (category) {
       return [category.name, category.training.toLocaleString('en-US'), category.held_out.toLocaleString('en-US')];
     }));
-    fillList('classifiers-result-left-out', plan.leftOut.concat((dataset.left_out || []).map(serverLeftOutText),
-      sentSend.fullText ? [count(sentSend.unsentCount, 'picture') + ' could not be sent: ' + sentSend.fullText] : []));
-    var refused = sentSend.refused;
+    fillList('classifiers-result-left-out', leftOut.concat((dataset.left_out || []).map(serverLeftOutText)));
     var refusedTitle = byId('classifiers-refused-title');
     var refusedList = byId('classifiers-refused-list');
     refusedTitle.hidden = !refused.length;
@@ -623,8 +646,7 @@
     });
   }
 
-  var IDLE_DELETE_TEXT = 'It could not be deleted now; the program deletes it by itself an hour after its last' +
-    ' picture, and until then it shows as "Not finished" in the list of datasets.';
+  var IDLE_DELETE_TEXT = 'The server could not delete it now. It removes unfinished datasets after an hour of inactivity.';
 
   function endSend() {
     send = null;
@@ -645,7 +667,7 @@
     });
   }
 
-  // A failure or a Stop on step 1: the choice stays for another try.
+  // A failure or a Stop on image import: the choice stays for another try.
   function abandonSend(title, text) {
     var abandoned = send;
     return cutSend(abandoned).then(function (outcome) {
@@ -676,9 +698,8 @@
   function settleLeftSend(current, dataset, error) {
     endSend();
     clearFolder();
-    var text = dataset ? 'The dataset ' + quoted(current.name) + ' was saved after you left the step; it is in the' +
-      ' list below.' : 'The pictures of ' + quoted(current.name) + ' were not saved. ' + failureText(error);
-    showListsNote(text);
+    var text = dataset ? 'The dataset ' + quoted(current.name) + ' was saved in Datasets after you closed the dialog.' : 'The pictures of ' + quoted(current.name) + ' were not saved. ' + failureText(error);
+    dialog.refresh(dataset && dataset.id);
     webui.announce(text);
   }
 
@@ -732,7 +753,8 @@
         settleLeftSend(current, reply.dataset, null);
       } else if (send === current) {
         endSend();
-        showSaved(reply.dataset, current);
+        showSaved(reply.dataset, plan.leftOut.concat(current.fullText ? [count(current.unsentCount, 'picture') +
+          ' could not be sent: ' + current.fullText] : []), current.refused);
       }
     }).catch(function (error) {
       if (current.isLeft && current.isFinishing) {
@@ -745,9 +767,9 @@
         return;
       }
       if (error.code === 'too_few_categories') {
+        var reason = current.fullText || current.refused[0] || 'Choose a folder with more pictures.';
         abandonSend('The pictures were not saved.', 'Fewer than ' + (limits() ? limits().categories_min : MIN_CLASSES) +
-          ' classes kept ' + MIN_CLASS_PICTURES + ' or more pictures that the program could take. Choose a folder' +
-          ' with more pictures.');
+          ' classes kept ' + MIN_CLASS_PICTURES + ' or more pictures that the program could take. ' + reason);
       } else {
         abandonSend('The pictures were not saved.', failureText(error));
       }
@@ -758,34 +780,139 @@
 
   function datasetStateText(dataset) {
     if (dataset.state === 'receiving') {
-      return 'Not finished: sending its pictures stopped before the end, so it cannot be used. Delete it now, or' +
-        ' leave it: the program deletes it by itself an hour after its last picture.';
+      return 'Receiving pictures';
     }
     if (dataset.state === 'broken') {
-      return 'This dataset could not be finished, so it cannot be used. Delete it, then send the pictures again.';
+      return 'Incomplete. Delete this dataset and add it again.';
     }
-    return '';
+    return dataset.in_use ? 'In use' : 'Ready';
+  }
+
+  function hasUniformResolution(dataset) {
+    var size = dataset.resolution;
+    return Boolean(size && size.kind === 'uniform' && size.width && size.height);
+  }
+
+  function datasetResolutionText(dataset) {
+    var size = dataset.resolution || {};
+    if (hasUniformResolution(dataset)) {
+      return imageChoice.sizeText(size.width, size.height);
+    }
+    return size.kind === 'mixed' ? 'Mixed' : 'Unknown';
+  }
+
+  function datasetResolutionDetails(dataset) {
+    var size = dataset.resolution || {};
+    var details = [];
+    function range(min, max) {
+      return (min === max ? min : min + '–' + max) + ' px';
+    }
+    if (size.kind === 'mixed') {
+      details.push('Width ' + range(size.min_width, size.max_width), 'height ' + range(size.min_height, size.max_height));
+    }
+    ['landscape', 'portrait', 'square'].forEach(function (orientation) {
+      if (size[orientation]) {
+        details.push(size[orientation].toLocaleString('en-US') + ' ' + orientation);
+      }
+    });
+    return details.join(' · ');
+  }
+
+  function datasetTransformText(dataset) {
+    var source = dataset.source;
+    if (!source || source.kind !== 'transform') {
+      return '';
+    }
+    var settings = source.settings || {};
+    var parts = ['From ' + quoted(source.source_name || source.address)];
+    if (settings.aspect === 'center_crop') {
+      parts.push('center crop');
+    } else if (settings.aspect === 'make_square') {
+      parts.push(settings.padding + ' padding');
+    }
+    if (settings.size === 'resize') {
+      parts.push(settings.filter + ' resize');
+    } else if (settings.size === 'model_2x') {
+      parts.push('2× with ' + settings.model);
+    }
+    return parts.concat(source.backend).filter(Boolean).join(' · ');
+  }
+
+  function datasetTrainingReason(dataset) {
+    if (dataset.state !== 'ready') {
+      return 'Choose a finished image dataset.';
+    }
+    if (dataset.resolution && dataset.resolution.kind === 'mixed') {
+      return 'Training needs one resolution. Choose Transform and resize all pictures to the same width and height.';
+    }
+    return hasUniformResolution(dataset) ? '' :
+      'WebUI could not check the picture sizes. Check the files and restart the server to scan them again.';
+  }
+
+  function canTrainDataset(dataset) {
+    return !datasetTrainingReason(dataset);
+  }
+
+  function setDatasetActions(row, dataset, prefix) {
+    var train = webui.field(row, 'classifier');
+    var transform = webui.field(row, 'transform');
+    var reason = webui.field(row, 'train-reason');
+    var ready = dataset.state === 'ready';
+    reason.id = prefix + dataset.id + '-train-reason';
+    reason.textContent = ready ? datasetTrainingReason(dataset) : '';
+    train.hidden = transform.hidden = !ready;
+    train.setAttribute('aria-label', 'Train with ' + dataset.name);
+    train.classList.toggle('disabled', Boolean(reason.textContent));
+    if (reason.textContent) {
+      train.removeAttribute('href');
+      train.setAttribute('aria-disabled', 'true');
+      train.setAttribute('aria-describedby', reason.id);
+    } else {
+      train.href = startHash(dataset.id);
+      train.removeAttribute('aria-disabled');
+      train.removeAttribute('aria-describedby');
+    }
+    transform.setAttribute('aria-label', 'Transform ' + dataset.name);
+    transform.href = webui.datasetTransformHash(dataset.id);
+  }
+
+  function setDatasetDeleteReason(row, button, dataset, prefix) {
+    var reason = webui.field(row, 'delete-reason');
+    reason.id = prefix + dataset.id + '-delete-reason';
+    reason.textContent = dataset.in_use ? 'A training run or transform uses this dataset.'
+      : dataset.state === 'receiving' ? 'The server removes unfinished datasets after an hour of inactivity.' : '';
+    button.setAttribute('aria-describedby', reason.id);
+    button.title = reason.textContent;
+    webui.setDisabledReason(button, 'busy', reason.textContent);
+  }
+
+  function confirmDeleteDataset(dataset) {
+    return webui.confirm({
+      title: dataset.external ? 'Remove from library?' : 'Delete this dataset?',
+      text: dataset.external ? 'Remove ' + quoted(dataset.name) + '? The original files will stay in their folder.'
+        : 'Delete ' + quoted(dataset.name) + ' and its files from the server? This cannot be undone.',
+      acceptLabel: dataset.external ? 'Remove' : 'Delete'
+    });
   }
 
   function deleteDataset(dataset, button) {
-    var pictureText = count(dataset.picture_count, 'picture');
-    webui.confirm({
-      title: 'Delete this dataset?',
-      text: 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from this computer.',
-      acceptLabel: 'Delete'
-    }).then(function (isAccepted) {
-      if (!isAccepted) {
+    var row = button.closest('li');
+    row.setAttribute('data-deleting', '');
+    confirmDeleteDataset(dataset).then(function (isAccepted) {
+      if (!isAccepted || !button.isConnected || button.disabled || screen.hidden || byId('classifiers-lists').hidden) {
         return null;
       }
-      webui.setDisabledReason(button, 'deleting', 'Deleting this dataset…');
+      var focusNext = focusAfterRowDelete(row, 'data-dataset-id', byId('classifiers-datasets-heading'));
+      webui.setDisabledReason(button, 'deleting', 'Removing this dataset…');
       return webui.api.del(datasetPath(dataset.id)).then(function () {
-        webui.announce('Dataset ' + quoted(dataset.name) + ' deleted.');
-        return refreshList().then(focusAfterRowDelete(button.closest('tr'), 'data-dataset-id',
-          byId('classifiers-datasets-heading')));
+        webui.announce('Dataset ' + quoted(dataset.name) + (dataset.external ? ' removed.' : ' deleted.'));
+        return refreshList().then(focusNext);
       }, function (error) {
         webui.setDisabledReason(button, 'deleting', null);
         showListError(failureText(error));
       });
+    }).finally(function () {
+      row.removeAttribute('data-deleting');
     });
   }
 
@@ -796,7 +923,7 @@
     var nextId = nextRow ? nextRow.getAttribute(attribute) : '';
     var list = row.parentNode;
     return function () {
-      var nextButton = nextId ? list.querySelector('tr[' + attribute + '="' + nextId + '"] [data-action="delete"]') : null;
+      var nextButton = nextId ? list.querySelector('[' + attribute + '="' + nextId + '"] [data-action="delete"]') : null;
       (nextButton && !nextButton.disabled ? nextButton : heading).focus();
     };
   }
@@ -808,58 +935,127 @@
   }
 
   function showListError(text) {
-    showListAlert(byId('classifiers-datasets-error'), text);
+    if (!dialog) {
+      showListAlert(byId('classifiers-datasets-error'), text);
+    }
   }
 
-  function renderDatasetRow(dataset, nowMs) {
-    var row = webui.cloneTemplate('tpl-dataset-row');
+  // Keep the queue and recent entries, plus any row the user is still working with.
+  function placeDashboardRows(buttonId, items, noun, render, rowForItem, activeCount) {
+    var button = byId(buttonId);
+    var list = byId(button.getAttribute('aria-controls'));
+    var focused = document.activeElement;
+    var focusedRow = list.contains(focused) && focused.closest('tr, li');
+    var limit = (activeCount || 0) + RECENT_ITEMS;
+    var expanded = button.getAttribute('aria-expanded') === 'true';
+    var shown = items;
+    if (!expanded && items.length > limit) {
+      var keptIds = new Set();
+      Array.from(list.children).forEach(function (row) {
+        if (row === focusedRow || row.dataset.state === 'renaming' || row.hasAttribute('data-deleting')) {
+          keptIds.add(row.dataset.datasetId || row.dataset.checkpointId || row.dataset.jobId);
+        }
+      });
+      shown = keptIds.size ? items.filter(function (item, position) {
+        return position < limit || keptIds.has(String(item.id));
+      }) : items.slice(0, limit);
+    }
+    button.hidden = expanded ? items.length <= limit : shown.length === items.length;
+    webui.setTextIfChanged(button, expanded ? 'Show recent ' + noun : 'Show all ' + items.length + ' ' + noun);
+    button.onclick = function () {
+      button.setAttribute('aria-expanded', String(!expanded));
+      render();
+    };
+    webui.placeRows(list, shown.map(rowForItem));
+    // WebKit can lose focus when a queued run moves to the front.
+    if (focusedRow && focusedRow.isConnected) {
+      if (focused.dataset.action === 'cancel' && !focused.getClientRects().length) {
+        focusedRow.querySelector('[data-action="open"]').focus({ preventScroll: true });
+      } else if (document.activeElement === document.body) {
+        focused.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  // Keep the same controls when jobs change during a confirmation or a request.
+  function datasetRows(list) {
+    return new Map(Array.from(list.children, function (row) {
+      return [row.dataset.datasetId, row];
+    }));
+  }
+
+  function renderDatasetRow(dataset, previous) {
+    var row = previous || webui.cloneTemplate('tpl-dataset-row');
     row.setAttribute('data-dataset-id', dataset.id);
     row.setAttribute('data-dataset-state', dataset.state);
     webui.fillFields(row, {
       name: dataset.name,
-      state: datasetStateText(dataset),
-      source: SOURCE_WORDS[dataset.source && dataset.source.kind] || '',
-      classes: dataset.category_count.toLocaleString('en-US'),
-      pictures: dataset.picture_count.toLocaleString('en-US'),
-      added: addedText(dataset.added_ms, nowMs),
-      'delete-name': ' ' + dataset.name,
-      'train-name': ' ' + dataset.name
+      state: dataset.state === 'ready' && !dataset.in_use ? '' : datasetStateText(dataset),
+      summary: [count(dataset.category_count, 'class', 'classes'), count(dataset.picture_count, 'picture'),
+        datasetResolutionText(dataset), datasetResolutionDetails(dataset),
+        datasetTransformText(dataset) || SOURCE_WORDS[dataset.source && dataset.source.kind]].filter(Boolean).join(' · '),
+      added: 'Added ' + addedText(dataset.added_ms, listReply.now_ms),
+      'delete-label': dataset.external ? 'Remove from library' : 'Delete',
+      'delete-name': ' ' + dataset.name
     });
-    // A dataset that is not ready has its state sentence instead (it cannot be used).
-    var trainLink = row.querySelector('[data-action="train"]');
-    trainLink.hidden = dataset.state !== 'ready';
-    trainLink.setAttribute('href', trainHash(dataset.id));
+    webui.field(row, 'name').href = webui.datasetHash('image', dataset.id);
+    setDatasetActions(row, dataset, 'classifiers-dataset-');
     var button = row.querySelector('[data-action="delete"]');
-    var reason = webui.field(row, 'delete-reason');
-    reason.id = 'classifiers-dataset-' + dataset.id + '-delete-reason';
-    button.setAttribute('aria-describedby', reason.id);
-    webui.setDisabledReason(button, 'in-use', dataset.in_use
-      ? 'A training that is running or waiting uses this dataset.' : null);
-    button.addEventListener('click', function () {
+    setDatasetDeleteReason(row, button, dataset, 'classifiers-dataset-');
+    button.onclick = function () {
       deleteDataset(dataset, button);
-    });
+    };
     return row;
   }
 
-  function renderList() {
-    var datasets = listReply ? listReply.datasets : [];
+  function renderDatasetChoices(datasets, loading) {
+    var choices = byId('classifiers-ready-datasets');
+    var links = datasetRows(choices);
+    webui.placeRows(choices, datasets.map(function (dataset) {
+      var link = links.get(dataset.id) || document.createElement('a');
+      link.dataset.datasetId = dataset.id;
+      link.className = 'list-group-item list-group-item-action text-break';
+      link.href = startHash(dataset.id);
+      webui.setTextIfChanged(link, dataset.name + ' · ' + count(dataset.category_count, 'class', 'classes') +
+        ' · ' + count(dataset.picture_count, 'picture') + ' · ' + datasetResolutionText(dataset));
+      return link;
+    }));
+    var status = byId('classifiers-choice-status');
+    status.textContent = loading ? 'Reading image datasets…' :
+      listError || (choices.childElementCount ? '' : 'Training needs a dataset with one known resolution. ' +
+        'Use Transform in Datasets to resize pictures of different sizes.');
+    status.hidden = !status.textContent;
+  }
+
+  function renderList(loading) {
+    var datasets = !loading && !listError && listReply ? listReply.datasets : [];
+    var trainable = datasets.filter(canTrainDataset);
+    renderDatasetChoices(trainable, loading);
     var body = byId('classifiers-dataset-list');
-    body.textContent = '';
-    datasets.forEach(function (dataset) {
-      body.appendChild(renderDatasetRow(dataset, listReply.now_ms));
+    var previous = datasetRows(body);
+    placeDashboardRows('classifiers-all-datasets', datasets, 'datasets', renderList, function (dataset) {
+      return renderDatasetRow(dataset, previous.get(dataset.id));
     });
-    byId('classifiers-dataset-table-box').hidden = !datasets.length;
-    byId('classifiers-datasets-empty').hidden = !listReply || datasets.length > 0;
+    body.hidden = !datasets.length;
     var stateCounts = { ready: 0, receiving: 0, broken: 0 };
     datasets.forEach(function (dataset) {
       stateCounts[dataset.state] = (stateCounts[dataset.state] || 0) + 1;
     });
+    var needsDataset = !loading && !listError && !trainable.length;
+    var empty = byId('classifiers-datasets-empty');
+    empty.hidden = !loading && !needsDataset;
+    webui.setTextIfChanged(empty, loading ? 'Reading image datasets…' : stateCounts.ready ?
+      'Training needs a dataset with one known resolution.' :
+      'To start training, add a folder of pictures or download an image dataset in Datasets.');
+    byId('classifiers-new-link').href = needsDataset ? webui.datasetHash('image') : '#classifiers/new';
+    webui.setTextIfChanged(byId('classifiers-new-label'), needsDataset ?
+      (stateCounts.ready ? 'Open Datasets' : 'Add an image dataset') : 'Train a new classifier');
     var countParts = [];
     if (stateCounts.ready) {
-      countParts.push(stateCounts.ready + ' ready');
+      countParts.push(trainable.length + ' ready for training');
     }
     if (stateCounts.receiving) {
-      countParts.push(stateCounts.receiving + ' not finished');
+      countParts.push(stateCounts.receiving + ' receiving pictures');
     }
     if (stateCounts.broken) {
       countParts.push(stateCounts.broken + ' broken');
@@ -873,20 +1069,26 @@
       listError = '';
       showListError('');
     }, function (error) {
-      listError = 'The list of datasets could not be read: ' + failureText(error);
+      listError = 'WebUI could not read the image datasets. ' + failureText(error);
       showListError(listError);
       // Step 1 waits for the limits: asked again while the screen shows.
-      if (!listRetryTimer && !listReply) {
+      if (!listRetryTimer && (!dialog || !listReply)) {
         listRetryTimer = window.setTimeout(function () {
           listRetryTimer = 0;
-          if (!screen.hidden) {
+          if (listError && (dialog ? dialog.isOpen() : !screen.hidden)) {
             refreshList();
           }
         }, LIST_RETRY_MS);
       }
     }).then(function () {
-      renderList();
-      renderPlan();
+      if (!dialog) {
+        renderList();
+      } else {
+        renderPlan();
+      }
+      listListeners.forEach(function (listener) {
+        webui.callListener('datasets', listener, []);
+      });
     });
   }
 
@@ -898,14 +1100,7 @@
 
   // ---------------------------------------------------------------- route and wiring
 
-  // The outcome of a send the user left, shown above the lists.
-  function showListsNote(text) {
-    var note = byId('classifiers-lists-note');
-    note.hidden = !text;
-    webui.setTextIfChanged(note, text);
-  }
-
-  // Leaving step 1 during a send ends it and deletes the unfinished dataset; a finish under way
+  // Closing the dialog during a send ends it and deletes the unfinished dataset; a finish under way
   // cannot be taken back, so it ends by itself and its outcome is told on the lists.
   function leaveSend() {
     var current = send;
@@ -920,34 +1115,62 @@
     setStep('chosen');
     renderPlan();
     cutSend(current).then(function (outcome) {
-      var text = 'Sending the pictures of ' + quoted(current.name) + ' stopped when you left the step. ' +
+      var text = 'Sending the pictures of ' + quoted(current.name) + ' stopped when you closed the dialog. ' +
         (!outcome.isMade || outcome.isDeleted ? 'Nothing of it was kept.' : IDLE_DELETE_TEXT);
-      showListsNote(text);
+      dialog.refresh();
       webui.announce(text);
       refreshList();
     });
   }
 
-  // The id of a step 3 route's dataset or a Classify route's model (routeName); '' when there is
-  // none or its escapes are malformed.
-  function routeId(subPath, routeName) {
+  // An absent id or a malformed escape does not identify a dataset or model.
+  function routeId(subPath, routeName, position) {
+    var id = subPath[position || 1];
     try {
-      return subPath[0] === routeName && subPath[1] ? decodeURIComponent(subPath[1]) : '';
+      return subPath[0] === routeName && id ? decodeURIComponent(id) : '';
     } catch (malformedError) {
       return '';
     }
   }
 
-  // The view of a route: 'lists', 'new' (step 1), 'train' (step 3, #classifiers/train/<dataset id>[/<job id>])
-  // or 'classify' (#classifiers/classify[/<model id>]).
-  function routeView(subPath) {
-    if (subPath[0] === NEW_ROUTE) {
+  function trainingRoute(subPath) {
+    var datasetId = routeId(subPath, START_ROUTE);
+    var modelId = routeId(subPath, 'continue');
+    if (modelId && subPath.length === 2) {
+      return { mode: 'continue', modelId: modelId };
+    }
+    if (datasetId) {
+      modelId = routeId(subPath, START_ROUTE, 2);
+      return subPath.length === 2 || (subPath.length === 3 && modelId)
+        ? { mode: 'start', datasetId: datasetId, modelId: modelId } : null;
+    }
+    datasetId = routeId(subPath, TRAIN_ROUTE);
+    if (!datasetId) {
+      return null;
+    }
+    // Older links to the form have only a dataset. Never infer a model from browser storage.
+    if (subPath.length === 2 || (subPath.length === 3 && subPath[2] === 'fresh')) {
+      return { mode: 'fresh', datasetId: datasetId };
+    }
+    if (subPath.length === 3 && /^\d+$/.test(subPath[2])) {
+      return { mode: 'job', datasetId: datasetId, jobId: subPath[2] };
+    }
+    modelId = routeId(subPath, TRAIN_ROUTE, 3);
+    return subPath.length === 4 && subPath[2] === 'continue' && modelId
+      ? { mode: 'continue', datasetId: datasetId, modelId: modelId } : null;
+  }
+
+  function routeView(subPath, training) {
+    if (subPath[0] === NEW_ROUTE && subPath.length === 1) {
       return 'new';
+    }
+    if (routeId(subPath, NETWORK_ROUTE)) {
+      return 'network';
     }
     if (subPath[0] === CLASSIFY_ROUTE && (!subPath[1] || routeId(subPath, CLASSIFY_ROUTE))) {
       return 'classify';
     }
-    return routeId(subPath, TRAIN_ROUTE) ? 'train' : 'lists';
+    return training ? (training.mode === 'start' ? 'start' : 'train') : 'lists';
   }
 
   function shownView() {
@@ -957,28 +1180,47 @@
     if (!byId('screen-classify').hidden) {
       return 'classify';
     }
-    return byId('classifiers-train').hidden ? 'lists' : 'train';
+    if (!byId('classifiers-network').hidden) {
+      return 'network';
+    }
+    if (byId('classifiers-train').hidden) {
+      return 'lists';
+    }
+    return byId('classifiers-step-pictures').hasAttribute('aria-current') ? 'start' : 'train';
   }
 
-  var VIEW_HEADINGS = { lists: 'Train Image Classifiers', new: 'Train a new classifier', train: 'Train a new classifier',
+  var VIEW_HEADINGS = { lists: 'Train Image Classifiers', new: 'Train a new classifier',
+    start: 'Choose a starting point', network: 'Train a new classifier', train: 'Train a classifier',
     classify: 'Classify pictures' };
 
   function applyRoute(subPath, isScreenChange) {
-    var view = routeView(subPath);
+    if (subPath[0] === NEW_ROUTE && subPath[1]) {
+      window.location.replace('#datasets');
+      return;
+    }
+    var training = trainingRoute(subPath);
+    var view = routeView(subPath, training);
     var isNew = view === 'new';
-    var isStep = isNew || view === 'train';
+    var isStep = isNew || view === 'network' || Boolean(training);
     var wasView = shownView();
     byId('classifiers-lists').hidden = view !== 'lists';
     byId('classifiers-steps').hidden = !isStep;
     byId('classifiers-new').hidden = !isNew;
-    byId('classifiers-train').hidden = view !== 'train';
+    byId('classifiers-network').hidden = view !== 'network';
+    byId('classifiers-train').hidden = !training;
     byId('classifiers-new-link').hidden = view !== 'lists';
     byId('classifiers-back-link').hidden = view === 'lists';
-    markStep(byId('classifiers-step-pictures'), isNew);
+    markStep(byId('classifiers-step-pictures'), isNew || view === 'start');
+    markStep(byId('classifiers-step-network'), view === 'network');
     markStep(byId('classifiers-step-train'), view === 'train');
     webui.setTextIfChanged(byId('classifiers-heading'), VIEW_HEADINGS[view]);
-    if (view === 'train') {
-      webui.classifierTraining.open(routeId(subPath, TRAIN_ROUTE), subPath[2] || '');
+    if (view === 'network') {
+      webui.classifierNetwork.open(routeId(subPath, NETWORK_ROUTE));
+    } else {
+      webui.classifierNetwork.close();
+    }
+    if (training) {
+      webui.classifierTraining.open(training);
     } else {
       webui.classifierTraining.close();
     }
@@ -987,19 +1229,13 @@
     } else {
       webui.classifyView.close(view === 'lists');
     }
-    if (isNew && step() === 'saved') {
-      clearFolder();
-    }
-    if (isNew) {
-      showListsNote('');
-      if (send) {
-        send.isLeft = false;
-      }
-    }
     if (view !== wasView && !isScreenChange) {
+      byId('app-main').scrollTop = 0;
       byId('classifiers-heading').focus({ preventScroll: true });
     }
-    if (view !== 'train') {
+    if (!training && view !== 'network') {
+      showListError('');
+      renderList(true);
       refreshList();
     }
   }
@@ -1012,18 +1248,28 @@
     }
   }
 
-  function trainHash(datasetId) {
-    return '#classifiers/' + TRAIN_ROUTE + '/' + encodeURIComponent(datasetId);
+  function startHash(datasetId, modelId) {
+    return '#classifiers/' + START_ROUTE + '/' + encodeURIComponent(datasetId) +
+      (modelId ? '/' + encodeURIComponent(modelId) : '');
+  }
+
+  function trainHash(datasetId, modelId) {
+    return '#classifiers/' + TRAIN_ROUTE + '/' + encodeURIComponent(datasetId) +
+      (modelId ? '/continue/' + encodeURIComponent(modelId) : '/fresh');
+  }
+
+  function networkHash(datasetId) {
+    return '#classifiers/' + NETWORK_ROUTE + '/' + encodeURIComponent(datasetId);
   }
 
   function isTakingDrops() {
-    return !byId('classifiers-new').hidden && !send && (step() === 'empty' || step() === 'chosen');
+    return !byId('classifiers-image-import').hidden && !send && (step() === 'empty' || step() === 'chosen' || step() === 'hub');
   }
 
   // Why a folder dropped now is not taken.
   function refusedDropText() {
-    if (byId('classifiers-new').hidden) {
-      return 'To use a folder of pictures, press "Train a new classifier" first.';
+    if (byId('classifiers-image-import').hidden) {
+      return 'Choose a folder on this computer and Image classification first.';
     }
     if (send) {
       return 'Wait until the pictures have been sent.';
@@ -1031,7 +1277,10 @@
     if (step() === 'reading') {
       return 'Wait until the folder has been read.';
     }
-    return 'Press "Save another folder" first.';
+    if (step() === 'downloading') {
+      return 'Wait until the download from Hugging Face has ended.';
+    }
+    return 'Press "' + byId('classifiers-again').textContent + '" first.';
   }
 
   function wireDrop() {
@@ -1040,6 +1289,8 @@
     }, function (event) {
       var dropped = droppedDirectory(event);
       if (dropped.problem) {
+        // The drop error shows with the folder card.
+        chooseSource('folder');
         if (step() === 'chosen') {
           clearFolder();
         }
@@ -1052,7 +1303,7 @@
       }));
     }, function () {
       // The Classify view's picture choice takes a drop while the view can classify; else it is refused here.
-      if (byId('screen-classify').hidden) {
+      if (dialog || byId('screen-classify').hidden) {
         webui.announce(refusedDropText());
       } else if (byId('classify-main').hidden) {
         webui.announce('No picture can be classified here. ' + (byId('classify-unavailable-text').textContent ||
@@ -1061,8 +1312,8 @@
     });
   }
 
-  function start() {
-    screen = byId('screen-classifiers');
+  function startImageImport() {
+    screen = dialog.element;
     var folderInput = byId('classifiers-folder');
     var chooseButton = byId('classifiers-choose');
     if (!('webkitdirectory' in folderInput)) {
@@ -1084,7 +1335,9 @@
       }
       folderInput.value = '';
     });
-    wireDrop();
+    if (!dialog.catalogue) {
+      wireDrop();
+    }
     byId('classifiers-name').addEventListener('input', renderSaveReason);
     byId('classifiers-save').addEventListener('click', startSend);
     byId('classifiers-stop').addEventListener('click', function () {
@@ -1097,9 +1350,14 @@
       clearFolder();
       chooseButton.focus();
     });
+    ['classifiers-source-folder', 'classifiers-source-hub'].forEach(function (radioId) {
+      byId(radioId).addEventListener('change', function () {
+        chooseSource(byId(radioId).value);
+      });
+    });
     renderSaveReason();
     // Best effort: a reload or a closed tab deletes the unfinished dataset; a finish under way
-    // ends by itself. Whatever is left shows as "Not finished" in the list.
+    // ends by itself.
     window.addEventListener('pagehide', function () {
       if (send && send.datasetId && !send.isFinishing) {
         window.fetch(datasetPath(send.datasetId), {
@@ -1107,15 +1365,17 @@
         }).catch(function () {});
       }
     });
+  }
+
+  function start() {
+    screen = byId('screen-classifiers');
     document.addEventListener('webui:route', function (event) {
       var isHere = event.detail.screenName === 'classifiers';
-      if (!(isHere && event.detail.subPath[0] === NEW_ROUTE)) {
-        leaveSend();
-      }
       if (isHere) {
         applyRoute(event.detail.subPath, event.detail.isScreenChange);
       } else {
         webui.classifierTraining.close();
+        webui.classifierNetwork.close();
         webui.classifyView.close(false);
       }
     });
@@ -1130,7 +1390,7 @@
   }
 
   // The parts step 3 and the Trainings list (classifiers-train.js) share.
-  webui.classifiers = {
+  var form = {
     count: count,
     quoted: quoted,
     percentText: percentText,
@@ -1139,18 +1399,80 @@
     appendTableRow: appendTableRow,
     focusAfterRowDelete: focusAfterRowDelete,
     showListAlert: showListAlert,
+    placeDashboardRows: placeDashboardRows,
+    hasDataset: function (id) {
+      return listReply && listReply.datasets.some(function (dataset) { return dataset.id === id; });
+    },
     failureText: failureText,
     datasetPath: datasetPath,
+    datasetStateText: datasetStateText,
+    datasetResolutionText: datasetResolutionText,
+    datasetResolutionDetails: datasetResolutionDetails,
+    datasetTransformText: datasetTransformText,
+    datasetTrainingReason: datasetTrainingReason,
+    canTrainDataset: canTrainDataset,
+    setDatasetActions: setDatasetActions,
+    setDatasetDeleteReason: setDatasetDeleteReason,
+    confirmDeleteDataset: confirmDeleteDataset,
+    startHash: startHash,
     trainHash: trainHash,
+    networkHash: networkHash,
     refreshList: refreshList,
-    isListsShown: function () {
-      return !screen.hidden && shownView() === 'lists';
+    fillRows: fillRows,
+    setStep: setStep,
+    step: step,
+    limits: limits,
+    newDatasetReason: newDatasetReason,
+    showSaved: showSaved,
+    chooseSource: chooseSource,
+    // True while a folder is being read, is chosen or is being sent: a download does not take over the dialog then.
+    isFolderBusy: function () {
+      return Boolean(send) || step() === 'reading' || step() === 'chosen' || step() === 'sending';
+    },
+    // listener() after every read of GET /api/datasets (the limits and the count of datasets).
+    onList: function (listener) {
+      listListeners.push(listener);
+    },
+    // Refresh continuation choices if a dataset changes, including a rescan of picture sizes.
+    readyDatasetsKey: function () {
+      return (listReply ? listReply.datasets : []).filter(function (dataset) {
+        return dataset.state === 'ready';
+      }).map(function (dataset) {
+        return [dataset.id, dataset.category_count, dataset.finished_ms, datasetResolutionText(dataset)].join(':');
+      }).join(',');
+    },
+    isDatasetListShown: function () {
+      return screen && !screen.hidden && (shownView() === 'lists' || shownView() === 'new');
     }
   };
 
+  if (dialog) {
+    dialogHub = webui.createClassifierHub(form, dialog);
+    startImageImport();
+    return {
+      open: function (repo, config) {
+        if (!send) {
+          clearFolder();
+          chooseSource(repo ? 'huggingface' : 'folder');
+        }
+        refreshList();
+        dialogHub.open(repo, config);
+      },
+      close: function () {
+        dialogHub.close();
+        leaveSend();
+        if (!send && (step() === 'reading' || step() === 'saved')) {
+          clearFolder();
+        }
+      }
+    };
+  }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', start);
   } else {
     start();
   }
-})();
+  return form;
+};
+
+window.webui.classifiers = window.webui.createImageDatasetForm();

@@ -49,7 +49,7 @@
       return 'This copy of the program was built without graphics card support; the CPU is used.';
     }
     if (card.state === 'unusable') {
-      return 'This computer has no usable graphics card; the CPU is used.';
+      return 'The server has no usable graphics card; the CPU is used.';
     }
     if (card.state === 'in_use') {
       return 'In use: ' + card.detail + '.';

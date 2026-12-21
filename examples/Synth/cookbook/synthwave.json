@@ -1,0 +1,79 @@
+{
+  "title": "Overpass",
+  "key": "A minor",
+  "tempo": 96,
+  "chord_bars": 2,
+  "progression": "i VI III VII",
+  "sections": [
+    {
+      "name": "cruise",
+      "bars": 8
+    },
+    {
+      "name": "lift",
+      "bars": 8,
+      "progression": "VI VII i i"
+    }
+  ],
+  "tracks": {
+    "pad": {
+      "instrument": "saw_pad",
+      "play": "chords",
+      "volume": -1,
+      "settings": {
+        "tone": 1400
+      },
+      "sections": {
+        "lift": {
+          "settings": {
+            "tone": 2200
+          },
+          "volume": 1
+        }
+      }
+    },
+    "bass": {
+      "instrument": "analog_bass",
+      "steps": "1 1 1 1 1 1 1 1"
+    },
+    "kick": {
+      "instrument": "kick",
+      "steps": "x... .... x... ...."
+    },
+    "snare": {
+      "instrument": "gated_snare",
+      "steps": ".... x... .... x...",
+      "volume": 4
+    },
+    "hat": {
+      "instrument": "hat",
+      "steps": "x.x. x.x. x.x. x.x.",
+      "spread": 0.3
+    },
+    "arp": {
+      "instrument": "square_pluck",
+      "octave": 4,
+      "steps": "1 3 5 8 5 3 1 3 5 8 5 3 1 3 5 3",
+      "volume": 3,
+      "spread": 0.3,
+      "echo": {
+        "delay": 0.75,
+        "feedback": 0.3,
+        "repeats": 2
+      },
+      "lowpass": 2400
+    },
+    "lead": {
+      "instrument": "soft_lead",
+      "only": [
+        "lift"
+      ],
+      "volume": -2,
+      "reverb": {
+        "size": 2.4,
+        "mix": 0.3
+      },
+      "steps": "E5 - - - - - D5 - | C5 - - - - - . . | B4 - - - C5 - D5 - | E5 - - - - - . ."
+    }
+  }
+}

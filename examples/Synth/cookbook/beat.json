@@ -1,0 +1,16 @@
+{
+  "key": "A minor",
+  "tempo": 100,
+  "bars": 2,
+  "progression": "i VI",
+  "tracks": {
+    "kick": {
+      "instrument": "kick",
+      "steps": "x... x... x... x..."
+    },
+    "bass": {
+      "instrument": "sub",
+      "steps": "1 . . . 1 . . . | 6 . . . 5 . . ."
+    }
+  }
+}

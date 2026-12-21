@@ -34,12 +34,12 @@ reach it.
 ## Threading model
 
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
-2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
+2. HTTP threads handle requests, including network checks and dataset previews. They also submit jobs, request cancellation and read JSON snapshots.
 3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
-4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify, dataset_transform) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 6. One download worker thread runs download jobs, beside the compute job.
-7. Dataset routes (`server/uwebuidatasets.pas`) decode, shrink and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
+7. The dataset picture upload route (`server/uwebuidatasets.pas`) decodes and writes each picture on the HTTP thread that received it. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
 
 ## The model list while the server runs
 
@@ -96,6 +96,12 @@ JobId := Handler.JobSystem.Submit(TMusicJob.Create('music', 'Music · ' + Prompt
   Handler.Options.TestStepDelayMs));
 ```
 
+**A job that makes a file with no model** (Synth): subclass `TWebUIOutputJob`,
+the base of `TWebUIGenerateJob`, and supply `WriteOutput(FileName, Info)`;
+its route subclasses `TWebUIOutputFeature` and supplies `AcceptRequest`
+(true with the job, else the refusal and optional `Details`, extra fields of
+the error object such as `problems`).
+
 **Any other job**: subclass `TWebUIJob` (`server/uwebuijobs.pas`), override
 `Execute`, report with `ReportProgress` and stop at `CheckCancelled`.
 
@@ -138,6 +144,15 @@ event records the failure sentence) and the chat loads use it.
 **Holding a job**: `Handler.JobSystem.SubmitHeld(Job)` submits it and returns
 it with one extra reference for the caller; `Release` it when done. `Submit`
 returns only the id (the lane may finish and prune the job at once).
+`OnEnded` (set before submitting) is called once the job's final state is
+set, on the thread that ended it (its lane, or the one that cancelled it
+while queued), outside the job's lock; it is read and written under that
+lock, and an exception it raises is logged, not passed on. The studio's
+variation batches chain their next task from it. A holder sets it to nil
+before it lets the job go (`TWebUIHeldJobs.ClearOnEnded`); since a hook
+already read can still run, shutdown stops the lane workers
+(`JobSystem.StopWorkers`, after `Jobs.CancelAll` and the HTTP server) before
+the handler and its features are freed.
 `FindById` also adds a reference. After `Jobs.CancelAll` (the program
 stopping) both raise `EWebUIJobsStopping` and free the job; `HandleRequest`
 answers that exception with 503 and its sentence.
@@ -225,9 +240,18 @@ Helpers for handlers: `SendJSON`, `SendError`, `ParseJSONObjectBody`
 the request and the model on the HTTP thread, hands the parsed request object
 to a `TWebUIChatJob` (which owns it), submits it with `SubmitHeld` and waits with
 `WaitUntilFinishedForever`: the compute lane is the one lock, and the engine
-runs on the compute thread that owns it. The job loads the entry through
-`BeginCheckpointLoad` (the loaded checkpoint is a `TWebUIChatCheckpoint` that
-owns its `TChatEngine`), then makes a `TWebUIChatHTTPHandler` (a
+runs on the compute thread that owns it. By default the job loads the entry
+through `BeginCheckpointLoad`. A `TWebUIChatCheckpoint` owns its `TChatEngine`.
+
+With `require_loaded: true`, `FindChatEntry` calls `LoadedChatEntry` on
+the HTTP thread before submission. It resolves the Chat entry on disk
+and checks `Slot.IsLoadedWith` against the current engine settings.
+`TWebUIChatJob.Execute` repeats that check, compares the entry with
+`FEntry` and verifies the engine in `FSlot.Current` on the compute thread.
+Either thread can return 409 `chat_model_not_loaded`. This path bypasses
+`EnsureEngine`, so a queued request cannot reload or replace a model.
+
+Once it has the engine, the job makes a `TWebUIChatHTTPHandler` (a
 `TChatHTTPHandler` whose `/v1/models` lists the chat entries on disk) for this
 one request and calls its `HandleChatCompletions` or `HandleCompletions` (the
 endpoint the outer router resolved), which writes the reply into the HTTP
@@ -270,13 +294,19 @@ any other, so the next request prefills from a clean cache. Jobs and loaded chec
 copies of what they need (catalogue, slot, `TChatOptions`), never the feature,
 so the feature may be freed before the job system.
 
-**Generation jobs (`server/uwebuioutputs.pas`)**: a job that
-makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
+**Generation jobs (`server/uwebuioutputs.pas`)**: `TWebUIOutputJob` makes
+one output file: its `Execute` sets `result.stage` to `generating`, allocates
+the output id, calls `WriteOutput` with the temporary file name, publishes the
+file with its sidecar (no `checkpoint` when `OutputCheckpointId` is empty) and
+puts it in `result.output`; it owns the settings, the info, the companions,
+`ReportStep` and the failure rules. A job that
+makes one output file with a model subclasses `TWebUIGenerateJob` (a
+`TWebUIOutputJob`) and supplies the loader
 and the generate step; the base class does the rest in `Execute`: it calls
 `BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
 `Loaded <name>`) with the engine settings in force when the job started and
-the settings its `EngineSettingKinds` names (default none; every task but
-training a classifier: `use_graphics_card`, read in `LoadCheckpoint` through
+the settings its `EngineSettingKinds` names (default none, model inference
+uses `use_graphics_card`, read in `LoadCheckpoint` through
 `OpenCLChoice` and reported by `ReportCompute`: the phase `Running on <...>`
 and `NoteOpenCLOutcome`), sets `result.stage`, allocates the output id, passes the
 temporary file name to `Generate`, publishes the file with its sidecar and
@@ -316,8 +346,9 @@ end;
 
 ```
 
-The POST route of such a job subclasses `TWebUIGenerateFeature`
-(`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
+The POST route of such a job subclasses `TWebUIGenerateFeature` (a
+`TWebUIOutputFeature`, which parses the body, answers a refusal and submits
+the job) (`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
 the body on the HTTP thread (true with the entry and the settings, else the
 status, `error.code` and sentence), `CreateJob` builds the job (which owns the
 settings); the base class parses the body, sends the refusal or submits the
@@ -346,6 +377,145 @@ so the ETA counts steps only.
 per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
 the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
 (`uwebuicheckpoints`) is the shared sentence for a loader that fails.
+
+**Synth (`server/uwebuisynth.pas`)**: `TWebUISynthFeature` (a
+`TWebUIOutputFeature`) serves `POST /api/synth`, `GET /api/synth/catalogue`
+and `GET /api/synth/templates/<name>`. `AcceptRequest` reads the score on the
+HTTP thread (`SynthReadScore`; `ESynthScoreProblems.Places` gives each
+problem's place) and refuses it with `Details` `{"problems": [...]}`
+(`SynthProblemsJSON` of `neural/neuralsynthcatalogue.pas`, shared with the
+program `examples/Synth`). `TWebUISynthJob` (a `TWebUIOutputJob`: no model,
+no slot; output kind `synth` for a score, `synth_sound` for a sound) renders
+on the compute lane with `NeuralDefaultThreadCount` threads;
+the renderer's `OnProgress` reports the step and returns `not
+CancelRequested`, so Stop ends the render. The templates are the files of
+`examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
+the tests read.
+
+**Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
+of the studio screen, ported from `session.py` and the session part of
+`app.py` of schu-video-generator. `TWebUISynthSessionStore` saves one working
+draft and up to 50 undo or redo steps in
+`<data>/synth-sessions/<id>/session.json`. Every edit gets a version number.
+The store records `last_version` so history removal cannot reuse a number.
+Draft entries carry `draft: true` and `text`. `SessionJSON` omits their texts.
+`KeepVersion` saves the score to `versions/v0001.json`, ... before a note,
+proposal, saved hand-off or variation batch refers to it. `VersionText`
+reads either representation, including scores from older sessions.
+
+`Load` can start a session from a template, score text or a built-in blank
+score. `KeepFacts` caches `has_music` with the outline for each
+score text. `IsBlankScore` also checks that version 1 has origin `blank`.
+This keeps an import of the same text in edit mode. `ScoreJSON` and `Ask`
+use the same test for the requested version.
+
+The Library treats each session as a project. `SaveSession` records the
+update time. A project can also carry `favorite`, `collections`, `last_take`
+and `takes` in the same file. Each take stores a version number, a render
+key, a title and the listening WAV's sample and channel counts.
+`TWebUISynthStudioFeature.SaveTake` takes the render lock followed by the
+session lock, copies the full listening WAV to `masters/<render key>.wav`
+through a temporary file if needed, calls `KeepVersion`, and commits the
+take and the version's `kept` flag together. The Library uses this master
+even after the preview cache evicts the render or a new build changes the
+render key. Listing existing projects requires no migration.
+
+The project and each take can carry a `trashed` boolean in `session.json`.
+The store treats a missing flag as false. Restoring a project preserves
+individual take flags. `TSynthStudioStorage.AddProject` groups masters by
+render key within a project and counts each file once for both `GET storage`
+and `POST library/purge`. `ChangeTrash` takes the export, render and session
+locks in that order. The server checks the removal plan again under those
+locks. A take purge writes all new session records to temporary files
+before removing any masters. It replaces a project's session record only
+after removing its selected masters. A project purge keeps the record
+until the other files have gone. Both operations keep a failed removal
+visible in Trash for retry.
+
+The store also keeps these project files.
+
+- `TWebUISynthStudioCheckJob` writes `checks/<render key>.json` and
+  `checks/<render key>.spectrogram`.
+- The store writes listening notes to `notes.json.part` and renames it to
+  `notes.json` under the store's lock. `neural/neuralsynthnotes.pas` places
+  each note in the current version.
+- **Ask an AI agent** calls `TWebUISynthSessionStore.Ask` with
+  `dry_run: true` to preview a prompt without writing project files.
+  `ReadProject` checks the supplied revision under the session lock before
+  and after `Ask` computes the parent diff outside the lock. `Ask` skips the
+  saved check for blank scores. For other scores, `SynthAgentCheckSummaryJSON`
+  selects musical diagnostics by default or includes the full report for
+  `for_narration: true`. `Ask` computes `prompt_key` from the prompt text.
+  A new audio check can change the key without changing the revision.
+  **Review proposal** and **Advanced · Synth propose** send the key back.
+  After verifying the revision and key, `Ask` reuses an identical saved
+  request or keeps the base score and its parent, writes `request.json`
+  and advances the revision.
+- `PasteReply` and `DecideProposal` check the supplied revision. `PasteReply`
+  also checks the supplied request id against `request.json`. The store
+  records proposals from the reply field and the `Synth propose` inbox
+  in `proposals.json`. The [client](CLIENT.md#agent-prompts-and-replies)
+  handles local Chat separately. Only **Review proposal** sends the
+  pasted or local reply to `PasteReply`.
+- `POST export` writes new downloads to `exports/<name>` using
+  `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
+- `POST variations` creates a batch in `variations/bNNNN/` with candidate
+  scores `a.json` through `d.json` from `neural/neuralsynthvariations.pas`.
+  The store writes `batch.json.part` and renames it to `batch.json` under
+  its lock. `TWebUISynthVariationRun` queues each render or check in the
+  compute lane through the previous job's `OnEnded`, outside the store's lock.
+
+The server generates session ids (`YYYYMMDD-HHMMSS-xxxx`) without using the
+compute lane's `RandSeed` and checks each id's shape before it builds a
+path; version files are named from the number only. One lock serialises
+every read-modify-write of `session.json` (the original's `RLock`);
+`session.json` is replaced with `ReplaceFileWith`. A refusal is
+`ESynthStudioRefused` (status, code, sentence, problems). The studio stores
+temporary renders as outputs of kind
+`synth_render` in the output store: `TWebUISynthStudioRenderJob` is a
+`TWebUISynthJob` of that kind (its `ScoreWritten` hook adds the listening
+WAV companion and the render's numbers). The studio limits temporary
+previews by bytes. `TWebUISynthStudioFeature` keeps,
+under its own lock, the map render key -> output id (read once from the
+outputs at the first render, then taken from each finished task), the
+active task per key and the newest task per session (`TWebUIHeldJobs`); a
+new render request drops the session's queued one with
+`TWebUIJob.CancelIfQueued`, which checks the job is still queued under the
+job's lock, so a job the lane has just taken is never stopped by it. The
+feature also owns a `TSynthStemCache` (`neural/neuralsynthstems.pas`, its
+own lock, 768 MB in memory, least recently used out): the render task gives
+the renderer the kept stems through `OnKeptStem` and keeps the new ones from
+`OnStemRendered` (both `TSynthScoreStems`), keyed by `SynthTrackKeys`; a
+muted listening mix (`TWebUISynthStudioMixJob.MixKept`) runs on the HTTP
+thread when every stem it needs is kept, outside the feature's lock: its key
+goes into the feature's `FMixing` list under the lock first, so a second
+request for the same mix waits for that file instead of writing it too; when
+a stem is no longer kept the mix goes to the compute lane as a task that
+renders the missing ones.
+The clean-up (`cleanup.py`, `GET disk` and `POST cleanup`) is the store's
+`DiskJSON` and `CleanUp`, called by the feature's `CleanUpSession` with the
+export lock, the feature's lock and the store's lock taken in that order (the
+order every other path takes them in; the output store's lock last), so no
+export reads a render, no render is found, published or cut and no
+`session.json`, batch or inbox file changes between the list and the
+removal. `CleanUp` reads the render key of every version, ports
+`kept_keys` (current, first, starred, the newest batch's candidates, the last
+8 versions; the keys of the batch under way as `extra`) and the 1 GB cap,
+groups the session's `synth_render` outputs by `settings.render_key`, and
+lists the kinds this port adds (mixes and section cuts beside a kept render
+but the current version's, checks no version or batch names, server exports
+older than an hour, `inbox/*.read`). The list's fingerprint (`plan`, SHA-1 of
+its sorted lines) must come back for the removal, which is computed again
+under the same locks and refused (409) when it differs. A render output with
+a `.tmp` file beside it or a mix being made on a request thread (`FMixing`)
+is in use and left. `GET variations` without `batch` reads at most the
+newest 50 `batch.json` under the store's lock only; the feature's lock is
+taken after it just to read the batch under way, and a batch read
+`running` that is not under way is read again before it is marked stopped.
+`proposal/decide` saves `session.json`, then `notes.json`, then
+`proposals.json`: until the last save the proposal reads pending, and every
+change it makes repeats to the same result, so deciding again after a crash
+finishes it.
 
 **Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
 `TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`
@@ -499,7 +669,13 @@ Width, Height, StepCount, Guidance, Seed, Image)`, `SchedulerName`, and the
 events `OnStage` and `OnStep`); `TWebUIStableDiffusionPipeline` and
 `TWebUIQwenImagePipeline` translate their library pipeline's `OnPhase` and
 `OnStep` into those events (`CreateWebUIImagePipeline(Family, ...)` picks
-one). The job turns a stage into a phase line and a detail through
+one). Both pipelines keep their parts loaded from `Load` until the slot
+unloads the checkpoint (`TStableDiffusionPipeline.LoadComponents`,
+`TQwenImage21Pipeline.LoadComponents`; the Qwen one also keeps the last
+prompt's and negative prompt's embeds, `EncodeKeptPrompt`, and frees the
+vision tower and the VAE encoder after each edit); the image job unloads it
+after a failed graphics card call or `EOutOfMemory` during an image. The job
+turns a stage into a phase line and a detail through
 `ReportStep` (so the test delay and Stop apply), restarts the generating
 clock at the first step, and writes the PNG with
 `SaveImageFromVolumeIntoPNGFile` (`neuraldatasets`), which writes PNG
@@ -613,38 +789,99 @@ owns `<data>/datasets/`: `CreateDataset` (the name and category checks),
 `AddPicture` (a `TNNetVolume` written as the next PNG of a category in
 `training/` or `held-out/`), `Finish` (`SplitPictures`: unusable categories left out, about 1 in 10 of
 each other category held out by `ShuffledPositions` of the seed, folders
-renumbered, then `CheckLayout` compares every folder with the kept categories;
-the ready record is written only after that, and any failure past the first
-change leaves the dataset `broken`, which only Delete accepts), `Delete`, and
-`Reserve` / `Unreserve` for a job that reads a ready dataset (Delete answers
-409 meanwhile). The code says category; the page says class. The folder of a
-category is its position (`000`, `001`, ...), because the library's folder
-loaders (`TClassesAndElements.LoadFoldersAsClasses`, through
-`CreateFileNameListsFromImagesFromFolder`) sort folder names and number the
-classes in that order. `TWebUIDatasetsFeature` serves the routes; its picture
+renumbered, then `CheckStoredPictures` checks every folder
+against the kept categories). The store records the resolution across both
+splits. `Reserve` and `Unreserve` protect ready datasets from deletion while
+a training or transform job needs them. `ListPictures` verifies both splits
+in category order, including for registered server folders, which it checks
+with `ListExternalPictures`. `TWebUIDatasetsFeature` serves the routes; its picture
 route reuses `UploadBodyRule`, `UploadRequestBody` and `DecodeUploadedImage`
-of `uwebuiuploads` and `ResizeImagePIL` of `neural/neuralimageresize.pas`.
-`WebUIServer.lpr` calls `LoadAll` at start (receiving and broken datasets and
-record-less folders are deleted; a linked `datasets` folder disables the store). A later training job (C3) calls `Reserve`, reads
-`PartFolder(Id, wdpTraining)` and `PartFolder(Id, wdpHeldOut)`, and calls
-`Unreserve` when it ends (the training job of `uwebuiclassifiers` does); a download job (C7, C8) calls `CreateDataset` with
-its own source kind, `AddPicture` with the part each picture belongs to, and
-`Finish`, which keeps the held-out pictures a category already has. The
-selftest checks each route and refusal, the split (counts, nothing lost, the
-same files for one seed), hostile class names, the start-up and idle cleanup,
-and delete.
+of `uwebuiuploads`. It keeps both dimensions unless the caller supplies
+`max_side`, in which case `ShrinkDatasetPicture` uses `ResizeImagePIL` of
+`neural/neuralimageresize.pas` to shrink larger pictures.
+`WebUIServer.lpr` calls `LoadAll` at startup to remove unfinished datasets
+and scan older records missing resolution or an external fingerprint.
+List and detail requests use the in-memory summary.
+
+**Dataset transforms** (`server/uwebuidatasettransform.pas`,
+`server/uwebuipicturetransform.pas`). The [transform route](API.md#post-apidatasetsidtransform)
+uses `TWebUIPictureTransform.Geometry` for both the HTTP preview and the
+compute job. `TWebUIDatasetTransformJob` reserves the source and checks its
+files before and after the transform. CPU workers apply crop, padding and
+resize filters in bounded batches. Model enlargement uses one shared
+`TWebUIUpscaler` from the checkpoint slot with the current OpenCL settings.
+The job writes pictures in source order using `AddPicture` and preserves
+the class and split of each picture. Only the job can access the unfinished
+copy (`Writer`). It checks for pending cancellation in `EndCancel(true)`
+before `Finish` publishes the copy. A failure or cancellation deletes the
+unfinished copy. `Finished` releases the source even on queued cancellation.
+
+**Hugging Face datasets (`server/uwebuihubdatasets.pas`)**: a public image
+dataset on Hugging Face read into the store through Hugging Face's dataset
+viewer (task C0's lane; routes in [`API.md`](API.md#hugging-face-datasets-post-apihub-datasetslook-up-post-apihub-datasetsdownload),
+rules in [`SECURITY.md`](SECURITY.md#hugging-face-datasets)).
+`LookUpHubDataset` runs on the HTTP thread (2 at a time, no retries) and
+returns `TWebUIHubDatasetFacts` (name, pinned revision, configs, parts, class
+columns with counts); `HubDatasetFactsJSON` is its reply. The download is a
+`TWebUIHubDatasetDownloadJob` on the download lane, after a second look-up on
+the HTTP thread; it makes its receiving dataset only when it starts (so the
+store's idle clean-up cannot remove it while it waits), reads `/rows` pages
+of each part (every row carries its class), then `/filter` pages only for
+classes still short.
+
+The job uses `NeuralDefaultThreadCount` on the server to size a private
+`TNeuralThreadList` for both parts. It needs at most one worker per planned
+picture and per row of one viewer page (100 rows). The download lane handles
+single-row batches itself, including every batch on a single CPU thread.
+Each worker creates its own `TWebUIHubReader` on first use, fetches one
+picture and decodes the response directly through `TStringBodyStream` and
+`ReadDatasetPicture` at the resolution the viewer supplies.
+After checking the file header, `DecodeUploadedImage` passes the source
+pixel count to the job's `TryReservePixels`. The job limits a batch to
+16,777,216 pixels and holds reservations until the end of the batch.
+Batches with more than four rows leave 4,194,304 pixels for one serial
+decode. If the remaining space cannot hold another picture, the worker
+keeps only the compressed response and returns. All 100 CIFAR-10 pictures
+on a page fit at once.
+The download lane waits for the workers, then `SaveRow` decodes any
+deferred picture, calls `AddPicture` in row order and frees the volume.
+The job frees all remaining volumes and replies when it finishes or abandons
+a batch, including after a 403 or Stop. It owns the per-class counts and duplicate checks
+and reuses the first reader for pages between batches. A pending picture
+can fill a class only if the decoder accepts it. The download lane revisits
+the next row for that class after the batch when the cap depends on that
+outcome. `TWebUIHubDatasetClient` checks page revisions and shares the
+request and byte limits and the retry deadline across readers.
+
+The job waits for the workers before deleting a receiving dataset on Stop
+or failure (`Delete(Id, true)`). It reuses from `uwebuiaddedmodels`
+the address parser (`ParseHubAddress`, shared with the model parser), the
+size-capped reader (`TWebUIHubReader`, now with refused redirects and the
+answer's headers), the licence helpers and `HubAnswerRefusalText`; from
+`uwebuidatasets` `DatasetNameProblem`, `DatasetCategoryNames` (names from
+elsewhere made to pass the class-name rule) and the source details kept in
+the record. The selftest's fake Hub (`FakeHubDatasetAnswer`) serves a canned
+viewer for `hubdata/*`: a look-up, each refusal, the config and column
+choices, hostile names, a download (folders, counts, original dimensions,
+the record's source, the pages it read), a split ordered by class (the
+`/filter` top-up and its length), a long name cut to 80, out-of-order
+picture responses, duplicate links with different signatures, a replacement
+for an unreadable picture, batches with one, four and five workers,
+expired and refused links, overlapping retries,
+Stop during a retry pause, a revision change and a foreign picture link.
 
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
 /api/classifier-training` checks the request on the HTTP thread
 (`CheckClassifierSettings`, `CheckAdvancedNumber` with the settings' own
 advice), reserves the dataset and submits a `TWebUIClassifierTrainingJob`
-(kind `training`); the job's `Finished` unreserves it. The job lists the
-dataset's two parts with the library's folder loader, builds the network
-with `THistoricalNets.AddSimpleImageClassifier` (the library's copy of the
-plant-leaf example's layers, which that example and the malaria example
-build too; C10 replaces it for a layer list), and runs `TNeuralImageLoadingFit.FitLoading` on min(CPU threads, batch size,
-training pictures) threads, with messages hidden and
-the library's best-model file pointed into the `.partial` folder. Its own
+(kind `training`). The job releases the reservation in `Finished`.
+`ListPictures` supplies the file lists. For a fresh run, the route checks
+the ready-made or custom network and the job builds it at the dataset width
+and height. `ClassifierTrainingThreadLimit` estimates how many worker copies
+fit in memory. The job also limits workers by batch size and training picture
+count. `TNeuralImageLoadingFit.FitLoading` runs with `StrictImageLoading`,
+`HasResizing = false` and `MaxCropSize = 0`. The job keeps the library's
+best-model file in the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
 Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
@@ -671,6 +908,58 @@ held-out pictures, the refused dataset delete, the files, the listing, Stop
 after one epoch, after the last and inside the first, rename, remove, and a
 restart.
 
+**Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
+the model up (`FindStart`: a trained classifier entry whose record
+`ReadTrainedClassifierFacts` accepts and whose `classifier.nn` exists) and
+compare both input dimensions and the ordered class names using `CanContinue`.
+Both filters of `GET /api/classifier-training` use the same test.
+At its start the job's `TakeStart` reserves the model as
+`BeginCheckpointLoad` does (`Reserve` under `FilesLock`), takes its current
+name, checks compatibility again, keeps its `training.json` (`FStartRecord`) and
+loads its network with `LoadTrainedClassifierNetwork` in place of
+`BuildClassifierNetwork`, then unreserves it. The fit gets
+`InitialEpoch` = the model's `best_epoch` (`classifier.nn` holds that epoch's
+network; `epochs_done` for a record without it) and `FitLoading(...,
+InitialEpoch + epochs)`: the library starts its epoch counter
+(`FCurrentEpoch`) there, so `OnEvaluate` numbers the new epochs on and
+`CheckLearningRate` gives the rate the new settings give at that epoch; the
+optimizer object is new. Progress counts the new epochs only;
+`AllEpochsJSON` and `StretchesJSON` join the starting record's lists with the
+new ones for the result and the record. Only the new `.partial` folder is
+ever written. The selftest continues "Colour late stop" for 1 more epoch:
+refusals, the two filters, the new model (epoch 2 numbered by the fit), its
+record, the old folder's sizes and MD5 sums unchanged, its detail facts,
+Classify with it, and its listing after the start was removed.
+
+**Networks built by hand (`server/uwebuinetworks.pas`)**: `GET
+/api/networks` gives the layer kinds, their settings, the limits and the
+starting stacks (`NetworkVocabularyJSON`). `POST /api/networks/check`
+reads a custom list with `ReadNetworkLayers` or selects `ReadyMadeLayerSpecs`
+when the request omits `layers`. `ReadClassifierInputSize` accepts an
+explicit width and height, otherwise it takes the uniform dataset size
+or the 64 × 64 preview default. `CheckClassifierNetwork` runs on the HTTP
+thread. `CheckLayerSizes` checks the entire stack against the weight and
+buffer limits before `BuildClassifierNetwork` adds the RGB input layer at
+the chosen dimensions, each listed layer through
+`TNNet.AddLayer` with the library's own classes
+(`TNNetConvolutionReLU`/`Linear`, `TNNetMaxPool`, `TNNetAvgPool`,
+`TNNetMovingStdNormalization`, `TNNetChannelStdNormalization`, `TNNetDropout`,
+`TNNetFullConnectReLU`/`Linear`) and the category layer
+(`TNNetFullConnectLinear` + `TNNetSoftMax`, as `AddSimpleImageClassifier`
+ends). It checks each layer's `Output` sizes and `CountWeights` against
+the calculated values. `LayerReportJSON` includes bias counts in
+`parameters`. `EstimatedClassifierBytes` estimates one trainable CPU copy
+for the preview and the training worker limit. At most
+`csWebUIMaxNetworkChecks` (2) builds run at once (a unit-wide
+`TWebUIBodySlots`; more answer 429); the network is freed on every path. The
+training route runs the same check before it submits, and the job builds
+with the same routine. The selftest compares the reported sizes and weights
+with the same layers built directly, the ready-made stack with
+`AddSimpleImageClassifier` (structure string), the refusals and their
+sentence, the time of a refused 6-billion-weight layer, and trains the
+1-epoch "Colour late stop" classifier with a hand-built list that the
+classify checks then load.
+
 **Classify (`server/uwebuiclassify.pas`)**: `TWebUIClassifyFeature` serves
 `POST /api/classify` for trained classifiers (task `classify`), a third
 `TWebUIImageSourceFeature` beside Image Enlarge and Cut Out. Its
@@ -692,14 +981,15 @@ overrides only `CreateSession(Local, OpenCL)`, and
 `IsInputCompanion` false: `ReadSplitImageSource` moves the upload into the
 output's own file name, so the picture is the output file and the answer is
 its `info` (the page's result area and Recent list read outputs). The load
-puts a `TWebUIImageClassifier` in the slot: `LoadTrainedClassifier`'s network
-with dropouts off and `SetTrainable(false)`, the names, and a `TNeuralImageLoadingFit` set from the
-record's `held_out_pass`. `Classify` shrinks the picture as the dataset store
-does (`ShrinkDatasetPicture` of `uwebuidatasets`, now shared with
-`ReadDatasetPicture`), stretches and encodes it as the training loader
-(`CopyResizing`, `RgbImgToNeuronalInput(csEncodeRGB)`) and calls
-`ClassifyImage`; the job fails with a sentence when an output is not a
-number, lists the top outputs highest first (equal ones in category order)
+puts a `TWebUIImageClassifier` in the slot with a network from
+`LoadTrainedClassifierNetwork`, dropout off, `SetTrainable(false)` and a
+`TNeuralImageLoadingFit` configured from `held_out_pass`. `Classify`
+resizes to the saved dimensions (`CopyResizing`), encodes RGB with
+`RgbImgToNeuronalInput(csEncodeRGB)` and calls `ClassifyImage`. Only a
+legacy `side: 64` record adds `ShrinkDatasetPicture` before this step.
+The output keeps the original picture size in `info.width` and `info.height`
+and the model size in `info.input_width` and `info.input_height`.
+The job fails when an output is not a number, lists the top outputs highest first (equal ones in category order)
 and writes them with `RoundedNumberJSON` of `uwebuihttp` (a
 `TWebUIPlainNumber`, plain decimals instead of fpjson's `Str` form). The
 details reply gets `limits` (`UploadedImageEntryLimitsJSON`) and `classifier`

@@ -9,7 +9,8 @@ Made by two tools (Python, numpy and PyYAML: the original's own needs):
 
 ```
 python3 -I tools/synth_score_to_json.py --all   # scores/  (convert + check)
-python3 -I tools/synth_fixture.py               # dsp.json, parsed/, instruments-table.json, sounds.json, instruments.json
+python3 -I tools/synth_fixture.py               # dsp.json, parsed/, instruments-table.json, sounds.json, instruments.json,
+                                                # effects.json, render.json, check.json (--only effects,render: just those)
 ```
 
 `synth_score_to_json.py SCORE.yaml [-o SCORE.json] [--check]` converts one
@@ -19,17 +20,24 @@ score file. Both tools take `--source`; `synth_fixture.py` takes `--out`.
 
 | File | What it holds | Comparison on the Pascal side |
 | --- | --- | --- |
-| `scores/beds/*.json` (17) | the original's templates (`studio/beds/*.yaml`) | input of S3 (reader) and S5 (render) |
-| `scores/examples/*.json` (12) | the original's example scores (`examples/**/assets/music/*.yaml`) | input of S3; the 10 marked orchestral in the manifest: input of the refusal sentence |
-| `scores/manifest.json` | each converted file, the YAML file it came from, and `orchestral: "refused in the first version"` with the instruments for the 10 that use orchestral instruments | - |
-| `parsed/<group>/<name>.json` (19) | per score without orchestral instruments: the structure the original's reader builds and the note events | **equal** (floats relative 1e-9) |
-| `instruments-table.json` | the 27 non-orchestral instruments (kind, group, words, level, octave, harmonics, settings with default, low, high, words, choices), the 17 orchestral names, the effects' fields | **equal** |
+| `examples/Synth/templates/*.json` (17; named `beds/<name>.json` in the manifest) | the original's templates (`studio/beds/*.yaml`); the one copy is the Synth program's data, outside this folder | input of S3 (reader) and S5 (render), through `SynthScorePath` of `tests/SynthMeasures.pas` |
+| `scores/examples/*.json` (12) | the original's example scores (`examples/**/assets/music/*.yaml`; 10 use orchestral instruments) | input of S3 |
+| `scores/manifest.json` | each converted file and the YAML file it came from | - |
+| `parsed/<group>/<name>.json` (29) | per score: the structure the original's reader builds and the note events | **equal** (floats relative 1e-9) |
+| `instruments-table.json` | the 44 instruments (kind, group, words, level, octave, harmonics, seeded, range of notes, settings with default, low, high, words, choices), the effects' fields | **equal** |
 | `dsp.json` | filters, tone, fades, band sweep, K-weighting, loudness, finishing steps, WAV sample rule | **within a tolerance**: each block names its own (`compare`) |
-| `sounds.json` | the 41 built-in sound effects, 3 renders each, as measures | per sound `compare`: `exact` or `range` |
-| `instruments.json` | the 27 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
+| `sounds.json` | the 41 built-in sound effects (name, description, use, duration and its range; pitch and intensity settings), 3 renders each, as measures | the table **equal**; per sound `compare`: `exact` or `range` |
+| `instruments.json` | the 44 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
+| `effects.json` | the track effects' processing (`effects.py`) on formula inputs: curves, smooth, swept filter, echo, widen, duck dip, gate window | **within a tolerance**: each block names its own (`compare`) |
+| `check.json` | `vidgen music check`'s report (`check_dict` unrounded, plus the printed text) of the two scores of render.json and of bars 2-3 of render_check, and of 3 pieces' bars (horizon 5-20, breakthrough 1-8, bright 1-8) over 6 draws each (seed + k, every random draw shifted by k: the drums' noise does not follow the score's seed): facts, sections, tracks, findings (topic, level), every key's fit | the two scores and the bar range **within 1e-5 dB and 1e-8 of a share**, verdict, findings, advice and text equal after the declared rewordings (YAML to JSON, the program's name); the pieces within the seeds' range widened, the same findings: `tests/TestNeuralSynthCheck.pas` |
+| `check-compare.json` | made by `tools/synth_check_compare_fixture.py` (S19): `compare_rows` and `compare_text` of two pairs of scores (render_check and loop_check; voice and bass of check-edits) checked at the common hop, and the size of their `spectrogram_image`; `check_music_audio` of loop_check as `Synth render` writes it (`--wav`; its SHA-1), unrounded and rounded facts, the text, the picture's size and its spectrogram's colours (`_colour`); the start of `decode_audio`'s refusal | the table and text **equal**; the audio check within 1e-5 dB and 1e-8 of a share, its text equal after the declared rewordings, its rounded facts equal; picture sizes equal; colours within 1 (equal at 48,000 of 48,000 values): `tests/TestNeuralSynthCheck.pas` |
+| `edit.json` | made by `tools/synth_edit_fixture.py` from the studio's `song.py`, `inspector.py`, `edits.py` and `app._apply_ops` (the templates read as YAML, which JSON is): `describe_score` of the 17 templates (without the tracks as written) and every chord's Roman numeral; `default_steps` of the 44 instruments in 4/4, 3/4, 6/8; `studio_catalog` (units, scales, integers); Python's `round(x, n)` of 3000 doubles made by one formula (as a SHA-1); 87 edit cases on the two small scores of the original's tests `test_studio_song.py` / `test_studio_inspector.py` (converted to JSON) and on templates: labels, notes, the result (whole, or the SHA-1 of its 2-space-indented JSON for a template), the places of its problems, or the refusal | **equal** (outline floats relative 1e-9), sentences after the declared rewordings (`rewordings` in the file: JSON for YAML; a set's label shows its value as JSON): `tests/TestNeuralSynthEdit.pas` |
+| `render.json` | a one-shot and a loop of deterministic instruments rendered whole (measures, every 401st sample, dense windows); the 17 templates and 3 examples' length, loudness, peak, warnings | see "render.json" below |
 
-Total size: 1.20 MB. By part: scores 0.31 MB (indented, for reading), parsed
-0.44 MB, dsp 0.27 MB, sounds 0.12 MB, instruments and table 0.05 MB.
+Total size: 2.22 MB in this folder, and the templates 0.09 MB. By part: scores 0.31 MB (indented, for reading), parsed
+0.95 MB (the 10 orchestral scores 0.51 MB), dsp 0.27 MB, sounds 0.17 MB,
+instruments and table 0.10 MB, effects 0.14 MB, render 0.09 MB, check 0.09 MB,
+edit 0.15 MB.
 
 ## The JSON score format
 
@@ -181,6 +189,8 @@ Inputs are not stored; each case gives a formula the Pascal test computes in
   `ch` 0, `phase` 0, `from` 0, `to` n). With `channels` 1 the input is mono.
 - `{"kind": "impulse", "n", "at", "amp"}`: zeros, `amp` at sample `at`.
 - `{"kind": "linspace", "n", "from", "to"}`: numpy's `linspace`.
+- `{"kind": "impulses", "n", "channels", "parts": [{"ch", "at", "amp"}]}`: zeros, `amp` at `at` on `ch`.
+- `{"kind": "geomramp", "n", "from", "to"}`: `from * (to / from) ** (i / (n - 1))` (a cutoff curve).
 
 Blocks and the rules behind them:
 
@@ -240,39 +250,100 @@ to round((k + 1) n / 4)); sounds also `loudest_400ms_lufs` (`sfx.loudness`).
 - `range` (draws random numbers): `reference` holds the measures with the
   original's seeds, `range` the [min, max] of each measure over 9 seeds (the
   original's and 8 others: the tool makes every `numpy.random.default_rng(seed)`
-  draw from `(seed, k)`, its caches cleared before each render). The Pascal
+  draw from `(seed, k)`, its caches cleared before each render, also the notes
+  `additive.remembered` keeps). Every orchestral instrument draws: all 17 are `range`. The Pascal
   check: samples and channels equal; each measure inside its range widened by
   half the range's width plus `range_margins` on each side, measured in dB for
   peak (1.5) and rms (1.0), in LU for loudness (0.5), in octaves for the
   centroid (log2 1.1), and absolute for band shares (0.03) and energy quarters
-  (0.05). These come from data: 4 further seeds (9-12) of every random sound and
-  instrument are inside the widened ranges (the tool prints the count; 0 outside).
+  (0.05). These come from data: 4 further seeds (9-12) of every random
+  instrument of S4 are inside the widened ranges (the tool prints the count).
+  The orchestral 17 (seeded, or percussion) and the 29 random sound effects
+  spread wider: 9 seeds of a four-player low_brass section gave band share 4 a
+  range of 0.236-0.357, 24 seeds give 0.197-0.461, and with 9 seeds some further
+  seeds fell outside; in a one-off count while porting the sounds (S6; not a
+  step of the tool), 53 of 3480 of the original's own sound renders (seeds
+  20-59) fell outside 9-seed sound ranges (typing 16 of 120, crackle 12 of 120,
+  splash 7 of 120: sparse sounds). Their `range` comes
+  from 24 seeds (`range_seeds`), and each carries
+  an `allowance` per measure, in the measure's unit (dB, octaves or plain):
+  max(half the range's width, 3 times the seeds' standard deviation) plus the
+  margin. The Pascal check widens the range by the allowance where there is
+  one. 12 further seeds of each are checked by the tool: 0 instrument renders
+  outside, 2 of 1044 sound renders (step_grass +12: rms and loudness; thunder
+  at intensity 1: loudness).
   A first try with the margins alone, no widening, left 28 of 408 checks (102 random renders, 4 seeds each)
   outside (crackle, typing, step_grass and other sparse sounds), so the
   widening by half the width is part of the rule. Energy per quarter replaces a
   10-segment envelope, which varied by up to 47 dB between seeds on sparse
   sounds (crackle, typing, footsteps).
+- `means` (each random sound effect, `mean_rule`): the range rule is wide
+  enough for a missing layer or a shifted pitch to pass on a sparse sound, so
+  each random sound also carries, per measure, [mean, standard deviation] over
+  `mean_rule.seeds` (64) of the original's seeds at pitch 0, intensity 0.5, in
+  these units: `peak_db` and `rms_db` (dB), `lufs`, `centroid_octaves` (log2 of
+  the centroid in Hz), `band_db` (10 log10 of each band share, not under
+  `band_db_floor`, -90 dB: a faint layer counts) and `energy_quarter` (plain).
+  The Pascal check renders its own seeds and requires |its mean - the
+  original's mean| <= `standard_errors` (5) x sqrt(sd_original^2 / 64 +
+  sd_port^2 / port seeds) + the measure's floor in `floors` (peak and rms 0.1
+  dB, loudness 0.1 LU, centroid 0.01 octave, band 0.3 dB, quarter 0.005).
 
-`sounds.json`: per sound, renders at (pitch 0, intensity 0.5), (12, 0.5),
+`sounds.json`: per sound its `description` and `use` (the original's words),
+`duration` and `duration_range`, and renders at (pitch 0, intensity 0.5), (12, 0.5),
 (0, 1.0), at its default duration, through the original's `_builtin` steps
-(the same samples as `sfx.synthesize`, checked). Pitch +12 doubles
+(the same samples as `sfx.synthesize`, checked). `settings`: pitch and
+intensity (default from `sfx.synthesize`, low and high from `config.SfxParams`),
+and the `words` of each setting (the field descriptions of `config.SfxParams`). Pitch +12 doubles
 `centroid_hz` roughly; intensity 1 is 3 dB louder unless the -9 dBFS peak
 ceiling holds it. `instruments.json`: per instrument the call made (`call`): a
-drum `make(defaults, 0.5 s)`, a note A3 (220 Hz) held 0.5 s plus its `ring`, a
+drum `make(defaults, 0.5 s)`, a note A3 (220 Hz) held 0.5 s plus its `ring`
+(a seeded one, the orchestral notes, with the seed text `studio:1:fixture`; the
+Pascal side's other seeds are `studio:2:fixture` and `studio:3:fixture`), a
 pad the wave table of A3 C4 E4 with sub A2 from `render._pad_layers`.
+
+## effects.json and render.json (S5)
+
+`effects.json`: the routines named in each block's `routine`, on the formula
+inputs above; values stored to 12 significant digits, so the tolerances are
+absolute 1e-12 (relative 1e-11 for the curves, 2e-12 of the input's peak for
+the swept filter; its case `lowpass_ratio_4`, 800 to 3200 Hz, checks the copy
+count at an exact power of two). The reverb draws noise (`numpy.random`): it is checked by
+properties (predelay, decay, seed, loop) in the Pascal test, not here.
+
+`render.json`: `render_check` is the score in the file (`score`; pluck, fm_pluck,
+piano with an echo, a high-pass ramp and ducking that follows the bell, bell, sub
+with a gate, synth_bass changing to analog_bass in section b, soft_lead with a
+swept low-pass and width; no drums, pads or reverb, which draw noise) rendered by
+`render.render_music_score`: `samples`, `warnings`, `measures` (as
+instruments.json, compared by `exact_rule`), every 401st sample (`every_samples`)
+and two windows of 192 samples. `loop_check` is a 2-bar loop (echoes and a note
+over the loop's end, a volume ramp, a swept low-pass, ducking under the beat)
+with every 401st sample and its first and last 192. The Pascal check: the kept
+samples within 1e-7 of the render's peak. `--reuse-pieces` rewrites these two
+and keeps `pieces` (their renders take about 25 minutes).
+`pieces`: per template and per example (dusk_city, first_light, and
+orchestra_test, which uses orchestral instruments) the original's `samples`,
+`loudness`, `peak` and `warnings`. Their sounds draw noise, so the Pascal
+check, for the pieces rendered whole: a loop's length equal and its seam under 1
+(`check.py` `_seam`), a one-shot's length within 0.05 s, the peak within 2 dB of
+the original's and under -1 dBFS (the studio check's true-peak ceiling); for
+all, warnings equal (the original's program name read as `Synth`).
 
 ## Left out
 
-- Orchestral instruments (brass, organ, strings, percussion, choir: 17): the
-  first Synth version refuses them; no `parsed/` for the 10 scores that use
-  them, no measures; their names are in `instruments-table.json`.
-- Effects processing (`effects.py`: smooth, swept filter, echo, reverb, width,
-  duck, gate): S5 checks it by properties, as the tasklist says.
 - The random generator: the port uses its own (owner's decision).
-- Refusal sentences the port words itself: an orchestral instrument ("'violins'
-  is an orchestral instrument, which this version of Synth does not play yet;
-  choose one of: ..." with the 27 names), an unknown instrument (its list holds
-  the 27 names, the original's all 44). The "did you mean" matching is
+- Examples quoted in sentences and words: the port quotes them in JSON
+  (`"tempo": 112`, `{"from": 800, "to": 3200}`, `` `"stroke": "roll"` ``), the
+  original in YAML. `TestInstrumentTable` writes the port's JSON examples back
+  in the original's form from a fixed list of pairs (`OriginalExamples`)
+  before it compares, so the rest of every word still has to be equal; the
+  pinned sentences in `TestRefusedScores` / `TestRefusedScoreTexts` are the
+  port's. Also the port's own: a slash chord without its third says "3rd"
+  (the original "3th"), the note-name-without-progression sentence says to
+  give one chord, and `[drawbars=...]` in a mark is read as nine digits (the
+  original refused it).
+- Refusal sentences: otherwise the port's are the original's. The "did you mean" matching is
   difflib's ratio without its autojunk rule (which only acts on names of 200 or
   more characters).
 - Rendered pieces: S5 and S7 check those by properties and by ear.

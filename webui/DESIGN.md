@@ -10,21 +10,24 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All ten screens, the Activity panel, the confirm dialog, the templates |
+| `client/index.html` | Screens, Activity panel, dialogs and templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `docs/CLIENT.md` |
 | `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
-| `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
+| `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those screens (`video-mode.js`: the Video mode of Image Enlarge and Cut Out); see `docs/CLIENT.md` "Task screens" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
-| `client/js/classifiers.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
+| `client/js/datasets.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports and Transform |
+| `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -39,8 +42,8 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-The eight `.home-tile` elements are fixed, not repeated: keep them, set their state
-(`#home-tile-classifiers` has no state: it needs no model).
+Keep the fixed `.home-tile` elements. The Train, Models and Datasets tiles
+have no status line. The Synth Music and Synth Sound tiles always show “Ready”.
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -50,10 +53,11 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
-| `data-state` on `#classifiers-pictures` | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `saved` |
+| `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
+| `data-state` on `#classifiers-train` | `data-show-when="a b"` | `loading` `unusable` `chosen` `ready` `queued` `running` `done` `failed` `cancelled` |
 
 A child without `data-show-in` / `data-show-when` is always visible.
 Elements that the JavaScript hides for other reasons use the `hidden` attribute.
@@ -76,11 +80,16 @@ The item id goes in the attribute named in the table.
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
-| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
+| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
+| `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
+| `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
-| `tpl-dataset-row` | `#classifiers-dataset-list` (a table body) | `data-dataset-id`, `data-dataset-state` (`ready`, `receiving`, `broken`) |
+| `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
+| `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
+| `tpl-dataset-row` | `#classifiers-dataset-list` | `data-dataset-id`, `data-dataset-state` (`ready`, `receiving`, `broken`) |
+| `tpl-trained-row` | `#classifiers-model-list` | `data-checkpoint-id`, `data-state` (`idle`, `renaming`) |
 | `tpl-image-size-option` | `#image-size-options` (two elements: `input` + `label`; set `id`/`for`, `value`, `data-width`, `data-height`) | none |
 | `tpl-job-row` | `#jobs-active-list`, `#jobs-recent-list` | `data-job-id`, `data-kind` |
 
@@ -94,16 +103,18 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 ### Disabled buttons
 
 A disabled submit button always has a sentence in its reason element
-(`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
+(`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`, `#synth-sound-submit-reason`,
 `#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#transcribe-submit-reason`; "Copy text" has
 `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason` and
 `#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
-`#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`, the Classifiers screen's
-`#classifiers-choose-reason`, `#classifiers-save-reason`, `#classifiers-stop-reason`
-and each dataset row's `classifiers-dataset-<id>-delete-reason`; "Save as MP3" of Speak and
-Music `#speak-mp3-reason` and `#music-mp3-reason`, which the rows' MP3 buttons name too).
+`#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`,
+Train’s `#classifiers-start-next-reason`, `#classifiers-network-next-reason`
+and `#classifiers-train-start-reason`, each image import dialog’s own reasons
+and each dataset row’s `data-field="delete-reason"`, "Save as MP3" of Speak,
+Music and Synth Sound `#speak-mp3-reason`, `#music-mp3-reason` and
+`#synth-sound-mp3-reason`, which the rows' MP3 buttons name too).
 "Making the MP3…" disables without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
@@ -128,8 +139,9 @@ program."; the details go to the browser console or the program's output.
 
 | Element | Shows / does |
 | --- | --- |
-| `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#cutout`, `#transcribe`, `#classifiers`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last three links are Train (`#classifiers`), Models (`#checkpoints`) and Datasets (`#datasets`). |
+| `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow. The bar brings the active link into view after navigation or resize. From 992 px the links wrap beside the brand and Activity. |
+| `section[data-screen]` | `webui-shell.js` shows the screen named by the hash and writes the part after the first slash to `data-route`. An unknown screen opens Home. When the user changes screens, the new screen’s `h1` takes focus and the page scrolls to the top. |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -179,25 +191,33 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>"; a link to its screen that also closes the panel: a download to its model's detail pane (`#checkpoints/<task>/<id>`, `#checkpoints` while the page does not know the model yet), "Free memory" to `#checkpoints` |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
 | `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
 | `data-field="eta"` | "about 2 min left", empty when unknown |
 | `data-field="error"` | Failure sentence, visible while `failed` |
-| `data-field="cancelled-text"` | "Stopped" ("Cancelled" for a download) while `cancelled` |
-| `data-action="cancel"` | "Stop" ("Cancel download" for a download); visible while `queued` or `running` |
+| `data-field="cancelled-text"` | “Cancelled” for model and dataset downloads, “Replaced by a newer request” for superseded Studio renders, “Stopped” for other tasks |
+| `data-action="cancel"` | “Cancel download” for model and dataset downloads, “Stop” for other tasks, while `queued` or `running` |
 
 ## Home (`#screen-home`)
 
-Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
-`#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe`,
-`#home-tile-classifiers` are links to the screens. `#home-tile-classifiers` ("Train Image Classifiers",
-"Teach a model to sort your pictures into classes, then let it sort new pictures.") has no `data-state` and no status line.
+Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-speak`, `#home-tile-transcribe`,
+`#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-classifiers`,
+`#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
+“Train Image Classifiers”, “Models” and “Datasets” open the same screens as
+the last three navigation links. “System Dependencies” opens `#dependencies`
+from Home. Scroll the main area to reach it when the tiles exceed the screen height.
+`#home-tile-synth-music` ("Synth Music", "Compose and edit a score played by built-in instruments. No download
+needed.") and `#home-tile-synth-sound` ("Synth Sound", "Make a sound effect: pick one, then set its length and
+pitch. No download needed.") are the first two tiles; their status line is always "Ready", like Speak's when its model is on disk.
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
-and 4 columns from 1200 px (two full rows of the eight tiles; no 3-column
-step, which would leave a row of 2). From 1200 px the Home container
+and 4 columns from 1200 px (two full rows of the first eight tiles: Synth
+Music, Synth Sound, Enlarge, Chat, then Speak, Transcribe, Music, Image; Cut
+Out, Train Image Classifiers, Models and Datasets on the third row, then
+System Dependencies on the fourth). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -211,7 +231,7 @@ centred on it, at every width. `data-state` on each tile:
 | `downloading` | "Downloading · <percent>": `data-field="percent"` |
 | `unusable` | "Model file missing" (Image Enlarge only) |
 
-`#home-tile-enlarge`: title "Image Enlarge", text "Make an image or a video
+`#home-tile-enlarge`: title "Enlarge", text "Make an image or a video
 twice as wide and twice as tall.". Its model is part of the program (catalogue
 `bundled: true`), so it is never `missing` or `downloading`: `ready` while
 the model's `disk_state` is `on_disk`, else `unusable` (the program was
@@ -222,9 +242,9 @@ but its file <path> is missing or damaged. Install the program again to get
 the file back."), the image choice stays usable, and Enlarge is disabled with
 that sentence as its reason; there is no Download button. In the Models
 detail pane such an entry shows "Part of the program" in place of the
-download size and no Download or Delete button (see "Checkpoints"). Here
-`bundled` means the file is part of the program; every other catalogue entry
-is downloaded.
+download size and no Download or Delete button. The catalogue flag
+`bundled` means the file comes with the program. The Models pane also
+uses `data-state="bundled"` for trained classifiers and folder imports.
 
 ## Screen states shared by Chat, Speak, Music, Image
 
@@ -238,7 +258,7 @@ is downloaded.
 | `failed` | The last load or generation failed | Error alert, form, last result, recent items; the user can submit again |
 
 Checkpoint panel (clone of `tpl-checkpoint-panel`), offered for the recommended
-checkpoint of the task; when that one needs more memory than this computer has
+checkpoint of the task; when that one needs more memory than the server has
 (its known `ram_bytes` above `total_ram_bytes`, rounded as the memory warning
 rounds) and its group has a size known to fit, for the largest such size
 instead:
@@ -268,9 +288,10 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-Model choice: `#<screen>-checkpoint-choice` on Chat, Speak, Music, Image and
-Transcribe (Image Enlarge and Cut Out have no choice and no swap note), the models of
-the task on disk; `hidden` while none is. `data-state="one"`: a single model
+**Model choice.** Chat, Speak, Music, Image, Transcribe and Classify use
+`#<screen>-checkpoint-choice` to list the task’s models on disk. The page
+hides the choice when no model is on disk. Image Enlarge and Cut Out have no
+choice or swap note. With `data-state="one"`, a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
 `#<screen>-checkpoint-select`. The order: the model in memory first, its
@@ -278,12 +299,12 @@ label ending " (in memory)"; then the last five used (newest first); then the
 other models on disk by name. With more than eight options they sit in two
 `<optgroup>`s, "Recently used" (the one in memory too) and "Downloaded". A
 link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
-beside it; the select never holds such an option. Chat keeps the choice in
-its header; Speak, Music and Image show it above Advanced (Speak: below Speed,
-labelled "Voice model"; Transcribe: below Language). Below 576 px the Chat header has no room for the
-link: the settings panel then shows `#chat-settings-checkpoint-choice`, a
-"Model" choice with the same options and the link (one implementation, two
-places; the link closes the panel).
+beside it. Classify uses "All trained models" (`#classifiers`) for this link.
+Chat keeps the choice in its header. Speak, Music and Image show it above
+Advanced. Speak labels it "Voice model" below Speed. Transcribe shows it
+below Language. Below 576 px the Chat settings panel also shows
+`#chat-settings-checkpoint-choice` with the same options and the
+"More models" link. The link closes the panel.
 
 Model in memory: `#<screen>-swap-note`, a muted line above the submit button,
 while another model is in memory and the screen is `ready`: "Tiny Chat is in
@@ -345,7 +366,7 @@ is `[]`): the Chat screen is then as above.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
+| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`, one file for "Add it again"; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
 | Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A picture or sound pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
 | `#chat-attachments` | `ul` "Pictures and sounds to send" above the box: one card (`tpl-chat-attachment`) per added file, `hidden` while empty. The cards belong to the open conversation: opening another one, "New chat" or deleting it removes them and deletes their uploads ("The pictures and sounds that were not sent were removed." is announced); leaving the page deletes the uploads of cards never sent (best effort). A card: the thumbnail (a picture) or a note icon (a sound), the file name, the line "Reading…" / "Sending…" while the page reads and uploads it, "Sound · 0:08" for a sound once sent; and Remove (×, `aria-label` "Remove <name>"). `data-attachment-state` `sending` / `ready` / `gone` |
 | `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied by the next accepted file and by Send |
@@ -366,7 +387,7 @@ is `[]`): the Chat screen is then as above.
   picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
   cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
   about a picture or a sound." ("Download Gemma 4 E2B on the Models screen …"
-  when no such model is on this computer). Announced: "Sending <name>…",
+  when no such model is on the server). Announced: "Sending <name>…",
   "<name> was added.", "<name> was removed."; a refusal through the alert.
 - **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
   on its way is deleted when it arrives); the focus goes to the next card's
@@ -374,7 +395,7 @@ is `[]`): the Chat screen is then as above.
 - **Send** waits, with `#chat-send-reason`, in this order: "Wait until the
   picture has been sent." ("the sound has", "the pictures and sounds have")
   while a card or an "Add it again" is read or sent; "A picture of this
-  conversation is no longer on this computer. Add it again, or remove it from
+  conversation is no longer on the server. Add it again, or remove it from
   its message."; the 10-files sentence above when the conversation and the
   cards together would carry more than `attachments_max`; "<Model> cannot read
   pictures. Choose a model that can read them, or start a new chat." when the
@@ -398,11 +419,11 @@ is `[]`): the Chat screen is then as above.
   a restart, or the held cap (40 files or 512 MB in all chats, least recently
   used first). On 404 `upload_unknown` the reply fails with the server's
   sentence, and exactly the attachments its `uploads` names show the
-  sentence of their kind on their card ("This picture is no longer on this
-  computer. Add it again, or remove it from the message.",
+  sentence of their kind on their card ("This picture is no longer on the
+  server. Add it again, or remove it from the message.",
   `data-attachment-state="gone"`, a red border; stored as `isGone`) with two
   buttons: "Add it again" (`aria-label` "Add <name> again"; the file choice
-  takes only the same kind, another kind is refused with "This message held a
+  takes one file of the same kind, another kind is refused with "This message held a
   picture. Choose a picture file."; the chosen file is checked and uploaded
   like a new card; its id, name and thumbnail replace the old ones in that
   message, "Sending…" meanwhile; the focus then goes to the message box) and
@@ -444,7 +465,7 @@ implementation serves both.
 | --- | --- |
 | Intro line | "These settings apply to the whole program. A change applies to the next message or result of each task; anything running now finishes with the old settings." |
 | `engine-precision` radios | Legend "Model precision": "Smallest (4-bit)" "Uses the least memory; answers can be slightly less accurate.", "Balanced (8-bit)" "About twice the memory of 4-bit, closer to the original model.", "Full (32-bit)" "The original model; about 8 times the memory of 4-bit and the slowest."; then "Applies to Chat only; the models of the other tasks keep their own precision." Arrow keys move the choice; each choice is sent at once |
-| `#engine-use-graphics-card` | Switch "Use the graphics card", hint "Usually much faster for most tasks. Applies to every task but training." Under it `#engine-graphics-card-state`: "This computer has no usable graphics card; the CPU is used." after a load found none, "This copy of the program was built without graphics card support; the CPU is used." (the switch is then unchecked and disabled), "In use: OpenCL on <platform> / <device>." after a load used it; empty before any load |
+| `#engine-use-graphics-card` | Switch "Use the graphics card", hint "Can speed up predictions and generation, including AI image resize. Training and resize filters use the CPU." Under it `#engine-graphics-card-state`: "The server has no usable graphics card; the CPU is used." after a load found none, "This copy of the program was built without graphics card support; the CPU is used." (the switch is then unchecked and disabled), "In use: OpenCL on <platform> / <device>." after a load used it; empty before any load |
 | `#engine-advanced` | "Advanced", closed: `#engine-prefill-window` "Prefill window (tokens)", hint "Before it answers, Chat reads your message this many tokens (word pieces) at a time; more starts the answer sooner and uses more memory, 0 reads one at a time. On some models a value other than 16 keeps a second full copy of the model in memory."; `#engine-prefill-tail-window` "Prefill tail window (tokens)", hint "The few tokens left after those windows are read this many at a time: 0 chooses for you, 1 means one at a time, a larger number must be below the prefill window." A box is sent when it loses the focus or on Enter; an invalid one keeps a red border and `#engine-settings-invalid` says why ("Prefill window (tokens) under Advanced in Speed and memory cannot be 1: use 0 to read one token at a time."); nothing is sent |
 | `#engine-flag-note` | "The program was started with --cpu; a change here lasts until the program stops." while a start-up flag gave a value; else `hidden` |
 | `#engine-reload-note` | "The model loads again with the next message." (from Music: "... with the next clip.", from Image: "... with the next image.") while the model in memory is one of that screen and was built with other settings; else `hidden`. It goes away by itself once the model loaded again |
@@ -504,10 +525,10 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | `#speak-error`, `#speak-error-title`, `#speak-error-text` | Failure |
 | `#speak-result-empty` | Remove `hidden` (and set `hidden` on `#speak-result-clip`) while there is no clip |
 | `#speak-result-text`, `#speak-player`, `#speak-download`, `#speak-delete` | The current clip: its text, the `<audio>` source, "Save" (the file link), "Delete" |
-| `#speak-save-mp3`, `#speak-mp3-reason`, `#speak-mp3-error` | "Save as MP3" (a button beside "Save"): the server makes the MP3 once and the browser saves it as `speech-<id>.mp3`. While it is made the label is "Making the MP3…" and the button is disabled. Where the program ffmpeg or its MP3 encoder is missing the button is disabled and `#speak-mp3-reason` (under the buttons) shows the server's sentence, for example "This needs the program ffmpeg, which was not found on this computer. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; a failure's sentence goes to `#speak-mp3-error` (`role="alert"`) |
+| `#speak-save-mp3`, `#speak-mp3-reason`, `#speak-mp3-error` | "Save as MP3" (a button beside "Save"): the server makes the MP3 once and the browser saves it as `speech-<id>.mp3`. While it is made the label is "Making the MP3…" and the button is disabled. Where the program ffmpeg or its MP3 encoder is missing the button is disabled and `#speak-mp3-reason` (under the buttons) shows the server's sentence, for example "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; a failure's sentence goes to `#speak-mp3-error` (`role="alert"`) |
 | `#speak-result-note` | "Some words could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
 | `#speak-recent`, `#speak-clip-list` | Clip rows, newest first. Set `hidden` on `#speak-recent` when the list is empty |
-| `#speak-recent-note` | "This computer keeps your newest 200 clips; older ones are deleted automatically." (the number is the server's `max_kept`) |
+| `#speak-recent-note` | "The server keeps your newest 200 clips; older ones are deleted automatically." (the number is the server's `max_kept`) |
 | `#speak-recent-more` | "Show more": the next 20 clips; `hidden` once every kept clip is listed |
 
 Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"`
@@ -515,10 +536,37 @@ Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"
 clip in `#speak-player` and plays it), `data-action="download"` (an `<a>`
 labelled "Save clip": set `href` and `download`), `data-action="save-mp3"`
 (a button showing "MP3", labelled "Save clip as MP3", "Making the MP3…" while
-it is made; `hidden` in the template, shown on Speak and Music; disabled with
+it is made; `hidden` in the template, shown on Speak, Music and Synth Sound; disabled with
 the reason as its tooltip and `aria-describedby` on `#speak-mp3-reason` when
 MP3 files cannot be made), `data-action="delete"`. "Save" stays the word for
-saving a result file; "Download" is kept for models.
+saving a result file; "Download" is kept for models and Hugging Face datasets.
+
+## Shared controls for Music and Synth Sound
+
+Both screens offer **Use these settings** under the player and **Reuse
+settings** (`data-action="reuse-settings"`) on each row. With at least two
+clips, **Compare A/B** sets the current clip as B and the next listed clip
+as A (the first row if B is the last). A different row's **A/B** button
+selects that clip as A. The side buttons show the excerpt and duration.
+Use `aria-pressed` on both the side and row buttons to identify the current
+clip. Keep the player and result actions on that clip. Leave the form
+unchanged when switching sides. See [playback and reuse](README.md#synth-sound-and-music-clips).
+
+The [agent dialog](README.md#ask-an-ai-agent) (`#agent-dialog`) shows
+`#agent-request`, Prompt preview, Copy prompt and a reply field. On valid
+input, show **Current** and **Proposed** in `#agent-review` and enable
+`#agent-apply`. Keep the reply and the start of the comparison in view.
+Show errors in `#agent-error`. Cancel leaves the form unchanged.
+
+In `tpl-agent-exchange`, keep **Copy prompt** available on all three
+screens with a preview. Music uses copy and paste only. On Synth Sound
+and in Studio, show the model name and any memory or replacement warning
+in `[data-field="local-info"]`. Link to **Models** if no Chat model is
+on disk. Label `[data-action="ask-local"]` **Ask local model** for a
+Chat model in memory or **Load and ask** for a load or reload. Require a
+current preview and an empty reply. While waiting, show **Stop** and
+announce progress or errors in `[data-field="local-status"]`. Put the
+answer in **Agent’s reply** for the same review as a pasted reply.
 
 ## Music (`#screen-music`)
 
@@ -526,6 +574,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 
 | Element | Shows / sends |
 | --- | --- |
+| `#music-agent` | Enable **Improve description** when the model's description limit arrives. **Use description** changes only the description. |
 | `#music-prompt` | Description of the music; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#music-length`, `#music-length-value` | Range and default from the server's `limits` and `defaults` (5 to 30 seconds), shown as "10 seconds"; `#music-length-min`, `#music-length-max` show the ends ("5 s") |
 | `#music-length-hint` | "A longer clip takes longer to make." |
@@ -535,10 +584,84 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-progress-text` | "6 of 10 seconds of music made"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
 | `#music-result-seed` | One line under the caption: "Seed 123456" (`#music-result-seed-text`, the seed the clip was made with) and the text button "Use this seed", which opens Advanced, chooses Fixed and puts that number in `#music-seed`; `hidden` when the clip has no recorded seed. The shared task-screen component drives it (`seedLineId`), so Image can use the same line |
 | An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default.". The number boxes of Chat, Music and Image are text boxes (`inputmode="decimal"`, `"numeric"` for whole numbers) read by one rule: optional sign, digits, at most one "." or one "," as the decimal mark ("1,5" is 1.5); anything else, and a decimal mark in a whole-number box, counts as invalid, never as empty |
+| `#music-result`, `#music-result-detail` | Keep saved clips playable when the model is missing, downloading or unusable. Show the model, length, guidance, top-k and temperature when available. |
+| `#music-reuse`, `#music-reuse-note` | **Use these settings** restores the original model and clip settings. If that model is unavailable, explain that only the description and seed settings changed. |
 | `#music-download`, `#music-delete` | "Save" and "Delete" for the clip shown |
 | `#music-save-mp3`, `#music-mp3-reason`, `#music-mp3-error` | As in Speak; the file is `music-<id>.mp3` |
-| `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
+| `#music-recent-note`, `#music-recent-more` | As in Speak: "The server keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
+
+## Synth Music (`#screen-synth-music`)
+
+The **Synth** link and Home tile `#home-tile-synth-music` open the Library.
+The Library spans up to 72 rem. Studio uses the full available width.
+Both views stay `ready` without a model.
+See the [workflow and shortcuts](README.md#synth-music) and
+[client modules](docs/CLIENT.md#synth-music).
+
+| Element | Behaviour |
+| --- | --- |
+| `#synth-music-library` | `#synth-music` focuses `#library-title`. **Open score** starts a project from a JSON file. **Continue** opens the project's current score. |
+| `#library-create`, `#library-name` | **Create music** offers an optional project name. Enter in that field focuses the first choice. **Start from scratch** focuses the first piano step. **Start from a template** opens the picker. **Create with AI** focuses the music description. |
+| `#library-agent` | **Ask an AI agent** offers **Create with AI** and **Start from a template**. Both open Studio's agent panel. **Find a draft** clears the search and collection filter and focuses Drafts. |
+| `#library-templates`, `#library-presets` | Load templates only when the picker opens. **Back** preserves the name and focuses **Start from a template**, even if no templates are available. |
+| `#library-views`, `#library-list`, `#library-pages` | All projects, Saved, Drafts, Favorites and Trash. Search the whole Library view by project, template, collection or take. Filter by collection and sort by recent update or title. Show 12 projects per page with takes newest first. |
+| `#library-player` | Play a draft or a take, pause, seek or stop. Keep the player visible while browsing. Show “Audio unavailable” in place of Play for a missing take WAV. |
+| `#library-trash` | Show total Trash size across pages. Offer Restore and Delete permanently per item. Empty Trash covers all pages and filters. |
+| `#library-dialog` | Shared modal for create, details, switching from a draft to a take, Save to Library, Download, Storage and permanent deletion. Show errors in `#library-message`. Preview the affected items before confirming deletion. |
+| `#synth-music-studio` | Opening `#synth-music/studio/<id>` directly focuses Back to Library. Show the project name, draft state, Storage, Save to Library and Download. |
+
+### The studio (`#synth-music-studio`)
+
+| Element | Behaviour |
+| --- | --- |
+| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
+| `.transport`, `#render-badge`, `#retry-render` | Keep playback controls visible when scrolling. Show when previous audio still plays during an update. Offer Retry on failure. A/B names the comparison score (A) or draft (B). A variation has its own indicator. |
+| `#arrangement`, `#section-nav` | Scroll the timeline, note lane and track cells together. Keep track controls on the left and the timeline at the top. Size columns by bar count. Show section buttons when columns overflow. These buttons only scroll. |
+| `#timeline`, `#section-bar` | A click seeks, a name toggles the editing selection and a right edge resizes a section (1–64 bars). Distinguish the selected, playing and looped sections. Show name, bars, chord options, loop, add and remove controls for the selection. |
+| `#tracks`, `#inspector-panel` | Show track meters, mute, solo, volume, pan and pattern. Arrow keys move focus between section cells. Activating a name or cell opens the whole track or that section in the Inspector. Show Steps, Sound, Effects and Sections for a playing part, or the option to enable a resting part. |
+| `#pane-tabs`, `#yaml-panel` | Inspector, Score file and Notes. Arrow keys, Home and End switch tabs. Link each score problem to its line when known. Show Revert to draft for invalid edits. |
+| `#note-lane`, `#notes-panel` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. |
+| `#studio-agent`, `#notes-agent`, `#studio-agent-panel` | **Ask an AI agent** in the toolbar or Notes opens the same panel above the tracks. Esc closes it. |
+| `#describe-change`, `#ask-change` | On a blank score, show and focus **Describe your music**. Otherwise focus the panel heading and let **Describe a change** reveal or focus the field. Keep the two descriptions separate (4,000 characters each). |
+| `#ask-for-narration`, `#handoff-summary` | **Leave room for narration** starts unchecked. Update the prompt when the description or checkbox changes. Show the draft and open note count. Mention the audio check and last change only when present. Explain any wait. |
+| `#studio-agent-fields` | Start with **Prompt preview** collapsed. If the browser blocks **Copy prompt**, expand the preview and select the text. Share the local Chat and reply controls with Synth Sound. |
+| `#handoff`, `#paste-make` | Opening **Advanced · Synth propose** saves the matching request and shows the command. Enable **Review proposal** only for a reply matching the current preview. Review saves the request and submits the reply. |
+| `#proposal-bar` | Show up to three pending or invalid proposals, newest first. Offer **A/B with draft**, **Keep proposal** and **Discard**. If the draft has changed, disable Keep and name the version to restore. Offer only **Dismiss** for an invalid proposal. |
+| `#variations-panel` | Four cards show changes, render and check progress, Play or Back, Keep or Open, and More like this. Batches lists earlier groups. Shuffle requests four more. |
+| `#check-panel` | Check works before playback. Details shows measurements, a spectrogram with click-to-seek, advice and the full report. Apply updates the checked draft. |
+
+The **?** button opens `#shortcuts`. Studio shortcuts apply only in the
+visible editor outside fields and the Library dialog. The first-use hint
+stays dismissed once the user closes it. At 1320 px of screen container
+width or more, **Split view** shows Score file or Notes beside the Inspector.
+At 980 px or less the editor sits below the tracks. **Back to tracks**
+returns focus to the selected cell or track. At 560 px or less, **Song
+settings** expands to show the key, tempo, seed and chords.
+
+## Synth Sound (`#screen-synth-sound`)
+
+Synth Sound renders one effect without a model. The form has no checkpoint
+panel, model choice, loading state or "Speed and memory" link. The screen
+starts with `data-screen-state` set to `ready`. Only the optional
+[agent dialog](README.md#ask-an-ai-agent) can load a Chat model. The layout,
+result, list and progress parts are Music's with the prefix `synth-sound-`.
+Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
+`#home-tile-synth-sound`.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#synth-sound-catalogue-problem`, `#synth-sound-catalogue-retry` | When the catalogue did not load: "The list of sounds could not be loaded: <reason>" and "Try again" (loads it again; the focus goes to the sound picker) |
+| `#synth-sound-agent` | Enable **Ask an AI agent** when the catalogue loads. **Use settings** fills the form and focuses the sound picker. |
+| `#synth-sound-search`, `#synth-sound-match-count`, `#synth-sound-matches` | **/** focuses search. Count matches by name, description or use and show a button for each. Enter selects the sole match or focuses the first. Esc clears the search. |
+| `#synth-sound-select`, `#synth-sound-description`, `#synth-sound-reset` | Show the 41 sounds by name, the description and "Try it for …". A different sound or **Reset to defaults** restores the sliders and seed. |
+| `#synth-sound-duration`, `#synth-sound-pitch`, `#synth-sound-intensity` | Show the range and value of each slider, including `aria-valuetext`. Use steps of 10 ms, 1 semitone and 0.05. Show duration to the nearest millisecond ("30 ms", "1.235 s"). |
+| `#synth-sound-advanced`, `#synth-sound-seed-value` | Show the seed, its default or "Invalid seed" even when Advanced is closed. |
+| `#synth-sound-submit` | "Render"; disabled with its reason: "The list of sounds is loading.", "The list of sounds could not be loaded; press Try again in the warning above.", or the seed box's reason |
+| `#synth-sound-progress-text` | "Making the sound", "Writing the WAV" |
+| `#synth-sound-result-text` | "chime · 1.2 s · +2 semitones · intensity 0.7 · seed 4" |
+| `#synth-sound-download`, `#synth-sound-save-mp3`, `#synth-sound-reuse`, `#synth-sound-delete` | Save, Save as MP3, "Use these settings" (the focus goes to `#synth-sound-select`), Delete |
+| `#synth-sound-recent` | Recent sounds lists the sound name, pitch, intensity, seed and duration. The server keeps the newest 200 sounds. |
 
 ## Image (`#screen-image`)
 
@@ -546,12 +669,12 @@ Same structure as Speak with the prefix `music-`. Differences:
 | --- | --- |
 | `#image-checkpoint-panel` | Slot for the checkpoint panel |
 | `#image-form`, `#image-prompt` | Description of the image; the placeholder ends with "(Ctrl+Enter generates)" |
-| `#image-reuse-note` | After Reuse settings of an image whose model is not on this computer: "The model of this image is not on this computer; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
+| `#image-reuse-note` | After Reuse settings of an image whose model is not on the server: "The model of this image is not on the server; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
 | `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
 | `#image-highres` | Below the sizes, only for a model with the high res fix (`limits.highres_fix`, Stable Diffusion; `hidden` for Qwen-Image and while editing). The switch `#image-highres-switch` "High res fix" with the hint "Makes the picture at the chosen size, then enlarges and refines it."; while it is on, the line `#image-highres-size` "Enlarges 1.5× to 768 × 768 pixels" (announced politely). While it is on, `#image-highres-scales` shows "Enlarge by" radios, 1.5× and 2× (`limits.highres_fix.scales`). A scale whose enlarged side passes `side_max` has its radio disabled, and `#image-highres-reason` names that scale, its enlarged size and `side_max`; when no scale fits, the switch is disabled with the sentence for the first scale plus "Choose a smaller size to use it.", e.g. "At 768 × 512 the high res fix at 1.5× would make 1152 × 768 pixels; a side may be at most 1024 pixels. Choose a smaller size to use it." The page sets no limit from graphics card memory: a failed graphics card call ends the job with the server's graphics card sentence; when the computer runs out of main memory, the operating system ends the server process and no sentence is shown. The strength is not shown (the model's default, 0.5); no memory estimate |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
 | `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), seed (hint as in Music) |
-| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
+| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 17 GB of memory while it works (an estimate). The server has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above the server's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
@@ -563,7 +686,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
 | `#image-download`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
-| `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |
+| `#image-recent-note`, `#image-recent-more` | As in Speak: "The server keeps your newest 200 images; older ones are deleted automatically." and Show more |
 
 Image card: `data-action="open"` (shows the image large in `#image-result`),
 `data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two
@@ -579,7 +702,7 @@ Fixed into the form; the size is the one asked, before the high res fix),
 
 Editing is part of the Image screen, not a screen of its own; the server side
 is `POST /api/image-edit` ([`docs/API.md`](docs/API.md#image-edit), "What the
-page must do"). It is offered only while the chosen model is on this computer
+page must do"). It is offered only while the chosen model is on the server
 and can edit (catalogue `can_edit`, Qwen-Image 2.1; Stable Diffusion cannot).
 `#image-form` has `data-mode` `draw` (no image chosen: a new image, as above)
 or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
@@ -599,18 +722,17 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 | Words of an edit's job | Error title "The image was not edited.", "Press Edit again.", announcement "The edited image is ready." (a job titled "Edit · …") |
 | `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited", `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
-| `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on this computer edits: "Editing needs Qwen-Image 2.1, which is not on this computer. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
+| `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on the server edits: "Editing needs Qwen-Image 2.1, which is not on the server. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
 | `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason` | The same on Image Enlarge's and Cut Out's result (`"kind": "upscale"`, `"cutout"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out" |
 | Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge and Cut Out card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
-| Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from this computer.' |
+| Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from the server.' |
 
 ## Image Enlarge (`#screen-enlarge`)
 
-No settings: choose an image, press Enlarge. The screen title and the Home
-tile say "Image Enlarge"; the navigation link says "Enlarge" (ten links fit
-the phone tab bar only with short words).
+Choose an image and press Enlarge. The screen title says "Image Enlarge".
+The Home tile and the navigation link say "Enlarge".
 
 | Element | Shows / sends |
 | --- | --- |
@@ -625,31 +747,32 @@ the phone tab bar only with short words).
 | `#enlarge-compare-control`, `#enlarge-compare-range` | "Compare with the original", the ends "Original" and "Enlarged", a range 0 to 100 (start 50) that moves the cut; `aria-valuetext` "20% original, 80% enlarged". Mouse, touch and keyboard through the range input. `hidden` without `input_url` |
 | `#enlarge-result-name`, `#enlarge-result-detail` | The file name (an output of Image: "From the Image screen"; enlarged again: "Enlarged again"); "640 × 480 → 1280 × 960 · took 2 s" ("took under 1 s") |
 | `#enlarge-edit`, `#enlarge-edit-reason` | "Edit": puts the result in the Image screen's drop area (`{"output": {"kind": "upscale", "id"}}`), see "Image edit" |
-| `#enlarge-download`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
+| `#enlarge-download`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
-| `#enlarge-recent-note`, `#enlarge-recent-more` | "This computer keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
+| `#enlarge-recent-note`, `#enlarge-recent-more` | "The server keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
 
 Card (`tpl-picture-card`, shared with Cut Out): `data-action="open"` (shows it large with the
 comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 `data-action="again"` ("Enlarge again" in `data-field="again-label"`; hidden when the result is above the limits),
 `data-action="cutout"` (icon button "Cut out background"; the card's `data-action="enlarge"` is removed here),
 `data-action="edit"` ("Edit image", see "Image edit"), `download`, `delete`. Announcements: "The enlarged image is ready.",
-"Stopped.", "Image deleted.", the failure title and sentence. Formats: PNG
-and JPEG files are sent as they are; any other image the browser can open
-(WebP, GIF, AVIF, BMP, ...) is drawn into a canvas and sent as PNG. The
+"Stopped.", "Image deleted.", the failure title and sentence. The browser
+sends upright PNG and JPEG files directly. It draws other pictures it can
+open (WebP, GIF, AVIF, BMP, ...) into a canvas and sends them as PNG. The
 focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
 again", and the "Enlarge" of Image and Cut Out (to the screen's heading when
 the result only went into the drop area, see "Actions on a picture result"). A choice by drop or paste does not
 move the focus; one by a Choose button does (see `#enlarge-drop`). While the
 chosen file is being sent, a new choice is ignored and both Choose buttons
 wait with "Wait until the image has been sent." (`#enlarge-choose-reason`).
-A JPEG with an Exif orientation other than 1 goes as PNG, upright as the
-preview shows it. Cards show the input picture (`input_url`, a quarter of the
+If a PNG or JPEG needs rotation or mirroring, or the first 64 KiB leave its
+orientation uncertain, the browser sends a PNG that matches the preview.
+Cards show the input picture (`input_url`, a quarter of the
 pixels); the large view shows the result. While Image Enlarge is `unusable`,
 the "Enlarge" of a large view (`#image-enlarge`, reason in
 `#image-enlarge-reason`; `#cutout-enlarge`, `#cutout-enlarge-reason`) is
 disabled with the same sentence and each card's "Enlarge" is hidden.
-A Models row of an unusable entry is not "On this computer", and the
+A Models row of an unusable entry is not "On the server", and the
 "Download size" filter leaves models that are part of the program in the list.
 
 ### Video mode (`#enlarge/video`, `#screen-enlarge-video`)
@@ -672,7 +795,7 @@ twice as tall." The picture mode is the screen above, unchanged
 | `#enlarge-video-error` | "The video was not enlarged." and the server's sentence; "Video Enlarge cannot run." while `unusable` |
 | `#enlarge-video-result-body`, `#enlarge-video-player` | `<video controls>` of the result (poster: its first enlarged frame), the name, "512 × 288 from 256 × 144 · 0:01 · 24 frames at 24 frames a second · sound kept · took 1 min 37 s (4.1 s a frame)" |
 | `#enlarge-video-download`, `#enlarge-video-delete` | "Save video" ("clip-enlarged.mp4", else "enlarged-video-<id>.mp4"), "Delete" ("Delete this enlarged video?") |
-| `#enlarge-video-recent`, `#enlarge-video-gallery` | "Recent enlarged videos": `tpl-video-card` (poster, name, "512 × 288 · 0:01", Save, Delete); "This computer keeps your newest 200 enlarged videos; older ones are deleted automatically. The videos you choose are not kept." |
+| `#enlarge-video-recent`, `#enlarge-video-gallery` | "Recent enlarged videos": `tpl-video-card` (poster, name, "512 × 288 · 0:01", Save, Delete); "The server keeps your newest 200 enlarged videos; older ones are deleted automatically. The videos you choose are not kept." |
 
 Focus and announcements as the picture mode ("The enlarged video is ready.",
 "Video deleted."); after the result the focus goes to the player. The frame
@@ -685,16 +808,14 @@ One screen like Image Enlarge, with a language and a model choice: choose a
 sound file, press Transcribe, read the text. The server part is
 `POST /api/uploads/audio` and `POST /api/transcribe`
 ([`docs/API.md`](docs/API.md#transcribe)). The screen title and the Home tile
-say "Transcribe" (tile text "Turn speech into text."); the navigation link
-says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
-"Save text" (ten links fit the phone tab bar only with short words:
-"Transcribe" needs about 58 px, a phone tab has 36 to 45 px).
+say "Transcribe" (tile text "Turn speech into text."). The navigation link
+says "Text" with a microphone icon.
 
 | Element | Shows / sends |
 | --- | --- |
 | `#transcribe-checkpoint-panel` | The checkpoint panel; missing title "Transcribe needs a model", link "Choose another transcription model" |
 | `#transcribe-drop` | The drop area of the file choice (`data-state` `empty` / `chosen`, classes `file-choice-*`), labelled "Sound file". `empty`: "Drop a sound file here." and `#transcribe-choose` "Choose a sound file" (opens the hidden `#transcribe-file`, `accept` audio and video files). A file dropped anywhere on the screen is chosen too; there is no paste. `chosen`: the name `#transcribe-choice-name`, the length `#transcribe-choice-size` ("3:12", rounded up as in the refusal; "Reading the sound…" while the browser decodes it, resamples it to 16 kHz and averages its channels) and the text button `#transcribe-choose-other` "Choose another sound file". After a choice by a Choose button the focus goes to Transcribe (to "Choose another sound file" when Transcribe is disabled) and "interview.m4a: 3 min 12 s of sound." (or the refusal) is announced. While the sound is sent both Choose buttons wait with "Wait until the sound has been sent." (`#transcribe-choose-reason`) |
-| `#transcribe-reuse-note` | After Reuse settings while no file is chosen: "The sound itself is not kept: choose the sound file again." (before it "The model of this text is not on this computer; the model was left as it is." when that is so); also announced; `hidden` again at the next choice or Transcribe |
+| `#transcribe-reuse-note` | After Reuse settings while no file is chosen: "The sound itself is not kept: choose the sound file again." (before it "The model of this text is not on the server; the model was left as it is." when that is so); also announced; `hidden` again at the next choice or Transcribe |
 | `#transcribe-send-status` | `role="status"`: "Preparing the sound…" while the page builds the WAV of the sound it decoded at the choice, "Sending the sound…" during `POST /api/uploads/audio`; empty otherwise |
 | `#transcribe-language` | "Language": "Detect" first (the default, sends no `language`), then the model's `limits.languages` by name ("Afrikaans", "Albanian", ...); hint `#transcribe-language-hint` "Detect picks the language from the first 30 seconds." |
 | `#transcribe-checkpoint-choice`, `#transcribe-checkpoint-select` | The model choice ("Model: Whisper Base" with one model on disk), "More models" to `#checkpoints/transcribe` |
@@ -706,9 +827,9 @@ says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
 | `#transcribe-result-empty` | "Your text appears here." while there is no text |
 | `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0 |
 | `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
-| `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", else "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on this computer, and the language; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from this computer.') |
+| `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", else "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on the server, and the language; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from the server.') |
 | `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
-| `#transcribe-recent-note`, `#transcribe-recent-more` | "This computer keeps your newest 200 texts; older ones are deleted automatically. The sound files are not kept." and Show more |
+| `#transcribe-recent-note`, `#transcribe-recent-more` | "The server keeps your newest 200 texts; older ones are deleted automatically. The sound files are not kept." and Show more |
 
 Row (`tpl-transcript-row`): `data-action="open"`, a button holding the file
 name (`data-field="name"`), the start of the text (`preview`, the server's
@@ -728,9 +849,7 @@ out, get the same picture with its background removed. The server part is
 `POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the model is a
 download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
 Home tile say "Cut Out" (tile text "Remove the background of an image or a
-video.");
-the navigation link says "Cut" with a scissors icon (ten links fit the phone
-tab bar only with short words). The ids and
+video."). The navigation link says "Cut" with a scissors icon. The ids and
 the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 
 | Element | Shows / sends |
@@ -744,9 +863,9 @@ the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 | `#cutout-result-empty` | "Your cut-out appears here." |
 | `#cutout-compare` | The result lies over the checkerboard (see "Actions on a picture result"); the original over it as on Image Enlarge, ends "Original" and "Cut out", `aria-valuetext` "20% original, 80% cut out"; `alt` "Cut out: <name>" |
 | `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
-| `#cutout-download`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"), "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
+| `#cutout-download`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"), "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from the server.') |
 | `#cutout-recent`, `#cutout-gallery` | "Recent cut-outs": `tpl-picture-card` cards showing the cut-out itself (`url`) over the checkerboard, with the icon buttons "Enlarge image", "Edit image", "Save image", "Delete image" (the card's `again` and `cutout` buttons are removed) |
-| `#cutout-recent-note` | "This computer keeps your newest 200 cut-outs; older ones are deleted automatically." |
+| `#cutout-recent-note` | "The server keeps your newest 200 cut-outs; older ones are deleted automatically." |
 
 Announcements: "The cut-out is ready.", "Stopped.", "Cut-out deleted.", the
 failure title and sentence. A cut-out has no "Cut out" action: the server
@@ -772,7 +891,7 @@ with the prefix `cutout-video`, except:
 | `#cutout-video-player`, `#cutout-video-transparent-note` | The MP4 plays (with its poster) in every browser. With a WebM the note says: '"Save video" (MP4) has the blue background. "Save see-through video" (WebM) has no background, for video editors and web pages; Chrome, Edge and Firefox show it see-through, Safari does not.' (Safari: from documentation, not tested.) Without one, when ffmpeg cannot make it: "No see-through video was made. " and the sentence of `ffmpeg.transparent_video_unavailable_text`. The detail: "320 × 134 · 0:01 · 24 frames at 24 frames a second · over blue · sound kept · took 13 s (0.5 s a frame)" |
 | `#cutout-video-download`, `#cutout-video-download-transparent`, `#cutout-video-delete` | "Save video" ("clip-cutout.mp4"), "Save see-through video" ("clip-cutout.webm", only with a WebM of at most 2 GB; a larger file is named in the data folder in `#cutout-video-large-note`), "Delete" ("Delete this cut-out video?") |
 | `#cutout-video-choice-size` | As Enlarge's; a video with an odd side adds "becomes 320 × 134" (its last column or row is dropped) |
-| `#cutout-video-recent` | "Recent cut-out videos" (posters: the MP4's first frame, over the colour); "This computer keeps your newest 200 cut-out videos; ..." |
+| `#cutout-video-recent` | "Recent cut-out videos" (posters: the MP4's first frame, over the colour); "The server keeps your newest 200 cut-out videos; ..." |
 
 Announcements: "Cutting out the video: Frame 1 of 24." at the first frame,
 then at most once a minute; "The cut-out video is ready.". Without ffmpeg's
@@ -809,87 +928,79 @@ checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a
 transparent picture (a cut-out, an enlarged cut-out, a cut-out chosen for an
 edit) shows its transparency in both colour themes; an opaque picture covers it.
 
-## Classifiers (`#screen-classifiers`)
+## Datasets (`#screen-datasets`)
 
-Where the user trains an image classifier: a model that sorts pictures into
-classes. The page says **class** for a picture category (the server and
-`docs/API.md` say category) and **model** for the trained network. The
-navigation link says "Train" with a tag icon (ten links fit the phone tab bar
-only with short words; "Classify" would be cut on a phone below 400 px, and
-the link leads to both training and classifying); the screen title and
-the Home tile say "Train Image Classifiers" (the owner's wording).
-The server parts are "Datasets" and "Classifier training" in
-[`docs/API.md`](docs/API.md#datasets). The screen holds the Datasets and
-Trainings lists, step 1 "Pictures", step 3 "Train", the Classify view and,
-below the Trainings list, the Trained models list. The page never says
-"job": a training job is "a training" ("Trainings").
+`#datasets` groups rows under “On the server” and “Available on Hugging Face”.
+Search matches names and repositories. The type choices are “All”, “Image
+classification”, “Text” and “Chat”. They wrap below 992 px. “Downloaded only”
+hides available datasets. “Clear filters” resets search, type and Downloaded
+only. A failed list request offers “Try again”.
 
-Three views, chosen by the route: `#classifiers` the lists,
-`#classifiers/new` step 1, `#classifiers/train/<dataset id>` step 3 and
-`#classifiers/train/<dataset id>/<job id>` step 3 showing that training,
-`#classifiers/classify/<model id>` the Classify view of that model
-(`#classifiers-lists`, `#classifiers-new`, `#classifiers-train`,
-`#screen-classify`; the others `hidden`; `#classifiers/classify` alone goes
-on to the model used last). Moving between views puts the focus on the `h1`; reload, Back and
-Forward show the view of the address.
+- “Resolution” shows width × height across both training and held-out
+  pictures, “Mixed” with the width and height ranges, or “Unknown” when
+  WebUI cannot determine the sizes. Details include orientation counts.
+  For a copy, the row identifies the source, operations and CPU or GPU.
+- “Train with it” on a ready dataset with one known resolution opens
+  [Train](#classifiers-screen-classifiers). Back restores the list filters
+  and focuses the dataset. WebUI supports Text and Chat datasets for storage only.
+- “Delete” removes the dataset and its files from the server. “Remove from
+  library” unregisters an external folder and leaves its files in place.
+  Both actions ask for confirmation. WebUI disables removal while an image
+  dataset receives pictures or a queued or running training or transform
+  job uses it. The server removes unfinished image uploads
+  after an hour of inactivity.
+- “Add a dataset” offers “Folder on the server”, “Folder on this computer”
+  and “Hugging Face”. For Hugging Face, enter the public dataset name or URL,
+  press “Look up” and check the suggested type. For “Image classification”,
+  “Continue” opens the image controls for a local upload or a Hub import.
+  A server folder needs its absolute path and a name.
+- “Download…” on an image catalogue row opens a separate dialog and looks
+  up the repository. Each dialog has its own form and download progress.
+  Closing after a save brings the saved row into view. See the [Datasets
+  routes](docs/CLIENT.md#datasets) and [server API](docs/API.md#datasets).
 
-| Element | Shows / sends |
-| --- | --- |
-| `#classifiers-heading` | "Train Image Classifiers"; "Train a new classifier" in the step views; "Classify pictures" in the Classify view |
-| `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); the first on the lists, the second on the other views |
-| `#classifiers-classify-link` | "Classify pictures" (to `#classifiers/classify`), on the lists while at least one trained model can be used |
-| `#classifiers-lists-note` | `role="status"`, the outcome of a send the user left by going to another route: 'Sending the pictures of "leaves" stopped when you left the step. Nothing of it was kept.' (when the delete failed, the "could not be deleted now" sentence below); for a send left during its finish, which cannot be taken back: 'The dataset "leaves" was saved after you left the step; it is in the list below.' or 'The pictures of "leaves" were not saved. ' and the server's sentence. Hidden again when step 1 opens |
-| `#classifiers-datasets-heading`, `#classifiers-datasets-count` | "Datasets" and "2 ready · 1 not finished · 1 broken" (only the parts above 0) |
-| `#classifiers-datasets-error` | `role="alert"`: "The list of datasets could not be read: " and the server's sentence; a refused Delete's sentence |
-| `#classifiers-dataset-table-box`, `#classifiers-dataset-list` | Table "Name", "From", "Classes", "Pictures", "Added", newest first: rows `tpl-dataset-row`. "From" is "Your folder" (later "Hugging Face", "Well-known set"); "Added" is "today", "yesterday" or the date ("Dec 12, 2026") |
-| Phones (below 576 px) | The three lists (`classifiers-list-table`: Datasets, Trainings, Trained models) stack their rows as the clip rows do: the name on its own line, then each value after its column's word ("Classes: 4", from the cell's `data-label`; an empty value is left out), then the row's buttons, which wrap. The head row is not shown. From 576 px they are tables |
-| `#classifiers-datasets-empty` | "No datasets yet. Press "Train a new classifier" and choose a folder of pictures." |
+**Transform** (`#dataset-transform`) opens from a ready image row on
+Datasets or Train. The dialog shows the source and suggests a name for
+the copy. It explains that the copy keeps the classes and split. “Unknown”
+requires checking the files and restarting the server before transforming.
 
-Row (`tpl-dataset-row`): the name, under it `data-field="state"` for a
-dataset that is not ready ("Not finished: sending its pictures stopped
-before the end, so it cannot be used. Delete it now, or leave it: the program
-deletes it by itself an hour after its last picture." / the server's broken
-sentence "This dataset could not be finished,
-so it cannot be used. Delete it, then send the pictures again."), and
-`data-action="train"` "Train with it" (a link to `#classifiers/train/<id>`,
-only for a ready dataset: the others have their state sentence) and
-`data-action="delete"` "Delete" (each followed by the dataset's name, visually
-hidden).
-Delete asks "Delete this dataset?", 'The 3,412 pictures of "leaves" are deleted
-from this computer.'; after it the focus goes to the next row's Delete, else
-the Datasets heading, and 'Dataset "leaves" deleted.' is announced. While a
-training uses the dataset (`in_use`, from C3 on) Delete is disabled with "A
-training that is running or waiting uses this dataset."; while its request
-runs, with "Deleting this dataset…"
+1. “Square pictures” keeps the shape, crops a center square to the shorter
+   side or pads to the longer side in black or gray.
+2. “Resolution” keeps that size, resizes all pictures to the chosen width
+   and height with a filter, or doubles each side with an Image Enlarge
+   model. For “Mixed” the dialog starts with “Resize all pictures”.
 
-**The step row** (`#classifiers-steps`, on both step views): "1 Pictures · 2
-Network · 3 Train", an `ol` whose current step has `aria-current="step"`
-(`#classifiers-step-pictures`, `#classifiers-step-train`); no step is a link.
-Step 2 does not exist yet: a dashed number and the visually hidden words "(not
-available yet)", and under the row "Step 2, a network of your own, comes in a
-later version of this program. Until then the program trains its ready-made
-network, so step 1 leads straight to step 3."
+The preview shows the output size and estimated storage before compression.
+It warns if the result still has mixed sizes or may exceed disk limits.
+“Create dataset” waits for a valid name, a selected change and a successful
+preview with enough space to start. “Check again” retries a failed check.
+“Cancel transform” discards the copy. Closing the dialog leaves the job in
+Activity. A successful transform brings the new row into view.
 
-**Step 1 "Pictures"** (`#classifiers-new`). `#classifiers-pictures` carries
-the state:
+**Image import controls.** The ids below refer to `tpl-image-import-controls`.
+`datasets.js` replaces the `classifiers-` prefix with `add-dataset-` or
+`download-image-dataset-` in each dialog. The dialog supplies the source
+and hides the template’s source cards. `#classifiers-pictures` holds the state.
 
 | State | Shows |
 | --- | --- |
-| `empty` | `#classifiers-drop` (the file choice's classes), "Drop a folder here. Each folder inside it is one class; its name is the class name." and `#classifiers-choose` "Choose a folder" (opens `#classifiers-folder`, `webkitdirectory`). A browser without folder input: the button is disabled with "This browser cannot open a folder from a page. Use a recent Chrome, Edge, Firefox or Safari." A folder dropped anywhere on the screen is read; a drop the browser gives no folder access for: "This browser does not give the page a dropped folder. Press "Choose a folder" instead."; files or several folders: "Drop one folder: the folder that holds a folder for each class."; an empty folder: "The folder holds no files. Choose the folder that holds a folder for each class." (`#classifiers-drop-error`, `role="alert"`) |
+| `empty` | “Choose a folder” opens `#classifiers-folder` (`webkitdirectory`). The dialog also accepts one dropped folder. Each class needs its own subfolder. `#classifiers-drop-error` explains invalid drops and `#classifiers-choose-reason` explains when the browser lacks folder support. |
 | `reading` | `#classifiers-read-status` (`role="status"`): "Reading the folder…" |
-| `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on the 64 × 64 shrinking, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
+| `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on keeping the original resolution, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
 | `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
-| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Train with these pictures" (to step 3 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" |
+| `hub` | Look-up status and dataset details, including the class column and picture counts |
+| `downloading` | The download from Hugging Face (below): its title, progress and Stop |
+| `saved` | `#classifiers-saved-heading`, counts by class for training and held-out pictures, exclusions and up to ten refusals. “Show in Datasets” closes the dialog and focuses the saved dataset. Folder uploads also offer “Save another folder”. |
 
-The folder rules, all in the page: each sub-folder of the chosen folder is a
+The folder rules, all in the page: each subfolder of the chosen folder is a
 class named after it; a picture is a file whose name ends in .png, .jpg,
 .jpeg, .jfif, .gif, .bmp, .webp, .avif, .tif, .tiff, .heic or .heif. Left out,
 each with its sentence in `#classifiers-left-out`:
 
 - a class with fewer than 2 pictures: 'The folder "notes" is left out: it
-  holds 1 picture, and a class needs at least 2.'; a sub-folder without
+  holds 1 picture, and a class needs at least 2.'; a subfolder without
   pictures (empty, or only other files): 'The folder "notes" is left out: it
-  holds no pictures.' (an empty sub-folder is seen only in a drop: a chosen
+  holds no pictures.' (an empty subfolder is seen only in a drop: a chosen
   folder's file list leaves it out);
 - a class name the server would refuse: over 100 characters, or holding
   control characters or text-direction marks ("... Rename the folder to use
@@ -906,10 +1017,10 @@ The table and the left-out sentences show at once, even before the server's
 limits are known. Save the pictures is disabled, with the reason, in this
 order: fewer than 2 classes with 2 or more pictures ("A classifier
 needs at least 2 classes with 2 or more pictures each, and this folder has 1.
-Choose a folder with a sub-folder of pictures for each class."); more classes
+Choose a folder with a subfolder of pictures for each class."); more classes
 or pictures than the server's limits (`categories_max`, `pictures_max` of `GET
 /api/datasets`: "This folder has 1,001 classes; this program takes at most
-1,000. Choose a folder with fewer sub-folders.", "The classes of this folder
+1,000. Choose a folder with fewer subfolders.", "The classes of this folder
 hold 130,000 pictures; this program keeps at most 120,000 in one dataset.
 Choose a folder with fewer pictures."); the limits are not known yet ("The
 program's limits for datasets are not known yet, so the pictures wait. Wait
@@ -917,15 +1028,15 @@ until the program has answered.", or with the list's failure sentence and "The
 page asks again every few seconds."; it does, every 5 s while the screen
 shows); 20 datasets kept ("This program keeps at
 most 20 datasets, and there are 20. Delete a dataset you no longer need on the
-Classifiers screen, then try again."); the name: "Type a name for the
+Datasets screen, then try again."); the name: "Type a name for the
 dataset.", "The dataset name has 81 characters; the limit is 80. Shorten it.",
 "The dataset name may not hold line breaks, control characters or
 text-direction marks."
 
-Sending: the page makes the dataset (`POST /api/datasets`), then sends picture
-after picture, each read by the browser and shrunk to fit in 64 × 64 pixels
-(owner's decision for the first version; a picture keeps its shape, so 300 ×
-200 is stored as 64 × 43), with `max_side=64` too, then finishes the dataset.
+The page creates the dataset (`POST /api/datasets`), sends pictures one at a
+time, then finishes the dataset. The browser sends upright PNGs and JPEGs
+directly. It converts other pictures to upright PNGs at full resolution.
+The server stores a 300 × 200 picture at 300 × 200 pixels.
 "Sending 340 pictures." is announced at the start and 'The dataset "leaves" is
 saved: 6 classes, 3,400 pictures.' at the end, when the focus goes to the
 saved heading. A picture the browser cannot open, or the server refuses as not
@@ -940,44 +1051,154 @@ for a moment, so it is asked again up to 6 times, 0.5 s apart) and shows
 (`#classifiers-send-note`); the choice stays. Any
 other failure (lost contact, `dataset_broken`, a deleted or removed dataset)
 shows `#classifiers-send-error`, "The pictures were not saved." and the
-server's sentence, and deletes the unfinished dataset too. When that delete
-fails: "The pictures sent so far were not deleted. It could not be deleted now;
-the program deletes it by itself an hour after its last picture, and until then
-it shows as "Not finished" in the list of datasets." When too few
-classes keep 2 pictures at the finish: "Fewer than 2 classes kept 2 or more
-pictures that the program could take. Choose a folder with more pictures." A
+server's sentence, and deletes the unfinished dataset too. If deletion
+fails, the server removes the upload after an hour of inactivity. When too few
+classes keep 2 pictures at the finish, the page says "Fewer than 2 classes
+kept 2 or more pictures that the program could take." It explains which
+dataset limit the upload reached or names the first picture it refused and
+gives the reason. Otherwise it asks for a folder with more pictures. A
 dataset that reaches the server's picture or byte limit is finished with the
 pictures sent, and the rest is named among the left-out lines with the
-server's sentence. Leaving step 1 (another route) during a send ends it and
-deletes the dataset (`#classifiers-lists-note` says so); during "Finishing the
-dataset" the finish goes on and its outcome shows in that note. Reloading or
-closing the page during a send asks the server to delete the dataset (best
-effort, not during the finish); whatever is left is the "Not finished" row
-with its sentence and Delete, and the server removes it after an hour.
-A file or folder dropped on the screen while it cannot be taken (the lists
-view, reading, sending, saved) never makes the browser leave the page; the
-reason is announced: 'To use a folder of pictures, press "Train a new
-classifier" first.', "Wait until the folder has been read.", "Wait until the
-pictures have been sent.", 'Press "Save another folder" first.'
+server's sentence. Closing the dialog during an upload stops the transfer
+and asks the server to delete the unfinished dataset. During “Finishing the
+dataset” the server completes the save and the page refreshes the list.
+When the page closes during an upload, it also requests deletion unless the
+server has started the finish step.
+
+**The Hugging Face source** (`classifiers-hub.js`; the server's routes are
+"Hugging Face datasets" in [`docs/API.md`](docs/API.md)). Every class name,
+licence, config, column and refusal sentence comes from a remote service
+through the server and goes into the page only as text.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#classifiers-hub-address`, `#classifiers-hub-look-up` | The image controls look up the chosen repository automatically. The catalogue dialog can show the read-only address and “Look it up” to retry a failed lookup or refresh a changed dataset. |
+| `#classifiers-hub-status` | `role="status"`: "Looking up uoft-cs/cifar10 on Hugging Face…" |
+| `#classifiers-hub-error` | `role="alert"`: the server's sentence of a refused look-up or download (not found or gated, no class column, too large to page, `hub_busy` "2 Hugging Face look-ups are running already. …", `dataset_changed` "… changed on Hugging Face since the look-up; look it up again."), of a failed download (`job.error`), "This address names no download of a dataset. Look up a dataset to download one.", "The program no longer knows this download: it was restarted, or many newer tasks have ended since." |
+| `#classifiers-hub-note` | `role="status"`: "The download stopped. The pictures saved so far were deleted." |
+| `#classifiers-hub-heading`, `#classifiers-hub-summary` | The dataset as the Hub spells it; "10 classes · 50,000 pictures for training · 10,000 held out" ("training pictures not given" / "held-out pictures not given" without counts). The focus goes to the heading after a look-up, and "uoft-cs/cifar10: 10 classes." is announced ("choose a config." / "choose the class column.") |
+| `#classifiers-hub-licence`, `#classifiers-hub-revision` | The licence sentence as the server gives it ("Licence on Hugging Face: unknown."); "Revision 0b2714987fbe: the pictures come from this version of the dataset." (the whole commit as its `title`) |
+| `#classifiers-hub-config`, `#classifiers-hub-column` | "Config" (shown with 2 or more configs; "Choose a config" first when the server chose none; a change looks the dataset up again with that config) and "Class column" (shown with 2 or more class columns; "Choose a class column" first; a change shows its classes, no new look-up). Until a choice: `#classifiers-hub-choice-note` "uoft-cs/x comes in several configs. Choose one to see its classes." / "Choose the class column to see its classes." |
+| `#classifiers-hub-class-list` | The table of the folder's saved state: "Class", "For training", "Held out": the pictures each class has on Hugging Face, "not given" where the service has no count, "none" without a test part |
+| `#classifiers-hub-parts` | 'The pictures for training come from the part "train" of the dataset, the held-out ones from "test".'; without a test part: "<dataset> has no test part, so the program keeps 1 picture in 10 of each class away from training, as it does for a folder." |
+| `#classifiers-hub-training`, `#classifiers-hub-held-out` | "Pictures per class for training" (first 500) and "Pictures per class held out" (first 100; hidden without a test part): the server's `defaults`. "All of them" under each only when every count is known and the whole dataset fits in one dataset (`pictures_max`); ticked, the box is disabled with "All the pictures of each class are taken." |
+| `#classifiers-hub-estimate` | "50 pictures in all (30 for training, 20 held out). We estimate the download will take 3 s. Large pictures or a dataset arranged by class can take longer." The dialog uses the cap or the available count for each class, whichever is smaller. It estimates the time from `seconds_per_picture`, `rows_per_page` and `seconds_per_rows_page`. Parallel requests can finish faster than this estimate. |
+| `#classifiers-hub-name` | "Dataset name", first the server's `suggested_name`; the store's name rule as for a folder |
+| `#classifiers-hub-download` | "Download and convert" (`POST /api/hub-datasets/download`). Disabled, in this order: "Wait until the look-up has ended."; '<dataset> changed on Hugging Face since the look-up. Press "Look it up" to read it again.' (after `dataset_changed`); "Choose a config first."; "Choose the class column first."; a box's rule ('"Pictures per class for training" must be a whole number from 1 to 120,000.'); "This choice makes 140,200 pictures; a dataset holds at most 120,000. Choose fewer pictures per class."; the store's limits and the name, as Save the pictures; "Starting the download…" |
+| `#classifiers-hub-task-title`, `#classifiers-hub-progress-text`, `-eta`, `-bar`, `#classifiers-hub-stop` | State `downloading`: the task's title ("Download cifar10"), the server's "Saving picture 12 of 50" ("Starts after …" while it waits), "about 40 s left", the bar, the note "You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far." and "Stop" (disabled with "Stopping…" until the task has ended) |
+
+The server saves PNGs at the resolution the Hugging Face dataset viewer supplies.
+Closing the dialog during a download leaves the server running it.
+“Stop” in the dialog or “Cancel download” in Activity discards the partial
+download. On success, the dialog shows the saved dataset and the number of
+pictures the server skipped. Activity links to the saved row in Datasets.
+
+## Classifiers (`#screen-classifiers`)
+
+The navigation link “Train” and Home tile “Train Image Classifiers” open
+`#classifiers`. A classifier sorts pictures into classes. The
+[server API](docs/API.md#classifier-training) calls each class a category.
+[Train routes](docs/CLIENT.md#classifiers) identify the dataset, starting
+point, training run or classifier. Moving between views focuses the heading.
+
+**Train Image Classifiers** (`#classifiers-lists`) opens with Training runs,
+followed by Image datasets and Trained models. The first section shows the
+queue and the three most recent ended runs. The other sections each show
+the three newest entries. “Show all” and “Show recent” apply to one section
+at a time.
+Live updates keep rows with keyboard focus, a rename or a pending removal.
+
+| Element | Action |
+| --- | --- |
+| `#classifiers-new-link` | “Train a new classifier” opens `#classifiers/new`. Without a trainable dataset, “Open Datasets” or “Add an image dataset” opens `#datasets/image`. |
+| `#classifiers-classify-link` | “Classify pictures” opens `#classifiers/classify` when a trained model is usable. |
+| `#classifiers-back-link` | “Back to classifiers” returns to the lists from the other views. |
+| `#classifiers-datasets` | “Open Datasets” opens `#datasets/image`. Each dataset name links to its row. The list shows resolution, class and picture counts, source, date and status. Ready rows offer Transform. Train with it requires one known resolution. Delete and Remove from library follow the [Datasets rules](#datasets-screen-datasets). |
+| `#classifiers-models` | “Open Models” opens `#checkpoints/classify`. Each model name links to its pane. |
+
+**The step row** (`#classifiers-steps`) shows “1 Dataset · 2 Network · 3 Train”.
+The current step has `aria-current="step"`. When the user continues a model,
+the Network step has a dashed circle and explains that training uses the
+model’s network.
+
+**Step 1 “Dataset”** (`#classifiers-new`) lists ready image datasets
+with one known resolution. Choosing one or pressing “Train with it” opens “Choose a starting point” (the `chosen`
+state of `#classifiers-train`). “Change the dataset” returns to the picker.
+
+- “Start from scratch” offers “Next: network” to choose or build a network.
+- “Continue a trained model” offers models with matching input dimensions,
+  identical class names in the same order and room for more epochs. “Next: train” skips Network.
+  The page explains when no compatible model exists. If the selected model
+  disappears, choose another or start from scratch.
+
+**Step 2 “Network”** (`#classifiers-network`, `classifiers-network.js`) loads
+the dataset and the available layer kinds. If either is unavailable, the
+page explains why. Otherwise, the header shows the dataset name, classes
+and picture counts. “Change the starting point” returns to step 1.
+
+Both “Ready-made” and “My own” start with the dataset width and height.
+Changing either box previews a new input size. A mismatch explains why
+training cannot start. “Use dataset size” restores both values. “Transform
+a copy” opens Datasets with the proposed dimensions. Both modes show the
+stack, with fixed cards for the ready-made network. Choose “My own” to
+change layers or start from an existing stack.
+
+| Element | Shows / does |
+| --- | --- |
+| `#classifiers-network-starts` "Start from" | One button per starting stack of the server, with its name: "Ready-made network", "Small network", "Empty". It replaces the stack; when the stack has layers it asks first ("Replace your layers?", 'The 5 layers of your network are replaced by the 4 layers of "Small network".', "Replace" / "Keep"). Announced: 'Started from "Small network": 4 layers.' "My own" chosen the first time starts empty |
+| `#classifiers-network-kinds` "Add a layer" | The palette: one button per kind the server lists, its name ("Convolution", "Max pool", "Average pool", "Normalisation", "Dropout", "Fully connected") and one line of what it does ("Looks for small patterns, such as edges and spots, all over the picture.", "Makes the picture smaller, keeping the strongest value of each patch.", "... keeping the average of each patch.", "Keeps the numbers in a steady range, which steadies training.", "Turns off a share of the values at random while training, so the network does not learn the pictures by heart.", "Joins every value to each of its units; used near the end."). A press appends the layer before the classes card ("Added a convolution as layer 5."; the focus stays on the button, so several can be added). At the server's `layers_max` every button is disabled with "The network has 32 layers, the most this program builds. Remove a layer to add another." Beside the stack from 992 px, under it below (where a new layer appears) |
+| `#classifiers-network-stack` | “Picture”, the layers in order and “Classes”. Each card shows output width × height × depth and parameters including biases. Only “My own” offers editable layer settings, “Move up”, “Move down” and “Remove”. Empty boxes use the defaults in grey. Padding follows the filter size. The first and last layer omit impossible moves. A move keeps focus on its card. Removal focuses the next card, previous card or “Add a layer”. |
+| `#classifiers-network-total` | Layer count, total parameters and estimated memory per network copy, or “Checking the network…” or the server's error. |
+| `#classifiers-network-check-error` | `role="alert"`, when a check request failed (lost contact, a refusal of the request): the sentence and "Check again". Every card then shows "-": the page does not keep figures it cannot vouch for. A check answering that the dataset is gone (404) shows the `unusable` state "There is no such dataset; it may have been deleted." instead |
+| `#classifiers-network-next` | “Next: train” opens step 3 only when both dimensions match the dataset and the latest check succeeds. |
+
+The editor sends the dataset and input dimensions to `POST /api/networks/check`
+and includes layers for “My own”. It waits 300 ms after typing and checks
+other changes immediately. It clears old figures while waiting and ignores
+obsolete replies. The first error marks the relevant card. Cards without a
+report show “-”.
+
+Drag-and-drop is not offered: "Move up" and "Move down" do the same with a
+mouse, a finger and the keyboard, and on a phone a drag inside a long
+scrolling page is easy to start by mistake (the owner's rule: ease of use
+first). The editor saves the mode and custom layers in `localStorage`
+under `webui.classifiers.network`. The editor’s history entry keeps the
+dataset id, dimensions and network together. The fresh training form keeps its own copy for its
+summary and submission. Back, Forward and reload can restore those choices
+even without local storage. “Change the network” opens the form’s network.
 
 **Step 3 "Train"** (`#classifiers-train`, `classifiers-train.js`). The words
 epoch, learning rate, optimizer and batch are used as they are (owner's
-decision); each control has one help sentence. Every default and limit comes
-from `GET /api/classifier-training`; none is typed into the page. The state is
-on `#classifiers-train`:
+decision). Each control has help text. The page reads defaults and limits
+from `GET /api/classifier-training` and the training picture count from
+`GET /api/datasets/<id>`. The page sets `data-state` on `#classifiers-train`.
 
 | State | Shows |
 | --- | --- |
 | `loading` | `#classifiers-train-status` (`role="status"`): "Reading the dataset…" / "Reading the training…" |
-| `unusable` | `#classifiers-train-unavailable` (`role="alert"`) with a link back: "There is no such dataset; it may have been deleted.", 'The dataset "x" is not finished, so it cannot train a model.', "The training settings could not be read: " and the server's sentence, "The program no longer knows this training: it was restarted, or many newer tasks have ended since.", and for a job id that is not a training of this dataset (a chat job's id typed into the address) "This address names no training of this dataset. Open a training from the list of trainings on the Classifiers screen." (that job is not shown or followed) |
-| `ready` | The header, then the form `#classifiers-train-form` |
+| `unusable` | `#classifiers-train-unavailable` explains a missing or unfinished dataset, a missing or incompatible model, unavailable settings or an unknown run. The page rejects a job for another dataset or task. “Back to classifiers” returns to the lists. |
+| `ready` | `#classifiers-train-network` names the network for fresh training or the model and saved epoch for continuation. “Change the starting point” returns to step 1. “Change the network” opens step 2 for fresh training. |
 | `queued`, `running` | The header, the settings line, the progress panel, the epoch section |
 | `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
 
 The header: `#classifiers-train-heading` 'Dataset "shapes"' and
-`#classifiers-train-dataset-summary` "4 classes · 197 pictures for training ·
+`#classifiers-train-dataset-summary` "64 × 48 · 4 classes · 197 pictures for training ·
 22 held out" ("This dataset is no longer in the list of datasets." when it
 was deleted after its training).
+
+**Continuing a trained model.** The page verifies the model and dataset again
+when Train opens. If either is missing or their dimensions or ordered
+class names differ, the page explains why training cannot start. When
+only the dimensions differ, it offers to transform a copy if the server
+returns `resize_dataset`. A continued run saves a new model and
+leaves the original unchanged. The form shows the following details.
+
+- “More epochs” counts from the saved model’s best epoch. When that epoch
+  came before the last one, the page shows both numbers.
+- The optimizer starts afresh on the saved weights, so the first new epoch
+  may lose a little accuracy.
+- When two or more datasets match, “Dataset with matching resolution and
+  classes” opens Train with the same model and the selected dataset.
 
 The form. An empty box uses the default, shown in grey as its placeholder
 ("An empty box uses the default, shown in grey."):
@@ -994,12 +1215,19 @@ The form. An empty box uses the default, shown in grey as its placeholder
 | `#classifiers-train-momentum` "Momentum" | "How much of the last change each new change keeps." Disabled unless the optimizer uses it, with `#classifiers-train-momentum-reason` "Only SGD uses momentum; Adam does not, so this box is off." |
 | `#classifiers-train-flip` "Flip pictures left to right at random" | "Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters." |
 
+When a dataset has fewer training pictures than the server's default batch
+size, the form uses the training picture count as the default. For continued
+training, the default for “More epochs” cannot exceed the model's remaining
+epochs. In both cases the placeholder shows the reduced default and the help
+text explains it. The form leaves entered values alone.
+
 Then `#classifiers-train-defaults` "Back to the defaults" (empties every box
 and sets the server's optimizer and flip; the name stays; announced), the
 note "Other tasks wait while a training runs: the program does one task at a
 time, in the order they were started.", `#classifiers-train-error` and
 `#classifiers-train-start` "Start training" with
-`#classifiers-train-start-reason`. Start is disabled with the first reason:
+`#classifiers-train-start-reason`. For continued training, Start checks the number of
+remaining epochs first. Other reasons for disabling Start include
 the name rule of added models ("The name must have 1 to 80 characters, ...");
 a box out of its range ("Epochs in the training settings must be a whole
 number from 1 to 500, or empty for the default.", "... under More settings
@@ -1011,19 +1239,23 @@ sentence in `#classifiers-train-error` (`role="alert"`, the only time it is
 said), marks the box it names (`is-invalid`, `aria-invalid`, More settings
 opened; the mark and the sentence stay until that box is edited) and focuses
 it; a refusal that names no box focuses the name box when Start is still
-disabled. No memory estimate is shown.
+disabled. The Network step shows the memory estimate per copy.
 
-Start sends `POST /api/classifier-training` (only the typed values; momentum
-only when enabled) and, if the form is still shown, replaces the address with
-the training's (`#classifiers/train/<dataset id>/<job id>`), so a reload shows
-the same training; the focus goes to Stop. A user who left the form meanwhile
-stays where they are (Activity and the Trainings list show the training). An
+Start sends `POST /api/classifier-training` with entered values and any reduced
+defaults for empty boxes. The page sends momentum only when enabled. Fresh runs
+include `input_width` and `input_height` after another network check.
+“My own” adds `layers`. Continued training sends `start_from` and keeps
+the model's network and input dimensions. The page shows any network refusal like other refusals.
+If the form is still open when training starts, the page replaces the address
+with `#classifiers/train/<dataset id>/<job id>` and focuses Stop. A reload
+shows the same training. A user who left the form meanwhile
+stays where they are (Activity and Training runs show the run). An
 address whose dataset id has a malformed `%` escape is the lists view. While it
 waits or runs:
 
 | Element | Shows |
 | --- | --- |
-| `#classifiers-train-settings-summary` | 'Model "Shapes" · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' (from the job's `settings`; the batch is the one used) |
+| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · input 64 × 48 · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used); a continued training: 'Model "Shapes more" · continued from "Shapes" after its epoch 6 · ... · 2 more epochs, batch 32 · ...' |
 | `#classifiers-train-epoch-text` | "Waiting", "Reading the dataset", "Epoch 3 of 5", "Stopping…" |
 | `#classifiers-train-progress-text`, `-eta`, `-bar` | "Batch 1 of 6" (waiting: "Starts after ..." of `webui.jobProgressText`); "0:08 · about 10 s left" (`jobElapsedText`, `jobEtaText`; the held-out passes are not in the fraction, so the estimate runs a little short) |
 | `#classifiers-train-best` | "Best so far: held-out accuracy 100% on 22 of 22 pictures (epoch 2)." |
@@ -1035,7 +1267,11 @@ The epoch section `#classifiers-train-epoch-section` "Accuracy per epoch"
 "Training pictures"), the chart `#classifiers-train-chart`, the table
 `#classifiers-train-epoch-list` "Epoch", "Training accuracy", "Held-out
 accuracy", "Learning rate" (plain decimals, never "0" for a rate above 0),
-"Time" ("2 (best)" marks the kept epoch once the training ended), and a note
+"Time" ("2 (best)" marks the kept epoch once the training ended), for a
+continued training the whole list: the starting model's epochs, then the new
+ones, the first new one marked "7 (continued here)", a dashed vertical line
+"continued" in the chart between them and the note 'Epochs 1 to 6 are
+"Shapes"'s, carried over; this training continued it from epoch 7.', and a note
 on what the two accuracies are: training accuracy is the share of the epoch's
 training pictures (as training changes them) the network got right while it
 learned from them; held-out accuracy is measured after the epoch on pictures
@@ -1064,82 +1300,84 @@ it): "Training ended", "Training stopped" or "Training failed";
 the network of epoch 2 (held-out accuracy 100% on 22 of 22 pictures) as
 "Shapes C5".', 'Stopped after 1 of 30 epochs. Kept ...', "Stopped before the
 first epoch ended, so nothing was kept."), the job's error when it failed, or
-"It was removed from the queue before it started, so nothing was kept.";
-`#classifiers-train-where` when a model was kept: 'The model "Shapes C5" is
-kept: it is in the list of trained models on the Classifiers screen and on
-the Models screen.' ("Models screen" links to `#checkpoints`) and
-`#classifiers-train-classify` "Classify pictures" (to that model's Classify
-view, the first button); `#classifiers-train-again` "Train again" (the form of the same dataset
-as it was at that training's Start, held in memory for this page; after a
-reload, from the job's `settings` and `name`: a value equal to its default
-stays an empty box, and the batch is the one used, which can be lower than the
-one asked; the focus goes to the name box) and "Back to classifiers". A
-restarted program ends a watched training that waited or ran: "The program was
+"It was removed from the queue before it started, so nothing was kept."
+When the server saves a model, `#classifiers-train-where` names it.
+“Classify pictures” opens `#classifiers/classify/<model id>` and “View in
+Models” opens `#checkpoints/classify/<model id>`. The result also offers
+“Back to classifiers” and two ways to reopen step 3.
+
+- “Train from scratch” (`#classifiers-train-from-scratch`) restores the run’s
+  network and input dimensions and starts with new weights, even after a
+  continued run. Disable it and show the reason if the network, dimensions
+  or training settings are missing. Ask before replacing a different,
+  nonempty “My own” stack with the run’s custom layers. Cancel leaves the
+  result open. Explain any failure to restore the network.
+- Show “Train more” (`#classifiers-train-continue`) only when the run saved
+  a model, including after Stop. Check that model’s epoch limit and compatible
+  datasets as in Trained models below. Use its saved weights.
+
+Both actions save a separate model when training succeeds. On the same
+dataset, restore the original form entries when available. After a reload,
+use the run’s `settings` and `name`, including the actual batch size.
+Leave values equal to the server defaults blank. A different dataset
+starts with its name and the defaults. Focus the name box.
+
+A restarted program ends a watched training that waited or ran: "The program was
 restarted, which ended this training. When the program was stopped normally,
 it kept the best model of the ended epochs and lists it on the Models screen."
 (when no epoch had ended: "No epoch had ended, so nothing was kept.")
 
-**Trainings** (`#classifiers-trainings`, below the Datasets list): the jobs
-of kind `training` that `GET /api/jobs` gives (waiting and running in their
-order, then the ended ones, last ended first; the server keeps the last 50
-finished jobs of every kind until it stops), read through `webui.jobs`, with
-no request of its own. `#classifiers-trainings-count` "1 running · 2 waiting
-· 3 ended". Rows `tpl-training-row`: the model name (with the failure
-sentence under it), the dataset, the state ("Waiting", "Running", "Done",
-"Stopped", "Failed") with under it "Starts after ...", "Epoch 3 of 30, batch 2
-of 6", "5 epochs" or "1 of 30 epochs"; the best held-out accuracy ("100%
-(epoch 2)", "none yet"); `data-action="open"` "Open" (the training's step 3
-address) and, while waiting or running, `data-action="cancel"` "Stop" /
-"Remove from the queue" (disabled during its request with "Stopping this
-training…" under it; when the button goes away its row's Open takes the
-focus). Rows are placed with `webui.placeRows`, as on the Models screen. Empty: 'No training is running or waiting, and none
-has ended since the program started. Press "Train with it" on a dataset to
-start one.' Note: "One training runs at a time; the others wait in this
-order. They show in Activity too. Ended trainings stay here until the program
-stops, or until many newer tasks have ended." The Datasets list is read again
-when a training changes state, so Delete's `in_use` reason follows.
+The **Training runs** section (`#classifiers-trainings`) shows running and queued runs
+first, then ended runs from the current server session, newest first.
+`#classifiers-trainings-count` counts running, queued and ended runs. The
+empty list reads “No recent training runs.” Rows show the model, dataset,
+status, progress and best held-out accuracy. Below 768 px each row stacks
+its fields and actions. Image datasets and Trained models use lists at
+every width.
 
-In Activity a training is "Train · <name>" with "Epoch 2 of 5, batch 3 of 6",
-and its title links to its step 3 address.
+- A saved model name links to Models and a dataset name links to Datasets
+  while those entries exist. “Open” always opens the run, as does its
+  Activity title.
+- “Remove from the queue” cancels a queued run. A running row shows a
+  progress bar and “Stop”. If the focused action disappears when a run ends,
+  “Open” takes focus.
 
-**Trained models** (`#classifiers-models`, below the Trainings list,
-`classifiers-classify.js`): the catalogue entries of task `classify` with
-`trained_by_user`, newest first. `#classifiers-models-count` "2 ready · 1
-damaged". Table "Name", "Dataset", "Classes", "Held-out accuracy" ("100% on
-24 of 24 pictures"), "Trained" ("today", "yesterday", a date); rows
-`tpl-trained-row` (`data-state` `idle` or `renaming`) with "Classify pictures"
-(a link to the model's Classify view), "Rename" and "Delete" (accessible
-names end with the model's name). Rename puts a name box in the row (Save,
-Cancel; Escape cancels; the name rule of added models; the focus goes back to
-Rename; "Renamed to <name>." is announced). Delete asks "Delete <name>?" /
-"The trained model is deleted from this computer. This frees 1.2 MB of disk
-space. Its dataset stays; to have the model again, train it again." (with "
-It is in memory now; the program frees that memory first." when loaded),
-buttons Keep and Delete; then "<name> was deleted." is announced and the focus
-goes to the next row's Delete or the heading. Delete is disabled with a reason
-under it while the model loads ("This model is loading into memory. Wait until
-it has loaded, then delete it.") and while a picture is classified with it or
-waits for it ("A picture is being classified with this model, or waits for
-it. Delete it when that has ended (see Activity)."). A model whose files are
-damaged shows "Damaged: cannot be used" under its name and only Delete.
-Empty: 'No trained models yet. Press "Train with it" on a dataset: the
-training keeps its best model here.' Note: "Every trained model is kept on
-this computer until you delete it; the Models screen lists them too."
+The **Trained models** section (`#classifiers-models`, `classifiers-classify.js`) lists
+`classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row`
+shows the training date, dataset, input size, class count, held-out accuracy and available
+network and starting point details. When the original dataset is still
+available, its name links to that row in Datasets. The actions are “Classify
+pictures”, “Train more”, “Rename” and “Delete”. “Train more” opens
+step 3 with this model and its original dataset, or the first compatible
+dataset if the original is missing or incompatible. The button explains
+when there is no compatible dataset or the model has reached the epoch
+limit. The row and Models pane can offer “Transform a copy” when the
+original dataset has matching classes but needs resizing.
 
-**Classify view** (`#screen-classify`, `classifiers-classify.js`): a picture
-screen (as Image Enlarge, prefix `classify`) inside the Classifiers screen;
-`data-screen-state` as on the task screens.
+Rename opens an inline form with Save and Cancel. Escape cancels the edit.
+Delete asks for confirmation and leaves the dataset in place. Loading the
+model or queuing or running a classification with it disables Delete.
+After deletion, focus moves to a neighbouring Delete button or the heading.
+A damaged model has only the Delete action in this list.
+
+The empty list reads “Training saves the model with the best held-out
+accuracy here.”
+
+The **Classify view** (`#screen-classify`, `classifiers-classify.js`) inside
+Train uses the shared picture screen with prefix `classify` and the task
+screens’ `data-screen-state`.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#classify-status`, `#classify-unavailable` | "Reading the list of models…"; or an alert with a link "Back to classifiers": "There is no trained model yet. Train one first: press "Train a new classifier" on the Classifiers screen.", "There is no such trained model; it may have been deleted.", or the model's unusable sentence |
+| `#classify-status`, `#classify-unavailable` | “Reading the list of models…” while checking. An alert explains missing or unusable models and links back to Train. |
+| `#classify-view-model` | “View in Models” opens the selected classifier’s pane. |
 | `#classify-checkpoint-choice` | "Model: <name>" with one trained model, a select "Model" with several (a choice changes the address); "All trained models" links to `#classifiers` |
-| `#classify-model-facts` | 'Trained on "Shapes" · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · trained today' (at most 8 class names, then "and 3 more") |
-| `#classify-drop` | The picture choice: "Drop a picture here, or paste one.", "Choose a picture", "Choose another picture"; under it "The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were." |
+| `#classify-model-facts` | 'Trained on "Shapes" · input 64 × 48 px · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · 8 epochs · your own network of 3 layers · continued from "Shapes" after its epoch 6 · trained today' (at most 8 class names, then "and 3 more"; the network and the start only when the server gives them) |
+| `#classify-drop` | Drop, paste or choose a picture. The browser sends the original size within the upload limits. The server resizes it to the model’s input for classification. |
 | `#classify-submit`, `#classify-stop` | "Classify" (reason "Choose a picture first." and the task screen's model reasons), Stop while it loads or runs |
 | `#classify-progress` | The model's loading phases, then the job's text; while another task runs: "Starts after <task>. The program does one task at a time, so this picture waits." |
-| `#classify-result` | Empty: "The classes the model finds most likely appear here." Result: the picture as sent (`image-rendering: pixelated`, 8rem wide), `#classify-best` "Most likely: cat, 87%", `#classify-classes` every class the server gives with its percentage ("under 1%", "over 99%" at the edges) and a bar, the first in bold; `#classify-class-count` "4 classes in all." (with "; the list shows the 5 most likely." when the server gives fewer); `#classify-weak-note` when the first leads the second by less than 15 points ("The first two classes are close: 48% and 41%."); `#classify-result-model` the model that answered: 'Answered by "Shapes C6".', 'Answered by "Shapes C5", not by the model chosen above.' (a result of another model, opened from Recent), 'Answered by "Shapes A", a model deleted since.'; the caption (name, "64 × 64 · took 0.1 s"); the note "The picture as it was sent, shrunk to fit in 64 × 64 pixels; the model stretches it to 64 × 64. It always answers with one of its own classes, also for a picture that shows none of them."; `#classify-again` "Classify another picture" (empties the choice, keeps the model in memory, focus on "Choose a picture") and `#classify-delete` "Delete" |
-| `#classify-recent` | "Recent classified pictures" (the results of every trained model): cards with the picture whole and pixelated and "cat, 87% · Shapes C6" (the model that answered), Open ("Show this result") and Delete (accessible name "Delete this result"; asks "Delete this result?"; a failure is "The result was not deleted.") |
+| `#classify-result` | The picture, its original size and elapsed time. `#classify-result-model` names the answering model and its input dimensions, including when another model is selected. `#classify-best` and `#classify-classes` show the best answer and ranked probabilities. `#classify-class-count` gives the total. `#classify-weak-note` flags a lead below 15 percentage points. The note explains that the model always picks one of its classes. “Classify another picture” clears the picture and keeps the model. |
+| `#classify-recent` | Cards show the picture, best answer, answering model and input size when known, with Open and Delete. |
 
 The view follows a classification only when it is of the address's model: one
 of another model (another tab) is left to Activity, and opening another
@@ -1161,19 +1399,22 @@ entries; an entry's buttons are in the group's detail pane.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
+| `#checkpoints-add` | “Add a chat model” opens `#checkpoints/add`. |
+| `#checkpoints-route-status` | The screen checks the catalogue when a link names an unknown model or Classifiers has no entries. This line reports progress, a missing model or a failed lookup. |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
 | `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
-| `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
+| `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
-| `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder: <path>" |
+| `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder on the server: <path>" |
 | `#checkpoints-result-count` | Visually hidden, `aria-live="polite"`: "24 models" after each change of the search or a filter |
-| `#checkpoints-local`, `#checkpoints-local-list` | "On this computer (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
+| `#checkpoints-local`, `#checkpoints-local-list` | "On the server (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
 | `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
-| `#checkpoints-hidden-line` | While Fits this computer hides groups: "12 models are hidden because they need more memory than this computer has." and `#checkpoints-show-hidden` "Show them" (turns the filter off; the focus goes to the checkbox) |
-| `#checkpoints-empty` | One sentence instead of an empty list, and a button when there is one: 'No model matches "<text>". Check the spelling or clear the filters.' [Clear filters], and under it the link `#checkpoints-empty-add` "Not in the list? Add a model from Hugging Face" (`#checkpoints/add`; also under "No other model matches ..."; only with the task All or Chat, since only chat models can be added); 'No model is downloaded yet. Clear "Downloaded only" to see every model.' ("No image model ..." with a task chosen; with the task Classifiers "No trained model yet. Train one on the Classifiers screen.", since trained models are not downloaded); "Every matching model needs more memory than this computer has (<X> GB)." [Show them anyway]; "No <task word> model is in the list yet."; "No model matches the filters under More filters. Clear the filters to see every model." [Clear filters]. While On this computer lists groups, these say "No other model matches ..." and "Every other matching model ...". Memory figures read as `formatBytes` writes them. Clear filters empties the search and sets Downloaded only and More filters back; it leaves the task and Fits |
+| `#checkpoints-hidden-line` | While Fits the server's memory hides groups: "12 models are hidden because they need more memory than the server has." and `#checkpoints-show-hidden` "Show them" (turns the filter off; the focus goes to the checkbox) |
+| `#checkpoints-empty` | An empty Classifiers catalogue offers “Train a classifier” (`#classifiers/new`). If filters hide matches, the page offers “Clear filters” or “Show them anyway” for the memory filter. A search miss under All or Chat offers “Not in the list? Add a chat model”. |
+| `#checkpoint-pane-classifier` | For a usable trained model, “Classify pictures” opens `#classifiers/classify/<id>`. “Train more” opens `#classifiers/continue/<id>` after the compatibility check. “Training dataset” links to `#datasets/image/<id>` for the original dataset when available. |
+| `#checkpoint-pane-chat` | “Use in Chat” selects a chat model the user added and opens Chat. The button appears once the model is on disk. |
 
 The filters except the search text and the task stay in `localStorage`
 `webui.models.filters.v1` (`{downloadedOnly, fits, maker, size, licence,
@@ -1186,10 +1427,10 @@ described by the shown badges and the description, with
 `non-commercial` ("Non-commercial", every size listed has licence kind
 non-commercial or research), `added-by-user` ("Added by you", when `added_by_user` is true
 and the model was not trained here), `trained-by-user` ("Trained by you", when
-`trained_by_user` is true; its size row reads "Trained on this computer · 1.2 MB"
+`trained_by_user` is true; its size row reads "Trained on the server · 1.2 MB"
 with no Download or Delete, and the pane's button is "Delete" with the dialog of
 the Trained models list),
-`memory-marker` ("Needs more memory than this computer has", every size
+`memory-marker` ("Needs more memory than the server has", every size
 listed is too large), then `task`. In `#checkpoints-all-list`: `variants`
 ("0.5B to 3B", the sizes the filters leave), `size` ("1.0 to 6.2 GB") and
 `description` (that of the recommended size, else the first). In
@@ -1203,11 +1444,12 @@ Detail pane `#checkpoint-pane`: `data-pane="open"` on the screen shows it,
 the close button `#checkpoint-pane-close`; below that it replaces the list,
 with `#checkpoint-pane-back` "Back to models". Escape closes it. A row opens
 it through its hash (a history entry, so Back closes it and a reload shows it
-again); closing goes Back when the row added that entry, else replaces the
-hash. Opening moves the focus to `#checkpoint-pane-heading` (the group name);
-closing, by the user or by Back, Forward or a catalogue without the group
-while the focus is in the pane, gives it back to the row (to the search box
-when the row is not listed). When an action's result hides its button
+again). Closing goes Back when a row opened the pane. For “View in Models”
+from Train or Classify, closing replaces the hash with `#checkpoints/classify`
+and shows the Models list. Opening focuses `#checkpoint-pane-heading`.
+When the user closes the pane or the pane disappears while it has focus,
+the page returns focus to the row or, if absent, to the search box.
+When an action's result hides its button
 (Download becomes Cancel download), the focus goes to the size's button now
 shown, else to the pane heading. It shows the
 badges, `#checkpoint-pane-description`, `#checkpoint-pane-meta` ("Made by Qwen
@@ -1226,8 +1468,8 @@ Size item (`tpl-checkpoint-variant`), `data-state`:
 | `on-disk` | "Downloaded" | Delete |
 | `loading` | "Loading into memory" | Delete |
 | `loaded` | "Downloaded · in memory now" | Delete |
-| `bundled` | "Ready" ("Loading into memory", "Ready · in memory now"): a model that is part of the program; `size` reads "Part of the program" (also the size column of its row) | none |
-| `unusable` | "Model file missing"; `error` holds the entry's `unusable_message` ("... Install the program again to get the file back.") | none |
+| `bundled` | “Ready”, “Loading into memory” or “Ready · in memory now” for built-in models, trained classifiers and folder imports | none |
+| `unusable` | “Model file missing” for built-in models or “Damaged: cannot be used” for trained classifiers and folder imports. The error field explains the problem. | none |
 
 Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
 `memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of
@@ -1245,8 +1487,11 @@ size the delete frees); Download asks first when the model may not fit
 (`confirmMemory`). A download started here that finishes becomes the model its
 screen uses: "Pico SD is now used for Image." is announced.
 
-A model the user added (`added_by_user`, a group of its own) has under its
-size `#checkpoint-pane-added` (`data-state` `idle` / `renaming`):
+For a model the user added or trained, `#checkpoint-pane-added` holds
+Rename and a removal action. Trained models use “Delete” as on Train.
+Server folders use “Remove from library” and keep their files. Uploaded
+folders use “Delete uploaded copy”. The following table describes Rename
+and the removal action for chat models from Hugging Face.
 
 | Element | Shows / sends |
 | --- | --- |
@@ -1255,24 +1500,25 @@ size `#checkpoint-pane-added` (`data-state` `idle` / `renaming`):
 
 A model that comes with the program has neither button.
 
-### Add a model from Hugging Face (`#add-model-dialog`)
+### Add a chat model (`#add-model-dialog`)
 
-For chat models only. A Bootstrap modal from 576 px, a full-screen view
-below (`modal-fullscreen-sm-down`); Bootstrap keeps the focus inside, Escape
-and the close button close it. The route `#checkpoints/add` opens it (both
-entry points are links to it), so Back closes it on a phone; closing it goes
-Back (or replaces the hash when the page was loaded with it) and gives the
-focus back to the link that opened it. Step 1 starts with the search text
-when that looks like `owner/name` or a huggingface.co / hf.co address.
+The route `#checkpoints/add` opens a Bootstrap dialog, full screen below
+576 px. Back, Escape and the close button dismiss it. The page returns focus
+to the opening link or the Models heading.
 
-Step 1 (`ask`, `checking`):
+Choose a source in `#add-model-source`. “Folder on the server” takes an
+absolute path and a model name. “Folder on this computer” uploads a copy.
+After a successful import the dialog opens the model’s pane. “Hugging Face”
+starts with the search text if it looks like `owner/name` or a model URL.
+
+Hugging Face step 1 (`ask`, `checking`)
 
 ```
-Add a model from Hugging Face
+Add a chat model
+Source   [ Hugging Face ]
 Hugging Face model
 [ Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B ]
 Paste the name shown at the top of the model's Hugging Face page.
-Only chat models can be added for now.
                                                 [Cancel] [Check]
 ```
 
@@ -1358,11 +1604,11 @@ screen opens from another screen, not on a move inside it.
 
 ## Wording rules for visible text
 
-- "Model" for a checkpoint. "Download", "Continue download", "Delete", "Stop",
-  "Cancel download": the button names the action. "Download" means fetching a
-  model only; an output file is saved with "Save" ("Save image", "Save clip").
-  "Stop" ends a generation or a load everywhere (buttons, rows, "… was
-  stopped."); "Cancel download" only a download.
+- “Model” for a checkpoint. “Download” fetches a model or dataset. The
+  image import dialog says “Download and convert”. Activity says “Cancel
+  download” for models and datasets. The image import dialog says “Stop”,
+  as do loads and generations. Use “Save” for an output file (“Save image”,
+  “Save clip”).
 - The word "job" is not shown: the panel and the indicator are "Activity"
   ("Nothing is running", "Stop <title>"); sentences say "the program did not
   start it", "while <name> is busy".

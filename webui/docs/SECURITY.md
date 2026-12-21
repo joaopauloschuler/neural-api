@@ -15,7 +15,11 @@ are relative to the `webui/` folder.
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
+- [Hugging Face datasets](#hugging-face-datasets)
 - [Trained classifiers](#trained-classifiers)
+- [Networks built by hand](#networks-built-by-hand)
+- [Audio prompts and replies](#audio-prompts-and-replies)
+- [Synth studio sessions](#synth-studio-sessions)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
 - [Uploaded videos](#uploaded-videos)
@@ -264,16 +268,16 @@ server write and read there:
   (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
   characters or text-direction marks) and kept as data in `dataset.json`;
   none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
-  a class name changes nothing on disk (the selftest checks it). Each picture
-  passes `DecodeUploadedImage` (the checks under "Uploaded images") and is
-  stored as a PNG the server wrote, shrunk to at most 1024 pixels on its
-  longest side; the bytes as sent are never stored.
-- **How much**: at most 20 datasets, 1,000 classes and 120,000 pictures or
-  4 GiB of PNGs per dataset, 32 MiB per picture body; one picture is
-  received at a time. These are fixed rules of the program, not measured
-  from a machine, so the worst case of the store is 20 × 4 GiB of PNG files:
-  a page on this computer can fill that much disk, as it can fill
-  `outputs/` with generated files.
+  a class name changes nothing on disk (the selftest checks it). For uploads
+  the server checks each picture with `DecodeUploadedImage` (see "Uploaded
+  images") and writes its own PNG. It keeps both dimensions unless the client requests
+  a smaller `max_side`. It discards the original file bytes.
+- **Storage limits.** The server keeps up to 20 image datasets with at most
+  1,000 classes and 120,000 pictures each. It accepts one picture upload
+  at a time, up to 32 MiB. The server may write up to 4 GiB of PNGs per
+  dataset. This limit also applies to transformed copies. For a registered
+  folder, the server writes only the registration record and reads the
+  original pictures in place.
 - **Cleanup**: a ready dataset stays until the user deletes it. A dataset
   still being sent is deleted after 1 hour without a request addressed to it,
   and at every start; so is a broken one (a finish that failed after it began
@@ -289,11 +293,99 @@ server write and read there:
   plain `datasets` folder is neither listed, read nor deleted. Every deletion
   goes through `RemoveFolderTree`, which removes a link without following it
   and refuses an empty, relative or root path.
-- **Read**: the server reads the records it wrote and lists picture files
-  only to count and move them; no route serves a picture of a dataset. A path
-  segment of a dataset route must have the id shape (`IsWebUITimeId`) and name
-  a listed dataset, and the class must be a position number, before any
-  folder is touched.
+- **Reading pictures.** The server looks up a dataset by id. No route serves
+  dataset pictures. `ListPictures` checks both splits before training or a
+  transform, including dimensions, file sizes and counts. Registered folders
+  require the saved fingerprint of their files to match.
+- **Transforms.** A preview scans the source. A job reserves it, checks it
+  again before finishing, and writes only to a new dataset. The store hides
+  the unfinished copy from other requests. Only the job can add pictures,
+  finish or remove it. On failure or cancellation the job removes the copy.
+  Each stage, including intermediate buffers, must fit the upload side and
+  pixel limits. The job bounds simultaneous RGB volumes at 16,777,216 pixels
+  (192 MiB at 12 bytes per pixel), excluding codecs and model memory. It uses
+  at most eight CPU workers or one Image Enlarge session. When free space
+  is known, the job requires room for the largest output PNG plus more than
+  16 MiB before starting and checks each write against the same reserve.
+  The store's 4 GiB limit applies separately to the copy.
+
+## Hugging Face datasets
+
+The routes are in [`API.md`](API.md#hugging-face-datasets-post-apihub-datasetslook-up-post-apihub-datasetsdownload)
+(`server/uwebuihubdatasets.pas`). What a page, and what Hugging Face's
+answers, can make the server do:
+
+- **Hosts.** Every request goes through `TWebUIHubDatasetClient.Get`, which
+  fetches only an address that `IsAllowedHubDatasetURL` accepts: it starts
+  with `https://datasets-server.huggingface.co/` (the dataset viewer: its JSON
+  routes and the `cached-assets` pictures) or
+  `https://huggingface.co/api/datasets/` (the dataset's information), is at
+  most 4,096 bytes and has no space, control character, `\`, `"`, `<`, `>`
+  or byte above 126. The prefix ends in `/`, so `user@other.host`, another
+  port or another scheme never match. These are the hosts task C0 found
+  (`tasklist.md`). The selftest's test server (`--test-hub-endpoint`) gets
+  the same addresses through `TestHubURL` after the check.
+- **Redirects.** None is followed (`TWebUIHubReader.IsRedirectRefused`): C0
+  saw none on these routes. A 3xx answers as its status; the one 3xx used is
+  the Hub's redirect of a renamed dataset, whose `Location` is read only for
+  a name that passes `IsHubNamePart` twice. Each picture worker keeps its own
+  HTTP connection open (`TWebUIHubReader.IsConnectionKept`). Each reader
+  sets the redirect rule on every request and creates a new client if the
+  host or endpoint changes. Every address, including a refreshed picture
+  link, still passes `IsAllowedHubDatasetURL` first.
+- **No token.** The client is made with an empty endpoint, so
+  `HubCreateClient` never adds `HF_TOKEN`, also when it is set: only public
+  datasets are read.
+- **Picture links.** `src` comes from a remote JSON page, so it is checked by
+  `IsAllowedHubDatasetURL` before it is fetched; a link elsewhere fails the
+  download ("Hugging Face gave <D> an address outside ...") and nothing is
+  fetched from it (the selftest checks that its test server got no request).
+- **Sizes.** A JSON answer is read up to 1 MiB (the Hub's dataset
+  information up to 4 MiB; a larger one leaves the licence unknown), a
+  picture up to 4 MiB (`TWebUIHubReader` stops the transfer past it), each
+  answer within 10 s to connect and 15 s between bytes. A JSON answer nesting
+  deeper than 64 levels is not parsed (`IsJSONNestingWithin`). A look-up may
+  make 16 requests and read 16 MiB. All readers of a download share the
+  limits of 2 × its planned pictures + 2,000 requests and planned pictures
+  × 1 MiB + 256 MiB. Before each request the reader reserves one request and
+  space for the reply under a lock, then releases unused bytes when it
+  finishes. Each reader retries at most 4 times per request and limits each
+  pause to 60 s. All readers observe the latest retry deadline.
+- **Counts from the remote JSON.** The server treats whole numbers from 0
+  to 1,000,000,000 as counts and other values as unknown. A small plan can
+  reduce the worker count. The server never allocates more workers or
+  readers than its CPU thread count or the 100 rows of one viewer page.
+  The server rejects pages with more than 100 rows, class lists with fewer
+  than 2 or more than 1,000 names and more than 10,000 `/splits` entries.
+- **Names from the remote JSON.** Class names reach the store only through
+  `DatasetCategoryNames`, which makes them pass `CreateDataset`'s own rule
+  (`IsWebUIDisplayText`, 100 characters, no repeats); as for a folder, a
+  class name is data in `dataset.json`, never part of a path (folders are
+  `000`, `001`, ...). A config name is kept only when it passes the same
+  display rule; a class column is used only when its name has letters,
+  digits, `.`, `_` and `-` (at most 64), since it goes into the `where`
+  filter. Every value put into a query is percent-encoded
+  (`EncodeURLElement`). Hub text in a sentence goes through `QuotedHubText`
+  (64 characters, control characters as `?`).
+- **Pictures.** The job uses `ReadDatasetPicture` and `DecodeUploadedImage`
+  (see "Uploaded images"). It skips unreadable pictures and writes each
+  accepted picture as a new PNG at the resolution the viewer supplies.
+  Workers reserve pixels from checked file headers before decoding, and
+  the job holds the reservations until it finishes the batch. The limit
+  of 16,777,216 pixels includes retained volumes and a slot for one deferred
+  decode when a batch has more than four rows. If a worker cannot reserve
+  space, it keeps only the compressed reply (at most 4 MiB) until the job
+  reaches that row. This bounds the full-size FPImage and RGB volume buffers
+  together to 320 MiB, excluding compressed replies and decoder scratch space.
+- **Revision.** The look-up pins the commit of `/splits`' `x-revision`; any
+  later viewer answer (look-up or download page) with another commit or
+  none stops with a sentence, so a download never mixes two versions.
+- **Clean-up.** The download writes into a receiving dataset of the store;
+  Stop and every failure delete it while it is still receiving
+  (`Delete(Id, true)`: a dataset another request finished meanwhile is not
+  the download's to delete; its next `AddPicture` is refused and the task
+  fails), and a server stopped meanwhile leaves it receiving, which the next
+  start deletes (as under "Datasets").
 
 ## Trained classifiers
 
@@ -307,8 +399,9 @@ The routes are in [`API.md`](API.md#classifier-training).
   are data in `training.json`, `categories.json` and `added-models.json`, never
   part of a path. When `<data>/classifiers` is a link, the training fails with a
   sentence that names it and writes nothing.
-- **Read**: the training reads only the folders of the dataset it reserved
-  (`PartFolder`), through the library's folder loader. An `added-models.json`
+- **Training input.** `TWebUIDatasetStore.ListPictures` supplies files from
+  the reserved dataset. The strict loader rejects decode failures and
+  dimensions that differ from the network input. An `added-models.json`
   item can name a trained folder only by a name of digits and `-`, so a
   changed file cannot point a model at another place; the path is built as
   `<data>/classifiers/<folder>/classifier.nn`.
@@ -321,26 +414,211 @@ The routes are in [`API.md`](API.md#classifier-training).
   was read whole and listed every item, every `<time id>` folder no item
   names, after the same `IsSafeCheckpointPath` check; a folder of any other
   name is never deleted, and a link is removed, never followed.
-- **Classify** ([`API.md`](API.md#classify)): the request reads
-  `categories.json` and `training.json` of a listed trained entry only (the
-  folder comes from the entry, never from the request; the catalogue reads
-  the same two when it reads the entry's disk state), and the job reads its
-  `classifier.nn`; the picture comes through the upload store or an output as
-  for Image Enlarge (the server's own PNGs, decoded in memory; the library
-  opens no file the request names), and it is kept as the output file in
-  `<data>/outputs/classify/` (the newest 200). A network file changed by hand
-  is read by the library's loader, as for any model file.
-- **How much**: one training at a time (the compute lane), at most 500
-  epochs, batch at most 1,024. A classify job first decodes the whole picture
-  in memory, as Image Enlarge does, up to the upload limits (4,096 pixels a
-  side, 4,194,304 pixels; the decoded picture and its RGB and alpha copies,
-  4 bytes a value), then
-  shrinks it to 64 on the longest side and holds one network and one 64 × 64
-  input; `top` is at most the category count (at most 1,000). The memory is that of the network and the
-  library's per-thread copies, bounded by the thread count (the server's CPU
-  threads, at most the batch size); nothing scales
-  with the dataset but the file lists and the training picture cache the
-  library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
+- **Continuing a trained model** (C12): `start_from` is an id looked up in
+  the catalogue (`FindById`), never a path; the entry must be a trained
+  classifier of this program (`IsTrainedByUser`, family
+  `cai-image-classifier`), so its folder is the one its `added-models.json`
+  item names, built as above. The job reads that folder only (`classifier.nn`
+  through `LoadTrainedClassifierNetwork`, the two JSON files through
+  `ReadTrainedClassifierFacts` and `ReadJSONFile`) while it holds the
+  catalogue's reservation (a removal answers 409 `in_use` meanwhile), then
+  writes only its own new `<folder>.partial/`: no path of the starting model
+  is ever opened for writing, on success, Stop or failure. The records it
+  copies (`epochs`, `stretches`, `network`) are the server's own JSON, read
+  back as data; their size grows by one stretch per continuation and one item
+  per epoch. For a ready dataset with a uniform resolution,
+  `GET /api/classifier-training?dataset=<id>` checks the saved records of
+  trained classifiers. With `start_from=<id>` alone the server checks the
+  selected model and compares it with the ready datasets.
+- **[Classify](API.md#classify).** The server looks up the model folder
+  in the catalogue and reads `categories.json` and `training.json`.
+  The job loads `classifier.nn` from that folder. The library reads the
+  network file even if someone has edited it by hand. The request names
+  a picture in the upload store or an existing output by id.
+  The job decodes the original picture
+  within the upload limits (4,096 pixels per side, 4,194,304 pixels total)
+  and prepares the RGB input at the dimensions in `training.json`.
+  The loader checks both dimensions and the output count against the model
+  files. `top` cannot exceed the category count (at most 1,000). The server
+  keeps the original pictures for the newest 200 results in
+  `<data>/outputs/classify/`.
+- **Memory.** The compute lane runs one training at a time, at most 500
+  epochs per run and a batch of at most 1,024. `ClassifierTrainingThreadLimit`
+  budgets half of available memory, taking the smaller of `MemAvailable`
+  and remaining process address space on Linux when both are known. With no
+  reading it budgets 1 GiB. It allows for two additional network copies,
+  then one copy and two picture buffers per worker. The estimate includes
+  neuron allocations, weights, gradients, optimizer state and layer buffers.
+  The job fails if one worker would exceed the budget. This estimate cannot
+  guarantee that all allocations will succeed.
+
+## Networks built by hand
+
+The routes are in [`API.md`](API.md#networks-built-by-hand).
+
+- **What a request names**: layer kinds and settings in the list's own words
+  (`kind`, `filters`, `size`, ...); never a Pascal class name, a file or a
+  structure string. Unknown kinds, unknown settings and values that are not
+  whole numbers in range (or a listed choice) are refused with a sentence
+  before any value is used. The check reads a dataset only through the store's
+  record (category count and resolution), by id.
+- **How much**: a body of at most 64 KiB (413), JSON nested at most 3 deep
+  (400 `too_deep`), at most 32 listed layers, at most 5,000,000 weights in all,
+  at most 16,777,216 values worked on by one convolution (padded input
+  positions × (kernel values + filters)) and at most 67,108,864 values held by
+  all layers together (each layer's output, a dropout's mask, a non-pointwise
+  convolution's prepared and padded input; upper bounds from the settings and
+  the calculated output of the layer before it). `CheckLayerSizes` checks
+  the entire stack before `BuildClassifierNetwork` allocates any layers.
+  Each proposed dimension must fit the upload side and total pixel limits.
+  At most two checks build at once (429 `network_check_busy`). Each check
+  frees its network before returning.
+- **No lane.** A check runs on its HTTP thread alongside training and
+  writes nothing. The training route checks ready-made and custom networks
+  before queuing fresh training. The job builds with the same routine and
+  stores the layer list in `training.json` and the job result.
+
+## Audio prompts and replies
+
+[Ask an AI agent](../README.md#ask-an-ai-agent) lets you copy the preview
+and decide where to paste it. On Synth Sound and in Synth Music Studio,
+**Ask local model** and **Load and ask** send the preview as one message
+to the Chat model on the WebUI server. WebUI contacts no external provider
+and neither reads nor updates your Chat history for this request. Activity
+shows the title `Chat` without a prompt excerpt.
+
+Synth Sound includes the request, settings and catalogue.
+Music includes the description, clip length and requested changes.
+Both dialogs check replies in the browser and save accepted form values
+in `localStorage`.
+
+Studio sends the active description and narration choice to the WebUI
+server for a preview as you edit them. The preview leaves project files
+unchanged. It includes the project title, score, active description,
+open notes with their positions and any parent diff. For a nonblank score,
+the server can include musical measurements and findings from a saved check.
+**Leave room for narration** includes the full report when available.
+Read the preview before sharing.
+
+Studio keeps the music description, change request, narration choice and
+unfinished reply per project in this tab's `sessionStorage` when possible.
+Opening **Advanced · Synth propose** or
+choosing **Review proposal** saves the matching request on the server.
+**Review proposal** also sends the reply. Anyone with WebUI access can
+read the project's saved prompt and proposals.
+
+## Synth studio sessions
+
+The routes are in [`API.md`](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).
+What a page can make the server write and read there:
+
+- **Write**: below `<data>/synth-sessions/` only, and only names the server
+  makes: `<id>/` (`YYYYMMDD-HHMMSS-xxxx`, made by the server), `session.json`,
+  `versions/v<number>.json` (the number written by the server), `notes.json`,
+  and while writing them `session.json.tmp`, `versions/v<number>.json.tmp` and
+  `notes.json.part`, renamed over the file at once. A note's words are user
+  text: kept as data in `notes.json`, shown by the page only as text nodes. A session id
+  from a request must have that shape (`IsSynthSessionId`) and name a folder
+  with a `session.json` before anything else is read; a version is a whole
+  number looked up in `session.json`. Titles, labels and score texts are kept
+  as data in those files, never as part of a path. A score's text is stored
+  as sent (line ends made `\n`), and only when it reads (load and text write
+  nothing for a score with problems). A title and a version's name are at
+  most 120 characters.
+- **How much**: a score's text is at most the 1 MiB body. A session holds at
+  most 1,000 listening notes of at most 500 characters each. The server keeps
+  the working draft and up to 50 undo or redo steps in `session.json`.
+  The server imposes no storage cap on kept scores, Library masters or
+  sessions. A page on this computer can fill the disk with them.
+- **Renders** use outputs of kind `synth_render` in `<data>/outputs/`
+  ([Files served](#files-served)). The studio limits temporary previews by
+  bytes across projects, including the two WAVs and section cuts.
+- **Library** stores project and take metadata in `session.json`. The server
+  derives the full listening WAV's name from a checked render output id and
+  the master path `<id>/masters/<20 hex>.wav` from the project id and render
+  key. Titles and collections never enter a path. Save checks the folders,
+  regular files, WAV header and byte length, then copies the master through
+  a `.part` file. `GET library/master` looks up the numeric take id in the
+  project, checks the master again and streams it with byte ranges.
+  `GET download` serves only named exports. The server exposes no general
+  file browser for sessions.
+- **Trash** changes metadata until a caller confirms `library/purge` with
+  the plan for the same selection and `confirm: true`. The server builds
+  file names from validated project, version, batch and render identifiers,
+  known document names and the export and inbox naming rules. It checks
+  each parent folder and file again before removal. It skips symbolic links,
+  devices, pipes and, on Unix, files with multiple hard links. It removes
+  only empty folders. The server refuses removal while a selected master
+  or export has an open HTTP stream. The locks coordinate server requests.
+  Keep the data folder private so other processes cannot swap paths during
+  a filesystem operation.
+- **Ask an AI agent** uses `request.json` for the latest saved request and
+  `proposals.json` for proposals. The server writes both through `.part`
+  files. Project revisions, prompt keys and request ids detect stale edits.
+  They grant no access rights. The server reads and deletes
+  `inbox/*.json` files whose names have the shape `YYYYMMDD-HHMMSS-xxxxxx.json`
+  (other names are left alone). Trust assumption: any process of the same
+  user can write `inbox/` (that is how `Synth propose` hands a proposal over),
+  so an inbox file is as untrusted as a pasted reply. Only regular files are
+  read (a link, a FIFO or a device is skipped, checked with `lstat` and again
+  on the opened file, opened without following links and without blocking);
+  a file is first renamed to `*.read`, so one the server cannot move is not
+  read and the state says so (`inbox_problem`), and one it cannot delete is
+  never read twice. A file over 4 MiB, or nesting deeper than 64 levels, is
+  not parsed and becomes a proposal marked invalid. The server treats
+  local replies, pasted replies and inbox files as untrusted text.
+  `POST proposal/paste` limits the request body to 1 MiB for either type
+  of reply. The server limits a score to 200,000 characters, answers to
+  1,000 note lines of 600 characters each and a summary to 80 characters.
+  It reads JSON scores and edit operations as data, never runs reply text
+  or uses it in paths, and starts no agent program. The page shows replies
+  as text. The server skips the comparison in the prompt when the product
+  of the two versions' line counts exceeds 4,000,000 (the matcher is
+  quadratic).
+- **History (`POST history/cleanup`)** requires a preview and a matching plan
+  for the same session, revision and selected versions. The server checks
+  references under the session lock, then saves the changed history before
+  deleting files. It builds each path from a listed version number and
+  checks the session and versions folders and the regular score file for
+  links. The request supplies no file names.
+- **Clean-up (`POST cleanup`)** handles renders and temporary files.
+  What it may delete: (1) render outputs of kind `synth_render` whose sidecar
+  names this session (`settings.session`), whole (`<output id>.*` through the
+  output store's `Delete`, which refuses an id still being written), or one
+  file beside a kept one whose name is `<output id>.m<10 hex>.listen.wav`,
+  `.s<N>.listen.wav` or `.m<10 hex>.s<N>.listen.wav` (`DeleteItemFile`, never
+  the main file nor the sidecar); (2) in `<data>/synth-sessions/<id>/` only
+  `checks/<20 hex>.json` and `.spectrogram`, `exports/<a saved file's name>`
+  (with or without `.part`) older than an hour, and
+  `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json.read`. Never a version,
+  `session.json`, `notes.json`, `proposals.json`, `request.json`, a batch or
+  another session's file. How paths are made and checked: the session id from
+  the request must have the server's shape and name a readable `session.json`;
+  every other name comes from the server's own listing of a folder it built
+  from that id and a fixed folder name, and must match the patterns above; no
+  name from the request reaches a path (the request carries only the session
+  id and the list's fingerprint, compared as text). Before a session file is
+  deleted, `lstat` must find the session folder and the file's folder to be
+  folders, not links, and the file a regular file (a link is never listed,
+  followed or deleted, and its target is untouched); the expanded path must
+  start with the session's folder. Files in use are left: a render output
+  with a `.tmp` beside it, one whose listening mix a request or a lane task
+  is making, the renders of any batch under way; the export lock and the
+  feature's render lock are held for the whole removal (the list takes only
+  the render lock). Renders are shared by key across sessions (a session
+  asking for a key already rendered gets the first session's output), so
+  under the session store's lock the clean-up reads every other session and
+  keeps any render whose key that session keeps by the same rule (current,
+  first, starred, last 8 versions, newest batch): one session's clean-up
+  never removes a render another session is using. The list comes first (`dry_run`) and the
+  removal needs its fingerprint, so what the page showed is what goes (409
+  `cleanup_changed` when the files changed meanwhile). Sizes in `GET disk` are
+  `lstat` sizes of regular files; links are not counted and folders behind
+  links are not entered.
+- **Links**. The store checks the sessions folder, project folder and
+  `session.json` before reading a session. Keep the data directory under
+  your control. These checks do not protect against local processes
+  swapping files or folders between a check and an open.
 
 ## Hugging Face token
 

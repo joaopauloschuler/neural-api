@@ -469,8 +469,8 @@ type
       // Makes FData Original's storage, which holds at least Size elements: this
       // volume uses its first Size elements (every method reads Size, not Length(FData)).
       procedure ShareDataPrefixWith(Original: TNNetVolume);
-      // Gives this volume fresh zeroed storage of Max(Capacity, Size) elements;
-      // a volume of at most that size may then ShareDataPrefixWith it.
+      // Gives this volume fresh storage of Max(Capacity, Size) elements, not
+      // zeroed (FPC: no page is touched before a write); for ShareDataPrefixWith.
       procedure AllocateData(Capacity: integer);
       // Gives this volume its own copy of FData when another volume shares it,
       // or zeroed storage after ReleaseData.
@@ -478,6 +478,8 @@ type
       // Frees FData but keeps the shape: until ShareDataWith or UnshareData the
       // volume holds no elements.
       procedure ReleaseData();
+      // Gives the volume a new shape without storage, as ReleaseData leaves it.
+      procedure ReSizeWithoutData(pSizeX, pSizeY, pDepth: integer);
       // FData holds at least Size elements.
       function HasData(): boolean;
       // SqrElements is a caller-owned scratch volume shaped like Original; it
@@ -2073,6 +2075,10 @@ type
   function AVXGetSum(PtrA: TNeuralFloatArrPtr; NumElements: integer): Single;
   {$ENDIF}
 
+var
+  // Tests (FPC): AllocateData fills new storage with quiet NaN (env NEURAL_POISON_ALLOCATED_DATA=1).
+  NeuralPoisonAllocatedData: boolean = false;
+
 implementation
 
 uses
@@ -2080,6 +2086,33 @@ uses
     {$IFDEF AVXANY} neuralavx, {$ENDIF}
   {$ENDIF}
   Math, neuralbit, strutils;
+  
+ 
+{$IFDEF FPC}
+type
+  // FPC's dynamic array header (rtl/inc/dynarr.inc tdynarray).
+  TNeuralDynArrayHeader = packed record
+    RefCount: PtrInt;
+    High: SizeInt;
+  end;
+  PNeuralDynArrayHeader = ^TNeuralDynArrayHeader;
+
+var
+  // Set once at initialization: a real array's header matches TNeuralDynArrayHeader.
+  NeuralDynArrayHeaderMatches: boolean = false;
+
+// Probes a SetLength array: refcount 1 and high 2 just before its data.
+function ProbeNeuralDynArrayHeader(): boolean;
+var
+  Probe: TNeuralFloatDynArr;
+  Header: PNeuralDynArrayHeader;
+begin
+  SetLength(Probe, 3);
+  Header := PNeuralDynArrayHeader(Pointer(Probe) - SizeOf(TNeuralDynArrayHeader));
+  Result := (SizeOf(TNeuralDynArrayHeader) = SizeOf(PtrInt) + SizeOf(SizeInt)) and
+    (Header^.RefCount = 1) and (Header^.High = 2);
+end;
+{$ENDIF} 
 
 // Scalar IEEE-754 half -> single. Pure bit surgery, so no floating-point
 // compare happens and nothing here can trap: a signalling NaN half widens to
@@ -14431,10 +14464,24 @@ end;
 { TNNetVolume }
 
 procedure TNNetVolume.ReSize(pSizeX, pSizeY, pDepth: integer);
+var
+  ShapeChanges: boolean;
 begin
+  ShapeChanges := (pSizeX <> FSizeX) or (pSizeY <> FSizeY) or (pDepth <> FDepth);
   inherited ReSize(pSizeX, pSizeY, pDepth);
-  if FSize > 0 then FDataPtr := addr(FData[0])
+  // A released volume given a new shape of the same element count gets storage.
+  if ShapeChanges and (Length(FData) < FSize) then SetLength(FData, FSize);
+  if (FSize > 0) and (Length(FData) > 0) then FDataPtr := addr(FData[0])
   else FDataPtr := nil;
+end;
+
+procedure TNNetVolume.ReSizeWithoutData(pSizeX, pSizeY, pDepth: integer);
+begin
+  ReleaseData();
+  FSizeX := pSizeX;
+  FSizeY := pSizeY;
+  FDepth := pDepth;
+  FSize := pSizeX * pSizeY * pDepth;
 end;
 
 procedure TNNetVolume.ShareDataWith(Original: TNNetVolume;
@@ -14465,11 +14512,34 @@ begin
 end;
 
 procedure TNNetVolume.AllocateData(Capacity: integer);
+{$IFDEF FPC}
+var
+  Header: PNeuralDynArrayHeader;
+{$ENDIF}
 begin
   FData := nil;
-  SetLength(FData, Max(Capacity, FSize));
+  Capacity := Max(Capacity, FSize);
+  {$IFDEF FPC}
+  // SetLength would zero every element and so touch every page; a host slot
+  // whose layers run on OpenCL may never be written.
+  if (Capacity > 0) and NeuralDynArrayHeaderMatches then
+  begin
+    Header := GetMem(SizeOf(TNeuralDynArrayHeader) +
+      PtrUInt(Capacity) * SizeOf(TNeuralFloat));
+    Header^.RefCount := 1;
+    Header^.High := Capacity - 1;
+    Pointer(FData) := Pointer(Header) + SizeOf(TNeuralDynArrayHeader);
+  end
+  else SetLength(FData, Capacity);
+  {$ELSE}
+  SetLength(FData, Capacity);
+  {$ENDIF}
   if Length(FData) > 0 then FDataPtr := Addr(FData[0])
   else FDataPtr := nil;
+  {$IFDEF FPC}
+  if NeuralPoisonAllocatedData and (Length(FData) > 0) then
+    FillDWord(FData[0], Length(FData), $7FC00000);
+  {$ENDIF}
 end;
 
 // SetLength copies a dynamic array referenced more than once (only its first
@@ -22911,5 +22981,11 @@ end;
 
 initialization
   BuildMirostatLogRankTable();
+  {$IFDEF FPC}
+  NeuralDynArrayHeaderMatches := ProbeNeuralDynArrayHeader();
+  {$ENDIF}
+  NeuralPoisonAllocatedData :=
+    GetEnvironmentVariable('NEURAL_POISON_ALLOCATED_DATA') = '1';
 
 end.
+

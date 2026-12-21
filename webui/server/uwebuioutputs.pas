@@ -29,12 +29,15 @@ Coded by Claude (AI).
 //                        DELETE /api/outputs/<kind>/<id> for every kind;
 //   TWebUIOpenCLSession  the base of a loaded session: the OpenCL device the
 //                        engine settings choose, or the CPU and why;
-//   TWebUIGenerateJob    a compute job that loads its catalogue checkpoint
-//                        through BeginCheckpointLoad, generates into a
+//   TWebUIOutputJob      a compute job that writes one output into a
 //                        temporary file with progress and cancel, then
-//                        publishes it and puts the output in its result;
-//   TWebUIGenerateFeature the POST route of one such job: checks the request
-//                        on the HTTP thread, submits the job, answers it.
+//                        publishes it and puts the output in its result
+//                        (Synth needs no model: it is one directly);
+//   TWebUIGenerateJob    an output job that first loads its catalogue
+//                        checkpoint through BeginCheckpointLoad;
+//   TWebUIOutputFeature  the POST route of an output job: checks the request
+//                        on the HTTP thread, submits the job, answers it;
+//   TWebUIGenerateFeature the same for a job of a catalogue entry.
 // The store is used by HTTP threads (list, delete) and the compute lane
 // (publish), so every method takes its lock.
 
@@ -50,10 +53,11 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..8] of string = ('speech', 'music', 'image',
+  csWebUISynthRenderKind = 'synth_render';
+  csWebUIOutputKinds: array[0..11] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'classify', 'video_upscale',
-    'video_cutout');
-  // Publish keeps the newest this many outputs of a kind; older ones are deleted.
+    'video_cutout', 'synth', 'synth_sound', csWebUISynthRenderKind);
+  // Publish keeps the newest this many outputs per kind, except studio previews (byte limit).
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
   csWebUIOutputListDefault = 50;
@@ -94,7 +98,7 @@ type
     function ReadSidecar(const Kind, Id: string): TJSONObject;
     // Adds "<name>_url" for each present file of the sidecar's "companions".
     procedure AddCompanionURLs(Sidecar: TJSONObject; const Kind, Id: string);
-    function DeleteItemFiles(const Kind, Id: string): boolean;
+    function DeleteItemFiles(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean;
     // The readable sidecars of Kind, newest first; the caller frees the list
     // and its objects. Caller holds FLock.
     function ReadAllSidecars(const Kind: string): TFPList;
@@ -130,7 +134,10 @@ type
     // One published item (its "file" a plain name "<id>.*"), or nil.
     function ItemJSON(const Kind, Id: string): TJSONObject;
     // Deletes the file and the sidecar; false when no such published item.
-    function Delete(const Kind, Id: string): boolean;
+    // With ExpectedFiles, skip the output if it has gained or lost files.
+    function Delete(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean;
+    // Deletes <id>.<Extension> of a published item (not its main file nor its sidecar); false when not deleted.
+    function DeleteItemFile(const Kind, Id, Extension: string): boolean;
     // Deletes every *.tmp file of every kind (left by a stopped program);
     // returns how many. Call it before the job system starts.
     function RemoveStaleTempFiles(): integer;
@@ -212,34 +219,82 @@ type
   // Builds a model's net for one frame size (TWebUIRVMMatter.Build).
   TWebUISizeBuild = procedure(Width, Height: integer) of object;
 
-  // A compute job of one output kind: loads its catalogue entry when needed,
-  // runs Generate into a temporary file, publishes it. result.stage is
-  // "loading" while a load runs, then "generating"; result.output is the
-  // published item. Subclasses supply LoadCheckpoint and Generate.
-  TWebUIGenerateJob = class(TWebUIJob)
+  // A compute job that writes one output of its kind: Execute runs WriteOutput
+  // into a temporary file, publishes it and sets result.output to the item;
+  // result.stage is "generating". Subclasses supply WriteOutput.
+  // Coded by Claude (AI).
+  TWebUIOutputJob = class(TWebUIJob)
+  private
+    FStore: TWebUIOutputStore;
+    FSettings: TJSONObject;        // owned: the request settings
+    FInfo: TJSONObject;            // owned: what WriteOutput measured
+    FExtension: string;
+    FCompanions: TWebUIOutputCompanions;
+    FOutputId: string;             // '' until MakeOutput allocates it
+    FStepDelayMs: integer;
+  protected
+    // What WriteOutput does and what makes it smaller, for the out-of-memory
+    // sentence: 'making the image', 'Choose a smaller size or a smaller model.'
+    FDoingText, FSmallerText: string;
+    function OutOfMemoryText(const Doing: string): string;
+    // Writes the output to FileName (a .tmp name) and fills Info with the
+    // numbers the UI shows. Report steps through ReportStep.
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); virtual; abstract;
+    // The job's error when WriteOutput raised Reason (not on a cancel, a write
+    // error, running out of memory or an EWebUIOutputError).
+    function GenerateFailureText(const Reason: string): string; virtual;
+    // GenerateFailureText(E.Message); a subclass may word E otherwise.
+    function OutputFailureText(E: Exception): string; virtual;
+    // True while WriteOutput reads its own input (weights): a stream error
+    // then is no write failure of the output folder. Default false.
+    function IsReadingInput(): boolean; virtual;
+    // The "checkpoint" {id, name} of the published item; '' leaves it out.
+    function OutputCheckpointId(): string; virtual;
+    function OutputCheckpointName(): string; virtual;
+    // ReportProgress, then the test delay (--test-step-delay), then
+    // CheckCancelled: call it once per step.
+    procedure ReportStep(Fraction: double; StepIndex, StepCount: integer;
+      const Detail: string);
+    // Sets result.generating_started_ms to now: call it at the first step
+    // when Generate first rebuilt networks, so the ETA counts only steps.
+    procedure RestartGeneratingClock();
+    // Call in the constructor: WriteOutput also writes CompanionTempName(Extension),
+    // published as <id>.<Extension> with "<Name>_url" (TWebUIOutputCompanion).
+    procedure AddCompanion(const Name, Extension: string);
+    // Where WriteOutput writes the companion of Extension (a .tmp name).
+    function CompanionTempName(const Extension: string): string;
+    // Allocates the id, runs WriteOutput, publishes, sets result.output.
+    procedure MakeOutput();
+    // Stage "generating", the generating clock, MakeOutput.
+    procedure Execute(); override;
+    property Settings: TJSONObject read FSettings;
+    property StepDelayMs: integer read FStepDelayMs;
+    // The output's id from MakeOutput on ('' before).
+    property OutputId: string read FOutputId;
+  public
+    // Takes ownership of ASettings. The job kind is the output kind.
+    constructor Create(const AKind, ATitle: string; AStore: TWebUIOutputStore;
+      ASettings: TJSONObject; const AExtension: string; AStepDelayMs: integer);
+    destructor Destroy; override;
+  end;
+
+  // An output job of a catalogue entry: loads the entry when needed, then
+  // runs Generate on the loaded checkpoint. result.stage is "loading" while a
+  // load runs, then "generating". Subclasses supply LoadCheckpoint and Generate.
+  TWebUIGenerateJob = class(TWebUIOutputJob)
   private
     FCatalogue: TWebUICheckpointCatalogue;
     FSlot: TWebUICheckpointSlot;
-    FStore: TWebUIOutputStore;
     FEntry: TWebUICheckpointEntry;
-    FSettings: TJSONObject;        // owned: the request settings
-    FInfo: TJSONObject;            // owned: what Generate measured
-    FExtension: string;
-    FCompanions: TWebUIOutputCompanions;
-    FOutputId: string;             // '' until Execute allocates it
-    FStepDelayMs: integer;
+    FLoaded: TWebUILoadedCheckpoint;  // not owned: the slot's, while Execute runs
     FEngineSettings: TWebUIEngineSettings;   // not owned; nil: none
     FEngineValues: TWebUIEngineSettingValues; // in force when the job started
     function LoadThroughSubclass(Job: TWebUIJob;
       const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
-    function OutOfMemoryText(const Doing: string): string;
   protected
     // True while the subclass reads weights from disk: a failure then gets
     // the load's text (the files may be damaged), not GenerateFailureText.
     FIsReadingWeights: boolean;
-    // What Generate does and what makes it smaller, for the out-of-memory
-    // sentence: 'making the image', 'Choose a smaller size or a smaller model.'
-    FDoingText, FSmallerText: string;
     // Builds the loaded checkpoint; this class adds the phases "Loading
     // <name>" before and "Loaded <name>" after, and words what it raises.
     function LoadCheckpoint(const Local: TWebUICheckpointLocal):
@@ -248,16 +303,13 @@ type
     // numbers the UI shows. Report steps through ReportStep.
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); virtual; abstract;
-    // The job's error when Generate raised Reason (not on a cancel, a write
-    // error, running out of memory, reading weights or an EWebUIOutputError).
-    function GenerateFailureText(const Reason: string): string; virtual;
-    // ReportProgress, then the test delay (--test-step-delay), then
-    // CheckCancelled: call it once per step.
-    procedure ReportStep(Fraction: double; StepIndex, StepCount: integer;
-      const Detail: string);
-    // Sets result.generating_started_ms to now: call it at the first step
-    // when Generate first rebuilt networks, so the ETA counts only steps.
-    procedure RestartGeneratingClock();
+    // Generate on the checkpoint Execute loaded.
+    procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
+    // The load's text while FIsReadingWeights, else GenerateFailureText.
+    function OutputFailureText(E: Exception): string; override;
+    function IsReadingInput(): boolean; override;
+    function OutputCheckpointId(): string; override;
+    function OutputCheckpointName(): string; override;
     // Build(Width, Height) in the phase "Preparing the model for this size",
     // reading weights meanwhile (a failure gets the load's text).
     procedure BuildModelForSize(Build: TWebUISizeBuild; Width, Height: integer);
@@ -275,34 +327,47 @@ type
     procedure ReportCompute(IsOnOpenCL: boolean; const ComputeDescription: string);
     // ReportCompute of Session once per session, when IsComputeKnown.
     procedure ReportSessionCompute(Session: TWebUIOpenCLSession);
-    // Call in the constructor: Generate also writes CompanionTempName(Extension),
-    // published as <id>.<Extension> with "<Name>_url" (TWebUIOutputCompanion).
-    procedure AddCompanion(const Name, Extension: string);
-    // Where Generate writes the companion of Extension (a .tmp name).
-    function CompanionTempName(const Extension: string): string;
+    // Loads the entry (stage "loading" when needed), then inherited Execute.
     procedure Execute(); override;
     property Entry: TWebUICheckpointEntry read FEntry;
-    property Settings: TJSONObject read FSettings;
   public
     // Takes ownership of ASettings. The job kind is the output kind.
     constructor Create(const AKind, ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; const AExtension: string; AStepDelayMs: integer);
-    destructor Destroy; override;
     property EngineSettings: TWebUIEngineSettings write FEngineSettings;
   end;
 
-  // POST <Endpoint> of one generation feature: CheckRequest on the HTTP
-  // thread, then CreateJob's job; answers {"now_ms", "job"} or the refusal.
-  TWebUIGenerateFeature = class(TWebUIFeature)
+  // POST <Endpoint> of one output feature: AcceptRequest on the HTTP thread
+  // makes the job, which is submitted; answers {"now_ms", "job"} or the refusal.
+  // Coded by Claude (AI).
+  TWebUIOutputFeature = class(TWebUIFeature)
   private
     procedure HandleGenerate(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   protected
-    FCatalogue: TWebUICheckpointCatalogue;
     FStore: TWebUIOutputStore;
     FEndpoint: string;
+    // True with the job to submit, else false with Status, ErrorCode
+    // (error.code) and ErrorText; Details (owned by the caller, nil when
+    // none) is added to the error object.
+    function AcceptRequest(RequestObject: TJSONObject; out Job: TWebUIOutputJob;
+      out Status: integer; out ErrorCode, ErrorText: string;
+      out Details: TJSONObject): boolean; virtual; abstract;
+    // Called after an accepted request's job was submitted (or failed to be).
+    procedure Submitted(); virtual;
+  public
+    // The store is not owned.
+    constructor Create(AStore: TWebUIOutputStore; const AEndpoint: string);
+    procedure RegisterRoutes(); override;
+  end;
+
+  // POST <Endpoint> of one generation feature: CheckRequest on the HTTP
+  // thread, then CreateJob's job of the catalogue entry.
+  TWebUIGenerateFeature = class(TWebUIOutputFeature)
+  protected
+    FCatalogue: TWebUICheckpointCatalogue;
     // True with Entry and Settings (the job owns them), else false with
     // Status, ErrorCode (error.code) and ErrorText.
     function CheckRequest(RequestObject: TJSONObject;
@@ -311,13 +376,15 @@ type
       virtual; abstract;
     function CreateJob(Entry: TWebUICheckpointEntry;
       Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
-    // Called after an accepted request's job was submitted (or failed to be).
-    procedure Submitted(); virtual;
+    // CheckRequest, then CreateJob with the program's engine settings
+    // (Submitted runs when CreateJob raises).
+    function AcceptRequest(RequestObject: TJSONObject; out Job: TWebUIOutputJob;
+      out Status: integer; out ErrorCode, ErrorText: string;
+      out Details: TJSONObject): boolean; override;
   public
     // The catalogue and the store are not owned.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       AStore: TWebUIOutputStore; const AEndpoint: string);
-    procedure RegisterRoutes(); override;
   end;
 
 function IsWebUIOutputKind(const Kind: string): boolean;
@@ -360,6 +427,16 @@ function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
 function PickWebUISeed(): int64;
 // The sentence for an output that could not be written into Folder.
 function WebUIOutputWriteFailureText(const Folder: string): string;
+// Writes Text's bytes as they are to FileName (created or emptied).
+procedure SaveTextFile(const FileName, Text: string);
+// The bytes of FileName as they are; raises when it cannot be read.
+function ReadFileBytes(const FileName: string): string;
+// GetJSON of ReadFileBytes(FileName); raises when unreadable or not JSON.
+function ReadJSONFile(const FileName: string): TJSONData;
+// SendError's envelope plus the fields of Details ("problems"; nil: none),
+// which it frees.
+procedure SendRefusalWithDetails(AResponse: TFPHTTPConnectionResponse; Status: integer;
+  const ErrorText, ErrorCode: string; Details: TJSONObject);
 // 1..csWebUIMaxOutputIdLength characters of a-z, 0-9 and '-'.
 function IsWebUIOutputId(const Id: string): boolean;
 // The local time as an id ("20261213-141502-123"), with "-2", "-3", ... while
@@ -368,10 +445,26 @@ function NewWebUITimeId(IsTaken: TWebUIIsIdTaken): string;
 // True for an id NewWebUITimeId can return: yyyymmdd-hhnnss-zzz[-n].
 function IsWebUITimeId(const Id: string): boolean;
 
+function IsRegularFile(const FileName: string): boolean;
+
 implementation
 
 uses
-  neuralhftokenizer;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralhftokenizer;
+
+// Whether FileName is a regular file itself (a link, a FIFO or a device is not).
+function IsRegularFile(const FileName: string): boolean;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  Result := (FpLStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := FileExists(FileName) and ((FileGetAttr(FileName) and faSymLink) = 0);
+end;
+{$ENDIF}
 
 { TWebUIOpenCLSession }
 
@@ -663,6 +756,44 @@ begin
   end;
 end;
 
+function ReadFileBytes(const FileName: string): string;
+var
+  Stream: TFileStream;
+begin
+  Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    SetLength(Result, Stream.Size);
+    if Result <> '' then Stream.ReadBuffer(Result[1], Length(Result));
+  finally
+    Stream.Free;
+  end;
+end;
+
+function ReadJSONFile(const FileName: string): TJSONData;
+begin
+  Result := GetJSON(ReadFileBytes(FileName));
+end;
+
+procedure SendRefusalWithDetails(AResponse: TFPHTTPConnectionResponse; Status: integer;
+  const ErrorText, ErrorCode: string; Details: TJSONObject);
+var
+  ErrorObject: TJSONObject;
+  DetailPos: integer;
+begin
+  if Details = nil then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  ErrorObject := TJSONObject.Create(['message', ErrorText, 'type',
+    'invalid_request_error', 'code', ErrorCode]);
+  for DetailPos := 0 to Details.Count - 1 do
+    ErrorObject.Add(Details.Names[DetailPos], Details.Items[DetailPos].Clone);
+  Details.Free;
+  WriteLn('[error ', Status, '] ', ErrorText);
+  SendJSON(AResponse, Status, TJSONObject.Create(['error', ErrorObject]));
+end;
+
 { TWebUIOutputStore }
 
 constructor TWebUIOutputStore.Create(const AOutputsDir: string;
@@ -829,7 +960,7 @@ var
 begin
   Result := nil;
   FileName := KindDir(Kind) + Id + csSidecarExtension;
-  if not FileExists(FileName) then exit;
+  if not FileExists(FileName) or ((Kind = csWebUISynthRenderKind) and not IsRegularFile(FileName)) then exit;
   Parsed := nil;
   Lines := TStringList.Create;
   try
@@ -876,7 +1007,7 @@ begin
   Result.Sort(@CompareSidecarsNewestFirst);
 end;
 
-function TWebUIOutputStore.DeleteItemFiles(const Kind, Id: string): boolean;
+function TWebUIOutputStore.DeleteItemFiles(const Kind, Id: string; const ExpectedFiles: TStringArray): boolean;
 var
   Info: TSearchRec;
   Names: TStringList;
@@ -888,13 +1019,22 @@ begin
     if FindFirst(KindDir(Kind) + Id + '.*', faAnyFile, Info) = 0 then
     try
       repeat
+        if (ExpectedFiles <> nil) and (not IsStringInList(Info.Name, ExpectedFiles) or
+          not IsRegularFile(KindDir(Kind) + Info.Name)) then exit;
         if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name);
       until FindNext(Info) <> 0;
     finally
       FindClose(Info);
     end;
+    if ExpectedFiles <> nil then
+    begin
+      if (Names.Count <> Length(ExpectedFiles)) or (Names.IndexOf(Id + csSidecarExtension) < 0) then exit;
+      // Remove the sidecar last. A failed deletion leaves the other files with their owner.
+      Names.Exchange(Names.IndexOf(Id + csSidecarExtension), Names.Count - 1);
+    end;
     for NamePos := 0 to Names.Count - 1 do
-      if DeleteFile(KindDir(Kind) + Names[NamePos]) then Result := true;
+      if DeleteFile(KindDir(Kind) + Names[NamePos]) then Result := true
+      else if ExpectedFiles <> nil then Exit(false);
   finally
     Names.Free;
   end;
@@ -947,8 +1087,10 @@ begin
     try
       Sidecar.Add('bytes', TJSONInt64Number.Create(FileByteSize(
         TempFileName(Kind, Id, Extension))));
-      Sidecar.Add('checkpoint', TJSONObject.Create(['id', CheckpointId,
-        'name', CheckpointName]));
+      // An output of no model (Synth) names none.
+      if CheckpointId <> '' then
+        Sidecar.Add('checkpoint', TJSONObject.Create(['id', CheckpointId,
+          'name', CheckpointName]));
       if Settings <> nil then Sidecar.Add('settings', Settings.Clone)
       else Sidecar.Add('settings', TJSONObject.Create());
       if Info <> nil then Sidecar.Add('info', Info.Clone)
@@ -980,7 +1122,7 @@ begin
       raise;
     end;
     FPendingIds.Delete(FPendingIds.IndexOf(Kind + '/' + Id));
-    DeleteBeyondCap(Kind, Id);
+    if Kind <> csWebUISynthRenderKind then DeleteBeyondCap(Kind, Id);
     Result := Sidecar;
   finally
     FLock.Leave;
@@ -1052,7 +1194,7 @@ begin
   end;
 end;
 
-function TWebUIOutputStore.Delete(const Kind, Id: string): boolean;
+function TWebUIOutputStore.Delete(const Kind, Id: string; const ExpectedFiles: TStringArray): boolean;
 begin
   Result := false;
   if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then exit;
@@ -1061,7 +1203,29 @@ begin
     // A job still writes a pending id: only its .tmp files exist.
     if FPendingIds.IndexOf(Kind + '/' + Id) >= 0 then exit;
     Result := FileExists(KindDir(Kind) + Id + csSidecarExtension) and
-      DeleteItemFiles(Kind, Id);
+      DeleteItemFiles(Kind, Id, ExpectedFiles);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIOutputStore.DeleteItemFile(const Kind, Id, Extension: string): boolean;
+var
+  Sidecar: TJSONObject;
+begin
+  Result := false;
+  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) or (Extension = '') or
+    (Pos(DirectorySeparator, Extension) > 0) or (Pos('/', Extension) > 0) or
+    (Extension = Copy(csSidecarExtension, 2, MaxInt)) then exit;
+  FLock.Enter;
+  try
+    Sidecar := ReadSidecar(Kind, Id);
+    try
+      if (Sidecar = nil) or (Sidecar.Get('file', '') = Id + '.' + Extension) then exit;
+    finally
+      Sidecar.Free;
+    end;
+    Result := DeleteFile(ItemFileName(Kind, Id, Extension));
   finally
     FLock.Leave;
   end;
@@ -1219,6 +1383,11 @@ begin
   Outputs := FStore.ListJSON(Kind, Offset, MaxCount, Total);
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'kind', Kind,
     'max_kept', FStore.MaxItemsPerKind, 'total', Total, 'offset', Offset]);
+  if Kind = csWebUISynthRenderKind then
+  begin
+    Reply.Delete('max_kept');
+    Reply.Add('max_kept', TJSONNull.Create());
+  end;
   Reply.Add('outputs', Outputs);
   SendJSON(AResponse, 200, Reply);
 end;
@@ -1257,21 +1426,14 @@ begin
   Session := ASession as TSession;
 end;
 
-{ TWebUIGenerateJob }
+{ TWebUIOutputJob }
 
-constructor TWebUIGenerateJob.Create(const AKind, ATitle: string;
-  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
-  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
-  ASettings: TJSONObject; const AExtension: string; AStepDelayMs: integer);
+constructor TWebUIOutputJob.Create(const AKind, ATitle: string;
+  AStore: TWebUIOutputStore; ASettings: TJSONObject; const AExtension: string;
+  AStepDelayMs: integer);
 begin
   inherited Create(AKind, ATitle, wjlCompute);
-  FCatalogue := ACatalogue;
-  FSlot := ASlot;
   FStore := AStore;
-  FEntry := AEntry;
-  // From the submit on, so a waiting job already names its model.
-  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
-    'name', FEntry.Name]));
   FSettings := ASettings;
   if FSettings = nil then FSettings := TJSONObject.Create();
   FInfo := TJSONObject.Create();
@@ -1281,26 +1443,46 @@ begin
   FSmallerText := 'Choose smaller settings or a smaller model.';
 end;
 
-destructor TWebUIGenerateJob.Destroy;
+destructor TWebUIOutputJob.Destroy;
 begin
   FSettings.Free;
   FInfo.Free;
   inherited Destroy;
 end;
 
-function TWebUIGenerateJob.OutOfMemoryText(const Doing: string): string;
+function TWebUIOutputJob.OutOfMemoryText(const Doing: string): string;
 begin
-  Result := 'This computer ran out of memory while ' + Doing + '. ' +
+  Result := 'The server ran out of memory while ' + Doing + '. ' +
     FSmallerText;
 end;
 
-function TWebUIGenerateJob.GenerateFailureText(const Reason: string): string;
+function TWebUIOutputJob.GenerateFailureText(const Reason: string): string;
 begin
   Result := 'The output was not made (' + Reason + '). Change the settings' +
     ' and try again.';
 end;
 
-procedure TWebUIGenerateJob.ReportStep(Fraction: double; StepIndex,
+function TWebUIOutputJob.OutputFailureText(E: Exception): string;
+begin
+  Result := GenerateFailureText(E.Message);
+end;
+
+function TWebUIOutputJob.IsReadingInput(): boolean;
+begin
+  Result := false;
+end;
+
+function TWebUIOutputJob.OutputCheckpointId(): string;
+begin
+  Result := '';
+end;
+
+function TWebUIOutputJob.OutputCheckpointName(): string;
+begin
+  Result := '';
+end;
+
+procedure TWebUIOutputJob.ReportStep(Fraction: double; StepIndex,
   StepCount: integer; const Detail: string);
 begin
   ReportProgress(Fraction, StepIndex, StepCount, Detail);
@@ -1308,26 +1490,113 @@ begin
   CheckCancelled();
 end;
 
-procedure TWebUIGenerateJob.AddCompanion(const Name, Extension: string);
+procedure TWebUIOutputJob.AddCompanion(const Name, Extension: string);
 begin
   SetLength(FCompanions, Length(FCompanions) + 1);
   FCompanions[High(FCompanions)].Name := Name;
   FCompanions[High(FCompanions)].Extension := Extension;
 end;
 
-function TWebUIGenerateJob.CompanionTempName(const Extension: string): string;
+function TWebUIOutputJob.CompanionTempName(const Extension: string): string;
 begin
   Result := FStore.TempFileName(Kind, FOutputId, Extension);
+end;
+
+procedure TWebUIOutputJob.RestartGeneratingClock();
+begin
+  SetResultValue('generating_started_ms', TJSONInt64Number.Create(WebUIUnixMs()));
+end;
+
+procedure TWebUIOutputJob.MakeOutput();
+var
+  TempName: string;
+  Item: TJSONObject;
+begin
+  FOutputId := FStore.AllocateId(Kind);
+  TempName := FStore.TempFileName(Kind, OutputId, FExtension);
+  try
+    try
+      WriteOutput(TempName, FInfo);
+      CheckCancelled();
+      Item := FStore.Publish(Kind, OutputId, FExtension, OutputCheckpointId(),
+        OutputCheckpointName(), FSettings, FInfo, FCompanions);
+    except
+      on E: EWebUIJobCancelled do raise;
+      on E: EWebUIOutputError do raise;
+      on E: Exception do
+      begin
+        if CancelRequested then raise EWebUIJobCancelled.Create('cancelled');
+        if E is EOutOfMemory then
+          raise EWebUIOutputError.Create(OutOfMemoryText(FDoingText));
+        if not IsReadingInput() and ((E is EStreamError) or (E is EInOutError)) then
+          raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(
+            FStore.KindDir(Kind)));
+        raise Exception.Create(OutputFailureText(E));
+      end;
+    end;
+    SetResultValue('output', Item);
+  finally
+    FStore.Discard(Kind, OutputId);
+  end;
+end;
+
+procedure TWebUIOutputJob.Execute();
+begin
+  SetResultValue('stage', TJSONString.Create('generating'));
+  // The client's ETA counts from here, not from the start of a load.
+  RestartGeneratingClock();
+  ReportProgress(-1, 0, 0, '');
+  MakeOutput();
+end;
+
+{ TWebUIGenerateJob }
+
+constructor TWebUIGenerateJob.Create(const AKind, ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; const AExtension: string; AStepDelayMs: integer);
+begin
+  inherited Create(AKind, ATitle, AStore, ASettings, AExtension, AStepDelayMs);
+  FCatalogue := ACatalogue;
+  FSlot := ASlot;
+  FEntry := AEntry;
+  // From the submit on, so a waiting job already names its model.
+  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
+    'name', FEntry.Name]));
+end;
+
+function TWebUIGenerateJob.IsReadingInput(): boolean;
+begin
+  Result := FIsReadingWeights;
+end;
+
+function TWebUIGenerateJob.OutputCheckpointId(): string;
+begin
+  Result := FEntry.Id;
+end;
+
+function TWebUIGenerateJob.OutputCheckpointName(): string;
+begin
+  Result := FEntry.Name;
+end;
+
+procedure TWebUIGenerateJob.WriteOutput(const FileName: string; Info: TJSONObject);
+begin
+  FIsReadingWeights := false;
+  Generate(FLoaded, FileName, Info);
+end;
+
+function TWebUIGenerateJob.OutputFailureText(E: Exception): string;
+begin
+  if FIsReadingWeights then
+    Result := CheckpointLoadFailureText(FEntry.Name, E.Message)
+  else
+    Result := inherited OutputFailureText(E);
 end;
 
 procedure TWebUIGenerateJob.UnloadCheckpoint();
 begin
   FSlot.Unload();
-end;
-
-procedure TWebUIGenerateJob.RestartGeneratingClock();
-begin
-  SetResultValue('generating_started_ms', TJSONInt64Number.Create(WebUIUnixMs()));
 end;
 
 function TWebUIGenerateJob.EngineSettingKinds(): TWebUIEngineSettingSet;
@@ -1370,7 +1639,7 @@ begin
   Job.AddPhase('Loading ' + Local.Entry.Name);
   Job.ReportProgress(-1, 0, 0, 'Loading ' + Local.Entry.Name);
   // The test delay keeps a tiny checkpoint's load visible (UI checks).
-  if FStepDelayMs > 0 then Sleep(FStepDelayMs);
+  if StepDelayMs > 0 then Sleep(StepDelayMs);
   Job.CheckCancelled();
   FIsReadingWeights := false;
   try
@@ -1386,7 +1655,7 @@ begin
         E.Message));
   end;
   try
-    if FStepDelayMs > 0 then Sleep(FStepDelayMs);
+    if StepDelayMs > 0 then Sleep(StepDelayMs);
     Job.CheckCancelled();
   except
     Result.Free;
@@ -1395,53 +1664,50 @@ begin
   Job.AddPhase('Loaded ' + Local.Entry.Name);
 end;
 
-{ TWebUIGenerateFeature }
+{ TWebUIOutputFeature }
 
-constructor TWebUIGenerateFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
-  AStore: TWebUIOutputStore; const AEndpoint: string);
+constructor TWebUIOutputFeature.Create(AStore: TWebUIOutputStore;
+  const AEndpoint: string);
 begin
   inherited Create;
-  FCatalogue := ACatalogue;
   FStore := AStore;
   FEndpoint := AEndpoint;
 end;
 
-procedure TWebUIGenerateFeature.RegisterRoutes();
+procedure TWebUIOutputFeature.RegisterRoutes();
 begin
   Handler.AddRoute('POST', FEndpoint, @HandleGenerate);
 end;
 
-procedure TWebUIGenerateFeature.Submitted();
+procedure TWebUIOutputFeature.Submitted();
 begin
 end;
 
-procedure TWebUIGenerateFeature.HandleGenerate(
+procedure TWebUIOutputFeature.HandleGenerate(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
 var
-  RequestObject, Settings, Snapshot: TJSONObject;
-  Entry: TWebUICheckpointEntry;
-  Job: TWebUIGenerateJob;
+  RequestObject, Snapshot, Details: TJSONObject;
+  Job: TWebUIOutputJob;
   Status, JobId: integer;
   ErrorCode, ErrorText: string;
   IsAccepted: boolean;
 begin
   if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  Details := nil;
   try
-    IsAccepted := CheckRequest(RequestObject, Entry, Settings, Status,
-      ErrorCode, ErrorText);
+    IsAccepted := AcceptRequest(RequestObject, Job, Status, ErrorCode,
+      ErrorText, Details);
   finally
     RequestObject.Free;
   end;
   if not IsAccepted then
   begin
-    SendError(AResponse, Status, ErrorText, ErrorCode);
+    SendRefusalWithDetails(AResponse, Status, ErrorText, ErrorCode, Details);
     exit;
   end;
-  // The job owns Settings from here, also when the submit fails.
+  // The job owns its settings from here, also when the submit fails.
   try
-    Job := CreateJob(Entry, Settings);
-    Job.EngineSettings := Handler.EngineSettings;
     JobId := Handler.JobSystem.Submit(Job);
   finally
     Submitted();
@@ -1450,6 +1716,38 @@ begin
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
   else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
+{ TWebUIGenerateFeature }
+
+constructor TWebUIGenerateFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore; const AEndpoint: string);
+begin
+  inherited Create(AStore, AEndpoint);
+  FCatalogue := ACatalogue;
+end;
+
+function TWebUIGenerateFeature.AcceptRequest(RequestObject: TJSONObject;
+  out Job: TWebUIOutputJob; out Status: integer; out ErrorCode,
+  ErrorText: string; out Details: TJSONObject): boolean;
+var
+  Entry: TWebUICheckpointEntry;
+  Settings: TJSONObject;
+  GenerateJob: TWebUIGenerateJob;
+begin
+  Job := nil;
+  Details := nil;
+  Result := CheckRequest(RequestObject, Entry, Settings, Status, ErrorCode,
+    ErrorText);
+  if not Result then exit;
+  try
+    GenerateJob := CreateJob(Entry, Settings);
+  except
+    Submitted();
+    raise;
+  end;
+  GenerateJob.EngineSettings := Handler.EngineSettings;
+  Job := GenerateJob;
 end;
 
 procedure TWebUIGenerateJob.BuildModelForSize(Build: TWebUISizeBuild; Width,
@@ -1463,53 +1761,15 @@ begin
 end;
 
 procedure TWebUIGenerateJob.Execute();
-var
-  Loaded: TWebUILoadedCheckpoint;
-  OutputId, TempName: string;
-  Item: TJSONObject;
 begin
   if FEngineSettings <> nil then FEngineValues := FEngineSettings.Values()
   else FEngineValues := WebUIDefaultEngineSettings();
   if not FSlot.IsLoadedWith(FEntry.Id, FEngineValues) then
     SetResultValue('stage', TJSONString.Create('loading'));
-  Loaded := BeginCheckpointLoad(Self, FCatalogue, FSlot, FEntry.Id,
+  FLoaded := BeginCheckpointLoad(Self, FCatalogue, FSlot, FEntry.Id,
     @LoadThroughSubclass, FEngineValues, EngineSettingKinds());
   CheckCancelled();
-  SetResultValue('stage', TJSONString.Create('generating'));
-  // The client's ETA counts from here, not from the start of the load.
-  RestartGeneratingClock();
-  ReportProgress(-1, 0, 0, '');
-  OutputId := FStore.AllocateId(Kind);
-  FOutputId := OutputId;
-  TempName := FStore.TempFileName(Kind, OutputId, FExtension);
-  try
-    try
-      FIsReadingWeights := false;
-      Generate(Loaded, TempName, FInfo);
-      CheckCancelled();
-      Item := FStore.Publish(Kind, OutputId, FExtension, FEntry.Id,
-        FEntry.Name, FSettings, FInfo, FCompanions);
-    except
-      on E: EWebUIJobCancelled do raise;
-      on E: EWebUIOutputError do raise;
-      on E: Exception do
-      begin
-        if CancelRequested then raise EWebUIJobCancelled.Create('cancelled');
-        if E is EOutOfMemory then
-          raise EWebUIOutputError.Create(OutOfMemoryText(FDoingText));
-        if FIsReadingWeights then
-          raise Exception.Create(CheckpointLoadFailureText(FEntry.Name,
-            E.Message));
-        if (E is EStreamError) or (E is EInOutError) then
-          raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(
-            FStore.KindDir(Kind)));
-        raise Exception.Create(GenerateFailureText(E.Message));
-      end;
-    end;
-    SetResultValue('output', Item);
-  finally
-    FStore.Discard(Kind, OutputId);
-  end;
+  inherited Execute();
 end;
 
 end.

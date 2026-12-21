@@ -7381,7 +7381,7 @@ end;
 procedure TTestNeuralDecode.TestWatermarkGreenListReproducibleFromKeyAndPrefix;
 const
   Vocab = 4000;
-  Key1: UInt64 = $C0FFEE123456789A;
+  Key1: UInt64 = UInt64($C0FFEE123456789A);
   Key2: UInt64 = $0123456789ABCDEF;
   Gamma = 0.25;
 var
@@ -7427,7 +7427,7 @@ procedure TTestNeuralDecode.TestWatermarkDetectsWatermarkedAndRejectsRandom;
 const
   Vocab = 500;
   Len = 400;
-  Key: UInt64 = $A5A5A5A5DEADBEEF;
+  Key: UInt64 = UInt64($A5A5A5A5DEADBEEF);
   WrongKey: UInt64 = $1111111122222222;
   Gamma = 0.25;
   Threshold = 4.0;

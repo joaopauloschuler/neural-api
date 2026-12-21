@@ -413,7 +413,7 @@
     })[0] || null;
   }
 
-  // The picture area shows while the chosen model is on this computer and edits.
+  // The picture area shows while the chosen model is on the server and edits.
   function isEditOffered() {
     var selected = webui.checkpoints.selected('image');
     return Boolean(selected && selected.can_edit);
@@ -529,7 +529,7 @@
     renderHighRes();
   }
 
-  // The sentence when no model on this computer edits; '' when one does.
+  // The sentence when no model on the server edits; '' when one does.
   function editUnavailableText() {
     if (editModel()) {
       return '';
@@ -537,7 +537,7 @@
     var known = webui.checkpoints.byTask('image').filter(function (entry) {
       return entry.can_edit;
     })[0];
-    return known ? 'Editing needs ' + known.name + ', which is not on this computer. Download it on the' +
+    return known ? 'Editing needs ' + known.name + ', which is not on the server. Download it on the' +
       ' Models screen first.' : 'No image model of this program can edit images.';
   }
 
@@ -572,7 +572,7 @@
     webui.pictureScreens.showResultActionBlock(button, shown.isCard, 'edit-model', text);
   }
 
-  // Every Edit button of Image, Image Enlarge and Cut Out, after a change of the models on this computer.
+  // Every Edit button of Image, Image Enlarge and Cut Out, after a change of the models on the server.
   function refreshEditBlocks() {
     document.querySelectorAll('[data-edit-button]').forEach(function (button) {
       showEditBlock(button);
@@ -818,7 +818,7 @@
     };
     var note = byId('image-reuse-note');
     var source = editSource(output);
-    webui.setTextIfChanged(note, isOnDisk ? '' : 'The model of this image is not on this computer; the other' +
+    webui.setTextIfChanged(note, isOnDisk ? '' : 'The model of this image is not on the server; the other' +
       ' settings were left as they are.');
     note.hidden = isOnDisk;
     if (choice.isUploading()) {
@@ -969,13 +969,13 @@
     },
     deleteText: function (output) {
       return '"' + webui.taskScreen.excerpt(output.settings && output.settings.prompt) + '"' +
-        (editSource(output) ? ' and the copy of its original kept with it are' : ' is') + ' deleted from this computer.';
+        (editSource(output) ? ' and the copy of its original kept with it are' : ' is') + ' deleted from the server.';
     },
     deletedAnnouncement: 'Image deleted.',
     deleteFailureTitle: 'The image was not deleted.',
     stoppingText: 'Stopping…',
     keptText: function (maxKept) {
-      return 'This computer keeps your newest ' + maxKept + ' images; older ones are deleted automatically.';
+      return 'The server keeps your newest ' + maxKept + ' images; older ones are deleted automatically.';
     },
     fileName: function (output) {
       return 'image-' + output.id + '.png';
