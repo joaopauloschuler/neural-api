@@ -6890,8 +6890,9 @@ type
   end;
 
   /// OpenCL forward helper for the multimodal rotary embedding layer
-  // (TNNetMRotaryEmbedding, M-RoPE). Binds the cai_mrope entry point on the
-  // shared dot-product program's device. The host resolves one head's
+  // (TNNetMRotaryEmbedding, M-RoPE). Binds cai_mrope, and cai_rope for forwards
+  // without positions, on the shared dot-product program's queue. The host
+  // resolves one head's
   // per-(token, channel-pair) rotation ANGLE table (each pair picks its 3-D
   // section position via SectionOfPair, then multiplies by the RoPE-scaled
   // FTheta), so the OpenCL kernel only applies the plain interleaved-pair
@@ -59536,10 +59537,9 @@ begin
     exit;
   end;
   {$IFDEF OpenCL}
-  // Device forward builds the per-(token,pair) angle table on the host (same
-  // section-position resolution as the scalar loop below) and applies the
-  // interleaved-pair rotation on the device; the scalar path stays the fallback
-  // (and the only training path).
+  // The OpenCL forward (ComputeOpenCL) rotates with the same angles as the
+  // scalar loop below; the scalar path stays the fallback (and the only
+  // training path).
   if WillOpenCL() then
   begin
     Inc(FForwardGPUCnt);
