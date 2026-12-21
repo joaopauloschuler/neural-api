@@ -1018,9 +1018,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
       the scale of B column `CntB` from `VBs.ScalePtr`.
       What the code does about range: nothing more than the maximum. No
       clipping, no percentile, no scale per channel. Effect on a
-      transformer: (a) Across tokens: none. The codes of a token depend on that token only, so a
-      width-N prefill window and N width-1 forwards produce the same
-      codes (`TestLlamaChatInt8InputPrefillWindowParity`). (b) Inside a
+      transformer: (a) Across tokens: none. The codes of a token depend on
+      that token only, so a width-N prefill window and N width-1 forwards
+      produce the same codes
+      (`TestLlamaChatInt8InputPrefillWindowParity`). (b) Inside a
       token: the inputs of q/k/v and gate/up are RMSNorm outputs, but the
       input of `o_proj` (attention output) and of `down_proj` (the SwiGLU
       product) are not normalized, and a channel 127 times larger than the
@@ -4990,8 +4991,8 @@ Open points left by removed tasks:
         tile 1, no reuse) costs 1.4-2.6x more per token than 256.
     - [ ] B0 step 2, awaiting user approval. Proposed fix:
           - Option A, no code: run Qwen-Image with `--int8-input`. The probe shows
-            1.6-2.1x on the int8 projections (263 -> 163 ms, 1016 -> 478 ms). Risk: one
-            activation scale per token of each projection; image quality is unchecked.
+            1.6-2.1x on the int8 projections (263 -> 163 ms, 1016 -> 478 ms). Risk: lower
+            image quality, from one activation scale per token of each projection.
           - Option B: one A row x 4 B rows (tokens) register-blocked micro-kernel per
             format, as pointer-form `TNNetVolume` class methods with an AVX2 body and
             a Pascal fallback (OPTIMIZATION-GUIDE "Authoring a new TNNetVolume
