@@ -84527,7 +84527,45 @@ end;
 {$ENDIF}
 
 procedure TTestNeuralNumerical.TestPointwiseFP32FP16OpenCLParity;
+{$IFDEF OpenCL}
+  // Pointwise layers whose forward runs on the CPU only are not counted.
+  procedure CheckCPUOnlyLayersNotCounted();
+  var
+    NN: TNNet;
+    Linear, Grouped, Tropical: TNNetLayer;
+    PlatformId: cl_platform_id;
+    DeviceId: cl_device_id;
+  begin
+    if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then exit;
+    NN := TNNet.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(4, 4, 32, 1));
+      Linear := NN.AddLayer(TNNetPointwiseConvLinear.Create(32));
+      Grouped := NN.AddLayer(TNNetGroupedPointwiseConvLinear.Create(32, 4));
+      Tropical := NN.AddLayer(TNNetTropicalConv.Create(8, 1, 0, 1));
+      Linear.SetTrainable(False, False);
+      Grouped.SetTrainable(False, False);
+      Tropical.SetTrainable(False, False);
+      TNNetGroupedPointwiseConvLinear(Grouped).QuantizeWeightsInt8();
+      AssertTrue('the grouped layer has int8 weights',
+        TNNetGroupedPointwiseConvLinear(Grouped).WeightsQuantizedInt8);
+      NN.OpenCLFP16 := true;
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      AssertTrue('linear FP16Active',
+        TNNetPointwiseConvLinear(Linear).FP16Active);
+      AssertFalse('int8 grouped FP16Active',
+        TNNetGroupedPointwiseConvLinear(Grouped).FP16Active);
+      AssertFalse('tropical FP16Active', TNNetTropicalConv(Tropical).FP16Active);
+      AssertEquals('layers counted', 1, NN.CountOpenCLFP16Layers());
+    finally
+      NN.Free;
+    end;
+  end;
+{$ENDIF}
 begin
+  {$IFDEF OpenCL}
+  CheckCPUOnlyLayersNotCounted();
+  {$ENDIF}
   // Untiled cai_dot_product_h, then cai_dot_product_tiled_h.
   CheckConvFP32OpenCLParity('pointwise 1 col 1003x96 relu bias', 1, 1, 1003, 96, 1, 0,
     @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, {pFP16=}true);

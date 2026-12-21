@@ -817,9 +817,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `WindowNN` and `TailNN` before it enables OpenCL on that net, and
       prints the notice with the layer count.
       `TNNet.FOpenCLFP16` (neuralnetwork.pas) is read by
-      `TNNetConvolutionBase.ShouldOpenCLFP16` (true for int8 and int4 weights
-      when the net has the flag), by its override in `TNNetConvolution` (also
-      true for FP32 weights when the layer is pointwise and not trainable) and
+      `TNNetConvolution.ShouldOpenCLFP16` (true for int8 and int4 weights, and
+      for FP32 weights when the layer is pointwise and not trainable) and
       by `TNNet.PrepareForwardPass` (the pass id of the shared half copy).
       examples/GemmBench has its own switch (`--b fp16`, int8 and int4
       rows). No other program reads it.
@@ -2263,9 +2262,8 @@ the code and not tested:
       `TNNetConvolution.DotProductsQuantInt8Input` multiplies the int4
       weights by int8 activations (`DotProductsTiledInt4Int8`); the OpenCL
       kernel `cai_dot_product_int4_splitk` multiplies them by FP32
-      activations (by half ones when `PrepareForComputeInt4` gets `pFP16`,
-      which only `--experimental-fp16` sets). The two paths do different
-      arithmetic. The difference comes
+      activations (by half ones under `--experimental-fp16`). The two paths
+      do different arithmetic. The difference comes
       from the int4 paths, not from the `.gguf` loader; it is not checked on
       a safetensors model directory. Settled by: the same comparison on a
       safetensors model directory (Qwen/Qwen2.5-0.5B-Instruct, Colab

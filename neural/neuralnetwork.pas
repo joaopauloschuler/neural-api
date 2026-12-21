@@ -1470,7 +1470,7 @@ type
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
       // Whether this layer wants the FP16 activation kernels. False here: the
-      // half B operand is only wired for convolutions, which override this.
+      // half B operand is only wired for TNNetConvolution, which overrides this.
       // Coded by Claude (AI).
       function ShouldOpenCLFP16(): boolean; virtual;
       // Interleaves FQuantTable's codes into the device layout and arms
@@ -18005,9 +18005,6 @@ type
       {$IFDEF OpenCL}
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
-      // True for int8 or int4 weights when the net has OpenCLFP16.
-      // Coded by Claude (AI).
-      function ShouldOpenCLFP16(): boolean; override;
       {$ENDIF}
       // Adds FInputPreparedInt8 to the inherited input copy, so the
       // per-forward int8 routines never allocate. Coded by Claude (AI).
@@ -18179,8 +18176,8 @@ type
       // of FPrevLayer (a TNNetDeMaxPool that then skips its own forward).
       function WillFoldUpsampleOnOpenCL(): boolean;
       procedure DisableOpenCL(); override;
-      // Adds FP32 weights when pointwise and inference-only: the backward reads
-      // the FP32 host input, and a spatial FP32 forward has no B buffer.
+      // True for int8 and int4 weights and, in a NeuralInt8QuantizableClass,
+      // inference-only pointwise FP32 ones: a spatial FP32 forward has no B buffer.
       function ShouldOpenCLFP16(): boolean; override;
       function OpenCLBufferBytes(): int64; override;
       function CanShareOpenCLOutput(): boolean; override;
@@ -94351,11 +94348,6 @@ begin
   ReleaseIm2ColKernel();
 end;
 
-function TNNetConvolutionBase.ShouldOpenCLFP16(): boolean;
-begin
-  Result := (FQuantInt8 or FQuantInt4) and Assigned(FNN) and FNN.FOpenCLFP16;
-end;
-
 procedure TNNetConvolutionBase.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   inherited EnableOpenCL(DotProductKernel);
@@ -125197,10 +125189,11 @@ end;
 
 function TNNetConvolution.ShouldOpenCLFP16(): boolean;
 begin
-  Result := inherited ShouldOpenCLFP16();
-  if FQuantInt8 or FQuantInt4 then exit;
-  Result := FPointwise and (not FIsTrainable) and Assigned(FNN) and
-    FNN.FOpenCLFP16;
+  // The class test keeps out descendants whose own forward never runs on
+  // OpenCL, such as TNNetTropicalConv.
+  Result := Assigned(FNN) and FNN.FOpenCLFP16 and
+    (FQuantInt8 or FQuantInt4 or
+    (FPointwise and (not FIsTrainable) and NeuralInt8QuantizableClass(Self)));
 end;
 
 function TNNetConvolution.OpenCLBufferBytes(): int64;
