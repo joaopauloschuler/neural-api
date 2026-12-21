@@ -613,30 +613,45 @@ tools under `tools/` need no approval when they help the Pascal coding.
         slicing in `TNNetScaledDotProductAttention`, or freeing layer
         outputs during the UNet forward); do not build it. Depends on
         XL-MEM.
-  - [x] XL12. `--gpu` on the real checkpoint (Colab A100 40 GB, 83 GB
-        RAM; no L4 was free). examples/StableDiffusion built with
-        lazbuild (`-dOpenCL`), prompt of XL10, seed 42, Euler, guidance
-        5.0. Agreement, PSNR of the `--gpu` PNG against the CPU PNG:
-        128x128 3 steps: FP32 75.4 dB, `--int8` 79.6 dB; 256x256:
-        FP32 1 step 86.0 dB, `--int8` 3 steps 75.8 dB (max |diff| 1/255
-        in all four). 1024x1024, 20 steps, `--gpu --stats`, whole-image
-        VAE decode (1.0 s); both PNGs show an astronaut in a white suit
-        riding a brown horse across a red Mars desert, dust behind it:
-        | Flags | s/step | Total | Load UNet | Peak RSS | Peak GPU |
+  - [x] XL12. `--gpu` on the real checkpoint (Colab A100 40 GB).
+        examples/StableDiffusion built with lazbuild (`-dOpenCL`), prompt
+        of XL10, seed 42, Euler, guidance 5.0. Agreement, PSNR of the
+        `--gpu` PNG against the CPU PNG: 128x128 3 steps: FP32 75.4 dB,
+        `--int8` 79.6 dB; 256x256: FP32 1 step 86.0 dB, `--int8` 3 steps
+        75.8 dB (max |diff| 1/255 in all four). 1024x1024, 20 steps,
+        `--gpu --stats`, whole-image VAE decode (1.0 s); both PNGs show
+        an astronaut in a white suit riding a brown horse across a red
+        Mars desert, dust behind it:
+
+        | Flags | s/step (2 UNet passes) | Total | Load UNet | Peak RSS | Peak GPU |
         | --- | --- | --- | --- | --- | --- |
         | `--gpu` | 6.80 | 272.6 s | 101.8 s | 30.8 GiB | 18.3 GiB |
         | `--gpu --int8` | 6.52 | 174.0 s | 22.1 s | 4.6 GiB | 16.0 GiB |
+
         (Peak GPU: `nvidia-smi` memory.used, sampled each second.) The
-        `--int8` PNG against the FP32 one: 26.3 dB. Found, not fixed
-        (both shared with SD 1.x): `TNNetCrossAttention.ComputeOpenCL`
-        reads the scores back, runs the softmax on the host and reads the
-        output back per head, and `TNNetSplitChannels` /
-        `TNNetDeepConcat` around it move the heads through RAM: 1.30 GiB
-        down and 1.30 GiB up per UNet pass at 1024x1024, GPU busy about
-        33 %. The FP32 UNet build spends its time in
-        `SetNumWeightsForAllNeurons` (18 of 20 stack samples in
-        `TNNetVolume.Resize`), and with `--gpu` it holds 30.0 GiB of host
-        memory at 128x128 against 10.8 GiB on the CPU.
+        `--int8` PNG against the FP32 one: 26.3 dB.
+        - [ ] Host round trip of the UNet cross-attention under OpenCL
+              (SD 1.x too). `AddSDBasicTransformerBlock` builds one
+              `TNNetCrossAttention` per head. Its `Compute` calls
+              `ForceOutputOnRAM` on the Q slice and the K|V pack (both
+              `TNNetSplitChannels` / `TNNetDeepConcat` outputs on
+              OpenCL); `ComputeOpenCL` uploads Q, K and V, reads the
+              scores back with `FinishAndLoadResult`, runs the softmax on
+              the host, uploads the probabilities and reads the head
+              output back, which the next OpenCL layer uploads again.
+              `--stats` at 1024x1024: 1.30 GiB down and 1.30 GiB
+              up per UNet pass (`--int8`; FP32 also uploads its weights
+              in the first pass).
+        - [ ] FP32 UNet host memory and build time with `--gpu` (SD 1.x
+              too). Peak RSS at 128x128: 30.0 GiB with `--gpu`, 10.8 GiB
+              without (`--int8`: 3.7 and 3.5 GiB).
+              `TNNetConvolutionBase.EnableOpenCL` sizes
+              `FConcatedWeights` and `FConcatedWInter` for every FP32
+              layer: two host copies beside the neurons' own weights
+              (3 x 10.3 GB). The FP32 build itself: 19 of 20 stack
+              samples in `TNNetVolume.Resize` under
+              `SetNumWeightsForAllNeurons` (from `SetPrevLayer`); load
+              UNet 101.8 s FP32 against 22.1 s `--int8` at 1024x1024.
   - [ ] XL13. SDXL-Turbo (Colab, CPU High-RAM).
         `stabilityai/sdxl-turbo` (ungated) is an SDXL folder: the base
         UNet config with `sample_size` 64, the same F32 sizes,
