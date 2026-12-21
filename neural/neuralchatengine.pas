@@ -755,6 +755,17 @@ type
     AudioTower: TGemma4AudioTower;
     SoftSources: array of TChatSoftSource;
     SoftSourceOf, SoftRowOf: TNeuralIntegerArray;
+    // Qwen3.5 images: the (T, H, W) rope positions of the prompt rows of the
+    // call in progress, row + RopeDelta after them; empty = the row index.
+    RopeT, RopeH, RopeW: TNeuralIntegerArray;
+    RopeDelta: integer;
+    // Fills RopeT/H/W and RopeDelta for PromptIds (expanded, ending in text)
+    // from the merged grids of the image SoftSources.
+    procedure BuildRopePositions(const PromptIds: TNeuralIntegerArray);
+    // Steps ASession over InV, whose rows are rows FirstRow.. of the sequence,
+    // at their rope positions; logits only when WithLogits.
+    procedure StepAtRopePositions(ASession: TNNetStreamingDecoder;
+      InV: TNNetVolume; FirstRow: integer; WithLogits: boolean);
     function ReplyFromMessages(const Msgs: TChatMessages;
       const Attachments: array of TChatAttachment;
       const GenOpt: TChatOptions): string;
@@ -2963,7 +2974,7 @@ var
     Armed := LoadPromptWindow(StepSession, Window, Tokens, FirstPos,
       Window.SizeX);
     try
-      StepSession.StepForwardToHidden(Window, FirstPos);
+      StepAtRopePositions(StepSession, Window, FirstPos, {WithLogits=}false);
     finally
       if Assigned(Armed) then Armed.ClearRowOverrides();
     end;
@@ -4183,6 +4194,82 @@ begin
   SetLength(SoftSources, 0);
   SetLength(SoftSourceOf, 0);
   SetLength(SoftRowOf, 0);
+  SetLength(RopeT, 0);
+  SetLength(RopeH, 0);
+  SetLength(RopeW, 0);
+  RopeDelta := 0;
+end;
+
+procedure TChatEngine.BuildRopePositions(const PromptIds: TNeuralIntegerArray);
+var
+  GridHeights, GridWidths: TNeuralIntegerArray;
+  SourceCnt, ImageCount, PromptLen: integer;
+begin
+  SetLength(GridHeights, Length(SoftSources));
+  SetLength(GridWidths, Length(SoftSources));
+  ImageCount := 0;
+  for SourceCnt := 0 to High(SoftSources) do
+    if SoftSources[SourceCnt].Kind = cakImage then
+    begin
+      GridHeights[ImageCount] := SoftSources[SourceCnt].MergedGridH;
+      GridWidths[ImageCount] := SoftSources[SourceCnt].MergedGridW;
+      Inc(ImageCount);
+    end;
+  PromptLen := Length(PromptIds);
+  SetLength(RopeT, PromptLen);
+  SetLength(RopeH, PromptLen);
+  SetLength(RopeW, PromptLen);
+  BuildQwen2VLMRoPEPositionIds(PlaceholderPromptIds(PromptIds),
+    MMConfig.TokenIds.ImagePlaceholder, Copy(GridHeights, 0, ImageCount),
+    Copy(GridWidths, 0, ImageCount), RopeT, RopeH, RopeW);
+  // The last prompt row is text (T = H = W); the rows after it follow on.
+  RopeDelta := RopeT[PromptLen - 1] + 1 - PromptLen;
+end;
+
+procedure TChatEngine.StepAtRopePositions(ASession: TNNetStreamingDecoder;
+  InV: TNNetVolume; FirstRow: integer; WithLogits: boolean);
+var
+  RowCount, WindowRow, Row: integer;
+  PosT, PosH, PosW: TNeuralIntegerArray;
+  IsTextRun: boolean;
+begin
+  RowCount := InV.SizeX;
+  if FirstRow >= Length(RopeT) then
+  begin
+    // No mapping (RopeDelta 0), or rows past the prompt.
+    if WithLogits then ASession.StepForward(InV, FirstRow + RopeDelta)
+    else ASession.StepForwardToHidden(InV, FirstRow + RopeDelta);
+    exit;
+  end;
+  SetLength(PosT, RowCount);
+  SetLength(PosH, RowCount);
+  SetLength(PosW, RowCount);
+  IsTextRun := true;
+  for WindowRow := 0 to RowCount - 1 do
+  begin
+    Row := FirstRow + WindowRow;
+    if Row < Length(RopeT) then
+    begin
+      PosT[WindowRow] := RopeT[Row];
+      PosH[WindowRow] := RopeH[Row];
+      PosW[WindowRow] := RopeW[Row];
+    end
+    else
+    begin
+      PosT[WindowRow] := Row + RopeDelta;
+      PosH[WindowRow] := PosT[WindowRow];
+      PosW[WindowRow] := PosT[WindowRow];
+    end;
+    IsTextRun := IsTextRun and (PosT[WindowRow] = PosT[0] + WindowRow) and
+      (PosH[WindowRow] = PosT[WindowRow]) and (PosW[WindowRow] = PosT[WindowRow]);
+  end;
+  if IsTextRun then
+  begin
+    if WithLogits then ASession.StepForward(InV, PosT[0])
+    else ASession.StepForwardToHidden(InV, PosT[0]);
+  end
+  else if WithLogits then ASession.StepForward(InV, PosT, PosH, PosW)
+  else ASession.StepForwardToHidden(InV, PosT, PosH, PosW);
 end;
 
 function TChatEngine.LoadPromptWindow(ASession: TNNetStreamingDecoder;
@@ -4353,6 +4440,7 @@ begin
     if Next <> Length(Attachments) then
       raise ENeuralChatError.CreateFmt('TChatEngine: %d attachments given,' +
         ' the prompt has %d markers', [Length(Attachments), Next]);
+    if MMConfig.Family = cafQwen3VL then BuildRopePositions(Expanded);
     Result := GenerateFromIds(Expanded, GenOpt,
       MapCount(SystemPromptTokenCount), MapCount(LastUserTokenCount),
       MapCount(AllButLastTwoTokenCount), MapCount(FirstHalfTokenCount));
@@ -4537,8 +4625,7 @@ begin
       FeedPrefillLadder(CachedTokens, PrefixLen, LastPos, InV, @CopyHiddenRows,
         LastPrefillWindows, LastPrefillTailWindows);
       InV.FData[0] := BranchIds[BranchLen - 1];
-      if Assigned(Logits) then Session.StepForward(InV, LastPos)
-      else Session.StepForwardToHidden(InV, LastPos);
+      StepAtRopePositions(Session, InV, LastPos, Assigned(Logits));
       CopyHiddenRows(Session, LastPos, LastPos + 1);
       if Assigned(Logits) then
       begin
@@ -5141,7 +5228,7 @@ begin
       // One width-1 forward of the last committed token over the cached past.
       LastPos := Len - 1;
       InV.FData[0] := Tokens[LastPos];
-      Session.StepForward(InV, LastPos);
+      StepAtRopePositions(Session, InV, LastPos, {WithLogits=}true);
       ForwardMs := ForwardMs + PhaseElapsedMs();
       Output := Session.Output(); // (1,1,vocab) -- the single logits row
       if GreedyFast then

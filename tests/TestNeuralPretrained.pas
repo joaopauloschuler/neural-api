@@ -913,6 +913,8 @@ type
     procedure TestQwen35VLChatTextOnlyUnchanged;
     procedure TestQwen35VLChatRefusals;
     procedure TestQwen35VLChatImagePromptIds;
+    procedure TestQwen35VLChatReplyParity;
+    procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -46150,6 +46152,187 @@ begin
       ChatAttachmentMarker(cakImage) + 'Which one is red?');
   finally
     Engine.Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+type
+  TChatAttachments = array of TChatAttachment;
+
+// The user message of case CaseObj (its only message) with an image marker per
+// image part, and its images as attachments (Images: owned by the caller).
+procedure LoadQwen35VLCaseMessage(Root: TJSONData; CaseObj: TJSONObject;
+  out Content: string; var Images: array of TNNetVolume;
+  out Attachments: TChatAttachments);
+var
+  ContentData: TJSONData;
+  Part: TJSONObject;
+  PartPos, ImagePos: integer;
+begin
+  ContentData := TJSONObject(TJSONArray(CaseObj.Find('messages')).Items[0]).
+    Find('content');
+  Content := '';
+  SetLength(Attachments, 0);
+  if ContentData.JSONType = jtString then
+  begin
+    Content := ContentData.AsString;
+    exit;
+  end;
+  ImagePos := 0;
+  for PartPos := 0 to ContentData.Count - 1 do
+  begin
+    Part := TJSONObject(ContentData.Items[PartPos]);
+    if Part.Get('type', '') = 'image' then
+    begin
+      Images[ImagePos] := TNNetVolume.Create;
+      LoadQwen35VLFixtureImage(Root, Part.Get('image', ''), Images[ImagePos]);
+      SetLength(Attachments, ImagePos + 1);
+      Attachments[ImagePos] := ChatAttachment(cakImage, Images[ImagePos]);
+      Inc(ImagePos);
+      Content := Content + ChatAttachmentMarker(cakImage);
+    end
+    else Content := Content + Part.Get('text', '');
+  end;
+end;
+
+// ChatReply on tiny_qwen3_5_vl with the fixture's messages and images: the
+// reply ids are the reference greedy_ids, token by token and with prefill
+// windows of 4 and tail windows of 2. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatReplyParity;
+const
+  csCaseLabels: array[0..2] of string = ('one_image', 'two_images',
+    'text_only');
+  GreedyCount = 8;
+var
+  Dir: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Engine: TChatEngine;
+  WindowRun: boolean;
+
+  procedure CheckCase(const CaseLabel: string);
+  var
+    CaseObj: TJSONObject;
+    GreedyArr: TJSONArray;
+    Content, Mode: string;
+    Images: array[0..1] of TNNetVolume;
+    Attachments: TChatAttachments;
+    PromptLen, GreedyPos: integer;
+  begin
+    Mode := CaseLabel;
+    if WindowRun then Mode := Mode + ' windows 4/2';
+    Images[0] := nil;
+    Images[1] := nil;
+    try
+      CaseObj := FindQwen35VLModelCase(RefRoot, CaseLabel);
+      LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+      Engine.ChatReply([ChatMessage('user', Content)], Attachments, Engine.Opt);
+      GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+      PromptLen := Engine.LastPromptTokens;
+      AssertEquals(Mode + ': prompt tokens', TJSONArray(
+        CaseObj.Find('input_ids')).Count, PromptLen);
+      // CachedTokens ends one id before the last sampled one.
+      AssertTrue(Mode + ': ' + IntToStr(GreedyCount) + ' ids decoded',
+        Length(Engine.CachedTokens) >= PromptLen + GreedyCount);
+      if WindowRun and (CaseLabel <> 'text_only') then
+        AssertTrue(Mode + ': windows used', Engine.LastPrefillWindows > 0);
+      for GreedyPos := 0 to GreedyCount - 1 do
+        AssertEquals(Mode + ' greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos],
+          Engine.CachedTokens[PromptLen + GreedyPos]);
+    finally
+      Images[0].Free;
+      Images[1].Free;
+    end;
+  end;
+
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    for WindowRun := false to true do
+    begin
+      if WindowRun then
+        Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+          '--max-new-tokens', IntToStr(GreedyCount + 1), '--prefill-window',
+          '4', '--prefill-tail-window', '2'])
+      else
+        Engine := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+          '--max-new-tokens', IntToStr(GreedyCount + 1)]);
+      CheckCase('one_image');
+      CheckCase('two_images');
+      if not WindowRun then CheckCase('text_only');
+      FreeAndNil(Engine);
+    end;
+  finally
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+// Turn 2 of an image conversation on tiny_qwen3_5_vl resumes turn 1's cached
+// prefix (image rows included) and decodes the ids a fresh engine decodes from
+// the whole two-turn conversation. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35VLChatSecondTurnConsistency;
+var
+  Dir, Content, Reply: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  Warm, Fresh: TChatEngine;
+  Images: array[0..0] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  TokenPos, LastImageRow: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Warm := nil;
+  Fresh := nil;
+  Images[0] := nil;
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    LoadQwen35VLCaseMessage(RefRoot, FindQwen35VLModelCase(RefRoot,
+      'one_image'), Content, Images, Attachments);
+    Warm := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Fresh := NewChatSlotEngine(Dir, 128, 0, ['--format', 'qwen3_5',
+      '--max-new-tokens', '6']);
+    Msgs := [ChatMessage('user', Content)];
+    Reply := Warm.ChatReply(Msgs, Attachments, Warm.Opt);
+    Msgs := [Msgs[0], ChatMessage('assistant', Reply),
+      ChatMessage('user', 'Say hi.')];
+    Warm.ChatReply(Msgs, Attachments, Warm.Opt);
+    WriteLn('Qwen3.5-VL turn 2: ', Warm.LastReusedTokens, ' of ',
+      Warm.LastPromptTokens, ' prompt ids reused (',
+      ChatResumeRouteName(Warm.LastResumeRoute), ')');
+    LastImageRow := -1;
+    for TokenPos := 0 to High(Warm.CachedTokens) do
+      if Warm.CachedTokens[TokenPos] < 0 then LastImageRow := TokenPos;
+    AssertTrue('turn 2 reuses the image rows', LastImageRow >= 0);
+    AssertTrue('turn 2 reuses the image rows',
+      Warm.LastReusedTokens > LastImageRow);
+    Fresh.ChatReply(Msgs, Attachments, Fresh.Opt);
+    AssertEquals('fresh engine reused nothing', 0, Fresh.LastReusedTokens);
+    AssertTrue('turn 2: a reply', Warm.LastCompletionTokens >= 1);
+    AssertEquals('turn 2 cached ids', Length(Fresh.CachedTokens),
+      Length(Warm.CachedTokens));
+    for TokenPos := 0 to High(Warm.CachedTokens) do
+      AssertEquals('turn 2 id ' + IntToStr(TokenPos),
+        Fresh.CachedTokens[TokenPos], Warm.CachedTokens[TokenPos]);
+  finally
+    Warm.Free;
+    Fresh.Free;
+    Images[0].Free;
     RemoveChatModelDir(Dir);
     RefRoot.Free;
     RefJson.Free;
