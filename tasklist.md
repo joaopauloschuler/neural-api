@@ -506,17 +506,13 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TestStableDiffusionXLSizeConditioning` (also the panorama
         windows' add_embeds) through `CheckSDPipelineParity(..., RunName)`,
         `TestStableDiffusionXLRefusals`.
-  - [ ] XL6. Kept components, int8, OpenCL on the pico folder; a failing
-        assertion is a defect fixed here.
-        `TestStableDiffusionXLKeepLoaded`: after `LoadComponents(16, 16)`
-        `WeightFileLoadCount` is 4, two `Generate` calls equal the
-        unkept image bit for bit and read no file, 32x16 reads no file
-        (`CheckSD15KeptSizeChange`). `TestStableDiffusionXLInt8` (the
-        `TestStableDiffusionPipelineInt8` sequence; max |diff| to FP32
-        in (0, 0.05)). `TestStableDiffusionXLOpenCL` (-dOpenCL, PoCL):
-        prompt embeds, pooled vector and image against the CPU run with
-        the tolerance of `TestStableDiffusionPipelineFreeUOpenCL`, FP32
-        and int8, kept and unkept. Depends on XL5.
+  - [x] XL6. Kept components, int8, OpenCL on the pico folder; no
+        library change was needed. Tests:
+        `TestStableDiffusionXLKeepLoaded` (`LoadComponents` reads 4 files;
+        16x16 equal to unkept bit for bit, 32x16 < 1e-5, no file read),
+        `TestStableDiffusionXLInt8` (embeds, pooled vector, image vs FP32
+        in (0, 0.05)), `TestStableDiffusionXLOpenCL` (-dOpenCL; FP32 and
+        int8, kept and unkept: embeds, pooled vector, image vs CPU < 1e-4).
   - [ ] XL7. img2img. No change to `TStableDiffusionImg2Img` is
         expected; a failing assertion is a defect fixed here. The XL1
         tool gets `--img2img-only`: `StableDiffusionXLImg2ImgPipeline`

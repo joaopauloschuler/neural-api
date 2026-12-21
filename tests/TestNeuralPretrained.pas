@@ -1665,6 +1665,10 @@ type
     procedure TestStableDiffusionXLParity;
     procedure TestStableDiffusionXLSizeConditioning;
     procedure TestStableDiffusionXLRefusals;
+    // tiny_sdxl kept components, int8 and OpenCL against unkept / FP32 / CPU.
+    procedure TestStableDiffusionXLKeepLoaded;
+    procedure TestStableDiffusionXLInt8;
+    procedure TestStableDiffusionXLOpenCL;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
     procedure TestICLightOffsetMerge;
@@ -59381,6 +59385,185 @@ begin
     Pipeline.Free;
   end;
 end;
+
+// LoadComponents reads 4 files; two prompts at 16x16 equal the unkept images
+// bit for bit, then 32x16 (CheckSD15KeptSizeChange) reads no file either.
+procedure TTestNeuralPretrained.TestStableDiffusionXLKeepLoaded;
+const
+  cPrompts: array[0..1] of string = ('a red cube', 'a blue ball');
+var
+  Reference, Kept: TStableDiffusionPipeline;
+  Expected: array[0..1] of TNNetVolume;
+  ExpectedWide, Image: TNNetVolume;
+  ImagePos: integer;
+  Diff: double;
+begin
+  Reference := CreateSDPipeline('tiny_sdxl');
+  Kept := CreateSDPipeline('tiny_sdxl');
+  Expected[0] := TNNetVolume.Create;
+  Expected[1] := TNNetVolume.Create;
+  ExpectedWide := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  try
+    for ImagePos := 0 to 1 do
+      Reference.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5,
+        Expected[ImagePos]);
+    Reference.Generate(cPrompts[0], 32, 16, 2, 7, ExpectedWide);
+    Kept.LoadComponents(16, 16);
+    AssertEquals('LoadComponents reads 2 text encoders, UNet, VAE', 4,
+      Kept.WeightFileLoadCount);
+    for ImagePos := 0 to 1 do
+    begin
+      Kept.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5, Image);
+      Diff := MaxAbsVolumeDiff(Image, Expected[ImagePos]);
+      AssertTrue('image ' + IntToStr(ImagePos) + ' max |diff| = ' +
+        FloatToStr(Diff), Diff = 0);
+    end;
+    AssertEquals('16x16 reads no weights file', 4, Kept.WeightFileLoadCount);
+    Kept.Generate(cPrompts[0], 32, 16, 2, 7, Image);
+    AssertEquals('32x16 reads no weights file', 4, Kept.WeightFileLoadCount);
+    Diff := MaxAbsVolumeDiff(Image, ExpectedWide);
+    WriteLn('  SDXL kept vs unkept 32x16 max|diff|=', Diff:0:9);
+    AssertTrue('32x16 kept vs unkept max|diff| ' + FloatToStr(Diff) +
+      ' must be < 1e-5', Diff < 1e-5);
+  finally
+    Image.Free;
+    ExpectedWide.Free;
+    Expected[1].Free;
+    Expected[0].Free;
+    Kept.Free;
+    Reference.Free;
+  end;
+end;
+
+// int8 UNet + both text encoders vs FP32 (TestStableDiffusionPipelineInt8's
+// sequence): prompt embeds, pooled vector and image move > 0 and < 0.05.
+procedure TTestNeuralPretrained.TestStableDiffusionXLInt8;
+var
+  Pipeline: TStableDiffusionPipeline;
+  EmbedsFP32, EmbedsInt8, PooledFP32, PooledInt8, ImageFP32,
+    ImageInt8: TNNetVolume;
+  EmbedsDiff, PooledDiff, ImageDiff: double;
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  EmbedsFP32 := TNNetVolume.Create;
+  EmbedsInt8 := TNNetVolume.Create;
+  PooledFP32 := TNNetVolume.Create;
+  PooledInt8 := TNNetVolume.Create;
+  ImageFP32 := TNNetVolume.Create;
+  ImageInt8 := TNNetVolume.Create;
+  try
+    Pipeline.EncodePrompt('a red cube', EmbedsFP32, PooledFP32);
+    Pipeline.Generate('a red cube', 16, 16, 3, 5, ImageFP32);
+    Pipeline.LoadComponents(16, 16);
+    FillChar(FSD15PhaseCounts, SizeOf(FSD15PhaseCounts), 0);
+    Pipeline.OnPhase := @SD15CountPhase;
+    Pipeline.UNetInt8 := true;
+    Pipeline.TextEncoderInt8 := true;
+    Pipeline.ClearNegativePrompt();
+    Pipeline.EncodePrompt('a red cube', EmbedsInt8, PooledInt8);
+    Pipeline.Generate('a red cube', 16, 16, 3, 5, ImageInt8);
+    AssertEquals('kept text encoders rebuilt int8', 2,
+      FSD15PhaseCounts[sdphLoadTextEncoder]);
+    AssertEquals('kept UNet rebuilt int8', 1, FSD15PhaseCounts[sdphLoadUNet]);
+    AssertEquals('kept VAE untouched', 0, FSD15PhaseCounts[sdphLoadVae]);
+    EmbedsDiff := MaxAbsVolumeDiff(EmbedsInt8, EmbedsFP32);
+    PooledDiff := MaxAbsVolumeDiff(PooledInt8, PooledFP32);
+    ImageDiff := MaxAbsVolumeDiff(ImageInt8, ImageFP32);
+    WriteLn('  SDXL int8 vs FP32 max|diff|: embeds ', EmbedsDiff:0:6,
+      ' pooled ', PooledDiff:0:6, ' image ', ImageDiff:0:6);
+    AssertTrue('int8 embeds max |diff| = ' + FloatToStr(EmbedsDiff),
+      (EmbedsDiff > 0) and (EmbedsDiff < 0.05));
+    AssertTrue('int8 pooled max |diff| = ' + FloatToStr(PooledDiff),
+      (PooledDiff > 0) and (PooledDiff < 0.05));
+    AssertTrue('int8 image max |diff| = ' + FloatToStr(ImageDiff),
+      (ImageDiff > 0) and (ImageDiff < 0.05));
+  finally
+    ImageInt8.Free;
+    ImageFP32.Free;
+    PooledInt8.Free;
+    PooledFP32.Free;
+    EmbedsInt8.Free;
+    EmbedsFP32.Free;
+    Pipeline.Free;
+  end;
+end;
+
+// FP32 and int8, unkept and kept, on OpenCL vs the CPU run: prompt embeds,
+// pooled vector and image < 1e-4; the encode and denoise read OpenCL outputs.
+procedure TTestNeuralPretrained.TestStableDiffusionXLOpenCL;
+{$IFDEF OpenCL}
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pipeline: TStableDiffusionPipeline;
+  CPUEmbeds, CPUPooled, CPUImage, Embeds, Pooled, Image: TNNetVolume;
+  IsInt8, IsKept, WasCounting: boolean;
+  CaseName: string;
+  Diff: double;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  WasCounting := OpenCLTransferCounting;
+  CPUEmbeds := TNNetVolume.Create;
+  CPUPooled := TNNetVolume.Create;
+  CPUImage := TNNetVolume.Create;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Pipeline := nil;
+  try
+    OpenCLTransferCounting := true;
+    for IsInt8 := false to true do
+    begin
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      Pipeline.UNetInt8 := IsInt8;
+      Pipeline.TextEncoderInt8 := IsInt8;
+      Pipeline.EncodePrompt('a red cube', CPUEmbeds, CPUPooled);
+      Pipeline.Generate('a red cube', 16, 16, 2, 5, CPUImage);
+      FreeAndNil(Pipeline);
+      for IsKept := false to true do
+      begin
+        CaseName := 'int8 ' + BoolToStr(IsInt8, true) + ' kept ' +
+          BoolToStr(IsKept, true);
+        Pipeline := CreateSDPipeline('tiny_sdxl');
+        Pipeline.EnableOpenCL(PlatformId, DeviceId);
+        Pipeline.UNetInt8 := IsInt8;
+        Pipeline.TextEncoderInt8 := IsInt8;
+        if IsKept then Pipeline.LoadComponents(16, 16);
+        Pipeline.EncodePrompt('a red cube', Embeds, Pooled);
+        Pipeline.Generate('a red cube', 16, 16, 2, 5, Image);
+        AssertTrue(CaseName + ': encode read OpenCL outputs',
+          Pipeline.ImageStats.PhaseDownloadBytes[sdphEncodePrompt] > 0);
+        AssertTrue(CaseName + ': denoise read OpenCL outputs',
+          Pipeline.ImageStats.PhaseDownloadBytes[sdphDenoise] > 0);
+        Diff := MaxAbsVolumeDiff(Embeds, CPUEmbeds);
+        Diff := MaxKeepingNaN(Diff, MaxAbsVolumeDiff(Pooled, CPUPooled));
+        Diff := MaxKeepingNaN(Diff, MaxAbsVolumeDiff(Image, CPUImage));
+        WriteLn('  SDXL OpenCL vs CPU, ', CaseName, ': max|diff|=', Diff:0:9);
+        AssertTrue(CaseName + ': max |diff| = ' + FloatToStr(Diff),
+          Diff < 1e-4);
+        FreeAndNil(Pipeline);
+      end;
+    end;
+  finally
+    OpenCLTransferCounting := WasCounting;
+    Pipeline.Free;
+    Image.Free;
+    Pooled.Free;
+    Embeds.Free;
+    CPUImage.Free;
+    CPUPooled.Free;
+    CPUEmbeds.Free;
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 // One UNet call with the guidance-scale embedding (time_embedding.cond_proj)
 // vs diffusers float64; a plain SD UNet config has no guidance input.
