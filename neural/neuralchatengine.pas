@@ -800,6 +800,10 @@ type
       const GenOpt: TChatOptions; var Source: TChatSoftSource);
     // Source.Tokens: the retained soft tokens of its key, else the tower's.
     procedure EncodeSoftSource(var Source: TChatSoftSource);
+    // Qwen3VLVisionTower on OpenCL in NN's context when NN is armed; an image
+    // whose OpenCL forward fails is encoded again on the CPU, with a notice.
+    procedure EncodeQwen3VLPatches(Patches: TNNetVolume; GridH, GridW: integer;
+      Merged: TNNetVolume);
     procedure ClearSoftSources();
     // Keeps the soft tokens of the SoftSources and RetainedSoftTokens whose
     // first row CachedTokens holds, and frees the others.
@@ -815,6 +819,9 @@ type
     // PromptIds with the attachment keys back to their placeholder ids.
     function PlaceholderPromptIds(
       const PromptIds: TNeuralIntegerArray): TNeuralIntegerArray;
+  public
+    // The Qwen3.5 vision tower; nil before the first image attachment.
+    property QwenVisionTower: TQwen3VLVisionTower read Qwen3VLVisionTower;
   end;
 
 // '<|image|>' / '<|audio|>': where an attachment goes in a message's content.
@@ -1490,8 +1497,9 @@ begin
   WriteLn('                        setting');
   WriteLn('  --no-vision           no image attachments: a Gemma 4 or Qwen3.5');
   WriteLn('                        checkpoint with a vision tower loads text-only.');
-  WriteLn('                        The Qwen3.5 vision tower runs on the CPU, also');
-  WriteLn('                        with OpenCL offload on (--gpu)');
+  WriteLn('                        The Qwen3.5 vision tower runs on OpenCL with');
+  WriteLn('                        --gpu (an image whose OpenCL forward fails is');
+  WriteLn('                        encoded on the CPU, with a notice), else on the CPU');
   WriteLn('  --serial              serial layer loop (default: layer-graph parallel');
   WriteLn('                        forward across independent layers; the parallel');
   WriteLn('                        path also threads large conv/linear layers');
@@ -4287,7 +4295,8 @@ begin
       if Source.Kind = cakAudio then
         AudioTower := TGemma4AudioTower.Create(Reader, MMConfig.Gemma4)
       else if MMConfig.Family = cafQwen3VL then
-        // FP32 on the CPU, with the processor of the checkpoint folder.
+        // FP32, with the processor of the checkpoint folder; on OpenCL in
+        // NN's context when NN is (EncodeQwen3VLPatches).
         Qwen3VLVisionTower := TQwen3VLVisionTower.CreateFromReader(Reader,
           MMConfig.Qwen3VL.Vision, MMConfig.Qwen3VLProcessor)
       else VisionTower := TGemma4VisionTower.Create(Reader, MMConfig.Gemma4);
@@ -4313,8 +4322,7 @@ begin
         // transformers keeps that size, and MinPixels 0 keeps it here.
         Processor.MinPixels := 0;
         Qwen3VLPreprocessImage(TowerInput, Processor, Patches, GridH, GridW);
-        Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Source.Tokens,
-          []);
+        EncodeQwen3VLPatches(Patches, GridH, GridW, Source.Tokens);
       end
       else
       begin
@@ -4342,6 +4350,30 @@ begin
   LastAttachmentMs := LastAttachmentMs + (GetTickCount64() - StartMs);
   Notice(Format('[%s attachment: %d soft tokens in %.1fs]', [What,
     Source.Count, (GetTickCount64() - StartMs) / 1000]));
+end;
+
+procedure TChatEngine.EncodeQwen3VLPatches(Patches: TNNetVolume;
+  GridH, GridW: integer; Merged: TNNetVolume);
+{$IFDEF OpenCL}
+var
+  FailureMark: integer;
+{$ENDIF}
+begin
+  {$IFDEF OpenCL}
+  if NN.OpenCLEnabled() then
+  begin
+    Qwen3VLVisionTower.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
+    FailureMark := OpenCLFailureCount();
+    Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Merged, []);
+    if OpenCLFailureCount() = FailureMark then exit;
+    // Error -4 or -5 is OpenCL memory running out; the next image tries again.
+    Notice(Format('[vision tower: %d OpenCL call(s) failed on the %dx%d ' +
+      'patch grid (the ERROR lines above); this image is encoded on the CPU]',
+      [OpenCLFailureCount() - FailureMark, GridH, GridW]));
+    Qwen3VLVisionTower.DisableOpenCL();
+  end;
+  {$ENDIF}
+  Qwen3VLVisionTower.EncodePatches(Patches, GridH, GridW, Merged, []);
 end;
 
 procedure TChatEngine.ClearSoftSources();

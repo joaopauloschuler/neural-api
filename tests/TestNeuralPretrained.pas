@@ -1396,6 +1396,9 @@ type
     procedure TestQwen3VLVisionTowerParity;
     procedure TestQwen35VLConfig;
     procedure TestQwen35VLVisionTowerParity;
+    // Merged of both fixture images with Net on OpenCL (every layer forced)
+    // equals the CPU tower's within 1e-4; every layer class reached OpenCL.
+    procedure TestQwen35VLVisionTowerOpenCLParity;
     procedure TestQwen35TextOnlyMRoPEEqualsRoPE;
     procedure TestQwen35VLLogitParity;
     procedure TestQwen35VLStreamedDecodeParity;
@@ -45254,6 +45257,104 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.TestQwen35VLVisionTowerOpenCLParity;
+{$IFDEF OpenCL}
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  ContextNet: TNNet;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  ImagesObj, ImageObj: TJSONObject;
+  Pixels: TJSONArray;
+  Image, Patches, CPUMerged, OpenCLMerged: TNNetVolume;
+  ImagePos, PixelPos, LayerPos, GridH, GridW: integer;
+  Layer: TNNetLayer;
+  ImageName: string;
+  MaxDiff: double;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  Tower := nil;
+  ContextNet := nil;
+  Image := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  CPUMerged := TNNetVolume.Create;
+  OpenCLMerged := TNNetVolume.Create;
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_qwen3_5_vl.safetensors'));
+  try
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    ContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
+    AssertTrue('OpenCL context net', Assigned(ContextNet));
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    ImagesObj := TJSONObject(TJSONObject(RefRoot).Find('images'));
+    AssertTrue('two fixture images', ImagesObj.Count >= 2);
+    for ImagePos := 0 to ImagesObj.Count - 1 do
+    begin
+      ImageName := ImagesObj.Names[ImagePos];
+      ImageObj := TJSONObject(ImagesObj.Items[ImagePos]);
+      Pixels := TJSONArray(ImageObj.Find('pixels'));
+      Image.ReSize(ImageObj.Get('width', 0), ImageObj.Get('height', 0),
+        ImageObj.Get('channels', 0));
+      for PixelPos := 0 to Pixels.Count - 1 do
+        Image.FData[PixelPos] := Pixels.Integers[PixelPos];
+      Qwen3VLPreprocessImage(Image, Tower.Processor, Patches, GridH, GridW);
+      Tower.EncodePatches(Patches, GridH, GridW, CPUMerged, []);
+      Tower.EnableOpenCLInContextOf(ContextNet, true);
+      // The pico layers are below every size verdict: force them all.
+      Tower.PrepareNet(GridH, GridW);
+      Tower.Net.ForceOpenCL(true);
+      Tower.Net.EnableOpenCLInContextOf(ContextNet, true);
+      Tower.EncodePatches(Patches, GridH, GridW, OpenCLMerged, []);
+      for LayerPos := 0 to Tower.Net.GetLastLayerIdx() do
+      begin
+        Layer := Tower.Net.Layers[LayerPos];
+        if (Layer is TNNetInput) or (Layer is TNNetReshape) then continue;
+        AssertTrue(ImageName + ': layer ' + IntToStr(LayerPos) + ' ' +
+          Layer.ClassName + ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+      end;
+      MaxDiff := MaxAbsVolumeDiff(CPUMerged, OpenCLMerged);
+      WriteLn('Qwen3.5-VL tower image ', ImageName, ' (', GridH, 'x', GridW,
+        ' patches): OpenCL vs CPU max |diff| ', MaxDiff);
+      AssertEquals(ImageName + ' rows', CPUMerged.SizeX, OpenCLMerged.SizeX);
+      AssertTrue(ImageName + ': max |diff| = ' + FloatToStr(MaxDiff) +
+        ' must be < 1e-4', MaxDiff < 1e-4);
+      Tower.DisableOpenCL();
+    end;
+  finally
+    Reader.Free;
+    OpenCLMerged.Free;
+    CPUMerged.Free;
+    Patches.Free;
+    Image.Free;
+    Tower.Free;
+    ContextNet.Free;
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // Qwen3VLResizeImageForProcessor against PIL's bicubic bytes and the
 // Qwen2VLImageProcessorPil patches of four resize cases; one EncodeResized.
 procedure TTestNeuralPretrained.TestQwen3VLPreprocessResizeParity;
@@ -46601,6 +46702,10 @@ begin
         begin
           AssertAllOnDevice(Engine.NN, TNNetInterleavedMRotaryEmbedding,
             Mode + ' width-1 net');
+          AssertTrue(Mode + ': vision tower on OpenCL',
+            Engine.QwenVisionTower.OpenCLEnabled());
+          AssertAllOnDevice(Engine.QwenVisionTower.Net, TNNetFusedSDPA,
+            Mode + ' vision tower net');
           if WindowRun then
             AssertAllOnDevice(Engine.WindowNN, TNNetInterleavedMRotaryEmbedding,
               Mode + ' window net');

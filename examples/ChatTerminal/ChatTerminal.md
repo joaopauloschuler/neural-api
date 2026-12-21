@@ -128,8 +128,10 @@ checkpoint with a `vision_config` and a `preprocessor_config.json` takes
 pictures the same way (no audio). The engine resizes each picture to the
 processor's `min_pixels`..`max_pixels` and expands its marker to
 `<|vision_start|>`, one row per merged patch and `<|vision_end|>`. The
-vision tower runs on the CPU, also with OpenCL offload on (`--gpu`); the text
-model takes the image rows on OpenCL then. `--image-tokens N` caps the rows per image: the
+vision tower runs FP32 on OpenCL with `--gpu`, in the text model's OpenCL
+context, and on the CPU without it; an image whose OpenCL forward fails (for
+example OpenCL memory running out on a large image) is encoded again on the
+CPU, with a notice. `--image-tokens N` caps the rows per image: the
 engine lowers `max_pixels` to N x (patch_size x merge_size)^2, never above the
 checkpoint's own; an N below the checkpoint's minimum rows is an error; 0
 keeps the checkpoint's limits. A message that spells `<|image_pad|>`,

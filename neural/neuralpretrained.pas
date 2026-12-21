@@ -9517,6 +9517,11 @@ type
     FParallel: boolean;
     FMaxThreads: integer;
     FShareHostOutputs: boolean;
+    {$IFDEF OpenCL}
+    // Not owned: the armed net whose OpenCL context Net and WeightOwner use.
+    FOpenCLContextNet: TNNet;
+    FOpenCLHasSharedKernel, FWeightOwnerOnOpenCL: boolean;
+    {$ENDIF}
     procedure LoadFromReader(Reader: TNNetSafeTensorsReader;
       const Prefix: string);
   public
@@ -9544,6 +9549,15 @@ type
     // volume per deepstack_visual_indexes entry.
     procedure EncodePatches(Patches: TNNetVolume; GridH, GridW: integer;
       Merged: TNNetVolume; const DeepStack: array of TNNetVolume);
+    {$IFDEF OpenCL}
+    // Next Net runs in ContextNet's OpenCL context (WeightOwner uploads then);
+    // ContextNet must stay armed while the tower encodes.
+    procedure EnableOpenCLInContextOf(ContextNet: TNNet;
+      pHasSharedKernel: boolean);
+    // Back to the CPU forward; frees Net and WeightOwner's OpenCL buffers.
+    procedure DisableOpenCL();
+    function OpenCLEnabled(): boolean;
+    {$ENDIF}
     property Config: TQwen3VLVisionConfig read FConfig;
     property Processor: TQwen3VLImageProcessorConfig read FProcessor;
     property WeightOwner: TNNet read FWeightOwner;
@@ -9626,6 +9640,10 @@ function CreateOpenCLContextNet(pPlatform: cl_platform_id;
 // so the borrowing nets armed after it use its OpenCL weights.
 procedure ArmWeightOwnerInOpenCLContext(WeightOwner, ContextNet: TNNet;
   pHasSharedKernel: boolean);
+
+// Frees WeightOwner's OpenCL buffers and the weight caches that served them;
+// the host weights stay for the CPU forward.
+procedure DisarmWeightOwnerFromOpenCL(WeightOwner: TNNet);
 {$ENDIF}
 
 // The Qwen-Image-2.1 text-to-image ChatML prompt (system message, user Prompt,
@@ -81912,15 +81930,9 @@ end;
 
 // Disarmed, the low-memory convolutions drop the host caches arming built.
 procedure TQwenImage21VaeDecoder.ReleaseOpenCLWeights();
-var
-  LayerPos, MaxLayerPos: integer;
 begin
   if not FWeightOwnerOnOpenCL then exit;
-  FWeightOwner.DisableOpenCL();
-  MaxLayerPos := FWeightOwner.GetLastLayerIdx();
-  for LayerPos := 0 to MaxLayerPos do
-    if FWeightOwner.Layers[LayerPos] is TNNetConvolution then
-      FWeightOwner.Layers[LayerPos].FlushWeightCache();
+  DisarmWeightOwnerFromOpenCL(FWeightOwner);
   FWeightOwnerOnOpenCL := false;
 end;
 {$ENDIF}
@@ -110621,6 +110633,17 @@ begin
   WeightOwner.ForceOpenCL(true);
   WeightOwner.EnableOpenCLInContextOf(ContextNet, pHasSharedKernel);
 end;
+
+procedure DisarmWeightOwnerFromOpenCL(WeightOwner: TNNet);
+var
+  LayerPos, MaxLayerPos: integer;
+begin
+  WeightOwner.DisableOpenCL();
+  MaxLayerPos := WeightOwner.GetLastLayerIdx();
+  for LayerPos := 0 to MaxLayerPos do
+    if WeightOwner.Layers[LayerPos] is TNNetConvolution then
+      WeightOwner.Layers[LayerPos].FlushWeightCache();
+end;
 {$ENDIF}
 
 function QwenImage21TextToImagePrompt(const Prompt: string): string;
@@ -117981,9 +118004,47 @@ begin
     FConfig.SpatialMergeSize, FPositionRows);
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
   FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
+  {$IFDEF OpenCL}
+  if Assigned(FOpenCLContextNet) then
+  begin
+    if not FWeightOwnerOnOpenCL then
+    begin
+      ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
+        FOpenCLHasSharedKernel);
+      FWeightOwnerOnOpenCL := true;
+    end;
+    FNet.ShareOpenCLOutputsByLiveness := DefaultShareOpenCLOutputs();
+    FNet.EnableOpenCLInContextOf(FOpenCLContextNet, FOpenCLHasSharedKernel);
+  end;
+  {$ENDIF}
   FNetGridH := GridH;
   FNetGridW := GridW;
 end;
+
+{$IFDEF OpenCL}
+procedure TQwen3VLVisionTower.EnableOpenCLInContextOf(ContextNet: TNNet;
+  pHasSharedKernel: boolean);
+begin
+  if (ContextNet = FOpenCLContextNet) and
+     (pHasSharedKernel = FOpenCLHasSharedKernel) then exit;
+  DisableOpenCL();
+  FOpenCLContextNet := ContextNet;
+  FOpenCLHasSharedKernel := pHasSharedKernel;
+end;
+
+procedure TQwen3VLVisionTower.DisableOpenCL();
+begin
+  ReleaseNet();
+  if FWeightOwnerOnOpenCL then DisarmWeightOwnerFromOpenCL(FWeightOwner);
+  FWeightOwnerOnOpenCL := false;
+  FOpenCLContextNet := nil;
+end;
+
+function TQwen3VLVisionTower.OpenCLEnabled(): boolean;
+begin
+  Result := Assigned(FOpenCLContextNet);
+end;
+{$ENDIF}
 
 procedure TQwen3VLVisionTower.ReleaseNet();
 begin

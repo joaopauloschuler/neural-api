@@ -277,8 +277,10 @@ draws uniformly. `--greedy` hard-overrides everything.
 **Image input.** Gemma 4 / MedGemma 2 checkpoints with their towers take
 pictures and `.wav` clips; multimodal Qwen3.5 checkpoints (`qwen3_5` /
 `qwen3_5_moe` with a `vision_config` and a `preprocessor_config.json`) take
-pictures. The Qwen3.5 vision tower runs on the CPU, also with OpenCL offload
-on (`--gpu`); the text model takes the image rows on OpenCL then.
+pictures. The Qwen3.5 vision tower runs FP32 on OpenCL with `--gpu`, in the
+text model's OpenCL context, and on the CPU without it; an image whose OpenCL
+forward fails (for example OpenCL memory running out on a large image) is
+encoded again on the CPU, with a notice.
 ChatTerminal attaches files with `--image F` and `/image F`; ChatServer takes
 `image_url` content parts whose URL is a `data:image/...;base64,` URI only (it
 fetches no URL and reads no path). On Qwen3.5 the engine refuses a message
