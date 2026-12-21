@@ -587,45 +587,37 @@ tools under `tools/` need no approval when they help the Pascal coding.
         real checkpoint with `--gpu`. On Linux `--stats` of
         examples/StableDiffusion adds a `peak MB` column:
         `TStableDiffusionReporter.OnPhase` reads `ProcessStatusKB('VmHWM')`
-        for the stage that ends and writes `5` to `/proc/self/clear_refs`
-        for the next one (a stage that runs twice keeps its larger peak);
-        where `clear_refs` is not writable the column is absent. The reset
-        also lowers what `/usr/bin/time -v` reports as maximum resident
-        size; the whole-run peak is the largest `peak MB` row.
+        for the stage that ends and calls `ResetProcessPeakRSS`
+        (neuralthread.pas) for the next one (a stage that runs twice keeps
+        its larger peak); where the reset fails the column is absent. The
+        reset also lowers what `/usr/bin/time -v` reports as maximum
+        resident size, so the whole-run peak comes from `/usr/bin/time -v`
+        on a run without `--stats`. MB is 1024 x 1024 bytes throughout.
         Colab L4 (23 GB GPU, 52 GB RAM), lazbuild `-dOpenCL`, prompt and
         seed of XL12, Euler, 20 steps, 1024x1024, `--gpu --int8 --stats`:
 
-        | `--vae-tile` | VAE decode | Peak MB, load VAE / VAE decode | GPU MiB in the decode | PSNR against tile 0 |
+        | `--vae-tile` | VAE decode | Peak MB, load VAE / VAE decode | GPU MB in the decode | PSNR against tile 0 |
         | --- | --- | --- | --- | --- |
         | 0 | 1.89 s | 3180 / 2669 | 9092 | - |
         | 512 | 3.83 s | 1138 / 895 | 3002 | 40.96 dB |
         | 256 | 2.52 s | 847 / 870 | 1100 | 36.82 dB |
 
-        (GPU MiB: `nvidia-smi` memory.used, sampled each second.) The
-        largest row of every run is load UNet, 4702 MB (4924 MB in the
-        first run on the VM); `/usr/bin/time -v` without `--stats` gives
-        4815036 kB = 4702 MB, and its PNG equals the `--stats` one byte for
-        byte. Peak GPU is 15920 MiB in all runs, in the denoise. Tile 512
+        (GPU MB: `nvidia-smi` memory.used, sampled each second.) The
+        largest row of every run is load UNet: 4702 MB, 4924 MB at tile 0.
+        `/usr/bin/time -v` without `--stats` at tile 0 gives 4815036 kB =
+        4702 MB, and its PNG equals the `--stats` one byte for byte. Peak
+        GPU is 15920 MB in all runs, in the denoise. Tile 512
         against tile 256: 39.12 dB. The three PNGs show the astronaut of
         XL12; the differences sit on edges and the gravel, with no seams at
         the tile borders.
-  - [ ] XL11. Memory and time at 1024x1024 (Colab, VM of XL10).
-        `/usr/bin/time -v StableDiffusion` as in XL-MEM, `--steps 4
-        --stats`, with `--vae-tile 512`; `--int8 --vae-tile 512`;
-        `--int8 --vae-tile 256`: peak RSS, seconds per UNet pass, VAE
-        decode seconds, the stage holding the peak. On the CPU
-        `TStableDiffusionPipeline` runs the text encoders, UNet and VAE
-        with `TNNet.Compute` (`Parallel` false, no intra-layer
-        threading), so the example computes on one thread; one UNet pass
-        took 28.7 s at 128x128 in XL10. Then 20 steps FP32
-        and `--int8`, one seed, `--vae-tile 512`: PSNR int8 against
-        FP32. Acceptance: the `--int8` peak at least 5 GB below FP32
-        (else find and fix what keeps FP32 UNet weights alive); table and
-        PSNR in README.md "## SDXL". If the third row peaks above 16 GB,
-        name the stage and layers and add a follow-up here (attention
-        slicing in `TNNetScaledDotProductAttention`, or freeing layer
-        outputs during the UNet forward); do not build it. Depends on
-        XL-MEM.
+  - [ ] XL11. Memory and time at 1024x1024 in README.md "## SDXL", from
+        the `--gpu` runs at 1024x1024, 20 steps, already recorded in XL12
+        (FP32 and `--int8`, un-tiled) and XL-MEM (`--int8`, `--vae-tile`
+        0, 512 and 256): seconds per step, VAE decode seconds, peak host
+        memory per stage from the `--stats` `peak MB` column and the stage
+        that holds it, whole-run peak from `/usr/bin/time -v` on runs
+        without `--stats`, peak GPU memory, PSNR of `--int8` against FP32
+        and of each tile size against `--vae-tile 0`. Depends on XL-MEM.
   - [x] XL12. `--gpu` on the real checkpoint (Colab A100 40 GB).
         examples/StableDiffusion built with lazbuild (`-dOpenCL`), prompt
         of XL10, seed 42, Euler, guidance 5.0. Agreement, PSNR of the

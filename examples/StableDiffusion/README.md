@@ -1408,11 +1408,12 @@ was built for this image; with `--repeat` the prompt rows appear only for
 image 1, which encoded the prompt. The denoise row gives the UNet passes (two
 per step with guidance). With `--gpu` the table also gives the host<->OpenCL
 megabytes moved in each stage. On Linux the `peak MB` column is the peak
-resident memory of the process during the stage: at each stage start the
-example writes `5` to `/proc/self/clear_refs` and at its end reads `VmHWM`;
-elsewhere the column is absent. The reset also lowers the maximum resident
-size that `/usr/bin/time -v` reports, so take the whole-run peak from the
-largest `peak MB` of the table. Pico folder, `--repeat 2 --stats --steps 2`,
+resident memory of the process during the stage, so it includes what earlier
+stages still hold (MB: 1024 x 1024 bytes): at each stage start the example
+writes `5` to `/proc/self/clear_refs` and at its end reads `VmHWM`; elsewhere
+the column is absent. The reset also lowers the maximum resident size that
+`/usr/bin/time -v` reports, so measure the whole-run peak with
+`/usr/bin/time -v` on a run without `--stats`. Pico folder, `--repeat 2 --stats --steps 2`,
 image 2:
 
 ```
