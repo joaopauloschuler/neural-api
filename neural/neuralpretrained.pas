@@ -568,13 +568,6 @@ function ReadGPT2Config(Reader: TNNetSafeTensorsReader;
 
 function GPT2ConfigToString(const Config: TGPT2Config): string;
 
-// bitsandbytes 4-bit (NF4) detection + dequant-at-load helpers (exposed for the
-// importer NF4 wiring and its parity test; see implementation comments).
-function IsNF4QuantizedTensor(Reader: TNNetSafeTensorsReader;
-  const WName: string): boolean;
-procedure LoadNF4QuantizedTensorFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; NumRows, InDim: integer; Dest: TNNetVolume);
-
 // Raises EPretrainedImportError when a layer of NN holds a partly filled
 // int4 import (TNNet.BeginInt4QuantImports). Coded by Claude (AI).
 procedure RequireCompleteInt4QuantImports(NN: TNNet; const What: string);
@@ -21953,86 +21946,6 @@ begin
     {HasBeta=}False, {BetaFromTensor=}False, {ValidateBeta=}False, 'Llama');
 end;
 
-// Returns True iff WName is stored as a bitsandbytes 4-bit (NF4) quantized
-// tensor, i.e. the packed-nibble weight `WName` (uint8) plus its per-block
-// FP32 scale sibling `WName + '.absmax'` are both present. HF Linear4bit
-// checkpoints store the weight this way (the dense `WName` is the packed U8
-// buffer, the unpacked [out, in] shape lives in the quant-state metadata, not
-// in the safetensors shape - the U8 tensor is typically [ceil(numel/2), 1]).
-function IsNF4QuantizedTensor(Reader: TNNetSafeTensorsReader;
-  const WName: string): boolean;
-begin
-  Result := Reader.HasTensor(WName) and
-            Reader.HasTensor(WName + '.absmax') and
-            (Reader.GetDType(WName) = 'U8');
-end;
-
-// Dequantizes a bitsandbytes 4-bit (NF4) weight `WName` into Dest as a flat
-// F32 [NumRows * InDim] buffer in HF nn.Linear [out, in] row-major order (the
-// same layout Reader.LoadTensorFlat produces for a dense weight), so callers
-// can treat the result identically to an F32 weight. `WName` is the packed
-// uint8 nibble stream (ceil(NumRows*InDim/2) bytes, HIGH nibble first) and
-// `WName + '.absmax'` the per-block FP32 scales (NF4_DEFAULT_BLOCKSIZE = 64
-// elements/block). The element count NumRows*InDim is taken from the caller's
-// expected shape, not the (collapsed) U8 tensor shape.
-//
-// DOUBLE-QUANT IS DEFERRED: bitsandbytes can itself int8-quantize the absmax
-// (a nested absmax + offset + quant_map). neuralnf4.DequantizeNF4 consumes
-// already-FP32 absmax only, so if any nested/double-quant marker is present
-// (`*.nested_absmax`, `*.nested_quant_map`, `*.quant_state.*`) or the absmax
-// sibling is not FP32, we RAISE rather than feed quantized absmax in and
-// silently produce garbage. Single-quant (FP32 absmax) is the only supported
-// path here.
-procedure LoadNF4QuantizedTensorFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; NumRows, InDim: integer; Dest: TNNetVolume);
-var
-  AbsmaxName: string;
-  PackedBytes: TBytes;
-  Absmax: TNNetVolume;
-  NumElements, ExpectedBytes, ExpectedBlocks: Int64;
-begin
-  AbsmaxName := WName + '.absmax';
-  // Reject double-quantized absmax up front: the helper consumes FP32 absmax.
-  if Reader.HasTensor(WName + '.nested_absmax') or
-     Reader.HasTensor(WName + '.nested_quant_map') or
-     Reader.HasTensor(WName + '.quant_state.bitsandbytes__nf4') or
-     Reader.HasTensor(WName + '.quant_state.bitsandbytes__fp4') then
-    ImportError('NF4 import: "' + WName + '" is DOUBLE-quantized ' +
-      '(nested/quant_state absmax present). DequantizeNF4 consumes FP32 ' +
-      'absmax only; double-quant dequant is not yet supported.');
-  if Reader.GetDType(AbsmaxName) <> 'F32' then
-    ImportError('NF4 import: "' + AbsmaxName + '" must be FP32 (single-quant ' +
-      'absmax), got dtype "' + Reader.GetDType(AbsmaxName) + '". ' +
-      'Double-quantized absmax is not yet supported.');
-  if Reader.GetDType(WName) <> 'U8' then
-    ImportError('NF4 import: "' + WName + '" must be a packed uint8 (U8) ' +
-      'tensor, got dtype "' + Reader.GetDType(WName) + '".');
-  NumElements := Int64(NumRows) * InDim;
-  ExpectedBytes := (NumElements + 1) shr 1;       // 2 nibbles/byte
-  ExpectedBlocks := (NumElements + NF4_DEFAULT_BLOCKSIZE - 1)
-    div NF4_DEFAULT_BLOCKSIZE;
-  Reader.LoadTensorRawBytes(WName, PackedBytes);
-  if Length(PackedBytes) <> ExpectedBytes then
-    ImportError('NF4 import: "' + WName + '" has ' + IntToStr(Length(PackedBytes)) +
-      ' packed bytes, expected ' + IntToStr(ExpectedBytes) + ' for a [' +
-      IntToStr(NumRows) + ', ' + IntToStr(InDim) + '] (' +
-      IntToStr(NumElements) + '-element) NF4 weight.');
-  Absmax := TNNetVolume.Create;
-  try
-    Reader.LoadTensorFlat(AbsmaxName, Absmax);
-    if Absmax.Size <> ExpectedBlocks then
-      ImportError('NF4 import: "' + AbsmaxName + '" has ' +
-        IntToStr(Absmax.Size) + ' block scales, expected ' +
-        IntToStr(ExpectedBlocks) + ' (' + IntToStr(NF4_DEFAULT_BLOCKSIZE) +
-        ' elements/block for ' + IntToStr(NumElements) + ' elements).');
-    Dest.ReSize(integer(NumElements), 1, 1);
-    DequantizeNF4(@PackedBytes[0], @Absmax.FData[0], NumElements, @Dest.FData[0],
-      NF4_DEFAULT_BLOCKSIZE);
-  finally
-    Absmax.Free;
-  end;
-end;
-
 type
   { TQuantRowChunkFan }
   // Fans the int8 (or Q4_0 int4) row imports of ONE streamed row chunk over
@@ -22192,18 +22105,12 @@ begin
   end;
 end;
 
-// Materializes the WHOLE [SrcRows, InDim] tensor as one flat FP32 buffer,
-// expanding a packed bitsandbytes NF4 tensor on the way - the same buffer
-// LoadLlamaLinearWeights builds internally when it cannot stream rows. A
-// caller that slices one slab many times stages it once with this and passes
-// it back through that routine's pSrcSlab.
+// Materializes the WHOLE [SrcRows, InDim] tensor as one flat FP32 buffer, the
+// one LoadLlamaLinearWeights builds when it cannot stream rows (pass as pSrcSlab).
 procedure StageTensorSlabFlat(Reader: TNNetSafeTensorsReader;
   const WName: string; SrcRows, InDim: integer; Dest: TNNetVolume);
 begin
-  if IsNF4QuantizedTensor(Reader, WName) then
-    LoadNF4QuantizedTensorFlat(Reader, WName, SrcRows, InDim, Dest)
-  else
-    Reader.LoadTensorFlat(WName, Dest);
+  Reader.LoadTensorFlat(WName, Dest);
 end;
 
 // Interleaved channel of HF rotate_half row RowInHead: pairs (r, r +
@@ -22270,7 +22177,7 @@ end;
 // pSrcSlab supplies the WHOLE [SrcRows, InDim] tensor already materialized as
 // flat FP32 (StageTensorSlabFlat), so this call slices it from RAM instead of
 // touching the reader. It exists for readers that cannot serve row ranges
-// (packed NF4, the quantized-GGUF and synthetic view readers): those fall back
+// (the quantized-GGUF and synthetic view readers): those fall back
 // to decoding the entire slab PER SLICE, so a caller taking many slices out of
 // one slab stages it once and hands it here. The rows loaded are byte-identical
 // to the reader path - it is the same buffer that path would have built.
@@ -22330,33 +22237,25 @@ begin
       ImportError('Llama import: "' + BiasName + '" must have shape [' +
         IntToStr(SrcRows) + '], got ' + Reader.ShapeAsString(BiasName));
   end;
-  // bitsandbytes 4-bit (NF4) weights ship as a packed U8 buffer whose
-  // safetensors shape is the COLLAPSED packed shape (not [out, in]); the logical
-  // [out, in] shape is what the caller passes. Skip the dense shape check for
-  // those and dequantize-at-load below (LoadNF4QuantizedTensorFlat validates the
-  // packed byte / absmax-block counts against [SrcRows, InDim]).
-  if not IsNF4QuantizedTensor(Reader, WName) then
+  if pFlatSlabRows then
   begin
-    if pFlatSlabRows then
-    begin
-      // Rank-agnostic: the elements must form the flat [SrcRows, InDim]
-      // matrix, and the CONTIGUOUS dimension must be InDim (a transposed
-      // slab has the same element count but stores columns).
-      if (Reader.DimCount(WName) < 2) or
-         (Reader.DimSize(WName, Reader.DimCount(WName) - 1) <> InDim) or
-         (Reader.ElementCount(WName) <> Int64(SrcRows) * InDim) then
-        ImportError('Llama import: "' + WName + '" must hold ' +
-          IntToStr(SrcRows) + ' x ' + IntToStr(InDim) + ' row-major ' +
-          'elements with a contiguous last dimension of ' + IntToStr(InDim) +
-          ', got ' + Reader.ShapeAsString(WName));
-    end
-    else if (Reader.DimCount(WName) <> 2) or
-       (Reader.DimSize(WName, 0) <> SrcRows) or
-       (Reader.DimSize(WName, 1) <> InDim) then
-      ImportError('Llama import: "' + WName + '" must have shape [' +
-        IntToStr(SrcRows) + ', ' + IntToStr(InDim) + '] (nn.Linear stores ' +
-        '[out, in]), got ' + Reader.ShapeAsString(WName));
-  end;
+    // Rank-agnostic: the elements must form the flat [SrcRows, InDim]
+    // matrix, and the CONTIGUOUS dimension must be InDim (a transposed
+    // slab has the same element count but stores columns).
+    if (Reader.DimCount(WName) < 2) or
+       (Reader.DimSize(WName, Reader.DimCount(WName) - 1) <> InDim) or
+       (Reader.ElementCount(WName) <> Int64(SrcRows) * InDim) then
+      ImportError('Llama import: "' + WName + '" must hold ' +
+        IntToStr(SrcRows) + ' x ' + IntToStr(InDim) + ' row-major ' +
+        'elements with a contiguous last dimension of ' + IntToStr(InDim) +
+        ', got ' + Reader.ShapeAsString(WName));
+  end
+  else if (Reader.DimCount(WName) <> 2) or
+     (Reader.DimSize(WName, 0) <> SrcRows) or
+     (Reader.DimSize(WName, 1) <> InDim) then
+    ImportError('Llama import: "' + WName + '" must have shape [' +
+      IntToStr(SrcRows) + ', ' + IntToStr(InDim) + '] (nn.Linear stores ' +
+      '[out, in]), got ' + Reader.ShapeAsString(WName));
   if Layer.Neurons.Count <> ExpectedNeurons then
     ImportError('Llama import: internal error - layer for "' + WName +
       '" has ' + IntToStr(Layer.Neurons.Count) + ' neurons, expected ' +
@@ -22377,8 +22276,8 @@ begin
   if Layer is TNNetLayerConcatedWeights then
     QLayer := TNNetLayerConcatedWeights(Layer);
   // Direct-to-int8 row streaming: when the layer already sits in the armed
-  // int8 container (TNNet.BuildQuantInt8) and the checkpoint tensor is a
-  // plain dense F32/F16/BF16 matrix, every row is read and quantized
+  // int8 container (TNNet.BuildQuantInt8) and the reader streams the
+  // tensor's rows as FP32 (CanStreamTensorRows), every row is read and quantized
   // straight into the int8 codes. The FP32 restore
   // (EnsureWritableImportWeights) + full-tensor W + requantize-sweep
   // round-trip is skipped entirely, so peak memory is one small chunk of
@@ -22394,7 +22293,6 @@ begin
   DirectInt8 := (pSrcSlab = nil) and
     (QLayer <> nil) and QLayer.WeightsQuantizedInt8 and
     (QLayer.QuantInt8VectorSize = InDim) and
-    (not IsNF4QuantizedTensor(Reader, WName)) and
     Reader.CanStreamTensorRows(WName);
   // Direct Q4_0 -> int4: the checkpoint tensor already holds the exact block
   // layout TNNetVolumeQuant4 stores, so its rows are copied in verbatim and
@@ -22408,7 +22306,6 @@ begin
     QLayer.SupportsInt4Weights() and
     (NeuronBase = 0) and (OutDim = ExpectedNeurons) and
     ((InDim mod TNNetVolumeQuant4.BlockSize) = 0) and
-    (not IsNF4QuantizedTensor(Reader, WName)) and
     Reader.CanStreamTensorPackedQ4_0(WName);
   if DirectInt4 then DirectInt4 := QLayer.BeginInt4QuantImport(InDim);
   // Direct FP32 -> int4: an int4 import over the WHOLE layer, opened before its
@@ -22516,11 +22413,9 @@ begin
       // stream just this block's rows instead of materializing - and
       // BF16/F16-decoding - all SrcRows of the slab and copying OutDim rows
       // out of it. Every extra slice of the same slab otherwise re-reads and
-      // re-decodes the whole thing. The packed NF4 form has no row view and
-      // the synthetic-view readers answer CanStreamTensorRows false, so both
-      // fall back to the full load.
+      // re-decodes the whole thing. A reader that answers CanStreamTensorRows
+      // false falls back to the full load.
       RowStream := (pSrcSlab = nil) and (SrcRows > OutDim) and
-        (not IsNF4QuantizedTensor(Reader, WName)) and
         Reader.CanStreamTensorRows(WName);
       WSrc := W;
       if pSrcSlab <> nil then
@@ -22535,12 +22430,7 @@ begin
       end
       else
       begin
-        if IsNF4QuantizedTensor(Reader, WName) then
-          // bnb-4bit: expand the packed nibbles + FP32 absmax into a flat F32
-          // [SrcRows, InDim] buffer; the rest of the loader is dtype-agnostic.
-          LoadNF4QuantizedTensorFlat(Reader, WName, SrcRows, InDim, W)
-        else
-          Reader.LoadTensorFlat(WName, W);
+        Reader.LoadTensorFlat(WName, W);
         WRowBase := SrcRowBase;    // W holds the whole slab
       end;
       for j := 0 to OutDimM1 do
@@ -25621,8 +25511,8 @@ begin
             //     STRAIGHT (no rotary permutation - the gate multiplies the
             //     attention output, which lives in HF channel order).
             TensorNameStr := BlockPrefix + 'self_attn.q_proj.weight';
-            // Readers with no row view (packed NF4, quantized GGUF and the
-            // synthetic views) decode the WHOLE slab per slice, which the
+            // Readers with no row view (quantized GGUF and the synthetic
+            // views) decode the WHOLE slab per slice, which the
             // 2*NumHeads slices below would turn into 2*NumHeads full decodes
             // per block. Stage the slab once for those and slice it from RAM;
             // row-streamable readers keep the per-slice streaming path and
@@ -78218,7 +78108,7 @@ var
 
     SetLength(WindowOuts, NW);
     // Every window slices the SAME [3*ADim, ADim] qkv slab. Readers with no row
-    // view (packed NF4, quantized GGUF, the synthetic views) decode the whole
+    // view (quantized GGUF, the synthetic views) decode the whole
     // slab per slice, i.e. 3*NW full decodes per block; stage it once for those
     // and slice it from RAM. Row-streamable readers keep the streaming path and
     // never pay the slab-sized transient.

@@ -49,6 +49,10 @@ neural-api/bin/x86_64-linux/bin/ChatTerminal q2/ --gpu
 neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 5000
 ```
 
+The safetensors file may be a bitsandbytes 4-bit one (NF4 or FP4, e.g.
+`unsloth/SmolLM2-135M-Instruct-bnb-4bit`): `TNNetBnb4bitReader` decodes its
+quantized linears to FP32 at load.
+
 The model path may also be a `.gguf` checkpoint file (the llama.cpp
 format), or a directory that holds exactly one `.gguf` and no
 `config.json`. `TChatEngine.LoadModel` loads a `.gguf` checkpoint file whose
