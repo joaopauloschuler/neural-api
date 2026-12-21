@@ -128,6 +128,14 @@ type
     // Coded by Claude (AI).
     procedure ReadElementsInto(ShardIdx: integer; FilePos: Int64;
       const DType: string; ElemCount: integer; Dest: TNNetVolume);
+    // Reads ByteCount stored bytes of the tensor Info, from its byte ByteOffset
+    // on, verbatim into Dest.
+    procedure ReadTensorBytes(const Info: TSafeTensorInfo;
+      ByteOffset, ByteCount: Int64; Dest: Pointer);
+    // Element count of rows FirstRow..FirstRow+RowCount-1 of RowSize elements
+    // of pName; raises when the range leaves the tensor or exceeds an integer.
+    function RowRangeElementCount(const pName: string;
+      FirstRow, RowCount, RowSize: integer): integer;
   private
     // Opens one .safetensors file, validates and parses its header and
     // appends its tensors (tagged with the new shard index) to FTensors.
@@ -1233,8 +1241,8 @@ procedure TNNetSafeTensorsReader.LoadTensorRowsFlat(const pName: string;
   FirstRow, RowCount, RowSize: integer; Dest: TNNetVolume);
 var
   Info: TSafeTensorInfo;
-  NumElements, ElemBegin, ElemCount: Int64;
-  DSize: integer;
+  ElemBegin: Int64;
+  ElemCount, DSize: integer;
 begin
   Info := GetInfo(pName);
   if (Info.DType <> 'F32') and (Info.DType <> 'F16') and
@@ -1242,6 +1250,20 @@ begin
     raise ESafeTensorsError.CreateFmt(
       'safetensors: LoadTensorRowsFlat on "%s" needs dtype F32, F16 or ' +
       'BF16, got "%s": %s', [pName, Info.DType, FFileName]);
+  ElemCount := RowRangeElementCount(pName, FirstRow, RowCount, RowSize);
+  ElemBegin := Int64(FirstRow) * RowSize;
+  DSize := DTypeByteSize(Info.DType);
+  Dest.ReSize(ElemCount, 1, 1);
+  ReadElementsInto(Info.Shard,
+    FDataStarts[Info.Shard] + Info.DataBegin + ElemBegin * DSize,
+    Info.DType, ElemCount, Dest);
+end;
+
+function TNNetSafeTensorsReader.RowRangeElementCount(const pName: string;
+  FirstRow, RowCount, RowSize: integer): integer;
+var
+  NumElements, RangeElements: Int64;
+begin
   NumElements := ElementCount(pName);
   if (FirstRow < 0) or (RowCount <= 0) or (RowSize <= 0) or
      ((Int64(FirstRow) + RowCount) * RowSize > NumElements) then
@@ -1249,17 +1271,21 @@ begin
       'safetensors: rows %d..%d of RowSize=%d exceed the %d elements of ' +
       '"%s": %s', [FirstRow, FirstRow + RowCount - 1, RowSize, NumElements,
       pName, FFileName]);
-  ElemCount := Int64(RowCount) * RowSize;
-  if ElemCount > High(integer) then
+  RangeElements := Int64(RowCount) * RowSize;
+  if RangeElements > High(integer) then
     raise ESafeTensorsError.CreateFmt(
       'safetensors: row range of "%s" is too large (%d elements): %s',
-      [pName, ElemCount, FFileName]);
-  ElemBegin := Int64(FirstRow) * RowSize;
-  DSize := DTypeByteSize(Info.DType);
-  Dest.ReSize(integer(ElemCount), 1, 1);
-  ReadElementsInto(Info.Shard,
-    FDataStarts[Info.Shard] + Info.DataBegin + ElemBegin * DSize,
-    Info.DType, integer(ElemCount), Dest);
+      [pName, RangeElements, FFileName]);
+  Result := integer(RangeElements);
+end;
+
+procedure TNNetSafeTensorsReader.ReadTensorBytes(const Info: TSafeTensorInfo;
+  ByteOffset, ByteCount: Int64; Dest: Pointer);
+begin
+  if ByteCount <= 0 then exit;
+  FStreams[Info.Shard].Position :=
+    FDataStarts[Info.Shard] + Info.DataBegin + ByteOffset;
+  FStreams[Info.Shard].ReadBuffer(Dest^, ByteCount);
 end;
 
 procedure TNNetSafeTensorsReader.LoadTensorRawBytes(const pName: string;
@@ -1272,8 +1298,7 @@ begin
   Len := Info.DataEnd - Info.DataBegin;
   SetLength(Dest, Len);
   if Len = 0 then exit;
-  FStreams[Info.Shard].Position := FDataStarts[Info.Shard] + Info.DataBegin;
-  FStreams[Info.Shard].ReadBuffer(Dest[0], Len);
+  ReadTensorBytes(Info, 0, Len, @Dest[0]);
 end;
 
 { TNNetSafeTensorsWriter }

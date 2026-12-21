@@ -757,8 +757,17 @@ type
     // element counts that do not fill the last block.
     procedure TestNF4DequantBlockOuterBitExact;
     procedure TestNF4DequantFixtureParity;
-    procedure TestNF4ImporterLinearParity;
-    procedure TestNF4ImporterRejectsDoubleQuant;
+    procedure TestBnb4bitDequantElementRange;
+    procedure TestBnbNestedAbsmaxAgainstBitsandbytes;
+    procedure TestBnb4bitReaderAgainstBitsandbytes;
+    procedure TestBnb4bitReaderRowRanges;
+    procedure TestBnb4bitReaderSurvivesRename;
+    procedure TestBuildFromPretrainedBnb4bitLogitParity;
+    procedure TestBuildGPT2Bnb4bitLogitParity;
+    procedure TestBnb8bitCheckpointRaises;
+    procedure TestLoRAMergeOverBnb4bitBase;
+    procedure TestBnb4bitRealCheckpointAgainstBitsandbytes;
+    procedure TestLoRAMergeRefusesQuantizedGGUFBase;
     procedure TestShardedReaderMatchesSingleFile;
     procedure TestShardedLlamaLogitsBitIdentical;
     procedure TestDistilGPT2LogitParity;
@@ -13270,7 +13279,7 @@ begin
     LStaged := NNStaged.AddLayer(TNNetPointwiseConvLinear.Create(2 * QWidth));
     LoadHeads(LStream, nil);
     Slab := TNNetVolume.Create;
-    StageTensorSlabFlat(Reader, WName, SlabRows, Hidden, Slab);
+    Reader.LoadTensorFlat(WName, Slab);
     AssertEquals('staged slab size', SlabRows * Hidden, Slab.Size);
     LoadHeads(LStaged, Slab);
     MaxNeuronPos := LStream.Neurons.Count - 1;
@@ -78194,106 +78203,1020 @@ begin
   end;
 end;
 
-// Importer-level NF4 parity: drives the BuildLlamaFromSafeTensors NF4 wiring
-// (IsNF4QuantizedTensor detection + LoadNF4QuantizedTensorFlat dequant-at-load)
-// through a real TNNetSafeTensorsReader on the committed pico bnb-4bit fixture
-// (tests/fixtures/pico_nf4_linear.safetensors: a [6,20] q_proj weight stored as
-// a packed U8 nibble buffer + FP32 .absmax sibling, no double-quant markers).
-// Asserts the importer detects it as NF4 and expands it to the numpy-reference
-// dequant matrix (tests/fixtures/pico_nf4_linear.json) to < 1e-5.
-procedure TTestNeuralPretrained.TestNF4ImporterLinearParity;
+// Every (FirstElement, NumElements) range of DequantizeBnb4bit is bit-equal to
+// the same span of the whole decode, which matches the per-element formula.
+procedure TTestNeuralPretrained.TestBnb4bitDequantElementRange;
+const
+  cElementCount = 200;
+  cBlockSizes: array[0..1] of integer = (64, 7);
+  cGuardValue = -12345.0;
 var
-  Reader: TNNetSafeTensorsReader;
-  RefJson: TStringList;
-  Root: TJSONData;
-  Obj: TJSONObject;
-  DeqArr, RowArr: TJSONArray;
-  WName: string;
-  OutDim, InDim, i, j: integer;
-  W: TNNetVolume;
-  Diff, MaxDiff, Ref: double;
+  PkBytes: array of byte;
+  Absmax, Whole, Want, Got: array of single;
+  Codebook: array[0..15] of single;
+  BlockSizeIdx, CodebookIdx, BlockSize, BlockCount, Element, FirstElement,
+    ElementCount, Code: integer;
 begin
-  RandSeed := 424242;
-  RefJson := TStringList.Create;
-  W := TNNetVolume.Create;
-  Reader := TNNetSafeTensorsReader.Create(
-    FixturePath('pico_nf4_linear.safetensors'));
-  try
-    RefJson.LoadFromFile(FixturePath('pico_nf4_linear.json'));
-    Root := GetJSON(RefJson.Text);
-    try
-      Obj := Root as TJSONObject;
-      WName := Obj.Strings['weight_name'];
-      OutDim := Obj.Integers['out_dim'];
-      InDim := Obj.Integers['in_dim'];
-      DeqArr := Obj.Arrays['dequant'];
-
-      // The importer must recognise the packed U8 + .absmax pair as NF4.
-      AssertTrue('detected as NF4 quantized', IsNF4QuantizedTensor(Reader, WName));
-      AssertEquals('packed weight dtype is U8', 'U8', Reader.GetDType(WName));
-      AssertEquals('absmax dtype is F32', 'F32',
-        Reader.GetDType(WName + '.absmax'));
-
-      // Expand to a flat F32 [OutDim, InDim] buffer (same layout a dense load
-      // would produce) and compare to the numpy reference matrix.
-      LoadNF4QuantizedTensorFlat(Reader, WName, OutDim, InDim, W);
-      AssertEquals('dequant element count', OutDim * InDim, W.Size);
-      MaxDiff := 0;
-      for j := 0 to OutDim - 1 do
+  RandSeed := 20261221;
+  SetLength(PkBytes, (cElementCount + 1) div 2);
+  for Element := 0 to High(PkBytes) do
+    PkBytes[Element] := Random(256);
+  SetLength(Whole, cElementCount);
+  SetLength(Want, cElementCount);
+  // One spare element past the longest range catches a write beyond the range.
+  SetLength(Got, cElementCount + 1);
+  for BlockSizeIdx := 0 to High(cBlockSizes) do
+    for CodebookIdx := 0 to 1 do
+    begin
+      BlockSize := cBlockSizes[BlockSizeIdx];
+      BlockCount := (cElementCount + BlockSize - 1) div BlockSize;
+      SetLength(Absmax, BlockCount);
+      for Element := 0 to BlockCount - 1 do
+        Absmax[Element] := 0.3 + 0.17 * Element;
+      for Code := 0 to 15 do
+        if CodebookIdx = 0 then
+          Codebook[Code] := NF4Code(Code)
+        else
+          Codebook[Code] := 0.37 * Code - 2.1 + 0.001 * Code * Code;
+      for Element := 0 to cElementCount - 1 do
       begin
-        RowArr := DeqArr.Arrays[j];
-        AssertEquals('dequant row width', InDim, RowArr.Count);
-        for i := 0 to InDim - 1 do
-        begin
-          Ref := RowArr.Floats[i];
-          Diff := Abs(W.FData[j * InDim + i] - Ref);
-          if Diff > MaxDiff then MaxDiff := Diff;
-        end;
+        if (Element and 1) = 0 then
+          Code := PkBytes[Element shr 1] shr 4
+        else
+          Code := PkBytes[Element shr 1] and $0F;
+        Want[Element] := Codebook[Code] * Absmax[Element div BlockSize];
       end;
-      AssertTrue('NF4 importer linear parity max|diff|=' + FloatToStr(MaxDiff) +
-        ' < 1e-5', MaxDiff < 1e-5);
-    finally
-      Root.Free;
+      DequantizeBnb4bit(@PkBytes[0], @Codebook[0], @Absmax[0], 0,
+        cElementCount, @Whole[0], BlockSize);
+      for Element := 0 to cElementCount - 1 do
+        AssertTrue('bnb4 whole decode bs=' + IntToStr(BlockSize) + ' elem ' +
+          IntToStr(Element), Whole[Element] = Want[Element]);
+      if CodebookIdx = 0 then
+      begin
+        DequantizeNF4(@PkBytes[0], @Absmax[0], cElementCount, @Got[0],
+          BlockSize);
+        AssertTrue('DequantizeNF4 equals DequantizeBnb4bit',
+          CompareMem(@Got[0], @Whole[0], cElementCount * SizeOf(single)));
+      end;
+      for FirstElement := 0 to cElementCount - 1 do
+        for ElementCount := 1 to cElementCount - FirstElement do
+        begin
+          Got[ElementCount] := cGuardValue;
+          DequantizeBnb4bit(@PkBytes[FirstElement shr 1], @Codebook[0],
+            @Absmax[FirstElement div BlockSize], FirstElement, ElementCount,
+            @Got[0], BlockSize);
+          if (Got[ElementCount] <> cGuardValue) or not CompareMem(@Got[0],
+            @Whole[FirstElement], ElementCount * SizeOf(single)) then
+            Fail('bnb4 range bs=' + IntToStr(BlockSize) + ' codebook ' +
+              IntToStr(CodebookIdx) + ' first ' + IntToStr(FirstElement) +
+              ' count ' + IntToStr(ElementCount) +
+              ' differs from the whole decode or writes past the range');
+        end;
+    end;
+end;
+
+// nf4_dq_big of the pico_bnb fixtures (bitsandbytes 0.51.0, 260 blocks, two
+// nested blocks): nested absmax and rows 0, 1, 128-130 bit-equal to bitsandbytes.
+procedure TTestNeuralPretrained.TestBnbNestedAbsmaxAgainstBitsandbytes;
+const
+  cName = 'nf4_dq_big.weight';
+  cRows: array[0..4] of integer = (0, 1, 128, 129, 130);
+var
+  Reader, RefReader: TNNetSafeTensorsReader;
+  PkBytes, AbsmaxCodes, QuantStateBytes, RowIndexBytes: TBytes;
+  QuantMap, NestedAbsmax, NestedQuantMap, RefAbsmax, RefRows: TNNetVolume;
+  QuantStateJson: TJSONData;
+  QuantState: TJSONObject;
+  QuantStateText: string;
+  Absmax, Row: array of single;
+  BlockSize, NestedBlockSize, RowCount, InDim, BlockCount, RowIdx, Element,
+    FirstElement, FirstBlock: integer;
+  NestedOffset: single;
+begin
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  QuantMap := TNNetVolume.Create;
+  NestedAbsmax := TNNetVolume.Create;
+  NestedQuantMap := TNNetVolume.Create;
+  RefAbsmax := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  QuantStateJson := nil;
+  try
+    Reader.LoadTensorRawBytes(cName + '.quant_state.bitsandbytes__nf4',
+      QuantStateBytes);
+    SetString(QuantStateText, PAnsiChar(@QuantStateBytes[0]),
+      Length(QuantStateBytes));
+    QuantStateJson := GetJSON(QuantStateText);
+    QuantState := QuantStateJson as TJSONObject;
+    BlockSize := QuantState.Integers['blocksize'];
+    NestedBlockSize := QuantState.Integers['nested_blocksize'];
+    NestedOffset := QuantState.Floats['nested_offset'];
+    RowCount := QuantState.Arrays['shape'].Integers[0];
+    InDim := QuantState.Arrays['shape'].Integers[1];
+    AssertEquals('row count', 131, RowCount);
+    AssertEquals('absmax dtype', 'U8', Reader.GetDType(cName + '.absmax'));
+    Reader.LoadTensorRawBytes(cName, PkBytes);
+    Reader.LoadTensorRawBytes(cName + '.absmax', AbsmaxCodes);
+    Reader.LoadTensorFlat(cName + '.quant_map', QuantMap);
+    Reader.LoadTensorFlat(cName + '.nested_absmax', NestedAbsmax);
+    Reader.LoadTensorFlat(cName + '.nested_quant_map', NestedQuantMap);
+    RefReader.LoadTensorFlat('nf4_dq_big.absmax_decoded', RefAbsmax);
+    RefReader.LoadTensorFlat('nf4_dq_big.weight_rows', RefRows);
+    RefReader.LoadTensorRawBytes('nf4_dq_big.row_index', RowIndexBytes);
+    BlockCount := Length(AbsmaxCodes);
+    AssertEquals('block count', (RowCount * InDim + BlockSize - 1) div BlockSize,
+      BlockCount);
+    AssertEquals('reference absmax count', BlockCount, RefAbsmax.Size);
+
+    SetLength(Absmax, BlockCount);
+    DecodeBnbNestedAbsmax(@AbsmaxCodes[0], @NestedQuantMap.FData[0],
+      @NestedAbsmax.FData[0], 0, BlockCount, NestedBlockSize, NestedOffset,
+      @Absmax[0]);
+    for Element := 0 to BlockCount - 1 do
+      AssertTrue('nested absmax block ' + IntToStr(Element) + ' got ' +
+        FloatToStr(Absmax[Element]) + ' want ' +
+        FloatToStr(RefAbsmax.FData[Element]),
+        Absmax[Element] = RefAbsmax.FData[Element]);
+    // A block range that starts inside the first nested block and crosses into
+    // the second.
+    FirstBlock := 250;
+    SetLength(Row, BlockCount - FirstBlock);
+    DecodeBnbNestedAbsmax(@AbsmaxCodes[FirstBlock], @NestedQuantMap.FData[0],
+      @NestedAbsmax.FData[FirstBlock div NestedBlockSize], FirstBlock,
+      BlockCount - FirstBlock, NestedBlockSize, NestedOffset, @Row[0]);
+    AssertTrue('nested absmax block range',
+      CompareMem(@Row[0], @Absmax[FirstBlock], Length(Row) * SizeOf(single)));
+
+    SetLength(Row, InDim);
+    for RowIdx := 0 to High(cRows) do
+    begin
+      AssertEquals('row_index ' + IntToStr(RowIdx), cRows[RowIdx],
+        PInt64(@RowIndexBytes[RowIdx * SizeOf(Int64)])^);
+      FirstElement := cRows[RowIdx] * InDim;
+      DequantizeBnb4bit(@PkBytes[FirstElement shr 1], @QuantMap.FData[0],
+        @Absmax[FirstElement div BlockSize], FirstElement, InDim, @Row[0],
+        BlockSize);
+      for Element := 0 to InDim - 1 do
+        AssertTrue('row ' + IntToStr(cRows[RowIdx]) + ' elem ' +
+          IntToStr(Element) + ' got ' + FloatToStr(Row[Element]) + ' want ' +
+          FloatToStr(RefRows.FData[RowIdx * InDim + Element]),
+          Row[Element] = RefRows.FData[RowIdx * InDim + Element]);
     end;
   finally
+    QuantStateJson.Free;
+    RefRows.Free;
+    RefAbsmax.Free;
+    NestedQuantMap.Free;
+    NestedAbsmax.Free;
+    QuantMap.Free;
+    RefReader.Free;
     Reader.Free;
-    W.Free;
-    RefJson.Free;
   end;
 end;
 
-// Double-quant guard: bitsandbytes can int8-quantize the absmax itself (a
-// nested_absmax + quant_map). DequantizeNF4 consumes FP32 absmax only, so the
-// importer must RAISE (not silently dequant garbage) when it sees the nested /
-// double-quant markers. The fixture stores a U8 .absmax + .nested_absmax.
-procedure TTestNeuralPretrained.TestNF4ImporterRejectsDoubleQuant;
+// TNNetBnb4bitReader on the [5, 39] linears of the pico_bnb variants: dtype,
+// [out, in] shape and FP32 decode equal to bitsandbytes; siblings hidden.
+procedure TTestNeuralPretrained.TestBnb4bitReaderAgainstBitsandbytes;
+const
+  cMaxLinearPos = 4;
+  cLinears: array[0..cMaxLinearPos] of string = ('nf4', 'fp4', 'fp4_dq',
+    'nf4_f16', 'nf4_dq_f16');
+  cDTypes: array[0..cMaxLinearPos] of string = ('NF4', 'FP4', 'FP4', 'NF4',
+    'NF4');
+  cMaxSuffixPos = 5;
+  cSiblingSuffixes: array[0..cMaxSuffixPos] of string = ('.absmax',
+    '.quant_map', '.nested_absmax', '.nested_quant_map',
+    '.quant_state.bitsandbytes__nf4', '.quant_state.bitsandbytes__fp4');
 var
-  Reader: TNNetSafeTensorsReader;
-  W: TNNetVolume;
-  WName: string;
-  Raised: boolean;
+  Reader, Int8Reader: TNNetBnb4bitReader;
+  RefReader, PlainReader: TNNetSafeTensorsReader;
+  Got, Want: TNNetVolume;
+  RawBytes: TBytes;
+  LinearIdx, SuffixIdx, Element: integer;
+  Name: string;
+  IsF16Source, Raised: boolean;
+  Value: single;
 begin
-  RandSeed := 424242;
-  WName := 'model.layers.0.self_attn.q_proj.weight';
-  W := TNNetVolume.Create;
-  Reader := TNNetSafeTensorsReader.Create(
-    FixturePath('pico_nf4_doublequant.safetensors'));
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  PlainReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Int8Reader := nil;
+  Got := TNNetVolume.Create;
+  Want := TNNetVolume.Create;
   try
-    // Still detected as a 4-bit pair (U8 weight + .absmax sibling present)...
-    AssertTrue('double-quant still detected as NF4',
-      IsNF4QuantizedTensor(Reader, WName));
-    // ...but expanding it must RAISE rather than feed quantized absmax in.
-    Raised := False;
-    try
-      LoadNF4QuantizedTensorFlat(Reader, WName, 6, 20, W);
-    except
-      on E: EPretrainedImportError do
-        Raised := True;
+    AssertEquals('quantized linears', 6, Reader.QuantizedTensorCount);
+    AssertEquals('visible tensors: 6 linears + plain_f16', 7, Reader.Count);
+    for LinearIdx := 0 to cMaxLinearPos do
+    begin
+      Name := cLinears[LinearIdx] + '.weight';
+      AssertEquals(Name + ' dtype', cDTypes[LinearIdx], Reader.GetDType(Name));
+      AssertTrue(Name + ' IsBnb4bitDType', IsBnb4bitDType(Reader.GetDType(Name)));
+      AssertEquals(Name + ' dims', 2, Reader.DimCount(Name));
+      AssertEquals(Name + ' out', 5, Reader.DimSize(Name, 0));
+      AssertEquals(Name + ' in', 39, Reader.DimSize(Name, 1));
+      AssertEquals(Name + ' double quantization',
+        Pos('_dq', Name) > 0, Reader.IsDoubleQuantized(Name));
+      AssertTrue(Name + ' streams rows', Reader.CanStreamTensorRows(Name));
+      for SuffixIdx := 0 to cMaxSuffixPos do
+        AssertFalse(Name + cSiblingSuffixes[SuffixIdx] + ' hidden',
+          Reader.HasTensor(Name + cSiblingSuffixes[SuffixIdx]));
+      Reader.LoadTensorFlat(Name, Got);
+      RefReader.LoadTensorFlat(Name, Want);
+      AssertEquals(Name + ' size', Want.Size, Got.Size);
+      // bitsandbytes rounds the FP32 decode of an F16 source to nearest F16.
+      IsF16Source := Pos('_f16', Name) > 0;
+      for Element := 0 to Want.Size - 1 do
+      begin
+        Value := Got.FData[Element];
+        if IsF16Source then Value := DecodeF16(EncodeF16(Value));
+        AssertTrue(Name + ' elem ' + IntToStr(Element) + ' got ' +
+          FloatToStr(Value) + ' want ' + FloatToStr(Want.FData[Element]),
+          Value = Want.FData[Element]);
+      end;
     end;
-    AssertTrue('double-quant NF4 raises EPretrainedImportError', Raised);
+    // An unquantized tensor loads through TNNetSafeTensorsReader.
+    AssertEquals('plain_f16 dtype', 'F16', Reader.GetDType('plain_f16'));
+    AssertFalse('plain_f16 is no quantized linear',
+      Reader.IsDoubleQuantized('plain_f16'));
+    Reader.LoadTensorFlat('plain_f16', Got);
+    PlainReader.LoadTensorFlat('plain_f16', Want);
+    AssertEquals('plain_f16 size', 32, Got.Size);
+    AssertTrue('plain_f16 values',
+      CompareMem(@Got.FData[0], @Want.FData[0], 32 * SizeOf(single)));
+    Reader.LoadTensorRawBytes('plain_f16', RawBytes);
+    AssertEquals('plain_f16 raw bytes', 64, Length(RawBytes));
+    Raised := false;
+    try
+      Reader.LoadTensorRawBytes('nf4.weight', RawBytes);
+    except
+      on E: ENF4Error do Raised := true;
+    end;
+    AssertTrue('raw bytes of a quantized linear raise', Raised);
+    // The bitsandbytes 8-bit form has no quant_state sibling.
+    Int8Reader := TNNetBnb4bitReader.Create(
+      FixturePath('pico_bnb' + DirectorySeparator + 'int8_keys.safetensors'));
+    AssertEquals('int8_keys quantized linears', 0,
+      Int8Reader.QuantizedTensorCount);
+    AssertEquals('int8_keys tensors', 3, Int8Reader.Count);
+    AssertEquals('int8_keys weight dtype', 'I8',
+      Int8Reader.GetDType('model.layers.0.self_attn.q_proj.weight'));
+  finally
+    Want.Free;
+    Got.Free;
+    Int8Reader.Free;
+    RefReader.Free;
+    PlainReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// LoadTensorRowsFlat of a quantized linear equals the same rows of
+// LoadTensorFlat for every row range, and bitsandbytes across nested blocks.
+procedure TTestNeuralPretrained.TestBnb4bitReaderRowRanges;
+const
+  cDownProj = 'model.layers.0.mlp.down_proj.weight';
+  cGateProj = 'model.layers.0.mlp.gate_proj.weight';
+  cBigName = 'nf4_dq_big.weight';
+  cBigInDim = 127;
+var
+  Reader, BigReader: TNNetBnb4bitReader;
+  RefReader: TNNetSafeTensorsReader;
+  Whole, Got, RefRows, RowIndex: TNNetVolume;
+  OutDim, InDim, FirstRow, RowCount, RefRowIdx, SavedStageBytes: integer;
+begin
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'llama_nf4_dq.safetensors'));
+  BigReader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Whole := TNNetVolume.Create;
+  Got := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  RowIndex := TNNetVolume.Create;
+  SavedStageBytes := NeuralLoaderStageBytes;
+  try
+    AssertEquals('llama_nf4_dq quantized linears', 7,
+      Reader.QuantizedTensorCount);
+    OutDim := Reader.DimSize(cDownProj, 0);
+    InDim := Reader.DimSize(cDownProj, 1);
+    AssertEquals('down_proj out', 32, OutDim);
+    AssertEquals('down_proj in', 33, InDim);
+    Reader.LoadTensorFlat(cDownProj, Whole);
+    for FirstRow := 0 to OutDim - 1 do
+      for RowCount := 1 to OutDim - FirstRow do
+      begin
+        Reader.LoadTensorRowsFlat(cDownProj, FirstRow, RowCount, InDim, Got);
+        if (Got.Size <> RowCount * InDim) or not CompareMem(@Got.FData[0],
+          @Whole.FData[FirstRow * InDim], Got.Size * SizeOf(single)) then
+          Fail('down_proj rows ' + IntToStr(FirstRow) + ' count ' +
+            IntToStr(RowCount) + ' differ from LoadTensorFlat');
+      end;
+    // 5-byte staging chunks: 10 elements, starting on odd elements here.
+    NeuralLoaderStageBytes := 5;
+    Reader.LoadTensorRowsFlat(cDownProj, 1, 3, InDim, Got);
+    AssertTrue('down_proj rows 1-3 in small chunks', CompareMem(@Got.FData[0],
+      @Whole.FData[InDim], 3 * InDim * SizeOf(single)));
+    Reader.LoadTensorFlat(cDownProj, Got);
+    AssertTrue('down_proj whole in small chunks', CompareMem(@Got.FData[0],
+      @Whole.FData[0], Whole.Size * SizeOf(single)));
+    NeuralLoaderStageBytes := SavedStageBytes;
+    // gate_proj ends in a partial block.
+    OutDim := Reader.DimSize(cGateProj, 0);
+    InDim := Reader.DimSize(cGateProj, 1);
+    Reader.LoadTensorFlat(cGateProj, Whole);
+    Reader.LoadTensorRowsFlat(cGateProj, OutDim - 1, 1, InDim, Got);
+    AssertTrue('gate_proj last row', CompareMem(@Got.FData[0],
+      @Whole.FData[(OutDim - 1) * InDim], InDim * SizeOf(single)));
+    // nf4_dq_big rows 128-130 cross the nested-absmax block boundary.
+    RefReader.LoadTensorFlat('nf4_dq_big.weight_rows', RefRows);
+    RefReader.LoadTensorFlat('nf4_dq_big.row_index', RowIndex);
+    for RefRowIdx := 0 to RowIndex.Size - 1 do
+    begin
+      BigReader.LoadTensorRowsFlat(cBigName, Round(RowIndex.FData[RefRowIdx]),
+        1, cBigInDim, Got);
+      AssertTrue('nf4_dq_big row ' + FloatToStr(RowIndex.FData[RefRowIdx]),
+        CompareMem(@Got.FData[0], @RefRows.FData[RefRowIdx * cBigInDim],
+        cBigInDim * SizeOf(single)));
+    end;
+    AssertEquals('row_index[2]', 128, Round(RowIndex.FData[2]));
+    BigReader.LoadTensorRowsFlat(cBigName, 128, 3, cBigInDim, Got);
+    AssertTrue('nf4_dq_big rows 128-130', CompareMem(@Got.FData[0],
+      @RefRows.FData[2 * cBigInDim], 3 * cBigInDim * SizeOf(single)));
+  finally
+    NeuralLoaderStageBytes := SavedStageBytes;
+    RowIndex.Free;
+    RefRows.Free;
+    Got.Free;
+    Whole.Free;
+    RefReader.Free;
+    BigReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// The per-linear state of TNNetBnb4bitReader survives RenameTensorPrefix,
+// RenameTensor and a RemoveTensorsWithPrefix that compacts the tensor list.
+procedure TTestNeuralPretrained.TestBnb4bitReaderSurvivesRename;
+var
+  Reader: TNNetBnb4bitReader;
+  RefReader: TNNetSafeTensorsReader;
+  Got, Want: TNNetVolume;
+  Element: integer;
+begin
+  Reader := TNNetBnb4bitReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants.safetensors'));
+  RefReader := TNNetSafeTensorsReader.Create(
+    FixturePath('pico_bnb' + DirectorySeparator + 'variants_ref.safetensors'));
+  Got := TNNetVolume.Create;
+  Want := TNNetVolume.Create;
+  try
+    AssertEquals('renamed by prefix', 1,
+      Reader.RenameTensorPrefix('nf4.', 'model.nf4.'));
+    // fp4.weight and fp4_dq.weight sit before nf4.weight in the list.
+    AssertEquals('removed by prefix', 2, Reader.RemoveTensorsWithPrefix('fp4'));
+    AssertFalse('fp4.weight removed', Reader.HasTensor('fp4.weight'));
+    Reader.RenameTensor('nf4_dq_f16.weight', 'model.nf4_dq_f16.weight');
+    AssertEquals('renamed dtype', 'NF4', Reader.GetDType('model.nf4.weight'));
+    Reader.LoadTensorFlat('model.nf4.weight', Got);
+    RefReader.LoadTensorFlat('nf4.weight', Want);
+    AssertTrue('renamed nf4.weight decode', (Got.Size = Want.Size) and
+      CompareMem(@Got.FData[0], @Want.FData[0], Want.Size * SizeOf(single)));
+    AssertTrue('renamed nf4_dq_f16 double quantized',
+      Reader.IsDoubleQuantized('model.nf4_dq_f16.weight'));
+    Reader.LoadTensorRowsFlat('model.nf4_dq_f16.weight', 2, 2, 39, Got);
+    RefReader.LoadTensorFlat('nf4_dq_f16.weight', Want);
+    for Element := 0 to Got.Size - 1 do
+      AssertTrue('renamed nf4_dq_f16 rows 2-3 elem ' + IntToStr(Element),
+        DecodeF16(EncodeF16(Got.FData[Element])) = Want.FData[2 * 39 + Element]);
+  finally
+    Want.Free;
+    Got.Free;
+    RefReader.Free;
+    Reader.Free;
+  end;
+end;
+
+// Max |logit difference| between Logits, a (SeqLen, 1, vocab) net output, and
+// the transformers logits of the pico_bnb reference file RefFile.
+function MaxBnb4bitLogitDiff(const RefFile: string; Logits: TNNetVolume): double;
+var
+  RefReader: TNNetSafeTensorsReader;
+  RefLogits: TNNetVolume;
+  Element: integer;
+begin
+  RefReader := TNNetSafeTensorsReader.Create(RefFile);
+  RefLogits := TNNetVolume.Create;
+  try
+    RefReader.LoadTensorFlat('logits', RefLogits);
+    if RefLogits.Size <> Logits.Size then
+      raise Exception.CreateFmt('%s: %d reference logits, the net gave %d',
+        [RefFile, RefLogits.Size, Logits.Size]);
+    Result := 0;
+    for Element := 0 to RefLogits.Size - 1 do
+      Result := Max(Result, Abs(Logits.FData[Element] - RefLogits.FData[Element]));
+  finally
+    RefLogits.Free;
+    RefReader.Free;
+  end;
+end;
+
+// Computes NN on the input_ids of the pico_bnb reference file RefFile into
+// Logits.
+procedure ComputeBnb4bitReferenceInput(NN: TNNet; const RefFile: string;
+  Logits: TNNetVolume);
+var
+  RefReader: TNNetSafeTensorsReader;
+  InputIds: TNNetVolume;
+begin
+  RefReader := TNNetSafeTensorsReader.Create(RefFile);
+  InputIds := TNNetVolume.Create;
+  try
+    RefReader.LoadTensorFlat('input_ids', InputIds);
+    NN.Compute(InputIds);
+    NN.GetOutput(Logits);
+  finally
+    InputIds.Free;
+    RefReader.Free;
+  end;
+end;
+
+// The first position whose argmax over VocabSize logits differs between
+// Expected and Got (both [positions * VocabSize]); -1 when none does.
+function FirstArgMaxMismatch(Expected, Got: TNNetVolume;
+  VocabSize: integer): integer;
+var
+  PositionPos, MaxPositionPos: integer;
+
+  function PositionArgMax(Logits: TNNetVolume; Position: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    Result := 0;
+    for VocabPos := 1 to VocabSize - 1 do
+      if Logits.FData[Position * VocabSize + VocabPos] >
+         Logits.FData[Position * VocabSize + Result] then Result := VocabPos;
+  end;
+
+begin
+  MaxPositionPos := Expected.Size div VocabSize - 1;
+  for PositionPos := 0 to MaxPositionPos do
+    if PositionArgMax(Expected, PositionPos) <>
+       PositionArgMax(Got, PositionPos) then exit(PositionPos);
+  Result := -1;
+end;
+
+// BuildFromPretrained on the pico bnb 4-bit Llama (NF4, double quantization):
+// FP32 logits match transformers; int8 and int4 builds keep the FP32 argmax.
+procedure TTestNeuralPretrained.TestBuildFromPretrainedBnb4bitLogitParity;
+const
+  cSeqLen = 8;
+  cVocab = 32;
+var
+  WeightsPath, ConfigPath, RefPath: string;
+  NN: TNNet;
+  Reader: TNNetSafeTensorsReader;
+  FP32Logits, QuantLogits: TNNetVolume;
+  MaxDiff: double;
+  LayerPos: integer;
+
+  procedure AssertSameArgMax(const BuildName: string);
+  begin
+    ComputeBnb4bitReferenceInput(NN, RefPath, QuantLogits);
+    AssertEquals(BuildName + ': first position whose argmax differs', -1,
+      FirstArgMaxMismatch(FP32Logits, QuantLogits, cVocab));
+  end;
+
+begin
+  WeightsPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq.safetensors');
+  ConfigPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_config.json');
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_ref.safetensors');
+  NN := nil;
+  Reader := nil;
+  FP32Logits := TNNetVolume.Create;
+  QuantLogits := TNNetVolume.Create;
+  try
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false);
+    AssertEquals('quantized linears counted', 7,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, FP32Logits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, FP32Logits);
+    AssertTrue('FP32 logit parity: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}true);
+    for LayerPos := 0 to NN.CountLayers() - 1 do
+      if NN.Layers[LayerPos] is TNNetPointwiseConvLinear then
+        AssertTrue('projection layer ' + IntToStr(LayerPos) + ' holds int8',
+          TNNetPointwiseConvLinear(NN.Layers[LayerPos]).WeightsQuantizedInt8);
+    AssertSameArgMax('int8');
+    FreeAndNil(NN);
+
+    NeuralImportInt4FromRows := true;
+    NeuralImportInt4FromRowsLayerCount := 0;
+    NeuralImportInt4LayerCount := 0;
+    try
+      NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+        ConfigPath, {pQuantizeInt8=}true);
+    finally
+      NeuralImportInt4FromRows := false;
+    end;
+    AssertTrue('int4 layers quantized from the decoded rows',
+      NeuralImportInt4FromRowsLayerCount > 0);
+    AssertEquals('no Q4_0 block copied', 0, NeuralImportInt4LayerCount);
+    AssertSameArgMax('int4');
+
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    Reader := CreatePretrainedTensorReader(FixturePath('tiny_llama_q8.safetensors'));
+    AssertFalse('an ordinary checkpoint gets the plain reader',
+      Reader is TNNetBnb4bitReader);
+    AssertEquals('an ordinary checkpoint counts nothing', 0,
+      NeuralPretrainedBnb4bitTensorCount);
   finally
     Reader.Free;
-    W.Free;
+    QuantLogits.Free;
+    FP32Logits.Free;
+    NN.Free;
+  end;
+end;
+
+// BuildFromPretrained on the pico bnb 4-bit GPT-2: the Conv1D weights arrive
+// as [out, in], so a transposed (square) attn.c_proj breaks the logit parity.
+procedure TTestNeuralPretrained.TestBuildGPT2Bnb4bitLogitParity;
+var
+  RefPath: string;
+  NN: TNNet;
+  Logits: TNNetVolume;
+  MaxDiff: double;
+begin
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'gpt2_nf4_ref.safetensors');
+  NN := nil;
+  Logits := TNNetVolume.Create;
+  try
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(
+      FixturePath('pico_bnb' + DirectorySeparator + 'gpt2_nf4.safetensors'),
+      {pSeqLen=}8, {pTrainable=}false,
+      FixturePath('pico_bnb' + DirectorySeparator + 'gpt2_nf4_config.json'),
+      {pQuantizeInt8=}false);
+    AssertEquals('quantized linears counted', 4,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, Logits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, Logits);
+    AssertTrue('GPT-2 bnb 4-bit logit parity: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Logits.Free;
+    NN.Free;
+  end;
+end;
+
+// CreatePretrainedTensorReader refuses a bitsandbytes 8-bit file and names
+// the format.
+procedure TTestNeuralPretrained.TestBnb8bitCheckpointRaises;
+var
+  Reader: TNNetSafeTensorsReader;
+  RaisedMessage: string;
+begin
+  Reader := nil;
+  RaisedMessage := '';
+  try
+    Reader := CreatePretrainedTensorReader(
+      FixturePath('pico_bnb' + DirectorySeparator + 'int8_keys.safetensors'));
+  except
+    on E: EPretrainedImportError do RaisedMessage := E.Message;
+  end;
+  Reader.Free;
+  AssertTrue('raises EPretrainedImportError', RaisedMessage <> '');
+  AssertTrue('the message names the format: ' + RaisedMessage,
+    Pos('bitsandbytes 8-bit (load_in_8bit)', RaisedMessage) > 0);
+  AssertTrue('the message says it is not supported: ' + RaisedMessage,
+    Pos('not supported', RaisedMessage) > 0);
+end;
+
+// A PEFT LoRA (pico_bnb/llama_nf4_dq_lora) over the pico bnb 4-bit Llama
+// merges as decode(base) + delta: logits match PEFT; int8 keeps the argmax.
+procedure TTestNeuralPretrained.TestLoRAMergeOverBnb4bitBase;
+const
+  cSeqLen = 8;
+  cVocab = 32;
+  QName = 'model.layers.0.self_attn.q_proj.weight';
+  KName = 'model.layers.0.self_attn.k_proj.weight';
+  AdapterQPrefix = 'base_model.model.model.layers.0.self_attn.q_proj.';
+  cLoRAScale = 2.0; // lora_alpha 4 / r 2
+  cFirstRow = 5;
+  cRowCount = 7;
+var
+  WeightsPath, ConfigPath, AdapterDir, RefPath: string;
+  NN: TNNet;
+  Reader: TNNetLoRAMergeReader;
+  BnbReader: TNNetBnb4bitReader;
+  Merged, Expected, Rows, AdaptedLogits, BaseLogits, QuantLogits: TNNetVolume;
+  MaxDiff: double;
+  ElemPos, RowSize: integer;
+begin
+  WeightsPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq.safetensors');
+  ConfigPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_config.json');
+  RefPath := FixturePath('pico_bnb' + DirectorySeparator +
+    'llama_nf4_dq_lora' + DirectorySeparator + 'ref.safetensors');
+  AdapterDir := ExtractFilePath(RefPath);
+  NN := nil;
+  Reader := nil;
+  Merged := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Rows := TNNetVolume.Create;
+  AdaptedLogits := TNNetVolume.Create;
+  BaseLogits := TNNetVolume.Create;
+  QuantLogits := TNNetVolume.Create;
+  try
+    Reader := TNNetLoRAMergeReader.Create(
+      CreatePretrainedTensorReader(WeightsPath), AdapterDir);
+    AssertEquals('adapted tensors', 2, Reader.AdaptedTensorCount);
+    AssertEquals('adapted quantized linear dtype', 'F32', Reader.GetDType(QName));
+    AssertEquals('unadapted quantized linear dtype', 'NF4',
+      Reader.GetDType(KName));
+    // Whole tensor and a row range against decode(base) + scale * B @ A.
+    Reader.LoadTensorFlat(QName, Merged);
+    BnbReader := TNNetBnb4bitReader.Create(WeightsPath);
+    try
+      BnbReader.LoadTensorFlat(QName, Expected);
+    finally
+      BnbReader.Free;
+    end;
+    AddExpectedLoRADelta(Expected, AdapterDir + 'adapter_model.safetensors',
+      AdapterQPrefix + 'lora_A.weight', AdapterQPrefix + 'lora_B.weight',
+      cLoRAScale);
+    AssertEquals('merged size', Expected.Size, Merged.Size);
+    for ElemPos := 0 to Expected.Size - 1 do
+      AssertEquals('merged element ' + IntToStr(ElemPos),
+        Expected.FData[ElemPos], Merged.FData[ElemPos], 1e-6);
+    RowSize := integer(Reader.DimSize(QName, 1));
+    Reader.LoadTensorRowsFlat(QName, cFirstRow, cRowCount, RowSize, Rows);
+    AssertEquals('row range size', cRowCount * RowSize, Rows.Size);
+    for ElemPos := 0 to Rows.Size - 1 do
+      AssertEquals('row range element ' + IntToStr(ElemPos),
+        Expected.FData[cFirstRow * RowSize + ElemPos], Rows.FData[ElemPos],
+        1e-6);
+    FreeAndNil(Reader);
+
+    NeuralPretrainedBnb4bitTensorCount := 0;
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false, {pWeightOwner=}nil, AdapterDir);
+    AssertEquals('quantized linears counted', 7,
+      NeuralPretrainedBnb4bitTensorCount);
+    ComputeBnb4bitReferenceInput(NN, RefPath, AdaptedLogits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, AdaptedLogits);
+    AssertTrue('LoRA over bnb 4-bit vs PEFT: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}false);
+    ComputeBnb4bitReferenceInput(NN, RefPath, BaseLogits);
+    MaxDiff := MaxBnb4bitLogitDiff(RefPath, BaseLogits);
+    AssertTrue('the adapter moves the logits: max |diff| to the adapter-free ' +
+      'build = ' + FloatToStr(MaxDiff) + ' must be > 1e-2', MaxDiff > 1e-2);
+    FreeAndNil(NN);
+
+    NN := BuildFromPretrained(WeightsPath, cSeqLen, {pTrainable=}false,
+      ConfigPath, {pQuantizeInt8=}true, {pWeightOwner=}nil, AdapterDir);
+    ComputeBnb4bitReferenceInput(NN, RefPath, QuantLogits);
+    AssertEquals('int8: first position whose argmax differs', -1,
+      FirstArgMaxMismatch(AdaptedLogits, QuantLogits, cVocab));
+  finally
+    QuantLogits.Free;
+    BaseLogits.Free;
+    AdaptedLogits.Free;
+    Rows.Free;
+    Expected.Free;
+    Merged.Free;
+    Reader.Free;
+    NN.Free;
+  end;
+end;
+
+// Opt-in (NEURAL_BNB_DIR, NEURAL_BNB_REFERENCE from tools/bnb_reference.py): a real
+// bnb 4-bit checkpoint against bitsandbytes and transformers in FP32.
+procedure TTestNeuralPretrained.TestBnb4bitRealCheckpointAgainstBitsandbytes;
+const
+  GreedyCompareCount = 16;
+  MaxLogitDiffLimit = 5e-3;
+  // A reference top-2 gap below this is a near-tie: the argmax may differ.
+  NearTieGap = 1e-3;
+var
+  Dir, RefPath, ErrorMsg, Name, NoticeLine: string;
+  RefReader, Reader: TNNetSafeTensorsReader;
+  BnbReader: TNNetBnb4bitReader;
+  SummaryJson: TJSONData;
+  Summary, Linears, LinearInfo: TJSONObject;
+  Messages: TJSONArray;
+  Msgs: TChatMessages;
+  RefPromptIds, RefGreedyIds, RefLogitIds, PromptIds, Generated: TNeuralIntegerArray;
+  RefLogits, Whole, Got, RefRows, RowIndex, Input, Logits: TNNetVolume;
+  Engine: TChatEngine;
+  Args, Notices: TStringList;
+  Opt: TChatOptions;
+  NN: TNNet;
+  LinearPos, RowPos, Row, InDim, IdPos, Vocab, Position, PositionCount,
+    RefArgMax, GotArgMax, ElementPos, NearTies: integer;
+  Sum, SumSq, SumAbs, RefSum, RefSumSq, MaxDiff, Gap: double;
+  StartTime: TDateTime;
+
+  function ReadIds(const TensorName: string): TNeuralIntegerArray;
+  var
+    Ids: TNNetVolume;
+    IdIdx: integer;
+  begin
+    Ids := TNNetVolume.Create;
+    try
+      RefReader.LoadTensorFlat(TensorName, Ids);
+      Result := nil;
+      SetLength(Result, Ids.Size);
+      for IdIdx := 0 to Ids.Size - 1 do Result[IdIdx] := Round(Ids.FData[IdIdx]);
+    finally
+      Ids.Free;
+    end;
+  end;
+
+  function RowArgMax(V: TNNetVolume; RowIdx: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    Result := 0;
+    for VocabPos := 1 to Vocab - 1 do
+      if V.FData[RowIdx * Vocab + VocabPos] > V.FData[RowIdx * Vocab + Result] then
+        Result := VocabPos;
+  end;
+
+  // Reference logit of Token1 minus that of Token2 at logit row RowIdx.
+  function RefGap(RowIdx, Token1, Token2: integer): double;
+  begin
+    Result := RefLogits.FData[RowIdx * Vocab + Token1] -
+      RefLogits.FData[RowIdx * Vocab + Token2];
+  end;
+
+begin
+  Dir := GetEnvironmentVariable('NEURAL_BNB_DIR');
+  RefPath := GetEnvironmentVariable('NEURAL_BNB_REFERENCE');
+  if (Dir = '') or (RefPath = '') then
+    Ignore('no real checkpoint (set NEURAL_BNB_DIR and NEURAL_BNB_REFERENCE)');
+  Dir := IncludeTrailingPathDelimiter(Dir);
+  StartTime := Now();
+  RefReader := TNNetSafeTensorsReader.Create(RefPath);
+  Reader := nil;
+  SummaryJson := nil;
+  Engine := nil;
+  NN := nil;
+  Args := TStringList.Create;
+  Notices := TStringList.Create;
+  RefLogits := TNNetVolume.Create;
+  Whole := TNNetVolume.Create;
+  Got := TNNetVolume.Create;
+  RefRows := TNNetVolume.Create;
+  RowIndex := TNNetVolume.Create;
+  Input := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  try
+    // ---- (a) decoded linears: rows bit-equal, whole-tensor sums ----
+    Reader := CreatePretrainedTensorReader(Dir + 'model.safetensors');
+    AssertTrue('the factory returns TNNetBnb4bitReader',
+      Reader is TNNetBnb4bitReader);
+    BnbReader := TNNetBnb4bitReader(Reader);
+    SummaryJson := GetJSON(RefReader.MetadataValue('bnb_reference'));
+    Summary := SummaryJson as TJSONObject;
+    AssertEquals('quantized linears (bitsandbytes Linear4bit count)',
+      Summary.Integers['quantized_linears'], BnbReader.QuantizedTensorCount);
+    Linears := Summary.Objects['linears'];
+    for LinearPos := 0 to Linears.Count - 1 do
+    begin
+      Name := Linears.Names[LinearPos];
+      LinearInfo := Linears.Items[LinearPos] as TJSONObject;
+      AssertEquals(Name + ' dtype', UpperCase(LinearInfo.Strings['quant_type']),
+        BnbReader.GetDType(Name));
+      AssertEquals(Name + ' double quantization',
+        LinearInfo.Booleans['double_quant'], BnbReader.IsDoubleQuantized(Name));
+      AssertEquals(Name + ' out', LinearInfo.Arrays['shape'].Integers[0],
+        BnbReader.DimSize(Name, 0));
+      InDim := LinearInfo.Arrays['shape'].Integers[1];
+      AssertEquals(Name + ' in', InDim, BnbReader.DimSize(Name, 1));
+      BnbReader.LoadTensorFlat(Name, Whole);
+      Sum := 0; SumSq := 0; SumAbs := 0;
+      for ElementPos := 0 to Whole.Size - 1 do
+      begin
+        Sum := Sum + Whole.FData[ElementPos];
+        SumSq := SumSq + Sqr(double(Whole.FData[ElementPos]));
+        SumAbs := SumAbs + Abs(Whole.FData[ElementPos]);
+      end;
+      RefSum := LinearInfo.Floats['sum'];
+      RefSumSq := LinearInfo.Floats['sum_sq'];
+      AssertTrue(Name + ' sum ' + FloatToStr(Sum) + ' want ' + FloatToStr(RefSum),
+        Abs(Sum - RefSum) <= 1e-9 * SumAbs);
+      AssertTrue(Name + ' sum of squares ' + FloatToStr(SumSq) + ' want ' +
+        FloatToStr(RefSumSq), Abs(SumSq - RefSumSq) <= 1e-9 * SumSq);
+      RefReader.LoadTensorFlat(Name + '.rows', RefRows);
+      RefReader.LoadTensorFlat(Name + '.row_index', RowIndex);
+      for RowPos := 0 to RowIndex.Size - 1 do
+      begin
+        Row := Round(RowIndex.FData[RowPos]);
+        BnbReader.LoadTensorRowsFlat(Name, Row, 1, InDim, Got);
+        AssertTrue(Name + ' row ' + IntToStr(Row) + ' bit-equal to bitsandbytes',
+          CompareMem(@Got.FData[0], @RefRows.FData[RowPos * InDim],
+          InDim * SizeOf(single)));
+        AssertTrue(Name + ' row ' + IntToStr(Row) + ' equals LoadTensorFlat',
+          CompareMem(@Got.FData[0], @Whole.FData[Row * InDim],
+          InDim * SizeOf(single)));
+      end;
+    end;
+    WriteLn(Format('bnb real: %d quantized linears (%s); %d linears decoded ' +
+      'bit-equal to bitsandbytes', [BnbReader.QuantizedTensorCount,
+      BnbReader.GetDType(Linears.Names[0]), Linears.Count]));
+    FreeAndNil(Reader);
+    Whole.ReSize(1, 1, 1);
+
+    // ---- (b) prompt ids, (c) greedy ids: TChatEngine --greedy --fp32 ----
+    RefPromptIds := ReadIds('prompt_ids');
+    RefGreedyIds := ReadIds('greedy_ids');
+    RefLogitIds := ReadIds('logit_ids');
+    RefReader.LoadTensorFlat('logits', RefLogits);
+    Vocab := RefReader.DimSize('logits', 1);
+    Messages := Summary.Arrays['messages'];
+    SetLength(Msgs, Messages.Count);
+    for IdPos := 0 to Messages.Count - 1 do
+      Msgs[IdPos] := ChatMessage(Messages.Objects[IdPos].Strings['role'],
+        Messages.Objects[IdPos].Strings['content']);
+    Args.Add(Dir);
+    Args.Add('--greedy'); Args.Add('--fp32'); Args.Add('--cpu');
+    Args.Add('--ctx'); Args.Add('256');
+    // CachedTokens holds every generated id but the last.
+    Args.Add('--max-new-tokens'); Args.Add(IntToStr(GreedyCompareCount + 1));
+    AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParseArgs(Args, Opt));
+    Engine := TChatEngine.Create();
+    FNotices := '';
+    Engine.OnNotice := @CaptureNotice;
+    AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+    Notices.Text := FNotices;
+    for IdPos := 0 to Notices.Count - 1 do
+      if Pos('bnb 4-bit', Notices[IdPos]) > 0 then NoticeLine := Notices[IdPos];
+    WriteLn('bnb real notice: ', NoticeLine);
+    PromptIds := EncodeChat(Engine.Tokenizer, Engine.ChatFormat, Msgs,
+      ChatTemplateOptions({AddGenerationPrompt=}true,
+        {ContinueFinalMessage=}false, Engine.Opt.ReasoningEffort));
+    WriteLn(Format('bnb real: chat format %s, prompt %d ids (reference %d)',
+      [ChatFormatName(Engine.ChatFormat), Length(PromptIds),
+      Length(RefPromptIds)]));
+    IdPos := 0;
+    while (IdPos <= High(RefPromptIds)) and (IdPos <= High(PromptIds)) and
+      (RefPromptIds[IdPos] = PromptIds[IdPos]) do Inc(IdPos);
+    AssertTrue(Format('prompt ids: %d, reference %d, first difference at ' +
+      'id %d', [Length(PromptIds), Length(RefPromptIds), IdPos]),
+      (IdPos = Length(RefPromptIds)) and (IdPos = Length(PromptIds)));
+    Engine.GenerateFromIds(PromptIds, Engine.Opt);
+    Generated := Copy(Engine.CachedTokens, Length(PromptIds), GreedyCompareCount);
+    FreeAndNil(Engine);
+    AssertEquals('generated ids (no early stop)', GreedyCompareCount,
+      Length(Generated));
+    IdPos := 0;
+    while (IdPos < GreedyCompareCount) and
+      (Generated[IdPos] = RefGreedyIds[IdPos]) do Inc(IdPos);
+    WriteLn(Format('bnb real: %d of the first %d greedy ids equal the ' +
+      'reference before the first difference', [IdPos, GreedyCompareCount]));
+    if IdPos < GreedyCompareCount then
+    begin
+      // Later ids follow a different prefix; only this one is judged.
+      Gap := RefGap(Length(PromptIds) - 1 + IdPos, RefGreedyIds[IdPos],
+        Generated[IdPos]);
+      WriteLn(Format('bnb real: greedy id %d is %d, reference %d, reference ' +
+        'logit gap %.6g', [IdPos, Generated[IdPos], RefGreedyIds[IdPos], Gap]));
+      AssertTrue('greedy id ' + IntToStr(IdPos) + ' differs outside a ' +
+        'near-tie: reference gap ' + FloatToStr(Gap), Gap < NearTieGap);
+    end;
+
+    // ---- logits of BuildFromPretrained FP32 over logit_ids ----
+    PositionCount := Length(RefLogitIds);
+    NN := BuildFromPretrained(Dir + 'model.safetensors', PositionCount,
+      {pTrainable=}false, Dir + 'config.json', {pQuantizeInt8=}false);
+    Input.ReSize(PositionCount, 1, 1);
+    for IdPos := 0 to PositionCount - 1 do Input.FData[IdPos] := RefLogitIds[IdPos];
+    NN.Compute(Input);
+    NN.GetOutput(Logits);
+    AssertEquals('logit count', RefLogits.Size, Logits.Size);
+    MaxDiff := 0;
+    for ElementPos := 0 to RefLogits.Size - 1 do
+      MaxDiff := Max(MaxDiff, Abs(Logits.FData[ElementPos] -
+        RefLogits.FData[ElementPos]));
+    NearTies := 0;
+    for Position := 0 to PositionCount - 1 do
+    begin
+      RefArgMax := RowArgMax(RefLogits, Position);
+      GotArgMax := RowArgMax(Logits, Position);
+      if RefArgMax <> GotArgMax then
+      begin
+        Gap := RefGap(Position, RefArgMax, GotArgMax);
+        WriteLn(Format('bnb real: logit row %d argmax %d, reference %d, ' +
+          'reference gap %.6g', [Position, GotArgMax, RefArgMax, Gap]));
+        AssertTrue('argmax of logit row ' + IntToStr(Position) + ' differs ' +
+          'outside a near-tie: reference gap ' + FloatToStr(Gap),
+          Gap < NearTieGap);
+        Inc(NearTies);
+      end;
+    end;
+    WriteLn(Format('bnb real: %d logit rows, max |logit diff| %.6g, argmax ' +
+      'equal on %d, near-ties %d; %.1f s', [PositionCount, MaxDiff,
+      PositionCount - NearTies, NearTies, (Now() - StartTime) * SecsPerDay]));
+    AssertTrue('max |logit diff| ' + FloatToStr(MaxDiff) + ' below ' +
+      FloatToStr(MaxLogitDiffLimit), MaxDiff < MaxLogitDiffLimit);
+  finally
+    NN.Free;
+    Engine.Free;
+    SummaryJson.Free;
+    Reader.Free;
+    Logits.Free;
+    Input.Free;
+    RowIndex.Free;
+    RefRows.Free;
+    Got.Free;
+    Whole.Free;
+    RefLogits.Free;
+    Notices.Free;
+    Args.Free;
+    RefReader.Free;
+  end;
+end;
+
+// A LoRA adapter over a Q8_0 GGUF base raises, naming the dtype and the
+// unsupported quantized GGUF base.
+procedure TTestNeuralPretrained.TestLoRAMergeRefusesQuantizedGGUFBase;
+const
+  QName = 'model.layers.0.self_attn.q_proj.weight';
+  AdapterQPrefix = 'base_model.model.model.layers.0.self_attn.q_proj.';
+var
+  GGUFPath, AdapterDir, QDType, RaisedMessage: string;
+  GGUFReader: TNNetGGUFReader;
+  Writer: TNNetSafeTensorsWriter;
+  ConfigText: TStringList;
+  Config: TLlamaConfig;
+  OutDim, InDim: integer;
+begin
+  GGUFPath := FixturePath('tiny_llama_q8.gguf');
+  GGUFReader := CreateLlamaGGUFReader(GGUFPath, Config);
+  try
+    QDType := GGUFReader.GetDType(QName);
+    OutDim := integer(GGUFReader.DimSize(QName, 0));
+    InDim := integer(GGUFReader.DimSize(QName, 1));
+  finally
+    GGUFReader.Free;
+  end;
+  AssertEquals('q_proj dtype of the GGUF fixture', 'Q8_0', QDType);
+  AdapterDir := GetTempDir(false) + 'cai_lora_gguf_' +
+    IntToStr(Random(1000000)) + DirectorySeparator;
+  AssertTrue('temp adapter dir', ForceDirectories(AdapterDir));
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.Text := '{"peft_type": "LORA", "r": 2, "lora_alpha": 4, ' +
+      '"target_modules": ["q_proj"]}';
+    ConfigText.SaveToFile(AdapterDir + 'adapter_config.json');
+    Writer := TNNetSafeTensorsWriter.Create(
+      AdapterDir + 'adapter_model.safetensors');
+    try
+      AddRandomLoRAFactor(Writer, AdapterQPrefix + 'lora_A.weight', 2, InDim);
+      AddRandomLoRAFactor(Writer, AdapterQPrefix + 'lora_B.weight', OutDim, 2);
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+    end;
+    RaisedMessage := '';
+    try
+      BuildFromGGUFEx(GGUFPath, Config, {pSeqLen=}0, {pTrainable=}false,
+        {pQuantizeInt8=}false, {pWeightOwner=}nil, AdapterDir).Free;
+    except
+      on E: EPretrainedImportError do RaisedMessage := E.Message;
+    end;
+    AssertTrue('a LoRA adapter over a Q8_0 GGUF base must be refused',
+      RaisedMessage <> '');
+    AssertTrue('the message names the dtype: ' + RaisedMessage,
+      Pos('dtype Q8_0', RaisedMessage) > 0);
+    AssertTrue('the message refuses a quantized GGUF base: ' + RaisedMessage,
+      Pos('A quantized GGUF base is not supported', RaisedMessage) > 0);
+  finally
+    DeleteFile(AdapterDir + 'adapter_model.safetensors');
+    DeleteFile(AdapterDir + 'adapter_config.json');
+    RemoveDir(AdapterDir);
+    ConfigText.Free;
   end;
 end;
 
