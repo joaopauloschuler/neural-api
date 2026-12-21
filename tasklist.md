@@ -462,8 +462,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `AdditionEmbedTextDim`, a non-null vae `latents_mean`; any folder
         with a null `text_encoder` (the refiner) raises. Property
         `ForceZerosForEmptyPrompt` (model_index.json, default true; read
-        by nothing yet). `RefuseAddedConditioning`, called by `RunSteps`
-        and `NullTextInversion`, refuses an SDXL UNet (XL5 removes it).
+        by `IsNegativePromptZeroed`).
         `TSDTextEncoderSlot.NetHiddenState` / `NetProjection`: on two
         slots `AcquireTextEncoder` builds slot 0 with N - 1 - `ClipSkip`
         blocks, slot 1 with N blocks and `text_projection`, and pins
@@ -482,38 +481,29 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TestStableDiffusionXLEmbeds` (also the "!" prompt from the
         tokens section), `TestStableDiffusionXLClipSkipParity` (unkept
         and kept).
-  - [ ] XL5. Added conditioning in the denoise loop; `Generate` works.
-        `TSDUNetConditioningInputs.AddEmbeds: TNNetLayer`, set by
-        `SDUNetConditioningInputs` on `UseAddEmbedding`;
-        `SDUNetFillAddEmbeds` overload taking that layer (the old one
-        calls it). Pipeline fields `FPooledPromptEmbeds`,
-        `FNegativePooledEmbeds`; record `TSDXLSizeConditioning`
-        (original width and height, crop left and top, target width and
-        height; 0 = the pass's size) as properties `SizeConditioning`
-        and `NegativeSizeConditioning` (unset: `SizeConditioning`). New
-        `SetPooledPromptEmbeds(Pooled)`; `SetNegativePromptEmbeds` gets
-        `Pooled: TNNetVolume = nil`. `FillUNetInputs` writes the pooled
-        vector and time ids of the prompt or the negative (`sdpiPrompt
-        in Inputs`). `RunSteps` computes both time-id vectors once and
-        raises on `UseAddEmbedding` without a pooled vector. The pass's
-        size is `Width` x `Height`, the whole panorama for every
-        MultiDiffusion window, the upscaled size for the second pass of
-        `StartHighResPass`. `EnsureNegativePromptEmbeds` applies the zero
-        rule or encodes with `PooledEmbeds`; `Generate` uses the pooled
-        overload. Six refusals on two slots, each with a message:
-        `NullTextInversion` (bypasses `FillUNetInputs`), `DenoiseEdit`
-        (needs a pooled vector per prompt), and `BeginDenoise` of
-        `TStableDiffusionControlNet` (`BuildControlNet` builds no
-        `add_embedding`), `TStableDiffusionIPAdapter`,
+  - [x] XL5. Added conditioning in the denoise loop; `Generate` works.
+        `TSDUNetConditioningInputs.AddEmbeds` (set on `UseAddEmbedding`);
+        `SDUNetFillAddEmbeds(AddEmbeds, Config, PooledText, TimeIds)` (the
+        `Net` overload calls it). Record `TSDXLSizeConditioning` (a side of
+        0: the pass's), properties `SizeConditioning` and
+        `NegativeSizeConditioning` (unset: `SizeConditioning`).
+        `SetPooledPromptEmbeds(Pooled)`; `SetNegativePromptEmbeds(Embeds,
+        Pooled = nil)` needs `Pooled` on SDXL. `RunSteps` raises without a
+        pooled vector and computes `FAddTimeIds` / `FNegativeAddTimeIds`
+        from its Width x Height (the whole panorama, the highres size);
+        `FillUNetInputs` writes the prompt's or the negative's pooled vector
+        and time ids (`sdpiPrompt in Inputs`). `EnsureNegativePromptEmbeds`
+        and `Generate` encode the pooled vectors; `IsNegativePromptZeroed`
+        gives zero ones. `RefuseAddedConditioning(Caller, Reason)` refuses
+        `NullTextInversion`, `DenoiseEdit` and `BeginDenoise` of
+        `TStableDiffusionControlNet`, `TStableDiffusionIPAdapter`,
         `TStableDiffusionT2IAdapter`, `TStableDiffusionGLIGEN`. Tests:
-        `TestSDUNetConditioningInputsLayout` with an add-embeds UNet;
-        `TestStableDiffusionXLGuidedNoise` (`noise_pred_0`);
-        `TestStableDiffusionXLParity` through `CheckSDPipelineParity`
-        (setting the pooled vector on `UseAddEmbedding`): latents per
-        step and image for the zero-negative, "blurry" and 32x16 runs;
-        `TestStableDiffusionXLSizeConditioning`; all within 1e-4;
-        `TestStableDiffusionXLRefusals` (the six, and
-        `GenerateFromEmbeds` without a pooled vector). Depends on XL4.
+        `TestSDUNetConditioningInputsLayout` (add-embeds UNet),
+        `TestStableDiffusionXLGuidedNoise` (every run),
+        `TestStableDiffusionXLParity` and
+        `TestStableDiffusionXLSizeConditioning` (also the panorama
+        windows' add_embeds) through `CheckSDPipelineParity(..., RunName)`,
+        `TestStableDiffusionXLRefusals`.
   - [ ] XL6. Kept components, int8, OpenCL on the pico folder; a failing
         assertion is a defect fixed here.
         `TestStableDiffusionXLKeepLoaded`: after `LoadComponents(16, 16)`

@@ -12822,6 +12822,8 @@ type
     GuidanceScale: TNNetLayer;
     // The (1,1,1) class label of a UNet with NumClassEmbeds > 0.
     ClassLabel: TNNetLayer;
+    // The SDXL add_embeds input (UseAddEmbedding); see SDUNetFillAddEmbeds.
+    AddEmbeds: TNNetLayer;
     IPKeyTokens, IPValueTokens: TNNetLayer;
     // The GLIGEN object tokens and every fuser's two TNNetGatedResidual gates.
     GLIGENObjects: TNNetLayer;
@@ -12846,6 +12848,15 @@ function SDUNetConditioningInputs(Net: TNNet; const Config: TSDUNetConfig;
 // Inputs.GuidanceScale; does nothing when the UNet has no guidance input.
 procedure SDUNetFillGuidanceScale(const Inputs: TSDUNetConditioningInputs;
   GuidanceScale: TNeuralFloat);
+
+// [PooledText | add_time_proj(TimeIds)] into an SDXL UNet's add_embeds input;
+// TimeIds: original h, w, crop top, left, target h, w (diffusers add_time_ids).
+procedure SDUNetFillAddEmbeds(Net: TNNet; const Config: TSDUNetConfig;
+  PooledText: TNNetVolume; const TimeIds: array of TNeuralFloat); overload;
+// The same into AddEmbeds, the TSDUNetConditioningInputs.AddEmbeds of the UNet.
+procedure SDUNetFillAddEmbeds(AddEmbeds: TNNetLayer;
+  const Config: TSDUNetConfig; PooledText: TNNetVolume;
+  const TimeIds: array of TNeuralFloat); overload;
 
 // Fills all three inputs, runs one forward, and copies the predicted noise
 // into Noise. Latent is (LatentGrid, LatentGridYOf, InChannels); EncStates is
@@ -13293,6 +13304,13 @@ type
     NetHiddenState, NetProjection: TNNetLayer;
   end;
 
+  // SDXL micro-conditioning in pixels (diffusers original_size,
+  // crops_coords_top_left, target_size); a side of 0 is the pass's.
+  TSDXLSizeConditioning = record
+    OriginalWidth, OriginalHeight, CropLeft, CropTop, TargetWidth,
+      TargetHeight: integer;
+  end;
+
   // Stable Diffusion 1.x / 2.x text-to-image (diffusers StableDiffusionPipeline) over
   // a model_index.json folder: CLIP tokenizer + text encoder, UNet, VAE decoder,
   // classifier-free guidance with an empty (or negative) prompt. Each component
@@ -13329,6 +13347,14 @@ type
     // prompt's chunk count when it differs).
     FNegativePromptEmbeds: TNNetVolume;
     FHasNegativePromptEmbeds, FNegativeEmbedsFromPrompt: boolean;
+    // SDXL: the pooled vectors of the prompt (once set) and of the negative
+    // prompt (with FNegativePromptEmbeds), and the size conditioning of each.
+    FPooledPromptEmbeds, FNegativePooledEmbeds: TNNetVolume;
+    FHasPooledPromptEmbeds, FHasNegativeSizeConditioning: boolean;
+    FSizeConditioning, FNegativeSizeConditioning: TSDXLSizeConditioning;
+    // During Denoise (SDXL): the add_time_ids of the passes that see the
+    // prompt (sdpiPrompt) and of the others.
+    FAddTimeIds, FNegativeAddTimeIds: array[0..5] of TNeuralFloat;
     FPromptWeighting: boolean;
     FMaxPromptChunkCount, FClipSkip: integer;
     FPromptNotice: string;
@@ -13585,12 +13611,24 @@ type
     // Encodes NegativePrompt as the unconditional embeds unless they are set or
     // already hold PromptEmbeds' token count; raises when set ones differ.
     procedure EnsureNegativePromptEmbeds(PromptEmbeds: TNNetVolume);
+    // True on two slots with ForceZerosForEmptyPrompt and NegativePrompt '':
+    // the negative embeds and pooled vector are zeros, not encoded.
+    function IsNegativePromptZeroed(): boolean;
+    // Dest := Pooled after checking it is an SDXL pooled vector; Caller names
+    // the routine in the message.
+    procedure CopyPooledEmbeds(const Caller: string; Pooled, Dest: TNNetVolume);
+    // diffusers _get_add_time_ids of Size for a Width x Height pass.
+    procedure SizeTimeIds(const Size: TSDXLSizeConditioning; Width,
+      Height: integer; var TimeIds: array of TNeuralFloat);
+    function GetNegativeSizeConditioning(): TSDXLSizeConditioning;
+    procedure SetNegativeSizeConditioning(const Value: TSDXLSizeConditioning);
+    procedure SetForceZerosForEmptyPrompt(Value: boolean);
     // Latents of Image (W, H, 3|4, 0..255) resized to Width x Height and
     // VAE-encoded as img2img does (SampleNoise nil: the latent mean).
     procedure EncodeImageLatents(Image: TNNetVolume; Width, Height: integer;
       Latents, SampleNoise: TNNetVolume);
-    // Raises on an SDXL UNet: no UNet pass fills its added conditioning yet.
-    procedure RefuseAddedConditioning(const Caller: string);
+    // Raises on an SDXL UNet, naming Caller (class and routine) and Reason.
+    procedure RefuseAddedConditioning(const Caller, Reason: string);
     // Denoise, or (IsInversion) InvertLatents at the pipeline's GuidanceScale;
     // Edit set: also DenoiseEdit's target track on EditEmbeds and EditLatents.
     procedure RunSteps(PromptEmbeds: TNNetVolume; Width, Height,
@@ -13692,8 +13730,13 @@ type
     // the last block's final_layer_norm state at its eos; ClipSkip is ignored.
     procedure EncodePooledPhrases(const Phrases: array of string;
       Pooled: TNNetVolume);
-    // Replaces the unconditional embeds (NegativePrompt's, encoded on demand).
-    procedure SetNegativePromptEmbeds(Embeds: TNNetVolume);
+    // Replaces the unconditional embeds (NegativePrompt's, encoded on demand);
+    // an SDXL pipeline needs their pooled vector too, any other none.
+    procedure SetNegativePromptEmbeds(Embeds: TNNetVolume;
+      Pooled: TNNetVolume = nil);
+    // SDXL: the prompt's pooled vector (EncodePrompt's PooledEmbeds) that
+    // Denoise and GenerateFromEmbeds read; Generate sets it.
+    procedure SetPooledPromptEmbeds(Pooled: TNNetVolume);
     procedure ClearNegativePrompt();
     // Standard-normal (GridX, GridY, latent_channels) latents from Seed (FPC RNG;
     // the global RandSeed is restored). Torch's noise is not reproducible.
@@ -13784,7 +13827,13 @@ type
     // model_index.json force_zeros_for_empty_prompt (default true): SDXL's empty
     // negative prompt gives zero embeds and pooled vector.
     property ForceZerosForEmptyPrompt: boolean read FForceZerosForEmptyPrompt
-      write FForceZerosForEmptyPrompt;
+      write SetForceZerosForEmptyPrompt;
+    // SDXL add_time_ids of the prompt passes and of the others (unset: the
+    // prompt's). Denoise's pass size: the whole panorama, the highres size.
+    property SizeConditioning: TSDXLSizeConditioning read FSizeConditioning
+      write FSizeConditioning;
+    property NegativeSizeConditioning: TSDXLSizeConditioning
+      read GetNegativeSizeConditioning write SetNegativeSizeConditioning;
     // The CFG weight the passes use: GuidanceScale, or 1 when the UNet embeds it.
     property CFGGuidanceScale: TNeuralFloat read GetCFGGuidanceScale;
     property NegativePrompt: string read FNegativePrompt
@@ -83740,10 +83789,10 @@ end;
 // time_ids_emb] in that order, and copies it into the input. The host mirrors
 // TNNetSinusoidalTimeEmbedding's frequency table exactly (freq[i] =
 // exp(-ln(10000)*i/half)); the cos-first order matches diffusers.
-procedure SDUNetFillAddEmbeds(Net: TNNet; const Config: TSDUNetConfig;
-  PooledText: TNNetVolume; const TimeIds: array of TNeuralFloat);
+procedure SDUNetFillAddEmbeds(AddEmbeds: TNNetLayer;
+  const Config: TSDUNetConfig; PooledText: TNNetVolume;
+  const TimeIds: array of TNeuralFloat);
 var
-  AddIn: TNNetLayer;
   Vec: TNNetVolume;
   half, halfM1, i, k, base: integer;
   LogMax, freq, angle, c: TNeuralFloat;
@@ -83759,8 +83808,7 @@ begin
     ImportError('SDUNetFillAddEmbeds: pooled text size ' +
       IntToStr(PooledText.Size) + ' <> AdditionEmbedTextDim ' +
       IntToStr(Config.AdditionEmbedTextDim) + '.');
-  AddIn := SDUNetNthInput(Net, SDUNetSkipInputBase(Config) - 1);
-  Vec := AddIn.Output;
+  Vec := AddEmbeds.Output;
   if Vec.Size <> Config.AddEmbedsInputDim then
     ImportError('SDUNetFillAddEmbeds: add_embeds input size ' +
       IntToStr(Vec.Size) + ' <> AddEmbedsInputDim ' +
@@ -83791,6 +83839,16 @@ begin
       base := base + Config.AdditionTimeEmbedDim;
     end;
   end;
+end;
+
+procedure SDUNetFillAddEmbeds(Net: TNNet; const Config: TSDUNetConfig;
+  PooledText: TNNetVolume; const TimeIds: array of TNeuralFloat);
+begin
+  if not Config.UseAddEmbedding then
+    ImportError('SDUNetFillAddEmbeds: this UNet was not built with ' +
+      'add_embedding.');
+  SDUNetFillAddEmbeds(SDUNetNthInput(Net, SDUNetSkipInputBase(Config) - 1),
+    Config, PooledText, TimeIds);
 end;
 
 function SDUNetTextStatesInput(Net: TNNet): TNNetLayer;
@@ -83902,6 +83960,9 @@ begin
   Result.ControlMid := nil;
   Result.GuidanceScale := nil;
   Result.ClassLabel := nil;
+  Result.AddEmbeds := nil;
+  if Config.UseAddEmbedding then
+    Result.AddEmbeds := Inputs[SDUNetSkipInputBase(Config) - 1];
   if Config.TimeCondProjDim > 0 then Result.GuidanceScale := Inputs[3];
   if Config.NumClassEmbeds > 0 then
     Result.ClassLabel := Inputs[3 + Ord(Config.TimeCondProjDim > 0)];
@@ -111888,6 +111949,8 @@ begin
   FSelfAttentionMask := TNNetVolume.Create();
   FNegativePromptEmbeds := TNNetVolume.Create();
   FStepNegativeEmbeds := FNegativePromptEmbeds;
+  FPooledPromptEmbeds := TNNetVolume.Create();
+  FNegativePooledEmbeds := TNNetVolume.Create();
   FInversionVectors := TNNetVolumeList.Create();
   FGuidanceScale := 7.5;
   FPromptWeighting := true;
@@ -112095,6 +112158,8 @@ begin
   for SlotPos := 0 to FTextEncoderCount - 1 do
     FTextEncoderSlots[SlotPos].Tokenizer.Free;
   FInversionVectors.Free;
+  FNegativePooledEmbeds.Free;
+  FPooledPromptEmbeds.Free;
   FNegativePromptEmbeds.Free;
   FScheduler.Free;
   inherited Destroy;
@@ -112995,12 +113060,83 @@ begin
 end;
 
 procedure TStableDiffusionPipeline.SetNegativePromptEmbeds(
-  Embeds: TNNetVolume);
+  Embeds: TNNetVolume; Pooled: TNNetVolume);
 begin
+  if Assigned(Pooled) or FUNetConfig.UseAddEmbedding then
+    CopyPooledEmbeds('SetNegativePromptEmbeds', Pooled, FNegativePooledEmbeds);
   FNegativePromptEmbeds.ReSize(Embeds);
   FNegativePromptEmbeds.Copy(Embeds);
   FHasNegativePromptEmbeds := true;
   FNegativeEmbedsFromPrompt := false;
+end;
+
+procedure TStableDiffusionPipeline.SetPooledPromptEmbeds(Pooled: TNNetVolume);
+begin
+  CopyPooledEmbeds('SetPooledPromptEmbeds', Pooled, FPooledPromptEmbeds);
+  FHasPooledPromptEmbeds := true;
+end;
+
+procedure TStableDiffusionPipeline.CopyPooledEmbeds(const Caller: string;
+  Pooled, Dest: TNNetVolume);
+begin
+  if not FUNetConfig.UseAddEmbedding then
+    ImportError('TStableDiffusionPipeline.' + Caller + ': a pooled vector ' +
+      'needs the SDXL unet of a two text encoder pipeline.');
+  if Pooled = nil then
+    ImportError('TStableDiffusionPipeline.' + Caller + ': an SDXL unet needs ' +
+      'the pooled vector (EncodePrompt''s PooledEmbeds).');
+  if Pooled.Size <> FUNetConfig.AdditionEmbedTextDim then
+    ImportError('TStableDiffusionPipeline.' + Caller + ': pooled vector of ' +
+      IntToStr(Pooled.Size) + ' values, the unet takes ' +
+      IntToStr(FUNetConfig.AdditionEmbedTextDim) + '.');
+  Dest.ReSize(Pooled);
+  Dest.Copy(Pooled);
+end;
+
+function TStableDiffusionPipeline.IsNegativePromptZeroed(): boolean;
+begin
+  Result := (FTextEncoderCount > 1) and FForceZerosForEmptyPrompt and
+    (FNegativePrompt = '');
+end;
+
+procedure TStableDiffusionPipeline.SetForceZerosForEmptyPrompt(Value: boolean);
+begin
+  if Value = FForceZerosForEmptyPrompt then exit;
+  FForceZerosForEmptyPrompt := Value;
+  if FNegativeEmbedsFromPrompt then FHasNegativePromptEmbeds := false;
+end;
+
+procedure TStableDiffusionPipeline.SizeTimeIds(
+  const Size: TSDXLSizeConditioning; Width, Height: integer;
+  var TimeIds: array of TNeuralFloat);
+
+  function SideOrPass(Side, PassSide: integer): integer;
+  begin
+    if Side > 0 then Result := Side
+    else Result := PassSide;
+  end;
+
+begin
+  TimeIds[0] := SideOrPass(Size.OriginalHeight, Height);
+  TimeIds[1] := SideOrPass(Size.OriginalWidth, Width);
+  TimeIds[2] := Size.CropTop;
+  TimeIds[3] := Size.CropLeft;
+  TimeIds[4] := SideOrPass(Size.TargetHeight, Height);
+  TimeIds[5] := SideOrPass(Size.TargetWidth, Width);
+end;
+
+function TStableDiffusionPipeline.GetNegativeSizeConditioning():
+  TSDXLSizeConditioning;
+begin
+  if FHasNegativeSizeConditioning then Result := FNegativeSizeConditioning
+  else Result := FSizeConditioning;
+end;
+
+procedure TStableDiffusionPipeline.SetNegativeSizeConditioning(
+  const Value: TSDXLSizeConditioning);
+begin
+  FNegativeSizeConditioning := Value;
+  FHasNegativeSizeConditioning := true;
 end;
 
 procedure TStableDiffusionPipeline.ClearNegativePrompt();
@@ -114030,13 +114166,31 @@ procedure TStableDiffusionPipeline.EnsureNegativePromptEmbeds(
   PromptEmbeds: TNNetVolume);
 var
   ChunkCount: integer;
+  NegativePooled: array of TNNetVolume;
 begin
   if not FHasNegativePromptEmbeds or (FNegativeEmbedsFromPrompt and
     (FNegativePromptEmbeds.SizeX <> PromptEmbeds.SizeX)) then
   begin
-    ChunkCount := Max(1, PromptEmbeds.SizeX div FMaxTokenCount);
-    EncodePromptList([FNegativePrompt], [FNegativePromptEmbeds], [],
-      ChunkCount, ChunkCount);
+    if IsNegativePromptZeroed() then
+    begin
+      // diffusers: torch.zeros_like of the prompt embeds and pooled vector.
+      FNegativePromptEmbeds.ReSize(PromptEmbeds);
+      FNegativePromptEmbeds.Fill(0);
+      FNegativePooledEmbeds.ReSize(1, 1, FUNetConfig.AdditionEmbedTextDim);
+      FNegativePooledEmbeds.Fill(0);
+    end
+    else
+    begin
+      NegativePooled := nil;
+      if FTextEncoderCount > 1 then
+      begin
+        SetLength(NegativePooled, 1);
+        NegativePooled[0] := FNegativePooledEmbeds;
+      end;
+      ChunkCount := Max(1, PromptEmbeds.SizeX div FMaxTokenCount);
+      EncodePromptList([FNegativePrompt], [FNegativePromptEmbeds],
+        NegativePooled, ChunkCount, ChunkCount);
+    end;
     FHasNegativePromptEmbeds := true;
     FNegativeEmbedsFromPrompt := true;
   end;
@@ -114046,13 +114200,12 @@ begin
       IntToStr(PromptEmbeds.SizeX) + ' (encode both with EncodePrompts).');
 end;
 
-procedure TStableDiffusionPipeline.RefuseAddedConditioning(
-  const Caller: string);
+procedure TStableDiffusionPipeline.RefuseAddedConditioning(const Caller,
+  Reason: string);
 begin
   if FUNetConfig.UseAddEmbedding then
-    ImportError('TStableDiffusionPipeline.' + Caller + ': the unet uses SDXL ' +
-      'addition_embed_type "text_time"; SDXL denoising is not supported yet ' +
-      '(prompt encoding is).');
+    ImportError(Caller + ': not supported on an SDXL unet ' +
+      '(addition_embed_type "text_time"): ' + Reason + '.');
 end;
 
 procedure TStableDiffusionPipeline.EncodeImageLatents(Image: TNNetVolume;
@@ -114110,7 +114263,8 @@ var
   end;
 
 begin
-  RefuseAddedConditioning('NullTextInversion');
+  RefuseAddedConditioning('TStableDiffusionPipeline.NullTextInversion',
+    'its UNet passes do not fill the added conditioning');
   LatentGridFor(Width, Height, GridX, GridY);
   if Assigned(FConditioner) then
     ImportError('TStableDiffusionPipeline.NullTextInversion: a ' +
@@ -114262,6 +114416,8 @@ procedure TStableDiffusionPipeline.DenoiseEdit(SourceEmbeds,
 var
   StepConditioner: TStableDiffusionConditioner;
 begin
+  RefuseAddedConditioning('TStableDiffusionPipeline.DenoiseEdit',
+    'Prompt-to-Prompt would need a pooled vector per prompt');
   StepConditioner := ActiveConditioner();
   if FSampler <> smDDIM then
     ImportError('TStableDiffusionPipeline.DenoiseEdit: Prompt-to-Prompt ' +
@@ -114383,7 +114539,14 @@ var
   Eta, NoiseScale, SqrtAb, SqrtOneMinusAb: TNeuralFloat;
   Timestep: double;
 begin
-  RefuseAddedConditioning('Denoise');
+  if FUNetConfig.UseAddEmbedding then
+  begin
+    if not FHasPooledPromptEmbeds then
+      ImportError('TStableDiffusionPipeline.Denoise: an SDXL unet needs the ' +
+        'prompt''s pooled vector: call SetPooledPromptEmbeds first.');
+    SizeTimeIds(SizeConditioning, Width, Height, FAddTimeIds);
+    SizeTimeIds(NegativeSizeConditioning, Width, Height, FNegativeAddTimeIds);
+  end;
   LatentGridFor(Width, Height, GridX, GridY);
   StepConditioner := ActiveConditioner();
   PlanPanorama(Width, Height);
@@ -114726,6 +114889,14 @@ begin
   if Assigned(FUNetInputs.ControlMid) then
     FUNetInputs.ControlMid.Output.Fill(0);
   SDUNetFillGuidanceScale(FUNetInputs, FGuidanceScale);
+  if Assigned(FUNetInputs.AddEmbeds) then
+  begin
+    if sdpiPrompt in Inputs then
+      SDUNetFillAddEmbeds(FUNetInputs.AddEmbeds, FUNetConfig,
+        FPooledPromptEmbeds, FAddTimeIds)
+    else SDUNetFillAddEmbeds(FUNetInputs.AddEmbeds, FUNetConfig,
+      FNegativePooledEmbeds, FNegativeAddTimeIds);
+  end;
   MaxConditionerPos := High(FPassConditioners);
   for ConditionerPos := 0 to MaxConditionerPos do
     FPassConditioners[ConditionerPos].FillUNetInputs(FUNetInputs, Latents,
@@ -115026,19 +115197,31 @@ end;
 procedure TStableDiffusionPipeline.Generate(const Prompt: string; Width,
   Height, StepCount: integer; Seed: cardinal; Image: TNNetVolume);
 var
-  PromptEmbeds: TNNetVolume;
+  PromptEmbeds, PromptPooled: TNNetVolume;
+  // SDXL: the pooled vectors EncodePromptList fills (empty on one slot).
+  PooledPair: array of TNNetVolume;
   NegativeIds, NegativeChunkStarts: TNeuralIntegerArray;
   NegativeWeights: TNeuralFloatDynArr;
   MinChunkCount: integer;
 begin
   PromptEmbeds := TNNetVolume.Create();
+  PromptPooled := TNNetVolume.Create();
   try
     ClearPhaseStats([sdphLoadTextEncoder, sdphEncodePrompt]);
     FPromptNotice := '';
-    if (CFGGuidanceScale > 1) and not FHasNegativePromptEmbeds then
+    PooledPair := nil;
+    if FTextEncoderCount > 1 then
+    begin
+      SetLength(PooledPair, 2);
+      PooledPair[0] := PromptPooled;
+      PooledPair[1] := FNegativePooledEmbeds;
+    end;
+    if (CFGGuidanceScale > 1) and not FHasNegativePromptEmbeds and
+      not IsNegativePromptZeroed() then
     begin
       EncodePromptList([Prompt, FNegativePrompt],
-        [PromptEmbeds, FNegativePromptEmbeds], [], 1, FMaxPromptChunkCount);
+        [PromptEmbeds, FNegativePromptEmbeds], PooledPair, 1,
+        FMaxPromptChunkCount);
       FHasNegativePromptEmbeds := true;
       FNegativeEmbedsFromPrompt := true;
     end
@@ -115046,18 +115229,22 @@ begin
     begin
       // As lpw_stable_diffusion: both prompts take the longer one's chunk count.
       MinChunkCount := 1;
-      if (CFGGuidanceScale > 1) and FNegativeEmbedsFromPrompt then
+      if (CFGGuidanceScale > 1) and FNegativeEmbedsFromPrompt and
+        not IsNegativePromptZeroed() then
       begin
         PromptTextIds(0, FNegativePrompt, NegativeIds, NegativeWeights,
           NegativeChunkStarts);
         MinChunkCount := PromptChunkCount(High(NegativeChunkStarts), 1,
           FMaxPromptChunkCount);
       end;
-      EncodePromptList([Prompt], [PromptEmbeds], [], MinChunkCount,
+      SetLength(PooledPair, Min(Length(PooledPair), 1));
+      EncodePromptList([Prompt], [PromptEmbeds], PooledPair, MinChunkCount,
         FMaxPromptChunkCount);
     end;
+    if FTextEncoderCount > 1 then SetPooledPromptEmbeds(PromptPooled);
     GenerateFromEmbeds(PromptEmbeds, Width, Height, StepCount, Seed, Image);
   finally
+    PromptPooled.Free;
     PromptEmbeds.Free;
   end;
 end;
@@ -115595,6 +115782,8 @@ var
   GridX, GridY, CondFactor, ResidualPos, MaxResidualPos: integer;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionControlNet.BeginDenoise',
+    'BuildControlNet builds no add_embedding');
   Pipeline.PassGridFor(Latents, GridX, GridY);
   if FSourceImage.Size = 0 then
     ImportError('TStableDiffusionControlNet: call SetControlImage first.');
@@ -115795,6 +115984,8 @@ var
   GridX, GridY, SideMultiple, OwnerGrid, FeaturePos, MaxFeaturePos: integer;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionT2IAdapter.BeginDenoise',
+    'its SDXL adapter weights are not supported');
   Pipeline.PassGridFor(Latents, GridX, GridY);
   if FSourceImage.Size = 0 then
     ImportError('TStableDiffusionT2IAdapter: call SetHintImage first.');
@@ -115982,6 +116173,8 @@ var
   ImageSize, EmbedDim: integer;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionIPAdapter.BeginDenoise',
+    'its SDXL IP-Adapter weights are not supported');
   if FSourceImage.Size = 0 then
     ImportError('TStableDiffusionIPAdapter: call SetImage first.');
   if not Assigned(FImageEncoder) or (FNetEpoch <> Pipeline.ComponentEpoch) then
@@ -116202,6 +116395,8 @@ var
   Reader: TNNetSafeTensorsReader;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Pipeline.RefuseAddedConditioning('TStableDiffusionGLIGEN.BeginDenoise',
+    'its SDXL GLIGEN weights are not supported');
   if BoxCount() = 0 then
     ImportError('TStableDiffusionGLIGEN: call AddBox first.');
   FSkippedBranchLayers := nil;
