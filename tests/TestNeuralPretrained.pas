@@ -396,6 +396,10 @@ type
     // tiny_gemma4 (sliding window 3, two KV-shared layers, PLE): three greedy
     // turns per window {0, 4 + tail 2, 6, the default}; same ids and logits.
     procedure RunGemma4ChatPrefillWindowParity(const ExtraArgs: array of string);
+    // tiny_qwen3_5_vl, case two_images through ChatReply: windows 4 + tail 2
+    // against token by token under ExtraArgs; same ids and final logits.
+    procedure RunQwen35VLChatPrefillWindowParity(
+      const ExtraArgs: array of string);
     // Two greedy chat turns with --prefill-window 6 --prefill-tail-window 2
     // against the token-by-token prefill; per-stage window counts asserted.
     procedure RunQwen35ChatPrefillLadderParity(const ExtraArgs: array of string);
@@ -916,6 +920,7 @@ type
     procedure TestQwen35VLChatImageTokenBudget;
     procedure TestQwen35VLChatImagePromptIds;
     procedure TestQwen35VLChatReplyParity;
+    procedure TestQwen35VLChatPrefillWindowInt8Parity;
     procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
@@ -46442,6 +46447,91 @@ begin
     RefRoot.Free;
     RefJson.Free;
   end;
+end;
+
+procedure TTestNeuralPretrained.RunQwen35VLChatPrefillWindowParity(
+  const ExtraArgs: array of string);
+const
+  MaxNew = 8;
+var
+  Dir, Content, ModeName: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  GreedyArr: TJSONArray;
+  Images: array[0..1] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Engine: TChatEngine;
+  Turns: array[0..1] of TChatTurnRecord;
+  Logits: array[0..1] of TNNetVolume;
+  WindowRun: boolean;
+  EngineArgs: array of string;
+  RunPos, ArgPos, PromptLen, GreedyPos, SameAsFP32: integer;
+begin
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Images[0] := nil;
+  Images[1] := nil;
+  Logits[0] := TNNetVolume.Create();
+  Logits[1] := TNNetVolume.Create();
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'two_images');
+    LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+    for WindowRun := false to true do
+    begin
+      RunPos := Ord(WindowRun);
+      EngineArgs := ['--format', 'qwen3_5', '--max-new-tokens',
+        IntToStr(MaxNew)];
+      if WindowRun then
+        Insert(['--prefill-window', '4', '--prefill-tail-window', '2'],
+          EngineArgs, Length(EngineArgs));
+      for ArgPos := 0 to High(ExtraArgs) do
+        Insert(ExtraArgs[ArgPos], EngineArgs, Length(EngineArgs));
+      Engine := NewChatSlotEngine(Dir, 128, 0, EngineArgs);
+      ModeName := ChatWeightModeName(Engine.Opt.WeightMode);
+      AssertTrue(ModeName + ': quantized weights',
+        Engine.Opt.WeightMode <> cwmFP32);
+      Turns[RunPos].Reply := Engine.ChatReply([ChatMessage('user', Content)],
+        Attachments, Engine.Opt);
+      Turns[RunPos].Completion := Engine.LastCompletionTokens;
+      Turns[RunPos].Cached := Copy(Engine.CachedTokens);
+      Logits[RunPos].Copy(Engine.Session.Output());
+      AssertEquals(ModeName + ': windows used', WindowRun,
+        Engine.LastPrefillWindows > 0);
+      PromptLen := Engine.LastPromptTokens;
+      FreeAndNil(Engine);
+    end;
+    GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+    SameAsFP32 := 0;
+    for GreedyPos := 0 to Length(Turns[0].Cached) - PromptLen - 1 do
+      if (GreedyPos < GreedyArr.Count) and (GreedyArr.Integers[GreedyPos] =
+        Turns[0].Cached[PromptLen + GreedyPos]) then Inc(SameAsFP32);
+    WriteLn('Qwen3.5-VL two_images --', ModeName, ': ', SameAsFP32,
+      ' of ', Length(Turns[0].Cached) - PromptLen,
+      ' decoded ids equal the fp32 reference; logit diff ',
+      MaxAbsVolumeDiff(Logits[0], Logits[1]));
+    AssertSameChatTurn(Turns[0], Turns[1], ModeName + ' windows 4/2');
+    AssertEquals(ModeName + ' windows 4/2: final logits', 0,
+      MaxAbsVolumeDiff(Logits[0], Logits[1]), 1e-5);
+  finally
+    Engine.Free;
+    Images[0].Free;
+    Images[1].Free;
+    Logits[0].Free;
+    Logits[1].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestQwen35VLChatPrefillWindowInt8Parity;
+begin
+  RunQwen35VLChatPrefillWindowParity(['--int8', '--kv-int8']);
 end;
 
 // Turn 2 of an image conversation on tiny_qwen3_5_vl resumes turn 1's cached
