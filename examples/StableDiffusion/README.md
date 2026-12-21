@@ -636,17 +636,18 @@ with `-dOpenCL`. MB is 1024 x 1024 bytes (the MiB of `nvidia-smi`).
 | `--gpu --int8 --vae-tile 512` | Colab L4 | 6.53 | 171.5 | 4702 | 15920 | 3.83 |
 | `--gpu --int8 --vae-tile 256` | Colab L4 | 6.56 | 168.6 | 4702 | 15920 | 2.52 |
 
-s/step is the denoise stage over 20 (two UNet passes per step). Peak host MB
-is the whole-run peak: on the A100 rows the maximum resident size of
-`/usr/bin/time -v` (their stage table has no `peak MB` column), on the L4 rows
-the largest `peak MB` row (load UNet). Peak GPU MB is the largest `nvidia-smi`
-memory.used sample (one per second), reached in the denoise in every run. With
-`--int8` the UNet loads in 22.1 s instead of 101.8 s. Tiled decode against
-`--vae-tile 0`: PSNR 40.96 dB at 512, 36.82 dB at 256. In the L4 `--vae-tile 0`
-run the load text encoder stage took 46.0 s, 8.0 s and 8.1 s in the two tiled
-runs. Without `--gpu` the pipeline computes on one thread (99% CPU in
-`/usr/bin/time -v`): one FP32 UNet pass took 17.4 s at 128x128 and 59.3 s at
-256x256 on the CPU of the Colab A100 VM.
+s/step is the denoise stage over 20 (two UNet passes per step); with `--int8`
+it is 6.5 s on both the A100 and the L4. Peak host MB on the A100 rows is the
+whole-run peak, the maximum resident size of `/usr/bin/time -v`. On the L4 rows
+it is the largest `peak MB` stage row (load UNet), which leaves out PNG save
+and the time between stages; an L4 `--gpu --int8` run without `--stats` had a
+whole-run peak of 4702 MB. Peak GPU MB is the largest `nvidia-smi` memory.used
+sample (one per second), reached in the denoise in every run. On the A100 the
+UNet loads in 22.1 s with `--int8` and in 101.8 s without. Tiled decode
+against `--vae-tile 0`: PSNR 40.96 dB at 512, 36.82 dB at 256. The L4
+`--vae-tile 0` total holds a 46.0 s load text encoder stage; that stage took
+8.1 s and 8.0 s in the L4 512 and 256 runs. Without `--gpu` the pipeline
+computes on one thread (99% CPU in `/usr/bin/time -v`).
 
 ## FreeU (`--freeu`)
 
