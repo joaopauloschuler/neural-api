@@ -59909,7 +59909,8 @@ begin
     Pipeline.EncodePrompt(Prompt, Embeds, Pooled);
     LoadReference('prompt_embeds', Embeds.SizeX, Embeds.SizeY, Embeds.Depth,
       Expected);
-    CheckRelative('(b) prompt embeds', Embeds, 1e-4);
+    // max |reference| is 853.7 on stable-diffusion-xl-base-1.0: a tight ratio.
+    CheckRelative('(b) prompt embeds', Embeds, 1e-5);
     LoadReference('pooled_prompt_embeds', 1, 1, Pooled.Size, Expected);
     CheckRelative('(b) pooled vector', Pooled, 1e-4);
     StageStart := GetTickCount64;

@@ -568,7 +568,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         opt-in test `TestStableDiffusionXLRealCheckpointAgainstDiffusers`
         (ignored unless `NEURAL_SDXL_DIR` and `NEURAL_SDXL_REFERENCE_DIR`
         are set) checks, as max |diff| / max |reference|: (a) ids of both
-        slots equal; (b) prompt embeds and pooled vector at most 1e-4;
+        slots equal; (b) prompt embeds at most 1e-5 (max |reference| is
+        853.7), pooled vector at most 1e-4;
         (c) from the reference latents, step-0 guided noise and latents
         after step 0 at most 5e-4; (d) whole-image decode of the
         reference's last latents, PSNR above 35 dB. Run on Colab:
