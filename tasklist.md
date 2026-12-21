@@ -689,8 +689,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
     - Single-file checkpoints: a separate entry for SD 1.5 and SDXL.
     - `*.fp16.safetensors`: the F16 item; XL10 uses the F32 files.
     - Attention slicing: open whether SDXL wants it. At 1024x1024 with
-      `--gpu` the GPU memory peaks in the denoise: 18.3 GiB FP32 and
-      16.0 GiB `--int8` on the A100, 15.9 GiB `--int8` on the L4.
+      `--gpu` the GPU memory peaks in the denoise: 18754 MB FP32 and
+      16366 MB `--int8` on the A100, 15920 MB `--int8` on the L4.
 - [ ] bitsandbytes 4-bit checkpoints as `save_pretrained` writes them (NF4
       and FP4, with and without double quantization) load through
       `BuildFromPretrained`, ChatTerminal and ChatServer (plan written
