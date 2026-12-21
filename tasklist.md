@@ -842,14 +842,14 @@ tools under `tools/` need no approval when they help the Pascal coding.
       half: `FInputBufferBsFP16` of each `TDotProductSharedKernel`;
       `TNNetLayer.FOpenCLHalfCopy` (neuralnetwork.pas), which is a
       reference to the `FInputBufferBsFP16` of the first consumer of a source
-      in the forward pass (commit 7b9b7a3e).
+      in the forward pass.
       What stays FP32, and why that matters: every kernel accumulates in
       `float`; the split-K partials (a raw slab sum can exceed 65504, the
       largest finite half), the result buffer, the row scales, the bias, the
       output of every layer (so the residual stream that `TNNetSum` carries)
       and the FP32 KV cache stay FP32 (`--kv-int8`, the default with int8
-      weights, stores int8 codes with one scale per row). A half B is a copy made per
-      GEMM from FP32 data. So the rounding of half (about 5e-4 relative per
+      weights, stores int8 codes with one scale per row). A half B is a copy
+      made per GEMM from FP32 data. So the rounding of half (about 5e-4 relative per
       element, neural.cl:391) enters once per GEMM input and is not stored
       back; the residual stream is never limited to the half range of 65504.
       Prefill and decode take different kernels. A decode step has `FNumBs =

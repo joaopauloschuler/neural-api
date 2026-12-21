@@ -569,11 +569,8 @@ __kernel void cai_dot_product_int8_splitk
   }
 } // end of kernel
 
-// SPLIT-K PASS 1, HALF-ACTIVATION twin. Identical to
-// cai_dot_product_int8_splitk - same slab decomposition, same raw code sums,
-// same slab-major FPartialBuffer layout - except that B is read through
-// vload_half. The partials are float: a raw slab sum (no per-row scale) can
-// exceed 65504, the largest finite half. Coded by Claude (AI).
+// cai_dot_product_int8_splitk with a half B, read through vload_half. Partials
+// are float: a raw slab sum can exceed 65504, half's maximum. Coded by Claude (AI).
 __kernel void cai_dot_product_int8_splitk_h
 (
   const int FNumAs,

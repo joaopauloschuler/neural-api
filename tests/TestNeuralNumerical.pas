@@ -82748,8 +82748,8 @@ begin
 end;
 {$ENDIF}
 
-// FSize 576 over 4 slabs, every weight positive, every input element 40: each
-// slab sum exceeds 65504, the largest finite half. Coded by Claude (AI).
+// FSize 576, 4 slabs, positive weights, every input element 40: the slab sums of
+// an unpadded window exceed 65504, half's maximum. Coded by Claude (AI).
 procedure TTestNeuralNumerical.TestInt8SplitKFP16PartialRange;
 {$IFDEF OpenCL}
 const
