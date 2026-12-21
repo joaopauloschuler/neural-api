@@ -535,7 +535,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `tiny_sdxl_lora_io.json`. Test `TestStableDiffusionXLLoRAParity`:
         every factor pair merged once (UNet, 12 + 12 text encoder tensors),
         slot 0 prefixes on `text_encoder_2` raise, prompt embeds, pooled
-        vector, latents per step and image within 1e-4 for both files.
+        vector, latents per step and image within 1e-4 for both files;
+        kept nets rebuilt by `AddLoRA` and `ClearLoRAs`.
   - [ ] XL-VAE. `LoadVaeAttention` renames old attention tensors
         (`query`, `key`, `value`, `proj_attn`; `.weight`, `.bias`) to
         `to_q`, `to_k`, `to_v`, `to_out.0` with `Reader.RenameTensor`

@@ -59632,18 +59632,17 @@ begin
   end;
 end;
 
-// Per file: the UNet, text_encoder and text_encoder_2 merges adapt one tensor
-// per factor pair; slot 0's prefixes on text_encoder_2 raise (hidden 16 rows
-// do not fit 24); AddLoRA's prompt embeds, pooled vector, steps, image < 1e-4.
+// Per file: one adapted tensor per factor pair, slot 0 prefixes refused by
+// text_encoder_2, AddLoRA output < 1e-4; kept nets rebuilt by Add/ClearLoRAs.
 procedure TTestNeuralPretrained.TestStableDiffusionXLLoRAParity;
 var
   Cases: TJSONArray;
   Expected: TJSONObject;
   Pipeline: TStableDiffusionPipeline;
   Adapter, Merged: TNNetSafeTensorsReader;
-  Embeds, Pooled, ExpectedEmbeds: TNNetVolume;
+  Embeds, Pooled, ExpectedEmbeds, PlainEmbeds, PlainPooled: TNNetVolume;
   AdapterFile, KeyName: string;
-  CasePos, KeyPos, PairCount, AdaptedCount: integer;
+  CasePos, KeyPos, PairCount, AdaptedCount, LoadCount: integer;
   MaxDiff: double;
   Raised: boolean;
 
@@ -59667,6 +59666,8 @@ begin
   Embeds := TNNetVolume.Create;
   Pooled := TNNetVolume.Create;
   ExpectedEmbeds := TNNetVolume.Create;
+  PlainEmbeds := TNNetVolume.Create;
+  PlainPooled := TNNetVolume.Create;
   try
     Cases := TJSONObject(FSD15Oracle).Arrays['cases'];
     AssertEquals('cases', 2, Cases.Count);
@@ -59707,6 +59708,14 @@ begin
       AssertTrue(Expected.Get('name', '') + ' slot 0 keys refused by slot 1',
         Raised);
       Pipeline := CreateSDPipeline('tiny_sdxl');
+      // The second case keeps the nets: AddLoRA and ClearLoRAs rebuild them.
+      if CasePos = 1 then
+      begin
+        Pipeline.LoadComponents();
+        Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''),
+          PlainEmbeds, PlainPooled);
+      end;
+      LoadCount := Pipeline.WeightFileLoadCount;
       Pipeline.AddLoRA(AdapterFile, Expected.Arrays['scales'].Floats[0]);
       Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
         Pooled);
@@ -59720,9 +59729,27 @@ begin
       AssertTrue(Expected.Get('name', '') + ' pooled max |diff| = ' +
         FloatToStr(MaxDiff), MaxDiff < 1e-4);
       CheckSD15ConditionedParity(Pipeline, Expected);
+      if CasePos = 1 then
+      begin
+        AssertEquals('kept: AddLoRA rebuilds both text encoders and the UNet',
+          LoadCount + 3, Pipeline.WeightFileLoadCount);
+        AssertTrue('kept: negative embeds cached',
+          Pipeline.HasNegativePromptEmbeds);
+        Pipeline.ClearLoRAs();
+        AssertFalse('kept: ClearLoRAs drops the negative embeds',
+          Pipeline.HasNegativePromptEmbeds);
+        Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''),
+          Embeds, Pooled);
+        AssertEquals('kept: ClearLoRAs restores the plain prompt embeds', 0,
+          MaxAbsVolumeDiff(Embeds, PlainEmbeds), 0);
+        AssertEquals('kept: ClearLoRAs restores the plain pooled vector', 0,
+          MaxAbsVolumeDiff(Pooled, PlainPooled), 0);
+      end;
       FreeAndNil(Pipeline);
     end;
   finally
+    PlainPooled.Free;
+    PlainEmbeds.Free;
     ExpectedEmbeds.Free;
     Pooled.Free;
     Embeds.Free;
