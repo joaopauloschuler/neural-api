@@ -9416,6 +9416,8 @@ type
     Text: TLlamaConfig;    // the Qwen3 text decoder (text_config)
     ImageTokenId: integer; // image_token_id (<|image_pad|>); -1 = absent
     VideoTokenId: integer; // video_token_id (<|video_pad|>); -1 = absent
+    VisionStartTokenId: integer; // vision_start_token_id; -1 = absent
+    VisionEndTokenId: integer;   // vision_end_token_id; -1 = absent
     Vision: TQwen3VLVisionConfig; // Depth = 0 when vision_config is absent
   end;
 
@@ -110243,6 +110245,9 @@ begin
     Root := GetJSON(JsonText.Text);
     Result.ImageTokenId := TJSONObject(Root).Get('image_token_id', -1);
     Result.VideoTokenId := TJSONObject(Root).Get('video_token_id', -1);
+    Result.VisionStartTokenId :=
+      TJSONObject(Root).Get('vision_start_token_id', -1);
+    Result.VisionEndTokenId := TJSONObject(Root).Get('vision_end_token_id', -1);
     // Qwen3.5 has no DeepStack mergers; Qwen3-VL defaults to blocks 8/16/24.
     if Result.Text.ModelType = 'qwen3_vl' then
       Result.Vision := ReadQwen3VLVisionConfig(

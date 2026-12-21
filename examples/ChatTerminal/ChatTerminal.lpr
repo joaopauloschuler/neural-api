@@ -735,8 +735,8 @@ var
     Result := false;
     if not Engine.HasMM then
     begin
-      WriteLn('[attachments need a Gemma 4 checkpoint with a vision or audio' +
-        ' tower]');
+      WriteLn('[attachments need a checkpoint with a vision or audio tower' +
+        ' that is on]');
       exit;
     end;
     try

@@ -896,8 +896,8 @@ begin
   end;
   if (Length(ReqAtts) > 0) and not (Engine.HasMM and Engine.MMMarkersOK) then
   begin
-    SendError(AResponse, 400, 'image_url / input_audio parts need a Gemma 4' +
-      ' checkpoint with a vision or audio tower');
+    SendError(AResponse, 400, 'image_url / input_audio parts need a' +
+      ' checkpoint with a vision or audio tower that is on');
     exit;
   end;
   if not DecodeRequestAttachments(ReqAtts, Atts, ErrMsg) then
