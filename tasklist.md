@@ -363,10 +363,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         for it. Only `TestSDUNetSDXLParity` calls `SDUNetDenoiseSDXL`;
         its oracle (tools/sd_unet_sdxl_tiny_fixture.py) has no linear
         projection and one transformer layer per block.
-      - `BuildClipTextTower` returns the net only; it ends in
-        `final_layer_norm`, then `text_projection` per token when
-        `ProjectionTensorName` is set. `ClipExtractEmbedding`
-        L2-normalizes the row it copies.
+      - `BuildClipTextTower` ends in `final_layer_norm`, then
+        `text_projection` per token when `ProjectionTensorName` is set;
+        an overload returns `HiddenStateLayers` (XL2).
+        `ClipExtractEmbedding` L2-normalizes the row it copies.
       - SDXL takes from each slot hidden state N - 1 - `clip_skip`
         without `final_layer_norm`, concatenated along the width (slot 0
         first), and from slot 1 the pooled vector
@@ -430,16 +430,12 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `noise_pred_0`, `latents_after`, `image`). Test
         `TestSDUNetSDXLDiffusersParity` runs `tiny_sdxl/unet` through
         `SDUNetDenoiseSDXL` within 1e-4; `BuildSDUNet` needed no change.
-  - [ ] XL2. `BuildClipTextTower` overload with `out HiddenStateLayers:
-        TNNetLayerRefArr` (index k: the position-embedding layer, then
-        the last layer of each `AddClipEncoderBlock`); the old signature
-        calls it. New `ClipCopyTokenRow(NetOutput: TNNetVolume;
-        TokenPos: integer; Row: TNNetVolume)`, called by
-        `ClipExtractEmbedding` and by `EncodePooledPhrases` in place of
-        its own `Move`. Test `TestClipTextTowerHiddenStates` on both pico
-        text encoders: N + 1 layers; hidden states N - 1 and N - 2, and
-        slot 1's projected row at `ClipTextEosPosition` against
-        `text_embeds`, within 1e-4. Depends on XL1.
+  - [x] XL2. `BuildClipTextTower` overload with `out HiddenStateLayers:
+        TNNetLayerRefArr` (k: output of HF hidden state k); the old
+        signature calls it. `ClipCopyTokenRow` copies one token row; used
+        by `ClipExtractEmbedding` and `EncodePooledPhrases`. Test
+        `TestClipTextTowerHiddenStates`: both pico text encoders, hidden
+        states N - 1 and N - 2 and slot 1 `text_embeds`, within 1e-4.
   - [ ] XL3. Text encoder slots, no change of behaviour. New record
         `TSDTextEncoderSlot` (tokenizer and text encoder folder names,
         `Config: TClipConfig`, `PadToken`, `Tokenizer`, kept `Net`,

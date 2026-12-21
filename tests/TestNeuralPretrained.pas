@@ -1537,6 +1537,9 @@ type
     // tiny_sdxl/unet (tools/make_pico_sdxl_pipeline_fixture.py) through
     // SDUNetDenoiseSDXL on unet_check of tiny_sdxl_pipeline_io.json, 1e-4.
     procedure TestSDUNetSDXLDiffusersParity;
+    // BuildClipTextTower's HiddenStateLayers on both tiny_sdxl text encoders
+    // against the tokens section of tiny_sdxl_pipeline_io.json, 1e-4.
+    procedure TestClipTextTowerHiddenStates;
     procedure TestSDUNetPerBlockHeadsParity;
     procedure TestSDUNetClassEmbedOnlyCrossParity;
     // TripoSR backbone: pico build + shapes, post-processor plane independence,
@@ -53990,6 +53993,86 @@ begin
     Latent.Free;
     OracleRoot.Free;
     NN.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestClipTextTowerHiddenStates;
+const
+  csEncoderFolders: array[0..1] of string = ('text_encoder', 'text_encoder_2');
+  csTokenizerKeys: array[0..1] of string = ('tokenizer', 'tokenizer_2');
+  csProjectionNames: array[0..1] of string = ('', 'text_projection.weight');
+var
+  OracleRoot: TJSONData;
+  Prompts, TextEmbeds: TJSONArray;
+  Prompt: TJSONObject;
+  Config: TClipConfig;
+  Reader: TNNetSafeTensorsReader;
+  NN: TNNet;
+  HiddenStateLayers: TNNetLayerRefArr;
+  TokenIds, Expected, Row: TNNetVolume;
+  SlotPos, PromptPos, TokenPos, BlockCount: integer;
+  MaxDiff: double;
+begin
+  OracleRoot := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  TokenIds := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Row := TNNetVolume.Create;
+  MaxDiff := 0;
+  try
+    for SlotPos := 0 to 1 do
+    begin
+      Config := ReadClipConfigFromJSONFile(FixturePath('tiny_sdxl/' +
+        csEncoderFolders[SlotPos] + '/config.json'));
+      BlockCount := Config.Text.NumLayers;
+      Reader := TNNetSafeTensorsReader.Create(FixturePath('tiny_sdxl/' +
+        csEncoderFolders[SlotPos] + '/model.safetensors'));
+      NN := nil;
+      try
+        NN := BuildClipTextTower(Reader, Config, {TextSeqLen=}0,
+          csProjectionNames[SlotPos], {pTrainable=}false, HiddenStateLayers);
+        AssertEquals('hidden state layers', BlockCount + 1,
+          Length(HiddenStateLayers));
+        Prompts := TJSONObject(TJSONObject(OracleRoot).Objects['tokens']).
+          Arrays[csTokenizerKeys[SlotPos]];
+        for PromptPos := 0 to Prompts.Count - 1 do
+        begin
+          Prompt := Prompts.Objects[PromptPos];
+          TokenIds.ReSize(Prompt.Arrays['input_ids'].Count, 1, 1);
+          for TokenPos := 0 to TokenIds.SizeX - 1 do
+            TokenIds.FData[TokenPos] :=
+              Prompt.Arrays['input_ids'].Integers[TokenPos];
+          NN.Compute(TokenIds);
+          LoadNestedOracleVolume(Prompt.Arrays['hidden_state_n1'], false,
+            Expected);
+          MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+            HiddenStateLayers[BlockCount - 1].Output, Expected));
+          LoadNestedOracleVolume(Prompt.Arrays['hidden_state_n2'], false,
+            Expected);
+          MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+            HiddenStateLayers[BlockCount - 2].Output, Expected));
+          if SlotPos = 1 then
+          begin
+            ClipCopyTokenRow(NN.GetLastLayer().Output,
+              ClipTextEosPosition(TokenIds, Config.EosTokenId), Row);
+            TextEmbeds := Prompt.Arrays['text_embeds'];
+            Expected.ReSize(1, 1, TextEmbeds.Count);
+            for TokenPos := 0 to TextEmbeds.Count - 1 do
+              Expected.FData[TokenPos] := TextEmbeds.Floats[TokenPos];
+            MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Row, Expected));
+          end;
+        end;
+      finally
+        NN.Free;
+        Reader.Free;
+      end;
+    end;
+    AssertTrue('hidden states max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff < 1e-4);
+  finally
+    Row.Free;
+    Expected.Free;
+    TokenIds.Free;
+    OracleRoot.Free;
   end;
 end;
 

@@ -8290,7 +8290,14 @@ procedure BuildClipFromSafeTensors(const FileName: string;
 function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
-  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet;
+  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet; overload;
+// Same; HiddenStateLayers[k] outputs HF hidden_states[k] (0: the position-embedding
+// layer, k: the residual sum ending block k), before final_layer_norm.
+function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
+  const Config: TClipConfig; TextSeqLen: integer;
+  const ProjectionTensorName: string; pTrainable: boolean;
+  out HiddenStateLayers: TNNetLayerRefArr;
+  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet; overload;
 
 // Builds + loads the CLIP ViT VISION tower alone (the reusable half: a
 // plain pre-LN ViT with a class token). Prefix is the tensor-name prefix
@@ -8341,6 +8348,11 @@ function BuildOpenClipVisionTower(const FileName: string;
 // when absent). TokenIds is the (SeqLen,1,1) text-net input volume.
 function ClipTextEosPosition(TokenIds: TNNetVolume;
   EosTokenId: integer): integer;
+
+// Row := the depth column at TokenPos of a (SeqLen,1,Depth) net output,
+// resized to (1,1,Depth); no normalization.
+procedure ClipCopyTokenRow(NetOutput: TNNetVolume; TokenPos: integer;
+  Row: TNNetVolume);
 
 // Copies the depth column at TokenPos of a (SeqLen,1,Depth) net output
 // into Embedding ((1,1,Depth)) and L2-normalizes it - the CLIP embedding
@@ -68824,6 +68836,19 @@ function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const ProjectionTensorName: string; pTrainable: boolean;
   ExtraTokenRows: TNNetVolume; pQuantizeInt8: boolean): TNNet;
 var
+  HiddenStateLayers: TNNetLayerRefArr;
+begin
+  Result := BuildClipTextTower(Reader, Config, TextSeqLen,
+    ProjectionTensorName, pTrainable, HiddenStateLayers, ExtraTokenRows,
+    pQuantizeInt8);
+end;
+
+function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
+  const Config: TClipConfig; TextSeqLen: integer;
+  const ProjectionTensorName: string; pTrainable: boolean;
+  out HiddenStateLayers: TNNetLayerRefArr;
+  ExtraTokenRows: TNNetVolume; pQuantizeInt8: boolean): TNNet;
+var
   NN: TNNet;
   TokEmb, PosEmb, FinalLN, Proj: TNNetLayer;
   Blocks: TClipBlockLayersArray;
@@ -68865,10 +68890,15 @@ begin
       TNNetLearnedPositionalEmbedding.Create(Config.TextMaxPositions).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
     SetLength(Blocks, Config.Text.NumLayers);
+    SetLength(HiddenStateLayers, Config.Text.NumLayers + 1);
+    HiddenStateLayers[0] := PosEmb;
     TextNumLayersM1 := Config.Text.NumLayers - 1;
     for BlockCnt := 0 to TextNumLayersM1 do
+    begin
       AddClipEncoderBlock(NN, Config.Text, {CausalMask=}true,
         Blocks[BlockCnt], pTrainable);
+      HiddenStateLayers[BlockCnt + 1] := NN.GetLastLayer();
+    end;
     FinalLN := NN.AddLayer(
       TNNetTokenLayerNorm.Create(Config.Text.LayerNormEps).SetTrainable(pTrainable) );
     // text_projection applied PER TOKEN; HF's text_embeds is the row at
@@ -69148,23 +69178,32 @@ begin
   end;
 end;
 
-procedure ClipExtractEmbedding(NetOutput: TNNetVolume; TokenPos: integer;
-  Embedding: TNNetVolume);
+procedure ClipCopyTokenRow(NetOutput: TNNetVolume; TokenPos: integer;
+  Row: TNNetVolume);
 var
-  Depth, SrcBase: integer;
-  Norm: TNeuralFloat;
+  Depth: integer;
 begin
   Depth := NetOutput.Depth;
   if (NetOutput.SizeY <> 1) or (NetOutput.SizeX < 1) or (Depth < 1) then
-    ImportError('ClipExtractEmbedding: expected a (SeqLen,1,depth) ' +
+    ImportError('ClipCopyTokenRow: expected a (SeqLen,1,depth) ' +
       'volume, got ' + IntToStr(NetOutput.SizeX) + 'x' +
       IntToStr(NetOutput.SizeY) + 'x' + IntToStr(Depth) + '.');
   if (TokenPos < 0) or (TokenPos >= NetOutput.SizeX) then
-    ImportError('ClipExtractEmbedding: TokenPos ' + IntToStr(TokenPos) +
+    ImportError('ClipCopyTokenRow: TokenPos ' + IntToStr(TokenPos) +
       ' out of range 0..' + IntToStr(NetOutput.SizeX - 1) + '.');
-  Embedding.ReSize(1, 1, Depth);
-  SrcBase := TokenPos * Depth;
-  Move(NetOutput.FData[SrcBase], Embedding.FData[0], Depth * csNeuralFloatSize);
+  Row.ReSize(1, 1, Depth);
+  Move(NetOutput.FData[TokenPos * Depth], Row.FData[0],
+    Depth * csNeuralFloatSize);
+end;
+
+procedure ClipExtractEmbedding(NetOutput: TNNetVolume; TokenPos: integer;
+  Embedding: TNNetVolume);
+var
+  Depth: integer;
+  Norm: TNeuralFloat;
+begin
+  Depth := NetOutput.Depth;
+  ClipCopyTokenRow(NetOutput, TokenPos, Embedding);
   Norm := Sqrt(TNNetVolume.DotProduct(
     Embedding.GetRawPtr(0), Embedding.GetRawPtr(0), Depth));
   if Norm > 0 then
@@ -113612,6 +113651,7 @@ procedure TStableDiffusionPipeline.EncodePooledPhrases(
 var
   TokenLists: array of TNeuralIntegerArray;
   States: array of TNNetVolume;
+  PooledRows: TNNetVolumeList;
   TokenIds: TNNetVolume;
   PhrasePos, MaxPhrasePos, TokenPos, MaxTokenPos, EosPos, Hidden: integer;
 begin
@@ -113624,10 +113664,12 @@ begin
     States[PhrasePos] := TNNetVolume.Create();
   end;
   TokenIds := TNNetVolume.Create();
+  PooledRows := TNNetVolumeList.Create();
   try
     EncodeTokenIdLists(TokenLists, States, {ClipSkip=}0);
     Hidden := FTextConfig.Text.HiddenSize;
     Pooled.ReSize(MaxPhrasePos + 1, 1, Hidden);
+    PooledRows.AddVolumes(MaxPhrasePos + 1, 1, 1, Hidden);
     for PhrasePos := 0 to MaxPhrasePos do
     begin
       MaxTokenPos := High(TokenLists[PhrasePos]);
@@ -113635,10 +113677,11 @@ begin
       for TokenPos := 0 to MaxTokenPos do
         TokenIds.FData[TokenPos] := TokenLists[PhrasePos][TokenPos];
       EosPos := ClipTextEosPosition(TokenIds, FTextConfig.EosTokenId);
-      Move(States[PhrasePos].FData[EosPos * Hidden],
-        Pooled.FData[PhrasePos * Hidden], Hidden * csNeuralFloatSize);
+      ClipCopyTokenRow(States[PhrasePos], EosPos, PooledRows[PhrasePos]);
     end;
+    PooledRows.ConcatInto(Pooled);
   finally
+    PooledRows.Free;
     TokenIds.Free;
     for PhrasePos := 0 to MaxPhrasePos do States[PhrasePos].Free;
   end;
