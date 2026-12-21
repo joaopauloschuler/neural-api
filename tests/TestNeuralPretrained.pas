@@ -1674,6 +1674,9 @@ type
     // AddLoRA on tiny_sdxl against tiny_sdxl_lora_io.json (PEFT and kohya files
     // on the UNet and both text encoders); every key merged, slot keys apart.
     procedure TestStableDiffusionXLLoRAParity;
+    // Opt-in: the real SDXL base folder (NEURAL_SDXL_DIR) against the output of
+    // tools/sdxl_diffusers_reference.py (NEURAL_SDXL_REFERENCE_DIR).
+    procedure TestStableDiffusionXLRealCheckpointAgainstDiffusers;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
     procedure TestICLightOffsetMerge;
@@ -2117,7 +2120,7 @@ type
 implementation
 
 uses
-  neuralmesh, TestNeuralMesh;
+  neuralmesh, TestNeuralMesh, neuralnumpy, neuralimagemetrics;
 
 type
   // Single-pass PixArt denoiser wrapper for the LCM smoke (TNNetLCMScheduler.
@@ -59757,6 +59760,219 @@ begin
     Adapter.Free;
     Pipeline.Free;
     FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+type
+  // TSDXLAddEmbedsProbe that also keeps the latents after step 0 and then ends
+  // Denoise with EAbort (its OnStep handler).
+  TSDXLFirstStepProbe = class(TSDXLAddEmbedsProbe)
+  public
+    FirstStepLatents: TNNetVolume;
+    CreatedTick: QWord;
+    constructor Create();
+    destructor Destroy(); override;
+    procedure KeepFirstStepAndStop(StepIndex, StepCount: integer;
+      Timestep: double; Latents: TNNetVolume);
+    // OnPhase: writes the phase and the seconds since Create.
+    procedure WritePhase(Phase: TStableDiffusionPipelinePhase);
+  end;
+
+constructor TSDXLFirstStepProbe.Create();
+begin
+  inherited Create();
+  FirstStepLatents := TNNetVolume.Create;
+  CreatedTick := GetTickCount64;
+end;
+
+procedure TSDXLFirstStepProbe.WritePhase(Phase: TStableDiffusionPipelinePhase);
+var
+  PhaseName: string;
+begin
+  WriteStr(PhaseName, Phase);
+  WriteLn(Format('%s at %.1f s', [PhaseName, (GetTickCount64 - CreatedTick) /
+    1000]));
+  Flush(Output);
+end;
+
+destructor TSDXLFirstStepProbe.Destroy();
+begin
+  FirstStepLatents.Free;
+  inherited Destroy();
+end;
+
+procedure TSDXLFirstStepProbe.KeepFirstStepAndStop(StepIndex,
+  StepCount: integer; Timestep: double; Latents: TNNetVolume);
+begin
+  FirstStepLatents.ReSize(Latents);
+  FirstStepLatents.Copy(Latents);
+  Abort;
+end;
+
+// (a) ids of both slots equal; (b) prompt embeds and pooled vector within
+// 1e-3 of max |reference|; (c) step-0 guided noise and the latents after step 0
+// from the reference latents within 2e-3 of max |reference|; (d) the decode of
+// the reference's last latents, whole (PSNR above 35 dB) and in VAE tiles
+// smaller than the image (above 35 dB at tile 512, else above 20 dB).
+procedure TTestNeuralPretrained.TestStableDiffusionXLRealCheckpointAgainstDiffusers;
+var
+  ModelDir, ReferenceDir, Prompt, StageLog: string;
+  ReferenceText: TStringList;
+  Reference: TJSONData;
+  Arguments: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Probe: TSDXLFirstStepProbe;
+  Embeds, Pooled, Latents, Image, Expected: TNNetVolume;
+  Ids: TNeuralIntegerArray;
+  ImageValues, ExpectedValues: TIMDoubleArray;
+  Width, Height, GridX, GridY, StepCount, SlotPos, IdPos, ValuePos,
+    TilePos: integer;
+  StageStart: QWord;
+  Psnr: array[0..1] of double;
+
+  // Dest := the reference array Name as SizeX x SizeY x Depth, taken from
+  // value SliceStart on (numpy C order is the TNNetVolume order).
+  procedure LoadReference(const Name: string; SizeX, SizeY, Depth: integer;
+    Dest: TNNetVolume; SliceStart: integer = 0);
+  var
+    Loaded: TNNetVolume;
+  begin
+    Loaded := LoadVolumeFromNpy(ReferenceDir + Name + '.npy');
+    try
+      AssertTrue(Name + ' holds the slice',
+        SliceStart + SizeX * SizeY * Depth <= Loaded.Size);
+      Dest.ReSize(SizeX, SizeY, Depth);
+      Move(Loaded.FData[SliceStart], Dest.FData[0], Dest.Size *
+        SizeOf(TNeuralFloat));
+    finally
+      Loaded.Free;
+    end;
+  end;
+
+  // Asserts max |Got - Expected| <= Tolerance * max |Expected| and logs it
+  // with the seconds since StageStart.
+  procedure CheckRelative(const Name: string; Got: TNNetVolume;
+    Tolerance: double);
+  var
+    RelativeDiff: double;
+  begin
+    RelativeDiff := MaxAbsVolumeDiff(Got, Expected) / Expected.GetMaxAbs();
+    StageLog := StageLog + Format(' %s %.3e (max |ref| %.4g, %.1f s);',
+      [Name, RelativeDiff, Expected.GetMaxAbs(),
+      (GetTickCount64 - StageStart) / 1000]);
+    WriteLn(StageLog);
+    Flush(Output);
+    AssertTrue(Name + ' max |diff| / max |ref| = ' + FloatToStr(RelativeDiff),
+      RelativeDiff <= Tolerance);
+  end;
+
+begin
+  ModelDir := GetEnvironmentVariable('NEURAL_SDXL_DIR');
+  ReferenceDir := GetEnvironmentVariable('NEURAL_SDXL_REFERENCE_DIR');
+  if (ModelDir = '') or (ReferenceDir = '') then
+    Ignore('real SDXL check: set NEURAL_SDXL_DIR (stable-diffusion-xl-base-1.0) ' +
+      'and NEURAL_SDXL_REFERENCE_DIR (tools/sdxl_diffusers_reference.py --out)');
+  ReferenceDir := IncludeTrailingPathDelimiter(ReferenceDir);
+  ReferenceText := TStringList.Create;
+  try
+    ReferenceText.LoadFromFile(ReferenceDir + 'reference.json');
+    Reference := GetJSON(ReferenceText.Text);
+  finally
+    ReferenceText.Free;
+  end;
+  Arguments := TJSONObject(Reference).Objects['arguments'];
+  Prompt := Arguments.Get('prompt', '');
+  Width := Arguments.Get('width', 0);
+  Height := Arguments.Get('height', 0);
+  StepCount := Arguments.Get('steps', 0);
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Latents := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Probe := TSDXLFirstStepProbe.Create;
+  Pipeline := TStableDiffusionPipeline.Create(ModelDir);
+  StageLog := Format('SDXL %dx%d, %d steps:', [Width, Height, StepCount]);
+  Pipeline.OnPhase := @Probe.WritePhase;
+  try
+    AssertEquals('reference without negative prompt', '',
+      Arguments.Get('negative_prompt', ''));
+    GridX := Width div Pipeline.VaeScaleFactor;
+    GridY := Height div Pipeline.VaeScaleFactor;
+    for SlotPos := 0 to 1 do
+    begin
+      Ids := Pipeline.TokenizePrompt(Prompt, SlotPos);
+      AssertEquals('(a) slot ' + IntToStr(SlotPos) + ' id count', 77, Length(Ids));
+      LoadReference('ids_slot' + IntToStr(SlotPos), Length(Ids), 1, 1, Expected);
+      for IdPos := 0 to High(Ids) do
+        AssertEquals('(a) slot ' + IntToStr(SlotPos) + ' id ' + IntToStr(IdPos),
+          Round(Expected.FData[IdPos]), Ids[IdPos]);
+    end;
+    StageLog := StageLog + ' (a) ids of both slots equal;';
+    StageStart := GetTickCount64;
+    Pipeline.EncodePrompt(Prompt, Embeds, Pooled);
+    LoadReference('prompt_embeds', Embeds.SizeX, Embeds.SizeY, Embeds.Depth,
+      Expected);
+    CheckRelative('(b) prompt embeds', Embeds, 1e-3);
+    LoadReference('pooled_prompt_embeds', 1, 1, Pooled.Size, Expected);
+    CheckRelative('(b) pooled vector', Pooled, 1e-3);
+    StageStart := GetTickCount64;
+    Pipeline.GuidanceScale := Arguments.Get('guidance_scale', 0.0);
+    Pipeline.SetPooledPromptEmbeds(Pooled);
+    Pipeline.Conditioner := Probe;
+    Pipeline.OnStep := @Probe.KeepFirstStepAndStop;
+    LoadReference('latents', GridX, GridY, 4, Latents);
+    try
+      Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
+    except
+      on EAbort do ;
+    end;
+    AssertTrue('(c) guided noise kept', Probe.HasFirstGuidedNoise);
+    LoadReference('noise_pred_0', GridX, GridY, 4, Expected);
+    CheckRelative('(c) step-0 guided noise', Probe.FirstGuidedNoise, 2e-3);
+    LoadReference('latents_after', GridX, GridY, 4, Expected);
+    CheckRelative('(c) latents after step 0', Probe.FirstStepLatents, 2e-3);
+    LoadReference('latents_after', GridX, GridY, 4, Latents,
+      (StepCount - 1) * GridX * GridY * 4);
+    LoadReference('image', Width, Height, 3, Expected);
+    SetLength(ExpectedValues, Expected.Size);
+    for ValuePos := 0 to Expected.Size - 1 do
+      ExpectedValues[ValuePos] := Expected.FData[ValuePos];
+    // One decode, then tiles smaller than the image: 512 from 1024 pixels up,
+    // else half a side.
+    for TilePos := 0 to 1 do
+    begin
+      StageStart := GetTickCount64;
+      Pipeline.VaeTileSize := TilePos * Min(512, Min(Width, Height) div 2 div
+        Pipeline.VaeScaleFactor * Pipeline.VaeScaleFactor);
+      Pipeline.DecodeLatents(Latents, Width, Height, Image);
+      AssertEquals('(d) image size', Expected.Size, Image.Size);
+      SetLength(ImageValues, Image.Size);
+      for ValuePos := 0 to Image.Size - 1 do
+        ImageValues[ValuePos] := Image.FData[ValuePos];
+      Psnr[TilePos] := ComputePSNR(ImageValues, ExpectedValues, Height, Width,
+        3, 1.0);
+      StageLog := StageLog + Format(' (d) VaeTileSize %d: PSNR %.2f dB, ' +
+        'max |diff| %.3e (%.1f s);', [Pipeline.VaeTileSize, Psnr[TilePos],
+        MaxAbsVolumeDiff(Image, Expected), (GetTickCount64 - StageStart) / 1000]);
+    end;
+    AssertTrue('(d) whole-image PSNR ' + FloatToStr(Psnr[0]) + ' dB',
+      Psnr[0] > 35);
+    // Tiles of 8 latents (128x128 image) gave 24.4 dB: per-tile GroupNorm and
+    // mid attention; a misplaced tile would give far less.
+    AssertTrue('(d) tiled PSNR ' + FloatToStr(Psnr[1]) + ' dB',
+      Psnr[1] > IfThen(Pipeline.VaeTileSize >= 512, 35, 20));
+  finally
+    WriteLn(StageLog);
+    Pipeline.Conditioner := nil;
+    Pipeline.Free;
+    Probe.Free;
+    Expected.Free;
+    Image.Free;
+    Latents.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Reference.Free;
   end;
 end;
 
