@@ -10566,36 +10566,13 @@ function RunWebUISelfTest(): integer;
         'Content-Length: ' + LengthText + #13#10#13#10 + BodyText);
     end;
 
-    {$IFDEF LINUX}
-    // Sets VmHWM back to the current RSS (Linux 4.0 and later).
-    function ResetPeakRSS(): boolean;
-    var
-      ClearRefs: TFileStream;
-      Command: string;
-    begin
-      Result := false;
-      Command := '5';
-      try
-        ClearRefs := TFileStream.Create('/proc/self/clear_refs', fmOpenWrite);
-        try
-          ClearRefs.WriteBuffer(Command[1], 1);
-          Result := true;
-        finally
-          ClearRefs.Free;
-        end;
-      except
-        Result := false;
-      end;
-    end;
-    {$ENDIF}
-
     // A claimed-size file is refused as too_many_pixels naming SizeText, and
     // (Linux) the peak RSS of the request stays within 16 MiB.
     procedure CheckClaimedSize(const Name, FileBytes, SizeText: string);
     begin
       {$IFDEF LINUX}
       RSSBeforeKB := ProcessStatusKB('VmRSS');
-      if not ResetPeakRSS() then RSSBeforeKB := -1;
+      if not ResetProcessPeakRSS() then RSSBeforeKB := -1;
       {$ENDIF}
       ReplyCode := UploadAnswer(FileBytes);
       Check((ReplyCode = '400 too_many_pixels') and (Pos(SizeText, Body) > 0),

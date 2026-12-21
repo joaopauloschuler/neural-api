@@ -273,29 +273,6 @@ const
     'VAE decode', 'done');
   BytesPerMB = 1024 * 1024;
 
-// Sets VmHWM back to the current RSS (Linux 4.0 and later); false when
-// /proc/self/clear_refs is not writable.
-function ResetPeakRss(): boolean;
-var
-  ClearRefs: TFileStream;
-  Command: char;
-begin
-  Result := false;
-  if not FileExists('/proc/self/clear_refs') then exit;
-  Command := '5';
-  try
-    ClearRefs := TFileStream.Create('/proc/self/clear_refs', fmOpenWrite);
-    try
-      ClearRefs.WriteBuffer(Command, 1);
-      Result := true;
-    finally
-      ClearRefs.Free;
-    end;
-  except
-    Result := false;
-  end;
-end;
-
 constructor TStableDiffusionReporter.Create();
 begin
   inherited Create;
@@ -320,7 +297,7 @@ begin
       PhasePeakKB[FOpenPhase] := Max(PhasePeakKB[FOpenPhase],
         ProcessStatusKB('VmHWM'));
     // Unreadable or not resettable: no peaks rather than a whole-process one.
-    TracksPeaks := ResetPeakRss();
+    TracksPeaks := ResetProcessPeakRSS();
     if not TracksPeaks then ClearPhasePeaks();
     FOpenPhase := Phase;
   end;
