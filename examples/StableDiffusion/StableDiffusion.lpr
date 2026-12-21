@@ -1380,6 +1380,9 @@ begin
       raise Exception.Create('--original-size, --target-size, --crop, their ' +
         '--negative- twins and --encode-empty-negative need an SDXL folder ' +
         '(two text encoders); ' + Opt.ModelFolder + ' has one');
+    if (Pipeline.TextEncoderCount > 1) and (Opt.RelightImageFile <> '') then
+      raise Exception.Create('--relight (IC-Light) is not supported on an ' +
+        'SDXL folder');
     Pipeline.SizeConditioning := Opt.SizeConditioning;
     if Opt.HasNegativeSizeConditioning then
       Pipeline.NegativeSizeConditioning := Opt.NegativeSizeConditioning;

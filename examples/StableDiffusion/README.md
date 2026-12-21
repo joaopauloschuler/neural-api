@@ -587,8 +587,9 @@ StableDiffusion --model ~/models/stable-diffusion-xl-base-1.0 \
   --prompt "a photo of an astronaut riding a horse on mars" --steps 30 --int8
 ```
 
-The defaults come from the folder: guidance 5.0, the image size from the UNet
-`sample_size` (1024 for the base), the Euler scheduler. An empty `--negative`
+The defaults: guidance 5.0 (diffusers' SDXL default), the image size from the
+UNet `sample_size` (1024 for the base), the sampler from the scheduler config
+(Euler for the base). An empty `--negative`
 gives zero negative embeds and a zero pooled vector (`model_index.json`
 `force_zeros_for_empty_prompt`, property `ForceZerosForEmptyPrompt`);
 `--encode-empty-negative` encodes "" instead.
@@ -615,9 +616,9 @@ SDXL. `--freeu sdxl` is the diffusers SDXL preset (0.6,0.4,1.1,1.2).
 
 The pipeline refuses `--embedding` (textual inversion), `--edit-prompt`
 (Prompt-to-Prompt), `--null-text` and `--controlnet` on SDXL: the program
-prints the pipeline's `Error:` line and exits with code 1. `--ip-adapter` and
-`--gligen` stop the same way: an SD 1.x file does not fit the SDXL UNet, and
-the pipeline refuses both conditioners on SDXL. A refiner folder (no
+prints the pipeline's `Error:` line and exits with code 1. IP-Adapter
+(`--ip-adapter`), GLIGEN (`--gligen`) and IC-Light (`--relight`) are not
+supported on SDXL. A refiner folder (no
 `text_encoder/`) and a VAE with `latents_mean` are refused when the folder
 opens.
 
@@ -1427,8 +1428,8 @@ Stages of image 2 (wall time):
   `TestStableDiffusion2*` for SD 2.x; Euler a against diffusers with replayed
   noise in `TestNeuralDiffusion`). No real checkpoint has been run yet.
 * SDXL runs text-to-image and the options listed in [SDXL](#sdxl); textual
-  inversion, Prompt-to-Prompt, null-text inversion, ControlNet, IP-Adapter
-  and GLIGEN are refused on it, and so is the SDXL refiner.
+  inversion, Prompt-to-Prompt, null-text inversion, ControlNet, IP-Adapter,
+  GLIGEN and IC-Light are refused on it, and so is the SDXL refiner.
 * Euler with `linspace` spacing rounds the timesteps to integers; diffusers
   keeps fractional ones when `T - 1` is not a multiple of `steps - 1`.
 * Width and height must each be a multiple of the VAE factor (8 for SD 1.5;
