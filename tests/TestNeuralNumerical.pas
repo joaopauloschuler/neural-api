@@ -70,6 +70,10 @@ type
     // OpenCL vs the CPU; GptOssSinks puts TNNetGptOssSinkAttention in avSDPA's place.
     procedure CheckCachedDecodeOpenCLParity(Variant: TNNetAttentionVariant;
       GptOssSinks: boolean = false);
+    // Shared bodies of the int4 OpenCL parity tests with the FP32 B operand
+    // and with the half one (TNNet.OpenCLFP16 when pFP16).
+    procedure CheckInt4OpenCLParity(pFP16: boolean);
+    procedure CheckTiledGemmInt4OpenCLParity(pFP16: boolean);
     // Shared input+weight finite-difference check for an asymmetric kernel.
     procedure RectangularConvGradientCheckXY(pFeatureSizeX, pFeatureSizeY: integer; const ALabel: string);
     // Shared CPU-vs-device forward comparison for the fused MoE expert banks.
@@ -763,7 +767,7 @@ type
     // (upsample, space/depth, pixel shuffle, flip, pad, crop): they reuse each
     // other's buffers and the output equals the unshared and the CPU nets.
     procedure TestGatherCopyShareOutputsByLiveness;
-    // Int8 FP16 consumers of one resident source share one half copy per
+    // Int8 or int4 FP16 consumers of one resident source share one half copy per
     // forward (TNNet.ShareOpenCLHalfSourceCopies): casts counted, parity exact.
     procedure TestFP16HalfSourceCopyShared;
     // SuperPoint-shaped net with a pinned PadXY host tap: under sharing, the tap
@@ -949,6 +953,9 @@ type
     // reduce) vs an FP32 forward over the same dequantized weights, on the
     // pointwise, spatial (device im2col) and one-slab shapes. Coded by Claude (AI).
     procedure TestInt4OpenCLParity;
+    // The same shapes with TNNet.OpenCLFP16: FP16Active is true and the output
+    // stays within 1e-2 of the CPU int4 forward. Coded by Claude (AI).
+    procedure TestInt4FP16OpenCLParity;
     // Residual fusion (NEURAL_OPENCL_FUSE_RESIDUAL): input -> RMSNorm -> int4
     // linear -> sum with the input -> int4 linear -> sum. On: no cai_volume_sum
     // launch, the output within 1e-6 of the switch-off output, a host read of a
@@ -963,8 +970,12 @@ type
     // axis; the launch counter proves the tiled path ran. Coded by Claude (AI).
     procedure TestTiledGemmInt8OpenCLParity;
     procedure TestTiledGemmInt4OpenCLParity;
+    // The same shapes with TNNet.OpenCLFP16: large grid, block grid and
+    // split-K read a half B operand. Coded by Claude (AI).
+    procedure TestTiledGemmInt4FP16OpenCLParity;
     // Int4 block scales as half (QG13): only when every scale is exact in
-    // half, then bit-equal to FP32 scales; else FP32. Coded by Claude (AI).
+    // half, then bit-equal to FP32 scales; else FP32. With the FP32 and with the
+    // half B operand. Coded by Claude (AI).
     procedure TestInt4HalfScalesOpenCLParity;
     // AutoTiledGemmCodesGrid: block for big column windows, else large; never
     // block below 128 columns or with over 20% padded columns. Coded by Claude (AI).
@@ -83052,8 +83063,11 @@ end;
 // two differ only in float accumulation order. The CPU int4 forward quantizes
 // its input to int8 as well, so it is held to a looser bound.
 
-procedure TTestNeuralNumerical.TestInt4OpenCLParity;
+procedure TTestNeuralNumerical.CheckInt4OpenCLParity(pFP16: boolean);
 {$IFDEF OpenCL}
+var
+  Prefix: string;
+
   procedure RunConv(const aName: string; pInputSize, pInputDepth, pNeurons,
     pFeatureSize, pPadding: integer; UseReLU: boolean);
   var
@@ -83064,7 +83078,7 @@ procedure TTestNeuralNumerical.TestInt4OpenCLParity;
     PlatformId: cl_platform_id;
     DeviceId: cl_device_id;
     i: integer;
-    Diff, MaxDiffGPU, MaxDiffCPU, MaxAbs, Tol: TNeuralFloat;
+    Diff, MaxDiffGPU, MaxDiffCPU, MaxDiffTwin, MaxAbs, Tol: TNeuralFloat;
     procedure BuildNet(var pNN: TNNet; var pConv: TNNetConvolutionBase);
     var
       NeuronCnt: integer;
@@ -83109,19 +83123,22 @@ procedure TTestNeuralNumerical.TestInt4OpenCLParity;
 
       Conv.SetTrainable(False, False);
       NN.QuantizeWeightsInt4();
-      AssertTrue('Int4OpenCL ' + aName + ' twin is int4', Conv.WeightsQuantizedInt4);
+      AssertTrue(Prefix + aName + ' twin is int4', Conv.WeightsQuantizedInt4);
       NN.Compute(Input);
       OutCPU.Copy(NN.GetLastLayer.Output);
 
       NN.ForceOpenCL(True);
+      NN.OpenCLFP16 := pFP16; // before EnableOpenCL: it sizes the half B buffer
       NN.EnableOpenCL(PlatformId, DeviceId);
       try
+        AssertTrue(Prefix + aName + ' B operand format', Conv.FP16Active = pFP16);
         NN.Compute(Input);
         NN.Compute(Input); // resident codes/scales/bias + partial buffer reuse
-        AssertEquals('Int4OpenCL ' + aName + ' output size match', OutRef.Size,
+        AssertEquals(Prefix + aName + ' output size match', OutRef.Size,
           NN.GetLastLayer.Output.Size);
         MaxDiffGPU := 0;
         MaxDiffCPU := 0;
+        MaxDiffTwin := 0;
         MaxAbs := 0;
         for i := 0 to OutRef.Size - 1 do
         begin
@@ -83129,22 +83146,33 @@ procedure TTestNeuralNumerical.TestInt4OpenCLParity;
           if Diff > MaxDiffGPU then MaxDiffGPU := Diff;
           Diff := Abs(OutRef.Raw[i] - OutCPU.Raw[i]);
           if Diff > MaxDiffCPU then MaxDiffCPU := Diff;
+          Diff := Abs(OutCPU.Raw[i] - NN.GetLastLayer.Output.Raw[i]);
+          if Diff > MaxDiffTwin then MaxDiffTwin := Diff;
           if Abs(OutRef.Raw[i]) > MaxAbs then MaxAbs := Abs(OutRef.Raw[i]);
         end;
       finally
         NN.ForceOpenCL(False);
       end;
-      WriteLn('  Int4OpenCL ', aName, ' parity: gpu max|diff|=', MaxDiffGPU:0:9,
-        ' cpu-int8-input max|diff|=', MaxDiffCPU:0:6, ' max|ref|=', MaxAbs:0:6,
+      WriteLn('  ', Prefix, aName, ' parity: gpu max|diff|=', MaxDiffGPU:0:9,
+        ' cpu-int8-input max|diff|=', MaxDiffCPU:0:6,
+        ' gpu vs cpu int4 max|diff|=', MaxDiffTwin:0:6, ' max|ref|=', MaxAbs:0:6,
         ' gpu forwards=', Conv.ForwardGPUCnt);
-      AssertTrue('Int4OpenCL ' + aName + ' ran on the device: ForwardGPUCnt = ' +
+      AssertTrue(Prefix + aName + ' ran on the device: ForwardGPUCnt = ' +
         IntToStr(Conv.ForwardGPUCnt) + ' must be 2', Conv.ForwardGPUCnt = 2);
-      if MaxAbs < 1 then Tol := 1e-4 else Tol := 1e-4 * MaxAbs;
-      AssertTrue('Int4OpenCL ' + aName + ' device vs dequantized FP32: max |diff| = ' +
+      // A half B carries about 5e-4 relative error per element.
+      if pFP16 then
+      begin
+        Tol := 1e-2;
+        AssertTrue(Prefix + aName + ' OpenCL vs CPU int4: max |diff| = ' +
+          FloatToStr(MaxDiffTwin) + ' must be < ' + FloatToStr(Tol),
+          MaxDiffTwin < Tol);
+      end
+      else if MaxAbs < 1 then Tol := 1e-4 else Tol := 1e-4 * MaxAbs;
+      AssertTrue(Prefix + aName + ' device vs dequantized FP32: max |diff| = ' +
         FloatToStr(MaxDiffGPU) + ' must be < ' + FloatToStr(Tol), MaxDiffGPU < Tol);
       // The CPU int4 route also quantizes the input (int8, one scale per tensor).
       if MaxAbs < 1 then Tol := 2e-2 else Tol := 2e-2 * MaxAbs;
-      AssertTrue('Int4OpenCL ' + aName + ' CPU int4 x int8 vs dequantized FP32: ' +
+      AssertTrue(Prefix + aName + ' CPU int4 x int8 vs dequantized FP32: ' +
         'max |diff| = ' + FloatToStr(MaxDiffCPU) + ' must be < ' + FloatToStr(Tol),
         MaxDiffCPU < Tol);
     finally
@@ -83157,6 +83185,7 @@ procedure TTestNeuralNumerical.TestInt4OpenCLParity;
     end;
   end;
 begin
+  if pFP16 then Prefix := 'Int4FP16OpenCL ' else Prefix := 'Int4OpenCL ';
   // Decode GEMV shape: 2048 inputs = 64 blocks, 16 slabs of 4 blocks, one B.
   RunConv('1x1 d2048 n512 linear', 1, 2048, 512, 1, 0, false);
   RunConv('1x1 d2048 n512 relu', 1, 2048, 512, 1, 0, true);
@@ -83173,6 +83202,16 @@ begin
 end;
 {$ENDIF}
 
+procedure TTestNeuralNumerical.TestInt4OpenCLParity;
+begin
+  CheckInt4OpenCLParity({pFP16=}false);
+end;
+
+procedure TTestNeuralNumerical.TestInt4FP16OpenCLParity;
+begin
+  CheckInt4OpenCLParity({pFP16=}true);
+end;
+
 // QG9 of the qwen3_5 int4 OpenCL entry. 256 inputs = 8 blocks: a GEMV on the
 // split-K pair with two slabs. The same net runs with the switch off (the
 // reference: two cai_volume_sum launches per pass) and on. Coded by Claude (AI).
@@ -83186,7 +83225,7 @@ var
   DeviceId: cl_device_id;
   ProfilingWas, FuseWas: boolean;
 
-  procedure RunCase(pSecondReader: boolean);
+  procedure RunCase(pSecondReader: boolean; pFP16: boolean = false);
   var
     NN: TNNet;
     Input, OutOff: TNNetVolume;
@@ -83197,6 +83236,7 @@ var
     Mode: string;
   begin
     if pSecondReader then Mode := 'second reader: ' else Mode := 'one reader: ';
+    if pFP16 then Mode := 'half B, ' + Mode;
     if pSecondReader then Fusions := 1 else Fusions := 2;
     RandSeed := 20261204;
     NN := TNNet.Create();
@@ -83226,7 +83266,10 @@ var
         (Lin2 as TNNetConvolutionBase).WeightsQuantizedInt4);
       NN.ForceOpenCL(True);
       NN.FuseOpenCLResidualSums := true;
+      NN.OpenCLFP16 := pFP16;
       NN.EnableOpenCL(PlatformId, DeviceId);
+      AssertTrue(Mode + 'B operand format',
+        (Lin1 as TNNetConvolutionBase).FP16Active = pFP16);
       try
         AssertEquals(Mode + 'planned fusions', Fusions,
           NN.OpenCLResidualFusionCount());
@@ -83362,6 +83405,7 @@ begin
     SetOpenCLEventProfiling(true);
     RunCase({pSecondReader=}false);
     RunCase({pSecondReader=}true);
+    RunCase({pSecondReader=}false, {pFP16=}true);
     RunUnrelatedPrevLayerCase();
   finally
     SetOpenCLFuseResidual(FuseWas);
@@ -83637,8 +83681,11 @@ end;
 // rows. cai_dot_product_int4_tiled multiplies (code - 8) * scale, exactly the
 // dequantized weight the oracle holds, so it is checked against that oracle
 // and against the split-K pair (block-sum-then-scale) at the FP32 tolerance.
-procedure TTestNeuralNumerical.TestTiledGemmInt4OpenCLParity;
+procedure TTestNeuralNumerical.CheckTiledGemmInt4OpenCLParity(pFP16: boolean);
 {$IFDEF OpenCL}
+var
+  Prefix: string;
+
   procedure RunPointwise(const aName: string; pColumns, pInputs, pNeurons: integer;
     ActFn: TNeuralActivationFunction; ActDeriv: TNeuralActivationFunction;
     pSuppressBias: integer; ExpectTiled: boolean;
@@ -83707,11 +83754,13 @@ procedure TTestNeuralNumerical.TestTiledGemmInt4OpenCLParity;
 
       Conv.SetTrainable(False, False);
       NN.QuantizeWeightsInt4();
-      AssertTrue('TiledGemmInt4 ' + aName + ' twin is int4', Conv.WeightsQuantizedInt4);
+      AssertTrue(Prefix + aName + ' twin is int4', Conv.WeightsQuantizedInt4);
 
       NN.ForceOpenCL(True);
+      NN.OpenCLFP16 := pFP16; // before EnableOpenCL: it sizes the half B buffer
       NN.EnableOpenCL(PlatformId, DeviceId);
       try
+        AssertTrue(Prefix + aName + ' B operand format', Conv.FP16Active = pFP16);
         SetTiledGemmMinColumns(csTiledGemmMinColumns);
         // The two grids of the code kernels over the same resident codes/
         // scales/bias and bound tiled arguments; the large grid unsplit.
@@ -83739,7 +83788,7 @@ procedure TTestNeuralNumerical.TestTiledGemmInt4OpenCLParity;
         SetTiledGemmMinColumns(0);
         NN.Compute(Input);
         OutUntiled.Copy(NN.GetLastLayer.Output);
-        AssertEquals('TiledGemmInt4 ' + aName + ' switched-off path launched no tile',
+        AssertEquals(Prefix + aName + ' switched-off path launched no tile',
           TiledLaunches, Conv.OpenCLTiledGemmLaunchCount());
       finally
         SetTiledGemmMinColumns(csTiledGemmMinColumns);
@@ -83747,7 +83796,7 @@ procedure TTestNeuralNumerical.TestTiledGemmInt4OpenCLParity;
         SetTiledGemmSplitK(csTiledGemmSplitKAuto);
         NN.ForceOpenCL(False);
       end;
-      AssertEquals('TiledGemmInt4 ' + aName + ' output size match', OutRef.Size,
+      AssertEquals(Prefix + aName + ' output size match', OutRef.Size,
         OutTiled.Size);
       MaxDiffRef := 0;
       MaxDiffKernels := 0;
@@ -83768,34 +83817,36 @@ procedure TTestNeuralNumerical.TestTiledGemmInt4OpenCLParity;
           end;
         if Abs(OutRef.Raw[i]) > MaxAbs then MaxAbs := Abs(OutRef.Raw[i]);
       end;
-      WriteLn('  TiledGemmInt4 ', aName, ': tiled vs dequantized FP32 max|diff|=',
+      WriteLn('  ', Prefix, aName, ': tiled vs dequantized FP32 max|diff|=',
         MaxDiffRef:0:9, ' tiled vs split-K max|diff|=', MaxDiffKernels:0:9,
         ' max|ref|=', MaxAbs:0:6, ' tiled launches=', TiledLaunches,
         ' gpu forwards=', Conv.ForwardGPUCnt, ' K-splits=', SplitsRan[0], '/',
         SplitsRan[1]);
       SplitPos := Ord(pSplitA > 0) + Ord(pSplitB > 0);
-      AssertEquals('TiledGemmInt4 ' + aName + ' ran on the device: ForwardGPUCnt',
+      AssertEquals(Prefix + aName + ' ran on the device: ForwardGPUCnt',
         3 + SplitPos, Conv.ForwardGPUCnt);
       if ExpectTiled then ExpectedLaunches := 2 + SplitPos else ExpectedLaunches := 0;
-      AssertEquals('TiledGemmInt4 ' + aName + ' tiled launches', ExpectedLaunches,
+      AssertEquals(Prefix + aName + ' tiled launches', ExpectedLaunches,
         TiledLaunches);
       if ExpectTiled then
       begin
-        AssertEquals('TiledGemmInt4 ' + aName + ' large grid lanes',
+        AssertEquals(Prefix + aName + ' large grid lanes',
           csTiledGemmCodesLanes, LargeLanes);
-        AssertEquals('TiledGemmInt4 ' + aName + ' block grid lanes',
+        AssertEquals(Prefix + aName + ' block grid lanes',
           csTiledGemmBlockLanes, BlockLanes);
         for SplitPos := 0 to 1 do
           if SplitRequests[SplitPos] > 0 then
-            AssertEquals('TiledGemmInt4 ' + aName + ' K-splits for ' +
+            AssertEquals(Prefix + aName + ' K-splits for ' +
               IntToStr(SplitRequests[SplitPos]) + ' requested',
               FitTiledGemmSplitCount(pInputs, SplitRequests[SplitPos]),
               SplitsRan[SplitPos]);
       end;
       if MaxAbs < 1 then Tol := 1e-4 else Tol := 1e-4 * MaxAbs;
-      AssertTrue('TiledGemmInt4 ' + aName + ' tiled vs split-K: max |diff| = ' +
+      AssertTrue(Prefix + aName + ' tiled vs split-K: max |diff| = ' +
         FloatToStr(MaxDiffKernels) + ' must be < ' + FloatToStr(Tol), MaxDiffKernels < Tol);
-      AssertTrue('TiledGemmInt4 ' + aName + ' tiled vs dequantized FP32: max |diff| = ' +
+      // Both kernel routes read the same half B; the FP32 oracle does not.
+      if pFP16 then Tol := 1e-2;
+      AssertTrue(Prefix + aName + ' tiled vs dequantized FP32: max |diff| = ' +
         FloatToStr(MaxDiffRef) + ' must be < ' + FloatToStr(Tol), MaxDiffRef < Tol);
     finally
       for SplitPos := 0 to 1 do OutSplit[SplitPos].Free;
@@ -83810,6 +83861,7 @@ procedure TTestNeuralNumerical.TestTiledGemmInt4OpenCLParity;
     end;
   end;
 begin
+  if pFP16 then Prefix := 'TiledGemmInt4FP16 ' else Prefix := 'TiledGemmInt4 ';
   // Below the threshold: the split-K pair, no tile. 2048 = 64 blocks.
   RunPointwise('1 col 2048x96 relu bias', 1, 2048, 96,
     @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false);
@@ -83856,6 +83908,16 @@ begin
 end;
 {$ENDIF}
 
+procedure TTestNeuralNumerical.TestTiledGemmInt4OpenCLParity;
+begin
+  CheckTiledGemmInt4OpenCLParity({pFP16=}false);
+end;
+
+procedure TTestNeuralNumerical.TestTiledGemmInt4FP16OpenCLParity;
+begin
+  CheckTiledGemmInt4OpenCLParity({pFP16=}true);
+end;
+
 // --- Int4 block scales stored as half (QG13) ----------------------------------
 //
 // BlockScalesExactInHalf on single bit patterns, then two identical int4
@@ -83879,7 +83941,8 @@ const
   skTiny = 2;      // row 1 weights about 1e-7: scale under 6e-8
   skHuge = 3;      // row 1 weights about 1e6: scale above 65504
 var
-  SwitchWas: boolean;
+  SwitchWas, UseFP16: boolean;
+  Prefix: string;
   Patterns: array[0..2] of LongWord;
 
   // BlockScalesExactInHalf of the single with bits pBits.
@@ -83972,7 +84035,10 @@ var
         SetInt4HalfBlockScales(Side = 1);
         try
           NNs[Side].ForceOpenCL(True);
+          NNs[Side].OpenCLFP16 := UseFP16;
           NNs[Side].EnableOpenCL(PlatformId, DeviceId);
+          AssertTrue(Prefix + aName + ' B operand format',
+            Convs[Side].FP16Active = UseFP16);
           SetTiledGemmMinColumns(csTiledGemmMinColumns);
           SetTiledGemmSplitK(0);
           SetTiledGemmCodesGrid(tgcLarge);
@@ -83993,7 +84059,7 @@ var
           TiledLaunches[Side] := Convs[Side].OpenCLTiledGemmLaunchCount();
           SetTiledGemmMinColumns(0);
           RunPath(Side, 3);
-          AssertTrue('Int4HalfScales ' + aName + ' side ' + IntToStr(Side) +
+          AssertTrue(Prefix + aName + ' side ' + IntToStr(Side) +
             ' scale format', Convs[Side].OpenCLHalfBlockScales() =
             ((Side = 1) and ExpectHalf));
         finally
@@ -84005,23 +84071,23 @@ var
       end;
       if ExpectTiled then
       begin
-        AssertEquals('Int4HalfScales ' + aName + ' tiled launches, half side',
+        AssertEquals(Prefix + aName + ' tiled launches, half side',
           TiledLaunches[0], TiledLaunches[1]);
-        AssertEquals('Int4HalfScales ' + aName + ' tiled launches, FP32 side',
+        AssertEquals(Prefix + aName + ' tiled launches, FP32 side',
           2 + Ord(pSplit > 0), TiledLaunches[0]);
-        AssertEquals('Int4HalfScales ' + aName + ' large grid lanes',
+        AssertEquals(Prefix + aName + ' large grid lanes',
           LargeLanes[0], LargeLanes[1]);
-        AssertEquals('Int4HalfScales ' + aName + ' block grid lanes',
+        AssertEquals(Prefix + aName + ' block grid lanes',
           BlockLanes[0], BlockLanes[1]);
       end
       else
-        AssertEquals('Int4HalfScales ' + aName + ' no tile', 0, TiledLaunches[1]);
+        AssertEquals(Prefix + aName + ' no tile', 0, TiledLaunches[1]);
       if pSuppressBias = 1 then Expected := 0
       else Expected := 0.25 * Sin(0.3);
       for PathPos := 0 to cPaths - 1 do
         if Ran[PathPos] then
         begin
-          AssertEquals('Int4HalfScales ' + aName + ' output size',
+          AssertEquals(Prefix + aName + ' output size',
             Outs[0, PathPos].Size, Outs[1, PathPos].Size);
           MaxDiff := 0;
           MaxAbs := 0;
@@ -84039,15 +84105,15 @@ var
             Diff := Abs(Outs[1, PathPos][Col, 0, 1] - Expected);
             if Diff > ZeroRowDiff then ZeroRowDiff := Diff;
           end;
-          WriteLn('  Int4HalfScales ', aName, ' path ', PathPos,
+          WriteLn('  ', Prefix, aName, ' path ', PathPos,
             ': on vs off max|diff|=', MaxDiff:0:9, ' max|ref|=',
             MaxAbs:0:6, ' row 1 vs bias=', ZeroRowDiff:0:9);
           // Half scales equal to the FP32 ones give the same float operations.
-          AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
+          AssertTrue(Prefix + aName + ' path ' + IntToStr(PathPos) +
             ': on and off must be equal, max |diff| = ' + FloatToStr(MaxDiff),
             MaxDiff = 0);
           if ExpectHalf and ZeroRowIsBias then
-            AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
+            AssertTrue(Prefix + aName + ' path ' + IntToStr(PathPos) +
               ': the zero row must be the bias, |diff| = ' +
               FloatToStr(ZeroRowDiff), ZeroRowDiff < 1e-6);
         end;
@@ -84083,49 +84149,54 @@ begin
     BlockScalesExactInHalf(@Patterns[0], 3));
   SwitchWas := Int4HalfBlockScales();
   try
-    // GEMV shapes of TestInt4OpenCLParity / TestTiledGemmInt4OpenCLParity
-    // (split-K pair only): 64 blocks over 16 slabs; 3 blocks, KSplits = 1.
-    RunPointwise('1 col 2048x512 identity bias', 1, 2048, 512,
-      @Identity, @IdentityDerivative, 0, false, true);
-    RunPointwise('1 col 2048x96 relu bias', 1, 2048, 96,
-      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
-    RunPointwise('1 col 96x64 relu bias', 1, 96, 64,
-      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
-    RunPointwise('7 col 96x64 identity nobias', 7, 96, 64,
-      @Identity, @IdentityDerivative, 1, false, true);
-    // Tiled shapes of TestTiledGemmInt4OpenCLParity.
-    RunPointwise('16 col 96x200 relu bias', 16, 96, 200,
-      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, true, 2);
-    RunPointwise('64 col 2080x130 identity nobias', 64, 2080, 130,
-      @Identity, @IdentityDerivative, 1, true, true, 4);
-    RunPointwise('130 col 160x257 swish bias', 130, 160, 257,
-      @Swish, @SwishDerivative, 0, true, false, 2);
-    RunPointwise('17 col 64x5 identity nobias', 17, 64, 5,
-      @Identity, @IdentityDerivative, 1, true, true);
-    RunPointwise('17 col 64x515 identity nobias', 17, 64, 515,
-      @Identity, @IdentityDerivative, 1, true, true, 2);
-    RunPointwise('136 col 96x262 swish bias', 136, 96, 262,
-      @Swish, @SwishDerivative, 0, true, false);
-    RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
-      @Identity, @IdentityDerivative, 1, true, true);
-    // One scale a half cannot store exactly keeps the layer on FP32 scales:
-    // the split-K pair and the tiled kernels.
-    RunPointwise('1 col 2048x96 relu bias subnormal', 1, 2048, 96,
-      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
-      0, skSubnormal);
-    RunPointwise('16 col 96x200 relu bias subnormal', 16, 96, 200,
-      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
-      2, skSubnormal);
-    RunPointwise('1 col 2048x96 relu bias tiny', 1, 2048, 96,
-      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
-      0, skTiny);
-    RunPointwise('16 col 96x200 relu bias tiny', 16, 96, 200,
-      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
-      2, skTiny);
-    RunPointwise('1 col 2048x96 identity bias huge', 1, 2048, 96,
-      @Identity, @IdentityDerivative, 0, false, false, 0, skHuge);
-    RunPointwise('16 col 96x200 identity bias huge', 16, 96, 200,
-      @Identity, @IdentityDerivative, 0, true, false, 2, skHuge);
+    for UseFP16 := false to true do
+    begin
+      if UseFP16 then Prefix := 'Int4HalfScales half B '
+      else Prefix := 'Int4HalfScales ';
+      // GEMV shapes of TestInt4OpenCLParity / TestTiledGemmInt4OpenCLParity
+      // (split-K pair only): 64 blocks over 16 slabs; 3 blocks, KSplits = 1.
+      RunPointwise('1 col 2048x512 identity bias', 1, 2048, 512,
+        @Identity, @IdentityDerivative, 0, false, true);
+      RunPointwise('1 col 2048x96 relu bias', 1, 2048, 96,
+        @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+      RunPointwise('1 col 96x64 relu bias', 1, 96, 64,
+        @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+      RunPointwise('7 col 96x64 identity nobias', 7, 96, 64,
+        @Identity, @IdentityDerivative, 1, false, true);
+      // Tiled shapes of TestTiledGemmInt4OpenCLParity.
+      RunPointwise('16 col 96x200 relu bias', 16, 96, 200,
+        @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, true, 2);
+      RunPointwise('64 col 2080x130 identity nobias', 64, 2080, 130,
+        @Identity, @IdentityDerivative, 1, true, true, 4);
+      RunPointwise('130 col 160x257 swish bias', 130, 160, 257,
+        @Swish, @SwishDerivative, 0, true, false, 2);
+      RunPointwise('17 col 64x5 identity nobias', 17, 64, 5,
+        @Identity, @IdentityDerivative, 1, true, true);
+      RunPointwise('17 col 64x515 identity nobias', 17, 64, 515,
+        @Identity, @IdentityDerivative, 1, true, true, 2);
+      RunPointwise('136 col 96x262 swish bias', 136, 96, 262,
+        @Swish, @SwishDerivative, 0, true, false);
+      RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
+        @Identity, @IdentityDerivative, 1, true, true);
+      // One scale a half cannot store exactly keeps the layer on FP32 scales:
+      // the split-K pair and the tiled kernels.
+      RunPointwise('1 col 2048x96 relu bias subnormal', 1, 2048, 96,
+        @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
+        0, skSubnormal);
+      RunPointwise('16 col 96x200 relu bias subnormal', 16, 96, 200,
+        @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
+        2, skSubnormal);
+      RunPointwise('1 col 2048x96 relu bias tiny', 1, 2048, 96,
+        @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
+        0, skTiny);
+      RunPointwise('16 col 96x200 relu bias tiny', 16, 96, 200,
+        @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
+        2, skTiny);
+      RunPointwise('1 col 2048x96 identity bias huge', 1, 2048, 96,
+        @Identity, @IdentityDerivative, 0, false, false, 0, skHuge);
+      RunPointwise('16 col 96x200 identity bias huge', 16, 96, 200,
+        @Identity, @IdentityDerivative, 0, true, false, 2, skHuge);
+    end;
   finally
     SetInt4HalfBlockScales(SwitchWas);
   end;
@@ -85663,12 +85734,12 @@ end;
 procedure TTestNeuralNumerical.TestFP16HalfSourceCopyShared;
 {$IFDEF OpenCL}
 const
-  cDepth = 16;
+  cDepth = 32; // one Q4_0 block
 var
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
 
-  function BuildNet(pTwoSources: boolean): TNNet;
+  function BuildNet(pTwoSources, pInt4: boolean): TNNet;
   var
     A, C1, C2, B, D1, D2: TNNetLayer;
     LayerCnt, NeuronCnt, WeightCnt: integer;
@@ -85700,7 +85771,8 @@ var
       end;
       Result.Layers[LayerCnt].FlushWeightCache();
     end;
-    Result.QuantizeWeightsInt8();
+    if pInt4 then Result.QuantizeWeightsInt4()
+    else Result.QuantizeWeightsInt8();
   end;
 
   function CastLaunches(NN: TNNet): integer;
@@ -85713,9 +85785,10 @@ var
   end;
 
   // pSources counts the distinct resident sources (the input included) and
-  // pConsumers their int8 FP16 consumers: the casts per forward with and without sharing.
+  // pConsumers their FP16 consumers: the casts per forward with and without sharing.
   procedure RunCase(const aName: string; pTwoSources, pLiveness,
-    pSharedKernel: boolean; pSources, pConsumers: integer);
+    pSharedKernel: boolean; pSources, pConsumers: integer;
+    pInt4: boolean = false);
   var
     NetCPU, NetOff, NetOn: TNNet;
     Inputs: array[0..1] of TNNetVolume;
@@ -85723,9 +85796,9 @@ var
     PassPos, InputPos, LayerCnt, OtherCnt, CastsOn, CastsOff, ReusedCount: integer;
     Diff, MaxAbs: TNeuralFloat;
   begin
-    NetCPU := BuildNet(pTwoSources);
-    NetOff := BuildNet(pTwoSources);
-    NetOn := BuildNet(pTwoSources);
+    NetCPU := BuildNet(pTwoSources, pInt4);
+    NetOff := BuildNet(pTwoSources, pInt4);
+    NetOn := BuildNet(pTwoSources, pInt4);
     for InputPos := 0 to 1 do
     begin
       Inputs[InputPos] := TNNetVolume.Create(4, 4, cDepth);
@@ -85839,6 +85912,8 @@ begin
   // Sources: the input and A (+ the first sum and B); consumers: A, C1, C2 (+ B, D1, D2).
   RunCase('one source, two consumers', false, false, true, 2, 3);
   RunCase('two sources, liveness sharing', true, true, true, 4, 6);
+  RunCase('int4, two sources, liveness sharing', true, true, true, 4, 6,
+    {pInt4=}true);
   RunCase('per-layer queues', false, false, false, 2, 3);
 end;
 {$ELSE}

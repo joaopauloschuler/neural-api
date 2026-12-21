@@ -816,29 +816,30 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `--gpu` (2274) and for every weight mode other than `--int8` (2279),
       prints the notice (2488) and assigns `TNNet.OpenCLFP16` on `NN`,
       `WindowNN` and `TailNN` before each `EnableOpenCL` (2497, 2502, 2513).
-      `TNNet.FOpenCLFP16` (neuralnetwork.pas:21531) has two readers:
-      `TNNetConvolutionBase.ShouldOpenCLFP16` (93360: `FQuantInt8 and
-      FNN.FOpenCLFP16`) and `TNNet.PrepareForwardPass` (151562, the pass id of
+      `TNNet.FOpenCLFP16` (neuralnetwork.pas) has two readers:
+      `TNNetConvolutionBase.ShouldOpenCLFP16` (true for int8 and int4 weights
+      when the net has the flag) and `TNNet.PrepareForwardPass` (the pass id of
       the shared half copy). examples/GemmBench has its own switch (`--b
       fp16`). No other program reads it.
       How a layer selects the kernel: `TNNetLayerConcatedWeights.EnableOpenCL`
-      (93494) asks `ShouldOpenCLFP16`, fetches `cai_dot_product_int8_h` from
-      the net's kernel list (`TNNet.GetKernel`, 150930) and sets
-      `FFP16Active` only when that kernel exists. `PrepareInt8DotCL` (93589)
-      passes `FFP16Active` to `TDotProductSharedKernel.PrepareForComputeInt8`
-      (neuralopencl.pas:1519), which sets `FFP16Activations` (1542) and
-      creates `FInputBufferBsFP16` (1560). From then on
-      `TiledCodesKernelName` (2222), `PrepareSplitK` (2851) and the
-      single-pass clone (3260) pick the `_h` entry point, and
-      `TNNetConvolutionBase.EnableOpenCL` picks `cai_im2col_h` (93405).
+      asks `ShouldOpenCLFP16`, fetches `cai_dot_product_int8_h` (int8 weights)
+      or `cai_dot_product_int4_splitk_h` (int4 weights) from the net's kernel
+      list (`TNNet.GetKernel`) and sets `FFP16Active` only when that kernel
+      exists. `PrepareInt8DotCL` and `PrepareInt4DotCL` pass `FFP16Active` to
+      `TDotProductSharedKernel`, whose `PrepareFP16BOperandBuffer` sets
+      `FFP16Activations` and creates `FInputBufferBsFP16`. From then on
+      `CodesKernelName` (the tiled kernels and the int4 split-K),
+      `PrepareSplitK` and the int8 single-pass clone pick the `_h` entry
+      point, and `TNNetConvolutionBase.EnableOpenCL` picks `cai_im2col_h`.
+      With half block scales the int4 names end in `_h_hs`.
       `TEasyOpenCL` compiles one program from neural.cl; a kernel the OpenCL
       device rejects comes back unassigned and the layer keeps the FP32 B
       operand.
       Where FP32 becomes half: only in OpenCL memory. The host has no half
-      type (`csHalfSize`, neuralopencl.pas:66) and uploads FP32.
-      `cai_f32_to_half` (neural.cl:4081) casts a bound source or an uploaded
-      B operand (`PrepareInt8BOperand`, neuralopencl.pas:2910);
-      `cai_im2col_h` (4050) writes half while it gathers. Buffers that hold
+      type (`csHalfSize`, neuralopencl.pas) and uploads FP32.
+      `cai_f32_to_half` (launched by `TEasyOpenCL.RunF32ToHalf`) casts a bound
+      source or an uploaded B operand (`PrepareBOperand`, neuralopencl.pas);
+      `cai_im2col_h` writes half while it gathers. Buffers that hold
       half: `FInputBufferBsFP16` of each `TDotProductSharedKernel`;
       `TNNetLayer.FOpenCLHalfCopy` (neuralnetwork.pas), which is a
       reference to the `FInputBufferBsFP16` of the first consumer of a source
@@ -859,31 +860,28 @@ tools under `tools/` need no approval when they help the Pascal coding.
       thread target (`Int8SplitCount`) and the single pass
       `cai_dot_product_int8_h` otherwise (the LM head). A prefill window of
       16 or more columns runs `cai_dot_product_int8_tiled_h`, its `_block`
-      grid or `cai_dot_product_int8_tiled_h_splitk`.
+      grid or `cai_dot_product_int8_tiled_h_splitk`. Int4 weights take the
+      `_int4_` twins; their split-K pair also serves the LM head.
       Map of the GEMMs a chat decode step can run on OpenCL:
 
       | Layer / kernel | Half path | Where |
       | --- | --- | --- |
       | linear, int8 weights: `cai_dot_product_int8_h`, `_splitk_h` + `_splitk_reduce`, `_tiled_h`, `_tiled_h_splitk`, `_tiled_h_block` | yes | neural.cl |
-      | spatial convolution, int8 weights: `cai_im2col_h` + the kernels above | yes (not on the chat path) | neural.cl:4050 |
-      | linear, int4 weights: `cai_dot_product_int4_splitk`, `_int4_tiled`, `_int4_tiled_splitk`, `_int4_tiled_block` | no; `PrepareForComputeInt4` sets `FFP16Activations := false` | neuralopencl.pas:1617; neural.cl:654, 1740, 1764, 2105 |
+      | spatial convolution, int8 or int4 weights: `cai_im2col_h` + the kernels of the linear row | yes (not on the chat path) | neural.cl |
+      | linear, int4 weights: `cai_dot_product_int4_splitk_h` + `cai_dot_product_int8_splitk_reduce`, `_int4_tiled_h`, `_int4_tiled_h_splitk`, `_int4_tiled_h_block`, each with an `_h_hs` twin for half block scales | yes; `LoadModel` clears the flag for `--int4` until FH5 | neural.cl |
       | linear, FP32 weights: `cai_dot_product`, `cai_dot_product_tiled` | no | neuralopencl.pas:1399; neural.cl:140, 1105 |
       | bank, int8 or FP32 weights: `cai_moe_expert_gateup[_int8]`, `cai_moe_expert_down[_int8]` | no | neuralnetwork.pas:46974; neural.cl:7495, 7554, 7379, 7431 |
       | `TNNetFullConnect`, int8 weights | no (`ShouldOpenCLFP16` is false, 93467); no chat builder creates one | neuralnetwork.pas:126551 |
       | attention: `cai_sdpa_decode_split[_int8]` | not applicable: it reads the KV cache, not weights | neural.cl:6133, 7181 |
       | `TNNetEmbedding` gather | not applicable: no B operand | neural.cl:3891 |
 
-      Ranking of the three missing consumers by decode time. No per-layer
+      Ranking of the two missing consumers by decode time. No per-layer
       decode timing is recorded in `docs/` or in this file, so the ranking is
       by multiply-accumulate count from the layer shapes and is unverified:
-      (1) int4 linears: all linears of every block, and `--int4 --gpu` is the
-      mode the tested Open-Jev-2B row uses; an int4 code is half a byte, so
-      the 4-byte B element is the larger part of the bytes one
-      multiply-accumulate reads. (2) banks: in a qwen3_moe or olmoe block the
-      banks do more multiply-accumulates than the four attention linears
-      (which already have the half path); the bank kernels are one scalar
-      loop per work-item and their throughput is itself unmeasured (item
-      "Follow-ups of the `TNNetTopKGate`" below). (3) FP32 linears: all
+      (1) banks: in a qwen3_moe or olmoe block the banks do more
+      multiply-accumulates than the four attention linears (which already
+      have the half path); the bank kernels are one scalar loop per work-item
+      and their throughput is itself unmeasured (item "Follow-ups of the `TNNetTopKGate`" below). (2) FP32 linears: all
       linears, but `--fp32` is not the default and the 4-byte weight halves
       the share of B.
       Recorded measurement: the owner measured +10.2% decode speed on a 27B
@@ -922,51 +920,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
       builds every `_h` kernel is not recorded in this repository; FH8
       checks it first. Local subtasks run in this order; each ends with
       lazbuild -B, the default and -dAVX2 suites and the PoCL suite passing.
-      For FH3, FH4 and FH8: `cai_dot_product_int8_splitk_reduce` does the
-      residual add, and the kernels `cai_dot_product_int4_*_hs` read half
-      block scales under `--int4 --experimental-fp16`.
-  - [ ] FH3. Preparation with no change of behaviour: the B-operand code
-        stops being int8-only. In neuralopencl.pas rename
-        `PrepareInt8BOperand` (2910) to `PrepareBOperand` (FH4 and FH6 call
-        it for int4 and FP32 weights); move the lines that resolve
-        `FFP16Activations` and create `FInputBufferBsFP16`, repeated in
-        `PrepareForComputeInt8` (1540-1561) and
-        `PrepareForComputeBorrowingCodes` (1678-1689), into one routine
-        `PrepareFP16BOperandBuffer(pFP16: boolean)`; move the launch of
-        `cai_f32_to_half` (`CastBOperandToFP16`, 2885-2907) into a routine a
-        caller outside `TDotProductSharedKernel` can use with its own
-        destination buffer (FH7 needs it). In neural.cl give
-        `cai_codes_int4_body` (1660), `cai_codes_int4_launch` (1715) and the
-        FP32 tiled body behind `cai_dot_product_tiled` (1105) the `Bh`,
-        `BIsHalf` parameters that `cai_codes_int8_body` has; they pass them
-        to `cai_tiled_stage_b` (851), which already accepts them; every
-        existing entry point passes `0, 0`. Proof: the existing
-        `TestInt4OpenCLParity`, `TestTiledGemmInt4OpenCLParity`,
-        `TestTiledGemmFP32OpenCLParity`, `TestTiledGemmInt8OpenCLParity`,
-        `TestInt8ConvFP16OpenCLParity` and `TestFP16HalfSourceCopyShared`
-        pass unchanged on PoCL.
-  - [ ] FH4. Half path for int4 weights in `TDotProductSharedKernel`. New
-        entry points in neural.cl: `cai_dot_product_int4_splitk_h` (the
-        decode kernel; twin of 654 that reads B through `vload_half`, FP32
-        partials, the shared FP32 reduce), `cai_dot_product_int4_tiled_h`,
-        `cai_dot_product_int4_tiled_h_splitk` and
-        `cai_dot_product_int4_tiled_h_block` (wrappers over the bodies of
-        FH3 and over `cai_block_launch`, which already takes `AIsInt4` and
-        `BIsHalf`, 2042). neuralopencl.pas: `PrepareForComputeInt4` (1588)
-        takes `pFP16` and calls `PrepareFP16BOperandBuffer`;
-        `TiledCodesKernelName` (2222) and `PrepareSplitK` (2843) pick the
-        int4 `_h` names; `ComputeInt4` (3084) takes `pExternalVBsIsHalf`.
-        neuralnetwork.pas: `ShouldOpenCLFP16` (93360) accepts `FQuantInt4`;
-        `PrepareInt4DotCL` (93612) passes `FFP16Active`;
-        `ComputeOpenCLQuantized` (123680) gives the int4 branch the shared
-        half copy the int8 branch has. A device that rejects an int4 `_h`
-        kernel keeps the FP32 B operand, as for int8. Tests in
-        TestNeuralNumerical.pas: `TestInt4FP16OpenCLParity` (the shapes of
-        `TestInt4OpenCLParity`, 82556: `FP16Active` true, max |difference|
-        to the CPU int4 forward < 1e-2) and
-        `TestTiledGemmInt4FP16OpenCLParity` (the shapes of
-        `TestTiledGemmInt4OpenCLParity`, 82939, large grid, block grid and
-        split-K). Depends on FH3.
+      For FH8: `cai_dot_product_int8_splitk_reduce` does the residual add,
+      and the kernels `cai_dot_product_int4_*_h_hs` read half block scales
+      under `--int4 --experimental-fp16`.
   - [ ] FH5. `--int4 --gpu --experimental-fp16` in the chat engine and in
         GemmBench. neuralchatengine.pas:2279 clears the flag only for
         `--fp32`; help text (667-670), the field comment (264-269), the
@@ -979,12 +935,12 @@ tools under `tools/` need no approval when they help the Pascal coding.
         (16814) repeated with `OpenCLFP16` proves the borrowing twin.
         `TestLlamaChatFP16OpenCLParity` today asserts that `--int4` counts 0
         layers and prints the "ignored" notice: replace those asserts.
-        Depends on FH4.
   - [ ] FH6. Half path for FP32-weight linears. New entry points
-        `cai_dot_product_h` (twin of neural.cl:140 that reads B through
-        `vload_half`) and `cai_dot_product_tiled_h` (wrapper over the body
-        of FH3). `TDotProductSharedKernel.PrepareForCompute` (1272, 1279)
-        takes `pFP16`; `Compute` (1399) gets its B operand from
+        `cai_dot_product_h` (twin of `cai_dot_product` that reads B through
+        `vload_half`) and `cai_dot_product_tiled_h` (wrapper over
+        `cai_dot_product_tiled_body`, which takes `Bh`, `BIsHalf`).
+        `TDotProductSharedKernel.PrepareForCompute` takes `pFP16` and calls
+        `PrepareFP16BOperandBuffer`; `Compute` gets its B operand from
         `PrepareBOperand` and picks the `_h` name for `FMainKernel` and
         `FTiledKernel`. `ShouldOpenCLFP16` (93360) also accepts a layer with
         FP32 weights when `FPointwise` and `not FIsTrainable`: the OpenCL
@@ -999,7 +955,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `FP16Active` false); the `--fp32` case of
         `TestLlamaChatFP16OpenCLParity`. That test today asserts that
         `--fp32` counts 0 layers and prints the "ignored" notice: replace
-        those asserts. Depends on FH3.
+        those asserts.
   - [ ] FH7. Half path for the banks. `TNNetMoEExpertBankCL`
         (neuralnetwork.pas:6998) is not a `TDotProductSharedKernel`, so it
         gets its own `_h` twins: `cai_moe_expert_gateup_h`,
@@ -1008,9 +964,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         7379, 7431 with `vload_half` on the source). The gate|up bank reads
         the block's normed source, which the router linear also reads: it
         binds `FSourceLayer.OpenCLHalfOutputCopy` (153895) when a consumer
-        published one in this pass, else it casts with the routine FH3
-        exposed and publishes. The down bank casts the gate|up output (one
-        consumer, so no sharing). `TNNetMoEExpertBankBase` overrides
+        published one in this pass, else it casts with
+        `TEasyOpenCL.RunF32ToHalf` and publishes. The down bank casts the
+        gate|up output (one consumer, so no sharing). `TNNetMoEExpertBankBase` overrides
         `ShouldOpenCLFP16` and picks the entry point in
         `TNNetMoEExpertBankCL.Create` (121596, 121645) the way it picks the
         int8 one. First step: read `TNNetMoEExpertBankBase.EnableOpenCL`
@@ -1022,7 +978,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         decode and 4 tokens, max |difference| to the CPU < 1e-2, cast count
         through `OpenCLCastFP16LaunchCount`; `TestQwen3MoeLogitParity`
         fixture (`tiny_qwen3_moe`) run with `OpenCLFP16`: logits within
-        1e-2 relative of the OpenCL run without it. Depends on FH3.
+        1e-2 relative of the OpenCL run without it.
   - [ ] FH8. Real checkpoints on a GPU (Colab, L4). First step: load
         `Qwen/Qwen2.5-0.5B-Instruct` with `--gpu --experimental-fp16` and
         read the layer count in the notice for each weight mode; a count

@@ -769,6 +769,98 @@ __kernel void cai_dot_product_int4_splitk_hs
   }
 } // end of kernel
 
+// Body of the int4 split-K pass 1 with a half B; the compile-time constant
+// ScalesHalf reads the block scales from SH (half). Coded by Claude (AI).
+static inline void cai_dot_product_int4_splitk_h_body(const int FNumAs,
+  const int FNumBs, const int FSize, const int KSplits,
+  __global const uchar* FPackedAs, __global const half* Bh,
+  __global float* FPartialBuffer, __global const float* FBlockScales,
+  __global const half* SH, const int ScalesHalf)
+{
+  const int a_id = get_global_id(0);
+  const int b_id = get_global_id(1);
+  const int s    = get_global_id(2);
+
+  if ( (a_id < FNumAs) && (b_id < FNumBs) && (s < KSplits) )
+  {
+    const int BlockCount = FSize >> 5;
+    const int BlocksPerSlab = (BlockCount + KSplits - 1) / KSplits;
+    const int blkStart = s * BlocksPerSlab;
+    int blkEnd = blkStart + BlocksPerSlab;
+    if (blkEnd > BlockCount) blkEnd = BlockCount;
+
+    float PartialResult = 0;
+    int PackedPos = a_id + (blkStart << 4) * FNumAs;
+    __global const half* B = Bh + b_id * FSize + (blkStart << 5);
+
+    for (int blk = blkStart; blk < blkEnd; blk++)
+    {
+      float BlockSum = 0;
+      for (int pair = 0; pair < 16; pair += 4)
+      {
+        const int Packed0 = FPackedAs[PackedPos];
+        const int Packed1 = FPackedAs[PackedPos + FNumAs];
+        const int Packed2 = FPackedAs[PackedPos + 2 * FNumAs];
+        const int Packed3 = FPackedAs[PackedPos + 3 * FNumAs];
+        const float8 Bv = vload_half8(0, B);
+        BlockSum =
+          mad(convert_float((Packed0 & 15) - 8), Bv.s0,
+          mad(convert_float((Packed0 >> 4) - 8), Bv.s1,
+          mad(convert_float((Packed1 & 15) - 8), Bv.s2,
+          mad(convert_float((Packed1 >> 4) - 8), Bv.s3,
+          mad(convert_float((Packed2 & 15) - 8), Bv.s4,
+          mad(convert_float((Packed2 >> 4) - 8), Bv.s5,
+          mad(convert_float((Packed3 & 15) - 8), Bv.s6,
+          mad(convert_float((Packed3 >> 4) - 8), Bv.s7,
+          BlockSum))))))));
+        PackedPos += 4 * FNumAs;
+        B += 8;
+      }
+      const int ScalePos = a_id + blk * FNumAs;
+      PartialResult = mad(BlockSum,
+        ScalesHalf ? vload_half(ScalePos, SH) : FBlockScales[ScalePos],
+        PartialResult);
+    }
+
+    FPartialBuffer[s * FNumAs * FNumBs + b_id * FNumAs + a_id] = PartialResult;
+  }
+}
+
+// cai_dot_product_int4_splitk with a half B, read through vload_half8. Partials
+// are float, for the shared reduce pass. Coded by Claude (AI).
+__kernel void cai_dot_product_int4_splitk_h
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int KSplits,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FPartialBuffer,
+  __global const float* FBlockScales
+)
+{
+  cai_dot_product_int4_splitk_h_body(FNumAs, FNumBs, FSize, KSplits, FPackedAs,
+    FInputBufferBs, FPartialBuffer, FBlockScales, 0, 0);
+} // end of kernel
+
+// cai_dot_product_int4_splitk_hs with a half B. Coded by Claude (AI).
+__kernel void cai_dot_product_int4_splitk_h_hs
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int KSplits,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FPartialBuffer,
+  __global const half* FBlockScales
+)
+{
+  cai_dot_product_int4_splitk_h_body(FNumAs, FNumBs, FSize, KSplits, FPackedAs,
+    FInputBufferBs, FPartialBuffer, 0, FBlockScales, 1);
+} // end of kernel
+
 // SPLIT-K PASS 2. Sums the KSplits raw partials of one (a_id, b_id), then
 // applies the deferred per-row scale, the fused bias and the fused activation
 // in cai_dot_product_int8's order, and writes the final result. One work-item
@@ -834,7 +926,7 @@ __kernel void cai_dot_product_int8_splitk_reduce
 //   CAI_TILED_LANES 64 lanes of CAI_TILED_ROWS_PER_LANE 2 rows CAI_TILED_LANES
 //   apart, so both per-k loads of a work-group are coalesced; 2x16 = 32
 //   accumulators per lane, 128 rows per work-group.
-// - Code kernels (int8 / int8_h / int4): CAI_CODES_ROWS_PER_LANE 4
+// - Code kernels (int8 / int8_h / int4 / int4_h): CAI_CODES_ROWS_PER_LANE 4
 //   CONSECUTIVE rows per lane, adjacent in the code layout, so one 4-byte load
 //   reads 4 rows' codes at one k. A lane issues the whole K-step's code loads
 //   before the tile barrier, so their latency overlaps the B stage. 4x16 = 64
@@ -1867,6 +1959,100 @@ void cai_dot_product_int4_tiled_hs_splitk
     FBlockScales, 1, Bs);
 } // end of kernel
 
+// HALF-ACTIVATION twin of cai_dot_product_int4_tiled: B is read through
+// vload_half while it is staged, as cai_dot_product_int8_tiled_h. Coded by Claude (AI).
+__kernel __attribute__((reqd_work_group_size(CAI_CODES_LANES, 1, 1)))
+void cai_dot_product_int4_tiled_h
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int ActFN,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FResultBuffer,
+  const int UseBias,
+  __global const float* FRowBias,
+  __global const float* FScales,
+  __global const float* FBlockScales
+)
+{
+  __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
+  cai_codes_int4_launch(FNumAs, FNumBs, FSize, ActFN, FPackedAs,
+    0, FInputBufferBs, 1, 0, FSize / CAI_TILED_KSTEP, 0, FResultBuffer,
+    UseBias, FRowBias, FScales, FBlockScales, 0, 0, Bs);
+} // end of kernel
+
+// cai_dot_product_int4_tiled_hs with a half B. Coded by Claude (AI).
+__kernel __attribute__((reqd_work_group_size(CAI_CODES_LANES, 1, 1)))
+void cai_dot_product_int4_tiled_h_hs
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int ActFN,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FResultBuffer,
+  const int UseBias,
+  __global const float* FRowBias,
+  __global const float* FScales,
+  __global const half* FBlockScales
+)
+{
+  __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
+  cai_codes_int4_launch(FNumAs, FNumBs, FSize, ActFN, FPackedAs,
+    0, FInputBufferBs, 1, 0, FSize / CAI_TILED_KSTEP, 0, FResultBuffer,
+    UseBias, FRowBias, FScales, 0, FBlockScales, 1, Bs);
+} // end of kernel
+
+// cai_dot_product_int4_tiled_splitk with a half B; the partials stay FP32.
+// Coded by Claude (AI).
+__kernel __attribute__((reqd_work_group_size(CAI_CODES_LANES, 1, 1)))
+void cai_dot_product_int4_tiled_h_splitk
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int StepsPerSplit,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FPartialBuffer,
+  __global const float* FBlockScales
+)
+{
+  __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
+  int StepFirst, StepEnd;
+  cai_codes_split_steps(FSize, StepsPerSplit, &StepFirst, &StepEnd);
+  cai_codes_int4_launch(FNumAs, FNumBs, FSize, 0, FPackedAs, 0,
+    FInputBufferBs, 1, StepFirst, StepEnd, 1,
+    FPartialBuffer + get_group_id(2) * FNumAs * FNumBs, 0, 0, 0,
+    FBlockScales, 0, 0, Bs);
+} // end of kernel
+
+// cai_dot_product_int4_tiled_hs_splitk with a half B. Coded by Claude (AI).
+__kernel __attribute__((reqd_work_group_size(CAI_CODES_LANES, 1, 1)))
+void cai_dot_product_int4_tiled_h_hs_splitk
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int StepsPerSplit,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FPartialBuffer,
+  __global const half* FBlockScales
+)
+{
+  __local float Bs[CAI_TILED_B_ELEMS] __attribute__((aligned(16)));
+  int StepFirst, StepEnd;
+  cai_codes_split_steps(FSize, StepsPerSplit, &StepFirst, &StepEnd);
+  cai_codes_int4_launch(FNumAs, FNumBs, FSize, 0, FPackedAs, 0,
+    FInputBufferBs, 1, StepFirst, StepEnd, 1,
+    FPartialBuffer + get_group_id(2) * FNumAs * FNumBs, 0, 0, 0, 0,
+    FBlockScales, 1, Bs);
+} // end of kernel
+
 // BLOCK GRID of the code kernels (the _block entry points): a work-group of
 // CAI_BLOCK_LANES lanes owns CAI_BLOCK_ROWS rows x CAI_BLOCK_COLS columns, so a
 // weight crosses the memory system once per 128 columns instead of once per 16.
@@ -2041,7 +2227,7 @@ static inline void cai_block_store_a(__local float* As, const int AIsInt4,
   acc[2 * (Col)] = mad(a0, (float4)(BValue), acc[2 * (Col)]); \
   acc[2 * (Col) + 1] = mad(a1, (float4)(BValue), acc[2 * (Col) + 1]);
 
-// Block body of the three _block entry points; AIsInt4, BIsHalf and
+// Block body of the _block entry points; AIsInt4, BIsHalf and
 // RowsAligned are compile-time constants at every call site. Coded by Claude (AI).
 static inline void cai_block_body(const int FNumAs, const int FNumBs,
   const int FSize, const int ActFN, __global const char* A8,
@@ -2131,7 +2317,7 @@ static inline void cai_block_body(const int FNumAs, const int FNumBs,
   }
 }
 
-// Shared by the three _block entry points: one uniform branch picks the
+// Shared by the _block entry points: one uniform branch picks the
 // 4-byte load instance, as cai_codes_int8_launch.
 static inline void cai_block_launch(const int FNumAs, const int FNumBs,
   const int FSize, const int ActFN, __global const char* A8,
@@ -2243,6 +2429,54 @@ void cai_dot_product_int4_tiled_hs_block
   __local float Bs[CAI_BLOCK_B_ELEMS] __attribute__((aligned(16)));
   cai_block_launch(FNumAs, FNumBs, FSize, ActFN, 0, FPackedAs, 0, FBlockScales,
     1, 1, FInputBufferBs, 0, 0, FResultBuffer, UseBias, FRowBias, FScales, As,
+    Bs);
+}
+
+// cai_dot_product_int4_tiled_h on the block grid. Coded by Claude (AI).
+__kernel __attribute__((reqd_work_group_size(CAI_BLOCK_LANES, 1, 1)))
+void cai_dot_product_int4_tiled_h_block
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int ActFN,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FResultBuffer,
+  const int UseBias,
+  __global const float* FRowBias,
+  __global const float* FScales,
+  __global const float* FBlockScales
+)
+{
+  __local float As[CAI_BLOCK_A_ELEMS] __attribute__((aligned(16)));
+  __local float Bs[CAI_BLOCK_B_ELEMS] __attribute__((aligned(16)));
+  cai_block_launch(FNumAs, FNumBs, FSize, ActFN, 0, FPackedAs, FBlockScales, 0,
+    0, 1, 0, FInputBufferBs, 1, FResultBuffer, UseBias, FRowBias, FScales, As,
+    Bs);
+}
+
+// cai_dot_product_int4_tiled_h_hs on the block grid. Coded by Claude (AI).
+__kernel __attribute__((reqd_work_group_size(CAI_BLOCK_LANES, 1, 1)))
+void cai_dot_product_int4_tiled_h_hs_block
+(
+  const int FNumAs,
+  const int FNumBs,
+  const int FSize,
+  const int ActFN,
+  __global const uchar* FPackedAs,
+  __global const half* FInputBufferBs,
+  __global float* FResultBuffer,
+  const int UseBias,
+  __global const float* FRowBias,
+  __global const float* FScales,
+  __global const half* FBlockScales
+)
+{
+  __local float As[CAI_BLOCK_A_ELEMS] __attribute__((aligned(16)));
+  __local float Bs[CAI_BLOCK_B_ELEMS] __attribute__((aligned(16)));
+  cai_block_launch(FNumAs, FNumBs, FSize, ActFN, 0, FPackedAs, 0, FBlockScales,
+    1, 1, 0, FInputBufferBs, 1, FResultBuffer, UseBias, FRowBias, FScales, As,
     Bs);
 }
 
