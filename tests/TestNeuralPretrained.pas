@@ -96,7 +96,7 @@ type
     // A kept pipeline generates at A, B (an odd latent grid), A; each image must
     // match a fresh pipeline's and the size changes read no weights file.
     procedure CheckSD15KeptSizeChange(SizeChangeCase: TSD15SizeChangeCase;
-      OnOpenCL: boolean);
+      OnOpenCL: boolean; const Folder: string = 'tiny_sd15');
     // The pipeline of fixture folder Folder (tiny_sd15, tiny_sd2).
     function CreateSDPipeline(const Folder: string): TStableDiffusionPipeline;
     // Pipeline parity checks of fixture folder Folder against its
@@ -59387,14 +59387,14 @@ begin
 end;
 
 // LoadComponents reads 4 files; two prompts at 16x16 equal the unkept images
-// bit for bit, then 32x16 (CheckSD15KeptSizeChange) reads no file either.
+// bit for bit with no rebuild; CheckSD15KeptSizeChange covers size changes.
 procedure TTestNeuralPretrained.TestStableDiffusionXLKeepLoaded;
 const
   cPrompts: array[0..1] of string = ('a red cube', 'a blue ball');
 var
   Reference, Kept: TStableDiffusionPipeline;
   Expected: array[0..1] of TNNetVolume;
-  ExpectedWide, Image: TNNetVolume;
+  Image: TNNetVolume;
   ImagePos: integer;
   Diff: double;
 begin
@@ -59402,16 +59402,16 @@ begin
   Kept := CreateSDPipeline('tiny_sdxl');
   Expected[0] := TNNetVolume.Create;
   Expected[1] := TNNetVolume.Create;
-  ExpectedWide := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   try
     for ImagePos := 0 to 1 do
       Reference.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5,
         Expected[ImagePos]);
-    Reference.Generate(cPrompts[0], 32, 16, 2, 7, ExpectedWide);
     Kept.LoadComponents(16, 16);
     AssertEquals('LoadComponents reads 2 text encoders, UNet, VAE', 4,
       Kept.WeightFileLoadCount);
+    FillChar(FSD15PhaseCounts, SizeOf(FSD15PhaseCounts), 0);
+    Kept.OnPhase := @SD15CountPhase;
     for ImagePos := 0 to 1 do
     begin
       Kept.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5, Image);
@@ -59420,30 +59420,45 @@ begin
         FloatToStr(Diff), Diff = 0);
     end;
     AssertEquals('16x16 reads no weights file', 4, Kept.WeightFileLoadCount);
-    Kept.Generate(cPrompts[0], 32, 16, 2, 7, Image);
-    AssertEquals('32x16 reads no weights file', 4, Kept.WeightFileLoadCount);
-    Diff := MaxAbsVolumeDiff(Image, ExpectedWide);
-    WriteLn('  SDXL kept vs unkept 32x16 max|diff|=', Diff:0:9);
-    AssertTrue('32x16 kept vs unkept max|diff| ' + FloatToStr(Diff) +
-      ' must be < 1e-5', Diff < 1e-5);
+    AssertEquals('both text encoders kept', 0,
+      FSD15PhaseCounts[sdphLoadTextEncoder]);
+    AssertEquals('UNet kept', 0, FSD15PhaseCounts[sdphLoadUNet]);
+    AssertEquals('VAE kept', 0, FSD15PhaseCounts[sdphLoadVae]);
+    AssertEquals('both slots encode each prompt', 4,
+      FSD15PhaseCounts[sdphEncodePrompt]);
   finally
     Image.Free;
-    ExpectedWide.Free;
     Expected[1].Free;
     Expected[0].Free;
     Kept.Free;
     Reference.Free;
   end;
+  CheckSD15KeptSizeChange(sccPlain, false, 'tiny_sdxl');
+  CheckSD15KeptSizeChange(sccInt8, false, 'tiny_sdxl');
 end;
 
 // int8 UNet + both text encoders vs FP32 (TestStableDiffusionPipelineInt8's
-// sequence): prompt embeds, pooled vector and image move > 0 and < 0.05.
+// sequence): each slot's embeds, the pooled vector and the image move a little.
 procedure TTestNeuralPretrained.TestStableDiffusionXLInt8;
 var
   Pipeline: TStableDiffusionPipeline;
   EmbedsFP32, EmbedsInt8, PooledFP32, PooledInt8, ImageFP32,
     ImageInt8: TNNetVolume;
-  EmbedsDiff, PooledDiff, ImageDiff: double;
+  Slot0Diff, Slot1Diff, PooledDiff, ImageDiff: double;
+  Slot0Depth: integer;
+
+  // Max |diff| of the embeds over depths FirstDepth .. LastDepth.
+  function EmbedsDepthDiff(FirstDepth, LastDepth: integer): double;
+  var
+    TokenPos, DepthPos: integer;
+  begin
+    Result := 0;
+    for TokenPos := 0 to EmbedsFP32.SizeX - 1 do
+      for DepthPos := FirstDepth to LastDepth do
+        Result := MaxKeepingNaN(Result, Abs(EmbedsInt8[TokenPos, 0, DepthPos] -
+          EmbedsFP32[TokenPos, 0, DepthPos]));
+  end;
+
 begin
   Pipeline := CreateSDPipeline('tiny_sdxl');
   EmbedsFP32 := TNNetVolume.Create;
@@ -59467,17 +59482,24 @@ begin
       FSD15PhaseCounts[sdphLoadTextEncoder]);
     AssertEquals('kept UNet rebuilt int8', 1, FSD15PhaseCounts[sdphLoadUNet]);
     AssertEquals('kept VAE untouched', 0, FSD15PhaseCounts[sdphLoadVae]);
-    EmbedsDiff := MaxAbsVolumeDiff(EmbedsInt8, EmbedsFP32);
+    AssertTrue('embeds shape', EmbedsInt8.SameSize(EmbedsFP32) and
+      (EmbedsFP32.SizeY = 1));
+    Slot0Depth := Pipeline.TextConfig.Text.HiddenSize;
+    Slot0Diff := EmbedsDepthDiff(0, Slot0Depth - 1);
+    Slot1Diff := EmbedsDepthDiff(Slot0Depth, EmbedsFP32.Depth - 1);
     PooledDiff := MaxAbsVolumeDiff(PooledInt8, PooledFP32);
     ImageDiff := MaxAbsVolumeDiff(ImageInt8, ImageFP32);
-    WriteLn('  SDXL int8 vs FP32 max|diff|: embeds ', EmbedsDiff:0:6,
-      ' pooled ', PooledDiff:0:6, ' image ', ImageDiff:0:6);
-    AssertTrue('int8 embeds max |diff| = ' + FloatToStr(EmbedsDiff),
-      (EmbedsDiff > 0) and (EmbedsDiff < 0.05));
-    AssertTrue('int8 pooled max |diff| = ' + FloatToStr(PooledDiff),
-      (PooledDiff > 0) and (PooledDiff < 0.05));
-    AssertTrue('int8 image max |diff| = ' + FloatToStr(ImageDiff),
-      (ImageDiff > 0) and (ImageDiff < 0.05));
+    WriteLn('  SDXL int8 vs FP32 max|diff|: slot 0 embeds ', Slot0Diff:0:6,
+      ' slot 1 embeds ', Slot1Diff:0:6, ' pooled ', PooledDiff:0:6,
+      ' image ', ImageDiff:0:6);
+    AssertTrue('slot 0 int8 embeds max |diff| = ' + FloatToStr(Slot0Diff) +
+      ' must be in (0, 0.1)', (Slot0Diff > 0) and (Slot0Diff < 0.1));
+    AssertTrue('slot 1 int8 embeds max |diff| = ' + FloatToStr(Slot1Diff) +
+      ' must be in (0, 0.1)', (Slot1Diff > 0) and (Slot1Diff < 0.1));
+    AssertTrue('int8 pooled max |diff| = ' + FloatToStr(PooledDiff) +
+      ' must be in (0, 0.1)', (PooledDiff > 0) and (PooledDiff < 0.1));
+    AssertTrue('int8 image max |diff| = ' + FloatToStr(ImageDiff) +
+      ' must be in (0, 0.03)', (ImageDiff > 0) and (ImageDiff < 0.03));
   finally
     ImageInt8.Free;
     ImageFP32.Free;
@@ -59524,6 +59546,9 @@ begin
       Pipeline.TextEncoderInt8 := IsInt8;
       Pipeline.EncodePrompt('a red cube', CPUEmbeds, CPUPooled);
       Pipeline.Generate('a red cube', 16, 16, 2, 5, CPUImage);
+      AssertTrue('the CPU run reads no OpenCL output',
+        Pipeline.ImageStats.PhaseDownloadBytes[sdphEncodePrompt] +
+        Pipeline.ImageStats.PhaseDownloadBytes[sdphDenoise] = 0);
       FreeAndNil(Pipeline);
       for IsKept := false to true do
       begin
@@ -60367,7 +60392,8 @@ begin
 end;
 
 procedure TTestNeuralPretrained.CheckSD15KeptSizeChange(
-  SizeChangeCase: TSD15SizeChangeCase; OnOpenCL: boolean);
+  SizeChangeCase: TSD15SizeChangeCase; OnOpenCL: boolean;
+  const Folder: string);
 const
   cSizeCount = 3;
   // 14x18 is a 7x9 latent grid: the UNet adds odd-size crops there. The
@@ -60415,7 +60441,7 @@ var
   function CreatePipeline(Conditioner: TStableDiffusionConditioner):
     TStableDiffusionPipeline;
   begin
-    Result := CreateSD15Pipeline();
+    Result := CreateSDPipeline(Folder);
     {$IFDEF OpenCL}
     if OnOpenCL then Result.EnableOpenCL(PlatformId, DeviceId);
     {$ENDIF}

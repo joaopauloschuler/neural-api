@@ -509,10 +509,12 @@ tools under `tools/` need no approval when they help the Pascal coding.
   - [x] XL6. Kept components, int8, OpenCL on the pico folder; no
         library change was needed. Tests:
         `TestStableDiffusionXLKeepLoaded` (`LoadComponents` reads 4 files;
-        16x16 equal to unkept bit for bit, 32x16 < 1e-5, no file read),
-        `TestStableDiffusionXLInt8` (embeds, pooled vector, image vs FP32
-        in (0, 0.05)), `TestStableDiffusionXLOpenCL` (-dOpenCL; FP32 and
-        int8, kept and unkept: embeds, pooled vector, image vs CPU < 1e-4).
+        16x16 equal to unkept bit for bit with no rebuild;
+        `CheckSD15KeptSizeChange` on tiny_sdxl, FP32 and int8 UNet),
+        `TestStableDiffusionXLInt8` (each slot's embeds and the pooled
+        vector vs FP32 in (0, 0.1), image in (0, 0.03)),
+        `TestStableDiffusionXLOpenCL` (-dOpenCL; FP32 and int8, kept and
+        unkept: embeds, pooled vector, image vs CPU < 1e-4).
   - [ ] XL7. img2img. No change to `TStableDiffusionImg2Img` is
         expected; a failing assertion is a defect fixed here. The XL1
         tool gets `--img2img-only`: `StableDiffusionXLImg2ImgPipeline`
