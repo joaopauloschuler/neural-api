@@ -651,39 +651,17 @@ tools under `tools/` need no approval when they help the Pascal coding.
               samples in `TNNetVolume.Resize` under
               `SetNumWeightsForAllNeurons` (from `SetPrevLayer`); load
               UNet 101.8 s FP32 against 22.1 s `--int8` at 1024x1024.
-  - [x] XL13. SDXL-Turbo (Colab L4). `stabilityai/sdxl-turbo`
-        (ungated) is an SDXL folder: the base UNet config with
-        `sample_size` 64 (default 512x512), the same F32 sizes,
-        `EulerAncestralDiscreteScheduler` with "trailing" spacing. The
-        library needed no change: the pipeline takes `smEulerAncestral`
-        and the spacing from the folder, and at guidance <= 1 runs one
-        UNet pass on the prompt, as diffusers (`guidance_scale > 1`).
-        `tools/sdxl_diffusers_reference.py` keeps the folder's scheduler
-        and with `--step-noise` writes `step_noise.npy`, the noise each
-        scheduler step draws (its module's `randn_tensor`, wrapped). The
-        opt-in test checks the pipeline's scheduler class against the
-        reference, replays `step_noise.npy` through `OnAncestralNoise`
-        when the sampler takes noise, and on a reference without CFG
-        compares the latents after every step (the pipeline's own
-        trajectory), each at most 5e-4; with CFG step 0 only. Reference:
-        `--model /content/models/sdxl-turbo --width 128 --height 128
-        --guidance 0 --seed 42 --step-noise`, `--steps` 1 and 4.
-        Results (diffusers 0.43.0, Colab L4 VM CPU):
-
-        | Stage | 1 step | 4 steps |
-        | --- | --- | --- |
-        | (b) prompt embeds, pooled vector | 1.4e-7, 1.3e-6 | 1.4e-7, 1.3e-6 |
-        | (c) step-0 noise prediction | 1.3e-6 | 1.3e-6 |
-        | (c) latents after steps 0, 1, 2, 3 | 1.3e-5 | 3.3e-6, 4.2e-6, 6.8e-6, 1.0e-5 |
-        | (d) decode PSNR | 135.9 dB | 128.1 dB |
-        | test wall time | 83 s | 141 s |
-
-        The example on Turbo: `--steps 1..4 --guidance 0`; with
-        `--negative` at guidance <= 1 it prints a notice that the
-        negative prompt has no effect. The 512x512 `--gpu` and
-        `--gpu --int8` pictures at 1 and 4 steps (example's own RNG) show
-        the prompt; times and memory are in examples/StableDiffusion/
-        README.md "### SDXL-Turbo".
+  - [x] XL13. SDXL-Turbo (`stabilityai/sdxl-turbo`, Colab L4). The
+        pipeline reads Euler a and "trailing" spacing from the folder and
+        at guidance <= 1 runs one UNet pass on the prompt, as diffusers.
+        The opt-in `TestStableDiffusionXLRealCheckpointAgainstDiffusers`
+        replays diffusers' step noise (`tools/sdxl_diffusers_reference.py
+        --step-noise`) through `OnAncestralNoise`; at 128x128, guidance 0,
+        the latents after each of 4 steps match within 1.0e-5 relative
+        and the VAE decode gives 128.1 dB PSNR (1 step: 1.3e-5, 135.9 dB).
+        The example prints a notice for `--negative` at guidance <= 1.
+        Time and memory at 512x512: examples/StableDiffusion/README.md
+        "### SDXL-Turbo".
   - Follow-ups after XL5 (one open item each, no subtask):
     - Same code path as SD 1.x, no SDXL test: the other samplers, PAG,
       SAG, DeepCache, FreeU, MultiDiffusion, tiled VAE encode,
@@ -3345,11 +3323,11 @@ patches named below were never applied to this tree.
       `RandSeed` and calls `GenerateFromEmbeds`, the web UI calls
       `Generate(Prompt, ...)` after it; whether the encode draws from the RNG
       was not checked.
-      On real `stabilityai/sdxl-turbo` (XL13: Euler a, "trailing" spacing,
-      guidance 0, 128x128, diffusers' step noise replayed through
-      `OnAncestralNoise`) the latents after each of 4 steps match diffusers
-      within 1.0e-5 relative, and its 512x512 pictures from the example's
-      own RNG are coherent.
+      On real `stabilityai/sdxl-turbo` (XL13: "trailing" spacing, guidance
+      0, 128x128) the Euler a latents after each of 4 steps match diffusers
+      within 1.0e-5 relative when diffusers' step noise is replayed through
+      `OnAncestralNoise`. That run shares neither the checkpoint, the CFG
+      nor the noise draw with the broken SD 1.5 picture above.
 - [ ] Stable Diffusion sampler DPM++ 2M SDE (`dpm++2m-sde`,
       `smDPMSolverPP2M` with `dpaSDEDPMSolverPP`), with Karras sigmas, gives
       no picture with the real Stable Diffusion 1.5: abstract coloured
