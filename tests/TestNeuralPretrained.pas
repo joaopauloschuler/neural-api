@@ -59764,28 +59764,35 @@ begin
 end;
 
 type
-  // TSDXLAddEmbedsProbe that also keeps the latents after step 0 and then ends
-  // Denoise with EAbort (its OnStep handler).
-  TSDXLFirstStepProbe = class(TSDXLAddEmbedsProbe)
+  // TSDXLAddEmbedsProbe that also keeps the latents after each step and ends
+  // Denoise with EAbort after KeptStepCount steps (its OnStep handler).
+  TSDXLStepProbe = class(TSDXLAddEmbedsProbe)
   public
-    FirstStepLatents: TNNetVolume;
+    StepLatents: TNNetVolumeList;
+    KeptStepCount: integer;
+    // The reference's noise of every step, one after the other (ReplayStepNoise).
+    StepNoise: TNNetVolume;
     CreatedTick: QWord;
     constructor Create();
     destructor Destroy(); override;
-    procedure KeepFirstStepAndStop(StepIndex, StepCount: integer;
+    procedure KeepStepsAndStop(StepIndex, StepCount: integer;
       Timestep: double; Latents: TNNetVolume);
+    // OnAncestralNoise: Noise := slice StepIndex of StepNoise.
+    procedure ReplayStepNoise(StepIndex: integer; Noise: TNNetVolume);
     // OnPhase: writes the phase and the seconds since Create.
     procedure WritePhase(Phase: TStableDiffusionPipelinePhase);
   end;
 
-constructor TSDXLFirstStepProbe.Create();
+constructor TSDXLStepProbe.Create();
 begin
   inherited Create();
-  FirstStepLatents := TNNetVolume.Create;
+  StepLatents := TNNetVolumeList.Create;
+  StepNoise := TNNetVolume.Create;
+  KeptStepCount := 1;
   CreatedTick := GetTickCount64;
 end;
 
-procedure TSDXLFirstStepProbe.WritePhase(Phase: TStableDiffusionPipelinePhase);
+procedure TSDXLStepProbe.WritePhase(Phase: TStableDiffusionPipelinePhase);
 var
   PhaseName: string;
 begin
@@ -59795,22 +59802,34 @@ begin
   Flush(Output);
 end;
 
-destructor TSDXLFirstStepProbe.Destroy();
+destructor TSDXLStepProbe.Destroy();
 begin
-  FirstStepLatents.Free;
+  StepNoise.Free;
+  StepLatents.Free;
   inherited Destroy();
 end;
 
-procedure TSDXLFirstStepProbe.KeepFirstStepAndStop(StepIndex,
+procedure TSDXLStepProbe.KeepStepsAndStop(StepIndex,
   StepCount: integer; Timestep: double; Latents: TNNetVolume);
 begin
-  FirstStepLatents.ReSize(Latents);
-  FirstStepLatents.Copy(Latents);
-  Abort;
+  StepLatents.Add(TNNetVolume.Create(Latents));
+  if StepLatents.Count >= KeptStepCount then Abort;
 end;
 
-// Stage by stage: (a) ids, (b) prompt embeds and pooled vector, (c) step 0 from
-// the reference latents, (d) whole-image decode of the reference's last latents.
+procedure TSDXLStepProbe.ReplayStepNoise(StepIndex: integer;
+  Noise: TNNetVolume);
+begin
+  if (StepIndex + 1) * Noise.Size > StepNoise.Size then
+    raise Exception.Create('step_noise.npy holds no noise for step ' +
+      IntToStr(StepIndex));
+  Move(StepNoise.FData[StepIndex * Noise.Size], Noise.FData[0],
+    Noise.Size * SizeOf(TNeuralFloat));
+end;
+
+// Stage by stage: (a) ids, (b) prompt embeds and pooled vector, (c) from the
+// reference latents, the step-0 guided noise and the latents after step 0
+// (every step on a reference without CFG, Euler a with its step_noise.npy),
+// (d) whole-image decode of the reference's last latents.
 procedure TTestNeuralPretrained.TestStableDiffusionXLRealCheckpointAgainstDiffusers;
 var
   ModelDir, ReferenceDir, Prompt, StageLog: string;
@@ -59818,13 +59837,15 @@ var
   Reference: TJSONData;
   Arguments: TJSONObject;
   Pipeline: TStableDiffusionPipeline;
-  Probe: TSDXLFirstStepProbe;
+  Probe: TSDXLStepProbe;
   Embeds, Pooled, Latents, Image, Expected: TNNetVolume;
   Ids: TNeuralIntegerArray;
   ImageValues, ExpectedValues: TIMDoubleArray;
-  Width, Height, GridX, GridY, StepCount, SlotPos, IdPos, ValuePos: integer;
+  Width, Height, GridX, GridY, StepCount, SlotPos, IdPos, ValuePos,
+    StepPos: integer;
   StageStart: QWord;
-  Psnr: double;
+  Psnr, StepDiff: double;
+  FailedSteps: string;
 
   // Dest := the reference array Name as SizeX x SizeY x Depth, taken from
   // value SliceStart on (numpy C order is the TNNetVolume order).
@@ -59866,8 +59887,9 @@ begin
   ModelDir := GetEnvironmentVariable('NEURAL_SDXL_DIR');
   ReferenceDir := GetEnvironmentVariable('NEURAL_SDXL_REFERENCE_DIR');
   if (ModelDir = '') or (ReferenceDir = '') then
-    Ignore('real SDXL check: set NEURAL_SDXL_DIR (stable-diffusion-xl-base-1.0) ' +
-      'and NEURAL_SDXL_REFERENCE_DIR (tools/sdxl_diffusers_reference.py --out)');
+    Ignore('real SDXL check: set NEURAL_SDXL_DIR (stable-diffusion-xl-base-1.0 ' +
+      'or sdxl-turbo) and NEURAL_SDXL_REFERENCE_DIR ' +
+      '(tools/sdxl_diffusers_reference.py --out)');
   ReferenceDir := IncludeTrailingPathDelimiter(ReferenceDir);
   ReferenceText := TStringList.Create;
   try
@@ -59886,13 +59908,15 @@ begin
   Latents := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   Expected := TNNetVolume.Create;
-  Probe := TSDXLFirstStepProbe.Create;
+  Probe := TSDXLStepProbe.Create;
   Pipeline := TStableDiffusionPipeline.Create(ModelDir);
   StageLog := Format('SDXL %dx%d, %d steps:', [Width, Height, StepCount]);
   Pipeline.OnPhase := @Probe.WritePhase;
   try
     AssertEquals('reference without negative prompt', '',
       Arguments.Get('negative_prompt', ''));
+    AssertEquals('reference scheduler', Pipeline.SchedulerClassName,
+      TJSONObject(Reference).Objects['scheduler_config'].Get('_class_name', ''));
     GridX := Width div Pipeline.VaeScaleFactor;
     GridY := Height div Pipeline.VaeScaleFactor;
     for SlotPos := 0 to 1 do
@@ -59917,7 +59941,17 @@ begin
     Pipeline.GuidanceScale := Arguments.Get('guidance_scale', 0.0);
     Pipeline.SetPooledPromptEmbeds(Pooled);
     Pipeline.Conditioner := Probe;
-    Pipeline.OnStep := @Probe.KeepFirstStepAndStop;
+    Pipeline.OnStep := @Probe.KeepStepsAndStop;
+    // A CFG step costs two UNet passes: only step 0 fits the time limit.
+    if Pipeline.CFGGuidanceScale <= 1 then Probe.KeptStepCount := StepCount;
+    if Pipeline.Scheduler.StepTakesNoise(Pipeline.Sampler) then
+    begin
+      AssertTrue('step_noise.npy (--step-noise) for ' +
+        Pipeline.SchedulerClassName, FileExists(ReferenceDir + 'step_noise.npy'));
+      Probe.StepNoise.Free;
+      Probe.StepNoise := LoadVolumeFromNpy(ReferenceDir + 'step_noise.npy');
+      Pipeline.OnAncestralNoise := @Probe.ReplayStepNoise;
+    end;
     LoadReference('latents', GridX, GridY, 4, Latents);
     try
       Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
@@ -59927,8 +59961,26 @@ begin
     AssertTrue('(c) guided noise kept', Probe.HasFirstGuidedNoise);
     LoadReference('noise_pred_0', GridX, GridY, 4, Expected);
     CheckRelative('(c) step-0 guided noise', Probe.FirstGuidedNoise, 5e-4);
-    LoadReference('latents_after', GridX, GridY, 4, Expected);
-    CheckRelative('(c) latents after step 0', Probe.FirstStepLatents, 5e-4);
+    AssertEquals('(c) steps kept', Probe.KeptStepCount,
+      Probe.StepLatents.Count);
+    // Each step starts from the pipeline's own latents of the step before.
+    FailedSteps := '';
+    for StepPos := 0 to Probe.StepLatents.Count - 1 do
+    begin
+      LoadReference('latents_after', GridX, GridY, 4, Expected,
+        StepPos * GridX * GridY * 4);
+      StepDiff := MaxAbsVolumeDiff(Probe.StepLatents[StepPos], Expected) /
+        Expected.GetMaxAbs();
+      StageLog := StageLog + Format(' (c) latents after step %d %.3e;',
+        [StepPos, StepDiff]);
+      if not (StepDiff <= 5e-4) then
+        FailedSteps := FailedSteps + Format(' %d (%.3e > 5e-4)',
+          [StepPos, StepDiff]);
+    end;
+    WriteLn(StageLog);
+    Flush(Output);
+    AssertEquals('(c) max |diff| / max |ref| of the latents after steps', '',
+      FailedSteps);
     LoadReference('latents_after', GridX, GridY, 4, Latents,
       (StepCount - 1) * GridX * GridY * 4);
     LoadReference('image', Width, Height, 3, Expected);
@@ -59950,6 +60002,7 @@ begin
   finally
     WriteLn(StageLog);
     Pipeline.Conditioner := nil;
+    Pipeline.OnAncestralNoise := nil;
     Pipeline.Free;
     Probe.Free;
     Expected.Free;

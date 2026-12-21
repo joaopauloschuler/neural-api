@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """diffusers StableDiffusionXLPipeline reference values of a real SDXL folder
-(stabilityai/stable-diffusion-xl-base-1.0, F32 safetensors) for the opt-in test
+(stabilityai/stable-diffusion-xl-base-1.0 or stabilityai/sdxl-turbo, F32
+safetensors) for the opt-in test
 TestStableDiffusionXLRealCheckpointAgainstDiffusers.
 
-float32 on the CPU, add_watermarker=False, EulerDiscreteScheduler from the
-folder's config, the unit-noise latents drawn from torch.Generator(seed) and
-passed in. Writes to --out:
+float32 on the CPU, add_watermarker=False, the folder's scheduler (base: Euler;
+Turbo: Euler a, "trailing"), the unit-noise latents drawn from
+torch.Generator(seed) and passed in. Writes to --out:
 
   reference.json                arguments, scheduler config, timesteps,
                                 seconds per stage, array shapes
@@ -18,6 +19,8 @@ passed in. Writes to --out:
   latents_after.npy             after each step, divided by sqrt(sigma_next^2 + 1)
                                 (the XL1 scale), (steps, H/8, W/8, 4)
   image.npy                     the decoded image in [0, 1], (H, W, 3)
+  step_noise.npy                with --step-noise: the unit noise the scheduler's
+                                step drew (Euler a), (steps, H/8, W/8, 4)
 
 Latents and images are channel-last, the TNNetVolume order.
 
@@ -27,15 +30,19 @@ Usage (needs diffusers, transformers, torch):
   python tools/sdxl_diffusers_reference.py --model /content/models/sdxl-base \\
     --out /content/sdxl-ref --prompt "a photo of an astronaut riding a horse on mars" \\
     --width 512 --height 512 --steps 10 --guidance 5.0 --seed 42
+  python tools/sdxl_diffusers_reference.py --model /content/models/sdxl-turbo \\
+    --out /content/turbo-ref-4 --prompt "a photo of an astronaut riding a horse on mars" \\
+    --width 128 --height 128 --steps 4 --guidance 0 --seed 42 --step-noise
 """
 import argparse
 import json
 import os
+import sys
 import time
 
 import numpy as np
 import torch
-from diffusers import EulerDiscreteScheduler, StableDiffusionXLPipeline
+from diffusers import StableDiffusionXLPipeline
 
 
 def channel_last(latents):
@@ -53,6 +60,8 @@ def main():
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--guidance", type=float, required=True)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--step-noise", action="store_true",
+                        help="record the noise each scheduler step draws")
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
     torch.manual_seed(args.seed)
@@ -64,8 +73,19 @@ def main():
     started = time.time()
     pipe = StableDiffusionXLPipeline.from_pretrained(
         args.model, torch_dtype=torch.float32, add_watermarker=False)
-    pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config)
     pipe.set_progress_bar_config(disable=True)
+    step_noise = []
+    if args.step_noise:
+        # The scheduler's step draws through its module's randn_tensor.
+        scheduler_module = sys.modules[type(pipe.scheduler).__module__]
+        draw = scheduler_module.randn_tensor
+
+        def recording_draw(*draw_args, **draw_kwargs):
+            noise = draw(*draw_args, **draw_kwargs)
+            step_noise.append(channel_last(noise.detach().clone()))
+            return noise
+
+        scheduler_module.randn_tensor = recording_draw
     seconds["load"] = time.time() - started
 
     for slot, tokenizer in enumerate((pipe.tokenizer, pipe.tokenizer_2)):
@@ -127,6 +147,11 @@ def main():
     save("noise_pred_0", channel_last(first))
     save("latents_after", np.stack(after))
     save("image", result.images[0].astype(np.float32))
+    if args.step_noise:
+        if len(step_noise) != args.steps:
+            raise SystemExit("--step-noise: %d draws for %d steps (%s)" % (
+                len(step_noise), args.steps, type(scheduler).__name__))
+        save("step_noise", np.stack(step_noise))
     seconds["unet_call_mean"] = sum(unet_seconds) / len(unet_seconds)
     reference = {
         "arguments": {"prompt": args.prompt, "negative_prompt": args.negative,
@@ -134,7 +159,8 @@ def main():
                       "steps": args.steps, "guidance_scale": args.guidance,
                       "seed": args.seed},
         "unet_batch": 2 if args.guidance > 1 else 1,
-        "timesteps": [int(t) for t in scheduler.timesteps],
+        "timesteps": [float(t) for t in scheduler.timesteps],
+        "sigmas": [float(s) for s in scheduler.sigmas],
         "scheduler_config": dict(scheduler.config),
         "seconds": seconds,
         "versions": {"torch": torch.__version__,
