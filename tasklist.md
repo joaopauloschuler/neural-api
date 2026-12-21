@@ -412,131 +412,15 @@ tools under `tools/` need no approval when they help the Pascal coding.
       -dAVX2 suites passing; XL5 and XL6 add the PoCL suite. Order: XL0,
       XL1, XL2, XL3, XL4, XL5, then XL6, XL7, XL8, XL-VAE in any order,
       XL9, XL10, XL-MEM, XL11, XL12, XL13.
-  - [x] XL0. The checkpoint facts above, read on Colab from the Hub
-        files of `stable-diffusion-xl-base-1.0` and `sdxl-turbo`.
-  - [x] XL1. Pico folder, oracle, UNet parity.
-        `tools/make_pico_sdxl_pipeline_fixture.py` writes the pico folder
-        (text encoders 3 blocks, hidden 16 and 24, `projection_dim` 20;
-        UNet `sample_size` 8, `cross_attention_dim` 40, pooled width 20,
-        time ids embed dim 8; Euler) and
-        `tests/fixtures/tiny_sdxl_pipeline_io.json`: `tokens` (per slot
-        `tokenizer` / `tokenizer_2`, per prompt `input_ids`,
-        `hidden_state_n1`, `hidden_state_n2`, slot 1 `text_embeds`),
-        `embeds` (`prompt_embeds`, `pooled_prompt_embeds` of the prompt
-        and of ""), `unet_check`, and `runs` (`zero_negative`,
-        `negative_blurry`, `micro_conditioning`, `clip_skip_1`,
-        `size_32x16`; each with its pipeline `arguments`, `latents`,
-        `timesteps`, `add_time_ids`, `negative_add_time_ids`,
-        `noise_pred_0`, `latents_after`, `image`). Test
-        `TestSDUNetSDXLDiffusersParity` runs `tiny_sdxl/unet` through
-        `SDUNetDenoiseSDXL` within 1e-4; `BuildSDUNet` needed no change.
-  - [x] XL2. `BuildClipTextTower` overload with `out HiddenStateLayers:
-        TNNetLayerRefArr` (k: output of HF hidden state k); the old
-        signature calls it. `ClipCopyTokenRow` copies one token row; used
-        by `ClipExtractEmbedding` and `EncodePooledPhrases`. Test
-        `TestClipTextTowerHiddenStates`: both pico text encoders, hidden
-        states N - 1 and N - 2 and slot 1 `text_embeds`, within 1e-4.
-  - [x] XL3. Text encoder slots. Record `TSDTextEncoderSlot`
-        (`TokenizerFolder`, `TextEncoderFolder`, `Config`, `PadToken`,
-        `Tokenizer`, `Net`, `NetSeqLen`, `NetClipSkip`),
-        `FTextEncoderSlots: array[0..1]`, `FTextEncoderCount` (1).
-        `ReadTextEncoderSlot(SlotPos, TokenizerFolder, TextEncoderFolder,
-        out SlotMaxTokenCount)` fills a slot in the constructor.
-        `EnsureTokenizer`, `AcquireTextEncoder`, `EncodeTokenIdLists`,
-        `PromptTextIds`, `LayoutPromptChunks` take a `SlotPos`;
-        `TokenizePrompt(Prompt; SlotPos = 0)` raises on a slot outside
-        0 .. `TextEncoderCount` - 1. `FreeTextEncoderNets`
-        frees every slot's net (`SetTextEncoderInt8`,
-        `FreeKeptComponents`, `LoRAsChanged`); `LoadComponents` acquires
-        every slot. Textual inversion, `EncodePooledPhrases`,
-        `EncodePromptList`, `EncodeTokenIds`, `PromptWordTokens`,
-        `TokenizePromptChunks`, `SetClipSkip` and `TextConfig` use slot
-        0; property `TextEncoderCount`.
-  - [x] XL4. Open an SDXL folder and encode prompts.
-        `IsStableDiffusionPipelineClass` accepts
-        `StableDiffusionXLPipeline`. On `UseAddEmbedding` the constructor
-        fills slot 1 (`tokenizer_2`, `text_encoder_2`), sets
-        `TextEncoderCount` 2 and `GuidanceScale` 5.0, and raises on two
-        `model_max_length`s, slot hiddens not summing to
-        `CrossAttentionDim`, slot 1 `ProjectionDim` <>
-        `AdditionEmbedTextDim`, a non-null vae `latents_mean`; any folder
-        with a null `text_encoder` (the refiner) raises. Property
-        `ForceZerosForEmptyPrompt` (model_index.json, default true; read
-        by `IsNegativePromptZeroed`).
-        `TSDTextEncoderSlot.NetHiddenState` / `NetProjection`: on two
-        slots `AcquireTextEncoder` builds slot 0 with N - 1 - `ClipSkip`
-        blocks, slot 1 with N blocks and `text_projection`, and pins
-        hidden state N - 1 - `ClipSkip`. `EncodeTokenIdLists(...,
-        PooledRows)` reads that layer and the projected eos row.
-        `EncodePromptList(Prompts, Embeds, PooledEmbeds, ...)` encodes
-        each slot, raises when the slots need different chunk counts, and
-        joins them with `ConcatVolumesOnDepth`. Overloads
-        `EncodePrompt(Prompt, PromptEmbeds, PooledEmbeds)`,
-        `EncodePrompts(Prompts, Embeds, PooledEmbeds)`. `SetClipSkip`
-        bounds by the smaller slot; `LoadTextualInversion` and `AddLoRA`
-        raise on two slots (XL8 lifts the LoRA one). Each run of
-        `tiny_sdxl_pipeline_io.json` holds `prompt_embeds` and
-        `pooled_prompt_embeds` (the UNet's conditional inputs). Tests:
-        `TestStableDiffusionXLConfig`, `TestStableDiffusionXLTokens`,
-        `TestStableDiffusionXLEmbeds` (also the "!" prompt from the
-        tokens section), `TestStableDiffusionXLClipSkipParity` (unkept
-        and kept).
+  - [x] XL0. Checkpoint facts read from the Hub files of the base and Turbo.
+  - [x] XL1. Pico folder `tests/fixtures/tiny_sdxl`, oracle JSON, UNet parity.
+  - [x] XL2. `BuildClipTextTower` overload returning the hidden-state layers.
+  - [x] XL3. Text encoder slots (`TSDTextEncoderSlot`, `TextEncoderCount`).
+  - [x] XL4. Opens an SDXL folder and encodes prompts with the pooled vector.
   - [x] XL5. Added conditioning in the denoise loop; `Generate` works.
-        `TSDUNetConditioningInputs.AddEmbeds` (set on `UseAddEmbedding`);
-        `SDUNetFillAddEmbeds(AddEmbeds, Config, PooledText, TimeIds)` (the
-        `Net` overload calls it). Record `TSDXLSizeConditioning` (a side of
-        0: the pass's), properties `SizeConditioning` and
-        `NegativeSizeConditioning` (unset, or after
-        `ClearNegativeSizeConditioning`: `SizeConditioning`).
-        `SetPooledPromptEmbeds(Pooled)` (`Generate` sets its own and
-        unsets it); `SetNegativePromptEmbeds(Embeds,
-        Pooled = nil)` needs `Pooled` on SDXL. `RunSteps` raises without a
-        pooled vector and computes `FAddTimeIds` / `FNegativeAddTimeIds`
-        from its Width x Height (the whole panorama, the highres size);
-        `FillUNetInputs` writes the prompt's or the negative's pooled vector
-        and time ids (`sdpiPrompt in Inputs`). `EnsureNegativePromptEmbeds`
-        and `Generate` encode the pooled vectors; `IsNegativePromptZeroed`
-        gives zero ones. `RefuseAddedConditioning(Caller, Reason)` refuses
-        `NullTextInversion`, `DenoiseEdit` and `BeginDenoise` of
-        `TStableDiffusionControlNet`, `TStableDiffusionIPAdapter`,
-        `TStableDiffusionT2IAdapter`, `TStableDiffusionGLIGEN`. Tests:
-        `TestSDUNetConditioningInputsLayout` (add-embeds UNet),
-        `TestStableDiffusionXLGuidedNoise` (every run),
-        `TestStableDiffusionXLParity` and
-        `TestStableDiffusionXLSizeConditioning` (also the panorama
-        windows' add_embeds) through `CheckSDPipelineParity(..., RunName)`,
-        `TestStableDiffusionXLRefusals`.
-  - [x] XL6. Kept components, int8, OpenCL on the pico folder; no
-        library change was needed. Tests:
-        `TestStableDiffusionXLKeepLoaded` (`LoadComponents` reads 4 files;
-        16x16 equal to unkept bit for bit with no rebuild;
-        `CheckSD15KeptSizeChange` on tiny_sdxl, FP32 and int8 UNet),
-        `TestStableDiffusionXLInt8` (each slot's embeds and the pooled
-        vector vs FP32 in (0, 0.1), image in (0, 0.03)),
-        `TestStableDiffusionXLOpenCL` (-dOpenCL; FP32 and int8, kept and
-        unkept: embeds, pooled vector, image vs CPU < 1e-4).
-  - [x] XL7. img2img; no library change was needed. The XL1 tool's
-        `--img2img-only` writes `tests/fixtures/tiny_sdxl_img2img_io.json`
-        (`StableDiffusionXLImg2ImgPipeline`, six time ids, 16x12 image,
-        Euler 5 steps at strength 0.6, noise and VAE sample injected).
-        `CheckSD15ConditionedParity` sets the pooled vector on SDXL. Test
-        `TestStableDiffusionXLImg2ImgParity`: latents per step and image
-        within 1e-4.
-  - [x] XL8. LoRA files on an SDXL pipeline. `AddLoRA` accepts two slots.
-        `TSDTextEncoderSlot.LoRAStripPrefixes` (set by `ReadTextEncoderSlot`):
-        slot 0 `SDTextEncoderLoRAStripPrefixes`, slot 1
-        `SDTextEncoder2LoRAStripPrefixes` (`text_encoder_2.`, `lora_te2_`);
-        each slot skips the other keys; the UNet skips both
-        (`SDUNetLoRASkipPrefixes` matches by prefix). Layouts that load:
-        diffusers/PEFT (`save_lora_weights`, with `lora_adapter_metadata`)
-        and kohya with diffusers module names (`lora_unet_` / `lora_te1_` /
-        `lora_te2_`, alphas). The XL1 tool's `--lora-only` writes
-        `tests/fixtures/tiny_sdxl_lora/{peft,kohya}.safetensors` and
-        `tiny_sdxl_lora_io.json`. Test `TestStableDiffusionXLLoRAParity`:
-        every factor pair merged once (UNet, 12 + 12 text encoder tensors),
-        slot 0 prefixes on `text_encoder_2` raise, prompt embeds, pooled
-        vector, latents per step and image within 1e-4 for both files;
-        kept nets rebuilt by `AddLoRA` and `ClearLoRAs`.
+  - [x] XL6. Kept components, int8 and OpenCL on the pico folder.
+  - [x] XL7. img2img parity (`TestStableDiffusionXLImg2ImgParity`).
+  - [x] XL8. `AddLoRA` on two slots, PEFT and kohya files.
   - [ ] XL-VAE. `LoadVaeAttention` renames old attention tensors
         (`query`, `key`, `value`, `proj_attn`; `.weight`, `.bias`) to
         `to_q`, `to_k`, `to_v`, `to_out.0` with `Reader.RenameTensor`
@@ -544,91 +428,11 @@ tools under `tools/` need no approval when they help the Pascal coding.
         SD 1.5 VAE item of "Found with real models (Colab L4,
         2026-12-14)". Test: the pico SD 1.5 VAE saved with old names
         decodes equal to the original. Depends on nothing.
-  - [x] XL9. examples/StableDiffusion drives an SDXL folder. Flags
-        `--original-size WxH`, `--target-size WxH`, `--crop TOP,LEFT`,
-        their `--negative-` twins (`NegativeSizeConditioning`; sides not
-        given: the pass's size, crop 0,0) and `--encode-empty-negative`
-        (`ForceZerosForEmptyPrompt := false`); on one slot `Run` raises.
-        `--guidance` defaults to `Pipeline.GuidanceScale`; `--freeu sdxl`
-        (0.6, 0.4, 1.1, 1.2). `EncodeRunPrompts` (nested in `Run`) encodes
-        with the pooled overload and calls `SetPooledPromptEmbeds` on two
-        slots: the `--repeat` / kept path, `--invert-image`,
-        `--edit-prompt`. Start-up lines `Text:`, `Size:`, `Neg size:`.
-        README.md: "## SDXL", Checkpoints rows, Limits, Usage. On the pico
-        folder the acceptance runs exit 0 with a PNG; `--embedding`,
-        `--edit-prompt`, `--null-text`, `--controlnet` exit 1 with the
-        pipeline's message; a tiny_sd15 image is byte-identical to the
-        one before XL9.
-  - [x] XL10. Real checkpoint against diffusers (Colab, CPU High-RAM).
-        `tools/sdxl_diffusers_reference.py` runs diffusers
-        `StableDiffusionXLPipeline` (float32, CPU, Euler, latents from
-        `torch.Generator(seed)` passed in) and writes `reference.json`
-        and `.npy` files (ids, prompt embeds, pooled vector, unit-noise
-        latents, step-0 guided noise, latents per step, image). The
-        opt-in test `TestStableDiffusionXLRealCheckpointAgainstDiffusers`
-        (ignored unless `NEURAL_SDXL_DIR` and `NEURAL_SDXL_REFERENCE_DIR`
-        are set) checks, as max |diff| / max |reference|: (a) ids of both
-        slots equal; (b) prompt embeds at most 1e-5 (max |reference| is
-        853.7), pooled vector at most 1e-4;
-        (c) from the reference latents, step-0 guided noise and latents
-        after step 0 at most 5e-4; (d) whole-image decode of the
-        reference's last latents, PSNR above 35 dB. Run on Colab:
-        `python tools/sdxl_diffusers_reference.py --model
-        /content/models/sdxl-base --out /content/sdxl-ref-128 --prompt
-        "a photo of an astronaut riding a horse on mars" --width 128
-        --height 128 --steps 10 --guidance 5.0 --seed 42`, then
-        `NEURAL_SDXL_DIR=/content/models/sdxl-base
-        NEURAL_SDXL_REFERENCE_DIR=/content/sdxl-ref-128 ./RunTestsAVX2
-        --suite=TestStableDiffusionXLRealCheckpointAgainstDiffusers`.
-        At 128x128 (diffusers 0.43.0): (b) 2.5e-7 and 3.3e-6; (c)
-        1.2e-5 and 7.9e-6; (d) 125 dB. One UNet pass takes 28.7 s at
-        128x128, so 128x128 is the size that fits the 5-minute limit.
-  - [x] XL-MEM. Peak host memory per stage, and the VAE tile check on the
-        real checkpoint with `--gpu`. On Linux `--stats` of
-        examples/StableDiffusion adds a `peak MB` column:
-        `TStableDiffusionReporter.OnPhase` reads `ProcessStatusKB('VmHWM')`
-        for the stage that ends and calls `ResetProcessPeakRSS`
-        (neuralthread.pas) for the next one (a stage that runs twice keeps
-        its larger peak); where the reset fails the column is absent. The
-        reset also lowers what `/usr/bin/time -v` reports as maximum
-        resident size, so the whole-run peak comes from `/usr/bin/time -v`
-        on a run without `--stats`. MB is 1024 x 1024 bytes throughout.
-        Colab L4 (23 GB GPU, 52 GB RAM), lazbuild `-dOpenCL`, prompt and
-        seed of XL12, Euler, 20 steps, 1024x1024, `--gpu --int8 --stats`:
-
-        | `--vae-tile` | VAE decode | Peak MB, load VAE / VAE decode | GPU MB in the decode | PSNR against tile 0 |
-        | --- | --- | --- | --- | --- |
-        | 0 | 1.89 s | 3180 / 2669 | 9092 | - |
-        | 512 | 3.83 s | 1138 / 895 | 3002 | 40.96 dB |
-        | 256 | 2.52 s | 847 / 870 | 1100 | 36.82 dB |
-
-        (GPU MB: `nvidia-smi` memory.used, sampled each second.) The
-        largest row of every run is load UNet: 4702 MB, 4924 MB at tile 0.
-        `/usr/bin/time -v` without `--stats` at tile 0 gives 4815036 kB =
-        4702 MB, and its PNG equals the `--stats` one byte for byte. Peak
-        GPU is 15920 MB in all runs, in the denoise. Tile 512
-        against tile 256: 39.12 dB. The three PNGs show the astronaut of
-        XL12; the differences sit on edges and the gravel, with no seams at
-        the tile borders.
-  - [x] XL11. examples/StableDiffusion/README.md "### Time and memory at
-        1024x1024" (under "## SDXL") holds the XL12 and XL-MEM `--gpu` runs.
-  - [x] XL12. `--gpu` on the real checkpoint (Colab A100 40 GB).
-        examples/StableDiffusion built with lazbuild (`-dOpenCL`), prompt
-        of XL10, seed 42, Euler, guidance 5.0. Agreement, PSNR of the
-        `--gpu` PNG against the CPU PNG: 128x128 3 steps: FP32 75.4 dB,
-        `--int8` 79.6 dB; 256x256: FP32 1 step 86.0 dB, `--int8` 3 steps
-        75.8 dB (max |diff| 1/255 in all four). 1024x1024, 20 steps,
-        `--gpu --stats`, whole-image VAE decode (1.0 s); both PNGs show
-        an astronaut in a white suit riding a brown horse across a red
-        Mars desert, dust behind it:
-
-        | Flags | s/step (2 UNet passes) | Total | Load UNet | Peak RSS | Peak GPU |
-        | --- | --- | --- | --- | --- | --- |
-        | `--gpu` | 6.80 | 272.6 s | 101.8 s | 30.8 GiB | 18.3 GiB |
-        | `--gpu --int8` | 6.52 | 174.0 s | 22.1 s | 4.6 GiB | 16.0 GiB |
-
-        (Peak GPU: `nvidia-smi` memory.used, sampled each second.) The
-        `--int8` PNG against the FP32 one: 26.3 dB.
+  - [x] XL9. examples/StableDiffusion drives an SDXL folder (README "## SDXL").
+  - [x] XL10. Real checkpoint matches diffusers at 128x128 (opt-in test).
+  - [x] XL-MEM. `--stats` prints `peak MB` per stage; VAE tile check with `--gpu`.
+  - [x] XL11. README "### Time and memory at 1024x1024".
+  - [x] XL12. `--gpu` on the real checkpoint agrees with the CPU; 1024x1024 runs.
         - [ ] Host round trip of the UNet cross-attention under OpenCL
               (SD 1.x too). `AddSDBasicTransformerBlock` builds one
               `TNNetCrossAttention` per head. Its `Compute` calls
@@ -651,17 +455,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
               samples in `TNNetVolume.Resize` under
               `SetNumWeightsForAllNeurons` (from `SetPrevLayer`); load
               UNet 101.8 s FP32 against 22.1 s `--int8` at 1024x1024.
-  - [x] XL13. SDXL-Turbo (`stabilityai/sdxl-turbo`, Colab L4). The
-        pipeline reads Euler a and "trailing" spacing from the folder and
-        at guidance <= 1 runs one UNet pass on the prompt, as diffusers.
-        The opt-in `TestStableDiffusionXLRealCheckpointAgainstDiffusers`
-        replays diffusers' step noise (`tools/sdxl_diffusers_reference.py
-        --step-noise`) through `OnAncestralNoise`; at 128x128, guidance 0,
-        the latents after each of 4 steps match within 1.0e-5 relative
-        and the VAE decode gives 128.1 dB PSNR (1 step: 1.3e-5, 135.9 dB).
-        The example prints a notice for `--negative` at guidance <= 1.
-        Time and memory at 512x512: examples/StableDiffusion/README.md
-        "### SDXL-Turbo".
+  - [x] XL13. SDXL-Turbo matches diffusers over 4 steps (README "### SDXL-Turbo").
   - Follow-ups after XL5 (one open item each, no subtask):
     - Same code path as SD 1.x, no SDXL test: the other samplers, PAG,
       SAG, DeepCache, FreeU, MultiDiffusion, tiled VAE encode,
