@@ -53940,14 +53940,6 @@ begin
   end;
 end;
 
-// Per-block attention-head parity: the diffusers config "attention_head_dim" is
-// a LIST (one head COUNT per resolution block; SDXL-style). The pico fixture
-// (tools/sd_unet_perblock_heads_tiny_fixture) has block_out_channels=[8,16]
-// with attention_head_dim=[4,2] -> heads=[4,2] (head dims 2 and 8), and
-// attends BOTH down blocks AND both up blocks so the differing per-block head
-// count is exercised on the down/mid/up paths. Verifies the list parses into
-// HeadsPerBlock (differing values), the net builds, and SDUNetDenoise's predicted
-// noise matches the numpy float64 oracle end-to-end (< 1e-4).
 procedure TTestNeuralPretrained.TestSDUNetSDXLDiffusersParity;
 var
   NN: TNNet;
@@ -54001,6 +53993,14 @@ begin
   end;
 end;
 
+// Per-block attention-head parity: the diffusers config "attention_head_dim" is
+// a LIST (one head COUNT per resolution block; SDXL-style). The pico fixture
+// (tools/sd_unet_perblock_heads_tiny_fixture) has block_out_channels=[8,16]
+// with attention_head_dim=[4,2] -> heads=[4,2] (head dims 2 and 8), and
+// attends BOTH down blocks AND both up blocks so the differing per-block head
+// count is exercised on the down/mid/up paths. Verifies the list parses into
+// HeadsPerBlock (differing values), the net builds, and SDUNetDenoise's predicted
+// noise matches the numpy float64 oracle end-to-end (< 1e-4).
 procedure TTestNeuralPretrained.TestSDUNetPerBlockHeadsParity;
 var
   NN: TNNet;
