@@ -144,8 +144,8 @@ def write_variants(out_dir, gen):
             check_decode(part, name, refs[name], 1e-6)
         else:
             got = check_decode(part, name, refs[name], 1e-3)
-            # The F16 reference differs from the FP32 decode by its rounding only.
-            assert np.all(np.abs(got - refs[name]) <= np.abs(refs[name]) * 2.0**-11), name
+            # The F16 reference is the FP32 decode rounded to F16.
+            assert np.array_equal(got.astype(np.float16).astype(np.float32), refs[name]), name
             # The same codes decoded with quant_state.dtype set to float32.
             linear.weight.quant_state.dtype = torch.float32
             check_decode(part, name, bnb_decode(linear.weight).cpu().numpy(), 1e-6)
@@ -177,7 +177,7 @@ def write_int8_keys(out_dir, gen):
 
 
 def save_numpy(tensors, path):
-    save_file({k: torch.from_numpy(np.ascontiguousarray(v))
+    save_file({k: torch.from_numpy(np.array(v, order="C"))   # keeps 0-d shapes
                for k, v in sorted(tensors.items())}, path)
 
 

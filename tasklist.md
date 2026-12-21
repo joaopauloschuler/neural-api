@@ -485,11 +485,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
       16366 MB `--int8` on the A100, 15920 MB `--int8` on the L4.
 - [ ] bitsandbytes 4-bit checkpoints as `save_pretrained` writes them (NF4
       and FP4, with and without double quantization) load through
-      `BuildFromPretrained`, ChatTerminal and ChatServer (plan written
-      2026-11-30; replaces the old "NF4 double-quantized absmax" item). In
-      this entry "bnb 4-bit file" means a safetensors file that a
-      bitsandbytes 4-bit `save_pretrained` wrote, "quantized linear" means
-      one `nn.Linear` weight that bitsandbytes stored as 4-bit codes,
+      `BuildFromPretrained`, ChatTerminal and ChatServer. In this entry
+      "bnb 4-bit file" means a safetensors file that a bitsandbytes 4-bit
+      `save_pretrained` wrote, "quantized linear" means one `nn.Linear` (or
+      GPT-2 `Conv1D`) weight that bitsandbytes stored as 4-bit codes,
       "sibling tensors" means the extra tensors bitsandbytes stores next to
       it, and "decode" means turning the 4-bit codes into FP32 values.
       State of the code, read on branch a20:
@@ -558,8 +557,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         of block b in FP32: `absmax[b] = nested_quant_map[code_b] *
         nested_absmax[b div 256] + nested_offset`.
       - bitsandbytes decodes into the `dtype` of `quant_state`. For an F16
-        source its result is the FP32 decode rounded to F16: per element
-        within 2^-11 of |value|. With `quant_state.dtype` set to float32 it
+        source its result is the FP32 decode rounded to the nearest F16.
+        With `quant_state.dtype` set to float32 it
         gives the FP32 decode bit-equal.
       - transformers quantizes every `nn.Linear` and GPT-2 `Conv1D` of the
         blocks; embeddings, norms and biases stay F32, and a tied LM head
@@ -694,7 +693,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `NeuralImportInt4LayerCount` (same zero-before, read-after use); the
         factory adds `QuantizedTensorCount` to it. `LoadConv1DWeights` gains
         a branch for a quantized linear: the reader gives it `[out, in]`,
-        where a plain `Conv1D` weight is `[in, out]`. Delete
+        where a plain `Conv1D` weight is `[in, out]`. The branch tests the
+        dtype ('NF4'/'FP4'), not the shape: `attn.c_proj` is square. Delete
         `IsNF4QuantizedTensor`, `LoadNF4QuantizedTensorFlat` and their five
         uses in `LoadLlamaLinearWeights`; `StageTensorSlabFlat` keeps only
         `Reader.LoadTensorFlat`; correct the comments that list packed NF4
