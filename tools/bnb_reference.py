@@ -11,10 +11,12 @@ Needs CUDA, torch, transformers and bitsandbytes (run it on a Colab GPU VM).
 MODEL_DIR is a checkpoint directory that a bitsandbytes 4-bit save_pretrained
 wrote (e.g. unsloth/SmolLM2-135M-Instruct-bnb-4bit). The tool loads it with
 transformers on CUDA as its config.json says, with FP32 compute: every
-non-quantized tensor widened to FP32, and every bnb.nn.Linear4bit with compute_dtype
-float32 and quant_state.dtype float32, so that each linear multiplies by the
-FP32 decode of its 4-bit codes (the decode TNNetBnb4bitReader gives). TF32 is
-off, attention is "eager" and the run is deterministic.
+non-quantized tensor widened to FP32, and every bnb.nn.Linear4bit with
+compute_dtype float32 and quant_state.dtype float32, so that each linear
+multiplies by the FP32 decode of its 4-bit codes (the decode
+TNNetBnb4bitReader gives; stock transformers decodes into the file's
+quant_state dtype, e.g. bfloat16). TF32 is off, attention is "eager" and the
+run is deterministic.
 
 OUT.safetensors holds:
   prompt_ids   I64 [P]  CHAT_MESSAGES rendered with the checkpoint's own chat

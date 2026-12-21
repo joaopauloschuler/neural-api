@@ -51,39 +51,36 @@ neural-api/bin/x86_64-linux/bin/ChatServer q2/ --gpu --port 5000
 
 The safetensors file may be a bitsandbytes 4-bit one (NF4 or FP4, with or
 without double quantization): `TNNetBnb4bitReader` decodes its quantized
-linears to FP32 at load, and a startup notice counts them. On Colab,
-ChatTerminal has loaded three such checkpoints, each NF4 with double
-quantization and `quant_state` dtype bfloat16:
+linears to FP32 at load, and a startup notice counts them. ChatTerminal has
+loaded three such checkpoints, each NF4 with double quantization:
 unsloth/SmolLM2-135M-Instruct-bnb-4bit (210 quantized linears),
 unsloth/Qwen2.5-0.5B-Instruct-bnb-4bit (168) and
-unsloth/gemma-2-2b-it-bnb-4bit (182). On all three,
-`TestBnb4bitRealCheckpointAgainstBitsandbytes` (tests/TestNeuralPretrained.pas;
-set `NEURAL_BNB_DIR` to the checkpoint directory and `NEURAL_BNB_REFERENCE`
-to the file `tools/bnb_reference.py` writes) passes: 16 quantized linears
-decode bit-equal to bitsandbytes' `dequantize_4bit`, the chat prompt ids
-equal those of transformers, the first 16 ids of `TChatEngine` with
-`--greedy --fp32` equal those of transformers running the same checkpoint
-with FP32 compute, and the FP32 logits of `BuildFromPretrained` differ from
-transformers by at most 0.0002 with the same argmax at every position.
-With `--greedy --stats -p "Explain in one short paragraph why the sky is
-blue." --max-new-tokens 24`, each cell gives the answer, then on an NVIDIA
-L4 with `--gpu` the load time (model load plus GPU upload), the decode
-speed and the peak RSS:
+unsloth/gemma-2-2b-it-bnb-4bit (182).
+`TestBnb4bitRealCheckpointAgainstBitsandbytes` (set `NEURAL_BNB_DIR` to the
+checkpoint directory and `NEURAL_BNB_REFERENCE` to the file
+`tools/bnb_reference.py` writes) passes on all three. Its reference is
+transformers computing in FP32 on the FP32 bitsandbytes decode (stock
+transformers decodes these checkpoints to bfloat16): decoded rows are
+bit-equal to bitsandbytes' `dequantize_4bit`, the prompt ids and the first
+16 ids of `TChatEngine` with `--greedy --fp32` are equal, and the FP32
+logits of `BuildFromPretrained` differ by less than 0.001 with the same
+argmax at every position. With `--greedy --stats -p "Explain in one short
+paragraph why the sky is blue." --max-new-tokens 24`, each cell gives the
+quality of the answer, then on an NVIDIA L4 with `--gpu` the load time
+(model load plus GPU upload), the decode speed and the peak RSS:
 
 | Checkpoint | `--fp32` | `--int8` | `--int4` |
 |---|---|---|---|
-| unsloth/SmolLM2-135M-Instruct-bnb-4bit | coherent; 3.0 s, 157 tok/s, 2.4 GB | coherent; 1.1 s, 177 tok/s, 0.4 GB | degenerate, also with `--kv-fp32` and on an FP32 copy of the checkpoint; 1.2 s, 192 tok/s, 0.5 GB |
+| unsloth/SmolLM2-135M-Instruct-bnb-4bit | coherent; 3.0 s, 157 tok/s, 2.4 GB | coherent; 1.1 s, 177 tok/s, 0.4 GB | degenerate, also with `--kv-fp32` and from the same weights saved as plain FP32 safetensors; 1.2 s, 192 tok/s, 0.5 GB |
 | unsloth/Qwen2.5-0.5B-Instruct-bnb-4bit | coherent; 10.5 s, 79 tok/s, 8.5 GB | coherent; 2.8 s, 184 tok/s, 1.2 GB | coherent; 3.3 s, 197 tok/s, 1.0 GB |
 | Qwen/Qwen2.5-0.5B-Instruct (for comparison) | coherent; 10.3 s, 79 tok/s, 8.5 GB | coherent; 2.7 s, 184 tok/s, 1.2 GB | coherent; 3.3 s, 205 tok/s, 0.9 GB |
 | unsloth/gemma-2-2b-it-bnb-4bit | coherent on `--cpu`; `--gpu` fails with OpenCL error -4 | coherent; 10.8 s, 56 tok/s, 4.4 GB | coherent; 12.0 s, 79 tok/s, 3.9 GB |
 
 `--cpu` and `--gpu` gave the same text in every coherent cell but Gemma
-`--int4`, where after the first sentence `--cpu` chose the two-space token
-and `--gpu` the one-space token, the rest equal; the `--int8`
-and `--int4` texts leave the `--fp32` text after a few words, as on the
-original Qwen/Qwen2.5-0.5B-Instruct. ChatServer on the Qwen2.5 bnb 4-bit
-checkpoint answered a `POST /v1/chat/completions` with "The capital of
-France is Paris.".
+`--int4`, where they differ in one space token. The `--int8` and `--int4`
+texts leave the `--fp32` text after a few words, as on the original
+Qwen/Qwen2.5-0.5B-Instruct. ChatServer on the Qwen2.5 bnb 4-bit checkpoint
+answered a `POST /v1/chat/completions`.
 
 The model path may also be a `.gguf` checkpoint file (the llama.cpp
 format), or a directory that holds exactly one `.gguf` and no

@@ -78857,7 +78857,7 @@ end;
 procedure TTestNeuralPretrained.TestBnb4bitRealCheckpointAgainstBitsandbytes;
 const
   GreedyCompareCount = 16;
-  MaxLogitDiffLimit = 0.05;
+  MaxLogitDiffLimit = 5e-3;
   // A reference top-2 gap below this is a near-tie: the argmax may differ.
   NearTieGap = 1e-3;
 var
