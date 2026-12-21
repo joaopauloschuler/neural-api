@@ -8291,8 +8291,8 @@ function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
   ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet; overload;
-// Same; HiddenStateLayers[k] outputs HF hidden_states[k] (0: the position-embedding
-// layer, k: the residual sum ending block k), before final_layer_norm.
+// Same; HiddenStateLayers[k] outputs HF hidden_states[k] (0: position embedding, k: sum
+// ending block k). With output sharing by liveness, pin each layer read after Compute.
 function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
