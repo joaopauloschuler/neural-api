@@ -921,6 +921,9 @@ type
     procedure TestQwen35VLChatImagePromptIds;
     procedure TestQwen35VLChatReplyParity;
     procedure TestQwen35VLChatPrefillWindowInt8Parity;
+    // two_images through ChatReply under --gpu against the CPU engine, token
+    // by token and with windows 4 + tail 2: same ids, final logits within 1e-3.
+    procedure TestQwen35VLChatOpenCLParity;
     procedure TestQwen35VLChatSecondTurnConsistency;
     procedure TestQwen35VLChatEmbeddingReuse;
     procedure TestDebertaV2ConfigFromJSONFile;
@@ -46027,7 +46030,7 @@ end;
 // What TChatEngine refuses around Qwen3.5 images, each refusal leaving the
 // engine usable: images under --no-vision, markers and images that do not
 // pair up, audio, images on a text-only qwen3_5 checkpoint; and the vision-off
-// decision under OpenCL (the test build has no OpenCL). Coded by Claude (AI).
+// decision (only --no-vision turns vision off). Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestQwen35VLChatRefusals;
 var
   Dir, TextDir: string;
@@ -46054,13 +46057,9 @@ var
   end;
 
 begin
-  AssertTrue('Qwen3.5 vision off under OpenCL',
-    ChatVisionOffReason(cafQwen3VL, false, true) <> '');
-  AssertEquals('Qwen3.5 vision on on the CPU', '',
-    ChatVisionOffReason(cafQwen3VL, false, false));
-  AssertEquals('Gemma 4 vision stays on under OpenCL', '',
-    ChatVisionOffReason(cafGemma4, false, true));
-  AssertTrue('--no-vision', ChatVisionOffReason(cafGemma4, true, false) <> '');
+  AssertEquals('vision on without --no-vision', '',
+    ChatVisionOffReason(false));
+  AssertTrue('--no-vision', ChatVisionOffReason(true) <> '');
   Img := TNNetVolume.Create(40, 30, 3);
   for PixelPos := 0 to Img.Size - 1 do
     Img.FData[PixelPos] := (PixelPos * 37) mod 256;
@@ -46536,6 +46535,104 @@ procedure TTestNeuralPretrained.TestQwen35VLChatPrefillWindowInt8Parity;
 begin
   RunQwen35VLChatPrefillWindowParity(['--int8', '--kv-int8']);
 end;
+
+procedure TTestNeuralPretrained.TestQwen35VLChatOpenCLParity;
+{$IFDEF OpenCL}
+const
+  MaxNew = 8;
+  Devices: array[0..1] of string = ('--cpu', '--gpu');
+var
+  Dir, Content, Mode: string;
+  RefJson: TStringList;
+  RefRoot: TJSONData;
+  CaseObj: TJSONObject;
+  GreedyArr: TJSONArray;
+  Images: array[0..1] of TNNetVolume;
+  Attachments: TChatAttachments;
+  Engine: TChatEngine;
+  Turns: array[0..1] of TChatTurnRecord;
+  Logits: array[0..1] of TNNetVolume;
+  WindowRun: boolean;
+  EngineArgs: array of string;
+  DevicePos, PromptLen, GreedyPos: integer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Dir := MakeQwen35VLChatModelDir();
+  Engine := nil;
+  Images[0] := nil;
+  Images[1] := nil;
+  Logits[0] := TNNetVolume.Create();
+  Logits[1] := TNNetVolume.Create();
+  RefJson := TStringList.Create;
+  RefRoot := nil;
+  try
+    RefJson.LoadFromFile(FixturePath('tiny_qwen3_5_vl_io.json'));
+    RefRoot := GetJSON(RefJson.Text);
+    CaseObj := FindQwen35VLModelCase(RefRoot, 'two_images');
+    GreedyArr := TJSONArray(CaseObj.Find('greedy_ids'));
+    LoadQwen35VLCaseMessage(RefRoot, CaseObj, Content, Images, Attachments);
+    for WindowRun := false to true do
+    begin
+      if WindowRun then Mode := 'windows 4/2' else Mode := 'token by token';
+      for DevicePos := 0 to 1 do
+      begin
+        EngineArgs := ['--format', 'qwen3_5', '--max-new-tokens',
+          IntToStr(MaxNew + 1), Devices[DevicePos]];
+        if WindowRun then
+          Insert(['--prefill-window', '4', '--prefill-tail-window', '2'],
+            EngineArgs, Length(EngineArgs));
+        Engine := NewChatSlotEngine(Dir, 128, 0, EngineArgs);
+        AssertEquals(Mode + ': OpenCL on for ' + Devices[DevicePos],
+          DevicePos = 1, Assigned(Engine.GpuCL));
+        Turns[DevicePos].Reply := Engine.ChatReply(
+          [ChatMessage('user', Content)], Attachments, Engine.Opt);
+        Turns[DevicePos].Completion := Engine.LastCompletionTokens;
+        Turns[DevicePos].Cached := Copy(Engine.CachedTokens);
+        Logits[DevicePos].Copy(Engine.Session.Output());
+        AssertEquals(Mode + ': two images encoded', 2,
+          Engine.LastEncodedAttachments);
+        if DevicePos = 1 then
+        begin
+          AssertAllOnDevice(Engine.NN, TNNetInterleavedMRotaryEmbedding,
+            Mode + ' width-1 net');
+          if WindowRun then
+            AssertAllOnDevice(Engine.WindowNN, TNNetInterleavedMRotaryEmbedding,
+              Mode + ' window net');
+        end;
+        PromptLen := Engine.LastPromptTokens;
+        FreeAndNil(Engine);
+      end;
+      AssertSameChatTurn(Turns[0], Turns[1], Mode + ' OpenCL vs CPU');
+      for GreedyPos := 0 to MaxNew - 1 do
+        AssertEquals(Mode + ' OpenCL greedy id ' + IntToStr(GreedyPos),
+          GreedyArr.Integers[GreedyPos], Turns[1].Cached[PromptLen + GreedyPos]);
+      WriteLn('Qwen3.5-VL two_images OpenCL vs CPU, ', Mode,
+        ': final logit diff ', MaxAbsVolumeDiff(Logits[0], Logits[1]));
+      AssertEquals(Mode + ': final logits', 0,
+        MaxAbsVolumeDiff(Logits[0], Logits[1]), 1e-3);
+    end;
+  finally
+    Engine.Free;
+    Images[0].Free;
+    Images[1].Free;
+    Logits[0].Free;
+    Logits[1].Free;
+    RemoveChatModelDir(Dir);
+    RefRoot.Free;
+    RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
 
 // Turn 2 of an image conversation on tiny_qwen3_5_vl resumes turn 1's cached
 // prefix (image rows included) and decodes the ids a fresh engine decodes from

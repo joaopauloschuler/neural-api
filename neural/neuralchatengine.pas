@@ -921,10 +921,8 @@ function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
 // checkpoint, with the family's token ids.
 function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
   out Config: TChatAttachmentConfig; out Problem: string): boolean;
-// Why the vision tower of a checkpoint stays off for this load ('' = on):
-// --no-vision, or a Qwen3.5 checkpoint while OpenCL offload is on.
-function ChatVisionOffReason(Family: TChatAttachmentFamily;
-  NoVision, OpenCLOn: boolean): string;
+// Why the vision tower of a checkpoint stays off for this load ('' = on).
+function ChatVisionOffReason(NoVision: boolean): string;
 
 const
   // U+FFFD, emitted for bytes that never completed a sequence.
@@ -1329,14 +1327,10 @@ begin
   Result := true;
 end;
 
-function ChatVisionOffReason(Family: TChatAttachmentFamily;
-  NoVision, OpenCLOn: boolean): string;
+function ChatVisionOffReason(NoVision: boolean): string;
 begin
   Result := '';
-  if NoVision then Result := '--no-vision'
-  else if (Family = cafQwen3VL) and OpenCLOn then
-    Result := 'Qwen3.5 image input runs on the CPU only for now, and OpenCL' +
-      ' offload is on (--cpu turns it off)';
+  if NoVision then Result := '--no-vision';
 end;
 
 procedure PrintChatOptionsHelp();
@@ -1496,8 +1490,8 @@ begin
   WriteLn('                        setting');
   WriteLn('  --no-vision           no image attachments: a Gemma 4 or Qwen3.5');
   WriteLn('                        checkpoint with a vision tower loads text-only.');
-  WriteLn('                        Qwen3.5 image input runs on the CPU: with OpenCL');
-  WriteLn('                        offload on (--gpu) it is off as with --no-vision');
+  WriteLn('                        The Qwen3.5 vision tower runs on the CPU, also');
+  WriteLn('                        with OpenCL offload on (--gpu)');
   WriteLn('  --serial              serial layer loop (default: layer-graph parallel');
   WriteLn('                        forward across independent layers; the parallel');
   WriteLn('                        path also threads large conv/linear layers');
@@ -3215,8 +3209,7 @@ begin
   MMMarkersOK := false;
   HasMM := ReadChatAttachmentConfig(Opt.ModelDir, ModelType, MMConfig,
     MMProblem);
-  VisionOffReason := ChatVisionOffReason(MMConfig.Family, Opt.NoVision,
-    OpenCLOn);
+  VisionOffReason := ChatVisionOffReason(Opt.NoVision);
   if HasMM and MMConfig.HasVision and (VisionOffReason <> '') then
   begin
     MMConfig.HasVision := false;

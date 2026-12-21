@@ -1115,6 +1115,9 @@ type
     // OpenCL M-RoPE incremental-decode angle-table cache parity: the cached
     // extending-sequence path must equal a per-step full recompute.
     procedure MRoPEOpenCLIncrementalCacheParity;
+    // Interleaved partial-rotary M-RoPE (Qwen3.5 image input) under OpenCL vs
+    // CPU: per-row-position windows, then decode steps without positions.
+    procedure MRoPEPartialRotaryOpenCLParity;
     // Head-tiled TNNetAxialRotaryEmbedding (negative positions) through the
     // same host angle table + cai_mrope kernel, vs CPU.
     procedure AxialRoPEOpenCLParity;
@@ -89697,6 +89700,107 @@ begin
       MaxDiff < 1e-4);
   finally
     OutCPU.Free; Input.Free; NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// One OpenCL and one CPU net, same interleaved partial-rotary M-RoPE layer, fed
+// alike: windows with per-row positions and decode steps at a changing position
+// offset without positions, in the order a chat turn uses them.
+// Coded by Claude (AI).
+procedure TTestNeuralNumerical.MRoPEPartialRotaryOpenCLParity;
+{$IFDEF OpenCL}
+const
+  MaxLen = 4; Heads = 2; HeadDim = 16; RotaryDims = 8;
+var
+  NNCPU, NNCL: TNNet;
+  RopeCPU, RopeCL: TNNetMRotaryEmbedding;
+  Input: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  MaxDiff: TNeuralFloat;
+
+  function AddRope(NN: TNNet): TNNetMRotaryEmbedding;
+  begin
+    NN.AddLayer(TNNetInput.Create(MaxLen, 1, Heads * HeadDim, 1));
+    Result := TNNetInterleavedMRotaryEmbedding.Create(10000.0, 2, 1, 1,
+      rsmNone, 1.0, 0, 1.0, 32.0, 0.0, true, HeadDim, RotaryDims);
+    NN.AddLayer(Result);
+  end;
+
+  // Positions empty = the no-positions mode at PositionOffset.
+  procedure CheckStep(const StepName: string; RowCount, PositionOffset: integer;
+    const PosT, PosH, PosW: array of integer);
+  var
+    ChannelPos: integer;
+  begin
+    Input.ReSize(RowCount, 1, Heads * HeadDim);
+    for ChannelPos := 0 to Input.Size - 1 do
+      Input.FData[ChannelPos] :=
+        Sin((ChannelPos + 7 * PositionOffset) * 0.37) * 0.9 - 0.15;
+    if Length(PosT) = 0 then
+    begin
+      RopeCPU.ClearPositions();
+      RopeCL.ClearPositions();
+    end
+    else
+    begin
+      RopeCPU.SetPositions(PosT, PosH, PosW);
+      RopeCL.SetPositions(PosT, PosH, PosW);
+    end;
+    RopeCPU.PositionOffset := PositionOffset;
+    RopeCL.PositionOffset := PositionOffset;
+    NNCPU.GetFirstLayer.Output.ReSize(RowCount, 1, Heads * HeadDim);
+    NNCL.GetFirstLayer.Output.ReSize(RowCount, 1, Heads * HeadDim);
+    NNCPU.Compute(Input);
+    NNCL.Compute(Input);
+    AssertEquals(StepName + ': ran on OpenCL', true, RopeCL.WillOpenCL());
+    NNCL.GetLastLayer.ForceOutputOnRAM();
+    AssertEquals(StepName + ': size', Input.Size,
+      NNCL.GetLastLayer.Output.Size);
+    for ChannelPos := 0 to Input.Size - 1 do
+      MaxDiff := Max(MaxDiff, Abs(NNCPU.GetLastLayer.Output.FData[ChannelPos] -
+        NNCL.GetLastLayer.Output.FData[ChannelPos]));
+    AssertTrue(StepName + ': max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff < 1e-5);
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  NNCPU := TNNet.Create();
+  NNCL := TNNet.Create();
+  Input := TNNetVolume.Create();
+  MaxDiff := 0;
+  try
+    RopeCPU := AddRope(NNCPU);
+    RopeCL := AddRope(NNCL);
+    NNCL.ForceOpenCL(True);
+    NNCL.EnableOpenCL(PlatformId, DeviceId);
+    try
+      CheckStep('text window', 2, 0, [], [], []);
+      CheckStep('image window', 4, 0, [2, 2, 2, 2], [2, 2, 3, 3], [2, 3, 2, 3]);
+      CheckStep('image window, same rows again', 4, 0, [2, 2, 2, 2],
+        [2, 2, 3, 3], [2, 3, 2, 3]);
+      CheckStep('text after the image', 2, 0, [4, 5], [4, 5], [4, 5]);
+      CheckStep('decode step 1', 1, 6, [], [], []);
+      CheckStep('decode step 2', 1, 7, [], [], []);
+      CheckStep('decode step 3', 1, 8, [], [], []);
+      CheckStep('image window after decode', 3, 0, [9, 9, 9], [9, 9, 10],
+        [9, 10, 9]);
+    finally
+      NNCL.ForceOpenCL(False);
+    end;
+    WriteLn('  partial M-RoPE OpenCL parity: max|diff|=', MaxDiff:0:9);
+  finally
+    Input.Free; NNCL.Free; NNCPU.Free;
   end;
 end;
 {$ELSE}
