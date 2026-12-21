@@ -2,6 +2,8 @@
 
 Text-to-image, image-to-image, depth-to-image, InstructPix2Pix image
 editing and x4 upscaling with a diffusers Stable Diffusion 1.x or 2.x folder, through `TStableDiffusionPipeline` in `neural/neuralpretrained.pas`.
+Text-to-image and image-to-image also run on an SDXL folder (see
+[SDXL](#sdxl)).
 
 One `Generate` call:
 
@@ -150,10 +152,11 @@ their deltas. The reader takes these key layouts:
 Linear and convolution modules both merge: a 1x1 `proj_in` / `proj_out` and a
 3x3 resnet conv (kohya LoCon: down [r, in, 3, 3], up [out, r, 1, 1]). Text
 encoder module names with and without `text_model.` both match. A LoRA whose
-module matches no tensor, DoRA, LyCORIS LoHa / LoKr, LoRA biases and SDXL
-`lora_te2_` keys are refused or skipped: a module that matches nothing raises,
-a tensor that is not part of a down/up pair raises, and text encoder 2 keys
-are left out. `--lora ~/loras/style.safetensors:0.7` sets SCALE 0.7.
+module matches no tensor, DoRA, LyCORIS LoHa / LoKr and LoRA biases are
+refused: a module that matches nothing raises, and a tensor that is not part
+of a down/up pair raises. On an SDXL folder, `text_encoder_2.` and `lora_te2_`
+keys merge into `text_encoder_2/`; a one-text-encoder folder leaves them out.
+`--lora ~/loras/style.safetensors:0.7` sets SCALE 0.7.
 
 The merge is tested against diffusers float64 `load_lora_weights` +
 `fuse_lora` on the pico folder (`TestStableDiffusionPipelineLoRA`: a PEFT file
@@ -539,7 +542,9 @@ LCM-LoRA or LCM-distilled checkpoint has been run yet.
 | Stable Diffusion 1.x (e.g. `runwayml/stable-diffusion-v1-5`) | coded; pico parity against diffusers; no real checkpoint run yet |
 | Stable Diffusion 2.x (e.g. `stabilityai/stable-diffusion-2-1`, 768x768, `v_prediction`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
 | Stable Diffusion x4 upscaler (`stabilityai/stable-diffusion-x4-upscaler`) | coded; pico parity against diffusers only; no real checkpoint run yet, so not supported |
-| SDXL | not supported (the pipeline refuses `addition_embed_type` `text_time`) |
+| SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, 1024x1024) | coded; pico parity against diffusers (`TestStableDiffusionXL*`); the real checkpoint matches diffusers at 128x128 in the opt-in `TestStableDiffusionXLRealCheckpointAgainstDiffusers`; the example generates the prompt's picture at 1024x1024 with `--gpu`; see [SDXL](#sdxl) |
+| SDXL-Turbo (`stabilityai/sdxl-turbo`, 512x512, 1-4 steps, guidance 0) | the real checkpoint matches diffusers at 128x128, 1 and 4 steps of Euler a, in the opt-in `TestStableDiffusionXLRealCheckpointAgainstDiffusers`; the example generates the prompt's picture at 512x512 with `--gpu`; see [SDXL-Turbo](#sdxl-turbo) |
+| SDXL refiner (`stabilityai/stable-diffusion-xl-refiner-1.0`) | refused (its folder has no `text_encoder/`) |
 
 What SD 2.x changes, and how the pipeline reads it from the folder:
 
@@ -566,6 +571,118 @@ PNDM, DPM++ 2M, Euler and Euler a. Inpainting with `v_prediction` is not
 tested separately: it noises the image latents with the same scheduler call
 as img2img, which does not depend on the prediction type.
 
+## SDXL
+
+An SDXL folder (`model_index.json` names `StableDiffusionXLPipeline`) has two
+tokenizers and two text encoders: `tokenizer/` + `text_encoder/` (CLIP ViT-L)
+and `tokenizer_2/` + `text_encoder_2/` (OpenCLIP bigG with a projection).
+`TStableDiffusionPipeline` encodes each prompt with both, joins the two hidden
+states along the width, and takes the pooled vector from `text_encoder_2`. Each
+UNet pass gets the pooled vector and six size values (the time ids) through the
+UNet's `add_embedding`, as diffusers `StableDiffusionXLPipeline` does. Long
+prompts, A1111 weights, `BREAK` and `--clip-skip` apply to both text encoders.
+The start-up lines name both text encoders and the size conditioning.
+
+```
+StableDiffusion --model ~/models/stable-diffusion-xl-base-1.0 \
+  --prompt "a photo of an astronaut riding a horse on mars" --steps 30 --int8
+```
+
+The defaults: guidance 5.0 (diffusers' SDXL default), the image size from the
+UNet `sample_size` (1024 for the base), the sampler from the scheduler config
+(Euler for the base). An empty `--negative`
+gives zero negative embeds and a zero pooled vector (`model_index.json`
+`force_zeros_for_empty_prompt`, property `ForceZerosForEmptyPrompt`);
+`--encode-empty-negative` encodes "" instead.
+
+The size conditioning (diffusers `original_size`, `crops_coords_top_left`,
+`target_size`; properties `SizeConditioning` and `NegativeSizeConditioning`):
+
+| Flag | Tells the UNet | Default |
+| --- | --- | --- |
+| `--original-size WxH` | the size of the source image | the image size |
+| `--crop TOP,LEFT` | the crop offset into it, in pixels | 0,0 |
+| `--target-size WxH` | the size of the result | the image size |
+| `--negative-original-size WxH`, `--negative-crop TOP,LEFT`, `--negative-target-size WxH` | the same, for the negative passes | the three above; once one is given, the others are the image size and 0,0 |
+
+"The image size" is the size of each denoising pass: the whole canvas with
+`--panorama`, the larger size in the highres pass. On a folder with one text
+encoder these flags and `--encode-empty-negative` stop the program with an
+error.
+
+Text-to-image, `--init-image`, `--repeat`, `--int8`, `--gpu`, `--panorama`,
+`--highres-scale`, `--invert-image` without `--null-text`, and `--lora`
+(diffusers/PEFT files and kohya files with diffusers module names) run on
+SDXL. `--freeu sdxl` is the diffusers SDXL preset (0.6,0.4,1.1,1.2).
+
+The pipeline refuses `--embedding` (textual inversion), `--edit-prompt`
+(Prompt-to-Prompt), `--null-text` and `--controlnet` on SDXL: the program
+prints the pipeline's `Error:` line and exits with code 1. IP-Adapter
+(`--ip-adapter`), GLIGEN (`--gligen`) and IC-Light (`--relight`) are not
+supported on SDXL. A refiner folder (no
+`text_encoder/`) and a VAE with `latents_mean` are refused when the folder
+opens.
+
+### Time and memory at 1024x1024
+
+`stable-diffusion-xl-base-1.0`, prompt "a photo of an astronaut riding a horse
+on mars", seed 42, Euler, guidance 5.0, 1024x1024, 20 steps, `--stats`, built
+with `-dOpenCL`. MB is 1024 x 1024 bytes (the MiB of `nvidia-smi`).
+
+| Flags | Machine | s/step | Total s | Peak host MB | Peak GPU MB | VAE decode s |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--gpu` | Colab A100 40 GB | 6.80 | 272.6 | 31587 | 18754 | 1.03 |
+| `--gpu --int8` | Colab A100 40 GB | 6.52 | 174.0 | 4752 | 16366 | 1.03 |
+| `--gpu --int8` | Colab L4 | 6.50 | 212.8 | 4924 | 15920 | 1.89 |
+| `--gpu --int8 --vae-tile 512` | Colab L4 | 6.53 | 171.5 | 4702 | 15920 | 3.83 |
+| `--gpu --int8 --vae-tile 256` | Colab L4 | 6.56 | 168.6 | 4702 | 15920 | 2.52 |
+
+s/step is the denoise stage over 20 (two UNet passes per step); with `--int8`
+it is 6.5 s on both the A100 and the L4. Peak host MB on the A100 rows is the
+whole-run peak, the maximum resident size of `/usr/bin/time -v`. On the L4 rows
+it is the largest `peak MB` stage row (load UNet), which leaves out PNG save
+and the time between stages; an L4 `--gpu --int8` run without `--stats` had a
+whole-run peak of 4702 MB. Peak GPU MB is the largest `nvidia-smi` memory.used
+sample (one per second), reached in the denoise in every run. On the A100 the
+UNet loads in 22.1 s with `--int8` and in 101.8 s without. Tiled decode
+against `--vae-tile 0`: PSNR 40.96 dB at 512, 36.82 dB at 256. The L4
+`--vae-tile 0` total holds a 46.0 s load text encoder stage; that stage took
+8.1 s and 8.0 s in the L4 512 and 256 runs. Without `--gpu` the pipeline
+computes on one thread (99% CPU in `/usr/bin/time -v`).
+
+### SDXL-Turbo
+
+`stabilityai/sdxl-turbo` is an SDXL folder whose scheduler config names
+`EulerAncestralDiscreteScheduler` with "trailing" spacing and whose UNet has
+`sample_size` 64, so the example picks Euler a and 512x512 by itself. It is
+distilled for 1 to 4 steps without CFG: give `--steps` and `--guidance 0`
+(the SDXL default 5.0 runs two UNet passes per step). At guidance 1 or below
+the pipeline runs one UNet pass per step, on the prompt alone, as diffusers
+does; `--negative` then has no effect and the program says so.
+
+```
+StableDiffusion --model ~/models/sdxl-turbo \
+  --prompt "a photo of an astronaut riding a horse on mars" \
+  --steps 4 --guidance 0 --gpu --int8
+```
+
+Colab L4, built with `-dOpenCL`, that prompt, seed 42, 512x512, `--stats`;
+every picture shows an astronaut in a white suit riding a brown horse over red
+Mars ground, dust behind the horse:
+
+| Flags | Steps | s/step | Total s | Peak host MB | Peak GPU MB |
+| --- | --- | --- | --- | --- | --- |
+| `--gpu` | 1 | 9.09 | 236.2 | 31000 | 11014 |
+| `--gpu` | 4 | 3.36 | 212.8 | 30807 | 12492 |
+| `--gpu --int8` | 1 | 1.68 | 33.8 | 3946 | 5860 |
+| `--gpu --int8` | 4 | 1.21 | 37.0 | 3946 | 6204 |
+
+s/step is the denoise stage over the steps; the first UNet pass uploads the
+weights (FP32: 10231 MB), so the 1-step rows are slower per step. Peak host MB
+is the largest `peak MB` stage row (denoise for FP32, load UNet for `--int8`).
+The FP32 UNet load takes 162 s to 171 s of the total. The `--int8` PNG
+against the FP32 one: 29.1 dB at 1 step, 31.1 dB at 4 steps.
+
 ## FreeU (`--freeu`)
 
 FreeU (Si et al. 2023, arXiv:2309.11497) reweights the two inputs of the first
@@ -579,7 +696,8 @@ does. At each skip connection of up block 0 (and 1), before the concat:
   `s1` (`s2`), as diffusers `fourier_filter(threshold=1)`.
 
 The presets of the FreeU paper are `--freeu sd15` (0.9,0.2,1.5,1.6) and
-`--freeu sd21` (0.9,0.2,1.4,1.6). A zero factor turns FreeU off, as in
+`--freeu sd21` (0.9,0.2,1.4,1.6); `--freeu sdxl` (0.6,0.4,1.1,1.2) is the one
+the diffusers FreeU docs give for SDXL. A zero factor turns FreeU off, as in
 diffusers.
 
 ```
@@ -1155,7 +1273,8 @@ gave the asked picture.
 
 ```
 StableDiffusion [--model DIR] [options]
-  --model DIR       diffusers StableDiffusionPipeline folder (default: the pico fixture)
+  --model DIR       diffusers StableDiffusionPipeline or StableDiffusionXLPipeline
+                    folder (default: the pico fixture)
   --prompt TEXT     prompt (default "a photo of an astronaut riding a horse on mars")
   --negative TEXT   negative prompt (default empty)
                     Both take A1111 weights: (word:1.3), (word) = x1.1, [word] = /1.1,
@@ -1168,14 +1287,23 @@ StableDiffusion [--model DIR] [options]
   --clip-skip N     skip the last N text encoder layers (diffusers clip_skip;
                     A1111 "Clip skip" N+1; default 0)
   --steps N         denoising steps (default 25; 4 with lcm)
-  --guidance G      classifier-free guidance scale (default 7.5, 1.0 with lcm;
-                    <= 1 turns it off); an LCM-distilled UNet embeds it
-                    (default 8.5)
+  --guidance G      classifier-free guidance scale (default 7.5, 5.0 on SDXL,
+                    1.0 with lcm; <= 1 turns it off); an LCM-distilled UNet
+                    embeds it (default 8.5)
   --width N         image width (default: the checkpoint's, 512 for SD 1.5,
                     768 for SD 2.1)
   --height N        image height (default: the checkpoint's)
   --size N          sets both --width and --height
   --seed N          noise seed (default 0)
+  --original-size WxH  SDXL size conditioning (diffusers original_size; default
+                    the image size)
+  --target-size WxH SDXL target_size (default the image size)
+  --crop TOP,LEFT   SDXL crops_coords_top_left in pixels (default 0,0)
+  --negative-original-size WxH, --negative-target-size WxH, --negative-crop TOP,LEFT
+                    the same for the negative passes (default: the values above;
+                    once one is given, the others default to the image size and 0,0)
+  --encode-empty-negative  SDXL: encode an empty --negative as "" instead of zeros
+                    (force_zeros_for_empty_prompt false)
   --sampler NAME    auto (default: from the scheduler config), ddim, pndm,
                     euler, euler-a, dpm++2m, dpm++2m-sde (diffusers
                     sde-dpmsolver++) or lcm (Latent Consistency; an
@@ -1277,7 +1405,8 @@ StableDiffusion [--model DIR] [options]
                     --edit-prompt by S (any mode)
   --freeu S1,S2,B1,B2 FreeU (diffusers enable_freeu): skip scales S1, S2 and
                     backbone scales B1, B2 of the first two up blocks; presets
-                    sd15 (0.9,0.2,1.5,1.6) and sd21 (0.9,0.2,1.4,1.6)
+                    sd15 (0.9,0.2,1.5,1.6), sd21 (0.9,0.2,1.4,1.6) and sdxl
+                    (0.6,0.4,1.1,1.2)
   --deepcache N     DeepCache: the whole UNet every N-th step, only its shallow
                     branch in between (default 1 = off; DeepCache's SD example uses 3)
   --deepcache-branch B shallow branch size, 0..layers_per_block: B resnets of
@@ -1312,7 +1441,7 @@ StableDiffusion [--model DIR] [options]
   --controlnet-scale S ControlNet conditioning scale (default 1.0)
   --int8            UNet and text encoder weights in int8 (default FP32)
   --stats           after each image, a stage table (wall ms; with --gpu also
-                    the host<->OpenCL MB of each stage)
+                    the host<->OpenCL MB of each stage; on Linux the peak resident MB)
   --gpu             run the nets on OpenCL (build with -dOpenCL)
   --gpu-platform N  OpenCL platform index (default 0)
   --gpu-device N    OpenCL device index (default 0)
@@ -1339,17 +1468,23 @@ After each image, `--stats` prints the wall time of every stage that ran, from
 was built for this image; with `--repeat` the prompt rows appear only for
 image 1, which encoded the prompt. The denoise row gives the UNet passes (two
 per step with guidance). With `--gpu` the table also gives the host<->OpenCL
-megabytes moved in each stage. Pico folder, `--repeat 2 --stats --steps 2
---gpu` on PoCL (CPU OpenCL), image 2:
+megabytes moved in each stage. On Linux the `peak MB` column is the peak
+resident memory of the process during the stage, so it includes what earlier
+stages still hold (MB: 1024 x 1024 bytes): at each stage start the example
+writes `5` to `/proc/self/clear_refs` and at its end reads `VmHWM`; elsewhere
+the column is absent. The reset also lowers the maximum resident size that
+`/usr/bin/time -v` reports, so measure the whole-run peak with
+`/usr/bin/time -v` on a run without `--stats`. Pico folder, `--repeat 2 --stats --steps 2`,
+image 2:
 
 ```
-Stages of image 2 (wall time):
-  Stage                      ms      %
-  encode prompt               -      -  encoded once, before image 1
-  denoise                  19.0   79.2  4 UNet passes x 4.8 ms  up 0.63 MB, down 0.63 MB
-  VAE decode                2.0    8.3  up 0.00 MB, down 0.00 MB
-  PNG save                  3.0   12.5
-  sum of stages            24.0  100.0
+Stages of image 2 (wall time; peak MB: peak resident memory of the process in the stage):
+  Stage                      ms      %  peak MB
+  encode prompt               -      -        -  encoded once, before image 1
+  denoise                  24.0   80.0       14  4 UNet passes x 6.0 ms
+  VAE decode                4.0   13.3       14
+  PNG save                  2.0    6.7
+  sum of stages            30.0  100.0
 ```
 
 ## Limits
@@ -1359,6 +1494,9 @@ Stages of image 2 (wall time):
   `TestStableDiffusionPipelineSamplers` for PNDM, Euler and DPM-Solver++ 2M,
   `TestStableDiffusion2*` for SD 2.x; Euler a against diffusers with replayed
   noise in `TestNeuralDiffusion`). No real checkpoint has been run yet.
+* SDXL runs text-to-image and the options listed in [SDXL](#sdxl); textual
+  inversion, Prompt-to-Prompt, null-text inversion, ControlNet, IP-Adapter,
+  GLIGEN and IC-Light are refused on it, and so is the SDXL refiner.
 * Euler with `linspace` spacing rounds the timesteps to integers; diffusers
   keeps fractional ones when `T - 1` is not a multiple of `steps - 1`.
 * Width and height must each be a multiple of the VAE factor (8 for SD 1.5;

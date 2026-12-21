@@ -96,7 +96,7 @@ type
     // A kept pipeline generates at A, B (an odd latent grid), A; each image must
     // match a fresh pipeline's and the size changes read no weights file.
     procedure CheckSD15KeptSizeChange(SizeChangeCase: TSD15SizeChangeCase;
-      OnOpenCL: boolean);
+      OnOpenCL: boolean; const Folder: string = 'tiny_sd15');
     // The pipeline of fixture folder Folder (tiny_sd15, tiny_sd2).
     function CreateSDPipeline(const Folder: string): TStableDiffusionPipeline;
     // Pipeline parity checks of fixture folder Folder against its
@@ -105,7 +105,15 @@ type
     procedure CheckSDPipelineTokenIds(Pipeline: TStableDiffusionPipeline;
       const OracleFile: string);
     procedure CheckSDPipelineEmbeds(const Folder, OracleFile: string);
-    procedure CheckSDPipelineParity(const Folder, OracleFile: string);
+    // RunName set: that runs entry of an SDXL oracle (ApplySDXLRunArguments).
+    procedure CheckSDPipelineParity(const Folder, OracleFile: string;
+      const RunName: string = '');
+    // The runs entry Name of an SDXL oracle (tiny_sdxl_pipeline_io.json).
+    function SDXLOracleRun(Root: TJSONData; const Name: string): TJSONObject;
+    // OracleRun's diffusers arguments (negative prompt, clip skip, sizes) set
+    // on Pipeline; Width x Height: the run's image size (16 when absent).
+    procedure ApplySDXLRunArguments(Pipeline: TStableDiffusionPipeline;
+      OracleRun: TJSONObject; out Width, Height: integer);
     procedure CheckSDPipelineSamplers(const Folder, OracleFile,
       SamplersFile: string);
     procedure CheckSDImg2ImgParity(const Folder, OracleFile: string);
@@ -1535,6 +1543,12 @@ type
     procedure TestSDUNetParity;
     procedure TestSDUNetLinearProjParity;
     procedure TestSDUNetSDXLParity;
+    // tiny_sdxl/unet (tools/make_pico_sdxl_pipeline_fixture.py) through
+    // SDUNetDenoiseSDXL on unet_check of tiny_sdxl_pipeline_io.json, 1e-4.
+    procedure TestSDUNetSDXLDiffusersParity;
+    // BuildClipTextTower's HiddenStateLayers on both tiny_sdxl text encoders
+    // against the tokens section of tiny_sdxl_pipeline_io.json, 1e-4.
+    procedure TestClipTextTowerHiddenStates;
     procedure TestSDUNetPerBlockHeadsParity;
     procedure TestSDUNetClassEmbedOnlyCrossParity;
     // TripoSR backbone: pico build + shapes, post-processor plane independence,
@@ -1637,6 +1651,33 @@ type
     procedure TestStableDiffusionUpscalerParity;
     procedure TestStableDiffusionUpscalerOpenCL;
     procedure TestStableDiffusion2LCMParity;
+    // tiny_sdxl (tools/make_pico_sdxl_pipeline_fixture.py) against
+    // tiny_sdxl_pipeline_io.json: config and refusals, both slots' ids, prompt
+    // embeds and pooled vector (1e-4), clip_skip 1 (1e-4).
+    procedure TestStableDiffusionXLConfig;
+    procedure TestStableDiffusionXLTokens;
+    procedure TestStableDiffusionXLEmbeds;
+    procedure TestStableDiffusionXLClipSkipParity;
+    // SDXL denoising on tiny_sdxl against tiny_sdxl_pipeline_io.json's runs:
+    // step-0 guided noise of every run, latents per step and image of
+    // zero_negative, negative_blurry, size_32x16 and micro_conditioning (1e-4);
+    // the add_embeds of every panorama window; the SDXL refusals.
+    procedure TestStableDiffusionXLGuidedNoise;
+    procedure TestStableDiffusionXLParity;
+    procedure TestStableDiffusionXLSizeConditioning;
+    procedure TestStableDiffusionXLRefusals;
+    // tiny_sdxl kept components, int8 and OpenCL against unkept / FP32 / CPU.
+    procedure TestStableDiffusionXLKeepLoaded;
+    procedure TestStableDiffusionXLInt8;
+    procedure TestStableDiffusionXLOpenCL;
+    // TStableDiffusionImg2Img on tiny_sdxl against tiny_sdxl_img2img_io.json.
+    procedure TestStableDiffusionXLImg2ImgParity;
+    // AddLoRA on tiny_sdxl against tiny_sdxl_lora_io.json (PEFT and kohya files
+    // on the UNet and both text encoders); every key merged, slot keys apart.
+    procedure TestStableDiffusionXLLoRAParity;
+    // Opt-in: a real SDXL base or Turbo folder (NEURAL_SDXL_DIR) against the
+    // output of tools/sdxl_diffusers_reference.py (NEURAL_SDXL_REFERENCE_DIR).
+    procedure TestStableDiffusionXLRealCheckpointAgainstDiffusers;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
     procedure TestICLightOffsetMerge;
@@ -2080,7 +2121,7 @@ type
 implementation
 
 uses
-  neuralmesh, TestNeuralMesh;
+  neuralmesh, TestNeuralMesh, neuralnumpy, neuralimagemetrics;
 
 type
   // Single-pass PixArt denoiser wrapper for the LCM smoke (TNNetLCMScheduler.
@@ -53995,6 +54036,139 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.TestSDUNetSDXLDiffusersParity;
+var
+  NN: TNNet;
+  Config: TSDUNetConfig;
+  OracleRoot: TJSONData;
+  UNetCheck: TJSONObject;
+  Latent, EncStates, PooledText, TimeIdsVolume, Noise, Expected: TNNetVolume;
+  TimeIds: array[0..5] of TNeuralFloat;
+  TimeIdPos: integer;
+  MaxDiff: double;
+begin
+  NN := BuildSDUNetFromSafeTensors(
+    FixturePath('tiny_sdxl/unet/diffusion_pytorch_model.safetensors'), Config,
+    {pTrainable=}false);
+  OracleRoot := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Latent := TNNetVolume.Create;
+  EncStates := TNNetVolume.Create;
+  PooledText := TNNetVolume.Create;
+  TimeIdsVolume := TNNetVolume.Create;
+  Noise := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  try
+    AssertTrue('text_time', Config.UseAddEmbedding);
+    AssertTrue('use_linear_projection', Config.UseLinearProjection);
+    AssertEquals('pooled text dim', 20, Config.AdditionEmbedTextDim);
+    AssertEquals('mid transformer layers', 2,
+      Config.TransformerLayersPerBlock[Config.NumBlockOut - 1]);
+    UNetCheck := TJSONObject(OracleRoot).Objects['unet_check'];
+    LoadNestedOracleVolume(UNetCheck.Arrays['sample'], true, Latent);
+    LoadNestedOracleVolume(UNetCheck.Arrays['encoder_hidden_states'], true,
+      EncStates);
+    LoadNestedOracleVolume(UNetCheck.Arrays['text_embeds'], true, PooledText);
+    LoadNestedOracleVolume(UNetCheck.Arrays['time_ids'], true, TimeIdsVolume);
+    LoadNestedOracleVolume(UNetCheck.Arrays['output'], true, Expected);
+    AssertEquals('text states length', Config.TextSeqLen, EncStates.SizeX);
+    for TimeIdPos := 0 to 5 do
+      TimeIds[TimeIdPos] := TimeIdsVolume.FData[TimeIdPos];
+    SDUNetDenoiseSDXL(NN, Config, Latent, EncStates, PooledText,
+      UNetCheck.Get('timestep', 0), TimeIds, Noise);
+    MaxDiff := MaxAbsVolumeDiff(Noise, Expected);
+    AssertTrue('SDXL unet max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Noise.Free;
+    TimeIdsVolume.Free;
+    PooledText.Free;
+    EncStates.Free;
+    Latent.Free;
+    OracleRoot.Free;
+    NN.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestClipTextTowerHiddenStates;
+const
+  csEncoderFolders: array[0..1] of string = ('text_encoder', 'text_encoder_2');
+  csTokenizerKeys: array[0..1] of string = ('tokenizer', 'tokenizer_2');
+  csProjectionNames: array[0..1] of string = ('', 'text_projection.weight');
+var
+  OracleRoot: TJSONData;
+  Prompts, TextEmbeds: TJSONArray;
+  Prompt: TJSONObject;
+  Config: TClipConfig;
+  Reader: TNNetSafeTensorsReader;
+  NN: TNNet;
+  HiddenStateLayers: TNNetLayerRefArr;
+  TokenIds, Expected, Row: TNNetVolume;
+  SlotPos, PromptPos, TokenPos, BlockCount: integer;
+  MaxDiff: double;
+begin
+  OracleRoot := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  TokenIds := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Row := TNNetVolume.Create;
+  MaxDiff := 0;
+  try
+    for SlotPos := 0 to 1 do
+    begin
+      Config := ReadClipConfigFromJSONFile(FixturePath('tiny_sdxl/' +
+        csEncoderFolders[SlotPos] + '/config.json'));
+      BlockCount := Config.Text.NumLayers;
+      Reader := TNNetSafeTensorsReader.Create(FixturePath('tiny_sdxl/' +
+        csEncoderFolders[SlotPos] + '/model.safetensors'));
+      NN := nil;
+      try
+        NN := BuildClipTextTower(Reader, Config, {TextSeqLen=}0,
+          csProjectionNames[SlotPos], {pTrainable=}false, HiddenStateLayers);
+        AssertEquals('hidden state layers', BlockCount + 1,
+          Length(HiddenStateLayers));
+        Prompts := TJSONObject(TJSONObject(OracleRoot).Objects['tokens']).
+          Arrays[csTokenizerKeys[SlotPos]];
+        for PromptPos := 0 to Prompts.Count - 1 do
+        begin
+          Prompt := Prompts.Objects[PromptPos];
+          TokenIds.ReSize(Prompt.Arrays['input_ids'].Count, 1, 1);
+          for TokenPos := 0 to TokenIds.SizeX - 1 do
+            TokenIds.FData[TokenPos] :=
+              Prompt.Arrays['input_ids'].Integers[TokenPos];
+          NN.Compute(TokenIds);
+          LoadNestedOracleVolume(Prompt.Arrays['hidden_state_n1'], false,
+            Expected);
+          MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+            HiddenStateLayers[BlockCount - 1].Output, Expected));
+          LoadNestedOracleVolume(Prompt.Arrays['hidden_state_n2'], false,
+            Expected);
+          MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+            HiddenStateLayers[BlockCount - 2].Output, Expected));
+          if SlotPos = 1 then
+          begin
+            ClipCopyTokenRow(NN.GetLastLayer().Output,
+              ClipTextEosPosition(TokenIds, Config.EosTokenId), Row);
+            TextEmbeds := Prompt.Arrays['text_embeds'];
+            Expected.ReSize(1, 1, TextEmbeds.Count);
+            for TokenPos := 0 to TextEmbeds.Count - 1 do
+              Expected.FData[TokenPos] := TextEmbeds.Floats[TokenPos];
+            MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Row, Expected));
+          end;
+        end;
+      finally
+        NN.Free;
+        Reader.Free;
+      end;
+    end;
+    AssertTrue('hidden states max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff < 1e-4);
+  finally
+    Row.Free;
+    Expected.Free;
+    TokenIds.Free;
+    OracleRoot.Free;
+  end;
+end;
+
 // Per-block attention-head parity: the diffusers config "attention_head_dim" is
 // a LIST (one head COUNT per resolution block; SDXL-style). The pico fixture
 // (tools/sd_unet_perblock_heads_tiny_fixture) has block_out_channels=[8,16]
@@ -55176,51 +55350,120 @@ begin
 end;
 
 procedure TTestNeuralPretrained.CheckSDPipelineParity(const Folder,
-  OracleFile: string);
+  OracleFile: string; const RunName: string);
 var
   Pipeline: TStableDiffusionPipeline;
-  Embeds, Initial, Image, Expected: TNNetVolume;
-  ImageSize: integer;
+  RunOracle: TJSONObject;
+  Embeds, Pooled, Initial, Image, Expected: TNNetVolume;
+  ImageSize, ImageWidth, ImageHeight: integer;
   MaxDiff: double;
 begin
   FSD15Oracle := LoadSD15Fixture(OracleFile);
   Pipeline := CreateSDPipeline(Folder);
   Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   Expected := TNNetVolume.Create;
   try
     ImageSize := TJSONObject(FSD15Oracle).Get('image_size', 0);
     AssertEquals('default image size', ImageSize, Pipeline.DefaultImageSize);
+    ImageWidth := ImageSize;
+    ImageHeight := ImageSize;
+    RunOracle := TJSONObject(FSD15Oracle);
+    if RunName <> '' then
+    begin
+      RunOracle := SDXLOracleRun(FSD15Oracle, RunName);
+      ApplySDXLRunArguments(Pipeline, RunOracle, ImageWidth, ImageHeight);
+      FSD15StepOracle := RunOracle;
+    end;
     Pipeline.GuidanceScale := TJSONObject(FSD15Oracle).Get('guidance_scale',
       0.0);
-    Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
-    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['latents'], true,
-      Initial);
+    if Pipeline.UNetConfig.UseAddEmbedding then
+    begin
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      Pipeline.SetPooledPromptEmbeds(Pooled);
+    end
+    else
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
+    LoadNestedOracleVolume(RunOracle.Arrays['latents'], true, Initial);
     FSD15StepMaxDiff := 0;
     FSD15StepCount := 0;
     Pipeline.OnStep := @SD15CheckStep;
     AssertFalse('no negative embeds yet', Pipeline.HasNegativePromptEmbeds);
-    Pipeline.GenerateFromEmbeds(Embeds, ImageSize, ImageSize,
+    Pipeline.GenerateFromEmbeds(Embeds, ImageWidth, ImageHeight,
       TJSONObject(FSD15Oracle).Get('steps', 0), 0, Image, Initial);
     AssertTrue('empty prompt encoded', Pipeline.HasNegativePromptEmbeds);
     AssertEquals('steps run', TJSONObject(FSD15Oracle).Get('steps', 0),
       FSD15StepCount);
     AssertTrue('step latents max |diff| = ' + FloatToStr(FSD15StepMaxDiff),
       FSD15StepMaxDiff < 1e-4);
-    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['image'], false,
-      Expected);
-    AssertEquals('image width', ImageSize, Image.SizeX);
+    LoadNestedOracleVolume(RunOracle.Arrays['image'], false, Expected);
+    AssertEquals('image width', ImageWidth, Image.SizeX);
     AssertEquals('image depth', 3, Image.Depth);
     MaxDiff := MaxAbsVolumeDiff(Image, Expected);
     AssertTrue('image max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
   finally
+    FSD15StepOracle := nil;
     Expected.Free;
     Image.Free;
     Initial.Free;
+    Pooled.Free;
     Embeds.Free;
     Pipeline.Free;
     FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+function TTestNeuralPretrained.SDXLOracleRun(Root: TJSONData;
+  const Name: string): TJSONObject;
+var
+  Runs: TJSONArray;
+  RunPos: integer;
+begin
+  Result := nil;
+  Runs := TJSONObject(Root).Arrays['runs'];
+  for RunPos := 0 to Runs.Count - 1 do
+    if Runs.Objects[RunPos].Get('name', '') = Name then
+      Result := Runs.Objects[RunPos];
+  AssertTrue('oracle run ' + Name, Assigned(Result));
+end;
+
+procedure TTestNeuralPretrained.ApplySDXLRunArguments(
+  Pipeline: TStableDiffusionPipeline; OracleRun: TJSONObject; out Width,
+  Height: integer);
+var
+  Arguments: TJSONObject;
+  Size: TSDXLSizeConditioning;
+
+  // A diffusers (height, width) or (top, left) pair; absent: left as is.
+  procedure ReadPair(const Key: string; var FirstValue, SecondValue: integer);
+  begin
+    if Arguments.IndexOfName(Key) < 0 then exit;
+    FirstValue := Arguments.Arrays[Key].Integers[0];
+    SecondValue := Arguments.Arrays[Key].Integers[1];
+  end;
+
+begin
+  Arguments := OracleRun.Objects['arguments'];
+  Width := Arguments.Get('width', 16);
+  Height := Arguments.Get('height', 16);
+  Pipeline.NegativePrompt := Arguments.Get('negative_prompt', '');
+  Pipeline.ClipSkip := Arguments.Get('clip_skip', 0);
+  Size := Default(TSDXLSizeConditioning);
+  ReadPair('original_size', Size.OriginalHeight, Size.OriginalWidth);
+  ReadPair('crops_coords_top_left', Size.CropTop, Size.CropLeft);
+  ReadPair('target_size', Size.TargetHeight, Size.TargetWidth);
+  Pipeline.SizeConditioning := Size;
+  if (Arguments.IndexOfName('negative_original_size') >= 0) or
+    (Arguments.IndexOfName('negative_target_size') >= 0) then
+  begin
+    Size := Default(TSDXLSizeConditioning);
+    ReadPair('negative_original_size', Size.OriginalHeight, Size.OriginalWidth);
+    ReadPair('negative_crops_coords_top_left', Size.CropTop, Size.CropLeft);
+    ReadPair('negative_target_size', Size.TargetHeight, Size.TargetWidth);
+    Pipeline.NegativeSizeConditioning := Size;
   end;
 end;
 
@@ -55754,11 +55997,12 @@ end;
 procedure TTestNeuralPretrained.CheckSD15ConditionedParity(
   Pipeline: TStableDiffusionPipeline; const Expected: TJSONObject);
 var
-  Embeds, Initial, Image, ExpectedImage: TNNetVolume;
+  Embeds, Pooled, Initial, Image, ExpectedImage: TNNetVolume;
   ImageWidth, ImageHeight: integer;
   MaxDiff: double;
 begin
   Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
   Initial := TNNetVolume.Create;
   Image := TNNetVolume.Create;
   ExpectedImage := TNNetVolume.Create;
@@ -55768,7 +56012,14 @@ begin
     ImageHeight := TJSONObject(FSD15Oracle).Get('height', ImageWidth);
     Pipeline.GuidanceScale := Expected.Get('guidance_scale',
       TJSONObject(FSD15Oracle).Get('guidance_scale', 0.0));
-    Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
+    if Pipeline.UNetConfig.UseAddEmbedding then
+    begin
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      Pipeline.SetPooledPromptEmbeds(Pooled);
+    end
+    else
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds);
     LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['latents'], true,
       Initial);
     FSD15StepMaxDiff := 0;
@@ -55791,6 +56042,7 @@ begin
     ExpectedImage.Free;
     Image.Free;
     Initial.Free;
+    Pooled.Free;
     Embeds.Free;
   end;
 end;
@@ -56334,14 +56586,16 @@ end;
 
 // BuildSDUNet with IP-Adapter, T2I-Adapter and ControlNet inputs at once:
 // SDUNetConditioningInputs finds each kind with its shape; zero extra inputs
-// (and zero to_v_ip tokens) reproduce the plain UNet.
+// (and zero to_v_ip tokens) reproduce the plain UNet. An SDXL UNet with
+// ControlNet inputs: AddEmbeds is the input SDUNetDenoiseSDXL fills.
 procedure TTestNeuralPretrained.TestSDUNetConditioningInputsLayout;
 var
   Pipeline: TStableDiffusionPipeline;
-  Config: TSDUNetConfig;
-  Plain, Combined, Single: TNNet;
+  Config, AddEmbedsConfig: TSDUNetConfig;
+  Plain, Combined, Single, AddEmbedsNet: TNNet;
   Inputs, SingleInputs: TSDUNetConditioningInputs;
-  Latent, Embeds, PlainNoise, CombinedNoise: TNNetVolume;
+  Latent, Embeds, PlainNoise, CombinedNoise, Pooled: TNNetVolume;
+  TimeIds: array[0..5] of TNeuralFloat;
   InputPos: integer;
   Refused: boolean;
 begin
@@ -56349,10 +56603,12 @@ begin
   Plain := nil;
   Combined := nil;
   Single := nil;
+  AddEmbedsNet := nil;
   Latent := TNNetVolume.Create;
   Embeds := TNNetVolume.Create;
   PlainNoise := TNNetVolume.Create;
   CombinedNoise := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
   try
     Config := Pipeline.UNetConfig;
     Config.LatentGrid := 7;
@@ -56410,7 +56666,45 @@ begin
     AssertTrue('zero extra inputs max |diff| = ' + FloatToStr(
       MaxAbsVolumeDiff(PlainNoise, CombinedNoise)),
       MaxAbsVolumeDiff(PlainNoise, CombinedNoise) < 1e-5);
+    AssertTrue('no add_embeds input', Inputs.AddEmbeds = nil);
+    AddEmbedsConfig := ReadSDUNetConfigFromJSONFile(FixturePath(
+      'tiny_sdxl/unet/config.json'));
+    AddEmbedsConfig.LatentGrid := 7;
+    AddEmbedsConfig.LatentGridY := 5;
+    AddEmbedsConfig.TextSeqLen := 4;
+    AddEmbedsNet := BuildSDUNetFromSafeTensorsEx(FixturePath(
+      'tiny_sdxl/unet/diffusion_pytorch_model.safetensors'), AddEmbedsConfig,
+      false, {pWithControl=}true, {pWithAdapter=}false);
+    Inputs := SDUNetConditioningInputs(AddEmbedsNet, AddEmbedsConfig, false,
+      false, true);
+    AssertTrue('add_embeds input', Assigned(Inputs.AddEmbeds));
+    AssertEquals('add_embeds size', AddEmbedsConfig.AddEmbedsInputDim,
+      Inputs.AddEmbeds.Output.Size);
+    AssertEquals('SDXL control inputs', SDUNetControlDownCount(AddEmbedsConfig),
+      Length(Inputs.ControlDown));
+    Latent.ReSize(7, 5, AddEmbedsConfig.InChannels);
+    Latent.RandomizeGaussian(1.0);
+    Embeds.ReSize(4, 1, AddEmbedsConfig.CrossAttentionDim);
+    Embeds.RandomizeGaussian(1.0);
+    Pooled.ReSize(1, 1, AddEmbedsConfig.AdditionEmbedTextDim);
+    Pooled.RandomizeGaussian(1.0);
+    for InputPos := 0 to 5 do TimeIds[InputPos] := 8 * (InputPos + 1);
+    SDUNetDenoiseSDXL(AddEmbedsNet, AddEmbedsConfig, Latent, Embeds, Pooled,
+      500, TimeIds, PlainNoise);
+    Inputs.AddEmbeds.Output.Fill(0);
+    SDUNetDenoise(AddEmbedsNet, AddEmbedsConfig, Latent, Embeds, 500,
+      CombinedNoise);
+    AssertTrue('zero add_embeds differ', MaxAbsVolumeDiff(PlainNoise,
+      CombinedNoise) > 1e-3);
+    SDUNetFillAddEmbeds(Inputs.AddEmbeds, AddEmbedsConfig, Pooled, TimeIds);
+    SDUNetDenoise(AddEmbedsNet, AddEmbedsConfig, Latent, Embeds, 500,
+      CombinedNoise);
+    AssertTrue('AddEmbeds fill max |diff| = ' + FloatToStr(
+      MaxAbsVolumeDiff(PlainNoise, CombinedNoise)),
+      MaxAbsVolumeDiff(PlainNoise, CombinedNoise) = 0);
   finally
+    Pooled.Free;
+    AddEmbedsNet.Free;
     CombinedNoise.Free;
     PlainNoise.Free;
     Embeds.Free;
@@ -58591,6 +58885,1206 @@ begin
   CheckSDLCMParity('tiny_sd2', 'tiny_sd2_lcm_io.json');
 end;
 
+// Two slots, SDXL defaults; a null text_encoder (the refiner), textual
+// inversion and LoRA files are refused.
+procedure TTestNeuralPretrained.TestStableDiffusionXLConfig;
+var
+  Pipeline: TStableDiffusionPipeline;
+  IndexRoot: TJSONData;
+  IndexLines: TStringList;
+  Folder: string;
+  Raised: boolean;
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  try
+    AssertEquals('two slots', 2, Pipeline.TextEncoderCount);
+    AssertEquals('default size', 16, Pipeline.DefaultImageSize);
+    AssertEquals('guidance', 5.0, Pipeline.GuidanceScale, 1e-6);
+    AssertTrue('Euler', Pipeline.Sampler = smEuler);
+    AssertTrue('force zeros', Pipeline.ForceZerosForEmptyPrompt);
+    AssertEquals('max tokens', 77, Pipeline.MaxTokenCount);
+    Raised := false;
+    try
+      Pipeline.LoadTextualInversion(
+        FixturePath('tiny_sd15_ti/pico_cat.safetensors'));
+    except
+      Raised := true;
+    end;
+    AssertTrue('textual inversion refused', Raised);
+    Pipeline.AddLoRA(FixturePath('tiny_sdxl_lora/peft.safetensors'));
+    AssertEquals('LoRA accepted', 1, Pipeline.LoRACount);
+  finally
+    Pipeline.Free;
+  end;
+  // The constructor refuses a null text_encoder before reading any component.
+  Folder := IncludeTrailingPathDelimiter(GetTempDir(false) + 'cai_sdxl_refiner');
+  ForceDirectories(Folder);
+  IndexLines := TStringList.Create;
+  IndexRoot := nil;
+  try
+    IndexLines.LoadFromFile(FixturePath('tiny_sdxl/model_index.json'));
+    IndexRoot := GetJSON(IndexLines.Text);
+    TJSONObject(IndexRoot).Arrays['text_encoder'].Items[0] := TJSONNull.Create;
+    TJSONObject(IndexRoot).Arrays['text_encoder'].Items[1] := TJSONNull.Create;
+    IndexLines.Text := IndexRoot.FormatJSON();
+    IndexLines.SaveToFile(Folder + 'model_index.json');
+  finally
+    IndexRoot.Free;
+    IndexLines.Free;
+  end;
+  Raised := false;
+  try
+    TStableDiffusionPipeline.Create(Folder).Free;
+  except
+    on E: Exception do
+      Raised := Pos('null text_encoder', E.Message) > 0;
+  end;
+  AssertTrue('null text_encoder refused', Raised);
+end;
+
+// TokenizePrompt per slot: tokenizer_2 pads with "!" (id 0), as diffusers.
+procedure TTestNeuralPretrained.TestStableDiffusionXLTokens;
+const
+  csTokenizerKeys: array[0..1] of string = ('tokenizer', 'tokenizer_2');
+var
+  Root: TJSONData;
+  Cases, ExpectedIds: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Ids: TNeuralIntegerArray;
+  SlotPos, CasePos, IdPos: integer;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  try
+    for SlotPos := 0 to 1 do
+    begin
+      Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays[
+        csTokenizerKeys[SlotPos]];
+      for CasePos := 0 to Cases.Count - 1 do
+      begin
+        ExpectedIds := Cases.Objects[CasePos].Arrays['input_ids'];
+        Ids := Pipeline.TokenizePrompt(Cases.Objects[CasePos].Get('prompt', ''),
+          SlotPos);
+        AssertEquals('slot ' + IntToStr(SlotPos) + ' case ' + IntToStr(CasePos) +
+          ' count', ExpectedIds.Count, Length(Ids));
+        for IdPos := 0 to ExpectedIds.Count - 1 do
+          AssertEquals('slot ' + IntToStr(SlotPos) + ' case ' +
+            IntToStr(CasePos) + ' id ' + IntToStr(IdPos),
+            ExpectedIds.Integers[IdPos], Ids[IdPos]);
+      end;
+    end;
+  finally
+    Pipeline.Free;
+    Root.Free;
+  end;
+end;
+
+// EncodePrompts with pooled vectors, all prompts in one load: encode_prompt's
+// prompt embeds and pooled vector (embeds section), and per token prompt the
+// hidden states N - 1 of both slots side by side and slot 1's text_embeds.
+procedure TTestNeuralPretrained.TestStableDiffusionXLEmbeds;
+var
+  Root: TJSONData;
+  EmbedCases, Slot0Cases, Slot1Cases: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Prompts: array of string;
+  Embeds, Pooled: array of TNNetVolume;
+  Expected, Slot0, Slot1: TNNetVolume;
+  CaseCount, CasePos, TokenPos, DepthPos, Slot0Depth, Slot1Depth: integer;
+  MaxDiff, ExpectedValue: double;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  EmbedCases := TJSONObject(Root).Arrays['embeds'];
+  Slot0Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays['tokenizer'];
+  Slot1Cases := TJSONObject(TJSONObject(Root).Objects['tokens']).Arrays[
+    'tokenizer_2'];
+  CaseCount := EmbedCases.Count + Slot0Cases.Count;
+  SetLength(Prompts, CaseCount);
+  SetLength(Embeds, CaseCount);
+  SetLength(Pooled, CaseCount);
+  for CasePos := 0 to CaseCount - 1 do
+  begin
+    if CasePos < EmbedCases.Count then
+      Prompts[CasePos] := EmbedCases.Objects[CasePos].Get('prompt', '')
+    else
+      Prompts[CasePos] := Slot0Cases.Objects[CasePos - EmbedCases.Count].Get(
+        'prompt', '');
+    Embeds[CasePos] := TNNetVolume.Create;
+    Pooled[CasePos] := TNNetVolume.Create;
+  end;
+  Expected := TNNetVolume.Create;
+  Slot0 := TNNetVolume.Create;
+  Slot1 := TNNetVolume.Create;
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  MaxDiff := 0;
+  try
+    Pipeline.EncodePrompts(Prompts, Embeds, Pooled);
+    for CasePos := 0 to CaseCount - 1 do
+    begin
+      AssertEquals('embeds tokens', 77, Embeds[CasePos].SizeX);
+      AssertEquals('embeds width', 40, Embeds[CasePos].Depth);
+      AssertEquals('pooled width', 20, Pooled[CasePos].Size);
+      if CasePos < EmbedCases.Count then
+      begin
+        LoadNestedOracleVolume(EmbedCases.Objects[CasePos].Arrays[
+          'prompt_embeds'], false, Expected);
+        MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Embeds[CasePos],
+          Expected));
+        MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled[CasePos],
+          EmbedCases.Objects[CasePos].Arrays['pooled_prompt_embeds']));
+      end
+      else
+      begin
+        LoadNestedOracleVolume(Slot0Cases.Objects[CasePos -
+          EmbedCases.Count].Arrays['hidden_state_n1'], false, Slot0);
+        LoadNestedOracleVolume(Slot1Cases.Objects[CasePos -
+          EmbedCases.Count].Arrays['hidden_state_n1'], false, Slot1);
+        Slot0Depth := Slot0.Depth;
+        Slot1Depth := Slot1.Depth;
+        AssertEquals('slot widths', 40, Slot0Depth + Slot1Depth);
+        for TokenPos := 0 to Embeds[CasePos].SizeX - 1 do
+          for DepthPos := 0 to 39 do
+          begin
+            if DepthPos < Slot0Depth then
+              ExpectedValue := Slot0.FData[TokenPos * Slot0Depth + DepthPos]
+            else
+              ExpectedValue := Slot1.FData[TokenPos * Slot1Depth + DepthPos -
+                Slot0Depth];
+            MaxDiff := MaxKeepingNaN(MaxDiff, Abs(Embeds[CasePos].FData[
+              TokenPos * 40 + DepthPos] - ExpectedValue));
+          end;
+        MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled[CasePos],
+          Slot1Cases.Objects[CasePos - EmbedCases.Count].Arrays['text_embeds']));
+      end;
+    end;
+    AssertTrue('SDXL embeds max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff < 1e-4);
+  finally
+    Pipeline.Free;
+    Slot1.Free;
+    Slot0.Free;
+    Expected.Free;
+    for CasePos := 0 to CaseCount - 1 do
+    begin
+      Pooled[CasePos].Free;
+      Embeds[CasePos].Free;
+    end;
+    Root.Free;
+  end;
+end;
+
+// ClipSkip 0 and 1 vs the embeds section and the clip_skip_1 run; the pooled
+// vector stays at clip skip 0. Unkept, then kept nets loaded at 1 (1 -> 0 -> 1).
+procedure TTestNeuralPretrained.TestStableDiffusionXLClipSkipParity;
+var
+  Root: TJSONData;
+  ClipSkipRun, PlainCase: TJSONObject;
+  Runs: TJSONArray;
+  Pipeline: TStableDiffusionPipeline;
+  Got, Pooled, Plain, Expected: TNNetVolume;
+  RunPos, KeptCnt: integer;
+  MaxDiff: double;
+  Raised: boolean;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Runs := TJSONObject(Root).Arrays['runs'];
+  ClipSkipRun := nil;
+  for RunPos := 0 to Runs.Count - 1 do
+    if Runs.Objects[RunPos].Get('name', '') = 'clip_skip_1' then
+      ClipSkipRun := Runs.Objects[RunPos];
+  PlainCase := TJSONObject(Root).Arrays['embeds'].Objects[0];
+  Got := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Plain := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  MaxDiff := 0;
+  try
+    AssertTrue('clip_skip_1 run', Assigned(ClipSkipRun));
+    AssertEquals('run clip skip', 1, TJSONObject(ClipSkipRun.Objects[
+      'arguments']).Get('clip_skip', 0));
+    for KeptCnt := 0 to 1 do
+    begin
+      if KeptCnt = 1 then Pipeline.LoadComponents(16, 16);
+      Pipeline.ClipSkip := 0;
+      Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Plain);
+      LoadNestedOracleVolume(PlainCase.Arrays['prompt_embeds'], false, Expected);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Plain, Expected));
+      Pipeline.ClipSkip := 1;
+      Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Got, Pooled);
+      LoadNestedOracleVolume(ClipSkipRun.Arrays['prompt_embeds'], false,
+        Expected);
+      AssertEquals('embeds size', Expected.Size, Got.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Got, Expected));
+      AssertEquals('pooled width', 20, Pooled.Size);
+      MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled,
+        ClipSkipRun.Arrays['pooled_prompt_embeds']));
+      MaxDiff := MaxKeepingNaN(MaxDiff, Gemma4MMMaxDiff(Pooled,
+        PlainCase.Arrays['pooled_prompt_embeds']));
+      AssertTrue('skip changes the embeds', MaxAbsVolumeDiff(Got, Plain) > 1e-3);
+    end;
+    AssertTrue('clip skip max |diff| = ' + FloatToStr(MaxDiff), MaxDiff < 1e-4);
+    Raised := false;
+    try
+      Pipeline.ClipSkip := Pipeline.TextConfig.Text.NumLayers;
+    except
+      Raised := true;
+    end;
+    AssertTrue('ClipSkip = num_hidden_layers refused', Raised);
+  finally
+    Pipeline.Free;
+    Expected.Free;
+    Plain.Free;
+    Pooled.Free;
+    Got.Free;
+    Root.Free;
+  end;
+end;
+
+type
+  // The plain conditioner that keeps the guided noise of the first step and
+  // the add_embeds input of every UNet pass, by pass kind.
+  TSDXLAddEmbedsProbe = class(TStableDiffusionConditioner)
+  public
+    FirstGuidedNoise: TNNetVolume;
+    HasFirstGuidedNoise: boolean;
+    PromptAddEmbeds, NegativeAddEmbeds: TNNetVolumeList;
+    constructor Create();
+    destructor Destroy(); override;
+    procedure PredictGuidedNoise(UNet: TNNet; const Config: TSDUNetConfig;
+      Latents, PromptEmbeds: TNNetVolume; Timestep: TNeuralFloat;
+      Pred: TNNetVolume); override;
+    procedure PredictNoise(UNet: TNNet; const Config: TSDUNetConfig;
+      Latents, Embeds: TNNetVolume; Timestep: TNeuralFloat;
+      Inputs: TStableDiffusionPassInputs; Pred: TNNetVolume); override;
+  end;
+
+constructor TSDXLAddEmbedsProbe.Create();
+begin
+  inherited Create();
+  FirstGuidedNoise := TNNetVolume.Create;
+  PromptAddEmbeds := TNNetVolumeList.Create;
+  NegativeAddEmbeds := TNNetVolumeList.Create;
+end;
+
+destructor TSDXLAddEmbedsProbe.Destroy();
+begin
+  NegativeAddEmbeds.Free;
+  PromptAddEmbeds.Free;
+  FirstGuidedNoise.Free;
+  inherited Destroy();
+end;
+
+procedure TSDXLAddEmbedsProbe.PredictGuidedNoise(UNet: TNNet;
+  const Config: TSDUNetConfig; Latents, PromptEmbeds: TNNetVolume;
+  Timestep: TNeuralFloat; Pred: TNNetVolume);
+begin
+  inherited PredictGuidedNoise(UNet, Config, Latents, PromptEmbeds, Timestep,
+    Pred);
+  if HasFirstGuidedNoise then exit;
+  FirstGuidedNoise.ReSize(Pred);
+  FirstGuidedNoise.Copy(Pred);
+  HasFirstGuidedNoise := true;
+end;
+
+procedure TSDXLAddEmbedsProbe.PredictNoise(UNet: TNNet;
+  const Config: TSDUNetConfig; Latents, Embeds: TNNetVolume;
+  Timestep: TNeuralFloat; Inputs: TStableDiffusionPassInputs;
+  Pred: TNNetVolume);
+var
+  AddEmbeds: TNNetLayer;
+begin
+  AddEmbeds := SDUNetConditioningInputs(UNet, Config, false, false,
+    false).AddEmbeds;
+  if sdpiPrompt in Inputs then
+    PromptAddEmbeds.Add(TNNetVolume.Create(AddEmbeds.Output))
+  else NegativeAddEmbeds.Add(TNNetVolume.Create(AddEmbeds.Output));
+  inherited PredictNoise(UNet, Config, Latents, Embeds, Timestep, Inputs, Pred);
+end;
+
+// Every run through Denoise from its latents: the step-0 guided prediction
+// (both passes, the run's pooled vectors and time ids) against noise_pred_0.
+procedure TTestNeuralPretrained.TestStableDiffusionXLGuidedNoise;
+var
+  Root: TJSONData;
+  Runs: TJSONArray;
+  OracleRun: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Probe: TSDXLAddEmbedsProbe;
+  Embeds, Pooled, Latents, Expected: TNNetVolume;
+  RunPos, Width, Height, StepCount: integer;
+  RunDiff, MaxDiff: double;
+  DiffLog: string;
+begin
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  Runs := TJSONObject(Root).Arrays['runs'];
+  StepCount := TJSONObject(Root).Get('steps', 0);
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Latents := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  MaxDiff := 0;
+  DiffLog := '';
+  try
+    for RunPos := 0 to Runs.Count - 1 do
+    begin
+      OracleRun := Runs.Objects[RunPos];
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      Probe := TSDXLAddEmbedsProbe.Create;
+      try
+        ApplySDXLRunArguments(Pipeline, OracleRun, Width, Height);
+        Pipeline.GuidanceScale := TJSONObject(Root).Get('guidance_scale', 0.0);
+        Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Embeds,
+          Pooled);
+        Pipeline.SetPooledPromptEmbeds(Pooled);
+        Pipeline.Conditioner := Probe;
+        LoadNestedOracleVolume(OracleRun.Arrays['latents'], true, Latents);
+        Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
+        AssertTrue('guided noise kept', Probe.HasFirstGuidedNoise);
+        AssertEquals('prompt passes', StepCount, Probe.PromptAddEmbeds.Count);
+        AssertEquals('negative passes', StepCount,
+          Probe.NegativeAddEmbeds.Count);
+        LoadNestedOracleVolume(OracleRun.Arrays['noise_pred_0'], true,
+          Expected);
+        RunDiff := MaxAbsVolumeDiff(Probe.FirstGuidedNoise, Expected);
+        DiffLog := DiffLog + ' ' + OracleRun.Get('name', '') + ' ' +
+          FloatToStr(RunDiff);
+        MaxDiff := MaxKeepingNaN(MaxDiff, RunDiff);
+      finally
+        Pipeline.Conditioner := nil;
+        Pipeline.Free;
+        Probe.Free;
+      end;
+    end;
+    AssertTrue('guided noise max |diff|:' + DiffLog, MaxDiff < 1e-4);
+  finally
+    Expected.Free;
+    Latents.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Root.Free;
+  end;
+end;
+
+// CheckSDPipelineParity on the zero-negative, "blurry" negative and 32x16 runs.
+procedure TTestNeuralPretrained.TestStableDiffusionXLParity;
+begin
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'zero_negative');
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'negative_blurry');
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'size_32x16');
+end;
+
+// micro_conditioning end to end; then a 32x16 panorama of two 16x16 windows:
+// every window pass sees the add_embeds of the whole image's time ids; a
+// cleared NegativeSizeConditioning follows SizeConditioning.
+procedure TTestNeuralPretrained.TestStableDiffusionXLSizeConditioning;
+var
+  Root: TJSONData;
+  OracleRun: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Probe: TSDXLAddEmbedsProbe;
+  Config: TSDUNetConfig;
+  ExpectedInput: TNNetInput;
+  SizeAfterClear: TSDXLSizeConditioning;
+  Embeds, Pooled, ZeroPooled, Latents: TNNetVolume;
+  TimeIds: array[0..5] of TNeuralFloat;
+  Width, Height, StepCount, PassPos, TimeIdPos: integer;
+  MaxDiff: double;
+begin
+  CheckSDPipelineParity('tiny_sdxl', 'tiny_sdxl_pipeline_io.json',
+    'micro_conditioning');
+  Root := LoadSD15Fixture('tiny_sdxl_pipeline_io.json');
+  OracleRun := SDXLOracleRun(Root, 'size_32x16');
+  StepCount := TJSONObject(Root).Get('steps', 0);
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  Probe := TSDXLAddEmbedsProbe.Create;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  ZeroPooled := TNNetVolume.Create;
+  Latents := TNNetVolume.Create;
+  Config := Pipeline.UNetConfig;
+  ExpectedInput := TNNetInput.Create(Config.AddEmbedsInputDim);
+  MaxDiff := 0;
+  try
+    ApplySDXLRunArguments(Pipeline, OracleRun, Width, Height);
+    AssertEquals('panorama width', 32, Width);
+    Pipeline.GuidanceScale := TJSONObject(Root).Get('guidance_scale', 0.0);
+    Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Embeds, Pooled);
+    Pipeline.SetPooledPromptEmbeds(Pooled);
+    Pipeline.PanoramaWindowWidth := 16;
+    Pipeline.PanoramaWindowHeight := 16;
+    Pipeline.PanoramaStride := 16;
+    Pipeline.Conditioner := Probe;
+    LoadNestedOracleVolume(OracleRun.Arrays['latents'], true, Latents);
+    Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
+    AssertEquals('window prompt passes', 2 * StepCount,
+      Probe.PromptAddEmbeds.Count);
+    AssertEquals('window negative passes', 2 * StepCount,
+      Probe.NegativeAddEmbeds.Count);
+    for TimeIdPos := 0 to 5 do
+      TimeIds[TimeIdPos] := OracleRun.Arrays['add_time_ids'].Floats[TimeIdPos];
+    SDUNetFillAddEmbeds(ExpectedInput, Config, Pooled, TimeIds);
+    for PassPos := 0 to Probe.PromptAddEmbeds.Count - 1 do
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+        Probe.PromptAddEmbeds[PassPos], ExpectedInput.Output));
+    for TimeIdPos := 0 to 5 do
+      TimeIds[TimeIdPos] := OracleRun.Arrays['negative_add_time_ids'].Floats[
+        TimeIdPos];
+    ZeroPooled.ReSize(Pooled);
+    ZeroPooled.Fill(0);
+    SDUNetFillAddEmbeds(ExpectedInput, Config, ZeroPooled, TimeIds);
+    for PassPos := 0 to Probe.NegativeAddEmbeds.Count - 1 do
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(
+        Probe.NegativeAddEmbeds[PassPos], ExpectedInput.Output));
+    AssertTrue('window add_embeds max |diff| = ' + FloatToStr(MaxDiff),
+      MaxDiff = 0);
+    Pipeline.NegativeSizeConditioning := Default(TSDXLSizeConditioning);
+    Pipeline.ClearNegativeSizeConditioning();
+    SizeAfterClear := Pipeline.SizeConditioning;
+    SizeAfterClear.CropTop := 7;
+    Pipeline.SizeConditioning := SizeAfterClear;
+    AssertEquals('cleared negative follows the prompt''s', 7,
+      Pipeline.NegativeSizeConditioning.CropTop);
+  finally
+    Pipeline.Conditioner := nil;
+    ExpectedInput.Free;
+    Latents.Free;
+    ZeroPooled.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Probe.Free;
+    Pipeline.Free;
+    Root.Free;
+  end;
+end;
+
+// On tiny_sdxl: Denoise without a pooled vector (also after Generate), negative
+// embeds without theirs, NullTextInversion, DenoiseEdit, 4 SD 1.x conditioners.
+procedure TTestNeuralPretrained.TestStableDiffusionXLRefusals;
+const
+  csRefusal = 'not supported on an SDXL unet';
+var
+  Pipeline: TStableDiffusionPipeline;
+  Conditioners: array[0..3] of TStableDiffusionConditioner;
+  Embeds, Latents, Image: TNNetVolume;
+  UncondList: TNNetVolumeList;
+  ConditionerPos: integer;
+  RefusalMessage: string;
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  Conditioners[0] := TStableDiffusionControlNet.Create(ExtractFileDir(
+    FixturePath('tiny_sd15_controlnet/config.json')));
+  Conditioners[1] := TStableDiffusionIPAdapter.Create(
+    FixturePath('tiny_sd15_ip_adapter/ip-adapter_sd15.safetensors'));
+  Conditioners[2] := TStableDiffusionT2IAdapter.Create(ExtractFileDir(
+    FixturePath('tiny_sd15_t2i_adapter/config.json')));
+  Conditioners[3] := TStableDiffusionGLIGEN.Create(FixturePath(
+    'tiny_sd15_gligen/diffusion_pytorch_model.safetensors'));
+  Embeds := TNNetVolume.Create(77, 1, 40);
+  Latents := TNNetVolume.Create(8, 8, 4);
+  Image := TNNetVolume.Create(16, 16, 3);
+  UncondList := TNNetVolumeList.Create;
+  try
+    RefusalMessage := '';
+    try
+      Pipeline.GenerateFromEmbeds(Embeds, 16, 16, 1, 0, Image);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('no pooled vector: ' + RefusalMessage,
+      Pos('pooled vector', RefusalMessage) > 0);
+    Pipeline.Generate('a', 16, 16, 1, 0, Image);
+    RefusalMessage := '';
+    try
+      Pipeline.GenerateFromEmbeds(Embeds, 16, 16, 1, 0, Image);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('pooled vector of Generate kept: ' + RefusalMessage,
+      Pos('pooled vector', RefusalMessage) > 0);
+    RefusalMessage := '';
+    try
+      Pipeline.SetNegativePromptEmbeds(Embeds);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('negative without pooled: ' + RefusalMessage,
+      Pos('pooled vector', RefusalMessage) > 0);
+    RefusalMessage := '';
+    try
+      Pipeline.NullTextInversion(Image, Embeds, 16, 16, 1, 5.0, Latents,
+        UncondList);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('NullTextInversion: ' + RefusalMessage,
+      (Pos(csRefusal, RefusalMessage) > 0) and
+      (Pos('NullTextInversion', RefusalMessage) > 0));
+    RefusalMessage := '';
+    try
+      Pipeline.DenoiseEdit(Embeds, Embeds, 16, 16, 1, nil, Latents, Latents);
+    except
+      on E: Exception do RefusalMessage := E.Message;
+    end;
+    AssertTrue('DenoiseEdit: ' + RefusalMessage,
+      (Pos(csRefusal, RefusalMessage) > 0) and
+      (Pos('DenoiseEdit', RefusalMessage) > 0));
+    for ConditionerPos := 0 to High(Conditioners) do
+    begin
+      RefusalMessage := '';
+      try
+        Conditioners[ConditionerPos].BeginDenoise(Pipeline, Latents, 77);
+      except
+        on E: Exception do RefusalMessage := E.Message;
+      end;
+      AssertTrue(Conditioners[ConditionerPos].ClassName + ': ' +
+        RefusalMessage,
+        (Pos(csRefusal, RefusalMessage) > 0) and
+        (Pos(Conditioners[ConditionerPos].ClassName, RefusalMessage) > 0));
+    end;
+  finally
+    UncondList.Free;
+    Image.Free;
+    Latents.Free;
+    Embeds.Free;
+    for ConditionerPos := 0 to High(Conditioners) do
+      Conditioners[ConditionerPos].Free;
+    Pipeline.Free;
+  end;
+end;
+
+// LoadComponents reads 4 files; two prompts at 16x16 equal the unkept images
+// bit for bit with no rebuild; CheckSD15KeptSizeChange covers size changes.
+procedure TTestNeuralPretrained.TestStableDiffusionXLKeepLoaded;
+const
+  cPrompts: array[0..1] of string = ('a red cube', 'a blue ball');
+var
+  Reference, Kept: TStableDiffusionPipeline;
+  Expected: array[0..1] of TNNetVolume;
+  Image: TNNetVolume;
+  ImagePos: integer;
+  Diff: double;
+begin
+  Reference := CreateSDPipeline('tiny_sdxl');
+  Kept := CreateSDPipeline('tiny_sdxl');
+  Expected[0] := TNNetVolume.Create;
+  Expected[1] := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  try
+    for ImagePos := 0 to 1 do
+      Reference.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5,
+        Expected[ImagePos]);
+    Kept.LoadComponents(16, 16);
+    AssertEquals('LoadComponents reads 2 text encoders, UNet, VAE', 4,
+      Kept.WeightFileLoadCount);
+    FillChar(FSD15PhaseCounts, SizeOf(FSD15PhaseCounts), 0);
+    Kept.OnPhase := @SD15CountPhase;
+    for ImagePos := 0 to 1 do
+    begin
+      Kept.Generate(cPrompts[ImagePos], 16, 16, 2, ImagePos + 5, Image);
+      Diff := MaxAbsVolumeDiff(Image, Expected[ImagePos]);
+      AssertTrue('image ' + IntToStr(ImagePos) + ' max |diff| = ' +
+        FloatToStr(Diff), Diff = 0);
+    end;
+    AssertEquals('16x16 reads no weights file', 4, Kept.WeightFileLoadCount);
+    AssertEquals('both text encoders kept', 0,
+      FSD15PhaseCounts[sdphLoadTextEncoder]);
+    AssertEquals('UNet kept', 0, FSD15PhaseCounts[sdphLoadUNet]);
+    AssertEquals('VAE kept', 0, FSD15PhaseCounts[sdphLoadVae]);
+    AssertEquals('both slots encode each prompt', 4,
+      FSD15PhaseCounts[sdphEncodePrompt]);
+  finally
+    Image.Free;
+    Expected[1].Free;
+    Expected[0].Free;
+    Kept.Free;
+    Reference.Free;
+  end;
+  CheckSD15KeptSizeChange(sccPlain, false, 'tiny_sdxl');
+  CheckSD15KeptSizeChange(sccInt8, false, 'tiny_sdxl');
+end;
+
+// int8 UNet + both text encoders vs FP32 (TestStableDiffusionPipelineInt8's
+// sequence): each slot's embeds, the pooled vector and the image move a little.
+procedure TTestNeuralPretrained.TestStableDiffusionXLInt8;
+var
+  Pipeline: TStableDiffusionPipeline;
+  EmbedsFP32, EmbedsInt8, PooledFP32, PooledInt8, ImageFP32,
+    ImageInt8: TNNetVolume;
+  Slot0Diff, Slot1Diff, PooledDiff, ImageDiff: double;
+  Slot0Depth: integer;
+
+  // Max |diff| of the embeds over depths FirstDepth .. LastDepth.
+  function EmbedsDepthDiff(FirstDepth, LastDepth: integer): double;
+  var
+    TokenPos, DepthPos: integer;
+  begin
+    Result := 0;
+    for TokenPos := 0 to EmbedsFP32.SizeX - 1 do
+      for DepthPos := FirstDepth to LastDepth do
+        Result := MaxKeepingNaN(Result, Abs(EmbedsInt8[TokenPos, 0, DepthPos] -
+          EmbedsFP32[TokenPos, 0, DepthPos]));
+  end;
+
+begin
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  EmbedsFP32 := TNNetVolume.Create;
+  EmbedsInt8 := TNNetVolume.Create;
+  PooledFP32 := TNNetVolume.Create;
+  PooledInt8 := TNNetVolume.Create;
+  ImageFP32 := TNNetVolume.Create;
+  ImageInt8 := TNNetVolume.Create;
+  try
+    Pipeline.EncodePrompt('a red cube', EmbedsFP32, PooledFP32);
+    Pipeline.Generate('a red cube', 16, 16, 3, 5, ImageFP32);
+    Pipeline.LoadComponents(16, 16);
+    FillChar(FSD15PhaseCounts, SizeOf(FSD15PhaseCounts), 0);
+    Pipeline.OnPhase := @SD15CountPhase;
+    Pipeline.UNetInt8 := true;
+    Pipeline.TextEncoderInt8 := true;
+    Pipeline.ClearNegativePrompt();
+    Pipeline.EncodePrompt('a red cube', EmbedsInt8, PooledInt8);
+    Pipeline.Generate('a red cube', 16, 16, 3, 5, ImageInt8);
+    AssertEquals('kept text encoders rebuilt int8', 2,
+      FSD15PhaseCounts[sdphLoadTextEncoder]);
+    AssertEquals('kept UNet rebuilt int8', 1, FSD15PhaseCounts[sdphLoadUNet]);
+    AssertEquals('kept VAE untouched', 0, FSD15PhaseCounts[sdphLoadVae]);
+    AssertTrue('embeds shape', EmbedsInt8.SameSize(EmbedsFP32) and
+      (EmbedsFP32.SizeY = 1));
+    Slot0Depth := Pipeline.TextConfig.Text.HiddenSize;
+    Slot0Diff := EmbedsDepthDiff(0, Slot0Depth - 1);
+    Slot1Diff := EmbedsDepthDiff(Slot0Depth, EmbedsFP32.Depth - 1);
+    PooledDiff := MaxAbsVolumeDiff(PooledInt8, PooledFP32);
+    ImageDiff := MaxAbsVolumeDiff(ImageInt8, ImageFP32);
+    WriteLn('  SDXL int8 vs FP32 max|diff|: slot 0 embeds ', Slot0Diff:0:6,
+      ' slot 1 embeds ', Slot1Diff:0:6, ' pooled ', PooledDiff:0:6,
+      ' image ', ImageDiff:0:6);
+    AssertTrue('slot 0 int8 embeds max |diff| = ' + FloatToStr(Slot0Diff) +
+      ' must be in (0, 0.1)', (Slot0Diff > 0) and (Slot0Diff < 0.1));
+    AssertTrue('slot 1 int8 embeds max |diff| = ' + FloatToStr(Slot1Diff) +
+      ' must be in (0, 0.1)', (Slot1Diff > 0) and (Slot1Diff < 0.1));
+    AssertTrue('int8 pooled max |diff| = ' + FloatToStr(PooledDiff) +
+      ' must be in (0, 0.1)', (PooledDiff > 0) and (PooledDiff < 0.1));
+    AssertTrue('int8 image max |diff| = ' + FloatToStr(ImageDiff) +
+      ' must be in (0, 0.03)', (ImageDiff > 0) and (ImageDiff < 0.03));
+  finally
+    ImageInt8.Free;
+    ImageFP32.Free;
+    PooledInt8.Free;
+    PooledFP32.Free;
+    EmbedsInt8.Free;
+    EmbedsFP32.Free;
+    Pipeline.Free;
+  end;
+end;
+
+// FP32 and int8, unkept and kept, on OpenCL vs the CPU run: prompt embeds,
+// pooled vector and image < 1e-4; the encode and denoise read OpenCL outputs.
+procedure TTestNeuralPretrained.TestStableDiffusionXLOpenCL;
+{$IFDEF OpenCL}
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pipeline: TStableDiffusionPipeline;
+  CPUEmbeds, CPUPooled, CPUImage, Embeds, Pooled, Image: TNNetVolume;
+  IsInt8, IsKept, WasCounting: boolean;
+  CaseName: string;
+  Diff: double;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  WasCounting := OpenCLTransferCounting;
+  CPUEmbeds := TNNetVolume.Create;
+  CPUPooled := TNNetVolume.Create;
+  CPUImage := TNNetVolume.Create;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Pipeline := nil;
+  try
+    OpenCLTransferCounting := true;
+    for IsInt8 := false to true do
+    begin
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      Pipeline.UNetInt8 := IsInt8;
+      Pipeline.TextEncoderInt8 := IsInt8;
+      Pipeline.EncodePrompt('a red cube', CPUEmbeds, CPUPooled);
+      Pipeline.Generate('a red cube', 16, 16, 2, 5, CPUImage);
+      AssertTrue('the CPU run reads no OpenCL output',
+        Pipeline.ImageStats.PhaseDownloadBytes[sdphEncodePrompt] +
+        Pipeline.ImageStats.PhaseDownloadBytes[sdphDenoise] = 0);
+      FreeAndNil(Pipeline);
+      for IsKept := false to true do
+      begin
+        CaseName := 'int8 ' + BoolToStr(IsInt8, true) + ' kept ' +
+          BoolToStr(IsKept, true);
+        Pipeline := CreateSDPipeline('tiny_sdxl');
+        Pipeline.EnableOpenCL(PlatformId, DeviceId);
+        Pipeline.UNetInt8 := IsInt8;
+        Pipeline.TextEncoderInt8 := IsInt8;
+        if IsKept then Pipeline.LoadComponents(16, 16);
+        Pipeline.EncodePrompt('a red cube', Embeds, Pooled);
+        Pipeline.Generate('a red cube', 16, 16, 2, 5, Image);
+        AssertTrue(CaseName + ': encode read OpenCL outputs',
+          Pipeline.ImageStats.PhaseDownloadBytes[sdphEncodePrompt] > 0);
+        AssertTrue(CaseName + ': denoise read OpenCL outputs',
+          Pipeline.ImageStats.PhaseDownloadBytes[sdphDenoise] > 0);
+        Diff := MaxAbsVolumeDiff(Embeds, CPUEmbeds);
+        Diff := MaxKeepingNaN(Diff, MaxAbsVolumeDiff(Pooled, CPUPooled));
+        Diff := MaxKeepingNaN(Diff, MaxAbsVolumeDiff(Image, CPUImage));
+        WriteLn('  SDXL OpenCL vs CPU, ', CaseName, ': max|diff|=', Diff:0:9);
+        AssertTrue(CaseName + ': max |diff| = ' + FloatToStr(Diff),
+          Diff < 1e-4);
+        FreeAndNil(Pipeline);
+      end;
+    end;
+  finally
+    OpenCLTransferCounting := WasCounting;
+    Pipeline.Free;
+    Image.Free;
+    Pooled.Free;
+    Embeds.Free;
+    CPUImage.Free;
+    CPUPooled.Free;
+    CPUEmbeds.Free;
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+// StableDiffusionXLImg2ImgPipeline float64 (injected noise and VAE sample, a
+// 16x12 image, Euler at strength 0.6): latents per step and image < 1e-4.
+procedure TTestNeuralPretrained.TestStableDiffusionXLImg2ImgParity;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Img2Img: TStableDiffusionImg2Img;
+  SourceImage, ImageNoise: TNNetVolume;
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sdxl_img2img_io.json');
+  Pipeline := CreateSDPipeline('tiny_sdxl');
+  Img2Img := TStableDiffusionImg2Img.Create();
+  SourceImage := TNNetVolume.Create;
+  ImageNoise := TNNetVolume.Create;
+  try
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['init_image'],
+      false, SourceImage);
+    SourceImage.Mul(255);
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays[
+      'image_sample_noise'], true, ImageNoise);
+    Img2Img.SetImage(SourceImage);
+    Img2Img.SetSampleNoise(ImageNoise);
+    Img2Img.Strength := TJSONObject(FSD15Oracle).Get('strength', 0.0);
+    Pipeline.Conditioner := Img2Img;
+    CheckSD15ConditionedParity(Pipeline, TJSONObject(FSD15Oracle));
+  finally
+    ImageNoise.Free;
+    SourceImage.Free;
+    Pipeline.Free;
+    Img2Img.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+// Per file: one adapted tensor per factor pair, slot 0 prefixes refused by
+// text_encoder_2, AddLoRA output < 1e-4; kept nets rebuilt by Add/ClearLoRAs.
+procedure TTestNeuralPretrained.TestStableDiffusionXLLoRAParity;
+var
+  Cases: TJSONArray;
+  Expected: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Adapter, Merged: TNNetSafeTensorsReader;
+  Embeds, Pooled, ExpectedEmbeds, PlainEmbeds, PlainPooled: TNNetVolume;
+  AdapterFile, KeyName: string;
+  CasePos, KeyPos, PairCount, AdaptedCount, LoadCount: integer;
+  MaxDiff: double;
+  Raised: boolean;
+
+  // Adapted tensor count of AdapterFile merged into BaseFile.
+  function AdaptedTensors(const BaseFile: string;
+    const StripPrefixes, SkipPrefixes: array of string;
+    SkipUnprefixed: boolean): integer;
+  begin
+    Merged := CreateLoRAMergeChain(TNNetSafeTensorsReader.Create(
+      FixturePath(BaseFile)), [AdapterFile], [1.0], StripPrefixes,
+      SkipPrefixes, SkipUnprefixed);
+    Result := TNNetLoRAMergeReader(Merged).AdaptedTensorCount;
+    FreeAndNil(Merged);
+  end;
+
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sdxl_lora_io.json');
+  Pipeline := nil;
+  Adapter := nil;
+  Merged := nil;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  ExpectedEmbeds := TNNetVolume.Create;
+  PlainEmbeds := TNNetVolume.Create;
+  PlainPooled := TNNetVolume.Create;
+  try
+    Cases := TJSONObject(FSD15Oracle).Arrays['cases'];
+    AssertEquals('cases', 2, Cases.Count);
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      Expected := Cases.Objects[CasePos];
+      AdapterFile := FixturePath('tiny_sdxl_lora/' +
+        Expected.Arrays['files'].Strings[0]);
+      Adapter := TNNetSafeTensorsReader.Create(AdapterFile);
+      PairCount := 0;
+      for KeyPos := 0 to Adapter.Count - 1 do
+      begin
+        KeyName := Adapter.TensorName(KeyPos);
+        if (Pos('.lora_A.', KeyName) > 0) or (Pos('.lora_down.', KeyName) > 0) then
+          Inc(PairCount);
+      end;
+      FreeAndNil(Adapter);
+      AdaptedCount := AdaptedTensors(
+        'tiny_sdxl/unet/diffusion_pytorch_model.safetensors',
+        SDUNetLoRAStripPrefixes, SDUNetLoRASkipPrefixes, false);
+      AssertTrue(Expected.Get('name', '') + ' unet tensors adapted',
+        AdaptedCount > 0);
+      AssertEquals(Expected.Get('name', '') + ' slot 0 tensors adapted', 12,
+        AdaptedTensors('tiny_sdxl/text_encoder/model.safetensors',
+        SDTextEncoderLoRAStripPrefixes, [], true));
+      AssertEquals(Expected.Get('name', '') + ' slot 1 tensors adapted', 12,
+        AdaptedTensors('tiny_sdxl/text_encoder_2/model.safetensors',
+        SDTextEncoder2LoRAStripPrefixes, [], true));
+      AssertEquals(Expected.Get('name', '') + ' every pair merged once',
+        PairCount, AdaptedCount + 24);
+      Raised := false;
+      try
+        AdaptedTensors('tiny_sdxl/text_encoder_2/model.safetensors',
+          SDTextEncoderLoRAStripPrefixes, [], true);
+      except
+        on E: Exception do Raised := Pos('do not fit', E.Message) > 0;
+      end;
+      AssertTrue(Expected.Get('name', '') + ' slot 0 keys refused by slot 1',
+        Raised);
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      // The second case keeps the nets: AddLoRA and ClearLoRAs rebuild them.
+      if CasePos = 1 then
+      begin
+        Pipeline.LoadComponents();
+        Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''),
+          PlainEmbeds, PlainPooled);
+      end;
+      LoadCount := Pipeline.WeightFileLoadCount;
+      Pipeline.AddLoRA(AdapterFile, Expected.Arrays['scales'].Floats[0]);
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      LoadNestedOracleVolume(Expected.Arrays['prompt_embeds'], false,
+        ExpectedEmbeds);
+      MaxDiff := MaxAbsVolumeDiff(Embeds, ExpectedEmbeds);
+      AssertTrue(Expected.Get('name', '') + ' prompt embeds max |diff| = ' +
+        FloatToStr(MaxDiff), MaxDiff < 1e-4);
+      MaxDiff := Gemma4MMMaxDiff(Pooled,
+        Expected.Arrays['pooled_prompt_embeds']);
+      AssertTrue(Expected.Get('name', '') + ' pooled max |diff| = ' +
+        FloatToStr(MaxDiff), MaxDiff < 1e-4);
+      CheckSD15ConditionedParity(Pipeline, Expected);
+      if CasePos = 1 then
+      begin
+        AssertEquals('kept: AddLoRA rebuilds both text encoders and the UNet',
+          LoadCount + 3, Pipeline.WeightFileLoadCount);
+        AssertTrue('kept: negative embeds cached',
+          Pipeline.HasNegativePromptEmbeds);
+        Pipeline.ClearLoRAs();
+        AssertFalse('kept: ClearLoRAs drops the negative embeds',
+          Pipeline.HasNegativePromptEmbeds);
+        Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''),
+          Embeds, Pooled);
+        AssertEquals('kept: ClearLoRAs restores the plain prompt embeds', 0,
+          MaxAbsVolumeDiff(Embeds, PlainEmbeds), 0);
+        AssertEquals('kept: ClearLoRAs restores the plain pooled vector', 0,
+          MaxAbsVolumeDiff(Pooled, PlainPooled), 0);
+      end;
+      FreeAndNil(Pipeline);
+    end;
+  finally
+    PlainPooled.Free;
+    PlainEmbeds.Free;
+    ExpectedEmbeds.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Merged.Free;
+    Adapter.Free;
+    Pipeline.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+type
+  // TSDXLAddEmbedsProbe that also keeps the latents after each step and ends
+  // Denoise with EAbort after KeptStepCount steps (its OnStep handler).
+  TSDXLStepProbe = class(TSDXLAddEmbedsProbe)
+  public
+    StepLatents: TNNetVolumeList;
+    KeptStepCount: integer;
+    // The reference's noise of every step, one after the other (ReplayStepNoise).
+    StepNoise: TNNetVolume;
+    // Calls of ReplayStepNoise; each one must ask for the next step.
+    NoiseDrawCount: integer;
+    CreatedTick: QWord;
+    constructor Create();
+    destructor Destroy(); override;
+    procedure KeepStepsAndStop(StepIndex, StepCount: integer;
+      Timestep: double; Latents: TNNetVolume);
+    // OnAncestralNoise: Noise := slice StepIndex of StepNoise.
+    procedure ReplayStepNoise(StepIndex: integer; Noise: TNNetVolume);
+    // OnPhase: writes the phase and the seconds since Create.
+    procedure WritePhase(Phase: TStableDiffusionPipelinePhase);
+  end;
+
+constructor TSDXLStepProbe.Create();
+begin
+  inherited Create();
+  StepLatents := TNNetVolumeList.Create;
+  StepNoise := TNNetVolume.Create;
+  KeptStepCount := 1;
+  CreatedTick := GetTickCount64;
+end;
+
+procedure TSDXLStepProbe.WritePhase(Phase: TStableDiffusionPipelinePhase);
+var
+  PhaseName: string;
+begin
+  WriteStr(PhaseName, Phase);
+  WriteLn(Format('%s at %.1f s', [PhaseName, (GetTickCount64 - CreatedTick) /
+    1000]));
+  Flush(Output);
+end;
+
+destructor TSDXLStepProbe.Destroy();
+begin
+  StepNoise.Free;
+  StepLatents.Free;
+  inherited Destroy();
+end;
+
+procedure TSDXLStepProbe.KeepStepsAndStop(StepIndex,
+  StepCount: integer; Timestep: double; Latents: TNNetVolume);
+begin
+  StepLatents.Add(TNNetVolume.Create(Latents));
+  if StepLatents.Count >= KeptStepCount then Abort;
+end;
+
+procedure TSDXLStepProbe.ReplayStepNoise(StepIndex: integer;
+  Noise: TNNetVolume);
+begin
+  if StepIndex <> NoiseDrawCount then
+    raise Exception.Create('noise asked for step ' + IntToStr(StepIndex) +
+      ' after ' + IntToStr(NoiseDrawCount) + ' draws');
+  Inc(NoiseDrawCount);
+  if (StepIndex + 1) * Noise.Size > StepNoise.Size then
+    raise Exception.Create('step_noise.npy holds no noise for step ' +
+      IntToStr(StepIndex));
+  Move(StepNoise.FData[StepIndex * Noise.Size], Noise.FData[0],
+    Noise.Size * SizeOf(TNeuralFloat));
+end;
+
+// Stage by stage: (a) ids, (b) prompt embeds and pooled vector, (c) from the
+// reference latents, the step-0 guided noise and the latents after step 0
+// (every step on a reference without CFG, Euler a with its step_noise.npy),
+// (d) whole-image decode of the reference's last latents.
+procedure TTestNeuralPretrained.TestStableDiffusionXLRealCheckpointAgainstDiffusers;
+var
+  ModelDir, ReferenceDir, Prompt, StageLog: string;
+  ReferenceText: TStringList;
+  Reference: TJSONData;
+  Arguments: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Probe: TSDXLStepProbe;
+  Embeds, Pooled, Latents, Image, Expected: TNNetVolume;
+  Ids: TNeuralIntegerArray;
+  ImageValues, ExpectedValues: TIMDoubleArray;
+  Width, Height, GridX, GridY, StepCount, SlotPos, IdPos, ValuePos,
+    StepPos: integer;
+  StageStart: QWord;
+  Psnr, StepDiff: double;
+  FailedSteps: string;
+
+  // Dest := the reference array Name as SizeX x SizeY x Depth, taken from
+  // value SliceStart on (numpy C order is the TNNetVolume order).
+  procedure LoadReference(const Name: string; SizeX, SizeY, Depth: integer;
+    Dest: TNNetVolume; SliceStart: integer = 0);
+  var
+    Loaded: TNNetVolume;
+  begin
+    Loaded := LoadVolumeFromNpy(ReferenceDir + Name + '.npy');
+    try
+      AssertTrue(Name + ' holds the slice',
+        SliceStart + SizeX * SizeY * Depth <= Loaded.Size);
+      Dest.ReSize(SizeX, SizeY, Depth);
+      Move(Loaded.FData[SliceStart], Dest.FData[0], Dest.Size *
+        SizeOf(TNeuralFloat));
+    finally
+      Loaded.Free;
+    end;
+  end;
+
+  // Asserts max |Got - Expected| <= Tolerance * max |Expected| and logs it
+  // with the seconds since StageStart.
+  procedure CheckRelative(const Name: string; Got: TNNetVolume;
+    Tolerance: double);
+  var
+    RelativeDiff: double;
+  begin
+    RelativeDiff := MaxAbsVolumeDiff(Got, Expected) / Expected.GetMaxAbs();
+    StageLog := StageLog + Format(' %s %.3e (max |ref| %.4g, %.1f s);',
+      [Name, RelativeDiff, Expected.GetMaxAbs(),
+      (GetTickCount64 - StageStart) / 1000]);
+    WriteLn(StageLog);
+    Flush(Output);
+    AssertTrue(Name + ' max |diff| / max |ref| = ' + FloatToStr(RelativeDiff),
+      RelativeDiff <= Tolerance);
+  end;
+
+begin
+  ModelDir := GetEnvironmentVariable('NEURAL_SDXL_DIR');
+  ReferenceDir := GetEnvironmentVariable('NEURAL_SDXL_REFERENCE_DIR');
+  if (ModelDir = '') or (ReferenceDir = '') then
+    Ignore('real SDXL check: set NEURAL_SDXL_DIR (stable-diffusion-xl-base-1.0 ' +
+      'or sdxl-turbo) and NEURAL_SDXL_REFERENCE_DIR ' +
+      '(tools/sdxl_diffusers_reference.py --out)');
+  ReferenceDir := IncludeTrailingPathDelimiter(ReferenceDir);
+  ReferenceText := TStringList.Create;
+  try
+    ReferenceText.LoadFromFile(ReferenceDir + 'reference.json');
+    Reference := GetJSON(ReferenceText.Text);
+  finally
+    ReferenceText.Free;
+  end;
+  Arguments := TJSONObject(Reference).Objects['arguments'];
+  Prompt := Arguments.Get('prompt', '');
+  Width := Arguments.Get('width', 0);
+  Height := Arguments.Get('height', 0);
+  StepCount := Arguments.Get('steps', 0);
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  Latents := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Probe := TSDXLStepProbe.Create;
+  Pipeline := TStableDiffusionPipeline.Create(ModelDir);
+  StageLog := Format('SDXL %dx%d, %d steps:', [Width, Height, StepCount]);
+  Pipeline.OnPhase := @Probe.WritePhase;
+  try
+    AssertEquals('reference without negative prompt', '',
+      Arguments.Get('negative_prompt', ''));
+    AssertEquals('reference scheduler', Pipeline.SchedulerClassName,
+      TJSONObject(Reference).Objects['scheduler_config'].Get('_class_name', ''));
+    GridX := Width div Pipeline.VaeScaleFactor;
+    GridY := Height div Pipeline.VaeScaleFactor;
+    for SlotPos := 0 to 1 do
+    begin
+      Ids := Pipeline.TokenizePrompt(Prompt, SlotPos);
+      AssertEquals('(a) slot ' + IntToStr(SlotPos) + ' id count', 77, Length(Ids));
+      LoadReference('ids_slot' + IntToStr(SlotPos), Length(Ids), 1, 1, Expected);
+      for IdPos := 0 to High(Ids) do
+        AssertEquals('(a) slot ' + IntToStr(SlotPos) + ' id ' + IntToStr(IdPos),
+          Round(Expected.FData[IdPos]), Ids[IdPos]);
+    end;
+    StageLog := StageLog + ' (a) ids of both slots equal;';
+    StageStart := GetTickCount64;
+    Pipeline.EncodePrompt(Prompt, Embeds, Pooled);
+    LoadReference('prompt_embeds', Embeds.SizeX, Embeds.SizeY, Embeds.Depth,
+      Expected);
+    // max |reference| is 853.7 on stable-diffusion-xl-base-1.0: a tight ratio.
+    CheckRelative('(b) prompt embeds', Embeds, 1e-5);
+    LoadReference('pooled_prompt_embeds', 1, 1, Pooled.Size, Expected);
+    CheckRelative('(b) pooled vector', Pooled, 1e-4);
+    StageStart := GetTickCount64;
+    Pipeline.GuidanceScale := Arguments.Get('guidance_scale', 0.0);
+    Pipeline.SetPooledPromptEmbeds(Pooled);
+    Pipeline.Conditioner := Probe;
+    Pipeline.OnStep := @Probe.KeepStepsAndStop;
+    // A CFG step costs two UNet passes: only step 0 fits the time limit.
+    if Pipeline.CFGGuidanceScale <= 1 then Probe.KeptStepCount := StepCount;
+    if Pipeline.Scheduler.StepTakesNoise(Pipeline.Sampler) then
+    begin
+      AssertTrue('step_noise.npy (--step-noise) for ' +
+        Pipeline.SchedulerClassName, FileExists(ReferenceDir + 'step_noise.npy'));
+      Probe.StepNoise.Free;
+      Probe.StepNoise := LoadVolumeFromNpy(ReferenceDir + 'step_noise.npy');
+      Pipeline.OnAncestralNoise := @Probe.ReplayStepNoise;
+    end;
+    LoadReference('latents', GridX, GridY, 4, Latents);
+    try
+      Pipeline.Denoise(Embeds, Width, Height, StepCount, Latents);
+    except
+      on EAbort do ;
+    end;
+    AssertTrue('(c) guided noise kept', Probe.HasFirstGuidedNoise);
+    LoadReference('noise_pred_0', GridX, GridY, 4, Expected);
+    CheckRelative('(c) step-0 guided noise', Probe.FirstGuidedNoise, 5e-4);
+    AssertEquals('(c) steps kept', Probe.KeptStepCount,
+      Probe.StepLatents.Count);
+    if Assigned(Pipeline.OnAncestralNoise) then
+    begin
+      AssertEquals('(c) step_noise.npy holds one noise per step',
+        StepCount * GridX * GridY * 4, Probe.StepNoise.Size);
+      AssertEquals('(c) one noise draw per step run',
+        Probe.StepLatents.Count, Probe.NoiseDrawCount);
+    end;
+    // Each step starts from the pipeline's own latents of the step before.
+    FailedSteps := '';
+    for StepPos := 0 to Probe.StepLatents.Count - 1 do
+    begin
+      LoadReference('latents_after', GridX, GridY, 4, Expected,
+        StepPos * GridX * GridY * 4);
+      StepDiff := MaxAbsVolumeDiff(Probe.StepLatents[StepPos], Expected) /
+        Expected.GetMaxAbs();
+      StageLog := StageLog + Format(' (c) latents after step %d %.3e;',
+        [StepPos, StepDiff]);
+      if not (StepDiff <= 5e-4) then
+        FailedSteps := FailedSteps + Format(' %d (%.3e > 5e-4)',
+          [StepPos, StepDiff]);
+    end;
+    WriteLn(StageLog);
+    Flush(Output);
+    AssertEquals('(c) max |diff| / max |ref| of the latents after steps', '',
+      FailedSteps);
+    LoadReference('latents_after', GridX, GridY, 4, Latents,
+      (StepCount - 1) * GridX * GridY * 4);
+    LoadReference('image', Width, Height, 3, Expected);
+    SetLength(ExpectedValues, Expected.Size);
+    for ValuePos := 0 to Expected.Size - 1 do
+      ExpectedValues[ValuePos] := Expected.FData[ValuePos];
+    StageStart := GetTickCount64;
+    Pipeline.VaeTileSize := 0;
+    Pipeline.DecodeLatents(Latents, Width, Height, Image);
+    AssertEquals('(d) image size', Expected.Size, Image.Size);
+    SetLength(ImageValues, Image.Size);
+    for ValuePos := 0 to Image.Size - 1 do
+      ImageValues[ValuePos] := Image.FData[ValuePos];
+    Psnr := ComputePSNR(ImageValues, ExpectedValues, Height, Width, 3, 1.0);
+    StageLog := StageLog + Format(' (d) whole decode: PSNR %.2f dB, ' +
+      'max |diff| %.3e (%.1f s);', [Psnr, MaxAbsVolumeDiff(Image, Expected),
+      (GetTickCount64 - StageStart) / 1000]);
+    AssertTrue('(d) whole-image PSNR ' + FloatToStr(Psnr) + ' dB', Psnr > 35);
+  finally
+    WriteLn(StageLog);
+    Pipeline.Conditioner := nil;
+    Pipeline.OnAncestralNoise := nil;
+    Pipeline.Free;
+    Probe.Free;
+    Expected.Free;
+    Image.Free;
+    Latents.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Reference.Free;
+  end;
+end;
+
 // One UNet call with the guidance-scale embedding (time_embedding.cond_proj)
 // vs diffusers float64; a plain SD UNet config has no guidance input.
 procedure TTestNeuralPretrained.TestSDUNetTimeCondProjDimParity;
@@ -59393,7 +60887,8 @@ begin
 end;
 
 procedure TTestNeuralPretrained.CheckSD15KeptSizeChange(
-  SizeChangeCase: TSD15SizeChangeCase; OnOpenCL: boolean);
+  SizeChangeCase: TSD15SizeChangeCase; OnOpenCL: boolean;
+  const Folder: string);
 const
   cSizeCount = 3;
   // 14x18 is a 7x9 latent grid: the UNet adds odd-size crops there. The
@@ -59441,7 +60936,7 @@ var
   function CreatePipeline(Conditioner: TStableDiffusionConditioner):
     TStableDiffusionPipeline;
   begin
-    Result := CreateSD15Pipeline();
+    Result := CreateSDPipeline(Folder);
     {$IFDEF OpenCL}
     if OnOpenCL then Result.EnableOpenCL(PlatformId, DeviceId);
     {$ENDIF}
