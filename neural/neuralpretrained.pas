@@ -13547,8 +13547,7 @@ type
     // concatenated along X, then weighted (ApplyPromptWeights); cuts go to PromptNotice.
     // A shorter prompt fills the count with empty chunks, or with RepeatChunks
     // with its own weighted embeds again (chunk k is its chunk k mod its count).
-    // Two slots: each slot so, then concatenated along the depth (slot 0 first);
-    // PooledEmbeds (empty: none) := slot 1's projected eos row of the first chunk.
+    // Two slots: each so, joined on depth; PooledEmbeds[i] := slot 1's first-chunk pooled row.
     procedure EncodePromptList(const Prompts: array of string;
       const Embeds, PooledEmbeds: array of TNNetVolume;
       MinChunkCount, MaxChunkCount: integer; RepeatChunks: boolean = false);

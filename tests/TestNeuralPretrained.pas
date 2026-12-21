@@ -58872,8 +58872,8 @@ begin
   end;
 end;
 
-// ClipSkip = 1 vs the clip_skip_1 run's conditional UNet inputs; the pooled
-// vector stays at clip skip 0. Unkept, then kept (LoadComponents).
+// ClipSkip 0 and 1 vs the embeds section and the clip_skip_1 run; the pooled
+// vector stays at clip skip 0. Unkept, then kept nets loaded at 1 (1 -> 0 -> 1).
 procedure TTestNeuralPretrained.TestStableDiffusionXLClipSkipParity;
 var
   Root: TJSONData;
@@ -58907,6 +58907,8 @@ begin
       if KeptCnt = 1 then Pipeline.LoadComponents(16, 16);
       Pipeline.ClipSkip := 0;
       Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Plain);
+      LoadNestedOracleVolume(PlainCase.Arrays['prompt_embeds'], false, Expected);
+      MaxDiff := MaxKeepingNaN(MaxDiff, MaxAbsVolumeDiff(Plain, Expected));
       Pipeline.ClipSkip := 1;
       Pipeline.EncodePrompt(TJSONObject(Root).Get('prompt', ''), Got, Pooled);
       LoadNestedOracleVolume(ClipSkipRun.Arrays['prompt_embeds'], false,
