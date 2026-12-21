@@ -444,7 +444,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
         out SlotMaxTokenCount)` fills a slot in the constructor.
         `EnsureTokenizer`, `AcquireTextEncoder`, `EncodeTokenIdLists`,
         `PromptTextIds`, `LayoutPromptChunks` take a `SlotPos`;
-        `TokenizePrompt(Prompt; SlotPos = 0)`. `FreeTextEncoderNets`
+        `TokenizePrompt(Prompt; SlotPos = 0)` raises on a slot outside
+        0 .. `TextEncoderCount` - 1. `FreeTextEncoderNets`
         frees every slot's net (`SetTextEncoderInt8`,
         `FreeKeptComponents`, `LoRAsChanged`); `LoadComponents` acquires
         every slot. Textual inversion, `EncodePooledPhrases`,

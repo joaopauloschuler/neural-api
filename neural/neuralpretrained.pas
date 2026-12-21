@@ -13275,6 +13275,21 @@ type
       write FTokenScales;
   end;
 
+  // One tokenizer and its text encoder of a TStableDiffusionPipeline: folder
+  // names, text encoder config, the tokenizer (loaded on first use), kept net.
+  TSDTextEncoderSlot = record
+    TokenizerFolder, TextEncoderFolder: string;
+    Config: TClipConfig;
+    // The pad token text (special_tokens_map.json wins over
+    // tokenizer_config.json).
+    PadToken: string;
+    Tokenizer: TNeuralHFTokenizer;
+    // Kept by LoadComponents: the net and the token count and clip skip it
+    // was built for.
+    Net: TNNet;
+    NetSeqLen, NetClipSkip: integer;
+  end;
+
   // Stable Diffusion 1.x / 2.x text-to-image (diffusers StableDiffusionPipeline) over
   // a model_index.json folder: CLIP tokenizer + text encoder, UNet, VAE decoder,
   // classifier-free guidance with an empty (or negative) prompt. Each component
@@ -13283,19 +13298,6 @@ type
   // sets betas, spacing and prediction type, and its _class_name the Sampler
   // (DiffusersSchedulerSampler: DDIM, PNDM, Euler, Euler a, DPM++ 2M, LCM;
   // other classes run DDIM and say so in SamplerNotice).
-  // One tokenizer and its text encoder of a TStableDiffusionPipeline: folder
-  // names, configs, the tokenizer (loaded on first use) and the kept net.
-  TSDTextEncoderSlot = record
-    TokenizerFolder, TextEncoderFolder: string;
-    Config: TClipConfig;
-    // The pad token text (special_tokens_map.json wins over tokenizer_config.json).
-    PadToken: string;
-    Tokenizer: TNeuralHFTokenizer;
-    // Set by LoadComponents: the net and the token count and clip skip it was built for.
-    Net: TNNet;
-    NetSeqLen, NetClipSkip: integer;
-  end;
-
   // Latents are (Width, Height, latent_channels) / VaeScaleFactor. Coded by Claude (AI).
   TStableDiffusionPipeline = class(TObject)
   private
@@ -113292,6 +113294,10 @@ function TStableDiffusionPipeline.TokenizePrompt(const Prompt: string;
 var
   Weights: TNeuralFloatDynArr;
 begin
+  if (SlotPos < 0) or (SlotPos >= FTextEncoderCount) then
+    ImportError('TStableDiffusionPipeline.TokenizePrompt: SlotPos ' +
+      IntToStr(SlotPos) + ' is outside 0..' +
+      IntToStr(FTextEncoderCount - 1) + '.');
   EnsureTokenizer(SlotPos);
   LayoutPromptChunks(SlotPos, FTextEncoderSlots[SlotPos].Tokenizer.Encode(
     ExpandInversionTokens(Prompt)), nil, nil, 1, Result, Weights);
@@ -113670,7 +113676,8 @@ begin
   if Value = FClipSkip then exit;
   if (Value < 0) or (Value >= FTextEncoderSlots[0].Config.Text.NumLayers) then
     ImportError('TStableDiffusionPipeline: ClipSkip=' + IntToStr(Value) +
-      ' is outside 0..' + IntToStr(FTextEncoderSlots[0].Config.Text.NumLayers - 1) + '.');
+      ' is outside 0..' +
+      IntToStr(FTextEncoderSlots[0].Config.Text.NumLayers - 1) + '.');
   FClipSkip := Value;
   if FNegativeEmbedsFromPrompt then FHasNegativePromptEmbeds := false;
 end;
@@ -113756,7 +113763,8 @@ begin
       TokenIds.ReSize(MaxTokenPos + 1, 1, 1);
       for TokenPos := 0 to MaxTokenPos do
         TokenIds.FData[TokenPos] := TokenLists[PhrasePos][TokenPos];
-      EosPos := ClipTextEosPosition(TokenIds, FTextEncoderSlots[0].Config.EosTokenId);
+      EosPos := ClipTextEosPosition(TokenIds,
+        FTextEncoderSlots[0].Config.EosTokenId);
       ClipCopyTokenRow(States[PhrasePos], EosPos, PooledRows[PhrasePos]);
     end;
     PooledRows.ConcatInto(Pooled);
