@@ -47,6 +47,14 @@ RANDOM-weight folder shaped like stabilityai/stable-diffusion-xl-base-1.0
     layout of tiny_sd15_img2img_io.json with one case at the top level: the
     noise ("latents") and the unit noise of the image latent sample are
     injected; timesteps run, add_time_ids, latents_after, image
+  tests/fixtures/tiny_sdxl_lora/{peft.safetensors,kohya.safetensors}
+    two random LoRAs on the unet and BOTH text encoders (the modules and
+    alphas of tiny_sd15_lora): peft.safetensors as save_lora_weights writes
+    it (unet./text_encoder./text_encoder_2. keys, lora_adapter_metadata),
+    kohya.safetensors with lora_unet_/lora_te1_/lora_te2_ keys and alphas
+  tests/fixtures/tiny_sdxl_lora_io.json
+    load_lora_weights + fuse_lora on tiny_sdxl, one case per file at its own
+    scale: the run_oracle entry of the default 16x16 run (latents at the top)
 
 The pipeline is reloaded from the saved folder and run in float64, latents
 passed explicitly (or injected) so torch's RNG does not matter.
@@ -56,7 +64,9 @@ Coded by Claude (AI).
 Usage (from the repo root, inside the `x` venv):
   python tools/make_pico_sdxl_pipeline_fixture.py
   python tools/make_pico_sdxl_pipeline_fixture.py --img2img-only
-(--img2img-only keeps the committed folder and writes only the img2img file.)
+  python tools/make_pico_sdxl_pipeline_fixture.py --lora-only
+(--img2img-only keeps the committed folder and writes only the img2img file;
+--lora-only keeps it and writes only the LoRA folder and its file.)
 """
 import json
 import os
@@ -76,12 +86,18 @@ from make_pico_sd_pipeline_fixture import (FIXTURES, PROMPT, chw, perturb,
                                            rounded, train_clip_bpe,
                                            write_tokenizer)
 from make_pico_sd_conditioning_fixtures import (IMG2IMG_HEIGHT, IMG2IMG_WIDTH,
-                                                STRENGTH, STRENGTH_STEPS,
-                                                byte_image, hwc)
+                                                KOHYA_ALPHA, LORA_TEXT_MODULES,
+                                                LORA_UNET_MODULES, STRENGTH,
+                                                STRENGTH_STEPS, adapter_metadata,
+                                                byte_image, hwc, kohya_layers,
+                                                random_lora_layers)
 
 PICO_DIR = os.path.join(FIXTURES, "tiny_sdxl")
 IO_FILE = os.path.join(FIXTURES, "tiny_sdxl_pipeline_io.json")
 IMG2IMG_IO = os.path.join(FIXTURES, "tiny_sdxl_img2img_io.json")
+LORA_DIR = os.path.join(FIXTURES, "tiny_sdxl_lora")
+LORA_IO = os.path.join(FIXTURES, "tiny_sdxl_lora_io.json")
+LORA_CASES = (("peft", "peft.safetensors", 0.8), ("kohya", "kohya.safetensors", 0.7))
 SEED = 20261221
 SAMPLE_SIZE = 8          # latent grid; the default image is 8 * 2 = 16
 STEPS = 3
@@ -363,8 +379,76 @@ def make_img2img_oracle():
         json.dump(payload, f)
 
 
+def lora_layers(seed):
+    """Random LoRA layers on the unet and both text encoders of a fresh
+    float32 tiny_sdxl (seeds seed, seed + 1, seed + 2)."""
+    pipe = StableDiffusionXLPipeline.from_pretrained(
+        PICO_DIR, torch_dtype=torch.float32, add_watermarker=False)
+    unet_config, unet = random_lora_layers(pipe.unet, LORA_UNET_MODULES, seed)
+    text_config, text = random_lora_layers(pipe.text_encoder, LORA_TEXT_MODULES,
+                                           seed + 1)
+    text_2_config, text_2 = random_lora_layers(pipe.text_encoder_2,
+                                               LORA_TEXT_MODULES, seed + 2)
+    return (unet_config, unet), (text_config, text), (text_2_config, text_2)
+
+
+def sorted_metadata(config):
+    """adapter_metadata with target_modules sorted (a set: its order follows
+    the string hash seed), so the file bytes repeat."""
+    metadata = adapter_metadata(config)
+    metadata["target_modules"] = sorted(metadata["target_modules"])
+    return metadata
+
+
+def make_lora_oracle():
+    os.makedirs(LORA_DIR, exist_ok=True)
+    for _, file_name, _ in LORA_CASES:
+        if os.path.exists(os.path.join(LORA_DIR, file_name)):
+            os.remove(os.path.join(LORA_DIR, file_name))
+    unet, text, text_2 = lora_layers(SEED + 50)
+    StableDiffusionXLPipeline.save_lora_weights(
+        LORA_DIR, unet_lora_layers=unet[1], text_encoder_lora_layers=text[1],
+        text_encoder_2_lora_layers=text_2[1], weight_name="peft.safetensors",
+        unet_lora_adapter_metadata=sorted_metadata(unet[0]),
+        text_encoder_lora_adapter_metadata=sorted_metadata(text[0]),
+        text_encoder_2_lora_adapter_metadata=sorted_metadata(text_2[0]))
+    unet, text, text_2 = lora_layers(SEED + 53)
+    kohya = kohya_layers(unet[1], "lora_unet_", KOHYA_ALPHA)
+    kohya.update(kohya_layers(text[1], "lora_te1_", KOHYA_ALPHA))
+    kohya.update(kohya_layers(text_2[1], "lora_te2_", KOHYA_ALPHA))
+    save_file(kohya, os.path.join(LORA_DIR, "kohya.safetensors"))
+    plain = run_oracle(load_pipeline(), "plain", {})
+    cases = []
+    for name, file_name, scale in LORA_CASES:
+        pipe = load_pipeline()
+        pipe.load_lora_weights(LORA_DIR, weight_name=file_name, adapter_name=name)
+        pipe.set_adapters([name], [scale])
+        pipe.fuse_lora(adapter_names=[name])
+        pipe.unload_lora_weights()
+        out = run_oracle(pipe, name, {})
+        latents = out.pop("latents")
+        out.update(files=[file_name], scales=[scale])
+        cases.append(out)
+        embeds, plain_embeds = (torch.tensor(out["prompt_embeds"]),
+                                torch.tensor(plain["prompt_embeds"]))
+        print(name, "moves slot 0 embeds by",
+              float((embeds[:, :16] - plain_embeds[:, :16]).abs().max()),
+              "slot 1 embeds by", float((embeds[:, 16:] - plain_embeds[:, 16:]).abs().max()),
+              "pooled by", float((torch.tensor(out["pooled_prompt_embeds"]) -
+                                  torch.tensor(plain["pooled_prompt_embeds"])).abs().max()))
+    payload = {"prompt": PROMPT, "steps": STEPS, "guidance_scale": GUIDANCE,
+               "image_size": SAMPLE_SIZE * 2, "latents": latents, "cases": cases}
+    with open(LORA_IO, "w") as f:
+        json.dump(payload, f)
+
+
 if __name__ == "__main__":
+    if "--lora-only" in sys.argv:
+        make_lora_oracle()
+        sys.exit(0)
     if "--img2img-only" not in sys.argv:
         build_folder()
         make_oracle()
     make_img2img_oracle()
+    if "--img2img-only" not in sys.argv:
+        make_lora_oracle()

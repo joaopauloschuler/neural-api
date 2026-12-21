@@ -522,19 +522,20 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `CheckSD15ConditionedParity` sets the pooled vector on SDXL. Test
         `TestStableDiffusionXLImg2ImgParity`: latents per step and image
         within 1e-4.
-  - [ ] XL8. LoRA. `SDTextEncoderLoRAStripPrefixes` (`text_encoder.`,
-        `lora_te_`, `lora_te1_`) moves into `TSDTextEncoderSlot`; slot 1
-        gets `text_encoder_2.`, `lora_te2_`. `SDUNetLoRAStripPrefixes`
-        already skips both slots' keys. The XL1 tool gets `--lora-only`
-        (as the `tiny_sd15_lora` section of
-        make_pico_sd_conditioning_fixtures.py):
-        `tests/fixtures/tiny_sdxl_lora/peft.safetensors`
-        (`save_lora_weights`, UNet and both text encoders),
-        `kohya.safetensors` (`lora_unet_` / `lora_te1_` / `lora_te2_`),
-        `tiny_sdxl_lora_io.json` (`load_lora_weights` + `fuse_lora`).
-        Test `TestStableDiffusionXLLoRAParity`: prompt embeds, pooled
-        vector, image within 1e-4 for both files; no key left unmerged.
-        Depends on XL5.
+  - [x] XL8. LoRA files on an SDXL pipeline. `AddLoRA` accepts two slots.
+        `TSDTextEncoderSlot.LoRAStripPrefixes` (set by `ReadTextEncoderSlot`):
+        slot 0 `SDTextEncoderLoRAStripPrefixes`, slot 1
+        `SDTextEncoder2LoRAStripPrefixes` (`text_encoder_2.`, `lora_te2_`);
+        each slot skips the other keys; the UNet skips both
+        (`SDUNetLoRASkipPrefixes` matches by prefix). Layouts that load:
+        diffusers/PEFT (`save_lora_weights`, with `lora_adapter_metadata`)
+        and kohya with diffusers module names (`lora_unet_` / `lora_te1_` /
+        `lora_te2_`, alphas). The XL1 tool's `--lora-only` writes
+        `tests/fixtures/tiny_sdxl_lora/{peft,kohya}.safetensors` and
+        `tiny_sdxl_lora_io.json`. Test `TestStableDiffusionXLLoRAParity`:
+        every factor pair merged once (UNet, 12 + 12 text encoder tensors),
+        slot 0 prefixes on `text_encoder_2` raise, prompt embeds, pooled
+        vector, latents per step and image within 1e-4 for both files.
   - [ ] XL-VAE. `LoadVaeAttention` renames old attention tensors
         (`query`, `key`, `value`, `proj_attn`; `.weight`, `.bias`) to
         `to_q`, `to_k`, `to_v`, `to_out.0` with `Reader.RenameTensor`

@@ -1671,6 +1671,9 @@ type
     procedure TestStableDiffusionXLOpenCL;
     // TStableDiffusionImg2Img on tiny_sdxl against tiny_sdxl_img2img_io.json.
     procedure TestStableDiffusionXLImg2ImgParity;
+    // AddLoRA on tiny_sdxl against tiny_sdxl_lora_io.json (PEFT and kohya files
+    // on the UNet and both text encoders); every key merged, slot keys apart.
+    procedure TestStableDiffusionXLLoRAParity;
     procedure TestSDUNetTimeCondProjDimParity;
     procedure TestStableDiffusionInstructPix2PixParity;
     procedure TestICLightOffsetMerge;
@@ -58847,13 +58850,8 @@ begin
       Raised := true;
     end;
     AssertTrue('textual inversion refused', Raised);
-    Raised := false;
-    try
-      Pipeline.AddLoRA(FixturePath('tiny_sd15_lora/peft.safetensors'));
-    except
-      Raised := true;
-    end;
-    AssertTrue('LoRA refused', Raised);
+    Pipeline.AddLoRA(FixturePath('tiny_sdxl_lora/peft.safetensors'));
+    AssertEquals('LoRA accepted', 1, Pipeline.LoRACount);
   finally
     Pipeline.Free;
   end;
@@ -59630,6 +59628,107 @@ begin
     SourceImage.Free;
     Pipeline.Free;
     Img2Img.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+// Per file: the UNet, text_encoder and text_encoder_2 merges adapt one tensor
+// per factor pair; slot 0's prefixes on text_encoder_2 raise (hidden 16 rows
+// do not fit 24); AddLoRA's prompt embeds, pooled vector, steps, image < 1e-4.
+procedure TTestNeuralPretrained.TestStableDiffusionXLLoRAParity;
+var
+  Cases: TJSONArray;
+  Expected: TJSONObject;
+  Pipeline: TStableDiffusionPipeline;
+  Adapter, Merged: TNNetSafeTensorsReader;
+  Embeds, Pooled, ExpectedEmbeds: TNNetVolume;
+  AdapterFile, KeyName: string;
+  CasePos, KeyPos, PairCount, AdaptedCount: integer;
+  MaxDiff: double;
+  Raised: boolean;
+
+  // Adapted tensor count of AdapterFile merged into BaseFile.
+  function AdaptedTensors(const BaseFile: string;
+    const StripPrefixes, SkipPrefixes: array of string;
+    SkipUnprefixed: boolean): integer;
+  begin
+    Merged := CreateLoRAMergeChain(TNNetSafeTensorsReader.Create(
+      FixturePath(BaseFile)), [AdapterFile], [1.0], StripPrefixes,
+      SkipPrefixes, SkipUnprefixed);
+    Result := TNNetLoRAMergeReader(Merged).AdaptedTensorCount;
+    FreeAndNil(Merged);
+  end;
+
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sdxl_lora_io.json');
+  Pipeline := nil;
+  Adapter := nil;
+  Merged := nil;
+  Embeds := TNNetVolume.Create;
+  Pooled := TNNetVolume.Create;
+  ExpectedEmbeds := TNNetVolume.Create;
+  try
+    Cases := TJSONObject(FSD15Oracle).Arrays['cases'];
+    AssertEquals('cases', 2, Cases.Count);
+    for CasePos := 0 to Cases.Count - 1 do
+    begin
+      Expected := Cases.Objects[CasePos];
+      AdapterFile := FixturePath('tiny_sdxl_lora/' +
+        Expected.Arrays['files'].Strings[0]);
+      Adapter := TNNetSafeTensorsReader.Create(AdapterFile);
+      PairCount := 0;
+      for KeyPos := 0 to Adapter.Count - 1 do
+      begin
+        KeyName := Adapter.TensorName(KeyPos);
+        if (Pos('.lora_A.', KeyName) > 0) or (Pos('.lora_down.', KeyName) > 0) then
+          Inc(PairCount);
+      end;
+      FreeAndNil(Adapter);
+      AdaptedCount := AdaptedTensors(
+        'tiny_sdxl/unet/diffusion_pytorch_model.safetensors',
+        SDUNetLoRAStripPrefixes, SDUNetLoRASkipPrefixes, false);
+      AssertTrue(Expected.Get('name', '') + ' unet tensors adapted',
+        AdaptedCount > 0);
+      AssertEquals(Expected.Get('name', '') + ' slot 0 tensors adapted', 12,
+        AdaptedTensors('tiny_sdxl/text_encoder/model.safetensors',
+        SDTextEncoderLoRAStripPrefixes, [], true));
+      AssertEquals(Expected.Get('name', '') + ' slot 1 tensors adapted', 12,
+        AdaptedTensors('tiny_sdxl/text_encoder_2/model.safetensors',
+        SDTextEncoder2LoRAStripPrefixes, [], true));
+      AssertEquals(Expected.Get('name', '') + ' every pair merged once',
+        PairCount, AdaptedCount + 24);
+      Raised := false;
+      try
+        AdaptedTensors('tiny_sdxl/text_encoder_2/model.safetensors',
+          SDTextEncoderLoRAStripPrefixes, [], true);
+      except
+        on E: Exception do Raised := Pos('do not fit', E.Message) > 0;
+      end;
+      AssertTrue(Expected.Get('name', '') + ' slot 0 keys refused by slot 1',
+        Raised);
+      Pipeline := CreateSDPipeline('tiny_sdxl');
+      Pipeline.AddLoRA(AdapterFile, Expected.Arrays['scales'].Floats[0]);
+      Pipeline.EncodePrompt(TJSONObject(FSD15Oracle).Get('prompt', ''), Embeds,
+        Pooled);
+      LoadNestedOracleVolume(Expected.Arrays['prompt_embeds'], false,
+        ExpectedEmbeds);
+      MaxDiff := MaxAbsVolumeDiff(Embeds, ExpectedEmbeds);
+      AssertTrue(Expected.Get('name', '') + ' prompt embeds max |diff| = ' +
+        FloatToStr(MaxDiff), MaxDiff < 1e-4);
+      MaxDiff := Gemma4MMMaxDiff(Pooled,
+        Expected.Arrays['pooled_prompt_embeds']);
+      AssertTrue(Expected.Get('name', '') + ' pooled max |diff| = ' +
+        FloatToStr(MaxDiff), MaxDiff < 1e-4);
+      CheckSD15ConditionedParity(Pipeline, Expected);
+      FreeAndNil(Pipeline);
+    end;
+  finally
+    ExpectedEmbeds.Free;
+    Pooled.Free;
+    Embeds.Free;
+    Merged.Free;
+    Adapter.Free;
+    Pipeline.Free;
     FreeAndNil(FSD15Oracle);
   end;
 end;

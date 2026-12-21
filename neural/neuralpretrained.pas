@@ -13294,6 +13294,8 @@ type
     // The pad token text (special_tokens_map.json wins over
     // tokenizer_config.json).
     PadToken: string;
+    // The LoRA key prefixes of this text encoder; other keys are skipped.
+    LoRAStripPrefixes: TStringArray;
     Tokenizer: TNeuralHFTokenizer;
     // Kept by LoadComponents: the net and the token count and clip skip it
     // was built for.
@@ -13461,7 +13463,8 @@ type
     // Slot SlotPos := the configs of TokenizerFolder and TextEncoderFolder;
     // SlotMaxTokenCount := its model_max_length (capped at the text positions).
     procedure ReadTextEncoderSlot(SlotPos: integer; const TokenizerFolder,
-      TextEncoderFolder: string; out SlotMaxTokenCount: integer);
+      TextEncoderFolder: string; const LoRAStripPrefixes: array of string;
+      out SlotMaxTokenCount: integer);
     // Loads slot SlotPos's tokenizer, registers the pad token as special and
     // (slot 0) the textual inversion tokens.
     procedure EnsureTokenizer(SlotPos: integer);
@@ -13688,7 +13691,7 @@ type
       const Token: string = ''): string;
     // diffusers maybe_convert_prompt: "Token" -> "Token Token_1 ..." per concept.
     function ExpandInversionTokens(const Prompt: string): string;
-    // A LoRA .safetensors (diffusers, kohya/A1111) merged into the UNet and the
+    // A LoRA .safetensors (diffusers, kohya/A1111) merged into the UNet and each
     // text encoder as they load; drops kept nets and encoded negative embeds.
     procedure AddLoRA(const FileName: string; Scale: TNeuralFloat = 1.0);
     procedure ClearLoRAs();
@@ -19182,6 +19185,9 @@ const
   SDUNetLoRASkipPrefixes: array[0..1] of string = ('text_encoder', 'lora_te');
   SDTextEncoderLoRAStripPrefixes: array[0..2] of string =
     ('text_encoder.', 'lora_te_', 'lora_te1_');
+  // SDXL's second text encoder (text_encoder_2/).
+  SDTextEncoder2LoRAStripPrefixes: array[0..1] of string =
+    ('text_encoder_2.', 'lora_te2_');
 
 // Wraps Base in one CreateFromFile reader per adapter file (Scales[i] each);
 // takes ownership of Base, also when it raises.
@@ -112003,7 +112009,8 @@ begin
     Root.Free;
     JsonText.Free;
   end;
-  ReadTextEncoderSlot(0, 'tokenizer', 'text_encoder', FMaxTokenCount);
+  ReadTextEncoderSlot(0, 'tokenizer', 'text_encoder',
+    SDTextEncoderLoRAStripPrefixes, FMaxTokenCount);
   FTextEncoderCount := 1;
   FUNetConfig := ReadSDUNetConfigFromJSONFile(ComponentFolder('unet') +
     'config.json');
@@ -112013,7 +112020,8 @@ begin
     'config.json');
   if FUNetConfig.UseAddEmbedding then
   begin
-    ReadTextEncoderSlot(1, 'tokenizer_2', 'text_encoder_2', SlotMaxTokenCount);
+    ReadTextEncoderSlot(1, 'tokenizer_2', 'text_encoder_2',
+      SDTextEncoder2LoRAStripPrefixes, SlotMaxTokenCount);
     FTextEncoderCount := 2;
     FGuidanceScale := 5.0;
     if SlotMaxTokenCount <> FMaxTokenCount then
@@ -112068,12 +112076,13 @@ end;
 
 procedure TStableDiffusionPipeline.ReadTextEncoderSlot(SlotPos: integer;
   const TokenizerFolder, TextEncoderFolder: string;
-  out SlotMaxTokenCount: integer);
+  const LoRAStripPrefixes: array of string; out SlotMaxTokenCount: integer);
 var
   JsonText: TStringList;
   Root, Node: TJSONData;
   Obj: TJSONObject;
   TokenizerConfigFile, SpecialTokensFile: string;
+  PrefixPos: integer;
 
   procedure ReadPadToken(Config: TJSONObject);
   var
@@ -112090,6 +112099,11 @@ var
 begin
   FTextEncoderSlots[SlotPos].TokenizerFolder := TokenizerFolder;
   FTextEncoderSlots[SlotPos].TextEncoderFolder := TextEncoderFolder;
+  SetLength(FTextEncoderSlots[SlotPos].LoRAStripPrefixes,
+    Length(LoRAStripPrefixes));
+  for PrefixPos := 0 to High(LoRAStripPrefixes) do
+    FTextEncoderSlots[SlotPos].LoRAStripPrefixes[PrefixPos] :=
+      LoRAStripPrefixes[PrefixPos];
   TokenizerConfigFile := ComponentFolder(TokenizerFolder) +
     'tokenizer_config.json';
   SpecialTokensFile := ComponentFolder(TokenizerFolder) +
@@ -112405,7 +112419,7 @@ begin
     if not Reader.HasTensor('text_model.embeddings.token_embedding.weight') then
       Reader.RenameTensorPrefix('', 'text_model.');
     Reader := CreateLoRAMergeChain(Reader, FLoRAFiles, FLoRAScales,
-      SDTextEncoderLoRAStripPrefixes, [], {SkipUnprefixed=}true);
+      FTextEncoderSlots[SlotPos].LoRAStripPrefixes, [], {SkipUnprefixed=}true);
   end;
   try
     if (SlotPos = 0) and (FInversionVectors.Count > 0) then
@@ -112999,9 +113013,6 @@ procedure TStableDiffusionPipeline.AddLoRA(const FileName: string;
 var
   LoRAIdx: integer;
 begin
-  if FTextEncoderCount > 1 then
-    ImportError('TStableDiffusionPipeline.AddLoRA: LoRA files on an SDXL ' +
-      'pipeline (two text encoders) are not supported yet.');
   if not FileExists(FileName) then
     ImportError('TStableDiffusionPipeline: LoRA file ' + FileName +
       ' not found.');
