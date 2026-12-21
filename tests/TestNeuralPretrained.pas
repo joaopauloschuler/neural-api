@@ -13275,7 +13275,7 @@ begin
     LStaged := NNStaged.AddLayer(TNNetPointwiseConvLinear.Create(2 * QWidth));
     LoadHeads(LStream, nil);
     Slab := TNNetVolume.Create;
-    StageTensorSlabFlat(Reader, WName, SlabRows, Hidden, Slab);
+    Reader.LoadTensorFlat(WName, Slab);
     AssertEquals('staged slab size', SlabRows * Hidden, Slab.Size);
     LoadHeads(LStaged, Slab);
     MaxNeuronPos := LStream.Neurons.Count - 1;

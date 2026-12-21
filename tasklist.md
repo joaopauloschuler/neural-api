@@ -504,9 +504,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TChatEngine.LoadModel` prints that count. The factory raises for a
         bitsandbytes 8-bit file. `LoadConv1DWeights` loads a quantized
         linear as `[out, in]`.
-      - `LoadLlamaLinearWeights` and `StageTensorSlabFlat`
-        (neuralpretrained.pas) have no NF4 branch: they read a quantized
-        linear through the reader like any other tensor.
       - `TNNetLoRAMergeReader.ReadAdapterModules` refuses a base tensor
         whose dtype is not F32/F16/BF16, so a LoRA adapter over a bnb 4-bit
         file raises.

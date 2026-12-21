@@ -572,11 +572,8 @@ function GPT2ConfigToString(const Config: TGPT2Config): string;
 // int4 import (TNNet.BeginInt4QuantImports). Coded by Claude (AI).
 procedure RequireCompleteInt4QuantImports(NN: TNNet; const What: string);
 
-// HF nn.Linear [out, in] -> pointwise-linear neuron loader, and the staged
-// whole-slab helper feeding its pSrcSlab (see the implementation comments).
-// Exposed for the staged-vs-streamed slice parity test.
-procedure StageTensorSlabFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; SrcRows, InDim: integer; Dest: TNNetVolume);
+// HF nn.Linear [out, in] -> pointwise-linear neuron loader (see the
+// implementation comments).
 procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
   Layer: TNNetLayer; const WName: string; InDim, OutDim: integer;
   NeuronBase: integer = 0; ExpectedNeurons: integer = -1;
@@ -22105,14 +22102,6 @@ begin
   end;
 end;
 
-// Materializes the WHOLE [SrcRows, InDim] tensor as one flat FP32 buffer, the
-// one LoadLlamaLinearWeights builds when it cannot stream rows (pass as pSrcSlab).
-procedure StageTensorSlabFlat(Reader: TNNetSafeTensorsReader;
-  const WName: string; SrcRows, InDim: integer; Dest: TNNetVolume);
-begin
-  Reader.LoadTensorFlat(WName, Dest);
-end;
-
 // Interleaved channel of HF rotate_half row RowInHead: pairs (r, r +
 // RotateHalfDim/2), r < RotaryDims/2, go to (2r, 2r+1); the rest follow in order.
 function RotateHalfToInterleavedRow(RowInHead, RotateHalfDim,
@@ -22175,7 +22164,7 @@ end;
 // caller passes true on the earlier calls and flushes the layer once after
 // the group.
 // pSrcSlab supplies the WHOLE [SrcRows, InDim] tensor already materialized as
-// flat FP32 (StageTensorSlabFlat), so this call slices it from RAM instead of
+// flat FP32 (Reader.LoadTensorFlat), so this call slices it from RAM instead of
 // touching the reader. It exists for readers that cannot serve row ranges
 // (the quantized-GGUF and synthetic view readers): those fall back
 // to decoding the entire slab PER SLICE, so a caller taking many slices out of
@@ -25522,8 +25511,7 @@ begin
               if not Reader.CanStreamTensorRows(TensorNameStr) then
               begin
                 QSlab := TNNetVolume.Create;
-                StageTensorSlabFlat(Reader, TensorNameStr, 2 * QWidth,
-                  Config.HiddenSize, QSlab);
+                Reader.LoadTensorFlat(TensorNameStr, QSlab);
               end;
               for d := 0 to NumHeadsM1 do
               begin
@@ -78117,8 +78105,7 @@ var
       if not Reader.CanStreamTensorRows(Prefix + '.attn.qkv.weight') then
       begin
         QkvSlab := TNNetVolume.Create;
-        StageTensorSlabFlat(Reader, Prefix + '.attn.qkv.weight',
-          3 * ADim, ADim, QkvSlab);
+        Reader.LoadTensorFlat(Prefix + '.attn.qkv.weight', QkvSlab);
       end;
       for wIdx := 0 to NWM1 do
       begin
@@ -118364,7 +118351,7 @@ begin
          (not Reader.CanStreamTensorRows(QKVName)) then
       begin
         if QKVSlab = nil then QKVSlab := TNNetVolume.Create;
-        StageTensorSlabFlat(Reader, QKVName, 3 * Hidden, Hidden, QKVSlab);
+        Reader.LoadTensorFlat(QKVName, QKVSlab);
         QKVSlabArg := QKVSlab;
       end;
       LoadLlamaLinearWeights(Reader, Block.QProj, QKVName, Hidden, Hidden,
