@@ -1410,7 +1410,9 @@ per step with guidance). With `--gpu` the table also gives the host<->OpenCL
 megabytes moved in each stage. On Linux the `peak MB` column is the peak
 resident memory of the process during the stage: at each stage start the
 example writes `5` to `/proc/self/clear_refs` and at its end reads `VmHWM`;
-elsewhere the column is absent. Pico folder, `--repeat 2 --stats --steps 2`,
+elsewhere the column is absent. The reset also lowers the maximum resident
+size that `/usr/bin/time -v` reports, so take the whole-run peak from the
+largest `peak MB` of the table. Pico folder, `--repeat 2 --stats --steps 2`,
 image 2:
 
 ```

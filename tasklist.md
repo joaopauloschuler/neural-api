@@ -583,19 +583,32 @@ tools under `tools/` need no approval when they help the Pascal coding.
         At 128x128 (diffusers 0.43.0): (b) 2.5e-7 and 3.3e-6; (c)
         1.2e-5 and 7.9e-6; (d) 125 dB. One UNet pass takes 28.7 s at
         128x128, so 128x128 is the size that fits the 5-minute limit.
-  - [ ] XL-MEM. CPU VAE decode memory at 1024x1024 (Colab, VM of XL10).
-        `TStableDiffusionReporter.OnPhase` writes `5` to
-        `/proc/self/clear_refs` at each stage start; `PrintStageTable`
-        prints each stage's `ProcessStatusKB('VmHWM')` (neuralthread.pas).
-        Run `StableDiffusion --model /content/models/sdxl-base --size
-        1024 --steps 1 --stats --int8` with `--vae-tile 0` and
-        `--vae-tile 512`. As the VAE stage peaks decide: tile the VAE by
-        default above a size, or free the CPU forward scratch of
-        `TNNetConvolution` (item "On the CPU (no OpenCL)" of "Stable
-        Diffusion memory left after the 2026-12-15 fix"). Also report
-        the PSNR of the `--vae-tile 512` image against the `--vae-tile 0`
-        image: XL10 checks only the whole-image decode on the real
-        checkpoint. Depends on XL10.
+  - [x] XL-MEM. Peak host memory per stage, and the VAE tile check on the
+        real checkpoint with `--gpu`. On Linux `--stats` of
+        examples/StableDiffusion adds a `peak MB` column:
+        `TStableDiffusionReporter.OnPhase` reads `ProcessStatusKB('VmHWM')`
+        for the stage that ends and writes `5` to `/proc/self/clear_refs`
+        for the next one (a stage that runs twice keeps its larger peak);
+        where `clear_refs` is not writable the column is absent. The reset
+        also lowers what `/usr/bin/time -v` reports as maximum resident
+        size; the whole-run peak is the largest `peak MB` row.
+        Colab L4 (23 GB GPU, 52 GB RAM), lazbuild `-dOpenCL`, prompt and
+        seed of XL12, Euler, 20 steps, 1024x1024, `--gpu --int8 --stats`:
+
+        | `--vae-tile` | VAE decode | Peak MB, load VAE / VAE decode | GPU MiB in the decode | PSNR against tile 0 |
+        | --- | --- | --- | --- | --- |
+        | 0 | 1.89 s | 3180 / 2669 | 9092 | - |
+        | 512 | 3.83 s | 1138 / 895 | 3002 | 40.96 dB |
+        | 256 | 2.52 s | 847 / 870 | 1100 | 36.82 dB |
+
+        (GPU MiB: `nvidia-smi` memory.used, sampled each second.) The
+        largest row of every run is load UNet, 4702 MB (4924 MB in the
+        first run on the VM); `/usr/bin/time -v` without `--stats` gives
+        4815036 kB = 4702 MB, and its PNG equals the `--stats` one byte for
+        byte. Peak GPU is 15920 MiB in all runs, in the denoise. Tile 512
+        against tile 256: 39.12 dB. The three PNGs show the astronaut of
+        XL12; the differences sit on edges and the gravel, with no seams at
+        the tile borders.
   - [ ] XL11. Memory and time at 1024x1024 (Colab, VM of XL10).
         `/usr/bin/time -v StableDiffusion` as in XL-MEM, `--steps 4
         --stats`, with `--vae-tile 512`; `--int8 --vae-tile 512`;
