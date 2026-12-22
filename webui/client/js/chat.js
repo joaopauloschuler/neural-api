@@ -11,6 +11,7 @@
 
   // One key per conversation, so two tabs never overwrite each other's conversations.
   var CONVERSATION_KEY_PREFIX = 'webui.chat.conversation.v1.';
+  var DRAFT_KEY_PREFIX = 'webui.chat.draft.v1.';
   var OPEN_KEY = 'webui.chat.open.v1';
   var LEGACY_CONVERSATIONS_KEY = 'webui.chat.conversations.v1';
   var SETTINGS_KEY = 'webui.chat.settings.v1';
@@ -81,6 +82,7 @@
   var sendButton = byId('chat-send');
 
   var data = { openId: null, conversations: [] };
+  var drafts = {};                  // conversation id -> unsent text of the message box
   var settings = {};
   var defaultsReply = null;         // GET /api/chat/defaults/<id> of the selected model
   var defaultsModelId = null;
@@ -321,27 +323,38 @@
     window.localStorage.removeItem(LEGACY_CONVERSATIONS_KEY);
   }
 
-  function chatStorageKeys() {
+  function storedKeys(prefix) {
     var keys = [];
     for (var keyPos = 0; keyPos < window.localStorage.length; keyPos++) {
       var key = window.localStorage.key(keyPos);
-      if (key && key.indexOf(CONVERSATION_KEY_PREFIX) === 0) {
+      if (key && key.indexOf(prefix) === 0) {
         keys.push(key);
       }
     }
     return keys;
   }
 
-  // Reads every conversation; a damaged one is dropped from the list and the storage.
+  // Reads every conversation and draft; a damaged or empty conversation and a draft
+  // without a conversation are dropped from the list and the storage.
   function loadStored() {
     moveLegacyConversations();
     data.conversations = [];
-    chatStorageKeys().forEach(function (key) {
+    drafts = {};
+    storedKeys(DRAFT_KEY_PREFIX).forEach(function (key) {
+      drafts[key.slice(DRAFT_KEY_PREFIX.length)] = window.localStorage.getItem(key);
+    });
+    storedKeys(CONVERSATION_KEY_PREFIX).forEach(function (key) {
       var conversation = cleanConversation(readStored(key), false);
-      if (conversation && conversationKey(conversation.id) === key) {
+      if (conversation && conversationKey(conversation.id) === key &&
+          (conversation.isTitleSet || !isEmptyConversation(conversation))) {
         data.conversations.push(conversation);
       } else {
         window.localStorage.removeItem(key);
+      }
+    });
+    Object.keys(drafts).forEach(function (id) {
+      if (!findConversation(id)) {
+        setDraft(id, '');
       }
     });
     data.openId = window.localStorage.getItem(OPEN_KEY) || null;
@@ -352,9 +365,31 @@
     settings = storedSettings && typeof storedSettings === 'object' && !Array.isArray(storedSettings) ? storedSettings : {};
   }
 
+  // Another tab changed a draft: take it, unless the message box here holds text for it.
+  function onDraftStorageChange(id, text) {
+    if (id !== data.openId || !input.value.trim()) {
+      drafts[id] = text || '';
+    }
+  }
+
+  // A message being edited stays so when another tab's version of it arrives.
+  function keepEdits(oldConversation, newConversation) {
+    oldConversation.messages.forEach(function (oldMessage) {
+      var newMessage = oldMessage.isEditing ? findMessage(newConversation, oldMessage.id) : null;
+      if (newMessage) {
+        newMessage.isEditing = true;
+        newMessage.editText = oldMessage.editText;
+      }
+    });
+  }
+
   // Another tab saved or deleted a conversation: take its version, except for
   // the conversation this tab is writing a reply into.
   function onStorageChange(event) {
+    if (!isStorageBroken && event.key && event.key.indexOf(DRAFT_KEY_PREFIX) === 0) {
+      onDraftStorageChange(event.key.slice(DRAFT_KEY_PREFIX.length), event.newValue);
+      return;
+    }
     if (isStorageBroken || !event.key || event.key.indexOf(CONVERSATION_KEY_PREFIX) !== 0) {
       return;
     }
@@ -371,9 +406,13 @@
       data.conversations.splice(data.conversations.indexOf(known), 1);
       known.isDeleted = !conversation;
     }
+    if (known && conversation) {
+      keepEdits(known, conversation);
+    }
     if (conversation) {
       data.conversations.push(conversation);
     }
+    // The message box keeps its text; keepUnownedText finds it a conversation later.
     if (data.openId === id && !conversation) {
       data.openId = null;
     }
@@ -443,7 +482,48 @@
   }
 
   function isEmptyConversation(conversation) {
-    return conversation.messages.length === 0 && !conversation.systemPrompt;
+    return conversation.messages.length === 0 && !conversation.systemPrompt && !drafts[conversation.id];
+  }
+
+  // Keeps text as the unsent text of a conversation ('' removes it). The browser may
+  // refuse the write; the draft then lasts until the page is left.
+  function setDraft(id, text) {
+    if (text.trim()) {
+      drafts[id] = text;
+      webui.storage.set(DRAFT_KEY_PREFIX + id, text);
+      return;
+    }
+    delete drafts[id];
+    try {
+      window.localStorage.removeItem(DRAFT_KEY_PREFIX + id);
+    } catch (storageError) {
+      // Nothing was stored.
+    }
+  }
+
+  // Saves the message box as the open conversation's draft. The first text of an empty
+  // conversation stores that conversation too, so a reload finds it.
+  function saveDraft() {
+    var conversation = openConversation();
+    if (!conversation) {
+      if (!input.value.trim()) {
+        return;
+      }
+      conversation = createConversation();
+      renderConversationList();
+    }
+    var wasEmpty = isEmptyConversation(conversation);
+    setDraft(conversation.id, input.value);
+    if (wasEmpty && drafts[conversation.id]) {
+      tryStore(conversationKey(conversation.id), conversation);
+    }
+  }
+
+  // Puts the open conversation's draft in the message box.
+  function showDraft() {
+    input.value = drafts[data.openId] || '';
+    fitInput();
+    updateSendBlocked();
   }
 
   function renderConversationList() {
@@ -464,11 +544,20 @@
     });
   }
 
+  // Text left in the message box after another tab deleted its conversation gets a new one.
+  function keepUnownedText() {
+    if (!openConversation()) {
+      saveDraft();
+    }
+  }
+
   function selectConversation(id) {
     if (id !== data.openId) {
+      keepUnownedText();
       dropPendingAttachments();
+      data.openId = id;
+      showDraft();
     }
-    data.openId = id;
     saveOpenId();
     isStuckToEnd = true;
     renderAll();
@@ -479,10 +568,12 @@
   }
 
   function startNewConversation() {
+    keepUnownedText();
     var current = openConversation();
     if (!current || !isEmptyConversation(current)) {
       dropPendingAttachments();
       createConversation();
+      showDraft();
     }
     selectConversation(data.openId);
     input.focus();
@@ -528,6 +619,7 @@
       });
       conversation.isDeleted = true;
       window.localStorage.removeItem(conversationKey(conversation.id));
+      setDraft(conversation.id, '');
       deleteUploadsOf(conversation.messages, []);
       if (data.openId === conversation.id) {
         dropPendingAttachments();
@@ -536,6 +628,7 @@
         })[0];
         data.openId = newest ? newest.id : null;
         saveOpenId();
+        showDraft();
       }
       renderAll();
     });
@@ -726,6 +819,9 @@
     var element = webui.cloneTemplate(message.role === 'user' ? 'tpl-chat-message-user' : 'tpl-chat-message-assistant');
     element.setAttribute('data-message-id', message.id);
     updateMessageElement(element, message);
+    if (message.isEditing) {
+      webui.field(element, 'edit-input').value = message.editText;
+    }
     return element;
   }
 
@@ -881,7 +977,8 @@
       if (!isAccepted) {
         return;
       }
-      chatStorageKeys().concat([OPEN_KEY, LEGACY_CONVERSATIONS_KEY, SETTINGS_KEY]).forEach(function (key) {
+      storedKeys(CONVERSATION_KEY_PREFIX).concat(storedKeys(DRAFT_KEY_PREFIX),
+        [OPEN_KEY, LEGACY_CONVERSATIONS_KEY, SETTINGS_KEY]).forEach(function (key) {
         window.localStorage.removeItem(key);
       });
       window.location.reload();
@@ -1577,9 +1674,8 @@
     }
     conversation.messages.push(message);
     retitle(conversation);
-    input.value = '';
-    fitInput();
-    updateSendBlocked();
+    setDraft(conversation.id, '');
+    showDraft();
     appendMessageElement(message);
     renderHeader();
     startReply(conversation);
@@ -2299,6 +2395,20 @@
     })[0] || null;
   }
 
+  function endEdit(message) {
+    delete message.isEditing;
+    delete message.editText;
+  }
+
+  // The message keeps the text of its edit box, for when its element is built again.
+  function onEditInput(event) {
+    var conversation = openConversation();
+    if (conversation && event.target.getAttribute('data-field') === 'edit-input') {
+      var element = event.target.closest('[data-message-id]');
+      findMessage(conversation, element.getAttribute('data-message-id')).editText = event.target.value;
+    }
+  }
+
   function onMessageAction(event) {
     var button = event.target.closest('button[data-action]');
     if (!button || !messageList.contains(button)) {
@@ -2330,12 +2440,13 @@
       webui.copyText(button, answerText(message));
     } else if (action === 'edit' && !activeRequest) {
       message.isEditing = true;
+      message.editText = message.text;
       updateMessageElement(element, message);
       var editBox = webui.field(element, 'edit-input');
-      editBox.value = message.text;
+      editBox.value = message.editText;
       editBox.focus();
     } else if (action === 'cancel-edit') {
-      message.isEditing = false;
+      endEdit(message);
       updateMessageElement(element, message);
       element.querySelector('[data-action="edit"]').focus();
     } else if (action === 'regenerate' && !activeRequest && !refuseResend()) {
@@ -2359,7 +2470,7 @@
       return;
     }
     message.text = text;
-    message.isEditing = false;
+    endEdit(message);
     cutMessages(conversation, conversation.messages.indexOf(message) + 1);
     retitle(conversation);
     renderMessages();
@@ -2437,6 +2548,7 @@
           return;
         }
         conversation = createConversation();
+        saveDraft();
         renderConversationList();
       }
       conversation.systemPrompt = systemPrompt.value;
@@ -2494,6 +2606,7 @@
     messageList.addEventListener('click', onMessageAction);
     messageList.addEventListener('submit', onEditSubmit);
     messageList.addEventListener('keydown', onEditKey);
+    messageList.addEventListener('input', onEditInput);
     // The restarted program forgot the load job a reply waits for.
     document.addEventListener('webui:server-restart', function () {
       if (activeRequest && activeRequest.abandonLoad) {
@@ -2507,6 +2620,7 @@
     byId('chat-stop').addEventListener('click', stopReply);
     byId('chat-storage-reset-button').addEventListener('click', resetChatStorage);
     input.addEventListener('input', function () {
+      saveDraft();
       fitInput();
       updateSendBlocked();
     });
@@ -2526,15 +2640,19 @@
       }
     });
     window.addEventListener('storage', onStorageChange);
+    // A hidden box has no height to measure.
+    document.addEventListener('webui:route', fitInput);
     wireSettings();
     wireAttachments();
     updateSendBlocked();
     try {
       loadStored();
+      showDraft();
       renderSettings();
       renderAll();
     } catch (startError) {
       data = { openId: null, conversations: [] };
+      drafts = {};
       settings = {};
       messageList.textContent = '';
       conversationList.textContent = '';

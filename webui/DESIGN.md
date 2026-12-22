@@ -318,7 +318,7 @@ On a phone the result area is below the form: after the user submits, scroll
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-new-conversation` | Starts an empty conversation |
+| `#chat-new-conversation` | Starts an empty conversation, or stays in the open one when that is empty. Unsent text counts as content: that conversation stays in the list with its text |
 | `#chat-conversation-list` | Conversation rows, newest first; the open one has `aria-current="true"` |
 | `#chat-sidebar`, `#chat-sidebar-open` | The list is a column from 768 px; below that Bootstrap shows it as an offcanvas. Close it after the user opens a conversation |
 | `#chat-conversation-title` | Title of the open conversation (hidden below 768 px) |
@@ -331,7 +331,7 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
-| `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height` |
+| `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height`. Each conversation keeps its own unsent text, also after a reload; Send removes it, a refused memory question does not |
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply |
 | `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box, also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer) |
 
@@ -354,8 +354,8 @@ line. Each Advanced box has one short hint (`form-text`, tied by
 lower is more predictable."; the penalties "Discourage repeated words.".
 The instructions belong to the open conversation; the other settings
 apply to every conversation (`localStorage` keys
-`webui.chat.conversation.v1.<id>`, one per conversation, and
-`webui.chat.settings.v1`).
+`webui.chat.conversation.v1.<id>` and `webui.chat.draft.v1.<id>` (its unsent
+text), one each per conversation, and `webui.chat.settings.v1`).
 
 ### Pictures and sounds in a message
 
@@ -489,7 +489,7 @@ User message, `data-state`: `done`, `editing`.
 | --- | --- |
 | `data-field="text"` | Plain text, not Markdown |
 | `data-action="copy"` | Copies the text |
-| `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text |
+| `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text. The edit box and its text stay when the user opens another conversation and returns, not after a reload |
 | `data-action="save-edit"` | Replaces the message, deletes the messages after it, generates again (also Ctrl+Enter in the edit box) |
 | `data-action="cancel-edit"` | Back to `done` (also Escape); the focus returns to Edit |
 
