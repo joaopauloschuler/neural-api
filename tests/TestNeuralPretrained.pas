@@ -8898,6 +8898,8 @@ end;
 // copy of the same model direct-loads nothing and still ends up int4.
 // Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestLlamaGGUFQ4_0DirectInt4Load;
+const
+  SingleEpsilon = 1.1920929e-7; // 2^-23
 var
   NNFP32, NNDirect, NNRequant: TNNet;
   Config, ConfigG: TLlamaConfig;
@@ -8907,7 +8909,7 @@ var
   Input, OutFP32, OutDirect, OutRequant: TNNetVolume;
   i, s2, SeqLen, Vocab: integer;
   DirectCount, DirectInt4Layers, RequantInt4Layers, Q8DirectCount: integer;
-  DirectDiff, RequantDiff: double;
+  DirectDiff, RequantDiff, RoundingTolerance: double;
 
   // Sum of |A - B| over the whole logit block.
   function AbsDiffSum(A, B: TNNetVolume): double;
@@ -8973,6 +8975,7 @@ begin
     Input.ReSize(SeqLen, 1, 1);
     DirectDiff := 0;
     RequantDiff := 0;
+    RoundingTolerance := 0;
     for s2 := 0 to 2 do
     begin
       for i := 0 to SeqLen - 1 do
@@ -8982,12 +8985,13 @@ begin
       NNRequant.Compute(Input); NNRequant.GetOutput(OutRequant);
       DirectDiff := DirectDiff + AbsDiffSum(OutDirect, OutFP32);
       RequantDiff := RequantDiff + AbsDiffSum(OutRequant, OutFP32);
+      RoundingTolerance := RoundingTolerance + SingleEpsilon * OutFP32.GetSumAbs();
     end;
-    // The direct route carries the checkpoint codes; the old route
-    // re-quantizes them through int8, so it can only be further away.
+    // Both routes may hold the same codes with block scales one single-precision
+    // step apart: the tolerance is one relative epsilon per logit.
     AssertTrue('direct sum |diff| ' + FloatToStr(DirectDiff) +
       ' must not exceed the requantized sum |diff| ' + FloatToStr(RequantDiff),
-      DirectDiff <= RequantDiff);
+      DirectDiff <= RequantDiff + RoundingTolerance);
     AssertTrue('the int4 forward must still track the FP32 forward: ' +
       FloatToStr(DirectDiff), DirectDiff < 0.5 * OutFP32.Size * 3);
 
