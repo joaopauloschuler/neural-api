@@ -36984,10 +36984,8 @@ begin
     TNNetWKV.Create(), 'WKV', 4, 1, 4, 1e-5);
 end;
 
-// Headline correctness for the O(1)-per-step incremental decode path: feeding a
-// sequence token-by-token through ComputeIncremental() must reproduce the full
-// parallel-scan Compute() output BIT-CLOSE. This is the exact-vs-fast
-// equivalence assert used across the chunked-forward family.
+// A TNNetWKV decode session fed one token at a time gives the output of the
+// full-sequence forward within the tolerance below.
 procedure TTestNeuralNumerical.TestWKVIncrementalDecodeEquivalence;
 var
   NNFull, NNInc: TNNet;
