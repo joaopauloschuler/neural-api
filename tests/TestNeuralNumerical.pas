@@ -1601,6 +1601,7 @@ type
     procedure TestWKVWeightGradientCheck;
     procedure TestWKVSerializationRoundTrip;
     procedure TestWKVIncrementalDecodeEquivalence;
+    procedure TestWKVThreadSplitMatchesSerial;
     procedure TestTokenShiftIncrementalDecodeEquivalence;
     procedure TestRWKVBlockIncrementalDecodeEquivalence;
     procedure TestEchoStateReservoirShapeInference;
@@ -37090,6 +37091,92 @@ begin
     Snap.Free;
     NNInc.Free;
     NNFull.Free;
+  end;
+end;
+
+// The thread split of TNNetWKV gives the serial output bit for bit: one
+// full-sequence forward, then a prefill followed by single-token decode steps.
+procedure TTestNeuralNumerical.TestWKVThreadSplitMatchesSerial;
+const
+  csSeqLen = 12;
+  csPrefillLen = 7;
+  csChannels = 1027;            // no multiple of a thread count
+var
+  Serial, Split, Prefill, Step: TNNetWKV;
+  SerialNet, SplitNet, PrefillNet, StepNet: TNNet;
+  Input, Tokens, State: TNNetVolume;
+  WeightPos, TokenPos, Steps: integer;
+
+  function CreateNet(SeqLen: integer; out Layer: TNNetWKV): TNNet;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(SeqLen, 1, 2 * csChannels));
+    Layer := TNNetWKV.Create();
+    Result.AddLayer(Layer);
+    Result.SetTrainable(false);
+    if Layer <> Serial then
+    begin
+      Layer.Neurons[0].Weights.Copy(Serial.Neurons[0].Weights);
+      Layer.Neurons[1].Weights.Copy(Serial.Neurons[1].Weights);
+      Result.EnableIntraLayerThreading(true);
+      AssertTrue('TNNetWKV is chunk-eligible', Layer.ChunkEligible());
+      AssertEquals('one work item per channel', csChannels, Layer.ChunkWorkCount());
+    end;
+  end;
+
+  procedure ComputeSplit(NN: TNNet; Layer: TNNetWKV; FirstToken: integer);
+  begin
+    Tokens.ReSize(Layer.Output.SizeX, 1, 2 * csChannels);
+    Move(Input.FData[Input.GetRawPos(FirstToken, 0)], Tokens.FData[0],
+      Tokens.Size * csNeuralFloatSize);
+    NN.Compute(Tokens, 0, true);
+    AssertEquals('output bits from token ' + IntToStr(FirstToken), 0,
+      CompareByte(Layer.Output.FData[0],
+        Serial.Output.FData[Serial.Output.GetRawPos(FirstToken, 0)],
+        Layer.Output.Size * csNeuralFloatSize));
+  end;
+
+begin
+  RandSeed := 20261222;
+  SplitNet := nil;
+  PrefillNet := nil;
+  StepNet := nil;
+  Serial := nil;
+  Input := TNNetVolume.Create(csSeqLen, 1, 2 * csChannels);
+  Tokens := TNNetVolume.Create();
+  State := TNNetVolume.Create();
+  SerialNet := CreateNet(csSeqLen, Serial);
+  try
+    for WeightPos := 0 to csChannels - 1 do
+    begin
+      Serial.Neurons[0].Weights.FData[WeightPos] := 2 * Random - 1;
+      Serial.Neurons[1].Weights.FData[WeightPos] := 2 * Random - 1;
+    end;
+    Input.RandomizeGaussian();
+    SerialNet.Compute(Input);
+    SplitNet := CreateNet(csSeqLen, Split);
+    PrefillNet := CreateNet(csPrefillLen, Prefill);
+    StepNet := CreateNet(1, Step);
+    ComputeSplit(SplitNet, Split, 0);
+
+    Prefill.BeginIncrementalDecode();
+    Step.BeginIncrementalDecode();
+    ComputeSplit(PrefillNet, Prefill, 0);
+    Prefill.CaptureState(State, Steps);
+    AssertEquals('steps after the prefill', csPrefillLen, Steps);
+    Step.RestoreState(State, Steps);
+    for TokenPos := csPrefillLen to csSeqLen - 1 do
+      ComputeSplit(StepNet, Step, TokenPos);
+    Step.CaptureState(State, Steps);
+    AssertEquals('steps after the decode', csSeqLen, Steps);
+  finally
+    StepNet.Free;
+    PrefillNet.Free;
+    SplitNet.Free;
+    SerialNet.Free;
+    State.Free;
+    Tokens.Free;
+    Input.Free;
   end;
 end;
 

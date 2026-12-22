@@ -13681,22 +13681,21 @@ type
       FGpuWeightsDirty: boolean;
       procedure ComputeOpenCL();
       {$ENDIF}
-      procedure ComputeIncremental();
-      // Rebuild policy for the FW = softplus(w_raw) table, called from both
-      // forwards. Outside a decode session it is rebuilt UNCONDITIONALLY: it
-      // costs one timestep's worth of work amortized over the sequence, and it
-      // keeps trainers, seeders, importers and gradient checks that write
-      // Neurons[].Weights directly (with no invalidation hook) correct by
-      // construction. Inside an incremental-decode session the step is a
-      // single token, so rebuilding C softplus values would cost a large
-      // fraction of the token itself; there the table is trusted and only
-      // rebuilt when FWDirty. Sound because the session is inference-only, it
-      // starts with a forced rebuild, and AfterWeightUpdate marks the table
-      // dirty for anything going through the weight-update path.
+      // The scan of channels [FirstC..LastC] over every token. Channels never read
+      // each other, so disjoint ranges may run on different threads.
+      procedure ComputeCPURange(FirstC, LastC: integer);
+      procedure ComputeDecodeCPURange(FirstC, LastC: integer);
+      // Builds FW = softplus(w_raw), once per forward and never from ComputeRange;
+      // inside a decode session only when FWDirty.
       procedure PrepareWTable();
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     protected
       procedure PrepareDecodeState(); override;
+      // Runs the ranged scan of the current mode (full sequence or decode).
+      procedure ComputeRange(StartRange, FinRange: integer); override;
+      // Per-forward work of the CPU scan, run once before any ComputeRange: input
+      // and decode state to RAM, the FW table, the decode step count.
+      procedure PrepareChunkedForward(); override;
     public
       constructor Create(); override;
       procedure AfterWeightUpdate(); override;
@@ -13713,6 +13712,9 @@ type
       procedure RestoreState(Src: TNNetVolume; Steps: integer); override;
       function StateBytes(): int64; override;
       function StateOnOpenCL(): boolean; override;
+      function ChunkEligible(): boolean; override;
+      // ComputeRange's index space: channels.
+      function ChunkWorkCount(): integer; override;
       {$IFDEF OpenCL}
       function NewStateSlotOnOpenCL(): cl_mem; override;
       procedure CaptureStateToOpenCL(Slot: cl_mem; out Steps: integer); override;
@@ -77187,8 +77189,8 @@ var
   raw: TNeuralFloat;
   Ww: TNNetVolume;
 begin
-  // See the declaration for why the decode session is the one case that
-  // trusts the cached table.
+  // Outside a decode session the table is always rebuilt: trainers, importers
+  // and gradient checks write Weights directly, without setting FWDirty.
   if FDecodeEnabled and (not FWDirty) and (FW.Size = FChannels) then exit;
   Ww := FNeurons[0].FWeights;
   MaxC := FChannels - 1;
@@ -77252,20 +77254,13 @@ end;
 procedure TNNetWKV.Compute();
 var
   StartTime: double;
-  Ww, Wu, Prev: TNNetVolume;
-  SeqLen, C, t, d: integer;
-  MaxC, MaxT, basePrev, baseC, pvStride, ocStride: integer;
-  raw, wv, uv, kt, vt, aprev, bprev: TNeuralFloat;
-  qprev, ww1, qmax, e1, e2, num, den: TNeuralFloat;
-  ww2, qmax2, e3, e4, eq: TNeuralFloat;
-  anew, bnew: TNeuralFloat;
 begin
+  StartTime := Now();
   {$IFDEF OpenCL}
   // The OpenCL forward serves the full-sequence scan and the decode alike. It
   // runs BEFORE any ForceOutputOnRAM because that download is what it avoids.
   if WillOpenCL() then
   begin
-    StartTime := Now();
     Inc(FForwardGPUCnt);
     ComputeOpenCL();
     if FDecodeEnabled then Inc(FDecodeSteps, FOutput.SizeX);
@@ -77273,30 +77268,43 @@ begin
     exit;
   end;
   Inc(FForwardCPUCnt);
+  {$ENDIF}
+  PrepareChunkedForward();
+  ComputeRange(0, FChannels - 1);
+  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetWKV.PrepareChunkedForward();
+begin
+  {$IFDEF OpenCL}
   if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM();
   if Assigned(FScanCL) then FScanCL.ForceStateOnRAM(FDecState);
   MarkOutputWrittenOnRAM();
   {$ENDIF}
-  if FDecodeEnabled then
-  begin
-    ComputeIncremental();
-    exit;
-  end;
-  StartTime := Now();
-  Prev := FPrevLayer.FOutput;
-  Ww := FNeurons[0].FWeights;
-  Wu := FNeurons[1].FWeights;
-  SeqLen := FOutput.SizeX;
-  C := FChannels;
-  MaxC := C - 1;
-  MaxT := SeqLen - 1;
   PrepareWTable();
+  if FDecodeEnabled then Inc(FDecodeSteps, FOutput.SizeX);
+end;
+
+procedure TNNetWKV.ComputeCPURange(FirstC, LastC: integer);
+var
+  Wu, Prev: TNNetVolume;
+  C, t, d: integer;
+  MaxT, basePrev, baseC, pvStride, ocStride: integer;
+  wv, uv, kt, vt, aprev, bprev: TNeuralFloat;
+  qprev, ww1, qmax, e1, e2, num, den: TNeuralFloat;
+  ww2, qmax2, e3, e4, eq: TNeuralFloat;
+  anew, bnew: TNeuralFloat;
+begin
+  Prev := FPrevLayer.FOutput;
+  Wu := FNeurons[1].FWeights;
+  C := FChannels;
+  MaxT := FOutput.SizeX - 1;
   // Numerically-stabilised RWKV-v4 WKV recurrence per channel (a_-1=b_-1=0).
   // Stabilised state (A,B,Q): true a = A*e^Q, b = B*e^Q. We additionally cache
   // the TRUE a_t,b_t (overflow-safe for bounded inputs) for the backward pass.
   pvStride := Prev.GetRawPos(1, 0);        // = 2C: Prev (t,d)->(t+1,d) step
   ocStride := FOutput.GetRawPos(1, 0);     // = C: FOutput/FA/FB step
-  for d := 0 to MaxC do
+  for d := FirstC to LastC do
   begin
     wv := FW.FData[d];
     uv := Wu.FData[d];
@@ -77342,55 +77350,47 @@ begin
       Inc(baseC, ocStride);
     end;
   end;
-  FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
-// Inference-only stateful forward. The per-token recurrence is ALGEBRAICALLY
-// IDENTICAL to one step of Compute()'s full-sequence scan (same RWKV-v4
-// running-max stabiliser), but the running stabilised state (A,B,Q) resumes
-// from the PERSISTED FDecState triple (carried across calls) instead of
-// starting at (0,0,-inf), the true-accumulator BPTT cache FA/FB is NOT written,
-// and the loop is O(1) in past context (it only sweeps the SeqLen supplied this
-// call - one token for a decode step, many for a prompt prefill). Driving the
-// whole sequence token-by-token through this path reproduces the full-scan
-// output bit-for-bit.
-procedure TNNetWKV.ComputeIncremental();
+// Inference-only: the recurrence of ComputeCPURange, resumed from FDecState and
+// stored back there. It writes no FA/FB and costs O(1) in past context.
+procedure TNNetWKV.ComputeDecodeCPURange(FirstC, LastC: integer);
 var
-  StartTime: double;
-  Ww, Wu, Prev: TNNetVolume;
-  SeqLen, C, t, d: integer;
-  MaxC, MaxT: integer;
+  Prev: TNNetVolume;
+  WPtr, UPtr, APtr, BPtr, QPtr, KeyPtr, ValuePtr, OutPtr: TNeuralFloatArrPtr;
+  t, d: integer;
+  MaxT: integer;
   wv, uv, kt, vt, aprev, bprev: TNeuralFloat;
   qprev, ww1, qmax, e1, e2, num, den: TNeuralFloat;
   ww2, qmax2, e3, e4, anew, bnew: TNeuralFloat;
   basePrev, baseC, pvStride, ocStride: integer;
 begin
-  StartTime := Now();
-  {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   Prev := FPrevLayer.FOutput;
-  Ww := FNeurons[0].FWeights;
-  Wu := FNeurons[1].FWeights;
-  SeqLen := FOutput.SizeX;
-  C := FChannels;
-  MaxC := C - 1;
-  MaxT := SeqLen - 1;
-  PrepareWTable();
+  WPtr := FW.GetRawPtr();
+  UPtr := FNeurons[1].FWeights.GetRawPtr();
+  APtr := FDecState.GetRawPtr(0, 0, 0);
+  BPtr := FDecState.GetRawPtr(0, 0, FChannels);
+  QPtr := FDecState.GetRawPtr(0, 0, 2 * FChannels);
+  KeyPtr := Prev.GetRawPtr(0, 0, 0);
+  ValuePtr := Prev.GetRawPtr(0, 0, FChannels);
+  OutPtr := FOutput.GetRawPtr();
+  MaxT := FOutput.SizeX - 1;
   pvStride := Prev.GetRawPos(1, 0);        // = 2C: Prev (t,d)->(t+1,d) step
   ocStride := FOutput.GetRawPos(1, 0);     // = C: FOutput step
-  for d := 0 to MaxC do
+  for d := FirstC to LastC do
   begin
-    wv := FW.FData[d];
-    uv := Wu.FData[d];
+    wv := WPtr^[d];
+    uv := UPtr^[d];
     // Resume the stabilised state from the persisted triple (NOT zero).
-    aprev := FDecState.FData[d];
-    bprev := FDecState.FData[C + d];
-    qprev := FDecState.FData[2 * C + d];
-    basePrev := Prev.GetRawPos(0, 0, d);       // depth 2C; steps by pvStride
-    baseC := FOutput.GetRawPos(0, 0, d);       // depth C; steps by ocStride
+    aprev := APtr^[d];
+    bprev := BPtr^[d];
+    qprev := QPtr^[d];
+    basePrev := d;                             // depth 2C; steps by pvStride
+    baseC := d;                                // depth C; steps by ocStride
     for t := 0 to MaxT do
     begin
-      kt := Prev.FData[basePrev];              // key channel d
-      vt := Prev.FData[basePrev + C];          // value channel d
+      kt := KeyPtr^[basePrev];                 // key channel d
+      vt := ValuePtr^[basePrev];               // value channel d
       // OUTPUT step: bonus path weights the current token by e^{u+k}.
       ww1 := uv + kt;
       qmax := qprev;
@@ -77399,7 +77399,7 @@ begin
       e2 := NeuralExp(ww1 - qmax);
       num := e1 * aprev + e2 * vt;
       den := e1 * bprev + e2;
-      FOutput.FData[baseC] := num / den;
+      OutPtr^[baseC] := num / den;
       // STATE step: decay path. a_t = e^{-w} a_{t-1} + e^{k} v.
       ww2 := (-wv) + qprev;
       qmax2 := ww2;
@@ -77415,12 +77415,26 @@ begin
       Inc(baseC, ocStride);
     end;
     // Persist the advanced stabilised state for the next call.
-    FDecState.FData[d] := aprev;
-    FDecState.FData[C + d] := bprev;
-    FDecState.FData[2 * C + d] := qprev;
+    APtr^[d] := aprev;
+    BPtr^[d] := bprev;
+    QPtr^[d] := qprev;
   end;
-  Inc(FDecodeSteps, SeqLen);
-  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetWKV.ComputeRange(StartRange, FinRange: integer);
+begin
+  if FDecodeEnabled then ComputeDecodeCPURange(StartRange, FinRange)
+  else ComputeCPURange(StartRange, FinRange);
+end;
+
+function TNNetWKV.ChunkEligible(): boolean;
+begin
+  Result := (FNN <> nil) and FNN.FIntraLayerThreading and (not WillOpenCL());
+end;
+
+function TNNetWKV.ChunkWorkCount(): integer;
+begin
+  Result := FChannels;
 end;
 
 procedure TNNetWKV.PrepareDecodeState();

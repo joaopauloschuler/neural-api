@@ -5347,11 +5347,11 @@ per-token scan.)
 - [ ] `TNNetGatedDeltaNet` blockwise scan for the inference forward (one decay
       factor per head and token on top of the `TNNetDeltaNet` form). Start it
       only after a measurement of the share of this layer in a Qwen3.5 prefill.
-- [ ] `TNNetWKV` CPU forward: update all channels of a token with vector
-      operations, as `TNNetLRU.Compute` does; `TNNetWKV.Compute` scans one
-      channel at a time. The state is two scalars per channel (RWKV-4), so the
-      matrix-state form of RWKV-5/6 does not apply. The layer has an OpenCL
-      forward.
+- [ ] `TNNetWKV` CPU forward: inside one thread's channel range, update all
+      channels of a token with vector operations, as `TNNetLRU.Compute` does;
+      `ComputeCPURange` and `ComputeDecodeCPURange` scan one channel at a time.
+      The state is two scalars per channel (RWKV-4), so the matrix-state form of
+      RWKV-5/6 does not apply. The layer has an OpenCL forward.
 - [ ] `TNNetGatedLinearAttention` blockwise scan for the inference forward (one
       decay factor per key channel and token).
 - [ ] TNNetMinGRU / TNNetMinLSTM follow-up:
