@@ -32,6 +32,7 @@
   var view = null;          // the route and its validated starting point or fresh network
   var infoRequest = null;   // the promise of GET /api/classifier-training
   var info = null;          // its answer
+  var hasListAskedInfo = false; // the Trainings list asks once, not at every poll after a failure
   var dataset = null;       // GET /api/datasets/<id> of the view, or null when it could not be read
   var formDatasetId = '';   // the dataset the form's values belong to
   var refused = null;       // {box, text}: a value the server refused, until the box changes
@@ -468,18 +469,19 @@
 
   // ---------------------------------------------------------------- the job
 
-  function settingsSummary(job) {
+  // The starting model, network and settings of a run; hasInput adds the input size after the network.
+  function settingsItems(job, hasInput) {
     var result = job.result || {};
     var settings = result.settings;
     var start = result.start_from;
-    var items = ['Model ' + parts().quoted(result.name || job.title)];
+    var items = [];
     if (start) {
       items.push('continued from ' + parts().quoted(start.name) + ' after its epoch ' + start.epochs);
     }
     if (result.network) {
       items.push(designer.networkWords(result.network));
     }
-    if (result.input_width && result.input_height) {
+    if (hasInput && result.input_width && result.input_height) {
       items.push('input ' + designer.inputText(result));
     }
     if (settings) {
@@ -491,7 +493,12 @@
     } else if (result.epoch_count) {
       items.push(parts().count(result.epoch_count, 'epoch'));
     }
-    return items.join(' · ');
+    return items;
+  }
+
+  function settingsSummary(job) {
+    var name = job.result && job.result.name || job.title;
+    return ['Model ' + parts().quoted(name)].concat(settingsItems(job, true)).join(' · ');
   }
 
   function bestText(result) {
@@ -944,6 +951,7 @@
       infoRequest = webui.api.get('/api/classifier-training').then(function (reply) {
         info = reply;
         fillOptimizers();
+        renderTrainings();
         return reply;
       }, function (error) {
         infoRequest = null;
@@ -1238,6 +1246,7 @@
     row.setAttribute('data-state', job.state);
     webui.fillFields(row, {
       name: name,
+      settings: settingsItems(job, false).join(' · '),
       error: job.state === 'failed' ? job.error : '',
       dataset: result.dataset ? result.dataset.name + (result.input_width && result.input_height ?
         ' · ' + designer.inputText(result) : '') : '',
@@ -1255,6 +1264,14 @@
     var link = row.querySelector('[data-action="open"]');
     if (link.getAttribute('href') !== webui.jobScreenHash(job)) {
       link.setAttribute('href', webui.jobScreenHash(job));
+    }
+  }
+
+  // The rows name optimizers by id until the server's names arrive, and keep the id when it refuses.
+  function readOptimizerNames() {
+    if (!info && !hasListAskedInfo && byId('classifiers-training-list').getClientRects().length) {
+      hasListAskedInfo = true;
+      loadInfo().catch(function () {});
     }
   }
 
@@ -1280,6 +1297,7 @@
     webui.setTextIfChanged(byId('classifiers-trainings-count'), [counts.running ? counts.running + ' running' : '',
       counts.queued ? counts.queued + ' queued' : '', counts.ended ? counts.ended + ' ended' : ''].filter(Boolean)
       .join(' · '));
+    readOptimizerNames();
   }
 
   // ---------------------------------------------------------------- wiring
@@ -1298,6 +1316,7 @@
   // The restarted program lost its jobs: a watched training ended with it.
   function onServerRestart() {
     infoRequest = null;
+    hasListAskedInfo = false;
     var job = tracked ? tracked.job : null;
     if (view && view.jobId && job) {
       view.lastJob = job;
@@ -1363,6 +1382,7 @@
     });
     webui.jobs.subscribe(renderTrainings);
     parts().onList(refreshTrainingLinks);
+    parts().onList(readOptimizerNames);
     webui.checkpoints.subscribe(refreshTrainingLinks);
   }
 

@@ -1341,9 +1341,14 @@ it kept the best model of the ended epochs and lists it on the Models screen."
 The **Training runs** section (`#classifiers-trainings`) shows running and queued runs
 first, then ended runs from the current server session, newest first.
 `#classifiers-trainings-count` counts running, queued and ended runs. The
-empty list reads “No recent training runs.” Rows show the model, dataset,
-status, progress and best held-out accuracy. Below 768 px each row stacks
-its fields and actions. Image datasets and Trained models use lists at
+empty list reads “No recent training runs.” Rows show the model, settings,
+dataset, status, progress and best held-out accuracy. The settings line under
+the model name reads “your own network of 6 layers · Adam, learning rate
+0.001 · 5 epochs, batch 32 · flip on”. A continued run’s line begins
+“continued from "Shapes" after its epoch 6”. Before a run starts, its line
+gives the epoch count without optimizer, batch and flip; a continued run’s
+network is also missing then. Below 768 px each row stacks its fields and
+actions. Image datasets and Trained models use lists at
 every width.
 
 - A saved model name links to Models and a dataset name links to Datasets
