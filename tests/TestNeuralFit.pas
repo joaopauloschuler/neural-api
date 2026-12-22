@@ -217,6 +217,11 @@ type
     procedure TestFailingWorkerEndsTheFit;
     procedure TestHeldOutPassCountsEveryPicture;
     procedure TestImageFitHeldOutPassCountsEveryPicture;
+
+    // TNNetActNorm on a net that runs no forward before Fit
+    procedure TestFitKeepsActNormWeights;
+    procedure TestImageFitKeepsActNormWeights;
+    procedure TestFitKeepsActNormDataDependentInit;
   end;
 
 implementation
@@ -2960,6 +2965,193 @@ begin
       Pictures.Free;
       Net.Free;
     end;
+  end;
+end;
+
+// Checks that Net.Layers[1], a TNNetActNorm, is initialised and that a forward
+// on a new input leaves its weights as they are.
+procedure CheckActNormIsTrained(Test: TTestCase; const Route: string; Net: TNNet);
+var
+  ActNorm: TNNetActNorm;
+  NewInput, LogScale, Bias: TNNetVolume;
+  ElementPos: integer;
+begin
+  ActNorm := TNNetActNorm(Net.Layers[1]);
+  NewInput := TNNetVolume.Create();
+  LogScale := TNNetVolume.Create();
+  Bias := TNNetVolume.Create();
+  try
+    Test.AssertTrue(Route + ': the initialised flag must be set',
+      ActNorm.Initialised);
+    LogScale.Copy(ActNorm.Neurons[0].Weights);
+    Bias.Copy(ActNorm.Neurons[1].Weights);
+    NewInput.ReSize(Net.Layers[0].Output);
+    for ElementPos := 0 to NewInput.Size - 1 do
+      NewInput.Raw[ElementPos] := Cos(ElementPos * 1.3) * 2 - 0.5;
+    Net.Compute(NewInput);
+    Test.AssertEquals(Route + ': logs changed by a forward, sum |diff|', 0,
+      LogScale.SumDiff(ActNorm.Neurons[0].Weights), 0);
+    Test.AssertEquals(Route + ': b changed by a forward, sum |diff|', 0,
+      Bias.SumDiff(ActNorm.Neurons[1].Weights), 0);
+  finally
+    Bias.Free;
+    LogScale.Free;
+    NewInput.Free;
+  end;
+end;
+
+function BuildActNormFitNet(): TNNet;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer([TNNetInput.Create(4, 1, 4), TNNetActNorm.Create(false),
+    TNNetFullConnectLinear.Create(2)]);
+end;
+
+// PairCount pairs; each input is the first one scaled by 1 + PairPos * ScaleStep.
+function BuildActNormFitPairs(PairCount: integer;
+  ScaleStep: TNeuralFloat): TNNetVolumePairList;
+var
+  PairPos, ElementPos: integer;
+  Pair: TNNetVolumePair;
+begin
+  Result := TNNetVolumePairList.Create();
+  for PairPos := 0 to PairCount - 1 do
+  begin
+    Pair := TNNetVolumePair.Create();
+    Pair.A.ReSize(4, 1, 4);
+    Pair.B.ReSize(2, 1, 1);
+    for ElementPos := 0 to Pair.A.Size - 1 do
+      Pair.A.Raw[ElementPos] :=
+        (Sin(ElementPos * 0.6) * 0.7 + 0.2) * (1 + PairPos * ScaleStep);
+    Pair.B.Fill(0.3);
+    Result.Add(Pair);
+  end;
+end;
+
+procedure TTestNeuralFit.TestFitKeepsActNormWeights;
+var
+  Net, Saved: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+  Base: string;
+begin
+  Base := GetTempDir(False) + 'testneuralfit-actnorm';
+  DeleteFile(Base + '.nn');
+  Net := BuildActNormFitNet();
+  Saved := TNNet.Create();
+  Pairs := BuildActNormFitPairs(4, 0.1);
+  Fit := TNeuralFit.Create;
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 2;
+    Fit.FileNameBase := Base;
+    Fit.InitialLearningRate := 0.001;
+    Fit.TargetAccuracy := 2;
+    Fit.LoadBestAtEnd := False;
+    Fit.InferHitFn := @QuitTestHit;
+    GQuitTestHits := True; // every answer is a hit, so epoch 1 saves the file
+    Fit.Fit(Net, Pairs, Pairs, nil, 2, 1);
+    AssertTrue('Fit must save the best-result file', FileExists(Base + '.nn'));
+    Saved.LoadFromFile(Base + '.nn');
+    CheckActNormIsTrained(Self, 'net after Fit', Net);
+    CheckActNormIsTrained(Self, 'net loaded from the file of Fit', Saved);
+  finally
+    Fit.Free;
+    Pairs.Free;
+    Saved.Free;
+    Net.Free;
+    DeleteFile(Base + '.nn');
+    DeleteFile(Base + '.csv');
+  end;
+end;
+
+procedure TTestNeuralFit.TestImageFitKeepsActNormWeights;
+var
+  Net, Saved: TNNet;
+  Fit: TNeuralImageFit;
+  Training: TNNetVolumeList;
+  Picture: TNNetVolume;
+  PicturePos: integer;
+  Base: string;
+begin
+  Base := GetTempDir(False) + 'testneuralfit-image-actnorm';
+  DeleteFile(Base + '.nn');
+  RandSeed := 77;
+  Net := TNNet.Create();
+  Net.AddLayer([TNNetInput.Create(8, 8, 3), TNNetActNorm.Create(false),
+    TNNetFullConnectLinear.Create(2), TNNetSoftMax.Create()]);
+  Saved := TNNet.Create();
+  Training := TNNetVolumeList.Create();
+  for PicturePos := 0 to 3 do
+  begin
+    Picture := TNNetVolume.Create(8, 8, 3);
+    Picture.RandomizeGaussian();
+    Picture.Tag := PicturePos mod 2;
+    Training.Add(Picture);
+  end;
+  Fit := TNeuralImageFit.Create;
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 2;
+    Fit.FileNameBase := Base;
+    Fit.InitialLearningRate := 0.001;
+    Fit.HasResizing := False; // the default crop can leave nothing of 8x8
+    Fit.LoadBestAtEnd := False;
+    Fit.Fit(Net, Training, nil, nil, 2, 2, 1);
+    AssertTrue('Fit must save a file', FileExists(Base + '.nn'));
+    Saved.LoadFromFile(Base + '.nn');
+    CheckActNormIsTrained(Self, 'net after the image Fit', Net);
+    CheckActNormIsTrained(Self, 'net loaded from the file of the image Fit', Saved);
+  finally
+    Fit.Free;
+    Training.Free;
+    Saved.Free;
+    Net.Free;
+    DeleteFile(Base + '.nn');
+    DeleteFile(Base + '.csv');
+  end;
+end;
+
+// Learning rate 0 and equal samples: every worker derives the same init, no
+// step changes it, so the trained net must hold exactly that init.
+procedure TTestNeuralFit.TestFitKeepsActNormDataDependentInit;
+var
+  Net, Reference: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+  NeuronPos: integer;
+  Base: string;
+begin
+  Base := GetTempDir(False) + 'testneuralfit-actnorm-init';
+  Net := BuildActNormFitNet();
+  Reference := BuildActNormFitNet();
+  Pairs := BuildActNormFitPairs(4, 0);
+  Fit := TNeuralFit.Create;
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 2;
+    Fit.FileNameBase := Base;
+    Fit.InitialLearningRate := 0;
+    Fit.LearningRateDecay := 0;
+    Fit.L2Decay := 0;
+    Fit.LoadBestAtEnd := False;
+    Fit.Fit(Net, Pairs, nil, nil, 2, 1);
+    Reference.Compute(Pairs[0].A);
+    for NeuronPos := 0 to 1 do
+      AssertEquals('ActNorm neuron ' + IntToStr(NeuronPos) +
+        ' after Fit against the init of the sample, sum |diff|', 0,
+        Reference.Layers[1].Neurons[NeuronPos].Weights.SumDiff(
+          Net.Layers[1].Neurons[NeuronPos].Weights), 1e-6);
+  finally
+    Fit.Free;
+    Pairs.Free;
+    Reference.Free;
+    Net.Free;
+    DeleteFile(Base + '.nn');
+    DeleteFile(Base + '.csv');
   end;
 end;
 

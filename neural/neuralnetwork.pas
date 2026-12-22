@@ -1028,6 +1028,9 @@ type
       // Both layers must have the same number of weights and neurons for this
       // function to work as expected.
       procedure CopyWeights(Origin: TNNetLayer); virtual;
+      // CopyWeights, SumWeights and MulMulAddWeights call it: a layer with a
+      // data-dependent init becomes initialised when Origin is; never clears.
+      procedure SetInitialisedFrom(Origin: TNNetLayer); virtual;
       procedure CopyInertia(Origin: TNNetLayer); virtual;
       procedure ForceRangeWeights(V:TNeuralFloat); {$IFDEF Release} inline; {$ENDIF}
       procedure ForcePositiveWeights(); {$IFDEF Release} inline; {$ENDIF}
@@ -14288,6 +14291,10 @@ type
       procedure Compute(); override;
       procedure Backpropagate(); override;
       procedure InitDefault(); override;
+      procedure SetInitialisedFrom(Origin: TNNetLayer); override;
+      // Not initialised: adopts the weights of an initialised Origin first, as
+      // its deltas belong to them (only the worker clones of Fit run forwards).
+      procedure SumDeltasNoChecks(Origin: TNNetLayer); override;
       property LogDetJacobian: TNeuralFloat read FLogDet;
       property Inverse: boolean read FInverse;
       property Initialised: boolean read FInitialised;
@@ -80267,6 +80274,22 @@ begin
   FNeurons[1].FBackInertia.Fill(0);
   FNeurons[1].FBiasWeight := 0; FNeurons[1].FBiasDelta := 0; FNeurons[1].FBiasInertia := 0;
   AfterWeightUpdate();
+end;
+
+procedure TNNetActNorm.SetInitialisedFrom(Origin: TNNetLayer);
+begin
+  if (Origin is TNNetActNorm) and TNNetActNorm(Origin).FInitialised then
+  begin
+    FInitialised := true;
+    FStruct[1] := 1;
+  end;
+end;
+
+procedure TNNetActNorm.SumDeltasNoChecks(Origin: TNNetLayer);
+begin
+  if (not FInitialised) and (Origin is TNNetActNorm) and
+    TNNetActNorm(Origin).FInitialised then CopyWeights(Origin);
+  inherited SumDeltasNoChecks(Origin);
 end;
 
 { TNNetHamiltonianCell }
@@ -157674,6 +157697,7 @@ begin
       );
     end;
   end;
+  SetInitialisedFrom(Origin);
   AfterWeightUpdate();
 end;
 
@@ -157752,6 +157776,7 @@ begin
       );
     end;
   end;
+  SetInitialisedFrom(Origin);
   AfterWeightUpdate();
 end;
 
@@ -157890,7 +157915,12 @@ begin
       );
     end;
   end;
+  SetInitialisedFrom(Origin);
   AfterWeightUpdate();
+end;
+
+procedure TNNetLayer.SetInitialisedFrom(Origin: TNNetLayer);
+begin
 end;
 
 procedure TNNetLayer.CopyInertia(Origin: TNNetLayer);

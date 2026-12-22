@@ -1658,6 +1658,12 @@ type
     procedure TestActNormSerializationRoundTrip;
     procedure TestActNormReloadKeepsWeightsOnNewInput;
     procedure TestActNormLoadsClearFlagAsNotInitialised;
+    procedure TestActNormCopyWeightsKeepsWeightsOnNewInput;
+    procedure TestActNormCopyWeightsSetsAndNeverClearsFlag;
+    procedure TestActNormSWAShadowKeepsWeights;
+    procedure TestActNormEMAShadowKeepsWeights;
+    procedure TestActNormLookaheadSlowNetKeepsWeights;
+    procedure TestActNormAvgWeightsKeepsWeights;
     procedure TestTTTShapeInference;
     procedure TestTTTLinearInputGradientCheck;
     procedure TestTTTLinearWeightGradientCheck;
@@ -39631,6 +39637,196 @@ begin
     Fresh.Free;
     NN.Free;
     Input.Free;
+  end;
+end;
+
+// TNNetInput -> TNNetActNorm that has run no forward.
+function BuildActNormNet(): TNNet;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+  Result.AddLayer(TNNetActNorm.Create(false));
+end;
+
+function BuildActNormInput(Frequency, Scale, Offset: TNeuralFloat): TNNetVolume;
+var
+  ElementPos: integer;
+begin
+  Result := TNNetVolume.Create(4, 1, 4);
+  for ElementPos := 0 to Result.Size - 1 do
+    Result.Raw[ElementPos] := Sin(ElementPos * Frequency) * Scale + Offset;
+end;
+
+// Runs one forward of Net on an input it has not seen and checks that its last
+// layer, a TNNetActNorm, keeps the weights it had.
+procedure CheckForwardKeepsActNormWeights(Test: TTestCase; const Route: string;
+  Net: TNNet);
+var
+  NewInput, LogScale, Bias: TNNetVolume;
+begin
+  NewInput := BuildActNormInput(1.3, 2.0, -0.5);
+  LogScale := TNNetVolume.Create();
+  Bias := TNNetVolume.Create();
+  try
+    LogScale.Copy(Net.GetLastLayer.Neurons[0].Weights);
+    Bias.Copy(Net.GetLastLayer.Neurons[1].Weights);
+    Net.Compute(NewInput);
+    Test.AssertEquals(Route + ': logs changed by a forward, sum |diff|', 0,
+      LogScale.SumDiff(Net.GetLastLayer.Neurons[0].Weights), 0);
+    Test.AssertEquals(Route + ': b changed by a forward, sum |diff|', 0,
+      Bias.SumDiff(Net.GetLastLayer.Neurons[1].Weights), 0);
+  finally
+    Bias.Free;
+    LogScale.Free;
+    NewInput.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestActNormCopyWeightsKeepsWeightsOnNewInput;
+var
+  Source, Destination: TNNet;
+  InitInput, NewInput: TNNetVolume;
+begin
+  Source := BuildActNormNet();
+  Destination := BuildActNormNet();
+  InitInput := BuildActNormInput(0.6, 0.7, 0.2);
+  NewInput := BuildActNormInput(1.3, 2.0, -0.5);
+  try
+    Source.Compute(InitInput);
+    SeedActNorm(TNNetActNorm(Source.GetLastLayer));
+    Destination.CopyWeights(Source);
+    CheckForwardKeepsActNormWeights(Self, 'CopyWeights', Destination);
+    Source.Compute(NewInput);
+    AssertEquals('output of the destination against the source', 0,
+      Source.GetLastLayer.Output.SumDiff(Destination.GetLastLayer.Output), 0);
+  finally
+    NewInput.Free;
+    InitInput.Free;
+    Destination.Free;
+    Source.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestActNormCopyWeightsSetsAndNeverClearsFlag;
+var
+  Initialised, NotInitialised, Destination: TNNet;
+  InitInput: TNNetVolume;
+begin
+  Initialised := BuildActNormNet();
+  NotInitialised := BuildActNormNet();
+  Destination := BuildActNormNet();
+  InitInput := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    Initialised.Compute(InitInput);
+    Destination.CopyWeights(NotInitialised);
+    AssertFalse('a source without init must not set the flag',
+      TNNetActNorm(Destination.GetLastLayer).Initialised);
+    Destination.CopyWeights(Initialised);
+    AssertTrue('an initialised source must set the flag',
+      TNNetActNorm(Destination.GetLastLayer).Initialised);
+    AssertEquals('the saved structure must hold the flag',
+      Initialised.GetLastLayer.SaveStructureToString(),
+      Destination.GetLastLayer.SaveStructureToString());
+    Destination.CopyWeights(NotInitialised);
+    AssertTrue('a source without init must not clear the flag',
+      TNNetActNorm(Destination.GetLastLayer).Initialised);
+  finally
+    InitInput.Free;
+    Destination.Free;
+    NotInitialised.Free;
+    Initialised.Free;
+  end;
+end;
+
+// The wrappers below clone the live net before its first forward.
+procedure TTestNeuralNumerical.TestActNormSWAShadowKeepsWeights;
+var
+  Live: TNNet;
+  SWA: TNNetSWAWrapper;
+  InitInput: TNNetVolume;
+begin
+  Live := BuildActNormNet();
+  SWA := TNNetSWAWrapper.Create(Live);
+  InitInput := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    Live.Compute(InitInput);
+    SWA.Accumulate();
+    CheckForwardKeepsActNormWeights(Self, 'SWA shadow net', SWA.ShadowNet());
+  finally
+    InitInput.Free;
+    SWA.Free;
+    Live.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestActNormEMAShadowKeepsWeights;
+var
+  Live, Destination: TNNet;
+  EMA: TNNetEMAWrapper;
+  InitInput: TNNetVolume;
+begin
+  Live := BuildActNormNet();
+  Destination := BuildActNormNet();
+  EMA := TNNetEMAWrapper.Create(Live, 0.5);
+  InitInput := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    Live.Compute(InitInput);
+    EMA.Update();
+    EMA.SetEmaShadow(Destination);
+    CheckForwardKeepsActNormWeights(Self, 'SetEmaShadow', Destination);
+    CheckForwardKeepsActNormWeights(Self, 'EMA shadow net', EMA.ShadowNet());
+  finally
+    InitInput.Free;
+    EMA.Free;
+    Destination.Free;
+    Live.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestActNormLookaheadSlowNetKeepsWeights;
+var
+  Live, Destination: TNNet;
+  Lookahead: TNNetLookaheadWrapper;
+  InitInput: TNNetVolume;
+begin
+  Live := BuildActNormNet();
+  Destination := BuildActNormNet();
+  Lookahead := TNNetLookaheadWrapper.Create(Live, 1, 0.5);
+  InitInput := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    Live.Compute(InitInput);
+    AssertTrue('one step synchronizes at k=1', Lookahead.Step());
+    Lookahead.CopySlowTo(Destination);
+    CheckForwardKeepsActNormWeights(Self, 'CopySlowTo', Destination);
+    CheckForwardKeepsActNormWeights(Self, 'slow net', Lookahead.ShadowNet());
+  finally
+    InitInput.Free;
+    Lookahead.Free;
+    Destination.Free;
+    Live.Free;
+  end;
+end;
+
+// Only the second clone runs a forward, so TNNet.SumWeights brings the flag.
+procedure TTestNeuralNumerical.TestActNormAvgWeightsKeepsWeights;
+var
+  Live, Destination: TNNet;
+  Clones: TNNetDataParallelism;
+  InitInput: TNNetVolume;
+begin
+  Live := BuildActNormNet();
+  Destination := BuildActNormNet();
+  Clones := TNNetDataParallelism.Create(Live, 2);
+  InitInput := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    Clones[1].Compute(InitInput);
+    Clones.AvgWeights(Destination);
+    CheckForwardKeepsActNormWeights(Self, 'AvgWeights', Destination);
+  finally
+    InitInput.Free;
+    Clones.Free;
+    Destination.Free;
+    Live.Free;
   end;
 end;
 
