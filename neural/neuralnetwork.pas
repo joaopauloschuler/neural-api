@@ -14281,7 +14281,9 @@ type
       procedure DataDependentInit();
     public
       constructor Create(); overload; override;
-      constructor Create(pInverse: boolean); reintroduce; overload;
+      // pInitialised=true: the weights come from a saved net, so the first
+      // forward does not run the data-dependent init.
+      constructor Create(pInverse: boolean; pInitialised: boolean = false); reintroduce; overload;
       destructor Destroy(); override;
       procedure Compute(); override;
       procedure Backpropagate(); override;
@@ -80018,16 +80020,16 @@ begin
   Create(false);
 end;
 
-constructor TNNetActNorm.Create(pInverse: boolean);
+constructor TNNetActNorm.Create(pInverse: boolean; pInitialised: boolean);
 begin
   inherited Create();
   FInverse := pInverse;
   FC := 0;
-  FInitialised := false;
+  FInitialised := pInitialised;
   FLogDet := 0;
   FLogDetLossWeight := 1.0;
   FStruct[0] := 0;
-  FStruct[1] := 0;            // initialised flag
+  FStruct[1] := Ord(FInitialised);
   FStruct[2] := Ord(FInverse);
 end;
 
@@ -148176,7 +148178,12 @@ begin
       'TNNetALiBiAttention' :       Result := TNNetALiBiAttention.Create(St[0], St[1] = 1, Ft[1], St[2]);
       'TNNetWindowAttention' :      Result := TNNetWindowAttention.Create(St[0], St[5]);
       'TNNetBatchedWindowAttention': Result := TNNetBatchedWindowAttention.Create(St[0], St[1]);
-      'TNNetSwinV2WindowAttention' : Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]);
+      // Ft[1] = 0: no logit scale was saved, the constructor's 1.0 stays.
+      'TNNetSwinV2WindowAttention' :
+        begin
+          Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]);
+          if Ft[1] <> 0 then TNNetSwinV2WindowAttention(Result).SetLogitScale(Ft[1]);
+        end;
       'TNNetSAMVisionAttention' :   Result := TNNetSAMVisionAttention.Create(St[0], St[1], St[2], St[3]);
       'TNNetSinkAttention' :        Result := TNNetSinkAttention.Create(St[0], St[1] = 1, St[2]);
       'TNNetGptOssSinkAttention' :  Result := TNNetGptOssSinkAttention.Create(St[0], St[1] = 1, St[2]);
@@ -148458,7 +148465,7 @@ begin
       'TNNetCrossWKV':              Result := TNNetCrossWKV.Create(aL[0], St[1] = 1);
       'TNNetAffineCoupling':        Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]);
       'TNNetInvertible1x1Conv':     Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]);
-      'TNNetActNorm':               Result := TNNetActNorm.Create(St[2] = 1);
+      'TNNetActNorm':               Result := TNNetActNorm.Create(St[2] = 1, {pInitialised=}St[1] = 1);
       'TNNetTestTimeTraining':      Result := TNNetTestTimeTraining.Create(St[1], St[2]);
       'TNNetTitansMemory':          Result := TNNetTitansMemory.Create(St[2]);
       'TNNetNTMMemory':             Result := TNNetNTMMemory.Create(St[0], St[1], Ft[0]);
@@ -148642,7 +148649,11 @@ begin
       if S[0] = 'TNNetALiBiAttention' then Result := TNNetALiBiAttention.Create(St[0], St[1] = 1, Ft[1], St[2]) else
       if S[0] = 'TNNetWindowAttention' then Result := TNNetWindowAttention.Create(St[0], St[5]) else
       if S[0] = 'TNNetBatchedWindowAttention' then Result := TNNetBatchedWindowAttention.Create(St[0], St[1]) else
-      if S[0] = 'TNNetSwinV2WindowAttention' then Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]) else
+      if S[0] = 'TNNetSwinV2WindowAttention' then
+        begin
+          Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]);
+          if Ft[1] <> 0 then TNNetSwinV2WindowAttention(Result).SetLogitScale(Ft[1]);
+        end else
       if S[0] = 'TNNetSAMVisionAttention' then Result := TNNetSAMVisionAttention.Create(St[0], St[1], St[2], St[3]) else
       if S[0] = 'TNNetSinkAttention' then Result := TNNetSinkAttention.Create(St[0], St[1] = 1, St[2]) else
       if S[0] = 'TNNetGptOssSinkAttention' then Result := TNNetGptOssSinkAttention.Create(St[0], St[1] = 1, St[2]) else
@@ -148924,7 +148935,7 @@ begin
       if S[0] = 'TNNetCrossWKV' then Result := TNNetCrossWKV.Create(aL[0], St[1] = 1) else
       if S[0] = 'TNNetAffineCoupling' then Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]) else
       if S[0] = 'TNNetInvertible1x1Conv' then Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]) else
-      if S[0] = 'TNNetActNorm' then Result := TNNetActNorm.Create(St[2] = 1) else
+      if S[0] = 'TNNetActNorm' then Result := TNNetActNorm.Create(St[2] = 1, {pInitialised=}St[1] = 1) else
       if S[0] = 'TNNetTestTimeTraining' then Result := TNNetTestTimeTraining.Create(St[1], St[2]) else
       if S[0] = 'TNNetTitansMemory' then Result := TNNetTitansMemory.Create(St[2]) else
       if S[0] = 'TNNetNTMMemory' then Result := TNNetNTMMemory.Create(St[0], St[1], Ft[0]) else

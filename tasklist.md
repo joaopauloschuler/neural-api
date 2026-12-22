@@ -1694,10 +1694,6 @@ Confirmed by reading the code, not reproduced by a run:
         the dt rank and the norm epsilon. The layer gets 6 neurons instead of
         10, so loading the weights of a Jamba or Falcon-Mamba net reports an
         error.
-      - `TNNetSwinV2WindowAttention`: the logit scale returns to 1.0. The
-        output is wrong and no error is reported.
-      - `TNNetActNorm`: the initialised flag. The first forward of the forward
-        map overwrites the loaded weights from its input.
       - `TNNetConvolution` and its descendants that accept `EnableWinograd`:
         the Winograd flag. The reloaded layer runs the direct path; only
         speed and rounding change.

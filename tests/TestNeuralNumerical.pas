@@ -1652,6 +1652,8 @@ type
     procedure TestActNormInverseIdentity;
     procedure TestActNormDataDependentInit;
     procedure TestActNormSerializationRoundTrip;
+    procedure TestActNormReloadKeepsWeightsOnNewInput;
+    procedure TestActNormLoadsClearFlagAsNotInitialised;
     procedure TestTTTShapeInference;
     procedure TestTTTLinearInputGradientCheck;
     procedure TestTTTLinearWeightGradientCheck;
@@ -2089,6 +2091,8 @@ type
     procedure TestCosineSimilarityAttentionLearnableScaleGradientCheck;
     procedure TestCosineSimilarityAttentionLearnableScaleSerializationRoundTrip;
     procedure TestSwinV2WindowAttentionGradientCheck;
+    procedure TestSwinV2WindowAttentionReloadKeepsLogitScale;
+    procedure TestSwinV2WindowAttentionLoadsMissingLogitScaleAsOne;
     procedure TestQKNormAttentionGradientCheck;
     procedure TestQKNormAttentionSerializationRoundTrip;
     procedure TestT5RelPosBucketingMatchesReference;
@@ -16687,6 +16691,102 @@ begin
     Desired.Free;
     Bias.Free;
     AnalyticalGrad.Free;
+  end;
+end;
+
+// The logit scale set after construction survives LoadFromString and Clone.
+procedure TTestNeuralNumerical.TestSwinV2WindowAttentionReloadKeepsLogitScale;
+const
+  cSeqLen = 3;
+  cDk = 4;
+  cLogitScale = 6.3;
+var
+  NN, UnitScaleNN, Loaded, Cloned: TNNet;
+  Input, Bias: TNNetVolume;
+  ElementPos: integer;
+
+  function BuildNet(pLogitScale: TNeuralFloat): TNNet;
+  var
+    Attn: TNNetSwinV2WindowAttention;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(cSeqLen, 1, 3 * cDk, 1));
+    Attn := TNNetSwinV2WindowAttention.Create(cDk, cSeqLen);
+    Result.AddLayer(Attn);
+    Attn.SetLogitScale(pLogitScale);
+    Attn.SetBiasMatrix(Bias);
+  end;
+
+  procedure CheckSameAsSaved(const Route: string; Rebuilt: TNNet);
+  var
+    OutputDiff: TNeuralFloat;
+  begin
+    Rebuilt.Compute(Input);
+    OutputDiff := NN.GetLastLayer.Output.SumDiff(Rebuilt.GetLastLayer.Output);
+    AssertTrue('SwinV2 window attention after ' + Route +
+      ': output sum |diff| = ' + FloatToStr(OutputDiff) + ', logit scale = ' +
+      FloatToStr(TNNetSwinV2WindowAttention(Rebuilt.GetLastLayer).LogitScale()),
+      OutputDiff < 1e-5);
+    AssertEquals('SwinV2 window attention structure after ' + Route,
+      NN.GetLastLayer.SaveStructureToString(),
+      Rebuilt.GetLastLayer.SaveStructureToString());
+  end;
+
+begin
+  Input := TNNetVolume.Create(cSeqLen, 1, 3 * cDk);
+  Bias := TNNetVolume.Create(cSeqLen * cSeqLen, 1, 1);
+  NN := nil;
+  UnitScaleNN := nil;
+  Cloned := nil;
+  Loaded := TNNet.Create();
+  try
+    for ElementPos := 0 to Bias.Size - 1 do
+      Bias.Raw[ElementPos] := 0.4 * Sin(ElementPos * 1.7);
+    for ElementPos := 0 to Input.Size - 1 do
+      Input.Raw[ElementPos] := Sin(ElementPos * 0.53) * 0.9 + 0.1;
+    NN := BuildNet(cLogitScale);
+    UnitScaleNN := BuildNet(1.0);
+    NN.Compute(Input);
+    UnitScaleNN.Compute(Input);
+    AssertTrue('the logit scale changes the output',
+      NN.GetLastLayer.Output.SumDiff(UnitScaleNN.GetLastLayer.Output) > 0.1);
+    Loaded.LoadFromString(NN.SaveToString());
+    Cloned := NN.Clone();
+    CheckSameAsSaved('LoadFromString', Loaded);
+    CheckSameAsSaved('Clone', Cloned);
+  finally
+    Cloned.Free;
+    Loaded.Free;
+    UnitScaleNN.Free;
+    NN.Free;
+    Bias.Free;
+    Input.Free;
+  end;
+end;
+
+// A structure string without a logit scale (0, or no float list) loads as 1.
+procedure TTestNeuralNumerical.TestSwinV2WindowAttentionLoadsMissingLogitScaleAsOne;
+const
+  cStructures: array[0..1] of string = (
+    'TNNetSwinV2WindowAttention:4;0;0;0;0;3;0;0::0;0;0;0;0;0;0;0',
+    'TNNetSwinV2WindowAttention:4;0;0;0;0;3;0;0');
+var
+  NN: TNNet;
+  StructurePos: integer;
+begin
+  for StructurePos := 0 to High(cStructures) do
+  begin
+    NN := TNNet.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(3, 1, 12, 1));
+      NN.AddLayer(cStructures[StructurePos]);
+      AssertTrue('loads as TNNetSwinV2WindowAttention',
+        NN.GetLastLayer is TNNetSwinV2WindowAttention);
+      AssertEquals('logit scale of ' + cStructures[StructurePos], 1.0,
+        TNNetSwinV2WindowAttention(NN.GetLastLayer).LogitScale(), 0);
+    finally
+      NN.Free;
+    end;
   end;
 end;
 
@@ -39435,6 +39535,99 @@ begin
   // once (firing+persisting the data-dependent init) before saving.
   NormSerializationRoundTripWithPerturbedWeights(Self,
     TNNetActNorm.Create(false), 'ActNorm', 4, 1, 4, 1e-5);
+end;
+
+// A reloaded or cloned initialised layer keeps its weights on a new input.
+procedure TTestNeuralNumerical.TestActNormReloadKeepsWeightsOnNewInput;
+var
+  NN, Loaded, Cloned: TNNet;
+  InitInput, NewInput: TNNetVolume;
+  ElementPos: integer;
+
+  procedure CheckSameAsSaved(const Route: string; Rebuilt: TNNet);
+  var
+    OutputDiff: TNeuralFloat;
+    NeuronPos: integer;
+  begin
+    Rebuilt.Compute(NewInput);
+    OutputDiff := NN.GetLastLayer.Output.SumDiff(Rebuilt.GetLastLayer.Output);
+    AssertTrue('ActNorm after ' + Route + ': output sum |diff| = ' +
+      FloatToStr(OutputDiff) + ', logs[0] = ' +
+      FloatToStr(Rebuilt.GetLastLayer.Neurons[0].Weights.Raw[0]) +
+      ', b[0] = ' +
+      FloatToStr(Rebuilt.GetLastLayer.Neurons[1].Weights.Raw[0]),
+      OutputDiff < 1e-5);
+    for NeuronPos := 0 to 1 do
+      AssertEquals('ActNorm weights after ' + Route + ' and a forward, neuron ' +
+        IntToStr(NeuronPos), 0,
+        NN.GetLastLayer.Neurons[NeuronPos].Weights.SumDiff(
+          Rebuilt.GetLastLayer.Neurons[NeuronPos].Weights), 1e-6);
+    AssertEquals('ActNorm structure after ' + Route,
+      NN.GetLastLayer.SaveStructureToString(),
+      Rebuilt.GetLastLayer.SaveStructureToString());
+  end;
+
+begin
+  NN := TNNet.Create();
+  Loaded := TNNet.Create();
+  Cloned := nil;
+  InitInput := TNNetVolume.Create(4, 1, 4);
+  NewInput := TNNetVolume.Create(4, 1, 4);
+  try
+    NN.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+    NN.AddLayer(TNNetActNorm.Create(false));
+    for ElementPos := 0 to InitInput.Size - 1 do
+    begin
+      InitInput.Raw[ElementPos] := Sin(ElementPos * 0.6) * 0.7 + 0.2;
+      NewInput.Raw[ElementPos] := Cos(ElementPos * 1.3) * 2.0 - 0.5;
+    end;
+    NN.Compute(InitInput); // fires the data-dependent init
+    SeedActNorm(TNNetActNorm(NN.GetLastLayer));
+    Loaded.LoadFromString(NN.SaveToString());
+    Cloned := NN.Clone();
+    NN.Compute(NewInput);
+    CheckSameAsSaved('LoadFromString', Loaded);
+    CheckSameAsSaved('Clone', Cloned);
+  finally
+    Cloned.Free;
+    Loaded.Free;
+    NN.Free;
+    NewInput.Free;
+    InitInput.Free;
+  end;
+end;
+
+// A structure string with a clear flag loads as a layer that still has to init.
+procedure TTestNeuralNumerical.TestActNormLoadsClearFlagAsNotInitialised;
+var
+  NN, Fresh: TNNet;
+  Input: TNNetVolume;
+  ElementPos: integer;
+begin
+  NN := TNNet.Create();
+  Fresh := TNNet.Create();
+  Input := TNNetVolume.Create(4, 1, 4);
+  try
+    NN.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+    NN.AddLayer('TNNetActNorm:4;0;0;0;0;0;0;0::0;0;0;0;0;0;0;0');
+    Fresh.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+    Fresh.AddLayer(TNNetActNorm.Create(false));
+    AssertTrue('loads as TNNetActNorm', NN.GetLastLayer is TNNetActNorm);
+    AssertFalse('clear flag loads as not initialised',
+      TNNetActNorm(NN.GetLastLayer).Initialised);
+    for ElementPos := 0 to Input.Size - 1 do
+      Input.Raw[ElementPos] := Sin(ElementPos * 0.6) * 0.7 + 0.2;
+    NN.Compute(Input);
+    Fresh.Compute(Input);
+    AssertTrue('the first forward initialises the loaded layer',
+      TNNetActNorm(NN.GetLastLayer).Initialised);
+    AssertEquals('output of the loaded layer against a new layer', 0,
+      Fresh.GetLastLayer.Output.SumDiff(NN.GetLastLayer.Output), 1e-6);
+  finally
+    Fresh.Free;
+    NN.Free;
+    Input.Free;
+  end;
 end;
 
 procedure TTestNeuralNumerical.TestKalmanFilterCellSerializationRoundTrip;

@@ -554,6 +554,8 @@ type
     // NEVER loosen past it; fix the model instead).
     procedure AssertLogitParityWithFixture(NN: TNNet;
       const LogitsFileName: string; SeqLen, Vocab: integer);
+    procedure AssertSwinV2LogitsMatchFixture(NN: TNNet;
+      const Config: TSwinConfig);
     // BERT parity loop: feeds every "sequences"/"token_types" pair of the
     // reference fixture (JSON {"sequences", "token_types", "hidden",
     // "pooler"}) through NN as a (SeqLen,1,2) volume (ch0=token id,
@@ -1542,6 +1544,7 @@ type
     procedure TestMaxViTLogitParity;
     procedure TestSwinV2ConfigFromJSONFile;
     procedure TestSwinV2ImageClassificationParity;
+    procedure TestSwinV2SaveLoadKeepsLogits;
     procedure TestVGGConfigParity;
     procedure TestVGGLogitParity;
     procedure TestVGGFeatureTaps;
@@ -53050,21 +53053,10 @@ begin
   AssertTrue('qkv_bias', Config.QkvBias);
 end;
 
-// Swin Transformer V2 image-classification parity test. tests/fixtures/
-// tiny_swinv2.* is a pico random-init Swinv2ForImageClassification (image 8,
-// patch 2 -> 4x4 grid, embed_dim 4, depths [2,2], num_heads [2,4], window 2, 5
-// labels). The fixture (tools/swinv2_tiny_fixture.py) uses the REAL HF Swinv2
-// model cast to float64 as the oracle. The config exercises the full SwinV2
-// path: cosine attention with a per-head clamped exp(logit_scale), the
-// continuous-position-bias MLP (cpb_mlp) evaluated at LOAD time, post-norm
-// residual ordering, reduction-then-norm patch merging, and the shifted-window
-// cyclic-shift mask (stage 0 even block W-MSA + odd block SW-MSA). Asserts the
-// (1,1,num_labels) logits match the HF reference < 1e-4 - exercising
-// TNNetSwinV2WindowAttention + SwinV2SetContinuousPositionBias.
-procedure TTestNeuralPretrained.TestSwinV2ImageClassificationParity;
+// Asserts that NN maps the pixels of tiny_swinv2_logits.json to its logits (< 1e-4).
+procedure TTestNeuralPretrained.AssertSwinV2LogitsMatchFixture(NN: TNNet;
+  const Config: TSwinConfig);
 var
-  NN: TNNet;
-  Config: TSwinConfig;
   RefRoot: TJSONData;
   RefJson: TStringList;
   Pixels, RowArr, ChanArr, LogitsArr: TJSONArray;
@@ -53072,10 +53064,6 @@ var
   ChanCnt, YCnt, XCnt: integer;
   Diff, MaxDiff: double;
 begin
-  RandSeed := 424242;
-  NN := BuildSwinV2FromSafeTensors(
-    FixturePath('tiny_swinv2.safetensors'), Config,
-    {pTrainable=}true, FixturePath('tiny_swinv2_config.json'));
   RefJson := TStringList.Create;
   ImageInput := TNNetVolume.Create;
   RefRoot := nil;
@@ -53120,6 +53108,52 @@ begin
     RefRoot.Free;
     ImageInput.Free;
     RefJson.Free;
+  end;
+end;
+
+// Swin Transformer V2 image-classification parity test. tests/fixtures/
+// tiny_swinv2.* is a pico random-init Swinv2ForImageClassification (image 8,
+// patch 2 -> 4x4 grid, embed_dim 4, depths [2,2], num_heads [2,4], window 2, 5
+// labels). The fixture (tools/swinv2_tiny_fixture.py) uses the REAL HF Swinv2
+// model cast to float64 as the oracle. The config exercises the full SwinV2
+// path: cosine attention with a per-head clamped exp(logit_scale), the
+// continuous-position-bias MLP (cpb_mlp) evaluated at LOAD time, post-norm
+// residual ordering, reduction-then-norm patch merging, and the shifted-window
+// cyclic-shift mask (stage 0 even block W-MSA + odd block SW-MSA). Asserts the
+// (1,1,num_labels) logits match the HF reference < 1e-4 - exercising
+// TNNetSwinV2WindowAttention + SwinV2SetContinuousPositionBias.
+procedure TTestNeuralPretrained.TestSwinV2ImageClassificationParity;
+var
+  NN: TNNet;
+  Config: TSwinConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildSwinV2FromSafeTensors(
+    FixturePath('tiny_swinv2.safetensors'), Config,
+    {pTrainable=}true, FixturePath('tiny_swinv2_config.json'));
+  try
+    AssertSwinV2LogitsMatchFixture(NN, Config);
+  finally
+    NN.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the logit scale of every head: the
+// reloaded net still gives the reference logits.
+procedure TTestNeuralPretrained.TestSwinV2SaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TSwinConfig;
+begin
+  NN := BuildSwinV2FromSafeTensors(
+    FixturePath('tiny_swinv2.safetensors'), Config,
+    {pTrainable=}false, FixturePath('tiny_swinv2_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertSwinV2LogitsMatchFixture(Reloaded, Config);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;
