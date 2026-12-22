@@ -569,13 +569,11 @@ type
     // OpenCL-memory state slot round trip and a reset, all on OpenCL, against
     // the full-sequence CPU forward, in all three scan modes.
     procedure SelectiveSSMDecodeResidentOpenCLParity;
-    // TNNetInput -> TNNetSiLU -> TNNetMamba2 with ForceOpenCL off over seven
-    // (heads, head dim, N, B/C groups, norm groups) shapes: bound source,
-    // OpenCL vs CPU scan.
+    // TNNetInput -> TNNetSiLU -> TNNetMamba2 with ForceOpenCL off over the
+    // shapes of csShapes: bound source, OpenCL vs CPU scan and gated RMSNorm.
     procedure Mamba2ResidentChainOpenCLParity;
-    // Mamba2 prefill window, host snapshot hand-off, token decode, OpenCL state
-    // slot round trip and reset, all on OpenCL, against the full CPU forward,
-    // with 1 and 2 norm groups.
+    // Mamba2 prefill, host snapshot, token decode, OpenCL state slot and reset
+    // on OpenCL against the full CPU forward, with 1 and 2 norm groups.
     procedure Mamba2DecodeResidentOpenCLParity;
     // TNNetInput -> TNNetSiLU -> TNNetTokenShift with ForceOpenCL off: bound
     // source (sentinel), OpenCL vs CPU shift.

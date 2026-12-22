@@ -21454,9 +21454,8 @@ begin
   end;
 end;
 
-// Nemotron-H with n_groups = 2: the reference (Zamba2RMSNormGated) divides each
-// of the n_groups channel spans of the mixer by its own RMS. One RMS over
-// d_inner misses the reference logits (tools/make_pico_nemotronh_groups_fixture.py).
+// Nemotron-H with n_groups = 2: each of the two channel spans has its own RMS;
+// one RMS over d_inner misses the logits of make_pico_nemotronh_groups_fixture.py.
 procedure TTestNeuralPretrained.TestNemotronHGroupedNormLogitParity;
 var
   NN: TNNet;
