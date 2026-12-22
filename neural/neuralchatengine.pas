@@ -1401,8 +1401,8 @@ begin
   WriteLn('  --int8-input          with --cpu, the linears and MoE expert banks with int8');
   WriteLn('                        weights multiply int8 input codes (one scale per');
   WriteLn('                        token) instead of FP32 inputs. Speeds up prompt');
-  WriteLn('                        processing more than decode. Logits are not');
-  WriteLn('                        bit-exact. A layer that runs on OpenCL ignores it.');
+  WriteLn('                        processing, not decode. Logits are not bit-exact.');
+  WriteLn('                        A layer that runs on OpenCL ignores it.');
   WriteLn('                        --int4 on the CPU uses int8 inputs for its linears');
   WriteLn('                        without this option. Ignored with --fp32');
   WriteLn('  --no-gpu-shared-kernel  give each layer private OpenCL kernels and command');
@@ -3618,8 +3618,8 @@ begin
         ' instead of the FP32 input, which changes the logits'
     else
       Line := Line + ' and multiply them by their quantized weights instead' +
-        ' of the FP32 input: this speeds up prompt processing more than' +
-        ' decode and changes the logits (int4 linears do so without the' +
+        ' of the FP32 input: this speeds up prompt processing, not' +
+        ' decode, and changes the logits (int4 linears do so without the' +
         ' option)';
     Notice('[--int8-input: ' + Line + ']');
     if Assigned(WindowNN) then WindowNN.EnableInt8Input();
