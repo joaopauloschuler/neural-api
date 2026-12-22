@@ -1357,6 +1357,25 @@ datasets and Trained models use lists at every width.
 - “Remove from the queue” cancels a queued run. A running row shows a
   progress bar and “Stop”. If the focused action disappears when a run ends,
   “Open” takes focus.
+- “Compare” is a checkbox on runs with at least one ended epoch of their own.
+  One chosen run shows “Choose one more run to compare.” Four disable the
+  other boxes: “Compare at most 4 runs.” Collapsing the list keeps the choice.
+  A server restart clears it, and a run that leaves the list leaves the
+  comparison.
+
+Two to four chosen runs open **Compare runs** (`#classifiers-compare`) under the
+list; “Clear” closes it. The chart has the look of the Train view’s chart and one
+held-out accuracy line per run. Each line has its own colour (the first four
+slots of the dataviz reference palette), dashes and legend name, which the run
+keeps while chosen. Runs with the same model name also show when they ended. A
+continued run’s line covers only its own epochs, at their real numbers, and a
+note says where it starts. The table lists each run’s dataset, input size,
+network, starting point and training settings, then its status, best accuracy,
+held-out pictures and the time of its ended epochs. A setting row that is not
+the same for all runs is tinted and says “Differs”, or “Differs (layers)” for
+different networks with the same description. Datasets compare by id; different ones add a
+note that the accuracies were measured on different pictures. On a phone the
+table scrolls sideways with its first column in view.
 
 The **Trained models** section (`#classifiers-models`, `classifiers-classify.js`) lists
 `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row`

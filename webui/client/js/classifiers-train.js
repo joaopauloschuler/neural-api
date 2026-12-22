@@ -15,6 +15,7 @@
   // Markers on every epoch only while they stay apart.
   var CHART_MARKERS_MAX = 60;
   var CHART_TICKS_MAX = 8;
+  var COMPARE_MAX = 4;
   var TICK_STEPS = [1, 2, 5, 10, 20, 25, 50, 100];
   var OPTIMIZER_AFRESH_TEXT = 'The optimizer starts afresh on the saved weights. The first new epoch may lose' +
     ' a little accuracy before it gains again.';
@@ -43,6 +44,8 @@
   var isFormFocusWanted = false;
   var drawn = null;         // what the epoch table and chart show: {jobId, rowCount, bestEpoch, width}
   var trainingRows = {};    // Trainings list rows by job id
+  var comparedIds = [];     // job ids; the position gives the curve's colour and dashes, null is free
+  var comparedKey = '';     // what the comparison shows
 
   function parts() {
     return webui.classifiers;
@@ -543,9 +546,13 @@
     return ticks;
   }
 
-  // The two accuracies over the epochs as inline SVG, width pixels wide; the table holds the same numbers.
-  function renderChart(epochs, epochCount, width, continuedAt) {
-    var box = byId('classifiers-train-chart');
+  function chartWidth(box) {
+    return Math.max(280, Math.round(box.clientWidth || 600));
+  }
+
+  // Accuracy lines ({series, words, key, epochs}) over the epochs as inline SVG, as wide as box.
+  function renderChart(box, lines, epochCount, label, continuedAt) {
+    var width = chartWidth(box);
     var plotWidth = width - CHART_MARGIN.left - CHART_MARGIN.right;
     var plotHeight = CHART_HEIGHT - CHART_MARGIN.top - CHART_MARGIN.bottom;
     function xOf(epoch) {
@@ -556,7 +563,7 @@
     }
     var svg = svgElement('svg', {
       viewBox: '0 0 ' + width + ' ' + CHART_HEIGHT, width: width, height: CHART_HEIGHT, role: 'img',
-      'aria-label': 'Chart of the training and held-out accuracy per epoch; the table below gives the same numbers.'
+      'aria-label': label
     });
     [0, 0.25, 0.5, 0.75, 1].forEach(function (rate) {
       svg.appendChild(svgElement('line', { class: 'training-chart-grid', x1: CHART_MARGIN.left, x2: width -
@@ -577,14 +584,13 @@
       svg.appendChild(svgElement('text', { class: 'training-chart-axis', x: continuedX + 4, y: CHART_MARGIN.top + 12 },
         'continued'));
     }
-    [{ key: 'training_accuracy', series: 'training', words: 'training accuracy' },
-      { key: 'held_out_accuracy', series: 'held-out', words: 'held-out accuracy' }].forEach(function (line) {
+    lines.forEach(function (line) {
       svg.appendChild(svgElement('polyline', { class: 'training-chart-line', 'data-series': line.series,
-        points: epochs.map(function (epoch) {
+        points: line.epochs.map(function (epoch) {
           return xOf(epoch.epoch).toFixed(1) + ',' + yOf(epoch[line.key]).toFixed(1);
         }).join(' ') }));
-      if (epochs.length <= CHART_MARKERS_MAX) {
-        epochs.forEach(function (epoch) {
+      if (line.epochs.length <= CHART_MARKERS_MAX) {
+        line.epochs.forEach(function (epoch) {
           var dot = svgElement('circle', { class: 'training-chart-dot', 'data-series': line.series,
             cx: xOf(epoch.epoch).toFixed(1), cy: yOf(epoch[line.key]).toFixed(1), r: 4 });
           dot.appendChild(svgElement('title', {}, 'Epoch ' + epoch.epoch + ': ' + line.words + ' ' +
@@ -617,7 +623,7 @@
       (continuedAt + 1) + '.' : '';
     webui.setTextIfChanged(byId('classifiers-train-continued-note'), note);
     byId('classifiers-train-continued-note').hidden = !note;
-    var width = Math.max(280, Math.round(byId('classifiers-train-chart').clientWidth || 600));
+    var width = chartWidth(byId('classifiers-train-chart'));
     var isSameJob = drawn && drawn.jobId === job.id;
     var firstNewRow = isSameJob && drawn.bestEpoch === bestEpoch ? drawn.rowCount : 0;
     if (!firstNewRow) {
@@ -627,7 +633,11 @@
       parts().appendTableRow(body, epochCells(epoch, bestEpoch, continuedAt));
     });
     if (!(isSameJob && drawn.rowCount === epochs.length && drawn.width === width)) {
-      renderChart(epochs, Math.max(result.epoch_count || 1, epochs.length), width, continuedAt);
+      renderChart(byId('classifiers-train-chart'), [
+        { key: 'training_accuracy', series: 'training', words: 'training accuracy', epochs: epochs },
+        { key: 'held_out_accuracy', series: 'held-out', words: 'held-out accuracy', epochs: epochs }
+      ], Math.max(result.epoch_count || 1, epochs.length),
+      'Chart of the training and held-out accuracy per epoch; the table below gives the same numbers.', continuedAt);
     }
     drawn = { jobId: job.id, rowCount: epochs.length, bestEpoch: bestEpoch, width: width };
   }
@@ -733,6 +743,7 @@
     modelLink.href = webui.checkpointParts.paneHash('classify', classifier.id);
   }
 
+  var RUN_STATE_WORDS = { running: 'Running', done: 'Done', failed: 'Failed', cancelled: 'Stopped' };
   var END_HEADINGS = { done: 'Training ended', cancelled: 'Training stopped', failed: 'Training failed' };
 
   function renderEnded(job) {
@@ -1168,21 +1179,37 @@
     }));
   }
 
-  function trainingProgressText(job) {
+  function startEpochsOf(job) {
+    return job.result && job.result.start_from ? job.result.start_from.epochs : 0;
+  }
+
+  // A continued training's result lists its starting model's epochs first (once it started): left out.
+  function ownEpochs(job) {
+    return (job.result && job.result.epochs || []).filter(function (item) {
+      return item.epoch > startEpochsOf(job);
+    });
+  }
+
+  function epochsDoneText(job) {
     var result = job.result || {};
-    // A continued training's result lists its starting model's epochs first (once it started): not counted.
-    var startEpochs = result.start_from ? result.start_from.epochs : 0;
-    var epochsDone = (result.epochs || []).filter(function (item) {
-      return item.epoch > startEpochs;
-    }).length;
+    var startEpochs = startEpochsOf(job);
+    var epochsDone = ownEpochs(job).length;
     var epochWord = startEpochs ? 'more epoch' : 'epoch';
-    if (webui.isActiveJob(job)) {
-      return job.cancel_requested ? 'Stopping…' : webui.jobProgressText(job);
-    }
     if (job.state === 'done') {
       return parts().count(epochsDone, epochWord);
     }
     return result.epoch_count ? epochsDone + ' of ' + parts().count(result.epoch_count - startEpochs, epochWord) : '';
+  }
+
+  function trainingProgressText(job) {
+    if (webui.isActiveJob(job)) {
+      return job.cancel_requested ? 'Stopping…' : webui.jobProgressText(job);
+    }
+    return epochsDoneText(job);
+  }
+
+  function bestEpochText(result) {
+    return result.best_epoch ? percentText(result.best_held_out_accuracy) + ' (epoch ' + result.best_epoch + ')' : '';
   }
 
   function showTrainingsError(text) {
@@ -1212,6 +1239,16 @@
           row.querySelector('[data-action="open"]').focus();
         }
       });
+    });
+    var compareBox = row.querySelector('[data-action="compare"]');
+    compareBox.addEventListener('change', function () {
+      var wasShown = !byId('classifiers-compare').hidden;
+      var position = comparedIds.indexOf(compareBox.checked ? null : job.id);
+      comparedIds[position < 0 ? comparedIds.length : position] = compareBox.checked ? job.id : null;
+      renderTrainings();
+      if (!wasShown && !byId('classifiers-compare').hidden) {
+        webui.announce('Compare runs opened under the list.');
+      }
     });
     return row;
   }
@@ -1252,13 +1289,17 @@
       dataset: result.dataset ? result.dataset.name + (result.input_width && result.input_height ?
         ' · ' + designer.inputText(result) : '') : '',
       progress: trainingProgressText(job),
-      best: result.best_epoch ? percentText(result.best_held_out_accuracy) + ' (epoch ' + result.best_epoch + ')'
-        : webui.isActiveJob(job) ? 'none yet' : '',
+      best: bestEpochText(result) || (webui.isActiveJob(job) ? 'none yet' : ''),
+      'compare-name': ' ' + name,
       'open-name': ' ' + name,
       'cancel-label': job.state === 'queued' ? 'Remove from the queue' : 'Stop',
       'cancel-name': ' ' + name
     });
     updateTrainingLinks(row, job);
+    var compareBox = row.querySelector('[data-action="compare"]');
+    compareBox.parentNode.hidden = !ownEpochs(job).length;
+    compareBox.checked = comparedIds.indexOf(job.id) >= 0;
+    compareBox.disabled = !compareBox.checked && comparedIds.filter(Boolean).length >= COMPARE_MAX;
     if (job.state === 'running') {
       webui.setProgress(row.querySelector('.progress'), job.fraction > 0 ? job.fraction : null);
     }
@@ -1266,6 +1307,170 @@
     if (link.getAttribute('href') !== webui.jobScreenHash(job)) {
       link.setAttribute('href', webui.jobScreenHash(job));
     }
+  }
+
+  // The runs' names; runs of one name get their end time too.
+  function runNames(runs) {
+    var names = runs.map(function (run) {
+      return run.result.name || run.job.title;
+    });
+    return names.map(function (name, runPos) {
+      var endedMs = runs[runPos].job.finished_ms;
+      return names.indexOf(name) === names.lastIndexOf(name) ? name : name + ' (' + (endedMs
+        ? 'ended ' + new Date(endedMs).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'medium' })
+        : 'running') + ')';
+    });
+  }
+
+  // The table's rows: {label, texts, mark}; mark is "Differs" for a setting the runs do not share.
+  function comparisonRows(runs) {
+    function row(label, textOf, valueOf) {
+      var values = new Set(runs.map(function (run) {
+        return valueOf && JSON.stringify(valueOf(run));
+      }));
+      return { label: label, texts: runs.map(textOf), mark: values.size > 1 ? 'Differs' : '' };
+    }
+    function settingRow(label, key, textOf) {
+      return row(label, function (run) {
+        var value = run.result.settings[key];
+        // Every digit: two rates that differ must not read the same.
+        return textOf ? textOf(value, run) : value.toLocaleString('en-US', { maximumFractionDigits: 20 });
+      }, function (run) {
+        return run.result.settings[key];
+      });
+    }
+    function inputOf(run) {
+      return designer.inputText(run.result);
+    }
+    var network = row('Network', function (run) {
+      return run.result.network ? designer.networkWords(run.result.network) : 'not recorded';
+    }, function (run) {
+      return run.result.network;
+    });
+    if (network.mark && new Set(network.texts).size === 1) {
+      network.mark = 'Differs (layers)';
+    }
+    return [
+      row('Dataset', function (run) {
+        return run.result.dataset.name;
+      }, function (run) {
+        return run.result.dataset.id;
+      }),
+      row('Input size', inputOf, inputOf),
+      network,
+      row('Starting point', function (run) {
+        var start = run.result.start_from;
+        return start ? parts().quoted(start.name) + ' after its epoch ' + start.epochs : 'from scratch';
+      }, function (run) {
+        return run.result.start_from || null;
+      }),
+      settingRow('Optimizer', 'optimizer', function (id) {
+        return (optimizerOf(id) || { name: id }).name;
+      }),
+      settingRow('Learning rate', 'learning_rate'),
+      settingRow('Learning rate decay', 'learning_rate_decay'),
+      settingRow('L2 decay', 'l2_decay'),
+      settingRow('Momentum', 'momentum', function (value) {
+        return value === null ? 'not used' : String(value);
+      }),
+      settingRow('Epochs', 'epochs', function (value, run) {
+        return value + (run.result.start_from ? ' more' : '');
+      }),
+      settingRow('Batch size', 'batch_size'),
+      settingRow('Flip', 'flip', function (value) {
+        return value ? 'on' : 'off';
+      }),
+      row('Status', function (run) {
+        return RUN_STATE_WORDS[run.job.state] + ' · ' + epochsDoneText(run.job);
+      }),
+      row('Best held-out accuracy', function (run) {
+        return bestEpochText(run.result);
+      }),
+      row('Held-out pictures', function (run) {
+        return run.result.held_out_counted + ' of ' + run.result.held_out_pictures;
+      }),
+      row('Time of the ended epochs', function (run) {
+        return secondsText(run.epochs.reduce(function (sum, epoch) {
+          return sum + epoch.seconds;
+        }, 0));
+      })
+    ];
+  }
+
+  // The run's line as in the chart, then its name.
+  function appendRunName(parent, run) {
+    var key = svgElement('svg', { width: 32, height: 8, 'aria-hidden': 'true' });
+    key.appendChild(svgElement('line', { class: 'training-chart-line', 'data-series': run.series,
+      x1: 1, x2: 31, y1: 4, y2: 4 }));
+    parent.append(key, ' ' + run.name);
+  }
+
+  // Draws again only when a run, an epoch, a name or the width changed.
+  function renderComparison() {
+    var runs = [];
+    comparedIds.forEach(function (id, position) {
+      var job = id && webui.jobs.find(id);
+      if (job) {
+        runs.push({ job: job, result: job.result, epochs: ownEpochs(job), series: 'run-' + (position + 1) });
+      }
+    });
+    webui.setTextIfChanged(byId('classifiers-compare-hint'), runs.length === 1 ? 'Choose one more run to compare.'
+      : runs.length === COMPARE_MAX ? 'Compare at most ' + COMPARE_MAX + ' runs.' : '');
+    byId('classifiers-compare').hidden = runs.length < 2;
+    var chart = byId('classifiers-compare-chart');
+    if (!chart.clientWidth) {
+      return;
+    }
+    runNames(runs).forEach(function (name, runPos) {
+      runs[runPos].name = name;
+    });
+    var rows = comparisonRows(runs);
+    var key = JSON.stringify([chartWidth(chart), rows, runs.map(function (run) {
+      return [run.job.id, run.series, run.name, run.epochs];
+    })]);
+    if (key === comparedKey) {
+      return;
+    }
+    comparedKey = key;
+    renderChart(chart, runs.map(function (run) {
+      return { key: 'held_out_accuracy', series: run.series, words: run.name + ', held-out accuracy', epochs: run.epochs };
+    }), Math.max.apply(null, runs.map(function (run) {
+      return run.epochs[run.epochs.length - 1].epoch;
+    })), 'Chart of the held-out accuracy per epoch of ' + runs.map(function (run) {
+      return parts().quoted(run.name);
+    }).join(', ') + '; the table below gives the best accuracy of each run.');
+    var legend = byId('classifiers-compare-legend');
+    var head = byId('classifiers-compare-head');
+    var body = byId('classifiers-compare-rows');
+    legend.textContent = body.textContent = '';
+    head.replaceChildren(head.firstElementChild);
+    runs.forEach(function (run) {
+      appendRunName(legend.appendChild(document.createElement('li')), run);
+      var cell = head.appendChild(document.createElement('th'));
+      cell.scope = 'col';
+      cell.className = 'text-end';
+      appendRunName(cell, run);
+    });
+    rows.forEach(function (row) {
+      parts().appendTableRow(body, [row.label].concat(row.texts));
+      if (row.mark) {
+        var mark = document.createElement('span');
+        mark.textContent = row.mark;
+        body.lastElementChild.setAttribute('data-differs', '');
+        body.lastElementChild.firstElementChild.append(' ', mark);
+      }
+    });
+    var notes = runs.filter(function (run) {
+      return run.result.start_from;
+    }).map(function (run) {
+      return parts().quoted(run.name) + ' continues ' + parts().quoted(run.result.start_from.name) +
+        '; its curve starts at epoch ' + run.epochs[0].epoch + '.';
+    });
+    if (rows[0].mark) {
+      notes.unshift('These runs used different datasets, so their held-out accuracies were measured on different' +
+        ' pictures.');
+    }
+    byId('classifiers-compare-notes').textContent = notes.join(' ');
   }
 
   // The rows name optimizers by id until the server's names arrive, and keep the id when it refuses.
@@ -1283,6 +1488,10 @@
     jobs.forEach(function (job) {
       counts[webui.isActiveJob(job) ? job.state : 'ended'] += 1;
     });
+    // After a server restart the store is empty first, so this also clears the choice.
+    comparedIds = comparedIds.map(function (id) {
+      return id && store.find(id) ? id : null;
+    });
     var keptRows = {};
     parts().placeDashboardRows('classifiers-all-trainings', jobs, 'runs', renderTrainings, function (job) {
       var row = trainingRows[job.id] || createTrainingRow(job);
@@ -1298,6 +1507,7 @@
     webui.setTextIfChanged(byId('classifiers-trainings-count'), [counts.running ? counts.running + ' running' : '',
       counts.queued ? counts.queued + ' queued' : '', counts.ended ? counts.ended + ' ended' : ''].filter(Boolean)
       .join(' · '));
+    renderComparison();
     readOptimizerNames();
   }
 
@@ -1379,11 +1589,18 @@
         if (view && job && !byId('classifiers-train-epoch-section').hidden) {
           renderEpochs(job);
         }
+        renderComparison();
       });
+    });
+    byId('classifiers-compare-clear').addEventListener('click', function () {
+      comparedIds = [];
+      renderTrainings();
+      byId('classifiers-trainings-heading').focus();
     });
     webui.jobs.subscribe(renderTrainings);
     parts().onList(refreshTrainingLinks);
     parts().onList(readOptimizerNames);
+    parts().onList(renderComparison);
     webui.checkpoints.subscribe(refreshTrainingLinks);
   }
 

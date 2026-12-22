@@ -3477,15 +3477,22 @@ h3[tabindex="-1"]:focus {
 }
 
 /* The accuracy chart (classifiers-train.js): the first two slots of the dataviz reference palette,
-   stepped for each theme; training is also dashed, so the lines never differ by colour alone. */
-.classifiers-epochs {
+   stepped for each theme; training is also dashed, so the lines never differ by colour alone.
+   A comparison's third and fourth runs use the next two slots, with dashes of their own. */
+.classifiers-epochs,
+.classifiers-compare {
   --chart-held-out: #257de0;
   --chart-training: #f47230;
+  --chart-run-3: #00b894;
+  --chart-run-4: #f2a600;
 }
 
-[data-bs-theme="dark"] .classifiers-epochs {
+[data-bs-theme="dark"] .classifiers-epochs,
+[data-bs-theme="dark"] .classifiers-compare {
   --chart-held-out: #338ced;
   --chart-training: #e76624;
+  --chart-run-3: #00a888;
+  --chart-run-4: #d28e05;
 }
 
 .training-chart {
@@ -3546,9 +3553,20 @@ h3[tabindex="-1"]:focus {
   stroke-linecap: round;
 }
 
-.training-chart-line[data-series="training"] {
+.training-chart-line[data-series="training"],
+.training-chart-line[data-series="run-2"] {
   stroke: var(--chart-training);
   stroke-dasharray: 6 4;
+}
+
+.training-chart-line[data-series="run-3"] {
+  stroke: var(--chart-run-3);
+  stroke-dasharray: 1 5;
+}
+
+.training-chart-line[data-series="run-4"] {
+  stroke: var(--chart-run-4);
+  stroke-dasharray: 12 5 1 5;
 }
 
 .training-chart-dot {
@@ -3557,8 +3575,42 @@ h3[tabindex="-1"]:focus {
   stroke-width: 2;
 }
 
-.training-chart-dot[data-series="training"] {
+.training-chart-dot[data-series="training"],
+.training-chart-dot[data-series="run-2"] {
   fill: var(--chart-training);
+}
+
+.training-chart-dot[data-series="run-3"] {
+  fill: var(--chart-run-3);
+}
+
+.training-chart-dot[data-series="run-4"] {
+  fill: var(--chart-run-4);
+}
+
+.classifiers-compare {
+  margin-top: 1.25rem;
+}
+
+/* Words stay whole on a phone: the table scrolls sideways instead. */
+.classifiers-compare th,
+.classifiers-compare td {
+  min-width: 7.5rem;
+}
+
+/* The setting's name stays in view while the runs scroll sideways. */
+.classifiers-compare tr > :first-child {
+  position: sticky;
+  left: 0;
+}
+
+.classifiers-compare tr[data-differs] {
+  --bs-table-bg: var(--bs-warning-bg-subtle);
+}
+
+.classifiers-compare tr[data-differs] > th > span {
+  color: var(--bs-warning-text-emphasis);
+  font-weight: 400;
 }
 
 /* ---------- Classify view of the Classifiers screen ---------- */

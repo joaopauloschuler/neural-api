@@ -1712,7 +1712,25 @@
                 <tbody id="classifiers-training-list"></tbody>
               </table>
               <p class="recent-note">WebUI trains one classifier at a time. This list shows recent runs since the server started.</p>
+              <p class="recent-note" id="classifiers-compare-hint" role="status"></p>
             </div>
+            <section class="classifiers-compare" id="classifiers-compare" aria-labelledby="classifiers-compare-heading" hidden>
+              <div class="classifiers-block-head">
+                <h3 class="classifiers-block-heading" id="classifiers-compare-heading">Compare runs</h3>
+                <button type="button" class="text-button" id="classifiers-compare-clear">Clear</button>
+              </div>
+              <p class="result-note">Held-out accuracy per epoch</p>
+              <ul class="training-chart-legend" id="classifiers-compare-legend" aria-hidden="true"></ul>
+              <div class="training-chart" id="classifiers-compare-chart"></div>
+              <div class="table-responsive">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-compare-heading">
+                  <thead><tr id="classifiers-compare-head"><th scope="col">Setting or result</th></tr></thead>
+                  <tbody id="classifiers-compare-rows"></tbody>
+                </table>
+              </div>
+              <p class="result-note" id="classifiers-compare-notes"></p>
+              <p class="result-note">Runs stay here until the program restarts or 50 newer tasks have ended.</p>
+            </section>
             <p class="recent-note" id="classifiers-trainings-empty" role="status">Reading training runs…</p>
           </section>
           <section id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
@@ -3170,6 +3188,7 @@
     </td>
     <td class="text-end" data-field="best" data-label="Best held-out accuracy"></td>
     <td class="classifiers-row-actions">
+      <label class="form-check form-check-inline"><input class="form-check-input" type="checkbox" data-action="compare" aria-describedby="classifiers-compare-hint">Compare<span class="visually-hidden" data-field="compare-name"></span></label>
       <a class="btn btn-sm btn-outline-primary" data-action="open" href="#classifiers">Open<span class="visually-hidden" data-field="open-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running"><span data-field="cancel-label"></span><span class="visually-hidden" data-field="cancel-name"></span></button>
       <div class="disabled-reason" data-field="cancel-reason"></div>
