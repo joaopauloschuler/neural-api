@@ -2584,8 +2584,9 @@ Open points left by removed tasks:
         options. ChatTerminal loads none of the four before that.
   - [ ] `ReadNemotronHConfigFromJSONFile` reads only `head_dim`;
         Nemotron-H-4B-Base-8K and Nemotron-H-8B-Base-8K name it
-        `attention_head_dim`, so the importer raises on the shape of
-        `q_proj.weight`.
+        `attention_head_dim` (128 in both). The importer falls back to
+        `hidden_size` / `num_attention_heads`: 96 for the 4B, so it raises on
+        the shape of `q_proj.weight`; 128 for the 8B, which is right.
   - [ ] The two 30B-A3B checkpoints (Nemotron-3-Nano, Nemotron-3.5-Lightning)
         store one tensor per expert (`experts.N.up_proj.weight`);
         `LoadMoEExpertSlab` needs one `experts.up_proj` tensor. Lightning

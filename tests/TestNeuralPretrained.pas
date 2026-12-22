@@ -21537,6 +21537,13 @@ begin
     '"to Infinity": "x \" -Infinity, NaN", "d": -1}',
     QuoteNonFiniteJSONNumbers('{"a": [0.0, Infinity], "b": -Infinity, ' +
     '"c": NaN, "to Infinity": "x \" -Infinity, NaN", "d": -1}'));
+  AssertEquals('an escaped backslash ends no escape, a key is kept',
+    '{"NaN": "a\\", "b": "NaN"}',
+    QuoteNonFiniteJSONNumbers('{"NaN": "a\\", "b": NaN}'));
+  AssertEquals('a number at the end of the text', '"-Infinity"',
+    QuoteNonFiniteJSONNumbers('-Infinity'));
+  AssertEquals('text cut inside a number and an escape', '[-Inf "\',
+    QuoteNonFiniteJSONNumbers('[-Inf "\'));
   NN := nil;
   ConfigText := TStringList.Create;
   try
