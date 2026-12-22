@@ -363,21 +363,28 @@
     bar.style.width = (isKnown ? percent : 100) + '%';
   }
 
-  var pendingAnnouncement = '';  // sentences announce() got during its 50 ms wait
+  var pendingAnnouncement = '';  // sentences not yet put into #job-announcer
+  var announcementTimer = null;
 
   // One sentence for screen readers through #job-announcer; sentences that come during the
   // wait are read together (a result and another task's end in one poll), none replaces another.
   function announce(text) {
-    var announcer = byId('job-announcer');
-    if (pendingAnnouncement) {
-      pendingAnnouncement += ' ' + text;
+    pendingAnnouncement += (pendingAnnouncement ? ' ' : '') + text;
+    speakPending();
+  }
+
+  // Keeps the sentences while the tab is hidden, where a screen reader misses them.
+  function speakPending() {
+    if (document.hidden || announcementTimer !== null || !pendingAnnouncement) {
       return;
     }
-    pendingAnnouncement = text;
-    announcer.textContent = '';
-    window.setTimeout(function () {
-      announcer.textContent = pendingAnnouncement;
-      pendingAnnouncement = '';
+    byId('job-announcer').textContent = '';
+    announcementTimer = window.setTimeout(function () {
+      announcementTimer = null;
+      if (!document.hidden) {
+        byId('job-announcer').textContent = pendingAnnouncement;
+        pendingAnnouncement = '';
+      }
     }, 50);
   }
 
@@ -1761,6 +1768,7 @@
         changesWhileHidden = [];
         renderActivity();
         announceJobChanges(jobsStore, heldChanges);
+        speakPending();
         jobsStore.refresh().catch(function () {});
         refreshSystem().catch(function () {});
       }
