@@ -2593,13 +2593,11 @@ Open points left by removed tasks:
         `LoadMoEExpertSlab` needs one `experts.up_proj` tensor. Lightning
         also has `mtp.*` tensors, which the importer refuses as unexpected.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
-      `LoadImportJSONObject`, `BuildFromPretrained` and the Nemotron-H reader.
-      `ReadMamba2ConfigFromJSONFile` needs it (the same `time_step_limit`
-      field), and so do `ReadModelType` and `ReadConfigInt` of
-      `neuralchatengine.pas`, which fall back without an error: the model type
-      reads "unknown" and the default `--ctx` ignores
-      `max_position_embeddings`. The other config readers that call `GetJSON`
-      directly can move to `LoadImportJSONObject`.
+      `LoadImportJSONObject` and `BuildFromPretrained`. `ReadModelType` and
+      `ReadConfigInt` of `neuralchatengine.pas` need it: they fall back without
+      an error, so the model type reads "unknown" and the default `--ctx`
+      ignores `max_position_embeddings`. The other config readers that call
+      `GetJSON` directly can move to `LoadImportJSONObject`.
 - [ ] Zamba2 importer (model_type "zamba2") — the sibling Mamba-2 hybrid that
       additionally shares a small set of transformer blocks across depth with a
       per-invocation LoRA adapter; needs a shared-block + LoRA wiring helper

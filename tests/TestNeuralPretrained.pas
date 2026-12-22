@@ -915,6 +915,7 @@ type
     procedure TestNemotronHGroupedNormLogitParity;
     procedure TestNemotronHBackbonePrefixLogitParity;
     procedure TestNemotronHConfigNonFiniteNumbers;
+    procedure TestMamba2ConfigNonFiniteNumbers;
     procedure TestNemotronHConfigRecentBlockNames;
     procedure TestNemotronHMoELogitParity;
     procedure TestNemotronHMoEPerBlockRoutingBias;
@@ -21602,6 +21603,36 @@ begin
         {SeqLen=}7, {pTrainable=}false, ConfigFile);
       AssertLogitParityWithFixture(NN,
         FixturePath('tiny_nemotronh_logits.json'), 7, 13);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// A Mamba-2 config.json with the bare Infinity of the published Codestral
+// config builds the net of the fixture config.
+procedure TTestNeuralPretrained.TestMamba2ConfigNonFiniteNumbers;
+var
+  NN: TNNet;
+  Config: TMamba2Config;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_mamba2_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text, '{',
+      '{'#10'  "time_step_limit": ['#10'    0.0,'#10'    Infinity'#10'  ],',
+      []));
+    try
+      NN := BuildMamba2FromSafeTensorsEx(FixturePath('tiny_mamba2.safetensors'),
+        Config, {SeqLen=}8, {pTrainable=}false, ConfigFile);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_mamba2_logits.json'), 8, Config.VocabSize);
     finally
       DeleteFile(ConfigFile);
     end;

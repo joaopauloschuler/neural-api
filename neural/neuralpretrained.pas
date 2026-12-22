@@ -61795,8 +61795,6 @@ end;
 
 function ReadMamba2ConfigFromJSONFile(const FileName: string): TMamba2Config;
 var
-  JsonText: TStringList;
-  Root: TJSONData;
   Obj: TJSONObject;
   ModelType: string;
   Field: TJSONData;
@@ -61813,23 +61811,8 @@ var
   end;
 
 begin
-  if not FileExists(FileName) then
-    ImportError('Mamba2 import: config file not found: ' + FileName);
-  JsonText := TStringList.Create;
-  Root := nil;
+  Obj := LoadImportJSONObject(FileName, 'Mamba2');
   try
-    LoadImportJSONText(JsonText, FileName);
-    try
-      Root := GetJSON(JsonText.Text);
-    except
-      on E: Exception do
-        ImportError('Mamba2 import: config "' + FileName +
-          '" is not valid JSON (' + E.Message + ').');
-    end;
-    if not (Root is TJSONObject) then
-      ImportError('Mamba2 import: config "' + FileName +
-        '" is not a JSON object.');
-    Obj := TJSONObject(Root);
     ModelType := Obj.Get('model_type', 'mamba2');
     if ModelType <> 'mamba2' then
       ImportError('Mamba2 import: config model_type is "' + ModelType +
@@ -61870,8 +61853,7 @@ begin
     Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', True);
     Result.Prefix := '';
   finally
-    Root.Free;
-    JsonText.Free;
+    Obj.Free;
   end;
 end;
 
