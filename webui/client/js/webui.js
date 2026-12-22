@@ -263,11 +263,27 @@
       (tag === 'INPUT' && ['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].indexOf(element.type) < 0);
   }
 
+  // The lower-case words of a search box's text.
+  function searchWords(text) {
+    return text.toLowerCase().split(/\s+/).filter(Boolean);
+  }
+
+  // Whether searchText (lower case) holds every word.
+  function matchesWords(searchText, words) {
+    for (var wordPos = 0; wordPos < words.length; wordPos++) {
+      if (searchText.indexOf(words[wordPos]) < 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function bindSearchShortcut(screen, search) {
     // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
     document.addEventListener('keydown', function (event) {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
-          screen.hidden || search.offsetParent === null || isTextField(event.target) ||
+          screen.hidden || search.offsetParent === null ||
+          window.getComputedStyle(search).visibility === 'hidden' || isTextField(event.target) ||
           (event.target.closest && event.target.closest('.modal, .offcanvas'))) {
         return;
       }
@@ -574,6 +590,8 @@
   webui.cloneTemplate = cloneTemplate;
   webui.cloneTemplateElements = cloneTemplateElements;
   webui.field = field;
+  webui.searchWords = searchWords;
+  webui.matchesWords = matchesWords;
   webui.bindSearchShortcut = bindSearchShortcut;
   webui.fillFields = fillFields;
   webui.placeRows = placeRows;

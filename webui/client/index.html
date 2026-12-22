@@ -303,6 +303,11 @@
           <button type="button" class="btn btn-outline-primary w-100" id="chat-new-conversation">
             <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> New chat
           </button>
+          <div id="chat-search-group" hidden>
+            <label class="visually-hidden" for="chat-search">Search conversations</label>
+            <input type="search" class="form-control" id="chat-search" placeholder="Search conversations" autocomplete="off" spellcheck="false" aria-controls="chat-conversation-list" aria-keyshortcuts="/">
+            <div class="form-text" id="chat-search-status" role="status"></div>
+          </div>
           <ul class="conversation-list" id="chat-conversation-list" aria-label="Conversations">
           </ul>
         </div>

@@ -77,6 +77,7 @@
   var scroller = byId('chat-scroll');
   var messageList = byId('chat-messages');
   var conversationList = byId('chat-conversation-list');
+  var search = byId('chat-search');
   var input = byId('chat-input');
   var FULL_PLACEHOLDER = input.placeholder;
   var sendButton = byId('chat-send');
@@ -532,12 +533,36 @@
     updateSendBlocked();
   }
 
+  // Whether the title and the message texts (reasoning left out) together hold every word.
+  function matchesSearch(conversation, words) {
+    return words.length === 0 || webui.matchesWords([conversationTitle(conversation)].concat(
+      conversation.messages.map(answerText)).join('\n').toLowerCase(), words);
+  }
+
+  function searchStatusText(shownCount, totalCount) {
+    if (shownCount === 0) {
+      return 'No conversation contains all these words.';
+    }
+    return shownCount + ' of ' + totalCount + (totalCount === 1 ? ' conversation' : ' conversations');
+  }
+
   function renderConversationList() {
     if (renamingId !== null) {
       return;
     }
+    var totalCount = data.conversations.length;
+    byId('chat-search-group').hidden = totalCount === 0;
+    if (totalCount === 0) {
+      search.value = '';
+    }
+    var words = webui.searchWords(search.value);
+    var shown = data.conversations.filter(function (conversation) {
+      return matchesSearch(conversation, words);
+    });
+    webui.setTextIfChanged(byId('chat-search-status'),
+      words.length > 0 ? searchStatusText(shown.length, totalCount) : '');
     conversationList.textContent = '';
-    data.conversations.slice().sort(function (conversationA, conversationB) {
+    shown.sort(function (conversationA, conversationB) {
       return conversationB.updatedMs - conversationA.updatedMs;
     }).forEach(function (conversation) {
       var row = webui.cloneTemplate('tpl-conversation-row');
@@ -574,6 +599,7 @@
   }
 
   function startNewConversation() {
+    search.value = '';
     keepUnownedText();
     var current = openConversation();
     if (!current || !isEmptyConversation(current)) {
@@ -926,7 +952,7 @@
   function focusInput() {
     var focused = document.activeElement;
     if (!focused || focused === document.body || focused === byId('chat-stop') ||
-        screen.contains(focused) && !byId('chat-settings').contains(focused) && !conversationList.contains(focused)) {
+        screen.contains(focused) && !byId('chat-settings').contains(focused) && !byId('chat-sidebar').contains(focused)) {
       input.focus();
     }
   }
@@ -2539,6 +2565,19 @@
     }
   }
 
+  // Escape empties the box; only from an empty box does it close the list on a phone.
+  function onSearchKey(event) {
+    if (event.key !== 'Escape' || !search.value) {
+      return;
+    }
+    event.stopPropagation();
+    if (!event.isComposing) {
+      event.preventDefault();
+      search.value = '';
+      renderConversationList();
+    }
+  }
+
   function onConversationListBlur(event) {
     if (event.target.getAttribute('data-field') === 'title-input' && renamingId !== null) {
       endRename(event.target.closest('[data-conversation-id]'), true);
@@ -2606,6 +2645,9 @@
     fitInputPlaceholder(narrowQuery);
     narrowQuery.addEventListener('change', fitInputPlaceholder);
     byId('chat-new-conversation').addEventListener('click', startNewConversation);
+    search.addEventListener('input', renderConversationList);
+    search.addEventListener('keydown', onSearchKey);
+    webui.bindSearchShortcut(screen, search);
     conversationList.addEventListener('click', onConversationListClick);
     conversationList.addEventListener('keydown', onConversationListKey);
     conversationList.addEventListener('focusout', onConversationListBlur);
@@ -2661,7 +2703,7 @@
       drafts = {};
       settings = {};
       messageList.textContent = '';
-      conversationList.textContent = '';
+      renderConversationList();
       showStorageBroken();
     }
   }

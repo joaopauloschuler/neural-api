@@ -211,23 +211,10 @@
 
   // ---------------------------------------------------------------- filtering
 
-  function searchWords() {
-    return filters.search.toLowerCase().split(/\s+/).filter(Boolean);
-  }
-
-  function matchesWords(searchText, words) {
-    for (var wordPos = 0; wordPos < words.length; wordPos++) {
-      if (searchText.indexOf(words[wordPos]) < 0) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   // The group's sizes whose search text holds every word.
   function matchingEntries(group, words) {
     return words.length === 0 ? group.entries : group.entries.filter(function (entry, entryPos) {
-      return matchesWords(group.searchTexts[entryPos], words);
+      return webui.matchesWords(group.searchTexts[entryPos], words);
     });
   }
 
@@ -271,7 +258,7 @@
   // (of the groups the list would show: local ones under "Downloaded only"), and
   // how many groups only the memory filter hides.
   function computeResults() {
-    var words = searchWords();
+    var words = webui.searchWords(filters.search);
     var isFits = isFitsActive();
     var counts = zeroCounts();
     var shown = [];
@@ -313,7 +300,7 @@
 
   // Groups with a variant that is not missing, in the task and matching the search.
   function localGroups() {
-    return localGroupsOfAnyTask(searchWords()).filter(isInTask);
+    return localGroupsOfAnyTask(webui.searchWords(filters.search)).filter(isInTask);
   }
 
   // ---------------------------------------------------------------- rows
@@ -997,7 +984,7 @@
       window.history.replaceState({ fromModelsList: true }, '');
     }
     // The add dialog can open from an empty search. Keep the search when the new model matches.
-    if (!opener && filters.search && !matchingEntries(index.byKey[key], searchWords()).length) {
+    if (!opener && filters.search && !matchingEntries(index.byKey[key], webui.searchWords(filters.search)).length) {
       clearSearch();
       refresh(false);
     }

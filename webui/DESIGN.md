@@ -318,8 +318,9 @@ On a phone the result area is below the form: after the user submits, scroll
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-new-conversation` | Starts an empty conversation, or stays in the open one when that is empty. Unsent text counts as content: that conversation stays in the list with its text |
-| `#chat-conversation-list` | Conversation rows, newest first; the open one has `aria-current="true"` |
+| `#chat-new-conversation` | Starts an empty conversation, or stays in the open one when that is empty. Unsent text counts as content: that conversation stays in the list with its text. Clears the search |
+| `#chat-search-group`, `#chat-search`, `#chat-search-status` | "Search conversations" above the list, `hidden` while there are no conversations. The list keeps the conversations whose title and message texts (without reasoning) together contain every word; the open conversation stays open when it is left out. The status line reads "3 of 12 conversations" or "No conversation contains all these words.", and is empty without a search. **/** focuses the box, Esc empties it |
+| `#chat-conversation-list` | Conversation rows that match the search, newest first; the open one has `aria-current="true"` |
 | `#chat-sidebar`, `#chat-sidebar-open` | The list is a column from 768 px; below that Bootstrap shows it as an offcanvas. Close it after the user opens a conversation |
 | `#chat-conversation-title` | Title of the open conversation (hidden below 768 px) |
 | `#chat-checkpoint-choice`, `#chat-checkpoint-select` | Chat checkpoints on disk, as "Model choice" above says; `#chat-settings-checkpoint-choice` is its copy in the settings panel below 576 px |
