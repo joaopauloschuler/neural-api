@@ -909,6 +909,9 @@ type
     procedure TestJambaLogitParity;
     procedure TestNemotronHLogitParity;
     procedure TestNemotronHGroupedNormLogitParity;
+    procedure TestNemotronHBackbonePrefixLogitParity;
+    procedure TestNemotronHConfigNonFiniteNumbers;
+    procedure TestNemotronHConfigRecentBlockNames;
     procedure TestNemotronHMoELogitParity;
     procedure TestNemotronHMoEPerBlockRoutingBias;
     procedure TestBloomLogitParity;
@@ -21472,6 +21475,116 @@ begin
     AssertEquals('n_groups', 2, Config.NGroups);
     AssertEquals('d_inner', 16, Config.DInner);
   finally
+    NN.Free;
+  end;
+end;
+
+// The tiny_nemotronh fixture renamed to the tensor names of the published
+// checkpoints ('backbone.' instead of 'model.') gives the same logits.
+procedure TTestNeuralPretrained.TestNemotronHBackbonePrefixLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+  Reader: TNNetSafeTensorsReader;
+  Writer: TNNetSafeTensorsWriter;
+  Tensor: TNNetVolume;
+  PrefixedFile, TensorName: string;
+  TensorPos: integer;
+begin
+  PrefixedFile := GetTempDir(false) + 'cai_nemotronh_backbone.safetensors';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_nemotronh.safetensors'));
+  Writer := TNNetSafeTensorsWriter.Create(PrefixedFile);
+  Tensor := TNNetVolume.Create;
+  try
+    AssertTrue('fixture tensors renamed',
+      Reader.RenameTensorPrefix('model.', 'backbone.') > 0);
+    for TensorPos := 0 to Reader.Count - 1 do
+    begin
+      TensorName := Reader.TensorName(TensorPos);
+      Reader.LoadTensorFlat(TensorName, Tensor);
+      Writer.AddTensorFlat(TensorName, Reader.GetInfo(TensorName).Shape, Tensor);
+    end;
+    Writer.SaveToFile;
+  finally
+    Tensor.Free;
+    Writer.Free;
+    Reader.Free;
+  end;
+  NN := nil;
+  try
+    NN := BuildNemotronHFromSafeTensorsEx(PrefixedFile, Config, {SeqLen=}7,
+      {pTrainable=}false, FixturePath('tiny_nemotronh_config.json'));
+    AssertEquals('prefix', 'backbone.', Config.Prefix);
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_logits.json'), 7, Config.VocabSize);
+  finally
+    NN.Free;
+    DeleteFile(PrefixedFile);
+  end;
+end;
+
+// A config.json with bare Infinity / -Infinity / NaN loads through both
+// readers of BuildFromPretrained; string values holding those words are kept.
+procedure TTestNeuralPretrained.TestNemotronHConfigNonFiniteNumbers;
+var
+  NN: TNNet;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  AssertEquals('bare numbers become strings, strings are kept',
+    '{"a": [0.0, "Infinity"], "b": "-Infinity", "c": "NaN", ' +
+    '"to Infinity": "x \" -Infinity, NaN", "d": -1}',
+    QuoteNonFiniteJSONNumbers('{"a": [0.0, Infinity], "b": -Infinity, ' +
+    '"c": NaN, "to Infinity": "x \" -Infinity, NaN", "d": -1}'));
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text, '{',
+      '{ "time_step_limit": [0.0, Infinity],', []));
+    try
+      NN := BuildFromPretrained(FixturePath('tiny_nemotronh.safetensors'),
+        {SeqLen=}7, {pTrainable=}false, ConfigFile);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_nemotronh_logits.json'), 7, 13);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// layers_block_type with the block names of transformers 5.17 builds the net
+// that hybrid_override_pattern "M*-M" builds.
+procedure TTestNeuralPretrained.TestNemotronHConfigRecentBlockNames;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text,
+      '"hybrid_override_pattern": "M*-M"', '"layers_block_type": ' +
+      '["linear_attention", "full_attention", "mlp", "linear_attention"]', []));
+    try
+      NN := BuildNemotronHFromSafeTensorsEx(
+        FixturePath('tiny_nemotronh.safetensors'), Config, {SeqLen=}7,
+        {pTrainable=}false, ConfigFile);
+      AssertEquals('pattern', 'M*-M', Config.Pattern);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_nemotronh_logits.json'), 7, Config.VocabSize);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
     NN.Free;
   end;
 end;

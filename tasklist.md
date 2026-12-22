@@ -2574,6 +2574,30 @@ Open points left by removed tasks:
         (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
         transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
         wire it if a real Nemotron-H-MoE checkpoint sets it.
+- [ ] Published Nemotron-H checkpoints the importer or the tokenizer still
+      rejects:
+  - [ ] `TNeuralHFTokenizer.ApplySplitPattern` refuses the split pattern of
+        their tokenizer.json (checked on Nemotron-H-4B-Base-8K,
+        Nemotron-H-8B-Base-8K, Nemotron-Nano-9B-v2 and Nemotron-3-Nano-4B):
+        the o200k harmony pattern without the contraction suffixes and with
+        `\p{N}` instead of `\p{N}{1,3}`. `SplitO200kPieces` needs both as
+        options. ChatTerminal loads none of the four before that.
+  - [ ] `ReadNemotronHConfigFromJSONFile` reads only `head_dim`;
+        Nemotron-H-4B-Base-8K and Nemotron-H-8B-Base-8K name it
+        `attention_head_dim`, so the importer raises on the shape of
+        `q_proj.weight`.
+  - [ ] The two 30B-A3B checkpoints (Nemotron-3-Nano, Nemotron-3.5-Lightning)
+        store one tensor per expert (`experts.N.up_proj.weight`);
+        `LoadMoEExpertSlab` needs one `experts.up_proj` tensor. Lightning
+        also has `mtp.*` tensors, which the importer refuses as unexpected.
+- [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
+      `LoadImportJSONObject`, `BuildFromPretrained` and the Nemotron-H reader.
+      `ReadMamba2ConfigFromJSONFile` needs it (the same `time_step_limit`
+      field), and so do `ReadModelType` and `ReadConfigInt` of
+      `neuralchatengine.pas`, which fall back without an error: the model type
+      reads "unknown" and the default `--ctx` ignores
+      `max_position_embeddings`. The other config readers that call `GetJSON`
+      directly can move to `LoadImportJSONObject`.
 - [ ] Zamba2 importer (model_type "zamba2") — the sibling Mamba-2 hybrid that
       additionally shares a small set of transformer blocks across depth with a
       per-invocation LoRA adapter; needs a shared-block + LoRA wiring helper

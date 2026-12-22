@@ -6400,6 +6400,9 @@ function MusicGenConfigToString(const Config: TMusicGenConfig): string;
 // weights.
 function ReadGenerationDefaultsFromJSONFile(
   const FileName: string): TGenerationDefaults;
+// JsonText with each bare Infinity, -Infinity and NaN (Python's json module
+// writes them, FPC's JSON parser rejects them) as a string; strings are kept.
+function QuoteNonFiniteJSONNumbers(const JsonText: string): string;
 // Convenience: reads generation_config.json from inside ModelDir (the snapshot
 // directory beside model.safetensors). Returns a not-Found record if absent.
 function ReadGenerationDefaultsFromDir(
@@ -7342,12 +7345,13 @@ type
     LayerNormEps: double;         // layer_norm_epsilon (default 1e-5)
     TieWordEmbeddings: boolean;   // tie_word_embeddings (default false)
     ModelType: string;            // 'nemotron_h'
-    Prefix: string;               // 'model.' (detected from the checkpoint)
+    Prefix: string;               // 'backbone.', 'model.' or '' (detected)
   end;
 
 // Reads an HF Nemotron-H config.json (model_type "nemotron_h"). The block
 // schedule comes from "hybrid_override_pattern" (string of M/*/-) or
-// "layers_block_type" (list of "mamba"/"attention"/"mlp"); one is required.
+// "layers_block_type" (list of "mamba" or "linear_attention", "attention" or
+// "full_attention", "mlp", "moe"); one is required.
 function ReadNemotronHConfigFromJSONFile(const FileName: string): TNemotronHConfig;
 
 function NemotronHConfigToString(const Config: TNemotronHConfig): string;
@@ -19563,6 +19567,42 @@ begin
   JsonText.LoadFromFile(FileName);
 end;
 
+function QuoteNonFiniteJSONNumbers(const JsonText: string): string;
+const
+  csNonFiniteNumbers: array[0..2] of string = ('-Infinity', 'Infinity', 'NaN');
+var
+  CharPos, TextLen, UncopiedStart, NumberPos: integer;
+  InsideString: boolean;
+begin
+  Result := '';
+  TextLen := Length(JsonText);
+  UncopiedStart := 1;
+  InsideString := false;
+  CharPos := 1;
+  while CharPos <= TextLen do
+  begin
+    case JsonText[CharPos] of
+      '"': InsideString := not InsideString;
+      '\': Inc(CharPos); // the escaped character never ends the string
+      '-', 'I', 'N':
+        if not InsideString then
+          for NumberPos := Low(csNonFiniteNumbers) to High(csNonFiniteNumbers) do
+            if Copy(JsonText, CharPos, Length(csNonFiniteNumbers[NumberPos])) =
+              csNonFiniteNumbers[NumberPos] then
+            begin
+              Result := Result +
+                Copy(JsonText, UncopiedStart, CharPos - UncopiedStart) +
+                '"' + csNonFiniteNumbers[NumberPos] + '"';
+              Inc(CharPos, Length(csNonFiniteNumbers[NumberPos]) - 1);
+              UncopiedStart := CharPos + 1;
+              break;
+            end;
+    end;
+    Inc(CharPos);
+  end;
+  Result := Result + Copy(JsonText, UncopiedStart, TextLen);
+end;
+
 // Reads and parses FileName as a JSON object (errors name ImporterName); the
 // caller frees the result.
 function LoadImportJSONObject(const FileName, ImporterName: string): TJSONObject;
@@ -19577,7 +19617,7 @@ begin
   try
     LoadImportJSONText(JsonText, FileName);
     try
-      Root := GetJSON(JsonText.Text);
+      Root := GetJSON(QuoteNonFiniteJSONNumbers(JsonText.Text));
     except
       on E: Exception do
         ImportError(ImporterName + ' import: config "' + FileName +
@@ -19593,6 +19633,30 @@ begin
     JsonText.Free;
   end;
   Result := TJSONObject(Root);
+end;
+
+// The prefix P for which P + KeySuffix is a tensor: '' when the bare key exists,
+// else the shortest '...'-prefix of a key ending in '.' + KeySuffix ('' if none).
+function FindTensorKeyPrefix(Reader: TNNetSafeTensorsReader;
+  const KeySuffix: string): string;
+var
+  TensorPos, MaxTensorPos: integer;
+  TensorKey, DottedSuffix: string;
+begin
+  Result := '';
+  if Reader.HasTensor(KeySuffix) then exit;
+  DottedSuffix := '.' + KeySuffix;
+  MaxTensorPos := Reader.Count - 1;
+  for TensorPos := 0 to MaxTensorPos do
+  begin
+    TensorKey := Reader.TensorName(TensorPos);
+    if (Length(TensorKey) > Length(DottedSuffix)) and
+       (Copy(TensorKey, Length(TensorKey) - Length(DottedSuffix) + 1,
+         Length(DottedSuffix)) = DottedSuffix) and
+       ((Result = '') or
+        (Length(TensorKey) - Length(KeySuffix) < Length(Result))) then
+      Result := Copy(TensorKey, 1, Length(TensorKey) - Length(KeySuffix));
+  end;
 end;
 
 // True when a tensor of Reader is the quant_state of a bitsandbytes 4-bit
@@ -63315,8 +63379,6 @@ function ReadNemotronHConfigFromJSONFile(
   const FileName: string): TNemotronHConfig;
 var
   LpMax: integer;
-  JsonText: TStringList;
-  Root: TJSONData;
   Obj: TJSONObject;
   ModelType, Pattern: string;
   Field, ListData: TJSONData;
@@ -63336,23 +63398,8 @@ var
   end;
 
 begin
-  if not FileExists(FileName) then
-    ImportError('Nemotron-H import: config file not found: ' + FileName);
-  JsonText := TStringList.Create;
-  Root := nil;
+  Obj := LoadImportJSONObject(FileName, 'Nemotron-H');
   try
-    LoadImportJSONText(JsonText, FileName);
-    try
-      Root := GetJSON(JsonText.Text);
-    except
-      on E: Exception do
-        ImportError('Nemotron-H import: config "' + FileName +
-          '" is not valid JSON (' + E.Message + ').');
-    end;
-    if not (Root is TJSONObject) then
-      ImportError('Nemotron-H import: config "' + FileName +
-        '" is not a JSON object.');
-    Obj := TJSONObject(Root);
     ModelType := Obj.Get('model_type', 'nemotron_h');
     if ModelType <> 'nemotron_h' then
       ImportError('Nemotron-H import: config model_type is "' + ModelType +
@@ -63360,7 +63407,8 @@ begin
     Result.ModelType := ModelType;
 
     // ---- block schedule: hybrid_override_pattern (string) OR
-    //      layers_block_type (list of "mamba"/"attention"/"mlp"/"moe") ----
+    //      layers_block_type (list; recent transformers calls the Mamba-2
+    //      block "linear_attention" and the attention "full_attention") ----
     Pattern := '';
     Field := Obj.Find('hybrid_override_pattern');
     if (Field <> nil) and (Field.JSONType = jtString) then
@@ -63375,13 +63423,16 @@ begin
         for i := 0 to LpMax do
         begin
           sb := LowerCase(Arr.Strings[i]);
-          if sb = 'mamba' then Pattern := Pattern + 'M'
-          else if sb = 'attention' then Pattern := Pattern + '*'
+          if (sb = 'mamba') or (sb = 'linear_attention') then
+            Pattern := Pattern + 'M'
+          else if (sb = 'attention') or (sb = 'full_attention') then
+            Pattern := Pattern + '*'
           else if sb = 'mlp' then Pattern := Pattern + '-'
           else if sb = 'moe' then Pattern := Pattern + 'E'
           else
             ImportError('Nemotron-H import: layers_block_type entry "' + sb +
-              '" is not one of mamba/attention/mlp/moe.');
+              '" is not one of mamba/linear_attention, ' +
+              'attention/full_attention, mlp, moe.');
         end;
       end;
     end;
@@ -63493,8 +63544,7 @@ begin
     Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', False);
     Result.Prefix := '';
   finally
-    Root.Free;
-    JsonText.Free;
+    Obj.Free;
   end;
 end;
 
@@ -63648,13 +63698,10 @@ begin
     try
       if Config.NumLayers < 1 then
         ImportError('Nemotron-H import: empty block schedule.');
-      if Reader.HasTensor('model.embeddings.weight') then
-        Config.Prefix := 'model.'
-      else if Reader.HasTensor('embeddings.weight') then
-        Config.Prefix := ''
-      else
-        ImportError('Nemotron-H import: neither "model.embeddings.weight" ' +
-          'nor "embeddings.weight" found - not a Nemotron-H checkpoint?');
+      Config.Prefix := FindTensorKeyPrefix(Reader, 'embeddings.weight');
+      if not Reader.HasTensor(Config.Prefix + 'embeddings.weight') then
+        ImportError('Nemotron-H import: no "embeddings.weight" tensor ' +
+          '(under any prefix) found - not a Nemotron-H checkpoint?');
       if (Reader.DimCount(Config.Prefix + 'embeddings.weight') <> 2) or
          (Reader.DimSize(Config.Prefix + 'embeddings.weight', 0) <>
           Config.VocabSize) or
@@ -87644,30 +87691,6 @@ begin
     ImportError('RRDBNet import: config "' + FileName + '": scale (' +
       IntToStr(Result.Scale) + ') * pixel_unshuffle (' +
       IntToStr(Result.PixelUnshuffle) + ') must be 2 or 4.');
-  end;
-end;
-
-// The prefix P for which P + KeySuffix is a tensor: '' when the bare key exists,
-// else the shortest '...'-prefix of a key ending in '.' + KeySuffix ('' if none).
-function FindTensorKeyPrefix(Reader: TNNetSafeTensorsReader;
-  const KeySuffix: string): string;
-var
-  TensorPos, MaxTensorPos: integer;
-  TensorKey, DottedSuffix: string;
-begin
-  Result := '';
-  if Reader.HasTensor(KeySuffix) then exit;
-  DottedSuffix := '.' + KeySuffix;
-  MaxTensorPos := Reader.Count - 1;
-  for TensorPos := 0 to MaxTensorPos do
-  begin
-    TensorKey := Reader.TensorName(TensorPos);
-    if (Length(TensorKey) > Length(DottedSuffix)) and
-       (Copy(TensorKey, Length(TensorKey) - Length(DottedSuffix) + 1,
-         Length(DottedSuffix)) = DottedSuffix) and
-       ((Result = '') or
-        (Length(TensorKey) - Length(KeySuffix) < Length(Result))) then
-      Result := Copy(TensorKey, 1, Length(TensorKey) - Length(KeySuffix));
   end;
 end;
 
@@ -121579,7 +121602,7 @@ begin
   try
     LoadImportJSONText(JsonText, ConfigPath);
     try
-      Root := GetJSON(JsonText.Text);
+      Root := GetJSON(QuoteNonFiniteJSONNumbers(JsonText.Text));
     except
       on E: Exception do
         ImportError('BuildFromPretrained: config "' + ConfigPath +
