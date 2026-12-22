@@ -4166,7 +4166,8 @@ end;
 // letters are treated as the Ll/Lo (lowercase) class (CJK is Lo, and most
 // accented Latin in the test corpus is lowercase), so the two letter
 // alternations collapse to the cl100k single letter run for those scripts.
-// \p{M} combining marks are not in the letter runs here: they split off.
+// Known differences: a \p{M} combining mark ends a letter run here, and CJK
+// text directly before a capitalized ASCII word is a piece of its own.
 procedure TNeuralHFTokenizer.SplitO200kPieces(const Segment: string;
   Pieces: TStringList);
 var
@@ -4193,10 +4194,8 @@ var
     Result := IsLetterCP(CP) and (not IsUpperLetterCP(CP));
   end;
 
-  // Tries the two letter alternations starting at Idx. Returns the index of
-  // the LAST matched codepoint (>= Idx) or -1 when neither alternation
-  // matches. HasLead := the segment may start with ONE optional
-  // [^\r\n\p{L}\p{N}] char glued to the letter run.
+  // Tries the two letter alternations at Idx: the index of the last matched
+  // codepoint, or -1 when no letter follows the optional lead char.
   function MatchLetterAlt(Idx: integer): integer;
   var
     P, LettersStart, UpperEnd, LowerEnd: integer;

@@ -28,7 +28,8 @@ ticket (see *Sanity check: does the model read the state?* in [ChatServer.md](Ch
 
 Both programs drive the generic model importer dispatch
 (`BuildFromPretrained` in `neural/neuralpretrained.pas`). It supports: qwen2, qwen2.5, qwen3,
-qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe, nemotron_h (see the
+qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe, nemotron_h (the
+dense checkpoints; the 30B-A3B mixture-of-experts ones do not load; see the
 tested-models list below).
 It is planned (coded) to support: mixtral,
 gemma/2/3, recurrent_gemma, phi, gpt_oss, gpt_neo(x), gptj,
@@ -187,7 +188,7 @@ row: through ChatServer's `POST /v1/systemone`):
 | HuggingFaceTB/SmolLM2-1.7B-Instruct | llama |
 | microsoft/Phi-3-mini-4k-instruct | phi3 |
 | allenai/OLMoE-1B-7B-0125-Instruct | olmoe |
-| nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 | nemotron_h |
+| nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 (`--gpu`) | nemotron_h |
 | state-spaces/mamba-130m-hf | mamba |
 | openai-community/gpt2 | gpt2 |
 | ZefanCai/Open-Jev-2B on Qwen/Qwen3.5-2B (`--decision-adapter`, `--int4 --gpu`) | qwen3_5 |
