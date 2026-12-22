@@ -1781,6 +1781,15 @@ the code and not tested:
 
 ## Bugs
 
+- [ ] `TNNetActNorm` weights can be overwritten after training, because the
+      initialised flag does not travel with the weights. A net that ran no
+      forward before `TNeuralFit.Fit` stays "not initialised": only the
+      worker clones run `Compute`. Its next forward, or the first forward
+      of its saved file, runs `DataDependentInit` over the trained weights.
+      `TNNetLayer.CopyWeights` does not copy the flag either, so the shadow
+      net of a `TNNetSWAWrapper` created before the first forward does the
+      same. Workaround: run one forward before cloning the net or calling
+      `Fit`.
 - [ ] The plain-Llama branch of the config reader (neuralpretrained.pas)
       reads `rope_theta` only at the top level of `config.json`. A config
       written by transformers 5 keeps it inside `rope_parameters`, so the
