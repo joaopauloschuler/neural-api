@@ -18109,7 +18109,7 @@ begin
   end;
 end;
 
-// --experimental-int8-input under --cpu --int8: every linear of tiny_llama runs
+// --int8-input under --cpu --int8: every linear of tiny_llama runs
 // int8 x int8, the notice counts them, and the logits drift within 5e-2.
 procedure TTestNeuralPretrained.TestLlamaChatInt8InputTakesInt8Path;
 const
@@ -18138,7 +18138,7 @@ begin
     // No EOS id in the vocabulary: both replies run to the token cap.
     WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
     Args.AddStrings([Dir, '--greedy', '--max-new-tokens', '4', '--cpu',
-      '--int8', '--experimental-int8-input', '--ctx', Ctx]);
+      '--int8', '--int8-input', '--ctx', Ctx]);
     AssertTrue('chat options parse', ParseArgs(Args, Opt));
     FNotices := '';
     Engine.OnNotice := @CaptureNotice;
@@ -18156,11 +18156,11 @@ begin
       end;
     AssertTrue('the net has linears', LinearCount > 0);
     AssertTrue('the notice counts ' + IntToStr(LinearCount) + ' linears: ' +
-      FNotices, Pos('under construction - ' + IntToStr(LinearCount) +
-        ' layers hold an int8 copy of their input and multiply it by their' +
-        ' quantized weights', FNotices) > 0);
+      FNotices, Pos('[--int8-input: ' + IntToStr(LinearCount) +
+        ' layers hold int8 codes of their input (one scale per token) and' +
+        ' multiply them by their quantized weights', FNotices) > 0);
     RunChatLogitAgreement(Dir, ['--cpu', '--int8', '--ctx', Ctx],
-      ['--cpu', '--int8', '--experimental-int8-input', '--ctx', Ctx], '',
+      ['--cpu', '--int8', '--int8-input', '--ctx', Ctx], '',
       Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
       FirstFreeRunDiff);
     WriteLn(Format('  int8 input: %d linears, MaxRelDrift=%.3e ' +
@@ -18261,7 +18261,7 @@ var
   end;
 
 begin
-  CheckWeightMode('llama', ['--int8', '--experimental-int8-input'],
+  CheckWeightMode('llama', ['--int8', '--int8-input'],
     {Vocab=}11);
   CheckWeightMode('llama_chat', ['--int4'], {Vocab=}8);
 end;

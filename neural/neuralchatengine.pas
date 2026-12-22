@@ -279,11 +279,9 @@ type
     // --experimental-fp16 (needs --gpu): the OpenCL matmuls read activations as half
     // (TNNet.OpenCLFP16); logits are not bit-exact, the speed effect depends on the device.
     ExperimentalFP16: boolean;
-    ExperimentalInt8Input: boolean; // --experimental-int8-input: TNNet.EnableInt8Input
-                                 // after the weights are quantized: on the CPU
-                                 // every linear and every MoE expert bank runs
-                                 // int8 x int8. A layer on OpenCL ignores it.
-                                 // Needs int8 or int4 weights
+    // --int8-input (TNNet.EnableInt8Input): on the CPU, linears and MoE expert banks with int8
+    // weights multiply int8 input codes, one scale per token. Not bit-exact; no effect on OpenCL.
+    Int8Input: boolean;
     PrefillWindow: integer;      // --prefill-window N: prefill the prompt N
                                  // tokens per forward on a width-N twin of
                                  // the net that borrows its weights (the
@@ -1400,13 +1398,13 @@ begin
   WriteLn('                        rejects a half kernel keeps FP32 activations. The');
   WriteLn('                        speed effect depends on the device: compare --stats');
   WriteLn('                        with and without the flag. Needs --gpu');
-  WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
-  WriteLn('                        (one scale per token). With --cpu every linear and');
-  WriteLn('                        every MoE expert bank multiplies them by its quantized');
-  WriteLn('                        weights. A layer that runs on OpenCL ignores it.');
-  WriteLn('                        --int4 on the CPU does so in the int4 linears without');
-  WriteLn('                        this flag; the expert banks keep int8 weights and');
-  WriteLn('                        need it. Ignored with --fp32');
+  WriteLn('  --int8-input          with --cpu, the linears and MoE expert banks with int8');
+  WriteLn('                        weights multiply int8 input codes (one scale per');
+  WriteLn('                        token) instead of FP32 inputs. Speeds up prompt');
+  WriteLn('                        processing more than decode. Logits are not');
+  WriteLn('                        bit-exact. A layer that runs on OpenCL ignores it.');
+  WriteLn('                        --int4 on the CPU uses int8 inputs for its linears');
+  WriteLn('                        without this option. Ignored with --fp32');
   WriteLn('  --no-gpu-shared-kernel  give each layer private OpenCL kernels and command');
   WriteLn('                        queue instead of the net-wide shared ones (default:');
   WriteLn('                        shared, which is faster). Each layer then waits for');
@@ -1611,7 +1609,7 @@ begin
   Result.GpuDevice := 0;
   Result.GpuSharedKernel := true; // shared kernels/queue (--no-gpu-shared-kernel)
   Result.ExperimentalFP16 := false; // FP32 activations; --experimental-fp16 opts into the halves
-  Result.ExperimentalInt8Input := false; // FP32 activations; --experimental-int8-input opts into int8
+  Result.Int8Input := false; // FP32 inputs; --int8-input opts into int8 input codes
   Result.Host := '127.0.0.1'; // loopback-only by default: a local inference
   Result.Port := 8080;        // server, not an internet-facing one
   Result.ErrorMsg := '';
@@ -1782,7 +1780,8 @@ begin
     end
     else if Arg = '--no-gpu-shared-kernel' then Opt.GpuSharedKernel := false
     else if Arg = '--experimental-fp16' then Opt.ExperimentalFP16 := true
-    else if Arg = '--experimental-int8-input' then Opt.ExperimentalInt8Input := true
+    else if (Arg = '--int8-input') or (Arg = '--experimental-int8-input') then
+      Opt.Int8Input := true
     else if Arg = '--selftest' then Opt.SelfTest := true
     else if (Arg = '--help') or (Arg = '-h') then Opt.ShowHelp := true
     else if Arg = '--greedy' then Opt.Greedy := true
@@ -3320,11 +3319,11 @@ begin
     Notice('[--experimental-fp16 ignored: OpenCL offload is off]');
     Opt.ExperimentalFP16 := false;
   end;
-  if Opt.ExperimentalInt8Input and (Opt.WeightMode = cwmFP32) then
+  if Opt.Int8Input and (Opt.WeightMode = cwmFP32) then
   begin
-    Notice('[--experimental-int8-input ignored: the int8 input feeds int8' +
-      ' weights only, and --fp32 was requested]');
-    Opt.ExperimentalInt8Input := false;
+    Notice('[--int8-input ignored: it gives int8 input codes to layers with' +
+      ' int8 weights, and --fp32 was requested]');
+    Opt.Int8Input := false;
   end;
 
   // Model: generic architecture dispatch, inference-only, int8 by default.
@@ -3607,19 +3606,22 @@ begin
   // After BuildQuantInt8/QuantizeWeightsInt8 (an FP32 layer is skipped) and
   // after EnableOpenCL (the CPU verdict is what routes to the int8 x int8
   // kernel). The armed count is the user's confirmation that ordering held.
-  if Opt.ExperimentalInt8Input then
+  if Opt.Int8Input then
   begin
-    Line := IntToStr(NN.EnableInt8Input()) + ' layers hold an int8 copy of' +
-      ' their input';
+    Line := IntToStr(NN.EnableInt8Input()) + ' layers hold int8 codes of' +
+      ' their input (one scale per token)';
     // Whether a layer runs on OpenCL can change per forward (WillOpenCL), so
     // with OpenCL on the notice claims no count of int8 x int8 layers.
     if OpenCLOn then
-      Line := Line + '; a layer that runs on OpenCL ignores it, a layer that' +
-        ' runs on the CPU multiplies it by its quantized weights'
+      Line := Line + '; a layer that runs on OpenCL ignores them, a layer' +
+        ' that runs on the CPU multiplies them by its quantized weights' +
+        ' instead of the FP32 input, which changes the logits'
     else
-      Line := Line + ' and multiply it by their quantized weights (int4' +
-        ' layers do so without the flag)';
-    Notice('[--experimental-int8-input: under construction - ' + Line + ']');
+      Line := Line + ' and multiply them by their quantized weights instead' +
+        ' of the FP32 input: this speeds up prompt processing more than' +
+        ' decode and changes the logits (int4 linears do so without the' +
+        ' option)';
+    Notice('[--int8-input: ' + Line + ']');
     if Assigned(WindowNN) then WindowNN.EnableInt8Input();
     if Assigned(TailNN) then TailNN.EnableInt8Input();
   end;
