@@ -84623,8 +84623,8 @@ var
   SeqLenM1, DkM1, DvM1: integer;
   Hk, Hv, Dk, Dv, DkDv, HkDk, HvDv: integer;
   FirstH, LastH: integer;
-  qb, kb, cb, ob, thv, knBase, hDv, hDkDv, zOff: integer;
-  tHkDk, tHk, khDk, idxK, tHvB, tHvDv: integer;
+  qb, kb, cb, ob, thv, hDv, hDkDv, zOff: integer;
+  khDk, idxK, tHvB, tHvDv: integer;
   CacheRow, StateBase, PrevStateBase, HvDkDv: integer;
   sumq, qinv, kinv, betav, pre, sp, ea, gval, decv: TNeuralFloat;
   msq, rinv, zv, sig, eps, scale: TNeuralFloat;
@@ -84654,34 +84654,37 @@ begin
   // k-head ranges touch disjoint [FirstH..LastH] slots, so this is race-free.
   for h := FirstH to LastH do
     FEaBuf[h] := NeuralExp(Min(ALog.FData[h], 30));
-  for t := 0 to SeqLenM1 do
+  // K-heads outside, tokens inside: the state of one k-head's value heads stays
+  // in the CPU cache over the whole sequence. Heads never read each other.
+  for kh := FirstKh to LastKh do
   begin
-    XtPtr := Prev.GetRawPtr(t, 0);
-    OutPtr := FOutput.GetRawPtr(t, 0);
-    if KeepSteps then
+    khDk := kh * Dk;                      // #11: invariant across the t loop
+    qb := FQOff + khDk;
+    kb := FKOff + khDk;
+    FirstH := kh * FRep;
+    LastH := FirstH + FRep - 1;
+    for t := 0 to SeqLenM1 do
     begin
-      CacheRow := t;
-      StateBase := t * HvDkDv;
-      PrevStateBase := StateBase - HvDkDv;
-    end
-    else
-    begin
-      CacheRow := 0;
-      StateBase := (t and 1) * HvDkDv;
-      PrevStateBase := HvDkDv - StateBase;
-    end;
-    // --- q/k per-head L2 norm (eps INSIDE the squared sum, HF-exact); q also
-    // picks up the 1/sqrt(Dk) scale so the kernel consumes it as-is.
-    tHkDk := CacheRow * HkDk;              // #11: invariant across the kh loop
-    tHk := CacheRow * Hk;
-    tHvB := CacheRow * Hv;                 // #11: invariant across the h loop
-    tHvDv := CacheRow * HvDv;
-    for kh := FirstKh to LastKh do
-    begin
-      khDk := kh * Dk;                    // #4: kh*Dk formed once (qb, cb, kb)
-      idxK := tHk + kh;                   // #4: FQInv/FKInv share shape
-      qb := FQOff + khDk;
-      cb := tHkDk + khDk;
+      XtPtr := Prev.GetRawPtr(t, 0);
+      OutPtr := FOutput.GetRawPtr(t, 0);
+      if KeepSteps then
+      begin
+        CacheRow := t;
+        StateBase := t * HvDkDv;
+        PrevStateBase := StateBase - HvDkDv;
+      end
+      else
+      begin
+        CacheRow := 0;
+        StateBase := (t and 1) * HvDkDv;
+        PrevStateBase := HvDkDv - StateBase;
+      end;
+      tHvB := CacheRow * Hv;               // #11: invariant across the h loop
+      tHvDv := CacheRow * HvDv;
+      // --- q/k per-head L2 norm (eps INSIDE the squared sum, HF-exact); q also
+      // picks up the 1/sqrt(Dk) scale so the kernel consumes it as-is.
+      idxK := CacheRow * Hk + kh;          // #4: FQInv/FKInv share shape
+      cb := CacheRow * HkDk + khDk;
       sumq := TNNetVolume.DotProduct(@XtPtr^[qb], @XtPtr^[qb], Dk);
       qinv := 1.0 / Sqrt(sumq + eps);
       FQInv.FData[idxK] := qinv;
@@ -84689,63 +84692,60 @@ begin
       // the exact (x*qinv)*scale rounding.
       for d := 0 to DkM1 do
         FQn.FData[cb + d] := XtPtr^[qb + d] * qinv * scale;
-      kb := FKOff + khDk;
       sumq := TNNetVolume.DotProduct(@XtPtr^[kb], @XtPtr^[kb], Dk);
       kinv := 1.0 / Sqrt(sumq + eps);
       FKInv.FData[idxK] := kinv;
       // #13: single-scalar scale-copy -> Move then in-place Mul (bit-exact).
       Move(XtPtr^[kb], FKn.FData[cb], Dk * csNeuralFloatSize);
       TNNetVolume.Mul(@FKn.FData[cb], kinv, Dk);
-    end;
-    // --- per-value-head gates + the shared gated delta-rule kernel.
-    for h := FirstH to LastH do
-    begin
-      kh := h div FRep;
-      thv := tHvB + h;
-      betav := Sigmoid(XtPtr^[FBOff + h]);
-      FBeta.FData[thv] := betav;
-      // g = -exp(A_log)*softplus(a + dt_bias) <= 0 -> decay = exp(g) in (0,1].
-      pre := XtPtr^[FAOff + h] + DtB.FData[h];
-      if pre > 30 then sp := pre
-      else if pre < -30 then sp := NeuralExp(pre)
-      else sp := pcr_logf(1 + NeuralExp(pre));
-      FSp.FData[thv] := sp;
-      ea := FEaBuf[h];
-      gval := -ea * sp;
-      decv := NeuralExp(gval);
-      FDecay.FData[thv] := decv;
-      if decode then
+      // --- per-value-head gates + the shared gated delta-rule kernel.
+      for h := FirstH to LastH do
       begin
-        // In-place carry on the persisted state (PrevS aliases CurS; the
-        // shared kernel supports it, ResetState zeroed the bank = S_{-1}=0).
-        CurSPtr := @FDecS.FData[h * DkDv];
-        PrevSPtr := CurSPtr;
-      end
-      else
-      begin
-        hDkDv := h * DkDv;
-        CurSPtr := @FS.FData[StateBase + hDkDv];
-        if t > 0 then PrevSPtr := @FS.FData[PrevStateBase + hDkDv]
-        else PrevSPtr := nil;
-      end;
-      knBase := tHkDk + kh * Dk;
-      hDv := h * Dv;
-      ob := tHvDv + hDv;
-      TNNetDeltaNet.DeltaRuleStep(PrevSPtr, CurSPtr,
-        @FKn.FData[knBase], @FQn.FData[knBase],
-        @XtPtr^[FVOff + hDv], @FErr.FData[ob],
-        @FO.FData[ob], betav, decv, Dk, Dv);
-      // --- per-head gated RMSNorm read-out: RMSNorm(o) * w * silu(z).
-      msq := TNNetVolume.DotProduct(@FO.FData[ob], @FO.FData[ob], Dv) / Dv;
-      rinv := 1.0 / Sqrt(msq + eps);
-      FRInv.FData[thv] := rinv;
-      zOff := FZOff + hDv;
-      for e := 0 to DvM1 do
-      begin
-        zv := XtPtr^[zOff + e];
-        sig := 1.0 / (1.0 + NeuralExp(-zv));
-        OutPtr^[hDv + e] :=
-          FO.FData[ob + e] * rinv * NormW.FData[e] * (zv * sig);
+        thv := tHvB + h;
+        betav := Sigmoid(XtPtr^[FBOff + h]);
+        FBeta.FData[thv] := betav;
+        // g = -exp(A_log)*softplus(a + dt_bias) <= 0 -> decay = exp(g) in (0,1].
+        pre := XtPtr^[FAOff + h] + DtB.FData[h];
+        if pre > 30 then sp := pre
+        else if pre < -30 then sp := NeuralExp(pre)
+        else sp := pcr_logf(1 + NeuralExp(pre));
+        FSp.FData[thv] := sp;
+        ea := FEaBuf[h];
+        gval := -ea * sp;
+        decv := NeuralExp(gval);
+        FDecay.FData[thv] := decv;
+        if decode then
+        begin
+          // In-place carry on the persisted state (PrevS aliases CurS; the
+          // shared kernel supports it, ResetState zeroed the bank = S_{-1}=0).
+          CurSPtr := @FDecS.FData[h * DkDv];
+          PrevSPtr := CurSPtr;
+        end
+        else
+        begin
+          hDkDv := h * DkDv;
+          CurSPtr := @FS.FData[StateBase + hDkDv];
+          if t > 0 then PrevSPtr := @FS.FData[PrevStateBase + hDkDv]
+          else PrevSPtr := nil;
+        end;
+        hDv := h * Dv;
+        ob := tHvDv + hDv;
+        TNNetDeltaNet.DeltaRuleStep(PrevSPtr, CurSPtr,
+          @FKn.FData[cb], @FQn.FData[cb],
+          @XtPtr^[FVOff + hDv], @FErr.FData[ob],
+          @FO.FData[ob], betav, decv, Dk, Dv);
+        // --- per-head gated RMSNorm read-out: RMSNorm(o) * w * silu(z).
+        msq := TNNetVolume.DotProduct(@FO.FData[ob], @FO.FData[ob], Dv) / Dv;
+        rinv := 1.0 / Sqrt(msq + eps);
+        FRInv.FData[thv] := rinv;
+        zOff := FZOff + hDv;
+        for e := 0 to DvM1 do
+        begin
+          zv := XtPtr^[zOff + e];
+          sig := 1.0 / (1.0 + NeuralExp(-zv));
+          OutPtr^[hDv + e] :=
+            FO.FData[ob + e] * rinv * NormW.FData[e] * (zv * sig);
+        end;
       end;
     end;
   end;
