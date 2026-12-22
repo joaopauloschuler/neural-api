@@ -365,10 +365,15 @@
     settings = storedSettings && typeof storedSettings === 'object' && !Array.isArray(storedSettings) ? storedSettings : {};
   }
 
-  // Another tab changed a draft: take it, unless the message box here holds text for it.
-  function onDraftStorageChange(id, text) {
-    if (id !== data.openId || !input.value.trim()) {
-      drafts[id] = text || '';
+  // Another tab changed or sent a draft: take it, unless the message box here holds other text.
+  function onDraftStorageChange(id, oldText, text) {
+    var isShown = id === data.openId;
+    if (isShown && input.value.trim() && input.value !== oldText) {
+      return;
+    }
+    drafts[id] = text || '';
+    if (isShown) {
+      showDraft();
     }
   }
 
@@ -387,7 +392,7 @@
   // the conversation this tab is writing a reply into.
   function onStorageChange(event) {
     if (!isStorageBroken && event.key && event.key.indexOf(DRAFT_KEY_PREFIX) === 0) {
-      onDraftStorageChange(event.key.slice(DRAFT_KEY_PREFIX.length), event.newValue);
+      onDraftStorageChange(event.key.slice(DRAFT_KEY_PREFIX.length), event.oldValue, event.newValue);
       return;
     }
     if (isStorageBroken || !event.key || event.key.indexOf(CONVERSATION_KEY_PREFIX) !== 0) {
@@ -501,8 +506,8 @@
     }
   }
 
-  // Saves the message box as the open conversation's draft. The first text of an empty
-  // conversation stores that conversation too, so a reload finds it.
+  // Saves the message box as the open conversation's draft, and stores a conversation
+  // without messages that is not stored yet, so a reload finds the draft.
   function saveDraft() {
     var conversation = openConversation();
     if (!conversation) {
@@ -512,10 +517,11 @@
       conversation = createConversation();
       renderConversationList();
     }
-    var wasEmpty = isEmptyConversation(conversation);
+    var key = conversationKey(conversation.id);
     setDraft(conversation.id, input.value);
-    if (wasEmpty && drafts[conversation.id]) {
-      tryStore(conversationKey(conversation.id), conversation);
+    if (conversation.messages.length === 0 && drafts[conversation.id] && webui.storage.get(key) === null) {
+      tryStore(key, conversation);
+      saveOpenId();
     }
   }
 
