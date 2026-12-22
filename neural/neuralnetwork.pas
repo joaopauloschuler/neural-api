@@ -13373,7 +13373,7 @@ type
       //   o[e]    = sum_d S_t[d,e] q[d]        (read-out -> OutPtr)
       // Decay=1 is EXACTLY the classic TNNetDeltaNet step; TNNetGatedDeltaNet
       // calls it per head with Decay=exp(g_t) (the Qwen3.5 gated delta rule).
-      // PrevS may alias CurS (in-place carry, the incremental-decode path);
+      // PrevS may alias CurS (in-place carry: decode, or a not trainable layer);
       // rows are contiguous over the value axis so every update vectorizes.
       class procedure DeltaRuleStep(PrevS, CurS, KPtr, QPtr, VPtr, ErrPtr,
         OutPtr: TNeuralFloatArrPtr; Beta, Decay: TNeuralFloat; Dk, Dv: integer);
@@ -84118,7 +84118,7 @@ begin
   // Decayed carry + rank-1 corrective write, fused with the read-out
   // o[e] = sum_d S_t[d,e] q[d]: row d is written once (by this iteration) and
   // read once (right after), so the state row is consumed while still hot and
-  // the second sweep over S disappears. PrevS may alias CurS (in-place decode
+  // the second sweep over S disappears. PrevS may alias CurS (in-place
   // carry); both rows are contiguous over e.
   FillChar(OutPtr^[0], Dv * csNeuralFloatSize, 0);
   rowOff := 0;
@@ -84464,14 +84464,9 @@ var
   CacheRows, Hk, Hv, Dk, Dv: integer;
 begin
   Hk := FNumKHeads; Hv := FNumVHeads; Dk := FHeadDimK; Dv := FHeadDimV;
-  if FIsTrainable then
-  begin
-    CacheRows := FOutput.SizeX;
-  end
-  else
-  begin
-    CacheRows := 1;
-  end;
+  if FIsTrainable
+    then CacheRows := FOutput.SizeX
+    else CacheRows := 1;
   FQn.ReSize(CacheRows, 1, Hk * Dk);  FKn.ReSize(CacheRows, 1, Hk * Dk);
   FQInv.ReSize(CacheRows, 1, Hk);     FKInv.ReSize(CacheRows, 1, Hk);
   FBeta.ReSize(CacheRows, 1, Hv);     FDecay.ReSize(CacheRows, 1, Hv);
@@ -84571,8 +84566,8 @@ begin
 end;
 
 // Full-sequence scan AND the O(1)-per-step incremental decode share this one
-// forward: the ONLY difference is where the matrix state lives (the per-t FS
-// cache for BPTT vs the persisted FDecS bank advanced in place). Driving a
+// forward: the ONLY difference is where the matrix state lives (FS, from a zero
+// state at token 0, vs the persisted FDecS bank advanced in place). Driving a
 // sequence token-by-token through the decode path therefore reproduces the
 // full-sequence output exactly (same shared kernel, same order).
 procedure TNNetGatedDeltaNet.Compute();

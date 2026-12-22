@@ -42700,6 +42700,16 @@ begin
     NN.Compute(Input);
     NNNotTrainable.Compute(Input);
     AssertSameOutput(' second input');
+    if NotTrainable is TNNetRecurrentDecodeBase then
+    begin
+      // The decode state starts at zero, and the next forward must not read it.
+      TNNetRecurrentDecodeBase(NotTrainable).BeginIncrementalDecode();
+      NNNotTrainable.Compute(Input);
+      AssertSameOutput(' decode session');
+      TNNetRecurrentDecodeBase(NotTrainable).EndIncrementalDecode();
+      NNNotTrainable.Compute(Input);
+      AssertSameOutput(' after the decode session');
+    end;
     if NotTrainable is TNNetRetention then
     begin
       AssertEquals(Msg + ' scores, trainable', SeqLen * SeqLen,

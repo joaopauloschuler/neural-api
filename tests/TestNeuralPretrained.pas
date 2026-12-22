@@ -20010,10 +20010,10 @@ end;
 // session production wraps it in, the width-256 borrowing twin's
 // NonWeightBytes stay within 2x its layer outputs (the convolution kernels'
 // FOutputRaw and bias rows are the rest); every TNNetGatedDeltaNet keeps one
-// scratch row and two matrix-state rows instead of 256 BPTT rows; the same
+// scratch row and one state row instead of 256 BPTT rows; the same
 // graph built trainable costs more than twice as much; SetTrainable(true)
 // after the build brings the BPTT caches back; and the inference forward
-// (two alternating state rows) matches the trainable forward within 1e-4.
+// (one state row, updated in place) matches the trainable forward within 1e-4.
 // The fixture config caps the context at 16, so a copy with a 4096 cap is
 // written to a temp file. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestQwen35BorrowedTwinInferenceMemory;
@@ -20083,7 +20083,7 @@ begin
       begin
         Inc(DeltaCnt);
         if FirstTrainedDelta = nil then FirstTrainedDelta := TrainedLayer;
-        // One scratch row, two state rows and FDecS against 256 BPTT rows.
+        // One scratch row, one state row and FDecS against 256 BPTT rows.
         AssertTrue(Format('DeltaNet at %d: twin %d bytes vs trainable %d',
           [LayerCnt, TwinLayer.NonWeightBytes(), TrainedLayer.NonWeightBytes()]),
           8 * TwinLayer.NonWeightBytes() < TrainedLayer.NonWeightBytes());
@@ -20118,7 +20118,7 @@ begin
     Solo.SetTrainable({pTrainable=}false);
     AssertEquals('SetTrainable(false) releases them again',
       SoloInferenceBytes, Solo.GetLastLayer().NonWeightBytes());
-    // The inference net's two alternating state rows against the trainable
+    // The inference net's one state row against the trainable
     // net's per-step cache; 1e-4 because AVX builds sum the low-memory and the
     // tiled dot products in different orders.
     Inference16 := BuildQwen35FromSafeTensorsEx(
