@@ -13354,8 +13354,8 @@ type
       FGradWb: TNNetVolume;          // Depth-long grad accumulator (w_beta)
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-      // Sizes the per-token caches and the backward accumulators for the current
-      // trainability; SetPrevLayer and SetTrainable both call it.
+      // Trainable: one cache row and one state row per token, for Backpropagate.
+      // Not trainable: one cache row and two alternating state rows.
       procedure SizeSequenceCaches();
     public
       constructor Create(); override;
@@ -13605,8 +13605,8 @@ type
       FGradBa: TNNetVolume;          // Depth-long grad accumulator (b_a)
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf, FgaBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-      // Sizes the per-token caches and the backward accumulators for the current
-      // trainability; SetPrevLayer and SetTrainable both call it.
+      // Trainable: one cache row and one state row per token, for Backpropagate.
+      // Not trainable: one cache row and two alternating state rows.
       procedure SizeSequenceCaches();
     public
       constructor Create(); override;
@@ -84016,8 +84016,6 @@ begin
   AddMissingNeurons(5);
 end;
 
-// A trainable layer keeps every token's caches for Backpropagate. A layer that
-// is not trainable keeps one row of them and two state rows that alternate.
 procedure TNNetDeltaNet.SizeSequenceCaches();
 var
   CacheRows, StateRows, Depth, ScratchSize: integer;
@@ -85469,8 +85467,6 @@ begin
   AddMissingNeurons(5);
 end;
 
-// A trainable layer keeps every token's caches for Backpropagate. A layer that
-// is not trainable keeps one row of them and two state rows that alternate.
 procedure TNNetGatedLinearAttention.SizeSequenceCaches();
 var
   CacheRows, StateRows, Depth, ScratchSize: integer;

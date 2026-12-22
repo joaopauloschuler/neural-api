@@ -5333,13 +5333,14 @@ cannot pay for its own transfer.
 
 (The blockwise-scan family below. A per-token scan updates the state once per
 token; a blockwise scan updates it once per block of tokens, with matrix products
-inside the block. In this family only `TNNetRetention` is quadratic in SeqLen; the per-token
-scans are already linear, so a blockwise scan makes them faster by a constant
-factor only. A blockwise scan is not the thread split (`ChunkEligible`,
-`ChunkWorkCount`, `PrepareChunkedForward`), which divides one forward among
-threads. It serves the forward of a layer that is not trainable: training keeps
-the per-token scan, whose per-token states `Backpropagate` reads. Each entry
-needs a test of the blockwise scan against the per-token scan.)
+inside the block. Of these recurrences only `TNNetRetention` is quadratic in
+SeqLen; the per-token scans are already linear, so a blockwise scan makes them
+faster by a constant factor only. A blockwise scan is not the thread split
+(`ChunkEligible`, `ChunkWorkCount`, `PrepareChunkedForward`), which divides one
+forward among threads. A blockwise scan serves the forward of a layer that is
+not trainable: training keeps the per-token scan, whose per-token states
+`Backpropagate` reads. Each entry needs a test of the blockwise scan against the
+per-token scan.)
 
 - [ ] `TNNetDeltaNet` blockwise scan for the inference forward (the WY-matrix
       form of Yang et al. 2024, arXiv:2406.06484).

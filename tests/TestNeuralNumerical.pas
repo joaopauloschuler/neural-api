@@ -51,15 +51,10 @@ type
     // OnAttentionProbabilities hook of TestAttentionProbabilitiesHook: one-hot
     // on the first key.
     procedure AttentionToFirstKey(Layer: TNNetLayer; Probabilities: TNNetVolume);
-    // NotTrainable gives Trainable's exact output with the same weights, and its
-    // Backpropagate changes neither its weights nor the input error.
+    // Both layers give the same output, also after Trainable.SetTrainable(false/true);
+    // Backpropagate of NotTrainable changes neither its weights nor the input error.
     procedure CheckNotTrainableCell(const Msg: string;
       Trainable, NotTrainable: TNNetLayer; SeqLen, InputDepth: integer);
-    // Finite-difference checks; TrainableAgain first runs SetTrainable(false)
-    // and SetTrainable(true) on the attached layer.
-    procedure CheckDeltaNetWeightGradient(TrainableAgain: boolean);
-    procedure CheckGLAWeightGradient(TrainableAgain: boolean);
-    procedure CheckRetentionLearnableGammaGradient(TrainableAgain: boolean);
     // Shared bodies of the per-channel scan OpenCL tests (TNNetTokenShift,
     // TNNetDiagonalSSM, TNNetWKV): AClass reads InDepth-wide token rows.
     procedure CheckChannelScanResidentChainParity(AClass: TNNetLayerClass;
@@ -1557,10 +1552,10 @@ type
     procedure TestDeltaNetShapeInference;
     procedure TestDeltaNetInputGradientCheck;
     procedure TestDeltaNetWeightGradientCheck;
-    procedure TestDeltaNetTrainableAgainWeightGradientCheck;
     procedure TestDeltaNetNotTrainable;
     procedure TestDeltaNetSerializationRoundTrip;
     procedure TestDeltaNetRecallSmokeTrain;
+    procedure TestGatedDeltaNetNotTrainable;
     procedure TestGatedDeltaNetForwardReference;
     procedure TestGatedDeltaNetDeltaNetDegenerateParity;
     procedure TestGatedDeltaNetIncrementalDecodeEquivalence;
@@ -1575,7 +1570,6 @@ type
     procedure TestGLAShapeInference;
     procedure TestGLAInputGradientCheck;
     procedure TestGLAWeightGradientCheck;
-    procedure TestGLATrainableAgainWeightGradientCheck;
     procedure TestGLANotTrainable;
     procedure TestGLASerializationRoundTrip;
     procedure TestGLARecallSmokeTrain;
@@ -2130,7 +2124,6 @@ type
     procedure TestRetentionRecurrentEquivalence;
     procedure TestRetentionSerializationRoundTrip;
     procedure TestRetentionLearnableGammaGradientCheck;
-    procedure TestRetentionTrainableAgainGradientCheck;
     procedure TestRetentionNotTrainable;
     procedure TestRetentionLearnableGammaSerializationRoundTrip;
     procedure TestLinearAttentionGradientCheck;
@@ -19950,7 +19943,7 @@ begin
     'Retention', 3, 1, 12, 1e-5);
 end;
 
-procedure TTestNeuralNumerical.CheckRetentionLearnableGammaGradient(TrainableAgain: boolean);
+procedure TTestNeuralNumerical.TestRetentionLearnableGammaGradientCheck;
 // Learnable-gamma RetNet head: gamma = sigmoid(raw), raw the single weight of
 // neuron 0. Two checks in one block (shared RNG):
 //   (1) central-difference of the TRAINABLE raw scalar vs analytic -Delta[0]
@@ -19990,11 +19983,6 @@ begin
     NN.AddLayer(TNNetInput.Create(SeqLen, 1, 3 * Dk, 1));
     Rtn := TNNetRetention.Create(Dk, 0.9, {LearnGamma=}true);
     NN.AddLayer(Rtn);
-    if TrainableAgain then
-    begin
-      Rtn.SetTrainable(false);
-      Rtn.SetTrainable(true);
-    end;
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
 
@@ -20053,16 +20041,6 @@ begin
     InputPlus.Free;
     Desired.Free;
   end;
-end;
-
-procedure TTestNeuralNumerical.TestRetentionLearnableGammaGradientCheck;
-begin
-  CheckRetentionLearnableGammaGradient({TrainableAgain=}false);
-end;
-
-procedure TTestNeuralNumerical.TestRetentionTrainableAgainGradientCheck;
-begin
-  CheckRetentionLearnableGammaGradient({TrainableAgain=}true);
 end;
 
 procedure TTestNeuralNumerical.TestRetentionNotTrainable;
@@ -42673,6 +42651,17 @@ var
   NN, NNNotTrainable: TNNet;
   Input, Desired: TNNetVolume;
   NeuronPos, Pos: integer;
+  MakeTrainable: boolean;
+
+  procedure AssertSameOutput(const Step: string);
+  var OutputPos: integer;
+  begin
+    AssertEquals(Msg + Step + ' output size', Trainable.Output.Size,
+      NotTrainable.Output.Size);
+    for OutputPos := 0 to Trainable.Output.Size - 1 do
+      AssertEquals(Msg + Step + ' output at ' + IntToStr(OutputPos),
+        Trainable.Output.Raw[OutputPos], NotTrainable.Output.Raw[OutputPos], 0);
+  end;
 
   procedure AssertWeightsUnchanged();
   var WeightPos: integer;
@@ -42705,17 +42694,19 @@ begin
     Desired.Fill(0.5);
     NN.Compute(Input);
     NNNotTrainable.Compute(Input);
-    AssertEquals(Msg + ' output size', Trainable.Output.Size,
-      NotTrainable.Output.Size);
-    for Pos := 0 to Trainable.Output.Size - 1 do
-      AssertEquals(Msg + ' output at ' + IntToStr(Pos), Trainable.Output.Raw[Pos],
-        NotTrainable.Output.Raw[Pos], 0);
+    AssertSameOutput('');
     if NotTrainable is TNNetRetention then
     begin
       AssertEquals(Msg + ' scores, trainable', SeqLen * SeqLen,
         TNNetRetention(Trainable).RetentionScores.Size);
       AssertEquals(Msg + ' scores, not trainable', 1,
         TNNetRetention(NotTrainable).RetentionScores.Size);
+    end;
+    for MakeTrainable := false to true do
+    begin
+      Trainable.SetTrainable(MakeTrainable);
+      NN.Compute(Input);
+      AssertSameOutput(' after SetTrainable(' + BoolToStr(MakeTrainable, true) + ')');
     end;
 
     // TNNet.Backpropagate zeroes every OutputError before the backward pass.
@@ -43957,7 +43948,7 @@ begin
   end;
 end;
 
-procedure TTestNeuralNumerical.CheckDeltaNetWeightGradient(TrainableAgain: boolean);
+procedure TTestNeuralNumerical.TestDeltaNetWeightGradientCheck;
 var
   NN: TNNet;
   Input, Desired: TNNetVolume;
@@ -43992,11 +43983,6 @@ begin
     NN.AddLayer(TNNetInput.Create(3, 1, 3, 1));
     L := TNNetDeltaNet.Create();
     NN.AddLayer(L);
-    if TrainableAgain then
-    begin
-      L.SetTrainable(false);
-      L.SetTrainable(true);
-    end;
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
 
@@ -44034,16 +44020,6 @@ begin
   end;
 end;
 
-procedure TTestNeuralNumerical.TestDeltaNetWeightGradientCheck;
-begin
-  CheckDeltaNetWeightGradient({TrainableAgain=}false);
-end;
-
-procedure TTestNeuralNumerical.TestDeltaNetTrainableAgainWeightGradientCheck;
-begin
-  CheckDeltaNetWeightGradient({TrainableAgain=}true);
-end;
-
 procedure TTestNeuralNumerical.TestDeltaNetNotTrainable;
 const
   InputDepth = 11;
@@ -44054,6 +44030,19 @@ begin
     CheckNotTrainableCell('DeltaNet SeqLen=' + IntToStr(SeqLen),
       TNNetDeltaNet.Create(),
       TNNetDeltaNet.Create(), SeqLen, InputDepth);
+end;
+
+procedure TTestNeuralNumerical.TestGatedDeltaNetNotTrainable;
+const
+  Hk = 2; Hv = 4; Dk = 3; Dv = 9;
+  InputDepth = 2 * Hk * Dk + 2 * Hv * Dv + 2 * Hv;
+var
+  SeqLen: integer;
+begin
+  for SeqLen in [1, 2, 9] do
+    CheckNotTrainableCell('GatedDeltaNet SeqLen=' + IntToStr(SeqLen),
+      TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv),
+      TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv), SeqLen, InputDepth);
 end;
 
 procedure TTestNeuralNumerical.TestDeltaNetSerializationRoundTrip;
@@ -45380,7 +45369,7 @@ begin
   end;
 end;
 
-procedure TTestNeuralNumerical.CheckGLAWeightGradient(TrainableAgain: boolean);
+procedure TTestNeuralNumerical.TestGLAWeightGradientCheck;
 var
   NN: TNNet;
   Input, Desired: TNNetVolume;
@@ -45415,11 +45404,6 @@ begin
     NN.AddLayer(TNNetInput.Create(3, 1, 3, 1));
     L := TNNetGatedLinearAttention.Create();
     NN.AddLayer(L);
-    if TrainableAgain then
-    begin
-      L.SetTrainable(false);
-      L.SetTrainable(true);
-    end;
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
 
@@ -45456,16 +45440,6 @@ begin
   finally
     NN.Free; Input.Free; Desired.Free;
   end;
-end;
-
-procedure TTestNeuralNumerical.TestGLAWeightGradientCheck;
-begin
-  CheckGLAWeightGradient({TrainableAgain=}false);
-end;
-
-procedure TTestNeuralNumerical.TestGLATrainableAgainWeightGradientCheck;
-begin
-  CheckGLAWeightGradient({TrainableAgain=}true);
 end;
 
 procedure TTestNeuralNumerical.TestGLANotTrainable;
