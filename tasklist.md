@@ -1233,8 +1233,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         the whole net a second time (2364-2380). `cfDeepSeek` exists
         (neuralchat.pas:138); a template that no fixed format matches goes
         to the mini-Jinja interpreter (neuralchat.pas:2312).
-      Suspected defects found while reading (both unconfirmed, nothing was
-      run):
+      Suspected defect found while reading (unconfirmed, nothing was run):
       - DV1: the reference multiplies the attention score scale by
         `yarn_get_mscale(factor, mscale_all_dim)^2` (`yarn_apply_mscale`,
         v2:289-296 used at v2:355; v3:279-286 used at v3:417). The DeepSeek
@@ -1243,12 +1242,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
         dates from 2026-06-13; the installed transformers from 2026-09-23.
         For DeepSeek-V2-Lite (RECALLED: factor 40, mscale_all_dim 0.707)
         the factor is 1.59.
-      - DV2: `TNNet.CreateLayer` rebuilds the routing gate with
-        `TNNetTopKGate.Create(St[0])` (neuralnetwork.pas:146792, 147257)
-        and does not pass `St[1]`, so a net saved with `norm_topk_prob =
-        false` (every DeepSeek-V2 net) reloads with renormalizing routing
-        gates. `TestTopKGateLoadFromString` (TestNeuralNumerical.pas:102823)
-        covers the default only.
       What a "deepseek_v3" checkpoint needs beyond what the DeepSeek
       builder builds:
       - Config keys. V2-Lite values are RECALLED; V3 values are the
@@ -1415,11 +1408,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         passes on the regenerated fixture (mscale_all_dim 0.5, factor 4:
         scale 1.143) and asserts the scale value; `TestDeepSeekV2LogitParity`
         unchanged. Depends on: nothing.
-  - [ ] DV2. Group-limited selection on the routing gate, and `CreateLayer`
-        keeps the routing-gate parameters. `TNNetTopKGate.Create(TopCnt;
-        pRenormalize = true; pGroupCnt = 1; pKeptGroupCnt = 1;
-        pGroupScoreTopCnt = 1)` and `TNNetBiasBalancedTopKGate.Create(
-        TopCnt; BiasSpeed; pGroupCnt = 1; pKeptGroupCnt = 1;
+  - [ ] DV2. Group-limited selection on the routing gate.
+        `TNNetTopKGate.Create(TopCnt; pRenormalize = true;
+        pGroupCnt = 1; pKeptGroupCnt = 1; pGroupScoreTopCnt = 1)` and
+        `TNNetBiasBalancedTopKGate.Create(TopCnt; BiasSpeed; pGroupCnt = 1; pKeptGroupCnt = 1;
         pGroupScoreTopCnt = 2)` store them in `FStruct[2..4]` (0 and 1 both
         mean one group, so strings saved before this change load as
         today). New protected `TNNetTopKGate.MarkSurvivors(StartPos:
@@ -1437,10 +1429,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `pGroupScoreTopCnt`, a kept-group count outside 1..group count, and
         `TopCnt` above kept groups x experts per group (the reference would
         select masked experts there, v3:162-164). `WillOpenCL` (120979)
-        answers false with more than one group. `CreateLayer` (146792-146793
-        and 147257-147258) passes `St[1] <> 1`, `St[2]`, `St[3]`, `St[4]`,
-        which also fixes the lost raw flag. Rewrite the two class comments
-        (17206-17227, 17302-17327) to state the parameters. Tests in
+        answers false with more than one group. Both layer lists of
+        `CreateLayer` also pass `St[2]`, `St[3]`, `St[4]`. Rewrite the
+        two class comments to state the parameters. Tests in
         TestNeuralNumerical.pas:
         `TestTopKGateGroupLimitedSelection` (one token, 8 scores in 4
         groups of 2: [0.9, 0.0 | 0.8, 0.0 | 0.6, 0.6 | 0.5, 0.55], keep 2
@@ -1453,12 +1444,12 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `TestTopKGateGroupLimitedGradientCheck` (the body of
         `TestTopKGateGradientCheck`, 102728, with groups, raw and
         renormalized);
-        `TestTopKGateLoadFromStringKeepsRawAndGroups` (both classes:
+        `TestTopKGateLoadFromStringKeepsGroups` (both classes:
         `SaveToString` / `LoadFromString` gives the same structure string
-        and the same output for a raw routing gate and for one with
-        groups); in the OpenCL parity family (86744-86832) one case where a
-        routing gate with groups under OpenCL gives the CPU output and
-        counts a host forward (120994). Depends on: nothing.
+        and the same output for a routing gate with groups); in the
+        OpenCL parity family one case where a routing gate with groups
+        under OpenCL gives the CPU output and counts a host forward.
+        Depends on: nothing.
   - [ ] DV3. The DeepSeek builder puts the routed experts on the expert
         banks. First step: read `SupportsInt4Weights` (neuralnetwork.pas:
         1356, 17967, 92652) and `TNNetLayerConcatedWeights.
@@ -1698,11 +1689,19 @@ Suspected, unconfirmed:
 
 Confirmed by reading the code, not reproduced by a run:
 
-- [ ] `TNNet.CreateLayer` drops the no-renormalize flag of `TNNetTopKGate`.
-      neuralnetwork.pas:146792 and 147257 call `TNNetTopKGate.Create(St[0])`
-      and ignore `St[1]`. A saved DeepSeek-V2 net (`norm_topk_prob=false`)
-      reloads with renormalizing routing gates and gives different logits.
-      `TestTopKGateLoadFromString` covers the default only. Fixed by DV2.
+- [ ] `TNNet.CreateLayer` drops saved fields of these layers, so a net from
+      `LoadFromString` or `TNNet.Clone` differs from the saved one:
+      - `TNNetSelectiveSSM` built by `CreateJambaInner`: the inner-norm mode,
+        the dt rank and the norm epsilon. The layer gets 6 neurons instead of
+        10, so loading the weights of a Jamba or Falcon-Mamba net reports an
+        error.
+      - `TNNetSwinV2WindowAttention`: the logit scale returns to 1.0. The
+        output is wrong and no error is reported.
+      - `TNNetActNorm`: the initialised flag. The first forward of the forward
+        map overwrites the loaded weights from its input.
+      - `TNNetConvolution` and its descendants that accept `EnableWinograd`:
+        the Winograd flag. The reloaded layer runs the direct path; only
+        speed and rounding change.
 - [ ] `Replace` normalizer with a regex. In `AddNormalizer`
       (neuralhftokenizer.pas) any `{"Regex": ...}` pattern other than `\s+`
       takes the literal branch with an empty pattern: it replaces nothing and

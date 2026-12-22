@@ -1914,6 +1914,8 @@ type
     procedure TestTopKGateForward;
     procedure TestTopKGateGradientCheck;
     procedure TestTopKGateLoadFromString;
+    procedure TestTopKGateLoadFromStringKeepsRawFlag;
+    procedure TestTopKGateLoadsOldStructureAsRenormalizing;
     procedure TestLoadBalanceLossForwardPassthrough;
     procedure TestLoadBalanceLossGradient;
     procedure TestLoadBalanceLossCollapsedVsBalanced;
@@ -105282,6 +105284,97 @@ begin
   finally
     NN.Free;
     NN2.Free;
+    Input.Free;
+  end;
+end;
+
+// A raw (not renormalizing) gate stays raw after LoadFromString and Clone.
+procedure TTestNeuralNumerical.TestTopKGateLoadFromStringKeepsRawFlag;
+const
+  cTopCnt = 3;
+  cE = 5;
+var
+  NN, Loaded, Cloned: TNNet;
+  Input: TNNetVolume;
+  ExpertPos: integer;
+  Expected: TNeuralFloat;
+begin
+  NN := TNNet.Create();
+  Loaded := TNNet.Create();
+  Cloned := nil;
+  Input := TNNetVolume.Create(1, 1, cE);
+  try
+    NN.AddLayer(TNNetInput.Create(1, 1, cE, 1));
+    NN.AddLayer(TNNetTopKGate.Create(cTopCnt, {pRenormalize=}false));
+    Loaded.LoadFromString(NN.SaveToString());
+    Cloned := NN.Clone();
+    for ExpertPos := 0 to cE - 1 do
+      Input[0, 0, ExpertPos] := 0.05 + 0.2 * ExpertPos;
+    NN.Compute(Input);
+    Loaded.Compute(Input);
+    Cloned.Compute(Input);
+    for ExpertPos := 0 to cE - 1 do
+    begin
+      // The inputs ascend, so the last cTopCnt experts survive unscaled.
+      if ExpertPos >= cE - cTopCnt
+        then Expected := Input.Raw[ExpertPos]
+        else Expected := 0;
+      AssertEquals('Raw gate output ' + IntToStr(ExpertPos),
+        Expected, NN.GetLastLayer.Output.Raw[ExpertPos], 1e-6);
+      AssertEquals('Raw gate output after LoadFromString ' + IntToStr(ExpertPos),
+        Expected, Loaded.GetLastLayer.Output.Raw[ExpertPos], 1e-6);
+      AssertEquals('Raw gate output after Clone ' + IntToStr(ExpertPos),
+        Expected, Cloned.GetLastLayer.Output.Raw[ExpertPos], 1e-6);
+    end;
+    AssertEquals('Raw gate structure after LoadFromString',
+      NN.GetLastLayer.SaveStructureToString(),
+      Loaded.GetLastLayer.SaveStructureToString());
+    AssertEquals('Raw gate structure after Clone',
+      NN.GetLastLayer.SaveStructureToString(),
+      Cloned.GetLastLayer.SaveStructureToString());
+  finally
+    Cloned.Free;
+    Loaded.Free;
+    NN.Free;
+    Input.Free;
+  end;
+end;
+
+// Files saved before the raw flag existed hold 0 in its field.
+procedure TTestNeuralNumerical.TestTopKGateLoadsOldStructureAsRenormalizing;
+const
+  cTopCnt = 3;
+  cE = 5;
+  cSurvivorInputSum = 0.45 + 0.65 + 0.85;
+var
+  NN: TNNet;
+  Input: TNNetVolume;
+  ExpertPos: integer;
+  Expected, SurvivorSum: TNeuralFloat;
+begin
+  NN := TNNet.Create();
+  Input := TNNetVolume.Create(1, 1, cE);
+  try
+    NN.AddLayer(TNNetInput.Create(1, 1, cE, 1));
+    NN.AddLayer('TNNetTopKGate:3;0;0;0;0;0;0;0::0;0;0;0;0;0;0;0');
+    AssertTrue('Old structure loads as TNNetTopKGate',
+      NN.GetLastLayer is TNNetTopKGate);
+    for ExpertPos := 0 to cE - 1 do
+      Input[0, 0, ExpertPos] := 0.05 + 0.2 * ExpertPos;
+    NN.Compute(Input);
+    SurvivorSum := 0;
+    for ExpertPos := 0 to cE - 1 do
+    begin
+      if ExpertPos >= cE - cTopCnt
+        then Expected := Input.Raw[ExpertPos] / cSurvivorInputSum
+        else Expected := 0;
+      AssertEquals('Old structure output ' + IntToStr(ExpertPos),
+        Expected, NN.GetLastLayer.Output.Raw[ExpertPos], 1e-6);
+      SurvivorSum := SurvivorSum + NN.GetLastLayer.Output.Raw[ExpertPos];
+    end;
+    AssertEquals('Old structure survivors sum to 1', 1.0, SurvivorSum, 1e-6);
+  finally
+    NN.Free;
     Input.Free;
   end;
 end;

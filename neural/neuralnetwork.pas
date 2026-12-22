@@ -148260,7 +148260,7 @@ begin
       'TNNetLogSoftMax' :           Result := TNNetLogSoftMax.Create();
       'TNNetTopK' :                 Result := TNNetTopK.Create(St[0]);
       'TNNetTopKValues' :           Result := TNNetTopKValues.Create(St[0]);
-      'TNNetTopKGate' :             Result := TNNetTopKGate.Create(St[0]);
+      'TNNetTopKGate' :             Result := TNNetTopKGate.Create(St[0], {pRenormalize=}St[1] <> 1);
       'TNNetBiasBalancedTopKGate' : Result := TNNetBiasBalancedTopKGate.Create(St[0], Ft[0]);
       'TNNetExpertChoiceGate' :     Result := TNNetExpertChoiceGate.Create(St[0]);
       'TNNetMoEExpertBankGateUp' :  Result := TNNetMoEExpertBankGateUp.Create(St[0], St[1], St[2], St[3], St[4] > 0);
@@ -148726,7 +148726,7 @@ begin
       if S[0] = 'TNNetLogSoftMax' then Result := TNNetLogSoftMax.Create() else
       if S[0] = 'TNNetTopK' then Result := TNNetTopK.Create(St[0]) else
       if S[0] = 'TNNetTopKValues' then Result := TNNetTopKValues.Create(St[0]) else
-      if S[0] = 'TNNetTopKGate' then Result := TNNetTopKGate.Create(St[0]) else
+      if S[0] = 'TNNetTopKGate' then Result := TNNetTopKGate.Create(St[0], {pRenormalize=}St[1] <> 1) else
       if S[0] = 'TNNetBiasBalancedTopKGate' then Result := TNNetBiasBalancedTopKGate.Create(St[0], Ft[0]) else
       if S[0] = 'TNNetExpertChoiceGate' then Result := TNNetExpertChoiceGate.Create(St[0]) else
       if S[0] = 'TNNetMoEExpertBankGateUp' then Result := TNNetMoEExpertBankGateUp.Create(St[0], St[1], St[2], St[3], St[4] > 0) else

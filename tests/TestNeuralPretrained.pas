@@ -952,6 +952,7 @@ type
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
     procedure TestDeepSeekV2LogitParity;
+    procedure TestDeepSeekV2SaveLoadKeepsLogits;
     procedure TestDeepSeekV2YarnMScaleLogitParity;
     procedure TestGPTNeoConfigFromJSONFile;
     procedure TestGPTNeoLogitParity;
@@ -24213,6 +24214,29 @@ begin
   finally
     Output.Free;
     Input.Free;
+    NN.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the raw routing gate
+// (norm_topk_prob=false): the reloaded net still gives the reference logits.
+procedure TTestNeuralPretrained.TestDeepSeekV2SaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TDeepSeekV2Config;
+begin
+  NN := BuildDeepSeekV2FromSafeTensorsEx(
+    FixturePath('tiny_deepseek_v2.safetensors'), Config, {SeqLen=}0,
+    {pTrainable=}false, FixturePath('tiny_deepseek_v2_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    AssertFalse('norm_topk_prob', Config.NormTopKProb);
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_deepseek_v2_logits.json'),
+      Config.MaxPositions, Config.VocabSize);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;
