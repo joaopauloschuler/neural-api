@@ -1777,16 +1777,11 @@ the code and not tested:
 
 ## Bugs
 
-- [ ] A `TNNetActNorm` that borrows its weights (`TNNetLayer.LinkWeightsFrom`,
-      called by `TNNet.LinkWeightsFrom`, and `LinkBuildWeightOwner`) does not
-      take the initialised flag of its owner. By reading, not by a run: the
-      first forward of the borrower runs `DataDependentInit` over the
-      weights that it shares with the owner.
-- [ ] `TNNet.Clone` drops `LogDetLossWeight` of `TNNetActNorm`: the clone of
-      a net with the value 0 has 1. `Fit` trains on clones, so the log-det
-      term is always active there and raises `logs` in a net that is not a
-      flow. By reading: `TNNetAffineCoupling` and `TNNetInvertible1x1Conv`
-      do not save the property either.
+- [ ] `TNNetAffineCoupling` and `TNNetInvertible1x1Conv` do not save
+      `LogDetLossWeight` (by reading, not by a run): `TNNet.Clone` and a
+      reload return it to 1, so `Fit`, which trains on clones, uses 1
+      whatever the user set. `TNNetActNorm.SetLogDetLossWeight` shows a
+      representation that keeps a saved 0 apart from no saved value.
 - [ ] `TNNetActNorm.DataDependentInit` gives a channel that is constant over
       all positions of the first sample (a dead ReLU channel) a scale of
       1000, from its epsilon alone. A 4x4x2 input with one constant channel
