@@ -5185,13 +5185,15 @@ dev box proves parity; throughput numbers have to come from the GPU box.
           parent commit, and decode tok/s with the resident cache.
 - [ ] `TNNetDeltaNet`, `TNNetGatedLinearAttention`, `TNNetRetention` and
       `TNNetCausalLinearAttention` (the non-causal `TNNetLinearAttention` already
-      has a two-GEMM `ComputeOpenCL`). COUPLED, not independent: each is a
-      strict per-token scan today (the causal linear attention is a prefix-sum
-      `S_t = S_{t-1} + phi(K_t) x V_t`), so there is no GEMM-shaped kernel to
-      offload until the chunked/parallel forward tasks in "Layer follow-ups that
-      fix real limitations" are done (intra-chunk dense GEMM + inter-chunk
-      running state). Sequence them after those, or fold the device path into
-      each chunked rewrite, with an exact-vs-CPU parity test each.
+      has a two-GEMM `ComputeOpenCL`). The forwards of
+      `TNNetDeltaNet`, `TNNetGatedLinearAttention` and
+      `TNNetCausalLinearAttention` are per-token scans, linear in SeqLen; the
+      forward of `TNNetRetention` sums over every earlier token, quadratic in
+      SeqLen. None has a GEMM-shaped kernel to offload before its blockwise scan
+      exists (see "Layer follow-ups that fix real limitations": a dense GEMM
+      inside a block, a running state between blocks). Do the OpenCL forward
+      after or together with the blockwise scan, with an exact-vs-CPU parity
+      test each.
 
 
 ### Vision and audio layers with no device forward
@@ -5329,36 +5331,44 @@ cannot pay for its own transfer.
       pico-oracle parity fixture for LSTM and GRU (the generator already
       supports the shape — `tools/torch_rnn_tiny_fixture.py`).
 
-(The sub-quadratic / chunked-forward family below is one coherent systems effort:
-every recurrence currently trains as a strict per-token left-to-right scan.)
+(The blockwise-scan family below. A per-token scan updates the state once per
+token; a blockwise scan updates it once per block of tokens, with matrix products
+inside the block. In this family only `TNNetRetention` is quadratic in SeqLen; the per-token
+scans are already linear, so a blockwise scan makes them faster by a constant
+factor only. A blockwise scan is not the thread split (`ChunkEligible`,
+`ChunkWorkCount`, `PrepareChunkedForward`), which divides one forward among
+threads. It serves the forward of a layer that is not trainable: training keeps
+the per-token scan, whose per-token states `Backpropagate` reads. Each entry
+needs a test of the blockwise scan against the per-token scan.)
 
-- [ ] TNNetDeltaNet chunked/parallel forward (the paper's WY-matrix
-      reformulation of Yang et al. 2024, arXiv:2406.06484) so training is
-      sub-quadratic instead of the current strict per-token left-to-right scan in
-      TNNetDeltaNet; gate it behind an exact-vs-chunked equivalence assert.
-- [ ] TNNetWKV chunked/parallel forward (RWKV-5/6 style) so training is not a
-      strict per-token left-to-right scan; gate behind an exact-vs-chunked
-      equivalence assert (mirrors the open TNNetDeltaNet chunked-forward task).
-- [ ] TNNetGatedLinearAttention chunked/parallel hardware-efficient forward (the
-      paper's main systems contribution; v1 ships the exact per-token scan only) —
-      gate behind an exact-vs-chunked equivalence assert (mirrors open
-      DeltaNet/WKV chunked tasks).
+- [ ] `TNNetDeltaNet` blockwise scan for the inference forward (the WY-matrix
+      form of Yang et al. 2024, arXiv:2406.06484).
+- [ ] `TNNetGatedDeltaNet` blockwise scan for the inference forward (one decay
+      factor per head and token on top of the `TNNetDeltaNet` form). Start it
+      only after a measurement of the share of this layer in a Qwen3.5 prefill.
+- [ ] `TNNetWKV` CPU forward: update all channels of a token with vector
+      operations, as `TNNetLRU.Compute` does; `TNNetWKV.Compute` scans one
+      channel at a time. The state is two scalars per channel (RWKV-4), so the
+      matrix-state form of RWKV-5/6 does not apply. The layer has an OpenCL
+      forward.
+- [ ] `TNNetGatedLinearAttention` blockwise scan for the inference forward (one
+      decay factor per key channel and token).
 - [ ] TNNetMinGRU / TNNetMinLSTM follow-up:
       Parallel-prefix-scan forward (the paper's main systems win) so training is
-      not a strict per-token left-to-right loop; gate behind an exact-vs-parallel
-      equivalence assert (mirrors the open DeltaNet/WKV chunked-forward tasks).
-- [ ] TNNetLRU parallel/associative-scan forward (LTI recurrence → parallelizable)
-      gated behind an exact-vs-scan equivalence assert.
-- [ ] TNNetRetention chunkwise-recurrent hybrid form (a throughput optimisation
-      skipped in v1 — the parallel and naive-recurrent forms both landed).
+      not a strict per-token left-to-right loop, with a test against the
+      per-token scan.
+- [ ] `TNNetLRU` associative-scan forward, with a test against the per-token
+      scan. `TNNetLRU.Compute` already updates all channels of a token with
+      vector operations, so only a split along SeqLen is left to gain.
+- [ ] `TNNetRetention` chunkwise-recurrent form for the inference forward: linear
+      in SeqLen instead of quadratic.
 - [ ] Mini-batch / chunked Test-Time Training — follow-up to
       TNNetTestTimeTraining (TTT-Linear and TTT-MLP arms, exact second-order
       BPTT through the inner update). Apply ONE inner
       gradient-descent step per CHUNK of b tokens (mini-batch the inner SGD)
-      instead of per token, for the same sub-quadratic-training motive as the
-      open DeltaNet/WKV chunked-forward tasks. Optional second follow-up: a
-      learnable PER-CHANNEL inner LR eta (currently a single learnable per-layer
-      scalar via softplus(eta_raw)).
+      instead of per token, so that the inner update runs once per chunk.
+      Optional second follow-up: a learnable PER-CHANNEL inner LR eta (currently
+      a single learnable per-layer scalar via softplus(eta_raw)).
 - [ ] `TNNetTitansMemory` follow-up — a **gated-DeltaNet-style chunked parallel
       scan** forward for `TNNetTitansMemory`, replacing the sequential O(SeqLen)
       inner-gradient scan with a chunked associative/parallel recurrence (the

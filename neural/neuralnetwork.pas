@@ -9331,8 +9331,9 @@ type
     FScore: TNNetVolume; // raw masked scores (Q.K^T) (.) D, [X=key m, Y=query n, 1]
     FdScoreBuf: array of TNeuralFloat; // backprop scratch (sized SeqLen)
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-    procedure FreeBackpropScratch();
-    procedure SizeBackpropScratch();
+    // Sizes what only Backpropagate reads (FScore, FdScoreBuf) for the current
+    // trainability; SetPrevLayer and SetTrainable both call it.
+    procedure SizeBackpropCaches();
     // Effective decay: fixed FGamma, or sigmoid(FNeurons[0].Weights[0]) when learned.
     function EffectiveGamma(): TNeuralFloat;
   public
@@ -9343,7 +9344,7 @@ type
     procedure InitDefault(); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
-    // Read-only access to the decay-masked score matrix populated by Compute().
+    // Decay-masked score matrix. Compute() fills it on a trainable layer only.
     // Layout: X = key index m, Y = query index n, Score[m,n,0]; the lower
     // triangle (m<=n) holds (Q[n].K[m])*gamma^(n-m), the strict upper triangle 0.
     property RetentionScores: TNNetVolume read FScore;
@@ -13353,8 +13354,9 @@ type
       FGradWb: TNNetVolume;          // Depth-long grad accumulator (w_beta)
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-      procedure FreeBackpropScratch();
-      procedure SizeBackpropScratch();
+      // Sizes the per-token caches and the backward accumulators for the current
+      // trainability; SetPrevLayer and SetTrainable both call it.
+      procedure SizeSequenceCaches();
     public
       constructor Create(); override;
       destructor Destroy(); override;
@@ -13603,8 +13605,9 @@ type
       FGradBa: TNNetVolume;          // Depth-long grad accumulator (b_a)
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf, FgaBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-      procedure FreeBackpropScratch();
-      procedure SizeBackpropScratch();
+      // Sizes the per-token caches and the backward accumulators for the current
+      // trainability; SetPrevLayer and SetTrainable both call it.
+      procedure SizeSequenceCaches();
     public
       constructor Create(); override;
       destructor Destroy(); override;
@@ -42399,19 +42402,26 @@ begin
   FScore := TNNetVolume.Create();
 end;
 
-procedure TNNetRetention.FreeBackpropScratch();
+procedure TNNetRetention.SizeBackpropCaches();
+var
+  SeqLen: integer;
 begin
-  SetLength(FdScoreBuf, 0);
-end;
-
-procedure TNNetRetention.SizeBackpropScratch();
-begin
-  SetLength(FdScoreBuf, FPrevLayer.FOutput.SizeX);
+  if FIsTrainable then
+  begin
+    SeqLen := FOutput.SizeX;
+    // Score matrix: rows = queries (n), cols = keys (m). Use X=key, Y=query.
+    FScore.ReSize(SeqLen, SeqLen, 1);
+    SetLength(FdScoreBuf, SeqLen);
+  end
+  else
+  begin
+    FScore.ReSize(1, 1, 1);
+    SetLength(FdScoreBuf, 0);
+  end;
 end;
 
 destructor TNNetRetention.Destroy();
 begin
-  FreeBackpropScratch();
   FScore.Free;
   inherited Destroy();
 end;
@@ -42419,8 +42429,7 @@ end;
 function TNNetRetention.SetTrainable(pTrainable: boolean; pLowMemory: boolean): TNNetLayer;
 begin
   Result := inherited SetTrainable(pTrainable, pLowMemory);
-  if not pTrainable then FreeBackpropScratch()
-  else if FIsTrainable and Assigned(FPrevLayer) then SizeBackpropScratch();
+  if Assigned(FPrevLayer) then SizeBackpropCaches();
 end;
 
 function TNNetRetention.EffectiveGamma(): TNeuralFloat;
@@ -42455,10 +42464,7 @@ begin
       IntToStr(pPrevLayer.FOutput.Depth) + ', d_k=' + IntToStr(FDk));
   FOutput.ReSize(pPrevLayer.FOutput.SizeX, 1, FDk);
   SetOutputErrorSize(FOutput);
-  // Score matrix: rows = queries (n), cols = keys (m). Use X=key, Y=query.
-  FScore.ReSize(pPrevLayer.FOutput.SizeX, pPrevLayer.FOutput.SizeX, 1);
-  // Backprop-only scratch: skip on inference-only layers.
-  if FIsTrainable then SizeBackpropScratch();
+  SizeBackpropCaches();
   // One learnable raw scalar (gamma = sigmoid(raw)) lives in FNeurons[0], wired
   // like TNNetReZero's alpha so it round-trips through the base neuron save/load
   // and is stepped by the optimizer via UpdateWeights.
@@ -42477,6 +42483,7 @@ var
   MStart: integer;
   RowStride, posK, posV, scBase, fillCnt, RowBytes: integer;
   Decay, Dot, GammaVal, sc: TNeuralFloat;
+  KeepScores: boolean;
   Prev: TNNetVolume;
   OutPtr, qPtr: TNeuralFloatArrPtr;
 begin
@@ -42489,6 +42496,7 @@ begin
   RowStride := Prev.GetRawPos(1, 0);
   RowBytes := FDk * csNeuralFloatSize;       // #5: once per call
   GammaVal := EffectiveGamma();
+  KeepScores := FIsTrainable; // only Backpropagate reads FScore
   // For each query row n: masked scores then decay-weighted sum of V.
   for n := 0 to SeqLenM1 do
   begin
@@ -42496,7 +42504,7 @@ begin
     FillChar(OutPtr^, RowBytes, 0);
     // Query row pointer fixed for n; FScore row base (m axis contiguous) (#11/#12).
     qPtr := Prev.GetRawPtr(n, 0);
-    scBase := FScore.GetRawPos(0, n);
+    scBase := n * SeqLen;
     // m descends from n; carry K/V offsets down by one row per step (#12).
     posK := n * RowStride + FDk;
     posV := n * RowStride + 2 * FDk;
@@ -42511,7 +42519,7 @@ begin
       Dot := TNNetVolume.DotProduct(
         qPtr, Prev.GetRawPtr(posK), FDk);
       sc := Dot * Decay;
-      FScore.FData[scBase + m] := sc;
+      if KeepScores then FScore.FData[scBase + m] := sc;
       // out[n] += score[n,m] * V[m]; V contiguous along depth -> AVX MulAdd.
       TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV),
         sc, FDk);
@@ -42522,7 +42530,7 @@ begin
     // Strict upper triangle (m > n) is hard-masked to 0.
     MStart := n + 1;
     fillCnt := SeqLen - MStart;
-    if fillCnt > 0 then
+    if KeepScores and (fillCnt > 0) then
       FillChar(FScore.FData[scBase + MStart], fillCnt * csNeuralFloatSize, 0);
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
@@ -42541,6 +42549,8 @@ begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
+  // A layer that is not trainable holds no scores and no error to read.
+  if not FIsTrainable then exit;
   GammaVal := EffectiveGamma();
   gradGamma := 0; // dL/dgamma, accumulated over all (n,m) cells (learned case)
   if (FPrevLayer.Output.Size > 0) and
@@ -84006,26 +84016,44 @@ begin
   AddMissingNeurons(5);
 end;
 
-procedure TNNetDeltaNet.FreeBackpropScratch();
-begin
-  SetLength(FgqBuf, 0); SetLength(FgvBuf, 0);
-  SetLength(FgknBuf, 0); SetLength(FgkrawBuf, 0);
-end;
-
-procedure TNNetDeltaNet.SizeBackpropScratch();
+// A trainable layer keeps every token's caches for Backpropagate. A layer that
+// is not trainable keeps one row of them and two state rows that alternate.
+procedure TNNetDeltaNet.SizeSequenceCaches();
 var
-  Depth: integer;
+  CacheRows, StateRows, Depth, ScratchSize: integer;
 begin
   Depth := FOutput.Depth;
-  SetLength(FgqBuf, Depth); SetLength(FgvBuf, Depth);
-  SetLength(FgknBuf, Depth); SetLength(FgkrawBuf, Depth);
+  if FIsTrainable then
+  begin
+    CacheRows := FOutput.SizeX;
+    StateRows := FOutput.SizeX;
+    ScratchSize := Depth;
+    FGS.ReSize(Depth, 1, Depth);
+    FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
+    FGradWv.ReSize(Depth, 1, Depth); FGradWb.ReSize(1, 1, Depth);
+  end
+  else
+  begin
+    CacheRows := 1;
+    StateRows := Min(FOutput.SizeX, 2);
+    ScratchSize := 0;
+    FGS.ReSize(1, 1, 1);
+    FGradWq.ReSize(1, 1, 1); FGradWk.ReSize(1, 1, 1);
+    FGradWv.ReSize(1, 1, 1); FGradWb.ReSize(1, 1, 1);
+  end;
+  FQ.ReSize(CacheRows, 1, Depth);    FV.ReSize(CacheRows, 1, Depth);
+  FKey.ReSize(CacheRows, 1, Depth);  FKraw.ReSize(CacheRows, 1, Depth);
+  FErr.ReSize(CacheRows, 1, Depth);
+  FKnorm.ReSize(CacheRows, 1, 1);    FBeta.ReSize(CacheRows, 1, 1);
+  FS.ReSize(StateRows, Depth, Depth);
+  SetLength(FgqBuf, ScratchSize);    SetLength(FgvBuf, ScratchSize);
+  SetLength(FgknBuf, ScratchSize);   SetLength(FgkrawBuf, ScratchSize);
 end;
 
 function TNNetDeltaNet.SetTrainable(pTrainable: boolean; pLowMemory: boolean): TNNetLayer;
 begin
   Result := inherited SetTrainable(pTrainable, pLowMemory);
-  if not pTrainable then FreeBackpropScratch()
-  else if FIsTrainable and Assigned(FPrevLayer) then SizeBackpropScratch();
+  if Assigned(FPrevLayer) then SizeSequenceCaches();
 end;
 
 destructor TNNetDeltaNet.Destroy();
@@ -84033,7 +84061,6 @@ begin
   FGradWb.Free; FGradWv.Free; FGradWk.Free; FGradWq.Free;
   FGS.Free; FS.Free; FErr.Free; FBeta.Free; FKnorm.Free;
   FKraw.Free; FKey.Free; FV.Free; FQ.Free;
-  FreeBackpropScratch();
   inherited Destroy();
 end;
 
@@ -84063,16 +84090,7 @@ begin
       FNeurons[ii].FDelta.ReSize(FNeurons[ii].FWeights);
       FNeurons[ii].FBackInertia.ReSize(FNeurons[ii].FWeights);
     end;
-  FQ.ReSize(FOutput.SizeX, 1, Depth);    FV.ReSize(FOutput.SizeX, 1, Depth);
-  FKey.ReSize(FOutput.SizeX, 1, Depth);  FKraw.ReSize(FOutput.SizeX, 1, Depth);
-  FErr.ReSize(FOutput.SizeX, 1, Depth);
-  FKnorm.ReSize(FOutput.SizeX, 1, 1);    FBeta.ReSize(FOutput.SizeX, 1, 1);
-  FS.ReSize(FOutput.SizeX, Depth, Depth);
-  FGS.ReSize(Depth, 1, Depth);
-  FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
-  FGradWv.ReSize(Depth, 1, Depth); FGradWb.ReSize(1, 1, Depth);
-  // Backprop-only scratch: skip on inference-only layers.
-  if FIsTrainable then SizeBackpropScratch();
+  SizeSequenceCaches();
   InitDefault();
 end;
 
@@ -84180,9 +84198,10 @@ procedure TNNetDeltaNet.Compute();
 var
   StartTime: double;
   Wq, Wk, Wv, Wb: TNNetVolume;
-  SeqLen, Depth, t, d, baseT, baseS, idx, rowOfs, DepthSq: integer;
-  SeqLenM1, DepthM1: integer;
+  SeqLen, Depth, t, d, baseT, baseS, baseSPrev, idx, rowOfs, DepthSq: integer;
+  CacheRow, SeqLenM1, DepthM1: integer;
   accBeta, betav, knrm, invK: TNeuralFloat;
+  KeepSteps: boolean;
   XtPtr, OutPtr: TNeuralFloatArrPtr;
   WqR, WkR, WvR, PrevSPtr: TNeuralFloatArrPtr;
 begin
@@ -84195,12 +84214,26 @@ begin
   SeqLenM1 := SeqLen - 1;
   DepthM1 := Depth - 1;
   DepthSq := Depth * Depth;   // #5
+  // Row layout of SizeSequenceCaches: every token's row, or row 0 of the
+  // per-token caches and two alternating state rows.
+  KeepSteps := FIsTrainable;
   for t := 0 to SeqLenM1 do
   begin
     XtPtr := FPrevLayer.FOutput.GetRawPtr(t, 0);
     OutPtr := FOutput.GetRawPtr(t, 0);
-    baseT := t * Depth;
-    baseS := t * DepthSq;
+    if KeepSteps then
+    begin
+      CacheRow := t;
+      baseS := t * DepthSq;
+      baseSPrev := baseS - DepthSq;
+    end
+    else
+    begin
+      CacheRow := 0;
+      baseS := (t and 1) * DepthSq;
+      baseSPrev := DepthSq - baseS;
+    end;
+    baseT := CacheRow * Depth;
     // q_t, raw k_t, v_t projections, and the scalar beta argument.
     accBeta := FNeurons[4].FWeights.FData[0]; // b_beta
     accBeta := accBeta + TNNetVolume.DotProduct(@Wb.FData[0], @XtPtr^[0], Depth);
@@ -84219,15 +84252,15 @@ begin
     knrm := TNNetVolume.DotProduct(@FKraw.FData[baseT], @FKraw.FData[baseT], Depth);
     knrm := Sqrt(knrm);
     if knrm < 1e-12 then knrm := 1e-12;
-    FKnorm.FData[t] := knrm;
+    FKnorm.FData[CacheRow] := knrm;
     invK := 1 / knrm;
     Move(FKraw.FData[baseT], FKey.FData[baseT], Depth * csNeuralFloatSize);
     TNNetVolume.Mul(@FKey.FData[baseT], invK, Depth);
     betav := Sigmoid(accBeta);
-    FBeta.FData[t] := betav;
+    FBeta.FData[CacheRow] := betav;
     // Delta-rule step (read err, rank-1 corrective write, read-out) via the
     // shared kernel (Decay=1 = the classic ungated step).
-    if t > 0 then PrevSPtr := @FS.FData[baseS - DepthSq]
+    if t > 0 then PrevSPtr := @FS.FData[baseSPrev]
     else PrevSPtr := nil;
     TNNetDeltaNet.DeltaRuleStep(PrevSPtr, @FS.FData[baseS],
       @FKey.FData[baseT], @FQ.FData[baseT], @FV.FData[baseT],
@@ -84251,6 +84284,8 @@ begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
+  // A layer that is not trainable holds no per-token caches and no error to read.
+  if not FIsTrainable then exit;
   StartTime := Now();
   Wq := FNeurons[0].FWeights; Wk := FNeurons[1].FWeights;
   Wv := FNeurons[2].FWeights; Wb := FNeurons[3].FWeights;
@@ -85434,26 +85469,47 @@ begin
   AddMissingNeurons(5);
 end;
 
-procedure TNNetGatedLinearAttention.FreeBackpropScratch();
-begin
-  SetLength(FgqBuf, 0); SetLength(FgvBuf, 0); SetLength(FgknBuf, 0);
-  SetLength(FgkrawBuf, 0); SetLength(FgaBuf, 0);
-end;
-
-procedure TNNetGatedLinearAttention.SizeBackpropScratch();
+// A trainable layer keeps every token's caches for Backpropagate. A layer that
+// is not trainable keeps one row of them and two state rows that alternate.
+procedure TNNetGatedLinearAttention.SizeSequenceCaches();
 var
-  Depth: integer;
+  CacheRows, StateRows, Depth, ScratchSize: integer;
 begin
   Depth := FOutput.Depth;
-  SetLength(FgqBuf, Depth); SetLength(FgvBuf, Depth); SetLength(FgknBuf, Depth);
-  SetLength(FgkrawBuf, Depth); SetLength(FgaBuf, Depth);
+  if FIsTrainable then
+  begin
+    CacheRows := FOutput.SizeX;
+    StateRows := FOutput.SizeX;
+    ScratchSize := Depth;
+    FGS.ReSize(Depth, 1, Depth);
+    FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
+    FGradWv.ReSize(Depth, 1, Depth); FGradWa.ReSize(Depth, 1, Depth);
+    FGradBa.ReSize(1, 1, Depth);
+  end
+  else
+  begin
+    CacheRows := 1;
+    StateRows := Min(FOutput.SizeX, 2);
+    ScratchSize := 0;
+    FGS.ReSize(1, 1, 1);
+    FGradWq.ReSize(1, 1, 1); FGradWk.ReSize(1, 1, 1);
+    FGradWv.ReSize(1, 1, 1); FGradWa.ReSize(1, 1, 1);
+    FGradBa.ReSize(1, 1, 1);
+  end;
+  FQ.ReSize(CacheRows, 1, Depth);    FV.ReSize(CacheRows, 1, Depth);
+  FKey.ReSize(CacheRows, 1, Depth);  FKraw.ReSize(CacheRows, 1, Depth);
+  FAlpha.ReSize(CacheRows, 1, Depth);
+  FKnorm.ReSize(CacheRows, 1, 1);
+  FS.ReSize(StateRows, Depth, Depth);
+  SetLength(FgqBuf, ScratchSize);    SetLength(FgvBuf, ScratchSize);
+  SetLength(FgknBuf, ScratchSize);   SetLength(FgkrawBuf, ScratchSize);
+  SetLength(FgaBuf, ScratchSize);
 end;
 
 function TNNetGatedLinearAttention.SetTrainable(pTrainable: boolean; pLowMemory: boolean): TNNetLayer;
 begin
   Result := inherited SetTrainable(pTrainable, pLowMemory);
-  if not pTrainable then FreeBackpropScratch()
-  else if FIsTrainable and Assigned(FPrevLayer) then SizeBackpropScratch();
+  if Assigned(FPrevLayer) then SizeSequenceCaches();
 end;
 
 destructor TNNetGatedLinearAttention.Destroy();
@@ -85461,7 +85517,6 @@ begin
   FGradBa.Free; FGradWa.Free; FGradWv.Free; FGradWk.Free; FGradWq.Free;
   FGS.Free; FS.Free; FAlpha.Free; FKnorm.Free; FKraw.Free; FKey.Free;
   FV.Free; FQ.Free;
-  FreeBackpropScratch();
   inherited Destroy();
 end;
 
@@ -85494,17 +85549,7 @@ begin
       FNeurons[ii].FDelta.ReSize(FNeurons[ii].FWeights);
       FNeurons[ii].FBackInertia.ReSize(FNeurons[ii].FWeights);
     end;
-  FQ.ReSize(FOutput.SizeX, 1, Depth);    FV.ReSize(FOutput.SizeX, 1, Depth);
-  FKey.ReSize(FOutput.SizeX, 1, Depth);  FKraw.ReSize(FOutput.SizeX, 1, Depth);
-  FAlpha.ReSize(FOutput.SizeX, 1, Depth);
-  FKnorm.ReSize(FOutput.SizeX, 1, 1);
-  FS.ReSize(FOutput.SizeX, Depth, Depth);
-  FGS.ReSize(Depth, 1, Depth);
-  FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
-  FGradWv.ReSize(Depth, 1, Depth); FGradWa.ReSize(Depth, 1, Depth);
-  FGradBa.ReSize(1, 1, Depth);
-  // Backprop-only scratch: skip on inference-only layers.
-  if FIsTrainable then SizeBackpropScratch();
+  SizeSequenceCaches();
   InitDefault();
 end;
 
@@ -85513,8 +85558,9 @@ var
   StartTime: double;
   Wq, Wk, Wv, Wa, Ba: TNNetVolume;
   SeqLen, Depth, t, d, e, baseT, baseS, idx, dD, rowOfs, baseSPrev: integer;
-  SeqLenM1, DepthM1, DepthSq: integer;
+  CacheRow, SeqLenM1, DepthM1, DepthSq: integer;
   accA, xj, knrm, invK: TNeuralFloat;
+  KeepSteps: boolean;
   XtPtr, OutPtr: TNeuralFloatArrPtr;
   WqR, WkR, WvR, WaR, PrevRow: TNeuralFloatArrPtr;
 begin
@@ -85528,12 +85574,26 @@ begin
   SeqLenM1 := SeqLen - 1;
   DepthM1 := Depth - 1;
   DepthSq := Depth * Depth;   // #5
+  // Row layout of SizeSequenceCaches: every token's row, or row 0 of the
+  // per-token caches and two alternating state rows.
+  KeepSteps := FIsTrainable;
   for t := 0 to SeqLenM1 do
   begin
     XtPtr := FPrevLayer.FOutput.GetRawPtr(t, 0);
     OutPtr := FOutput.GetRawPtr(t, 0);
-    baseT := t * Depth;
-    baseS := t * DepthSq;
+    if KeepSteps then
+    begin
+      CacheRow := t;
+      baseS := t * DepthSq;
+      baseSPrev := baseS - DepthSq;
+    end
+    else
+    begin
+      CacheRow := 0;
+      baseS := (t and 1) * DepthSq;
+      baseSPrev := DepthSq - baseS;
+    end;
+    baseT := CacheRow * Depth;
     // q_t, raw k_t, v_t and the per-channel gate argument -> alpha_t.
     rowOfs := 0;
     for d := 0 to DepthM1 do
@@ -85552,13 +85612,12 @@ begin
     knrm := TNNetVolume.DotProduct(@FKraw.FData[baseT], @FKraw.FData[baseT], Depth);
     knrm := Sqrt(knrm);
     if knrm < 1e-12 then knrm := 1e-12;
-    FKnorm.FData[t] := knrm;
+    FKnorm.FData[CacheRow] := knrm;
     invK := 1.0 / knrm;
     Move(FKraw.FData[baseT], FKey.FData[baseT], Depth * csNeuralFloatSize);
     TNNetVolume.Mul(@FKey.FData[baseT], invK, Depth);
     // Gated write S_t[d,e] = alpha_t[d]*S_{t-1}[d,e] + k_t[d]*v_t[e].
     // Rank-1 outer product, vectorized per row d (contiguous over e).
-    baseSPrev := baseS - DepthSq;
     dD := 0;
     for d := 0 to DepthM1 do
     begin
@@ -85598,6 +85657,8 @@ begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
+  // A layer that is not trainable holds no per-token caches and no error to read.
+  if not FIsTrainable then exit;
   StartTime := Now();
   Wq := FNeurons[0].FWeights; Wk := FNeurons[1].FWeights;
   Wv := FNeurons[2].FWeights; Wa := FNeurons[3].FWeights;
