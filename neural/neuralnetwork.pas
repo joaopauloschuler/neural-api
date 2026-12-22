@@ -13355,7 +13355,7 @@ type
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       // Trainable: one cache row and one state row per token, for Backpropagate.
-      // Not trainable: one cache row and two alternating state rows.
+      // Not trainable: one cache row and one state row, updated in place.
       procedure SizeSequenceCaches();
     public
       constructor Create(); override;
@@ -13474,8 +13474,8 @@ type
       {$ENDIF}
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       function NonWeightBytes(): int64; override;
-      // Sizes the per-timestep caches for the current input width and
-      // trainability (SetPrevLayer and SetTrainable both call it).
+      // Trainable: one cache row and one state row per token, for Backpropagate.
+      // Not trainable: one cache row and one state row, updated in place.
       procedure SizeSequenceCaches();
       procedure FreeBackpropScratch();
       // Ranged forward kernel shared by the serial Compute() (full-width call)
@@ -13606,7 +13606,7 @@ type
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf, FgaBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       // Trainable: one cache row and one state row per token, for Backpropagate.
-      // Not trainable: one cache row and two alternating state rows.
+      // Not trainable: one cache row and one state row, updated in place.
       procedure SizeSequenceCaches();
     public
       constructor Create(); override;
@@ -84018,13 +84018,12 @@ end;
 
 procedure TNNetDeltaNet.SizeSequenceCaches();
 var
-  CacheRows, StateRows, Depth, ScratchSize: integer;
+  CacheRows, Depth, ScratchSize: integer;
 begin
   Depth := FOutput.Depth;
   if FIsTrainable then
   begin
     CacheRows := FOutput.SizeX;
-    StateRows := FOutput.SizeX;
     ScratchSize := Depth;
     FGS.ReSize(Depth, 1, Depth);
     FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
@@ -84033,7 +84032,6 @@ begin
   else
   begin
     CacheRows := 1;
-    StateRows := Min(FOutput.SizeX, 2);
     ScratchSize := 0;
     FGS.ReSize(1, 1, 1);
     FGradWq.ReSize(1, 1, 1); FGradWk.ReSize(1, 1, 1);
@@ -84043,7 +84041,7 @@ begin
   FKey.ReSize(CacheRows, 1, Depth);  FKraw.ReSize(CacheRows, 1, Depth);
   FErr.ReSize(CacheRows, 1, Depth);
   FKnorm.ReSize(CacheRows, 1, 1);    FBeta.ReSize(CacheRows, 1, 1);
-  FS.ReSize(StateRows, Depth, Depth);
+  FS.ReSize(CacheRows, Depth, Depth);
   SetLength(FgqBuf, ScratchSize);    SetLength(FgvBuf, ScratchSize);
   SetLength(FgknBuf, ScratchSize);   SetLength(FgkrawBuf, ScratchSize);
 end;
@@ -84213,7 +84211,7 @@ begin
   DepthM1 := Depth - 1;
   DepthSq := Depth * Depth;   // #5
   // Row layout of SizeSequenceCaches: every token's row, or row 0 of the
-  // per-token caches and two alternating state rows.
+  // per-token caches and of the state, which each token updates in place.
   KeepSteps := FIsTrainable;
   for t := 0 to SeqLenM1 do
   begin
@@ -84228,8 +84226,8 @@ begin
     else
     begin
       CacheRow := 0;
-      baseS := (t and 1) * DepthSq;
-      baseSPrev := DepthSq - baseS;
+      baseS := 0;
+      baseSPrev := 0;
     end;
     baseT := CacheRow * Depth;
     // q_t, raw k_t, v_t projections, and the scalar beta argument.
@@ -84460,25 +84458,19 @@ begin
     VolumeBytes(FGradW) + VolumeBytes(FDecS);
 end;
 
-// Training keeps every step's q/k norms, gates, read-out and matrix state for
-// the right-to-left BPTT. An inference-only layer reads each of them within
-// the step that wrote it, so it keeps one row of per-token scratch and two
-// matrix-state rows that alternate (the incremental decode aliases FDecS and
-// touches none of them); the backward accumulators collapse with them.
+// The incremental decode keeps its state in FDecS and reads no row of FS.
 procedure TNNetGatedDeltaNet.SizeSequenceCaches();
 var
-  CacheRows, StateRows, Hk, Hv, Dk, Dv: integer;
+  CacheRows, Hk, Hv, Dk, Dv: integer;
 begin
   Hk := FNumKHeads; Hv := FNumVHeads; Dk := FHeadDimK; Dv := FHeadDimV;
   if FIsTrainable then
   begin
     CacheRows := FOutput.SizeX;
-    StateRows := FOutput.SizeX;
   end
   else
   begin
     CacheRows := 1;
-    StateRows := Min(FOutput.SizeX, 2);
   end;
   FQn.ReSize(CacheRows, 1, Hk * Dk);  FKn.ReSize(CacheRows, 1, Hk * Dk);
   FQInv.ReSize(CacheRows, 1, Hk);     FKInv.ReSize(CacheRows, 1, Hk);
@@ -84486,7 +84478,7 @@ begin
   FSp.ReSize(CacheRows, 1, Hv);
   FErr.ReSize(CacheRows, 1, Hv * Dv); FO.ReSize(CacheRows, 1, Hv * Dv);
   FRInv.ReSize(CacheRows, 1, Hv);
-  FS.ReSize(StateRows, Hv * Dk, Dv);
+  FS.ReSize(CacheRows, Hv * Dk, Dv);
   if FIsTrainable then
   begin
     FGS.ReSize(Hv * Dk, 1, Dv);
@@ -84644,8 +84636,7 @@ begin
   scale := FScale;
   decode := FDecodeEnabled;
   // Training keeps every step's caches for BPTT; inference reuses row 0 of
-  // the per-token caches and alternates between the two matrix-state rows
-  // (SizeSequenceCaches).
+  // the per-token caches and of the matrix state (SizeSequenceCaches).
   KeepSteps := FIsTrainable;
   // Rule #5/#8: ea_h = exp(min(A_log_h, 30)) invariant across t; precompute once
   // for this range's value heads into the persistent buffer (rule #17). Disjoint
@@ -84674,8 +84665,8 @@ begin
       else
       begin
         CacheRow := 0;
-        StateBase := (t and 1) * HvDkDv;
-        PrevStateBase := HvDkDv - StateBase;
+        StateBase := 0;
+        PrevStateBase := 0;
       end;
       tHvB := CacheRow * Hv;               // #11: invariant across the h loop
       tHvDv := CacheRow * HvDv;
@@ -85469,13 +85460,12 @@ end;
 
 procedure TNNetGatedLinearAttention.SizeSequenceCaches();
 var
-  CacheRows, StateRows, Depth, ScratchSize: integer;
+  CacheRows, Depth, ScratchSize: integer;
 begin
   Depth := FOutput.Depth;
   if FIsTrainable then
   begin
     CacheRows := FOutput.SizeX;
-    StateRows := FOutput.SizeX;
     ScratchSize := Depth;
     FGS.ReSize(Depth, 1, Depth);
     FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
@@ -85485,7 +85475,6 @@ begin
   else
   begin
     CacheRows := 1;
-    StateRows := Min(FOutput.SizeX, 2);
     ScratchSize := 0;
     FGS.ReSize(1, 1, 1);
     FGradWq.ReSize(1, 1, 1); FGradWk.ReSize(1, 1, 1);
@@ -85496,7 +85485,7 @@ begin
   FKey.ReSize(CacheRows, 1, Depth);  FKraw.ReSize(CacheRows, 1, Depth);
   FAlpha.ReSize(CacheRows, 1, Depth);
   FKnorm.ReSize(CacheRows, 1, 1);
-  FS.ReSize(StateRows, Depth, Depth);
+  FS.ReSize(CacheRows, Depth, Depth);
   SetLength(FgqBuf, ScratchSize);    SetLength(FgvBuf, ScratchSize);
   SetLength(FgknBuf, ScratchSize);   SetLength(FgkrawBuf, ScratchSize);
   SetLength(FgaBuf, ScratchSize);
@@ -85571,7 +85560,7 @@ begin
   DepthM1 := Depth - 1;
   DepthSq := Depth * Depth;   // #5
   // Row layout of SizeSequenceCaches: every token's row, or row 0 of the
-  // per-token caches and two alternating state rows.
+  // per-token caches and of the state, which each token updates in place.
   KeepSteps := FIsTrainable;
   for t := 0 to SeqLenM1 do
   begin
@@ -85586,8 +85575,8 @@ begin
     else
     begin
       CacheRow := 0;
-      baseS := (t and 1) * DepthSq;
-      baseSPrev := DepthSq - baseS;
+      baseS := 0;
+      baseSPrev := 0;
     end;
     baseT := CacheRow * Depth;
     // q_t, raw k_t, v_t and the per-channel gate argument -> alpha_t.

@@ -42695,6 +42695,11 @@ begin
     NN.Compute(Input);
     NNNotTrainable.Compute(Input);
     AssertSameOutput('');
+    // Another input: the state left by the first forward must not be read.
+    Input.RandomizeGaussian();
+    NN.Compute(Input);
+    NNNotTrainable.Compute(Input);
+    AssertSameOutput(' second input');
     if NotTrainable is TNNetRetention then
     begin
       AssertEquals(Msg + ' scores, trainable', SeqLen * SeqLen,
