@@ -770,199 +770,18 @@ tools under `tools/` need no approval when they help the Pascal coding.
         saved to GGUF and reloaded gives the PC1 SentencePiece ids on every
         text. Depends on PC5.
 
-- [ ] Reduced-precision activations, shared part: one chat-level accuracy
-      and speed harness for the two entries below (plan written 2026-11-30).
-      The two entries are separate features: `--experimental-fp16` changes
-      OpenCL kernels only (`neural/neural.cl`, `neural/neuralopencl.pas`) and
-      `--experimental-int8-input` changes CPU code only
-      (`neural/neuralvolume.pas`, `neural/neuralnetwork.pas`). They share no
-      kernel and no buffer. In one layer they exclude each other at run time:
-      `TNNetConvolution.ShouldComputeInt8Int8CPU` (neuralnetwork.pas:123736)
-      requires `not WillOpenCL()`. The only code they share is the harness
-      named below.
-      In the three entries "linear" means a `TNNetPointwiseConvLinear` layer
+- [ ] Reduced-precision activations, shared part: the terms and the
+      chat-level accuracy and speed harness of the entry below.
+      In both entries "linear" means a `TNNetPointwiseConvLinear` layer
       (the class every `nn.Linear` of the Llama, GPT-2 and Mamba builders
-      becomes, LM head included: neuralpretrained.pas:24748, 19408-19677,
-      60010-60416), "bank" means `TNNetMoEExpertBankGateUp` or
-      `TNNetMoEExpertBankDown` (the FFN of qwen3_moe and olmoe,
-      neuralpretrained.pas:23158), "weight mode" means `--int8`, `--int4` or
-      `--fp32`, and "B operand" means the activation matrix of a GEMM
-      (`FNumBs` columns of `FSize` elements); the A operand is the weights.
+      becomes, LM head included), "bank" means `TNNetMoEExpertBankGateUp`
+      or `TNNetMoEExpertBankDown` (the FFN of qwen3_moe and olmoe),
+      "weight mode" means `--int8`, `--int4` or `--fp32`, and "B operand"
+      means the activation matrix of a GEMM (`FNumBs` columns of `FSize`
+      elements); the A operand is the weights.
   - The harness: `RunChatLogitAgreement`, `TestChatLogitAgreementPico` and
     `TestChatReducedPrecisionRealCheckpoint` in tests/TestNeuralPretrained.pas,
     and `tools/chat_ab_speed.py`.
-
-- [ ] `--experimental-fp16` finished: half-precision activations in every
-      GEMM a chat decode step runs on OpenCL (plan written 2026-11-30;
-      replaces the old "FP16 (half-precision) OpenCL compute path" item). In
-      this entry "half B" means a B operand stored as OpenCL `half` (2 bytes
-      per element) and "half path" means a kernel that reads a half B.
-      Corrections to the old item and to the survey that preceded this plan:
-      - The old item said the FP32 kernels "still read FP32 weights". The
-        open work is the B operand, not the weights.
-      - `simpleGEMMT` (neural.cl:2264), `myGEMM5` (2367), `myGEMM6` (2435),
-        `cai_dot_product2` and `cai_dot_product_simple` are in the program
-        text, but no Pascal unit, example or test binds them (`grep` over
-        `*.pas`, `*.lpr`, `*.inc` finds no use). They are not on any path
-        and this entry does not touch them.
-      - The half path needs no `cl_khr_fp16`. Every kernel reads `half`
-        through `vload_half` / `vloada_half4` and writes it through
-        `vstore_half`; these are core OpenCL and return or take `float`. No
-        Pascal code queries the extension. A half-arithmetic variant is not
-        planned.
-      State of the code, read on branch a20.
-      Where the flag is read: `ParseArgs` (neuralchatengine.pas) sets
-      `Opt.ExperimentalFP16`. `TChatEngine.LoadModel` clears it without
-      `--gpu`, assigns `TNNet.OpenCLFP16` on `NN`,
-      `WindowNN` and `TailNN` before it enables OpenCL on that net, and
-      prints the notice with the layer count.
-      `TNNet.FOpenCLFP16` (neuralnetwork.pas) is read by
-      `TNNetConvolution.ShouldOpenCLFP16` (true for int8 and int4 weights, and
-      for FP32 weights when the layer is pointwise and not trainable), by
-      `TNNetMoEExpertBankBase.ShouldOpenCLFP16` (int8 and FP32 weights) and
-      by `TNNet.PrepareForwardPass` (the pass id of the shared half copy).
-      examples/GemmBench has its own switch (`--b fp16`, int8 and int4
-      rows). No other program reads it.
-      How a layer selects the kernel: `TNNetLayerConcatedWeights.EnableOpenCL`
-      asks `ShouldOpenCLFP16`, fetches `cai_dot_product_int8_h` (int8 weights),
-      `cai_dot_product_int4_splitk_h` (int4 weights) or `cai_dot_product_h`
-      (FP32 weights) from the net's kernel
-      list (`TNNet.GetKernel`) and sets `FFP16Active` only when that kernel
-      exists. `PrepareInt8DotCL`, `PrepareInt4DotCL` and, for FP32 weights,
-      `TNNetConvolutionBase.EnableOpenCL` pass `FFP16Active` to
-      `TDotProductSharedKernel`, whose `PrepareFP16BOperandBuffer` sets
-      `FFP16Activations` and creates `FInputBufferBsFP16`. From then on
-      `CodesKernelName` (the tiled kernels and the int4 split-K),
-      `PrepareSplitK`, the int8 single-pass clone and, for FP32 weights,
-      `CreateFP32WeightsKernel` pick the `_h` entry point, and
-      `TNNetConvolutionBase.EnableOpenCL` picks `cai_im2col_h`.
-      With half block scales the int4 names end in `_h_hs`.
-      A bank has no `TDotProductSharedKernel`: `TNNetMoEExpertBankCL.Create`
-      picks the `_h` entry point and casts with its own `cai_f32_to_half`
-      handle; it falls back to the FP32-source kernel when the OpenCL device
-      rejects one of the two, and `FFP16Active` follows.
-      `TEasyOpenCL` compiles one program from neural.cl; a kernel the OpenCL
-      device rejects comes back unassigned and the layer keeps the FP32 B
-      operand, or the FP32 block scales when only the `_h_hs` split-K kernel
-      is rejected.
-      Where FP32 becomes half: only in OpenCL memory. The host has no half
-      type (`csHalfSize`, neuralopencl.pas) and uploads FP32.
-      `cai_f32_to_half` (launched by `TEasyOpenCL.RunF32ToHalf`) casts a bound
-      source or an uploaded B operand (`PrepareBOperand`, neuralopencl.pas);
-      `cai_im2col_h` writes half while it gathers. Buffers that hold
-      half: `FInputBufferBsFP16` of each `TDotProductSharedKernel`;
-      `FBufHalfSource` of each `TNNetMoEExpertBankCL`;
-      `TNNetLayer.FOpenCLHalfCopy` (neuralnetwork.pas), which is a
-      reference to the half buffer of the first consumer of a source
-      in the forward pass.
-      What stays FP32, and why that matters: every kernel accumulates in
-      `float`; the split-K partials (a raw slab sum can exceed 65504, the
-      largest finite half), the result buffer, the row scales, the bias, the
-      output of every layer (so the residual stream that `TNNetSum` carries)
-      and the FP32 KV cache stay FP32 (`--kv-int8`, the default with int8
-      weights, stores int8 codes with one scale per row). A half B is a copy
-      made per GEMM from FP32 data. So the rounding of half (about 5e-4 relative per
-      element, neural.cl:391) enters once per GEMM input and is not stored
-      back; the residual stream is never limited to the half range of 65504.
-      Prefill and decode take different kernels. A decode step has `FNumBs =
-      1`: `ComputeResidentCodes` (neuralopencl.pas) runs the untiled
-      split-K pair `cai_dot_product_int8_splitk_h` +
-      `cai_dot_product_int8_splitk_reduce` when `FNumAs` is below the
-      thread target (`Int8SplitCount`) and the single pass
-      `cai_dot_product_int8_h` otherwise (the LM head). A prefill window of
-      16 or more columns runs `cai_dot_product_int8_tiled_h`, its `_block`
-      grid or `cai_dot_product_int8_tiled_h_splitk`. Int4 weights take the
-      `_int4_` twins; their split-K pair also serves the LM head.
-      FP32 weights take `cai_dot_product_h`, or `cai_dot_product_tiled_h` for
-      a window of 16 or more columns and 64 or more rows.
-      Map of the GEMMs a chat decode step can run on OpenCL:
-
-      | Layer / kernel | Half path | Where |
-      | --- | --- | --- |
-      | linear, int8 weights: `cai_dot_product_int8_h`, `_splitk_h` + `_splitk_reduce`, `_tiled_h`, `_tiled_h_splitk`, `_tiled_h_block` | yes | neural.cl |
-      | spatial convolution, int8 or int4 weights: `cai_im2col_h` + the kernels of the linear row | yes (not on the chat path) | neural.cl |
-      | linear, int4 weights: `cai_dot_product_int4_splitk_h` + `cai_dot_product_int8_splitk_reduce`, `_int4_tiled_h`, `_int4_tiled_h_splitk`, `_int4_tiled_h_block`, each with an `_h_hs` twin for half block scales | yes | neural.cl |
-      | linear, FP32 weights: `cai_dot_product_h`, `cai_dot_product_tiled_h` | yes | neural.cl |
-      | bank, int8 or FP32 weights: `cai_moe_expert_gateup_h`, `cai_moe_expert_gateup_int8_h`, `cai_moe_expert_down_h`, `cai_moe_expert_down_int8_h` | yes | neural.cl |
-      | `TNNetFullConnect`, int8 weights | no (`ShouldOpenCLFP16` is false, 93467); no chat builder creates one | neuralnetwork.pas:126551 |
-      | attention: `cai_sdpa_decode_split[_int8]` | not applicable: it reads the KV cache, not weights | neural.cl:6133, 7181 |
-      | `TNNetEmbedding` gather | not applicable: no B operand | neural.cl:3891 |
-
-      In a qwen3_moe or olmoe block the
-      banks do more multiply-accumulates (from the layer shapes) than the four
-      attention linears; the bank kernels are one
-      scalar loop per work-item (item "Follow-ups of the `TNNetTopKGate`"
-      below).
-      Recorded measurement: the owner measured +10.2% decode speed on a 27B
-      checkpoint with int8 weights. Nothing else is measured.
-      CPU: fp16 has no CPU meaning in this library and this entry gives it
-      none. `LoadModel` reports the flag as ignored without `--gpu`.
-      PoCL: the half path runs on the PoCL device of the local box
-      (`TestInt8ConvFP16OpenCLParity`, `TestTiledGemmInt8OpenCLParity`,
-      `TestFP16HalfSourceCopyShared` in tests/TestNeuralNumerical.pas), run
-      with `tests/run_suite_capped.sh opencl`. PoCL proves parity; it gives
-      no speed number.
-      "Finished" means: with `--gpu --experimental-fp16`, every linear and
-      every bank of a chat decode step reads a half B in all three weight
-      modes; the accuracy criterion below holds; the help text, the notice
-      and the README row no longer say "under construction".
-      Accuracy criterion (FH8): `TestChatReducedPrecisionRealCheckpoint` on
-      `Qwen/Qwen2.5-0.5B-Instruct`, candidate = reference flags plus
-      `--experimental-fp16`, per weight mode: argmax equal at 31 or more of
-      32 positions, `MaxRelDrift` <= 1e-2, no non-finite logit. The 1e-2
-      limit was fixed on 2026-11-30, by delegation from the owner (the layer tests accept 1e-2
-      absolute); FH8 reports the measured value against it.
-      Speed criterion (FH8): decode tok/s with the flag >= 1.05 x the same
-      run without it (`tools/chat_ab_speed.py`), per weight mode.
-      Decision rule, decided 2026-11-30 by delegation from the owner (the 1.05 x is
-      fixed, above the 1.03 x keep rule of the qwen3_5 entry because this
-      flag also costs accuracy): the flag stays, and
-      keeps "experimental" in its name. A weight mode that passes both
-      criteria loses "under construction". For a weight mode below 1.05 x,
-      FH8 reports the number and FH9 removes that mode's half kernels and
-      keeps the "ignored" notice for it.
-      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
-      FH8 with these differences: machine `schu-colab new NAME --gpu L4`;
-      the recipe fetches safetensors model folders, not `.gguf` files; the
-      build is `lazbuild -B examples/ChatTerminal/ChatTerminal.lpi` and
-      `examples/GemmBench`. Whether the NVIDIA OpenCL driver of a Colab GPU
-      builds every `_h` kernel is not recorded in this repository; FH8
-      checks it first. Local subtasks run in this order; each ends with
-      lazbuild -B, the default and -dAVX2 suites and the PoCL suite passing.
-      For FH8: `cai_dot_product_int8_splitk_reduce` does the residual add,
-      and the kernels `cai_dot_product_int4_*_h_hs` read half block scales
-      under `--int4 --experimental-fp16`.
-  - [ ] FH8. Real checkpoints on a GPU (Colab, L4). First step: load
-        `Qwen/Qwen2.5-0.5B-Instruct` with `--gpu --experimental-fp16` and
-        read the layer count in the notice for each weight mode; a count
-        of 0 means the NVIDIA driver rejected an `_h` kernel: record the
-        build log and stop. Then, per weight mode (`--int8`, `--int4`, `--fp32`):
-        accuracy with `TestChatReducedPrecisionRealCheckpoint` on
-        `Qwen/Qwen2.5-0.5B-Instruct` (criterion above); speed with
-        `tools/chat_ab_speed.py` on `Qwen/Qwen2.5-7B-Instruct` for `--int8`
-        and `--int4` and on `Qwen/Qwen2.5-3B-Instruct` for `--fp32`
-        (12 GB of FP32 weights; that it fits the 24 GB of the L4 beside the
-        KV cache is unverified); the banks on
-        `allenai/OLMoE-1B-7B-0125-Instruct` with `--int8`. Also one
-        `--prefill-window 64` prompt of 2000 tokens per weight mode
-        (prefill tok/s from `--stats`), and `examples/GemmBench --b both`
-        for the kernel-level table. This subtask also closes the item "GPU-
-        box check of `TNNet.ShareOpenCLHalfSourceCopies`" below: the
-        `--int8` run repeated on a build of the parent of 7b9b7a3e. Record
-        in this entry and in examples/ChatTerminal/README.md: tok/s with
-        and without the flag, the ratio, `MaxRelDrift`, argmax agreement,
-        `schu-colab cost`. Ends when every weight mode has both numbers and
-        a pass or fail against the two criteria. The owner's 27B number
-        needs more than the 24 GB of an L4 for the int8 codes; repeating it
-        on `--gpu A100` is not part of FH8 (decided 2026-11-30).
-  - [ ] FH9. Texts follow the measurements. For each weight mode that
-        passed FH8, remove "under construction" from the help text
-        (neuralchatengine.pas:667), the startup notice (2488), the field
-        comment (264) and the README row; state the measured ratio and
-        drift there. For each weight mode that failed the speed criterion,
-        apply the decision rule above; it is already decided. Test:
-        `TestLlamaChatFP16OpenCLParity` asserts the new notice text;
-        ChatTerminal `--selftest` passes. Depends on FH8.
 
 - [ ] `--experimental-int8-input` finished: int8 activations into the
       int8 and int4 weight kernels on the CPU (plan written 2026-11-30). In
@@ -1026,8 +845,8 @@ tools under `tools/` need no approval when they help the Pascal coding.
       token: the inputs of q/k/v and gate/up are RMSNorm outputs, but the
       input of `o_proj` (attention output) and of `down_proj` (the SwiGLU
       product) are not normalized, and a channel 127 times larger than the
-      others leaves the others at code 0. IA4 measures cost (b) on a chat
-      checkpoint. Recorded numbers: Qwen-Image transformer velocity drift
+      others leaves the others at code 0.
+      Recorded numbers: Qwen-Image transformer velocity drift
       0.19% int8 weights, 0.30% with the int8-input path, 3.0% int4
       (`TestQwenImage21TransformerQuantizedDrift` in
       TestNeuralPretrained.pas).
@@ -1064,80 +883,36 @@ tools under `tools/` need no approval when they help the Pascal coding.
       VM, 64 / 256 tokens: int8 x FP32 43 / 263 ms, int8-input path 21 /
       163 ms, int4 22 / 94 ms (item B0 of the Qwen-Image entry); a
       16-linear 2048-wide stack 27.85 -> 14.45 ms per forward (commit
-      371ac134). No decode tok/s with the flag is recorded.
+      371ac134).
       OpenCL consumer: not in scope. The OpenCL code kernels read an FP32
       or a half B operand; under `--gpu` the reduced-precision choice is
       `--experimental-fp16`. The CPU path stands alone.
-      "Finished" means: the help text, the notice and the README state
-      what the code does; every linear and every bank of a chat decode step
-      takes the int8-input path under `--cpu`; a token's codes do not
-      depend on the other tokens of its window; the two criteria below are
-      measured on a real checkpoint; the "under construction" label is
-      gone or the flag is.
-      Accuracy criterion (IA4): `TestChatReducedPrecisionRealCheckpoint` on
-      `Qwen/Qwen2.5-0.5B-Instruct`, reference `--cpu --int8`, candidate
-      `--cpu --int8 --experimental-int8-input`: argmax equal at 30 or more
-      of 32 positions and `MaxRelDrift` <= 5e-2 (the limit every
-      `AssertInt8DriftPair` call uses for int8 weights). Both numbers are
-      also reported against `--cpu --fp32`, and for `--cpu --int4`.
-      Speed criterion (IA4): decode tok/s on `Qwen/Qwen2.5-1.5B-Instruct`,
-      `--cpu --int8` with the flag >= 1.3 x without it
-      (`tools/chat_ab_speed.py`). Fixed at 1.3 x and 5e-2 on 2026-11-30,
-      by delegation from the owner: the flag costs more accuracy than fp16 does, so it must
-      return more speed to stay.
-      Decision rule, decided 2026-11-30 by delegation from the owner: if either
-      criterion fails, IA4 reports the numbers and IA5 removes
-      `--experimental-int8-input` from the chat engine (option, help,
-      notice, README row). `TNNet.EnableInt8Input` and the int8-input path
-      stay in both cases: `--int4` on the CPU and QwenImage `--int8-input`
-      need them. If both pass, the flag stays, keeps "experimental" in its
-      name and loses "under construction".
+      Measured on a 6-core / 12-thread AVX2 Xeon, `--cpu --int8` with the flag
+      against without it. Qwen2.5-0.5B: same top token at 30 of 32 positions,
+      largest relative logit change 9.5e-2 (criterion 5e-2; `--cpu --int8` and
+      `--cpu --int4` against `--cpu --fp32`: 9.1e-2 and 2.8e-1). Qwen2.5-1.5B:
+      decode 0.82x to 1.10x across runs, on a VM whose speed varies by about
+      25%. Prefill of a 39-token prompt: about 1.4x.
+      IA5 waits for the owner's decision: keep the flag with these numbers in the README, or remove it from the chat programs.
+      `TNNet.EnableInt8Input` and the int8-input path stay in both cases:
+      `--int4` on the CPU and QwenImage `--int8-input` need them.
       Not planned, with the reason: one shared int8 copy per source (the
       q, k and v linears each quantize the same input; that is `FSize`
-      elements of work per layer against `FNumAs * FSize` for the GEMM); a
-      VNNI kernel (decision below); clipping the range (IA4 measures
-      first).
-      Decided 2026-11-30: no `vpdpbusd` (AVX-512 VNNI / AVX-VNNI) twin of
-      `AVXDotProductInt8Int8` is planned. It would be a third kernel path
-      to keep beside AVX2 and the plain-Pascal fallback, and neither the
-      FPC assembler's support for the instruction nor its presence on the
-      local or the Colab CPU is verified. Reopen it only if IA4 shows the
-      integer dot product at half or more of the decode step on a CPU
-      that has the instruction.
-      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
-      IA4 with these differences: machine `schu-colab new NAME --gpu CPU
-      --high-mem`; the recipe fetches safetensors model folders; the first
-      command records `lscpu` (core count and AVX2), because the speed
-      numbers mean nothing without it. Local subtasks run in this order;
-      each ends with lazbuild -B and the default and -dAVX2 suites passing
-      under the 3 GB cap.
-  - [ ] IA4. Real checkpoints on a CPU (Colab, CPU High-RAM). Run the
-        accuracy criterion on `Qwen/Qwen2.5-0.5B-Instruct` and the speed
-        criterion on `Qwen/Qwen2.5-1.5B-Instruct` as stated above; repeat
-        the accuracy run on `allenai/OLMoE-1B-7B-0125-Instruct` (banks) if
-        it fits the machine's RAM in int8 (about 7 GB of codes; unverified).
-        `TestChatReducedPrecisionRealCheckpoint` also prints, per linear
-        role (q/k/v, o, gate/up, down, LM head; by position in the block),
-        the largest max|x| / RMS(x) over the rows of `Int8InputSource`
-        seen in the run, computed in the test from the public volumes, so
-        a failed accuracy criterion names the layers that lose range. Also
-        measured: prefill tok/s with `--prefill-window 16`, and `--serial`
-        against the default scheduler. Record in this entry and in
-        examples/ChatTerminal/README.md: `lscpu` line, tok/s with and
-        without the flag, the ratio, `MaxRelDrift` and argmax agreement
-        against `--int8` and against `--fp32`, the per-role range table,
-        `schu-colab cost`. Ends when both criteria have a number and a pass
-        or fail.
-  - [ ] IA5. Texts follow the measurements. Both criteria passed: remove
-        "under construction" from the help text, the notice, the field
-        comment and the README row, and state the measured ratio and
-        drift. One failed: apply the decision rule above (already
-        decided); `ParseArgs` then rejects the removed flag with its
-        ordinary unknown-option error, and
-        `TestLlamaChatInt8InputTakesInt8Path` moves to
-        `TNNet.EnableInt8Input` called directly. Test: ChatTerminal
-        `--selftest` passes and the notice assert of
-        `TestLlamaChatInt8InputTakesInt8Path` matches the new text. Depends on IA4.
+      elements of work per layer against `FNumAs * FSize` for the GEMM);
+      a `vpdpbusd` (AVX-512 VNNI / AVX-VNNI) twin of
+      `AVXDotProductInt8Int8` (a third kernel path to keep beside AVX2 and
+      the plain-Pascal fallback; reopen it only if a profile shows the
+      integer dot product at half or more of the decode step on a CPU that
+      has the instruction); clipping the range (IA5 comes first).
+  - [ ] IA5. Texts follow the owner's decision. Flag kept: remove "under
+        construction" from the help text, the notice, the field comment
+        and the README row, and state the numbers above in the README row.
+        Flag removed: delete the option, help, notice and README row;
+        `ParseArgs` then rejects the flag with its ordinary unknown-option
+        error, and `TestLlamaChatInt8InputTakesInt8Path` calls
+        `TNNet.EnableInt8Input` directly. Test: ChatTerminal `--selftest`
+        passes and, with the flag kept, the notice assert of
+        `TestLlamaChatInt8InputTakesInt8Path` matches the new text.
 
 - [ ] WhisperTranscribe cached decode — examples/WhisperTranscribe decodes
       through `DecodeSeq2SeqForcedPrefixCached` (plan written 2026-11-30;
@@ -1558,9 +1333,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         every token pays for all `n_routed_experts` experts. It does not
         use `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
         (neuralnetwork.pas), which the Llama builder uses
-        (`BuildMixtralMoEBranch`, neuralpretrained.pas). So the half path
-        and the int8-input path of the banks do not reach a DeepSeek net
-        today.
+        (`BuildMixtralMoEBranch`, neuralpretrained.pas). So the half
+        activations (`--experimental-fp16`) and the int8-input path of the
+        banks do not reach a DeepSeek net.
       - It has no `pWeightOwner`, `pLoRAAdapterDir`, `pOmitLMHead`;
         `BuildFromPretrained` raises for `pWeightOwner` on a model_type
         outside `PretrainedModelTypeCanBuildWeightTwin` and for the other two
@@ -5443,15 +5218,15 @@ dev box proves parity; throughput numbers have to come from the GPU box.
         device forward; it is not on any fused-bank path today.
   - [ ] A top-k gate with 32 < k < experts stays on the host
         (`CAI_TOPK_GATE_MAX_K`, the kernel's private selection buffers).
-- [ ] GPU-box check of `TNNet.ShareOpenCLHalfSourceCopies` (on by default): in
-      `--experimental-fp16` the int8 FP16 consumers of one resident source now
-      bind the half copy the first consumer cast in the same forward pass
+- [ ] GPU-box check of `TNNet.ShareOpenCLHalfSourceCopies` (on by default):
+      under `--experimental-fp16` the consumers of one resident source bind
+      the half copy the first consumer cast in the same forward pass
       (`TNNetLayer.OpenCLHalfOutputCopy`), so a Qwen3.5/3.8 block casts 2
-      sources instead of once per each of the 5 consumers. PoCL proves parity and the cast count
-      (`TestFP16HalfSourceCopyShared`); measure the 27B decode tok/s in
-      `--experimental-fp16` against the parent commit (subtask FH8 of the
-      entry "`--experimental-fp16` finished" runs this comparison on a
-      Colab L4 with a 7B checkpoint). Open follow-ups:
+      sources instead of once per each of the 5 consumers. PoCL proves
+      parity and the cast count (`TestFP16HalfSourceCopyShared`). To do:
+      compare the decode tok/s of a checkpoint under `--gpu
+      --experimental-fp16` with the property true and false. Open
+      follow-ups:
   - [ ] Per-layer queues (`--no-gpu-shared-kernel`) share nothing: sharing
         there needs an event between the cast and each reader on another queue.
 

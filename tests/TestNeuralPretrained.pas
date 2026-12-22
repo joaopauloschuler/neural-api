@@ -18342,8 +18342,9 @@ var
         CheckFP16Linears(Engine.WindowNN, WeightFlag + ' window twin', false,
           WeightFlag = '--int4');
       AssertTrue('the notice prints the count: ' + FNotices,
-        Pos('matmuls (int8, int4 or FP32 weights) of ' +
-        IntToStr(LinearCount) + ' layers', FNotices) > 0);
+        Pos('[--experimental-fp16: the OpenCL matmuls of ' +
+        IntToStr(LinearCount) + ' layers read their activations as half;',
+        FNotices) > 0);
     finally
       Args.Free;
       Engine.Free;

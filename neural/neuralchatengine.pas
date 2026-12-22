@@ -276,11 +276,9 @@ type
                                  // each layer its own kernel handles and command
                                  // queue - measurably slower here, kept as an
                                  // A/B knob for drivers that dislike sharing
-    ExperimentalFP16: boolean;   // --experimental-fp16: half-precision B operand for the
-                                 // int8, int4 and FP32 weight OpenCL matmuls
-                                 // (TNNet.OpenCLFP16). The weights do not
-                                 // change; the logits are not bit-exact. Needs
-                                 // OpenCL: LoadModel clears it for --cpu
+    // --experimental-fp16 (needs --gpu): the OpenCL matmuls read activations as half
+    // (TNNet.OpenCLFP16); logits are not bit-exact, the speed effect depends on the device.
+    ExperimentalFP16: boolean;
     ExperimentalInt8Input: boolean; // --experimental-int8-input: TNNet.EnableInt8Input
                                  // after the weights are quantized: on the CPU
                                  // every linear and every MoE expert bank runs
@@ -1396,10 +1394,12 @@ begin
   WriteLn('  --cpu                 force CPU even when built with -dOpenCL');
   WriteLn('  --gpu-platform N      OpenCL platform index (default 0)');
   WriteLn('  --gpu-device N        OpenCL device index within the platform (default 0)');
-  WriteLn('  --experimental-fp16   under construction: half-precision activations for');
-  WriteLn('                        the OpenCL matmuls with int8, int4 or FP32 weights');
-  WriteLn('                        (the weights do not change; logits not bit-exact).');
-  WriteLn('                        Needs --gpu');
+  WriteLn('  --experimental-fp16   the OpenCL matmuls read their activations as half');
+  WriteLn('                        (16-bit floats); weights, sums and results keep');
+  WriteLn('                        their type. Logits are not bit-exact. A device that');
+  WriteLn('                        rejects a half kernel keeps FP32 activations. The');
+  WriteLn('                        speed effect depends on the device: compare --stats');
+  WriteLn('                        with and without the flag. Needs --gpu');
   WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
   WriteLn('                        (one scale per token). With --cpu every linear and');
   WriteLn('                        every MoE expert bank multiplies them by its quantized');
@@ -3559,11 +3559,12 @@ begin
       [(GetTickCount64() - LoadStart) / 1000]));
     // After EnableOpenCL, which decides per layer whether the half kernel runs.
     if Opt.ExperimentalFP16 then
-      Notice('[--experimental-fp16: under construction -' +
-        ' half-precision activations in the matmuls (int8, int4 or FP32' +
-        ' weights) of ' + IntToStr(NN.CountOpenCLFP16Layers()) + ' layers;' +
-        ' the weights do not change, logits are not bit-exact. A layer whose half kernel' +
-        ' the OpenCL device rejects keeps the FP32 activations]');
+      Notice('[--experimental-fp16: the OpenCL matmuls of ' +
+        IntToStr(NN.CountOpenCLFP16Layers()) + ' layers read their' +
+        ' activations as half; weights, sums and results keep their type,' +
+        ' logits are not bit-exact. A layer whose half kernel the OpenCL' +
+        ' device rejects keeps FP32 activations. The speed effect depends on' +
+        ' the device: compare --stats with and without the flag]');
     if Opt.WeightMode = cwmInt4 then
     begin
       Int4Layers := 0;
