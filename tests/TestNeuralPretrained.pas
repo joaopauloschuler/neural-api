@@ -810,10 +810,12 @@ type
     // the CPU twin; every TNNetMamba2 must run on OpenCL.
     procedure TestMamba2FullForwardOpenCLParity;
     procedure TestNemotronHFullForwardOpenCLParity;
+    procedure TestNemotronHGroupedNormFullForwardOpenCLParity;
     // tiny_mamba2 / tiny_nemotronh stepped one token at a time through
     // TNNetStreamingDecoder must match one full forward (TNNetMamba2 state).
     procedure TestMamba2StreamedDecodeParity;
     procedure TestNemotronHStreamedDecodeParity;
+    procedure TestNemotronHGroupedNormStreamedDecodeParity;
     procedure TestMamba2StreamedDecodeOpenCLParity;
     procedure TestNemotronHStreamedDecodeOpenCLParity;
     // tiny_rwkv decoded on OpenCL against the CPU twin: every TNNetTokenShift
@@ -906,6 +908,7 @@ type
     procedure TestRecurrentGemmaLogitParity;
     procedure TestJambaLogitParity;
     procedure TestNemotronHLogitParity;
+    procedure TestNemotronHGroupedNormLogitParity;
     procedure TestNemotronHMoELogitParity;
     procedure TestNemotronHMoEPerBlockRoutingBias;
     procedure TestBloomLogitParity;
@@ -15052,6 +15055,15 @@ begin
   {$ENDIF}
 end;
 
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormFullForwardOpenCLParity;
+begin
+  {$IFDEF OpenCL}
+  RunFullForwardOpenCLParity('tiny_nemotronh_groups', 8, TNNetMamba2);
+  {$ELSE}
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+  {$ENDIF}
+end;
+
 // The streamed logits at position T must equal row T of the full forward, which
 // holds only if every recurrent layer carries its state between the steps.
 // Coded by Claude (AI).
@@ -15108,6 +15120,11 @@ end;
 procedure TTestNeuralPretrained.TestNemotronHStreamedDecodeParity;
 begin
   RunStreamedDecodeFullParity('tiny_nemotronh', 8);
+end;
+
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormStreamedDecodeParity;
+begin
+  RunStreamedDecodeFullParity('tiny_nemotronh_groups', 8);
 end;
 
 procedure TTestNeuralPretrained.TestMamba2StreamedDecodeOpenCLParity;
@@ -21432,6 +21449,29 @@ begin
   try
     AssertLogitParityWithFixture(NN,
       FixturePath('tiny_nemotronh_logits.json'), 7, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// Nemotron-H with n_groups = 2: the reference (Zamba2RMSNormGated) divides each
+// of the n_groups channel spans of the mixer by its own RMS. One RMS over
+// d_inner misses the reference logits (tools/make_pico_nemotronh_groups_fixture.py).
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildNemotronHFromSafeTensorsEx(
+    FixturePath('tiny_nemotronh_groups.safetensors'), Config, {SeqLen=}7,
+    {pTrainable=}true, FixturePath('tiny_nemotronh_groups_config.json'));
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_groups_logits.json'), 7, Config.VocabSize);
+    AssertEquals('pattern', 'MM', Config.Pattern);
+    AssertEquals('n_groups', 2, Config.NGroups);
+    AssertEquals('d_inner', 16, Config.DInner);
   finally
     NN.Free;
   end;

@@ -6440,7 +6440,8 @@ __kernel void cai_mamba2_scan
 }
 
 // MAMBA-2 GATED RMSNORM READ-OUT (TNNetMamba2), in place over FY. ONE
-// WORK-GROUP PER TOKEN t (group id 1), lanes striding over the FDInner channels:
+// WORK-GROUP PER (TOKEN t, NORM GROUP g) (group id 1 = t * FNormGroups + g),
+// lanes striding over the FDInner / FNormGroups channels of that norm group:
 //   z = y * silu(gate);  y = (z * rsqrt(mean(z^2) + eps)) * FNormW
 // A lane rewrites the same channels in both passes, so in place is safe.
 // FScratch is one float per lane; the local size must be a power of two.
@@ -6448,6 +6449,7 @@ __kernel void cai_mamba2_scan
 __kernel void cai_mamba2_gated_norm
 (
   const int FDInner,
+  const int FNormGroups,
   const int FInDepth,
   const int FGateOff,
   const float FEps,
@@ -6457,14 +6459,18 @@ __kernel void cai_mamba2_gated_norm
   __local float* FScratch
 )
 {
-  const int t = get_group_id(1);
+  const int id = get_group_id(1);
+  const int t = id / FNormGroups;
+  const int groupLen = FDInner / FNormGroups;
+  const int groupOff = (id % FNormGroups) * groupLen;
   const int lid = get_local_id(0);
   const int lsize = get_local_size(0);
-  __global const float* gate = FX + t * FInDepth + FGateOff;
-  __global float* y = FY + t * FDInner;
+  __global const float* gate = FX + t * FInDepth + FGateOff + groupOff;
+  __global const float* normW = FNormW + groupOff;
+  __global float* y = FY + t * FDInner + groupOff;
   float partial = 0.0f;
   int i;
-  for (i = lid; i < FDInner; i += lsize)
+  for (i = lid; i < groupLen; i += lsize)
   {
     const float z = y[i] * cai_fused_act(gate[i], 4);
     y[i] = z;
@@ -6477,8 +6483,8 @@ __kernel void cai_mamba2_gated_norm
     if (lid < s) FScratch[lid] += FScratch[lid + s];
     barrier(CLK_LOCAL_MEM_FENCE);
   }
-  const float rstd = 1.0f / sqrt(FScratch[0] / (float)FDInner + FEps);
-  for (i = lid; i < FDInner; i += lsize) y[i] = (y[i] * rstd) * FNormW[i];
+  const float rstd = 1.0f / sqrt(FScratch[0] / (float)groupLen + FEps);
+  for (i = lid; i < groupLen; i += lsize) y[i] = (y[i] * rstd) * normW[i];
 }
 
 // PER-CHANNEL SCANS (TNNetTokenShift, TNNetDiagonalSSM, TNNetWKV, driven by

@@ -569,11 +569,13 @@ type
     // OpenCL-memory state slot round trip and a reset, all on OpenCL, against
     // the full-sequence CPU forward, in all three scan modes.
     procedure SelectiveSSMDecodeResidentOpenCLParity;
-    // TNNetInput -> TNNetSiLU -> TNNetMamba2 with ForceOpenCL off over four
-    // (heads, head dim, N, n_groups) shapes: bound source, OpenCL vs CPU scan.
+    // TNNetInput -> TNNetSiLU -> TNNetMamba2 with ForceOpenCL off over seven
+    // (heads, head dim, N, B/C groups, norm groups) shapes: bound source,
+    // OpenCL vs CPU scan.
     procedure Mamba2ResidentChainOpenCLParity;
     // Mamba2 prefill window, host snapshot hand-off, token decode, OpenCL state
-    // slot round trip and reset, all on OpenCL, against the full CPU forward.
+    // slot round trip and reset, all on OpenCL, against the full CPU forward,
+    // with 1 and 2 norm groups.
     procedure Mamba2DecodeResidentOpenCLParity;
     // TNNetInput -> TNNetSiLU -> TNNetTokenShift with ForceOpenCL off: bound
     // source (sentinel), OpenCL vs CPU shift.
@@ -1499,6 +1501,14 @@ type
     procedure TestMamba2InputGradientCheck;
     procedure TestMamba2WeightGradientCheck;
     procedure TestMamba2SerializationRoundTrip;
+    // B = 0 leaves y = D[h]*x, so the gated RMSNorm per norm group is written
+    // out in the test and compared; one norm group must give another output.
+    procedure TestMamba2NormGroupsForward;
+    procedure TestMamba2NormGroupsInputGradientCheck;
+    procedure TestMamba2NormGroupsWeightGradientCheck;
+    // Norm groups survive save/load; a structure text with 0 in FStruct[4]
+    // loads as one norm group.
+    procedure TestMamba2NormGroupsSerializationRoundTrip;
     procedure TestClosedFormContinuousInputGradientCheck;
     procedure TestClosedFormContinuousWeightGradientCheck;
     procedure TestClosedFormContinuousSerializationRoundTrip;
@@ -41037,16 +41047,18 @@ begin
   end;
 end;
 
-procedure TTestNeuralNumerical.TestMamba2InputGradientCheck;
+// Central difference vs Backpropagate for the input of one TNNetMamba2 of the
+// given shape over 4 tokens.
+procedure RunMamba2InputGradientCheck(ATestCase: TTestCase;
+  NumHeads, HeadDim, StateSize, NGroups, NormGroups: integer;
+  epsilon: TNeuralFloat);
 var
   NN: TNNet;
   Input, InputPlus, Desired: TNNetVolume;
   LM2: TNNetMamba2;
-  epsilon, lossPlus, lossMinus, numericalGrad, analyticalGrad: TNeuralFloat;
+  lossPlus, lossMinus, numericalGrad, analyticalGrad: TNeuralFloat;
   maxErr: TNeuralFloat;
-  i: integer;
-  // 2 heads x head_dim 2 -> d_inner 4; state 3, groups 1.
-  // InDepth = 2*4 + 2*1*3 + 2 = 16.
+  i, DInner, InDepth: integer;
 
   function ComputeLoss(AInput: TNNetVolume): TNeuralFloat;
   var kk: integer; diff: TNeuralFloat;
@@ -41062,22 +41074,24 @@ var
 
 begin
   RandSeed := 424242;
+  DInner := NumHeads * HeadDim;
+  InDepth := 2 * DInner + 2 * NGroups * StateSize + NumHeads;
   NN := TNNet.Create();
-  Input := TNNetVolume.Create(4, 1, 16);
-  InputPlus := TNNetVolume.Create(4, 1, 16);
-  Desired := TNNetVolume.Create(4, 1, 4);
-  epsilon := 0.0001;
+  Input := TNNetVolume.Create(4, 1, InDepth);
+  InputPlus := TNNetVolume.Create(4, 1, InDepth);
+  Desired := TNNetVolume.Create(4, 1, DInner);
   maxErr := 0;
   try
-    NN.AddLayer(TNNetInput.Create(4, 1, 16, 1));
-    LM2 := TNNetMamba2.Create(2, 2, 3, 1, 1e-5);
+    NN.AddLayer(TNNetInput.Create(4, 1, InDepth, 1));
+    LM2 := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5,
+      NormGroups);
     NN.AddLayer(LM2);
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
 
     for i := 0 to Input.Size - 1 do Input.Raw[i] := Sin(i * 0.37) * 1.1 + 0.15;
     for i := 0 to Desired.Size - 1 do Desired.Raw[i] := Cos(i * 0.43) * 0.8;
-    SeedMamba2(LM2, 2, 4);
+    SeedMamba2(LM2, NumHeads, DInner);
 
     for i := 0 to Input.Size - 1 do
     begin
@@ -41100,7 +41114,7 @@ begin
       // plain linear layer; gate on abs 0.02 OR 3% relative (the analytic grad
       // is float64-verified exact in tools/make_pico_mamba2_fixture.py-style
       // cross-checks).
-      AssertTrue('Mamba2 input gradient check at position ' + IntToStr(i) +
+      ATestCase.AssertTrue('Mamba2 input gradient check at position ' + IntToStr(i) +
         ' (num=' + FloatToStr(numericalGrad) + ' ana=' +
         FloatToStr(analyticalGrad) + ')',
         (Abs(numericalGrad - analyticalGrad) < 0.02) or
@@ -41113,14 +41127,18 @@ begin
   end;
 end;
 
-procedure TTestNeuralNumerical.TestMamba2WeightGradientCheck;
+// Central difference vs Backpropagate for the four weight sets of one
+// TNNetMamba2 of the given shape over 4 tokens.
+procedure RunMamba2WeightGradientCheck(ATestCase: TTestCase;
+  NumHeads, HeadDim, StateSize, NGroups, NormGroups: integer;
+  epsilon: TNeuralFloat);
 var
   NN: TNNet;
   Input, Desired: TNNetVolume;
   LM2: TNNetMamba2;
-  epsilon, lossPlus, lossMinus, numericalGrad, analyticalGrad: TNeuralFloat;
+  lossPlus, lossMinus, numericalGrad, analyticalGrad: TNeuralFloat;
   maxErr: TNeuralFloat;
-  i, n: integer;
+  i, n, DInner, InDepth: integer;
   Names: array[0..3] of string;
 
   function ComputeLoss: TNeuralFloat;
@@ -41137,23 +41155,25 @@ var
 
 begin
   RandSeed := 424242;
+  DInner := NumHeads * HeadDim;
+  InDepth := 2 * DInner + 2 * NGroups * StateSize + NumHeads;
   NN := TNNet.Create();
-  Input := TNNetVolume.Create(4, 1, 16);
-  Desired := TNNetVolume.Create(4, 1, 4);
-  epsilon := 0.0001;
+  Input := TNNetVolume.Create(4, 1, InDepth);
+  Desired := TNNetVolume.Create(4, 1, DInner);
   maxErr := 0;
   Names[0] := 'A_log'; Names[1] := 'D'; Names[2] := 'dt_bias';
   Names[3] := 'norm_weight';
   try
-    NN.AddLayer(TNNetInput.Create(4, 1, 16, 1));
-    LM2 := TNNetMamba2.Create(2, 2, 3, 1, 1e-5);
+    NN.AddLayer(TNNetInput.Create(4, 1, InDepth, 1));
+    LM2 := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5,
+      NormGroups);
     NN.AddLayer(LM2);
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
 
     for i := 0 to Input.Size - 1 do Input.Raw[i] := Sin(i * 0.29) * 1.0 + 0.3;
     for i := 0 to Desired.Size - 1 do Desired.Raw[i] := Cos(i * 0.31) * 0.7;
-    SeedMamba2(LM2, 2, 4);
+    SeedMamba2(LM2, NumHeads, DInner);
 
     // Covers all four learnable tensors of the Mamba-2 BPTT: the per-head
     // scalar A_log/D/dt_bias and the d_inner gated-RMSNorm gain.
@@ -41176,7 +41196,7 @@ begin
           maxErr := Abs(numericalGrad - analyticalGrad);
         // Abs 0.02 OR 3% relative: the FP32 central-difference is noisy across
         // the softplus/exp/RMSNorm stack (see the input-gradient note above).
-        AssertTrue('Mamba2 weight gradient check ' + Names[n] + '[' +
+        ATestCase.AssertTrue('Mamba2 weight gradient check ' + Names[n] + '[' +
           IntToStr(i) + '] num=' + FloatToStr(numericalGrad) + ' ana=' +
           FloatToStr(analyticalGrad),
           (Abs(numericalGrad - analyticalGrad) < 0.02) or
@@ -41189,6 +41209,107 @@ begin
   end;
 end;
 
+procedure TTestNeuralNumerical.TestMamba2InputGradientCheck;
+begin
+  RunMamba2InputGradientCheck(Self, {NumHeads=}2, {HeadDim=}2, {StateSize=}3,
+    {NGroups=}1, {NormGroups=}1, {epsilon=}0.0001);
+end;
+
+procedure TTestNeuralNumerical.TestMamba2WeightGradientCheck;
+begin
+  RunMamba2WeightGradientCheck(Self, {NumHeads=}2, {HeadDim=}2, {StateSize=}3,
+    {NGroups=}1, {NormGroups=}1, {epsilon=}0.0001);
+end;
+
+// The loss of 32 outputs has a single-precision step near 4e-6, so a probe of
+// 1e-4 would resolve gradients only to 0.02; hence epsilon = 1e-3.
+procedure TTestNeuralNumerical.TestMamba2NormGroupsInputGradientCheck;
+begin
+  RunMamba2InputGradientCheck(Self, {NumHeads=}4, {HeadDim=}2, {StateSize=}3,
+    {NGroups=}1, {NormGroups=}2, {epsilon=}0.001);
+end;
+
+procedure TTestNeuralNumerical.TestMamba2NormGroupsWeightGradientCheck;
+begin
+  RunMamba2WeightGradientCheck(Self, {NumHeads=}4, {HeadDim=}2, {StateSize=}3,
+    {NGroups=}1, {NormGroups=}2, {epsilon=}0.001);
+end;
+
+procedure TTestNeuralNumerical.TestMamba2NormGroupsForward;
+const
+  SeqLen = 3;
+  NumHeads = 4;
+  HeadDim = 2;
+  StateSize = 3;
+  DInner = NumHeads * HeadDim;
+  NormGroups = 2;
+  GroupLen = DInner div NormGroups;
+  GateOff = DInner + 2 * StateSize + NumHeads;
+  InDepth = GateOff + DInner;
+  Eps = 1e-5;
+var
+  NN, NNOneGroup: TNNet;
+  Input: TNNetVolume;
+  Layer, OneGroupLayer: TNNetMamba2;
+  T, C, D, NormGroupPos: integer;
+  Z: array[0..DInner - 1] of TNeuralFloat;
+  Gate, SumSquares, Expected, Diff, MaxDiff: TNeuralFloat;
+begin
+  NN := TNNet.Create();
+  NNOneGroup := TNNet.Create();
+  Input := TNNetVolume.Create(SeqLen, 1, InDepth);
+  try
+    NN.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+    Layer := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, 1, Eps, NormGroups);
+    NN.AddLayer(Layer);
+    SeedMamba2(Layer, NumHeads, DInner);
+    NNOneGroup.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+    OneGroupLayer := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, 1, Eps);
+    NNOneGroup.AddLayer(OneGroupLayer);
+    SeedMamba2(OneGroupLayer, NumHeads, DInner);
+
+    for T := 0 to SeqLen - 1 do
+      for D := 0 to InDepth - 1 do
+        if (D >= DInner) and (D < DInner + StateSize)
+          then Input[T, 0, D] := 0 // B
+          else Input[T, 0, D] := Sin((T * InDepth + D) * 0.37) * 1.1 + 0.15;
+    NN.Compute(Input);
+    NNOneGroup.Compute(Input);
+
+    MaxDiff := 0;
+    for T := 0 to SeqLen - 1 do
+    begin
+      for C := 0 to DInner - 1 do
+      begin
+        Gate := Input[T, 0, GateOff + C];
+        Z[C] := Layer.Neurons[1].Weights.Raw[C div HeadDim] * Input[T, 0, C] *
+          Gate / (1 + Exp(-Gate));
+      end;
+      for NormGroupPos := 0 to NormGroups - 1 do
+      begin
+        SumSquares := 0;
+        for C := NormGroupPos * GroupLen to (NormGroupPos + 1) * GroupLen - 1 do
+          SumSquares := SumSquares + Z[C] * Z[C];
+        for C := NormGroupPos * GroupLen to (NormGroupPos + 1) * GroupLen - 1 do
+        begin
+          Expected := Z[C] / Sqrt(SumSquares / GroupLen + Eps) *
+            Layer.Neurons[3].Weights.Raw[C];
+          AssertEquals('Mamba2 2 norm groups t=' + IntToStr(T) + ' c=' +
+            IntToStr(C), Expected, Layer.Output[T, 0, C], 1e-5);
+          Diff := Abs(Expected - OneGroupLayer.Output[T, 0, C]);
+          if Diff > MaxDiff then MaxDiff := Diff;
+        end;
+      end;
+    end;
+    AssertTrue('one norm group must give another output, max |diff| = ' +
+      FloatToStr(MaxDiff), MaxDiff > 0.05);
+  finally
+    Input.Free;
+    NNOneGroup.Free;
+    NN.Free;
+  end;
+end;
+
 procedure TTestNeuralNumerical.TestMamba2SerializationRoundTrip;
 begin
   // FStruct[0..3] (heads/head_dim/state/groups) and FFloatSt[0] (eps) must
@@ -41196,6 +41317,49 @@ begin
   RandSeed := 424242;
   NormSerializationRoundTripWithPerturbedWeights(Self,
     TNNetMamba2.Create(2, 2, 3, 1, 1e-5), 'Mamba2', 4, 1, 16, 1e-5);
+end;
+
+procedure TTestNeuralNumerical.TestMamba2NormGroupsSerializationRoundTrip;
+const
+  SeqLen = 4;
+  InDepth = 2 * 8 + 2 * 2 * 3 + 4;
+var
+  NN, NNOld: TNNet;
+  Input: TNNetVolume;
+  ElementPos: integer;
+begin
+  RandSeed := 424242;
+  NormSerializationRoundTripWithPerturbedWeights(Self,
+    TNNetMamba2.Create(4, 2, 3, {pNGroups=}2, 1e-5, {pNormGroups=}2),
+    'Mamba2 norm groups', SeqLen, 1, InDepth, 1e-5);
+  // Both nets keep the default weights of InitDefault, so only the norm group
+  // count could tell their outputs apart.
+  NN := TNNet.Create();
+  NNOld := TNNet.Create();
+  Input := TNNetVolume.Create(SeqLen, 1, InDepth);
+  try
+    NN.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+    NN.AddLayer(TNNetMamba2.Create(4, 2, 3, {pNGroups=}2, 1e-5));
+    NNOld.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+    NNOld.AddLayer('TNNetMamba2:4;2;3;2;0;0;0;0::0.00001;0;0;0;0;0;0;0');
+    AssertTrue('old structure loads as TNNetMamba2',
+      NNOld.GetLastLayer is TNNetMamba2);
+    AssertEquals('old structure loads as one norm group',
+      NN.GetLastLayer.SaveStructureToString(),
+      NNOld.GetLastLayer.SaveStructureToString());
+    for ElementPos := 0 to Input.Size - 1 do
+      Input.Raw[ElementPos] := Sin(ElementPos * 0.41) * 0.7 + 0.1;
+    NN.Compute(Input);
+    NNOld.Compute(Input);
+    for ElementPos := 0 to NN.GetLastLayer.Output.Size - 1 do
+      AssertEquals('old structure output at ' + IntToStr(ElementPos),
+        NN.GetLastLayer.Output.Raw[ElementPos],
+        NNOld.GetLastLayer.Output.Raw[ElementPos], 1e-6);
+  finally
+    Input.Free;
+    NNOld.Free;
+    NN.Free;
+  end;
 end;
 
 // --- TNNetClosedFormContinuous (CfC liquid recurrent cell) ------------------
@@ -92211,10 +92375,12 @@ procedure TTestNeuralNumerical.Mamba2ResidentChainOpenCLParity;
 const
   SeqLen = 7;
   csSentinel = -7777;
-  // (NumHeads, HeadDim, StateSize, NGroups); the last has d_inner 320, wider
-  // than the norm's 256-lane work-group.
-  csShapes: array[0..3, 0..3] of integer =
-    ((2, 2, 3, 1), (4, 3, 5, 2), (4, 2, 4, 4), (8, 40, 16, 2));
+  // (NumHeads, HeadDim, StateSize, NGroups, NormGroups); (8, 40, ..) and
+  // (8, 80, ..) have 320 channels per norm group, wider than the norm's
+  // 256-lane work-group.
+  csShapes: array[0..6, 0..4] of integer =
+    ((2, 2, 3, 1, 1), (4, 3, 5, 2, 1), (4, 2, 4, 4, 1), (8, 40, 16, 2, 1),
+     (4, 3, 5, 2, 2), (4, 2, 4, 4, 4), (8, 80, 16, 2, 2));
 var
   NNCpu, NNGpu: TNNet;
   Input, CpuOut: TNNetVolume;
@@ -92239,7 +92405,8 @@ begin
     ShapeName := 'Mamba2 H=' + IntToStr(csShapes[ShapePos, 0]) +
       ' P=' + IntToStr(csShapes[ShapePos, 1]) +
       ' N=' + IntToStr(csShapes[ShapePos, 2]) +
-      ' G=' + IntToStr(csShapes[ShapePos, 3]);
+      ' G=' + IntToStr(csShapes[ShapePos, 3]) +
+      ' norm groups=' + IntToStr(csShapes[ShapePos, 4]);
     NNCpu := TNNet.Create();
     NNGpu := TNNet.Create();
     Input := TNNetVolume.Create(SeqLen, 1, InDepth);
@@ -92248,7 +92415,8 @@ begin
       NNCpu.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
       NNCpu.AddLayer(TNNetSiLU.Create());
       LCpu := TNNetMamba2.Create(csShapes[ShapePos, 0], csShapes[ShapePos, 1],
-        csShapes[ShapePos, 2], csShapes[ShapePos, 3], 1e-5);
+        csShapes[ShapePos, 2], csShapes[ShapePos, 3], 1e-5,
+        csShapes[ShapePos, 4]);
       NNCpu.AddLayer(LCpu);
       NNCpu.SetTrainable(False, False);
       SeedMamba2ForOpenCL(LCpu);
@@ -92256,7 +92424,8 @@ begin
       NNGpu.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
       ActGpu := NNGpu.AddLayer(TNNetSiLU.Create());
       LGpu := TNNetMamba2.Create(csShapes[ShapePos, 0], csShapes[ShapePos, 1],
-        csShapes[ShapePos, 2], csShapes[ShapePos, 3], 1e-5);
+        csShapes[ShapePos, 2], csShapes[ShapePos, 3], 1e-5,
+        csShapes[ShapePos, 4]);
       NNGpu.AddLayer(LGpu);
       NNGpu.SetTrainable(False, False);
       for N := 0 to LCpu.Neurons.Count - 1 do
@@ -92306,8 +92475,9 @@ begin
 end;
 {$ENDIF}
 
-procedure TTestNeuralNumerical.Mamba2DecodeResidentOpenCLParity;
 {$IFDEF OpenCL}
+procedure RunMamba2DecodeResidentOpenCLParity(ATestCase: TTestCase;
+  NormGroups: integer);
 const
   SeqLen = 9;
   PrefixLen = 4;
@@ -92355,7 +92525,7 @@ var
 begin
   if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
   begin
-    AssertTrue('no OpenCL device: SKIP', true);
+    ATestCase.AssertTrue('no OpenCL device: SKIP', true);
     Exit;
   end;
   RandSeed := 20261122;
@@ -92370,18 +92540,21 @@ begin
   Slot := nil;
   try
     NNFull.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
-    LFull := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5);
+    LFull := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5,
+      NormGroups);
     NNFull.AddLayer(LFull);
     NNFull.SetTrainable(False, False);
     SeedMamba2ForOpenCL(LFull);
 
     NNPre.AddLayer(TNNetInput.Create(PrefixLen, 1, InDepth, 1));
-    LPre := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5);
+    LPre := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5,
+      NormGroups);
     NNPre.AddLayer(LPre);
     NNPre.SetTrainable(False, False);
 
     NNStep.AddLayer(TNNetInput.Create(1, 1, InDepth, 1));
-    LStep := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5);
+    LStep := TNNetMamba2.Create(NumHeads, HeadDim, StateSize, NGroups, 1e-5,
+      NormGroups);
     NNStep.AddLayer(LStep);
     Act := NNStep.AddLayer(TNNetSiLU.Create());
     NNStep.SetTrainable(False, False);
@@ -92406,13 +92579,13 @@ begin
       for D := 0 to InDepth - 1 do
         PreIn[T, 0, D] := FullIn[T, 0, D];
     NNPre.Compute(PreIn);
-    AssertEquals('prefill on OpenCL', 1, LPre.ForwardGPUCnt);
-    AssertTrue('the prefill state stays in OpenCL memory', LPre.StateOnOpenCL());
+    ATestCase.AssertEquals('prefill on OpenCL', 1, LPre.ForwardGPUCnt);
+    ATestCase.AssertTrue('the prefill state stays in OpenCL memory', LPre.StateOnOpenCL());
     LPre.ForceOutputOnRAM();
     for T := 0 to PrefixLen - 1 do CompareRow(LPre.Output, T, T);
     LPre.CaptureState(Snap, Steps);
-    AssertEquals('the snapshot carries the prefill length', PrefixLen, Steps);
-    AssertFalse('CaptureState brings the state home', LPre.StateOnOpenCL());
+    ATestCase.AssertEquals('the snapshot carries the prefill length', PrefixLen, Steps);
+    ATestCase.AssertFalse('CaptureState brings the state home', LPre.StateOnOpenCL());
 
     // The decode twin resumes from the host snapshot, token by token.
     NNStep.EnableOpenCL(PlatformId, DeviceId);
@@ -92420,35 +92593,44 @@ begin
     LStep.RestoreState(Snap, Steps);
     StepForwards := 0;
     for T := PrefixLen to SlotStep do StepToken(T);
-    AssertTrue('decode steps keep the state in OpenCL memory',
+    ATestCase.AssertTrue('decode steps keep the state in OpenCL memory',
       LStep.StateOnOpenCL());
     // OpenCL-memory checkpoint: capture, run on, restore, re-run the tail.
     Slot := LStep.NewStateSlotOnOpenCL();
-    AssertTrue('the layer offers an OpenCL state slot', Slot <> nil);
+    ATestCase.AssertTrue('the layer offers an OpenCL state slot', Slot <> nil);
     LStep.CaptureStateToOpenCL(Slot, SlotSteps);
-    AssertEquals('the slot carries the step count', SlotStep + 1, SlotSteps);
+    ATestCase.AssertEquals('the slot carries the step count', SlotStep + 1, SlotSteps);
     for T := SlotStep + 1 to SeqLen - 1 do StepToken(T);
     LStep.RestoreStateFromOpenCL(Slot, SlotSteps);
-    AssertEquals('restored step count', SlotStep + 1, LStep.DecodeSteps);
+    ATestCase.AssertEquals('restored step count', SlotStep + 1, LStep.DecodeSteps);
     for T := SlotStep + 1 to SeqLen - 1 do StepToken(T);
-    AssertEquals('decode steps track tokens', SeqLen, LStep.DecodeSteps);
+    ATestCase.AssertEquals('decode steps track tokens', SeqLen, LStep.DecodeSteps);
     // A reset on OpenCL starts the sequence over from h = 0.
     LStep.ResetState();
     for T := 0 to 2 do StepToken(T);
     LStep.EndIncrementalDecode();
-    WriteLn('  Mamba2 OpenCL prefill+decode: max|diff|=', MaxDiff:0:9,
+    WriteLn('  Mamba2 OpenCL prefill+decode, norm groups=', NormGroups,
+      ': max|diff|=', MaxDiff:0:9,
       ' gpu forwards scan=', LStep.ForwardGPUCnt, '/', StepForwards,
       ' act=', Act.ForwardGPUCnt);
-    AssertEquals('every decode step must run on OpenCL', StepForwards,
+    ATestCase.AssertEquals('every decode step must run on OpenCL', StepForwards,
       LStep.ForwardGPUCnt);
-    AssertTrue('the activation must follow the scan rows', Act.ForwardGPUCnt > 0);
-    AssertTrue('Mamba2 OpenCL prefill+decode vs full CPU forward: max |diff| = ' +
+    ATestCase.AssertTrue('the activation must follow the scan rows', Act.ForwardGPUCnt > 0);
+    ATestCase.AssertTrue('Mamba2 OpenCL prefill+decode vs full CPU forward: max |diff| = ' +
       FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
   finally
     if Slot <> nil then clReleaseMemObject(Slot);
     Snap.Free; FullOut.Free; StepIn.Free; PreIn.Free; FullIn.Free;
     NNStep.Free; NNPre.Free; NNFull.Free;
   end;
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.Mamba2DecodeResidentOpenCLParity;
+{$IFDEF OpenCL}
+begin
+  RunMamba2DecodeResidentOpenCLParity(Self, {NormGroups=}1);
+  RunMamba2DecodeResidentOpenCLParity(Self, {NormGroups=}2);
 end;
 {$ELSE}
 begin

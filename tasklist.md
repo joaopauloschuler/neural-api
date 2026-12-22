@@ -1579,8 +1579,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         `CheckMoEGroupConfig`; the builder passes them, with two scores per
         group, to both routing-gate constructors (63119-63124).
         `moe_latent_size` keeps raising. This `n_group` is the MoE key, not
-        the Mamba `n_groups` of the open item under "OpenCL forward
-        coverage". Fixture: `tools/make_pico_nemotronh_moe_fixture.py`
+        the Mamba `n_groups`. Fixture: `tools/make_pico_nemotronh_moe_fixture.py`
         writes a third set `tiny_nemotronh_moe_group.*` (8 routed experts,
         `n_group` 4, `topk_group` 2, top 3, non-zero bias) with the DV5
         assertions on gaps and differing expert sets. Test
@@ -5108,10 +5107,10 @@ dev box proves parity; throughput numbers have to come from the GPU box.
       streamed-decode state (329b0a91), the Mamba-2 and Nemotron-H mixer.
       `TNNetMamba2CL` runs `cai_mamba2_scan` (one work-item per d_inner
       channel for the whole sequence, the (d_inner, N) state advanced in
-      place) and `cai_mamba2_gated_norm` (one work-group per token) on one
-      queue; the source is bound, the result stays in OpenCL memory. The
-      decode state now stays in OpenCL memory and checkpoint slots are OpenCL
-      buffers. `TNNetRecurrentScanCL` is the new shared parent of the
+      place) and `cai_mamba2_gated_norm` (one work-group per token and norm
+      group) on one queue; the source is bound, the result stays in OpenCL
+      memory. The decode state now stays in OpenCL memory and checkpoint slots
+      are OpenCL buffers. `TNNetRecurrentScanCL` is the new shared parent of the
       GatedDeltaNet, SelectiveSSM and Mamba-2 helpers (state bank plumbing).
       Open follow-ups:
   - [ ] Throughput is unmeasured; time a Mamba-2 and a Nemotron-H decode and
@@ -5119,17 +5118,11 @@ dev box proves parity; throughput numbers have to come from the GPU box.
         sequence serially, so a long prefill is latency-bound; if a profile
         shows it, the chunked SSD scan is the next step (it is also the CPU
         stretch goal).
-  - [ ] The gated RMSNorm normalizes over the full d_inner (CPU and OpenCL
-        alike). That matches HF `modeling_mamba2.py` (`MambaRMSNormGated` over
-        intermediate_size), but HF `modeling_nemotron_h.py` builds
-        `Zamba2RMSNormGated(group_size = intermediate_size // n_groups)`. The
-        tiny_nemotronh fixture uses n_groups = 1, so no test sees the
-        difference; a real Nemotron-H checkpoint with n_groups > 1 would
-        normalize wrong. Needs a decision: a norm-group count on `TNNetMamba2`
-        (CPU forward, backward, `cai_mamba2_gated_norm` with one work-group per
-        (token, group)), set by the Nemotron-H importer, plus an n_groups > 1
-        Nemotron-H fixture. Also fix the main README's `TNNetMamba2` row,
-        which claims a "grouped gated RMSNorm" the code does not do.
+  - [ ] `BuildMamba2FromSafeTensorsWithConfig` normalizes over the full
+        d_inner, as Hugging Face's `mamba2` does; the original mamba-ssm
+        package gives each of the n_groups channel spans its own RMS.
+        Mamba-Codestral-7B has n_groups 8. Decide by comparing the loss of the
+        real checkpoint on ordinary text both ways, on GPU.
   - [ ] The chat engine's checkpoint and prefill-window routes have not been
         run end to end on a real Mamba-2 or Nemotron-H checkpoint since the
         layer became recurrent; only the pico fixtures cover it.

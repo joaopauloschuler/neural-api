@@ -7035,8 +7035,8 @@ procedure SaveMambaToSafeTensors(Net: TNNet; const Config: TMambaConfig;
 // "falcon_mamba", and imports on the MAMBA path above.)
 // Mamba-2 is a MULTI-HEAD SSM: the state transition A is a single SCALAR
 // per head (A = -exp(A_log), A_log NumHeads-long), B/C are SHARED across the
-// heads of a group (n_groups, GQA-like), and an extra grouped gated RMSNorm
-// precedes out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
+// heads of a group (n_groups, GQA-like), and an extra gated RMSNorm over the
+// full d_inner precedes out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
 // TNNetSelectiveSSM. The conv1d/in_proj/out_proj plumbing reuses the Mamba-1
 // pattern. Causal-LM contract like the decoder families ((SeqLen,1,1) ids
 // in, (SeqLen,1,vocab) logits out).
@@ -7286,8 +7286,10 @@ function BuildJambaFromSafeTensors(const FileName: string;
 //       ReLU(x)^2), the single-projection counterpart of the gated
 //       TNNetReGLUSquared used by BitNet.
 // The Mamba2 mixer reuses the standalone Mamba2 in_proj packing exactly
-// ([gate | x|B|C | dt], d_mlp=0) and the attention is bias-free GQA with NoPE
-// and an explicit config head_dim (NOT hidden/num_heads), scaling head_dim^-0.5.
+// ([gate | x|B|C | dt], d_mlp=0), but its gated RMSNorm divides each of the
+// n_groups spans of d_inner / n_groups channels by its own RMS. The attention
+// is bias-free GQA with NoPE and an explicit config head_dim (NOT
+// hidden/num_heads), scaling head_dim^-0.5.
 // RMSNorm throughout. Tokenizer is a tokenizer.json BPE (already supported).
 //
 // Supports the M/*/- block types (the dense Nemotron-H base/4B/8B/47B) AND
@@ -61984,6 +61986,7 @@ begin
           0, Config.DInner), Blocks[BlockCnt].InProj );
         // (4) reassemble the leaf input [x|B|C | dt | gate] and scan.
         NN.AddLayer( TNNetDeepConcat.Create([XBCConv, DtSplit, GateSplit]) );
+        // One norm group: HF mamba2 normalizes over the full d_inner for any n_groups.
         Blocks[BlockCnt].Scan := NN.AddLayer( TNNetMamba2.Create(
           Config.NumHeads, Config.HeadDim, Config.StateSize,
           Config.NGroups, Config.LayerNormEps) );
@@ -63707,9 +63710,9 @@ begin
         case Config.BlockTypes[BlockCnt] of
           nhMamba2:
           begin
-            // Identical to the standalone Mamba2 mixer: in_proj packs
-            // [gate | x|B|C | dt] (d_mlp=0), depthwise causal conv + SiLU on
-            // x|B|C, TNNetMamba2 SSD scan, out_proj.
+            // The standalone Mamba2 mixer with n_groups norm groups: in_proj
+            // packs [gate | x|B|C | dt] (d_mlp=0), depthwise causal conv + SiLU
+            // on x|B|C, TNNetMamba2 SSD scan, out_proj.
             Blocks[BlockCnt].InProj := NN.AddLayerAfter(
               TNNetPointwiseConvLinear.Create(ProjSize, 1).SetTrainable(pTrainable), NormedSrc);
             NN.AddLayerAfter(
@@ -63726,7 +63729,7 @@ begin
             NN.AddLayer( TNNetDeepConcat.Create([XBCConv, DtSplit, GateSplit]) );
             Blocks[BlockCnt].Scan := NN.AddLayer( TNNetMamba2.Create(
               Config.MambaNumHeads, Config.MambaHeadDim, Config.StateSize,
-              Config.NGroups, Config.LayerNormEps) );
+              Config.NGroups, Config.LayerNormEps, {pNormGroups=}Config.NGroups) );
             Blocks[BlockCnt].OutProj := NN.AddLayer(
               TNNetPointwiseConvLinear.Create(Config.HiddenSize, 1).SetTrainable(pTrainable) );
           end;

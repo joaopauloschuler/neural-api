@@ -6835,7 +6835,8 @@ type
 
   /// OpenCL forward helper for TNNetMamba2: cai_mamba2_scan (one work-item per
   // d_inner channel for the whole sequence, the (DInner, N) state advanced in
-  // place) then cai_mamba2_gated_norm (one work-group per token), on one queue.
+  // place) then cai_mamba2_gated_norm (one work-group per token and norm
+  // group), on one queue.
   // Forward-only. Coded by Claude (AI).
   TNNetMamba2CL = class(TNNetRecurrentScanCL)
   private
@@ -6852,7 +6853,7 @@ type
     // read-out and State sizes the bank; ResetState as GatedDeltaNet, the
     // last two as BindScanBuffers / FinishScan.
     procedure Compute(ALog, D, DtBias, NormW, X, Y, State: TNNetVolume;
-      SeqLen, NumHeads, HeadDim, StateSize, NGroups: integer;
+      SeqLen, NumHeads, HeadDim, StateSize, NGroups, NormGroups: integer;
       ResetState: boolean; Eps: TNeuralFloat; NewW: boolean = true;
       pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
   end;
@@ -14639,8 +14640,10 @@ type
   // -exp(A_log), A_log a per-HEAD scalar - NOT the per-(channel,state) matrix
   // of Mamba-1) and B/C are SHARED across the heads of a group (GQA-like: there
   // are NGroups groups, head h belongs to group h div (NumHeads div NGroups)).
-  // An extra GROUPED gated RMSNorm (over the d_inner axis, modulated by a
-  // SiLU(gate)) is applied to the scan output BEFORE the out_proj.
+  // An extra gated RMSNorm (modulated by a SiLU(gate)) is applied to the scan
+  // output BEFORE the out_proj. It splits the d_inner axis into NormGroups equal
+  // spans and divides each span by its own RMS; NormGroups = 1 is one RMS over
+  // the full d_inner. NormGroups is independent of NGroups.
   //
   // RESPONSIBILITY BOUNDARY (mirrors how TNNetSelectiveSSM takes conv'd x): the
   // in_proj, the depthwise causal conv1d over (x|B|C) + SiLU, and the out_proj
@@ -14655,13 +14658,17 @@ type
   //   a_h     = exp(dt_h * (-exp(A_log[h])))             (scalar decay in (0,1))
   //   h_t[h,c,s] = a_h * h_{t-1}[h,c,s] + dt_h * B_t[g,s] * x_t[h,c]
   //   y_t[h,c]   = sum_s C_t[g,s] * h_t[h,c,s] + D[h] * x_t[h,c]
-  // then the gated RMSNorm over the full d_inner vector y_t:
+  // then the gated RMSNorm, the mean taken over the norm group of the channel
+  // (d_inner div NormGroups channels):
   //   z_t   = y_t * silu(gate_t)
-  //   out_t = (z_t / sqrt(mean(z_t^2) + eps)) * norm_weight    (HF MambaRMSNormGated)
+  //   out_t = (z_t / sqrt(mean(z_t^2) + eps)) * norm_weight
+  // NormGroups = 1 is HF MambaRMSNormGated; NormGroups = n_groups is HF
+  // Zamba2RMSNormGated as Nemotron-H builds it.
   // Storage in Neurons[]:
   //   [0]=A_log (NumHeads)  [1]=D (NumHeads)  [2]=dt_bias (NumHeads)
   //   [3]=norm_weight (d_inner)
-  // FStruct[0]=NumHeads [1]=HeadDim [2]=StateSize(N) [3]=NGroups; FFloatSt[0]=eps.
+  // FStruct[0]=NumHeads [1]=HeadDim [2]=StateSize(N) [3]=NGroups [4]=NormGroups
+  // (0 loads as 1); FFloatSt[0]=eps.
   // Forward is the direct O(SeqLen*d_inner*N) head-wise causal scan (the chunked
   // SSD scan is a stretch goal - this is the v1, mirroring how Mamba-1 landed
   // the recurrent scan before any chunking); backward is exact BPTT.
@@ -14673,14 +14680,15 @@ type
       FNumHeads: integer;    // FStruct[0]
       FHeadDim: integer;     // FStruct[1] (P)
       FStateSize: integer;   // FStruct[2] (N)
-      FNGroups: integer;     // FStruct[3]
+      FNGroups: integer;     // FStruct[3], heads sharing B and C
+      FNormGroups: integer;  // FStruct[4], channel spans with their own RMS
       FDInner: integer;      // NumHeads*HeadDim (cached)
       FState: TNNetVolume;   // forward state cache h_t, (SeqLen,1,DInner*N)
       FDt: TNNetVolume;      // cached dt_h per timestep, (SeqLen,1,NumHeads)
       FAt: TNNetVolume;      // cached a_h per timestep, (SeqLen,1,NumHeads)
       FY: TNNetVolume;       // cached pre-norm scan output y_t, (SeqLen,1,DInner)
       FZ: TNNetVolume;       // cached gated z_t = y*silu(gate), (SeqLen,1,DInner)
-      FRStd: TNNetVolume;    // cached 1/sqrt(mean(z^2)+eps), (SeqLen,1,1)
+      FRStd: TNNetVolume;    // cached 1/sqrt(mean(z^2)+eps), (SeqLen,1,NormGroups)
       FH: TNNetVolume;       // running state h, DInner*N-long scratch
       FGh: TNNetVolume;      // backward state-gradient gh, DInner*N-long scratch
       FGradA, FGradD, FGradDtB, FGradNorm: TNNetVolume; // weight grad accums
@@ -14708,7 +14716,7 @@ type
     public
       constructor Create(pNumHeads: integer = 1; pHeadDim: integer = 1;
         pStateSize: integer = 16; pNGroups: integer = 1;
-        pEps: TNeuralFloat = 1e-5); reintroduce; overload;
+        pEps: TNeuralFloat = 1e-5; pNormGroups: integer = 1); reintroduce; overload;
       destructor Destroy(); override;
       function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
       procedure Compute(); override;
@@ -45789,7 +45797,8 @@ begin
 end;
 
 procedure TNNetMamba2CL.Compute(ALog, D, DtBias, NormW, X, Y,
-  State: TNNetVolume; SeqLen, NumHeads, HeadDim, StateSize, NGroups: integer;
+  State: TNNetVolume;
+  SeqLen, NumHeads, HeadDim, StateSize, NGroups, NormGroups: integer;
   ResetState: boolean; Eps: TNeuralFloat; NewW: boolean = true;
   pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
 var
@@ -45834,17 +45843,18 @@ begin
   clSetKernelArg(k, 15, csCLMemSize, @FBufY);
   FKernel.RunKernel(k, DInner);
   k := FNormKernel;
-  NormLocalSize := ReductionLocalSize(DInner);
+  NormLocalSize := ReductionLocalSize(DInner div NormGroups);
   clSetKernelArg(k, 0, csLongintSize, @DInner);
-  clSetKernelArg(k, 1, csLongintSize, @InDepth);
-  clSetKernelArg(k, 2, csLongintSize, @GateOff);
-  clSetKernelArg(k, 3, csNeuralFloatSize, @fEps);
-  clSetKernelArg(k, 4, csCLMemSize, @bufNormW);
-  clSetKernelArg(k, 5, csCLMemSize, @bufX);
-  clSetKernelArg(k, 6, csCLMemSize, @FBufY);
-  clSetKernelArg(k, 7, NormLocalSize * csNeuralFloatSize, nil);
-  // One work-group of NormLocalSize lanes per token.
-  FKernel.RunKernel2D(k, NormLocalSize, SeqLen, NormLocalSize, 1);
+  clSetKernelArg(k, 1, csLongintSize, @NormGroups);
+  clSetKernelArg(k, 2, csLongintSize, @InDepth);
+  clSetKernelArg(k, 3, csLongintSize, @GateOff);
+  clSetKernelArg(k, 4, csNeuralFloatSize, @fEps);
+  clSetKernelArg(k, 5, csCLMemSize, @bufNormW);
+  clSetKernelArg(k, 6, csCLMemSize, @bufX);
+  clSetKernelArg(k, 7, csCLMemSize, @FBufY);
+  clSetKernelArg(k, 8, NormLocalSize * csNeuralFloatSize, nil);
+  // One work-group of NormLocalSize lanes per (token, norm group).
+  FKernel.RunKernel2D(k, NormLocalSize, SeqLen * NormGroups, NormLocalSize, 1);
   FinishScan(Y, pKeepResultOnOpenCL);
 end;
 
@@ -88613,17 +88623,19 @@ end;
 { TNNetMamba2 }
 constructor TNNetMamba2.Create(pNumHeads: integer = 1; pHeadDim: integer = 1;
   pStateSize: integer = 16; pNGroups: integer = 1;
-  pEps: TNeuralFloat = 1e-5);
+  pEps: TNeuralFloat = 1e-5; pNormGroups: integer = 1);
 begin
   inherited Create();
   FNumHeads := Max(pNumHeads, 1);
   FHeadDim := Max(pHeadDim, 1);
   FStateSize := Max(pStateSize, 1);
   FNGroups := Max(pNGroups, 1);
+  FNormGroups := Max(pNormGroups, 1);
   FStruct[0] := FNumHeads;
   FStruct[1] := FHeadDim;
   FStruct[2] := FStateSize;
   FStruct[3] := FNGroups;
+  FStruct[4] := FNormGroups;
   FFloatSt[0] := pEps;
   FDInner := FNumHeads * FHeadDim;
   FState := TNNetVolume.Create();
@@ -88694,7 +88706,12 @@ begin
   FHeadDim := Max(FStruct[1], 1);
   FStateSize := Max(FStruct[2], 1);
   FNGroups := Max(FStruct[3], 1);
+  FNormGroups := Max(FStruct[4], 1);
   FDInner := FNumHeads * FHeadDim;
+  if FDInner mod FNormGroups <> 0 then
+    FErrorProc('TNNetMamba2 requires NumHeads*HeadDim (' + IntToStr(FDInner) +
+      ') to be divisible by the norm group count (' + IntToStr(FNormGroups) +
+      ').');
   ExpectedIn := 2 * FDInner + 2 * FNGroups * FStateSize + FNumHeads;
   if pPrevLayer.FOutput.Depth <> ExpectedIn then
     FErrorProc('TNNetMamba2 expects input depth ' + IntToStr(ExpectedIn) +
@@ -88724,7 +88741,7 @@ begin
   FAt.ReSize(FOutput.SizeX, 1, FNumHeads);
   FY.ReSize(FOutput.SizeX, 1, FDInner);
   FZ.ReSize(FOutput.SizeX, 1, FDInner);
-  FRStd.ReSize(FOutput.SizeX, 1, 1);
+  FRStd.ReSize(FOutput.SizeX, 1, FNormGroups);
   FH.ReSize(1, 1, FDInner * FStateSize);
   FGh.ReSize(1, 1, FDInner * FStateSize);
   FGradA.ReSize(1, 1, FNumHeads);
@@ -88740,8 +88757,10 @@ var
   Alog, Dd, DtB, NormW, Prev, HState: TNNetVolume;
   SeqLen, t, h, c, g, hpg, bOff, cOff, dtOff, gateOff: integer;
   dInner, P, N, NG, gw, ebase, xbase: integer;
-  SeqLenM1, NumHeadsM1, PM1, dInnerM1, tHeads, tDInner: integer;
+  SeqLenM1, NumHeadsM1, PM1, tHeads, tDInner: integer;
   idxH, hP, bBase, cBase, idxC, DInnerN, DInnerNFloatSize: integer;
+  GroupLen, NormGroupPos, MaxNormGroupPos: integer;
+  GroupStart, GroupEnd, tNormGroups: integer;
   pre, dth, ah, xv, dtxv, accY, ar, zsq, gate, msq, rstd: TNeuralFloat;
   XtPtr, OutPtr: TNeuralFloatArrPtr;
   KeepState: boolean;
@@ -88783,7 +88802,8 @@ begin
   SeqLenM1 := SeqLen - 1;
   NumHeadsM1 := FNumHeads - 1;
   PM1 := P - 1;
-  dInnerM1 := dInner - 1;
+  GroupLen := dInner div FNormGroups;    // channels sharing one RMS
+  MaxNormGroupPos := FNormGroups - 1;
   DInnerN := dInner * N;                 // #5: one timestep's state block
   DInnerNFloatSize := DInnerN * csNeuralFloatSize;
   // FState is the BPTT-only per-timestep h cache, released on an inference-only
@@ -88854,24 +88874,38 @@ begin
     // block has the same layout, so one Move replaces the d_inner*N scalar stores.
     if KeepState then
       Move(HState.FData[0], FState.FData[tDInner * N], DInnerNFloatSize);
-    // Gated RMSNorm over the d_inner axis: z = y*silu(gate); out = rms(z)*w.
-    msq := 0;
-    for c := 0 to dInnerM1 do
+    // Gated RMSNorm: z = y*silu(gate), then each norm group by its own RMS.
+    tNormGroups := t * FNormGroups;
+    GroupStart := 0;
+    for NormGroupPos := 0 to MaxNormGroupPos do
     begin
-      idxC := tDInner + c;
-      gate := XtPtr^[gateOff + c];
-      gate := gate / (1 + NeuralExp(-gate));   // silu(gate)
-      zsq := FY.FData[idxC] * gate;
-      FZ.FData[idxC] := zsq;
-      msq := msq + zsq * zsq;
+      GroupEnd := GroupStart + GroupLen - 1;
+      msq := 0;
+      for c := GroupStart to GroupEnd do
+      begin
+        idxC := tDInner + c;
+        gate := XtPtr^[gateOff + c];
+        gate := gate / (1 + NeuralExp(-gate));   // silu(gate)
+        zsq := FY.FData[idxC] * gate;
+        FZ.FData[idxC] := zsq;
+        msq := msq + zsq * zsq;
+      end;
+      msq := msq / GroupLen;
+      rstd := 1 / Sqrt(msq + FFloatSt[0]);
+      FRStd.FData[tNormGroups + NormGroupPos] := rstd;
+      Inc(GroupStart, GroupLen);
     end;
-    msq := msq / dInner;
-    rstd := 1 / Sqrt(msq + FFloatSt[0]);
-    FRStd.FData[t] := rstd;
     OutPtr := FOutput.GetRawPtr(t, 0);
-    // #13: out = (z*rstd)*w as a copy, an in-place scalar scale, then elementwise mul.
+    // #13: out = (z*rstd)*w as a copy, an in-place scalar scale per norm group,
+    // then elementwise mul.
     Move(FZ.FData[tDInner], OutPtr^[0], dInner * csNeuralFloatSize);
-    TNNetVolume.Mul(OutPtr, rstd, dInner);
+    GroupStart := 0;
+    for NormGroupPos := 0 to MaxNormGroupPos do
+    begin
+      TNNetVolume.Mul(@OutPtr^[GroupStart],
+        FRStd.FData[tNormGroups + NormGroupPos], GroupLen);
+      Inc(GroupStart, GroupLen);
+    end;
     TNNetVolume.Mul(OutPtr, NormW.GetRawPtr(), dInner);
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
@@ -89039,7 +89073,7 @@ begin
   else FMamba2CL.ForceStateOnRAM(FDecH);
   FMamba2CL.Compute(FNeurons[0].FWeights, FNeurons[1].FWeights,
     FNeurons[2].FWeights, FNeurons[3].FWeights, Prev, FOutput, FH,
-    Prev.SizeX, FNumHeads, FHeadDim, FStateSize, FNGroups,
+    Prev.SizeX, FNumHeads, FHeadDim, FStateSize, FNGroups, FNormGroups,
     {ResetState=}not FDecodeEnabled, FFloatSt[0], FGpuWeightsDirty,
     SourceBuffer, {pKeepResultOnOpenCL=}true);
   FGpuWeightsDirty := false;
@@ -89055,8 +89089,10 @@ var
   Alog, Dd, NormW, Prev, PrevErr: TNNetVolume;
   SeqLen, t, h, c, s, g, hpg, bOff, cOff, dtOff, gateOff, SeqLenM1: integer;
   dInner, P, N, NG, gw, hbase, ebase, xbase: integer;
-  NumHeadsM1, PM1, NM1, dInnerM1, tDInner, tHeads, idx: integer;
+  NumHeadsM1, PM1, NM1, tDInner, tHeads, idx: integer;
   DInnerN, hbasePrev, bBase, cBase, hP: integer;
+  GroupLen, NormGroupPos, MaxNormGroupPos: integer;
+  GroupStart, GroupEnd, tNormGroups: integer;
   hasInputGrad: boolean;
   GyPtr, XtPtr, PrevErrPtr: TNeuralFloatArrPtr;
   rstd, gy, z, dotzg, gz, gate, sig, silu, dsilu, gdth, ght, gAlog: TNeuralFloat;
@@ -89081,7 +89117,8 @@ begin
   NumHeadsM1 := FNumHeads - 1;
   PM1 := P - 1;
   NM1 := N - 1;
-  dInnerM1 := dInner - 1;
+  GroupLen := dInner div FNormGroups;    // channels sharing one RMS
+  MaxNormGroupPos := FNormGroups - 1;
   // Mamba2 changes depth (in = 2*d_inner+2*NG*N+heads, out = d_inner) so the
   // prev error buffer is NOT the same size as ours; only require that prev
   // carries an error buffer matching ITS OWN output (training is wired).
@@ -89109,38 +89146,46 @@ begin
     if hasInputGrad
       then PrevErrPtr := PrevErr.GetRawPtr(t, 0)
       else PrevErrPtr := nil;
-    rstd := FRStd.FData[t];
     tDInner := t * dInner;
     tHeads := t * FNumHeads;
-    // --- Gated RMSNorm backward: out = z*rstd*w, rstd=1/sqrt(mean(z^2)+eps),
-    // z = y*silu(gate). gz_c = w_c*rstd*gy_c - z_c*rstd^3/dInner*sum_k(w_k*gy_k*z_k).
-    dotzg := 0;
-    for c := 0 to dInnerM1 do
+    // --- Gated RMSNorm backward, one norm group at a time (mean, GroupLen and
+    // sum_k over that group): out = z*rstd*w, rstd=1/sqrt(mean(z^2)+eps),
+    // z = y*silu(gate). gz_c = w_c*rstd*gy_c - z_c*rstd^3/GroupLen*sum_k(w_k*gy_k*z_k).
+    tNormGroups := t * FNormGroups;
+    GroupStart := 0;
+    for NormGroupPos := 0 to MaxNormGroupPos do
     begin
-      z := FZ.FData[tDInner + c];
-      gyz := GyPtr^[c] * z;                      // one product, two uses
-      FGradNorm.FData[c] := FGradNorm.FData[c] +
-        gyz * rstd;                              // dL/dnorm_weight
-      dotzg := dotzg + NormW.FData[c] * gyz;
-    end;
-    // dL/dy_c and dL/dgate_c. Overwrite FY in place with dL/dy_c for the
-    // recurrence pass (the forward y_t is no longer needed).
-    // rstd^3/dInner*dotzg is invariant across c: one divide per t, not per element.
-    kZ := rstd * rstd * rstd / dInner * dotzg;
-    for c := 0 to dInnerM1 do
-    begin
-      gy := GyPtr^[c];
-      idx := tDInner + c;
-      gz := NormW.FData[c] * rstd * gy - FZ.FData[idx] * kZ;
-      gate := XtPtr^[gateOff + c];
-      sig := 1 / (1 + NeuralExp(-gate));
-      silu := gate * sig;
-      dsilu := sig * (1 + gate * (1 - sig));        // d silu / d gate
-      yval := FY.FData[idx];                        // forward pre-norm y_c
-      FY.FData[idx] := gz * silu;                   // dL/dy_c = gz*silu(gate)
-      if hasInputGrad then
-        PrevErrPtr^[gateOff + c] := PrevErrPtr^[gateOff + c] +
-          gz * yval * dsilu;                        // dL/dgate_c = gz*y*dsilu
+      GroupEnd := GroupStart + GroupLen - 1;
+      rstd := FRStd.FData[tNormGroups + NormGroupPos];
+      dotzg := 0;
+      for c := GroupStart to GroupEnd do
+      begin
+        z := FZ.FData[tDInner + c];
+        gyz := GyPtr^[c] * z;                      // one product, two uses
+        FGradNorm.FData[c] := FGradNorm.FData[c] +
+          gyz * rstd;                              // dL/dnorm_weight
+        dotzg := dotzg + NormW.FData[c] * gyz;
+      end;
+      // dL/dy_c and dL/dgate_c. Overwrite FY in place with dL/dy_c for the
+      // recurrence pass (the forward y_t is no longer needed).
+      // rstd^3/GroupLen*dotzg is invariant across c: one divide per norm group.
+      kZ := rstd * rstd * rstd / GroupLen * dotzg;
+      for c := GroupStart to GroupEnd do
+      begin
+        gy := GyPtr^[c];
+        idx := tDInner + c;
+        gz := NormW.FData[c] * rstd * gy - FZ.FData[idx] * kZ;
+        gate := XtPtr^[gateOff + c];
+        sig := 1 / (1 + NeuralExp(-gate));
+        silu := gate * sig;
+        dsilu := sig * (1 + gate * (1 - sig));        // d silu / d gate
+        yval := FY.FData[idx];                        // forward pre-norm y_c
+        FY.FData[idx] := gz * silu;                   // dL/dy_c = gz*silu(gate)
+        if hasInputGrad then
+          PrevErrPtr^[gateOff + c] := PrevErrPtr^[gateOff + c] +
+            gz * yval * dsilu;                        // dL/dgate_c = gz*y*dsilu
+      end;
+      Inc(GroupStart, GroupLen);
     end;
     // --- Recurrence backward, per head/channel/state.
     for h := 0 to NumHeadsM1 do
@@ -148420,7 +148465,7 @@ begin
       'TNNetKalmanFilterCell':      Result := TNNetKalmanFilterCell.Create();
       'TNNetHamiltonianCell':       Result := TNNetHamiltonianCell.Create(Max(St[2], 1), Ft[0], St[1], St[3] <> 0);
       'TNNetSelectiveSSM':          Result := TNNetSelectiveSSM.Create(Max(St[0], 1));
-      'TNNetMamba2':                Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0]);
+      'TNNetMamba2':                Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0], Max(St[4], 1));
       'TNNetImplicitLongConv':      Result := TNNetImplicitLongConv.Create(Max(St[0], 1));
       'TNNetSpatialGatingUnit':     Result := TNNetSpatialGatingUnit.Create(St[0]);
       'TNNetPolynomialActivation':  Result := TNNetPolynomialActivation.Create();
@@ -148886,7 +148931,7 @@ begin
       if S[0] = 'TNNetKalmanFilterCell' then Result := TNNetKalmanFilterCell.Create() else
       if S[0] = 'TNNetHamiltonianCell' then Result := TNNetHamiltonianCell.Create(Max(St[2], 1), Ft[0], St[1], St[3] <> 0) else
       if S[0] = 'TNNetSelectiveSSM' then Result := TNNetSelectiveSSM.Create(Max(St[0], 1)) else
-      if S[0] = 'TNNetMamba2' then Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0]) else
+      if S[0] = 'TNNetMamba2' then Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0], Max(St[4], 1)) else
       if S[0] = 'TNNetImplicitLongConv' then Result := TNNetImplicitLongConv.Create(Max(St[0], 1)) else
       if S[0] = 'TNNetSpatialGatingUnit' then Result := TNNetSpatialGatingUnit.Create(St[0]) else
       if S[0] = 'TNNetPolynomialActivation' then Result := TNNetPolynomialActivation.Create() else
