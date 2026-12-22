@@ -77,12 +77,13 @@
   </div>
 
   <div class="app-jobs">
-    <button type="button" class="job-indicator" id="job-indicator" data-state="idle" aria-label="Activity: nothing is running"
+    <button type="button" class="job-indicator" id="job-indicator" data-state="idle" data-unseen="none" aria-label="Activity: nothing is running"
             data-bs-toggle="offcanvas" data-bs-target="#jobs-panel" aria-controls="jobs-panel">
       <span class="spinner-border spinner-border-sm" aria-hidden="true" data-show-when="running"></span>
       <svg class="icon" data-show-when="idle"><use href="#icon-job"/></svg>
+      <span class="job-indicator-dot" data-show-when="idle" aria-hidden="true"></span>
       <span class="job-indicator-text" aria-hidden="true">
-        <span data-show-when="idle">Activity</span>
+        <span id="job-indicator-idle" data-show-when="idle">Activity</span>
         <span id="job-indicator-title" data-show-when="running"></span>
         <span id="job-indicator-progress" class="job-indicator-progress" data-show-when="running"></span>
       </span>
@@ -3225,6 +3226,7 @@
   <li class="job-row" data-job-id="" data-kind="" data-state="queued">
     <div class="job-row-head">
       <a class="job-row-title" data-field="title" href="#home"></a>
+      <span class="badge text-bg-primary" data-field="new-mark"></span>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Stop</button>
     </div>
     <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" data-field="progress" data-show-when="running"><div class="progress-bar" style="width: 0%"></div></div>

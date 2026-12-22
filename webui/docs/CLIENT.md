@@ -48,7 +48,7 @@ scripts loaded after it.
 | --- | --- |
 | `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (the uploads of the file choice). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller (one aborted already sends nothing; the listener on it is removed when the request ends). Resolves the reply, rejects with `webui.ApiError` `{status, message, code, details, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `details` = the reply's whole `error` object, null without one: Synth reads its `problems`; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
 | `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
-| `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
+| `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `unseen()`, `markSeen(jobs)`, `serverNow()`, `reset()`. The seen and cleared ids stay in `localStorage` `webui.activity.v1` = `{started_ms, seen, cleared}`, for one `started_ms` of the server and only for jobs it still lists |
 | `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
 | `webui.connection.subscribe(fn(isLost))` | `#connection-lost` (role `alert`, its text set again so it is spoken) shows when a request cannot reach the program and hides at the next answer ("Contact with the program is back." is announced). A request that only timed out does not show it |
 | `webui.callListener(what, fn, args)`, `webui.JOB_OWNED_SCREEN_STATES` | Calls a listener so that its exception goes to the console and the other listeners still run; the screen states (`loading`, `generating`) a running job owns |
@@ -1238,8 +1238,14 @@ Listeners (jobs, system, connection) run inside `try`/`catch`: one that throws
 is logged to the console and the others and the polling go on.
 
 `webui.js` draws the job indicator (its `aria-label` always says it all:
-"Activity: Download MusicGen Small, 42%" / "Activity: nothing is running";
+"Activity: Download MusicGen Small, 42%" / "Activity: nothing is running; 1 finished since you last looked";
 the short progress shows from 576 px, the title from 1200 px), the Activity
 panel (each row's title links to its screen; "Stop" or "Cancel download"),
 `#job-announcer` and the status line by itself. They do not show `phases`; the screens that show a job's phases read them
-from the job. No `data-example` content is left in `index.html`.
+from the job. `renderActivity` first marks the jobs in view as seen, then draws the
+indicator and the panel. It runs on every jobs update, on `webui:route`, when
+Activity opens or closes, when the tab shows, and on a `storage` event of
+`webui.activity.v1`, so tabs agree. `isCountedEnd(job)` decides which ends
+count, `isJobScreenShown(job)` whether the job's screen is open. Following a job
+does not mark it as seen. Unseen jobs are known only after the first
+`GET /api/system`, which gives `started_ms`. No `data-example` content is left in `index.html`.

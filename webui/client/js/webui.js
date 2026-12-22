@@ -914,11 +914,48 @@
     return jobDisplayKind(job) === 'download' ? 'Cancel download' : 'Stop';
   }
 
+  // Kinds whose tasks keep their Activity row but are never announced or counted:
+  // the studio renders at every edit, so one sentence per render would be noise.
+  var SILENT_JOB_KINDS = { synth_render: true };
+
+  // An end worth telling: a failure or a result. A model load or unload that
+  // worked is only a step, and a cancelled job is no news.
+  function isCountedEnd(job) {
+    var isMemoryStep = job.kind === 'load' || job.kind === 'unload';
+    return !SILENT_JOB_KINDS[job.kind] && (job.state === 'failed' || (job.state === 'done' && !isMemoryStep));
+  }
+
+  function isAtOrBelowHash(hash, parentHash) {
+    return hash === parentHash || hash.indexOf(parentHash + '/') === 0;
+  }
+
+  // True while the open screen is the job's own. #enlarge/video is another
+  // screen than #enlarge; Home only stands in for kinds without a screen.
+  function isJobScreenShown(job) {
+    var shownHash = window.location.hash;
+    var jobHash = jobScreenHash(job);
+    var isModelListRead = !webui.checkpoints || webui.checkpoints.reply !== null;
+    if (jobHash === '#home' || !isAtOrBelowHash(shownHash, jobHash) || (job.kind === 'download' && !isModelListRead)) {
+      return false;
+    }
+    return !Object.keys(SCREEN_HASH_OF_KIND).some(function (kind) {
+      var otherHash = SCREEN_HASH_OF_KIND[kind];
+      return otherHash.indexOf(jobHash + '/') === 0 && isAtOrBelowHash(shownHash, otherHash);
+    });
+  }
+
+  // {started_ms, seen: [job ids], cleared: [job ids]} of one run of the server.
+  var ACTIVITY_KEY = 'webui.activity.v1';
+  var serverStartedMs = null;   // of the last GET /api/system
+
   var jobsStore = {
     jobs: [],                 // newest first, as GET /api/jobs sends them
     clockOffsetMs: 0,         // server time minus browser time
     hasLoaded: false,
     clearedIds: {},
+    seenIds: {},              // finished jobs the user has seen
+    newIds: {},               // seen in the open jobs panel: marked "New" until it closes
+    hasActivity: false,       // seenIds and clearedIds hold what this browser stored
     followedIds: {},          // jobs a screen follows and announces itself
     listeners: [],
     pollTimer: null,
@@ -966,7 +1003,82 @@
           store.clearedIds[job.id] = true;
         }
       });
+      this.saveActivity();
       this.notify([]);
+    },
+
+    // Finished jobs that count and that the user has not seen.
+    unseen: function () {
+      var store = this;
+      return !this.hasActivity ? [] : this.recent().filter(function (job) {
+        return isCountedEnd(job) && !store.seenIds[job.id];
+      });
+    },
+
+    markSeen: function (jobs) {
+      var store = this;
+      if (jobs.length === 0) {
+        return;
+      }
+      jobs.forEach(function (job) {
+        store.seenIds[job.id] = true;
+      });
+      this.saveActivity();
+    },
+
+    // Adds the stored ids of this server run; false when none are stored.
+    mergeStoredActivity: function () {
+      var stored = webui.storage.getJSON(ACTIVITY_KEY);
+      if (!stored || stored.started_ms !== serverStartedMs ||
+          !Array.isArray(stored.seen) || !Array.isArray(stored.cleared)) {
+        return false;
+      }
+      var store = this;
+      stored.seen.forEach(function (jobId) { store.seenIds[jobId] = true; });
+      stored.cleared.forEach(function (jobId) { store.clearedIds[jobId] = true; });
+      return true;
+    },
+
+    // Once both the server's start time and its jobs are known. A browser new to
+    // this server run takes the jobs already finished as seen.
+    loadActivity: function () {
+      var store = this;
+      if (this.hasActivity || serverStartedMs === null || !this.hasLoaded) {
+        return;
+      }
+      this.hasActivity = true;
+      if (!this.mergeStoredActivity()) {
+        this.jobs.forEach(function (job) {
+          if (!isActiveJob(job)) {
+            store.seenIds[job.id] = true;
+          }
+        });
+        this.writeActivity();
+      }
+    },
+
+    // Keeps what other tabs stored; a tab that missed a server restart writes nothing.
+    saveActivity: function () {
+      var stored = webui.storage.getJSON(ACTIVITY_KEY);
+      if (!this.hasActivity || (stored && stored.started_ms > serverStartedMs)) {
+        return;
+      }
+      this.mergeStoredActivity();
+      this.writeActivity();
+    },
+
+    // Leaves out ids the server no longer lists; newer ids come from a tab with a newer list.
+    writeActivity: function () {
+      var store = this;
+      var newestId = this.jobs.length > 0 ? this.jobs[0].id : 0;
+      function keptIds(ids) {
+        return Object.keys(ids).map(Number).filter(function (jobId) {
+          return jobId > newestId || store.find(jobId) !== null;
+        });
+      }
+      webui.storage.set(ACTIVITY_KEY, JSON.stringify({
+        started_ms: serverStartedMs, seen: keptIds(this.seenIds), cleared: keptIds(this.clearedIds)
+      }));
     },
 
     // listener(store, changes) after every update; changes lists {job, from} state changes.
@@ -1007,6 +1119,7 @@
         });
       }
       this.hasLoaded = true;
+      this.loadActivity();
       store.notify(changes);
     },
 
@@ -1055,6 +1168,9 @@
     reset: function () {
       this.jobs = [];
       this.clearedIds = {};
+      this.seenIds = {};
+      this.newIds = {};
+      this.hasActivity = false;
       this.followedIds = {};
       this.hasLoaded = false;
       this.notify([]);
@@ -1249,6 +1365,12 @@
 
   var shownIndicatorJobId = null;
 
+  // "1 failed, 2 finished"; '' without unseen jobs.
+  function unseenText(failedCount, finishedCount) {
+    return [failedCount > 0 ? failedCount + ' failed' : '', finishedCount > 0 ? finishedCount + ' finished' : '']
+      .filter(Boolean).join(', ');
+  }
+
   // The aria-label says it all ("Activity: Download MusicGen Small, 42%"); the
   // visible text is shortened by the CSS on narrow screens.
   function renderJobIndicator(store) {
@@ -1260,10 +1382,16 @@
     indicator.setAttribute('data-state', shownJob ? 'running' : 'idle');
     shownIndicatorJobId = shownJob ? shownJob.id : null;
     countElement.textContent = activeJobs.length >= 2 ? String(activeJobs.length) : '';
+    var unseenJobs = store.unseen();
+    var failedCount = unseenJobs.filter(function (job) { return job.state === 'failed'; }).length;
+    var idleText = unseenText(failedCount, unseenJobs.length - failedCount);
+    indicator.setAttribute('data-unseen', failedCount > 0 ? 'failed' : (idleText ? 'finished' : 'none'));
+    setTextIfChanged(byId('job-indicator-idle'), idleText || 'Activity');
     if (!shownJob) {
       byId('job-indicator-title').textContent = '';
       byId('job-indicator-progress').textContent = '';
-      indicator.setAttribute('aria-label', 'Activity: nothing is running');
+      indicator.setAttribute('aria-label', 'Activity: nothing is running' +
+        (idleText ? '; ' + idleText + ' since you last looked' : ''));
       cancelButton.setAttribute('aria-label', 'Stop');
       cancelButton.title = 'Stop';
       return;
@@ -1282,6 +1410,7 @@
   // ---------------------------------------------------------------- jobs panel
 
   var jobRows = {};
+  var isJobsPanelOpen = false;
 
   // Bootstrap gives the focus back to the opener once the panel is hidden; this keeps
   // the focus the link's screen gave meanwhile (its heading or a detail pane).
@@ -1329,7 +1458,7 @@
     return row;
   }
 
-  function updateJobRow(row, job) {
+  function updateJobRow(row, job, isNew) {
     row.setAttribute('data-state', job.state);
     var titleLink = field(row, 'title');
     if (titleLink.getAttribute('href') !== jobScreenHash(job)) {
@@ -1337,6 +1466,7 @@
     }
     fillFields(row, {
       title: job.title,
+      'new-mark': isNew ? 'New' : '',
       'progress-text': jobProgressText(job),
       elapsed: jobElapsedText(job),
       eta: jobEtaText(job),
@@ -1347,14 +1477,14 @@
   }
 
   // Puts the rows of jobs into list in the given order, creating and updating them.
-  function placeJobRows(list, jobs, keptIds) {
+  function placeJobRows(list, jobs, keptIds, unseenIds) {
     placeRows(list, jobs.map(function (job) {
       var row = jobRows[job.id];
       if (!row) {
         row = createJobRow(job);
         jobRows[job.id] = row;
       }
-      updateJobRow(row, job);
+      updateJobRow(row, job, unseenIds[job.id] || jobsStore.newIds[job.id]);
       keptIds[job.id] = true;
       return row;
     }));
@@ -1362,9 +1492,13 @@
 
   function renderJobsPanel(store) {
     var keptIds = {};
+    var unseenIds = {};
     var activeJobs = store.active();
-    placeJobRows(byId('jobs-active-list'), activeJobs, keptIds);
-    placeJobRows(byId('jobs-recent-list'), store.recent(), keptIds);
+    store.unseen().forEach(function (job) {
+      unseenIds[job.id] = true;
+    });
+    placeJobRows(byId('jobs-active-list'), activeJobs, keptIds, unseenIds);
+    placeJobRows(byId('jobs-recent-list'), store.recent(), keptIds, unseenIds);
     Object.keys(jobRows).forEach(function (jobId) {
       if (!keptIds[jobId]) {
         jobRows[jobId].remove();
@@ -1375,6 +1509,22 @@
     byId('jobs-clear-recent').hidden = store.recent().length === 0;
   }
 
+  // Marks the jobs in view as seen (nobody looks at a hidden tab), then draws.
+  function renderActivity() {
+    if (!document.hidden) {
+      var jobsInView = jobsStore.unseen().filter(function (job) {
+        var isOnItsScreen = isJobScreenShown(job);
+        if (isJobsPanelOpen && !isOnItsScreen) {
+          jobsStore.newIds[job.id] = true;
+        }
+        return isJobsPanelOpen || isOnItsScreen;
+      });
+      jobsStore.markSeen(jobsInView);
+    }
+    renderJobIndicator(jobsStore);
+    renderJobsPanel(jobsStore);
+  }
+
   // A row's word for a cancelled task: a studio render dropped because a newer
   // request of its session came (result.superseded) was not stopped by anyone.
   function jobCancelledText(job) {
@@ -1383,10 +1533,6 @@
     }
     return jobDisplayKind(job) === 'download' ? 'Cancelled' : 'Stopped';
   }
-
-  // Kinds whose tasks keep their Activity row but are never announced: the
-  // studio renders at every edit, so one sentence per render would be noise.
-  var SILENT_JOB_KINDS = { synth_render: true };
 
   // One announcement for all state changes of one poll.
   function announceJobChanges(store, changes) {
@@ -1416,7 +1562,6 @@
   var systemListeners = [];
   var systemTimer = null;
   var systemRequest = null;   // the GET /api/system in flight, or null
-  var serverStartedMs = null;
 
   function renderStatusLine(system) {
     var slot = system.loaded_checkpoint || { state: 'empty' };
@@ -1440,8 +1585,13 @@
   // A restarted program numbers its jobs from 1 again: forget every job, tell
   // the screens (webui:server-restart), then read the new list.
   function noteServerStart(startedMs) {
-    var isRestart = serverStartedMs !== null && startedMs !== serverStartedMs;
+    var isFirstReply = serverStartedMs === null;
+    var isRestart = !isFirstReply && startedMs !== serverStartedMs;
     serverStartedMs = startedMs;
+    if (isFirstReply) {
+      jobsStore.loadActivity();
+      renderActivity();
+    }
     if (isRestart) {
       jobsStore.reset();
       document.dispatchEvent(new CustomEvent('webui:server-restart'));
@@ -1497,8 +1647,7 @@
 
   function start() {
     jobsStore.subscribe(function (store, changes) {
-      renderJobIndicator(store);
-      renderJobsPanel(store);
+      renderActivity();
       // After the other listeners, so a screen that follows a job it just
       // found (Chat's reply) keeps it out of the announcement.
       window.setTimeout(function () {
@@ -1519,6 +1668,22 @@
     byId('jobs-clear-recent').addEventListener('click', function () {
       jobsStore.clearRecent();
     });
+    byId('jobs-panel').addEventListener('show.bs.offcanvas', function () {
+      isJobsPanelOpen = true;
+      renderActivity();
+    });
+    byId('jobs-panel').addEventListener('hidden.bs.offcanvas', function () {
+      isJobsPanelOpen = false;
+      jobsStore.newIds = {};
+      renderActivity();
+    });
+    document.addEventListener('webui:route', renderActivity);
+    // Another tab marked jobs as seen or cleared its list.
+    window.addEventListener('storage', function (event) {
+      if (event.key === ACTIVITY_KEY && jobsStore.hasActivity && jobsStore.mergeStoredActivity()) {
+        renderActivity();
+      }
+    });
     byId('connection-retry').addEventListener('click', function () {
       window.location.reload();
     });
@@ -1528,6 +1693,7 @@
         window.clearTimeout(jobsStore.pollTimer);
         window.clearTimeout(systemTimer);
       } else {
+        renderActivity();
         jobsStore.refresh().catch(function () {});
         refreshSystem().catch(function () {});
       }

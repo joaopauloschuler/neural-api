@@ -502,6 +502,26 @@ h3[tabindex="-1"]:focus {
   white-space: nowrap;
 }
 
+.job-indicator[data-unseen="failed"] #job-indicator-idle {
+  color: var(--bs-danger-text-emphasis);
+}
+
+/* Stands in for the text below 576 px. */
+.job-indicator-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--bs-primary);
+}
+
+.job-indicator[data-unseen="failed"] .job-indicator-dot {
+  background: var(--bs-danger);
+}
+
+.job-indicator[data-unseen="none"] .job-indicator-dot {
+  display: none;
+}
+
 .job-indicator-progress {
   color: var(--bs-secondary-color);
 }
@@ -686,6 +706,10 @@ h3[tabindex="-1"]:focus {
 @media (min-width: 576px) {
   .job-indicator-text {
     display: inline;
+  }
+
+  .job-indicator[data-unseen] .job-indicator-dot {
+    display: none;
   }
 
   #job-indicator-title {

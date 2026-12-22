@@ -142,8 +142,9 @@ program."; the details go to the browser console or the program's output.
 | `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last three links are Train (`#classifiers`), Models (`#checkpoints`) and Datasets (`#datasets`). |
 | `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow. The bar brings the active link into view after navigation or resize. From 992 px the links wrap beside the brand and Activity. |
 | `section[data-screen]` | `webui-shell.js` shows the screen named by the hash and writes the part after the first slash to `data-route`. An unknown screen opens Home. When the user changes screens, the new screen’s `h1` takes focus and the page scrolls to the top. |
-| `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
-| `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
+| `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running", "Activity: nothing is running; 1 failed, 2 finished since you last looked". `data-unseen`: `none`, `finished`, `failed` (at least one failed) |
+| `#job-indicator-idle`, `.job-indicator-dot` | While idle: "Activity", or the ends the user has not seen: "1 finished", "1 failed", "1 failed, 2 finished". Below 576 px a dot stands in for this text, red when one failed. Which jobs count: see "Activity panel" |
+| `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width, the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
 | `#job-indicator-count` | Number of running plus queued jobs; empty when that number is below 2 |
 | `#job-indicator-cancel` | Stops the job shown in the indicator. Visible from 1200 px width; its `aria-label` is "Stop <title>" ("Cancel download <title>" for a download) |
@@ -184,7 +185,14 @@ The panel's heading is "Activity"; the visible text never says "job".
 
 `#jobs-active-list` holds running and queued jobs, `#jobs-recent-list` finished
 ones. `#jobs-active-empty` loses `hidden` when the first list is empty.
-`#jobs-clear-recent` empties the second list.
+`#jobs-clear-recent` empties the second list; a reload keeps it empty.
+
+A job that ends `done` or `failed` is unseen until the user opens Activity or
+its screen (the one its title links to, or an address below it) while the tab
+is visible. A job that ends while its screen shows is seen at once. Home never
+counts as a job's screen. Cancelled jobs, Studio renders, and model loads and
+“Free memory” that worked are never unseen. In a browser new to this run of the
+server, jobs that already finished are seen.
 
 Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 `data-kind`: `download` `load` `generation`.
@@ -192,6 +200,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 | Part | Shows / sends |
 | --- | --- |
 | `data-field="title"` | The title closes Activity and opens the relevant screen. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. |
+| `data-field="new-mark"` | "New" on an unseen row. A row that Activity itself showed first keeps it until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
 | `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
