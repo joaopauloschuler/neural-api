@@ -5137,10 +5137,12 @@ dev box proves parity; throughput numbers have to come from the GPU box.
         sequence serially, so a long prefill is latency-bound; if a profile
         shows it, the chunked SSD scan is the next step (it is also the CPU
         stretch goal).
-  - [ ] A checkpoint trained through Hugging Face's `mamba2` class without the
-        mamba-ssm kernels and with n_groups > 1 (the class's default is 8)
-        needs `pFullWidthNorm` (`--mamba2-full-width-norm`). Nothing in
-        config.json tells it from one trained with a norm per group.
+  - [ ] A checkpoint trained through Hugging Face's `mamba2` class with
+        n_groups > 1 (the class's default is 8) needs `pFullWidthNorm`
+        (`--mamba2-full-width-norm`), unless its training forward ran the fused
+        kernel of mamba-ssm (from that package or from the Hugging Face Hub),
+        which takes one RMS per group. Nothing in config.json tells the two
+        apart.
   - [ ] The chat engine's checkpoint and prefill-window routes have not been
         run end to end on a real Mamba-2 or Nemotron-H checkpoint since the
         layer became recurrent; only the pico fixtures cover it.

@@ -7044,10 +7044,11 @@ procedure SaveMambaToSafeTensors(Net: TNNet; const Config: TMambaConfig;
 // pattern. Causal-LM contract like the decoder families ((SeqLen,1,1) ids
 // in, (SeqLen,1,vocab) logits out).
 // The gated RMSNorm gives each of the n_groups channel spans its own RMS, as
-// the mamba-ssm package does. Hugging Face's mamba2 class computes its logits
-// with one RMS over the full d_inner for any n_groups, so with n_groups > 1 the
-// default logits differ from that class; pFullWidthNorm = True selects its
-// norm. No config field says which norm a checkpoint was trained with.
+// the mamba-ssm package does. Hugging Face's mamba2 class takes one RMS over the
+// full d_inner for any n_groups, except in a training forward that runs the fused
+// mamba-ssm kernel (one RMS per group). With n_groups > 1 the default logits
+// therefore differ from its inference logits; pFullWidthNorm = True gives those.
+// No config field says which norm a checkpoint was trained with.
 type
   TMamba2Config = record
     HiddenSize: integer;          // hidden_size (d_model)
@@ -7080,7 +7081,6 @@ function Mamba2ConfigToString(const Config: TMamba2Config): string;
 // Builds the Mamba-2 causal-LM net described by Config and loads every weight
 // from the checkpoint at FileName (see the MAMBA-2 IMPORT section above).
 // pSeqLen <= 0 uses 1024 (Mamba has no positional limit).
-// pFullWidthNorm: one RMS over d_inner in the gated norm, not one per n_groups span.
 function BuildMamba2FromSafeTensorsWithConfig(const FileName: string;
   var Config: TMamba2Config; pSeqLen: integer = 0;
   pTrainable: boolean = true; pQuantizeInt8: boolean = false;
@@ -19002,8 +19002,7 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // such a net must pass it too.
 // pImageInput: qwen3_5 / qwen3_5_moe only; the rotary layers are M-RoPE layers
 // (TNNetMRotaryEmbedding) for image rows. A twin must match its owner.
-// pMamba2FullWidthNorm: mamba2 only; the pFullWidthNorm of
-// BuildMamba2FromSafeTensorsWithConfig.
+// pMamba2FullWidthNorm: mamba2 only; pFullWidthNorm of the Mamba-2 importer.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
