@@ -506,7 +506,7 @@ h3[tabindex="-1"]:focus {
   color: var(--bs-danger-text-emphasis);
 }
 
-/* Stands in for the text below 576 px. */
+/* Stands in for the text below 576 px: a round dot, or a triangle when a job failed. */
 .job-indicator-dot {
   width: 0.6rem;
   height: 0.6rem;
@@ -515,6 +515,10 @@ h3[tabindex="-1"]:focus {
 }
 
 .job-indicator[data-unseen="failed"] .job-indicator-dot {
+  width: 0.8rem;
+  height: 0.7rem;
+  border-radius: 0;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
   background: var(--bs-danger);
 }
 

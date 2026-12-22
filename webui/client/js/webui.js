@@ -1458,7 +1458,7 @@
     return row;
   }
 
-  function updateJobRow(row, job, isNew) {
+  function updateJobRow(row, job) {
     row.setAttribute('data-state', job.state);
     var titleLink = field(row, 'title');
     if (titleLink.getAttribute('href') !== jobScreenHash(job)) {
@@ -1466,7 +1466,7 @@
     }
     fillFields(row, {
       title: job.title,
-      'new-mark': isNew ? 'New' : '',
+      'new-mark': jobsStore.newIds[job.id] ? 'New' : '',
       'progress-text': jobProgressText(job),
       elapsed: jobElapsedText(job),
       eta: jobEtaText(job),
@@ -1477,14 +1477,14 @@
   }
 
   // Puts the rows of jobs into list in the given order, creating and updating them.
-  function placeJobRows(list, jobs, keptIds, unseenIds) {
+  function placeJobRows(list, jobs, keptIds) {
     placeRows(list, jobs.map(function (job) {
       var row = jobRows[job.id];
       if (!row) {
         row = createJobRow(job);
         jobRows[job.id] = row;
       }
-      updateJobRow(row, job, unseenIds[job.id] || jobsStore.newIds[job.id]);
+      updateJobRow(row, job);
       keptIds[job.id] = true;
       return row;
     }));
@@ -1492,13 +1492,9 @@
 
   function renderJobsPanel(store) {
     var keptIds = {};
-    var unseenIds = {};
     var activeJobs = store.active();
-    store.unseen().forEach(function (job) {
-      unseenIds[job.id] = true;
-    });
-    placeJobRows(byId('jobs-active-list'), activeJobs, keptIds, unseenIds);
-    placeJobRows(byId('jobs-recent-list'), store.recent(), keptIds, unseenIds);
+    placeJobRows(byId('jobs-active-list'), activeJobs, keptIds);
+    placeJobRows(byId('jobs-recent-list'), store.recent(), keptIds);
     Object.keys(jobRows).forEach(function (jobId) {
       if (!keptIds[jobId]) {
         jobRows[jobId].remove();
