@@ -9,6 +9,7 @@
   var JOB_POLL_ACTIVE_MS = 1000;
   var JOB_POLL_IDLE_MS = 4000;
   var JOB_POLL_OFFLINE_MS = 3000;
+  var JOB_POLL_HIDDEN_MS = 5000;   // a minimum: browsers slow the timers of hidden tabs
   var SYSTEM_POLL_MS = 5000;
   var REQUEST_TIMEOUT_MS = 10000;
   var JOB_WATCH_MS = 300;
@@ -1138,19 +1139,33 @@
       });
     },
 
-    // About once a second while a job is queued or running, every few seconds
-    // otherwise; none while the page is hidden (visibilitychange restarts it).
+    // About once a second while a job is queued or running, every few seconds otherwise.
+    // While the tab is hidden: slowly, and only while a job is queued or running.
     schedulePoll: function () {
       var store = this;
       var delay = connection.isLost ? JOB_POLL_OFFLINE_MS
         : (this.active().length > 0 ? JOB_POLL_ACTIVE_MS : JOB_POLL_IDLE_MS);
       window.clearTimeout(this.pollTimer);
       if (document.hidden) {
+        if (this.active().length > 0) {
+          this.pollTimer = window.setTimeout(function () { store.refreshHidden(); }, JOB_POLL_HIDDEN_MS);
+        }
         return;
       }
       this.pollTimer = window.setTimeout(function () {
         store.refresh().catch(function () {});
       }, delay);
+    },
+
+    // The regular GET /api/system is off in a hidden tab, so read it first: a
+    // restarted program uses the job ids again.
+    refreshHidden: function () {
+      var store = this;
+      refreshSystem().then(function () {
+        return store.refresh();
+      }).catch(function () {
+        store.schedulePoll();
+      });
     },
 
     // A screen that shows this job and announces its end: the jobs panel's
@@ -1172,6 +1187,7 @@
       this.newIds = {};
       this.hasActivity = false;
       this.followedIds = {};
+      changesWhileHidden = [];
       this.hasLoaded = false;
       this.notify([]);
     },
@@ -1407,6 +1423,51 @@
     cancelButton.title = stopLabel;
   }
 
+  // ---------------------------------------------------------------- tab title
+
+  var APP_TITLE = 'CAI Neural API';
+  // The last {job, from} change of each job since the tab was hidden, for its
+  // title and for the announcement made once the tab shows.
+  var changesWhileHidden = [];
+
+  function holdChanges(changes) {
+    changesWhileHidden = changesWhileHidden.filter(function (held) {
+      return !changes.some(function (change) { return change.job.id === held.job.id; });
+    }).concat(changes);
+  }
+
+  // The job that ended while the tab was hidden: the last failed one, else the last done one.
+  function endedWhileHidden() {
+    var endedJobs = changesWhileHidden.map(function (change) {
+      return change.job;
+    }).filter(isCountedEnd).sort(function (jobA, jobB) {
+      return (jobB.finished_ms || 0) - (jobA.finished_ms || 0);
+    });
+    return endedJobs.filter(function (job) { return job.state === 'failed'; })[0] || endedJobs[0] || null;
+  }
+
+  function jobTitleWord(job) {
+    if (!isActiveJob(job)) {
+      return job.state === 'failed' ? 'Failed' : 'Done';
+    }
+    if (job.state === 'queued') {
+      return 'Waiting';
+    }
+    return job.fraction === null || job.fraction === undefined ? 'Working' : formatPercent(job.fraction);
+  }
+
+  // The only writer of document.title: "42% · Image · CAI Neural API" names the
+  // job's screen; without a job to tell about, "Chat · CAI Neural API" the open one.
+  function renderTitle() {
+    var job = indicatorJob(jobsStore.active().filter(function (activeJob) {
+      return !SILENT_JOB_KINDS[activeJob.kind];
+    })) || endedWhileHidden();
+    var screen = document.querySelector(job
+      ? '[data-screen="' + jobScreenHash(job).slice(1).split('/')[0] + '"]'
+      : '[data-screen]:not([hidden])');
+    document.title = (job ? [jobTitleWord(job)] : []).concat(screen.dataset.screenTitle, APP_TITLE).join(' · ');
+  }
+
   // ---------------------------------------------------------------- jobs panel
 
   var jobRows = {};
@@ -1505,7 +1566,7 @@
     byId('jobs-clear-recent').hidden = store.recent().length === 0;
   }
 
-  // Marks the jobs in view as seen (nobody looks at a hidden tab), then draws.
+  // Marks the jobs in view as seen (nobody looks at a hidden tab), then draws, the tab title too.
   function renderActivity() {
     if (!document.hidden) {
       var jobsInView = jobsStore.unseen().filter(function (job) {
@@ -1519,6 +1580,7 @@
     }
     renderJobIndicator(jobsStore);
     renderJobsPanel(jobsStore);
+    renderTitle();
   }
 
   // A row's word for a cancelled task: a studio render dropped because a newer
@@ -1643,6 +1705,11 @@
 
   function start() {
     jobsStore.subscribe(function (store, changes) {
+      if (document.hidden) {
+        holdChanges(changes);
+        renderActivity();
+        return;
+      }
       renderActivity();
       // After the other listeners, so a screen that follows a job it just
       // found (Chat's reply) keeps it out of the announcement.
@@ -1683,17 +1750,22 @@
     byId('connection-retry').addEventListener('click', function () {
       window.location.reload();
     });
-    // No polling while the tab is hidden; catch up at once when it shows.
+    // Poll slowly or not at all while the tab is hidden; catch up at once when it
+    // shows, and only then announce: a screen reader misses what a hidden tab says.
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) {
-        window.clearTimeout(jobsStore.pollTimer);
+        jobsStore.schedulePoll();
         window.clearTimeout(systemTimer);
       } else {
+        var heldChanges = changesWhileHidden;
+        changesWhileHidden = [];
         renderActivity();
+        announceJobChanges(jobsStore, heldChanges);
         jobsStore.refresh().catch(function () {});
         refreshSystem().catch(function () {});
       }
     });
+    renderTitle();
     jobsStore.refresh().catch(function () {});
     refreshSystem().catch(function () {});
   }

@@ -3,7 +3,6 @@
   'use strict';
 
   var DEFAULT_SCREEN = 'home';
-  var APP_TITLE = 'CAI Neural API';
   var nav = document.getElementById('screen-nav');
   var screenLinks = nav.querySelectorAll('[data-screen-link]');
   var scrollLeftButton = document.getElementById('screen-nav-left');
@@ -75,7 +74,6 @@
       screen.hidden = !isCurrent;
       if (isCurrent) {
         screen.dataset.route = route.subPath.join('/');
-        document.title = screen.dataset.screenTitle + ' · ' + APP_TITLE;
       }
     });
     screenLinks.forEach(function (link) {
