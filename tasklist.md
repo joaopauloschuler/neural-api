@@ -784,46 +784,43 @@ tools under `tools/` need no approval when they help the Pascal coding.
     and `tools/chat_ab_speed.py`.
 
 - [ ] `--experimental-int8-input` finished: int8 activations into the
-      int8 and int4 weight kernels on the CPU (plan written 2026-11-30). In
-      this entry "int8 input copy" means `FInputCopyInt8` of a layer, "row"
-      means one (x, y) position of a volume (one token in a chat net), and
+      int8 and int4 weight kernels on the CPU. In this entry
+      "int8 input copy" means `FInputCopyInt8` of a layer, "row" means one (x, y) position of a volume (one token in a chat net), and
       "int8-input path" means a forward that multiplies weight codes by the
       codes of the int8 input copy.
-      Survey findings:
+      Facts:
       - A linear IS a `TNNetConvolution` descendant, so every linear of a
         chat net takes the int8-input path under `--cpu --int8
         --experimental-int8-input` (`TestLlamaChatInt8InputTakesInt8Path`).
         `TNNet.EnableInt8Input` gives the copy only to a layer whose
         `SupportsInt8Input` answers true.
       - `--int4 --cpu` always runs the int8-input path, with or without
-        the flag: the int4 conversion enables the copy (92770; a link to
-        an int4 owner does too, 93162) and
-        `RaiseWhenInt4WithoutInt8Input` (123805) refuses an int4 layer
-        without it. So the accuracy cost of int8 activations is already
-        part of `--int4` on the CPU.
-      - There is no AVX-512 VNNI kernel. `grep -i 'vpdpbusd\|vnni'` over
-        `neural/*.pas` finds nothing.
-      State of the code, read on branch a20.
-      Where the flag is read: `ParseArgs` (neuralchatengine.pas:988);
-      `LoadModel` clears it for `--fp32` (2286) and, after the weights are
+        the flag: `FinishInt4WeightConversion` enables the copy
+        (`LinkWeightsFrom` an int4 owner does too) and
+        `RaiseWhenInt4WithoutInt8Input` refuses an int4 layer without it.
+        So the accuracy cost of int8 activations is already part of
+        `--int4` on the CPU.
+      - There is no AVX-512 VNNI kernel in `neural/*.pas`.
+      Where the flag is read: `ParseArgs` (neuralchatengine.pas);
+      `LoadModel` clears it for `--fp32` and, after the weights are
       quantized and after `EnableOpenCL`, calls `TNNet.EnableInt8Input` on
-      `NN`, `WindowNN` and `TailNN` (2525-2533). examples/QwenImage has its
+      `NN`, `WindowNN` and `TailNN`. examples/QwenImage has its
       own `--int8-input` (`TQwenImage21Pipeline.Int8Input`,
-      neuralpretrained.pas:116238, 116333).
+      neuralpretrained.pas).
       Who owns the copy: each `TNNetLayerConcatedWeights` owns its
-      `FInputCopyInt8: TNNetVolumeQuant8` (neuralnetwork.pas:1285).
-      `EnableInt8Input` (92927) allocates it once, sized as the previous
-      layer's output (a convolution adds its padding, 126186). A pointwise
+      `FInputCopyInt8: TNNetVolumeQuant8` (neuralnetwork.pas).
+      `EnableInt8Input` allocates it once, sized as the previous
+      layer's output (a convolution adds its padding). A pointwise
       convolution uses the same object as its int8 column matrix
-      `FInputPreparedInt8` (123900); a spatial convolution owns a second
-      one and fills it with `PrepareInputForConvolutionInt8` (123987).
-      `DisableInt8Input`, `DequantizeWeightsInt8` (92648) and a link from an
-      int4 layer to an int8 owner (93135) free it.
+      `FInputPreparedInt8`; a spatial convolution owns a second
+      one and fills it with `PrepareInputForConvolutionInt8`.
+      `DisableInt8Input`, `DequantizeWeightsInt8` and a link from an
+      int4 layer to an int8 owner free it.
       When it is refreshed: on every forward.
-      `TNNetConvolution.PrepareQuantInt8Input` (123775) calls
+      `TNNetConvolution.PrepareQuantInt8Input` calls
       `QuantizeInputInt8`; `Compute` reaches it through
-      `ComputeQuantInt8InputCPU` (124756) and the chunk scheduler through
-      `PrepareChunkedForward` (124727), once, before any chunk runs.
+      `ComputeQuantInt8InputCPU` and the chunk scheduler through
+      `PrepareChunkedForward`, once, before any chunk runs.
       How it is quantized: `QuantizeInputInt8` (neuralnetwork.pas) asks
       `Int8InputScalePerRow`. True (a pointwise convolution, so every
       linear, and a bank; a row of the down bank holds all expert slots of
@@ -851,30 +848,28 @@ tools under `tools/` need no approval when they help the Pascal coding.
       (`TestQwenImage21TransformerQuantizedDrift` in
       TestNeuralPretrained.pas).
       Kernels on `TNNetVolume`: `DotProductInt8Int8`
-      (neuralvolume.pas:15556; AVX2 `AVXDotProductInt8Int8`, 2547,
+      (neuralvolume.pas; AVX2 `AVXDotProductInt8Int8`,
       `vpmaddubsw` + `vpmaddwd`, 32 codes per iteration, exact int32;
       plain-Pascal fallback in the same method) and `DotProductInt4Int8`
-      (15577; AVX2 `AVXDotProductInt4Int8`, 2611; fallback in the same
+      (AVX2 `AVXDotProductInt4Int8`; fallback in the same
       method; reads the two int4 input planes that
-      `TNNetVolumeQuant8.ComputeInt4InputPlanes` builds, 21703). The tile
-      loops are `DotProductsTiledInt8Int8` (16005) and
-      `DotProductsTiledInt4Int8` (16072), plain Pascal around those two
+      `TNNetVolumeQuant8.ComputeInt4InputPlanes` builds). The tile
+      loops are `DotProductsTiledInt8Int8` and
+      `DotProductsTiledInt4Int8`, plain Pascal around those two
       kernels. The int8 x FP32 kernel the path replaces is
-      `DotProductInt8` (15535; AVX2 2439). No subtask below needs a new
-      inner kernel; a subtask that adds one must add the AVX path and the
-      plain-Pascal fallback (OPTIMIZATION-GUIDE "Authoring a new
-      TNNetVolume method").
+      `DotProductInt8` (AVX2 `AVXDotProductInt8`). IA5 needs no new inner
+      kernel.
       Map of the CPU forwards over int8 or int4 weights:
 
       | Layer | int8-input path | Where |
       | --- | --- | --- |
-      | `TNNetConvolution` and descendants, int8 weights (every linear) | yes: `DotProductsTiledInt8Int8`, serial and chunked | neuralnetwork.pas:123763, 123281, 123363, 124756 |
-      | the same, int4 weights | yes, and it is the only int4 forward: `DotProductsTiledInt4Int8` | neuralnetwork.pas:123767 |
+      | `TNNetConvolution` and descendants, int8 weights (every linear) | yes: `DotProductsTiledInt8Int8`, serial and chunked | `ComputeQuantInt8InputCPU` (serial) and `ComputeRange` (chunked) of `TNNetConvolution` |
+      | the same, int4 weights | yes, and it is the only int4 forward: `DotProductsTiledInt4Int8` | the same routines |
       | bank (always int8 weights, also under `--int4`) | yes: `DotProductInt8Int8`, serial and chunked | `ComputeExpertsQuantizedInt8` of `TNNetMoEExpertBankGateUp`, `ComputeMixtureQuantizedInt8` of `TNNetMoEExpertBankDown` |
       | `TNNetFullConnect` family (`ComputeQuantizedInt8Range`) | no, and no copy; no chat builder creates one | neuralnetwork.pas |
       | `TNNetGroupedConvolutionLinear`, `TNNetDepthwiseConv` | no, and no copy; not on the chat path | neuralnetwork.pas |
-      | `TNNetEmbedding` | not applicable: a gather | neuralnetwork.pas:127597 |
-      | any layer that runs on OpenCL | no: `ShouldComputeInt8Int8CPU` requires `not WillOpenCL()`; the copy is allocated and unread | neuralnetwork.pas:123741 |
+      | `TNNetEmbedding` | not applicable: a gather | neuralnetwork.pas |
+      | any layer that runs on OpenCL | no: `ShouldComputeInt8Int8CPU` requires `not WillOpenCL()`; the copy is allocated and unread | neuralnetwork.pas |
 
       Ranking of the missing consumers for a chat decode step: none is
       left. `TNNetFullConnect`, grouped and depthwise convolutions are on no
@@ -882,18 +877,20 @@ tools under `tools/` need no approval when they help the Pascal coding.
       Recorded speed numbers: one linear 4096 -> 4096 on the 1-core local
       VM, 64 / 256 tokens: int8 x FP32 43 / 263 ms, int8-input path 21 /
       163 ms, int4 22 / 94 ms (item B0 of the Qwen-Image entry); a
-      16-linear 2048-wide stack 27.85 -> 14.45 ms per forward (commit
-      371ac134).
+      16-linear 2048-wide stack 27.85 -> 14.45 ms per forward
+      (int8 x FP32 -> int8-input path).
       OpenCL consumer: not in scope. The OpenCL code kernels read an FP32
       or a half B operand; under `--gpu` the reduced-precision choice is
       `--experimental-fp16`. The CPU path stands alone.
       Measured on a 6-core / 12-thread AVX2 Xeon, `--cpu --int8` with the flag
       against without it. Qwen2.5-0.5B: same top token at 30 of 32 positions,
-      largest relative logit change 9.5e-2 (criterion 5e-2; `--cpu --int8` and
-      `--cpu --int4` against `--cpu --fp32`: 9.1e-2 and 2.8e-1). Qwen2.5-1.5B:
-      decode 0.82x to 1.10x across runs, on a VM whose speed varies by about
+      largest relative logit change 9.5e-2. For comparison, the largest relative
+      logit change against `--cpu --fp32` is 9.1e-2 for `--cpu --int8` and
+      2.8e-1 for `--cpu --int4`, both without the flag. Qwen2.5-1.5B: decode
+      0.82x to 1.10x across runs, on a VM whose speed varies by about
       25%. Prefill of a 39-token prompt: about 1.4x.
-      IA5 waits for the owner's decision: keep the flag with these numbers in the README, or remove it from the chat programs.
+      IA5 waits for the owner's decision: keep the flag with these
+      numbers in the README, or remove it from the chat programs.
       `TNNet.EnableInt8Input` and the int8-input path stay in both cases:
       `--int4` on the CPU and QwenImage `--int8-input` need them.
       Not planned, with the reason: one shared int8 copy per source (the
