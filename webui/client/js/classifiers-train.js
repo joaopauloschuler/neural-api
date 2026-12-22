@@ -59,6 +59,11 @@
     return seconds < 10 ? seconds.toFixed(1) + ' s' : webui.formatDuration(seconds * 1000);
   }
 
+  // Every digit: two settings that differ must not read the same.
+  function exactNumberText(value) {
+    return value.toLocaleString('en-US', { maximumFractionDigits: 20 });
+  }
+
   function setState(state) {
     byId('classifiers-train').setAttribute('data-state', state);
   }
@@ -490,7 +495,7 @@
     if (settings) {
       var optimizer = optimizerOf(settings.optimizer);
       items.push((optimizer ? optimizer.name : settings.optimizer) + ', learning rate ' +
-        webui.formatSettingValue(settings.learning_rate));
+        exactNumberText(settings.learning_rate));
       items.push(parts().count(settings.epochs, start ? 'more epoch' : 'epoch') + ', batch ' + settings.batch_size);
       items.push('flip ' + (settings.flip ? 'on' : 'off'));
     } else if (result.epoch_count) {
@@ -1333,8 +1338,7 @@
     function settingRow(label, key, textOf) {
       return row(label, function (run) {
         var value = run.result.settings[key];
-        // Every digit: two rates that differ must not read the same.
-        return textOf ? textOf(value, run) : value.toLocaleString('en-US', { maximumFractionDigits: 20 });
+        return textOf ? textOf(value, run) : exactNumberText(value);
       }, function (run) {
         return run.result.settings[key];
       });

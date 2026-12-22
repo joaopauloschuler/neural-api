@@ -1373,9 +1373,9 @@ note says where it starts. The table lists each run’s dataset, input size,
 network, starting point and training settings, then its status, best accuracy,
 held-out pictures and the time of its ended epochs. A setting row that is not
 the same for all runs is tinted and says “Differs”, or “Differs (layers)” for
-different networks with the same description. Datasets compare by id; different ones add a
-note that the accuracies were measured on different pictures. On a phone the
-table scrolls sideways with its first column in view.
+different networks with the same description. Datasets compare by id; different
+ones add a note that the accuracies were measured on different pictures. On a
+phone the table scrolls sideways with its first column in view.
 
 The **Trained models** section (`#classifiers-models`, `classifiers-classify.js`) lists
 `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row`
