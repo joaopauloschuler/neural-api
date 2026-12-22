@@ -1266,7 +1266,7 @@ waits or runs:
 
 | Element | Shows |
 | --- | --- |
-| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · input 64 × 48 · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used); a continued training: 'Model "Shapes more" · continued from "Shapes" after its epoch 6 · ... · 2 more epochs, batch 32 · ...' |
+| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · input 64 × 48 · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used); a continued training: 'Model "Shapes more" · continued from "Shapes" after its epoch 6 · ... · 2 more epochs, batch 32 · ...'; before it starts, "8 epochs in total" replaces the settings |
 | `#classifiers-train-epoch-text` | "Waiting", "Reading the dataset", "Epoch 3 of 5", "Stopping…" |
 | `#classifiers-train-progress-text`, `-eta`, `-bar` | "Batch 1 of 6" (waiting: "Starts after ..." of `webui.jobProgressText`); "0:08 · about 10 s left" (`jobElapsedText`, `jobEtaText`; the held-out passes are not in the fraction, so the estimate runs a little short) |
 | `#classifiers-train-best` | "Best so far: held-out accuracy 100% on 22 of 22 pictures (epoch 2)." |
@@ -1347,9 +1347,9 @@ the model name reads “your own network of 6 layers · Adam, learning rate
 0.001 · 5 epochs, batch 32 · flip on”. A continued run’s line begins
 “continued from "Shapes" after its epoch 6”. Before a run starts, its line
 gives the epoch count without optimizer, batch and flip; a continued run’s
-network is also missing then. Below 768 px each row stacks its fields and
-actions. Image datasets and Trained models use lists at
-every width.
+line then gives no network and counts the starting model’s epochs too: “8
+epochs in total”. Below 768 px each row stacks its fields and actions. Image
+datasets and Trained models use lists at every width.
 
 - A saved model name links to Models and a dataset name links to Datasets
   while those entries exist. “Open” always opens the run, as does its

@@ -491,7 +491,8 @@
       items.push(parts().count(settings.epochs, start ? 'more epoch' : 'epoch') + ', batch ' + settings.batch_size);
       items.push('flip ' + (settings.flip ? 'on' : 'off'));
     } else if (result.epoch_count) {
-      items.push(parts().count(result.epoch_count, 'epoch'));
+      // epoch_count includes the starting model's epochs.
+      items.push(parts().count(result.epoch_count, 'epoch') + (start ? ' in total' : ''));
     }
     return items;
   }
