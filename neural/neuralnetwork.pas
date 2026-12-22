@@ -148471,7 +148471,10 @@ begin
       'TNNetNTMMemory':             Result := TNNetNTMMemory.Create(St[0], St[1], Ft[0]);
       'TNNetKalmanFilterCell':      Result := TNNetKalmanFilterCell.Create();
       'TNNetHamiltonianCell':       Result := TNNetHamiltonianCell.Create(Max(St[2], 1), Ft[0], St[1], St[3] <> 0);
-      'TNNetSelectiveSSM':          Result := TNNetSelectiveSSM.Create(Max(St[0], 1));
+      'TNNetSelectiveSSM':
+        if St[1] = 1
+          then Result := TNNetSelectiveSSM.CreateJambaInner(Max(St[0], 1), Max(St[2], 1), Ft[0])
+          else Result := TNNetSelectiveSSM.Create(Max(St[0], 1));
       'TNNetMamba2':                Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0], Max(St[4], 1));
       'TNNetImplicitLongConv':      Result := TNNetImplicitLongConv.Create(Max(St[0], 1));
       'TNNetSpatialGatingUnit':     Result := TNNetSpatialGatingUnit.Create(St[0]);
@@ -148941,7 +148944,12 @@ begin
       if S[0] = 'TNNetNTMMemory' then Result := TNNetNTMMemory.Create(St[0], St[1], Ft[0]) else
       if S[0] = 'TNNetKalmanFilterCell' then Result := TNNetKalmanFilterCell.Create() else
       if S[0] = 'TNNetHamiltonianCell' then Result := TNNetHamiltonianCell.Create(Max(St[2], 1), Ft[0], St[1], St[3] <> 0) else
-      if S[0] = 'TNNetSelectiveSSM' then Result := TNNetSelectiveSSM.Create(Max(St[0], 1)) else
+      if S[0] = 'TNNetSelectiveSSM' then
+        begin
+          if St[1] = 1
+            then Result := TNNetSelectiveSSM.CreateJambaInner(Max(St[0], 1), Max(St[2], 1), Ft[0])
+            else Result := TNNetSelectiveSSM.Create(Max(St[0], 1));
+        end else
       if S[0] = 'TNNetMamba2' then Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0], Max(St[4], 1)) else
       if S[0] = 'TNNetImplicitLongConv' then Result := TNNetImplicitLongConv.Create(Max(St[0], 1)) else
       if S[0] = 'TNNetSpatialGatingUnit' then Result := TNNetSpatialGatingUnit.Create(St[0]) else

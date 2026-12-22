@@ -1493,6 +1493,10 @@ type
     procedure TestSelectiveSSMDStateSerializationRoundTrip;
     procedure TestSelectiveSSMIncrementalDecodeEquivalence;
     procedure TestSelectiveSSMARawWriteIsSeenByForward;
+    procedure TestSelectiveSSMJambaInnerSurvivesLoadFromString;
+    procedure TestSelectiveSSMJambaInnerSurvivesClone;
+    procedure TestSelectiveSSMPlainSurvivesRebuild;
+    procedure TestSelectiveSSMLoadsClearFlagAsPlain;
     // Inference-only (SetTrainable(False)) forward parity for the state-space
     // layers that cache a per-timestep BPTT state during Compute.
     procedure TestSSMLayersInferenceOnlyForwardParity;
@@ -92293,6 +92297,167 @@ begin
       if NeuronPos >= 7
         then W.Raw[ElementPos] := 0.5 + Random
         else W.Raw[ElementPos] := 0.8 * (Random - 0.5);
+  end;
+end;
+
+// Builds input -> ALayer with random weights, rebuilds the net by Clone or by
+// SaveToString / LoadFromString, and compares structure, forward and decode.
+procedure AssertSelectiveSSMSurvivesRebuild(ATestCase: TTestCase;
+  ALayer: TNNetSelectiveSSM; ByClone: boolean);
+const
+  SeqLen = 7;
+  Depth = 6;
+var
+  NN, Rebuilt: TNNet;
+  Input: TNNetVolume;
+  RebuiltLayer: TNNetLayer;
+  LayerDescription: string;
+  {$IFDEF OpenCL}
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  {$ENDIF}
+
+  procedure CheckSameOutput(const ForwardKind: string; Tolerance: TNeuralFloat);
+  begin
+    ATestCase.AssertEquals(LayerDescription + ', ' + ForwardKind +
+      ': output sum |diff|', 0,
+      ALayer.Output.SumDiff(RebuiltLayer.Output), Tolerance);
+  end;
+
+begin
+  RandSeed := 20261222;
+  NN := TNNet.Create();
+  Rebuilt := nil;
+  Input := TNNetVolume.Create(SeqLen, 1, Depth);
+  try
+    NN.AddLayer(TNNetInput.Create(SeqLen, 1, Depth, 1));
+    NN.AddLayer(ALayer);
+    SeedSelectiveSSMForOpenCL(ALayer);
+    if ByClone then Rebuilt := NN.Clone()
+    else
+    begin
+      Rebuilt := TNNet.Create();
+      Rebuilt.LoadFromString(NN.SaveToString());
+    end;
+    RebuiltLayer := Rebuilt.GetLastLayer();
+    LayerDescription := ALayer.SaveStructureToString() +
+      BoolToStr(ByClone, ' after Clone', ' after LoadFromString');
+    ATestCase.AssertEquals(LayerDescription + ': structure',
+      ALayer.SaveStructureToString(), RebuiltLayer.SaveStructureToString());
+    ATestCase.AssertEquals(LayerDescription + ': neuron count',
+      ALayer.Neurons.Count, RebuiltLayer.Neurons.Count);
+
+    Input.Randomize();
+    Input.NormalizeMax(2.0);
+    NN.Compute(Input);
+    Rebuilt.Compute(Input);
+    ATestCase.AssertTrue(LayerDescription + ': the output is not zero',
+      ALayer.Output.GetSumAbs() > 0.1);
+    CheckSameOutput('full scan', 1e-6);
+
+    // The second forward starts from the state the first one left.
+    NN.BeginIncrementalDecode();
+    Rebuilt.BeginIncrementalDecode();
+    NN.Compute(Input);
+    Rebuilt.Compute(Input);
+    NN.Compute(Input);
+    Rebuilt.Compute(Input);
+    CheckSameOutput('decode', 1e-6);
+    NN.EndIncrementalDecode();
+    Rebuilt.EndIncrementalDecode();
+
+    {$IFDEF OpenCL}
+    if AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+    begin
+      NN.Compute(Input);
+      Rebuilt.SetTrainable(False, False);
+      Rebuilt.EnableOpenCL(PlatformId, DeviceId);
+      RebuiltLayer.ForceOpenCL(true);
+      Rebuilt.Compute(Input);
+      RebuiltLayer.ForceOutputOnRAM();
+      ATestCase.AssertEquals(LayerDescription + ': OpenCL forwards', 1,
+        RebuiltLayer.ForwardGPUCnt);
+      CheckSameOutput('OpenCL scan', 1e-3);
+    end;
+    {$ENDIF}
+  finally
+    Input.Free;
+    Rebuilt.Free;
+    NN.Free;
+  end;
+end;
+
+// The inner-norm layers of the tiny Falcon-Mamba and Jamba fixtures: d_state 4
+// with dt_rank 2, eps 1e-3 and with dt_rank 3, eps 1e-6.
+procedure TTestNeuralNumerical.TestSelectiveSSMJambaInnerSurvivesLoadFromString;
+begin
+  AssertSelectiveSSMSurvivesRebuild(Self,
+    TNNetSelectiveSSM.CreateJambaInner(4, 2, 1e-3), {ByClone=}false);
+  AssertSelectiveSSMSurvivesRebuild(Self,
+    TNNetSelectiveSSM.CreateJambaInner(4, 3, 1e-6), {ByClone=}false);
+end;
+
+procedure TTestNeuralNumerical.TestSelectiveSSMJambaInnerSurvivesClone;
+begin
+  AssertSelectiveSSMSurvivesRebuild(Self,
+    TNNetSelectiveSSM.CreateJambaInner(4, 2, 1e-3), {ByClone=}true);
+  AssertSelectiveSSMSurvivesRebuild(Self,
+    TNNetSelectiveSSM.CreateJambaInner(4, 3, 1e-6), {ByClone=}true);
+end;
+
+procedure TTestNeuralNumerical.TestSelectiveSSMPlainSurvivesRebuild;
+var
+  ByClone: boolean;
+begin
+  for ByClone := false to true do
+  begin
+    AssertSelectiveSSMSurvivesRebuild(Self, TNNetSelectiveSSM.Create(1), ByClone);
+    AssertSelectiveSSMSurvivesRebuild(Self, TNNetSelectiveSSM.Create(4), ByClone);
+  end;
+end;
+
+// Structure strings with a clear inner-norm flag, or without it, load as the
+// layer of the plain constructor.
+procedure TTestNeuralNumerical.TestSelectiveSSMLoadsClearFlagAsPlain;
+const
+  cStructures: array[0..2] of string = (
+    'TNNetSelectiveSSM:4;0;0;0;0;0;0;0::0;0;0;0;0;0;0;0',
+    'TNNetSelectiveSSM:4;0;0',
+    'TNNetSelectiveSSM:4');
+var
+  NN, Fresh: TNNet;
+  Input: TNNetVolume;
+  StructurePos: integer;
+begin
+  Input := TNNetVolume.Create(5, 1, 3);
+  Fresh := TNNet.Create();
+  NN := nil;
+  try
+    RandSeed := 20261222;
+    Input.Randomize();
+    Input.NormalizeMax(2.0);
+    Fresh.AddLayer(TNNetInput.Create(5, 1, 3, 1));
+    Fresh.AddLayer(TNNetSelectiveSSM.Create(4));
+    Fresh.Compute(Input);
+    for StructurePos := 0 to High(cStructures) do
+    begin
+      NN := TNNet.Create();
+      NN.AddLayer(TNNetInput.Create(5, 1, 3, 1));
+      NN.AddLayer(cStructures[StructurePos]);
+      AssertEquals('structure loaded from ' + cStructures[StructurePos],
+        Fresh.GetLastLayer.SaveStructureToString(),
+        NN.GetLastLayer.SaveStructureToString());
+      AssertEquals('neurons loaded from ' + cStructures[StructurePos], 6,
+        NN.GetLastLayer.Neurons.Count);
+      NN.Compute(Input);
+      AssertEquals('output of ' + cStructures[StructurePos], 0,
+        Fresh.GetLastLayer.Output.SumDiff(NN.GetLastLayer.Output), 1e-6);
+      FreeAndNil(NN);
+    end;
+  finally
+    NN.Free;
+    Fresh.Free;
+    Input.Free;
   end;
 end;
 

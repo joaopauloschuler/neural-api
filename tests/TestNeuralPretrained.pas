@@ -906,9 +906,11 @@ type
     procedure TestRWKVLogitParity;
     procedure TestMambaLogitParity;
     procedure TestFalconMambaLogitParity;
+    procedure TestFalconMambaSaveLoadKeepsLogits;
     procedure TestMamba2LogitParity;
     procedure TestRecurrentGemmaLogitParity;
     procedure TestJambaLogitParity;
+    procedure TestJambaSaveLoadKeepsLogits;
     procedure TestNemotronHLogitParity;
     procedure TestNemotronHGroupedNormLogitParity;
     procedure TestNemotronHBackbonePrefixLogitParity;
@@ -21165,6 +21167,27 @@ begin
   end;
 end;
 
+// SaveToString / LoadFromString must keep the inner-norm mode, the dt rank and
+// the norm epsilon of every scan: the reloaded net gives the reference logits.
+procedure TTestNeuralPretrained.TestFalconMambaSaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TMambaConfig;
+begin
+  NN := BuildMambaFromSafeTensorsEx(
+    FixturePath('tiny_falcon_mamba.safetensors'), Config, {SeqLen=}8,
+    {pTrainable=}false, FixturePath('tiny_falcon_mamba_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_falcon_mamba_logits.json'), 8, Config.VocabSize);
+  finally
+    Reloaded.Free;
+    NN.Free;
+  end;
+end;
+
 // Verifies the MAMBA-2 / SSD import target (HF model_type "mamba2",
 // architectures ["Mamba2ForCausalLM"], the state-spaces/mamba2-* /
 // Codestral-Mamba family; falcon-mamba is Mamba-1-based and covered above) -
@@ -21373,6 +21396,27 @@ begin
     AssertLogitParityWithFixture(NN,
       FixturePath('tiny_jamba_logits.json'), 7, 17);
   finally
+    NN.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the inner-norm mode, the dt rank and
+// the norm epsilon of every scan: the reloaded net gives the reference logits.
+procedure TTestNeuralPretrained.TestJambaSaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TJambaConfig;
+begin
+  NN := BuildJambaFromSafeTensorsEx(
+    FixturePath('tiny_jamba.safetensors'), Config, {SeqLen=}7,
+    {pTrainable=}false, FixturePath('tiny_jamba_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_jamba_logits.json'), 7, Config.VocabSize);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;

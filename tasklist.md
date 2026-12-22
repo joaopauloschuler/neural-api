@@ -1690,10 +1690,6 @@ Confirmed by reading the code, not reproduced by a run:
 
 - [ ] `TNNet.CreateLayer` drops saved fields of these layers, so a net from
       `LoadFromString` or `TNNet.Clone` differs from the saved one:
-      - `TNNetSelectiveSSM` built by `CreateJambaInner`: the inner-norm mode,
-        the dt rank and the norm epsilon. The layer gets 6 neurons instead of
-        10, so loading the weights of a Jamba or Falcon-Mamba net reports an
-        error.
       - `TNNetConvolution` and its descendants that accept `EnableWinograd`:
         the Winograd flag. The reloaded layer runs the direct path; only
         speed and rounding change.
