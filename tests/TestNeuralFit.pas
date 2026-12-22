@@ -2970,7 +2970,7 @@ end;
 
 // Checks that Net.Layers[1], a TNNetActNorm, is initialised and that a forward
 // on a new input leaves its weights as they are.
-procedure CheckActNormIsTrained(Test: TTestCase; const Route: string; Net: TNNet);
+procedure CheckActNormIsInitialised(Test: TTestCase; const Route: string; Net: TNNet);
 var
   ActNorm: TNNetActNorm;
   NewInput, LogScale, Bias: TNNetVolume;
@@ -3054,8 +3054,8 @@ begin
     Fit.Fit(Net, Pairs, Pairs, nil, 2, 1);
     AssertTrue('Fit must save the best-result file', FileExists(Base + '.nn'));
     Saved.LoadFromFile(Base + '.nn');
-    CheckActNormIsTrained(Self, 'net after Fit', Net);
-    CheckActNormIsTrained(Self, 'net loaded from the file of Fit', Saved);
+    CheckActNormIsInitialised(Self, 'net after Fit', Net);
+    CheckActNormIsInitialised(Self, 'net loaded from the file of Fit', Saved);
   finally
     Fit.Free;
     Pairs.Free;
@@ -3102,8 +3102,8 @@ begin
     Fit.Fit(Net, Training, nil, nil, 2, 2, 1);
     AssertTrue('Fit must save a file', FileExists(Base + '.nn'));
     Saved.LoadFromFile(Base + '.nn');
-    CheckActNormIsTrained(Self, 'net after the image Fit', Net);
-    CheckActNormIsTrained(Self, 'net loaded from the file of the image Fit', Saved);
+    CheckActNormIsInitialised(Self, 'net after the image Fit', Net);
+    CheckActNormIsInitialised(Self, 'net loaded from the file of the image Fit', Saved);
   finally
     Fit.Free;
     Training.Free;

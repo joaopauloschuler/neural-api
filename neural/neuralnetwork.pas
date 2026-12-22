@@ -14259,7 +14259,8 @@ type
   // b = -mean[c]/std[c], so the first batch comes out per-channel ~0 mean / ~1
   // variance; afterwards s,b are free trainable parameters. The init fires exactly
   // once -- guarded by an "initialised" flag persisted in FStruct so it does NOT
-  // re-fire on reload or on subsequent forwards. Distinct from TNNetChannelStdNorm
+  // re-fire on reload or on subsequent forwards. A 1x1xC input (one position per
+  // channel, no variance) keeps the identity. Distinct from TNNetChannelStdNorm
   // (a non-invertible running-stat normalizer) in that the transform is an exact
   // bijection with a tractable log-determinant, composable into a flow.
   //
@@ -80070,9 +80071,8 @@ begin
   InitDefault();
 end;
 
-// Data-dependent init: set b = -mean[c], logs = -ln(std[c]) from the current
-// minibatch (FPrevLayer.FOutput), so the first forward comes out per-channel ~0
-// mean / ~1 variance. Fires exactly once; the flag is persisted in FStruct.
+// Sets logs = -ln(std[c]) and b = -mean[c]/std[c] from FPrevLayer.FOutput; a
+// 1x1xC input keeps the weights it has. Sets the flag persisted in FStruct.
 procedure TNNetActNorm.DataDependentInit();
 var
   SizeX, SizeY, x, y, c, cnt: integer;
@@ -80083,6 +80083,10 @@ begin
   SizeX := FPrevLayer.FOutput.SizeX;
   SizeY := FPrevLayer.FOutput.SizeY;
   cnt := SizeX * SizeY;
+  FInitialised := true;
+  FStruct[1] := 1;
+  // One position has variance 0: the epsilon below alone would set s to 1000.
+  if cnt <= 1 then exit;
   FCM1 := FC - 1;
   SizeXM1 := SizeX - 1;
   SizeYM1 := SizeY - 1;
@@ -80112,8 +80116,6 @@ begin
     LogSPtr^[c] := -pcr_logf(std);
     BPtr^[c] := -mean / std;
   end;
-  FInitialised := true;
-  FStruct[1] := 1;
   AfterWeightUpdate();
 end;
 

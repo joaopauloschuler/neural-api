@@ -1655,6 +1655,7 @@ type
     procedure TestActNormLogDetGradientCheck;
     procedure TestActNormInverseIdentity;
     procedure TestActNormDataDependentInit;
+    procedure TestActNormSinglePositionKeepsIdentity;
     procedure TestActNormSerializationRoundTrip;
     procedure TestActNormReloadKeepsWeightsOnNewInput;
     procedure TestActNormLoadsClearFlagAsNotInitialised;
@@ -39534,6 +39535,34 @@ begin
     AssertTrue('ActNorm init per-channel var ~1', maxVarErr < 1e-3);
   finally
     NN.Free; Inp.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestActNormSinglePositionKeepsIdentity;
+var
+  Net: TNNet;
+  ActNorm: TNNetActNorm;
+  Input: TNNetVolume;
+begin
+  Net := TNNet.Create();
+  Input := TNNetVolume.Create(1, 1, 4);
+  try
+    Net.AddLayer(TNNetInput.Create(1, 1, 4, 1));
+    ActNorm := TNNetActNorm.Create(false);
+    Net.AddLayer(ActNorm);
+    Input.Raw[0] := 0.7;
+    Input.Raw[1] := -1.2;
+    Input.Raw[2] := 0;
+    Input.Raw[3] := 3;
+    Net.Compute(Input);
+    AssertTrue('the first forward must set the flag', ActNorm.Initialised);
+    AssertEquals('logs, sum |x|', 0, ActNorm.Neurons[0].Weights.GetSumAbs(), 0);
+    AssertEquals('b, sum |x|', 0, ActNorm.Neurons[1].Weights.GetSumAbs(), 0);
+    AssertEquals('output against input, sum |diff|', 0,
+      ActNorm.Output.SumDiff(Input), 1e-6);
+  finally
+    Input.Free;
+    Net.Free;
   end;
 end;
 
