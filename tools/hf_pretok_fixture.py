@@ -50,6 +50,20 @@ O200K_PATTERN = (
     r"[\p{Ll}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
     r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+")
 
+# o200k_harmony (gpt-oss): o200k with \p{Lm} in the lowercase classes too.
+O200K_HARMONY_PATTERN = O200K_PATTERN.replace(
+    r"[\p{Ll}\p{Lo}\p{M}]", r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]")
+# Nemotron-H family, as in the tokenizer.json of nvidia/Nemotron-H-4B-Base-8K,
+# Nemotron-H-8B-Base-8K, NVIDIA-Nemotron-Nano-9B-v2 and
+# NVIDIA-Nemotron-3-Nano-4B-BF16: harmony without contractions, one number
+# per piece.
+NEMOTRONH_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|"
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|"
+    r"\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+
 # The DeepSeek-V2 / V2-Lite pre_tokenizer is a Sequence of several Split
 # stages with huge explicit Unicode letter/punct/CJK ranges + a
 # Digits(individual) stage + ByteLevel(use_regex=False). The exact letter
@@ -498,6 +512,79 @@ def build_metaspace_pretok():
     return path, dump_cases(tok, CASES, ["<s>hello world</s>",
                                          "hello<s>not first segment"])
 
+# Text whose BPE merges span punctuation and whitespace runs and the places
+# where the harmony and the Nemotron-H patterns split differently.
+MERGED_RUNS_CORPUS = [
+    "I don't, you don't, we've, they've, I'll, you'll, it's, he's, THEY'RE",
+    "12 123 1234 12 123 1234 1234567 12345 2026 100 1000 1000000",
+    "wait... what... !!! !!! ?!/ ?!/ ...// .../\n .../\n",
+    "    if x:\n        return y\n    if y:\n        return x\n\n\n",
+    "caf\u00e9 na\u00efve \u4f60\u597d \u4f60\u597d \u0661\u0662\u0663 \u0661\u0662\u0663",
+] * 8
+
+# No uppercase non-ASCII letter: SplitO200kPieces takes them as lowercase.
+MERGED_RUNS_CASES = [
+    "I don't think I'll go, we've seen it",
+    "THEY'RE here, DON'T go, it'LL be",
+    "the 1990's and 5's, 12'll, x's",
+    "7",
+    "123",
+    "1234",
+    "1234567",
+    "12 and 3.14 and 1,000,000",
+    "abc123def x1y2 MixedCASE123and456Words",
+    "HelloWorld XMLParser iPhone",
+    "path/to/file ?!/ ...// .../\n/x ///",
+    "wait... what?! no!!! a !!! b",
+    "punct!!?\n\nthen text...\r\n",
+    "    if x:\n        return y\n\n\n",
+    "  leading and  multiple   spaces  ",
+    "tabs\tand \t mixed \n \n x",
+    "caf\u00e9 na\u00efve, \u4f60\u597d\u4e16\u754c",
+    "\u0661\u0662\u0663 and x\u0661\u0662y \u00bd\u00b2",
+    "",
+]
+
+
+# o200k_harmony with merges for runs such as "..." and four spaces: a splitter
+# that cuts those runs changes the ids.
+def build_o200k_harmony_runs():
+    path = os.path.join(FIXDIR,
+                        'tiny_bpe_split_o200k_harmony_runs_tokenizer.json')
+    if not os.path.exists(path):
+        tok = Tokenizer(models.BPE())
+        tok.pre_tokenizer = pre_tokenizers.Sequence([
+            pre_tokenizers.Split(Regex(O200K_HARMONY_PATTERN),
+                                 behavior="isolated", invert=False),
+            pre_tokenizers.ByteLevel(add_prefix_space=False,
+                                     use_regex=False),
+        ])
+        tok.decoder = decoders.ByteLevel()
+        trainer = trainers.BpeTrainer(
+            vocab_size=440, special_tokens=["<|endoftext|>", "<|im_end|>"],
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
+        tok.train_from_iterator(CORPUS + MERGED_RUNS_CORPUS, trainer)
+        tok.save(path)
+    tok = Tokenizer.from_file(path)
+    return path, dump_cases(tok, MERGED_RUNS_CASES, ["x<|im_end|>y"])
+
+
+# The harmony_runs model with the Nemotron-H pattern: its merges join
+# contractions and digit groups, which this pattern must keep apart.
+def build_nemotronh_split(harmony_path):
+    path = os.path.join(FIXDIR, 'tiny_bpe_split_nemotronh_tokenizer.json')
+    with open(harmony_path) as f:
+        data = json.load(f)
+    data['pre_tokenizer']['pretokenizers'][0]['pattern']['Regex'] = \
+        NEMOTRONH_PATTERN
+    with open(path, 'w') as f:
+        json.dump(data, f, ensure_ascii=False)
+    tok = Tokenizer.from_file(path)
+    harmony = Tokenizer.from_file(harmony_path)
+    for text in ("I don't think I'll go, we've seen it", "123", "1234567"):
+        assert tok.encode(text).ids != harmony.encode(text).ids, text
+    return path, dump_cases(tok, MERGED_RUNS_CASES, ["x<|im_end|>y"])
+
 
 # Qwen3.5 ASCII-equivalence fixture: the EXACT qwen2 fixture model (same
 # vocab/merges) with only the Split pattern swapped to QWEN35_PATTERN. On
@@ -531,6 +618,8 @@ def main():
         extra_corpus=QWEN35_MARK_CORPUS, cases=QWEN35_CASES)
     qa_path, qa_cases = build_qwen35_ascii(q_path)
     o_path, o_cases = build_o200k_split()
+    h_path, h_cases = build_o200k_harmony_runs()
+    n_path, n_cases = build_nemotronh_split(h_path)
     d_path, d_cases = build_deepseek_split()
     b_path, b_cases = build_bytelevel_noregex()
     m_path, m_cases = build_metaspace_pretok()
@@ -549,6 +638,10 @@ def main():
                                  "cases": qa_cases}
     out["split_o200k"] = {"tokenizer": os.path.basename(o_path),
                           "cases": o_cases}
+    out["split_o200k_harmony_runs"] = {
+        "tokenizer": os.path.basename(h_path), "cases": h_cases}
+    out["split_nemotronh"] = {"tokenizer": os.path.basename(n_path),
+                              "cases": n_cases}
     out["split_deepseek"] = {"tokenizer": os.path.basename(d_path),
                              "cases": d_cases}
     out["bytelevel_noregex"] = {"tokenizer": os.path.basename(b_path),
@@ -561,8 +654,8 @@ def main():
                          "cases": f_cases}
     with open(cases_path, 'w') as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
-    for p in (q_path, c_path, q35_path, qa_path, o_path, d_path, b_path,
-              m_path, g_path, f_path, cases_path):
+    for p in (q_path, c_path, q35_path, qa_path, o_path, h_path, n_path,
+              d_path, b_path, m_path, g_path, f_path, cases_path):
         print(p, os.path.getsize(p), 'bytes')
 
 

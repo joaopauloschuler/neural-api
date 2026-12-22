@@ -917,6 +917,7 @@ type
     procedure TestNemotronHConfigNonFiniteNumbers;
     procedure TestMamba2ConfigNonFiniteNumbers;
     procedure TestNemotronHConfigRecentBlockNames;
+    procedure TestNemotronHConfigAttentionHeadDim;
     procedure TestNemotronHMoELogitParity;
     procedure TestNemotronHMoEPerBlockRoutingBias;
     procedure TestBloomLogitParity;
@@ -21671,6 +21672,42 @@ begin
   finally
     ConfigText.Free;
     NN.Free;
+  end;
+end;
+
+// attention_head_dim (Nemotron-H-4B-Base-8K) is the attention head width and
+// wins over head_dim; without both the width is hidden_size / heads.
+procedure TTestNeuralPretrained.TestNemotronHConfigAttentionHeadDim;
+var
+  ConfigText: TStringList;
+
+  procedure CheckHeadDim(const What, HeadDimFields: string; Expected: integer);
+  var
+    ConfigFile: string;
+  begin
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text,
+      '"head_dim": 3,', HeadDimFields, []));
+    try
+      AssertEquals(What, Expected,
+        ReadNemotronHConfigFromJSONFile(ConfigFile).HeadDim);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  end;
+
+begin
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    AssertTrue('fixture head_dim', Pos('"head_dim": 3,', ConfigText.Text) > 0);
+    CheckHeadDim('head_dim alone', '"head_dim": 3,', 3);
+    CheckHeadDim('attention_head_dim alone', '"attention_head_dim": 5,', 5);
+    CheckHeadDim('both', '"head_dim": 3, "attention_head_dim": 5,', 5);
+    CheckHeadDim('null attention_head_dim',
+      '"attention_head_dim": null, "head_dim": 3,', 3);
+    CheckHeadDim('neither', '', 2);
+  finally
+    ConfigText.Free;
   end;
 end;
 

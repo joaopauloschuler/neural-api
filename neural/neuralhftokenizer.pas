@@ -216,7 +216,8 @@ type
       FByteLevelUseRegex: boolean;
       // Split pre-tokenizer (Qwen2 / Llama-3 cl100k-style pattern)
       FSplitPreTok: boolean;
-      FSplitDigitsMax: integer;   // 1 (Qwen2 \p{N}) or 3 (cl100k \p{N}{1,3})
+      // 1 (Qwen2 and Nemotron-H \p{N}) or 3 (cl100k and o200k \p{N}{1,3})
+      FSplitDigitsMax: integer;
       // Qwen3.5/3.6 variant of the Qwen2 pattern: letter runs are
       // [\p{L}\p{M}]+ (combining marks JOIN the run) and the punct class
       // excludes \p{M}. False = the legacy \p{L}-only classes.
@@ -227,6 +228,8 @@ type
       // o200k_base / GPT-4o-family Split pattern (case-aware letter runs --
       // see SplitO200kPieces).
       FO200kPreTok: boolean;
+      // The o200k letter runs take a contraction suffix (Nemotron-H: false).
+      FO200kContractions: boolean;
       // Digits pre-tokenizer BEFORE ByteLevel (StarCoder2/SantaCoder:
       // Sequence[Digits, ByteLevel]): numeric codepoints are isolated on the
       // RAW text ahead of the GPT-2 regex split. individual_digits=true ->
@@ -625,6 +628,14 @@ const
     '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+' +
     '[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:''s|''t|''re|''ve|''m|''ll|''d)?|' +
     '\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+';
+  // Nemotron-H family: o200k_harmony without the contraction suffixes and
+  // with one number per piece.
+  csNemotronHSplitPattern =
+    '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*' +
+    '[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|' +
+    '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+' +
+    '[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|' +
+    '\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+';
 
 // Compact CANONICAL Unicode tables (decomposition, composition, combining
 // class) backing the NFD/NFC normalizers below. AUTO-GENERATED from Python
@@ -1442,6 +1453,7 @@ begin
   FSplitMarksJoin := false;
   FDeepSeekPreTok := false;
   FO200kPreTok := false;
+  FO200kContractions := false;
   FDigitsPreTok := false;
   FDigitsIndividual := false;
   FFalconPreTok := false;
@@ -3043,14 +3055,24 @@ begin
   end
   else if (Pattern = csO200kSplitPattern) or
     (Pattern = csO200kHarmonySplitPattern) then
+  begin
     // case-aware multi-alternation splitter (distinct from cl100k);
     // the harmony variant (gpt-oss) splits identically under the
     // ASCII-case approximation
-    FO200kPreTok := true
+    FSplitDigitsMax := 3;
+    FO200kContractions := true;
+    FO200kPreTok := true;
+  end
+  else if Pattern = csNemotronHSplitPattern then
+  begin
+    FSplitDigitsMax := 1;
+    FO200kPreTok := true;
+  end
   else
     raise EHFTokenizerError.Create(
       'Unsupported Split pre_tokenizer pattern (only the Qwen2, ' +
-      'Qwen3.5, Llama-3/cl100k and o200k patterns are recognized): ' +
+      'Qwen3.5, Llama-3/cl100k, o200k and Nemotron-H patterns are ' +
+      'recognized): ' +
       Pattern);
 end;
 
@@ -4135,6 +4157,8 @@ end;
 //   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lo}\p{M}]*
 //                                                       (?i:contraction)? |
 //   \p{N}{1,3} |  ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+// FO200kContractions=false drops both contraction suffixes and
+// FSplitDigitsMax is the {1,3} bound (csNemotronHSplitPattern).
 // Hand-written ordered-alternation matcher (no regex engine). EXACT byte
 // parity is guaranteed only over ASCII letters/digits/punct/whitespace and
 // CJK -- the same approximation stance as SplitCl100kPieces/SplitDeepSeek-
@@ -4142,7 +4166,7 @@ end;
 // letters are treated as the Ll/Lo (lowercase) class (CJK is Lo, and most
 // accented Latin in the test corpus is lowercase), so the two letter
 // alternations collapse to the cl100k single letter run for those scripts.
-// \p{M} combining marks are treated as letters (no separate table).
+// \p{M} combining marks are not in the letter runs here: they split off.
 procedure TNeuralHFTokenizer.SplitO200kPieces(const Segment: string;
   Pieces: TStringList);
 var
@@ -4175,20 +4199,16 @@ var
   // [^\r\n\p{L}\p{N}] char glued to the letter run.
   function MatchLetterAlt(Idx: integer): integer;
   var
-    P, UpperEnd, LowerEnd: integer;
-    LeadOk: boolean;
+    P, LettersStart, UpperEnd, LowerEnd: integer;
   begin
     Result := -1;
     P := Idx;
-    LeadOk := false;
     // optional leading non-CR/LF non-letter non-number char
     // #2/#8: Total = Length(CPs) here (set after decode), so P < Total == P <= High(CPs)
     if (P < Total) and (not IsNewlineCP(CPs[P])) and
       (not IsLetterCP(CPs[P])) and (not IsNumberCP(CPs[P])) then
-    begin
-      LeadOk := true;
       Inc(P);
-    end;
+    LettersStart := P;
     // [\p{Lu}...]* greedy uppercase run
     UpperEnd := P - 1;
     while (P < Total) and IsUpperLetterCP(CPs[P]) do
@@ -4208,22 +4228,21 @@ var
       // alt 1 matched (had at least one lowercase letter). End = LowerEnd
       // (+ optional contraction).
       Result := LowerEnd;
-      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
+      if FO200kContractions then
+        Inc(Result, MatchContractionAt(CPs, Result + 1, true));
       Exit;
     end;
     // alt 2: [\p{Lu}...]+[\p{Ll}...]* -- needs >=1 uppercase letter (no
     // lowercase was consumed because alt 1 failed). The uppercase run above
     // already is the [\p{Lu}...]+; lowercase run is empty.
-    if UpperEnd >= Idx then
+    if UpperEnd >= LettersStart then
     begin
       Result := UpperEnd;
-      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
-      Exit;
+      if FO200kContractions then
+        Inc(Result, MatchContractionAt(CPs, Result + 1, true));
     end;
-    // Neither letter alternation produced a letter. If the only thing
-    // matched was the optional lead char, the alternation does NOT apply
-    // (the lead char is part of the punct alternation instead).
-    if LeadOk then Result := -1;
+    // A lead char without a letter is no match: the punctuation or whitespace
+    // alternation takes the whole run it starts.
   end;
 
 begin
@@ -4240,10 +4259,10 @@ begin
       Idx := RunEnd + 1;
       continue;
     end;
-    // 3. \p{N}{1,3}
+    // 3. \p{N}{1,FSplitDigitsMax}
     if IsNumberCP(CPs[Idx]) then
     begin
-      RunEnd := NumberRunEnd(CPs, Idx, Total, 3);
+      RunEnd := NumberRunEnd(CPs, Idx, Total, FSplitDigitsMax);
       Pieces.Add(Collect(Idx, RunEnd));
       Idx := RunEnd + 1;
     end

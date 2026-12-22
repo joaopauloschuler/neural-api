@@ -2580,23 +2580,11 @@ Open points left by removed tasks:
         (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
         transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
         wire it if a real Nemotron-H-MoE checkpoint sets it.
-- [ ] Published Nemotron-H checkpoints the importer or the tokenizer still
-      rejects:
-  - [ ] `TNeuralHFTokenizer.ApplySplitPattern` refuses the split pattern of
-        their tokenizer.json (checked on Nemotron-H-4B-Base-8K,
-        Nemotron-H-8B-Base-8K, Nemotron-Nano-9B-v2 and Nemotron-3-Nano-4B):
-        the o200k harmony pattern without the contraction suffixes and with
-        `\p{N}` instead of `\p{N}{1,3}`. `SplitO200kPieces` needs both as
-        options. ChatTerminal loads none of the four before that.
-  - [ ] `ReadNemotronHConfigFromJSONFile` reads only `head_dim`;
-        Nemotron-H-4B-Base-8K and Nemotron-H-8B-Base-8K name it
-        `attention_head_dim` (128 in both). The importer falls back to
-        `hidden_size` / `num_attention_heads`: 96 for the 4B, so it raises on
-        the shape of `q_proj.weight`; 128 for the 8B, which is right.
-  - [ ] The two 30B-A3B checkpoints (Nemotron-3-Nano, Nemotron-3.5-Lightning)
-        store one tensor per expert (`experts.N.up_proj.weight`);
-        `LoadMoEExpertSlab` needs one `experts.up_proj` tensor. Lightning
-        also has `mtp.*` tensors, which the importer refuses as unexpected.
+- [ ] The two published Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
+      Nemotron-3.5-Lightning) store one tensor per expert
+      (`experts.N.up_proj.weight`); `LoadMoEExpertSlab` needs one
+      `experts.up_proj` tensor. Lightning also has `mtp.*` tensors, which the
+      importer refuses as unexpected.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
       `LoadImportJSONObject` and `BuildFromPretrained`. `ReadModelType` and
       `ReadConfigInt` of `neuralchatengine.pas` need it: they fall back without
@@ -3508,7 +3496,9 @@ Open points left by removed tasks:
       batch (o200k_base and DeepSeek-V2/V2-Lite Split patterns are recognized).
       REMAINING sub-tasks: (i) RESIDUAL GAP: non-ASCII
       Latin AND CJK parity for SplitO200kPieces (would need the exact o200k
-      Lu/Ll/Lo class tables ported to Pascal); (ii) DeepSeek-V3
+      Lu/Ll/Lo class tables ported to Pascal), and its letter runs stop at a
+      \p{M} combining mark that the patterns include, so Devanagari text gets
+      other ids than Hugging Face; (ii) DeepSeek-V3
       pre-tokenizer (different shape: \p{N}{1,3} + packed punct+letter Split,
       NO Digits stage) — not matched by MatchesDeepSeekSequence, falls through
       and raises; add a V3 variant when V3 is imported (the entry

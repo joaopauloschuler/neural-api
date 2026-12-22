@@ -63362,7 +63362,7 @@ function ReadNemotronHConfigFromJSONFile(
 var
   LpMax: integer;
   Obj: TJSONObject;
-  ModelType, Pattern: string;
+  ModelType, Pattern, HeadDimName: string;
   Field, ListData: TJSONData;
   Arr: TJSONArray;
   i, LenPattern: integer;
@@ -63447,11 +63447,19 @@ begin
       ImportError('Nemotron-H import: num_attention_heads (' +
         IntToStr(Result.NumHeads) + ') must be divisible by ' +
         'num_key_value_heads (' + IntToStr(Result.NumKVHeads) + ').');
-    Field := Obj.Find('head_dim');
+    // The modeling code of Nemotron-H-4B-Base-8K reads attention_head_dim and
+    // ignores head_dim; later configs have head_dim alone.
+    HeadDimName := 'attention_head_dim';
+    Field := Obj.Find(HeadDimName);
+    if (Field = nil) or Field.IsNull then
+    begin
+      HeadDimName := 'head_dim';
+      Field := Obj.Find(HeadDimName);
+    end;
     if (Field = nil) or Field.IsNull then
       Result.HeadDim := Result.HiddenSize div Result.NumHeads
     else
-      Result.HeadDim := RequiredInt('head_dim');
+      Result.HeadDim := RequiredInt(HeadDimName);
     Result.IntermediateSize := RequiredInt('intermediate_size');
 
     // ---- MoE ('E' block) config (only required if the schedule has an 'E') ----
