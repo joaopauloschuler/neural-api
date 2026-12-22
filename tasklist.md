@@ -2588,11 +2588,9 @@ Open points left by removed tasks:
       `experts.up_proj` tensor. Lightning also has `mtp.*` tensors, which the
       importer refuses as unexpected.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
-      `LoadImportJSONObject` and `BuildFromPretrained`. `ReadModelType` and
-      `ReadConfigInt` of `neuralchatengine.pas` need it: they fall back without
-      an error, so the model type reads "unknown" and the default `--ctx`
-      ignores `max_position_embeddings`. The other config readers that call
-      `GetJSON` directly can move to `LoadImportJSONObject`.
+      `LoadImportJSONObject`, `BuildFromPretrained`, `ReadModelType` and
+      `ReadConfigInt` of `neuralchatengine.pas`. The other config readers that
+      call `GetJSON` directly can move to `LoadImportJSONObject`.
 - [ ] Zamba2 importer (model_type "zamba2") — the sibling Mamba-2 hybrid that
       additionally shares a small set of transformer blocks across depth with a
       per-invocation LoRA adapter; needs a shared-block + LoRA wiring helper
@@ -5139,11 +5137,10 @@ dev box proves parity; throughput numbers have to come from the GPU box.
         sequence serially, so a long prefill is latency-bound; if a profile
         shows it, the chunked SSD scan is the next step (it is also the CPU
         stretch goal).
-  - [ ] `BuildMamba2FromSafeTensorsWithConfig` normalizes over the full
-        d_inner, as Hugging Face's `mamba2` does; the original mamba-ssm
-        package gives each of the n_groups channel spans its own RMS.
-        Mamba-Codestral-7B has n_groups 8. Decide by comparing the loss of the
-        real checkpoint on ordinary text both ways, on GPU.
+  - [ ] A checkpoint trained through Hugging Face's `mamba2` class without the
+        mamba-ssm kernels and with n_groups > 1 (the class's default is 8)
+        needs `pFullWidthNorm` (`--mamba2-full-width-norm`). Nothing in
+        config.json tells it from one trained with a norm per group.
   - [ ] The chat engine's checkpoint and prefill-window routes have not been
         run end to end on a real Mamba-2 or Nemotron-H checkpoint since the
         layer became recurrent; only the pico fixtures cover it.

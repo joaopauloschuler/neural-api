@@ -813,11 +813,13 @@ type
     procedure TestMamba2FullForwardOpenCLParity;
     procedure TestNemotronHFullForwardOpenCLParity;
     procedure TestNemotronHGroupedNormFullForwardOpenCLParity;
+    procedure TestMamba2GroupedNormFullForwardOpenCLParity;
     // tiny_mamba2 / tiny_nemotronh stepped one token at a time through
     // TNNetStreamingDecoder must match one full forward (TNNetMamba2 state).
     procedure TestMamba2StreamedDecodeParity;
     procedure TestNemotronHStreamedDecodeParity;
     procedure TestNemotronHGroupedNormStreamedDecodeParity;
+    procedure TestMamba2GroupedNormStreamedDecodeParity;
     procedure TestMamba2StreamedDecodeOpenCLParity;
     procedure TestNemotronHStreamedDecodeOpenCLParity;
     // tiny_rwkv decoded on OpenCL against the CPU twin: every TNNetTokenShift
@@ -916,6 +918,10 @@ type
     procedure TestNemotronHBackbonePrefixLogitParity;
     procedure TestNemotronHConfigNonFiniteNumbers;
     procedure TestMamba2ConfigNonFiniteNumbers;
+    procedure TestMamba2GroupedNormLogitParity;
+    procedure TestMamba2FullWidthNormLogitParity;
+    procedure TestMamba2NormGroupCount;
+    procedure TestChatEngineConfigNonFiniteNumbers;
     procedure TestNemotronHConfigRecentBlockNames;
     procedure TestNemotronHConfigAttentionHeadDim;
     procedure TestNemotronHMoELogitParity;
@@ -15074,6 +15080,15 @@ begin
   {$ENDIF}
 end;
 
+procedure TTestNeuralPretrained.TestMamba2GroupedNormFullForwardOpenCLParity;
+begin
+  {$IFDEF OpenCL}
+  RunFullForwardOpenCLParity('tiny_mamba2_groups', 8, TNNetMamba2);
+  {$ELSE}
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+  {$ENDIF}
+end;
+
 // The streamed logits at position T must equal row T of the full forward, which
 // holds only if every recurrent layer carries its state between the steps.
 // Coded by Claude (AI).
@@ -15135,6 +15150,11 @@ end;
 procedure TTestNeuralPretrained.TestNemotronHGroupedNormStreamedDecodeParity;
 begin
   RunStreamedDecodeFullParity('tiny_nemotronh_groups', 8);
+end;
+
+procedure TTestNeuralPretrained.TestMamba2GroupedNormStreamedDecodeParity;
+begin
+  RunStreamedDecodeFullParity('tiny_mamba2_groups', 8);
 end;
 
 procedure TTestNeuralPretrained.TestMamba2StreamedDecodeOpenCLParity;
@@ -21640,6 +21660,116 @@ begin
   finally
     ConfigText.Free;
     NN.Free;
+  end;
+end;
+
+// n_groups = 2 by default: each channel span has its own RMS, as in the
+// _logits.json of make_pico_mamba2_groups_fixture.py.
+procedure TTestNeuralPretrained.TestMamba2GroupedNormLogitParity;
+var
+  NN: TNNet;
+begin
+  NN := BuildFromPretrained(FixturePath('tiny_mamba2_groups.safetensors'),
+    {pSeqLen=}8, {pTrainable=}false,
+    FixturePath('tiny_mamba2_groups_config.json'));
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_mamba2_groups_logits.json'), 8, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The same checkpoint with pMamba2FullWidthNorm matches Hugging Face's
+// unpatched mamba2 class.
+procedure TTestNeuralPretrained.TestMamba2FullWidthNormLogitParity;
+var
+  NN: TNNet;
+begin
+  NN := BuildFromPretrained(FixturePath('tiny_mamba2_groups.safetensors'),
+    {pSeqLen=}8, {pTrainable=}false,
+    FixturePath('tiny_mamba2_groups_config.json'), {pQuantizeInt8=}false,
+    {pWeightOwner=}nil, {pLoRAAdapterDir=}'', {pOmitLMHead=}false,
+    {pImageInput=}false, {pMamba2FullWidthNorm=}true);
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_mamba2_groups_full_width_logits.json'), 8, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The norm-group count of every TNNetMamba2 is n_groups by default and 1 with
+// pFullWidthNorm; a d_inner that n_groups does not divide is refused.
+procedure TTestNeuralPretrained.TestMamba2NormGroupCount;
+var
+  NN: TNNet;
+  Config: TMamba2Config;
+  Raised: boolean;
+
+  procedure AssertNormGroupCount(const Stem: string; FullWidthNorm: boolean;
+    ExpectedCount: integer);
+  var
+    LayerCnt, ScanCnt: integer;
+    ExpectedStructure: string;
+  begin
+    NN := BuildMamba2FromSafeTensorsEx(FixturePath(Stem + '.safetensors'),
+      Config, {pSeqLen=}8, {pTrainable=}false,
+      FixturePath(Stem + '_config.json'), {pQuantizeInt8=}false, FullWidthNorm);
+    try
+      ScanCnt := 0;
+      ExpectedStructure := 'TNNetMamba2:' + IntToStr(Config.NumHeads) + ';' +
+        IntToStr(Config.HeadDim) + ';' + IntToStr(Config.StateSize) + ';' +
+        IntToStr(Config.NGroups) + ';' + IntToStr(ExpectedCount) + ';';
+      for LayerCnt := 0 to NN.GetLastLayerIdx() do
+        if NN.Layers[LayerCnt] is TNNetMamba2 then
+        begin
+          Inc(ScanCnt);
+          AssertEquals(Stem + ' structure, full width ' +
+            BoolToStr(FullWidthNorm, true), ExpectedStructure,
+            Copy(NN.Layers[LayerCnt].SaveStructureToString(), 1,
+            Length(ExpectedStructure)));
+        end;
+      AssertEquals(Stem + ' TNNetMamba2 count', 2, ScanCnt);
+    finally
+      NN.Free;
+    end;
+  end;
+
+begin
+  AssertNormGroupCount('tiny_mamba2_groups', false, 2);
+  AssertNormGroupCount('tiny_mamba2_groups', true, 1);
+  AssertNormGroupCount('tiny_mamba2', false, 1);
+  AssertNormGroupCount('tiny_mamba2', true, 1);
+  Config := ReadMamba2ConfigFromJSONFile(
+    FixturePath('tiny_mamba2_groups_config.json'));
+  Config.NGroups := 3;
+  Raised := false;
+  try
+    NN := BuildMamba2FromSafeTensorsWithConfig(
+      FixturePath('tiny_mamba2_groups.safetensors'), Config, {pSeqLen=}8);
+    NN.Free;
+  except
+    on E: EPretrainedImportError do
+      Raised := Pos('must be divisible by n_groups (3)', E.Message) > 0;
+  end;
+  AssertTrue('3 norm groups on 16 channels are refused', Raised);
+end;
+
+// ReadModelType and ReadConfigInt of neuralchatengine read a config.json that
+// holds a bare Infinity.
+procedure TTestNeuralPretrained.TestChatEngineConfigNonFiniteNumbers;
+var
+  ConfigFile: string;
+begin
+  ConfigFile := WriteTempJSON('{"time_step_limit": [0.0, Infinity], ' +
+    '"model_type": "mamba2", "max_position_embeddings": 4096}');
+  try
+    AssertEquals('model_type', 'mamba2', ReadModelType(ConfigFile));
+    AssertEquals('max_position_embeddings', 4096,
+      ReadConfigInt(ConfigFile, 'max_position_embeddings', -1));
+  finally
+    DeleteFile(ConfigFile);
   end;
 end;
 
