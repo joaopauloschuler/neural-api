@@ -546,7 +546,7 @@ var
 begin
   DefaultFormatSettings.DecimalSeparator := '.';
   seed := StrToIntDef(ParamStr(1), 1);
-  trainCount := StrToIntDef(ParamStr(2), 200);
+  trainCount := Max(1, StrToIntDef(ParamStr(2), 200));
   MakeDrawings();
   RandSeed := 1000 * seed;
   BuildBlock();
