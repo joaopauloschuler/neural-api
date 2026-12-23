@@ -1330,7 +1330,9 @@
       store.wantedCatalogueVersion = system.catalogue_version;
       var key = slotKey(system);
       var isCatalogueChanged = store.catalogueVersion !== null && system.catalogue_version !== store.catalogueVersion;
-      if (isCatalogueChanged || (store.lastSlotKey !== null && key !== store.lastSlotKey)) {
+      // The list is still unread after a failed first fetch: ask again.
+      var isListMissing = !store.reply && !store.fetchPromise;
+      if (isCatalogueChanged || (store.lastSlotKey !== null && (key !== store.lastSlotKey || isListMissing))) {
         store.fetch().catch(function () {});
       }
       store.lastSlotKey = key;

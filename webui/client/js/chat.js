@@ -39,6 +39,7 @@
   var STORAGE_DISABLED_KEY = 'chat-storage';
   var SETTINGS_DISABLED_KEY = 'chat-settings';
   var ATTACHMENTS_DISABLED_KEY = 'chat-attachments';
+  var LIST_UNREAD_TEXT = 'Wait until the list of models has been read.';
   // The marks of a Qwen thinking template, which writes the opening one in the prompt.
   var THINK_MARKS = { start: '<think>', end: '</think>', isModelMarks: false };
   // Gemma 4 names the channel after its start mark: "<|channel>thought\n...<channel|>".
@@ -2159,10 +2160,17 @@
     }
   }
 
+  // True until the checkpoint store has its first reply, so no model can be chosen yet.
+  function isModelListUnread() {
+    return Boolean(webui.checkpoints) && !webui.checkpoints.reply;
+  }
+
   // An empty box needs no sentence (the placeholder says it), unless cards wait for a question.
   function updateSendBlocked() {
     var reason = input.value.trim() ? null : true;
-    if (reason && pendingAttachments.length > 0) {
+    if (isModelListUnread()) {
+      reason = LIST_UNREAD_TEXT;
+    } else if (reason && pendingAttachments.length > 0) {
       reason = 'Type a question about ' + kindsPhrase(pendingAttachments, 'and') + '.';
     }
     webui.setDisabledReason(sendButton, DISABLED_KEY, reason);
@@ -2787,10 +2795,15 @@
 
   webui.localChat = { load: loadLocalChat, ask: askLocalChat };
 
-  // False, with the reason shown, when no chat model is chosen.
+  // False, with the reason shown, when no chat model is chosen or the list is unread.
   function hasChatModel() {
     if (selectedEntry()) {
       return true;
+    }
+    if (isModelListUnread()) {
+      // #chat-send-reason shows this sentence already.
+      webui.announce(LIST_UNREAD_TEXT);
+      return false;
     }
     showScreenError('There is no chat model on the server.', 'Press Download above, then send the message again.');
     return false;
@@ -2901,7 +2914,11 @@
     });
   }
 
+  // Without a chat model the message box, its draft and the cards stay as they are.
   function sendText(text) {
+    if (!hasChatModel()) {
+      return;
+    }
     var conversation = openConversation() || createConversation();
     var message = { id: newId('m'), role: 'user', text: text };
     if (pendingAttachments.length > 0) {
@@ -4466,6 +4483,9 @@
     wireBackup();
     wireSelection();
     updateSendBlocked();
+    if (webui.checkpoints) {
+      webui.checkpoints.subscribe(updateSendBlocked);
+    }
     loadInstructions();
     renderInstructionsMenu();
     try {
