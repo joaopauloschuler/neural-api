@@ -365,7 +365,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
 | Optional: `hideReuseNote()`, `pictureChoice` | With `hideReuseNote` (Speak, Music, Image) the component offers Undo after Reuse settings; Undo calls it to drop the note of the reuse. `pictureChoice`: the picture choice Undo also puts back (Image) |
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
-| Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
+| Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
 | Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
@@ -1091,7 +1091,10 @@ task screen's new optional `onStarted(body)`), so a refused start sends the
 same upload id again. When a job took that upload, the next Start sends the
 file again (`sourceBody`); the file choice's `onUploaded(item, upload)` makes
 that upload the choice's, deleted as above and also when its start is
-refused (`onRefused`), so no upload is left behind. The progress text is not a live region here: the page
+refused (`onRefused`), so no upload is left behind. The next Start also sends
+the file again after a refusal with `upload_unknown` (the page then says
+"The server no longer has this video. Press Enlarge video to send it again.")
+and after `webui:server-restart`. The progress text is not a live region here: the page
 announces "Enlarging the video: Frame 1 of 72." at the first frame, then the
 frame text at most once a minute, and the end as the other screens. The choice shows
 "256 × 144 · 0:01 · 24 frames at 24 frames a second · with sound · becomes

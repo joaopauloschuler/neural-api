@@ -403,11 +403,18 @@
           item.isUploadUsed = true;
         }
       },
-      onRefused: function (body) {
+      // An upload the server lost is not named again: the next Start sends the file again.
+      onRefused: function (body, error) {
         var item = choice.chosen();
-        if (item && item.isResent && item.upload && body.upload === item.upload.id) {
+        if (!item || !item.upload || body.upload !== item.upload.id) {
+          return '';
+        }
+        var isLost = error.code === 'upload_unknown';
+        if (isLost || item.isResent) {
           dropUpload(item);
         }
+        return isLost ? 'The server no longer has this video. Press ' + words.submitLabel +
+          ' to send it again.' : '';
       },
       stoppingText: 'Stopping… nothing of this video is kept.',
       readForm: function () {
@@ -503,6 +510,11 @@
       choice.clear();
       webui.announce('Sending stopped.');
       chooseButton.focus();
+    });
+
+    // A restarted server holds no upload of before: the next Start sends the file again.
+    document.addEventListener('webui:server-restart', function () {
+      dropUpload(choice.chosen());
     });
 
     // Leaving the page: the chosen video's upload goes too.

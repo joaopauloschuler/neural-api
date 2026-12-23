@@ -1986,10 +1986,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the user must choose the files again. Pressed while the model's details
       are being asked again, it says "Reload the page", though waiting is
       enough.
-- [ ] Video screens (`webui/client/js/video-mode.js`): after a server restart
-      every Start reuses the old upload id and is refused, though the page
-      still holds the file. When Start sends the video again, "Cancel
-      sending" stays hidden.
+- [ ] Video screens (`webui/client/js/video-mode.js`): when Start sends the
+      video again, "Cancel sending" stays hidden.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
 - [ ] Chat: until `POST /api/chat/load` answers, a slow request shows no
@@ -2071,9 +2069,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
-- [ ] Video Enlarge and Cut Out Video: newer uploads that push a video out of the
-      server also make every later Start with it refused (`takeUpload` keeps the
-      old id, `webui/client/js/video-mode.js`).
 - [ ] Classifier import behind a proxy or tunnel: a 502 or 504 of the proxy is not
       a lost connection for the page, so it still ends the import and deletes
       the pictures sent (`postPicture` and `finishDataset`,

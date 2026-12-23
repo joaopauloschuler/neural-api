@@ -838,15 +838,13 @@
       }
 
       function onSubmitFailed(error) {
-        if (config.onRefused && sentBody) {
-          config.onRefused(sentBody, error);
-        }
+        var message = (config.onRefused && sentBody && config.onRefused(sentBody, error)) || error.message;
         var name = '';
         if (isNamedRun(bodies) && !config.isRefusalForAll(error)) {
           name = '"' + bodies[0].name + '": ';
           bodies[0].onEnd(error);
         }
-        showError(word('failureTitle'), name + error.message, error.code);
+        showError(word('failureTitle'), name + message, error.code);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
