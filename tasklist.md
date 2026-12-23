@@ -1997,10 +1997,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] If the server restarts while Delete waits for a model's memory to be
       freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
       minutes for a job that no longer exists. Read in the code.
-- [ ] Classifier training: a class folder named `constructor` makes the whole
-      picture folder unreadable (`sortFolder` in
-      `webui/client/js/classifiers.js` uses `{}` as a map; so does
-      `takenNames` in `planFolder`). Read in the code.
 - [ ] Removing a model that the user added takes it off the list before its
       files are deleted (`RemoveAddedEntry`, `uwebuicheckpoints.pas`): a failed
       delete leaves files that the page no longer lists. Read in the code.
