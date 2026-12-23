@@ -106,6 +106,10 @@
   var messageList = byId('chat-messages');
   var conversationList = byId('chat-conversation-list');
   var search = byId('chat-search');
+  var selectButton = byId('chat-select');
+  var selectionBar = webui.cloneTemplate('tpl-recent-selection');
+  var selectAllButton = selectionBar.querySelector('[data-action="select-all"]');
+  var deleteSelectedButton = selectionBar.querySelector('[data-action="delete-selected"]');
   var input = byId('chat-input');
   var FULL_PLACEHOLDER = input.placeholder;
   var sendButton = byId('chat-send');
@@ -131,6 +135,9 @@
   var isStuckToEnd = true;
   var scrollerSize = '';            // of the scroller and the jump row together
   var renamingId = null;
+  var isSelecting = false;          // the rows have checkboxes, see wireSelection
+  var selectedIds = {};             // the ticked conversations, also those a search hides
+  var isAskingToDelete = false;     // the question of askToDelete is open
   var listedDayMs = 0;            // the start of the day the list's groups were made for
   var isStorageBroken = false;
   // The cards above the message box: {kind, name, state ('reading', 'sending', 'ready'),
@@ -894,6 +901,15 @@
     if (conversation.id === data.openId) {
       row.setAttribute('aria-current', 'true');
     }
+    if (isSelecting) {
+      var label = webui.cloneTemplate('tpl-row-select');
+      var checkbox = label.firstElementChild;
+      checkbox.checked = selectedIds[conversation.id] === true;
+      checkbox.disabled = isBeingAnswered(conversation);
+      checkbox.setAttribute('aria-label', 'Select ' + conversationTitle(conversation) +
+        (checkbox.disabled ? ', an answer is being written' : ''));
+      row.prepend(label);
+    }
     var found = foundMessage(conversation, words);
     if (found) {
       var excerpt = webui.field(row, 'excerpt');
@@ -928,7 +944,10 @@
     byId('chat-search-group').hidden = totalCount === 0;
     if (totalCount === 0) {
       search.value = '';
+      isSelecting = false;
     }
+    dropLostTicks();
+    selectButton.hidden = isSelecting || (totalCount < 2 && document.activeElement !== selectButton);
     var words = webui.searchWords(search.value);
     var shown = data.conversations.filter(function (conversation) {
       return matchesSearch(conversation, words);
@@ -965,6 +984,7 @@
       // The name box has no action: after a rename the focus goes to Rename.
       focusConversationRow(focusedRow.getAttribute('data-conversation-id'), focused.getAttribute('data-action') || 'rename');
     }
+    renderSelectionBar();
   }
 
   // "Today" is another day after midnight.
@@ -1111,37 +1131,193 @@
     renderHeader();
   }
 
-  function deleteConversation(conversation) {
-    if (activeRequest && activeRequest.conversation === conversation) {
-      webui.announce('Wait until the answer is finished, or press Stop, then delete the conversation.');
-      return;
+  // Whether this tab is writing a reply into the conversation.
+  function isBeingAnswered(conversation) {
+    return activeRequest !== null && activeRequest.conversation.id === conversation.id;
+  }
+
+  function deletionQuestion(conversations) {
+    if (conversations.length === 1) {
+      return {
+        title: 'Delete this conversation?',
+        text: '"' + conversationTitle(conversations[0]) + '" and all its messages are removed from this browser.',
+        acceptLabel: 'Delete'
+      };
     }
-    webui.confirm({
-      title: 'Delete this conversation?',
-      text: '"' + conversationTitle(conversation) + '" and all its messages are removed from this browser.',
-      acceptLabel: 'Delete'
-    }).then(function (isAccepted) {
-      if (!isAccepted) {
-        return;
-      }
-      data.conversations = data.conversations.filter(function (other) {
-        return other !== conversation;
-      });
+    var hiddenCount = hiddenCountOf(conversations);
+    var pinnedCount = conversations.filter(function (conversation) {
+      return conversation.isPinned === true;
+    }).length;
+    return {
+      title: 'Delete ' + conversations.length + ' conversations?',
+      text: 'They and all their messages are removed from this browser.' +
+        (hiddenCount > 0 ? ' ' + hiddenCount + (hiddenCount === 1 ? ' is' : ' are') + ' not shown now.' : '') +
+        (pinnedCount > 0 ? ' ' + pinnedCount + (pinnedCount === 1 ? ' is' : ' are') + ' pinned.' : ''),
+      acceptLabel: 'Delete',
+      cancelLabel: 'Cancel'
+    };
+  }
+
+  // Callers return while isAskingToDelete: Enter pressed twice on Delete comes
+  // back before the dialog has the focus.
+  async function askToDelete(conversations) {
+    isAskingToDelete = true;
+    var isAccepted = await webui.confirm(deletionQuestion(conversations));
+    isAskingToDelete = false;
+    return isAccepted;
+  }
+
+  // Deletes the conversations of these ids and returns their count, without those gone or being answered.
+  // By id: another tab may have replaced one while the question was open.
+  function removeConversations(ids) {
+    var removed = data.conversations.filter(function (conversation) {
+      return ids.indexOf(conversation.id) >= 0 && !isBeingAnswered(conversation);
+    });
+    if (removed.length === 0) {
+      return 0;
+    }
+    var isOpenRemoved = removed.indexOf(openConversation()) >= 0;
+    // All leave the list and the storage before the uploads: removed ones may share an upload.
+    data.conversations = data.conversations.filter(function (conversation) {
+      return removed.indexOf(conversation) < 0;
+    });
+    removed.forEach(function (conversation) {
       conversation.isDeleted = true;
       window.localStorage.removeItem(conversationKey(conversation.id));
       setDraft(conversation.id, '');
+    });
+    removed.forEach(function (conversation) {
       deleteUploadsOf(conversation.messages);
       expireUndo(conversation.id);
-      if (data.openId === conversation.id) {
-        dropPendingAttachments();
-        var newest = data.conversations.slice().sort(function (conversationA, conversationB) {
-          return conversationB.updatedMs - conversationA.updatedMs;
-        })[0];
-        data.openId = newest ? newest.id : null;
-        saveOpenId();
-        showDraft();
+    });
+    if (isOpenRemoved) {
+      dropPendingAttachments();
+      var newest = data.conversations.slice().sort(function (conversationA, conversationB) {
+        return conversationB.updatedMs - conversationA.updatedMs;
+      })[0];
+      data.openId = newest ? newest.id : null;
+      saveOpenId();
+      showDraft();
+    }
+    renderAll();
+    return removed.length;
+  }
+
+  async function deleteConversation(conversation) {
+    if (isAskingToDelete) {
+      return;
+    }
+    if (isBeingAnswered(conversation)) {
+      webui.announce('Wait until the answer is finished, or press Stop, then delete the conversation.');
+      return;
+    }
+    if (await askToDelete([conversation]) && removeConversations([conversation.id]) === 0) {
+      webui.announce('Nothing was deleted.');
+    }
+  }
+
+  // ---------------------------------------------------------------- several conversations of the list
+
+  function selectedConversations() {
+    return data.conversations.filter(function (conversation) {
+      return selectedIds[conversation.id] === true;
+    });
+  }
+
+  function hiddenCountOf(conversations) {
+    return conversations.filter(function (conversation) {
+      return !findConversationRow(conversation.id);
+    }).length;
+  }
+
+  // Drops the ticks of conversations that are gone or being answered.
+  function dropLostTicks() {
+    var selected = selectedConversations();
+    selectedIds = {};
+    selected.forEach(function (conversation) {
+      if (!isBeingAnswered(conversation)) {
+        selectedIds[conversation.id] = true;
       }
-      renderAll();
+    });
+  }
+
+  function renderSelectionBar() {
+    var hadFocus = selectionBar.contains(document.activeElement);
+    var selected = selectedConversations();
+    selectionBar.hidden = !isSelecting;
+    webui.setTextIfChanged(webui.field(selectionBar, 'status'),
+      isSelecting ? webui.taskScreen.selectionCountText(selected.length, hiddenCountOf(selected)) : '');
+    deleteSelectedButton.disabled = selected.length === 0;
+    if (hadFocus) {
+      focusSelection(document.activeElement);
+    }
+  }
+
+  // Focuses button of the bar, or what stands in for it: "Select all shown" when it is
+  // disabled; without the bar Select, or New chat when Select is hidden.
+  function focusSelection(button) {
+    if (!isSelecting) {
+      (selectButton.hidden ? byId('chat-new-conversation') : selectButton).focus();
+    } else {
+      (button.disabled ? selectAllButton : button).focus();
+    }
+  }
+
+  function setSelecting(isOn) {
+    isSelecting = isOn;
+    selectedIds = {};
+    renderConversationList();
+    focusSelection(selectAllButton);
+  }
+
+  async function deleteSelected() {
+    if (isAskingToDelete) {
+      return;
+    }
+    var selected = selectedConversations();
+    if (await askToDelete(selected)) {
+      var deletedCount = removeConversations(selected.map(function (conversation) {
+        return conversation.id;
+      }));
+      if (deletedCount > 0) {
+        setSelecting(false);
+        webui.announce(deletedCount + ' deleted.');
+        return;
+      }
+      webui.announce('Nothing was deleted.');
+    }
+    focusSelection(deleteSelectedButton);
+  }
+
+  // The ticks are not stored.
+  function wireSelection() {
+    selectionBar.querySelector('[data-action="save-selected"]').remove();
+    selectionBar.setAttribute('aria-label', 'Selected conversations');
+    byId('chat-search-group').after(selectionBar);
+    selectButton.addEventListener('click', function () {
+      setSelecting(true);
+    });
+    selectAllButton.addEventListener('click', function () {
+      conversationList.querySelectorAll('[data-action="select"]:not(:disabled)').forEach(function (checkbox) {
+        checkbox.checked = true;
+        selectedIds[checkbox.closest('[data-conversation-id]').getAttribute('data-conversation-id')] = true;
+      });
+      renderSelectionBar();
+    });
+    deleteSelectedButton.addEventListener('click', deleteSelected);
+    selectionBar.querySelector('[data-action="end-selection"]').addEventListener('click', function () {
+      setSelecting(false);
+    });
+    conversationList.addEventListener('change', function (event) {
+      if (event.target.matches('[data-action="select"]')) {
+        var id = event.target.closest('[data-conversation-id]').getAttribute('data-conversation-id');
+        if (event.target.checked) {
+          selectedIds[id] = true;
+        } else {
+          delete selectedIds[id];
+        }
+        renderSelectionBar();
+      }
     });
   }
 
@@ -4287,6 +4463,7 @@
     wireSettings();
     wireAttachments();
     wireBackup();
+    wireSelection();
     updateSendBlocked();
     loadInstructions();
     renderInstructionsMenu();

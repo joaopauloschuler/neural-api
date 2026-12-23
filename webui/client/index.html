@@ -331,7 +331,10 @@
           <div id="chat-search-group" hidden>
             <label class="visually-hidden" for="chat-search">Search conversations</label>
             <input type="search" class="form-control" id="chat-search" placeholder="Search conversations" autocomplete="off" spellcheck="false" aria-controls="chat-conversation-list" aria-keyshortcuts="/">
-            <div class="form-text" id="chat-search-status" role="status"></div>
+            <div class="recent-search-foot">
+              <span class="recent-note" id="chat-search-status" role="status"></span>
+              <button type="button" class="text-button" id="chat-select" hidden>Select</button>
+            </div>
           </div>
           <div id="chat-conversation-list" role="group" aria-label="Conversations"></div>
           <div class="chat-backup">

@@ -92,7 +92,7 @@ The item id goes in the attribute named in the table.
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
-| `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the checkbox of its rows, see "Select several results" | none |
+| `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the conversation list, and the checkbox of their rows, see "Select several results" and "Several conversations" | none |
 | `tpl-row-keep`, `tpl-result-keep` | Before Delete of each recent row and of each result panel of a task screen | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
@@ -665,6 +665,25 @@ Conversation row, `data-state`: `idle`, `renaming`.
 | `data-action="pin"` | "Pin conversation" / "Unpin conversation" (`title` "Pin" / "Unpin"): moves the row to or from "Pinned", scrolls it into view and keeps the focus; the time of the last use stays. Works during a reply, hidden in state `renaming` |
 | `data-action="rename"` | Sets state `renaming`: `data-field="title-input"` replaces the title; Enter saves, Escape cancels |
 | `data-action="delete"` | Asks through `#confirm-dialog`, then deletes |
+
+**Several conversations.** `#chat-select` ("Select", on the search status line,
+from 2 conversations) works as in "Select several results", with these
+differences:
+
+- The bar has no Save and no failure text. Pin, Rename and Delete of the rows
+  are hidden; pressing a title still opens the chat.
+- The chat this tab is answering has a disabled checkbox "Select <title>, an
+  answer is being written"; it loses its tick when the reply starts. A reply
+  in another tab is not detected, also not by a row's Delete.
+- For several the question is "Delete 3 conversations?", "They and all their
+  messages are removed from this browser.", then where they apply "1 is not
+  shown now." and "1 is pinned."; Delete / Cancel.
+- Chats that are gone or being answered when the user accepts are skipped:
+  "2 deleted." counts the others. With none left it announces "Nothing was
+  deleted." and the bar stays.
+- When the open chat was deleted, the newest remaining one opens.
+- Focus goes to "New chat" where Select is hidden. The bar goes when no
+  conversation is left.
 
 User message, `data-state`: `done`, `editing`.
 

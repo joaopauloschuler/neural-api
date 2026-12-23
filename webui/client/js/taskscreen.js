@@ -27,6 +27,12 @@
   // (home.js); firstRead is a promise that ends with the first request of the list, also a failed one.
   var resultLists = [];
 
+  // The count in the bar of tpl-recent-selection: "Nothing selected" or "3 selected, 1 not shown".
+  function selectionCountText(selectedCount, hiddenCount) {
+    return selectedCount === 0 ? 'Nothing selected'
+      : selectedCount + ' selected' + (hiddenCount > 0 ? ', ' + hiddenCount + ' not shown' : '');
+  }
+
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
     var prefix = config.screen;
@@ -1233,15 +1239,13 @@
       return recentList.querySelector('[data-output-id="' + output.id + '"] [data-action="download"]:not([hidden])');
     }
 
-    // "Deleting 2 of 3…", "Nothing selected" or "3 selected, 1 not shown".
+    // "Deleting 2 of 3…", or the count of the ticks.
     function selectionText() {
       if (selectionRun) {
         return selectionRun.verb + ' ' + selectionRun.pos + ' of ' + selectionRun.total + '…';
       }
       var selected = selectedOutputs();
-      var hiddenCount = hiddenCountOf(selected);
-      return selected.length === 0 ? 'Nothing selected'
-        : selected.length + ' selected' + (hiddenCount > 0 ? ', ' + hiddenCount + ' not shown' : '');
+      return selectionCountText(selected.length, hiddenCountOf(selected));
     }
 
     // The bar above the list and the checkbox of every row.
@@ -2218,6 +2222,7 @@
   webui.createTaskScreen = createTaskScreen;
   webui.taskScreen = {
     resultLists: resultLists,
+    selectionCountText: selectionCountText,
     advancedSettings: advancedSettings,
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,
