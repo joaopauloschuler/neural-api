@@ -339,7 +339,7 @@ server's sentence in the error area. On a phone (below 768 px) it scrolls
 `#<screen>-progress` into view after submit (smoothly unless the system asks
 for reduced motion). Focus: Stop after a submit from
 the form; after the job the player (`focusAfterDoneId`), or Speak after Stop
-or a failure; after a delete the next visible row (else the previous one, else
+or a failure, unless the user is in the search box; after a delete the next visible row (else the previous one, else
 the search box during a search, else the text box). After a reload (or in another tab) it finds the running job of its
 kind in `webui.jobs` and follows it; a job of its kind that another tab
 finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at

@@ -127,8 +127,9 @@
     }
 
     // When the Stop button had focus it is hidden now: focus what replaced it.
+    // A job that ends while the user types in the search box leaves the focus there.
     function moveFocusAfterJob(hadFocus, target) {
-      if (hadFocus && target) {
+      if (hadFocus && target && document.activeElement !== searchInput) {
         target.focus({ preventScroll: !isPhone() });
       }
     }

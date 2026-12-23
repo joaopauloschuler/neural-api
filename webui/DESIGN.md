@@ -264,7 +264,7 @@ Every screen with a recent list (Speak, Music, Synth Sound, Image, Image
 Enlarge and Cut Out with their Video modes, Transcribe, Classify) has a search
 box beside the list's heading (below it on a phone), a clone of
 `tpl-recent-search`. It shows when the server keeps more than 8 results, or
-while it holds text.
+while it holds text or the focus.
 
 | Part | Shows |
 | --- | --- |
