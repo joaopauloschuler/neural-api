@@ -560,7 +560,7 @@ begin
   end;
   if MessageSettings.AgentName <> '' then
   begin
-    MessageSettings.LedFolders := ClaimLeadership(MessageSettings, Warning);
+    ClaimLeadership(MessageSettings, Warning);
     Write(StdErr, Warning);
   end;
   ResolveProvider(AgentOptions, ChatOptions);

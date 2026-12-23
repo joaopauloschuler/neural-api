@@ -3097,8 +3097,9 @@ begin
 end;
 
 {$IFDEF LINUX}
-// Real processes of this program, none of which gets a reply: nothing listens on
-// port 1. The shell records its listener lead-1 as an agent that lead started.
+// Real processes of this program. The listeners send no request; each second run
+// takes one step with a loopback server. The shell records its listener lead-1 as an
+// agent that lead started.
 procedure TestEndOfLeader(const Folder: string);
 const
   csSetUp = 'export NEURALCODER_AUTO_APPROVE=on ' + csMessageFoldersVariable + '="$F"' +
@@ -3106,26 +3107,43 @@ const
     'A="--provider openai --endpoint http://127.0.0.1:1/v1 --model m"'#10 +
     'waitfor() { i=0; until grep -q "$1" "$2" 2>/dev/null || [ $i = 100 ]; do' +
     ' i=$((i+1)); sleep 0.1; done; }'#10 +
-    'member() { ' + csAgentNameVariable + '=lead-1 "$N" listen $A >"$F/member" 2>&1 & M=$!'#10 +
+    'leader() { "$N" listen $A >"$F/$1" 2>&1 & L=$!; waitfor "^Listening" "$F/$1"; }'#10 +
+    'member() { rm -f "$F/member"; ' + csAgentNameVariable + '=lead-1 "$N" listen $A >"$F/member" 2>&1 & M=$!'#10 +
     '  waitfor "^Listening" "$F/member"'#10 +
     '  printf ''{"process_id": %d, "process_start_ticks": %d, "log_path": ""}'' $M' +
     ' $(cut -d" " -f22 /proc/$M/stat) >"$F/.lead-1.agent.json"; }'#10 +
-    'second() { timeout 30 "$N" -p x $A >"$F/second" 2>&1;' +
+    'second() { timeout 30 "$N" -p x $A --endpoint "http://127.0.0.1:$1/v1"' +
+    ' --max-steps 1 >"$F/second" 2>&1;' +
     ' grep -o "Stopped lead-1" "$F/second"; }'#10 +
     'state() { grep -q "^Listener stopped" "$F/member" && echo ended || echo runs; }'#10;
 var
   Outcome: TNCCommandResult;
+  Server, NextServer: TNCLoopbackServer;
 begin
-  Outcome := RunShellCommands('N=''' + OwnExecutable() + '''; F=''' + Folder + ''''#10 +
-    csSetUp + '"$N" listen $A >"$F/lead" 2>&1 & L=$!'#10 +
-    'waitfor "^Listening" "$F/lead"; member'#10 +
-    'echo second; second; state'#10 +
-    'echo leader; kill $L; wait $L; grep -o "Stopped lead-1" "$F/lead"; state'#10 +
-    // Without a running leader the next process of that name is the leader.
-    'member; echo next; second; state; kill $M 2>/dev/null; wait', 100, 10000);
+  NextServer := nil;
+  Server := TNCLoopbackServer.Create();
+  try
+    NextServer := TNCLoopbackServer.Create();
+    Outcome := RunShellCommands('N=''' + OwnExecutable() + '''; F=''' + Folder + ''''#10 +
+      csSetUp + 'leader lead; FIRST=$L; member'#10 +
+      Format('echo second; second %d; state'#10, [Server.FPort]) +
+      'leader heir'#10 +
+      'echo leader; kill $FIRST; wait $FIRST; grep -o "Stopped lead-1" "$F/lead"; state'#10 +
+      // One that started while the leader ran takes over after it.
+      'member; echo heir; kill $L; wait $L; grep -o "Stopped lead-1" "$F/heir"; state'#10 +
+      // Without a running leader the next process of that name is the leader.
+      Format('member; echo next; second %d; state; kill $M 2>/dev/null; wait',
+      [NextServer.FPort]), 100, 10000);
+    Check((Server.FRequestCount = 2) and (NextServer.FRequestCount = 2),
+      'each second run gets a reply');
+  finally
+    NextServer.Free;
+    Server.Free;
+  end;
   Check(Outcome.Output = 'second'#10'runs'#10'leader'#10'Stopped lead-1'#10'ended'#10 +
-    'next'#10'Stopped lead-1'#10'ended'#10, 'who stops the agents of a leader: ' +
-    Outcome.Output + FileText(Folder + 'second') + FileText(Folder + 'lead'));
+    'heir'#10'Stopped lead-1'#10'ended'#10'next'#10'Stopped lead-1'#10'ended'#10,
+    'who stops the agents of a leader: ' + Outcome.Output + FileText(Folder + 'second') +
+    FileText(Folder + 'lead') + FileText(Folder + 'heir'));
 end;
 {$ENDIF}
 

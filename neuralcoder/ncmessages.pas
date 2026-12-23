@@ -77,7 +77,6 @@ type
     PollSeconds: double;
     MaxGroupMembers: integer; // the agents it may have running at one time
     IsListener: boolean;      // messages reach the model by themselves
-    LedFolders: TNCMessageFolders; // where this process stops its agents at its end
   end;
 
   TNCFileRead = (nfrRead, nfrMissing,

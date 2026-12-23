@@ -119,14 +119,15 @@ after their leader, with their output in `NAME-1.log` in the message folder. **T
 act on every message without asking anybody**: whoever can write to the folder
 gives them tasks. They read only the message folder unless `--group-folder` adds
 one, and start no agents themselves unless `--max-members` allows it. An agent that
-ends stops the agents it started. A NeuralCoder that gets the name of one that still
-runs, such as one run as a command of it, stops none at its end.
+ends stops the agents it started. While several NeuralCoders with one name run, such
+as an agent and one run as a command of it, only the first stops them.
 
 A new agent gets the model, the provider and the engine flags of its leader through
 `NEURALCODER_MEMBER_ARGUMENTS`. Set this variable to call `ncmsg start` from your own
 shell. Each agent with a local model loads its own copy of it. The commands of
 NeuralCoder do not get API keys, so a leader whose provider needs one cannot start
-agents; start them from a shell that has the key, with `--name` of the leader.
+agents; start them from a shell that has the key, with `--name` of the leader and
+always the same `--folder`: such starts count and number the agents of that folder only.
 
 ## Environment variables
 

@@ -83,12 +83,13 @@ function OwnMembers(const Folders: TNCMessageFolders; const ParentName: string;
   out Problems: string): TNCMemberRecords;
 function LiveMembers(const Members: TNCMemberRecords): TNCMemberRecords;
 // Records this process as the leader of the agents of its name. Returns the folders
-// of Settings where that worked: not those where another running process is
-// recorded, such as the NeuralCoder of which this one is a command. Problems has a
-// line for each folder whose record failed.
+// of Settings where it is recorded now: not those where another running process is,
+// such as the NeuralCoder of which this one is a command. Problems has a line for
+// each folder whose record failed.
 function ClaimLeadership(const Settings: TNCMessageSettings;
   out Problems: string): TNCMessageFolders;
-// Stops the agents of Settings in its LedFolders; one line per member.
+// Stops the agents of Settings where this process is their leader or, after the end
+// of the recorded one, becomes it; one line per member.
 function StopOwnMembers(const Settings: TNCMessageSettings): string;
 // For a member that has ended: stops the agents that it left running. A line about
 // them, or '' when there were none.
@@ -285,16 +286,18 @@ function ClaimLeadership(const Settings: TNCMessageSettings;
 var
   Folder: TNCMessageFolder;
   Lock: THandle;
+  OwnText, LeaderText: string;
 begin
   Result := nil;
   Problems := '';
+  OwnText := Format('%d %d'#10, [GetProcessID(), ProcessStartTicks(GetProcessID())]);
   for Folder in Settings.Folders do
   try
     Lock := OpenLockInFolder(Folder.Path, Settings.AgentName + csMembersLockSuffix);
     try
-      if IsOtherLiveProcess(LockFileText(Lock, csMaxLeaderBytes)) then continue;
-      if not SetLockFileText(Lock, Format('%d %d'#10, [GetProcessID(),
-        ProcessStartTicks(GetProcessID())])) then
+      LeaderText := LockFileText(Lock, csMaxLeaderBytes);
+      if IsOtherLiveProcess(LeaderText) then continue;
+      if (LeaderText <> OwnText) and not SetLockFileText(Lock, OwnText) then
         raise ENCMessageError.Create(SysErrorMessage(GetLastOSError()));
       Insert(Folder, Result, Length(Result));
     finally
@@ -438,11 +441,12 @@ end;
 
 function StopOwnMembers(const Settings: TNCMessageSettings): string;
 var
-  Problems: string;
+  Folders: TNCMessageFolders;
+  LeaderProblems, Problems: string;
 begin
-  Result := StopMembers(LiveMembers(OwnMembers(Settings.LedFolders, Settings.AgentName,
-    Problems)));
-  Result := Problems + Result;
+  Folders := ClaimLeadership(Settings, LeaderProblems);
+  Result := StopMembers(LiveMembers(OwnMembers(Folders, Settings.AgentName, Problems)));
+  Result := LeaderProblems + Problems + Result;
 end;
 
 function StopMembersLeftBy(const Member: TNCMemberRecord;
