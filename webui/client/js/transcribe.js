@@ -3,7 +3,7 @@
  * file-choice.js) or recorded from the microphone (sound-record.js), decoded and resampled to 16 kHz and mixed to mono when it is
  * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it, sends it with
  * POST /api/uploads/audio, then POST /api/transcribe;
- * texts from GET /api/outputs/transcript. The limits and the languages come from
+ * texts from GET /api/outputs/transcript, their times from the .vtt file beside each. The limits and the languages come from
  * "limits" of the chosen model in GET /api/checkpoints/<id>.
  */
 (function () {
@@ -33,10 +33,19 @@
   var copyButton = byId('transcribe-copy');
   var speakButton = byId('transcribe-speak');
   var chatButton = byId('transcribe-chat');
+  var timesButton = byId('transcribe-times');
+  var timesError = byId('transcribe-times-error');
   var limits = null;              // "limits" of the chosen model
   var wantedLanguage = '';        // remembered or reused, until the model's languages are here
   var languagesKey = null;        // the language list the select holds
   var shownText = null;           // {id, text} of the output in the result area, once read
+  var shownOutput = null;         // the output in the result area
+  var isTimesWanted = false;      // Show times was pressed; an output without subtitles shows its text
+  var shownTimes = null;          // {id, cues} of the output whose times are shown; cues null until read
+  var drawnTimes = null;          // {cues, isSeekable} as the result area holds them, null for a text
+  var sentItem = null;            // the chosen sound of the last Transcribe
+  var startedSound = null;        // {jobId, item} of the last job this page started
+  var itemsByOutput = {};         // the sound of each text made from the sound still chosen
   var taskScreen = null;
   var recorder = null;
   var recordedFile = null;        // the file of the last recording
@@ -220,6 +229,7 @@
     },
     forget: function (item) {
       item.samples = null;
+      itemsByOutput = {};
       playedBuffer = null;
       rewindPlayer();
     },
@@ -265,6 +275,7 @@
         }
       }
       renderPlayer();
+      renderTimes();
       saveRecordingButton.hidden = !isRecordingChosen();
       // The browser takes the focus off a hidden button only later; focusAfterChoice needs it gone now.
       if (document.activeElement.closest('#transcribe-drop [hidden]')) {
@@ -364,6 +375,7 @@
       webui.setDisabledReason(button, 'recording', isBusy ? true : null);
     });
     taskScreen.validate();
+    renderTimes();
     if (hadFocus) {
       (isAsking ? cancelRecordingButton : isBusy ? stopRecordingButton
         : choice.chosen() ? recordOtherButton : recordButton).focus();
@@ -526,6 +538,7 @@
 
   // The upload, then POST /api/transcribe; no language means Detect.
   function requestBody(values) {
+    sentItem = choice.chosen();
     return choice.sourceBody().then(function (body) {
       if (values.language) {
         body.language = values.language;
@@ -576,20 +589,37 @@
     });
   }
 
+  // The times, when they are shown, stay.
+  function fillTextBox(text, isNote) {
+    if (!areTimesShown()) {
+      drawnTimes = null;
+      textBox.setAttribute('data-empty', String(isNote));
+      textBox.textContent = text;
+    }
+  }
+
   // text: the file's text, null while it is read, '' when nothing was heard.
   function showText(text) {
     var isEmpty = !text;
-    textBox.setAttribute('data-empty', String(isEmpty));
-    textBox.textContent = text === null ? 'Reading the text…' : text || 'No speech was found in this sound.';
+    fillTextBox(text === null ? 'Reading the text…' : text || 'No speech was found in this sound.', isEmpty);
     setTextReason(text === null ? 'Wait until the text has been read.'
       : isEmpty ? 'There is no text to copy.' : null);
   }
 
-  // The whole text comes from the output's .txt file; a reply for another output is dropped.
   function renderResult(output) {
+    shownOutput = output;
     webui.setTextIfChanged(byId('transcribe-result-name'), sourceName(output));
     webui.setTextIfChanged(byId('transcribe-result-detail'), resultDetailText(output));
     byId('transcribe-result-note').hidden = !((output.info || {}).cut_part_count > 0);
+    renderSubtitleControls(output);
+    readText(output);
+    if (areTimesShown()) {
+      readTimes(output);
+    }
+  }
+
+  // The whole text comes from the output's .txt file; a reply for another output is dropped.
+  function readText(output) {
     if (shownText && shownText.id === output.id) {
       showText(shownText.text);
       return;
@@ -610,13 +640,134 @@
     }, function (error) {
       window.console.error('Transcribe: the text file could not be read', error);
       if (shownText === request) {
-        textBox.setAttribute('data-empty', 'true');
-        textBox.textContent = 'The text could not be read. Press Save text to save the file.';
+        fillTextBox('The text could not be read. Press Save text to save the file.', true);
         setTextReason('The text could not be read.');
         shownText = null;
       }
     });
   }
+
+  // ------------------------------------------------------------ the times
+
+  function areTimesShown() {
+    return isTimesWanted && Boolean(shownOutput.vtt_url);
+  }
+
+  function renderSubtitleControls(output) {
+    var hasSubtitles = Boolean(output.vtt_url);
+    webui.setAlertText(timesError, '');
+    timesButton.hidden = !hasSubtitles;
+    byId('transcribe-subtitles').hidden = !hasSubtitles;
+    webui.setTextIfChanged(byId('transcribe-times-label'), areTimesShown() ? 'Show text' : 'Show times');
+    if (hasSubtitles) {
+      ['srt', 'vtt'].forEach(function (format) {
+        var link = byId('transcribe-save-' + format);
+        link.href = output[format + '_url'];
+        link.setAttribute('download', webui.taskScreen.baseName(fileName(output)) + '.' + format);
+      });
+    }
+  }
+
+  // The cues {startSeconds, text} of a VTT file as this server writes it (docs/API.md "Subtitles").
+  function parseCues(vtt) {
+    var cues = [];
+    vtt.split(/\n{2,}/).forEach(function (block) {
+      var match = /^(\d+):(\d\d):(\d\d\.\d{3}) --> .*\n([^]+)$/.exec(block);
+      if (match) {
+        cues.push({
+          startSeconds: Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]),
+          text: match[4].trimEnd().replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+        });
+      }
+    });
+    if (cues.length === 0) {
+      throw new Error('The subtitle file holds no cues.');
+    }
+    return cues;
+  }
+
+  // A reply for another output is dropped; after a failure the text shows again.
+  function readTimes(output) {
+    if (!shownTimes || shownTimes.id !== output.id) {
+      var request = { id: output.id, cues: null };
+      shownTimes = request;
+      window.fetch(output.vtt_url, { cache: 'no-store' }).then(function (reply) {
+        if (!reply.ok) {
+          throw new Error('HTTP ' + reply.status);
+        }
+        return reply.text();
+      }).then(parseCues).then(function (cues) {
+        request.cues = cues;
+        renderTimes();
+      }, function (error) {
+        window.console.error('Transcribe: the subtitle file could not be read', error);
+        if (shownTimes !== request) {
+          return;
+        }
+        shownTimes = null;
+        if (areTimesShown() && shownOutput.id === request.id) {
+          isTimesWanted = false;
+          renderResult(shownOutput);
+          webui.setAlertText(timesError, 'The times could not be read. Press Show times to try again.');
+        }
+      });
+    }
+    renderTimes();
+  }
+
+  // Whether the player holds the sound of the shown text and can move.
+  function isShownSoundPlayable() {
+    return playableSamples() !== null && !isRecorderBusy() && itemsByOutput[shownOutput.id] === choice.chosen();
+  }
+
+  function cueLine(cue, isSeekable) {
+    var line = document.createElement(isSeekable ? 'button' : 'div');
+    var time = document.createElement('span');
+    var text = document.createElement('span');
+    line.className = 'transcript-cue';
+    time.className = 'transcript-cue-time';
+    time.textContent = webui.formatClock(cue.startSeconds * 1000);
+    text.textContent = cue.text;
+    line.append(time, ' ', text);
+    if (isSeekable) {
+      line.type = 'button';
+      line.title = 'Move the player to ' + time.textContent;
+      line.addEventListener('click', function () {
+        seekTo(cue.startSeconds);
+      });
+    }
+    return line;
+  }
+
+  // Draws the shown times again only when the lines change or start or stop to be buttons.
+  function renderTimes() {
+    if (!shownOutput || !areTimesShown() || !shownTimes || shownTimes.id !== shownOutput.id) {
+      return;
+    }
+    var cues = shownTimes.cues;
+    var isSeekable = isShownSoundPlayable();
+    if (drawnTimes && drawnTimes.cues === cues && drawnTimes.isSeekable === isSeekable) {
+      return;
+    }
+    var hadFocus = textBox.contains(document.activeElement);
+    drawnTimes = { cues: cues, isSeekable: isSeekable };
+    textBox.setAttribute('data-empty', String(!cues));
+    if (cues) {
+      textBox.replaceChildren.apply(textBox, cues.map(function (cue) {
+        return cueLine(cue, isSeekable);
+      }));
+    } else {
+      textBox.textContent = 'Reading the times…';
+    }
+    if (hadFocus) {
+      textBox.focus({ preventScroll: true });
+    }
+  }
+
+  timesButton.addEventListener('click', function () {
+    isTimesWanted = !isTimesWanted;
+    renderResult(shownOutput);
+  });
 
   function renderItem(output) {
     var row = webui.cloneTemplate('tpl-transcript-row');
@@ -667,6 +818,14 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    onStarted: function (body, job) {
+      startedSound = { jobId: job.id, item: sentItem };
+    },
+    onDone: function (job) {
+      if (startedSound && startedSound.jobId === job.id && startedSound.item === choice.chosen()) {
+        itemsByOutput[job.result.output.id] = startedSound.item;
+      }
+    },
     settingsFromOutput: function (output) {
       return { language: (output.settings && output.settings.language) || '',
         model: output.checkpoint && output.checkpoint.id };

@@ -1235,10 +1235,18 @@ for an output no longer shown is dropped), the language with ", detected",
 the length, the model and the time taken, and "Part of the speech may be
 missing from this text." when `info.cut_part_count` is above 0; "Copy text"
 uses `webui.copyText`, "Speak" `webui.speakScreen.takeText` and "Ask in Chat"
-`webui.chatScreen.startWithText`. The focus goes to the text after the job. Reuse
+`webui.chatScreen.startWithText`; all three use the text also while the times are
+shown. The focus goes to the text after the job. Reuse
 settings writes the language and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
 (`tpl-transcript-row`) shows the name, `info.preview` and the length.
+
+"Show times" reads the output's `vtt_url` on first use and parses only the VTT the
+server writes ([`API.md`](API.md#transcribe) "Subtitles"); cue text goes in as text,
+never as HTML. A reply for an output no longer shown is dropped. `requestBody`,
+`onStarted` and `onDone` note which chosen sound a finished text came from
+(`itemsByOutput`); the lines are buttons only while that same choice stands and the
+recorder is idle, so `renderTimes` runs on every change of the choice and the recorder.
 
 The player plays the decoded samples with Web Audio, because the CSP allows no
 `blob:` media. Its `AudioContext` is made at the first Play and suspended while

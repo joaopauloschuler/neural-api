@@ -54,6 +54,7 @@
   <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
   <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M8 4h8l-1.5 6 3.5 4H6l3.5-4z"/><path d="M12 14v7"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
+  <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 </svg>
 
 <div class="app">
@@ -1840,14 +1841,23 @@
                 <p class="result-detail" id="transcribe-result-detail"></p>
                 <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
                 <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-times" hidden><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg> <span id="transcribe-times-label">Show times</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-speak" aria-describedby="transcribe-copy-reason" title="Put this text in Speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-chat" aria-describedby="transcribe-copy-reason" title="Put this text in a new chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Ask in Chat</button>
                   <a class="btn btn-outline-secondary" id="transcribe-download" href="#" download="transcript.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save text</a>
+                  <div class="dropdown" id="transcribe-subtitles" hidden>
+                    <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="transcribe-save-subtitles" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save subtitles</button>
+                    <ul class="dropdown-menu" aria-labelledby="transcribe-save-subtitles">
+                      <li><a class="dropdown-item" id="transcribe-save-srt" href="#" download="transcript.srt">SRT (most players)</a></li>
+                      <li><a class="dropdown-item" id="transcribe-save-vtt" href="#" download="transcript.vtt">VTT (web pages)</a></li>
+                    </ul>
+                  </div>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="transcribe-copy-reason"></div>
+                <div class="form-error mp3-error" id="transcribe-times-error" role="alert"></div>
               </div>
             </div>
 

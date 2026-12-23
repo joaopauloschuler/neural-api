@@ -2456,6 +2456,38 @@ h4[tabindex="-1"]:focus {
   font-style: italic;
 }
 
+.transcript-cue {
+  display: flex;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.25rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  color: inherit;
+  text-align: start;
+  white-space: normal; /* a cue's own line break is a space here */
+}
+
+button.transcript-cue:hover {
+  background: var(--bs-secondary-bg);
+}
+
+button.transcript-cue:focus-visible {
+  outline-offset: -2px;
+}
+
+.transcript-cue-time {
+  flex: none;
+  min-width: 2.5rem;
+  color: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
+}
+
+button.transcript-cue .transcript-cue-time {
+  color: var(--bs-link-color);
+}
+
 .transcript-text + .result-detail {
   margin-top: 0.5rem;
 }
