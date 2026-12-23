@@ -1638,6 +1638,16 @@ h4[tabindex="-1"]:focus {
   text-align: left;
 }
 
+.chat-context-use {
+  margin: 0.5rem 0 0;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.chat-context-use.is-nearly-full {
+  color: var(--bs-warning-text-emphasis);
+}
+
 /* Pictures and sounds: the cards above the message box and above a sent message. */
 .chat-attachments {
   display: flex;

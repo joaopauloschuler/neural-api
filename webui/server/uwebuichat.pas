@@ -26,7 +26,7 @@ Coded by Claude (AI).
 // TChatHTTPHandler's OpenAI-style endpoints through compute-lane jobs:
 //   POST /api/chat/load        {"model": id} -> the load job, or loaded: true
 //   POST /api/chat/stop        {"request_id": id} -> cancels that reply's job
-//   GET  /api/chat/defaults/<id>  the sampling defaults a reply of id uses
+//   GET  /api/chat/defaults/<id>  the sampling defaults and context length of id
 //   POST /v1/chat/completions  and POST /v1/completions (streamed or not)
 //   GET  /v1/models            the chat entries that are on disk
 // The HTTP thread of a completion checks the request, borrows the picture
@@ -210,6 +210,9 @@ function IsWebUIChatEntry(Entry: TWebUICheckpointEntry): boolean;
 // uses when the request leaves them out (LoadModel's resolution).
 function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
   const ModelDir: string): TJSONObject;
+// The context length in tokens of the model in ModelDir (LoadModel's resolution).
+function ChatContextTokens(const LaunchOptions: TChatOptions;
+  const ModelDir: string): integer;
 // True when the chat format of the model in ModelDir writes a reasoning
 // section ("<think>...</think>") before the answer.
 function ChatFormatHasReasoning(const LaunchOptions: TChatOptions;
@@ -297,6 +300,16 @@ begin
     'frequency_penalty', Opt.FrequencyPenalty,
     'presence_penalty', Opt.PresencePenalty,
     'max_tokens', Opt.MaxNewTokens]);
+end;
+
+function ChatContextTokens(const LaunchOptions: TChatOptions;
+  const ModelDir: string): integer;
+begin
+  Result := LaunchOptions.CtxLen;
+  if Result > 0 then exit;
+  Result := ReadConfigInt(IncludeTrailingPathDelimiter(ModelDir) +
+    'config.json', 'max_position_embeddings', DefaultCtxCap);
+  if (Result <= 0) or (Result > DefaultCtxCap) then Result := DefaultCtxCap;
 end;
 
 // The chat format TChatEngine.LoadModel picks for the model in ModelDir:
@@ -983,6 +996,8 @@ begin
   if not FindChatEntry(ModelId, AResponse, Entry) then exit;
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'model', Entry.Id]);
   Reply.Add('defaults', ChatSamplingDefaultsJSON(LaunchOptions(),
+    Entry.SnapshotDir(0)));
+  Reply.Add('context_tokens', ChatContextTokens(LaunchOptions(),
     Entry.SnapshotDir(0)));
   Reply.Add('reasoning', ChatFormatHasReasoning(LaunchOptions(),
     Entry.SnapshotDir(0)));

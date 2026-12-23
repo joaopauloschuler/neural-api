@@ -9,7 +9,8 @@ const MAX_LOOPS = 64;
 const MAX_SECONDS = 600;
 const SAMPLE_RATE = 48000;
 const LEVELS = { video: "Video −28 LUFS", listening: "Listening −16 LUFS" };
-const FORMATS = { master: "saved WAV", wav: "WAV", mp3: "MP3", json: "score JSON" };
+const FORMATS = { master: "saved WAV", wav: "WAV", mp3: "MP3", mid: "MIDI", json: "score JSON" };
+const isAudio = (format) => format === "wav" || format === "mp3";
 
 function choice(group, value, label, checked, reason = "") {
   return html`<label title="${reason}">
@@ -18,7 +19,7 @@ function choice(group, value, label, checked, reason = "") {
   </label>`;
 }
 
-function controls(take, selection, mp3Reason) {
+function controls(take, selection, mp3Reason, midiReason) {
   const mixReason = selection ? "" : "Mute or solo tracks or loop a section in Studio to choose Listening mix.";
   return html`<div id="download-options">
     <div id="download-summary" aria-live="polite" aria-atomic="true"></div>
@@ -28,9 +29,12 @@ function controls(take, selection, mp3Reason) {
         ${take?.available && choice("format", "master", "Saved WAV", true)}
         ${choice("format", "wav", take ? "New WAV" : "WAV", !take?.available)}
         ${choice("format", "mp3", "MP3", false, mp3Reason)}
+        ${choice("format", "mid", "MIDI", false, midiReason)}
         ${choice("format", "json", "Score JSON", false)}
       </div>
       ${mp3Reason && html`<div class="form-text" id="download-mp3-reason"></div>`}
+      ${midiReason && html`<div class="form-text">${midiReason}</div>`}
+      <div class="form-text" id="download-midi-note" hidden>Notes, tempo and General MIDI instruments for one pass of the full piece. Sounds, effects, fades and a pad’s sub bass are not included. More than 15 pitched tracks share channels.</div>
     </fieldset>
     <div id="download-audio">
       ${!take && html`<fieldset>
@@ -70,10 +74,14 @@ function audioProblem(ctx, { take, outline, scoreError }) {
   if (scoreError) return scoreError;
   if (!take) {
     const { state } = ctx;
-    if (state.variation) return `Choose ${state.variationKeepLabel} on the variation to download it, or Back for draft audio. Score JSON always uses the draft.`;
-    if (ctx.playingVersion() !== state.score.version) return "You’re comparing A. Switch A/B back to B for draft audio. Score JSON always uses draft B.";
+    if (state.variation) return `Choose ${state.variationKeepLabel} on the variation to download it, or Back for draft audio. MIDI and Score JSON always use the draft.`;
+    if (ctx.playingVersion() !== state.score.version) return "You’re comparing A. Switch A/B back to B for draft audio. MIDI and Score JSON always use draft B.";
   }
   return outline ? "" : "Fix the score before downloading audio. You can still download the score as JSON.";
+}
+
+function midiProblem({ outline, scoreError }) {
+  return scoreError || (outline ? "" : "Fix the score before downloading MIDI.");
 }
 
 function countProblem({ length, count }, seconds) {
@@ -132,6 +140,7 @@ function summary({ project, take, version, outline }, options, time, invalidCoun
   let detail;
   if (format === "master") detail = `Saved listening WAV · ${durationText(take.seconds)} · Original level`;
   else if (format === "json") detail = "Score JSON · Full editable score";
+  else if (format === "mid") detail = "MIDI · One pass";
   else {
     let length = "Unknown duration";
     if (invalidCount) length = "Check length";
@@ -166,16 +175,16 @@ async function exportFile(source, request, stale) {
     source.render = result;
   }
   const make = () => {
-    dialogMessage(`Preparing ${format.toUpperCase()}…`);
+    dialogMessage(`Preparing ${FORMATS[format]}…`);
     return api.exportFile(request);
   };
-  if (format !== "json" && !matchesMix(source.render || {}, request)) await render();
+  if (isAudio(format) && !matchesMix(source.render || {}, request)) await render();
   if (stale()) return;
   let result;
   try {
     result = await make();
   } catch (err) {
-    if (stale() || err.code !== "render_missing" || format === "json") throw err;
+    if (stale() || err.code !== "render_missing" || !isAudio(format)) throw err;
     await render();
     if (stale()) return;
     result = await make();
@@ -190,7 +199,7 @@ async function exportFile(source, request, stale) {
 function showOptions(ctx, source) {
   const { project, take, version, outline, selection } = source;
   const mp3Reason = webui.taskScreen.mp3UnavailableText();
-  openDialog("Download", controls(take, selection, mp3Reason), submit, { closeOnSuccess: false });
+  openDialog("Download", controls(take, selection, mp3Reason, midiProblem(source)), submit, { closeOnSuccess: false });
   if (mp3Reason) webui.setErrorText($("download-mp3-reason"), mp3Reason, "ffmpeg_missing");
   const panel = $("download-options");
   const button = $("download-file");
@@ -198,10 +207,11 @@ function showOptions(ctx, source) {
 
   function update() {
     const format = value("format");
-    const audio = format === "wav" || format === "mp3";
+    const audio = isAudio(format);
     const options = { format };
     let time, invalidCount = "", reason = "";
     $("download-audio").hidden = !audio;
+    $("download-midi-note").hidden = format !== "mid";
     if (audio) {
       const mix = value("mix") || "full";
       if (mix === "listening") Object.assign(options, selection);
@@ -246,7 +256,7 @@ function showOptions(ctx, source) {
     // Clips shorter than 400 ms can have a true peak even when LUFS is unavailable.
     const loudness = result.loudness == null ? "" : `${result.loudness.toFixed(1)} LUFS, `;
     const level = result.true_peak == null ? "silent" : `${loudness}true peak ${result.true_peak.toFixed(1)} dBTP`;
-    dialogMessage(`Downloading ${result.name}${result.format === "json" ? "" : ` · ${durationText(result.seconds)} · ${level}`}`);
+    dialogMessage(`Downloading ${result.name}${isAudio(result.format) ? ` · ${durationText(result.seconds)} · ${level}` : ""}`);
     update();
   }
 

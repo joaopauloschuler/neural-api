@@ -1817,6 +1817,7 @@ function RunWebUISelfTest(): integer;
       (ContentTypeForFile('a.jpg') = 'image/jpeg') and
       (ContentTypeForFile('a.jpeg') = 'image/jpeg') and
       (ContentTypeForFile('a.wav') = 'audio/wav') and
+      (ContentTypeForFile('a.mid') = 'audio/midi') and
       (ContentTypeForFile('a.json') = 'application/json') and
       (ContentTypeForFile('a.map') = 'application/json') and
       (ContentTypeForFile('a.ico') = 'image/x-icon') and
@@ -1824,7 +1825,7 @@ function RunWebUISelfTest(): integer;
       (ContentTypeForFile('a.srt') = 'application/x-subrip') and
       (ContentTypeForFile('a.vtt') = 'text/vtt; charset=utf-8') and
       (ContentTypeForFile('a.bin') = 'application/octet-stream'),
-      'content types: html css js svg png jpg wav json map ico txt srt vtt, others' +
+      'content types: html css js svg png jpg wav mid json map ico txt srt vtt, others' +
       ' octet-stream');
   end;
 
@@ -4566,7 +4567,7 @@ function RunWebUISelfTest(): integer;
       StreamText, ChunkText, RequestText, SlotState, SlotId, FreshReply,
       LongText, GreedyBody: string;
     Code, Port, FilePos, RepoPos, JobId, ProbeId, FrameCount, ReadCount,
-      WordPos: integer;
+      WordPos, ContextTokens: integer;
     Reply, JobObject: TJSONObject;
     Models: TJSONArray;
     StartTick: QWord;
@@ -5022,7 +5023,20 @@ function RunWebUISelfTest(): integer;
         'chat: GET /api/chat/defaults/<id> gives the fallback sampling (top-p' +
         ' 0.2, repetition 1.05) of a model without generation_config.json,' +
         ' and whether its format writes reasoning and its prompt opens it');
+      Check((Reply <> nil) and (Reply.Get('context_tokens', 0) = 2048),
+        'chat: GET /api/chat/defaults/<id> gives --ctx as "context_tokens"');
       FreeAndNil(Reply);
+      ForceDirectories(TempRoot + '/context');
+      WriteTextFile(TempRoot + '/context/config.json',
+        '{"max_position_embeddings": 4096}');
+      ContextTokens := ChatContextTokens(DefaultChatOptions(), TempRoot + '/context');
+      WriteTextFile(TempRoot + '/context/config.json',
+        '{"max_position_embeddings": 131072}');
+      Check((ContextTokens = 4096) and (ChatContextTokens(DefaultChatOptions(),
+        TempRoot + '/context') = 32768) and (ChatContextTokens(
+        DefaultChatOptions(), TempRoot + '/no-context') = 32768),
+        'chat: without --ctx the context is max_position_embeddings, at most' +
+        ' 32768, also when the model gives none');
       HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
 
@@ -6571,6 +6585,7 @@ function RunWebUISelfTest(): integer;
     Answer, Reply, Session: TJSONObject;
     Versions: TJSONArray;
     ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId, Revision: integer;
+    ExportBytes: int64;
     IsDone, IsRight: boolean;
     StudioFeature: TWebUISynthStudioFeature;
 
@@ -7059,7 +7074,7 @@ function RunWebUISelfTest(): integer;
       // b0001-b0003): the disk answer against the files, the clean-up's list and removal, path safety.
       procedure CleanupChecks;
       var
-        Dir, OutputsDir, Plan, Listed, Expected, Codes, CurrentMix, FirstMix, FirstCut, FirstId,
+        Dir, OutputsDir, OldMidiName, Plan, Listed, Expected, Codes, CurrentMix, FirstMix, FirstCut, FirstId,
           Outside, SharingId: string;
         Doc: TJSONObject;
         Rows: TJSONArray;
@@ -7202,6 +7217,10 @@ function RunWebUISelfTest(): integer;
         SaveTextFile(Dir + '/checks/0000000000000000beef.json', '{"format": 1}');
         SaveTextFile(Dir + '/checks/0000000000000000beef.spectrogram', StringOfChar('x', 300));
         FpSymlink(PChar(Outside), PChar(Dir + '/checks/1111111111111111beef.json'));
+        OldMidiName := '';
+        Reply := Post('export', '{"session": "' + VariId + '", "format": "mid"}');
+        if Reply <> nil then OldMidiName := Reply.Get('name', '');
+        FileSetDate(Dir + '/exports/' + OldMidiName, DateTimeToFileDate(Now - 2 / 24));
         SaveTextFile(Dir + '/exports/old-take.wav', StringOfChar('w', 1000));
         SaveTextFile(Dir + '/exports/Evil.wav', 'w');
         FileSetDate(Dir + '/exports/old-take.wav', DateTimeToFileDate(Now - 2 / 24));
@@ -7229,12 +7248,13 @@ function RunWebUISelfTest(): integer;
           Check(IsGood, 'studio: GET disk gives the bytes of the files there: the session''s renders ' +
             IntToStr(RenderBytes) + ', its folder by kind (links not counted)');
           // The list: the candidates' renders (v2's among them: an old version), v1's mix and cut (not the
-          // current one's), the stale check, the old saved file, the read inbox file.
+          // current one's), the stale check, the old saved files, the read inbox file.
           Names.Add('mix ' + FirstMix);
           Names.Add('mix ' + FirstCut);
           Names.Add('check checks/0000000000000000beef.json');
           Names.Add('check checks/0000000000000000beef.spectrogram');
           Names.Add('export exports/old-take.wav');
+          Names.Add('export exports/' + OldMidiName);
           Names.Add('inbox inbox/20261216-120000-abcdef.json.read');
           Names.Sort;
           Expected := Names.CommaText;
@@ -7254,7 +7274,7 @@ function RunWebUISelfTest(): integer;
         end;
         Check((Listed = Expected) and IsKept and (Pos('render ', Listed) > 0) and (CurrentMix <> '') and
           (FirstId <> ''), 'studio: a dry run lists the renders of old versions and old batches, the mixes' +
-          ' of a kept render but the current one''s, a check no version names, a saved file older than an hour,' +
+          ' of a kept render but the current one''s, a check no version names, saved files (WAV, MIDI) older than an hour,' +
           ' a read inbox file, and removes nothing: ' + Listed);
         Doc := Post('cleanup', '{"session": "' + VariId + '", "plan": "' + Plan + '"}');
         IsGood := (Doc <> nil) and (RowsText(Doc) = Expected) and (Doc.Get('busy', -1) = 0);
@@ -8097,6 +8117,35 @@ function RunWebUISelfTest(): integer;
         ' version''s text; export of 3 loops at the listening level is a WAV of 3 passes (header' +
         ' and length), true peak at most -1 dBTP; refused: 65 loops, yaml, MP3 without ffmpeg, no render: ' +
         ErrorCodes);
+      // MIDI of a version without a render; then the same version with a tempo out of range.
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      EditId := '';
+      if Session <> nil then EditId := Session.Get('id', '');
+      ExportBytes := -1;
+      Reply := Get('storage');
+      if Reply <> nil then ExportBytes := Reply.Get('export_bytes', int64(-1));
+      Reply := Post('export', '{"session": "' + EditId + '", "format": "mid"}');
+      IsRight := (Reply <> nil) and (Reply.Get('name', '') = 'untitled-v1.mid') and
+        (Reply.Get('format', '') = 'mid') and (Reply.Get('version', 0) = 1);
+      Body := '';
+      if IsRight then Body := Server.Call('GET', Reply.Get('url', ''), '');
+      IsRight := IsRight and (Server.Code = 200) and (Copy(Body, 1, 8) = 'MThd'#0#0#0#6) and
+        (Pos('content-type: audio/midi', LowerCase(Server.Headers)) > 0) and
+        (Pos('filename="untitled-v1.mid"', Server.Headers) > 0);
+      Reply := Get('storage');
+      IsRight := IsRight and (Reply <> nil) and (ExportBytes >= 0) and
+        (Reply.Get('export_bytes', int64(-1)) = ExportBytes + Length(Body));
+      ErrorCodes := Server.Refusal(csStudio + 'export', '{"session": "' + EditId +
+        '", "version": 1, "format": "mid", "mix": "listening", "mute": ["kick"]}');
+      SaveTextFile(SessionsDir + '/' + EditId + '/versions/v0001.json',
+        StringReplace(csStudioScore, '"tempo": 120', '"tempo": 9999', []));
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'export', '{"session": "' +
+        EditId + '", "format": "mid"}') + ', ' + Server.Refusal(csStudio + 'export',
+        '{"session": "' + EditId + '", "format": "json"}');
+      Check(IsRight and (ErrorCodes = '400 mix_invalid, 400 score_problems, 200'), 'studio: export' +
+        ' of a MIDI file without a render or ffmpeg (header, name, content type), counted in the storage' +
+        ' totals; refused: a listening mix, a score with problems (its JSON is still saved): ' + ErrorCodes);
       // Task S15: listening notes pinned, edited, followed across a version, deleted.
       Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
       Session := SessionOf(Reply);
@@ -11728,6 +11777,52 @@ function RunWebUISelfTest(): integer;
       Result := Copy(Answer, Pos(' ', Answer) + 1, MaxInt);
     end;
 
+    // "recording_invalid x<count>" when every bad "recording" gets that code.
+    function RecordingRefusals(): string;
+    const
+      csBadRecordings: array[0..11] of string = ('5', '{}',
+        '{"id": "", "part": 1, "part_count": 2, "seconds": 9}',
+        '{"id": "a/b", "part": 1, "part_count": 2, "seconds": 9}',
+        '{"id": 7, "part": 1, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 0, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 3, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 1.5, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 1, "part_count": 101, "seconds": 9}',
+        '{"id": "a", "part": 1, "part_count": 2, "seconds": 0}',
+        '{"id": "a", "part": 1, "part_count": 2}',
+        '{"id": "a", "part": 1, "part_count": 2, "seconds": 1e999}');
+    var
+      Bad: string;
+    begin
+      for Bad in csBadRecordings do
+      begin
+        Result := Server.Refusal(csWebUITranscribePath, '{"upload": "' +
+          UploadId + '", "recording": ' + Bad + '}');
+        if Result <> '400 recording_invalid' then Exit(Bad + ': ' + Result);
+      end;
+      Result := Format('recording_invalid x%d', [Length(csBadRecordings)]);
+    end;
+
+    // Publishes a transcript of recording RecordingId with these info values.
+    procedure PublishSection(const RecordingId, Language, Preview: string);
+    var
+      SectionId: string;
+      SectionSettings, SectionInfo: TJSONObject;
+    begin
+      SectionId := Server.Store.AllocateId('transcript');
+      WriteTextFile(Server.Store.TempFileName('transcript', SectionId, 'txt'),
+        Preview);
+      SectionSettings := TJSONObject.Create(['recording',
+        TJSONObject.Create(['id', RecordingId])]);
+      SectionInfo := TJSONObject.Create(['language', Language, 'preview',
+        Preview]);
+      Server.Store.Publish('transcript', SectionId, 'txt', '', '',
+        SectionSettings, SectionInfo).Free;
+      SectionSettings.Free;
+      SectionInfo.Free;
+      Sleep(2);   // created_ms orders the items
+    end;
+
     // Submits RequestBody, waits until the job ends in State; Phases gets
     // its phases and error.
     function RunTranscribe(const RequestBody, State: string): boolean;
@@ -11932,6 +12027,7 @@ function RunWebUISelfTest(): integer;
         '", "part_start_seconds": "5"}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "part_start_seconds": 1e999}') + '|' +
+        RecordingRefusals() + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "name": "a\u0007b"}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
@@ -11941,7 +12037,7 @@ function RunWebUISelfTest(): integer;
       Check(ErrorText = '400 source_missing|404 upload_unknown|400' +
         ' source_invalid|404 upload_unknown|400 language_unknown|400' +
         ' language_unknown|400 part_start_invalid|400 part_start_invalid|400' +
-        ' part_start_invalid|400 name_invalid|400 wrong_model|409' +
+        ' part_start_invalid|recording_invalid x12|400 name_invalid|400 wrong_model|409' +
         ' model_not_downloaded', 'transcribe: the refusals: ' + ErrorText);
       Check(not AudioGone(UploadId) and FileExists(Uploads.UploadsDir +
         ImageId + '.png'), 'transcribe: uploads a request refused before' +
@@ -12018,7 +12114,8 @@ function RunWebUISelfTest(): integer;
       WebUISubtitleFailureForTest := true;
       try
         IsInState := RunTranscribe('{"upload": "' + UploadId +
-          '", "part_start_seconds": 660.5}', 'done');
+          '", "part_start_seconds": 660.5, "recording": {"id": "rec-1",' +
+          ' "part": 2, "part_count": 3, "seconds": 1300.5}}', 'done');
       finally
         WebUISubtitleFailureForTest := false;
       end;
@@ -12031,8 +12128,24 @@ function RunWebUISelfTest(): integer;
         'transcribe: a subtitle failure keeps the transcript, names no' +
         ' subtitle file and leaves none: ' + Phases);
       Check(IsInState and (Abs(Output.Objects['settings'].Get(
-        'part_start_seconds', 0.0) - 660.5) < 1e-9),
-        'transcribe: the settings hold part_start_seconds');
+        'part_start_seconds', 0.0) - 660.5) < 1e-9) and
+        (Output.Objects['settings'].Objects['recording'].Get('id', '') =
+        'rec-1') and
+        (Output.Objects['settings'].Objects['recording'].Get('part', 0) = 2) and
+        (Output.Objects['settings'].Objects['recording'].Get('part_count', 0) = 3) and
+        (Abs(Output.Objects['settings'].Objects['recording'].Get('seconds', 0.0) -
+        1300.5) < 1e-9),
+        'transcribe: the settings hold part_start_seconds and recording');
+
+      PublishSection('rec-other', 'fr', 'Bonjour');
+      PublishSection('rec-2', 'de', '');
+      Check(FindRecordingLanguage(Server.Store, 'rec-2') < 0,
+        'transcribe: a section without speech gives no language');
+      PublishSection('rec-2', 'pt', 'Bom dia');
+      PublishSection('rec-2', 'es', 'Hola');
+      Check(FindRecordingLanguage(Server.Store, 'rec-2') =
+        FindWebUIWhisperLanguage('pt'), 'transcribe: the sections of a' +
+        ' recording take the language of the earliest one with speech');
 
       UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 4000), 'audio/wav'));
       IsInState := RunTranscribe('{"upload": "' + UploadId + '", "language":' +

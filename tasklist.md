@@ -2070,7 +2070,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the large view hides its button. "Save" for several results follows the card.
 - [ ] A non-streamed chat reply notices a closed connection only when the
       generation has finished.
-- [ ] Chat asks the memory question on Send only, not on regenerate or edit.
+- [ ] Chat shows no context use after a stopped answer: the page closes the
+      reply before the server sends its token counts.
 - [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
       arming happens per image and a failure only writes to stdout.
 - [ ] A queued job shows as "generating" with "Starts after ...", because
@@ -2079,10 +2080,16 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (developer-tools noise only; removing the references would change the
       sha256 values recorded in `webui/client/vendor/VENDORED.md`).
 
-- [ ] Synth Studio: a save reply redraws the tracks and the inspector under the
-      pointer (`show`, `webui/client/studio/app.js`), so a quick second action
-      is lost without a message: a click on "+ bar" right after typing steps, a
-      second track's volume, the next inspector slider.
+- [ ] Synth Studio: a save reply that redraws the controls closes an open
+      select list, and empties a text field being typed in (accent, a slider's
+      number), except the steps, chords, name, bars, tempo and seed fields.
+- [ ] Synth Studio, timeline (`setBars`, `webui/client/studio/timeline.js`):
+      quick arrow keys on a section's edge add one bar in all, as each counts
+      from the saved length.
+- [ ] Synth Studio, section bar (`onSectionBarClick`,
+      `webui/client/studio/timeline.js`): "own chords" and "use the score's"
+      pressed before a duplicate or move is saved change the wrong section, as
+      they address it by index.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
@@ -2102,6 +2109,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
       full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
       short as 1 ms, and text without spaces can wrap before a closing quote.
+- [ ] Transcribe, a recording sent in sections: "Save whole" is missing (one
+      text, SRT or VTT of all sections; `settings.recording` groups them).
+- [ ] Transcribe: a failed or stopped section cannot be sent again into its
+      recording; the user must transcribe that part by itself.
 - [ ] Transcribe, "Show times" on a phone: the player is above the text, so
       pausing after a press on a line needs a scroll back to it.
 - [ ] Results: leaving with the browser's Back and returning with Forward keeps
@@ -2109,6 +2120,16 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] `setConnectionLost` (`webui/client/js/webui.js`) calls `refreshSystem`
       without a `catch`: an unhandled rejection when `GET /api/system` fails
       right after the contact returns.
+- [ ] A number too large for a double (`1e999`) in a JSON request body gives
+      500 (`EOverflow`) instead of 400, and the waiting upload can be lost.
+      `part_start_seconds` of Transcribe is guarded (`HasPendingMathError`,
+      `uwebuitranscribe.pas`); a guard in `ParseWebUIBody` (`uwebuihttp.pas`)
+      would cover every field.
+- [ ] Chat on plain HTTP (no Web Locks): a tab whose page is blocked for more
+      than 250 ms cannot answer a claim, so another tab can take the chat it is
+      answering (`claimConversation`, `webui/client/js/chat.js`).
+- [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
+      in another tab (`webui/client/js/chat.js`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 

@@ -58,7 +58,7 @@ export function initStrip(context) {
 
 function commitField(label, path, value) {
   ctx.commit([{ op: "set", path, value }], label).then((r) => {
-    if (!r.ok) showFacts();
+    if (!r.ok) ctx.whenReleased("facts", showFacts);
   });
 }
 

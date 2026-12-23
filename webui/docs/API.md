@@ -581,7 +581,10 @@ out, resolved like `LoadModel` does (`ApplyModelSamplingDefaults`: the launch
 flags, then the model's `generation_config.json`, then the built-in fallback
 top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
 the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
-on the HTTP thread from the files; nothing is loaded. `"reasoning"` is true when
+on the HTTP thread from the files; nothing is loaded. `"context_tokens"` is the
+model's context length as `LoadModel` sets it (`ChatContextTokens`): `--ctx`,
+else `max_position_embeddings` of `config.json`, at most 32768, which is also
+the value when the file gives none. `"reasoning"` is true when
 the model's chat template (or `--format`) writes a `<think>...</think>`
 section before the answer. `"reasoning_in_prompt"` is true when the prompt
 itself opens that section (the Qwen3.5, 3.6 and 3.8 formats, unless the launch
@@ -1766,6 +1769,8 @@ CPU as `use_graphics_card` says. Body:
  "name": "interview.mp3",   // optional: the file name the user chose, display only
  "language": "pt",          // optional: absent or null = detect
  "part_start_seconds": 660, // optional: where the upload began in the user's longer recording
+ "recording": {"id": "rec-mfa1x2", "part": 2, "part_count": 13, "seconds": 7200},
+                            // optional: the upload is a section of a recording sent as several jobs
  "model": "whisper-base"}   // optional: absent or null = the recommended transcribe entry
 ```
 
@@ -1778,6 +1783,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "transcription model" |
 | 400 | `language_unknown` | `language` is not a code of `limits.languages` (the same 99 for every Whisper entry): ""language" must be one of the codes of limits.languages, such as "en", or absent to detect the language. Choose a language in the list, then press Transcribe again." |
 | 400 | `part_start_invalid` | `part_start_seconds` is not a finite number of 0 or more: ""part_start_seconds" must be a number of seconds, 0 or more, or absent for a whole recording. Choose the part again, then press Transcribe again." |
+| 400 | `recording_invalid` | `recording` is not an object with `id` (1 to 64 letters a-z, digits or `-`), `part` and `part_count` (whole numbers, 1 <= `part` <= `part_count` <= 100) and `seconds` (the length of the whole recording, finite and above 0): ""recording" must be {...}, or absent. Choose the recording again, then press Transcribe again." |
 | 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
 | 400 | `source_missing` | no `upload`: "Give the sound file to transcribe as "upload" (the id that POST /api/uploads/audio gave). Choose a sound file, then press Transcribe." |
 | 400 | `source_invalid` | `upload` is not a text |
@@ -1812,7 +1818,10 @@ part becomes an 80-bin log-mel spectrogram (`ComputeWhisperLogMel`, padded
 to 30 s) and goes through the encoder; with `language` absent on a multilingual model, the first part
 picks the language (the decoder's likeliest language token after
 `<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
-uses it; the decoder then starts from `<|startoftranscript|><|lang|>
+uses it. A job with a `recording` and no `language` first looks for the earliest
+stored transcript of the same `recording.id` that has text, and takes its language
+instead (`FindRecordingLanguage`), so that all sections get one language; jobs run in
+order, so the page need not wait between sections. The decoder then starts from `<|startoftranscript|><|lang|>
 <|transcribe|><|notimestamps|>` (`WhisperPrologue`) and takes the likeliest
 token at each step (`DecodeWhisperGreedy`, as the example) until the end
 token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
@@ -1880,6 +1889,9 @@ its text by character count.
 `settings.part_start_seconds` is the number of the request, absent when the
 request had none. The server only stores it: the subtitle files count from the
 start of the upload, and the page adds it to the times it shows.
+`settings.recording` is the object of the request, absent when the request had none;
+the transcripts of one recording share its `id`. `info.is_language_detected` is
+also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
 the one used (null on an English-only model asked for no language).
 `info.preview` is the text on one line (control characters as spaces),
@@ -1916,7 +1928,9 @@ other features.
    bytes: tag 1, 1 channel, 16000, 32000, 2, 16; `data`, size). A file the
    browser cannot decode: say so before sending ("This sound file cannot be
    read by this browser. Choose another file.").
-4. Check the length before sending: from a sound longer than `seconds_max` let
+4. Check the length before sending: send a sound longer than `seconds_max` as
+   sections, one upload and job each, cut where it is quiet, with
+   `part_start_seconds` and `recording`; or let
    the user choose a part, and send only its samples, with
    `part_start_seconds`; above 2 hours → the page's own sentence in clock form,
    the length rounded up ("This recording is 2:00:01 long; this program takes
@@ -4026,7 +4040,8 @@ colours. 404 `check_not_kept` for a key with no kept check, 400
 **`POST export`** (`exports.py`, `app.export`; `neural/neuralsynthexports.pas`)
 makes a file of version `version` (default: the current one) in the
 session's `exports/` folder. Choose a `format` of
-`json` (the version's text as stored; the original's `yaml`), `wav`
+`json` (the version's text as stored; the original's `yaml`), `mid` (a
+standard MIDI file, see below), `wav`
 (16-bit, 48 kHz) or `mp3` (the WAV through ffmpeg, LAME VBR quality 2, as
 every "Save as MP3"). Omitting `mix` or sending `"mix":"full"` exports the
 whole piece with every track, regardless of `mute` and `section`.
@@ -4043,7 +4058,7 @@ stays at most -1 dBTP), clipped at full scale. Limits: `count` loops a
 whole number from 1 to 64 (the original's `MAX_LOOPS`), and at most 600 s
 in all; `count` seconds from 1 to 600 (600 s is the score's own limit,
 `csSynthMaxSeconds`, the original's `MAX_SECONDS`). The file name is the
-original's `exports.file_name`: `<slug>-v<N>.json`, or
+original's `exports.file_name`: `<slug>-v<N>.<json | mid>`, or
 `<slug>-v<N>-<once | Kloops | Ss>-<level>.<wav | mp3>` (slug: the score's
 title, else the session's, lower-case letters and digits with other runs
 as `-`, at most 40 characters, `piece` when empty; a `.` in the seconds is
@@ -4053,17 +4068,25 @@ are written as `<name>.part` and renamed (the MP3's WAV as
 HTTP thread (the original makes it under its render lock); a 10-minute MP3
 takes some seconds. The answer: `{"url":
 "/api/synth/studio/download?session=ID&name=NAME", "name", "format",
-"version"}` for `json`; for audio also `"seconds", "samples", "length",
+"version"}` for `json` and `mid`; for audio also `"seconds", "samples", "length",
 "count" (null for once), "level", "level_words", "gain"` (the linear gain
 applied to the render) `, "loudness"` (LUFS, integrated) `, "true_peak"`
 (dBTP) `, "warnings"` (the render's) `, "export_seconds"`.
 Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
 `count_invalid` (not a number); 400 `export_refused` (loops of a one-pass
 piece, a count outside its range, more than 600 s; the original's
-sentences, "save" for "export"); 400 `score_problems` (audio of a version
-with problems); 409 `render_missing` (no kept render of the version: play
+sentences, "save" for "export"); 400 `score_problems` (audio or MIDI of a
+version with problems); 409 `render_missing` (no kept render of the version: play
 it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
 /api/outputs/<kind>/<id>/mp3`); 500 `mp3_failed`; 500 `export_not_saved` (the file could not be written: the sentence names the folder and the cause); 503 `stopping` (the server is stopping).
+
+**MIDI.** `SynthScoreMidi` of `neural/neuralsynthmidi.pas` writes the notes,
+tempo and General MIDI instruments of one pass of the full piece. The file has
+no sounds, effects, fades or pad `sub` bass, and more than 15 pitched tracks
+share channels. The server needs neither a render nor ffmpeg, and ignores
+`length`, `count`, `level`, `mute` and `section`, as for `json`. It converts
+the score before it takes the export lock, because a very dense score takes
+seconds.
 
 **Listening mix downloads.** To download what Studio plays, call `POST render`
 with the current `version`, `mute` and/or `section`. Wait for `cached: true`,
@@ -4098,7 +4121,7 @@ This request creates a WAV with two passes of the entire intro without the kick.
 The server requires an explicit current version (400 `version_missing`,
 409 `project_changed` for another version). Keep a variation first
 (400 `variation_invalid`). It rejects an unknown mix, a listening mix
-with JSON, or a listening mix with neither muted tracks nor a section
+with JSON or MIDI, or a listening mix with neither muted tracks nor a section
 (400 `mix_invalid`). It also rejects unknown track names (400 `mute_invalid`)
 and unknown sections (400 `section_unknown`). If the exact preview is
 missing or fails its WAV header or length check, the server returns
@@ -4108,7 +4131,7 @@ selection again and retry. The server never substitutes the full mix.
 **`GET download`** sends a file of the session's `exports/` with
 `Content-Disposition: attachment` (also on a 206 range answer) (the original's `/download/<name>`);
 `name` must be a name the studio writes (the original's `EXPORT_NAME`,
-`json` for `yaml`), else 404 `export_unknown`; a name not there (or still
+`json` for `yaml`, and `mid`, sent as `audio/midi`), else 404 `export_unknown`; a name not there (or still
 `.part`) is a plain 404.
 
 **Listening notes** (`notes.py`, `app.add_note` / `app.update_note`; where a

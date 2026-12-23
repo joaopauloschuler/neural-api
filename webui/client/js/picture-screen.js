@@ -17,7 +17,7 @@
   // The caption of a result made from a result of another screen, by that result's kind.
   var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out' };
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
-    'upload_not_saved'];
+    'upload_not_saved', 'language_unknown', 'recording_invalid'];
   var screensByKind = {};
   // Action button -> {outputOf(), isCard}: the result it sends.
   var actionTargets = new WeakMap();
@@ -26,7 +26,7 @@
   var outputSource = webui.taskScreen.outputSource;
   var excerpt = webui.taskScreen.excerpt;
 
-  // Whether every later picture would get the same refusal (or the program does not answer).
+  // Whether every later picture, or section of a recording (Transcribe), would get the same refusal (or the program does not answer).
   function isRefusalForAll(error) {
     return error.isConnectionError === true || ENDING_CODES.indexOf(error.code) >= 0;
   }

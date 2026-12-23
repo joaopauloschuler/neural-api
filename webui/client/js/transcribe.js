@@ -2,7 +2,7 @@
  * transcribe.js -- the Transcribe screen: one sound file chosen (button or drop;
  * file-choice.js) or recorded from the microphone (sound-record.js), decoded and resampled to 16 kHz and mixed to mono when it is
  * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it or of the chosen part, sends it with
- * POST /api/uploads/audio, then POST /api/transcribe;
+ * POST /api/uploads/audio, then POST /api/transcribe; a whole recording over the limit goes as sections, one job each;
  * texts from GET /api/outputs/transcript, their times from the .vtt file beside each. The limits and the languages come from
  * "limits" of the chosen model in GET /api/checkpoints/<id>.
  */
@@ -49,9 +49,10 @@
   var shownTimes = null;          // {id, cues} of the output whose times are shown; cues null until read
   var drawnTimes = null;          // {cues, isPlayable} as the result area holds them, null for a text
   var sentItem = null;            // the chosen sound of the last Transcribe
-  var sentPart = null;            // chosenPart() of the last Transcribe
+  var sentPart = null;            // the samples its first upload holds, as chosenPart() gives them
+  var sentEntries = null;         // the sections of the last Transcribe as a named run; null: one job
   var startedSound = null;        // {jobId, item} of the last job this page started
-  var itemsByOutput = {};         // the sound of each text made from the sound still chosen
+  var itemsByOutput = {};         // the sound of each text made from the sound still chosen, by output or recording id
   var taskScreen = null;
   var recorder = null;
   var recordedFile = null;        // the file of the last recording
@@ -63,6 +64,7 @@
   var shownRecorderState = 'idle';
 
   var KEPT_SECONDS = 7200;        // a sound up to this length, or the model's longer limit, can give a part
+  var CUT_SPAN_SECONDS = 60;      // a section ends in this span before the limit
   var DISCARD_UNASKED_MS = 5000;  // Cancel asks from this length on
   var STOP_FIRST_TEXT = 'Stop the recording first.';
   var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
@@ -222,12 +224,62 @@
       : Number(match[1] || 0) * 3600 + minutes * 60 + seconds;
   }
 
-  // A new sound starts as Whole, or above the limit as the longest part from its start.
+  // A new sound starts as Whole; Part starts as the longest part from its start.
   function presetPart(item) {
-    var isLong = isOverLimit(item.seconds);
-    (isLong ? partRange : partWhole).checked = true;
+    partWhole.checked = true;
     partStart.value = '0:00';
-    partEnd.value = isLong ? webui.videoTimeText(limits.seconds_max) : lengthText(item.seconds);
+    partEnd.value = isOverLimit(item.seconds) ? webui.videoTimeText(limits.seconds_max) : lengthText(item.seconds);
+  }
+
+  // The centre of the quietest half second (the latest of equals) of stepCount tenths of a second from firstSample.
+  function quietestSample(samples, firstSample, stepCount) {
+    var stepSamples = soundFile.SAMPLE_RATE / 10;
+    var windowSteps = 5;
+    var energies = [];
+    var quietest = firstSample + stepCount * stepSamples;
+    var leastEnergy = Infinity;
+    for (var stepPos = 0; stepPos < stepCount; stepPos += 1) {
+      var stepStart = firstSample + stepPos * stepSamples;
+      energies.push(samples.subarray(stepStart, stepStart + stepSamples).reduce(function (sum, sample) {
+        return sum + sample * sample;
+      }, 0));
+      var windowEnergy = energies.slice(-windowSteps).reduce(function (sum, energy) {
+        return sum + energy;
+      }, 0);
+      if (stepPos >= windowSteps - 1 && windowEnergy <= leastEnergy) {
+        leastEnergy = windowEnergy;
+        quietest = stepStart + stepSamples - windowSteps * stepSamples / 2;
+      }
+    }
+    return quietest;
+  }
+
+  // The parts, as chosenPart gives one, in which a whole recording over the limit is sent.
+  function sectionsOf(item) {
+    var secondsMax = limits.seconds_max;
+    if (item.sections && item.sectionSecondsMax === secondsMax) {
+      return item.sections;
+    }
+    var sectionSamplesMax = Math.floor(secondsMax * soundFile.SAMPLE_RATE);
+    var spanSteps = Math.floor(Math.min(CUT_SPAN_SECONDS, secondsMax / 6) * 10);
+    var spanSamples = spanSteps * soundFile.SAMPLE_RATE / 10;
+    var sections = [];
+    var firstSample = 0;
+    while (item.samples.length - firstSample > sectionSamplesMax) {
+      var endSample = quietestSample(item.samples, firstSample + sectionSamplesMax - spanSamples, spanSteps);
+      sections.push({ isWhole: false, firstSample: firstSample, endSample: endSample });
+      firstSample = endSample;
+    }
+    sections.push({ isWhole: false, firstSample: firstSample, endSample: item.samples.length });
+    item.sections = sections;
+    item.sectionSecondsMax = secondsMax;
+    return sections;
+  }
+
+  // "Sent as 13 sections of at most 10:00."; '' for a part and for a sound within the limit.
+  function sectionsText(item) {
+    return partRange.checked || !isOverLimit(item.seconds) ? ''
+      : 'Sent as ' + sectionsOf(item).length + ' sections of at most ' + lengthText(limits.seconds_max) + '.';
   }
 
   // The samples to send: {isWhole, firstSample, endSample, reason (why they cannot go, or ''),
@@ -236,10 +288,6 @@
     var part = { isWhole: !partRange.checked, firstSample: 0, endSample: item.samples ? item.samples.length : 0,
       reason: '', invalidBox: null };
     if (part.isWhole) {
-      if (isOverLimit(item.seconds)) {
-        part.reason = 'This recording is ' + lengthText(item.seconds) + ' long; this program takes at most ' +
-          lengthText(limits.seconds_max) + ' at a time. Choose Part to transcribe a part of it.';
-      }
       return part;
     }
     function refuse(box, reason) {
@@ -285,7 +333,10 @@
     var item = playableSamples() && choice.chosen();
     var isShown = Boolean(item) && limits !== null && item.seconds >= soundFile.SHORTEST_SECONDS;
     var invalidBox = isShown ? chosenPart(item).invalidBox : null;
+    var noteText = isShown ? sectionsText(item) : '';
     partFieldset.hidden = !isShown;
+    webui.setTextIfChanged(byId('transcribe-part-note'), noteText);
+    byId('transcribe-part-note').hidden = noteText === '';
     byId('transcribe-part-boxes').hidden = !partRange.checked;
     [partStart, partEnd].forEach(function (box) {
       box.classList.toggle('is-invalid', box === invalidBox);
@@ -389,8 +440,8 @@
       return item.isFileTooLarge ? '' : lengthText(item.seconds);
     },
     chosenText: function (item) {
-      return (item.name ? item.name + ': ' : '') + webui.formatDuration(item.seconds * 1000) + ' of sound.' +
-        (partRange.checked ? ' The part from ' + partStart.value + ' to ' + partEnd.value + ' is chosen.' : '');
+      return ((item.name ? item.name + ': ' : '') + webui.formatDuration(item.seconds * 1000) + ' of sound. ' +
+        sectionsText(item)).trim();
     },
     isConverted: function () {
       return true;
@@ -673,22 +724,48 @@
     return choice.chosen() ? choice.reason() : 'Choose a sound file first.';
   }
 
-  // The upload, then POST /api/transcribe; no language means Detect.
+  // The upload, then POST /api/transcribe; no language means Detect. Of several sections only the first
+  // is sent here: the task screen sends the others from sentEntries, also when another sound is chosen by then.
   function requestBody(values) {
-    sentItem = choice.chosen();
-    sentPart = chosenPart(sentItem);
-    return choice.sourceBody().then(function (body) {
-      if (!sentPart.isWhole) {
-        body.part_start_seconds = sentPart.firstSample / soundFile.SAMPLE_RATE;
-        if (body.name) {
-          body.name = partName(body.name, sentPart);
+    var item = choice.chosen();
+    var samples = item.samples;
+    var recordingId = webui.newId('rec-');
+    var sections = null;
+    sentItem = item;
+    sentPart = chosenPart(item);
+    if (sentPart.isWhole && isOverLimit(item.seconds)) {
+      sections = sectionsOf(item);
+      sentPart = sections[0];
+    }
+
+    function completeBody(body, part) {
+      if (!part.isWhole) {
+        body.part_start_seconds = part.firstSample / soundFile.SAMPLE_RATE;
+        if (item.name) {
+          body.name = partName(item.name, part);
         }
       }
       if (values.language) {
         body.language = values.language;
       }
-      reuseNote.hidden = true;
+      if (sections) {
+        body.recording = { id: recordingId, part: sections.indexOf(part) + 1, part_count: sections.length,
+          seconds: samples.length / soundFile.SAMPLE_RATE };
+      }
       return body;
+    }
+
+    return choice.sourceBody().then(function (body) {
+      reuseNote.hidden = true;
+      itemsByOutput[recordingId] = item;
+      sentEntries = sections && sections.map(function (section, sectionPos) {
+        return { name: item.name ? partName(item.name, section) : 'Section ' + (sectionPos + 1), makeBody: async function () {
+          var wav = soundFile.wavBlob(samples.subarray(section.firstSample, section.endSample));
+          var reply = await webui.fileChoice.uploadBlob('/api/uploads/audio', wav);
+          return completeBody({ upload: reply.upload.id }, section);
+        }, onEnd: function () {}, onStopped: function () {} };
+      });
+      return completeBody(body, sentPart);
     });
   }
 
@@ -877,7 +954,9 @@
 
   // Whether the player holds the sound of the shown text and can play.
   function isShownSoundPlayable() {
-    return playableSamples() !== null && !isRecorderBusy() && itemsByOutput[shownOutput.id] === choice.chosen();
+    var recording = (shownOutput.settings || {}).recording;
+    return playableSamples() !== null && !isRecorderBusy() &&
+      itemsByOutput[recording ? recording.id : shownOutput.id] === choice.chosen();
   }
 
   function playCue(cue) {
@@ -985,6 +1064,19 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    batchBodies: function (body) {
+      var entries = sentEntries || [body];
+      sentEntries = null; // it holds the samples of the whole recording
+      return entries;
+    },
+    // The job itself already says "Part 2 of 20".
+    batchPartName: 'Section',
+    showsFirstOfBatch: true,
+    isRefusalForAll: webui.pictureScreens.isRefusalForAll,
+    unsentText: function (unsentCount) {
+      return 'The page was reloaded before ' + (unsentCount === 1 ? '1 section was' : unsentCount + ' sections were') +
+        ' sent. Choose the recording again and transcribe the missing part.';
+    },
     onStarted: function (body, job) {
       startedSound = { jobId: job.id, item: sentItem };
     },

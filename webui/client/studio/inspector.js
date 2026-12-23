@@ -23,7 +23,7 @@ const ui = {
 const workingSteps = new Map();  // stepsKey → {text, waiting, sending, isRetyped}: edited steps until their saves end; isRetyped: refusedSteps is newer
 const refusedSteps = new Map();  // stepsKey → {text, problem, trackName, section}: typed steps not saved, `problem` the {ok: false} answer
 let isDrawing = false;      // showInspector is replacing the controls: the browser reports focusout for them
-const sliders = new Map();  // slider id → {field, value, commit(value), reset()}
+const sliders = new Map();  // slider id → {field, commit(value, track), reset()}; `track` as the score has it now
 const KINDS = [["drum", "drums and noises"], ["note", "notes"], ["pad", "pads"]];
 const EFFECTS = ["echo", "reverb", "duck", "gate", "lowpass", "highpass", "width", "spread", "volume"];
 const LABEL = { volume: "volume curve" };
@@ -383,6 +383,7 @@ function notesHtml(t) {
 }
 
 const stepsKey = (t, section = ui.scope) => `${ctx.state.session.id}:${t.name}:${section || ""}`;
+const isShown = (key) => Boolean(current()) && stepsKey(current()) === key;
 const isTyped = (t) => ui.steps?.key === stepsKey(t);
 const hasUnsavedSteps = (t) => isTyped(t) || refusedSteps.has(stepsKey(t));
 
@@ -563,7 +564,7 @@ function effectEditor(t, name) {
       const id = `fx-${name}-${key}`;
       register(id, {
         field: f,
-        commit: (x) => [fieldOps(t, name, key, x), `${t.name}${scopeWords()}: ${name} ${key} ${x}`],
+        commit: (x, now) => [fieldOps(now, name, key, x), `${t.name}${scopeWords()}: ${name} ${key} ${x}`],
         reset: () => [[{ op: "unset", path: `${base(t)}.${name}.${key}`, keep: baseDepth() + 1 }], `${t.name}${scopeWords()}: ${name} ${key} default`],
       });
       rows.push(sliderHtml(id, key, f, v, { written, help: f.words, resetTitle: `back to the default (${withUnit(f.default, f.unit)})` }));
@@ -623,9 +624,10 @@ function curveEditor(t, name) {
     for (const end of ["from", "to"]) {
       register(`fx-${name}-${end}`, {
         field: f,
-        commit: (x) => {
-          const next = { from: v.from, to: v.to, [end]: x };
-          return [[isMap(own(t)[name]) ? { op: "set", path: `${path}.${end}`, value: x } : { op: "set", path, value: next }], label(next)];
+        commit: (x, now) => {
+          const { from, to } = isMap(value(now, name)) ? value(now, name) : v;
+          const next = { from, to, [end]: x };
+          return [[isMap(own(now)[name]) ? { op: "set", path: `${path}.${end}`, value: x } : { op: "set", path, value: next }], label(next)];
         },
       });
       body.push(sliderHtml(`fx-${name}-${end}`, end, f, v[end], { written: false, help: end === "from" ? "at the section's start" : "at the section's end" }));
@@ -753,11 +755,12 @@ function problemAt(groupId, r) {
 // controls go back to the version's values).
 async function send(ops, label, from) {
   const groupId = from?.closest?.(".group")?.id?.slice(2) || null;
+  const key = current() && stepsKey(current());
   const r = await ctx.commit(ops, label);
-  if (!r.ok) {
+  if (!r.ok) ctx.whenReleased("refused", () => {
     showInspector();
-    if (groupId) problemAt(groupId, r);
-  }
+    if (groupId && isShown(key)) problemAt(groupId, r);
+  });
   return r;
 }
 
@@ -855,8 +858,9 @@ function onChange(e) {
 
 function commitSlider(id, v, el, delay = 0) {
   const s = sliders.get(id);
-  if (!s) return;
-  const [ops, label] = s.commit(v);
+  const t = current();
+  if (!s || !t) return;
+  const [ops, label] = s.commit(v, t);
   return ctx.delayEdit($(id), delay, () => send(ops, label, el));
 }
 
@@ -947,8 +951,10 @@ async function previewInstrument(t, name) {
   const patch = ctx.state.patches?.instruments.find((p) => p.name === name);
   const p = r.problems?.[0];
   ui.change = { track: t.name, instrument: name, words: patch?.words, notes: r.notes || [], ok: r.ok, problem: p ? `${p.where ? p.where + ": " : ""}${p.message}` : "" };
-  showInspector();
-  $("insp-change-ok")?.focus();
+  ctx.whenReleased("instrument", () => {
+    showInspector();
+    $("insp-change-ok")?.focus();
+  });
 }
 
 // ----- curves -----------------------------------------------------------------------------------
@@ -967,7 +973,8 @@ function toggleGate(t, el) {
   const text = String(asFields("gate", value(t, "gate")).steps || "");
   const read = readSteps(text);
   if (read.error) return;
-  const cell = read.bars[b][k];
+  const cell = read.bars[b]?.[k];
+  if (!cell) return;
   const next = replaceCell(text, cell, cell.text === "." || cell.text === "-" ? "x" : ".");
   return send(fieldOps(t, "gate", "steps", next), `${t.name}${scopeWords()}: gate pattern`, el);
 }
@@ -1062,7 +1069,7 @@ export function isSavingSteps(name) {
 
 export function keepRowSteps(name, text, problem) {
   keepRefusedSteps(name, null, rowKey(name), text, problem);
-  showInspector();
+  ctx.whenReleased("inspector", showInspector);
 }
 
 // The caller redraws the inspector when this returns true.
@@ -1093,21 +1100,21 @@ function saveSteps(t, text, section, delay = 0, isTypedText = false) {
       r = await ctx.commit(ops, label, forgetRefused);
       working.sending--;
     }
-    const shown = current();
-    const isShown = shown && stepsKey(shown) === key;
     if (r.ok) {
       forgetRefused();
-      if (isShown && ui.steps?.key !== key) showRefusedSteps(shown);
+      if (isShown(key) && ui.steps?.key !== key) showRefusedSteps(current());
     } else {
       // steps typed during the save replace the text it sent, and are saved in their turn
       const isTypingNewer = ui.steps?.key === key && ui.steps.text !== text;
       if (!isTypingNewer && isTypedText && !working.isRetyped && !r.stale) refusedSteps.set(key, { text, problem: r, trackName: t.name, section });
       if (!working.waiting && !working.sending) {
         workingSteps.delete(key);
-        if (isShown) {
+        if (isShown(key)) {
           if (!isTypingNewer) ui.steps = null;
-          showInspector();
-          if (!isTypedText && !working.isRetyped && !isTypingNewer) problemAt("steps", r);
+          ctx.whenReleased("refused", () => {
+            showInspector();
+            if (isShown(key) && !isTypedText && !working.isRetyped && !isTypingNewer) problemAt("steps", r);
+          });
         }
       }
     }

@@ -458,7 +458,8 @@ The store also keeps these project files.
   handles local Chat separately. Only **Review proposal** sends the
   pasted or local reply to `PasteReply`.
 - `POST export` writes new downloads to `exports/<name>` using
-  `neural/neuralsynthexports.pas`. Saved WAV downloads use the master directly.
+  `neural/neuralsynthexports.pas`, or `neural/neuralsynthmidi.pas` for MIDI,
+  which needs no render. Saved WAV downloads use the master directly.
 - `POST variations` creates a batch in `variations/bNNNN/` with candidate
   scores `a.json` through `d.json` from `neural/neuralsynthvariations.pas`.
   The store writes `batch.json.part` and renames it to `batch.json` under
@@ -738,7 +739,8 @@ and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
 4 + 224), kept in the slot between requests; `Generate` reads the WAV
 resampled to 16 kHz, cuts it into parts of at most 30 seconds, at pauses
 where it can (`WhisperPartStarts`), then encodes each part (`EncodePart`),
-on the first part detects the language when asked (`DetectLanguage`), and
+on the first part detects the language when asked (`FindRecordingLanguage` for a later
+section of a recording, else `DetectLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
 too), with `ReportStep` after each part. `PartWords` times the words right after
