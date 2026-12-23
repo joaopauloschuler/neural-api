@@ -20,7 +20,7 @@ const
   LESSONS = 60; BATCH = 32; LEARN = 0.001;        // Adam steps the bird takes in every generation
   FRESH = 1500;                                   // Adam steps of the bird that only knows the first bugs
   CHANCE = 0.15; MUTATION = 0.06;                 // how often a gene of a baby changes, and by how much
-  LEANS = 3; LEAN = 0.35;                         // radians: bugs sit head up, more or less
+  LEANS = 3; LEAN = 0.2;                          // radians: bugs sit head up, more or less
   MEMORY = 240; KEEP = 12;                        // bugs of all generations the bird remembers; how many it meets for this in each
   SHEETS = 4;                                     // sheets of bark to live on; one more is new to every bird
   SHOWS = 12;                                     // places in which a bug is judged

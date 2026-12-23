@@ -7,6 +7,7 @@ brown, flat, striped along the grain and hard to find, for people too.
 
 - **A bug** is drawn from 21 genes between 0 and 1: three colours, the pattern's size, stretch, direction, sharpness and
   balance, spots, cracks, grain, relief, how high it stands (with its gloss, legs and shadow), a ragged outline, bold eyes.
+  The two halves of a back differ, unlike a real beetle's, and every back has some fine grain.
 - **The bark** is procedural noise: wavy ridges, cracks, lichen, one light from the top left (`bugworld.pas`).
 - **The bird** sees squares of 32x32 pixels in colour: two convolutions and 32 units, 31,172 weights. It practises in every
   generation, on the bugs of the day, on memories of all generations and on random bugs.
@@ -16,10 +17,10 @@ Bugs found with nine pecks (mean of 5 pictures, 60 generations):
 
 | seed | generation | 1 | 10 | 20 | 30 | 40 | 50 | 60 | 60, if chance picks who is eaten |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | a bird that only knows generation 1 | 8.8 | 8.0 | 5.0 | 2.8 | 2.0 | 2.2 | 2.6 | 9.0 |
-| 1 | the bird that has practised all along | 9.0 | 9.0 | 8.0 | 7.4 | 6.8 | 7.4 | 7.2 | |
-| 2 | a bird that only knows generation 1 | 9.0 | 7.2 | 5.0 | 3.2 | 2.6 | 1.6 | 1.2 | 9.0 |
-| 2 | the bird that has practised all along | 9.0 | 9.0 | 7.8 | 8.6 | 8.6 | 8.8 | 8.8 | |
+| 1 | a bird that only knows generation 1 | 8.8 | 6.4 | 0.6 | 1.8 | 0.6 | 1.2 | 0.8 | 8.8 |
+| 1 | the bird that has practised all along | 9.0 | 9.0 | 7.8 | 8.0 | 8.0 | 7.6 | 7.6 | |
+| 2 | a bird that only knows generation 1 | 9.0 | 7.6 | 2.0 | 0.4 | 0.4 | 0.0 | 0.6 | 9.0 |
+| 2 | the bird that has practised all along | 9.0 | 9.0 | 9.0 | 8.4 | 9.0 | 8.0 | 8.4 | |
 
 **Why.** Only the bugs that the bird is less sure of leave babies, and what they share is a likeness to the bark. With the
 same changes but luck in place of the bird, the bugs stay gaudy. The bird that keeps practising keeps up with most of them.
@@ -33,7 +34,7 @@ be ranked. And it remembers old generations: otherwise an odd new colour is enou
 CamouflageEvolution [SEED [GENERATIONS [FOLDER]]]
 ```
 
-60 generations take about 4 and a half minutes on one CPU core. With a `FOLDER` that exists, the pictures are saved there
+60 generations take about 5 minutes on one CPU core. With a `FOLDER` that exists, the pictures are saved there
 (PPM, 1080x1920): look for the bugs yourself.
 
 A YouTube Short was made from this experiment:

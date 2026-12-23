@@ -184,20 +184,21 @@ begin for i := 0 to GENES - 1 do Result.G[i] := Random; Result.px := Random * 10
 
 procedure DrawBug(const B: TBug; Lean: single; out P: TStamp);
 var
-  x, y, i, across, along: integer; u, v, sn, cs, size, long1, ct, st, width, mid, bump, grain, hgt, ragged, cracks, inside, legs, feet, t0, t1, t2, k, light, mirror: single;
-  // the pattern's value at a place on the back: wavy streaks of two sizes, and thin deep lines
-  function Pattern(u, v: single): single;
+  x, y, i, across, along: integer; u, v, sn, cs, size, long1, ct, st, width, mid, bump, grain, hgt, ragged, cracks, inside, legs, feet, t0, t1, t2, k, light, groove, w: single;
+  // the pattern's value at a place on the back: wavy streaks of two sizes; and how deep in a crack the place is
+  function Pattern(u, v: single; out crack: single): single;
   var p, q: single;
   begin
     p := (u * ct + v * st) / size + B.px; q := (v * ct - u * st) / long1 + B.py;
     p := p + 0.5 * N(1, p / 3, q * 1.3);
-    Result := 0.62 * N(3, p, q) + 0.38 * N(4, p * 2.03, q * 2.03) - cracks * (1 - Step(0.0, 0.22, Abs(N(2, p / 2.4, q / 2.2) + 0.2 * N(3, p * 1.1, q * 1.4))));
+    crack := cracks * (1 - Step(0.0, 0.22, Abs(N(2, p / 2.4, q / 2.2) + 0.2 * N(3, p * 1.1, q * 1.4))));
+    Result := 0.62 * N(3, p, q) + 0.38 * N(4, p * 2.03, q * 2.03) - 0.5 * crack;
   end;
 begin
   FillChar(P, SizeOf(P), 0); SinCos(Lean, sn, cs);
   size := 5 * Power(8, B.G[6]); long1 := size * Power(8, B.G[7]); SinCos(Pi * (B.G[8] - 0.5), st, ct);
   width := 0.03 + 0.6 * (1 - B.G[9]); mid := 0.8 * (B.G[10] - 0.5); cracks := B.G[15];
-  grain := 0.24 * B.G[16]; bump := 3.2 * B.G[17]; hgt := B.G[18]; ragged := 9 * B.G[19]; legs := Step(0, 0.5, hgt);      // a flat bug pulls its legs in
+  grain := 0.06 + 0.12 * B.G[16]; bump := 3.2 * B.G[17]; hgt := B.G[18]; ragged := 9 * B.G[19]; legs := Step(0, 0.5, hgt);      // a flat bug pulls its legs in
   for y := -BOX to BOX - 1 do for x := -BOX to BOX - 1 do with P[y, x] do
   begin
     across := Round((x * cs + y * sn) * FINE); along := Round((y * cs - x * sn) * FINE);
@@ -205,7 +206,7 @@ begin
     u := across / FINE; v := along / FINE;
     // the shadow falls away from the light, farther below a high body
     i := Round(3 + 11 * hgt);
-    dark := (0.18 + 0.5 * hgt) * Shape[EnsureRange(along - Round(i * 0.8), -BOX * FINE, BOX * FINE), EnsureRange(across - Round(i * 0.6), -BOX * FINE, BOX * FINE)].shade;
+    dark := (0.06 + 0.62 * hgt) * Shape[EnsureRange(along - Round(i * 0.8), -BOX * FINE, BOX * FINE), EnsureRange(across - Round(i * 0.6), -BOX * FINE, BOX * FINE)].shade;
     with Shape[along, across] do
     begin
       inside := Clip(edge + 0.5 - ragged * (0.3 + 0.7 * Step(-46, -34, v)) * Abs(N(1, u / 7 + B.py, v / 7 + B.px)));      // a ragged outline is eaten into by noise, the head less
@@ -213,12 +214,11 @@ begin
       if (inside <= 0) and (k <= 0) then Continue; feet := k;
       if inside > 0 then
       begin
-        mirror := Abs(u);                         // both halves of a bug wear the same pattern
-        t0 := Pattern(mirror, v); t1 := Pattern(mirror + 1, v); t2 := Pattern(mirror, v + 1);
+        t0 := Pattern(u, v, groove); t1 := Pattern(u + 1, v, w); t2 := Pattern(u, v + 1, w);
         k := Step(mid - width, mid + width, t0);
         for i := 0 to 2 do P[y, x].c[i] := B.G[i] + (B.G[3 + i] - B.G[i]) * k;
-        k := Step(0.55 - 0.6 * B.G[11], 0.7 - 0.6 * B.G[11], N(5, mirror / 14 + B.py, v / 14 + B.px) + 0.3 * N(4, mirror / 5, v / 5 + B.py));     // spots
-        Mix(P[y, x].c, B.G[12], B.G[13], B.G[14], 0.9 * k);
+        k := Step(0.55 - 0.6 * B.G[11], 0.7 - 0.6 * B.G[11], N(5, u / 14 + B.py, v / 14 + B.px) + 0.3 * N(4, u / 5, v / 5 + B.py));     // spots
+        Mix(P[y, x].c, B.G[12], B.G[13], B.G[14], 0.9 * k); Mix(P[y, x].c, 0, 0, 0, 0.8 * groove);
         light := 1 + bump * (LIGHTX * (t1 - t0) + LIGHTY * (t2 - t0)) + grain * N(5, u / 2.1 + B.px, v / 2.8 + B.py)
           + hgt * (0.75 * (LIGHTX * nx + LIGHTY * ny) - 0.20 * (1 - Clip(edge / 5)));
         k := hgt * hgt * 0.75 * Step(0.6, 1, 1 - Sqrt(Sqr(u + 12) + Sqr((v + 8) / 2.2)) / 22);     // a glossy streak
