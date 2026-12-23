@@ -594,8 +594,7 @@
     return storageError;
   }
 
-  // Gives an empty open chat, or the box when no chat is open, the current default.
-  // The caller then renders the menu.
+  // Gives an empty open chat, or the box without one, the default. The caller renders the menu.
   function applyDefaultInstructions() {
     var conversation = openConversation();
     if (conversation && !isEmptyConversation(conversation)) {
@@ -603,10 +602,16 @@
     }
     var text = defaultInstructionsText();
     if (conversation) {
+      // Another tab may have filled the conversation: its storage event can still be on the way.
+      var key = conversationKey(conversation.id);
+      var stored = cleanConversation(parseStored(webui.storage.get(key)), true);
+      if (stored && hasContent(stored, webui.storage.get(DRAFT_KEY_PREFIX + conversation.id))) {
+        return;
+      }
       conversation.systemPrompt = text;
       conversation.hasDefaultInstructions = true;
-      if (webui.storage.get(conversationKey(conversation.id)) !== null) {
-        tryStore(conversationKey(conversation.id), conversation);
+      if (stored) {
+        tryStore(key, conversation);
       }
     }
     instructionsBox.value = text;
