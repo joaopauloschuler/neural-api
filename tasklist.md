@@ -2126,6 +2126,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Chat on plain HTTP (no Web Locks): a tab whose page is blocked for more
       than 250 ms cannot answer a claim, so another tab can take the chat it is
       answering (`claimConversation`, `webui/client/js/chat.js`).
+- [ ] Chat: when the chosen model disappears while the memory question is open,
+      the model used instead is loaded without its own question
+      (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
 
