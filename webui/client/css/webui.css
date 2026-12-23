@@ -1054,6 +1054,21 @@ h3[tabindex="-1"]:focus {
   padding: 0;
 }
 
+/* The found text keeps the whole width: Rename and Delete stand over the end of the title's line. */
+.conversation-row[data-state="idle"]:has(.conversation-excerpt:not([hidden])) {
+  position: relative;
+}
+
+.conversation-row[data-state="idle"]:has(.conversation-excerpt:not([hidden])) .icon-button {
+  position: absolute;
+  top: 0.1rem;
+  right: 0;
+}
+
+.conversation-row[data-state="idle"]:has(.conversation-excerpt:not([hidden])) [data-action="rename"] {
+  right: 2rem;
+}
+
 .conversation-row .icon-button {
   width: 2rem;
   height: 2rem;
@@ -1062,6 +1077,10 @@ h3[tabindex="-1"]:focus {
 
 .conversation-row:not([aria-current="true"]):not(:hover):not(:focus-within) .icon-button {
   display: none;
+}
+
+.conversation-row:is([aria-current="true"], :hover, :focus-within):has(.conversation-excerpt:not([hidden])) .conversation-title {
+  padding-right: 3.5rem;
 }
 
 .conversation-row[data-state="renaming"] [data-action="rename"] {
