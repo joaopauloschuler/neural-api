@@ -2003,8 +2003,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       streaming into, later saves bring it back. With `reasoning` true, text
       shows as the answer until `</think>` arrives.
 - [ ] Chat asks the memory question on Send only, not on regenerate or edit.
-- [ ] Music has no "Reuse settings" action (Image has one); `info.seed` and the
-      settings are stored with each clip.
 - [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
       arming happens per image and a failure only writes to stdout.
 - [ ] A queued job shows as "generating" with "Starts after ...", because
