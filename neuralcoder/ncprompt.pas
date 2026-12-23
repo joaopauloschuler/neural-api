@@ -88,7 +88,8 @@ function InstructionNotes(const FileName, Content: string): string;
 function PrependInstructions(const Task, Instructions: string): string;
 // Asks for a summary of OldSteps, a result of OldStepsText.
 function SummaryPrompt(const FirstTask, OldSteps: string): string;
-// The summary in a reply to SummaryPrompt, '' when there is none.
+// The summary in a reply to SummaryPrompt, '' when there is none. Without its tags
+// the reply counts as one, unless it goes on with the task.
 function SummaryFromReply(const Reply: string): string;
 // The part of the system prompt on Tools and on known programs found on PATH.
 function ProgramNotes(const Tools: TNCTools): string;
@@ -322,7 +323,10 @@ begin
   if AnswerStart(Reply) = 0 then exit('');
   Result := Copy(Reply, AnswerStart(Reply), MaxInt);
   TagPos := Pos(csSummaryTagOpen, Result);
-  if TagPos > 0 then Delete(Result, 1, TagPos + Length(csSummaryTagOpen) - 1);
+  if TagPos > 0 then Delete(Result, 1, TagPos + Length(csSummaryTagOpen) - 1)
+  else
+    with ParseReply(Reply, {CutAtTokenLimit=}false) do
+      if (Kind <> nrkNoTag) or (Length(Files) > 0) then exit('');
   // Backends may drop the stop string.
   TagPos := Pos(csSummaryTagClose, Result);
   if TagPos > 0 then SetLength(Result, TagPos - 1);

@@ -46,6 +46,7 @@ type
     FStopReasonWithoutStop: TNCStopReason;
     FReplyCount: integer;
     FContextLength: integer;
+    FSummaryReply: string; // to a request without a system prompt, when not ''
     FRequests: array of TNCMessages; // of each Generate call
   public
     constructor Create(const Replies: array of string;
@@ -132,6 +133,7 @@ type
     FAgentLoop: TNCAgentLoop;
     FShown, FStopText, FEvents: string;
     FReplyStep: integer; // of the reply text at the end of FEvents, else 0
+    FReducedSteps: integer; // of the last reduction
   public
     procedure TakeText(const S: string);
     procedure TakeEvent(const Event: TNCAgentEvent);
@@ -218,11 +220,22 @@ var
   Script: string;
   CharPos: integer;
 begin
-  if FReplyCount < Length(FReplies) then Script := FReplies[FReplyCount]
-  else Script := FReplies[High(FReplies)];
-  Inc(FReplyCount);
-  SetLength(FRequests, FReplyCount);
-  FRequests[FReplyCount - 1] := Copy(Messages);
+  SetLength(FRequests, Length(FRequests) + 1);
+  FRequests[High(FRequests)] := Copy(Messages);
+  if (FContextLength > 0) and (CountTokens(Messages) >= FContextLength) then
+  begin
+    Result.Text := '';
+    Result.StopReason := nsrContextFull;
+    exit;
+  end;
+  if (FSummaryReply <> '') and (Messages[0].Role = nrUser) then
+    Script := FSummaryReply
+  else
+  begin
+    if FReplyCount < Length(FReplies) then Script := FReplies[FReplyCount]
+    else Script := FReplies[High(FReplies)];
+    Inc(FReplyCount);
+  end;
   Scanner := TNCStopScanner.Create(StopStrings, OnText);
   try
     CharPos := 1;
@@ -848,9 +861,13 @@ begin
       Ord(Event.WriteResult), Event.FileSize]);
     nakCommandOutput: FEvents := FEvents + Format('|output:%s:%d',
       [Event.CommandResult.Output, Event.CommandResult.ExitCode]);
-    nakReduction: FEvents := FEvents + Format('|reduction:%d:%d:%s',
-      [Ord(Event.Reduction.Stage), Event.Reduction.StepCount, BoolToStr(
-      Event.Reduction.TokensAfter < Event.Reduction.TokensBefore, 'less', 'same')]);
+    nakReduction:
+    begin
+      FReducedSteps := Event.Reduction.StepCount;
+      FEvents := FEvents + Format('|reduction:%d:%d:%s',
+        [Ord(Event.Reduction.Stage), FReducedSteps, BoolToStr(
+        Event.Reduction.TokensAfter < Event.Reduction.TokensBefore, 'less', 'same')]);
+    end;
     nakFinalAnswer: FEvents := FEvents + '|answer:' + Event.Text;
     nakTurnEnd: FEvents := FEvents + '|end:' + IntToStr(Ord(Event.TurnResult));
   end;
@@ -2220,45 +2237,167 @@ begin
     Result := Result and ((Messages[Position].Role = nrUser) = Odd(Position));
 end;
 
-// A summary at every place a second task can have.
+procedure TestKeptSteps();
+var
+  Conversation: TNCConversation;
+  LongStep, Messages: integer;
+begin
+  // Step 0 is the first task, the replies follow.
+  Conversation := LongConversation(50);
+  Messages := High(Conversation.Messages);
+  LongStep := Length(Conversation.Messages[Messages].Content) +
+    Length(Conversation.Messages[Messages - 1].Content);
+  Check(FirstKeptStep(Conversation, High(Int64)) = 11, 'at most 40 steps stay');
+  Check((FirstKeptStep(Conversation, LongStep * 3) = 48) and
+    (FirstKeptStep(Conversation, LongStep * 3 - 1) = 49), 'the steps that fit stay');
+  Check(FirstKeptStep(Conversation, 1) = 50, 'the last step stays');
+  // The model has not seen the output of reply 5 yet.
+  Check(FirstKeptStep(LongConversation(5, 5), 1) = 5,
+    'the last reply stays with the task behind it');
+  Check(FirstKeptStep(LongConversation(3), High(Int64)) = 1, 'no old step');
+end;
+
+// A summary for every number of kept steps, with the second task at every place.
 procedure TestReplaceOldSteps();
 const
-  csReplyCount = 50;
+  csReplyCount = 6;
   csSummaryText = #10#10 + csSummaryOpen + #10'S'#10 + csSummaryClose;
 var
   Conversation: TNCConversation;
   Session: TNCScriptedSession;
   Removed: TNCMessage;
-  TaskPos, NewMessage, StepPos, OldCount, KeptMessages: integer;
-  Name, Start: string;
+  TaskPos, TaskStep, NewMessage, FirstKept, StepPos, OldCount, KeptMessages: integer;
+  Name, Start, WithTask, Failures: string;
+
+  procedure Expect(Condition: boolean; const What: string);
+  begin
+    if not Condition then Failures := Failures + LineEnding + What + Name;
+  end;
+
 begin
+  Failures := '';
   Session := TNCScriptedSession.Create(['ok']);
   try
     for TaskPos := 1 to csReplyCount do
       for NewMessage := 0 to 1 do
-      begin
-        Name := Format(' (second task after reply %d, %d)', [TaskPos, NewMessage]);
-        Conversation := LongConversation(csReplyCount, TaskPos, NewMessage = 1);
-        KeptMessages := Length(Conversation.Messages) - Conversation.Steps[
-          Length(Conversation.Steps) - csKeptRecentSteps].MessageCount;
-        OldStepsText(Conversation, OldCount);
-        Check(OldCount = 11 - Ord(TaskPos <= 10), 'steps to summarise' + Name);
-        ReplaceOldSteps(Conversation, 'S');
-        Session.FLoop.RestoreConversation(Conversation);
-        Start := 'first' + csSummaryText;
-        // The second task is step TaskPos + 1; the kept steps start at 12.
-        if TaskPos <= 11 then
-          Check(Session.Content(1) = Start + #10#10'second', 'both tasks stay' + Name)
-        else Check(Session.Content(1) = Start, 'first message' + Name);
-        if TaskPos <= 10 then Start := Start + #10#10'second';
-        Check(Alternates(Session.FLoop.Messages) and
-          (Length(Session.FLoop.Messages) - 2 = KeptMessages -
-          Ord((TaskPos = 11) and (NewMessage = 1))), 'valid sequence' + Name);
-        for StepPos := 1 to csKeptRecentSteps do Session.FLoop.UndoStep(Removed);
-        Check((Length(Session.FLoop.Messages) = 2) and (Session.Content(1) = Start),
-          'undo of the kept steps' + Name);
-      end;
+        for FirstKept := 2 to csReplyCount + 1 do
+        begin
+          Name := Format(' (second task after reply %d, %d, kept from step %d)',
+            [TaskPos, NewMessage, FirstKept]);
+          TaskStep := TaskPos + 1;
+          Conversation := LongConversation(csReplyCount, TaskPos, NewMessage = 1);
+          KeptMessages := Length(Conversation.Messages) -
+            Conversation.Steps[FirstKept].MessageCount;
+          OldStepsText(Conversation, FirstKept, OldCount);
+          Expect(OldCount = FirstKept - 1 - Ord(TaskStep < FirstKept),
+            'steps to summarise');
+          ReplaceOldSteps(Conversation, FirstKept, 'S');
+          Session.FLoop.RestoreConversation(Conversation);
+          Start := 'first' + csSummaryText;
+          WithTask := Start + #10#10'second';
+          if TaskStep <= FirstKept then
+            Expect(Session.Content(1) = WithTask, 'both tasks stay')
+          else Expect(Session.Content(1) = Start, 'first message');
+          if TaskStep < FirstKept then Start := WithTask;
+          Expect(Alternates(Session.FLoop.Messages) and
+            (Length(Session.FLoop.Messages) - 2 = KeptMessages -
+            Ord((TaskStep = FirstKept) and (NewMessage = 1))), 'valid sequence');
+          for StepPos := FirstKept to csReplyCount + 1 do
+            Session.FLoop.UndoStep(Removed);
+          Expect((Length(Session.FLoop.Messages) = 2) and
+            (Session.Content(1) = Start), 'undo of the kept steps');
+        end;
   finally
+    Session.Free;
+  end;
+  Check(Failures = '', 'summary in place of old steps:' + Failures);
+end;
+
+// Turns with long outputs on a context length that a few of them fill.
+procedure TestShortContext();
+const
+  csAnswer = '<final_answer>ok</final_answer>';
+  csLongOutput = '<runcode>printf "%0*d" 19000 7; echo END</runcode>';
+  csSummary = '<summary>S</summary>';
+var
+  Session: TNCScriptedSession;
+  Backend: TNCScriptedBackend;
+  Observer: TNCTurnObserver;
+  IsLastWhole: boolean; // in every request CheckRequests saw
+  Prose: string;
+
+  procedure Start(const Replies: array of string; ContextLength: integer);
+  begin
+    FreeAndNil(Session);
+    Session := TNCScriptedSession.Create(Replies);
+    Backend := Session.FBackend as TNCScriptedBackend;
+    Backend.FContextLength := ContextLength;
+    Backend.FSummaryReply := csSummary;
+    Session.FLoop.OnEvent := @Observer.TakeEvent;
+    Observer.FEvents := '';
+  end;
+
+  procedure CheckRequests(const Name: string);
+  var
+    Request: TNCMessages;
+    IsWithinLimit, IsValid: boolean;
+  begin
+    IsWithinLimit := true;
+    IsValid := true;
+    IsLastWhole := true;
+    for Request in Backend.FRequests do
+    begin
+      IsWithinLimit := IsWithinLimit and (Backend.CountTokens(Request) <=
+        Backend.FContextLength * csContextFraction);
+      if Request[0].Role = nrUser then continue; // for a summary
+      IsValid := IsValid and Alternates(Request) and
+        (Pos('task', Request[1].Content) = 1);
+      if Length(Request) > 2 then
+        IsLastWhole := IsLastWhole and (Length(Request[High(Request)].Content) > 19000);
+    end;
+    Check((Session.FLoop.FinalAnswer = 'ok') and (Pos('|reduction:', Observer.FEvents) > 0),
+      Name + ': reduced and answered');
+    Check(IsWithinLimit and IsValid, Name + ': every request is valid and fits');
+  end;
+
+begin
+  Session := nil;
+  Observer := TNCTurnObserver.Create();
+  try
+    Start([csLongOutput, csLongOutput, csLongOutput, csLongOutput, csLongOutput,
+      csLongOutput, csLongOutput, csLongOutput, csAnswer], 32768);
+    Session.Take('task');
+    CheckRequests('short context');
+    Check(IsLastWhole, 'the last output stays whole');
+
+    // Prose cannot be shortened, so that these steps need summaries.
+    Prose := StringOfChar('p', 9000) + csLongOutput;
+    Start([Prose, Prose, Prose, Prose, Prose, Prose, Prose, Prose, csAnswer], 32768);
+    Session.Take('task');
+    CheckRequests('short context, long replies');
+    Check(Pos('|reduction:' + IntToStr(Ord(nrsSummarized)), Observer.FEvents) > 0,
+      'summaries on a short context');
+
+    // One output that is larger than the share of the recent steps.
+    Start([csLongOutput, csAnswer], 0);
+    Backend.FContextLength := Session.FLoop.ContextTokens() + 6000;
+    Session.Take('task');
+    CheckRequests('one long output');
+    Check((Pos('bytes of output left out here', Session.Content(3)) > 0) and
+      (Length(Session.Content(3)) > 2 * csShortenedBytes) and
+      AnsiEndsStr('END'#10'Exit code: 0', Session.Content(3)),
+      'the last output is cut to the share');
+
+    // The old steps alone are longer than the context length.
+    Start([csAnswer], 0);
+    Session.FLoop.RestoreConversation(LongConversation(300));
+    Backend.FContextLength := 32768;
+    Session.Take('/compress');
+    Check((Backend.CountTokens(Backend.FRequests[0]) < 32768) and
+      (Pos('bytes of the history left out here', Backend.FRequests[0][0].Content) > 0)
+      and (Pos(csSummaryOpen, Session.Content(1)) > 0), 'summary request that is cut');
+  finally
+    Observer.Free;
     Session.Free;
   end;
 end;
@@ -2276,7 +2415,7 @@ var
   Tokens: integer;
   Prompt, Shown, Expected: string;
 
-  // 50 old replies, the context length so that they are Percent of the limit.
+  // 50 replies, the context length so that they are Percent of the limit.
   procedure Start(const Replies: array of string; Percent: integer);
   begin
     FreeAndNil(Session);
@@ -2291,7 +2430,20 @@ var
       Backend.FContextLength := Round(Tokens / csContextFraction * 100 / Percent);
   end;
 
-  // The task in progress is step 52: the replies 1 to 11 are old, 12 is kept.
+  // Whether the kept steps fill their share of the context length, not more.
+  function FillsShare(): boolean;
+  var
+    Position, KeptTokens, StepTokens: integer;
+  begin
+    KeptTokens := Length('next') div csBytesPerToken;
+    for Position := 2 + 2 * Observer.FReducedSteps to High(Before) do
+      Inc(KeptTokens, Length(Before[Position].Content) div csBytesPerToken);
+    StepTokens := (Length(Before[2].Content) + Length(Before[3].Content))
+      div csBytesPerToken;
+    Result := (KeptTokens <= Backend.FContextLength * csKeptFraction) and
+      (KeptTokens + StepTokens + 100 > Backend.FContextLength * csKeptFraction);
+  end;
+
   function SameMessages(FromPos, Shift: integer): boolean;
   var
     Position: integer;
@@ -2318,10 +2470,12 @@ begin
     Start([csAnswer], 105);
     Shown := Session.Take('next');
     Check((Backend.ReplyCount = 1) and
-      (Pos('|reduction:' + IntToStr(Ord(nrsShortened)) + ':11:less|', Observer.FEvents)
-      = 1) and (Pos('[context: shortened the outputs and files of 11 old steps, ',
-      Shown) > 0), 'stage 1: ' + Observer.FEvents);
-    Check((Session.Content(1) = 'first') and SameMessages(24, 0),
+      (Pos(Format('|reduction:%d:%d:less|', [Ord(nrsShortened),
+      Observer.FReducedSteps]), Observer.FEvents) = 1) and
+      (Pos(Format('[context: shortened the outputs and files of %d steps, ',
+      [Observer.FReducedSteps]), Shown) > 0), 'stage 1: ' + Observer.FEvents);
+    Check((Session.Content(1) = 'first') and FillsShare() and
+      SameMessages(2 + 2 * Observer.FReducedSteps, 0),
       'stage 1 leaves the first task and the recent steps');
     Check((Length(Session.Content(22)) < 700) and (Length(Session.Content(23)) < 600)
       and (Pos('bytes of the file left out here', Session.Content(22)) > 0) and
@@ -2335,12 +2489,13 @@ begin
     Session.Take('/session-load ' + Folder + 'r');
     Check(ConversationText(Session.FLoop) = Expected, 'session after stage 1');
 
-    Start([csSummaryReply, csAnswer], 125);
+    Start([csSummaryReply, csAnswer], 200);
     Session.Take('next');
-    Check((Backend.ReplyCount = 2) and (Pos('|reduction:0:11:less|reduction:' +
-      IntToStr(Ord(nrsSummarized)) + ':11:less|', Observer.FEvents) = 1),
-      'stage 2: ' + Observer.FEvents);
-    Check((Session.Content(1) = csSummaryText) and SameMessages(24, 22) and
+    Check((Backend.ReplyCount = 2) and (Pos(Format('|reduction:%d:%d:less' +
+      '|reduction:%d:%d:less|', [Ord(nrsShortened), Observer.FReducedSteps,
+      Ord(nrsSummarized), Observer.FReducedSteps]), Observer.FEvents) = 1), 'stage 2: ' + Observer.FEvents);
+    Check((Session.Content(1) = csSummaryText) and FillsShare() and
+      SameMessages(2 + 2 * Observer.FReducedSteps, 2 * Observer.FReducedSteps) and
       Alternates(Backend.FRequests[1]), 'stage 2 keeps the recent steps');
     Prompt := Backend.FRequests[0][0].Content;
     Check((Length(Backend.FRequests[0]) = 1) and
@@ -2348,20 +2503,22 @@ begin
       (Pos('what is still open', Prompt) > 0) and
       (Pos('<first_task>first</first_task>', Prompt) > 0) and
       (Pos('<model_output>reply 1<savetofile', Prompt) > 0) and
-      (Pos('<result>output 11 ', Prompt) > 0) and (Pos('output 12', Prompt) = 0) and
+      (Pos('<result>output 11 ', Prompt) > 0) and
+      (Pos(Format('<result>output %d ', [Observer.FReducedSteps]), Prompt) > 0) and
+      (Pos(Format('output %d ', [Observer.FReducedSteps + 1]), Prompt) = 0) and
       (Pos('secret', Prompt) = 0) and AnsiEndsStr('</summary>'#10, Prompt),
       'summary prompt');
 
-    Start(['', csAnswer], 125);
+    Start(['', csAnswer], 200);
     Session.Take('next');
-    Check((Pos('|reduction:' + IntToStr(Ord(nrsFailed)) + ':11:same|',
-      Observer.FEvents) > 0) and (Length(Session.FLoop.Messages) = Length(Before) + 1)
+    Check((Pos(Format('|reduction:%d:%d:same|', [Ord(nrsFailed),
+      Observer.FReducedSteps]), Observer.FEvents) > 0) and (Length(Session.FLoop.Messages) = Length(Before) + 1)
       and (Session.FLoop.FinalAnswer = 'ok'), 'the turn goes on without a summary');
 
     // 51 steps: the replies 1 to 10 are old.
     Start([csSummaryReply], 0);
     Shown := Session.Take('/compress');
-    Check((Pos(Format('[context: summarized 10 old steps, %d -> %d tokens]'#10,
+    Check((Pos(Format('[context: summarized 10 steps, %d -> %d tokens]'#10,
       [Tokens, Session.FLoop.ContextTokens()]), Shown) = 1) and
       (Session.FLoop.StepCount() = 42) and (Session.Content(1) = csSummaryText),
       '/compress: ' + Shown);
@@ -2378,6 +2535,12 @@ begin
       (Session.Content(1) = 'first') and (Session.FLoop.StepCount() = 1),
       'undo of the summary');
 
+    Start([csSummaryReply], 0);
+    Expected := ConversationText(Session.FLoop);
+    Session.FLoop.RequestStop();
+    Check(Session.FLoop.Compress() and (ConversationText(Session.FLoop) = Expected)
+      and not Session.FLoop.StopRequested(), 'a stopped summary changes nothing');
+
     Start([csAnswer], 0);
     Backend.FContextLength := Tokens * 2;
     Check(Pos(' tokens, 50%', Session.Take('/show-stats')) > 0, 'context in /show-stats');
@@ -2388,6 +2551,11 @@ begin
     Observer.Free;
     Session.Free;
   end;
+  Check((SummaryFromReply('I did it.') = 'I did it.') and
+    (SummaryFromReply('Next: <runcode>ls</runcode>') = '') and
+    (SummaryFromReply('<think>hm') = '') and
+    (SummaryFromReply('<summary>I ran <runcode>ls</runcode>') =
+    'I ran <runcode>ls</runcode>'), 'summary in a reply');
   Check((ContextPercentText(69, true) = #27'[32m69%'#27'[0m') and
     (ContextPercentText(70, true) = #27'[33m70%'#27'[0m') and
     (ContextPercentText(89, true) = #27'[33m89%'#27'[0m') and
@@ -2621,7 +2789,9 @@ begin
   TestReplInput();
   TestInTemporaryFolder(@TestReplCommands);
   TestUndoSteps();
+  TestKeptSteps();
   TestReplaceOldSteps();
+  TestShortContext();
   TestInTemporaryFolder(@TestReduction);
   TestInTemporaryFolder(@TestSessionFile);
   TestInTemporaryFolder(@TestReplProvider);

@@ -35,10 +35,16 @@ const
   csContextFraction = 0.75;      // COMPRESSION_CONTEXT_FRACTION
   csContextWarnPercent = 70;     // CONTEXT_USE_WARN_PERCENT
   csContextAlertPercent = 90;    // CONTEXT_USE_ALERT_PERCENT
-  csKeptRecentSteps = 40;        // keep_recent_steps
+  csMaxKeptSteps = 40;           // keep_recent_steps
   csStepsBetweenReductions = 10; // max_uncompressed_steps - keep_recent_steps
   csMinReducedBytes = 4096;      // min_compression_chars
   csShortenedBytes = 500;        // what its summary prompt shows of a long reply
+
+  // Shares of the context length without a counterpart in bpsa. The kept steps get
+  // half of csContextFraction; the system prompt, the tasks, the summary and new
+  // steps share the other half.
+  csKeptFraction = 0.375;
+  csReducedFraction = 0.6;       // a reduction that ends above it is not enough
 
   csSummaryOpen = '[COMPRESSED HISTORY - earlier steps summarized]';
   csSummaryClose = '[END COMPRESSED HISTORY]';
@@ -59,18 +65,24 @@ type
     PendingReport: string;
   end;
 
-// "Old" steps are the ones between the first task and the last csKeptRecentSteps.
+// The first of the last steps that stay: at most csMaxKeptSteps that fit in KeptBytes,
+// but always the last reply and what follows it. 1 or less: there is no old step.
+function FirstKeptStep(const Conversation: TNCConversation; KeptBytes: Int64): integer;
 
-// Cuts the long command outputs and file bodies of the old steps to head and tail.
-// Returns how many steps changed: 0 when it would save less than csMinReducedBytes.
-function ShortenOldSteps(var Conversation: TNCConversation): integer;
+// "Old" steps are the ones between the first task and FirstKept.
+
+// Cuts long outputs and file bodies: of the old steps, and of the last reply when it
+// exceeds KeptBytes. Returns the steps changed, 0 when it saves too little.
+function ShortenSteps(var Conversation: TNCConversation; FirstKept: integer;
+  KeptBytes: Int64): integer;
 // The old steps as text for the model that summarises them. StepCount leaves out
 // what stays or was a summary before; 0 when there is nothing to summarise.
-function OldStepsText(const Conversation: TNCConversation;
+function OldStepsText(const Conversation: TNCConversation; FirstKept: integer;
   out StepCount: integer): string;
 // Puts Summary in the place of the old steps, as one step that joins the first
 // task. The latest task stays too. OldStepsText has to give a StepCount above 0.
-procedure ReplaceOldSteps(var Conversation: TNCConversation; const Summary: string);
+procedure ReplaceOldSteps(var Conversation: TNCConversation; FirstKept: integer;
+  const Summary: string);
 // Tokens as a percentage of ContextLength, which is above 0.
 function ContextPercent(Tokens, ContextLength: integer): integer;
 // The task that starts the conversation; needs a second step.
@@ -150,13 +162,37 @@ begin
     TextEnd(Conversation, StepPos, MessagePos));
 end;
 
-// The first step that stays; 1 or less when there is no old step.
-function FirstKeptStep(const Conversation: TNCConversation): integer;
+// 0 when there is no reply.
+function LastReplyStep(const Conversation: TNCConversation): integer;
 begin
-  Result := Length(Conversation.Steps) - csKeptRecentSteps;
+  Result := High(Conversation.Steps);
+  while (Result > 0) and (StepKind(Conversation, Result) <> skReply) do Dec(Result);
+  if Result < 0 then Result := 0;
+end;
+
+function StepBytes(const Conversation: TNCConversation; StepPos: integer): integer;
+begin
+  if StepKind(Conversation, StepPos) <> skReply then
+    exit(Length(TaskText(Conversation, StepPos)));
+  Result := Length(ReportText(Conversation, StepPos)) + Length(
+    Conversation.Messages[Conversation.Steps[StepPos].MessageCount].Content);
+end;
+
+function FirstKeptStep(const Conversation: TNCConversation; KeptBytes: Int64): integer;
+var
+  LastReply: integer;
+begin
+  Result := Length(Conversation.Steps);
   // A session file may hold a conversation without the steps of its start.
-  if (Result > 1) and ((Conversation.Steps[0].MessageCount <> 1) or
-    (Conversation.Steps[1].MessageCount <> 2)) then Result := 0;
+  if (Result < 2) or (Conversation.Steps[0].MessageCount <> 1) or
+    (Conversation.Steps[1].MessageCount <> 2) then exit(0);
+  LastReply := LastReplyStep(Conversation);
+  while (Result > 1) and (Length(Conversation.Steps) - Result < csMaxKeptSteps) do
+  begin
+    Dec(KeptBytes, StepBytes(Conversation, Result - 1));
+    if (KeptBytes < 0) and (Result <= LastReply) then exit;
+    Dec(Result);
+  end;
 end;
 
 function FirstTask(const Conversation: TNCConversation): string;
@@ -169,11 +205,11 @@ begin
   Result := AnsiStartsStr(csSummaryOpen, TrimLeft(StepText));
 end;
 
-// A text that was shortened before is below the limit.
-function Shortened(const S, What: string): string;
+// A text that was shortened to MaxBytes before stays as it is.
+function Shortened(const S, What: string; MaxBytes: integer): string;
 begin
-  if Length(S) <= 2 * csShortenedBytes then Result := S
-  else Result := CutHeadAndTail(S, csShortenedBytes, What);
+  if Length(S) <= MaxBytes + csShortenedBytes then Result := S
+  else Result := CutHeadAndTail(S, MaxBytes, What);
 end;
 
 function ShortenFiles(const Reply: string): string;
@@ -186,7 +222,7 @@ begin
   SearchFrom := AnswerStart(Reply);
   for FileTag in ParseReply(Reply, {CutAtTokenLimit=}false).Files do
   begin
-    ShortBody := Shortened(FileTag.Content, 'the file');
+    ShortBody := Shortened(FileTag.Content, 'the file', csShortenedBytes);
     if ShortBody = FileTag.Content then continue;
     BodyStart := PosEx(FileTag.Content, Result, SearchFrom);
     Result := Copy(Result, 1, BodyStart - 1) + ShortBody +
@@ -195,11 +231,11 @@ begin
   end;
 end;
 
-function ShortenOldSteps(var Conversation: TNCConversation): integer;
+function ShortenSteps(var Conversation: TNCConversation; FirstKept: integer;
+  KeptBytes: Int64): integer;
 var
   Shorter: TNCConversation;
-  StepPos, ReplyPos, SavedBytes: integer;
-  Report: string;
+  StepPos, LastReply, SavedBytes, ChangedCount: integer;
   IsChanged: boolean;
 
   // The first OldLength bytes of a message become NewText.
@@ -220,38 +256,58 @@ var
     IsChanged := true;
   end;
 
+  // The reply StepPos: its files, and its report to what they leave of MaxBytes.
+  procedure ShortenReply(MaxBytes: Int64);
+  var
+    ReplyPos: integer;
+    Report: string;
+  begin
+    IsChanged := false;
+    ReplyPos := Shorter.Steps[StepPos].MessageCount;
+    Change(ReplyPos, Length(Shorter.Messages[ReplyPos].Content),
+      ShortenFiles(Shorter.Messages[ReplyPos].Content));
+    Dec(MaxBytes, Length(Shorter.Messages[ReplyPos].Content));
+    if MaxBytes < csShortenedBytes then MaxBytes := csShortenedBytes;
+    Report := ReportText(Shorter, StepPos);
+    if Length(Report) > MaxBytes then
+      Change(ReplyPos + 1, Length(Report), Shortened(Report, 'output', MaxBytes));
+    if IsChanged then Inc(ChangedCount);
+  end;
+
 begin
-  Result := 0;
   SavedBytes := 0;
+  ChangedCount := 0;
   Shorter := Conversation;
   Shorter.Messages := Copy(Conversation.Messages);
   Shorter.Steps := Copy(Conversation.Steps);
-  for StepPos := 1 to FirstKeptStep(Conversation) - 1 do
+  StepPos := 1;
+  while StepPos < FirstKept do
   begin
-    if StepKind(Shorter, StepPos) <> skReply then continue;
-    IsChanged := false;
-    ReplyPos := Shorter.Steps[StepPos].MessageCount;
-    Report := ReportText(Shorter, StepPos);
-    if Report <> '' then
-      Change(ReplyPos + 1, Length(Report), Shortened(Report, 'output'));
-    Change(ReplyPos, Length(Shorter.Messages[ReplyPos].Content),
-      ShortenFiles(Shorter.Messages[ReplyPos].Content));
-    if IsChanged then Inc(Result);
+    if StepKind(Shorter, StepPos) = skReply then ShortenReply(0);
+    Inc(StepPos);
+  end;
+  LastReply := LastReplyStep(Shorter);
+  if (LastReply > 0) and (LastReply >= FirstKept) then
+  begin
+    StepPos := LastReply;
+    if StepBytes(Shorter, StepPos) > KeptBytes then ShortenReply(KeptBytes);
   end;
   if SavedBytes < csMinReducedBytes then exit(0);
   Conversation := Shorter;
+  Result := ChangedCount;
 end;
 
 // The latest task when it is an old step other than a summary, else 0.
-function OldLatestTask(const Conversation: TNCConversation): integer;
+function OldLatestTask(const Conversation: TNCConversation;
+  FirstKept: integer): integer;
 begin
   Result := High(Conversation.Steps);
   while (Result > 0) and (StepKind(Conversation, Result) = skReply) do Dec(Result);
-  if (Result >= FirstKeptStep(Conversation)) or
+  if (Result >= FirstKept) or
     ((Result > 0) and IsSummary(TaskText(Conversation, Result))) then Result := 0;
 end;
 
-function OldStepsText(const Conversation: TNCConversation;
+function OldStepsText(const Conversation: TNCConversation; FirstKept: integer;
   out StepCount: integer): string;
 var
   StepPos, LatestTask, ReplyPos: integer;
@@ -266,8 +322,8 @@ var
 begin
   Result := '';
   StepCount := 0;
-  LatestTask := OldLatestTask(Conversation);
-  for StepPos := 1 to FirstKeptStep(Conversation) - 1 do
+  LatestTask := OldLatestTask(Conversation, FirstKept);
+  for StepPos := 1 to FirstKept - 1 do
   begin
     Result := Result + '<step>' + LineEnding;
     if StepKind(Conversation, StepPos) = skReply then
@@ -296,10 +352,11 @@ begin
   end;
 end;
 
-procedure ReplaceOldSteps(var Conversation: TNCConversation; const Summary: string);
+procedure ReplaceOldSteps(var Conversation: TNCConversation; FirstKept: integer;
+  const Summary: string);
 var
   Old, New: TNCConversation;
-  FirstKept, LatestTask, StepPos, MarkCount: integer;
+  LatestTask, StepPos, MarkCount: integer;
   JoinedPos: integer;  // the message whose end goes into the first user message
   Joined: string;      // what the kept steps have of it
   FirstMessage: string;
@@ -315,8 +372,7 @@ var
 begin
   Old := Conversation;
   New := Default(TNCConversation);
-  FirstKept := FirstKeptStep(Old);
-  LatestTask := OldLatestTask(Old);
+  LatestTask := OldLatestTask(Old, FirstKept);
   JoinedPos := Old.Steps[FirstKept].MessageCount - 1;
   case StepKind(Old, FirstKept) of
     skNewTask:

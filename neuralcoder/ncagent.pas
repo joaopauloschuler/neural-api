@@ -133,11 +133,15 @@ type
     // Tells the user and the front end; Failure is for nrsFailed.
     procedure ReportReduction(Stage: TNCReductionStage; StepCount,
       TokensBefore: integer; const Failure: string = '');
+    // The share of the recent steps in a conversation of Tokens.
+    function KeptBytes(Tokens: integer): Int64;
+    // Request for a summary of the old steps, cut when the context length needs it.
+    function SummaryRequest(var Reduced: TNCConversation;
+      FirstKept: integer): TNCMessages;
     // False when there are no old steps worth a summary.
-    function SummarizeOldSteps(): boolean;
-    // Before a reply: shortens the old steps when the conversation is above the
-    // limit, and summarises them when that is not enough. In between it leaves the
-    // conversation alone, so that a local model keeps its KV cache.
+    function SummarizeOldSteps(FirstKept: integer): boolean;
+    // Before a reply above the limit: shortens the old steps, then summarises them
+    // when that is not enough. Else the conversation and its KV cache stay.
     procedure ReduceIfNeeded();
     // Asks for approval unless a stop was requested, before or meanwhile.
     function MayAct(const TagType, Content: string;
@@ -177,9 +181,8 @@ type
     // starts a new conversation.
     procedure RestoreConversation(const Conversation: TNCConversation);
     function Conversation(): TNCConversation;
-    // Puts a summary in the place of all but the first task and the last
-    // csKeptRecentSteps steps, whatever the context length. False when there is too
-    // little to summarise. RequestStop ends it.
+    // Puts a summary in the place of all but the tasks and the recent steps, also
+    // below the limit. False when there is too little to summarise. RequestStop ends it.
     function Compress(): boolean;
     // Tokens of the conversation as the backend counts them.
     function ContextTokens(): integer;
@@ -308,6 +311,7 @@ begin
     Removed := FMessages[Mark.MessageCount]
   else Removed.Content :=
     Copy(FMessages[High(FMessages)].Content, Mark.LastLength + 1, MaxInt);
+  FNextReductionStep := 0;
   SetLength(FMessages, Mark.MessageCount);
   if FMessages[High(FMessages)].Role = nrUser then
     SetLength(FMessages[High(FMessages)].Content, Mark.LastLength);
@@ -408,53 +412,85 @@ procedure TNCAgentLoop.ReportReduction(Stage: TNCReductionStage; StepCount,
   TokensBefore: integer; const Failure: string);
 var
   Event: TNCAgentEvent;
-  Change: string;
+  Change, Steps: string;
 begin
   Event := NewEvent(nakReduction);
   Event.Reduction.Stage := Stage;
   Event.Reduction.StepCount := StepCount;
   Event.Reduction.TokensBefore := TokensBefore;
   Event.Reduction.TokensAfter := ContextTokens();
-  Change := Format('%d old steps, %d -> %d tokens]', [StepCount, TokensBefore,
+  Steps := IntToStr(StepCount) + ' step';
+  if StepCount <> 1 then Steps := Steps + 's';
+  Change := Format('%s, %d -> %d tokens]', [Steps, TokensBefore,
     Event.Reduction.TokensAfter]);
   case Stage of
     nrsShortened: Event.Text := '[context: shortened the outputs and files of ' + Change;
     nrsSummarized: Event.Text := '[context: summarized ' + Change;
-    nrsFailed: Event.Text := Format('[context: %d old steps stay, there is no' +
-      ' summary: %s]', [StepCount, Failure]);
+    nrsFailed: Event.Text := Format('[context: no summary of %s: %s]',
+      [Steps, Failure]);
   end;
   Print(Event.Text + LineEnding);
   SendEvent(Event);
 end;
 
-function TNCAgentLoop.SummarizeOldSteps(): boolean;
-var
-  Reduced: TNCConversation;
-  Request: TNCMessages;
-  OldSteps, Summary, Failure: string;
-  OldStepCount, TokensBefore: integer;
+function TNCAgentLoop.KeptBytes(Tokens: integer): Int64;
+begin
+  if (FBackend.ContextLength() = 0) or (Tokens = 0) then exit(High(Int64));
+  Result := Trunc(FBackend.ContextLength() * csKeptFraction *
+    MessageBytes(FMessages) / Tokens);
+end;
 
-  procedure BuildRequest();
+function TNCAgentLoop.SummaryRequest(var Reduced: TNCConversation;
+  FirstKept: integer): TNCMessages;
+var
+  OldSteps: string;
+  OldStepCount, Tokens, MaxBytes: integer;
+
+  procedure Build();
   begin
-    OldSteps := OldStepsText(Reduced, OldStepCount);
-    Request[0] := NCMessage(nrUser, SummaryPrompt(FirstTask(Reduced), OldSteps));
+    Result[0] := NCMessage(nrUser, SummaryPrompt(FirstTask(Reduced), OldSteps));
+    Tokens := FBackend.CountTokens(Result);
   end;
 
 begin
+  SetLength(Result, 1);
+  OldSteps := OldStepsText(Reduced, FirstKept, OldStepCount);
+  Build();
+  if Tokens <= ReductionLimit() then exit;
+  if ShortenSteps(Reduced, FirstKept, High(Int64)) > 0 then
+  begin
+    OldSteps := OldStepsText(Reduced, FirstKept, OldStepCount);
+    Build();
+  end;
+  if (ReductionLimit() = 0) or (Tokens <= ReductionLimit()) then exit;
+  MaxBytes := Length(OldSteps) - Round((Tokens - ReductionLimit()) *
+    (MessageBytes(Result) / Tokens));
+  if MaxBytes < csMinReducedBytes then MaxBytes := csMinReducedBytes;
+  OldSteps := CutHeadAndTail(OldSteps, MaxBytes, 'the history');
+  Build();
+end;
+
+function TNCAgentLoop.SummarizeOldSteps(FirstKept: integer): boolean;
+var
+  Reduced: TNCConversation;
+  Request: TNCMessages;
+  Reply: TNCReply;
+  OldSteps, Summary, Failure: string;
+  OldStepCount, TokensBefore: integer;
+begin
   Reduced := Conversation();
-  OldSteps := OldStepsText(Reduced, OldStepCount);
+  OldSteps := OldStepsText(Reduced, FirstKept, OldStepCount);
   if (OldStepCount = 0) or (Length(OldSteps) < csMinReducedBytes) then exit(false);
   Result := true;
   TokensBefore := ContextTokens();
-  SetLength(Request, 1);
-  BuildRequest();
-  // The request has to fit the context length too.
-  if FBackend.CountTokens(Request) > ReductionLimit() then
-    if ShortenOldSteps(Reduced) > 0 then BuildRequest();
+  Request := SummaryRequest(Reduced, FirstKept);
   Summary := '';
   Failure := 'the reply holds none';
   try
-    Summary := SummaryFromReply(Generate(Request, [csSummaryTagClose], nil).Text);
+    Reply := Generate(Request, [csSummaryTagClose], nil);
+    if Reply.StopReason = nsrContextFull then
+      Failure := 'the context length is too short for it'
+    else Summary := SummaryFromReply(Reply.Text);
   except
     on E: ENCBackendError do Failure := E.Message;
   end;
@@ -473,7 +509,7 @@ begin
     ReportReduction(nrsFailed, OldStepCount, TokensBefore, Failure);
     exit;
   end;
-  ReplaceOldSteps(Reduced, Summary);
+  ReplaceOldSteps(Reduced, FirstKept, Summary);
   FMessages := Reduced.Messages;
   FSteps := Reduced.Steps;
   ReportReduction(nrsSummarized, OldStepCount, TokensBefore);
@@ -482,8 +518,8 @@ end;
 procedure TNCAgentLoop.ReduceIfNeeded();
 var
   Reduced: TNCConversation;
-  Tokens, ShortenedCount: integer;
-  HasTried: boolean;
+  Tokens, ShortenedCount, FirstKept, EnoughTokens: integer;
+  RecentBytes: Int64;
 begin
   if ReductionLimit() = 0 then exit;
   Tokens := ContextTokens();
@@ -491,17 +527,21 @@ begin
     (ContextPercent(Tokens, FBackend.ContextLength()) < csContextAlertPercent)) then
     exit;
   Reduced := Conversation();
-  ShortenedCount := ShortenOldSteps(Reduced);
-  HasTried := ShortenedCount > 0;
-  if HasTried then
+  RecentBytes := KeptBytes(Tokens);
+  FirstKept := FirstKeptStep(Reduced, RecentBytes);
+  ShortenedCount := ShortenSteps(Reduced, FirstKept, RecentBytes);
+  if ShortenedCount > 0 then
   begin
     FMessages := Reduced.Messages;
     FSteps := Reduced.Steps;
     ReportReduction(nrsShortened, ShortenedCount, Tokens);
   end;
-  if (ContextTokens() > ReductionLimit()) and SummarizeOldSteps() then
-    HasTried := true;
-  if HasTried then FNextReductionStep := StepCount() + csStepsBetweenReductions;
+  EnoughTokens := Trunc(FBackend.ContextLength() * csReducedFraction);
+  if (ShortenedCount > 0) and (ContextTokens() <= EnoughTokens) then exit;
+  // A wait only after a try that won little: else the next output may need another.
+  if (SummarizeOldSteps(FirstKept) or (ShortenedCount > 0)) and
+    (ContextTokens() > EnoughTokens) then
+    FNextReductionStep := StepCount() + csStepsBetweenReductions;
 end;
 
 function TNCAgentLoop.Compress(): boolean;
@@ -509,7 +549,8 @@ begin
   FTurnInputTokens := 0;
   FTurnOutputTokens := 0;
   try
-    Result := SummarizeOldSteps();
+    Result := SummarizeOldSteps(FirstKeptStep(Conversation(),
+      KeptBytes(ContextTokens())));
   finally
     ClearStopRequest();
   end;

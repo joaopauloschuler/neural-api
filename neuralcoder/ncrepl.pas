@@ -539,9 +539,8 @@ begin
     if TurnResult = ntrStopped then
       Failure := Failure + ' The conversation is kept.'
     else if TurnResult = ntrContextFull then
-      Failure := Failure + LineEnding + '/compress summarises all but the last ' +
-        StepsText(csKeptRecentSteps) + ', /undo-steps makes room, /clear starts a' +
-        ' new conversation.';
+      Failure := Failure + LineEnding + '/compress summarises the old steps,' +
+        ' /undo-steps makes room, /clear starts a new conversation.';
   except
     on E: Exception do Failure := 'Error: ' + E.Message;
   end;
@@ -635,9 +634,8 @@ begin
   Inc(FStats.InputTokens, FAgentLoop.TurnInputTokens);
   Inc(FStats.OutputTokens, FAgentLoop.TurnOutputTokens);
   if not IsWorthIt then
-    PrintLine('Nothing to summarise: the first task and the last ' +
-      StepsText(csKeptRecentSteps) + ' stay as they are, and there is too little' +
-      ' between them.');
+    PrintLine('Nothing to summarise: the first task and the recent steps stay as' +
+      ' they are, and there is too little between them.');
 end;
 
 procedure TNCRepl.UndoSteps(const CountText: string);

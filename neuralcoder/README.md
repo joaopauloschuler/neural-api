@@ -48,7 +48,7 @@ acts. `--auto-approve on` or `/auto-approve on` stops the questions.
 - `!CMD` runs a command; `!!CMD` also gives its output to the next task;
   `!!!CMD` sends the output to the model at once
 - `/auto-approve [on|off]`, `/cd DIR`, `/pwd`, `/model [NAME]`
-- `/compress`: the model summarises all but the first task and the last 40 steps
+- `/compress`: the model summarises all but the tasks and the recent steps
 - `/clear`, `/undo-steps [N]`, `/session-save FILE`, `/session-load FILE`
 - `/show-config` (also lists the tools), `/show-stats`, `/help`, `/exit`
 - Ctrl-C stops the running task; a `\` at the end of a line continues it
@@ -56,9 +56,12 @@ acts. `--auto-approve on` or `/auto-approve on` stops the questions.
 ## Context length
 
 Above 75% of the context length, NeuralCoder shortens the outputs and files of
-all but the last 40 steps, and then lets the model summarise them. A local model
-has the length of `--ctx`; for a provider give `--context-length N`. Without it
-nothing is reduced unless you type `/compress`.
+the old steps, and lets the model summarise these steps when that is not enough.
+The first task, the latest task and the recent steps stay: as many of the last 40
+steps as fit in 37.5% of the context length, and at least the last one, whose
+output is shortened when it alone is larger. A local model has the length of
+`--ctx`; for a provider give `--context-length N`. Without it nothing is reduced
+unless you type `/compress`, which then keeps the last 40 steps.
 
 ## Tools
 
