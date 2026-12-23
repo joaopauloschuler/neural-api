@@ -1457,6 +1457,13 @@ h3[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+/* What is approved stays in the order it runs in: right-to-left letters would move the text around them. */
+.coder-card-path,
+.coder-card [data-field="content"] {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
 .coder-card-result {
   padding: 0.5rem 1rem;
   border-top: 1px solid var(--bs-border-color);

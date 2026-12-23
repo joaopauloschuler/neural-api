@@ -20,6 +20,9 @@
   // The control and invisible format characters of NextDisplayEscape
   // (neuralcoder/nctext.pas); a tab and a line feed stay.
   var HIDDEN_CHARS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u{600}-\u{605}\u{61c}\u{6dd}\u{70f}\u{890}\u{891}\u{8e2}\u{180e}\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{2064}\u{2066}-\u{206f}\u{feff}\u{fff9}-\u{fffb}\u{110bd}\u{110cd}\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0001}\u{e0020}-\u{e007f}]/gu;
+  // In what is approved also the blanks and marks that look like a space or like
+  // nothing (no-break space, variation selectors); prose may use them.
+  var UNCLEAR_CHARS = new RegExp(HIDDEN_CHARS.source + '|(?! )\\p{Zs}|\\p{Default_Ignorable_Code_Point}|\\u{2800}', 'gu');
   var BLOCK_TAG = /<(runcode|final_answer|savetofile|appendtofile)(\s[^>\n]*)?>/gi;
   var BACKTICK = '\x60';
   var LABELS = { runcode: 'Command', savetofile: 'Save file', appendtofile: 'Append to file' };
@@ -65,11 +68,12 @@
     return '\\' + { 2: 'x', 4: 'u', 8: 'U' }[digits] + code.toString(16).padStart(digits, '0');
   }
 
-  // Puts text into element as text nodes, each hidden character as a marked escape.
-  function setMarkedText(element, text) {
+  // Puts text into element as text nodes, each character of markedChars
+  // (HIDDEN_CHARS when left out) as a marked escape.
+  function setMarkedText(element, text, markedChars) {
     var content = document.createDocumentFragment();
     var textStart = 0;
-    text.replace(HIDDEN_CHARS, function (character, position) {
+    text.replace(markedChars || HIDDEN_CHARS, function (character, position) {
       var mark = document.createElement('span');
       mark.className = 'coder-mark';
       mark.textContent = escapeOf(character);
@@ -190,7 +194,7 @@
     var element = webui.cloneTemplate('tpl-coder-card');
     var added = { tag: tag, approvalId: null, element: element };
     webui.fillFields(element, { label: LABELS[tag] });
-    setMarkedText(webui.field(element, 'path'), (path || '').replace(/\n/g, '\\x0a'));
+    setMarkedText(webui.field(element, 'path'), (path || '').replace(/\n/g, '\\x0a'), UNCLEAR_CHARS);
     setCardContent(added, content);
     list.appendChild(element);
     return added;
@@ -198,7 +202,7 @@
 
   function setCardContent(target, content) {
     webui.field(target.element, 'content-block').hidden = content === null;
-    setMarkedText(webui.field(target.element, 'content'), content || '');
+    setMarkedText(webui.field(target.element, 'content'), content || '', UNCLEAR_CHARS);
   }
 
   function setCardState(target, state, stateText) {
@@ -302,7 +306,9 @@
   // The content of a file that never came to an approval, from the reply.
   function replyFileContent(event) {
     var block = (reply ? replyBlocks(reply.text) : []).filter(function (other) {
-      return other.tag === event.tag && other.attributes.indexOf(event.file_name) >= 0;
+      return other.tag === event.tag && ['"', '\''].some(function (quote) {
+        return other.attributes.indexOf(quote + event.file_name + quote) >= 0;
+      });
     })[0];
     return block ? block.content : null;
   }
@@ -372,16 +378,19 @@
   function addAnswer(event) {
     noteShown('final_answer', event.text);
     var element = webui.cloneTemplate('tpl-coder-answer');
-    webui.renderMarkdown(webui.field(element, 'text'), withPlainLineEnds(event.text).replace(HIDDEN_CHARS, escapeOf));
+    var text = withPlainLineEnds(event.text).replace(HIDDEN_CHARS, escapeOf);
+    webui.renderMarkdown(webui.field(element, 'text'), text);
     element.querySelector('[data-action="copy"]').addEventListener('click', function (clickEvent) {
-      webui.copyText(clickEvent.currentTarget, event.text);
+      webui.copyText(clickEvent.currentTarget, text);
     });
     list.appendChild(element);
   }
 
   function addEnd(event) {
     endReply();
-    if (card) {
+    if (card && event.result === 'error' && card.element.getAttribute('data-state') === 'running' && card.approvalId !== null) {
+      finishCard(card, 'failed', 'Approved, but the task ended without a result');
+    } else if (card) {
       finishCard(card, 'rejected', card.tag === 'runcode' ? 'Stopped, not run' : 'Stopped, not saved');
     }
     if (event.result === 'error') {
