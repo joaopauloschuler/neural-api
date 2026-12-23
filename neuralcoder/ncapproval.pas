@@ -118,7 +118,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, termio,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  SysUtils, StrUtils, neuralhftokenizer, nccommand;
+  SysUtils, StrUtils, neuralhftokenizer, nccommand, nctext;
 
 const
   csHeaderStyle = '1;33';
@@ -128,61 +128,6 @@ const
   csReverseOn = #27'[7m';
   csReverseOff = #27'[27m';
   csFrameWidth = 50;
-
-type
-  TCodePointRange = record
-    First, Last: cardinal;
-  end;
-
-const
-  // Unicode categories Cf (format), Zl and Zp (line and paragraph separator).
-  csFormatCharacters: array[0..20] of TCodePointRange = (
-    (First: $AD; Last: $AD), (First: $600; Last: $605),
-    (First: $61C; Last: $61C), (First: $6DD; Last: $6DD),
-    (First: $70F; Last: $70F), (First: $890; Last: $891),
-    (First: $8E2; Last: $8E2), (First: $180E; Last: $180E),
-    (First: $200B; Last: $200F), (First: $2028; Last: $202E),
-    (First: $2060; Last: $2064), (First: $2066; Last: $206F),
-    (First: $FEFF; Last: $FEFF), (First: $FFF9; Last: $FFFB),
-    (First: $110BD; Last: $110BD), (First: $110CD; Last: $110CD),
-    (First: $13430; Last: $1343F), (First: $1BCA0; Last: $1BCA3),
-    (First: $1D173; Last: $1D17A), (First: $E0001; Last: $E0001),
-    (First: $E0020; Last: $E007F));
-
-function IsFormatCharacter(CodePoint: cardinal): boolean;
-var
-  RangePos: integer;
-begin
-  for RangePos := 0 to High(csFormatCharacters) do
-    if (CodePoint >= csFormatCharacters[RangePos].First) and
-      (CodePoint <= csFormatCharacters[RangePos].Last) then exit(true);
-  Result := false;
-end;
-
-// The escape that stands for the character at Position, '' when it is shown as
-// it is; advances Position past the character.
-function NextDisplayEscape(const S: string; var Position: integer): string;
-var
-  CharStart, BytePos: integer;
-  CodePoint: cardinal;
-begin
-  Result := '';
-  CharStart := Position;
-  CodePoint := NextCodePoint(S, Position);
-  if CodePointToUTF8(CodePoint) <> Copy(S, CharStart, Position - CharStart) then
-    // Not valid UTF-8: every byte is shown.
-    for BytePos := CharStart to Position - 1 do
-      Result := Result + '\x' + LowerCase(IntToHex(Ord(S[BytePos]), 2))
-  else if (CodePoint = 9) or (CodePoint = 10) then exit
-  else if (CodePoint < 32) or ((CodePoint >= $7F) and (CodePoint < $A0)) then
-    Result := '\x' + LowerCase(IntToHex(CodePoint, 2))
-  else if IsFormatCharacter(CodePoint) then
-  begin
-    if CodePoint <= $FFFF then
-      Result := '\u' + LowerCase(IntToHex(CodePoint, 4))
-    else Result := '\U' + LowerCase(IntToHex(CodePoint, 8));
-  end;
-end;
 
 // A CR with a character after it other than LF.
 function IsLoneCarriageReturn(const S: string; BytePos: integer): boolean;

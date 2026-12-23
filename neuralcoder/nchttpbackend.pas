@@ -176,7 +176,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   StrUtils, ctypes, dynlibs, sockets, fphttpclient, opensslsockets, openssl, jsonparser,
-  nccommand;
+  nccommand, nctext;
 
 const
   csMaskedKey = '[key]';
@@ -230,34 +230,6 @@ type
     function Recv(const Buffer; Count: Integer): Integer; override;
   end;
 
-// Bytes of the UTF-8 character at Position, 0 when there is no valid one (the
-// RTL function Utf8CodePointLen takes surrogates and overlong forms).
-function ValidUtf8Length(const S: string; Position: integer): integer;
-var
-  SecondMin, SecondMax: char;
-  BytePos: integer;
-begin
-  SecondMin := #$80;
-  SecondMax := #$BF;
-  case S[Position] of
-    #0..#$7F: exit(1);
-    #$C2..#$DF: Result := 2;
-    #$E0..#$EF: Result := 3;
-    #$F0..#$F4: Result := 4;
-    else exit(0);
-  end;
-  case S[Position] of
-    #$E0: SecondMin := #$A0;
-    #$ED: SecondMax := #$9F;
-    #$F0: SecondMin := #$90;
-    #$F4: SecondMax := #$8F;
-  end;
-  if (Position + Result - 1 > Length(S)) or (S[Position + 1] < SecondMin) or
-    (S[Position + 1] > SecondMax) then exit(0);
-  for BytePos := Position + 2 to Position + Result - 1 do
-    if not (S[BytePos] in [#$80..#$BF]) then exit(0);
-end;
-
 function JSONString(const S: string): TJSONStringType;
 var
   Valid: RawByteString;
@@ -268,7 +240,7 @@ begin
   Position := 1;
   while Position <= Length(S) do
   begin
-    CharLength := ValidUtf8Length(S, Position);
+    CharLength := ValidCharacterLength(S, Position);
     if CharLength = 0 then
     begin
       Valid := Valid + Copy(S, RunStart, Position - RunStart) +

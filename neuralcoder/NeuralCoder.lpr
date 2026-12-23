@@ -43,7 +43,8 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Classes, SysUtils,
   neuralchatengine, ncbackend, ncapproval, ncagent, nclocalbackend,
-  nchttpbackend, ncproviders, ncprompt, nccommand, nctools, ncrepl, ncselftest;
+  nchttpbackend, ncproviders, ncprompt, nccommand, ncfiles, nctools, ncmessages, ncrepl,
+  ncselftest;
 
 type
   TAgentOptions = record
@@ -185,6 +186,9 @@ begin
   WriteLn('  --system "msg"        is appended to the system prompt of NeuralCoder');
   WriteLn('  The model may call the tool programs beside NeuralCoder and the executables in');
   WriteLn('  the directories of ', csToolDirectoriesVariable, ', which answer --describe and --help.');
+  WriteLn('  With an agent name in ', csAgentNameVariable, ' it exchanges messages with');
+  WriteLn('  other agents (', csMessageToolName, ') in the folders of');
+  WriteLn('  ', csMessageFoldersVariable, ', one per line.');
   WriteLn;
   WriteLn('Provider options:');
   WriteLn('  --provider NAME       local (default), openai or anthropic');
@@ -336,27 +340,6 @@ begin
   TNCHttpBackend(Result).OnNotice := OnNotice;
 end;
 
-function ReadStdin(): string;
-var
-  Source: THandleStream;
-  Text: TStringStream;
-  Buffer: array[0..4095] of byte;
-  ByteCount: integer;
-begin
-  Source := THandleStream.Create(StdInputHandle);
-  Text := TStringStream.Create('');
-  try
-    repeat
-      ByteCount := Source.Read(Buffer, SizeOf(Buffer));
-      if ByteCount > 0 then Text.WriteBuffer(Buffer, ByteCount);
-    until ByteCount <= 0;
-    Result := Text.DataString;
-  finally
-    Text.Free;
-    Source.Free;
-  end;
-end;
-
 // Works on the task and prints its outcome; true when it was answered.
 function RunOneShot(AgentLoop: TNCAgentLoop; Terminal: TTerminal;
   const Task: string): boolean;
@@ -403,8 +386,10 @@ var
   Approval: TNCApproval;
   AgentLoop: TNCAgentLoop;
   Instructions, Notice: string;
+  MessageSettings: TNCMessageSettings;
 begin
   Result := true;
+  MessageSettings := LoadMessageSettings();
   Backend := nil;
   AgentLoop := nil;
   // A session is always marked: auto-approve may change while it runs.
@@ -421,6 +406,7 @@ begin
     AgentLoop.CommandTimeoutSeconds := AgentOptions.CommandTimeoutSeconds;
     AgentLoop.Tools := FindInstalledTools(Notice);
     if Notice <> '' then Terminal.PrintNotice(MarkControlCharacters(Notice, false));
+    AgentLoop.MessageSettings := MessageSettings;
     Instructions := '';
     if AgentOptions.LoadsInstructions then
     begin

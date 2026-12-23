@@ -36,6 +36,8 @@ function WriteTextFile(const WriteTarget, Content: string;
 // The bytes of a file or a pipe; raises an exception when it cannot be read or has
 // 2 GB or more.
 function ReadTextFile(const FileName: string): string;
+// The bytes of stdin up to its end.
+function ReadStdin(): string;
 
 implementation
 
@@ -146,6 +148,27 @@ begin
       Result := Result + Piece;
     until false;
   finally
+    Source.Free;
+  end;
+end;
+
+function ReadStdin(): string;
+var
+  Source: THandleStream;
+  Text: TStringStream;
+  Buffer: array[0..4095] of byte;
+  ByteCount: integer;
+begin
+  Source := THandleStream.Create(StdInputHandle);
+  Text := TStringStream.Create('');
+  try
+    repeat
+      ByteCount := Source.Read(Buffer, SizeOf(Buffer));
+      if ByteCount > 0 then Text.WriteBuffer(Buffer, ByteCount);
+    until ByteCount <= 0;
+    Result := Text.DataString;
+  finally
+    Text.Free;
     Source.Free;
   end;
 end;

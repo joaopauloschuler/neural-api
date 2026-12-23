@@ -13,9 +13,10 @@ server.
 lazbuild neuralcoder/NeuralCoder.lpi
 lazbuild neuralcoder/nctree.lpi
 lazbuild neuralcoder/ncedit.lpi
+lazbuild neuralcoder/ncmsg.lpi
 ```
 
-The three programs go to `bin/<cpu>-<os>/bin/`. NeuralCoder finds its tools
+The four programs go to `bin/<cpu>-<os>/bin/`. NeuralCoder finds its tools
 beside itself. Each program has a `--selftest`.
 
 ## Run
@@ -78,6 +79,24 @@ its usage. NeuralCoder runs every executable of these directories with
 The system prompt also names tmux, xdotool, ImageMagick, tesseract and a
 headless browser when they are installed.
 
+## Messages between agents
+
+With a name in `NEURALCODER_AGENT_NAME`, the system prompt tells the model how to
+exchange messages with other agents through the tool `ncmsg`. A message is a file
+in a folder that the agents share. The format is the one of bpsa
+(beyond-python-smolagents), so agents of both programs can share a folder. Each
+name belongs to one agent per folder.
+
+- `ncmsg send --to AGENT|all [TEXT]`: sends a message; without `TEXT`, from stdin
+- `ncmsg new [--peek]`: prints the messages not read yet
+- `ncmsg wait [--timeout S] [--peek]`: waits for one; exit code 3 on a timeout
+- `ncmsg reset --to AGENT|all`: asks a listening agent to start afresh
+- `ncmsg list [--all]`, `ncmsg status [--all]`: the agents in the folder that an
+  agent started
+
+`--name` and `--folder` replace the two variables; with several folders
+`--folder` is needed.
+
 ## Environment variables
 
 | Variable | Meaning |
@@ -85,5 +104,7 @@ headless browser when they are installed.
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | keys of the providers; commands do not get them |
 | `NEURALCODER_AUTO_APPROVE` | `on` or `off`, when `--auto-approve` is not given |
 | `NEURALCODER_CONTEXT_LENGTH` | tokens a provider model can hold, when `--context-length` is not given |
+| `NEURALCODER_AGENT_NAME` | name of this agent for messages; unset turns them off |
+| `NEURALCODER_MESSAGE_FOLDERS` | message folders, one absolute path per line |
 | `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |
 | `SSL_CERT_FILE` | file of trusted certificates for https servers |

@@ -5762,26 +5762,15 @@ reviewer.
       handler there.
 - [ ] NC7 — Showing a picture to the model (screenshots from the GUI and
       browser executables), for providers and checkpoints with image input.
-- [ ] NC8a — Swarm messages: port of bpsa's agent-to-agent message files to
-      Free Pascal (reference to read: `bp_messages.py` and "Agent-to-Agent
-      Messages" in `docs/CLI.md` of `../bpsa`). Same file protocol, so a
-      neuralcoder agent and a bpsa agent can share a message folder: a
-      message is one file `from_to_id.txt` (`to` is an agent name or `all`,
-      `id` counts per sender and folder), written atomically under a lock
-      file per sender, body lines prefixed with `|`; `.<reader>.read.json`
-      holds the last id read per sender; an empty `from_to_id.reset` file
-      asks a listener to reset. A unit `ncmessages.pas` and the tool
-      executable `ncmsg` with `send`, `new`, `wait`, `reset`, `list` and
-      `status`. Settings: the agent name (unset means messaging is off) and
-      the message folders. The system prompt tells a named agent how to use
-      `ncmsg`.
 - [ ] NC8b — Swarm listeners. `NeuralCoder listen` runs with no keyboard and
       auto-approve on: each batch of new messages is its next task, messages
       that arrive during a task are delivered between steps, a reset drops
       the task and starts a fresh conversation. `ncmsg start` launches
       `NeuralCoder listen` processes named `<parent>-<k>` up to a member
       limit and `ncmsg stop` ends them; a leader that exits stops its
-      members. Settings: the poll interval and the member limit. Needs NC8a.
+      members. Settings: the poll interval and the member limit. Reference to
+      read: `bp_messages.py` and "Agent-to-Agent Messages" in `docs/CLI.md` of
+      `../bpsa`; the files are handled by `ncmessages.pas` and `ncmembers.pas`.
 - [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
       reusing the neuralcoder units (no second loop):
       `TNCAgentLoop.OnEvent` and `RequestStop`, a `TNCApproval` descendant,

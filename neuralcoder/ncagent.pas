@@ -28,7 +28,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  nctags, ncbackend, nccommand, ncapproval, nctools, ncconversation;
+  nctags, ncbackend, nccommand, ncapproval, nctools, ncconversation, ncmessages;
 
 const
   csDefaultMaxSteps = 50;
@@ -102,6 +102,7 @@ type
     FOnEvent: TNCAgentEventHandler;
     FExtraInstructions, FWorkingDirectory, FProgramNotes: string;
     FTools: TNCTools;
+    FMessageSettings: TNCMessageSettings;
     FStopFlag: longint; // 1 after RequestStop
     FStep: integer;
     FMessages: TNCMessages;
@@ -116,6 +117,7 @@ type
     procedure UpdateSystemPrompt();
     procedure SetWorkingDirectory(const Directory: string);
     procedure SetTools(const Tools: TNCTools);
+    procedure SetMessageSettings(const Settings: TNCMessageSettings);
     procedure MarkStep();
     // Joins a user message to a user message before it: the chat templates of
     // Gemma, Mistral and Llama 2 refuse two in a row.
@@ -196,6 +198,10 @@ type
     // The tool programs the system prompt names. Default: none, and no other
     // program either. Set it between turns.
     property Tools: TNCTools read FTools write SetTools;
+    // The name and the folders of this agent for messages, which the system prompt
+    // then explains. Default: none. Set it between turns.
+    property MessageSettings: TNCMessageSettings read FMessageSettings
+      write SetMessageSettings;
     property Messages: TNCMessages read FMessages;
     property FinalAnswer: string read FFinalAnswer;
     // Of the last turn: its replies, and their tokens when the backend reports them.
@@ -252,7 +258,7 @@ end;
 procedure TNCAgentLoop.UpdateSystemPrompt();
 begin
   FMessages[0].Content := NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
-    FProgramNotes);
+    FProgramNotes, MessageNotes(FMessageSettings));
 end;
 
 procedure TNCAgentLoop.SetWorkingDirectory(const Directory: string);
@@ -265,6 +271,12 @@ procedure TNCAgentLoop.SetTools(const Tools: TNCTools);
 begin
   FTools := Tools;
   FProgramNotes := ProgramNotes(Tools);
+  UpdateSystemPrompt();
+end;
+
+procedure TNCAgentLoop.SetMessageSettings(const Settings: TNCMessageSettings);
+begin
+  FMessageSettings := Settings;
   UpdateSystemPrompt();
 end;
 

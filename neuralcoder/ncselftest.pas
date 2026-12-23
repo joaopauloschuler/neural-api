@@ -35,7 +35,7 @@ uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, neuralhftokenizer, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
-  nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncrepl;
+  nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncmessages, ncrepl;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -459,8 +459,9 @@ var
 begin
   Output := OutputWithEnvironment([csOpenAIKeyVariable + '=secret1',
     'PATH=' + GetEnvironmentVariable('PATH'), csAnthropicKeyVariable + '=secret2',
-    'NC_SELFTEST=a=b'], 'env');
-  Check((Pos('NC_SELFTEST=a=b'#10, Output) > 0) and (Pos('API_KEY', Output) = 0) and
+    'NC_SELFTEST=a=b', csMessageFoldersVariable + '=/a'#10'/b'], 'env');
+  Check((Pos('NC_SELFTEST=a=b'#10, Output) > 0) and
+    (Pos(csMessageFoldersVariable + '=/a'#10'/b'#10, Output) > 0) and (Pos('API_KEY', Output) = 0) and
     (Pos('secret', Output) = 0), 'commands do not get the API keys');
 end;
 {$ENDIF}
@@ -2800,6 +2801,35 @@ begin
 end;
 {$ENDIF}
 
+procedure TestMessageSettings();
+var
+  Session: TNCScriptedSession;
+  Settings: TNCMessageSettings;
+  Shown: string;
+begin
+  Session := TNCScriptedSession.Create(['ok']);
+  try
+    Check((Pos('ncmsg', Session.Content(0)) = 0) and
+      (Pos('(not set)', Session.Take('/show-config')) > 0), 'messages are off');
+    Settings.AgentName := 'leader';
+    SetLength(Settings.Folders, 1);
+    Settings.Folders[0].Path := '/x/team';
+    Session.FLoop.MessageSettings := Settings;
+    Check((Pos('You are agent ''leader''', Session.Content(0)) > 0) and
+      (Pos(LineEnding + 'ncmsg new ', Session.Content(0)) > 0) and
+      (Pos('--folder', Session.Content(0)) = 0), 'the prompt explains the messages');
+    SetLength(Settings.Folders, 2);
+    Settings.Folders[1].Path := '/x/group';
+    Session.FLoop.MessageSettings := Settings;
+    Check(Pos('--folder FOLDER', Session.Content(0)) > 0, 'prompt with two folders');
+    Shown := Session.Take('/show-config');
+    Check((Pos('leader'#10, Shown) > 0) and (Pos('/x/team'#10, Shown) > 0) and
+      (Pos('/x/group'#10, Shown) > 0), '/show-config shows name and folders: ' + Shown);
+  finally
+    Session.Free;
+  end;
+end;
+
 function RunSelfTest(): boolean;
 begin
   TestTagParser();
@@ -2842,6 +2872,7 @@ begin
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestTools);
   {$ENDIF}
+  TestMessageSettings();
   TestEventSplitter();
   TestMessageBytes();
   TestOpenAIProvider();

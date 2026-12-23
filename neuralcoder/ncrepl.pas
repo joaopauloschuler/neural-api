@@ -139,7 +139,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
   SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nctools, nchttpbackend,
-  ncproviders, ncconversation;
+  ncproviders, ncconversation, ncmessages;
 
 type
   TCommandHelp = record
@@ -442,6 +442,7 @@ end;
 
 procedure TNCRepl.PrintConfig();
 var
+  Folder: TNCMessageFolder;
   Options: TNCProviderOptions;
 begin
   PrintLine('Effective settings');
@@ -466,6 +467,10 @@ begin
   PrintSetting('Auto-approve', OnOff(FApproval.AutoApprove));
   PrintSetting('Working directory', FAgentLoop.WorkingDirectory);
   PrintSetting('Tools', ToolNames(FAgentLoop.Tools));
+  PrintSetting('Agent name', IfThen(FAgentLoop.MessageSettings.AgentName = '',
+    '(not set)', FAgentLoop.MessageSettings.AgentName));
+  for Folder in FAgentLoop.MessageSettings.Folders do
+    PrintSetting('Message folder', Folder.Path);
   PrintSetting('Instructions', IfThen(FInstructions = '', 'none', 'loaded'));
 end;
 

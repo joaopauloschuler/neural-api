@@ -44,7 +44,8 @@ type
 // csOwnToolPrefix) and UserDirectories. Notice has a line for each one left out.
 function FindTools(const OwnDirectory: string;
   const UserDirectories: array of string; out Notice: string): TNCTools;
-// The tools of this program and of NEURALCODER_TOOLS.
+// The tools of this program and of NEURALCODER_TOOLS, without the message tool
+// when messages are off.
 function FindInstalledTools(out Notice: string): TNCTools;
 // The names, separated by commas; 'none' without a tool.
 function ToolNames(const Tools: TNCTools): string;
@@ -55,7 +56,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Classes, SysUtils, StrUtils, ncapproval, nccommand;
+  Classes, SysUtils, StrUtils, ncapproval, nccommand, ncmessages;
 
 function IsExecutableFile(const FileName: string): boolean;
 {$IFDEF UNIX}
@@ -208,8 +209,13 @@ begin
 end;
 
 function FindInstalledTools(out Notice: string): TNCTools;
+var
+  ToolPos: integer;
 begin
   Result := FindTools(OwnDirectory(), UserToolDirectories(), Notice);
+  if GetEnvironmentVariable(csAgentNameVariable) <> '' then exit;
+  for ToolPos := High(Result) downto 0 do
+    if Result[ToolPos].Name = csMessageToolName then Delete(Result, ToolPos, 1);
 end;
 
 function ToolNames(const Tools: TNCTools): string;
