@@ -11931,6 +11931,8 @@ function RunWebUISelfTest(): integer;
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "part_start_seconds": "5"}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "part_start_seconds": 1e999}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "name": "a\u0007b"}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "model": "gen-music"}') + '|' +
@@ -11939,7 +11941,7 @@ function RunWebUISelfTest(): integer;
       Check(ErrorText = '400 source_missing|404 upload_unknown|400' +
         ' source_invalid|404 upload_unknown|400 language_unknown|400' +
         ' language_unknown|400 part_start_invalid|400 part_start_invalid|400' +
-        ' name_invalid|400 wrong_model|409' +
+        ' part_start_invalid|400 name_invalid|400 wrong_model|409' +
         ' model_not_downloaded', 'transcribe: the refusals: ' + ErrorText);
       Check(not AudioGone(UploadId) and FileExists(Uploads.UploadsDir +
         ImageId + '.png'), 'transcribe: uploads a request refused before' +

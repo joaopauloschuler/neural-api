@@ -965,6 +965,18 @@ begin
   FUploads := AUploads;
 end;
 
+// True when a number too large for a double (1e999) was parsed: its node holds
+// a stray value, and x87 raises only at its next operation.
+function HasPendingMathError(): boolean;
+begin
+  Result := false;
+  try
+    ClearExceptions(true);
+  except
+    on E: EMathError do Result := true;
+  end;
+end;
+
 function TWebUITranscribeFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
@@ -974,6 +986,15 @@ var
   Upload: TWebUIUpload;
 begin
   Settings := nil;
+  Entry := nil;
+  // First: later code could raise the pending error.
+  PartStartNode := FindRequestValue(RequestObject, 'part_start_seconds');
+  if (PartStartNode <> nil) and (HasPendingMathError() or
+    not IsWebUINumberIn(PartStartNode, 0, MaxDouble, false)) then
+    Exit(WebUIRefuse(400, 'part_start_invalid', '"part_start_seconds" must be' +
+      ' a number of seconds, 0 or more, or absent for a whole recording.' +
+      ' Choose the part again, then press Transcribe again.', Status, ErrorCode,
+      ErrorText));
   if not FindGenerateEntry(FCatalogue, RequestObject, 'transcribe',
     'transcription model', Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
@@ -984,13 +1005,6 @@ begin
       ' the codes of limits.languages, such as "en", or absent to detect the' +
       ' language. Choose a language in the list, then press Transcribe again.',
       Status, ErrorCode, ErrorText));
-  PartStartNode := FindRequestValue(RequestObject, 'part_start_seconds');
-  if (PartStartNode <> nil) and
-    not IsWebUINumberIn(PartStartNode, 0, MaxDouble, false) then
-    Exit(WebUIRefuse(400, 'part_start_invalid', '"part_start_seconds" must be' +
-      ' a number of seconds, 0 or more, or absent for a whole recording.' +
-      ' Choose the part again, then press Transcribe again.', Status, ErrorCode,
-      ErrorText));
   Settings := TJSONObject.Create;
   if Node <> nil then Settings.Add('language', Node.AsString)
   else Settings.Add('language', TJSONNull.Create());

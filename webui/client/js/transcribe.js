@@ -289,6 +289,7 @@
     byId('transcribe-part-boxes').hidden = !partRange.checked;
     [partStart, partEnd].forEach(function (box) {
       box.classList.toggle('is-invalid', box === invalidBox);
+      box.setAttribute('aria-invalid', String(box === invalidBox));
     });
   }
 
