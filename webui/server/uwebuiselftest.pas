@@ -11777,6 +11777,52 @@ function RunWebUISelfTest(): integer;
       Result := Copy(Answer, Pos(' ', Answer) + 1, MaxInt);
     end;
 
+    // "recording_invalid x<count>" when every bad "recording" gets that code.
+    function RecordingRefusals(): string;
+    const
+      csBadRecordings: array[0..11] of string = ('5', '{}',
+        '{"id": "", "part": 1, "part_count": 2, "seconds": 9}',
+        '{"id": "a/b", "part": 1, "part_count": 2, "seconds": 9}',
+        '{"id": 7, "part": 1, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 0, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 3, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 1.5, "part_count": 2, "seconds": 9}',
+        '{"id": "a", "part": 1, "part_count": 101, "seconds": 9}',
+        '{"id": "a", "part": 1, "part_count": 2, "seconds": 0}',
+        '{"id": "a", "part": 1, "part_count": 2}',
+        '{"id": "a", "part": 1, "part_count": 2, "seconds": 1e999}');
+    var
+      Bad: string;
+    begin
+      for Bad in csBadRecordings do
+      begin
+        Result := Server.Refusal(csWebUITranscribePath, '{"upload": "' +
+          UploadId + '", "recording": ' + Bad + '}');
+        if Result <> '400 recording_invalid' then Exit(Bad + ': ' + Result);
+      end;
+      Result := Format('recording_invalid x%d', [Length(csBadRecordings)]);
+    end;
+
+    // Publishes a transcript of recording RecordingId with these info values.
+    procedure PublishSection(const RecordingId, Language, Preview: string);
+    var
+      SectionId: string;
+      SectionSettings, SectionInfo: TJSONObject;
+    begin
+      SectionId := Server.Store.AllocateId('transcript');
+      WriteTextFile(Server.Store.TempFileName('transcript', SectionId, 'txt'),
+        Preview);
+      SectionSettings := TJSONObject.Create(['recording',
+        TJSONObject.Create(['id', RecordingId])]);
+      SectionInfo := TJSONObject.Create(['language', Language, 'preview',
+        Preview]);
+      Server.Store.Publish('transcript', SectionId, 'txt', '', '',
+        SectionSettings, SectionInfo).Free;
+      SectionSettings.Free;
+      SectionInfo.Free;
+      Sleep(2);   // created_ms orders the items
+    end;
+
     // Submits RequestBody, waits until the job ends in State; Phases gets
     // its phases and error.
     function RunTranscribe(const RequestBody, State: string): boolean;
@@ -11981,6 +12027,7 @@ function RunWebUISelfTest(): integer;
         '", "part_start_seconds": "5"}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "part_start_seconds": 1e999}') + '|' +
+        RecordingRefusals() + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "name": "a\u0007b"}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
@@ -11990,7 +12037,7 @@ function RunWebUISelfTest(): integer;
       Check(ErrorText = '400 source_missing|404 upload_unknown|400' +
         ' source_invalid|404 upload_unknown|400 language_unknown|400' +
         ' language_unknown|400 part_start_invalid|400 part_start_invalid|400' +
-        ' part_start_invalid|400 name_invalid|400 wrong_model|409' +
+        ' part_start_invalid|recording_invalid x12|400 name_invalid|400 wrong_model|409' +
         ' model_not_downloaded', 'transcribe: the refusals: ' + ErrorText);
       Check(not AudioGone(UploadId) and FileExists(Uploads.UploadsDir +
         ImageId + '.png'), 'transcribe: uploads a request refused before' +
@@ -12067,7 +12114,8 @@ function RunWebUISelfTest(): integer;
       WebUISubtitleFailureForTest := true;
       try
         IsInState := RunTranscribe('{"upload": "' + UploadId +
-          '", "part_start_seconds": 660.5}', 'done');
+          '", "part_start_seconds": 660.5, "recording": {"id": "rec-1",' +
+          ' "part": 2, "part_count": 3, "seconds": 1300.5}}', 'done');
       finally
         WebUISubtitleFailureForTest := false;
       end;
@@ -12080,8 +12128,24 @@ function RunWebUISelfTest(): integer;
         'transcribe: a subtitle failure keeps the transcript, names no' +
         ' subtitle file and leaves none: ' + Phases);
       Check(IsInState and (Abs(Output.Objects['settings'].Get(
-        'part_start_seconds', 0.0) - 660.5) < 1e-9),
-        'transcribe: the settings hold part_start_seconds');
+        'part_start_seconds', 0.0) - 660.5) < 1e-9) and
+        (Output.Objects['settings'].Objects['recording'].Get('id', '') =
+        'rec-1') and
+        (Output.Objects['settings'].Objects['recording'].Get('part', 0) = 2) and
+        (Output.Objects['settings'].Objects['recording'].Get('part_count', 0) = 3) and
+        (Abs(Output.Objects['settings'].Objects['recording'].Get('seconds', 0.0) -
+        1300.5) < 1e-9),
+        'transcribe: the settings hold part_start_seconds and recording');
+
+      PublishSection('rec-other', 'fr', 'Bonjour');
+      PublishSection('rec-2', 'de', '');
+      Check(FindRecordingLanguage(Server.Store, 'rec-2') < 0,
+        'transcribe: a section without speech gives no language');
+      PublishSection('rec-2', 'pt', 'Bom dia');
+      PublishSection('rec-2', 'es', 'Hola');
+      Check(FindRecordingLanguage(Server.Store, 'rec-2') =
+        FindWebUIWhisperLanguage('pt'), 'transcribe: the sections of a' +
+        ' recording take the language of the earliest one with speech');
 
       UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 4000), 'audio/wav'));
       IsInState := RunTranscribe('{"upload": "' + UploadId + '", "language":' +

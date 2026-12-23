@@ -51,8 +51,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   mode enlarges every frame of an MP4 or MOV video and keeps the sound (needs
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
-  plays) or of a microphone recording into text, up to 10 minutes at a time (a part can be
-  chosen from a sound of up to 2 hours), with OpenAI's Whisper; the
+  plays) or of a microphone recording into text (up to 10 minutes; a sound
+  file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper; the
   language is detected or chosen, and the text can be copied, saved, or put in
   Speak or a new chat. Subtitles can be saved as SRT or VTT, or shown as lines with
   their times; pressing a line plays the sound from there. A chosen

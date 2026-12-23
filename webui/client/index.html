@@ -1821,8 +1821,9 @@
             <p class="file-choice-status" id="transcribe-send-status" role="status"></p>
             <fieldset class="mb-3" id="transcribe-part" hidden>
               <legend class="form-label">How much of the recording</legend>
-              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-part-mode" id="transcribe-part-whole" value="whole" checked><label class="form-check-label" for="transcribe-part-whole">Whole recording</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-part-mode" id="transcribe-part-whole" value="whole" checked aria-describedby="transcribe-part-note"><label class="form-check-label" for="transcribe-part-whole">Whole recording</label></div>
               <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-part-mode" id="transcribe-part-range" value="part"><label class="form-check-label" for="transcribe-part-range">Part</label></div>
+              <div class="form-text" id="transcribe-part-note" hidden></div>
               <div class="advanced-grid" id="transcribe-part-boxes" hidden>
                 <div><label class="form-label" for="transcribe-part-start">From</label><input type="text" class="form-control" id="transcribe-part-start" autocomplete="off" aria-describedby="transcribe-submit-reason"><button type="button" class="text-button" id="transcribe-part-start-player" aria-label="Use player position for From">Use player position</button></div>
                 <div><label class="form-label" for="transcribe-part-end">To</label><input type="text" class="form-control" id="transcribe-part-end" autocomplete="off" aria-describedby="transcribe-submit-reason"><button type="button" class="text-button" id="transcribe-part-end-player" aria-label="Use player position for To">Use player position</button></div>

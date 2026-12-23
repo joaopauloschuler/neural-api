@@ -13,6 +13,10 @@
   var webui = window.webui;
   var byId = webui.byId;
 
+  // The program receives one upload of a kind at a time; another tab's may hold the place for a moment.
+  var BUSY_RETRIES = 5;
+  var BUSY_RETRY_MS = 1000;
+
   // Control characters and text-direction marks the server refuses in a name (IsWebUIDisplayText).
   var BAD_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
@@ -31,6 +35,21 @@
       return reply.blob();
     }).then(function (blob) {
       return new File([blob], name, { type: blob.type });
+    });
+  }
+
+  // POST of blob to uploadPath, tried again while the program is busy with another upload (retriesLeft: optional).
+  function uploadBlob(uploadPath, blob, retriesLeft) {
+    var retries = retriesLeft === undefined ? BUSY_RETRIES : retriesLeft;
+    return webui.api.postFile(uploadPath, blob, { timeoutMs: 0 }).catch(function (error) {
+      if (error.code !== 'busy' || retries === 0) {
+        throw error;
+      }
+      return new Promise(function (resolve) {
+        window.setTimeout(resolve, BUSY_RETRY_MS);
+      }).then(function () {
+        return uploadBlob(uploadPath, blob, retries - 1);
+      });
     });
   }
 
@@ -376,7 +395,7 @@
 
   webui.createFileChoice = createFileChoice;
   webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop,
-    wireFilePaste: wireFilePaste };
+    wireFilePaste: wireFilePaste, uploadBlob: uploadBlob };
   // The screens that take a file chosen on Home (home-file.js), by address without "#":
   // {busyText() (why not now, or ''), choose(file) (once the screen shows), isOffered() (optional)}.
   webui.fileTargets = {};

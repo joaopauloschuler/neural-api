@@ -1769,6 +1769,8 @@ CPU as `use_graphics_card` says. Body:
  "name": "interview.mp3",   // optional: the file name the user chose, display only
  "language": "pt",          // optional: absent or null = detect
  "part_start_seconds": 660, // optional: where the upload began in the user's longer recording
+ "recording": {"id": "rec-mfa1x2", "part": 2, "part_count": 13, "seconds": 7200},
+                            // optional: the upload is a section of a recording sent as several jobs
  "model": "whisper-base"}   // optional: absent or null = the recommended transcribe entry
 ```
 
@@ -1781,6 +1783,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "transcription model" |
 | 400 | `language_unknown` | `language` is not a code of `limits.languages` (the same 99 for every Whisper entry): ""language" must be one of the codes of limits.languages, such as "en", or absent to detect the language. Choose a language in the list, then press Transcribe again." |
 | 400 | `part_start_invalid` | `part_start_seconds` is not a finite number of 0 or more: ""part_start_seconds" must be a number of seconds, 0 or more, or absent for a whole recording. Choose the part again, then press Transcribe again." |
+| 400 | `recording_invalid` | `recording` is not an object with `id` (1 to 64 letters a-z, digits or `-`), `part` and `part_count` (whole numbers, 1 <= `part` <= `part_count` <= 100) and `seconds` (the length of the whole recording, finite and above 0): ""recording" must be {...}, or absent. Choose the recording again, then press Transcribe again." |
 | 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
 | 400 | `source_missing` | no `upload`: "Give the sound file to transcribe as "upload" (the id that POST /api/uploads/audio gave). Choose a sound file, then press Transcribe." |
 | 400 | `source_invalid` | `upload` is not a text |
@@ -1815,7 +1818,10 @@ part becomes an 80-bin log-mel spectrogram (`ComputeWhisperLogMel`, padded
 to 30 s) and goes through the encoder; with `language` absent on a multilingual model, the first part
 picks the language (the decoder's likeliest language token after
 `<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
-uses it; the decoder then starts from `<|startoftranscript|><|lang|>
+uses it. A job with a `recording` and no `language` first looks for the earliest
+stored transcript of the same `recording.id` that has text, and takes its language
+instead (`FindRecordingLanguage`), so that all sections get one language; jobs run in
+order, so the page need not wait between sections. The decoder then starts from `<|startoftranscript|><|lang|>
 <|transcribe|><|notimestamps|>` (`WhisperPrologue`) and takes the likeliest
 token at each step (`DecodeWhisperGreedy`, as the example) until the end
 token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
@@ -1883,6 +1889,9 @@ its text by character count.
 `settings.part_start_seconds` is the number of the request, absent when the
 request had none. The server only stores it: the subtitle files count from the
 start of the upload, and the page adds it to the times it shows.
+`settings.recording` is the object of the request, absent when the request had none;
+the transcripts of one recording share its `id`. `info.is_language_detected` is
+also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
 the one used (null on an English-only model asked for no language).
 `info.preview` is the text on one line (control characters as spaces),
@@ -1919,7 +1928,9 @@ other features.
    bytes: tag 1, 1 channel, 16000, 32000, 2, 16; `data`, size). A file the
    browser cannot decode: say so before sending ("This sound file cannot be
    read by this browser. Choose another file.").
-4. Check the length before sending: from a sound longer than `seconds_max` let
+4. Check the length before sending: send a sound longer than `seconds_max` as
+   sections, one upload and job each, cut where it is quiet, with
+   `part_start_seconds` and `recording`; or let
    the user choose a part, and send only its samples, with
    `part_start_seconds`; above 2 hours → the page's own sentence in clock form,
    the length rounded up ("This recording is 2:00:01 long; this program takes

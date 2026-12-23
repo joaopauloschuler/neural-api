@@ -388,8 +388,9 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it). A sentence `onRefused` returns shows instead of the error's message |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge, Cut Out and Transcribe): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak, Transcribe), not the last. See "Several jobs from one submit" below. Image Enlarge, Cut Out and Transcribe return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
+| Optional: `unsentText(unsentCount)`, with entries from `batchBodies` | The sentence after a reload that lost entries not yet sent, instead of "Choose them again." (Transcribe) |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
@@ -1269,22 +1270,32 @@ settings writes the language and selects the model when it is on disk;
 (`tpl-transcript-row`) shows the name, `info.preview` and the length.
 
 `#transcribe-part` offers "Whole recording" or "Part" with From and To, once the sound
-and the limits are known. `presetPart` chooses Whole, or for a sound over
-`limits.seconds_max` the part from 0:00 to that limit; limits that arrive later preset
+and the limits are known. `presetPart` chooses Whole, for a sound over
+`limits.seconds_max` too, with From and To at the longest part from the start; limits that arrive later preset
 again unless the user has changed the part (`isPartChosen` of the item). `chosenPart`
 reads the boxes (`parseClock`) and gives the samples to send and the reason
 Transcribe waits. `requestBody` takes the part once, at Transcribe: `fileToSend` writes only its
 samples, and the request gets `part_start_seconds` and a `name` with the range
 (`partName`: "interview (10m00s-20m00s).m4a", whole seconds, the base shortened to keep
-255 characters). A whole sound sends neither. The part belongs to one sound: it is not in the saved form and
+255 characters). A whole sound within the limit sends neither. The part belongs to one sound: it is not in the saved form and
 Reuse settings does not restore it.
+
+A whole sound over the limit goes as sections (`sectionsOf`), one job each, in a named run
+of the task screen (see "Several jobs from one submit"). Each section but the last ends in
+the last 60 seconds before the limit (a sixth of a limit under 6 minutes), at the centre
+of the quietest half second, tried every tenth of a second; of equally quiet ones the
+last counts. Two hours give at most 14 sections. `requestBody` sends the first section;
+the entries keep the samples, so another sound can be chosen meanwhile, and build each WAV
+at its turn. Each request has the fields of a part and `recording` with a new id. A failed
+or refused section does not stop the others, and the end names it; Stop keeps the
+finished texts.
 
 "Show times" reads the output's `vtt_url` on first use and parses only the VTT the
 server writes ([`API.md`](API.md#transcribe) "Subtitles"); cue text goes in as text,
 never as HTML. `parseCues` adds the output's `settings.part_start_seconds`, so the lines show and
 play the place in the chosen sound. A reply for an output no longer shown is dropped. `requestBody`,
 `onStarted` and `onDone` note which chosen sound a finished text came from
-(`itemsByOutput`); the lines are buttons only while that same choice stands and the
+(`itemsByOutput`, for sections by `settings.recording.id`); the lines are buttons only while that same choice stands and the
 recorder is idle, so `renderTimes` runs on every change of the choice and the recorder.
 Pressing a line calls `playFrom`, also when the player is paused; the slider only
 moves a paused player. When `AudioContext.resume()` is rejected, the player pauses at
@@ -1589,6 +1600,8 @@ image import dialogs on Datasets.
 Without `onRefusedDrop` the browser handles rejected drops.
 `webui.fileChoice.wireFilePaste(isAccepting, pasteType, onFiles)` is the paste
 handler of file choices and Home.
+`webui.fileChoice.uploadBlob(uploadPath, blob)` posts a file for a named run and tries
+again up to 5 times, 1 s apart, while the server answers `busy`.
 `webui.fileChoice.displayName(fileName)`
 is that name rule (1 to 255 characters, none of the control or text-direction
 characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`

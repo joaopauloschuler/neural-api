@@ -739,7 +739,8 @@ and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
 4 + 224), kept in the slot between requests; `Generate` reads the WAV
 resampled to 16 kHz, cuts it into parts of at most 30 seconds, at pauses
 where it can (`WhisperPartStarts`), then encodes each part (`EncodePart`),
-on the first part detects the language when asked (`DetectLanguage`), and
+on the first part detects the language when asked (`FindRecordingLanguage` for a later
+section of a recording, else `DetectLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
 too), with `ReportStep` after each part. `PartWords` times the words right after
