@@ -924,9 +924,10 @@ when that text cannot be saved. Every edit of the section bar and the timeline
 goes to its section by name (`followSection`), wherever it is once the edits
 before it are saved. An arrow key on a section's edge counts from the length
 saved by then, so quick presses add up. After a refusal the control shows the
-score's value again. A reply updates `state` at once, but a redraw
-replaces the controls, so it goes through `whenReleased(key, draw)`: it waits while a pointer or Space is pressed, an edit is delayed or
-a commit is pending. Code that runs after a commit and needs the new controls
+score's value again. A reply updates `state` at once, but a redraw replaces the
+controls, so it goes through `whenReleased(key, draw)`: it waits while a
+pointer or Space is pressed, an edit is delayed or a commit is pending. Code
+that runs after a commit and needs the new controls
 uses `whenReleased` too. When the sections changed during the drag of a
 section's edge, the drag is not saved and a message says so. The Inspector
 keeps edited step text per project, track and section until its last save
