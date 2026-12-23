@@ -1965,6 +1965,43 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Synth Studio, Variations (`webui/client/studio/variations.js`): while a
+      batch renders, `poll` replaces every card, so a click on a card button
+      can be lost and the keyboard focus falls to the page body. `keep` skips
+      the edit queue, so a pending edit can land on top of the kept variation.
+- [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
+      typing in the steps field saves the typed text but paints nothing.
+- [ ] Synth Studio, Score file: a control edit made while typed score text
+      waits to be saved is replaced by that text (it stays in History). A
+      `text` request that times out, and that the server handles after the
+      page has reopened the project, leaves a duplicate version.
+- [ ] Synth Studio, listening notes (`webui/client/studio/notes.js`): Delete
+      has no question and no Undo; Esc and × discard unsaved words; Enter
+      during Japanese or Chinese text composition saves a half-written note;
+      resolving from the list by keyboard loses the focus.
+- [ ] Synth Studio, instrument picker: `aria-selected` is always false, and
+      letter shortcuts such as M (mute) act while the list has the focus.
+- [ ] Chat: after a failed or stopped model load the page says "Send the
+      message again", but the message box is empty and the question has no
+      "Send again" button. The next request leaves that question out.
+- [ ] Chat: a Markdown image in an answer shows nothing, not even its
+      alternative text (`renderMarkdown`, `webui/client/js/chat.js`).
+- [ ] A failed Stop or Cancel download shows no reason: Activity, the top bar
+      and the download panels discard the error, and on the task screens the
+      next poll replaces it (`showStopError`, `webui/client/js/taskscreen.js`).
+- [ ] A failed Keep whose reply arrives after another result was opened shows
+      under that other result (`setKept`, `webui/client/js/taskscreen.js`).
+- [ ] Classify several pictures (`webui/client/js/classify-batch.js`): after
+      Stop, or one failed job request, the pictures left cannot be continued;
+      the user must choose the files again. Pressed while the model's details
+      are being asked again, it says "Reload the page", though waiting is
+      enough.
+- [ ] Video screens (`webui/client/js/video-mode.js`): after a server restart
+      every Start reuses the old upload id and is refused, though the page
+      still holds the file. When Start sends the video again, "Cancel
+      sending" stays hidden.
+- [ ] Transcribe offers 99 languages for an English-only Whisper model that
+      the user added; the refusal comes after the upload and the model load.
 - [ ] Transcribe: after **Replace** on an unsaved recording, a new file that
       the browser cannot read is refused and the recording is gone too. Keeping
       it until the file is read needs a change in
@@ -1977,7 +2014,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       minutes for a job that no longer exists. Read in the code.
 - [ ] Classifier training: a class folder named `constructor` makes the whole
       picture folder unreadable (`sortFolder` in
-      `webui/client/js/classifiers.js` uses `{}` as a map). Read in the code.
+      `webui/client/js/classifiers.js` uses `{}` as a map; so does
+      `takenNames` in `planFolder`). Read in the code.
 - [ ] Studio Variations (`start` in `webui/client/studio/variations.js`): an
       edit made just before the click is left out, and opening another project
       before the reply attaches the batch to that project. Read in the code.
