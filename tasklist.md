@@ -1965,6 +1965,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Transcribe: after **Replace** on an unsaved recording, a new file that
+      the browser cannot read is refused and the recording is gone too. Keeping
+      it until the file is read needs a change in
+      `webui/client/js/file-choice.js`.
 - [ ] Synth Studio, Steps: text typed in the steps field and not yet left,
       followed by a click or drag on the step grid, overwrites the painted
       note: the field's old text is saved after it
