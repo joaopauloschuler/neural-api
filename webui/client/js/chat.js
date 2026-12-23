@@ -8,6 +8,7 @@
 
   var webui = window.webui;
   var byId = webui.byId;
+  var newId = webui.newId;
 
   // One key per conversation, so two tabs never overwrite each other's conversations.
   var CONVERSATION_KEY_PREFIX = 'webui.chat.conversation.v1.';
@@ -159,10 +160,6 @@
   var saveErrors = new window.Map();
 
   // ---------------------------------------------------------------- storage
-
-  function newId(prefix) {
-    return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  }
 
   function parseStored(text) {
     try {

@@ -164,10 +164,13 @@ function SinglePrecisionNumber(Value: double): double;
 function ReadTrainedClassifierFacts(const Folder: string):
   TWebUITrainedClassifierFacts;
 // '' when CategoryNames (the classes of the trained model ModelName) are the
-// category names of Dataset in the same order, else the sentence of the first difference.
+// category names of Dataset in the same order, else the first difference and SameRuleText.
 function CategoryMismatchText(const ModelName: string;
-  const CategoryNames: SysUtils.TStringArray;
-  const Dataset: TWebUIDataset): string;
+  const CategoryNames: SysUtils.TStringArray; const Dataset: TWebUIDataset;
+  const SameRuleText: string): string;
+// False with 409 dataset_unavailable when the picture sizes of Dataset are unknown.
+function CheckDatasetSizesKnown(const Dataset: TWebUIDataset;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
 // Keep input_side for older clients when both dimensions are equal.
 procedure AddClassifierInputSize(Reply: TJSONObject; Width, Height: integer);
 // {"kind", "layer_count"} of the network of Facts; nil when the record has none.
@@ -194,6 +197,10 @@ implementation
 uses
   Math, jsonparser, neuralvolume, neuralthread, neuraldatasets, neuralchathttp,
   neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks;
+
+const
+  csContinueRuleText = 'A model trains further only on a dataset with the same' +
+    ' classes in the same order.';
 
 type
   // Raised with the sentence a failed training shows.
@@ -511,11 +518,8 @@ begin
 end;
 
 function CategoryMismatchText(const ModelName: string;
-  const CategoryNames: SysUtils.TStringArray;
-  const Dataset: TWebUIDataset): string;
-const
-  csSameRule = ' A model trains further only on a dataset with the same' +
-    ' classes in the same order.';
+  const CategoryNames: SysUtils.TStringArray; const Dataset: TWebUIDataset;
+  const SameRuleText: string): string;
 var
   CategoryPos: integer;
 begin
@@ -523,13 +527,13 @@ begin
   if Length(CategoryNames) <> Length(Dataset.Categories) then
     Exit(Format('%s has %d classes, but dataset %s has %d.', [ModelName,
       Length(CategoryNames), Dataset.Name, Length(Dataset.Categories)]) +
-      csSameRule);
+      ' ' + SameRuleText);
   for CategoryPos := 0 to High(CategoryNames) do
     if CategoryNames[CategoryPos] <> Dataset.Categories[CategoryPos].Name then
       Exit(Format('Class %d of %s is "%s", but class %d of dataset %s is' +
         ' "%s".', [CategoryPos + 1, ModelName, CategoryNames[CategoryPos],
         CategoryPos + 1, Dataset.Name, Dataset.Categories[CategoryPos].Name]) +
-        csSameRule);
+        ' ' + SameRuleText);
 end;
 
 procedure AddClassifierInputSize(Reply: TJSONObject; Width, Height: integer);
@@ -555,15 +559,23 @@ begin
     'epochs', Facts.StartEpochs]);
 end;
 
+function CheckDatasetSizesKnown(const Dataset: TWebUIDataset;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := Dataset.Resolution.IsKnown();
+  if not Result then
+    WebUIRefuse(409, 'dataset_unavailable', Format('The server could not' +
+      ' check the picture sizes in %s. Check that all pictures are readable,' +
+      ' then restart the server to scan them again.', [Dataset.Name]),
+      Status, ErrorCode, ErrorText);
+end;
+
 function CheckDatasetInput(const Dataset: TWebUIDataset; InputWidth,
   InputHeight: integer; const NetworkName: string; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 begin
-  if not Dataset.Resolution.IsKnown() then
-    Exit(WebUIRefuse(409, 'dataset_unavailable', Format('The server could not' +
-      ' check the picture sizes in %s. Check that all pictures are readable,' +
-      ' then restart the server to scan them again.', [Dataset.Name]),
-      Status, ErrorCode, ErrorText));
+  if not CheckDatasetSizesKnown(Dataset, Status, ErrorCode, ErrorText) then
+    Exit(false);
   if not Dataset.Resolution.IsUniform() then
     Exit(WebUIRefuse(400, 'dataset_resolution_mixed', Format('Dataset %s has' +
       ' pictures of different sizes. Choose a dataset where every training' +
@@ -586,7 +598,8 @@ begin
   Result := CheckDatasetInput(Dataset, Facts.InputWidth, Facts.InputHeight,
     ModelName, Status, ErrorCode, ErrorText);
   if not Result then exit;
-  ErrorText := CategoryMismatchText(ModelName, Facts.CategoryNames, Dataset);
+  ErrorText := CategoryMismatchText(ModelName, Facts.CategoryNames, Dataset,
+    csContinueRuleText);
   if ErrorText <> '' then
   begin
     Status := 400;
@@ -1544,7 +1557,8 @@ begin
       else Matches.Add(Item);
     end
     else if (Dataset.Id = ResizeDatasetId) and Dataset.Resolution.IsKnown() and
-      (CategoryMismatchText('The model', Facts.CategoryNames, Dataset) = '') then
+      (CategoryMismatchText('The model', Facts.CategoryNames, Dataset,
+      csContinueRuleText) = '') then
       Reply.Add('resize_dataset', TJSONObject.Create(['id', Dataset.Id,
         'name', Dataset.Name, 'state', csWebUIDatasetStateNames[Dataset.State],
         'resolution', Dataset.Resolution.AsJSON()]));

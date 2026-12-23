@@ -2,7 +2,7 @@
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
  * Cut Out, Classify and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
- * needed, made smaller when the user asks, sent with POST /api/uploads); and the before / after view of a
+ * needed, made smaller when the user asks, cropped with crop-dialog.js, sent with POST /api/uploads); and the before / after view of a
  * result with its original, also at its actual size in a dialog; the picture
  * reading, checks, thumbnail and conversion are shared with Chat (webui.imageChoice). See docs/CLIENT.md "Picture choice".
  */
@@ -268,12 +268,18 @@
   // ------------------------------------------------------------ the choice
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
-  // and <prefix>-choice-image, the preview; with canMakeSmaller also <prefix>-choice-shrink.
+  // and <prefix>-choice-image, the preview; with canMakeSmaller also <prefix>-choice-shrink,
+  // with canCrop also <prefix>-choice-crop and <prefix>-choice-uncrop.
   function createImageChoice(config) {
     var choiceImage = byId(config.prefix + '-choice-image');
     var shrinkButton = config.canMakeSmaller ? byId(config.prefix + '-choice-shrink') : null;
     // The size {width, height} of the user's own picture, by the File made smaller from it.
     var firstSizeOfFile = new window.WeakMap();
+    var cropButton = config.canCrop ? byId(config.prefix + '-choice-crop') : null;
+    var uncropButton = config.canCrop ? byId(config.prefix + '-choice-uncrop') : null;
+    // {original: {file, width, height, previewUrl}, area: {left, top, width, height}} by the File cropped from it.
+    var cropOfFile = new window.WeakMap();
+    var croppingItem = null;      // the item shown in the crop dialog
 
     function resultSizeText(width, height) {
       var result = config.resultSize(width, height);
@@ -310,7 +316,32 @@
       }
     }
 
-    // Decodes the chosen file again, draws it at the offered size and chooses that PNG in its place.
+    // Decodes sourceFile again and chooses the PNG of makePng(bitmap), a promise, in place of item;
+    // onMade(file) gets the new file first.
+    function replaceFile(item, sourceFile, makePng, onMade) {
+      // The pressed button hides; choose() moves the focus on from here.
+      byId(config.prefix + '-choose-other').focus();
+      var serial = fileChoice.reserve(item.name);
+      if (!serial) {
+        return;
+      }
+      readPicture(sourceFile, false).then(function (picture) {
+        return makePng(picture.bitmap).finally(function () {
+          picture.bitmap.close();
+        }).then(function (blob) {
+          var newFile = new File([blob], sourceFile.name, { type: 'image/png' });
+          onMade(newFile);
+          fileChoice.choose(newFile, serial);
+        }).catch(function (error) {
+          window.console.error('Picture choice: the picture could not be made smaller or cropped', error);
+          fileChoice.fail(serial, PNG_FAILURE_TEXT);
+        });
+      }, function () {
+        fileChoice.fail(serial, unreadableText(item.name));
+      });
+    }
+
+    // Chooses the chosen file at the offered size in its place.
     function makeSmaller() {
       var item = fileChoice.chosen();
       var size = offeredSize(item);
@@ -319,35 +350,83 @@
       }
       var file = item.file;
       var firstSize = firstSizeOfFile.get(file) || { width: item.width, height: item.height };
-      // The pressed button hides; choose() moves the focus on from here.
-      byId(config.prefix + '-choose-other').focus();
-      var serial = fileChoice.reserve(item.name);
-      if (!serial) {
-        return;
-      }
-      readPicture(file, false).then(function (picture) {
-        return bitmapToPng(picture.bitmap, size.width, size.height).finally(function () {
-          picture.bitmap.close();
-        }).then(function (blob) {
-          var smallerFile = new File([blob], file.name, { type: 'image/png' });
-          firstSizeOfFile.set(smallerFile, firstSize);
-          if (config.onMadeSmaller) {
-            config.onMadeSmaller(file, smallerFile);
-          }
-          fileChoice.choose(smallerFile, serial);
-        }).catch(function (error) {
-          window.console.error('Picture choice: the picture could not be made smaller', error);
-          fileChoice.fail(serial, PNG_FAILURE_TEXT);
-        });
-      }, function () {
-        fileChoice.fail(serial, unreadableText(item.name));
+      replaceFile(item, file, function (bitmap) {
+        return bitmapToPng(bitmap, size.width, size.height);
+      }, function (smallerFile) {
+        firstSizeOfFile.set(smallerFile, firstSize);
+        if (cropOfFile.has(file)) {
+          cropOfFile.set(smallerFile, cropOfFile.get(file));
+        }
+        if (config.onMadeSmaller) {
+          config.onMadeSmaller(file, smallerFile);
+        }
       });
     }
 
-    // "made smaller from 6000 × 4000" after separator; '' for a picture at its own size.
-    function madeSmallerText(item, separator) {
+    // The crop of the chosen file; undefined for a picture that was not cropped.
+    function chosenCrop(item) {
+      return item && item.file ? cropOfFile.get(item.file) : undefined;
+    }
+
+    // A refused picture can be cropped too, since a crop can fix its size or shape.
+    function renderCropButtons(item) {
+      var isCroppable = Boolean(item && item.file) && !item.isReading && !item.problem;
+      cropButton.hidden = !isCroppable;
+      uncropButton.hidden = !isCroppable || !chosenCrop(item);
+      // An image pasted over the open dialog.
+      if (croppingItem && item !== croppingItem) {
+        webui.cropDialog.close();
+      }
+    }
+
+    // Opens the dialog; a cropped picture opens uncropped with its area, so crops never add up.
+    function openCrop() {
+      var item = fileChoice.chosen();
+      var crop = chosenCrop(item);
+      var original = crop ? crop.original
+        : { file: item.file, width: item.width, height: item.height, previewUrl: choiceImage.src };
+      croppingItem = item;
+      webui.cropDialog.open(cropButton, original, crop ? crop.area : null, function (area) {
+        croppingItem = null;
+        if (area) {
+          cropTo(item, original, area);
+        }
+      });
+    }
+
+    function cropTo(item, original, area) {
+      notifyCropped();
+      replaceFile(item, original.file, function (bitmap) {
+        return window.createImageBitmap(bitmap, area.left, area.top, area.width, area.height).then(function (part) {
+          return bitmapToPng(part, area.width, area.height).finally(function () {
+            part.close();
+          });
+        });
+      }, function (croppedFile) {
+        cropOfFile.set(croppedFile, { original: original, area: area });
+      });
+    }
+
+    function undoCrop() {
+      var crop = chosenCrop(fileChoice.chosen());
+      notifyCropped();
+      // The pressed button hides; choose() moves the focus on from here.
+      byId(config.prefix + '-choose-other').focus();
+      fileChoice.choose(crop.original.file);
+    }
+
+    function notifyCropped() {
+      if (config.onCropped) {
+        config.onCropped();
+      }
+    }
+
+    // "made smaller from 5000 × 4000" and "cropped from 6000 × 4000", each after separator; '' for the user's own file.
+    function changesText(item, separator) {
       var firstSize = item.file && firstSizeOfFile.get(item.file);
-      return firstSize ? separator + 'made smaller from ' + sizeText(firstSize.width, firstSize.height) : '';
+      var crop = chosenCrop(item);
+      return (firstSize ? separator + 'made smaller from ' + sizeText(firstSize.width, firstSize.height) : '') +
+        (crop ? separator + 'cropped from ' + sizeText(crop.original.width, crop.original.height) : '');
     }
 
     var fileChoice = webui.createFileChoice({
@@ -355,7 +434,7 @@
       screen: config.screen,
       isAccepting: config.isAccepting,
       takeFiles: config.takeFiles,
-      waitingButtons: (config.waitingButtons || []).concat(shrinkButton || []),
+      waitingButtons: (config.waitingButtons || []).concat(shrinkButton || [], cropButton || [], uncropButton || []),
       onChange: config.onChange,
       focusAfterChoice: config.focusAfterChoice,
       uploadPath: '/api/uploads',
@@ -402,12 +481,12 @@
           (config.shapeText ? config.shapeText(item.width, item.height) : '');
       },
       detailText: function (item) {
-        return resultSizeText(item.width, item.height) + madeSmallerText(item, ' · ');
+        return resultSizeText(item.width, item.height) + changesText(item, ' · ');
       },
       chosenText: function (item) {
         var result = config.resultSize(item.width, item.height);
         return (item.name ? item.name + ': ' : '') + sizeText(item.width, item.height) + ' pixels' +
-          madeSmallerText(item, ', ') +
+          changesText(item, ', ') +
           (result ? ', ' + config.resultWords + ' ' + sizeText(result.width, result.height) : '') + '.';
       },
       renderChosen: function (item) {
@@ -420,6 +499,9 @@
         if (shrinkButton) {
           renderShrinkButton(item);
         }
+        if (cropButton) {
+          renderCropButtons(item);
+        }
       },
       isConverted: function (item) {
         return !item.isSentAsIs;
@@ -431,6 +513,10 @@
     });
     if (shrinkButton) {
       shrinkButton.addEventListener('click', makeSmaller);
+    }
+    if (cropButton) {
+      cropButton.addEventListener('click', openCrop);
+      uncropButton.addEventListener('click', undoCrop);
     }
     return fileChoice;
   }

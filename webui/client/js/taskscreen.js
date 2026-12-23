@@ -23,8 +23,8 @@
   var SAVE_INTERVAL_MS = 300; // between the files of one Save; browsers can drop faster downloads
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
-  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for Home
-  // (home.js); firstRead is a promise that ends with the first request of the list, also a failed one.
+  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for home.js
+  // and results.js; firstRead is a promise that ends with the first request of the list, also a failed one.
   var resultLists = [];
 
   // The count in the bar of tpl-recent-selection: "Nothing selected" or "3 selected, 1 not shown".
@@ -1158,12 +1158,11 @@
       return outputs.length < Math.min(outputTotal, MAX_RECENT);
     }
 
-    // The row's own words (not its buttons' labels), the full text or description, and the seed.
+    // The row's own words (not its buttons' labels) and those of outputSearchText.
     function searchTextOf(row, output) {
-      var settings = output.settings || {};
       return Array.from(row.querySelectorAll('[data-field]:not([data-action="again"] *)'), function (part) {
         return part.textContent;
-      }).concat(settings.text || '', settings.prompt || '', seedText(output)).join('\n').toLowerCase();
+      }).join('\n').toLowerCase() + '\n' + outputSearchText(output);
     }
 
     function searchStatusText(shownCount) {
@@ -2285,6 +2284,14 @@
     return (output.settings && output.settings.source) || {};
   }
 
+  // What a search finds an output by, in lower case; a transcript has only the start of its text here.
+  function outputSearchText(output) {
+    var settings = output.settings || {};
+    return [settings.text, settings.prompt, settings.title, settings.sound, outputSource(output).name,
+      (output.info || {}).preview, (output.checkpoint || {}).name, seedText(output)
+    ].filter(Boolean).join('\n').toLowerCase();
+  }
+
   // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.
   function mp3UnavailableText() {
     var ffmpeg = webui.system && webui.system.ffmpeg;
@@ -2389,6 +2396,7 @@
     excerpt: excerpt,
     tookText: tookText,
     outputSource: outputSource,
+    outputSearchText: outputSearchText,
     baseName: baseName,
     mp3UnavailableText: mp3UnavailableText,
     saveUrl: saveUrl,

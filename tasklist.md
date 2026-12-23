@@ -1970,12 +1970,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
-- [ ] Synth Studio, chords field (`editChords`, `webui/client/studio/strip.js`):
-      leaving it with a mistake, or a save that fails after leaving it,
-      discards the typed chords.
-- [ ] Synth Studio, listening notes: `addNote` carries no request id, so
-      saving again after a reply that was lost can pin the note twice
-      (`saveEditor`, `webui/client/studio/notes.js`).
 - [ ] Image Enlarge and Cut Out: "Enlarge again", or sending a result from
       another screen, empties the list of pictures chosen but not started
       (`takeOutput`, `webui/client/js/picture-screen.js`).
@@ -2051,8 +2045,18 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       card state `off`, and such a build reports `not_built`
       (`uwebuiselftest.pas`, `uwebuisettings.pas`).
 - [ ] `WebUIServer --selftest` under `ulimit -v 3145728` ends with an access
-      violation after the first `upscale:` checks; without the limit it
-      completes. An allocation that fails there is not reported as such.
+      violation after the first `upscale:` checks: an allocation that fails
+      there is not reported as such. It completes under the limit as
+      `( ulimit -v 3145728; ulimit -s 1024; MALLOC_ARENA_MAX=1 bin/x86_64-linux/bin/WebUIServer --selftest )`.
+- [ ] Image choice: when the browser cannot write the PNG of a very large crop
+      or "Use it at…", the refusal replaces the chosen picture, which must be
+      chosen again (`replaceFile`, `webui/client/js/image-choice.js`).
+- [ ] Training or checking with a dataset in state `broken` answers "Finish
+      sending its pictures", which the user cannot do
+      (`uwebuiclassifiers.pas`, `uwebuiclassifiercheck.pas`).
+- [ ] Datasets, full held-out check: a start request that times out while its
+      check is already listed shows a failure sentence during that check
+      (`webui/client/js/dataset-check.js`).
 - [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
       links: a link inside the client folder or `<data-dir>/outputs/` is
       served. No request can create one.

@@ -39,13 +39,14 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  neuralpretrained, neuralhftokenizer, Types, Classes, SysUtils, StrUtils, Math,
+  SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
   uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
@@ -1820,8 +1821,11 @@ function RunWebUISelfTest(): integer;
       (ContentTypeForFile('a.map') = 'application/json') and
       (ContentTypeForFile('a.ico') = 'image/x-icon') and
       (ContentTypeForFile('a.txt') = 'text/plain; charset=utf-8') and
+      (ContentTypeForFile('a.srt') = 'application/x-subrip') and
+      (ContentTypeForFile('a.vtt') = 'text/vtt; charset=utf-8') and
       (ContentTypeForFile('a.bin') = 'application/octet-stream'),
-      'content types: html css js svg png jpg wav json map ico txt, others octet-stream');
+      'content types: html css js svg png jpg wav json map ico txt srt vtt, others' +
+      ' octet-stream');
   end;
 
   procedure JobChecks();
@@ -6562,11 +6566,11 @@ function RunWebUISelfTest(): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     SessionStore: TWebUISynthSessionStore;
-    TempRoot, SessionsDir, Id, SecondId, ThirdId, EditId, ErrorCodes, Body, Key,
+    TempRoot, SessionsDir, Id, SecondId, ThirdId, EditId, ErrorCodes, Body, Key, NotesFile, NoteStart,
       Url, Reindented, AgentId: string;
     Answer, Reply, Session: TJSONObject;
     Versions: TJSONArray;
-    ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId: integer;
+    ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId, Revision: integer;
     IsDone, IsRight: boolean;
     StudioFeature: TWebUISynthStudioFeature;
 
@@ -8143,7 +8147,51 @@ function RunWebUISelfTest(): integer;
         '{"session": "' + EditId + '", "id": "n1"}');
       Check(ErrorCodes = '400 delete_invalid, 400 note_change_missing', 'studio: notes/update' +
         ' refuses "delete" that is not true or false, and no change at all: ' + ErrorCodes);
-      SaveTextFile(SessionsDir + '/' + EditId + '/notes.json', '{broken');
+      // One request_id pins one note; no request_id pins a new note each time.
+      NotesFile := SessionsDir + '/' + EditId + '/notes.json';
+      NoteStart := '{"session": "' + EditId + '", "seconds": 1, "text": ';
+      Reply := Post('notes', NoteStart + '"it drags", "request_id": "r1"}');
+      IsRight := (Reply <> nil) and (Reply.Get('note', '') = 'n2') and
+        (Reply.Arrays['notes'].Objects[0].Find('request_id') = nil) and
+        (Pos('"request_id" : "r1"', FileBytes(NotesFile)) > 0);
+      Body := FileBytes(NotesFile);
+      Revision := 0;
+      if IsRight then Revision := Reply.Get('revision', 0);
+      Reply := Post('notes', NoteStart + '" it  drags", "version": 99, "request_id": "r1"}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('note', '') = 'n2') and
+        (Reply.Arrays['notes'].Count = 1) and (Reply.Get('revision', 0) = Revision) and
+        (FileBytes(NotesFile) = Body);
+      Reply := Post('notes', NoteStart + '"it rushes", "request_id": "r1"}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('note', '') = 'n2') and
+        (Reply.Arrays['notes'].Count = 1) and (Reply.Get('revision', 0) > Revision) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'it rushes');
+      Post('notes', NoteStart + '"same"}');
+      Reply := Post('notes', NoteStart + '"same"}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Arrays['notes'].Count = 3);
+      Post('notes/update', '{"session": "' + EditId + '", "id": "n2", "delete": true}');
+      Reply := Post('notes', NoteStart + '"it drags", "request_id": "r1"}');
+      Check(IsRight and (Reply <> nil) and (Reply.Get('note', '') = 'n5') and
+        (Reply.Arrays['notes'].Count = 3), 'studio: a repeated request_id returns its note' +
+        ' unchanged, or with the changed words; a deleted note is pinned anew; without' +
+        ' request_id the same words pin two notes');
+      Body := '';
+      for ItemPos := 2 to csSynthStudioMaxNotes do
+        Body := Body + ',{"id":"n' + IntToStr(ItemPos) + '","text":"x","section":"a","answers":[]}';
+      SaveTextFile(NotesFile, '{"format":1,"next":' + IntToStr(csSynthStudioMaxNotes + 1) +
+        ',"notes":[{"id":"n1","text":"x","section":"a","answers":[],"request_id":"r1"}' + Body + ']}');
+      Reply := Post('notes', NoteStart + '"it drags", "request_id": "r1"}');
+      IsRight := (Reply <> nil) and (Reply.Get('note', '') = 'n1') and
+        (Reply.Arrays['notes'].Count = csSynthStudioMaxNotes) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'it drags');
+      ErrorCodes := Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": "r2"}') +
+        ', ' + Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": ""}') +
+        ', ' + Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": 7}') +
+        ', ' + Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": "' +
+        StringOfChar('r', csSynthStudioRequestIdMaxChars + 1) + '"}');
+      Check(IsRight and (ErrorCodes = '409 notes_full, 400 request_id_invalid, 400' +
+        ' request_id_invalid, 400 request_id_invalid'), 'studio: a repeated request_id works at' +
+        ' the note limit; a request_id is 1 to 64 characters: ' + ErrorCodes);
+      SaveTextFile(NotesFile, '{broken');
       Reply := Post('open', '{"session": "' + EditId + '"}');
       ErrorCodes := Server.Refusal(csStudio + 'notes', '{"session": "' + EditId +
         '", "seconds": 1, "text": "a"}');
@@ -11365,6 +11413,234 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // WhisperPartStarts on sounds of parts of 6000 samples: a window of 30
+  // samples, a step of 7, and the last 1000 samples of a part searched.
+  procedure WhisperPartStartsChecks();
+  const
+    csPartSamples = 6000;
+  var
+    Samples: TNNetVolume;
+
+    // SampleCount samples of a tone of Amplitude.
+    procedure MakeTone(SampleCount: integer; Amplitude: TNeuralFloat);
+    var
+      SamplePos: integer;
+    begin
+      Samples.ReSize(SampleCount, 1, 1);
+      for SamplePos := 0 to SampleCount - 1 do
+        Samples.FData[SamplePos] := Amplitude * Sin(2 * Pi * SamplePos / 10);
+    end;
+
+    procedure Quieten(FirstSample, SampleCount: integer; Volume: TNeuralFloat);
+    var
+      SamplePos: integer;
+    begin
+      for SamplePos := FirstSample to FirstSample + SampleCount - 1 do
+        Samples.FData[SamplePos] := Samples.FData[SamplePos] * Volume;
+    end;
+
+    // The starts as text, after a check of what holds for every sound.
+    function StartsText(): string;
+    var
+      Starts: TIntegerDynArray;
+      PartPos, PartEnd: integer;
+      IsRight: boolean;
+    begin
+      Starts := WhisperPartStarts(Samples, csPartSamples);
+      Result := '';
+      IsRight := (Samples.Size = 0) = (Length(Starts) = 0);
+      if Length(Starts) > 0 then IsRight := IsRight and (Starts[0] = 0);
+      for PartPos := 0 to High(Starts) do
+      begin
+        if PartPos < High(Starts) then PartEnd := Starts[PartPos + 1]
+        else PartEnd := Samples.Size;
+        IsRight := IsRight and (PartEnd > Starts[PartPos]) and
+          (PartEnd - Starts[PartPos] <= csPartSamples);
+        Result := Result + ' ' + IntToStr(Starts[PartPos]);
+      end;
+      if not IsRight then Result := Result + ' (wrong parts)';
+    end;
+
+  var
+    Text: string;
+  begin
+    Samples := TNNetVolume.Create;
+    try
+      MakeTone(15000, 0.5);
+      Quieten(5200, 100, 0);
+      Quieten(10700, 100, 0);
+      Text := StartsText();
+      // Windows start at 5970 - 7k and, for the second part, 11255 - 7k.
+      Check(Text = ' 0 5285 10780', 'transcribe: a part ends in the latest' +
+        ' quietest window of a pause, and the next part is searched from' +
+        ' there:' + Text);
+      MakeTone(15000, 0.5);
+      Quieten(4800, 100, 0);
+      Quieten(6100, 100, 0);
+      Quieten(11500, 100, 0.6);
+      Text := StartsText();
+      Check(Text = ' 0 6000 12000', 'transcribe: a pause outside the last sixth' +
+        ' of a part, and a dip that is not quiet enough, leave the parts at' +
+        ' full length:' + Text);
+      MakeTone(15000, 0.5);
+      Text := StartsText();
+      MakeTone(15000, 0);
+      Text := Text + '|' + StartsText();
+      MakeTone(6000, 0.5);
+      Quieten(5500, 100, 0);
+      Text := Text + '|' + StartsText();
+      MakeTone(6001, 0.5);
+      Text := Text + '|' + StartsText();
+      MakeTone(0, 0);
+      Text := Text + '|' + StartsText();
+      Check(Text = ' 0 6000 12000| 0 6000 12000| 0| 0 6000|',
+        'transcribe: the parts of a steady tone, of silence, of exactly one' +
+        ' part, of one sample more and of no samples:' + Text);
+    finally
+      Samples.Free;
+    end;
+  end;
+
+  // NarrowToSound on made-up sounds; GroupSubtitleCues, ShareTimeOverText, SrtText
+  // and VttText on made-up words.
+  procedure SubtitleTextChecks();
+  var
+    Words: TWebUITimedTexts;
+
+    procedure AddWord(const Text: string; StartSeconds, EndSeconds: double);
+    begin
+      SetLength(Words, Length(Words) + 1);
+      Words[High(Words)].Text := Text;
+      Words[High(Words)].StartSeconds := StartSeconds;
+      Words[High(Words)].EndSeconds := EndSeconds;
+    end;
+
+    // The cues of Words as "start-end text|...", "/" between lines, after a
+    // check of what holds for all cues; forgets Words.
+    function CuesText(): string;
+    var
+      Cues: TWebUITimedTexts;
+      CuePos, LinePos: integer;
+      Lines: TStringArray;
+      IsRight: boolean;
+    begin
+      Cues := GroupSubtitleCues(Words);
+      Words := nil;
+      Result := '';
+      IsRight := true;
+      for CuePos := 0 to High(Cues) do
+      begin
+        Lines := Cues[CuePos].Text.Split([#10]);
+        IsRight := IsRight and (Length(Lines) in [1, 2]) and
+          (Cues[CuePos].EndSeconds > Cues[CuePos].StartSeconds) and
+          (Cues[CuePos].EndSeconds - Cues[CuePos].StartSeconds < 7.0011) and
+          ((CuePos = 0) or
+          (Cues[CuePos].StartSeconds >= Cues[CuePos - 1].EndSeconds));
+        for LinePos := 0 to High(Lines) do
+          IsRight := IsRight and (Lines[LinePos] <> '') and
+            (CodePointCount(Lines[LinePos]) <= 42);
+        if CuePos > 0 then Result := Result + '|';
+        Result := Result + Format('%.3f-%.3f ', [Cues[CuePos].StartSeconds,
+          Cues[CuePos].EndSeconds]) +
+          StringReplace(Cues[CuePos].Text, #10, '/', [rfReplaceAll]);
+      end;
+      if not IsRight then Result := Result + ' (wrong cues)';
+    end;
+
+    // The times NarrowToSound gives a word of 0.5 to 2.5 s in a 3 s sound of
+    // QuietVolume, with volume 0.5 from 1.5 to 2 s.
+    function NarrowedText(QuietVolume: TNeuralFloat): string;
+    const
+      csSampleRate = 16000;
+    var
+      Samples: TNNetVolume;
+      SamplePos: integer;
+      StartSeconds, EndSeconds: double;
+    begin
+      Samples := TNNetVolume.Create(3 * csSampleRate, 1, 1);
+      try
+        Samples.Fill(QuietVolume);
+        for SamplePos := 3 * csSampleRate div 2 to 2 * csSampleRate - 1 do
+          Samples.FData[SamplePos] := 0.5;
+        StartSeconds := 0.5;
+        EndSeconds := 2.5;
+        NarrowToSound(Samples, csSampleRate, StartSeconds, EndSeconds);
+        Result := Format('%.2f-%.2f ', [StartSeconds, EndSeconds]);
+        // A word outside the loud half second, up to the end of the sound.
+        StartSeconds := 2.5;
+        EndSeconds := 3;
+        NarrowToSound(Samples, csSampleRate, StartSeconds, EndSeconds);
+        Result := Result + Format('%.2f-%.2f', [StartSeconds, EndSeconds]);
+      finally
+        Samples.Free;
+      end;
+    end;
+
+  const
+    csNi = #$E4#$BD#$A0;           // one Chinese character
+    csFullStop = #$E3#$80#$82;     // the ideographic full stop
+  var
+    Text: string;
+    WordPos: integer;
+  begin
+    Text := NarrowedText(0) + '|' + NarrowedText(0.02) + '|' + NarrowedText(0.2);
+    Check(Text = '1.45-2.05 2.50-3.00|1.45-2.05 2.50-3.00|0.50-2.50 2.50-3.00',
+      'subtitles: a word leaves the quiet around it and keeps its times in' +
+      ' even sound: ' + Text);
+    AddWord(' Hello', 0, 0.5);
+    AddWord(' there.', 0.5, 1);
+    AddWord(' Version', 1, 1.5);
+    AddWord(' 3.5', 1.5, 2);
+    AddWord(' then', 2.79, 3);
+    AddWord(' stop', 3.8, 4);
+    Text := CuesText();
+    Check(Text = '0.000-1.000 Hello there.|1.000-3.000 Version 3.5 then|' +
+      '3.800-4.000 stop', 'subtitles: a cue ends at a sentence end and at a' +
+      ' pause of 0.8 s, not at 0.79 s nor inside a number: ' + Text);
+    for WordPos := 0 to 8 do AddWord(' word', WordPos, WordPos + 1);
+    Text := CuesText();
+    AddWord('long', 1, 20);
+    AddWord(' next', 20, 20);
+    AddWord(' last', 20, 20.1);
+    AddWord('!', 19, 19);
+    AddWord(' ', 20.1, 20.1);
+    AddWord('So', 20.1, 20.1);
+    Text := Text + '|' + CuesText();
+    Check(Text = '0.000-7.000 word word word word word word word|7.000-9.000' +
+      ' word word|1.000-8.000 long|20.000-20.100 next last!|20.100-20.101 So',
+      'subtitles: a cue lasts at most 7 s and at least 1 ms, and cues do not' +
+      ' overlap: ' + Text);
+    for WordPos := 0 to 18 do AddWord(' ninechars', WordPos / 10, WordPos / 10 + 0.1);
+    Text := CuesText();
+    Check(Text = '0.000-0.800 ninechars ninechars ninechars ninechars/' +
+      'ninechars ninechars ninechars ninechars|0.800-1.600 ninechars ninechars' +
+      ' ninechars ninechars/ninechars ninechars ninechars ninechars|' +
+      '1.600-1.900 ninechars ninechars ninechars', 'subtitles: two lines of at' +
+      ' most 42 characters, broken at spaces: ' + Text);
+    AddWord(DupeString(csNi, 100), 0, 10);
+    Text := CuesText();
+    Words := ShareTimeOverText(csNi + csNi + csFullStop + csNi + ' ok', 7, true);
+    Text := Text + '|' + IntToStr(Length(Words)) + '|' + CuesText();
+    Words := ShareTimeOverText('one  three', 10, false);
+    Text := Text + '|' + CuesText();
+    Check(Text = '0.000-4.200 ' + DupeString(csNi, 42) + '|4.200-10.000 ' +
+      DupeString(csNi, 42) + '/' + DupeString(csNi, 16) + '|6|0.000-3.000 ' +
+      csNi + csNi + csFullStop + '|3.000-7.000 ' + csNi + ' ok|0.000-3.000 one|' +
+      '4.000-10.000 three', 'subtitles: unspaced text is cut by characters,' +
+      ' time is shared by character count, and an ideographic full stop ends' +
+      ' a cue: ' + Text);
+    AddWord(' a<b & --> c', 3661.0014, 3662.5);
+    AddWord(' caf'#$C3#$A9, 3664, 3665.25);
+    Text := SrtText(GroupSubtitleCues(Words));
+    Check(Text = '1'#10'01:01:01,001 --> 01:01:02,500'#10'a<b & '#$E2#$86#$92 +
+      ' c'#10#10'2'#10'01:01:04,000 --> 01:01:05,250'#10'caf'#$C3#$A9#10#10,
+      'subtitles: the SRT text of times over an hour: ' + Text);
+    Text := VttText(GroupSubtitleCues(Words));
+    Check(Text = 'WEBVTT'#10#10'01:01:01.001 --> 01:01:02.500'#10'a&lt;b &amp;' +
+      ' --&gt; c'#10#10'01:01:04.000 --> 01:01:05.250'#10'caf'#$C3#$A9#10#10,
+      'subtitles: the VTT text escapes & < >: ' + Text);
+  end;
+
   // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
   // /api/transcribe with the pico Whisper of tests/fixtures (random weights).
   procedure TranscribeChecks(const ClientDir: string);
@@ -11702,6 +11978,49 @@ function RunWebUISelfTest(): integer;
         'transcribe: 1 s of 22.05 kHz stereo (resampled to 16 kHz mono) is 4' +
         ' parts of the pico model''s 0.26 s; the text file, the record and' +
         ' the phases; the upload is gone: ' + Phases + ' ' + Body);
+      ErrorText := '';
+      Bytes := '';
+      Base := '';
+      if IsInState then
+      begin
+        Base := OutputDir + Output.Get('id', '');
+        ErrorText := Server.Call('GET', Output.Get('srt_url', ''), '');
+        IsInState := Pos('Content-Type: application/x-subrip', Server.Headers) > 0;
+        Bytes := Server.Call('GET', Output.Get('vtt_url', ''), '');
+        IsInState := IsInState and
+          (Pos('Content-Type: text/vtt; charset=utf-8', Server.Headers) > 0);
+      end;
+      // The WordPiece fixture's text differs from its joined tokens, so these
+      // times are each part's time shared over its text.
+      Check(IsInState and (Trim(Body) <> '') and
+        (Output.Get('srt_url', '') = '/files/transcript/' +
+        Output.Get('id', '') + '.srt') and
+        (Pos('1'#10'00:00:00,', ErrorText) = 1) and (Pos(' --> ', ErrorText) > 0) and
+        (Pos('WEBVTT'#10#10'00:00:00.', Bytes) = 1) and
+        FileExists(Base + '.srt') and FileExists(Base + '.vtt'),
+        'transcribe: the subtitle files, their URLs and content types: ' +
+        ErrorText + Bytes);
+      Server.Call('DELETE', '/api/outputs/transcript/' + ExtractFileName(Base), '');
+      Check((Server.Code = 200) and (Base <> '') and
+        not FileExists(Base + '.txt') and not FileExists(Base + '.srt') and
+        not FileExists(Base + '.vtt'),
+        'transcribe: Delete removes the text and its subtitles');
+
+      UploadId := UploadIdOf(PostAudio(SampleWav(22050, 2, 22050), 'audio/wav'));
+      WebUISubtitleFailureForTest := true;
+      try
+        IsInState := RunTranscribe('{"upload": "' + UploadId + '"}', 'done');
+      finally
+        WebUISubtitleFailureForTest := false;
+      end;
+      Output := Server.OutputOfJob();
+      Check(IsInState and (Output.Find('srt_url') = nil) and
+        (Output.Find('vtt_url') = nil) and (Output.Find('companions') = nil) and
+        (Server.Call('GET', Output.Get('url', ''), '') = Body) and
+        (Pos('"The subtitles could not be made"', Phases) > 0) and
+        (FilesIn(OutputDir, '.tmp') = '') and (FilesIn(OutputDir, '.srt') = ''),
+        'transcribe: a subtitle failure keeps the transcript, names no' +
+        ' subtitle file and leaves none: ' + Phases);
 
       UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 4000), 'audio/wav'));
       IsInState := RunTranscribe('{"upload": "' + UploadId + '", "language":' +
@@ -14965,6 +15284,292 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // POST /api/classifier-check on the two-class dataset, on one of 30 classes
+    // and on a server folder of its classes with pictures of another size.
+    procedure ClassifierCheckChecks();
+    const
+      csManyClasses = 30;
+    var
+      ManyId, ManyModelId, ExternalId, SwappedId, Refusals, ErrorMessage,
+        Problem, HeldOutFile: string;
+      Names: array of string;
+      Many: TWebUIDataset;
+      SmallPicture: TNNetVolume;
+      QueuedId, NamePos, CopyPos: integer;
+      HasSeenProgress: boolean;
+
+      function CheckBody(const Model, DatasetId: string): string;
+      begin
+        Result := '{"model": "' + Model + '", "dataset": "' + DatasetId + '"}';
+      end;
+
+      function IsInUse(const DatasetId: string): boolean;
+      begin
+        Result := Pos('"in_use" : true', Server.Call('GET', csWebUIDatasetsPath +
+          '/' + DatasetId, '')) > 0;
+      end;
+
+      function RegisterFolder(const Name, Folder: string): string;
+      var
+        Answered: TJSONObject;
+      begin
+        Result := '';
+        Answered := ParseJSONObject(Server.Call('POST', '/api/dataset-imports',
+          '{"name": "' + Name + '", "kind": "image", "path": "' + Folder + '"}'));
+        if (Answered <> nil) and (Answered.Find('dataset') is TJSONObject) then
+          Result := Answered.Objects['dataset'].Get('id', '');
+        Answered.Free;
+      end;
+
+      // '' when the result of the last job holds the counts of the same network
+      // over the same held-out pictures in this process, else what differs.
+      function CountsProblem(const Model, DatasetId: string): string;
+      var
+        Classifier: TWebUIImageClassifier;
+        Training, HeldOut: TFileNameList;
+        Source, Probabilities: TNNetVolume;
+        Checked: TWebUIDataset;
+        Counts: array of array of integer;
+        Fields, MixUp: TJSONArray;
+        Row, Column, Correct, RowSum, MixUpCount, Listed, LastCount,
+          LastPlace: integer;
+      begin
+        Result := '';
+        Fields := nil;
+        if (Server.JobObject = nil) or (JobResult() = nil) or
+          (JobResult().Find('class_counts') = nil) then Exit('no counts');
+        Store.Find(DatasetId, Checked);
+        SetLength(Counts, Length(Checked.Categories), Length(Checked.Categories));
+        Training := TFileNameList.Create;
+        HeldOut := TFileNameList.Create;
+        Source := TNNetVolume.Create;
+        Probabilities := TNNetVolume.Create;
+        Classifier := TWebUIImageClassifier.Create(Catalogue.FindById(Model).
+          SnapshotDir(0), Default(TWebUIOpenCLChoice));
+        try
+          Store.ListPictures(Checked, Training, HeldOut);
+          for Row := 0 to HeldOut.Count - 1 do
+          begin
+            ReadDatasetPictureFile(HeldOut[Row], Source);
+            Classifier.Classify(Source, Probabilities);
+            Column := 0;
+            for Correct := 1 to High(Counts) do
+              if Probabilities.FData[Correct] > Probabilities.FData[Column] then
+                Column := Correct;
+            Inc(Counts[HeldOut.Integers[Row], Column]);
+          end;
+          if (HeldOut.Count < Length(Counts)) or
+            (JobResult().Get('picture_count', -1) <> HeldOut.Count) then
+            Result := 'picture_count';
+        finally
+          Classifier.Free;
+          Probabilities.Free;
+          Source.Free;
+          HeldOut.Free;
+          Training.Free;
+        end;
+        Correct := 0;
+        MixUpCount := 0;
+        if (JobResult().Find('confusion') <> nil) <>
+          (Length(Counts) <= csWebUIConfusionMaxClasses) then
+          Exit('confusion for ' + IntToStr(Length(Counts)) + ' classes');
+        for Row := 0 to High(Counts) do
+        begin
+          RowSum := 0;
+          if JobResult().Find('confusion') <> nil then
+            Fields := JobResult().Arrays['confusion'].Arrays[Row];
+          for Column := 0 to High(Counts) do
+          begin
+            Inc(RowSum, Counts[Row, Column]);
+            if (Row <> Column) and (Counts[Row, Column] > 0) then Inc(MixUpCount);
+            if (Fields <> nil) and (Fields.Integers[Column] <>
+              Counts[Row, Column]) then Result := 'confusion';
+          end;
+          Inc(Correct, Counts[Row, Row]);
+          if (JobResult().Arrays['class_counts'].Integers[Row] <> RowSum) or
+            (RowSum <> Checked.Categories[Row].PictureCounts[wdpHeldOut]) then
+            Result := 'class_counts';
+          if JobResult().Arrays['class_correct'].Integers[Row] <>
+            Counts[Row, Row] then Result := 'class_correct';
+        end;
+        if JobResult().Get('correct_count', -1) <> Correct then
+          Result := 'correct_count';
+        // Each listed once with its count, ordered; the rest is not larger.
+        Fields := JobResult().Arrays['mix_ups'];
+        if Fields.Count <> Min(MixUpCount, csWebUIMaxMixUps) then
+          Result := 'mix_ups count';
+        LastCount := MaxInt;
+        LastPlace := -1;
+        for Listed := 0 to Fields.Count - 1 do
+        begin
+          MixUp := Fields.Arrays[Listed];
+          Row := MixUp.Integers[0];
+          Column := MixUp.Integers[1];
+          if (Row = Column) or (Counts[Row, Column] <> MixUp.Integers[2]) or
+            (MixUp.Integers[2] > LastCount) or ((MixUp.Integers[2] = LastCount)
+            and (Row * Length(Counts) + Column <= LastPlace)) then
+            Result := 'mix_ups';
+          LastCount := MixUp.Integers[2];
+          LastPlace := Row * Length(Counts) + Column;
+          Counts[Row, Column] := 0;
+        end;
+        for Row := 0 to High(Counts) do
+          for Column := 0 to High(Counts) do
+            if (Row <> Column) and (Counts[Row, Column] > LastCount) then
+              Result := 'mix_ups miss a larger one';
+      end;
+
+      // Runs the check to its end; '' when it is done with the right counts.
+      function RunProblem(const Model, DatasetId: string): string;
+      begin
+        JobId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(Model,
+          DatasetId));
+        if not Server.WaitJob(JobId, 'done', 30000) then
+          Exit('not done: ' + Server.Reply.AsJSON);
+        Result := CountsProblem(Model, DatasetId);
+        if IsInUse(DatasetId) then Result := Result + ' still in use';
+      end;
+
+    begin
+      Server.Handler.Options.TestStepDelayMs := 0;
+      SmallPicture := TNNetVolume.Create(16, 16, 3);
+      try
+        Problem := RunProblem(LateId, Id);
+        Check((Problem = '') and (Server.JobObject.Get('kind', '') =
+          csWebUIClassifierCheckJobKind) and (Pos('Check ',
+          Server.JobObject.Get('title', '')) = 1) and (Pos(' Colour late stop',
+          Server.JobObject.Get('title', '')) > 0) and (JobResult().Get('dataset_id', '') = Id)
+          and (JobResult().Get('dataset_name', '') = 'Colours') and
+          (JobResult().Objects['checkpoint'].Get('id', '') = LateId) and
+          (Server.Reply.Objects['job'].Objects['result'].Get('dataset_id', '') =
+          Id), 'classifier check: the counts, the confusion table and the' +
+          ' mix-ups equal the same network in this process: ' + Problem + ' ' +
+          Server.JobObject.AsJSON);
+
+        SetLength(Names, csManyClasses);
+        for NamePos := 0 to High(Names) do
+          Names[NamePos] := Format('class %.2d', [NamePos + 1]);
+        ManyId := Store.CreateDataset('Many classes', Names,
+          csWebUIDatasetSourceFolder, '').Id;
+        for NamePos := 0 to High(Names) do
+        begin
+          for CopyPos := 0 to 2 do
+          begin
+            SmallPicture.Fill(NamePos * 8);
+            SmallPicture[CopyPos, 0, 0] := 255;
+            Store.AddPicture(ManyId, NamePos, wdpTraining, SmallPicture);
+          end;
+          for CopyPos := 1 to 2 do
+            SaveBytes(TempRoot + Format('/many/%s/%d.png', [Names[NamePos],
+              CopyPos]), ColourPng(NamePos mod 2));
+        end;
+        Many := Store.Finish(ManyId, 3);
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          ManyId + '", "epochs": 1, "batch_size": 16, "layers": []}');
+        ManyModelId := '';
+        if Server.WaitJob(JobId, 'done', 60000) then
+          ManyModelId := JobResult().Objects['classifier'].Get('id', '');
+        Problem := RunProblem(ManyModelId, ManyId);
+        Check((Problem = '') and (Length(Many.Categories) = csManyClasses) and
+          (JobResult().Find('confusion') = nil), 'classifier check: 30 classes' +
+          ' give the counts and at most 20 mix-ups, no confusion table: ' +
+          Problem + ' ' + Server.JobObject.AsJSON);
+        ExternalId := RegisterFolder('Many outside', TempRoot + '/many');
+        Problem := RunProblem(ManyModelId, ExternalId);
+        Check((ExternalId <> '') and (Problem = ''), 'classifier check: a server' +
+          ' folder with pictures of another size is checked in place: ' + Problem);
+
+        for NamePos := 1 to 2 do
+        begin
+          SaveBytes(TempRoot + Format('/swapped/red/%d.png', [NamePos]),
+            ColourPng(0));
+          SaveBytes(TempRoot + Format('/swapped/blue/%d.png', [NamePos]),
+            ColourPng(1));
+        end;
+        SwappedId := RegisterFolder('Swapped', TempRoot + '/swapped');
+        Refusals := Server.Refusal(csWebUIClassifierCheckPath, '{"model": "' +
+          LateId + '", "dataset": "' + Id + '", "x": 1}') + ',' +
+          Server.Refusal(csWebUIClassifierCheckPath, '{"dataset": "' + Id +
+          '"}') + ',' + Server.Refusal(csWebUIClassifierCheckPath, '{"model": "' +
+          LateId + '"}') + ',' + Server.Refusal(csWebUIClassifierCheckPath,
+          CheckBody('nope', Id)) + ',' + Server.Refusal(
+          csWebUIClassifierCheckPath, CheckBody('fake-c', Id)) + ',' +
+          Server.Refusal(csWebUIClassifierCheckPath, CheckBody(LateId, 'nope')) +
+          ',' + Server.Refusal(csWebUIClassifierCheckPath, CheckBody(LateId,
+          NotReadyId)) + ',' + Server.Refusal(csWebUIClassifierCheckPath,
+          CheckBody(LateId, ManyId));
+        ErrorMessage := Server.Call('POST', csWebUIClassifierCheckPath,
+          CheckBody(LateId, SwappedId));
+        Check((Refusals = '400 unknown_field,400 model_missing,400' +
+          ' dataset_missing,404 unknown_model,400 wrong_model,404' +
+          ' dataset_not_found,409 dataset_not_ready,400 categories_differ') and
+          (Pos('Class 1 of Colour late stop is \"red\", but class 1 of dataset' +
+          ' Swapped is \"blue\". A check needs the same classes in the same' +
+          ' order.', ErrorMessage) > 0) and not IsInUse(ManyId), 'classifier' +
+          ' check: refusals, the last for another class order in words: ' +
+          Refusals + ' ' + ErrorMessage);
+
+        // One check runs, one waits behind it.
+        Server.Handler.Options.TestStepDelayMs := 200;
+        JobId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(ManyModelId,
+          ManyId));
+        QueuedId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(LateId,
+          Id));
+        StartTick := GetTickCount64();
+        repeat
+          Server.WaitJob(JobId, 'running', 1);
+          HasSeenProgress := (Server.JobObject <> nil) and
+            (Pos('Picture ', Server.JobObject.Get('detail', '')) = 1) and
+            (Server.JobObject.Get('step_count', 0) >= csManyClasses);
+        until HasSeenProgress or (GetTickCount64() - StartTick > 20000);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + ManyId, '');
+        Refusals := IntToStr(Server.Code);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+        Refusals := Refusals + ',' + IntToStr(Server.Code);
+        Server.Call('POST', '/api/jobs/' + IntToStr(QueuedId) + '/cancel', '');
+        Server.WaitJob(QueuedId, 'cancelled', 1000);
+        Check(HasSeenProgress and (Refusals = '409,409') and
+          (Server.JobObject.Get('state', '') = 'cancelled') and
+          (Server.JobObject.Find('started_ms') is TJSONNull) and
+          not IsInUse(Id) and IsInUse(ManyId), 'classifier check: a running and' +
+          ' a waiting check keep their datasets from being deleted; Stop while' +
+          ' waiting releases its dataset at once: ' + Refusals);
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        Server.WaitJob(JobId, 'cancelled', 10000);
+        Check((Server.JobObject.Get('state', '') = 'cancelled') and
+          (JobResult().Find('picture_count') = nil) and not IsInUse(ManyId),
+          'classifier check: Stop while running keeps no counts and releases the' +
+          ' dataset: ' + Server.JobObject.AsJSON);
+        Server.Handler.Options.TestStepDelayMs := 0;
+
+        // A held-out picture that is no picture any more.
+        HeldOutFile := Store.StoredPictureFile(ManyId, 0, wdpHeldOut, 0);
+        SaveBytes(HeldOutFile, 'not a picture');
+        JobId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(ManyModelId,
+          ManyId));
+        Server.WaitJob(JobId, 'failed', 10000);
+        Check((Server.JobObject.Get('state', '') = 'failed') and
+          (Pos('Cannot read picture', Server.JobObject.Get('error', '')) > 0) and
+          (JobResult().Find('picture_count') = nil) and not IsInUse(ManyId),
+          'classifier check: an unreadable picture fails the check in words and' +
+          ' releases the dataset: ' + Server.JobObject.Get('error', ''));
+
+        JobId := Server.Submit('/api/unload', '');
+        Server.WaitJob(JobId, 'done', 10000);
+        Feature := TWebUICheckpointFeature.Create(Catalogue);
+        Feature.Handler := Server.Handler;
+        Feature.RemoveAddedEntry(ManyModelId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        FreeAndNil(Feature);
+        Store.Delete(ManyId);
+        Store.Delete(ExternalId);
+        Store.Delete(SwappedId);
+      finally
+        SmallPicture.Free;
+        Server.Handler.Options.TestStepDelayMs := 25;
+      end;
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-classifiers-%d', [GetProcessID()]);
@@ -15013,6 +15618,9 @@ function RunWebUISelfTest(): integer;
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIClassifierCheckFeature.Create(Catalogue,
+        Store));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(DataDir, Store));
       // Each batch waits 25 ms, so Stop lands inside an epoch.
       Server.Handler.Options.TestStepDelayMs := 25;
       Server.Start('image');
@@ -15214,6 +15822,7 @@ function RunWebUISelfTest(): integer;
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
+      if LateId <> '' then ClassifierCheckChecks();
       CheckTrainingSizes();
       ContinuedId := '';
       ChainId := '';
@@ -16498,6 +17107,8 @@ begin
     if ClientDir <> '' then UploadChecks(ClientDir);
     if ClientDir <> '' then UpscaleChecks(ClientDir);
     if ClientDir <> '' then ImageEditChecks(ClientDir);
+    WhisperPartStartsChecks();
+    SubtitleTextChecks();
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);

@@ -22,7 +22,7 @@ const TAB_KEY = "webui.synth.studio.tab";
 const POLL_MS = 1500;       // how often the page asks whether Synth propose added a proposal
 
 let ctx = null;
-let editor = null;          // the note being written or edited: {id: null | "n3", seconds, version, saving}
+let editor = null;          // the note being written or edited: {id: null | "n3", seconds, version, requestId, saving}
 let agent = null;           // the open project's prompt, exchange and pending operation
 
 // ----- where a moment is (as the server's notes.locate) ------------------------------------------
@@ -157,7 +157,7 @@ function openEditor(id, seconds) {
   }
   const note = id ? notes().find((n) => n.id === id) : null;
   if (!note && !ctx.outline()?.sections?.length) return;
-  editor = { id, seconds, version: note ? note.version : ctx.playingVersion(), saving: false };
+  editor = { id, seconds, version: note ? note.version : ctx.playingVersion(), requestId: window.webui.newId("n"), saving: false };
   syncPrompt();
   drawEditor(note?.text || "");
   const text = $("note-text");
@@ -251,11 +251,11 @@ async function saveEditor(change = null) {
     return;
   }
   const mine = editor;
-  const { id, seconds, version } = editor;
+  const { id, seconds, version, requestId } = editor; // saving a new note again sends the same requestId
   const changes = change?.delete || (change && !hasUnsavedWords()) ? change : { text, ...change };
   mine.saving = true;
   try {
-    const doc = id ? await api.updateNote(id, changes) : await api.addNote(version, seconds, text);
+    const doc = id ? await api.updateNote(id, changes) : await api.addNote(version, seconds, text, requestId);
     if (doc.stale) return;
     const isOpen = editor === mine; // a change from the list may have closed it
     const hasMore = isOpen && !change?.delete && $("note-text").value.trim() !== text;

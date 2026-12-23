@@ -27,16 +27,18 @@ Coded by Claude (AI).
 // /api/uploads/audio); a TWebUITranscribeJob (a TWebUIGenerateJob of kind
 // "transcript") loads the catalogue entry of family "whisper" into a kept
 // TWebUIWhisperModel when needed (examples/WhisperTranscribe's pipeline, on
-// the graphics card or the CPU as the engine settings say), transcribes the sound one 30-second part at a time and writes the text to a
-// .txt of the output store. The upload is deleted when the job ends; no copy
-// of the sound is kept.
+// the graphics card or the CPU as the engine settings say), transcribes the sound
+// one part at a time (at most 30 seconds, cut at a pause where
+// WhisperPartStarts finds one) and writes the text to a .txt of the output
+// store, with subtitles beside it (.srt and .vtt) from the word times of
+// WhisperWordTimestamps. The upload is deleted when the job ends; no copy of the sound is kept.
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
+  Types, Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
   neuralhftokenizer, uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs,
   uwebuiuploads;
 
@@ -112,6 +114,14 @@ const
     (Code: 'su'; Name: 'Sundanese'));
 
 type
+  // A piece of the transcript and when it is spoken: one word with the space
+  // before it, or one subtitle cue with its lines separated by LF.
+  TWebUITimedText = record
+    Text: string;
+    StartSeconds, EndSeconds: double;
+  end;
+  TWebUITimedTexts = array of TWebUITimedText;
+
   // A loaded Whisper checkpoint: the encoder and decoder nets of
   // BuildWhisperFromSafeTensorsWithConfig, its config and its tokenizer.
   TWebUIWhisperModel = class(TWebUIOpenCLSession)
@@ -139,7 +149,12 @@ type
     // The text of the encoded part: DecodeWhisperGreedy from Prologue,
     // timestamps left out; IsCut when it ended without the end token.
     function DecodePart(const Prologue: array of integer;
-      out TokenCount: integer; out IsCut: boolean): string;
+      out Generated: TNeuralIntegerArray; out IsCut: boolean): string;
+    // The words of Samples, whose DecodePart just returned PartText, timed from its
+    // start. The decoder must not have run since: it holds the attention.
+    function PartWords(const Prologue, Generated: array of integer;
+      IsCut, SplitOnCharacters: boolean; const PartText: string;
+      Samples: TNNetVolume; SampleRate: integer): TWebUITimedTexts;
   end;
 
   TWebUIWhisperCheckpoint = specialize TWebUISessionCheckpoint<TWebUIWhisperModel>;
@@ -186,11 +201,49 @@ function FindWebUIWhisperLanguage(const Code: string): integer;
 // {"seconds_max", "upload_bytes_max", "sample_rate_min", "sample_rate_max",
 // "channels_max", "languages": [{"code", "name"}]} of a whisper entry.
 function TranscribeLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+// The first sample of each part of Samples, at most PartSampleCount long. A part
+// ends at the quietest moment of its last sixth, or at full length without a pause.
+function WhisperPartStarts(Samples: TNNetVolume;
+  PartSampleCount: integer): TIntegerDynArray;
+// Moves the times of a word inside Samples past the quiet at its ends, judged by
+// its loudest moment; a word in even sound keeps its times.
+procedure NarrowToSound(Samples: TNNetVolume; SampleRate: integer;
+  var StartSeconds, EndSeconds: double);
+// Text's words (its characters when SplitOnCharacters) with Seconds shared over
+// them by character count.
+function ShareTimeOverText(const Text: string; Seconds: double;
+  SplitOnCharacters: boolean): TWebUITimedTexts;
+// Words in time order as subtitle cues: at most two lines and 7 seconds each,
+// ended by a pause or a sentence end, never overlapping.
+function GroupSubtitleCues(const Words: TWebUITimedTexts): TWebUITimedTexts;
+// Cues as the text of an .srt or a .vtt file, UTF-8 with LF line ends.
+function SrtText(const Cues: TWebUITimedTexts): string;
+function VttText(const Cues: TWebUITimedTexts): string;
+
+var
+  // Set only by the self test: a job then fails between its two subtitle files.
+  WebUISubtitleFailureForTest: boolean = false;
 
 implementation
 
 uses
-  Math, neuralaudio, neuralchatengine;
+  Math, StrUtils, neuralaudio, uwebuihttp;
+
+const
+  // Whisper languages written without spaces between words (openai-whisper's list).
+  csUnspacedLanguages: array[0..6] of string = ('zh', 'ja', 'th', 'lo', 'my',
+    'km', 'bo');
+  csSubtitleLineCharacters = 42;
+  csSubtitleCueSeconds = 7;
+  csSubtitlePauseMilliseconds = 800;
+  // A longer word also holds a pause: after it when it ends in punctuation,
+  // before it otherwise.
+  csSubtitleWordSeconds = 2;
+  // The ideographic full stop and the full-width ? and !, in UTF-8.
+  csUnspacedSentenceEnds: array[0..2] of string = (#$E3#$80#$82, #$EF#$BC#$9F,
+    #$EF#$BC#$81);
+  // The ideographic and the full-width comma, in UTF-8.
+  csUnspacedCommas: array[0..1] of string = (#$E3#$80#$81, #$EF#$BC#$8C);
 
 function FindWebUIWhisperLanguage(const Code: string): integer;
 begin
@@ -216,6 +269,281 @@ begin
     'sample_rate_max', csWebUIMaxUploadSampleRate,
     'channels_max', csWebUIMaxUploadChannels,
     'languages', Languages]);
+end;
+
+function WhisperPartStarts(Samples: TNNetVolume;
+  PartSampleCount: integer): TIntegerDynArray;
+const
+  // A pause has at most this share of the mean energy of the searched span.
+  csPauseEnergyShare = 0.25;
+var
+  PartStart, PartEnd, SpanStart, WindowStart, WindowSize, StepSize: integer;
+  WindowEnergy, PauseEnergy, SpanWindowEnergy: TNeuralFloat;
+
+  function EnergyOf(FirstSample, SampleCount: integer): TNeuralFloat;
+  begin
+    Result := TNNetVolume.DotProduct(Addr(Samples.FData[FirstSample]),
+      Addr(Samples.FData[FirstSample]), SampleCount);
+  end;
+
+begin
+  Result := nil;
+  if (Samples.Size = 0) or (PartSampleCount < 1) then exit;
+  WindowSize := Max(1, PartSampleCount div 200);
+  StepSize := Max(1, WindowSize div 4);
+  PartStart := 0;
+  Insert(PartStart, Result, 0);
+  while Samples.Size - PartStart > PartSampleCount do
+  begin
+    PartEnd := PartStart + PartSampleCount;
+    SpanStart := PartEnd - Max(1, PartSampleCount div 6);
+    // The energy a window would have if the span were equally loud throughout.
+    SpanWindowEnergy := EnergyOf(SpanStart, PartEnd - SpanStart) *
+      WindowSize / (PartEnd - SpanStart);
+    PartStart := PartEnd;
+    if SpanWindowEnergy > 0 then
+    begin
+      PauseEnergy := csPauseEnergyShare * SpanWindowEnergy;
+      // From the end back, so the latest of equally quiet windows is kept.
+      WindowStart := PartEnd - WindowSize;
+      while WindowStart >= SpanStart do
+      begin
+        WindowEnergy := EnergyOf(WindowStart, WindowSize);
+        if (WindowEnergy < PauseEnergy) or
+          ((PartStart = PartEnd) and (WindowEnergy = PauseEnergy)) then
+        begin
+          PauseEnergy := WindowEnergy;
+          PartStart := WindowStart + WindowSize div 2;
+        end;
+        Dec(WindowStart, StepSize);
+      end;
+    end;
+    Insert(PartStart, Result, Length(Result));
+  end;
+end;
+
+procedure NarrowToSound(Samples: TNNetVolume; SampleRate: integer;
+  var StartSeconds, EndSeconds: double);
+const
+  csWindowsPerSecond = 20;
+  // A quiet window has less than this share of the loudest window's energy.
+  csQuietEnergyShare = 0.01;
+var
+  FirstSample, WindowSize, WindowCount, WindowPos: integer;
+  FirstLoudWindow, LastLoudWindow: integer;
+  Energies: array of TNeuralFloat;
+  QuietEnergy, SoundStart: double;
+begin
+  WindowSize := SampleRate div csWindowsPerSecond;
+  FirstSample := Round(StartSeconds * SampleRate);
+  WindowCount := (Round(EndSeconds * SampleRate) - FirstSample) div WindowSize;
+  if WindowCount < 1 then exit;
+  SetLength(Energies, WindowCount);
+  for WindowPos := 0 to WindowCount - 1 do
+    Energies[WindowPos] := TNNetVolume.DotProduct(
+      Addr(Samples.FData[FirstSample + WindowPos * WindowSize]),
+      Addr(Samples.FData[FirstSample + WindowPos * WindowSize]), WindowSize);
+  QuietEnergy := csQuietEnergyShare * MaxValue(Energies);
+  FirstLoudWindow := 0;
+  while Energies[FirstLoudWindow] < QuietEnergy do Inc(FirstLoudWindow);
+  LastLoudWindow := WindowCount - 1;
+  while Energies[LastLoudWindow] < QuietEnergy do Dec(LastLoudWindow);
+  // One quiet window stays at each end, for soft first and last sounds.
+  SoundStart := StartSeconds;
+  StartSeconds := SoundStart + Max(0, FirstLoudWindow - 1) / csWindowsPerSecond;
+  EndSeconds := Min(EndSeconds,
+    SoundStart + (LastLoudWindow + 2) / csWindowsPerSecond);
+end;
+
+// Adds one timed text to the end of Items.
+procedure AddTimedText(var Items: TWebUITimedTexts; const Text: string;
+  StartSeconds, EndSeconds: double);
+begin
+  SetLength(Items, Length(Items) + 1);
+  Items[High(Items)].Text := Text;
+  Items[High(Items)].StartSeconds := StartSeconds;
+  Items[High(Items)].EndSeconds := EndSeconds;
+end;
+
+function ShareTimeOverText(const Text: string; Seconds: double;
+  SplitOnCharacters: boolean): TWebUITimedTexts;
+var
+  CharacterCount, PassedCount, WordCount, WordStart, Position: integer;
+begin
+  Result := nil;
+  CharacterCount := CodePointCount(Text);
+  PassedCount := 0;
+  WordCount := 0;
+  WordStart := 1;
+  Position := 1;
+  while Position <= Length(Text) do
+  begin
+    NextCodePoint(Text, Position);
+    Inc(WordCount);
+    // A word starts at its space.
+    if (Position <= Length(Text)) and (Text[Position] <> ' ') and
+      (not SplitOnCharacters or (Text[Position - 1] = ' ')) then continue;
+    AddTimedText(Result, Copy(Text, WordStart, Position - WordStart),
+      Seconds * PassedCount / CharacterCount,
+      Seconds * (PassedCount + WordCount) / CharacterCount);
+    Inc(PassedCount, WordCount);
+    WordCount := 0;
+    WordStart := Position;
+  end;
+end;
+
+// Text in lines of at most csSubtitleLineCharacters, broken at spaces, or
+// inside a word that has no space before the limit.
+function WrapSubtitleText(const Text: string): string;
+var
+  LineStart, Position, CharacterStart, LastSpace, LineCount: integer;
+begin
+  Result := '';
+  LineStart := 1;
+  Position := 1;
+  LastSpace := 0;
+  LineCount := 0;
+  while Position <= Length(Text) do
+  begin
+    CharacterStart := Position;
+    NextCodePoint(Text, Position);
+    if Text[CharacterStart] = ' ' then LastSpace := CharacterStart;
+    Inc(LineCount);
+    if LineCount <= csSubtitleLineCharacters then continue;
+    if LastSpace > 0 then CharacterStart := LastSpace;
+    Result := Result + Copy(Text, LineStart, CharacterStart - LineStart) + #10;
+    LineStart := CharacterStart;
+    if LastSpace > 0 then Inc(LineStart);
+    Position := LineStart;
+    LastSpace := 0;
+    LineCount := 0;
+  end;
+  Result := Result + Copy(Text, LineStart, MaxInt);
+end;
+
+function EndsWithOneOf(const Text: string; const Ends: array of string): boolean;
+var
+  EndPos: integer;
+begin
+  for EndPos := 0 to High(Ends) do
+    if EndsStr(Ends[EndPos], Text) then Exit(true);
+  Result := false;
+end;
+
+function GroupSubtitleCues(const Words: TWebUITimedTexts): TWebUITimedTexts;
+var
+  CueText: string;
+  CueStart, CueEnd, LastCueEnd: double;
+  IsAfterSpace: boolean;
+
+  procedure EndCue();
+  begin
+    if CueText = '' then exit;
+    // Whole milliseconds, as the files write them: a cue needs at least one.
+    CueStart := Max(Round(CueStart * 1000) / 1000, LastCueEnd);
+    LastCueEnd := Max(Round(CueEnd * 1000) / 1000, CueStart + 0.001);
+    AddTimedText(Result, WrapSubtitleText(CueText), CueStart, LastCueEnd);
+    CueText := '';
+  end;
+
+  // Text has no space at its ends and fits one line.
+  procedure AddPiece(const Text: string; StartSeconds, EndSeconds: double);
+  var
+    JoinedText: string;
+  begin
+    JoinedText := CueText + IfThen(IsAfterSpace, ' ', '') + Text;
+    if (Round((StartSeconds - CueEnd) * 1000) >= csSubtitlePauseMilliseconds) or
+      (EndSeconds - CueStart > csSubtitleCueSeconds) or
+      EndsWithOneOf(CueText, csUnspacedSentenceEnds) or
+      (IsAfterSpace and EndsWithOneOf(CueText, ['.', '?', '!'])) or
+      (WordCount(WrapSubtitleText(JoinedText), [#10]) > 2) then EndCue();
+    if CueText = '' then
+    begin
+      CueText := Text;
+      CueStart := StartSeconds;
+      CueEnd := Min(EndSeconds, StartSeconds + csSubtitleCueSeconds);
+    end
+    else
+    begin
+      CueText := JoinedText;
+      CueEnd := Max(CueEnd, EndSeconds);
+    end;
+    IsAfterSpace := false;
+  end;
+
+var
+  WordPos, PiecePos: integer;
+  Text: string;
+  PieceStart, PieceEnd, CharacterSeconds: double;
+  Pieces: TStringArray;
+begin
+  Result := nil;
+  CueText := '';
+  CueStart := 0;
+  CueEnd := 0;
+  LastCueEnd := 0;
+  IsAfterSpace := false;
+  for WordPos := 0 to High(Words) do
+  begin
+    Text := WebUIOneLineStart(Words[WordPos].Text, MaxInt);
+    if (Words[WordPos].Text <> '') and (Words[WordPos].Text[1] <= ' ') then
+      IsAfterSpace := true;
+    if Text = '' then continue;
+    // A word longer than a line goes in as its lines.
+    PieceStart := Words[WordPos].StartSeconds;
+    CharacterSeconds := (Words[WordPos].EndSeconds - PieceStart) /
+      CodePointCount(Text);
+    Pieces := WrapSubtitleText(Text).Split([#10]);
+    for PiecePos := 0 to High(Pieces) do
+    begin
+      PieceEnd := PieceStart + CharacterSeconds * CodePointCount(Pieces[PiecePos]);
+      AddPiece(Pieces[PiecePos], PieceStart, PieceEnd);
+      PieceStart := PieceEnd;
+    end;
+    if Words[WordPos].Text[Length(Words[WordPos].Text)] <= ' ' then
+      IsAfterSpace := true;
+  end;
+  EndCue();
+end;
+
+// "HH:MM:SS<separator>mmm --> HH:MM:SS<separator>mmm" of Cue, hours always there.
+function CueTimesText(const Cue: TWebUITimedText; Separator: char): string;
+
+  function TimeText(Seconds: double): string;
+  var
+    Milliseconds: int64;
+  begin
+    Milliseconds := Round(Seconds * 1000);
+    Result := Format('%.2d:%.2d:%.2d%s%.3d', [Milliseconds div 3600000,
+      Milliseconds div 60000 mod 60, Milliseconds div 1000 mod 60, Separator,
+      Milliseconds mod 1000]);
+  end;
+
+begin
+  Result := TimeText(Cue.StartSeconds) + ' --> ' + TimeText(Cue.EndSeconds);
+end;
+
+function SrtText(const Cues: TWebUITimedTexts): string;
+var
+  CuePos: integer;
+begin
+  Result := '';
+  // An arrow character replaces "-->", which only a times line may hold.
+  for CuePos := 0 to High(Cues) do
+    Result := Result + IntToStr(CuePos + 1) + #10 +
+      CueTimesText(Cues[CuePos], ',') + #10 + StringReplace(Cues[CuePos].Text,
+      '-->', #$E2#$86#$92, [rfReplaceAll]) + #10#10;
+end;
+
+function VttText(const Cues: TWebUITimedTexts): string;
+var
+  CuePos: integer;
+begin
+  Result := 'WEBVTT'#10#10;
+  for CuePos := 0 to High(Cues) do
+    Result := Result + CueTimesText(Cues[CuePos], '.') + #10 +
+      StringsReplace(Cues[CuePos].Text, ['&', '<', '>'], ['&amp;', '&lt;',
+      '&gt;'], [rfReplaceAll]) + #10#10;
 end;
 
 { TWebUIWhisperModel }
@@ -303,10 +631,10 @@ begin
 end;
 
 function TWebUIWhisperModel.DecodePart(const Prologue: array of integer;
-  out TokenCount: integer; out IsCut: boolean): string;
+  out Generated: TNeuralIntegerArray; out IsCut: boolean): string;
 var
-  Generated, TextIds: TNeuralIntegerArray;
-  TokenPos, TextCount: integer;
+  TextIds: TNeuralIntegerArray;
+  TokenPos, TextCount, TokenCount: integer;
 begin
   Generated := DecodeWhisperGreedy(Decoder, Encoder.GetLastLayer().Output,
     Prologue, Config, {Parallel=}true);
@@ -326,6 +654,67 @@ begin
   // A cut decode may end inside a character's bytes.
   SetLength(Result, Length(Result) - Utf8IncompleteTailLen(Result));
   Result := Trim(Result);
+end;
+
+function TWebUIWhisperModel.PartWords(const Prologue, Generated: array of integer;
+  IsCut, SplitOnCharacters: boolean; const PartText: string;
+  Samples: TNNetVolume; SampleRate: integer): TWebUITimedTexts;
+
+  function WithoutSpaces(const Text: string): string;
+  begin
+    Result := StringsReplace(Text, [' ', #9, #10, #13], ['', '', '', ''],
+      [rfReplaceAll]);
+  end;
+
+var
+  AlignedTokens: TNeuralIntegerArray;
+  Words: TWhisperWordTimestamps;
+  TokenPos, WordPos: integer;
+  PartSeconds, WordStart, WordEnd: double;
+  JoinedText, LastWord: string;
+begin
+  Result := nil;
+  if PartText = '' then exit;
+  PartSeconds := Samples.Size / SampleRate;
+  // Each token takes the place of the one before it, so its attention row is
+  // the one that predicted it; the end token's row takes the trailing silence.
+  SetLength(AlignedTokens, High(Prologue) + Length(Generated) + Ord(not IsCut));
+  for TokenPos := 1 to High(Prologue) do
+    AlignedTokens[TokenPos - 1] := Prologue[TokenPos];
+  for TokenPos := 0 to High(Generated) do
+    AlignedTokens[High(Prologue) + TokenPos] := Generated[TokenPos];
+  if not IsCut then AlignedTokens[High(AlignedTokens)] := Config.EosTokenId;
+  Words := WhisperWordTimestamps(Decoder, Config, Tokenizer, AlignedTokens,
+    {TextStart=}High(Prologue), WhisperDefaultAlignmentHeads(
+    Config.DecoderLayers, Config.DecoderHeads), {MedianKernel=}7,
+    SplitOnCharacters);
+  // DecodePart dropped an unfinished last character too.
+  if Words <> nil then
+  begin
+    LastWord := Words[High(Words)].Word;
+    SetLength(LastWord, Length(LastWord) - Utf8IncompleteTailLen(LastWord));
+    Words[High(Words)].Word := LastWord;
+  end;
+  JoinedText := '';
+  WordEnd := 0;
+  for WordPos := 0 to High(Words) do
+  begin
+    JoinedText := JoinedText + Words[WordPos].Word;
+    WordStart := EnsureRange(Words[WordPos].StartS, WordEnd, PartSeconds);
+    WordEnd := EnsureRange(Words[WordPos].EndS, WordStart, PartSeconds);
+    NarrowToSound(Samples, SampleRate, WordStart, WordEnd);
+    if WordEnd - WordStart > csSubtitleWordSeconds then
+    begin
+      if EndsWithOneOf(Words[WordPos].Word, ['.', ',', '?', '!', ':', ';']) or
+        EndsWithOneOf(Words[WordPos].Word, csUnspacedSentenceEnds) or
+        EndsWithOneOf(Words[WordPos].Word, csUnspacedCommas) then
+        WordEnd := WordStart + csSubtitleWordSeconds
+      else WordStart := WordEnd - csSubtitleWordSeconds;
+    end;
+    AddTimedText(Result, Words[WordPos].Word, WordStart, WordEnd);
+  end;
+  if WithoutSpaces(JoinedText) <> WithoutSpaces(PartText) then
+    Result := ShareTimeOverText(PartText, PartSeconds, SplitOnCharacters);
 end;
 
 { TWebUITranscribeJob }
@@ -384,12 +773,58 @@ var
   Model: TWebUIWhisperModel;
   Samples, PartSamples: TNNetVolume;
   Prologue: TNeuralIntegerArray;
-  SampleRate, PartSampleCount, PartCount, PartIndex, FirstSample: integer;
-  LanguagePos, TokenCount, AllTokenCount, CutPartCount: integer;
+  PartStarts: TIntegerDynArray;
+  SampleRate, PartCount, PartIndex, PartEnd: integer;
+  LanguagePos, AllTokenCount, CutPartCount: integer;
+  Generated: TNeuralIntegerArray;
   LanguageCode, PartText, Text: string;
-  IsDetected, IsCut: boolean;
+  IsDetected, IsCut, HasSubtitles: boolean;
   StartTick: QWord;
-  TextFile: TFileStream;
+  Words: TWebUITimedTexts;
+
+  // Subtitles are an extra: their failure keeps the transcript.
+  procedure GiveUpSubtitles(E: Exception);
+  begin
+    HasSubtitles := false;
+    WriteLn('[subtitles failed] job ', Self.Id, ': ', E.ClassName, ': ', E.Message);
+    AddPhase('The subtitles could not be made');
+  end;
+
+  // Adds the words of the part just decoded, timed from the sound's start.
+  procedure AddPartWords();
+  var
+    NewWords: TWebUITimedTexts;
+    WordPos: integer;
+    PartStartSeconds: double;
+  begin
+    PartStartSeconds := PartStarts[PartIndex] / SampleRate;
+    NewWords := Model.PartWords(Prologue, Generated, IsCut,
+      IsStringInList(LanguageCode, csUnspacedLanguages), PartText,
+      PartSamples, SampleRate);
+    for WordPos := 0 to High(NewWords) do
+    begin
+      NewWords[WordPos].StartSeconds += PartStartSeconds;
+      NewWords[WordPos].EndSeconds += PartStartSeconds;
+    end;
+    // The space that joins the texts of two parts.
+    if (Words <> nil) and (NewWords <> nil) then
+      NewWords[0].Text := ' ' + NewWords[0].Text;
+    Insert(NewWords, Words, Length(Words));
+  end;
+
+  procedure WriteSubtitles();
+  var
+    Cues: TWebUITimedTexts;
+  begin
+    Cues := GroupSubtitleCues(Words);
+    SaveTextFile(CompanionTempName('srt'), SrtText(Cues));
+    if WebUISubtitleFailureForTest then
+      raise EStreamError.Create('a failure asked for by the self test');
+    SaveTextFile(CompanionTempName('vtt'), VttText(Cues));
+    AddCompanion('srt', 'srt');
+    AddCompanion('vtt', 'vtt');
+  end;
+
 begin
   StartTick := GetTickCount64();
   Model := (Loaded as TWebUIWhisperCheckpoint).Session;
@@ -425,24 +860,26 @@ begin
     if Samples.Size = 0 then
       raise EWebUIOutputError.Create('This sound file holds no sound. Choose' +
         ' another sound file.');
-    PartSampleCount := Round(Model.Config.MaxSourcePositions *
-      WhisperSecondsPerFrame * SampleRate);
-    PartCount := Max(1, (Samples.Size + PartSampleCount - 1) div PartSampleCount);
+    PartStarts := WhisperPartStarts(Samples, Round(
+      Model.Config.MaxSourcePositions * WhisperSecondsPerFrame * SampleRate));
+    PartCount := Length(PartStarts);
     Info.Add('duration_seconds', Samples.Size / SampleRate);
     RestartGeneratingClock();
     Text := '';
     AllTokenCount := 0;
     CutPartCount := 0;
     IsDetected := false;
+    HasSubtitles := true;
+    Words := nil;
     for PartIndex := 0 to PartCount - 1 do
     begin
       ReportProgress(PartIndex / PartCount, PartIndex + 1, PartCount,
         Format('Part %d of %d', [PartIndex + 1, PartCount]));
-      FirstSample := PartIndex * PartSampleCount;
-      PartSamples.ReSize(Min(PartSampleCount, Samples.Size - FirstSample), 1, 1);
-      if PartSamples.Size > 0 then
-        Move(Samples.FData[FirstSample], PartSamples.FData[0],
-          PartSamples.Size * SizeOf(TNeuralFloat));
+      if PartIndex < PartCount - 1 then PartEnd := PartStarts[PartIndex + 1]
+      else PartEnd := Samples.Size;
+      PartSamples.ReSize(PartEnd - PartStarts[PartIndex], 1, 1);
+      Move(Samples.FData[PartStarts[PartIndex]], PartSamples.FData[0],
+        PartSamples.Size * SizeOf(TNeuralFloat));
       Model.EncodePart(PartSamples);
       if PartIndex = 0 then
       begin
@@ -457,8 +894,14 @@ begin
           LanguageCode := csWebUIWhisperLanguages[LanguagePos].Code;
         Prologue := WhisperPrologue(Model.Tokenizer, Model.Config, LanguageCode);
       end;
-      PartText := Model.DecodePart(Prologue, TokenCount, IsCut);
-      Inc(AllTokenCount, TokenCount);
+      PartText := Model.DecodePart(Prologue, Generated, IsCut);
+      if HasSubtitles then
+        try
+          AddPartWords();
+        except
+          on E: Exception do GiveUpSubtitles(E);
+        end;
+      Inc(AllTokenCount, Length(Generated));
       if IsCut then Inc(CutPartCount);
       if (Text <> '') and (PartText <> '') then Text := Text + ' ';
       Text := Text + PartText;
@@ -472,12 +915,19 @@ begin
   AddPhase('Saving the text');
   // LF on every platform, so the file is the same wherever it was made.
   if Text <> '' then Text := Text + #10;
-  TextFile := TFileStream.Create(FileName, fmCreate);
-  try
-    if Text <> '' then TextFile.WriteBuffer(Text[1], Length(Text));
-  finally
-    TextFile.Free;
-  end;
+  SaveTextFile(FileName, Text);
+  if HasSubtitles and (Text <> '') then
+    try
+      WriteSubtitles();
+    except
+      on E: Exception do
+      begin
+        // Publish would leave the undeclared files behind.
+        DeleteFile(CompanionTempName('srt'));
+        DeleteFile(CompanionTempName('vtt'));
+        GiveUpSubtitles(E);
+      end;
+    end;
   if LanguagePos >= 0 then
   begin
     Info.Add('language', csWebUIWhisperLanguages[LanguagePos].Code);

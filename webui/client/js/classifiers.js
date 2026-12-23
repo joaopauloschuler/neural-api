@@ -1004,7 +1004,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   function setDatasetDeleteReason(row, button, dataset, prefix) {
     var reason = webui.field(row, 'delete-reason');
     reason.id = prefix + dataset.id + '-delete-reason';
-    reason.textContent = dataset.in_use ? 'A training run or transform uses this dataset.'
+    reason.textContent = dataset.in_use ? 'A training run, transform or check uses this dataset.'
       : dataset.state === 'receiving' ? 'The server removes unfinished datasets after an hour of inactivity.' : '';
     button.setAttribute('aria-describedby', reason.id);
     button.title = reason.textContent;
