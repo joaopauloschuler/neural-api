@@ -352,7 +352,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home). Without them: the clip's text or description, and no picture |
@@ -380,18 +380,19 @@ sending and keeps the accepted jobs. The sentence at the end is made from
 `keptNoun` ("4 clips are ready.", "2 of 4 clips were made.", "None of the 4
 clips was made."); the first error shows under it. An output deleted during the
 run counts as made, and the first or last one still listed shows. After Stop the
-output shows without playing. Stop ends the sending, cancels the waiting jobs,
+output shows without playing. With A/B open, the output shown at the end becomes B.
+Stop ends the sending, cancels the waiting jobs,
 the newest first, then the running one, and cancels a job the server accepts
 after Stop.
 Stopping one job from Activity ends only that job. `sessionStorage`
 (`webui.taskscreen.<screen>.batch.v1`) keeps the batch with the server's
 `started_ms`, so a reload goes on with it; another run of the server drops it.
 A batch ends only after the recent list was read or a request of it failed.
-On a screen without `playerId` (Image) the run gives one notification: its jobs are
+On a screen without `onBatchEnd` (all but Speak) the run gives one notification: its jobs are
 polled while the page is hidden too, `runJobIds` leaves them out of the notifications
 of single jobs, and `endBatch` calls `webui.jobNotices.notify`, unless the user pressed
-Stop. With a player (Speak) a hidden page waits, so that no sound starts there, and
-each job notifies.
+Stop. In a hidden page the last clip of Music shows without playing. With `onBatchEnd`
+(Speak) a hidden page waits, so that no sound starts there, and each job notifies.
 A closed tab loses the batch: its jobs run on, and Activity can stop them.
 
 A named run (`batchBodies` returned entries; the first belongs to the body already made):
@@ -521,6 +522,12 @@ ranges from `limits.<key>_min` / `_max`, the defaults as placeholders, the
 highest seed), `read(values)`, `write(values, isOtherSet)` (opens Advanced
 when a value is set), `reason(values)`, `addToBody(values, body)` (only the
 typed values; a Random seed is left out) and `useSeed(seed)}`.
+`webui.taskScreen.countChoice(prefix, noun)` serves the radio buttons
+`#<prefix>-count` (1, 2 or 4) of Music and Image. It returns `{count(),
+write(count)` (ignores a number not offered), `seedReason(values, limits)`
+("For 4 clips, the seed under Advanced can be at most ...", or `''`) and
+`bodies(body)}` (one body per result, a fixed seed counting up), which serves
+`batchBodies`.
 
 ```js
 var musicScreen = webui.createTaskScreen({
@@ -531,6 +538,7 @@ var musicScreen = webui.createTaskScreen({
   fileName: function (output) { return 'music-' + output.id + '.wav'; },
   readForm: ..., writeForm: ..., validate: ..., requestBody: ...,
   progressText: function (job) { return job.state === 'running' ? job.detail || '' : ''; },
+  batchBodies: clipCount.bodies, batchPartName: 'Clip',
   playerId: 'music-player', compareClips: true, settingsFromOutput: settingsFromOutput,
   resultActionIds: { reuse: 'music-reuse', remove: 'music-delete' },
   renderResult: function (output) { /* the caption; the component fills the player */ },
@@ -783,7 +791,8 @@ request" whenever the prompt's token count or the length changes, "Finishing
 the clip"); the result shows "Seed 123456" with "Use this seed" (Advanced
 opens, Fixed is chosen, the seed box gets the number and the focus); a row
 shows the excerpt, the checkpoint name and the duration; the saved file's
-name is `music-<id>.wav`.
+name is `music-<id>.wav`. "Number of clips" (`count` in the remembered form;
+Reuse settings leaves it alone) starts one job per clip through `countChoice`.
 
 **Improve description** asks for plain text. `reviewDescription` checks
 the trimmed reply against `limits.max_prompt_chars`. Applying it writes
@@ -1599,7 +1608,7 @@ Loaded after `webui.js`; `webui.jobNotices` is `{notify, leaveOut}`.
 | Part | Does |
 | --- | --- |
 | Which ends | The listener on `webui.jobs` runs while `document.hidden` and notifies for each changed job in `webui.jobs.unseen()`, so `isCountedEnd` decides. It first merges the seen ids other tabs stored. Followed jobs count too |
-| `leaveOut(isLeftOut)` | Drops the jobs for which `isLeftOut(jobId)` is true; their owner calls `notify` itself: several pictures in Classify, and several images from one submit (`taskscreen.js`) |
+| `leaveOut(isLeftOut)` | Drops the jobs for which `isLeftOut(jobId)` is true; their owner calls `notify` itself: several pictures in Classify, and several jobs from one submit except in Speak (`taskscreen.js`) |
 | `notify(title, body, hash, tag)` | Shows a notification when the page is hidden and the switch is on; a click focuses the page and opens `hash` |
 | Tag | Tabs replace each other's notification of one job: `webui-<started_ms>-<job id>`. All `classify` jobs share `webui-classify`, so a tab that does not run the pictures shows one at a time |
 | The choice | `localStorage` `webui.notices.v1` = `on` or `off`. The page reads it and the permission again when Activity opens and before each notification |
