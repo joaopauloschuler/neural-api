@@ -306,8 +306,8 @@ export function initVersions(c) {
   list.addEventListener("click", onMenuClick);
   list.addEventListener("keydown", (e) => {
     if (e.target.id === "rename-input") {
-      if (e.key === "Enter") rename(menuState.renaming, e.target.value);
-      else if (e.key === "Escape") {
+      if (e.key === "Enter" && !e.isComposing) rename(menuState.renaming, e.target.value);
+      else if (e.key === "Escape" && !e.isComposing) {
         menuState.renaming = null;
         renderMenu();
       }
@@ -328,7 +328,7 @@ export function initVersions(c) {
   });
   document.addEventListener("keydown", (e) => {
     const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
-    if (typing || !(e.ctrlKey || e.metaKey) || !ctx.isShown()) return;
+    if (typing || !(e.ctrlKey || e.metaKey) || !ctx.hasShortcuts()) return;
     const key = e.key.toLowerCase();
     if (key === "z" && !e.shiftKey) undo();
     else if ((key === "z" && e.shiftKey) || key === "y") redo();

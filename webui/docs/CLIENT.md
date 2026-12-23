@@ -872,7 +872,7 @@ its project if the user has no pending score text.
 | `json_edit.js`, `json_view.js` | Highlight score text, changes and problems by line. Validate after 300 ms of inactivity, then commit valid text after another 500 ms. New typing takes precedence over an earlier reply. When a request gets no answer, check the text again on contact and every 5 s; open the project before resending, so a save whose reply was lost adds no second version. |
 | `versions.js` | History, undo, redo and A/B. The browser remembers the previous draft's number per project after Edit take. History shows up to six recent variation batches. |
 | `check.js` | Requests a check on demand or 500 ms after Studio loads a draft preview. Clears another version's report. Uses `facts.bar_lufs` for the timeline and draws spectrogram levels on a canvas in theme colours. Apply sends the checked version, key and edit id. |
-| `notes.js` | Pins and edits listening notes. Manages the **Ask an AI agent** panel and proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
+| `notes.js` | Pins and edits listening notes. Asks before deleting a note or discarding unsaved words. Manages the **Ask an AI agent** panel and proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
 | `variations.js` | Follows a batch of four candidates using `GET variations`. **Variations** first saves waiting edits and varies the version that `draftVersion` returns. Each session has at most one request for a batch on its way. During it the **Variations** button is `aria-disabled`, not `disabled`, so it keeps the focus. A reply for a project no longer shown changes nothing on screen; its batch stays in that project's Batches list. The cards remain the same elements while their batch is shown, so clicks and focus survive each poll. Play passes `variation` to the render request. Keep and Open first save waiting edits, then use `POST variations/keep` in the edit queue to make the candidate current. They are refused while an edit or score text cannot be saved. |
 
 **Pending edits.** `app.js` groups rapid changes per control with
@@ -884,7 +884,10 @@ when that text cannot be saved. `commit` also refuses an edit that addresses
 a section by index when the saved text changed the sections. After a refusal
 the control shows the score's value again. The Inspector
 keeps edited step text per project, track and section until its last save
-ends or the painting stops; after that the server's score wins. Back to Library also
+ends or the painting stops; after that the server's score wins. Typed steps
+that do not read or that the server refuses stay in the field with the problem
+(`refusedSteps`) until the user fixes them or chooses **Revert**. Until then
+`draftVersion` throws; Play uses the saved draft. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses
 `webui.synth.studio.*` in `localStorage` for the hint, tabs, check display,

@@ -1971,9 +1971,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       server handles after the page has reopened the project, leaves a
       duplicate version.
 - [ ] Synth Studio, listening notes (`webui/client/studio/notes.js`): Delete
-      has no question and no Undo; Esc and × discard unsaved words; Enter
-      during Japanese or Chinese text composition saves a half-written note;
-      resolving from the list by keyboard loses the focus.
+      has no Undo; resolving from the list by keyboard loses the focus.
 - [ ] Synth Studio, instrument picker: `aria-selected` is always false, and
       letter shortcuts such as M (mute) act while the list has the focus.
 - [ ] A failed Cancel download shows no reason in the download panels

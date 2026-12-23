@@ -345,6 +345,7 @@ limit includes the JSON wrapper and escaping around the score text.
   section loop, **M** and **S** mute and solo the selected track, and **N**
   opens a listening note. You can also click the note lane under the
   timeline or choose **+ note**. Press Enter to pin it or Esc to close.
+  Studio asks before it discards unsaved words or deletes a note.
   Open **Notes** to review notes.
 - **Audio check** checks the full draft after playback starts. Press
   **Check** to run it without playing. Open **Details** for the spectrogram,
