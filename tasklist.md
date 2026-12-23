@@ -1978,9 +1978,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       letter shortcuts such as M (mute) act while the list has the focus.
 - [ ] Chat: a Markdown image in an answer shows nothing, not even its
       alternative text (`renderMarkdown`, `webui/client/js/chat.js`).
-- [ ] A failed Stop or Cancel download shows no reason: Activity, the top bar
-      and the download panels discard the error, and on the task screens the
-      next poll replaces it (`showStopError`, `webui/client/js/taskscreen.js`).
+- [ ] A failed Cancel download shows no reason in the download panels
+      (`runAction`, `webui/client/js/checkpoints.js`).
 - [ ] A failed Keep whose reply arrives after another result was opened shows
       under that other result (`setKept`, `webui/client/js/taskscreen.js`).
 - [ ] Classify several pictures (`webui/client/js/classify-batch.js`): after

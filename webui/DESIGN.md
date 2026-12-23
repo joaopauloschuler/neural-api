@@ -164,7 +164,7 @@ program."; the details go to the browser console or the program's output.
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width, the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
 | `#job-indicator-count` | Number of running plus queued jobs; empty when that number is below 2 |
-| `#job-indicator-cancel` | Stops the job shown in the indicator. Visible from 1200 px width; its `aria-label` is "Stop <title>" ("Cancel download <title>" for a download) |
+| `#job-indicator-cancel` | Stops the job shown in the indicator. Visible from 1200 px width; its `aria-label` is "Stop <title>" ("Cancel download <title>" for a download). When the server does not take it, Activity opens, unless a dialog is open, and the reason in the job's row is announced |
 | `#job-announcer` | Visually hidden `aria-live` text: write one sentence when a job starts, finishes or fails; what happened while the tab was hidden is told when it shows |
 | `#status-loaded-checkpoint` | Name of the checkpoint in memory, or "nothing" |
 | `#status-ram` | Memory used by the server process and total memory, "1.4 of 16 GB", after the label "Memory:" |
@@ -244,6 +244,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 | `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
 | `data-field="eta"` | "about 2 min left", empty when unknown |
 | `data-field="error"` | Failure sentence, visible while `failed` |
+| `data-field="stop-error"` | "The task was not stopped. <reason>" ("The download was not cancelled. <reason>") while `queued` or `running`, after a Stop that the server did not take, wherever it was pressed; announced when pressed here. Until the next Stop, or until the job is stopping or ends |
 | `data-field="cancelled-text"` | “Cancelled” for model and dataset downloads, “Replaced by a newer request” for superseded Studio renders, “Stopped” for other tasks |
 | `data-action="cancel"` | “Cancel download” for model and dataset downloads, “Stop” for other tasks, while `queued` or `running` |
 

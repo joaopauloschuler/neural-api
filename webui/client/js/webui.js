@@ -1149,6 +1149,12 @@
     return jobDisplayKind(job) === 'download' ? 'Cancel download' : 'Stop';
   }
 
+  // Why a pressed Stop did not end the task; job may be null.
+  function jobStopErrorText(job, reason) {
+    return (job && jobDisplayKind(job) === 'download' ? 'The download was not cancelled. '
+      : 'The task was not stopped. ') + reason;
+  }
+
   // Kinds whose tasks keep their Activity row but are never announced or counted:
   // the studio renders at every edit, so one sentence per render would be noise.
   var SILENT_JOB_KINDS = { synth_render: true };
@@ -1196,6 +1202,7 @@
     newIds: {},               // seen in the open jobs panel: marked "New" until it closes
     hasActivity: false,       // seenIds and clearedIds hold what this browser stored
     followedIds: {},          // jobs a screen follows and announces itself
+    stopErrors: {},           // job id -> why its last Stop failed, while the job goes on
     listeners: [],
     pollTimer: null,
     isFetching: false,
@@ -1357,6 +1364,11 @@
           }
         });
       }
+      this.jobs.forEach(function (job) {
+        if (!isActiveJob(job) || job.cancel_requested) {
+          delete store.stopErrors[job.id];
+        }
+      });
       this.hasLoaded = true;
       this.loadActivity();
       store.notify(changes);
@@ -1425,20 +1437,42 @@
       this.newIds = {};
       this.hasActivity = false;
       this.followedIds = {};
+      this.stopErrors = {};
       changesWhileHidden = [];
       this.hasLoaded = false;
       this.notify([]);
     },
 
+    // Rejects only when the server did not take the Stop; a job that already ended counts as stopped.
     cancel: function (jobId) {
       var store = this;
+      var startedMs = serverStartedMs;
+      this.setStopError(jobId, '');
       return webui.api.post('/api/jobs/' + jobId + '/cancel').catch(function (error) {
         if (error.status !== 409) {
+          // A restarted program gives the id to another job.
+          if (serverStartedMs === startedMs) {
+            store.setStopError(jobId, error.message);
+          }
           throw error;
         }
       }).then(function () {
-        return store.refresh();
+        return store.refresh().catch(function () {
+          return store;
+        });
       });
+    },
+
+    // An empty reason removes the last one. A job that ended or is stopping takes none.
+    setStopError: function (jobId, reason) {
+      var job = this.find(jobId);
+      if (reason && !(job && (!isActiveJob(job) || job.cancel_requested))) {
+        this.stopErrors[jobId] = reason;
+        this.notify([]);
+      } else if (this.stopErrors[jobId]) {
+        delete this.stopErrors[jobId];
+        this.notify([]);
+      }
     }
   };
 
@@ -1529,6 +1563,7 @@
   webui.jobs = jobsStore;
   webui.watchJob = watchJob;
   webui.jobDisplayKind = jobDisplayKind;
+  webui.jobStopErrorText = jobStopErrorText;
   webui.jobScreenHash = jobScreenHash;
   webui.jobLinkHash = jobLinkHash;
   webui.outputHash = outputHash;
@@ -1803,6 +1838,28 @@
     window.matchMedia('(min-width: 992px)').addEventListener('change', closeScreensPanel);
   }
 
+  // Announces why the Stop of a job failed; false when the job ended or is stopping after all.
+  function announceStopError(jobId) {
+    if (!jobsStore.stopErrors[jobId]) {
+      return false;
+    }
+    announce(jobStopErrorText(jobsStore.find(jobId), jobsStore.stopErrors[jobId]));
+    return true;
+  }
+
+  // Stop in the top bar has no room for a reason: Activity opens and shows it, unless a dialog is open.
+  function stopIndicatorJob() {
+    var jobId = shownIndicatorJobId;
+    if (jobId === null) {
+      return;
+    }
+    jobsStore.cancel(jobId).catch(function () {
+      if (announceStopError(jobId) && !document.querySelector('.modal.show, .offcanvas.show, dialog[open]')) {
+        byId('job-indicator').click();
+      }
+    });
+  }
+
   function createJobRow(job) {
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
@@ -1816,9 +1873,16 @@
     cancelButton.textContent = jobStopLabel(job);
     cancelButton.setAttribute('aria-label', jobStopLabel(job) + ' ' + job.title);
     cancelButton.addEventListener('click', function () {
+      var hadFocus = document.activeElement === cancelButton;
       cancelButton.disabled = true;
-      jobsStore.cancel(job.id).catch(function () {}).then(function () {
+      jobsStore.cancel(job.id).then(function () {
         cancelButton.disabled = false;
+      }, function () {
+        cancelButton.disabled = false;
+        if (hadFocus && [document.body, byId('jobs-panel')].indexOf(document.activeElement) >= 0) {
+          cancelButton.focus({ preventScroll: true });
+        }
+        announceStopError(job.id);
       });
     });
     return row;
@@ -1837,6 +1901,7 @@
       elapsed: jobElapsedText(job),
       eta: jobEtaText(job),
       error: job.state === 'failed' ? job.error : '',
+      'stop-error': jobsStore.stopErrors[job.id] ? jobStopErrorText(job, jobsStore.stopErrors[job.id]) : '',
       'cancelled-text': jobCancelledText(job)
     });
     setProgress(field(row, 'progress'), job.fraction);
@@ -2029,11 +2094,7 @@
         refreshSystem().catch(function () {});
       }
     });
-    byId('job-indicator-cancel').addEventListener('click', function () {
-      if (shownIndicatorJobId !== null) {
-        jobsStore.cancel(shownIndicatorJobId).catch(function () {});
-      }
-    });
+    byId('job-indicator-cancel').addEventListener('click', stopIndicatorJob);
     byId('jobs-clear-recent').addEventListener('click', function () {
       jobsStore.clearRecent();
     });
