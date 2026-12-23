@@ -237,7 +237,7 @@ function onKey(e) {
 
 // Add a copy of track `name`, all its settings included, after the last track and select it.
 async function duplicateTrack(name) {
-  ctx.flushEdits(); // the copy includes a volume, pan or steps change still waiting to be saved
+  await ctx.flushEdits(); // the copy includes waiting edits; score text the server refuses blocks it
   let copy = null;
   const r = await ctx.commitWith((version) => {
     let data;
