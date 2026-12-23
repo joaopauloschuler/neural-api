@@ -23962,7 +23962,8 @@ type
       function OpenCLOutputInSharedSlot(LayerIdx: integer): boolean;
       // Read when armed (default false): a low-memory pointwise convolution with
       // FP32 weights uploads them at once and frees both host copies it made for
-      // the upload; its neurons keep the weights for a host forward.
+      // the upload; its neurons keep the weights for a host forward, so the
+      // layer must stay low-memory while it is armed.
       property ReleaseUploadedWeightCaches: boolean
         read FReleaseUploadedWeightCaches write FReleaseUploadedWeightCaches;
       // Read when armed: dead outputs' OpenCL buffers are reused (one shared
@@ -94642,8 +94643,12 @@ begin
   else if FPointwise then
   begin
     if not BorrowOwnerOpenCLWeights(FInputPrepared.Size div FVectorSize) then
+    begin
+      // The owner freed the caches this layer shares: build its own to upload.
+      if not FConcatedWInter.HasData() then AfterWeightUpdate();
       FDotCL.PrepareForCompute(FConcatedWInter, FInputPrepared, FVectorSize,
         {GroupSizeA=}0, {GroupSizeB=}0, FFP16Active);
+    end;
   end
   else
   begin

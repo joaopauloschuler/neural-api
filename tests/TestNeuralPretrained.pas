@@ -46531,7 +46531,7 @@ const
   HiddenDepth = 32;
   OutputDepth = 8;
 var
-  ContextNet, KeepingOwner, ReleasingOwner, Borrower: TNNet;
+  ContextNet, OtherContextNet, KeepingOwner, ReleasingOwner, Borrower: TNNet;
   Input, CPUOutput: TNNetVolume;
   ArmingPos, LayerPos, NeuronPos, WeightPos: integer;
   PlatformId: cl_platform_id;
@@ -46551,7 +46551,8 @@ var
   end;
 
   // A borrower of another token count on OpenCL against the CPU forward.
-  procedure CheckBorrower(TokenCount: integer; const What: string);
+  procedure CheckBorrower(TokenCount: integer; const What: string;
+    BorrowerContextNet: TNNet);
   var
     ValuePos: integer;
   begin
@@ -46564,7 +46565,7 @@ var
     Borrower.Free;
     Borrower := BuildNet(TokenCount, ReleasingOwner);
     Borrower.ForceOpenCL(true);
-    Borrower.EnableOpenCLInContextOf(ContextNet, true);
+    Borrower.EnableOpenCLInContextOf(BorrowerContextNet, true);
     Borrower.Compute(Input);
     Borrower.GetLastLayer().ForceOutputOnRAM();
     AssertTrue(What + ': ran on OpenCL',
@@ -46585,10 +46586,14 @@ begin
   KeepingOwner := BuildNet(4, nil);
   ReleasingOwner := BuildNet(4, nil);
   ContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
+  // A cached program would bring ContextNet's own context.
+  ClearOpenCLProgramCache();
+  OtherContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
   Input := TNNetVolume.Create;
   CPUOutput := TNNetVolume.Create;
   try
-    AssertTrue('OpenCL context net', Assigned(ContextNet));
+    AssertTrue('OpenCL context nets', Assigned(ContextNet) and
+      Assigned(OtherContextNet));
     for LayerPos := 1 to 2 do
     begin
       for NeuronPos := 0 to KeepingOwner.Layers[LayerPos].Neurons.Count - 1 do
@@ -46611,8 +46616,13 @@ begin
           csNeuralFloatSize, KeepingOwner.Layers[LayerPos].NonWeightBytes() -
           ReleasingOwner.Layers[LayerPos].NonWeightBytes());
       DisarmWeightOwnerFromOpenCL(KeepingOwner);
-      CheckBorrower(6, 'arming ' + IntToStr(ArmingPos) + ', 6 tokens');
-      CheckBorrower(9, 'arming ' + IntToStr(ArmingPos) + ', 9 tokens');
+      CheckBorrower(6, 'arming ' + IntToStr(ArmingPos) + ', 6 tokens',
+        ContextNet);
+      CheckBorrower(9, 'arming ' + IntToStr(ArmingPos) + ', 9 tokens',
+        ContextNet);
+      // Cannot borrow the owner's buffer: it uploads a copy of its own.
+      CheckBorrower(7, 'arming ' + IntToStr(ArmingPos) + ', other context',
+        OtherContextNet);
       DisarmWeightOwnerFromOpenCL(ReleasingOwner);
       Input.ReSize(4, 1, InputDepth);
       Input.Fill(0.3);
@@ -46625,13 +46635,14 @@ begin
     // A weight update of an armed owner rebuilds the freed copies.
     ArmWeightOwnerInOpenCLContext(ReleasingOwner, ContextNet, true);
     ReleasingOwner.Layers[1].FlushWeightCache();
-    CheckBorrower(5, 'after a weight update');
+    CheckBorrower(5, 'after a weight update', ContextNet);
   finally
     CPUOutput.Free;
     Input.Free;
     Borrower.Free;
     ReleasingOwner.Free;
     KeepingOwner.Free;
+    OtherContextNet.Free;
     ContextNet.Free;
   end;
 end;

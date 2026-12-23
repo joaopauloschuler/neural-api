@@ -1027,6 +1027,9 @@ type
     // TNNetGELU, TNNetGELUErf and TNNetFusedSDPA (uncached and cached) share
     // their host outputs when inference-only; identical to unshared.
     procedure TestShareHostOutputsGELUFusedSDPA;
+    // The same net on OpenCL, with these layers on the host and the
+    // convolutions on OpenCL, then the other way round.
+    procedure TestOpenCLShareHostOutputsGELUFusedSDPA;
     // ShareHostOutputsByLiveness with outputs of several sizes: a slot grows to
     // its largest user, smaller outputs view its prefix; identical to unshared.
     procedure TestShareHostOutputsGrowingSlots;
@@ -87584,6 +87587,19 @@ begin
   end;
 end;
 
+// A forward from an empty cache.
+procedure ComputeGELUFusedSDPAShareTestNet(Net: TNNet; Input: TNNetVolume;
+  Parallel: boolean);
+var
+  LayerPos: integer;
+begin
+  for LayerPos := 0 to Net.GetLastLayerIdx() do
+    if (Net.Layers[LayerPos] is TNNetFusedSDPA) and
+      TNNetFusedSDPA(Net.Layers[LayerPos]).CacheEnabled then
+      TNNetFusedSDPA(Net.Layers[LayerPos]).TruncateCache(0);
+  Net.Compute(Input, 0, Parallel);
+end;
+
 procedure TTestNeuralNumerical.TestShareHostOutputsGELUFusedSDPA;
 const
   TokenCount = 8;
@@ -87593,18 +87609,6 @@ var
   PassPos, ElementPos, LayerPos, OtherPos, CheckedCount: integer;
   Layer: TNNetLayer;
   WasPoisoned, SharesStorage: boolean;
-
-  procedure RunPass(Net: TNNet; Parallel: boolean);
-  var
-    NetLayerPos: integer;
-  begin
-    for NetLayerPos := 0 to Net.GetLastLayerIdx() do
-      if (Net.Layers[NetLayerPos] is TNNetFusedSDPA) and
-        TNNetFusedSDPA(Net.Layers[NetLayerPos]).CacheEnabled then
-        TNNetFusedSDPA(Net.Layers[NetLayerPos]).TruncateCache(0);
-    Net.Compute(Input, 0, Parallel);
-  end;
-
 begin
   NetOff := BuildGELUFusedSDPAShareTestNet(TokenCount);
   NetOn := BuildGELUFusedSDPAShareTestNet(TokenCount);
@@ -87619,8 +87623,8 @@ begin
       // A new input each pass: a stale read of reused storage would show.
       for ElementPos := 0 to Input.Size - 1 do
         Input.Raw[ElementPos] := 0.7 * Sin(ElementPos * 0.037 + PassPos) + 0.05;
-      RunPass(NetOff, PassPos >= 2);
-      RunPass(NetOn, PassPos >= 2);
+      ComputeGELUFusedSDPAShareTestNet(NetOff, Input, PassPos >= 2);
+      ComputeGELUFusedSDPAShareTestNet(NetOn, Input, PassPos >= 2);
       AssertEquals('pass ' + IntToStr(PassPos) + ': shared vs private', 0,
         MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
         NetOff.GetLastLayer().Output), 0);
@@ -87651,6 +87655,92 @@ begin
     NetOff.Free;
   end;
 end;
+
+procedure TTestNeuralNumerical.TestOpenCLShareHostOutputsGELUFusedSDPA;
+{$IFDEF OpenCL}
+const
+  TokenCount = 8;
+var
+  NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  PassPos, ElementPos, LayerPos: integer;
+  ConvolutionsOnHost, WasPoisoned: boolean;
+  What: string;
+
+  procedure ArmNet(Net: TNNet);
+  var
+    NetLayerPos: integer;
+  begin
+    Net.EnableOpenCL(PlatformId, DeviceId, {pHasSharedKernel=}true);
+    Net.ForceOpenCL(true);
+    for NetLayerPos := 1 to Net.GetLastLayerIdx() do
+      if (Net.Layers[NetLayerPos] is TNNetConvolution) = ConvolutionsOnHost then
+        Net.Layers[NetLayerPos].DisableOpenCL();
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Input := TNNetVolume.Create(TokenCount, 1, 16);
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  NetOff := nil;
+  NetOn := nil;
+  try
+    for ConvolutionsOnHost := false to true do
+    begin
+      if ConvolutionsOnHost then What := 'convolutions on the host, '
+      else What := 'convolutions on OpenCL, ';
+      NetOff := BuildGELUFusedSDPAShareTestNet(TokenCount);
+      NetOn := BuildGELUFusedSDPAShareTestNet(TokenCount);
+      NetOn.ShareHostOutputsByLiveness := true;
+      NetOn.ShareOpenCLOutputsByLiveness := true;
+      ArmNet(NetOff);
+      ArmNet(NetOn);
+      for PassPos := 0 to 3 do
+      begin
+        for ElementPos := 0 to Input.Size - 1 do
+          Input.Raw[ElementPos] :=
+            0.7 * Sin(ElementPos * 0.037 + PassPos) + 0.05;
+        ComputeGELUFusedSDPAShareTestNet(NetOff, Input, PassPos >= 2);
+        ComputeGELUFusedSDPAShareTestNet(NetOn, Input, PassPos >= 2);
+        NetOff.GetLastLayer().ForceOutputOnRAM();
+        NetOn.GetLastLayer().ForceOutputOnRAM();
+        AssertEquals(What + 'pass ' + IntToStr(PassPos) +
+          ': shared vs private', 0,
+          MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+          NetOff.GetLastLayer().Output), 0);
+      end;
+      AssertTrue(What + 'the output is not trivial',
+        NetOff.GetLastLayer().Output.GetSumSqr() > 1e-3);
+      AssertTrue(What + 'host storage is shared',
+        NetOn.HostSharedOutputLayerCount() > 0);
+      for LayerPos := 1 to NetOn.GetLastLayerIdx() do
+        AssertEquals(What + 'layer ' + IntToStr(LayerPos) + ' ' +
+          NetOn.Layers[LayerPos].ClassName + ' ran on OpenCL',
+          (NetOn.Layers[LayerPos] is TNNetConvolution) <> ConvolutionsOnHost,
+          NetOn.Layers[LayerPos].ForwardGPUCnt > 0);
+      FreeAndNil(NetOn);
+      FreeAndNil(NetOff);
+    end;
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
 
 procedure TTestNeuralNumerical.TestShareHostOutputsByLiveness;
 var
