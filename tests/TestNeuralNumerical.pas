@@ -1650,6 +1650,10 @@ type
     procedure TestInvertible1x1ConvLogDetValue;
     procedure TestInvertible1x1ConvMatrixProduct;
     procedure TestInvertible1x1ConvSerializationRoundTrip;
+    procedure TestAffineCouplingReloadAndCloneKeepLogDetLossWeight;
+    procedure TestAffineCouplingCloneBackpropagatesSameLogDetGradient;
+    procedure TestInvertible1x1ConvReloadAndCloneKeepLogDetLossWeight;
+    procedure TestInvertible1x1ConvCloneBackpropagatesSameLogDetGradient;
     procedure TestActNormInputGradientCheck;
     procedure TestActNormWeightGradientCheck;
     procedure TestActNormLogDetGradientCheck;
@@ -1665,6 +1669,9 @@ type
     procedure TestActNormEMAShadowKeepsWeights;
     procedure TestActNormLookaheadSlowNetKeepsWeights;
     procedure TestActNormAvgWeightsKeepsWeights;
+    procedure TestActNormReloadAndCloneKeepLogDetLossWeight;
+    procedure TestActNormCloneBackpropagatesSameLogDetGradient;
+    procedure TestActNormLinkedBorrowerKeepsOwnerWeights;
     procedure TestTTTShapeInference;
     procedure TestTTTLinearInputGradientCheck;
     procedure TestTTTLinearWeightGradientCheck;
@@ -39857,6 +39864,309 @@ begin
     Destination.Free;
     Live.Free;
   end;
+end;
+
+// 0 is a value the user sets, so it must not load as "nothing was saved".
+procedure TTestNeuralNumerical.TestActNormReloadAndCloneKeepLogDetLossWeight;
+const
+  csLogDetLossWeights: array[0..2] of TNeuralFloat = (0, 0.25, 1);
+var
+  Source, Loaded, Cloned, NoSavedValue: TNNet;
+  ActNorm: TNNetActNorm;
+  WeightPos: integer;
+
+  procedure CheckSameAsSource(const Route: string; Rebuilt: TNNet);
+  begin
+    AssertEquals('LogDetLossWeight after ' + Route, ActNorm.LogDetLossWeight,
+      TNNetActNorm(Rebuilt.GetLastLayer).LogDetLossWeight, 0);
+    AssertEquals('structure after ' + Route, Source.SaveStructureToString(),
+      Rebuilt.SaveStructureToString());
+  end;
+
+begin
+  NoSavedValue := TNNet.Create();
+  try
+    NoSavedValue.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+    NoSavedValue.AddLayer('TNNetActNorm:4;1;0;0;0;0;0;0::0;0;0;0;0;0;0;0');
+    AssertEquals('a structure without the field loads the default', 1,
+      TNNetActNorm(NoSavedValue.GetLastLayer).LogDetLossWeight, 0);
+  finally
+    NoSavedValue.Free;
+  end;
+  for WeightPos := Low(csLogDetLossWeights) to High(csLogDetLossWeights) do
+  begin
+    Source := BuildActNormNet();
+    Loaded := TNNet.Create();
+    Cloned := nil;
+    try
+      ActNorm := TNNetActNorm(Source.GetLastLayer);
+      ActNorm.LogDetLossWeight := csLogDetLossWeights[WeightPos];
+      Loaded.LoadFromString(Source.SaveToString());
+      Cloned := Source.Clone();
+      CheckSameAsSource('LoadFromString', Loaded);
+      CheckSameAsSource('Clone', Cloned);
+    finally
+      Cloned.Free;
+      Loaded.Free;
+      Source.Free;
+    end;
+  end;
+end;
+
+// The target is the output, so the log-det term alone fills the logs deltas.
+procedure TTestNeuralNumerical.TestActNormCloneBackpropagatesSameLogDetGradient;
+const
+  csLogDetLossWeights: array[0..1] of TNeuralFloat = (0, 0.25);
+var
+  Source, Cloned: TNNet;
+  Input: TNNetVolume;
+  WeightPos: integer;
+
+  procedure CheckLogScaleDeltas(const NetName: string; Net: TNNet);
+  var
+    Target: TNNetVolume;
+    ChannelPos: integer;
+  begin
+    Target := TNNetVolume.Create();
+    try
+      Net.SetLearningRate(1, 0);
+      Net.SetBatchUpdate(true);
+      Net.ClearDeltas();
+      Net.Compute(Input);
+      Net.GetOutput(Target);
+      Net.Backpropagate(Target);
+      // -LearningRate * (-LogDetLossWeight * SizeX * SizeY), a 4x1x4 input.
+      for ChannelPos := 0 to Input.Depth - 1 do
+        AssertEquals(NetName + ', LogDetLossWeight ' +
+          FloatToStr(csLogDetLossWeights[WeightPos]) + ': logs delta ' +
+          IntToStr(ChannelPos), 4 * csLogDetLossWeights[WeightPos],
+          Net.GetLastLayer.Neurons[0].Delta.Raw[ChannelPos], 1e-6);
+    finally
+      Target.Free;
+    end;
+  end;
+
+begin
+  Input := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    for WeightPos := Low(csLogDetLossWeights) to High(csLogDetLossWeights) do
+    begin
+      Source := BuildActNormNet();
+      TNNetActNorm(Source.GetLastLayer).LogDetLossWeight :=
+        csLogDetLossWeights[WeightPos];
+      Cloned := Source.Clone();
+      try
+        CheckLogScaleDeltas('source', Source);
+        CheckLogScaleDeltas('clone', Cloned);
+      finally
+        Cloned.Free;
+        Source.Free;
+      end;
+    end;
+  finally
+    Input.Free;
+  end;
+end;
+
+// The borrower reads the neurons of its owner, so an init of the borrower
+// would overwrite the weights of the owner.
+procedure TTestNeuralNumerical.TestActNormLinkedBorrowerKeepsOwnerWeights;
+var
+  Owner, Borrower, BuiltBorrower: TNNet;
+  InitInput: TNNetVolume;
+begin
+  Owner := BuildActNormNet();
+  Borrower := BuildActNormNet();
+  BuiltBorrower := TNNet.Create();
+  InitInput := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    Owner.Compute(InitInput);
+    SeedActNorm(TNNetActNorm(Owner.GetLastLayer));
+    AssertEquals('layers linked', 1, Borrower.LinkWeightsFrom(Owner));
+    AssertTrue('the borrower reads the neurons of the owner',
+      Borrower.GetLastLayer.Neurons[0] = Owner.GetLastLayer.Neurons[0]);
+    CheckForwardKeepsActNormWeights(Self, 'LinkWeightsFrom', Borrower);
+    // LinkBuildWeightOwner links each layer as AddLayer attaches it.
+    BuiltBorrower.BuildWeightOwner := Owner;
+    BuiltBorrower.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+    BuiltBorrower.AddLayer(TNNetActNorm.Create(false));
+    BuiltBorrower.BuildWeightOwner := nil;
+    AssertTrue('the built borrower reads the neurons of the owner',
+      BuiltBorrower.GetLastLayer.Neurons[0] = Owner.GetLastLayer.Neurons[0]);
+    CheckForwardKeepsActNormWeights(Self, 'BuildWeightOwner', BuiltBorrower);
+  finally
+    InitInput.Free;
+    BuiltBorrower.Free;
+    Borrower.Free;
+    Owner.Free;
+  end;
+end;
+
+// --- LogDetLossWeight of TNNetAffineCoupling and TNNetInvertible1x1Conv -----
+
+function BuildFlowLayerNet(FlowLayerClass: TNNetLayerClass): TNNet;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+  Result.AddLayer(FlowLayerClass.Create());
+end;
+
+function GetFlowLogDetLossWeight(FlowLayer: TNNetLayer): TNeuralFloat;
+begin
+  if FlowLayer is TNNetAffineCoupling then
+    Result := TNNetAffineCoupling(FlowLayer).LogDetLossWeight
+  else
+    Result := (FlowLayer as TNNetInvertible1x1Conv).LogDetLossWeight;
+end;
+
+procedure SetFlowLogDetLossWeight(FlowLayer: TNNetLayer;
+  LogDetLossWeight: TNeuralFloat);
+begin
+  if FlowLayer is TNNetAffineCoupling then
+    TNNetAffineCoupling(FlowLayer).LogDetLossWeight := LogDetLossWeight
+  else
+    (FlowLayer as TNNetInvertible1x1Conv).LogDetLossWeight := LogDetLossWeight;
+end;
+
+// 0 is a value the user sets, so it must not load as "nothing was saved".
+// OldStructure is a structure string of FlowLayerClass without the field.
+procedure CheckFlowLayerKeepsLogDetLossWeight(Test: TTestCase;
+  FlowLayerClass: TNNetLayerClass; const OldStructure: string);
+const
+  csLogDetLossWeights: array[0..2] of TNeuralFloat = (0, 0.25, 1);
+var
+  Source, Loaded, Cloned, NoSavedValue: TNNet;
+  WeightPos: integer;
+
+  procedure CheckSameAsSource(const Route: string; Rebuilt: TNNet);
+  begin
+    Test.AssertEquals(FlowLayerClass.ClassName + ': LogDetLossWeight after ' +
+      Route, csLogDetLossWeights[WeightPos],
+      GetFlowLogDetLossWeight(Rebuilt.GetLastLayer), 0);
+    Test.AssertEquals(FlowLayerClass.ClassName + ': structure after ' + Route,
+      Source.SaveStructureToString(), Rebuilt.SaveStructureToString());
+  end;
+
+begin
+  NoSavedValue := TNNet.Create();
+  try
+    NoSavedValue.AddLayer(TNNetInput.Create(4, 1, 4, 1));
+    NoSavedValue.AddLayer(OldStructure);
+    Test.AssertEquals(FlowLayerClass.ClassName +
+      ': a structure without the field loads the default', 1,
+      GetFlowLogDetLossWeight(NoSavedValue.GetLastLayer), 0);
+  finally
+    NoSavedValue.Free;
+  end;
+  for WeightPos := Low(csLogDetLossWeights) to High(csLogDetLossWeights) do
+  begin
+    Source := BuildFlowLayerNet(FlowLayerClass);
+    Loaded := TNNet.Create();
+    Cloned := nil;
+    try
+      SetFlowLogDetLossWeight(Source.GetLastLayer, csLogDetLossWeights[WeightPos]);
+      Loaded.LoadFromString(Source.SaveToString());
+      Cloned := Source.Clone();
+      CheckSameAsSource('LoadFromString', Loaded);
+      CheckSameAsSource('Clone', Cloned);
+    finally
+      Cloned.Free;
+      Loaded.Free;
+      Source.Free;
+    end;
+  end;
+end;
+
+// Target = output, so only the log-det term fills the log-scale deltas: s = 1 in
+// TNNetInvertible1x1Conv, s = 0 in the zeroed TNNetAffineCoupling; each is 4 * W.
+procedure CheckFlowLayerCloneLogDetDeltas(Test: TTestCase;
+  FlowLayerClass: TNNetLayerClass);
+const
+  csLogDetLossWeights: array[0..1] of TNeuralFloat = (0, 0.25);
+var
+  Source, Cloned: TNNet;
+  Input: TNNetVolume;
+  WeightPos, NeuronPos: integer;
+
+  procedure CheckLogScaleDeltas(const NetName: string; Net: TNNet);
+  var
+    Target: TNNetVolume;
+    FlowLayer: TNNetLayer;
+    ChannelPos: integer;
+    AssertPrefix: string;
+  begin
+    Target := TNNetVolume.Create();
+    try
+      Net.SetLearningRate(1, 0);
+      Net.SetBatchUpdate(true);
+      Net.ClearDeltas();
+      Net.Compute(Input);
+      Net.GetOutput(Target);
+      Net.Backpropagate(Target);
+      FlowLayer := Net.GetLastLayer;
+      AssertPrefix := FlowLayerClass.ClassName + ', ' + NetName +
+        ', LogDetLossWeight ' + FloatToStr(csLogDetLossWeights[WeightPos]) +
+        ': log-scale delta ';
+      // 4x1x4 input; TNNetAffineCoupling transforms 2 of its 4 channels.
+      if FlowLayer is TNNetAffineCoupling then
+        for ChannelPos := 0 to 1 do
+          Test.AssertEquals(AssertPrefix + IntToStr(ChannelPos),
+            4 * csLogDetLossWeights[WeightPos],
+            FlowLayer.Neurons[ChannelPos].BiasDelta, 1e-6)
+      else
+        for ChannelPos := 0 to Input.Depth - 1 do
+          Test.AssertEquals(AssertPrefix + IntToStr(ChannelPos),
+            4 * csLogDetLossWeights[WeightPos],
+            FlowLayer.Neurons[1].Delta.Raw[ChannelPos], 1e-6);
+    finally
+      Target.Free;
+    end;
+  end;
+
+begin
+  Input := BuildActNormInput(0.6, 0.7, 0.2);
+  try
+    for WeightPos := Low(csLogDetLossWeights) to High(csLogDetLossWeights) do
+    begin
+      Source := BuildFlowLayerNet(FlowLayerClass);
+      if Source.GetLastLayer is TNNetAffineCoupling then
+        for NeuronPos := 0 to Source.GetLastLayer.Neurons.Count - 1 do
+          Source.GetLastLayer.Neurons[NeuronPos].Weights.Fill(0);
+      SetFlowLogDetLossWeight(Source.GetLastLayer, csLogDetLossWeights[WeightPos]);
+      Cloned := Source.Clone();
+      try
+        CheckLogScaleDeltas('source', Source);
+        CheckLogScaleDeltas('clone', Cloned);
+      finally
+        Cloned.Free;
+        Source.Free;
+      end;
+    end;
+  finally
+    Input.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestAffineCouplingReloadAndCloneKeepLogDetLossWeight;
+begin
+  CheckFlowLayerKeepsLogDetLossWeight(Self, TNNetAffineCoupling,
+    'TNNetAffineCoupling:0;0;0;0;0;0;0;0::2;0;0;0;0;0;0;0');
+end;
+
+procedure TTestNeuralNumerical.TestAffineCouplingCloneBackpropagatesSameLogDetGradient;
+begin
+  CheckFlowLayerCloneLogDetDeltas(Self, TNNetAffineCoupling);
+end;
+
+procedure TTestNeuralNumerical.TestInvertible1x1ConvReloadAndCloneKeepLogDetLossWeight;
+begin
+  CheckFlowLayerKeepsLogDetLossWeight(Self, TNNetInvertible1x1Conv,
+    'TNNetInvertible1x1Conv:4;0;0;0;0;0;0;0::0;0;0;0;0;0;0;0');
+end;
+
+procedure TTestNeuralNumerical.TestInvertible1x1ConvCloneBackpropagatesSameLogDetGradient;
+begin
+  CheckFlowLayerCloneLogDetDeltas(Self, TNNetInvertible1x1Conv);
 end;
 
 procedure TTestNeuralNumerical.TestKalmanFilterCellSerializationRoundTrip;

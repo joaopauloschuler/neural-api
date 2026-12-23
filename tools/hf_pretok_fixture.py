@@ -50,6 +50,20 @@ O200K_PATTERN = (
     r"[\p{Ll}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
     r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+")
 
+# o200k_harmony (gpt-oss): o200k with \p{Lm} in the lowercase classes too.
+O200K_HARMONY_PATTERN = O200K_PATTERN.replace(
+    r"[\p{Ll}\p{Lo}\p{M}]", r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]")
+# Nemotron-H family, as in the tokenizer.json of nvidia/Nemotron-H-4B-Base-8K,
+# Nemotron-H-8B-Base-8K, NVIDIA-Nemotron-Nano-9B-v2 and
+# NVIDIA-Nemotron-3-Nano-4B-BF16: harmony without contractions, one number
+# per piece.
+NEMOTRONH_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|"
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|"
+    r"\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+
 # The DeepSeek-V2 / V2-Lite pre_tokenizer is a Sequence of several Split
 # stages with huge explicit Unicode letter/punct/CJK ranges + a
 # Digits(individual) stage + ByteLevel(use_regex=False). The exact letter
@@ -256,11 +270,7 @@ DEEPSEEK_CASES = [
 # o200k cases: ASCII letters (with case transitions to exercise the two
 # case-aware letter alternations), digits, punct (incl '/' for the [\r\n/]*
 # trailing run) and whitespace -- the classes SplitO200kPieces reproduces
-# EXACTLY. Non-ASCII (accented Latin AND CJK) is intentionally avoided: the
-# HF onig engine distinguishes \p{Lu}/\p{Ll}/\p{Lo} per script while the
-# Pascal classifier treats every non-ASCII letter as the Ll/Lo class, so byte
-# parity is only guaranteed over ASCII letters/digits/punct/whitespace (the
-# same approximation stance as the cl100k/DeepSeek splitters).
+# EXACTLY. MARKS_CASES below covers marks, CJK and Latin-1 case.
 O200K_CASES = [
     "Hello world",
     "HelloWorld and ABCdef",
@@ -498,6 +508,156 @@ def build_metaspace_pretok():
     return path, dump_cases(tok, CASES, ["<s>hello world</s>",
                                          "hello<s>not first segment"])
 
+# Text whose BPE merges span punctuation and whitespace runs and the places
+# where the harmony and the Nemotron-H patterns split differently.
+MERGED_RUNS_CORPUS = [
+    "I don't, you don't, we've, they've, I'll, you'll, it's, he's, THEY'RE",
+    "12 123 1234 12 123 1234 1234567 12345 2026 100 1000 1000000",
+    "wait... what... !!! !!! ?!/ ?!/ ...// .../\n .../\n",
+    "    if x:\n        return y\n    if y:\n        return x\n\n\n",
+    "caf\u00e9 na\u00efve \u4f60\u597d \u4f60\u597d \u0661\u0662\u0663 \u0661\u0662\u0663",
+] * 8
+
+# No uppercase letter above U+017F: SplitO200kPieces takes them as lowercase.
+MERGED_RUNS_CASES = [
+    "I don't think I'll go, we've seen it",
+    "THEY'RE here, DON'T go, it'LL be",
+    "the 1990's and 5's, 12'll, x's",
+    "7",
+    "123",
+    "1234",
+    "1234567",
+    "12 and 3.14 and 1,000,000",
+    "abc123def x1y2 MixedCASE123and456Words",
+    "HelloWorld XMLParser iPhone",
+    "path/to/file ?!/ ...// .../\n/x ///",
+    "wait... what?! no!!! a !!! b",
+    "punct!!?\n\nthen text...\r\n",
+    "    if x:\n        return y\n\n\n",
+    "  leading and  multiple   spaces  ",
+    "tabs\tand \t mixed \n \n x",
+    "caf\u00e9 na\u00efve, \u4f60\u597d\u4e16\u754c",
+    "\u0661\u0662\u0663 and x\u0661\u0662y \u00bd\u00b2",
+    "",
+]
+
+
+# o200k_harmony with merges for runs such as "..." and four spaces: a splitter
+# that cuts those runs changes the ids.
+def build_o200k_harmony_runs():
+    path = os.path.join(FIXDIR,
+                        'tiny_bpe_split_o200k_harmony_runs_tokenizer.json')
+    if not os.path.exists(path):
+        tok = Tokenizer(models.BPE())
+        tok.pre_tokenizer = pre_tokenizers.Sequence([
+            pre_tokenizers.Split(Regex(O200K_HARMONY_PATTERN),
+                                 behavior="isolated", invert=False),
+            pre_tokenizers.ByteLevel(add_prefix_space=False,
+                                     use_regex=False),
+        ])
+        tok.decoder = decoders.ByteLevel()
+        trainer = trainers.BpeTrainer(
+            vocab_size=440, special_tokens=["<|endoftext|>", "<|im_end|>"],
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
+        tok.train_from_iterator(CORPUS + MERGED_RUNS_CORPUS, trainer)
+        tok.save(path)
+    tok = Tokenizer.from_file(path)
+    return path, dump_cases(tok, MERGED_RUNS_CASES, ["x<|im_end|>y"])
+
+
+# The harmony_runs model with the Nemotron-H pattern: its merges join
+# contractions and digit groups, which this pattern must keep apart.
+def build_nemotronh_split(harmony_path):
+    path = os.path.join(FIXDIR, 'tiny_bpe_split_nemotronh_tokenizer.json')
+    with open(harmony_path) as f:
+        data = json.load(f)
+    data['pre_tokenizer']['pretokenizers'][0]['pattern']['Regex'] = \
+        NEMOTRONH_PATTERN
+    with open(path, 'w') as f:
+        json.dump(data, f, ensure_ascii=False)
+    tok = Tokenizer.from_file(path)
+    harmony = Tokenizer.from_file(harmony_path)
+    for text in ("I don't think I'll go, we've seen it", "123", "1234567"):
+        assert tok.encode(text).ids != harmony.encode(text).ids, text
+    return path, dump_cases(tok, MERGED_RUNS_CASES, ["x<|im_end|>y"])
+
+
+# Combining marks (Devanagari, Thai, Arabic harakat, Hebrew niqqud, NFD
+# Latin, a mark after punctuation, a space or a digit, variation selectors
+# and keycaps), CJK and kana directly before uppercase ASCII words, and
+# uppercase Latin-1 letters: merges that cross the places where a splitter
+# that ends a letter run at a mark or at a case change would cut.
+MARKS_CORPUS = [
+    "\u0928\u092e\u0938\u094d\u0924\u0947 \u0926\u0941\u0928\u093f\u092f\u093e "
+    "\u0939\u093f\u0928\u094d\u0926\u0940 \u092e\u0947\u0902",
+    "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e04\u0e23\u0e31\u0e1a "
+    "\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22",
+    "\u0645\u064e\u0631\u0652\u062d\u064e\u0628\u064b\u0627 "
+    "\u0628\u0650\u0643\u064f\u0645\u0652",
+    "\u05e9\u05b8\u05c1\u05dc\u05d5\u05b9\u05dd "
+    "\u05e2\u05d5\u05b9\u05dc\u05b8\u05dd",
+    "Tie\u0302\u0301ng Vie\u0323\u0302t cafe\u0301 re\u0301sume\u0301 "
+    "E\u0301COLE cafe\u0301's",
+    "!\u0301 ok \u0301abc x \u0301a 1\u0301 A\u0301B XML\u0301Parser",
+    "\u2764\ufe0f love #\ufe0f\u20e3 \U0001f44d\U0001f3fd",
+    "\u4f60\u597dHello\u4e16\u754c \u65e5\u672c\u8a9e\u306eHTTPServer "
+    "\u30b5\u30fc\u30d0\u30fcServer",
+    "M\u00dcNCHEN \u00c9COLE \u00d6STERREICH \u00c9t\u00e9",
+] * 8
+
+MARKS_CASES = [
+    "\u0928\u092e\u0938\u094d\u0924\u0947 \u0926\u0941\u0928\u093f\u092f\u093e",
+    "\u0939\u093f\u0928\u094d\u0926\u0940 \u092e\u0947\u0902 \u0967\u0968\u0969",
+    "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e04\u0e23\u0e31\u0e1a",
+    "\u0645\u064e\u0631\u0652\u062d\u064e\u0628\u064b\u0627 "
+    "\u0628\u0650\u0643\u064f\u0645\u0652",
+    "\u05e9\u05b8\u05c1\u05dc\u05d5\u05b9\u05dd "
+    "\u05e2\u05d5\u05b9\u05dc\u05b8\u05dd",
+    "Tie\u0302\u0301ng Vie\u0323\u0302t",
+    "cafe\u0301 re\u0301sume\u0301, E\u0301COLE, cafe\u0301's",
+    "!\u0301 ok",
+    "\u0301abc and x \u0301a",
+    "1\u0301 x",
+    "A\u0301B XML\u0301Parser",
+    "\u2764\ufe0f love #\ufe0f\u20e3 \U0001f44d\U0001f3fd",
+    "\u4f60\u597dHello\u4e16\u754c",
+    "\u65e5\u672c\u8a9e\u306eHTTPServer",
+    "\u30b5\u30fc\u30d0\u30fcServer",
+    "M\u00dcNCHEN and \u00c9COLE",
+    "",
+]
+
+
+# The marks model is trained with the harmony pattern; the plain o200k and
+# the Nemotron-H fixtures are the same model with the other pattern.
+def build_marks_split(name, pattern, trained_path=None):
+    path = os.path.join(FIXDIR, name)
+    if trained_path is None:
+        if not os.path.exists(path):
+            tok = Tokenizer(models.BPE())
+            tok.pre_tokenizer = pre_tokenizers.Sequence([
+                pre_tokenizers.Split(Regex(pattern), behavior="isolated",
+                                     invert=False),
+                pre_tokenizers.ByteLevel(add_prefix_space=False,
+                                         use_regex=False),
+            ])
+            tok.decoder = decoders.ByteLevel()
+            trainer = trainers.BpeTrainer(
+                vocab_size=600,
+                special_tokens=["<|endoftext|>", "<|im_end|>"],
+                initial_alphabet=pre_tokenizers.ByteLevel.alphabet())
+            tok.train_from_iterator(CORPUS + MARKS_CORPUS, trainer)
+            tok.save(path)
+    else:
+        with open(trained_path) as f:
+            data = json.load(f)
+        data['pre_tokenizer']['pretokenizers'][0]['pattern']['Regex'] = \
+            pattern
+        with open(path, 'w') as f:
+            json.dump(data, f, ensure_ascii=False)
+    tok = Tokenizer.from_file(path)
+    return path, dump_cases(tok, MARKS_CASES, ["x<|im_end|>y"])
+
 
 # Qwen3.5 ASCII-equivalence fixture: the EXACT qwen2 fixture model (same
 # vocab/merges) with only the Split pattern swapped to QWEN35_PATTERN. On
@@ -531,6 +691,16 @@ def main():
         extra_corpus=QWEN35_MARK_CORPUS, cases=QWEN35_CASES)
     qa_path, qa_cases = build_qwen35_ascii(q_path)
     o_path, o_cases = build_o200k_split()
+    h_path, h_cases = build_o200k_harmony_runs()
+    n_path, n_cases = build_nemotronh_split(h_path)
+    hm_path, hm_cases = build_marks_split(
+        'tiny_bpe_split_o200k_harmony_marks_tokenizer.json',
+        O200K_HARMONY_PATTERN)
+    om_path, om_cases = build_marks_split(
+        'tiny_bpe_split_o200k_marks_tokenizer.json', O200K_PATTERN, hm_path)
+    nm_path, nm_cases = build_marks_split(
+        'tiny_bpe_split_nemotronh_marks_tokenizer.json', NEMOTRONH_PATTERN,
+        hm_path)
     d_path, d_cases = build_deepseek_split()
     b_path, b_cases = build_bytelevel_noregex()
     m_path, m_cases = build_metaspace_pretok()
@@ -549,6 +719,16 @@ def main():
                                  "cases": qa_cases}
     out["split_o200k"] = {"tokenizer": os.path.basename(o_path),
                           "cases": o_cases}
+    out["split_o200k_harmony_runs"] = {
+        "tokenizer": os.path.basename(h_path), "cases": h_cases}
+    out["split_nemotronh"] = {"tokenizer": os.path.basename(n_path),
+                              "cases": n_cases}
+    out["split_o200k_marks"] = {"tokenizer": os.path.basename(om_path),
+                                "cases": om_cases}
+    out["split_o200k_harmony_marks"] = {
+        "tokenizer": os.path.basename(hm_path), "cases": hm_cases}
+    out["split_nemotronh_marks"] = {"tokenizer": os.path.basename(nm_path),
+                                    "cases": nm_cases}
     out["split_deepseek"] = {"tokenizer": os.path.basename(d_path),
                              "cases": d_cases}
     out["bytelevel_noregex"] = {"tokenizer": os.path.basename(b_path),
@@ -561,8 +741,8 @@ def main():
                          "cases": f_cases}
     with open(cases_path, 'w') as f:
         json.dump(out, f, ensure_ascii=False, indent=1)
-    for p in (q_path, c_path, q35_path, qa_path, o_path, d_path, b_path,
-              m_path, g_path, f_path, cases_path):
+    for p in (q_path, c_path, q35_path, qa_path, o_path, h_path, n_path,
+              hm_path, om_path, nm_path, d_path, b_path, m_path, g_path, f_path, cases_path):
         print(p, os.path.getsize(p), 'bytes')
 
 

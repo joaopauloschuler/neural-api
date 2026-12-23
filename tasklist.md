@@ -1777,16 +1777,13 @@ the code and not tested:
 
 ## Bugs
 
-- [ ] A `TNNetActNorm` that borrows its weights (`TNNetLayer.LinkWeightsFrom`,
-      called by `TNNet.LinkWeightsFrom`, and `LinkBuildWeightOwner`) does not
-      take the initialised flag of its owner. By reading, not by a run: the
-      first forward of the borrower runs `DataDependentInit` over the
-      weights that it shares with the owner.
-- [ ] `TNNet.Clone` drops `LogDetLossWeight` of `TNNetActNorm`: the clone of
-      a net with the value 0 has 1. `Fit` trains on clones, so the log-det
-      term is always active there and raises `logs` in a net that is not a
-      flow. By reading: `TNNetAffineCoupling` and `TNNetInvertible1x1Conv`
-      do not save the property either.
+- [ ] A `TNNetActNorm` that borrows its weights from an owner that is not
+      initialised yet keeps its own cleared flag when the owner initialises
+      later. The first forward of the borrower then runs `DataDependentInit`
+      over the weights of the owner, trained or not. Both link routes do it
+      (`TNNet.LinkWeightsFrom` and `BuildWeightOwner`): link, run one forward
+      of the owner, run one forward of the borrower on another input, and
+      `logs` of the owner changes.
 - [ ] `TNNetActNorm.DataDependentInit` gives a channel that is constant over
       all positions of the first sample (a dead ReLU channel) a scale of
       1000, from its epsilon alone. A 4x4x2 input with one constant channel
@@ -2604,29 +2601,15 @@ Open points left by removed tasks:
         (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
         transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
         wire it if a real Nemotron-H-MoE checkpoint sets it.
-- [ ] Published Nemotron-H checkpoints the importer or the tokenizer still
-      rejects:
-  - [ ] `TNeuralHFTokenizer.ApplySplitPattern` refuses the split pattern of
-        their tokenizer.json (checked on Nemotron-H-4B-Base-8K,
-        Nemotron-H-8B-Base-8K, Nemotron-Nano-9B-v2 and Nemotron-3-Nano-4B):
-        the o200k harmony pattern without the contraction suffixes and with
-        `\p{N}` instead of `\p{N}{1,3}`. `SplitO200kPieces` needs both as
-        options. ChatTerminal loads none of the four before that.
-  - [ ] `ReadNemotronHConfigFromJSONFile` reads only `head_dim`;
-        Nemotron-H-4B-Base-8K and Nemotron-H-8B-Base-8K name it
-        `attention_head_dim` (128 in both). The importer falls back to
-        `hidden_size` / `num_attention_heads`: 96 for the 4B, so it raises on
-        the shape of `q_proj.weight`; 128 for the 8B, which is right.
-  - [ ] The two 30B-A3B checkpoints (Nemotron-3-Nano, Nemotron-3.5-Lightning)
-        store one tensor per expert (`experts.N.up_proj.weight`);
-        `LoadMoEExpertSlab` needs one `experts.up_proj` tensor. Lightning
-        also has `mtp.*` tensors, which the importer refuses as unexpected.
+- [ ] The two published Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
+      Nemotron-3.5-Lightning) store one tensor per expert
+      (`experts.N.up_proj.weight`); `LoadMoEExpertSlab` needs one
+      `experts.up_proj` tensor. Lightning also has `mtp.*` tensors, which the
+      importer refuses as unexpected.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
-      `LoadImportJSONObject` and `BuildFromPretrained`. `ReadModelType` and
-      `ReadConfigInt` of `neuralchatengine.pas` need it: they fall back without
-      an error, so the model type reads "unknown" and the default `--ctx`
-      ignores `max_position_embeddings`. The other config readers that call
-      `GetJSON` directly can move to `LoadImportJSONObject`.
+      `LoadImportJSONObject`, `BuildFromPretrained`, `ReadModelType` and
+      `ReadConfigInt` of `neuralchatengine.pas`. The other config readers that
+      call `GetJSON` directly can move to `LoadImportJSONObject`.
 - [ ] Zamba2 importer (model_type "zamba2") — the sibling Mamba-2 hybrid that
       additionally shares a small set of transformer blocks across depth with a
       per-invocation LoRA adapter; needs a shared-block + LoRA wiring helper
@@ -3530,9 +3513,16 @@ Open points left by removed tasks:
       raise EHFTokenizerError.
 - [ ] neuralhftokenizer.pas pre_tokenizer leftovers from the Split/Metaspace
       batch (o200k_base and DeepSeek-V2/V2-Lite Split patterns are recognized).
-      REMAINING sub-tasks: (i) RESIDUAL GAP: non-ASCII
-      Latin AND CJK parity for SplitO200kPieces (would need the exact o200k
-      Lu/Ll/Lo class tables ported to Pascal); (ii) DeepSeek-V3
+      REMAINING sub-tasks: (i) SplitO200kPieces takes a letter above U+017F
+      as \p{Ll} only, except the Han of IsCJKIdeographCP, U+3040..U+30FF and
+      the Hangul syllables, so it splits otherwise than Hugging Face where
+      Arabic, Hebrew, Thai, Devanagari, Ethiopic or other Lo letters (also Han
+      from Extension F on, halfwidth katakana, Hangul Jamo) meet an uppercase
+      letter, where an uppercase Greek or Cyrillic letter follows a letter or
+      meets a mark, and at \p{Lt} and \p{Lm}
+      (the plain o200k pattern takes \p{Lm} as uppercase only). A table of
+      cased letters (143 ranges) fixes the Lo scripts; exact case needs Lu+Lt
+      (649 ranges), Ll (658) and Lm (71) tables; (ii) DeepSeek-V3
       pre-tokenizer (different shape: \p{N}{1,3} + packed punct+letter Split,
       NO Digits stage) — not matched by MatchesDeepSeekSequence, falls through
       and raises; add a V3 variant when V3 is imported (the entry
@@ -5171,11 +5161,12 @@ dev box proves parity; throughput numbers have to come from the GPU box.
         sequence serially, so a long prefill is latency-bound; if a profile
         shows it, the chunked SSD scan is the next step (it is also the CPU
         stretch goal).
-  - [ ] `BuildMamba2FromSafeTensorsWithConfig` normalizes over the full
-        d_inner, as Hugging Face's `mamba2` does; the original mamba-ssm
-        package gives each of the n_groups channel spans its own RMS.
-        Mamba-Codestral-7B has n_groups 8. Decide by comparing the loss of the
-        real checkpoint on ordinary text both ways, on GPU.
+  - [ ] A checkpoint trained through Hugging Face's `mamba2` class with
+        n_groups > 1 (the class's default is 8) needs `pFullWidthNorm`
+        (`--mamba2-full-width-norm`), unless its training forward ran the fused
+        kernel of mamba-ssm (from that package or from the Hugging Face Hub),
+        which takes one RMS per group. Nothing in config.json tells the two
+        apart.
   - [ ] The chat engine's checkpoint and prefill-window routes have not been
         run end to end on a real Mamba-2 or Nemotron-H checkpoint since the
         layer became recurrent; only the pico fixtures cover it.

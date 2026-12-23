@@ -28,13 +28,14 @@ ticket (see *Sanity check: does the model read the state?* in [ChatServer.md](Ch
 
 Both programs drive the generic model importer dispatch
 (`BuildFromPretrained` in `neural/neuralpretrained.pas`). It supports: qwen2, qwen2.5, qwen3,
-qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe (see the
+qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe, nemotron_h (the
+dense checkpoints; the 30B-A3B mixture-of-experts ones do not load; see the
 tested-models list below).
 It is planned (coded) to support: mixtral,
 gemma/2/3, recurrent_gemma, phi, gpt_oss, gpt_neo(x), gptj,
 gpt_bigcode, starcoder2, opt, cohere/cohere2, olmo2,
 granite/granitemoe, glm4, minicpm, bitnet, internlm2, falcon, rwkv,
-falcon_mamba, mamba2, nemotron_h, jamba, bloom and llama4/llama4_text
+falcon_mamba, mamba2, jamba, bloom and llama4/llama4_text
 (Llama 4 text-only — iRoPE + MoE, e.g. Llama-4-Scout; the vision tower is
 out of scope). Point it at a
 HuggingFace-style model directory (`config.json` + `model.safetensors` [or
@@ -187,6 +188,7 @@ row: through ChatServer's `POST /v1/systemone`):
 | HuggingFaceTB/SmolLM2-1.7B-Instruct | llama |
 | microsoft/Phi-3-mini-4k-instruct | phi3 |
 | allenai/OLMoE-1B-7B-0125-Instruct | olmoe |
+| nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 (`--gpu`) | nemotron_h |
 | state-spaces/mamba-130m-hf | mamba |
 | openai-community/gpt2 | gpt2 |
 | ZefanCai/Open-Jev-2B on Qwen/Qwen3.5-2B (`--decision-adapter`, `--int4 --gpu`) | qwen3_5 |
@@ -302,6 +304,7 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--prefill-tail-window T` | width of a second, width-T twin (`TChatEngine.TailNN`) that feeds what the width-N windows leave over T tokens per forward, so at most T-1 tokens go one at a time: the prompt runs down a ladder of widths N, then T, then 1. On a 7880-token prompt with N=256 the 199-token leftover cost 199 single steps, about a fifth of the time-to-first-token; with T=16 it costs 12 tail windows and 7 single steps. The tail twin borrows the weights like the width-N twin (it holds its own activations and a KV cache for the whole context) and is not built on the full-second-build fallback. T must be below N, the typed or the default window (otherwise the program stops with an error before loading); with no `--prefill-window` typed, T from 2 to 15 runs under the default window of 16. 0 picks 16 when that is below N, else no tail twin (a notice says so when `--prefill-window` was typed); 1 builds none | 0 (auto) |
 | `--serial` | classic in-order serial layer loop, fully single-threaded, instead of the layer-graph parallel forward that also threads large conv/linear layers internally (see below) | parallel on |
 | `--max-threads N` | cap the parallel forward at N worker threads (the pool becomes `Min(N, cpu threads)`, and per-layer chunk counts follow it); ignored with `--serial` | all CPU threads |
+| `--mamba2-full-width-norm` | `mamba2` checkpoints only (any other model type is refused): the gated norm of each Mamba-2 block takes one RMS over the full inner width, as Hugging Face's `mamba2` class does at inference. By default each of the `n_groups` channel spans has its own RMS, as in the `mamba-ssm` package, so with `n_groups` > 1 the default logits differ from the inference logits of Hugging Face's class. Use it for a checkpoint trained with one RMS over the full inner width; `config.json` does not say which norm a checkpoint was trained with | off |
 | `--selftest` | run the program's own offline unit checks and exit (see the program's page) | — |
 | `--image-tokens N` | soft tokens per attached image. Gemma 4 / MedGemma 2: exactly 70, 140, 280, 560 or 1120. Qwen3.5: at most N rows per image — the engine lowers the processor's `max_pixels` to N x (patch_size x merge_size)^2, never above the checkpoint's own; an N below the checkpoint's minimum rows stops the program with an error naming the legal range. Other values for Gemma 4 also stop the program before the model loads | 0 (the checkpoint's own setting) |
 | `--no-vision` | load a Gemma 4 or Qwen3.5 checkpoint with a vision tower text-only: no image attachments | off |

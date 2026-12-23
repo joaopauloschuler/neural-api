@@ -222,6 +222,7 @@ type
     procedure TestFitKeepsActNormWeights;
     procedure TestImageFitKeepsActNormWeights;
     procedure TestFitKeepsActNormDataDependentInit;
+    procedure TestFitUsesActNormLogDetLossWeight;
   end;
 
 implementation
@@ -3148,6 +3149,60 @@ begin
   finally
     Fit.Free;
     Pairs.Free;
+    Reference.Free;
+    Net.Free;
+    DeleteFile(Base + '.nn');
+    DeleteFile(Base + '.csv');
+  end;
+end;
+
+// Output and targets are 0 in every sample, so the log-det term would be the
+// only gradient that reaches logs: with weight 0, logs keeps its init.
+procedure TTestNeuralFit.TestFitUsesActNormLogDetLossWeight;
+var
+  Net, Reference, Saved: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+  PairPos: integer;
+  Base: string;
+begin
+  Base := GetTempDir(False) + 'testneuralfit-actnorm-logdet';
+  DeleteFile(Base + '.nn');
+  Net := BuildActNormFitNet();
+  TNNetActNorm(Net.Layers[1]).LogDetLossWeight := 0;
+  Net.Layers[2].MulWeights(0);
+  Reference := BuildActNormFitNet();
+  Saved := TNNet.Create();
+  Pairs := BuildActNormFitPairs(4, 0);
+  for PairPos := 0 to Pairs.Count - 1 do Pairs[PairPos].B.Fill(0);
+  Fit := TNeuralFit.Create;
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 2;
+    Fit.FileNameBase := Base;
+    Fit.InitialLearningRate := 0.01;
+    Fit.L2Decay := 0;
+    Fit.MinBackpropagationError := -1; // Fit skips samples with error 0 otherwise
+    Fit.TargetAccuracy := 2;
+    Fit.LoadBestAtEnd := False;
+    Fit.InferHitFn := @QuitTestHit;
+    GQuitTestHits := True; // every answer is a hit, so epoch 1 saves the file
+    Fit.Fit(Net, Pairs, Pairs, nil, 2, 1);
+    Reference.Compute(Pairs[0].A);
+    AssertEquals('logs after Fit against the init of the sample, sum |diff|', 0,
+      Reference.Layers[1].Neurons[0].Weights.SumDiff(
+        Net.Layers[1].Neurons[0].Weights), 1e-6);
+    AssertTrue('Fit must save the best-result file', FileExists(Base + '.nn'));
+    Saved.LoadFromFile(Base + '.nn');
+    AssertEquals('LogDetLossWeight of the net after Fit', 0,
+      TNNetActNorm(Net.Layers[1]).LogDetLossWeight, 0);
+    AssertEquals('LogDetLossWeight in the file of Fit', 0,
+      TNNetActNorm(Saved.Layers[1]).LogDetLossWeight, 0);
+  finally
+    Fit.Free;
+    Pairs.Free;
+    Saved.Free;
     Reference.Free;
     Net.Free;
     DeleteFile(Base + '.nn');

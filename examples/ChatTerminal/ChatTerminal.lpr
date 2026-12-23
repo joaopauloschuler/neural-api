@@ -479,6 +479,13 @@ begin
     Args.Add('/tmp/model');
     Args.Add('--no-fused-attn');
     Check(ParseArgs(Args, Opt) and Opt.NoFusedAttn, '--no-fused-attn parses');
+    Args.Clear;
+    Args.Add('/tmp/model');
+    Check(ParseArgs(Args, Opt) and not Opt.Mamba2FullWidthNorm,
+      'one mamba2 norm RMS per n_groups span by default');
+    Args.Add('--mamba2-full-width-norm');
+    Check(ParseArgs(Args, Opt) and Opt.Mamba2FullWidthNorm,
+      '--mamba2-full-width-norm parses');
 
     // KV-cache reuse is on by default; --no-cache-reuse disables it.
     Args.Clear;

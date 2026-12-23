@@ -268,6 +268,8 @@ type
                                  // (SplitChannels/SDPA/DeepConcat) instead of
                                  // the fused TNNetFusedSDPA layer. Bit-identical
                                  // output; a performance A/B knob only.
+    Mamba2FullWidthNorm: boolean; // --mamba2-full-width-norm: the
+                                 // pMamba2FullWidthNorm of BuildFromPretrained
     Gpu: boolean;                // offload conv/linear matmuls via OpenCL
     GpuPlatform: integer;        // OpenCL platform index (default 0)
     GpuDevice: integer;          // OpenCL device index within the platform (0)
@@ -1509,6 +1511,9 @@ begin
   WriteLn('                        the machine is shared; ignored with --serial');
   WriteLn('  --no-fused-attn       build per-head attention instead of the fused');
   WriteLn('                        multi-head layer (bit-identical; performance A/B)');
+  WriteLn('  --mamba2-full-width-norm  mamba2 only: one RMS over the full inner');
+  WriteLn('                        width in the gated norm, as Hugging Face''s');
+  WriteLn('                        mamba2 class (default: one per n_groups span)');
   WriteLn('  --selftest            run the offline unit checks and exit');
   WriteLn('  --help                this text');
 end;
@@ -1602,6 +1607,7 @@ begin
   Result.Serial := false; // parallel layer-graph forward by default (--serial)
   Result.MaxThreads := 0; // 0 = every CPU thread (--max-threads N caps it)
   Result.NoFusedAttn := false; // fused multi-head attention on by default
+  Result.Mamba2FullWidthNorm := false; // one RMS per n_groups span
   // OpenCL offload defaults ON when the binary is built with -dOpenCL (the
   // default compilation), OFF otherwise; --cpu forces CPU either way.
   Result.Gpu := {$IFDEF OpenCL}true{$ELSE}false{$ENDIF};
@@ -1765,6 +1771,8 @@ begin
       Opt.MaxThreads := IVal;
     end
     else if Arg = '--no-fused-attn' then Opt.NoFusedAttn := true
+    else if Arg = '--mamba2-full-width-norm' then
+      Opt.Mamba2FullWidthNorm := true
     else if Arg = '--no-vision' then Opt.NoVision := true
     else if Arg = '--gpu' then Opt.Gpu := true
     else if Arg = '--cpu' then Opt.Gpu := false
@@ -2155,7 +2163,7 @@ begin
   SL := TStringList.Create();
   try
     SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(SL.Text, []);
+    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
     try
       Root := Parser.Parse();
       try
@@ -2188,7 +2196,7 @@ begin
   SL := TStringList.Create();
   try
     SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(SL.Text, []);
+    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
     try
       Root := Parser.Parse();
       try
@@ -3385,7 +3393,8 @@ begin
           ' for a decision head; no logits, no chat)]');
       NN := BuildFromPretrained(Opt.ModelDir, {pSeqLen=}1,
         {pTrainable=}false, '', {pQuantizeInt8=}Opt.WeightMode <> cwmFP32,
-        {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput);
+        {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput,
+        Opt.Mamba2FullWidthNorm);
       Int4DirectLayerCount := NeuralImportInt4LayerCount;
       Int4RowLayerCount := NeuralImportInt4FromRowsLayerCount;
       if NeuralPretrainedBnb4bitTensorCount > 0 then
@@ -3428,7 +3437,8 @@ begin
         NeuralImportInt4FromRowsLayerCount := 0;
         WindowNN := BuildFromPretrained(Opt.ModelDir, {pSeqLen=}Opt.PrefillWindow,
           {pTrainable=}false, '', {pQuantizeInt8=}Opt.WeightMode <> cwmFP32,
-          {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput);
+          {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput,
+          Opt.Mamba2FullWidthNorm);
       end;
     finally
       NeuralImportInt4FromQ4_0 := false;

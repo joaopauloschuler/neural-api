@@ -7038,11 +7038,17 @@ procedure SaveMambaToSafeTensors(Net: TNNet; const Config: TMambaConfig;
 // "falcon_mamba", and imports on the MAMBA path above.)
 // Mamba-2 is a MULTI-HEAD SSM: the state transition A is a single SCALAR
 // per head (A = -exp(A_log), A_log NumHeads-long), B/C are SHARED across the
-// heads of a group (n_groups, GQA-like), and an extra gated RMSNorm over the
-// full d_inner precedes out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
+// heads of a group (n_groups, GQA-like), and an extra gated RMSNorm precedes
+// out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
 // TNNetSelectiveSSM. The conv1d/in_proj/out_proj plumbing reuses the Mamba-1
 // pattern. Causal-LM contract like the decoder families ((SeqLen,1,1) ids
 // in, (SeqLen,1,vocab) logits out).
+// The gated RMSNorm gives each of the n_groups channel spans its own RMS, as
+// the mamba-ssm package does. Hugging Face's mamba2 class takes one RMS over the
+// full d_inner for any n_groups, except in a training forward that runs the fused
+// mamba-ssm kernel (one RMS per group). With n_groups > 1 the default logits
+// therefore differ from its inference logits; pFullWidthNorm = True gives those.
+// No config field says which norm a checkpoint was trained with.
 type
   TMamba2Config = record
     HiddenSize: integer;          // hidden_size (d_model)
@@ -7077,18 +7083,21 @@ function Mamba2ConfigToString(const Config: TMamba2Config): string;
 // pSeqLen <= 0 uses 1024 (Mamba has no positional limit).
 function BuildMamba2FromSafeTensorsWithConfig(const FileName: string;
   var Config: TMamba2Config; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 // Same, reading the config from ConfigFileName ('' = "config.json" in the
 // directory of FileName) and returning it in Config.
 function BuildMamba2FromSafeTensorsEx(const FileName: string;
   out Config: TMamba2Config; pSeqLen: integer = 0;
   pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 function BuildMamba2FromSafeTensors(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 // ====================== RECURRENT GEMMA IMPORT ===========================
 // BuildRecurrentGemmaFromSafeTensors imports Google's Griffin/Hawk hybrid
@@ -18993,11 +19002,13 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // such a net must pass it too.
 // pImageInput: qwen3_5 / qwen3_5_moe only; the rotary layers are M-RoPE layers
 // (TNNetMRotaryEmbedding) for image rows. A twin must match its owner.
+// pMamba2FullWidthNorm: mamba2 only; pFullWidthNorm of the Mamba-2 importer.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false;
+  pMamba2FullWidthNorm: boolean = false): TNNet;
 
 // True when Path is a .gguf file, or a directory with no config.json and exactly
 // one *.gguf (GGUFFile); a directory with several raises EPretrainedImportError.
@@ -61883,7 +61894,8 @@ type
 
 function BuildMamba2FromSafeTensorsWithConfig(const FileName: string;
   var Config: TMamba2Config; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   ReaderMax: integer;
   Reader: TNNetSafeTensorsReader;
@@ -61892,7 +61904,7 @@ var
   EmbeddingLayer, FinalNorm, LMHead: TNNetLayer;
   BranchInput, XBCConv, DtSplit, GateSplit: TNNetLayer;
   BlockCnt, SeqLen, i, j, ConvDim, ProjSize, ConvBiasSuppress: integer;
-  NumLayersM1, VocabSizeM1, HiddenSizeM1: integer;
+  NumLayersM1, VocabSizeM1, HiddenSizeM1, NormGroupCount: integer;
   Tmp: TNNetVolume;
   MixPrefix, TensorNameStr, InBias, OutBias: string;
   Consumed: TStringList;
@@ -61973,6 +61985,12 @@ begin
     try
       if Config.NumLayers < 1 then
         ImportError('Mamba2 import: num_hidden_layers must be >= 1.');
+      if pFullWidthNorm then NormGroupCount := 1
+      else NormGroupCount := Config.NGroups;
+      if (NormGroupCount < 1) or (Config.DInner mod NormGroupCount <> 0) then
+        ImportError('Mamba2 import: d_inner (' + IntToStr(Config.DInner) +
+          ') must be divisible by n_groups (' + IntToStr(NormGroupCount) +
+          '): the gated norm splits d_inner into n_groups equal spans.');
       if Reader.HasTensor('backbone.embeddings.weight') then
         Config.Prefix := 'backbone.'
       else if Reader.HasTensor('embeddings.weight') then
@@ -62032,10 +62050,9 @@ begin
           0, Config.DInner), Blocks[BlockCnt].InProj );
         // (4) reassemble the leaf input [x|B|C | dt | gate] and scan.
         NN.AddLayer( TNNetDeepConcat.Create([XBCConv, DtSplit, GateSplit]) );
-        // One norm group: HF mamba2 normalizes over the full d_inner for any n_groups.
         Blocks[BlockCnt].Scan := NN.AddLayer( TNNetMamba2.Create(
           Config.NumHeads, Config.HeadDim, Config.StateSize,
-          Config.NGroups, Config.LayerNormEps) );
+          Config.NGroups, Config.LayerNormEps, NormGroupCount) );
         // (5) out_proj back to hidden + residual sum.
         Blocks[BlockCnt].OutProj := NN.AddLayer(
           TNNetPointwiseConvLinear.Create(Config.HiddenSize, 1).SetTrainable(pTrainable) );
@@ -62145,7 +62162,8 @@ end;
 function BuildMamba2FromSafeTensorsEx(const FileName: string;
   out Config: TMamba2Config; pSeqLen: integer = 0;
   pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   ConfigPath: string;
 begin
@@ -62153,17 +62171,18 @@ begin
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadMamba2ConfigFromJSONFile(ConfigPath);
   Result := BuildMamba2FromSafeTensorsWithConfig(FileName, Config, pSeqLen,
-    pTrainable, pQuantizeInt8);
+    pTrainable, pQuantizeInt8, pFullWidthNorm);
 end;
 
 function BuildMamba2FromSafeTensors(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   IgnoredConfig: TMamba2Config;
 begin
   Result := BuildMamba2FromSafeTensorsEx(FileName, IgnoredConfig, pSeqLen,
-    pTrainable, ConfigFileName, pQuantizeInt8);
+    pTrainable, ConfigFileName, pQuantizeInt8, pFullWidthNorm);
 end;
 
 // ====================== RECURRENT GEMMA IMPORT (impl) =====================
@@ -63362,7 +63381,7 @@ function ReadNemotronHConfigFromJSONFile(
 var
   LpMax: integer;
   Obj: TJSONObject;
-  ModelType, Pattern: string;
+  ModelType, Pattern, HeadDimName: string;
   Field, ListData: TJSONData;
   Arr: TJSONArray;
   i, LenPattern: integer;
@@ -63447,11 +63466,19 @@ begin
       ImportError('Nemotron-H import: num_attention_heads (' +
         IntToStr(Result.NumHeads) + ') must be divisible by ' +
         'num_key_value_heads (' + IntToStr(Result.NumKVHeads) + ').');
-    Field := Obj.Find('head_dim');
+    // The modeling code of Nemotron-H-4B-Base-8K reads attention_head_dim and
+    // ignores head_dim; later configs have head_dim alone.
+    HeadDimName := 'attention_head_dim';
+    Field := Obj.Find(HeadDimName);
+    if (Field = nil) or Field.IsNull then
+    begin
+      HeadDimName := 'head_dim';
+      Field := Obj.Find(HeadDimName);
+    end;
     if (Field = nil) or Field.IsNull then
       Result.HeadDim := Result.HiddenSize div Result.NumHeads
     else
-      Result.HeadDim := RequiredInt('head_dim');
+      Result.HeadDim := RequiredInt(HeadDimName);
     Result.IntermediateSize := RequiredInt('intermediate_size');
 
     // ---- MoE ('E' block) config (only required if the schedule has an 'E') ----
@@ -121533,7 +121560,8 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false;
+  pMamba2FullWidthNorm: boolean = false): TNNet;
 var
   LlamaReader: TNNetSafeTensorsReader;
   ConfigPath, WeightsPath, ModelType, ArchName, GGUFFile: string;
@@ -121580,6 +121608,9 @@ begin
     if pImageInput then
       ImportError('BuildFromPretrained: pImageInput needs a qwen3_5 / ' +
         'qwen3_5_moe config.json checkpoint, not the .gguf ' + GGUFFile + '.');
+    if pMamba2FullWidthNorm then
+      ImportError('BuildFromPretrained: pMamba2FullWidthNorm needs a mamba2 ' +
+        'config.json checkpoint, not the .gguf ' + GGUFFile + '.');
     Exit(BuildFromGGUFEx(GGUFFile, IgnoredLlamaConfig, pSeqLen, pTrainable,
       pQuantizeInt8, pWeightOwner, pLoRAAdapterDir, pOmitLMHead));
   end;
@@ -121680,6 +121711,9 @@ begin
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot be built with pImageInput - only qwen3_5 and qwen3_5_moe can ' +
       '(qwen3_vl: BuildQwen3VLTextEncoderFromSafeTensors).');
+  if pMamba2FullWidthNorm and (ModelType <> 'mamba2') then
+    ImportError('BuildFromPretrained: model_type "' + ModelType +
+      '" cannot be built with pMamba2FullWidthNorm - only mamba2 can.');
   if Assigned(pWeightOwner) and
     (Qwen3VLEncoderTakesImages(pWeightOwner) <> pImageInput) then
     ImportError('BuildFromPretrained: pImageInput must match the weight ' +
@@ -121879,7 +121913,7 @@ begin
     // B/C, gated RMSNorm before out_proj). Causal-LM contract like the other
     // decoder families. See the MAMBA-2 IMPORT section.
     Result := BuildMamba2FromSafeTensorsEx(WeightsPath, IgnoredMamba2Config,
-      pSeqLen, pTrainable, ConfigPath, pQuantizeInt8)
+      pSeqLen, pTrainable, ConfigPath, pQuantizeInt8, pMamba2FullWidthNorm)
   else if ModelType = 'recurrent_gemma' then
     // RecurrentGemma (architectures ["RecurrentGemmaForCausalLM"]) - the
     // Griffin/Hawk recurrent+local-attention hybrid built on the new
