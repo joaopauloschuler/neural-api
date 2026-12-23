@@ -1301,6 +1301,10 @@
         deleteSelectedButton.focus();
         return;
       }
+      // Enter pressed twice on Delete asks twice, and one answer of the shared dialog serves both.
+      if (selectionRun) {
+        return;
+      }
       var deleted = [];
       var firstError = null;
       webui.setAlertText(webui.field(selectionBar, 'error'), '');
