@@ -15,7 +15,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   to the message (choose, drop or paste it). With Gemma 4 E2B or E4B a message
   can carry pictures and sounds (add, drop or paste them). **Continue the
   answer** goes on with a stopped or cut-off answer. **Continue in a new
-  chat** under a message copies the conversation up to there. **Speak**
+  chat** under a message copies the conversation up to there. **Search
+  conversations** shows the text around the words it found and opens the chat
+  at that message. **Speak**
   under an answer puts its text in the Speak screen. **Save these…** in Chat
   settings keeps instructions under a name, to use in any chat; **Use for new
   chats** starts every new chat with them. **Save all chats** writes every

@@ -1034,8 +1034,24 @@ h3[tabindex="-1"]:focus {
   color: var(--bs-body-color);
   font-weight: inherit;
   text-align: left;
+}
+
+.conversation-title,
+.conversation-excerpt {
+  display: block;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.conversation-excerpt {
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.conversation-excerpt mark {
+  padding: 0;
 }
 
 .conversation-row .icon-button {
@@ -1141,6 +1157,17 @@ h3[tabindex="-1"]:focus {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+}
+
+/* Takes the focus when the search opens it; it is not a control. */
+.chat-message:focus {
+  outline: none;
+}
+
+.chat-message.is-found {
+  border-radius: 0.5rem;
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 0.4rem;
 }
 
 .chat-message-user {

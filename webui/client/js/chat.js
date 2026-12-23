@@ -56,6 +56,10 @@
   var STORED_TEXT_MAX_CHARS = 300;
   // Why the engine ended an answer early: the longest answer, the model's context, or not known which.
   var CUT_OFF_REASONS = { answer: true, context: true, unknown: true };
+  // The line under a conversation found by the search: text before the first match, whole length.
+  var EXCERPT_LEAD_CHARS = 15;
+  var EXCERPT_MAX_CHARS = 120;
+  var FOUND_OUTLINE_MS = 2000;
   var CONTINUE_TEXT = 'Continue your answer from where it stopped. Do not repeat what you already wrote.';
   var MESSAGE_STATES = { streaming: true, done: true, stopped: true, failed: true };
   var CONTEXT_FULL_TEXT = 'This conversation is longer than the model can read. Start a new chat, or edit an earlier message: the messages after it are removed.';
@@ -762,6 +766,71 @@
       conversation.messages.map(answerText)).join('\n').toLowerCase(), words);
   }
 
+  // The first message with the most different words of the search, or null when none has one.
+  function foundMessage(conversation, words) {
+    var found = null;
+    var foundCount = 0;
+    conversation.messages.forEach(function (message) {
+      var text = answerText(message).toLowerCase();
+      var wordCount = words.filter(function (word, wordPos) {
+        return words.indexOf(word) === wordPos && text.indexOf(word) >= 0;
+      }).length;
+      if (wordCount > foundCount) {
+        found = message;
+        foundCount = wordCount;
+      }
+    });
+    return found;
+  }
+
+  // Fills element with the part of text around its first match, every match in a <mark>.
+  function fillExcerpt(element, text, words) {
+    var shown = text.replace(/\s+/g, ' ').trim();
+    var lowerText = shown.toLowerCase();
+    if (lowerText.length !== shown.length) {
+      shown = lowerText;          // positions in lowerText must fit the shown text
+    }
+    var firstPos = Math.min.apply(null, words.map(function (word) {
+      return lowerText.indexOf(word);
+    }).filter(function (pos) {
+      return pos >= 0;
+    }));
+    var startPos = Math.max(0, firstPos - EXCERPT_LEAD_CHARS);
+    if (startPos > 0) {
+      var spacePos = shown.indexOf(' ', startPos - 1);
+      startPos = spacePos >= 0 && spacePos < firstPos ? spacePos + 1 : startPos;
+    }
+    var endPos = Math.min(shown.length, startPos + EXCERPT_MAX_CHARS);
+    // Never half of a character of two code units, such as an emoji.
+    startPos += /[\uDC00-\uDFFF]/.test(shown.charAt(startPos)) ? 1 : 0;
+    endPos -= /[\uDC00-\uDFFF]/.test(shown.charAt(endPos)) ? 1 : 0;
+
+    var matches = [];
+    words.forEach(function (word) {
+      for (var pos = lowerText.indexOf(word, startPos); pos >= 0 && pos < endPos; pos = lowerText.indexOf(word, pos + 1)) {
+        matches.push({ start: pos, end: Math.min(endPos, pos + word.length) });
+      }
+    });
+    matches.sort(function (matchA, matchB) {
+      return matchA.start - matchB.start;
+    });
+    element.textContent = startPos > 0 ? '…' : '';
+    var writtenPos = startPos;
+    matches.forEach(function (match, matchPos) {
+      var next = matches[matchPos + 1];
+      if (next && next.start <= match.end) {
+        next.start = match.start;
+        next.end = Math.max(next.end, match.end);
+        return;
+      }
+      var mark = document.createElement('mark');
+      mark.textContent = shown.slice(match.start, match.end);
+      element.append(shown.slice(writtenPos, match.start), mark);
+      writtenPos = match.end;
+    });
+    element.append(shown.slice(writtenPos, endPos) + (endPos < shown.length ? '…' : ''));
+  }
+
   function searchStatusText(shownCount, totalCount) {
     if (shownCount === 0) {
       return 'No conversation contains all these words.';
@@ -795,6 +864,12 @@
       if (conversation.id === data.openId) {
         row.setAttribute('aria-current', 'true');
       }
+      var found = foundMessage(conversation, words);
+      if (found) {
+        var excerpt = webui.field(row, 'excerpt');
+        fillExcerpt(excerpt, answerText(found), words);
+        excerpt.hidden = false;
+      }
       conversationList.appendChild(row);
     });
   }
@@ -806,7 +881,24 @@
     }
   }
 
-  function selectConversation(id) {
+  // Puts the top of a message of the open conversation at the top of the view, outlined for a moment.
+  function showFoundMessage(message) {
+    var element = messageElements[message.id];
+    if (!element) {
+      return;
+    }
+    scroller.scrollTop += element.getBoundingClientRect().top - scroller.getBoundingClientRect().top -
+      parseFloat(window.getComputedStyle(scroller).paddingTop);
+    element.classList.add('is-found');
+    window.setTimeout(function () {
+      element.classList.remove('is-found');
+    }, FOUND_OUTLINE_MS);
+    element.setAttribute('tabindex', '-1');
+    element.focus({ preventScroll: true });
+  }
+
+  // Opens a conversation at its end, or at message, one of its messages.
+  function selectConversation(id, message) {
     if (id !== data.openId) {
       keepUnownedText();
       dropPendingAttachments();
@@ -814,9 +906,20 @@
       showDraft();
     }
     saveOpenId();
-    isStuckToEnd = true;
+    isStuckToEnd = !message;
     renderAll();
-    var sidebar = window.bootstrap && window.bootstrap.Offcanvas.getInstance(byId('chat-sidebar'));
+    var sidebarElement = byId('chat-sidebar');
+    if (message) {
+      // On a phone after the list closed: Bootstrap then gives the focus to the button that opened it.
+      if (sidebarElement.classList.contains('show') || sidebarElement.classList.contains('showing')) {
+        sidebarElement.addEventListener('hidden.bs.offcanvas', function () {
+          showFoundMessage(message);
+        }, { once: true });
+      } else {
+        showFoundMessage(message);
+      }
+    }
+    var sidebar = window.bootstrap && window.bootstrap.Offcanvas.getInstance(sidebarElement);
     if (sidebar) {
       sidebar.hide();
     }
@@ -3648,7 +3751,7 @@
     }
     var action = button.getAttribute('data-action');
     if (action === 'open') {
-      selectConversation(conversation.id);
+      selectConversation(conversation.id, foundMessage(conversation, webui.searchWords(search.value)));
     } else if (action === 'rename' && renamingId === null) {
       startRename(row, conversation);
     } else if (action === 'delete') {

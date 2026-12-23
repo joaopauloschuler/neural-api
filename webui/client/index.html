@@ -2971,7 +2971,7 @@
 
 <template id="tpl-conversation-row">
   <li class="conversation-row" data-conversation-id="" data-state="idle">
-    <button type="button" class="conversation-open" data-action="open" data-show-when="idle"><span data-field="title"></span></button>
+    <button type="button" class="conversation-open" data-action="open" data-show-when="idle"><span class="conversation-title" data-field="title"></span><span class="conversation-excerpt" data-field="excerpt" hidden></span></button>
     <input type="text" class="form-control form-control-sm" data-field="title-input" data-show-when="renaming" aria-label="Conversation name" maxlength="80">
     <button type="button" class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg></button>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete conversation" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
