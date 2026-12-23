@@ -502,6 +502,96 @@ begin
     'Write target: /tmp/a[4 whitespace characters]b\x0ac', 'target path line');
 end;
 
+// Text marked after it arrived in pieces of ChunkLength bytes.
+function MarkedInChunks(const Text: string; ChunkLength: integer;
+  UseStyles: boolean = false): string;
+var
+  Collector: TNCTextCollector;
+  Marker: TNCTextMarker;
+  CharPos: integer;
+begin
+  Collector := TNCTextCollector.Create();
+  Marker := TNCTextMarker.Create(@Collector.Add, UseStyles);
+  try
+    CharPos := 1;
+    while CharPos <= Length(Text) do
+    begin
+      Marker.Add(Copy(Text, CharPos, ChunkLength));
+      Inc(CharPos, ChunkLength);
+    end;
+    Marker.Finish();
+    Result := Collector.Text;
+  finally
+    Marker.Free;
+    Collector.Free;
+  end;
+end;
+
+procedure TestTextMarker();
+const
+  // Two, three and four byte characters, then a C1 control character.
+  csCharacters = 'é€'#$F0#$9F#$98#$80;
+var
+  ChunkLength: integer;
+  Name: string;
+begin
+  for ChunkLength := 1 to 8 do
+  begin
+    Name := ' in pieces of ' + IntToStr(ChunkLength);
+    Check(MarkedInChunks('ab'#27'[2Jc', ChunkLength) = 'ab\x1b[2Jc',
+      'escape sequence' + Name);
+    Check(MarkedInChunks(csCharacters + #$C2#$9B'2J', ChunkLength) =
+      csCharacters + '\x9b2J', 'UTF-8 characters' + Name);
+    Check(MarkedInChunks('a'#9'b'#10'c'#13#10#13#10'd', ChunkLength) =
+      'a'#9'b'#10'c'#10#10'd', 'tab and line breaks' + Name);
+    Check(MarkedInChunks('a'#13'b'#13, ChunkLength) = 'a\x0d' + LineEnding +
+      'b\x0d', 'CR without LF' + Name);
+    Check(MarkedInChunks('a'#$E2#$82'b'#$F0#$9F, ChunkLength) =
+      'a\xe2\x82b\xf0\x9f', 'incomplete UTF-8' + Name);
+  end;
+  Check(MarkedInChunks('a'#27'c', 2, true) = 'a'#27'[7m\x1b'#27'[27mc',
+    'marks in reverse video');
+end;
+
+// The conversation keeps the bytes that the terminal shows marked.
+procedure TestMarkedConversation();
+const
+  csReply = 'é'#27'[2J'#13#10'<runcode>printf ''\033[2Jx''</runcode>';
+var
+  Backend: TNCScriptedBackend;
+  Approval: TNCScriptedApproval;
+  AgentLoop: TNCAgentLoop;
+  Collector: TNCTextCollector;
+  Marker: TNCTextMarker;
+begin
+  Backend := TNCScriptedBackend.Create([csReply,
+    '<final_answer>a'#27'c</final_answer>']);
+  Collector := TNCTextCollector.Create();
+  Marker := TNCTextMarker.Create(@Collector.Add, false);
+  Approval := TNCScriptedApproval.Create(@Collector.Add, false);
+  AgentLoop := TNCAgentLoop.Create(Backend, Approval, '', @Marker.Add);
+  try
+    Approval.AutoApprove := true;
+    Check((AgentLoop.RunTurn('the task') = ntrAnswered) and
+      (AgentLoop.FinalAnswer = 'a'#27'c') and
+      (AgentLoop.Messages[2].Content = csReply), 'conversation keeps the reply');
+    {$IFDEF UNIX}
+    Check(AgentLoop.Messages[3].Content = 'Execution logs:'#10#27'[2Jx'#10 +
+      'Exit code: 0', 'conversation keeps the command output');
+    {$ENDIF}
+    Check((Pos(#27, Collector.Text) = 0) and
+      (Pos('é\x1b[2J'#10'<runcode>', Collector.Text) = 1) and
+      (Pos('Execution logs:'#10'\x1b[2Jx'#10, Collector.Text) > 0),
+      'reply and command output are shown marked');
+  finally
+    AgentLoop.Free;
+    Approval.Free;
+    Marker.Free;
+    Collector.Free;
+    Backend.Free;
+  end;
+end;
+
 procedure TestAgentLoop();
 var
   AgentLoop: TNCAgentLoop;
@@ -730,6 +820,8 @@ begin
   TestApprovalTexts();
   TestKeySource();
   TestApprovalQuestion();
+  TestTextMarker();
+  TestMarkedConversation();
   TestAgentLoop();
   TestFileTagsInTemporaryFolder();
   WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));

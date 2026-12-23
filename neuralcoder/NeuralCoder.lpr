@@ -50,14 +50,48 @@ type
 
   // Coded by Claude (AI).
   TTerminalOutput = class(TObject)
+  private
+    FMarker: TNCTextMarker; // nil: PrintModelText changes nothing
+    procedure WriteText(const S: string);
+  public
+    constructor Create(MarksModelText: boolean);
+    destructor Destroy(); override;
+    // Text of NeuralCoder itself, which may hold ANSI styles.
     procedure PrintText(const S: string);
+    // Text that holds output of the model or of a command.
+    procedure PrintModelText(const S: string);
     procedure PrintNotice(const S: string);
   end;
 
-procedure TTerminalOutput.PrintText(const S: string);
+constructor TTerminalOutput.Create(MarksModelText: boolean);
+begin
+  inherited Create();
+  if MarksModelText then
+    FMarker := TNCTextMarker.Create(@WriteText, OutputShowsStyles());
+end;
+
+destructor TTerminalOutput.Destroy();
+begin
+  FMarker.Free;
+  inherited Destroy();
+end;
+
+procedure TTerminalOutput.WriteText(const S: string);
 begin
   Write(S);
   Flush(System.Output);
+end;
+
+procedure TTerminalOutput.PrintText(const S: string);
+begin
+  if Assigned(FMarker) then FMarker.Finish();
+  WriteText(S);
+end;
+
+procedure TTerminalOutput.PrintModelText(const S: string);
+begin
+  if Assigned(FMarker) then FMarker.Add(S)
+  else WriteText(S);
 end;
 
 procedure TTerminalOutput.PrintNotice(const S: string);
@@ -173,19 +207,26 @@ var
 begin
   Backend := nil;
   AgentLoop := nil;
-  Terminal := TTerminalOutput.Create();
+  // A script that captures stdout gets the bytes as they are. When approval is
+  // asked, a pipe may still end at the terminal of the user ("| tee log").
+  Terminal := TTerminalOutput.Create(HandleIsTerminal(StdOutputHandle) or
+    not AutoApprove);
   Approval := TNCApproval.Create(@Terminal.PrintText, OutputShowsStyles());
   try
     Backend := TNCLocalBackend.Create(ChatOptions, @Terminal.PrintNotice);
     Approval.AutoApprove := AutoApprove;
     AgentLoop := TNCAgentLoop.Create(Backend, Approval,
-      NCSystemPrompt(ChatOptions.SystemPrompt), @Terminal.PrintText);
+      NCSystemPrompt(ChatOptions.SystemPrompt), @Terminal.PrintModelText);
     AgentLoop.MaxSteps := AgentOptions.MaxSteps;
     AgentLoop.CommandTimeoutSeconds := AgentOptions.CommandTimeoutSeconds;
     TurnResult := AgentLoop.RunTurn(Task);
     case TurnResult of
       ntrAnswered:
-        WriteLn(LineEnding, 'Final answer:', LineEnding, AgentLoop.FinalAnswer);
+      begin
+        Terminal.PrintText(LineEnding + 'Final answer:' + LineEnding);
+        Terminal.PrintModelText(AgentLoop.FinalAnswer);
+        Terminal.PrintText(LineEnding);
+      end;
       ntrStepLimit:
         WriteLn(StdErr, '[no final answer after ', AgentLoop.MaxSteps,
           ' steps; --max-steps raises the limit]');

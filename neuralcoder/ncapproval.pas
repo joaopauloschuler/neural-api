@@ -71,6 +71,23 @@ type
     property AutoApprove: boolean read FAutoApprove write FAutoApprove;
   end;
 
+  // Marks the control characters of streamed text for the terminal: as
+  // MarkControlCharacters does for whole text, but CR LF is a plain line break.
+  // Coded by Claude (AI).
+  TNCTextMarker = class(TObject)
+  private
+    FOnText: TNCTextEvent;
+    FUseStyles: boolean;
+    FHeld: string; // a CR or a part of a UTF-8 character, until the next chunk
+    procedure Show(const S: string);
+  public
+    // OnText receives the marked text.
+    constructor Create(OnText: TNCTextEvent; UseStyles: boolean);
+    procedure Add(const Chunk: string);
+    // Shows what is held; call it before other text goes to the terminal.
+    procedure Finish();
+  end;
+
 function HandleIsTerminal(Handle: THandle): boolean;
 // True when stdout is a terminal that understands ANSI styles.
 function OutputShowsStyles(): boolean;
@@ -211,6 +228,27 @@ begin
     end;
   end;
   SetReverse(false);
+end;
+
+// How many bytes at the end of S need the text after them to be shown: a CR, or
+// a UTF-8 character that is not complete.
+function UnsettledTailLength(const S: string): integer;
+var
+  TailLength: integer;
+  TailByte: byte;
+begin
+  Result := 0;
+  if AnsiEndsStr(#13, S) then exit(1);
+  for TailLength := 1 to 3 do
+  begin
+    if TailLength > Length(S) then exit;
+    TailByte := Ord(S[Length(S) - TailLength + 1]);
+    if (TailByte and $C0) = $80 then continue;
+    if ((TailByte >= $C0) and (TailLength < 2)) or
+      ((TailByte >= $E0) and (TailLength < 3)) or (TailByte >= $F0) then
+      Result := TailLength;
+    exit;
+  end;
 end;
 
 function ControlCharacterCount(const S: string): integer;
@@ -475,6 +513,39 @@ begin
   Result := nksNone; // no key reader for this platform
 end;
 {$ENDIF}
+
+{ TNCTextMarker }
+
+constructor TNCTextMarker.Create(OnText: TNCTextEvent; UseStyles: boolean);
+begin
+  inherited Create();
+  FOnText := OnText;
+  FUseStyles := UseStyles;
+end;
+
+procedure TNCTextMarker.Show(const S: string);
+begin
+  if (S <> '') and Assigned(FOnText) then
+    FOnText(MarkControlCharacters(StringReplace(S, #13#10, #10, [rfReplaceAll]),
+      FUseStyles));
+end;
+
+procedure TNCTextMarker.Add(const Chunk: string);
+var
+  Pending: string;
+  ShownLength: integer;
+begin
+  Pending := FHeld + Chunk;
+  ShownLength := Length(Pending) - UnsettledTailLength(Pending);
+  FHeld := Copy(Pending, ShownLength + 1, MaxInt);
+  Show(Copy(Pending, 1, ShownLength));
+end;
+
+procedure TNCTextMarker.Finish();
+begin
+  Show(FHeld);
+  FHeld := '';
+end;
 
 { TNCApproval }
 

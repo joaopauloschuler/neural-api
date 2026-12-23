@@ -5819,12 +5819,6 @@ reviewer.
       that exits stops its members. Settings: the agent name (unset means
       messaging is off), the message folders, the poll interval and the
       member limit. Needs NC5.
-- [ ] NC11 — Control characters on the terminal. The streamed model reply
-      and the command output reach the terminal as they are, so a model or a
-      command can send escape sequences (clear the screen, move the cursor)
-      just before the approval question. Show them marked, as the approval
-      preview does (`MarkControlCharacters` in `ncapproval.pas`), keeping
-      newline and tab; the text sent to the model stays unchanged.
 - [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
       reusing the neuralcoder units through the seams of NC12 (no second
       loop). One session in server memory; a turn runs in its own thread and
