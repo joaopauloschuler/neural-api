@@ -3490,10 +3490,12 @@ Open points left by removed tasks:
 - [ ] neuralhftokenizer.pas pre_tokenizer leftovers from the Split/Metaspace
       batch (o200k_base and DeepSeek-V2/V2-Lite Split patterns are recognized).
       REMAINING sub-tasks: (i) SplitO200kPieces takes a letter above U+017F
-      other than Han, kana and Hangul as \p{Ll}, so it splits otherwise than
-      Hugging Face where Arabic, Hebrew, Thai, Devanagari or Ethiopic letters
-      meet an uppercase ASCII letter, where an uppercase Greek or Cyrillic
-      letter meets a mark or an uppercase letter, and at \p{Lt} and \p{Lm}
+      as \p{Ll} only, except the Han of IsCJKIdeographCP, U+3040..U+30FF and
+      the Hangul syllables, so it splits otherwise than Hugging Face where
+      Arabic, Hebrew, Thai, Devanagari, Ethiopic or other Lo letters (also Han
+      from Extension F on, halfwidth katakana, Hangul Jamo) meet an uppercase
+      letter, where an uppercase Greek or Cyrillic letter follows a letter or
+      meets a mark, and at \p{Lt} and \p{Lm}
       (the plain o200k pattern takes \p{Lm} as uppercase only). A table of
       cased letters (143 ranges) fixes the Lo scripts; exact case needs Lu+Lt
       (649 ranges), Ll (658) and Lm (71) tables; (ii) DeepSeek-V3

@@ -4148,7 +4148,7 @@ begin
 end;
 
 // Splits Segment by the o200k, o200k harmony or Nemotron-H Split pattern. A
-// letter above U+017F other than Han, kana or Hangul counts as \p{Ll} here.
+// letter above U+017F outside IsCJKLetterCP counts as \p{Ll} only here.
 procedure TNeuralHFTokenizer.SplitO200kPieces(const Segment: string;
   Pieces: TStringList);
 var
@@ -4163,7 +4163,8 @@ var
       CPByte[EndIdx + 1] - CPByte[StartIdx]);
   end;
 
-  // \p{Lo} approximated by Han ideographs, kana and Hangul syllables.
+  // \p{Lo} approximated by the IsCJKIdeographCP ranges, U+3040..U+30FF and
+  // the Hangul syllables.
   function IsCJKLetterCP(CP: cardinal): boolean;
   begin
     Result := IsCJKIdeographCP(CP) or ((CP >= $3040) and (CP <= $30FF)) or
