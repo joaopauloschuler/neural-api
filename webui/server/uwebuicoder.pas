@@ -223,7 +223,7 @@ type
 implementation
 
 uses
-  neuralchatengine, neuralpretrained, nctags, ncconversation, nclocalbackend,
+  neuralchatengine, neuralpretrained, ncfiles, nctags, ncconversation, nclocalbackend,
   // JSONString only: the web UI has no provider.
   nchttpbackend;
 
@@ -517,6 +517,9 @@ begin
   FLoop.WorkingDirectory := Folder;
   FTools := FindInstalledTools(Notice);
   if Notice <> '' then WriteLn(MarkControlCharacters(Notice, false));
+  if FApproval.WriteProblem('', ResolveWriteTarget('a', Folder)) <> '' then
+    WriteLn('Warning: the path of the --coder folder holds a byte that is not' +
+      ' UTF-8, so the coding agent cannot write files in it. Use another folder.');
   FLoop.OnEvent := @TakeAgentEvent;
 end;
 
