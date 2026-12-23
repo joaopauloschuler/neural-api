@@ -903,7 +903,8 @@ flushes delayed controls and typed score text and waits for the queue
 before a check, save or download reads the draft. `commitWith` saves waiting
 score text before the edit. It refuses the edit, and keeps the typed text,
 when that text cannot be saved. `commit` also refuses an edit that addresses
-a section by index when the saved text changed the sections. After a refusal
+a section by index when the saved text changed the sections. A new length
+goes to its section by name (`followSection`), wherever it is by then. After a refusal
 the control shows the score's value again. A reply updates `state` at once,
 but a redraw replaces the controls, so it goes through `whenReleased(key,
 draw)`: it waits while a pointer or Space is pressed, an edit is delayed or

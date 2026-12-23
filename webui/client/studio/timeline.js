@@ -70,15 +70,18 @@ function sectionOf(el) {
   return index < 0 ? null : { section: sections[index], index };
 }
 
-function barsPath(index) {
-  return ctx.outline().sections_written ? `sections[${index}].bars` : "bars";
-}
-
 function setBars(index, bars) {
   const section = ctx.outline().sections[index];
   bars = Math.max(1, Math.min(MAX_BARS, Math.round(bars)));
   if (!section || bars === section.bars) return;
-  ctx.commit([{ op: "set", path: barsPath(index), value: bars }], `section ${section.name}: ${section.bars} → ${bars} bars`).then((r) => {
+  const readSection = ctx.outline().sections_written ? followSection(section.name) : null;
+  ctx.commitWith((version) => {
+    // an edit saved before this one can move the section
+    const { data, name, refused } = readSection?.() ?? {};
+    if (refused) return refused;
+    const path = readSection ? `sections[${data.sections.findIndex((s) => s.name === name)}].bars` : "bars";
+    return api.edit(version, [{ op: "set", path, value: bars }], `section ${section.name}: ${section.bars} → ${bars} bars`);
+  }).then((r) => {
     if (r.ok) return;
     // refused: the timeline and the field go back to the score's length; a newer typed value stays
     ctx.whenReleased("timeline", () => {

@@ -2085,6 +2085,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, timeline (`setBars`, `webui/client/studio/timeline.js`):
       quick arrow keys on a section's edge add one bar in all, as each counts
       from the saved length.
+- [ ] Synth Studio, section bar (`onSectionBarClick`,
+      `webui/client/studio/timeline.js`): "own chords" and "use the score's"
+      pressed before a duplicate or move is saved change the wrong section, as
+      they address it by index.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
