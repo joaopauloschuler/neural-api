@@ -1869,8 +1869,9 @@ nothing and replaces `-->` in the text with an arrow character. A cue has at
 most two lines of 42 characters and lasts at most 7 seconds; it also ends
 at a pause of 0.8 seconds and after a sentence. Cues are in time order, do
 not overlap and last at least a millisecond. The times are approximate: they
-come from the decoder's attention to the sound (`WhisperWordTimestamps`), so
-a word next to a pause may take up to 2 seconds of the pause. Where the
+come from the decoder's attention to the sound (`WhisperWordTimestamps`),
+narrowed to where the word is not quiet. Next to a pause with noise or music
+in it, a word may take up to 2 seconds of the pause. Where the
 aligned words do not give the text of a part, that part's time is shared over
 its text by character count.
 

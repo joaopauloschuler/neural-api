@@ -11501,7 +11501,8 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
-  // GroupSubtitleCues, ShareTimeOverText, SrtText and VttText on made-up words.
+  // NarrowToSound on made-up sounds; GroupSubtitleCues, ShareTimeOverText, SrtText
+  // and VttText on made-up words.
   procedure SubtitleTextChecks();
   var
     Words: TWebUITimedTexts;
@@ -11546,6 +11547,35 @@ function RunWebUISelfTest(): integer;
       if not IsRight then Result := Result + ' (wrong cues)';
     end;
 
+    // The times NarrowToSound gives a word of 0.5 to 2.5 s in a 3 s sound of
+    // QuietVolume, with volume 0.5 from 1.5 to 2 s.
+    function NarrowedText(QuietVolume: TNeuralFloat): string;
+    const
+      csSampleRate = 16000;
+    var
+      Samples: TNNetVolume;
+      SamplePos: integer;
+      StartSeconds, EndSeconds: double;
+    begin
+      Samples := TNNetVolume.Create(3 * csSampleRate, 1, 1);
+      try
+        Samples.Fill(QuietVolume);
+        for SamplePos := 3 * csSampleRate div 2 to 2 * csSampleRate - 1 do
+          Samples.FData[SamplePos] := 0.5;
+        StartSeconds := 0.5;
+        EndSeconds := 2.5;
+        NarrowToSound(Samples, csSampleRate, StartSeconds, EndSeconds);
+        Result := Format('%.2f-%.2f ', [StartSeconds, EndSeconds]);
+        // A word outside the loud half second, up to the end of the sound.
+        StartSeconds := 2.5;
+        EndSeconds := 3;
+        NarrowToSound(Samples, csSampleRate, StartSeconds, EndSeconds);
+        Result := Result + Format('%.2f-%.2f', [StartSeconds, EndSeconds]);
+      finally
+        Samples.Free;
+      end;
+    end;
+
   const
     csNi = #$E4#$BD#$A0;           // one Chinese character
     csFullStop = #$E3#$80#$82;     // the ideographic full stop
@@ -11553,6 +11583,10 @@ function RunWebUISelfTest(): integer;
     Text: string;
     WordPos: integer;
   begin
+    Text := NarrowedText(0) + '|' + NarrowedText(0.02) + '|' + NarrowedText(0.2);
+    Check(Text = '1.45-2.05 2.50-3.00|1.45-2.05 2.50-3.00|0.50-2.50 2.50-3.00',
+      'subtitles: a word leaves the quiet around it and keeps its times in' +
+      ' even sound: ' + Text);
     AddWord(' Hello', 0, 0.5);
     AddWord(' there.', 0.5, 1);
     AddWord(' Version', 1, 1.5);

@@ -29730,75 +29730,6 @@ end;
 // of greedy-shaped decode; the fixture (2 layers, 2 heads) is not a released
 // Whisper size, so the test passes the SAME explicit head list the oracle
 // used (0,1)/(1,0)/(1,1).
-procedure TTestNeuralPretrained.TestWhisperWordTimestampsSplitOnCharacters;
-const
-  DecLen = 6;
-  // The byte-level tokens of a 2-byte and a 3-byte character, one per byte.
-  ByteTokens: array[0..4] of string = (#$C3#$83, #$C2#$A9, #$C3#$A4, #$C2#$B8,
-    #$C5#$83);
-var
-  Enc, Dec: TNNet;
-  Config: TWhisperConfig;
-  EncInput, DecInput, Logits: TNNetVolume;
-  Tokenizer: TNeuralHFTokenizer;
-  Tokens: array of integer;
-  TokenPos: integer;
-
-  function WordsText(SplitOnCharacters: boolean): string;
-  var
-    Words: TWhisperWordTimestamps;
-    WordPos: integer;
-  begin
-    Words := WhisperWordTimestamps(Dec, Config, Tokenizer, Tokens,
-      {TextStart=}1, nil, {MedianKernel=}0, SplitOnCharacters);
-    Result := '';
-    for WordPos := 0 to High(Words) do
-    begin
-      Result := Result + '|' + Words[WordPos].Word;
-      AssertTrue('word start < end', Words[WordPos].StartS < Words[WordPos].EndS);
-      if WordPos > 0 then
-        AssertTrue('starts do not decrease',
-          Words[WordPos].StartS >= Words[WordPos - 1].StartS);
-    end;
-  end;
-
-begin
-  BuildWhisperFromSafeTensors(FixturePath('tiny_whisper.safetensors'),
-    Enc, Dec, Config, DecLen, {pTrainable=}false,
-    FixturePath('tiny_whisper_config.json'));
-  EncInput := TNNetVolume.Create(2 * Config.MaxSourcePositions, 1,
-    Config.NumMelBins);
-  DecInput := TNNetVolume.Create(DecLen, 1, 1);
-  Logits := TNNetVolume.Create;
-  Tokenizer := TNeuralHFTokenizer.Create;
-  try
-    Tokenizer.LoadFromFile(FixturePath('tiny_bpe_bytelevel_tokenizer.json'));
-    EncInput.Fill(0.1);
-    DecInput.Fill(Config.DecoderStartTokenId);
-    RunT5(Enc, Dec, EncInput, DecInput, Logits);
-    // The tokenizer's ids are text for this check, not the pico model's specials.
-    Config.EosTokenId := Tokenizer.GetVocabSize();
-    SetLength(Tokens, DecLen);
-    Tokens[0] := 0;
-    for TokenPos := 0 to High(ByteTokens) do
-    begin
-      Tokens[TokenPos + 1] := Tokenizer.TokenToId(ByteTokens[TokenPos]);
-      AssertTrue('the fixture has the byte token', Tokens[TokenPos + 1] >= 0);
-    end;
-    AssertEquals('one word without the split', '|'#$C3#$A9#$E4#$B8#$AD,
-      WordsText(false));
-    AssertEquals('a word per whole character', '|'#$C3#$A9'|'#$E4#$B8#$AD,
-      WordsText(true));
-  finally
-    Tokenizer.Free;
-    Logits.Free;
-    DecInput.Free;
-    EncInput.Free;
-    Dec.Free;
-    Enc.Free;
-  end;
-end;
-
 procedure TTestNeuralPretrained.TestWhisperWordTimestamps;
 var
   Enc, Dec: TNNet;
@@ -30066,6 +29997,75 @@ begin
     EncInput.Free;
     LogJson.Free;
     RefJson.Free;
+    Dec.Free;
+    Enc.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestWhisperWordTimestampsSplitOnCharacters;
+const
+  DecLen = 6;
+  // The byte-level tokens of a 2-byte and a 3-byte character, one per byte.
+  ByteTokens: array[0..4] of string = (#$C3#$83, #$C2#$A9, #$C3#$A4, #$C2#$B8,
+    #$C5#$83);
+var
+  Enc, Dec: TNNet;
+  Config: TWhisperConfig;
+  EncInput, DecInput, Logits: TNNetVolume;
+  Tokenizer: TNeuralHFTokenizer;
+  Tokens: array of integer;
+  TokenPos: integer;
+
+  function WordsText(SplitOnCharacters: boolean): string;
+  var
+    Words: TWhisperWordTimestamps;
+    WordPos: integer;
+  begin
+    Words := WhisperWordTimestamps(Dec, Config, Tokenizer, Tokens,
+      {TextStart=}1, nil, {MedianKernel=}0, SplitOnCharacters);
+    Result := '';
+    for WordPos := 0 to High(Words) do
+    begin
+      Result := Result + '|' + Words[WordPos].Word;
+      AssertTrue('word start < end', Words[WordPos].StartS < Words[WordPos].EndS);
+      if WordPos > 0 then
+        AssertTrue('starts do not decrease',
+          Words[WordPos].StartS >= Words[WordPos - 1].StartS);
+    end;
+  end;
+
+begin
+  BuildWhisperFromSafeTensors(FixturePath('tiny_whisper.safetensors'),
+    Enc, Dec, Config, DecLen, {pTrainable=}false,
+    FixturePath('tiny_whisper_config.json'));
+  EncInput := TNNetVolume.Create(2 * Config.MaxSourcePositions, 1,
+    Config.NumMelBins);
+  DecInput := TNNetVolume.Create(DecLen, 1, 1);
+  Logits := TNNetVolume.Create;
+  Tokenizer := TNeuralHFTokenizer.Create;
+  try
+    Tokenizer.LoadFromFile(FixturePath('tiny_bpe_bytelevel_tokenizer.json'));
+    EncInput.Fill(0.1);
+    DecInput.Fill(Config.DecoderStartTokenId);
+    RunT5(Enc, Dec, EncInput, DecInput, Logits);
+    // The tokenizer's ids are text for this check, not the pico model's specials.
+    Config.EosTokenId := Tokenizer.GetVocabSize();
+    SetLength(Tokens, DecLen);
+    Tokens[0] := 0;
+    for TokenPos := 0 to High(ByteTokens) do
+    begin
+      Tokens[TokenPos + 1] := Tokenizer.TokenToId(ByteTokens[TokenPos]);
+      AssertTrue('the fixture has the byte token', Tokens[TokenPos + 1] >= 0);
+    end;
+    AssertEquals('one word without the split', '|'#$C3#$A9#$E4#$B8#$AD,
+      WordsText(false));
+    AssertEquals('a word per whole character', '|'#$C3#$A9'|'#$E4#$B8#$AD,
+      WordsText(true));
+  finally
+    Tokenizer.Free;
+    Logits.Free;
+    DecInput.Free;
+    EncInput.Free;
     Dec.Free;
     Enc.Free;
   end;

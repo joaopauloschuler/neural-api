@@ -744,7 +744,8 @@ decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 too), with `ReportStep` after each part. `PartWords` times the words right after
 `DecodePart`, while the decoder still holds the attention of the last step
 (`WhisperWordTimestamps`): it gives each token the attention row that
-predicted it, which is the row of the token before. After the text,
+predicted it, which is the row of the token before. `NarrowToSound` then takes
+the quiet off both ends of a word, so a pause shows as a gap between words. After the text,
 `GroupSubtitleCues`, `SrtText` and `VttText` make the two subtitle files, and
 `Generate` declares the `srt` and `vtt` companions only once both are
 written, because `Publish` fails an output whose declared companion is
@@ -754,7 +755,7 @@ selftest runs the job on `tests/fixtures/tiny_whisper.safetensors` (random
 weights, 13 encoder positions, so 0.26-second parts) with the WordPiece
 fixture tokenizer; the text it gives is not checked, only the record, the
 parts and the upload's deletion. `WhisperPartStarts` is checked on
-synthetic sounds, the cue grouping and both formats on made-up words. The
+synthetic sounds, `NarrowToSound` too, the cue grouping and both formats on made-up words. The
 job's own subtitles use the shared times of `ShareTimeOverText`, since the
 WordPiece tokenizer's words do not join to its text.
 

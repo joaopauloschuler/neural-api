@@ -150,11 +150,11 @@ type
     // timestamps left out; IsCut when it ended without the end token.
     function DecodePart(const Prologue: array of integer;
       out Generated: TNeuralIntegerArray; out IsCut: boolean): string;
-    // The words of the part DecodePart just returned as PartText, timed from the
-    // part's start. The decoder must not have run since: it holds the attention.
+    // The words of Samples, whose DecodePart just returned PartText, timed from its
+    // start. The decoder must not have run since: it holds the attention.
     function PartWords(const Prologue, Generated: array of integer;
       IsCut, SplitOnCharacters: boolean; const PartText: string;
-      PartSeconds: double): TWebUITimedTexts;
+      Samples: TNNetVolume; SampleRate: integer): TWebUITimedTexts;
   end;
 
   TWebUIWhisperCheckpoint = specialize TWebUISessionCheckpoint<TWebUIWhisperModel>;
@@ -205,6 +205,10 @@ function TranscribeLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // ends at the quietest moment of its last sixth, or at full length without a pause.
 function WhisperPartStarts(Samples: TNNetVolume;
   PartSampleCount: integer): TIntegerDynArray;
+// Moves the times of a word inside Samples past the quiet at its ends, judged by
+// its loudest moment; a word in even sound keeps its times.
+procedure NarrowToSound(Samples: TNNetVolume; SampleRate: integer;
+  var StartSeconds, EndSeconds: double);
 // Text's words (its characters when SplitOnCharacters) with Seconds shared over
 // them by character count.
 function ShareTimeOverText(const Text: string; Seconds: double;
@@ -238,6 +242,8 @@ const
   // The ideographic full stop and the full-width ? and !, in UTF-8.
   csUnspacedSentenceEnds: array[0..2] of string = (#$E3#$80#$82, #$EF#$BC#$9F,
     #$EF#$BC#$81);
+  // The ideographic and the full-width comma, in UTF-8.
+  csUnspacedCommas: array[0..1] of string = (#$E3#$80#$81, #$EF#$BC#$8C);
 
 function FindWebUIWhisperLanguage(const Code: string): integer;
 begin
@@ -314,6 +320,39 @@ begin
     end;
     Insert(PartStart, Result, Length(Result));
   end;
+end;
+
+procedure NarrowToSound(Samples: TNNetVolume; SampleRate: integer;
+  var StartSeconds, EndSeconds: double);
+const
+  csWindowsPerSecond = 20;
+  // A quiet window has less than this share of the loudest window's energy.
+  csQuietEnergyShare = 0.01;
+var
+  FirstSample, WindowSize, WindowCount, WindowPos: integer;
+  FirstLoudWindow, LastLoudWindow: integer;
+  Energies: array of TNeuralFloat;
+  QuietEnergy, SoundStart: double;
+begin
+  WindowSize := SampleRate div csWindowsPerSecond;
+  FirstSample := Round(StartSeconds * SampleRate);
+  WindowCount := (Round(EndSeconds * SampleRate) - FirstSample) div WindowSize;
+  if WindowCount < 1 then exit;
+  SetLength(Energies, WindowCount);
+  for WindowPos := 0 to WindowCount - 1 do
+    Energies[WindowPos] := TNNetVolume.DotProduct(
+      Addr(Samples.FData[FirstSample + WindowPos * WindowSize]),
+      Addr(Samples.FData[FirstSample + WindowPos * WindowSize]), WindowSize);
+  QuietEnergy := csQuietEnergyShare * MaxValue(Energies);
+  FirstLoudWindow := 0;
+  while Energies[FirstLoudWindow] < QuietEnergy do Inc(FirstLoudWindow);
+  LastLoudWindow := WindowCount - 1;
+  while Energies[LastLoudWindow] < QuietEnergy do Dec(LastLoudWindow);
+  // One quiet window stays at each end, for soft first and last sounds.
+  SoundStart := StartSeconds;
+  StartSeconds := SoundStart + Max(0, FirstLoudWindow - 1) / csWindowsPerSecond;
+  EndSeconds := Min(EndSeconds,
+    SoundStart + (LastLoudWindow + 2) / csWindowsPerSecond);
 end;
 
 // Adds one timed text to the end of Items.
@@ -619,7 +658,7 @@ end;
 
 function TWebUIWhisperModel.PartWords(const Prologue, Generated: array of integer;
   IsCut, SplitOnCharacters: boolean; const PartText: string;
-  PartSeconds: double): TWebUITimedTexts;
+  Samples: TNNetVolume; SampleRate: integer): TWebUITimedTexts;
 
   function WithoutSpaces(const Text: string): string;
   begin
@@ -631,11 +670,12 @@ var
   AlignedTokens: TNeuralIntegerArray;
   Words: TWhisperWordTimestamps;
   TokenPos, WordPos: integer;
-  WordStart, WordEnd: double;
-  JoinedText: string;
+  PartSeconds, WordStart, WordEnd: double;
+  JoinedText, LastWord: string;
 begin
   Result := nil;
   if PartText = '' then exit;
+  PartSeconds := Samples.Size / SampleRate;
   // Each token takes the place of the one before it, so its attention row is
   // the one that predicted it; the end token's row takes the trailing silence.
   SetLength(AlignedTokens, High(Prologue) + Length(Generated) + Ord(not IsCut));
@@ -648,6 +688,13 @@ begin
     {TextStart=}High(Prologue), WhisperDefaultAlignmentHeads(
     Config.DecoderLayers, Config.DecoderHeads), {MedianKernel=}7,
     SplitOnCharacters);
+  // DecodePart dropped an unfinished last character too.
+  if Words <> nil then
+  begin
+    LastWord := Words[High(Words)].Word;
+    SetLength(LastWord, Length(LastWord) - Utf8IncompleteTailLen(LastWord));
+    Words[High(Words)].Word := LastWord;
+  end;
   JoinedText := '';
   WordEnd := 0;
   for WordPos := 0 to High(Words) do
@@ -655,17 +702,17 @@ begin
     JoinedText := JoinedText + Words[WordPos].Word;
     WordStart := EnsureRange(Words[WordPos].StartS, WordEnd, PartSeconds);
     WordEnd := EnsureRange(Words[WordPos].EndS, WordStart, PartSeconds);
+    NarrowToSound(Samples, SampleRate, WordStart, WordEnd);
     if WordEnd - WordStart > csSubtitleWordSeconds then
     begin
       if EndsWithOneOf(Words[WordPos].Word, ['.', ',', '?', '!', ':', ';']) or
-        EndsWithOneOf(Words[WordPos].Word, csUnspacedSentenceEnds) then
+        EndsWithOneOf(Words[WordPos].Word, csUnspacedSentenceEnds) or
+        EndsWithOneOf(Words[WordPos].Word, csUnspacedCommas) then
         WordEnd := WordStart + csSubtitleWordSeconds
       else WordStart := WordEnd - csSubtitleWordSeconds;
     end;
     AddTimedText(Result, Words[WordPos].Word, WordStart, WordEnd);
   end;
-  // DecodePart dropped an unfinished character at a cut.
-  SetLength(JoinedText, Length(JoinedText) - Utf8IncompleteTailLen(JoinedText));
   if WithoutSpaces(JoinedText) <> WithoutSpaces(PartText) then
     Result := ShareTimeOverText(PartText, PartSeconds, SplitOnCharacters);
 end;
@@ -753,7 +800,7 @@ var
     PartStartSeconds := PartStarts[PartIndex] / SampleRate;
     NewWords := Model.PartWords(Prologue, Generated, IsCut,
       IsStringInList(LanguageCode, csUnspacedLanguages), PartText,
-      PartSamples.Size / SampleRate);
+      PartSamples, SampleRate);
     for WordPos := 0 to High(NewWords) do
     begin
       NewWords[WordPos].StartSeconds += PartStartSeconds;
