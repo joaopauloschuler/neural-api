@@ -2851,10 +2851,14 @@
     }
   }
 
-  // Reads the defaults a reply started without. When that fails the reply goes on without them.
+  // Fills in the defaults a reply started without: those that arrived during the load, else a new
+  // request. When that fails the reply goes on without them.
   function readMissingDefaults(request) {
     var modelId = request.entry.id;
-    return modelDefaults(modelId, request.controller.signal).then(function (reply) {
+    var arrived = selectedDefaults();
+    var ready = arrived && arrived.model === modelId ? Promise.resolve(arrived)
+      : modelDefaults(modelId, request.controller.signal);
+    return ready.then(function (reply) {
       setReasoning(request.message, reply);
       if (request.maxTokens === null) {
         request.maxTokens = defaultOf(reply, 'max_tokens');
