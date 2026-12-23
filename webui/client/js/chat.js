@@ -503,7 +503,8 @@
       return;
     }
     var known = findConversation(id);
-    if (conversation && conversation.id !== id) {
+    // The event of a write can come after this tab deleted the conversation: it stays deleted.
+    if (conversation && (conversation.id !== id || webui.storage.get(event.key) === null)) {
       return;
     }
     if (known) {
