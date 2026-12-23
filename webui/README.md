@@ -147,6 +147,8 @@ Ctrl+C ends it at once.
    and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
    task's screen. Home links to the 6 newest under **Recent results**.
+   **Results** lists those of all tools by day, with a search, a tool choice
+   and **Kept only**. Synth Music has its own Library.
 
 ## Train an image classifier
 

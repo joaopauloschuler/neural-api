@@ -17,6 +17,7 @@ folder.
 - [Model store (`client/js/checkpoints.js`)](#model-store-clientjscheckpointsjs)
 - [Hash routes](#hash-routes)
 - [Home](#home)
+- [Results](#results)
 - [Models screen](#models-screen)
 - [Add a chat model dialog](#add-a-chat-model-dialog)
 - [Chat](#chat)
@@ -191,8 +192,9 @@ selecting a dataset, choosing a starting point, training and classifying picture
 
 `checkpoints.js` renders the tiles. `client/js/home.js` renders "Recent results"
 from `webui.taskScreen.resultLists`, the lists the task screens hold, and
-sends no request of its own; a kind whose list could not be read is absent. Its table
-`TOOLS` names the output kinds that appear and their icons. The first drawing
+sends no request of its own; a kind whose list could not be read is absent.
+`TOOLS` of [Results](#results) names the output kinds that appear and their
+icons, and its `createRow` builds the rows. The first drawing
 waits until each list was read or its request failed (`firstRead`), so that the
 links do not move while the lists arrive. It draws only while Home shows, on
 `webui:outputs`, on `webui:route` and at every update of `webui.jobs`, which
@@ -206,6 +208,21 @@ tool takes and `data-file-target` the address of the screen. That screen registe
 `webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
 when it does), `choose(file)` runs once the screen shows, and the optional
 `isOffered()` hides the button (Image, without a model that edits).
+
+## Results
+
+`client/js/results.js` (loaded after the task screens and before `home.js`)
+runs the Results screen as [`DESIGN.md`](../DESIGN.md) describes it, and gives Home
+`webui.results` = `{TOOLS, createRow(result, hash)}`. A kind belongs in `TOOLS`
+when its screen opens one result by its address.
+
+| Part | Does |
+| --- | --- |
+| Reading | On entry `readAll` reads every kind of `TOOLS` with `GET /api/outputs/<kind>?limit=200`, all at once; a failed kind keeps its rows. The lists of the task screens are not used: they usually hold 20. The first drawing waits for every reply; later the old rows stay while it reads. While the screen shows, `webui:outputs` reads that kind again; events during a read cause one more read after it |
+| Search | `webui.taskScreen.outputSearchText(output)` plus the list's `resultName`, made once per reply, with `webui.searchWords` and `webui.matchesWords` |
+| Address | `#results/<kind or all>/<all or kept>/<encoded query>`, plain `#results` without filters. `writeAddress` uses `history.replaceState`: 200 ms after typing, at once for the other filters |
+| Back | A click on any link first writes the address and `history.state.resultsPlace` = `{drawnMax, scrollTop, openedHash}`; `openScreen` restores it |
+| Drawing | Rows are kept by address and days by date, so an update leaves the focus where it is |
 
 ## Models screen
 
@@ -371,7 +388,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Music, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
-| Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home). Without them: the clip's text or description, and no picture |
+| Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home) and in [Results](#results). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle` (stands before the server's reason in the alert line of a failed single delete), `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |

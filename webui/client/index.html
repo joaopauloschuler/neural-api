@@ -54,6 +54,7 @@
   <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
   <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M8 4h8l-1.5 6 3.5 4H6l3.5-4z"/><path d="M12 14v7"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
+  <symbol id="icon-results" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="3" y="14" width="6" height="6" rx="1"/><path d="M13 7h8"/><path d="M13 17h8"/></symbol>
   <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 </svg>
 
@@ -77,6 +78,7 @@
       <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
       <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
       <a href="#datasets" data-screen-link="datasets"><svg class="icon" aria-hidden="true"><use href="#icon-datasets"/></svg><span>Datasets</span></a>
+      <a href="#results" data-screen-link="results"><svg class="icon" aria-hidden="true"><use href="#icon-results"/></svg><span>Results</span></a>
     </nav>
     <button class="icon-button" id="screen-nav-right" type="button" aria-controls="screen-nav" aria-label="Scroll screens right" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
     <button class="app-nav-all" id="screens-open" type="button" data-bs-toggle="offcanvas" data-bs-target="#screens-panel" aria-controls="screens-panel" aria-label="All screens"><svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg><span>All</span></button>
@@ -286,9 +288,44 @@
         </div>
         <p class="home-note">Each task downloads its model once.</p>
         <section class="home-results" id="home-results" aria-labelledby="home-results-heading" hidden>
-          <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
+          <div class="recent-head">
+            <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
+            <a href="#results">All results</a>
+          </div>
           <ul class="home-result-list" id="home-result-list"></ul>
         </section>
+      </div>
+    </section>
+
+    <!-- ============================== Results ============================== -->
+    <section class="screen" id="screen-results" data-screen="results" data-screen-title="All results" aria-labelledby="results-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" class="screen-heading" id="results-heading">All results</h1>
+        <div class="checkpoints-search-row" role="search">
+          <div class="checkpoints-search">
+            <label class="visually-hidden" for="results-search">Search all results</label>
+            <input type="search" class="form-control" id="results-search" placeholder="Search all results" autocomplete="off" spellcheck="false" aria-controls="results-days" aria-describedby="results-hint" aria-keyshortcuts="/">
+          </div>
+          <div class="checkpoints-sort">
+            <label for="results-tool">Tool:</label>
+            <select class="form-select" id="results-tool" aria-controls="results-days"><option value="all">All tools</option></select>
+          </div>
+          <button type="button" class="text-button keep-toggle" id="results-kept" aria-pressed="false" aria-controls="results-days"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Kept only</button>
+        </div>
+        <p class="recent-note" id="results-hint">For Transcribe, searches file names and the start of each text.</p>
+        <div class="results-status-row">
+          <span id="results-status" role="status"></span>
+          <button type="button" class="text-button" id="results-clear" hidden>Clear filters</button>
+        </div>
+        <p class="recent-note" id="results-limit"></p>
+        <div class="alert alert-warning results-problem" id="results-problem" hidden>
+          <span id="results-problem-text" role="alert"></span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="results-retry">Try again</button>
+        </div>
+        <p class="empty-hint" id="results-reading">Reading results…</p>
+        <p class="empty-hint" id="results-empty" hidden>No results yet. What you make with the tools is listed here.</p>
+        <div id="results-days"></div>
+        <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="results-more" hidden>Show more</button>
       </div>
     </section>
 
@@ -3031,10 +3068,17 @@
       <span class="home-result-picture"><svg class="icon" aria-hidden="true"><use/></svg><img data-field="thumbnail" alt="" loading="lazy" hidden></span>
       <span class="home-result-text">
         <span class="home-result-title" data-field="title"></span>
-        <span class="home-result-detail"><span data-field="tool"></span> · <span data-field="age"></span></span>
+        <span class="home-result-detail"><span data-field="tool"></span> · <span data-field="when"></span></span>
       </span>
     </a>
   </li>
+</template>
+
+<template id="tpl-results-day">
+  <section class="results-day">
+    <h2 class="recent-heading" data-field="day"></h2>
+    <ul class="home-result-list"></ul>
+  </section>
 </template>
 
 <template id="tpl-checkpoint-panel">
@@ -3971,6 +4015,7 @@
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
+<script src="js/results.js"></script>
 <script src="js/home.js"></script>
 <script src="js/home-file.js"></script>
 </body>

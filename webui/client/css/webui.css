@@ -795,7 +795,7 @@ h4[tabindex="-1"]:focus {
   }
 }
 
-/* Thirteen links, the brand and Activity share one row only with tighter links below 1200 px. */
+/* Tighter links below 1200 px, so that all of them fit in two rows. */
 @media (min-width: 992px) and (max-width: 1199.98px) {
   .app-nav {
     gap: 0.125rem;
@@ -1058,6 +1058,28 @@ h4[tabindex="-1"]:focus {
     margin: 2rem 0 2rem;
     font-size: 2rem;
   }
+}
+
+/* ---------- Results ---------- */
+
+.results-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+}
+
+.results-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.results-day {
+  margin-top: 1.25rem;
 }
 
 /* Four columns of the tiles, in a Home-only wider container. */

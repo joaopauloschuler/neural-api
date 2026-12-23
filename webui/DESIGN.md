@@ -20,6 +20,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-space.js` | The dialog "Free up space" (`#free-space-dialog`) |
 | `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
 | `client/js/home.js` | Recent results on Home; see `docs/CLIENT.md` "Home" |
+| `client/js/results.js` | The Results screen, and the tools and row builder it shares with Home; see `docs/CLIENT.md` "Results" |
 | `client/js/home-file.js` | The file area on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
@@ -154,7 +155,7 @@ program."; the details go to the browser console or the program's output.
 
 | Element | Shows / does |
 | --- | --- |
-| `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last three links are Train (`#classifiers`), Models (`#checkpoints`) and Datasets (`#datasets`). |
+| `#screen-nav a[data-screen-link]` | `webui-shell.js` marks the active link with `aria-current="page"`. The last four links are Train (`#classifiers`), Models (`#checkpoints`), Datasets (`#datasets`) and Results (`#results`). |
 | `#screen-nav-left`, `#screen-nav-right` | Below 992 px the bottom bar scrolls sideways by swipe or by one visible group of links per button press. The buttons appear only on overflow, from 576 px. The bar brings the active link into view after navigation or resize. From 992 px the links wrap beside the brand and Activity. |
 | `#screens-open` | "All" (`aria-label` "All screens"), fixed at the right end of the bottom bar below 992 px. Opens `#screens-panel` |
 | `#screens-panel` | "All screens": a panel from the bottom edge with every screen's icon and `data-screen-title` in two columns. `webui-shell.js` builds the list from `#screen-nav`, then adds the screens the bar leaves out (System Dependencies), and marks the open one with `aria-current="page"`. It is as high as its content, at most 85% of the window, and scrolls. Choosing a screen (the open one too), Back or a window of 992 px closes it, and the screen’s `h1` takes focus. Escape, Close and the backdrop return the focus to "All" |
@@ -272,7 +273,7 @@ Tiles, in this order in the markup (so the keyboard order is the order on screen
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
-the last three navigation links. “System Dependencies” opens `#dependencies`
+the navigation links Train, Models and Datasets. “System Dependencies” opens `#dependencies`
 from Home. Scroll the main area to reach it when the tiles exceed the screen height.
 `#home-tile-synth-music` ("Synth Music", "Compose and edit a score played by built-in instruments. No download
 needed.") and `#home-tile-synth-sound` ("Synth Sound", "Make a sound effect: pick one, then set its length and
@@ -321,9 +322,34 @@ link that opens the result on its screen without playing it:
 | Picture | The image, the original of an enlarged image or the poster of a video; otherwise, or when the picture cannot be read, the tool's icon |
 | `data-field="title"` | The result's text, description, sound or file name on one line, cut with "…" |
 | `data-field="tool"` | "Speak", "Enlarge · Video" |
-| `data-field="age"` | "just now", "12 min ago", "3 h ago"; from 24 hours on "yesterday" or the date |
+| `data-field="when"` | "just now", "12 min ago", "3 h ago"; from 24 hours on "yesterday" or the date |
 
-The list has 1 column below 576 px, 2 from 576 px and 3 from 1200 px.
+The list has 1 column below 576 px, 2 from 576 px and 3 from 1200 px. The link
+"All results" beside the heading opens Results.
+
+## Results (`#screen-results`)
+
+"All results", reached from the navigation link "Results", Home and "All
+screens": the results of the tools of `#home-results`, newest first. Each row looks
+like one on Home and opens the result on its screen. Keep, Delete and Save are
+on those screens. Synth Music (its Library) and Classify are not listed.
+
+| Part | Shows |
+| --- | --- |
+| `#results-search` | "Search all results". The list keeps the results that contain every word in their text, description, sound, file name, model or seed. "/" focuses it, Esc empties it |
+| `#results-hint` | "For Transcribe, searches file names and the start of each text."; hidden while another tool is chosen |
+| `#results-tool` | "All tools" or one tool, named as in the rows |
+| `#results-kept` | "Kept only" (`aria-pressed`) |
+| `#results-status` | "438 results", "12 of 438 results" with a filter, or "No matches" |
+| `#results-clear` | "Clear filters", while a filter is on; the focus goes to the search |
+| `#results-limit` | "Shows the newest 200 results of Image.", for each shown tool of which the server holds more |
+| `#results-problem` | "Speak and Cut Out results could not be read." with "Try again"; the rows read earlier stay |
+| `#results-days` | One heading per day ("Today", "Yesterday", the date); a row shows its time of day |
+| `#results-more` | "Show more" adds 60 rows and focuses the first of them |
+| `#results-reading`, `#results-empty` | "Reading results…" until the first list; "No results yet. What you make with the tools is listed here." |
+
+Back returns to the same filters, rows and scroll position, with the focus on
+the row that was opened. The navigation link opens the list without filters.
 
 ## Search in the recent lists
 
@@ -335,7 +361,7 @@ while it holds text or the focus; "Kept only" does not depend on that number.
 
 | Part | Shows |
 | --- | --- |
-| `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the full text or description, or the seed ("Seed 123456"). Esc empties the box |
+| `#<screen>-recent-search` | Label and placeholder from the heading: "Search recent clips". The list keeps the rows that contain every word in their visible text, the full text or description, the file name, the model or the seed ("Seed 123456"). Esc empties the box |
 | `data-field="status"` | "Reading all results…", "4 of 137", "No matches", or "Only the newest 20 results were searched." when the other results could not be read; empty while nothing hides rows |
 | `data-action="clear-search"` | "Clear search", while the box holds text; the focus goes to the box |
 | `data-action="kept-only"` | "Kept only" (`aria-pressed`): the list keeps only the results marked Keep, together with the words of the box. Shows while a result is marked Keep or the button is on |
