@@ -74,9 +74,13 @@ function OwnDirectory(): string;
 function UserToolDirectories(): TStringArray;
 // The PATH of the commands: both of the above, then the PATH of this program.
 function CommandSearchPath(): string;
+// Why the shell would not run Commands as they are shown, '' when it would: they
+// are one argument of the shell, which ends at a NUL byte.
+function CommandsProblem(const Commands: string): string;
 // Runs Commands through the shell of the platform in WorkingDirectory ('' is the
 // current directory of the process), with empty stdin, CommandSearchPath as PATH and
-// without the API keys in the environment. A run past the time limit, or during
+// without the API keys in the environment. With a CommandsProblem nothing runs and
+// Output is that text. A run past the time limit, or during
 // which StopCheck becomes true, is killed with its children. OnOutput gets the
 // whole output as it arrives. OnWait must neither wait nor raise an exception.
 function RunShellCommands(const Commands: string;
@@ -470,6 +474,13 @@ begin
   Target.Add('PATH=' + CommandSearchPath());
 end;
 
+function CommandsProblem(const Commands: string): string;
+begin
+  if Pos(#0, Commands) = 0 then Result := ''
+  else Result := 'The commands were not run: they hold a NUL byte, where the shell' +
+    ' would cut them. Write them without it.';
+end;
+
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; OnOutput: TNCTextEvent;
@@ -501,12 +512,14 @@ var
 
 begin
   Result := Default(TNCCommandResult);
+  Result.Output := CommandsProblem(Commands);
   // A process whose own current directory was deleted still runs commands in it.
-  if (WorkingDirectory <> '') and not DirectoryExists(WorkingDirectory) and
-    (GetCurrentDir() <> '') then
-  begin
+  if (Result.Output = '') and (WorkingDirectory <> '') and
+    not DirectoryExists(WorkingDirectory) and (GetCurrentDir() <> '') then
     Result.Output := 'The commands were not run: the working directory ' +
       WorkingDirectory + ' does not exist.';
+  if Result.Output <> '' then
+  begin
     Result.ExitCode := csCannotRunExitCode;
     if Assigned(OnOutput) then OnOutput(Result.Output);
     exit;

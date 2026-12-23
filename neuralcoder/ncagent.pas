@@ -54,7 +54,8 @@ type
 
   TNCAgentEventKind = (
     nakReplyText,     // Text: the next piece of the reply, tags included
-    nakCommands,      // Text: a command block, before it is asked for and run
+    nakCommands,      // Text: a command block, before it is asked for and run; one
+                      // with a CommandsProblem gets its nakCommandOutput at once
     nakFileOutcome,   // one file tag: File...
     nakCommandOutput, // CommandResult
     nakReduction,     // Reduction; Text: the line that tells the user
@@ -807,7 +808,9 @@ begin
       nrkRunCode:
       begin
         SendEvent(NewEvent(nakCommands, ParsedReply.Body));
-        if not MayAct('runcode', ParsedReply.Body) then
+        // Nobody is asked about commands that RunCommands only reports.
+        if (CommandsProblem(ParsedReply.Body) = '') and
+          not MayAct('runcode', ParsedReply.Body) then
         begin
           if StopRequested() then exit(StopTurn(WriteReport));
           FPendingReport := WriteReport;

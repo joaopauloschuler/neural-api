@@ -503,6 +503,9 @@ begin
   CommandResult := RunShellCommands('echo hello', 10, 1000);
   Check((CommandResult.Output = 'hello' + LineEnding) and
     (CommandResult.ExitCode = 0) and not CommandResult.TimedOut, 'echo');
+  CommandResult := RunShellCommands('echo shown'#0'; echo hidden', 10, 1000);
+  Check((CommandResult.Output = CommandsProblem(#0)) and
+    (CommandResult.ExitCode = 127), 'commands with a NUL byte do not run');
   {$IFDEF UNIX}
   CommandResult := RunShellCommands('echo out; echo err >&2'#10'exit 3', 10, 1000);
   Check((CommandResult.Output = 'out'#10'err'#10) and
@@ -1189,6 +1192,23 @@ begin
   Check((Pos('Could not write', AgentLoop.Messages[3].Content) = 1) and
     (Pos('Could not write', AgentLoop.Messages[5].Content) = 1) and
     DirectoryExists(Folder + 'new'), 'a directory is not a write target');
+  AgentLoop.Free;
+
+  // One key: only the file is asked for. Text after a NUL byte would not run.
+  AgentLoop := RunScriptedTurn([SaveTag('nul.bin', 'a'#0'b') +
+    '<runcode>echo 1 >"' + Folder + 'ran"'#0'; echo 2</runcode>',
+    SaveTag('cut'#0'.txt', 'x'), '<final_answer>ok</final_answer>'], false,
+    TurnResult, Printed, nsrEndOfReply, 'y');
+  Check((TurnResult = ntrAnswered) and (FileText(Folder + 'ran') = '(no file)') and
+    (Pos('RUNCODE', Printed) = 0), 'commands with a NUL byte neither ask nor run');
+  Check((Pos(CommandsProblem(#0), Printed) > 0) and (AgentLoop.Messages[3].Content =
+    'Saved ''' + Folder + 'nul.bin'' with 3 bytes.' + LineEnding +
+    'Execution logs:' + LineEnding + CommandsProblem(#0) + LineEnding +
+    'Exit code: 127'), 'the user and the model learn why: ' +
+    AgentLoop.Messages[3].Content);
+  Check(FileText(Folder + 'nul.bin') = 'a'#0'b', 'a file keeps its NUL byte');
+  Check((Pos('Could not write file', AgentLoop.Messages[5].Content) = 1) and
+    (FileText(Folder + 'cut') = '(no file)'), 'a file name with a NUL byte is refused');
   AgentLoop.Free;
 
   {$IFDEF UNIX}
