@@ -44,8 +44,10 @@
   var heldRecordings = [];        // unsaved recordings kept until the sound that replaced them is accepted
   var keptNote = '';              // why the last held recording came back
   var isAskingToReplace = false;  // while "Replace the unsaved recording?" is open
+  var isAskingToDiscard = false;  // while "Discard this recording?" is open
   var shownRecorderState = 'idle';
 
+  var DISCARD_UNASKED_MS = 5000;  // Cancel asks from this length on
   var STOP_FIRST_TEXT = 'Stop the recording first.';
   var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
 
@@ -395,6 +397,33 @@
     recorder.start();
   }
 
+  // The recording goes on during the question; one that ends meanwhile is kept, whatever the answer.
+  function cancelRecording() {
+    if (isAskingToDiscard) {
+      return;
+    }
+    if (recorder.elapsedMs() < DISCARD_UNASKED_MS) {
+      recorder.cancel();
+      return;
+    }
+    isAskingToDiscard = true;
+    webui.confirm({
+      title: 'Discard this recording?',
+      text: 'It continues until you answer. A discarded recording cannot be brought back.',
+      acceptLabel: 'Discard',
+      cancelLabel: 'Keep recording'
+    }).then(function (isAccepted) {
+      isAskingToDiscard = false;
+      if (isAccepted && recorder.state() === 'recording') {
+        cancelRecordingButton.focus();
+        recorder.cancel();
+      } else if (!isRecorderBusy() && !screen.hidden) {
+        // Cancel, which had the focus, is hidden now.
+        (choice.chosen() ? chooseOtherButton : chooseButton).focus();
+      }
+    });
+  }
+
   [recordButton, recordOtherButton].forEach(function (button) {
     button.addEventListener('click', function () {
       if (isAskingToReplace) {
@@ -417,7 +446,7 @@
       isRecordingUnsaved() || heldRecordings.length > 0;
   });
   stopRecordingButton.addEventListener('click', recorder.stop);
-  cancelRecordingButton.addEventListener('click', recorder.cancel);
+  cancelRecordingButton.addEventListener('click', cancelRecording);
   document.addEventListener('webui:route', function (event) {
     if (event.detail.screenName !== 'transcribe') {
       rewindPlayer();

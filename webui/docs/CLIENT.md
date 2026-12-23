@@ -1236,6 +1236,8 @@ sound. While it is unsaved, `takeFiles` of the file choice and Record ask with
 After Replace, `transcribe.js` holds the recording until
 the new sound is accepted; `onSettled` of the file choice chooses it again after
 a refused one, and `#transcribe-record-note` says why.
+From 5 seconds on, `cancelRecording` asks before it discards a running
+recording; one that ends during the question is kept, even after Discard.
 
 ## Datasets
 
