@@ -17,9 +17,10 @@ const ui = {
   tab: null,
   effect: null,       // the effect chip opened
   brush: "x",         // what a click on a step writes
-  steps: null,        // {key, text}: the steps being edited (before they are a version)
+  steps: null,        // {key, version, text}: typed steps not committed yet
   change: null,       // a previewed instrument change {instrument, notes, ok}
 };
+const workingSteps = new Map();  // stepsKey → {text, waiting, sending}: edited steps until their saves end
 const sliders = new Map();  // slider id → {field, value, commit(value), reset()}
 const KINDS = [["drum", "drums and noises"], ["note", "notes"], ["pad", "pads"]];
 const EFFECTS = ["echo", "reverb", "duck", "gate", "lowpass", "highpass", "width", "spread", "volume"];
@@ -73,7 +74,7 @@ function overrideOf(t, section) {
 }
 
 // The path the controls write to: the track, or its changes for the section edited.
-const base = (t) => (ui.scope ? `tracks.${t.name}.sections.${ui.scope}` : `tracks.${t.name}`);
+const base = (t, section = ui.scope) => (section ? `tracks.${t.name}.sections.${section}` : `tracks.${t.name}`);
 const baseDepth = () => (ui.scope ? 4 : 2);
 const own = (t) => (ui.scope ? overrideOf(t, ui.scope) || {} : specOf(t));
 
@@ -184,7 +185,8 @@ export function showInspector() {
     ui.effect = ui.change = ui.steps = null;
     ui.brush = "x";
   }
-  if (ui.steps && ui.steps.key !== stepsKey(t)) ui.steps = null;
+  if (!isTyped(t)) ui.steps = null;
+  dropSettledSteps();
   const scopeFocused = document.activeElement?.matches("#inspector .scope-tab");
   const focused = box.contains(document.activeElement) && document.activeElement.id;
   const scroll = !changed && $("insp-grid")?.scrollLeft;
@@ -357,11 +359,19 @@ function notesHtml(t) {
   return group("notes", drum ? "Rhythm" : "Notes", html`<div class="ctl-row">${parts}</div><p class="help" id="help-notes"></p>`);
 }
 
-const stepsKey = (t) => `${ctx.state.score?.version}:${t.name}:${ui.scope || ""}`;
+const stepsKey = (t, section = ui.scope) => `${ctx.state.session.id}:${t.name}:${section || ""}`;
+const isTyped = (t) => ui.steps?.key === stepsKey(t) && ui.steps.version === ctx.state.score.version;
 
 function currentSteps(t) {
-  if (ui.steps && ui.steps.key === stepsKey(t)) return ui.steps.text;
-  return stepsText(value(t, "steps"));
+  if (isTyped(t)) return ui.steps.text;
+  return workingSteps.get(stepsKey(t))?.text ?? stepsText(value(t, "steps"));
+}
+
+// Without a save under way or a paint in progress, the server's score wins.
+function dropSettledSteps() {
+  for (const [key, w] of workingSteps) {
+    if (!w.waiting && !w.sending && !(paint.on && paint.key === key)) workingSteps.delete(key);
+  }
 }
 
 function stepsHtml(t) {
@@ -519,7 +529,7 @@ function gateSteps(t, text) {
     <input class="field steps-text" id="fx-gate-steps" value="${text}" spellcheck="false" autocomplete="off"></div>`;
 }
 
-const scopeWords = () => (ui.scope ? ` in ${ui.scope}` : "");
+const scopeWords = (section = ui.scope) => (section ? ` in ${section}` : "");
 
 // The edits that set effect `name`'s field `key`: in place when the effect is written as a
 // mapping here, else the whole effect (the shorthand, or the track's copied into the section).
@@ -735,7 +745,7 @@ function onChange(e) {
     const ops = text === "" ? [{ op: "unset", path: `${base(t)}.accent`, keep: baseDepth() }] : [{ op: "set", path: `${base(t)}.accent`, value: text }];
     return send(ops, `${t.name}${scopeWords()}: accent ${text || "none"}`, el);
   }
-  if (el.id === "insp-steps") return commitSteps(t, el.value.trim(), el);
+  if (el.id === "insp-steps") return commitSteps(t, el.value.trim());
   if (el.id === "insp-brush") {
     const sym = el.value.trim();
     const read = readSteps(sym);
@@ -771,7 +781,7 @@ function onChange(e) {
     return send([{ op: "set", path: `${base(t)}.${el.dataset.points}`, value: points }], `${t.name}${scopeWords()}: ${el.dataset.points} points`, el);
   }
   if (el.dataset.plays) return send([{ op: "section_plays", track: t.name, section: el.dataset.plays, plays: el.checked }], null, el);
-  if (el.classList.contains("count")) return resizeBar(t, Number(el.dataset.bar), Number(el.value), el);
+  if (el.classList.contains("count")) return resizeBar(t, Number(el.dataset.bar), Number(el.value));
 }
 
 function commitSlider(id, v, el, delay = 0) {
@@ -789,8 +799,7 @@ function onClick(e) {
   if (el.matches(".cell[data-bar]")) {
     const cell = cellAt(t, el);
     if (!cell) return;
-    setWorking(t, replaceCell(workingText(t), cell, cell.text === ui.brush ? "." : ui.brush));
-    return commitSteps(t, workingText(t), $("insp-grid"));
+    return commitSteps(t, replaceCell(workingText(t), cell, cell.text === ui.brush ? "." : ui.brush));
   }
   if (el.dataset.tab) {
     ui.tab = el.dataset.tab;
@@ -838,7 +847,7 @@ function onClick(e) {
     return;
   }
   if (el.dataset.gate) return toggleGate(t, el);
-  if (el.id === "insp-add-bar" || el.id === "insp-del-bar") return changeBars(t, el.id === "insp-add-bar", el);
+  if (el.id === "insp-add-bar" || el.id === "insp-del-bar") return changeBars(t, el.id === "insp-add-bar");
   if (el.dataset.fx) {
     ui.effect = ui.effect === el.dataset.fx ? null : el.dataset.fx;
     return showInspector();
@@ -895,7 +904,7 @@ function toggleGate(t, el) {
 
 // ----- the step grid --------------------------------------------------------------------------
 
-const paint = { on: false, symbol: null, text: null, t: null };
+const paint = { on: false, symbol: null, text: null, track: null, section: null, key: null };
 
 function workingText(t) {
   return currentSteps(t) ?? "";
@@ -903,7 +912,14 @@ function workingText(t) {
 
 // Show `text` in the grid (and the text field) without making a version yet.
 function setWorking(t, text) {
-  ui.steps = { key: stepsKey(t), text };
+  const key = stepsKey(t);
+  ui.steps = null;
+  if (!workingSteps.has(key)) workingSteps.set(key, { waiting: false, sending: 0 });
+  workingSteps.get(key).text = text;
+  drawSteps(t, text);
+}
+
+function drawSteps(t, text) {
   const grid = $("insp-grid");
   const read = readSteps(text);
   if (grid && !read.error) {
@@ -921,32 +937,53 @@ function previewSteps(text) {
   const t = current();
   if (!t) return;
   const read = readSteps(text.trim());
-  ui.steps = { key: stepsKey(t), text: text.trim() };
+  ui.steps = { key: stepsKey(t), version: ctx.state.score.version, text: text.trim() };
   if (read.error) {
     problemAt("steps", { ok: false, problems: [{ where: "", message: read.error }] });
     return;
   }
   problemAt("steps", { ok: true });
-  setWorking(t, text.trim());
+  drawSteps(t, text.trim());
 }
 
-function commitSteps(t, text, el, delay = 0) {
-  const before = stepsText(value(t, "steps"));
-  const unchanged = text === before && (!ui.scope || isOwn(t, "steps"));
-  const path = `${base(t)}.steps`;
-  const label = `${t.name}${scopeWords()}: steps`;
-  return ctx.delayEdit(el, delay, async () => {
-    if (unchanged) {
-      ui.steps = null;
-      return;
+// Show `text` and save it as one version. Whether it changes anything is decided when the save runs.
+function commitSteps(t, text) {
+  setWorking(t, text);
+  return saveSteps(t, text, ui.scope);
+}
+
+function saveSteps(t, text, section, delay = 0) {
+  const key = stepsKey(t, section);
+  const ops = [{ op: "set", path: `${base(t, section)}.steps`, value: text }];
+  const label = `${t.name}${scopeWords(section)}: steps`;
+  workingSteps.get(key).waiting = true;
+  return ctx.delayEdit(`steps:${key}`, delay, async () => {
+    const working = workingSteps.get(key);
+    working.waiting = false;
+    if (working.sending || text !== savedSteps(t.name, section)) {
+      working.sending++;
+      const r = await ctx.commit(ops, label);
+      working.sending--;
+      if (!r.ok && !working.waiting && !working.sending) {
+        workingSteps.delete(key);
+        const shown = current();
+        if (shown && stepsKey(shown) === key) {
+          ui.steps = null;
+          showInspector();
+          problemAt("steps", r);
+        }
+      }
     }
-    const r = await send([{ op: "set", path, value: text }], label, el);
-    if (!r.ok) {
-      ui.steps = null;
-      showInspector();
-      problemAt("steps", r);
-    }
+    dropSettledSteps();
   });
+}
+
+const trackNamed = (name) => ctx.outline()?.tracks.find((t) => t.name === name);
+
+// The steps the score has for the track, or the section's own; null when it has none.
+function savedSteps(name, section) {
+  const t = trackNamed(name);
+  return stepsText((section ? overrideOf(t, section) : specOf(t))?.steps);
 }
 
 function cellAt(t, el) {
@@ -965,7 +1002,9 @@ function onPointerDown(e) {
   const cell = cellAt(t, el);
   if (!cell) return;
   paint.on = true;
-  paint.t = t;
+  paint.track = t.name;
+  paint.section = ui.scope;
+  paint.key = stepsKey(t);
   paint.symbol = cell.text === ui.brush ? "." : ui.brush;
   paint.text = workingText(t);
   paintCell(el);
@@ -978,8 +1017,16 @@ function onPointerOver(e) {
   if (el) paintCell(el);
 }
 
+// The painted track as the score has it now; null once it or its project is gone.
+function paintedTrack() {
+  const t = trackNamed(paint.track);
+  return t && stepsKey(t, paint.section) === paint.key ? t : null;
+}
+
 function paintCell(el) {
-  const t = paint.t;
+  const t = paintedTrack();
+  if (!t) return endPaint();
+  if (stepsKey(t) !== paint.key || current() !== t) return;
   const cell = cellAt(t, el);
   if (!cell || cell.text === paint.symbol) return;
   setWorking(t, replaceCell(workingText(t), cell, paint.symbol));
@@ -988,9 +1035,10 @@ function paintCell(el) {
 function endPaint() {
   if (!paint.on) return;
   paint.on = false;
-  const t = paint.t;
-  const text = workingText(t);
-  if (text !== paint.text) commitSteps(t, text, $("insp-grid"));
+  const t = paintedTrack();
+  const text = workingSteps.get(paint.key)?.text;
+  if (t && text !== undefined && text !== paint.text) saveSteps(t, text, paint.section);
+  dropSettledSteps();
 }
 
 // Arrow keys move between cells (one tab stop: the grid), a symbol key writes it; the edits of a
@@ -1018,10 +1066,11 @@ function onKey(e) {
   e.preventDefault();
   const cell = cellAt(t, el);
   if (!cell) return;
-  setWorking(t, replaceCell(workingText(t), cell, symbol));
+  const text = replaceCell(workingText(t), cell, symbol);
+  setWorking(t, text);
   const next = $(`cell-${b}-${k + 1}`) || $(`cell-${b + 1}-0`);
   if (next && symbol !== ui.brush) rove(next, true);
-  commitSteps(t, workingText(t), $("insp-grid"), 700);
+  saveSteps(t, text, ui.scope, 700);
 }
 
 function rove(cell, focus = false) {
@@ -1036,20 +1085,20 @@ function barsOf(t) {
   return read.error ? null : read.bars.map((bar) => bar.map((c) => c.text));
 }
 
-function changeBars(t, add, el) {
+function changeBars(t, add) {
   const bars = barsOf(t);
   if (!bars) return;
   const text = workingText(t);
   if (add) {
     const last = text.lastIndexOf("|");
     const lastBar = (last < 0 ? text : text.slice(last + 1)).trim();
-    return commitSteps(t, `${text.trimEnd()} | ${lastBar}`, el);
+    return commitSteps(t, `${text.trimEnd()} | ${lastBar}`);
   }
   if (bars.length < 2) return;
-  return commitSteps(t, text.slice(0, text.lastIndexOf("|")).trimEnd(), el);
+  return commitSteps(t, text.slice(0, text.lastIndexOf("|")).trimEnd());
 }
 
-function resizeBar(t, b, count, el) {
+function resizeBar(t, b, count) {
   const bars = barsOf(t);
   if (!bars || !bars[b] || bars[b].length === count) return;
   const sustain = t.kind !== "drum" || ["riser", "static"].includes(patchOf(t)?.name);
@@ -1060,7 +1109,7 @@ function resizeBar(t, b, count, el) {
   const first = read.bars[b][0].start;
   const end = read.bars[b].at(-1).end;
   const bar = writeBars([resample(bars[b], count, sustain)], beats);
-  return commitSteps(t, text.slice(0, first) + bar + text.slice(end), el);
+  return commitSteps(t, text.slice(0, first) + bar + text.slice(end));
 }
 
 // ----- the playhead in the grid -----------------------------------------------------------------

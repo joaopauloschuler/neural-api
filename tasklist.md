@@ -1965,6 +1965,45 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Transcribe: after **Replace** on an unsaved recording, a new file that
+      the browser cannot read is refused and the recording is gone too. Keeping
+      it until the file is read needs a change in
+      `webui/client/js/file-choice.js`.
+- [ ] Synth Studio, Steps: text typed in the steps field and not yet left,
+      followed by a click or drag on the step grid, overwrites the painted
+      note: the field's old text is saved after it
+      (`webui/client/studio/inspector.js`).
+- [ ] Synth Studio, Score file: when the server is unreachable for one check of
+      typed text (`check`, `keep` in `webui/client/studio/json_edit.js`), the
+      page reports the connection error as a problem in the text and never
+      checks or saves it again until the user types. A reload then loses typed
+      text, pending edits and an unsaved listening note without a browser
+      question: Studio never calls `webui.askBeforeUnload`.
+- [ ] Chat does not start the answer while its tab is hidden: `waitForLoad`
+      (`webui/client/js/chat.js`) follows the model load without
+      `isPolledWhileHidden`, so the question is sent only when the user comes
+      back to the tab.
+- [ ] Chat shows single line breaks of an answer as spaces (`safeHtml` in
+      `webui/client/js/chat.js` passes `breaks: false` to `marked`): a poem or
+      "one per line" list becomes one line.
+- [ ] If `GET /api/checkpoints/<id>` fails once, the submit button of that
+      model's screen stays disabled with no reason and no retry
+      (`failedDetailIds`, `webui/client/js/checkpoints.js`).
+- [ ] Chat: Stop pressed before `POST /api/chat/load` has answered does not
+      cancel the load (`ensureLoaded` reads `request.signal`, which
+      `startReply` never sets). Read in the code.
+- [ ] If the server restarts while Delete waits for a model's memory to be
+      freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
+      minutes for a job that no longer exists. Read in the code.
+- [ ] Classifier training: a class folder named `constructor` makes the whole
+      picture folder unreadable (`sortFolder` in
+      `webui/client/js/classifiers.js` uses `{}` as a map). Read in the code.
+- [ ] Studio Variations (`start` in `webui/client/studio/variations.js`): an
+      edit made just before the click is left out, and opening another project
+      before the reply attaches the batch to that project. Read in the code.
+- [ ] Removing a model that the user added takes it off the list before its
+      files are deleted (`RemoveAddedEntry`, `uwebuicheckpoints.pas`): a failed
+      delete leaves files that the page no longer lists. Read in the code.
 - [ ] Image, Reuse settings: while the details of the image's model are still
       loading, `writeForm` (`webui/client/js/image.js`) checks the sampler and
       high res scale against the previously selected model's `limits`. A value
@@ -2120,13 +2159,6 @@ patches named below were never applied to this tree.
       - [ ] Open: nothing tells the caller that a VAE pass was retried in
             tiles (only the OpenCL ERROR lines are printed). The Stable
             Diffusion pipeline retries a VAE pass that fails in halved tiles.
-- [ ] The page says nothing when the server process dies during a job. In the
-      Stable Diffusion run above the kernel killed `WebUIServer`; the server
-      log has no line about it, and the page kept showing the job as running
-      with no message. The page could notice that the server stopped
-      answering and say so (what happened, and to start the program again).
-      (The run: Stable Diffusion 1.5 at 512 x 512 needed more than 53 GB of
-      RAM.)
 - [ ] MusicGen small (300M parameters) peaks at 19.7 GB of RAM for one 8 s
       clip at the defaults (GPU 4,038 MiB) and still holds 19.2 GB after
       `POST /api/unload`. The catalogue gives no `ram_bytes` for it, so the

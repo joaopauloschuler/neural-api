@@ -41,6 +41,7 @@
   var recorder = null;
   var recordedFile = null;        // the file of the last recording
   var isRecordingSaved = false;   // whether Save recording was pressed for recordedFile
+  var isAskingToReplace = false;  // while "Replace the unsaved recording?" is open
   var shownRecorderState = 'idle';
 
   var STOP_FIRST_TEXT = 'Stop the recording first.';
@@ -184,6 +185,18 @@
     isAccepting: function () {
       return !isRecorderBusy();
     },
+    takeFiles: function (files) {
+      if (isAskingToReplace) {
+        return true;
+      }
+      if (!isRecordingUnsaved() || choice.isUploading()) {
+        return false;
+      }
+      askToReplace(chooseOtherButton, function () {
+        choice.choose(files[0]);
+      });
+      return true;
+    },
     // Without it the browser would open the dropped file and end the recording.
     onRefusedDrop: function () {
       webui.announce(STOP_FIRST_TEXT);
@@ -272,6 +285,26 @@
     return Boolean(item) && item.file !== null && item.file === recordedFile;
   }
 
+  function isRecordingUnsaved() {
+    return isRecordingChosen() && !isRecordingSaved;
+  }
+
+  // Replace focuses button and calls onReplace, unless the user has left the screen meanwhile.
+  function askToReplace(button, onReplace) {
+    isAskingToReplace = true;
+    webui.confirm({
+      title: 'Replace the unsaved recording?',
+      text: 'The recording has not been saved to a file yet.',
+      acceptLabel: 'Replace'
+    }).then(function (isAccepted) {
+      isAskingToReplace = false;
+      if (isAccepted && !screen.hidden) {
+        button.focus();
+        onReplace();
+      }
+    });
+  }
+
   // Moves the focus on when the button that had it went away.
   function renderRecorder() {
     var state = recorder.state();
@@ -325,10 +358,21 @@
     }
   });
 
+  function startRecording() {
+    rewindPlayer();
+    recorder.start();
+  }
+
   [recordButton, recordOtherButton].forEach(function (button) {
     button.addEventListener('click', function () {
-      rewindPlayer();
-      recorder.start();
+      if (isAskingToReplace) {
+        return;
+      }
+      if (isRecordingUnsaved()) {
+        askToReplace(button, startRecording);
+      } else {
+        startRecording();
+      }
     });
   });
   saveRecordingButton.addEventListener('click', function () {
@@ -337,8 +381,7 @@
     webui.announce('Recording saved.');
   });
   webui.askBeforeUnload(function () {
-    return recorder.state() === 'recording' || recorder.state() === 'stopping' ||
-      (isRecordingChosen() && !isRecordingSaved);
+    return recorder.state() === 'recording' || recorder.state() === 'stopping' || isRecordingUnsaved();
   });
   stopRecordingButton.addEventListener('click', recorder.stop);
   cancelRecordingButton.addEventListener('click', recorder.cancel);
