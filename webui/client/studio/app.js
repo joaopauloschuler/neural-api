@@ -4,7 +4,7 @@
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { initLibrary } from "./library.js";
-import { hasTypedSteps, initInspector, showInspector, tickInspector } from "./inspector.js";
+import { hasTypedSteps, initInspector, refusedStepsMessage, showInspector, tickInspector } from "./inspector.js";
 import { flushScoreText, initYamlEditor, retryScoreText, showScoreText } from "./json_edit.js";
 import { finishNote, hasUnsavedWords, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
@@ -180,6 +180,7 @@ async function draftVersion() {
   if (savingText) await savingText;
   if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
   if (failures !== failedEdits && isContactLost) throw new Error("The edit was not saved: no contact with the program. Try again.");
+  if (refusedStepsMessage()) throw new Error(refusedStepsMessage());
   if (hasPendingEdits() || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
   return state.score?.version;
 }
@@ -580,10 +581,12 @@ function resetListening() {
 
 // Whether the studio is on screen (the Synth Music screen): its keys act only then.
 const isShown = () => $("synth-music-studio").offsetParent !== null && !$("library-dialog").open;
+// Bootstrap marks <body> from the moment a dialog such as #confirm-dialog starts to open.
+const hasShortcuts = () => isShown() && !document.body.classList.contains("modal-open");
 
 const ctx = {
   state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, selectSection, chordSection, showEnergy,
-  show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown,
+  show, storage, openProject, player, playingVersion, versionName, play, ensureRender, showDraftState, focusByPointer: () => focusByPointer(), isShown, hasShortcuts,
   serial, draftVersion, finishDraft, hasPendingEdits, delayEdit, flushEdits, scrollBelowTransport,
 };
 
@@ -682,7 +685,7 @@ function wireKeys() {
     $("help-btn").focus();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !isShown()) return;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !hasShortcuts()) return;
     const el = e.target;
     if (e.key === "Escape" && !$("shortcuts").hidden) {
       setHelp(false);
@@ -704,7 +707,7 @@ function wireKeys() {
   });
   // a mouse-focused button would also be pressed by the Space's keyup
   document.addEventListener("keyup", (e) => {
-    if ((e.key === " " || e.code === "Space") && isShown() && !e.target.closest?.(TYPING) && focusByPointer()) e.preventDefault();
+    if ((e.key === " " || e.code === "Space") && hasShortcuts() && !e.target.closest?.(TYPING) && focusByPointer()) e.preventDefault();
   });
   // how focus last moved: a pointer press, or the keyboard (Tab, arrows)
   document.addEventListener("pointerdown", () => (lastFocusBy = "pointer"), true);

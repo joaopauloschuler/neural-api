@@ -411,6 +411,7 @@
 .studio .cell:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 .studio .grid.mini .cells { height: 16px; }
 .studio .grid-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 7px 0 6px; font-size: 12px; }
+.studio .steps-row { display: flex; align-items: center; gap: 6px; }
 .studio .steps-text { width: 100%; font: 12px var(--bs-font-monospace); min-height: 26px; }
 
 /* effects */

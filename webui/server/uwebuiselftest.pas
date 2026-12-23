@@ -41,7 +41,7 @@ uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
-  neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
+  neuralchat, neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
@@ -4542,6 +4542,10 @@ function RunWebUISelfTest(): integer;
     // The pico Gemma 4 with both towers (tests/fixtures), a text tokenizer.
     csMMFiles: array[0..2] of string = ('tiny_gemma4mm.safetensors',
       'tiny_gemma4mm_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
+    // The words by which DetectChatFormat tells the templates apart.
+    csThinkingChatML = '<|im_start|> <think> </think>';
+    csQwen35Template = csThinkingChatML + ' preserve_thinking';
+    csQwen38Template = csQwen35Template + ' reasoning_effort';
   var
     IsReloaded: boolean;
     Opt: TWebUIOptions;
@@ -4566,6 +4570,19 @@ function RunWebUISelfTest(): integer;
     ElapsedMs: QWord;
     StateText: string;
     Buffer: array[0..1023] of char;
+
+    // ChatPromptOpensReasoning of a model folder that holds only ChatTemplate.
+    function OpensReasoning(const ChatTemplate: string;
+      ReasoningEffort: TChatReasoningEffort): boolean;
+    var
+      LaunchOptions: TChatOptions;
+    begin
+      LaunchOptions := DefaultChatOptions();
+      LaunchOptions.ReasoningEffort := ReasoningEffort;
+      WriteTextFile(TempRoot + '/template/tokenizer_config.json',
+        '{"chat_template": "' + ChatTemplate + '"}');
+      Result := ChatPromptOpensReasoning(LaunchOptions, TempRoot + '/template');
+    end;
 
     function PostJSON(const Path, RequestBody: string): string;
     begin
@@ -4837,6 +4854,13 @@ function RunWebUISelfTest(): integer;
     if not IsSeen then exit;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-chat-%d', [GetProcessID()]);
+    Check(OpensReasoning(csQwen35Template, reDefault) and
+      OpensReasoning(csQwen38Template, reDefault) and
+      not OpensReasoning(csQwen35Template, reOff) and
+      not OpensReasoning(csQwen38Template, reOff) and
+      not OpensReasoning(csThinkingChatML, reDefault),
+      'chat: the prompt opens the reasoning for the Qwen3.5 and Qwen3.8' +
+      ' templates unless reasoning is off, and never for plain ChatML');
     OldCacheDir := HubGetCacheDir;
     UseTestCacheDir(TempRoot);
     for RepoPos := 0 to High(csChatRepos) do
@@ -4988,10 +5012,11 @@ function RunWebUISelfTest(): integer;
         1e-6) and (Abs(Reply.Objects['defaults'].Get('repetition_penalty', 0.0) -
         1.05) < 1e-6) and (Reply.Objects['defaults'].Get('top_k', -1) = 0) and
         (Reply.Objects['defaults'].Get('max_tokens', 0) = 8192) and
-        (Reply.Find('reasoning') is TJSONBoolean),
+        (Reply.Find('reasoning') is TJSONBoolean) and
+        (Reply.Find('reasoning_in_prompt') is TJSONBoolean),
         'chat: GET /api/chat/defaults/<id> gives the fallback sampling (top-p' +
         ' 0.2, repetition 1.05) of a model without generation_config.json,' +
-        ' and whether its format writes reasoning');
+        ' and whether its format writes reasoning and its prompt opens it');
       FreeAndNil(Reply);
       HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');

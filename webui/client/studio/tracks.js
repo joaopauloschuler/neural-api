@@ -388,6 +388,7 @@ function editPattern(row) {
     showTracks();
   };
   input.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
       check.then(() => finish(true));
