@@ -12,6 +12,7 @@
   var pictures = webui.imageChoice;
 
   var MAX_PICTURES = 50;
+  var MAX_MIX_UPS = 3;
   var TASK = 'classify';
   // {startedMs, ids}: the jobs of the last run and the start of the program that numbered them.
   var JOBS_KEY = 'webui.classify.batchJobs.v1';
@@ -43,6 +44,7 @@
     var chooseButton = byId('classify-batch-choose');
     var closeButton = byId('classify-batch-close');
     var saveButton = byId('classify-batch-save');
+    var disagreementsButton = byId('classify-batch-disagreements');
     // {file, name, status, className, probability, isClose, error, element} per picture, in the order chosen;
     // className and probability are set when status is 'done', error when it is 'failed'. A picture of a
     // sample also has url (fetched as file at its turn), datasetClass and, when 'done', agreement: 'Yes', 'No'
@@ -144,6 +146,21 @@
       closeButton.hidden = Boolean(run);
       saveButton.hidden = Boolean(run) || !hasStarted;
       byId('classify-batch-counts').hidden = Boolean(run) || !hasStarted;
+      byId('classify-batch-filter').hidden = Boolean(run) || !rows.some(isDisagreement);
+    }
+
+    function isDisagreement(row) {
+      return row.agreement === 'No';
+    }
+
+    // Disagreements only: hides the other rows and says how many are left.
+    function showDisagreementsOnly(isOn) {
+      rows.forEach(function (row) {
+        row.element.hidden = isOn && !isDisagreement(row);
+      });
+      disagreementsButton.setAttribute('aria-pressed', String(isOn));
+      webui.setTextIfChanged(byId('classify-batch-shown'),
+        isOn ? rows.filter(isDisagreement).length + ' of ' + rows.length + ' pictures shown' : '');
     }
 
     // A line of the panel that shows only while it has a text.
@@ -191,6 +208,8 @@
       byId('classify-batch-model').hidden = true;
       showLine('classify-batch-summary', '');
       showLine('classify-batch-agreement', '');
+      showLine('classify-batch-mix-ups', '');
+      showDisagreementsOnly(false);
       showError('');
       renderState();
       singleLayout.hidden = true;
@@ -204,6 +223,7 @@
     // The single picture's layout comes back; the focus is the caller's.
     function close() {
       showRefusal('');
+      showDisagreementsOnly(false);
       rows = [];
       panel.hidden = true;
       singleLayout.hidden = false;
@@ -428,7 +448,7 @@
         return ownRun.classNames.indexOf(row.datasetClass) >= 0;
       });
       if (!hasSharedClass) {
-        return 'This model does not have the classes of this dataset, so there is no comparison.';
+        return 'This model does not have the classes of these pictures, so there is no comparison.';
       }
       var comparedCount = rows.filter(function (row) {
         return row.agreement !== '';
@@ -439,20 +459,36 @@
       return comparedCount ? 'Agrees with the dataset: ' + agreedCount + ' of ' + comparedCount : '';
     }
 
+    // [text, count] of each different text, the largest count first and ties by first appearance.
+    function countTexts(texts) {
+      var countOfText = new Map();
+      texts.forEach(function (text) {
+        countOfText.set(text, (countOfText.get(text) || 0) + 1);
+      });
+      return Array.from(countOfText).sort(function (one, other) {
+        return other[1] - one[1];
+      });
+    }
+
+    // "Most frequent mix-ups: cat taken for dog (3), fox taken for dog (2)", the dataset class first; '' without any.
+    function mixUpsText() {
+      var mixUps = countTexts(rows.filter(isDisagreement).map(function (row) {
+        return row.datasetClass + ' taken for ' + row.className;
+      })).slice(0, MAX_MIX_UPS).map(function (entry) {
+        return entry[0] + ' (' + entry[1] + ')';
+      });
+      return mixUps.length ? 'Most frequent mix-ups: ' + mixUps.join(', ') : '';
+    }
+
     // "dog: 17 · cat: 12 · 1 not classified": the pictures of each best class, the largest first.
     function countsText() {
-      var countOfClass = new Map();
-      var notClassifiedCount = 0;
-      rows.forEach(function (row) {
-        if (row.status === 'done') {
-          countOfClass.set(row.className, (countOfClass.get(row.className) || 0) + 1);
-        } else {
-          notClassifiedCount += 1;
-        }
+      var doneRows = rows.filter(function (row) {
+        return row.status === 'done';
       });
-      var parts = Array.from(countOfClass).sort(function (one, other) {
-        return other[1] - one[1];
-      }).map(function (entry) {
+      var notClassifiedCount = rows.length - doneRows.length;
+      var parts = countTexts(doneRows.map(function (row) {
+        return row.className;
+      })).map(function (entry) {
         return entry[0] + ': ' + entry[1];
       });
       return parts.concat(notClassifiedCount ? notClassifiedCount + ' not classified' : []).join(' · ');
@@ -488,11 +524,13 @@
       showLine('classify-batch-summary', summaryText(ownRun));
       var agreement = agreementText(ownRun);
       showLine('classify-batch-agreement', agreement);
+      var mixUps = mixUpsText();
+      showLine('classify-batch-mix-ups', mixUps);
       webui.setTextIfChanged(byId('classify-batch-counts'), countsText());
       showError(ownRun.endText);
       renderState();
-      webui.announce([summaryText(ownRun), agreement && agreement.replace(/\.?$/, '.'), countsText()].filter(Boolean)
-        .join(' '));
+      webui.announce([summaryText(ownRun), agreement && agreement.replace(/\.?$/, '.'), mixUps && mixUps + '.',
+        countsText()].filter(Boolean).join(' '));
       if (hadFocus) {
         chooseButton.focus();
       }
@@ -585,6 +623,9 @@
     submitButton.addEventListener('click', start);
     stopButton.addEventListener('click', stop);
     saveButton.addEventListener('click', saveCsv);
+    disagreementsButton.addEventListener('click', function () {
+      showDisagreementsOnly(disagreementsButton.getAttribute('aria-pressed') !== 'true');
+    });
     chooseButton.addEventListener('click', function () {
       byId('classify-file').click();
     });

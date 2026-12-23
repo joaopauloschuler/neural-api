@@ -2139,6 +2139,7 @@
               </div>
               <p class="classify-best" id="classify-batch-summary" hidden></p>
               <p class="classify-batch-counts" id="classify-batch-agreement" hidden></p>
+              <p class="classify-batch-counts" id="classify-batch-mix-ups" hidden></p>
               <p class="classify-batch-counts" id="classify-batch-counts" hidden></p>
               <div class="classify-batch-actions">
                 <button type="button" class="btn btn-primary" id="classify-batch-submit"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> <span data-field="label"></span></button>
@@ -2146,6 +2147,10 @@
                 <button type="button" class="btn btn-outline-primary" id="classify-batch-choose">Choose other pictures</button>
                 <button type="button" class="btn btn-outline-secondary" id="classify-batch-save" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as CSV</button>
                 <button type="button" class="text-button" id="classify-batch-close">Close this list</button>
+              </div>
+              <div class="classify-batch-actions" id="classify-batch-filter" hidden>
+                <button type="button" class="text-button keep-toggle" id="classify-batch-disagreements" aria-pressed="false" aria-controls="classify-batch-rows">Disagreements only</button>
+                <span class="result-note m-0" id="classify-batch-shown" role="status"></span>
               </div>
               <div class="table-responsive classifiers-table-box" id="classify-batch-table-box" role="region" aria-labelledby="classify-batch-heading" tabindex="0">
                 <table class="table table-sm classifiers-table classifiers-list-table" aria-labelledby="classify-batch-heading">

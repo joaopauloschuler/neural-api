@@ -1637,8 +1637,16 @@ not the dataset class, or “The model does not have this class”. A picture th
 cannot be had fails alone: “This picture could not be read from the dataset.”
 The end adds “Agrees with the dataset: 43 of 50” (`#classify-batch-agreement`),
 which counts only classified pictures whose class the model has, or “This model
-does not have the classes of this dataset, so there is no comparison.” The CSV
+does not have the classes of these pictures, so there is no comparison.” The CSV
 file gets two last columns: Dataset class and Agrees (Yes, No or empty).
+
+When answers disagree, the end also shows and announces up to three pairs, the
+dataset class first: “Most frequent mix-ups: cat taken for dog (3), fox taken
+for dog (2)” (`#classify-batch-mix-ups`). “Disagreements only”
+(`#classify-batch-disagreements`, `aria-pressed`), above the table, hides every
+other row, also the failed, stopped and uncomparable ones, and says “7 of 50
+pictures shown”. The CSV file still holds every picture. A new table starts with
+the button off.
 
 The end of a single classification is announced once: "Most likely: cat, 87%.",
 then the comparison with the dataset class if there is one; the focus goes to
