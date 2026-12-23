@@ -40,6 +40,14 @@
   var STORAGE_DISABLED_KEY = 'chat-storage';
   var SETTINGS_DISABLED_KEY = 'chat-settings';
   var ATTACHMENTS_DISABLED_KEY = 'chat-attachments';
+  var CLAIM_DISABLED_KEY = 'chat-claim';
+  // The lock of a conversation, and the channel that replaces locks where the browser has none (plain HTTP).
+  var CLAIM_NAME_PREFIX = 'webui.chat.';
+  var CLAIM_CHANNEL = 'webui.chat.claims';
+  var CLAIM_ANSWER_MS = 250;
+  var TAKEN_TITLE = 'This chat is being answered in another tab.';
+  var CHANGED_TITLE = 'This chat was changed in another tab.';
+  var TAKEN_ADVICE = 'Wait until the answer is finished, or press Stop in that tab.';
   var LIST_UNREAD_TEXT = 'Wait until the list of models has been read.';
   // The marks of a Qwen thinking template, which writes the opening one in the prompt.
   var THINK_MARKS = { start: '<think>', end: '</think>', isModelMarks: false };
@@ -158,6 +166,14 @@
   // the saves that failed since the last reply began, storage key -> {title, text}.
   var screenError = null;
   var saveErrors = new window.Map();
+  // The conversations whose last save failed: only this page holds their messages, or their details.
+  var unsavedIds = new window.Set();
+  var unsavedDetailIds = new window.Set();
+  // One tab at a time changes the messages of a conversation: it claims the conversation first.
+  var tabId = newId('t');
+  var ownClaims = new window.Map();         // conversation id -> {isHeld, isLost, ended (a promise)}
+  var isClaimPending = false;               // a change the user asked for waits for its claim
+  var claimChannel = null;                  // only without navigator.locks
 
   // ---------------------------------------------------------------- storage
 
@@ -246,7 +262,7 @@
     }
     if (storageError && isQuotaError(storageError)) {
       var others = data.conversations.filter(function (other) {
-        return other !== conversation && dropThumbnails([other]);
+        return !(conversation && other.id === conversation.id) && dropThumbnails([other]);
       });
       others.forEach(function (other) {
         tryStore(conversationKey(other.id), other);
@@ -258,12 +274,78 @@
     return storageError;
   }
 
+  // The conversation as the browser stores it, or null. hasClaim: no other tab is writing a reply into it.
+  function storedConversation(id, hasClaim) {
+    return cleanConversation(parseStored(webui.storage.get(conversationKey(id))), !hasClaim);
+  }
+
+  // Takes the pin, the instructions and a title the user chose from the stored version: any tab may change them.
+  function takeDetails(conversation, stored) {
+    if (unsavedDetailIds.has(conversation.id)) {
+      return;
+    }
+    setPinned(conversation, stored.isPinned === true);
+    conversation.systemPrompt = stored.systemPrompt;
+    if (stored.hasDefaultInstructions) {
+      conversation.hasDefaultInstructions = true;
+    } else {
+      delete conversation.hasDefaultInstructions;
+    }
+    if (stored.isTitleSet) {
+      conversation.title = stored.title;
+      conversation.isTitleSet = true;
+    }
+  }
+
+  // Saves the messages; the caller has the claim. The details stay as stored: see saveDetails.
   function saveConversation(conversation) {
     if (conversation.isDeleted) {
       return true;
     }
-    var storageError = tryStoreMakingRoom(conversationKey(conversation.id), conversation, conversation);
-    noteSave(conversationKey(conversation.id), storageError);
+    var id = conversation.id;
+    var stored = storedConversation(id, false);
+    if (stored) {
+      takeDetails(conversation, stored);
+    }
+    var storageError = tryStoreMakingRoom(conversationKey(id), conversation, conversation);
+    if (storageError) {
+      unsavedIds.add(id);
+    } else {
+      unsavedIds.delete(id);
+      unsavedDetailIds.delete(id);
+    }
+    noteSave(conversationKey(id), storageError);
+    return !storageError;
+  }
+
+  // Writes these fields into the stored conversation and nothing else: another tab may be
+  // writing its messages. The error the browser gave, or null.
+  function storeDetails(conversation, fieldNames) {
+    var stored = storedConversation(conversation.id, false);
+    if (!stored) {
+      return null;
+    }
+    fieldNames.forEach(function (fieldName) {
+      stored[fieldName] = conversation[fieldName];
+    });
+    return tryStoreMakingRoom(conversationKey(conversation.id), stored, stored);
+  }
+
+  // Saves changed details; a conversation not stored yet is saved whole, one deleted in another tab is not.
+  function saveDetails(conversation, fieldNames) {
+    var id = conversation.id;
+    if (!storedConversation(id, false)) {
+      return conversation.messages.length > 0 && !unsavedIds.has(id) || saveConversation(conversation);
+    }
+    var storageError = storeDetails(conversation, fieldNames);
+    if (storageError) {
+      unsavedDetailIds.add(id);
+    } else {
+      unsavedDetailIds.delete(id);
+    }
+    if (storageError || !unsavedIds.has(id)) {
+      noteSave(conversationKey(id), storageError);
+    }
     return !storageError;
   }
 
@@ -482,8 +564,58 @@
     });
   }
 
-  // Another tab saved or deleted a conversation: take its version; of the
-  // conversation this tab is writing a reply into, only whether it is pinned.
+  // Takes the stored version of a conversation, also when another tab deleted it. Messages this tab
+  // is writing or could not save stay: then only the details are taken.
+  function takeStored(id, hasClaim) {
+    var key = conversationKey(id);
+    var stored = storedConversation(id, hasClaim);
+    var known = findConversation(id);
+    if (stored ? stored.id !== id : !known || isBeingAnswered(id) || webui.storage.get(key) !== null) {
+      return;
+    }
+    // Not deleted: it was never stored.
+    if (!stored && hasClaim && (unsavedIds.has(id) || known.messages.length === 0)) {
+      return;
+    }
+    if (known && stored) {
+      var hasSameMessages = JSON.stringify(cleanConversation(known, true).messages) === JSON.stringify(stored.messages);
+      if (hasSameMessages || unsavedIds.has(id) || isBeingAnswered(id)) {
+        takeDetails(known, stored);
+        if (hasSameMessages) {
+          known.updatedMs = stored.updatedMs;
+        }
+        renderConversationList();
+        renderHeader();
+        return;
+      }
+    }
+    if (known) {
+      data.conversations.splice(data.conversations.indexOf(known), 1);
+      known.isDeleted = !stored;
+    }
+    unsavedIds.delete(id);
+    unsavedDetailIds.delete(id);
+    noteSave(key, null);
+    if (known && stored) {
+      keepEdits(known, stored);
+    }
+    if (stored) {
+      data.conversations.push(stored);
+    }
+    // The message box keeps its text; keepUnownedText finds it a conversation later.
+    if (data.openId === id && !stored) {
+      data.openId = null;
+    }
+    expireUndo(id, known);
+    renderConversationList();
+    if (data.openId === id || (known && !stored && data.openId === null)) {
+      renderHeader();
+      renderMessages();
+    }
+    renderAttachControls();
+  }
+
+  // Another tab saved or deleted saved instructions, the default, a draft or a conversation.
   function onStorageChange(event) {
     if (event.key && event.key.indexOf(INSTRUCTIONS_KEY_PREFIX) === 0) {
       onInstructionsStorageChange(event.key, event.newValue);
@@ -499,45 +631,146 @@
       onDraftStorageChange(event.key.slice(DRAFT_KEY_PREFIX.length), event.oldValue, event.newValue);
       return;
     }
-    if (isStorageBroken || !event.key || event.key.indexOf(CONVERSATION_KEY_PREFIX) !== 0) {
+    // The event can be older than what is stored now, so its own value is not used.
+    if (!isStorageBroken && event.key && event.key.indexOf(CONVERSATION_KEY_PREFIX) === 0) {
+      takeStored(event.key.slice(CONVERSATION_KEY_PREFIX.length), false);
+    }
+  }
+
+  // ---------------------------------------------------------------- one tab at a time changes the messages
+
+  // Without navigator.locks: asks the other tabs, and is refused when one holds the conversation or
+  // is claiming it with a lower tab id. Resolves true when none answered.
+  function askOtherTabs(id, claim) {
+    if (!claimChannel) {
+      return Promise.resolve(true);
+    }
+    claimChannel.postMessage({ kind: 'ask', id: id, tabId: tabId });
+    return new Promise(function (resolve) {
+      window.setTimeout(function () {
+        claim.isHeld = !claim.isLost;
+        resolve(claim.isHeld);
+      }, CLAIM_ANSWER_MS);
+    });
+  }
+
+  function onClaimMessage(event) {
+    var message = event.data;
+    var claim = ownClaims.get(message.id);
+    if (!claim) {
       return;
     }
-    var id = event.key.slice(CONVERSATION_KEY_PREFIX.length);
-    var conversation = cleanConversation(parseStored(event.newValue), true);
-    if (activeRequest && activeRequest.conversation.id === id) {
-      if (conversation && conversation.id === id) {
-        setPinned(activeRequest.conversation, conversation.isPinned === true);
-        renderConversationList();
+    if (message.kind === 'ask' && (claim.isHeld || tabId < message.tabId)) {
+      claimChannel.postMessage({ kind: 'taken', id: message.id, toTabId: message.tabId });
+    } else if (message.kind === 'ask' || message.toTabId === tabId) {
+      claim.isLost = !claim.isHeld;
+    }
+  }
+
+  // Claims a conversation: the function that releases it, or null when another tab has it.
+  // An earlier claim of this tab is waited for. A closed tab loses its claims.
+  async function claimConversation(id) {
+    while (ownClaims.has(id)) {
+      await ownClaims.get(id).ended;
+    }
+    var claim = { isHeld: false, isLost: false, ended: null };
+    ownClaims.set(id, claim);
+    return new Promise(function (resolve) {
+      function answer(isGranted) {
+        return isGranted ? new Promise(resolve) : resolve(null);
       }
-      return;
+      var asked = window.navigator.locks
+        ? window.navigator.locks.request(CLAIM_NAME_PREFIX + id, { ifAvailable: true }, answer).catch(function () {
+          // Refused where the browser blocks site data; then the tabs share no chats either.
+          return answer(true);
+        })
+        : askOtherTabs(id, claim).then(answer);
+      claim.ended = asked.then(function () {
+        ownClaims.delete(id);
+      });
+    });
+  }
+
+  function showTaken() {
+    showScreenError(TAKEN_TITLE, TAKEN_ADVICE);
+  }
+
+  // showTaken after a wait: "This chat" would be wrong when another one is open or is being answered
+  // here (the error then waits for that reply), so notDoneText says what did not happen.
+  function showTakenLater(id, notDoneText) {
+    if (id === data.openId && !activeRequest) {
+      showTaken();
+    } else {
+      showScreenError(notDoneText, 'The chat is being answered in another tab. ' + TAKEN_ADVICE);
     }
-    var known = findConversation(id);
-    // The event of a write can come after this tab deleted the conversation: it stays deleted.
-    if (conversation && (conversation.id !== id || webui.storage.get(event.key) === null)) {
-      return;
+  }
+
+  // A refusal does not stay after a later change went through, or above another chat.
+  function clearTaken() {
+    if (!activeRequest && screenError && (screenError.title === TAKEN_TITLE || screenError.title === CHANGED_TITLE)) {
+      screenError = null;
+      renderScreenError();
     }
-    if (known) {
-      data.conversations.splice(data.conversations.indexOf(known), 1);
-      known.isDeleted = !conversation;
+  }
+
+  function showChangedElsewhere() {
+    showScreenError(CHANGED_TITLE, 'Nothing was sent or changed here. Look at the chat, then try again.');
+  }
+
+  // Whether a change of messages has to wait: for a reply of this tab, or for the claim of another change.
+  function isBusy() {
+    return activeRequest !== null || isClaimPending;
+  }
+
+  // While it is pending, Send is off and the other actions do nothing (isBusy).
+  function setClaimPending(isPending) {
+    isClaimPending = isPending;
+    webui.setDisabledReason(sendButton, CLAIM_DISABLED_KEY, isPending);
+  }
+
+  // Claims the open conversation, takes its stored version and awaits change(conversation): false when what
+  // it needs is gone, null when it changed nothing and said why. Resolves false when nothing was changed.
+  async function changeOpenConversation(change) {
+    var id = data.openId;
+    setClaimPending(true);
+    var release = await claimConversation(id);
+    setClaimPending(false);
+    if (!release) {
+      showTaken();
+      return false;
     }
-    noteSave(event.key, null);
-    if (known && conversation) {
-      keepEdits(known, conversation);
+    try {
+      clearTaken();
+      takeStored(id, true);
+      var conversation = findConversation(id);
+      // The user opened another chat meanwhile: nothing to say.
+      if (conversation && data.openId !== id) {
+        return false;
+      }
+      var result = conversation ? await change(conversation) : false;
+      if (result === false) {
+        showChangedElsewhere();
+      }
+      return result !== false && result !== null;
+    } finally {
+      release();
     }
-    if (conversation) {
-      data.conversations.push(conversation);
+  }
+
+  // Runs change() for a conversation when an upload or a request has ended; a reply of this tab has
+  // the claim already. Resolves false when another tab has it.
+  async function changeLater(id, change) {
+    var release = isBeingAnswered(id) ? function () {} : await claimConversation(id);
+    if (!release) {
+      return false;
     }
-    // The message box keeps its text; keepUnownedText finds it a conversation later.
-    if (data.openId === id && !conversation) {
-      data.openId = null;
+    try {
+      takeStored(id, true);
+      change();
+      return true;
+    } finally {
+      release();
     }
-    expireUndo(id, known);
-    renderConversationList();
-    if (data.openId === id || (known && !conversation && data.openId === null)) {
-      renderHeader();
-      renderMessages();
-    }
-    renderAttachControls();
   }
 
   // ---------------------------------------------------------------- saved instructions
@@ -636,16 +869,13 @@
     var text = defaultInstructionsText();
     if (conversation) {
       // Another tab may have filled the conversation: its storage event can still be on the way.
-      var key = conversationKey(conversation.id);
-      var stored = cleanConversation(parseStored(webui.storage.get(key)), true);
+      var stored = storedConversation(conversation.id, false);
       if (stored && hasContent(stored, webui.storage.get(DRAFT_KEY_PREFIX + conversation.id))) {
         return;
       }
       conversation.systemPrompt = text;
       conversation.hasDefaultInstructions = true;
-      if (stored) {
-        tryStore(key, conversation);
-      }
+      storeDetails(conversation, ['systemPrompt', 'hasDefaultInstructions']);
     }
     instructionsBox.value = text;
     lastPutInstructionsIds[data.openId] = defaultInstructionsId;
@@ -916,7 +1146,7 @@
       var label = webui.cloneTemplate('tpl-row-select');
       var checkbox = label.firstElementChild;
       checkbox.checked = selectedIds[conversation.id] === true;
-      checkbox.disabled = isBeingAnswered(conversation);
+      checkbox.disabled = isBeingAnswered(conversation.id);
       checkbox.setAttribute('aria-label', 'Select ' + conversationTitle(conversation) +
         (checkbox.disabled ? ', an answer is being written' : ''));
       row.prepend(label);
@@ -1035,6 +1265,7 @@
       dropPendingAttachments();
       data.openId = id;
       showDraft();
+      clearTaken();
     }
     saveOpenId();
     isStuckToEnd = !message;
@@ -1109,8 +1340,9 @@
   function togglePinned(conversation) {
     var wasPinned = conversation.isPinned === true;
     setPinned(conversation, !wasPinned);
-    if (!saveConversation(conversation)) {
+    if (!saveDetails(conversation, ['isPinned'])) {
       setPinned(conversation, wasPinned);
+      unsavedDetailIds.delete(conversation.id);
       return;
     }
     renderConversationList();
@@ -1136,15 +1368,15 @@
     if (conversation && isSaved && titleInput.value.trim()) {
       conversation.title = titleInput.value.trim();
       conversation.isTitleSet = true;
-      saveConversation(conversation);
+      saveDetails(conversation, ['title', 'isTitleSet']);
     }
     renderConversationList();
     renderHeader();
   }
 
   // Whether this tab is writing a reply into the conversation.
-  function isBeingAnswered(conversation) {
-    return activeRequest !== null && activeRequest.conversation.id === conversation.id;
+  function isBeingAnswered(id) {
+    return activeRequest !== null && activeRequest.conversation.id === id;
   }
 
   function deletionQuestion(conversations) {
@@ -1182,7 +1414,7 @@
   // By id: another tab may have replaced one while the question was open.
   function removeConversations(ids) {
     var removed = data.conversations.filter(function (conversation) {
-      return ids.indexOf(conversation.id) >= 0 && !isBeingAnswered(conversation);
+      return ids.indexOf(conversation.id) >= 0 && !isBeingAnswered(conversation.id);
     });
     if (removed.length === 0) {
       return 0;
@@ -1196,6 +1428,8 @@
       conversation.isDeleted = true;
       window.localStorage.removeItem(conversationKey(conversation.id));
       setDraft(conversation.id, '');
+      unsavedIds.delete(conversation.id);
+      unsavedDetailIds.delete(conversation.id);
       noteSave(conversationKey(conversation.id), null);
     });
     removed.forEach(function (conversation) {
@@ -1215,15 +1449,52 @@
     return removed.length;
   }
 
+  // Deletes these conversations except those another tab has: {deletedCount, takenCount}.
+  async function claimAndRemove(ids) {
+    setClaimPending(true);
+    var claims = await Promise.all(ids.filter(function (id) {
+      return !isBeingAnswered(id);
+    }).map(async function (id) {
+      return { id: id, release: await claimConversation(id) };
+    }));
+    setClaimPending(false);
+    var held = claims.filter(function (claim) {
+      return claim.release !== null;
+    });
+    try {
+      clearTaken();
+      // The stored version names the uploads to delete.
+      held.forEach(function (claim) {
+        takeStored(claim.id, true);
+      });
+      return {
+        deletedCount: removeConversations(held.map(function (claim) {
+          return claim.id;
+        })),
+        takenCount: claims.length - held.length
+      };
+    } finally {
+      held.forEach(function (claim) {
+        claim.release();
+      });
+    }
+  }
+
   async function deleteConversation(conversation) {
-    if (isAskingToDelete) {
+    if (isAskingToDelete || isClaimPending) {
       return;
     }
-    if (isBeingAnswered(conversation)) {
+    if (isBeingAnswered(conversation.id)) {
       webui.announce('Wait until the answer is finished, or press Stop, then delete the conversation.');
       return;
     }
-    if (await askToDelete([conversation]) && removeConversations([conversation.id]) === 0) {
+    if (!await askToDelete([conversation])) {
+      return;
+    }
+    var result = await claimAndRemove([conversation.id]);
+    if (result.takenCount > 0) {
+      showTakenLater(conversation.id, '1 chat was not deleted.');
+    } else if (result.deletedCount === 0) {
       webui.announce('Nothing was deleted.');
     }
   }
@@ -1247,7 +1518,7 @@
     var selected = selectedConversations();
     selectedIds = {};
     selected.forEach(function (conversation) {
-      if (!isBeingAnswered(conversation)) {
+      if (!isBeingAnswered(conversation.id)) {
         selectedIds[conversation.id] = true;
       }
     });
@@ -1283,17 +1554,21 @@
   }
 
   async function deleteSelected() {
-    if (isAskingToDelete) {
+    if (isAskingToDelete || isClaimPending) {
       return;
     }
     var selected = selectedConversations();
     if (await askToDelete(selected)) {
-      var deletedCount = removeConversations(selected.map(function (conversation) {
+      var result = await claimAndRemove(selected.map(function (conversation) {
         return conversation.id;
       }));
-      if (deletedCount > 0) {
+      if (result.takenCount > 0) {
+        showScreenError(chatsText(result.takenCount) + (result.takenCount === 1 ? ' was' : ' were') + ' not deleted.',
+          (result.takenCount === 1 ? 'It is' : 'They are') + ' being answered in another tab. ' + TAKEN_ADVICE);
+      }
+      if (result.deletedCount > 0) {
         setSelecting(false);
-        webui.announce(deletedCount + ' deleted.');
+        webui.announce(result.deletedCount + ' deleted.');
         return;
       }
       webui.announce('Nothing was deleted.');
@@ -2969,8 +3244,8 @@
     scrollToEndIfStuck();
   }
 
-  // Loads the model, then fills an empty reply from the server (the caller asked hasChatModel).
-  // replaced ({message, text}, see cutMessages) stays in the conversation until the model is loaded.
+  // Loads the model, then fills an empty reply; the caller asked hasChatModel and keeps its claim until the
+  // returned promise ends. replaced ({message, text}, see cutMessages) stays until the model is loaded.
   function startReply(conversation, replaced) {
     var entry = selectedEntry();
     webui.checkpoints.noteUsed('chat', entry.id);
@@ -3010,7 +3285,7 @@
     } else {
       addReply(request);
     }
-    ensureLoaded(request, true).then(function (isReady) {
+    return ensureLoaded(request, true).then(function (isReady) {
       if (!isReady || entryDefaults) {
         return isReady;
       }
@@ -3070,26 +3345,31 @@
   // Asks first when the chat model may not fit in memory (once per model).
   function sendMessage() {
     var text = input.value.trim();
-    if (!text || activeRequest || sendButton.disabled) {
+    if (!text || isBusy() || sendButton.disabled) {
       return;
     }
     webui.setDisabledReason(sendButton, 'memory-question', true);
     webui.checkpoints.confirmMemory(webui.checkpoints.selected('chat')).then(function (isAccepted) {
       webui.setDisabledReason(sendButton, 'memory-question', null);
-      if (isAccepted) {
-        sendText(text);
-      } else {
+      // Another action may have begun while the question was on its way.
+      if (!isAccepted || isBusy()) {
+        return false;
+      }
+      keepUnownedText();
+      return changeOpenConversation(function (conversation) {
+        renderAttachControls();
+        // Without a chat model the message box, its draft and the cards stay as they are.
+        return attachmentsBlockReason(true) || !hasChatModel() ? null : sendText(conversation, text);
+      });
+    }).then(function (isSent) {
+      if (!isSent) {
         input.focus();
       }
     });
   }
 
-  // Without a chat model the message box, its draft and the cards stay as they are.
-  function sendText(text) {
-    if (!hasChatModel()) {
-      return;
-    }
-    var conversation = openConversation() || createConversation();
+  // Sends text, taken from the message box; what was typed after it stays there.
+  function sendText(conversation, text) {
     var message = { id: newId('m'), role: 'user', text: text };
     if (pendingAttachments.length > 0) {
       message.attachments = pendingAttachments.map(storedAttachment);
@@ -3098,9 +3378,9 @@
       byId('chat-attachments').hidden = true;
     }
     showAttachError('');
-    setDraft(conversation.id, '');
+    setDraft(conversation.id, input.value.replace(text, function () { return ''; }).trimStart());
     showDraft();
-    askQuestion(conversation, message);
+    return askQuestion(conversation, message);
   }
 
   // Adds a question to the open conversation and starts its answer; the message box stays as it is.
@@ -3110,9 +3390,29 @@
     retitle(conversation);
     appendMessageElement(message);
     renderHeader();
-    startReply(conversation);
+    var ended = startReply(conversation);
     renderAttachControls();
     input.focus();
+    return ended;
+  }
+
+  // Claims the open conversation and awaits ask(conversation, message) for one of its messages, found again
+  // by id; refused when another tab removed it or added messages the user has not seen.
+  function askAgain(messageId, ask) {
+    function lastId(conversation) {
+      return conversation.messages[conversation.messages.length - 1].id;
+    }
+    if (isBusy() || refuseResend() || !hasChatModel()) {
+      return;
+    }
+    var seenLastId = lastId(openConversation());
+    changeOpenConversation(function (conversation) {
+      var message = findMessage(conversation, messageId);
+      if (!message || lastId(conversation) !== seenLastId) {
+        return false;
+      }
+      return refuseResend() || !hasChatModel() ? null : ask(conversation, message);
+    });
   }
 
   // ---------------------------------------------------------------- pictures and sounds
@@ -3515,23 +3815,28 @@
 
   // Exchanges the open conversation's messages from undo.fromPos with those of the undo.
   function swapUndo() {
-    var conversation = openConversation();
-    var undo = conversation ? undos.get(conversation.id) : null;
-    if (!undo || activeRequest) {
+    if (!undos.has(data.openId) || isBusy()) {
       return;
     }
-    var shown = conversation.messages.slice(undo.fromPos);
-    conversation.messages = conversation.messages.slice(0, undo.fromPos).concat(undo.messages);
-    undo.messages = shown;
-    undo.isSwapped = !undo.isSwapped;
-    retitle(conversation);
-    touch(conversation);
-    // An error of the reply that was replaced does not stay below the earlier version.
-    settleScreenState();
-    saveConversation(conversation);
-    isStuckToEnd = true;
-    renderAll();
-    webui.announce(undo.isSwapped ? 'The earlier version is back.' : 'The newer version is back.');
+    changeOpenConversation(function (conversation) {
+      var undo = undos.get(conversation.id);
+      if (!undo) {
+        return false;
+      }
+      var shown = conversation.messages.slice(undo.fromPos);
+      conversation.messages = conversation.messages.slice(0, undo.fromPos).concat(undo.messages);
+      undo.messages = shown;
+      undo.isSwapped = !undo.isSwapped;
+      retitle(conversation);
+      touch(conversation);
+      // An error of the reply that was replaced does not stay below the earlier version.
+      settleScreenState();
+      saveConversation(conversation);
+      isStuckToEnd = true;
+      renderAll();
+      webui.announce(undo.isSwapped ? 'The earlier version is back.' : 'The newer version is back.');
+      return true;
+    });
   }
 
   // ---------------------------------------------------------------- cards and sent files
@@ -3592,16 +3897,21 @@
         }
         var count = job ? job.result.attachments_encoded : null;
         var elapsedMs = job ? job.result.attachment_ms : null;
-        var current = findCurrent(request.conversation.id, request.message.id);
-        if (!current || !isFiniteNumber(count) || count <= 0 || !isFiniteNumber(elapsedMs)) {
+        if (!isFiniteNumber(count) || count <= 0 || !isFiniteNumber(elapsedMs)) {
           return;
         }
         var kinds = request.attachmentKinds;
         var noun = kinds.length === 1 ? KIND_NOUNS[kinds[0]] + (count === 1 ? '' : 's')
           : (count === 1 ? 'picture or sound' : 'pictures and sounds');
-        current.message.attachmentText = count + ' ' + noun + ' read in ' + (elapsedMs / 1000).toFixed(1) + ' s';
-        saveConversation(current.conversation);
-        renderMessageNow(current.message);
+        // Left out when another tab is changing the conversation by now.
+        return changeLater(request.conversation.id, function () {
+          var current = findCurrent(request.conversation.id, request.message.id);
+          if (current) {
+            current.message.attachmentText = count + ' ' + noun + ' read in ' + (elapsedMs / 1000).toFixed(1) + ' s';
+            saveConversation(current.conversation);
+            renderMessageNow(current.message);
+          }
+        });
       }).catch(function () {});
     }
     ask();
@@ -3857,7 +4167,14 @@
       if (item.isRemoved) {
         deleteUpload(item.upload);
       } else if (target) {
-        replaceAttachment(target, item);
+        return changeLater(target.conversationId, function () {
+          replaceAttachment(target, item);
+        }).then(function (isChanged) {
+          if (!isChanged) {
+            deleteUpload(item.upload);
+            showTakenLater(target.conversationId, 'The ' + KIND_NOUNS[item.kind] + ' was not added to the message again.');
+          }
+        });
       } else {
         renderPendingItem(item);
         webui.announce(attachmentName(item) + ' was added.');
@@ -3943,21 +4260,31 @@
     byId('chat-attach-file').click();
   }
 
-  function dropFromMessage(conversation, message, attachment) {
-    message.attachments = message.attachments.filter(function (other) {
-      return other !== attachment;
+  function dropFromMessage(messageId, uploadId) {
+    changeOpenConversation(function (conversation) {
+      var message = findMessage(conversation, messageId);
+      var attachment = message && (message.attachments || []).filter(function (other) {
+        return other.upload === uploadId;
+      })[0];
+      if (!attachment) {
+        return false;
+      }
+      message.attachments = message.attachments.filter(function (other) {
+        return other !== attachment;
+      });
+      if (message.attachments.length === 0) {
+        delete message.attachments;
+      }
+      deleteUpload(attachment.upload);
+      noteChangedAttachments(conversation, message, 'A ' + KIND_NOUNS[attachment.kind] +
+        ' was removed; the answer below was written with it.');
+      saveConversation(conversation);
+      renderMessageNow(message);
+      renderAttachControls();
+      webui.announce(attachmentName(attachment) + ' was removed from the message.');
+      input.focus();
+      return true;
     });
-    if (message.attachments.length === 0) {
-      delete message.attachments;
-    }
-    deleteUpload(attachment.upload);
-    noteChangedAttachments(conversation, message, 'A ' + KIND_NOUNS[attachment.kind] +
-      ' was removed; the answer below was written with it.');
-    saveConversation(conversation);
-    renderMessageNow(message);
-    renderAttachControls();
-    webui.announce(attachmentName(attachment) + ' was removed from the message.');
-    input.focus();
   }
 
   // The uploads of cards never sent and of undos are deleted when the page goes (best
@@ -4152,8 +4479,8 @@
       ? message.attachments[Number(attachmentElement.getAttribute('data-attachment-pos'))] : null;
     if (attachment && action === 'attachment-again' && !activeRequest) {
       addAgain(conversation, message, attachment);
-    } else if (attachment && action === 'attachment-drop' && !activeRequest) {
-      dropFromMessage(conversation, message, attachment);
+    } else if (attachment && action === 'attachment-drop' && !isBusy()) {
+      dropFromMessage(message.id, attachment.upload);
     } else if (action === 'copy') {
       webui.copyText(button, answerText(message));
     } else if (action === 'speak') {
@@ -4171,13 +4498,20 @@
       endEdit(message);
       updateMessageElement(element, message);
       element.querySelector('[data-action="edit"]').focus();
-    } else if (action === 'continue' && !activeRequest && !refuseResend() && hasChatModel()) {
-      askQuestion(conversation, { id: newId('m'), role: 'user', text: CONTINUE_TEXT });
-    } else if (action === 'regenerate' && !activeRequest && !refuseResend() && hasChatModel()) {
-      startReply(conversation, { message: message });
-    } else if (action === 'send-again' && !activeRequest && !refuseResend() && hasChatModel()) {
-      startReply(conversation);
-      input.focus();
+    } else if (action === 'continue') {
+      askAgain(message.id, function (current) {
+        return askQuestion(current, { id: newId('m'), role: 'user', text: CONTINUE_TEXT });
+      });
+    } else if (action === 'regenerate') {
+      askAgain(message.id, function (current, answer) {
+        return startReply(current, { message: answer });
+      });
+    } else if (action === 'send-again') {
+      askAgain(message.id, function (current) {
+        var ended = startReply(current);
+        input.focus();
+        return ended;
+      });
     }
   }
 
@@ -4190,11 +4524,14 @@
     var element = form.closest('[data-message-id]');
     var conversation = openConversation();
     var message = conversation ? findMessage(conversation, element.getAttribute('data-message-id')) : null;
-    var text = webui.field(element, 'edit-input').value.trim();
-    if (!message || !text || activeRequest || refuseResend() || !hasChatModel()) {
+    if (!message || !webui.field(element, 'edit-input').value.trim()) {
       return;
     }
-    startReply(conversation, { message: message, text: text });
+    askAgain(message.id, function (current, question) {
+      // The box may have changed or been closed since.
+      var text = question.isEditing ? question.editText.trim() : '';
+      return text ? startReply(current, { message: question, text: text }) : null;
+    });
   }
 
   // Ctrl+Enter sends the edited message again; Escape leaves it as it was.
@@ -4293,7 +4630,7 @@
     }
     conversation.systemPrompt = text;
     delete conversation.hasDefaultInstructions;
-    saveConversation(conversation);
+    saveDetails(conversation, ['systemPrompt', 'hasDefaultInstructions']);
     // The panel covers #chat-error. An error already shown is not read out at every key.
     var saveError = saveErrors.get(conversationKey(conversation.id));
     var errorText = saveError ? saveError.title + ' ' + saveError.text : '';
@@ -4668,6 +5005,10 @@
     renderInstructionsMenu();
     try {
       loadStored();
+      if (!window.navigator.locks && window.BroadcastChannel) {
+        claimChannel = new window.BroadcastChannel(CLAIM_CHANNEL);
+        claimChannel.addEventListener('message', onClaimMessage);
+      }
       showDraft();
       renderSettings();
       renderAll();

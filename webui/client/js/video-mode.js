@@ -39,12 +39,6 @@
     return Number(parts[0]) / Number(parts[1]);
   }
 
-  // "0:02.5": a time in the video, to a hundredth of a second.
-  function videoTimeText(seconds) {
-    var hundredths = Math.round(seconds * 100);
-    return webui.formatClock(hundredths * 10) + (hundredths % 100 / 100).toFixed(2).slice(1).replace(/\.?0+$/, '');
-  }
-
   function framesText(count) {
     return count + (count === 1 ? ' frame' : ' frames');
   }
@@ -359,7 +353,7 @@
         parts.push(webui.taskScreen.clipDuration(info.duration_seconds));
       }
       if (typeof info.end_seconds === 'number') {
-        parts.push('part ' + videoTimeText(info.start_seconds) + ' to ' + videoTimeText(info.end_seconds));
+        parts.push('part ' + webui.videoTimeText(info.start_seconds) + ' to ' + webui.videoTimeText(info.end_seconds));
       }
       if (info.frames) {
         parts.push(framesText(info.frames) + ' at ' + frameRateText(info.frame_rate_value));

@@ -1765,6 +1765,7 @@ CPU as `use_graphics_card` says. Body:
 {"upload": "<id from POST /api/uploads/audio>",
  "name": "interview.mp3",   // optional: the file name the user chose, display only
  "language": "pt",          // optional: absent or null = detect
+ "part_start_seconds": 660, // optional: where the upload began in the user's longer recording
  "model": "whisper-base"}   // optional: absent or null = the recommended transcribe entry
 ```
 
@@ -1776,6 +1777,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
 | --- | --- | --- |
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "transcription model" |
 | 400 | `language_unknown` | `language` is not a code of `limits.languages` (the same 99 for every Whisper entry): ""language" must be one of the codes of limits.languages, such as "en", or absent to detect the language. Choose a language in the list, then press Transcribe again." |
+| 400 | `part_start_invalid` | `part_start_seconds` is not a finite number of 0 or more: ""part_start_seconds" must be a number of seconds, 0 or more, or absent for a whole recording. Choose the part again, then press Transcribe again." |
 | 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
 | 400 | `source_missing` | no `upload`: "Give the sound file to transcribe as "upload" (the id that POST /api/uploads/audio gave). Choose a sound file, then press Transcribe." |
 | 400 | `source_invalid` | `upload` is not a text |
@@ -1875,6 +1877,9 @@ in it, a word may take up to 2 seconds of the pause. Where the
 aligned words do not give the text of a part, that part's time is shared over
 its text by character count.
 
+`settings.part_start_seconds` is the number of the request, absent when the
+request had none. The server only stores it: the subtitle files count from the
+start of the upload, and the page adds it to the times it shows.
 `settings.language` is the code asked for, or null (detect); `info.language`
 the one used (null on an English-only model asked for no language).
 `info.preview` is the text on one line (control characters as spaces),
@@ -1911,10 +1916,12 @@ other features.
    bytes: tag 1, 1 channel, 16000, 32000, 2, 16; `data`, size). A file the
    browser cannot decode: say so before sending ("This sound file cannot be
    read by this browser. Choose another file.").
-4. Check the length before sending: longer than `seconds_max` → the page's
-   own sentence in clock form, the length rounded up ("This recording is 10:01
-   long; this program takes at most 10:00. Choose a shorter recording, or cut
-   this one first."), no upload. Show the length beside the file name, in the
+4. Check the length before sending: from a sound longer than `seconds_max` let
+   the user choose a part, and send only its samples, with
+   `part_start_seconds`; above 2 hours → the page's own sentence in clock form,
+   the length rounded up ("This recording is 2:00:01 long; this program takes
+   at most 2:00:00. Choose a shorter recording, or cut this one first."), no
+   upload. Show the length beside the file name, in the
    same form.
 5. `POST /api/uploads/audio` with `Content-Type: application/octet-stream`,
    then `POST /api/transcribe` with the upload id, the original file name as
