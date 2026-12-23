@@ -9,9 +9,6 @@ import { html } from "./dom.js";
 const MAX_BARS = 64; // the most bars a drag or the bars field gives one section
 const barLabel = (bars) => `${bars} bar${bars > 1 ? "s" : ""}`;
 
-// Section name → {bars, waiting}: the length last asked for, and how many of its edits have no reply yet.
-const wantedBars = new Map();
-
 let ctx = null;
 let drag = null; // {section, index, sections, startX, startBars, pxPerBar, bars, el}; sections: as drawn at the press
 
@@ -48,9 +45,7 @@ export function initTimeline(context) {
     if (!edge || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     e.preventDefault();
     const s = sectionOf(edge);
-    if (!s) return;
-    const bars = wantedBars.get(s.section.name)?.bars ?? s.section.bars;
-    setBars(s.section, bars + (e.key === "ArrowRight" ? 1 : -1));
+    if (s) setBars(s.section, { by: e.key === "ArrowRight" ? 1 : -1 });
   });
   document.getElementById("section-bar").addEventListener("change", onSectionBarChange);
   document.getElementById("section-bar").addEventListener("click", onSectionBarClick);
@@ -75,37 +70,28 @@ function sectionOf(el) {
   return index < 0 ? null : { section: sections[index], index };
 }
 
-function setBars(section, bars) {
-  bars = Math.max(1, Math.min(MAX_BARS, Math.round(bars)));
-  let wanted = wantedBars.get(section.name);
-  if (bars === (wanted?.bars ?? section.bars)) return;
-  if (!wanted) wantedBars.set(section.name, wanted = { waiting: 0 });
-  wanted.bars = bars;
-  wanted.waiting++;
-  const label = (name, before) => `section ${name}: ${before} → ${bars} bars`;
+// Give the section `to` bars, or `by` more than it has once the edits before this one are saved,
+// so that quick arrow keys add up.
+function setBars(section, { to, by }) {
+  const build = (name, path, saved) => {
+    const bars = to ?? Math.max(1, Math.min(MAX_BARS, saved + by));
+    if (bars === saved) return UNCHANGED;
+    return { ops: [{ op: "set", path, value: bars }], label: `section ${name}: ${saved} → ${bars} bars` };
+  };
   const saving = ctx.outline().sections_written
-    ? commitSection(section.name, ({ name, index }) => ({
-      ops: [{ op: "set", path: `sections[${index}].bars`, value: bars }],
-      label: label(name, ctx.outline().sections[index].bars),
-    }))
-    : ctx.commitWith((version) => api.edit(version, [{ op: "set", path: "bars", value: bars }], label(section.name, ctx.outline().bars)));
+    ? commitSection(section.name, ({ name, index }) => build(name, `sections[${index}].bars`, ctx.outline().sections[index].bars))
+    : ctx.commitWith((version) => sendEdit(version, build(section.name, "bars", ctx.outline().bars)));
   saving.then((r) => {
-    if (--wanted.waiting === 0) {
-      for (const [name, entry] of wantedBars) if (entry === wanted) wantedBars.delete(name);
-    }
     if (r.ok) return;
     // refused: the timeline and the field go back to the score's length; a newer typed value stays
     ctx.whenReleased("timeline", () => {
       showTimeline();
       const field = document.getElementById("sec-bars");
       const shown = ctx.outline()?.sections.find((s) => s.name === ctx.state.selectedSection);
-      if (field && shown && Number(field.value) === bars) field.value = shown.bars;
+      if (field && shown && Number(field.value) === to) field.value = shown.bars;
     });
   });
 }
-
-// Undo, redo or another version: the next arrow key counts from the saved length again.
-export const forgetWantedBars = () => wantedBars.clear();
 
 // ----- dragging an edge ----------------------------------------------------------------------
 
@@ -147,7 +133,7 @@ function endDrag(e) {
   sizeSections(done.sections);
   const sections = ctx.outline()?.sections || [];
   const isSame = sections.length === done.sections.length && sections.every((s, i) => s.name === done.sections[i].name);
-  if (isSame && sections[done.index].bars === done.startBars) setBars(sections[done.index], done.bars);
+  if (isSame && sections[done.index].bars === done.startBars) setBars(sections[done.index], { to: done.bars });
   else ctx.problem("The sections changed. Try again.");
 }
 
@@ -340,15 +326,12 @@ function onSectionBarChange(e) {
       e.target.value = s.bars;
       return;
     }
-    setBars(s, bars);
+    setBars(s, { to: bars });
   } else if (e.target.id === "sec-name") {
     const to = e.target.value.trim();
     if (to === s.name) return;
     ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`, () => {
       renames.push({ from: s.name, to });
-      const wanted = wantedBars.get(s.name);
-      if (wanted) wantedBars.set(to, wanted);
-      wantedBars.delete(s.name);
       // the timeline drawn before the rename can stay on screen while other edits wait
       for (const el of document.querySelectorAll("#timeline .section")) if (el.dataset.name === s.name) el.dataset.name = to;
       if (ctx.state.selectedSection === s.name) ctx.state.selectedSection = to;
@@ -416,12 +399,12 @@ function commitSection(clicked, build, beforeShow) {
   return ctx.commitWith((version) => {
     const { data, name, refused } = readSection();
     if (refused) return refused;
-    const edit = build({ data, name, index: data.sections.findIndex((section) => section.name === name) });
-    return edit.ops ? api.edit(version, edit.ops, edit.label) : edit;
+    return sendEdit(version, build({ data, name, index: data.sections.findIndex((section) => section.name === name) }));
   }, beforeShow);
 }
 
 const UNCHANGED = { ok: true, unchanged: true };
+const sendEdit = (version, edit) => (edit.ops ? api.edit(version, edit.ops, edit.label) : edit);
 
 async function duplicateSection(clicked) {
   let source = null;
@@ -470,7 +453,7 @@ function addSection(clicked) {
     if (ctx.state.selectedSection === source) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
   };
   if (clicked !== null) return commitSection(clicked, build, select);
-  return ctx.commitWith((version) => api.edit(version, build({ name: null, index: ctx.outline().sections.length - 1 }).ops), select);
+  return ctx.commitWith((version) => sendEdit(version, build({ name: null, index: ctx.outline().sections.length - 1 })), select);
 }
 
 // Copy the chords the section plays by then into the section itself.

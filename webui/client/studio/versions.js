@@ -3,7 +3,6 @@
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
-import { forgetWantedBars } from "./timeline.js";
 import { batchLine } from "./variations.js";
 
 const $ = (id) => document.getElementById(id);
@@ -93,7 +92,6 @@ function compareWith(number) {
 // the edits asked before it; an answer of a session no longer shown is dropped.
 function move(call, words) {
   ctx.flushEdits();
-  forgetWantedBars();
   return ctx.serial(() => moveNow(call, words));
 }
 
