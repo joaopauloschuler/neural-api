@@ -252,7 +252,10 @@
       tracked = jobTracked;
       webui.jobs.follow(job.id);
       byId(prefix + '-phase-log').textContent = '';
-      renderJob(job);
+      // The next job of a batch shows with its first poll: the jobs list may still have the one before it running.
+      if (!batch || !webui.JOB_OWNED_SCREEN_STATES[screenState()]) {
+        renderJob(job);
+      }
       jobTracked.watcher = webui.watchJob(job.id, {
         onUpdate: function (polledJob) {
           jobTracked.job = polledJob;
@@ -283,7 +286,7 @@
       finishedIds = {};
       webui.setDisabledReason(stopButton, 'stopping', null);
       if (batch) {
-        noteBatchError('The program was restarted before the rest were made. Press ' +
+        noteBatchError('The program was restarted, which ended this task. Press ' +
           word('submitLabel', trackedJob) + ' again.');
         endBatch();
         return;
@@ -351,6 +354,7 @@
     // Sends the bodies after the first one by one. A refusal ends the sending and keeps the accepted jobs.
     async function postBatch(bodies) {
       var ownBatch = batch;
+      var isContactLost = false;
       function isPosting() {
         return batch === ownBatch && ownBatch.isPosting;
       }
@@ -375,12 +379,16 @@
         }
       } catch (error) {
         if (isPosting()) {
+          isContactLost = error.isConnectionError;
           noteBatchError(error.message, error.code);
         }
       }
       if (isPosting()) {
         ownBatch.isPosting = false;
-        saveBatch();
+        // A reload during a POST also fails as lost contact; the reloaded page must not show that.
+        if (!isContactLost) {
+          saveBatch();
+        }
         if (!tracked) {
           showNextBatchJob();
         }

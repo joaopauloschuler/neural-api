@@ -31,11 +31,12 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - [**Ask an AI agent**](#ask-an-ai-agent) lets you copy a prompt and paste a
   reply on Synth Sound, Music and Synth Music. Both Synth screens also let
   you ask a local Chat model.
-- **Image**: a picture from a description (or 2 or 4 at once), with Stable Diffusion 1.5 or
-  Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
-  an instruction ("Make the red ball blue"): choose, drop or paste one, or
-  press Edit on an earlier result. With Stable Diffusion the "High res fix"
-  switch makes the picture, then enlarges it 1.5 or 2 times and refines it.
+- **Image**: a picture from a description (or 2 or 4 at once), with Stable
+  Diffusion 1.5 or Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also
+  edits a picture by an instruction ("Make the red ball blue"): choose, drop or
+  paste one, or press Edit on an earlier result. With Stable Diffusion the
+  "High res fix" switch makes the picture, then enlarges it 1.5 or 2 times and
+  refines it.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Its Video
   mode enlarges every frame of an MP4 or MOV video and keeps the sound (needs
