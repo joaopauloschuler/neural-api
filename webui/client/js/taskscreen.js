@@ -21,7 +21,8 @@
   var MP3_TIMEOUT_MS = 330 * 1000;
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
-  // Of each task screen {kind, outputs(), resultName(output), thumbnailUrl(output)}, for Home (home.js).
+  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for Home
+  // (home.js); firstRead is a promise that ends with the first request of the list, also a failed one.
   var resultLists = [];
 
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
@@ -1448,18 +1449,18 @@
     });
     // The first webui:route came before this script; the list's reply opens the result.
     linkedId = webui.outputIdOfHash(config.kind) || null;
+    validate();
     resultLists.push({
       kind: config.kind,
       outputs: function () {
         return outputs;
       },
+      firstRead: refreshRecent(),
       resultName: config.resultName || clipName,
       thumbnailUrl: config.thumbnailUrl || function () {
         return '';
       }
     });
-    validate();
-    refreshRecent();
 
     return {
       validate: validate,

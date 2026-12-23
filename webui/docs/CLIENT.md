@@ -183,9 +183,11 @@ selecting a dataset, choosing a starting point, training and classifying picture
 `checkpoints.js` renders the tiles. `client/js/home.js` renders "Recent results"
 from `webui.taskScreen.resultLists`, the lists the task screens hold, and
 sends no request of its own; a kind whose list could not be read is absent. Its table
-`TOOLS` names the output kinds that appear and their icons. It draws only while
-Home shows, on `webui:outputs`, on `webui:route` and at every update of
-`webui.jobs`, which also moves the ages on. A row is kept by its address
+`TOOLS` names the output kinds that appear and their icons. The first drawing
+waits until each list was read or its request failed (`firstRead`), so that the
+links do not move while the lists arrive. It draws only while Home shows, on
+`webui:outputs`, on `webui:route` and at every update of `webui.jobs`, which
+also moves the ages on. A row is kept by its address
 (`webui.outputHash`), so an update leaves the focus where it is.
 
 ## Models screen
@@ -344,8 +346,9 @@ isBusy()}`. `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
 
-Each screen also adds `{kind, outputs(), resultName(output), thumbnailUrl(output)}`
-to `webui.taskScreen.resultLists`. `webui:outputs` fires on `document`
+Each screen also adds `{kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}`
+to `webui.taskScreen.resultLists`; the promise `firstRead` ends with the first
+request of the list, also a failed one. `webui:outputs` fires on `document`
 (`detail`: `{kind}`) each time a screen has drawn its recent list.
 
 Several jobs from one submit (`batchBodies` returned more than one body): the

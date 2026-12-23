@@ -28,6 +28,7 @@
   var section = byId('home-results');
   var resultList = byId('home-result-list');
   var rowsByHash = new Map();   // result address -> its <li>
+  var hasFirstLists = false;    // every list was read once, or its request failed
 
   // "just now", "12 min ago", "3 h ago", then "yesterday" or the date.
   function ageText(createdMs, nowMs) {
@@ -84,7 +85,7 @@
 
   // Only while Home shows, so that a hidden Home loads no thumbnails.
   function render() {
-    if (byId('screen-home').hidden) {
+    if (!hasFirstLists || byId('screen-home').hidden) {
       return;
     }
     var hadFocus = resultList.contains(document.activeElement);
@@ -117,5 +118,11 @@
   document.addEventListener('webui:route', render);
   // Every read of the jobs list also moves the ages on.
   webui.jobs.subscribe(render);
-  render();
+  // The lists arrive one by one: drawn earlier, the links would move under the pointer.
+  Promise.all(webui.taskScreen.resultLists.map(function (list) {
+    return list.firstRead;
+  })).then(function () {
+    hasFirstLists = true;
+    render();
+  });
 })();
