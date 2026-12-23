@@ -327,6 +327,8 @@ limit includes the JSON wrapper and escaping around the score text.
   section settings. Use **Play in** to enable a resting part. Choose
   **own chords** before editing chords for one section. Otherwise changes
   to shared chords affect every section that uses them.
+- Choose **⧉** on a track to add a copy with all its settings below the
+  last track.
 - In **Steps**, choose a symbol and drag to paint, or tap individual steps
   on touchscreens. Use the arrow keys to move, type a symbol to write it or
   press Backspace for a rest. Drag a track's volume bar sideways and its pan

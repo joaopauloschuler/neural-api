@@ -325,15 +325,19 @@ function onSectionBarChange(e) {
   }
 }
 
-// The edits that put a copy of section `name` right after it, played by the same tracks with the
-// same settings. The first edit inserts the copy, named chorus_2, chorus_3...
-export function duplicateSectionOps(data, name) {
-  const index = data.sections.findIndex((section) => section.name === name);
-  const taken = data.sections.map((section) => section.name);
+// The name for a copy of `name`: chorus_2, chorus_3... with the first number not in `taken`.
+export function copyName(name, taken) {
   const base = name.replace(/_\d+$/, "");
   let number = 2;
   while (taken.includes(`${base}_${number}`)) number++;
-  const copy = `${base}_${number}`;
+  return `${base}_${number}`;
+}
+
+// The edits that put a copy of section `name` right after it, played by the same tracks with the
+// same settings. The first edit inserts the copy, named by copyName.
+export function duplicateSectionOps(data, name) {
+  const index = data.sections.findIndex((section) => section.name === name);
+  const copy = copyName(name, data.sections.map((section) => section.name));
   const ops = [{ op: "insert", path: "sections", index: index + 1, value: { ...data.sections[index], name: copy } }];
   for (const [track, spec] of Object.entries(data.tracks || {})) {
     for (const field of ["only", "rest"]) {
@@ -347,7 +351,7 @@ export function duplicateSectionOps(data, name) {
   return ops;
 }
 
-const refuse = (message) => ({ ok: false, problems: [{ where: "", message }] });
+export const refuse = (message) => ({ ok: false, problems: [{ where: "", message }] });
 
 // Every section rename saved from the section bar, in order, as {from, to}.
 const renames = [];

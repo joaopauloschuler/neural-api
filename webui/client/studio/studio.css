@@ -203,7 +203,7 @@
 .studio .empty-text { color: var(--dim); }
 .studio .panel.tracks {
   grid-area: tracks; display: flex; flex-direction: column; padding: 0; border-right: 1px solid var(--line);
-  --track-width: 226px; --ruler-height: 94px; --min-section-width: 38px;
+  --track-width: 252px; --ruler-height: 94px; --min-section-width: 38px;
 }
 .studio #section-nav {
   display: flex; align-items: center; gap: 6px; padding: 5px 10px; white-space: nowrap;
@@ -233,7 +233,7 @@
   background: color-mix(in srgb, var(--tc) 10%, var(--bg)); box-shadow: inset 3px 0 var(--tc);
 }
 .studio .track-controls {
-  grid-template-columns: 5px minmax(0, 1fr) auto 22px; gap: 4px 6px; padding: 6px 8px;
+  grid-template-columns: 5px minmax(0, 1fr) auto 20px 22px; gap: 4px 6px; padding: 6px 8px;
 }
 .studio .track .mix { grid-column: 2 / -1; display: grid; grid-template-columns: 70px 20px minmax(0, 1fr); align-items: center; gap: 7px; }
 .studio .timeline, .studio .section-cells { display: grid; grid-template-columns: var(--section-columns); }
@@ -285,8 +285,9 @@
 .studio .pattern.chords { font-family: inherit; font-style: italic; cursor: pointer; }
 .studio .track[aria-current="true"] .pattern:not(.chords) { color: var(--text); }
 .studio .pattern-input { font-family: var(--bs-font-monospace); font-size: 12px; font-weight: 400; min-width: 0; width: 100%; min-height: 26px; }
-.studio .track .del { width: 20px; height: 20px; padding: 0; border: 0; background: none; color: var(--dim); font-size: 16px; line-height: 1; border-radius: 4px; cursor: pointer; opacity: 0; }
-.studio .track:hover .del, .studio .track[aria-current="true"] .del, .studio .track .del:focus-visible { opacity: 1; }
+.studio .track .dup, .studio .track .del { width: 20px; height: 20px; padding: 0; border: 0; background: none; color: var(--dim); font-size: 16px; line-height: 1; border-radius: 4px; cursor: pointer; opacity: 0; }
+.studio .track:hover :is(.dup, .del), .studio .track[aria-current="true"] :is(.dup, .del), .studio .track :is(.dup, .del):focus-visible { opacity: 1; }
+.studio .track .dup:hover { color: var(--text); background: var(--raised); }
 .studio .track .del:hover:not(:disabled) { color: var(--accent); background: var(--raised); }
 .studio .track .del:disabled { visibility: hidden; }
 .studio .track .problem { grid-column: 2 / -1; color: var(--accent); font-size: 12px; padding: 4px 6px 0; white-space: normal; }
@@ -818,13 +819,14 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
   .studio .time { order: 2; }
   .studio .playback-state { order: 3; }
   .studio .loop select { max-width: 6rem; }
-  .studio .panel.tracks { --track-width: 174px; }
+  .studio .panel.tracks { --track-width: 200px; }
   .studio .track-heading { padding: 6px; }
   .studio .track-controls { grid-template-columns: 4px minmax(0, 1fr) auto; padding: 6px; gap: 4px; }
   .studio .track .name { min-height: 40px; }
   .studio .track .ms button { width: 36px; }
-  .studio .track .del { grid-column: 3; grid-row: 2; justify-self: end; width: 26px; height: 28px; opacity: 1; }
-  .studio .track .mix { grid-template-columns: 60px 20px minmax(0, 1fr); gap: 4px; grid-row: 2; margin-right: 28px; }
+  .studio .track .dup, .studio .track .del { grid-column: 3; grid-row: 2; justify-self: end; width: 26px; height: 28px; opacity: 1; }
+  .studio .track .dup { margin-right: 26px; }
+  .studio .track .mix { grid-template-columns: 60px 20px minmax(0, 1fr); gap: 4px; grid-row: 2; margin-right: 54px; }
   .studio .pane-head { padding: 8px; }
   .studio .pane-tabs { flex: 1 0 100%; }
   .studio .pane-tab { flex: 1; white-space: nowrap; }

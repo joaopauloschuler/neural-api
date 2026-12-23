@@ -1,8 +1,10 @@
 // The track list: per track a level meter, mute / solo (what plays, not the score), a volume bar
 // and a pan knob (they edit the score), the steps text edited in place with its problems shown
-// under it, delete; [+ track] with an instrument picker.
+// under it, duplicate, delete; [+ track] with an instrument picker.
 
+import { api } from "./api.js";
 import { html } from "./dom.js";
+import { copyName, refuse } from "./timeline.js";
 
 const VOLUME_LOW = -30;  // dB at the bar's left end
 const VOLUME_HIGH = 6;   // dB at its right end
@@ -115,6 +117,7 @@ export function showTracks() {
           <button class="mute" aria-pressed="${ctx.state.mute.has(t.name)}" aria-label="Mute ${t.name}" title="Mute: leave ${t.name} out of what plays (the score keeps it)">M</button>
           <button class="solo" aria-pressed="${ctx.state.solo.has(t.name)}" aria-label="Solo ${t.name}" title="Solo: play only the soloed tracks (the score keeps them all)">S</button>
         </span>
+        <button class="dup" aria-label="Duplicate track ${t.name}" title="Add a copy of ${t.name} with all its settings (Undo removes it)">⧉</button>
         <button class="del" aria-label="Delete track ${t.name}" disabled="${outline.tracks.length < 2}" title="${outline.tracks.length < 2 ? "The only track cannot be deleted" : "Delete the track (Undo restores it)"}">×</button>
         <div class="mix">
           <span class="vol${curve ? " curve" : ""}" role="slider" tabindex="${curve ? -1 : 0}" aria-label="Volume of ${t.name}"
@@ -131,7 +134,7 @@ export function showTracks() {
     row.querySelector(".pan i").style.transform = `rotate(${Math.round(pan * 135)}deg)`;
     list.appendChild(row);
     if (t.name === focusedTrack) {
-      const control = [".name", ".mute", ".solo", ".del", ".vol", ".pan", ".pattern"].find((selector) => focused.matches(selector));
+      const control = [".name", ".mute", ".solo", ".dup", ".del", ".vol", ".pan", ".pattern"].find((selector) => focused.matches(selector));
       const target = control ? row.querySelector(control) :
         [...row.querySelectorAll(".track-section")].find((cell) => cell.dataset.section === focused.dataset.section);
       (target || row).focus({ preventScroll: true });
@@ -164,6 +167,10 @@ function onClick(e) {
     else set.add(name);
     showMuted();
     ctx.refreshAudio();
+    return;
+  }
+  if (e.target.closest(".dup")) {
+    duplicateTrack(name);
     return;
   }
   if (e.target.closest(".del")) {
@@ -226,6 +233,27 @@ function onKey(e) {
   else if (e.key === "Delete") ctx.commit([{ op: "delete_track", name }]);
   else return;
   e.preventDefault();
+}
+
+// Add a copy of track `name`, all its settings included, after the last track and select it.
+async function duplicateTrack(name) {
+  ctx.flushEdits(); // the copy includes a volume, pan or steps change still waiting to be saved
+  let copy = null;
+  const r = await ctx.commitWith((version) => {
+    let data;
+    try {
+      data = JSON.parse(ctx.state.score.text);
+    } catch {
+      return refuse("Fix the score text first.");
+    }
+    if (!Object.hasOwn(data.tracks || {}, name)) return refuse(`there is no track ${name} any more`);
+    copy = copyName(name, Object.keys(data.tracks));
+    return api.edit(version, [{ op: "set", path: `tracks.${copy}`, value: data.tracks[name] }], `+ track ${copy} (copy of ${name})`);
+  });
+  if (!r.ok) return;
+  ctx.selectTrack(copy);
+  const row = [...document.querySelectorAll("#tracks .track")].find((el) => el.dataset.name === copy);
+  row?.scrollIntoView({ block: "nearest" });
 }
 
 // Keyboard steps: shown at once, written 0.6 s after the last key.
