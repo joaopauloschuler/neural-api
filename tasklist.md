@@ -1965,6 +1965,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Synth Studio, Steps: text typed in the steps field and not yet left,
+      followed by a click or drag on the step grid, overwrites the painted
+      note: the field's old text is saved after it
+      (`webui/client/studio/inspector.js`).
 - [ ] Synth Studio, Score file: when the server is unreachable for one check of
       typed text (`check`, `keep` in `webui/client/studio/json_edit.js`), the
       page reports the connection error as a problem in the text and never
