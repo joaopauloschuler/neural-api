@@ -2401,7 +2401,7 @@
               </details>
             </div>
             <div class="checkpoints-summary">
-              <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span></div>
+              <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span> <button type="button" class="btn btn-link btn-sm checkpoints-free-space" id="checkpoints-free-space" aria-haspopup="dialog" hidden>Free up space…</button></div>
               <div class="checkpoints-folder">Folder on the server: <code id="checkpoints-folder-path"></code></div>
             </div>
           </div>
@@ -2814,7 +2814,46 @@
   </div>
 </div>
 
+<!-- ============================== Free up space dialog ============================== -->
+<!-- #checkpoints-free-space opens it (checkpoints-space.js); a full-screen view below 576 px. -->
+<div class="modal fade" id="free-space-dialog" tabindex="-1" aria-labelledby="free-space-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="free-space-title">Free up space</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <ul class="free-space-list" id="free-space-list" aria-labelledby="free-space-title"></ul>
+        <p id="free-space-empty" hidden>No downloaded model is left here.</p>
+        <p class="form-text mb-0">Models that come with the program and models you added or trained are not listed.</p>
+      </div>
+      <div class="upload-question" id="free-space-question" hidden>
+        <p id="free-space-question-text" role="alert"></p>
+        <button type="button" class="btn btn-outline-secondary" id="free-space-keep">Keep</button>
+        <button type="button" class="btn btn-danger" id="free-space-confirm"></button>
+      </div>
+      <div class="modal-footer">
+        <p class="free-space-status" id="free-space-status" role="status"></p>
+        <span class="free-space-total" id="free-space-total"></span>
+        <button type="button" class="btn btn-outline-secondary" id="free-space-close" data-bs-dismiss="modal">Close</button>
+        <button type="button" class="btn btn-danger" id="free-space-delete" aria-describedby="free-space-total">Delete</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- ============================== Templates ============================== -->
+
+<template id="tpl-free-space-row">
+  <li class="form-check free-space-row">
+    <input class="form-check-input" type="checkbox">
+    <label class="form-check-label" data-field="name"></label>
+    <div class="free-space-detail" data-field="detail"></div>
+    <div class="free-space-detail" data-field="note"></div>
+    <div class="form-error" data-field="error"></div>
+  </li>
+</template>
 
 <template id="tpl-home-result">
   <li>
@@ -3652,6 +3691,7 @@
 <script src="js/dependencies.js"></script>
 <script src="js/checkpoints.js"></script>
 <script src="js/checkpoints-screen.js"></script>
+<script src="js/checkpoints-space.js"></script>
 <script src="js/checkpoints-add.js"></script>
 <script src="vendor/marked-18.4.1/marked.umd.js"></script>
 <script src="vendor/dompurify-3.5.1/purify.min.js"></script>

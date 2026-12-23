@@ -106,6 +106,7 @@ catalogue entry, in catalogue order:
 | `.fetchDetails(id)`, `.hasDetails(entry)` | `GET /api/checkpoints/<id>` unless its details are here, on their way (one request per id) or failed since the last `.fetch`; resolves the entry. A reply sent under another `catalogue_version` is dropped; one whose disk state differs from a states reply that came while it was on its way is older and dropped too (the next render asks again). The details stay until `disk_state` or `bytes_on_disk` of the entry changes (`detailKey`), or the catalogue changes. The download and delete replies bring them too |
 | `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)`, `.hasDownloads()` | The merged entries; the last `GET /api/checkpoint-states` (folder, `folder_bytes`, `free_bytes`, `loaded_checkpoint`); lookups through the indexes by id and by task (`byTask` returns the store's own array); `onDisk` = `disk_state` `on_disk` (loaded ones included); true while a download is queued or running |
 | `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory, `.unloadIfLoaded(id, buttonLabel)`; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models detail pane). A failed request's sentence goes to `.errorText(entry)` |
+| `.deleteFiles(id)` | The deletion inside `.remove(id)`: unloads, sends the DELETE, applies the reply's entry and resolves the reply. `.remove(id)` then announces the result and fetches; the dialog "Free up space" does both once for all its models |
 | `.addModel(body)`, `.renameAdded(id, name)`, `.removeAdded(id, isKeepingFiles)` | Call `POST /api/added-models`, `POST /api/added-models/<id>` and `DELETE /api/added-models/<id>`. Removal unloads a loaded model first, sends `{"keep_files": true}` when requested and announces the result and any freed space. |
 | `.applyListChange(reply)` | After an add, rename or removal, the store waits for any pending fetch, then requests the catalogue for `reply.catalogue_version` and the model states. It applies `reply.checkpoint` and refreshes `webui.jobs` when the reply includes a job. If the refresh fails, the store logs the error and returns the server’s reply. The next system poll retries the refresh. Models also calls `checkRoute()` for an unknown id. `.recent` and `.selected` skip removed ids even if `localStorage` still holds them. |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
@@ -220,6 +221,16 @@ The [Trained models list](#classifiers) uses the same compatibility check.
 `history.state.fromModelsList`. Closing such a pane goes Back. Closing a
 pane reached through **View in Models** replaces the hash with the task list,
 so **Back to models** returns to the list even after a visit to Classify.
+
+`client/js/checkpoints-space.js` (loaded after `checkpoints-screen.js`) runs
+the dialog "Free up space" and offers `webui.freeSpace`: `.open(entry,
+openerButton)` (`entry`: a model that needs the room, not used; the focus
+returns to `openerButton`) and `.hasModels(exceptId)`, true when the dialog
+would list a model other than `exceptId`. It calls `store.deleteFiles(id)`
+for one ticked model after another, the one in memory last, and checks each
+entry again just before. Failure sentences stay in its own map, because
+`store.errorText` also holds old download errors. While the dialog is open,
+each store change fills the same rows again.
 
 ## Add a chat model dialog
 

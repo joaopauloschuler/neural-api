@@ -568,24 +568,33 @@
       });
     },
 
-    // Unloads the model first when it is in memory, then deletes its files.
-    remove: function (id) {
+    // Unloads the model first when it is in memory, then deletes its files; resolves the
+    // DELETE reply. It announces nothing and does not read the states again.
+    deleteFiles: function (id) {
       var checkpointStore = this;
       delete this.requestErrors[id];
       return this.unloadIfLoaded(id, 'Delete').then(function () {
         return webui.api.del('/api/checkpoints/' + encodeURIComponent(id));
       }).then(function (reply) {
         checkpointStore.applyDetails(reply.checkpoint);
-        webui.announce(reply.freed_bytes > 0
-          ? 'Deleted ' + reply.checkpoint.name + '. ' + webui.formatBytes(reply.freed_bytes) + ' freed.'
-          : 'Deleted ' + reply.checkpoint.name + '.');
-        webui.refreshSystem().catch(function () {});
-        return checkpointStore.fetch();
+        return reply;
       }, function (error) {
         checkpointStore.notes[id] = '';
         checkpointStore.requestErrors[id] = error.message;
         checkpointStore.notify();
         throw error;
+      });
+    },
+
+    // deleteFiles, announced; then the system line and the states are read again.
+    remove: function (id) {
+      var checkpointStore = this;
+      return this.deleteFiles(id).then(function (reply) {
+        webui.announce(reply.freed_bytes > 0
+          ? 'Deleted ' + reply.checkpoint.name + '. ' + webui.formatBytes(reply.freed_bytes) + ' freed.'
+          : 'Deleted ' + reply.checkpoint.name + '.');
+        webui.refreshSystem().catch(function () {});
+        return checkpointStore.fetch();
       });
     },
 

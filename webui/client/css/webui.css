@@ -2613,6 +2613,11 @@ h3[tabindex="-1"]:focus {
   overflow-wrap: anywhere;
 }
 
+.checkpoints-free-space {
+  padding: 0 0.25rem;
+  vertical-align: baseline;
+}
+
 .checkpoints-block {
   margin-bottom: 1.75rem;
 }
@@ -3285,6 +3290,47 @@ h3[tabindex="-1"]:focus {
   .add-model-status::before {
     animation: none;
   }
+}
+
+/* ---------- Free up space (#free-space-dialog) ---------- */
+
+.free-space-list {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.free-space-list:empty {
+  display: none;
+}
+
+.free-space-row {
+  margin-bottom: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.free-space-detail {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.free-space-status {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Empty it stays a live region, without a line of its own. */
+.free-space-status:empty {
+  height: 0;
+  margin: 0;
+}
+
+#free-space-question p {
+  flex-basis: 100%;
+}
+
+.free-space-total {
+  flex: 1 1 10rem;
 }
 
 /* ---------- Classifiers ---------- */

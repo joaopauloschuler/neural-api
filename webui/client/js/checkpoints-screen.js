@@ -464,6 +464,7 @@
     byId('checkpoints-folder-path').textContent = reply.folder;
     byId('checkpoints-disk-use').textContent = webui.formatBytes(reply.folder_bytes) + ' used';
     byId('checkpoints-disk-free').textContent = reply.free_bytes === null ? 'free space unknown' : webui.formatBytes(reply.free_bytes) + ' free';
+    byId('checkpoints-free-space').hidden = !webui.freeSpace.hasModels(null);
   }
 
   // The search box is written only where the code changes the search (routes, Clear filters).

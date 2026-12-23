@@ -76,7 +76,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   Text and Chat imports under `<data>/imported-datasets/`. You can cancel
   downloads or delete saved datasets. WebUI does not train language models.
 - **Models** lists models by task. Open a model to see its details and
-  available actions. **Add a chat model** accepts a folder on the server,
+  available actions. **Free up space…** deletes the files of several
+  downloaded models at once. **Add a chat model** accepts a folder on the server,
   a folder on your computer or a Hugging Face model.
 - **Activity**: every download, load and generation with its progress, the
   time left, and a button to stop it. **Notify me when a task finishes** shows

@@ -17,6 +17,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `docs/CLIENT.md` |
 | `client/js/job-notices.js` | The switch "Notify me when a task finishes" in Activity and its notifications; see "Activity panel" |
 | `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
+| `client/js/checkpoints-space.js` | The dialog "Free up space" (`#free-space-dialog`) |
 | `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
 | `client/js/home.js` | Recent results on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
@@ -81,6 +82,7 @@ The item id goes in the attribute named in the table.
 | `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
+| `tpl-free-space-row` | `#free-space-list` | `data-checkpoint-id` |
 | `tpl-home-result` | `#home-result-list` | none (the link's `href`) |
 | `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
@@ -1721,6 +1723,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-fits` | "Fits the server's memory", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "The server did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
 | `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder on the server: <path>" |
+| `#checkpoints-free-space` | "Free up space…" opens the dialog below. Hidden while no model can be listed there |
 | `#checkpoints-result-count` | Visually hidden, `aria-live="polite"`: "24 models" after each change of the search or a filter |
 | `#checkpoints-local`, `#checkpoints-local-list` | "On the server (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
 | `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
@@ -1821,6 +1824,27 @@ and the removal action for chat models from Hugging Face.
 | `#checkpoint-pane-remove` | "Remove from list" (accessible name "Remove from list <name>"). Disabled with a reason in `#checkpoint-pane-remove-reason` while the model downloads ("This model is downloading. Press Cancel download first.") or loads ("This model is loading into memory. Wait until it has loaded, then remove it."). Asks through `#confirm-dialog`: title "Remove <name> from the list?", text "This frees up to 1.2 GB of disk space. You can add it again later." when files are on disk ("up to": files another listed model uses stay, as with Delete; "This frees less than 1 MB of disk space." below half a megabyte), else "You can add it again later."; with " It is in memory now; the program frees that memory first." while it is loaded (the page frees it through `/api/unload`, as Delete does). Buttons Keep, "Remove but keep the files" (only with files; sends `{"keep_files": true}`), Remove. While the removal runs the button waits with "Removing <name>…". After the removal the pane closes, its hash goes, the focus goes to the search box and "<name> was removed." (with " 1.2 GB freed.") is announced; a refusal shows the server's sentence in `#checkpoint-pane-added-error` |
 
 A model that comes with the program has neither button.
+
+### Free up space (`#free-space-dialog`)
+
+Lists every model with files on disk, partly downloaded ones included,
+except models that come with the program and models the user added, imported
+or trained. The search and filters do not apply. Largest on disk first, then
+by name.
+
+| Element | Shows / sends |
+| --- | --- |
+| Row (`tpl-free-space-row`) | A checkbox named by the model. `detail`: "Chat · 2.9 GB", then "Partly downloaded", "in memory now" and "used recently in this browser" when they apply. A model that downloads or loads shows its state text and its checkbox is off. `note`: "Deleting…", or what the program waits for before it frees the memory. `error`: why the model was not deleted |
+| `#free-space-empty` | "No downloaded model is left here." |
+| `#free-space-total` | "Nothing selected", "3 selected · frees up to 12.3 GB" ("frees under 1 MB" below half a megabyte) |
+| `#free-space-delete` | "Delete", disabled with nothing selected and during a deletion. Opens the question |
+| `#free-space-question` | "Delete 3 models? This frees up to 12.3 GB of disk space. You can download them again later." With a model in memory: " <name> is in memory now; the program frees that memory first." Buttons "Keep" (has the focus) and "Delete 3 models" or "Delete model". The checkboxes wait. Escape answers Keep |
+| `#free-space-status` | `role="status"`, the result: "Deleted 3 models. 12.3 GB freed.", "Deleted 2 of 3 models. 8.1 GB freed. 1 was not deleted.", "<name> was not deleted." The focus then goes to the first checkbox, else to Close |
+
+Closing the dialog does not stop a deletion: opening it again shows where it
+is, and a result that comes while it is closed is announced. Another address
+closes the dialog. The focus returns to the button, or to the screen's
+heading when the button is gone.
 
 ### Add a chat model (`#add-model-dialog`)
 
