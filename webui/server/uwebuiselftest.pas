@@ -5717,6 +5717,36 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // The settings of a request for a summary reach the engine.
+    procedure ShortReplyChecks();
+    var
+      Backend: TWebUICoderBackend;
+      Messages: TNCMessages;
+      WholeReply, ShortReply: TNCReply;
+      WholeTokens: integer;
+    begin
+      Backend := TWebUICoderBackend.Create(Catalogue, Server.JobSystem,
+        Server.Handler.EngineSettings);
+      try
+        Backend.SetTask('tiny-chat', 'x');
+        SetLength(Messages, 1);
+        Messages[0] := NCMessage(nrUser, 'the cat');
+        WholeReply := Backend.Generate(Messages, [], nil);
+        WholeTokens := Backend.OutputTokens;
+        Backend.MaxReplyTokens := 1;
+        Backend.AvoidsReasoning := true;
+        ShortReply := Backend.Generate(Messages, [], nil);
+        Check((WholeTokens > 1) and (Backend.OutputTokens = 1) and
+          (ShortReply.StopReason = nsrTokenLimit) and
+          (Pos('<think>', WholeReply.Text) = 1) and
+          (Pos('<think>', ShortReply.Text) = 0), Format('coder: a request can' +
+          ' limit its reply and turn the reasoning off (%d tokens, %d without)',
+          [Backend.OutputTokens, WholeTokens]));
+      finally
+        Backend.Free;
+      end;
+    end;
+
     procedure Look();
     begin
       FreeAndNil(Snapshot);
@@ -5929,6 +5959,11 @@ function RunWebUISelfTest(): integer;
         not FileExists(WorkFolder + '/rejected'),
         'coder: Stop rejects the pending request and ends the turn');
 
+      IsSeen := RunScript(['I finished.', 'I finished.', 'I finished.'], 'idle');
+      Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
+        (Pos('the same reply', LastEvent('ended').Get('error', '')) > 0),
+        'coder: the same reply again and again ends the turn with the reason');
+
       IsSeen := RunScript(['<runcode>touch started; sleep 30</runcode>'],
         'waiting_for_approval') and (Answer(PendingId(), 'true') = '200');
       StartTick := GetTickCount64();
@@ -6055,8 +6090,10 @@ function RunWebUISelfTest(): integer;
         LastEvent('ended').AsJSON]));
       FreeAndNil(Server);
 
-      StartServer('', nil, ['--ctx', '1024', '--max-new-tokens', '3']);
+      StartServer('', nil, ['--ctx', '1024', '--max-new-tokens', '3', '--format',
+        'qwen3_5']); // its template opens the reasoning
       VisionChecks();
+      ShortReplyChecks();
     finally
       Snapshot.Free;
       Server.Free;

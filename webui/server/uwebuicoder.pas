@@ -68,6 +68,9 @@ type
     InputTokens, OutputTokens: integer;
     ContextLength: integer; // set before the reply starts; 0 = not loaded
     TakesPictures: boolean; // set with ContextLength
+    // Of the request, set before the job is submitted; see TNCBackend.
+    MaxReplyTokens: integer;
+    AvoidsReasoning: boolean;
     // OnText (may be nil) is called on the compute thread.
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
@@ -234,6 +237,8 @@ const
     ' or stop it, then try again.';
   csReplyCancelledText = 'The reply of the model was cancelled. Send a task to' +
     ' go on with this conversation.';
+  csSameReplyText = 'The model wrote the same reply several times in a row, without' +
+    ' commands or an answer.';
   csTurnResultNames: array[TNCTurnResult] of string = ('answered', 'step_limit',
     'not_approved', 'context_full', 'stopped');
   csWriteResultNames: array[TNCWriteResult] of string = ('done', 'failed',
@@ -338,6 +343,8 @@ begin
     ContextLength := Backend.ContextLength();
     TakesPictures := Backend.TakesPictures();
     Backend.StopCheck := @ShouldStop;
+    Backend.MaxReplyTokens := MaxReplyTokens;
+    Backend.AvoidsReasoning := AvoidsReasoning;
     // The backend calls the handler it finds on the engine.
     Engine.OnDecodeStep := @DecodeStep;
     try
@@ -412,6 +419,8 @@ begin
   Job := TWebUICoderReplyJob.Create(FJobTitle, FCatalogue,
     FJobSystem.CheckpointSlot, Local.Entry, FEngineSettings, Messages,
     StopStrings, OnText, StopCheck);
+  Job.MaxReplyTokens := MaxReplyTokens;
+  Job.AvoidsReasoning := AvoidsReasoning;
   try
     FJobSystem.SubmitHeld(Job); // frees Job when it raises
   except
@@ -680,6 +689,11 @@ begin
   ErrorText := '';
   try
     ResultName := csTurnResultNames[FLoop.RunTurn(Task)];
+    if FLoop.EndedOnSameReply then
+    begin
+      ResultName := 'error';
+      ErrorText := csSameReplyText;
+    end;
   except
     on E: ENCBackendError do ErrorText := E.Message;
     on E: Exception do
