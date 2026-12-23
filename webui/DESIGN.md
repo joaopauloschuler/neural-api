@@ -561,13 +561,14 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | `#speak-checkpoint-panel` | Slot for the checkpoint panel |
 | `#speak-form`, `#speak-text` | Text to speak; the placeholder ends with "(Ctrl+Enter speaks it)" |
 | `#speak-voice` | One `<option>` per voice of the checkpoint; label "Name · accent, gender" |
-| `#speak-speed`, `#speak-speed-value` | Range 0.5 to 2.0, shown as "1.0×" |
+| `#speak-reuse-note` | Under the text box after a reuse, also announced: "The voice model of this clip is not on the server; the voice model was left as it is." and/or 'The voice "Emma" is not available in this voice model. Check the voice before you press Speak.'; `hidden` again at the next reuse, at Speak and when the voice or the voice model changes |
+| `#speak-speed`, `#speak-speed-value` | Range 0.5 to 2.0, shown as "1.0×", "1.3×" or "1.25×" |
 | `#speak-submit`, `#speak-stop`, `#speak-submit-reason` | Disabled while the text is empty or no checkpoint is on disk |
 | `#speak-progress`, `#speak-loading-name`, `#speak-phase-log`, `#speak-phase-details` | Loading |
 | `#speak-progress-text`, `#speak-progress-eta`, `#speak-progress-bar` | Generation progress: "Speaking part 2 of 3" (the live region; "Stopping…" after Stop), then "0:04 · about 2 s left" (not live) |
 | `#speak-error`, `#speak-error-title`, `#speak-error-text` | Failure |
 | `#speak-result-empty` | Remove `hidden` (and set `hidden` on `#speak-result-clip`) while there is no clip |
-| `#speak-result-text`, `#speak-player`, `#speak-download`, `#speak-delete` | The current clip: its text, the `<audio>` source, "Save" (the file link), "Delete" |
+| `#speak-result-text`, `#speak-result-detail`, `#speak-player`, `#speak-download`, `#speak-reuse`, `#speak-delete` | The current clip: its text, "Emma · 1.3× · Kokoro 82M" (missing parts are left out), the `<audio>` source, "Save" (the file link), "Use these settings" (text, voice, speed and voice model), "Delete" |
 | `#speak-save-mp3`, `#speak-mp3-reason`, `#speak-mp3-error` | "Save as MP3" (a button beside "Save"): the server makes the MP3 once and the browser saves it as `speech-<id>.mp3`. While it is made the label is "Making the MP3…" and the button is disabled. Where the program ffmpeg or its MP3 encoder is missing the button is disabled and `#speak-mp3-reason` (under the buttons) shows the server's sentence, for example "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; a failure's sentence goes to `#speak-mp3-error` (`role="alert"`) |
 | `#speak-result-note` | "Some words could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
 | `#speak-recent`, `#speak-clip-list` | Clip rows, newest first. Set `hidden` on `#speak-recent` when the list is empty |
@@ -575,13 +576,14 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | `#speak-recent-more` | "Show more": the next 20 clips; `hidden` once every kept clip is listed |
 
 Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"`
-(voice name), `data-field="duration"` ("0:06"), `data-action="play"` (puts the
+(Speak: "Emma", or "Emma · 1.3×" when the speed is not 1), `data-field="duration"` ("0:06"), `data-action="play"` (puts the
 clip in `#speak-player` and plays it), `data-action="download"` (an `<a>`
 labelled "Save clip": set `href` and `download`), `data-action="save-mp3"`
 (a button showing "MP3", labelled "Save clip as MP3", "Making the MP3…" while
 it is made; `hidden` in the template, shown on Speak, Music and Synth Sound; disabled with
 the reason as its tooltip and `aria-describedby` on `#speak-mp3-reason` when
-MP3 files cannot be made), `data-action="delete"`. "Save" stays the word for
+MP3 files cannot be made), `data-action="reuse-settings"` ("Reuse settings";
+`hidden` in the template, shown on Speak, Music and Synth Sound), `data-action="delete"`. "Save" stays the word for
 saving a result file; "Download" is kept for models and Hugging Face datasets.
 
 ## Shared controls for Music and Synth Sound

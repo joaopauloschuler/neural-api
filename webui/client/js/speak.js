@@ -15,10 +15,13 @@
   // The server's default speed until the user or the remembered form sets one.
   var speedDefault = webui.defaultedSlider(speedSlider, function () {
     showSpeed();
-  });
+  }, true);
   var speedValue = byId('speak-speed-value');
   var resultNote = byId('speak-result-note');
-  var wantedVoice = null;       // from the remembered form until the voice list arrives
+  var reuseNote = byId('speak-reuse-note');
+  var noteModelId = null;       // the model the voices were of when the reuse note was shown
+  var wantedVoice = null;       // of the remembered form or a clip, until a voice list on disk is checked
+  var clipVoiceName = '';       // the name of wantedVoice when it comes from a clip
   var shownVoicesKey = '';
   var limits = null;            // "limits" of the voice model in GET /api/checkpoints/<id>
   var taskScreen = null;
@@ -27,8 +30,57 @@
     return Array.from(text).length;
   }
 
+  // "1.0×", "1.3×", "1.25×"; '' without a speed.
+  function speedText(speed) {
+    var text = webui.formatSettingValue(speed);
+    return text && (text.indexOf('.') < 0 ? text + '.0' : text) + '×';
+  }
+
   function showSpeed() {
-    speedValue.textContent = Number(speedSlider.value).toFixed(1) + '×';
+    speedValue.textContent = speedText(Number(speedSlider.value));
+  }
+
+  function hideReuseNote() {
+    reuseNote.textContent = '';
+    reuseNote.hidden = true;
+  }
+
+  // Adds the sentence to the reuse note and announces it.
+  function addReuseNote(sentence) {
+    reuseNote.textContent += (reuseNote.textContent ? ' ' : '') + sentence;
+    reuseNote.hidden = false;
+    noteModelId = (webui.checkpoints.availability('speech').entry || {}).id;
+    webui.announce(sentence);
+  }
+
+  function isVoiceListed(voiceId) {
+    return Array.prototype.some.call(voiceSelect.options, function (option) {
+      return option.value === voiceId;
+    });
+  }
+
+  // Shows wantedVoice when it is listed. A list on disk without it settles the choice:
+  // the shown voice stays, and the note names a voice that came from a clip.
+  function chooseWantedVoice(isReady) {
+    if (!wantedVoice) {
+      return;
+    }
+    var isListed = isVoiceListed(wantedVoice);
+    if (isListed) {
+      voiceSelect.value = wantedVoice;
+    }
+    if (!isReady || voiceSelect.options.length === 0) {
+      return;
+    }
+    var missingName = isListed ? '' : clipVoiceName;
+    wantedVoice = null;
+    clipVoiceName = '';
+    if (missingName) {
+      addReuseNote('The voice "' + missingName + '" is not available in this voice model. Check the voice before you press Speak.');
+    }
+    if (!isListed) {
+      taskScreen.rememberForm();
+    }
   }
 
   function voiceLabel(voice) {
@@ -40,6 +92,9 @@
   // disk only the voices on disk (a missing optional voice file is skipped).
   function fillVoices(entry, isReady) {
     applyLimits(entry);
+    if (entry && entry.id !== noteModelId) {
+      hideReuseNote();
+    }
     var voices = ((entry && entry.voices) || []).filter(function (voice) {
       return voice.on_disk || !isReady;
     });
@@ -49,11 +104,16 @@
     var key = (isReady ? 'ready:' : 'all:') + voices.map(function (voice) {
       return voice.id;
     }).join(',');
-    if (key === shownVoicesKey) {
-      return;
+    if (key !== shownVoicesKey) {
+      shownVoicesKey = key;
+      listVoices(voices);
     }
-    shownVoicesKey = key;
-    var keepVoice = wantedVoice || voiceSelect.value;
+    chooseWantedVoice(isReady);
+  }
+
+  // Keeps the shown voice when it is listed, else shows the first, the default voice.
+  function listVoices(voices) {
+    var shownVoice = voiceSelect.value;
     voiceSelect.textContent = '';
     voices.forEach(function (voice) {
       var option = document.createElement('option');
@@ -61,14 +121,9 @@
       option.textContent = voiceLabel(voice);
       voiceSelect.appendChild(option);
     });
-    if (voices.some(function (voice) {
-      return voice.id === keepVoice;
-    })) {
-      voiceSelect.value = keepVoice;
-      wantedVoice = null;
+    if (isVoiceListed(shownVoice)) {
+      voiceSelect.value = shownVoice;
     } else if (voices.length > 0) {
-      // A remembered voice that is not on disk: the default voice instead.
-      wantedVoice = null;
       voiceSelect.value = voices[0].id;
       taskScreen.rememberForm();
     }
@@ -102,12 +157,6 @@
     }
     if (typeof values.voice === 'string' && values.voice) {
       wantedVoice = values.voice;
-      if (Array.prototype.some.call(voiceSelect.options, function (option) {
-        return option.value === values.voice;
-      })) {
-        voiceSelect.value = values.voice;
-        wantedVoice = null;
-      }
     }
     if (typeof values.speed === 'number' && values.speed > 0) {
       speedDefault.setChosen(values.speed);
@@ -138,6 +187,34 @@
     return (output.info && output.info.voice_name) || (output.settings && output.settings.voice) || '';
   }
 
+  // Text and speed for the form. The voice goes through wantedVoice, set before select()
+  // because that may list the clip's voices at once or when their details arrive.
+  function settingsFromOutput(output) {
+    var settings = output.settings || {};
+    var checkpointId = (output.checkpoint || {}).id;
+    var checkpoints = webui.checkpoints;
+    hideReuseNote();
+    wantedVoice = settings.voice || null;
+    clipVoiceName = wantedVoice ? voiceName(output) : '';
+    if (checkpoints.onDisk('speech').some(function (entry) {
+      return entry.id === checkpointId;
+    })) {
+      checkpoints.select('speech', checkpointId);
+    } else {
+      addReuseNote('The voice model of this clip is not on the server; the voice model was left as it is.');
+      var availability = checkpoints.availability('speech');
+      if (availability.entry && checkpoints.hasDetails(availability.entry)) {
+        fillVoices(availability.entry, availability.state === 'ready');
+      }
+    }
+    return { text: settings.text, speed: settings.speed };
+  }
+
+  function requestBody(values) {
+    hideReuseNote();
+    return { text: values.text, voice: values.voice, speed: values.speed };
+  }
+
   // True when the G2P cut, skipped or could not read part of the text.
   function hasSkippedText(info) {
     return !!(info && (info.truncated || info.skipped_symbols || info.unknown_word_count > 0));
@@ -147,13 +224,16 @@
   function renderResult(output) {
     var settings = output.settings || {};
     webui.setTextIfChanged(byId('speak-result-text'), settings.text || '');
+    webui.setTextIfChanged(byId('speak-result-detail'),
+      [voiceName(output), speedText(settings.speed), (output.checkpoint || {}).name].filter(Boolean).join(' · '));
     resultNote.hidden = !hasSkippedText(output.info);
   }
 
   function renderItem(output) {
+    var speed = (output.settings || {}).speed;
     return webui.taskScreen.audioClipRow(output, {
       excerpt: webui.taskScreen.excerpt(output.settings && output.settings.text),
-      detail: voiceName(output),
+      detail: [voiceName(output), speed === 1 ? '' : speedText(speed)].filter(Boolean).join(' · '),
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
     });
   }
@@ -162,7 +242,11 @@
   showSpeed();
   voiceSelect.addEventListener('change', function () {
     wantedVoice = null;
+    clipVoiceName = '';
+    hideReuseNote();
   });
+  // Capture: before the choice itself lists the new model's voices, which may add a note.
+  byId('speak-checkpoint-choice').addEventListener('change', hideReuseNote, true);
 
   taskScreen = webui.createTaskScreen({
     screen: 'speak',
@@ -192,12 +276,11 @@
     readForm: readForm,
     writeForm: writeForm,
     validate: validate,
-    requestBody: function (values) {
-      return { text: values.text, voice: values.voice, speed: values.speed };
-    },
+    requestBody: requestBody,
+    settingsFromOutput: settingsFromOutput,
     hasMp3: true,
     playerId: 'speak-player',
-    resultActionIds: { remove: 'speak-delete' },
+    resultActionIds: { reuse: 'speak-reuse', remove: 'speak-delete' },
     renderResult: renderResult,
     renderItem: renderItem
   });
