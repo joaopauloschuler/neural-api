@@ -34,6 +34,8 @@
   var partStart = byId('transcribe-part-start');
   var partEnd = byId('transcribe-part-end');
   var languageSelect = byId('transcribe-language');
+  var spokenRadio = byId('transcribe-task-transcribe');
+  var translateRadio = byId('transcribe-task-translate');
   var reuseNote = byId('transcribe-reuse-note');
   var textBox = byId('transcribe-result-text');
   var copyButton = byId('transcribe-copy');
@@ -691,7 +693,8 @@
   }
 
   function readForm() {
-    return { language: languagesKey === null ? wantedLanguage : languageSelect.value };
+    return { language: languagesKey === null ? wantedLanguage : languageSelect.value,
+      task: translateRadio.checked ? 'translate' : 'transcribe' };
   }
 
   // values.model comes only from Reuse settings; the sound is not kept, so the note says so.
@@ -702,6 +705,7 @@
         languageSelect.value = isLanguageListed(wantedLanguage) ? wantedLanguage : '';
       }
     }
+    (values.task === 'translate' ? translateRadio : spokenRadio).checked = true;
     if (typeof values.model !== 'string') {
       return;
     }
@@ -727,13 +731,15 @@
     return choice.chosen() ? choice.reason() : 'Choose a sound file first.';
   }
 
-  // The upload, then POST /api/transcribe; no language means Detect. Of several sections only the first
+  // The upload, then POST /api/transcribe; no language means Detect, and no task is sent to a model that
+  // cannot translate. Of several sections only the first
   // is sent here: the task screen sends the others from sentEntries, also when another sound is chosen by then.
   function requestBody(values) {
     var item = choice.chosen();
     var samples = item.samples;
     var recordingId = webui.newId('rec-');
     var sections = null;
+    var task = limits.can_translate ? values.task : null;
     sentItem = item;
     sentPart = chosenPart(item);
     if (sentPart.isWhole && isOverLimit(item.seconds)) {
@@ -750,6 +756,9 @@
       }
       if (values.language) {
         body.language = values.language;
+      }
+      if (task) {
+        body.task = task;
       }
       if (sections) {
         body.recording = { id: recordingId, part: sections.indexOf(part) + 1, part_count: sections.length,
@@ -780,19 +789,29 @@
     return outputSource(output).name || 'Sound file';
   }
 
-  // "interview.m4a" -> "interview.txt".
-  function fileName(output) {
-    var source = outputSource(output);
-    var base = source.name ? webui.taskScreen.baseName(source.name) : '';
-    return (base || 'transcript-' + output.id) + '.txt';
+  // Whether the text is an English translation; a text without a task is in the spoken language.
+  function isTranslated(output) {
+    return (output.settings || {}).task === 'translate';
   }
 
-  // "English, detected · 3:12 · Whisper Base · took 1 min 2 s".
+  // "interview.m4a" -> "interview".
+  function sourceBase(output) {
+    var source = outputSource(output);
+    return (source.name && webui.taskScreen.baseName(source.name)) || 'transcript-' + output.id;
+  }
+
+  // "interview.m4a" -> "interview.txt", translated "interview (English).txt".
+  function fileName(output) {
+    return sourceBase(output) + (isTranslated(output) ? ' (English)' : '') + '.txt';
+  }
+
+  // "Portuguese, detected, translated to English · 3:12 · Whisper Base · took 1 min 2 s".
   function resultDetailText(output) {
     var info = output.info || {};
     var parts = [];
     if (info.language_name) {
-      parts.push(info.language_name + (info.is_language_detected ? ', detected' : ''));
+      parts.push(info.language_name + (info.is_language_detected ? ', detected' : '') +
+        (isTranslated(output) ? ', translated to English' : ''));
     }
     if (typeof info.duration_seconds === 'number') {
       parts.push(webui.taskScreen.clipDuration(info.duration_seconds));
@@ -1040,8 +1059,9 @@
   // Joins the files of all sections of the output's recording and saves them as one; saves nothing when one cannot be read.
   async function saveWhole(output, format) {
     var join = webui.transcriptJoin;
-    // "interview (10m00s-20m00s)" -> "interview (whole).txt"; see partName.
-    var name = webui.taskScreen.baseName(fileName(output)).replace(/ \([\dhms]+-[\dhms]+\)$/, '') + ' (whole).' + format;
+    // "interview (10m00s-20m00s)" -> "interview (whole).txt", translated "interview (whole, English).txt"; see partName.
+    var name = sourceBase(output).replace(/ \([\dhms]+-[\dhms]+\)$/, '') +
+      (isTranslated(output) ? ' (whole, English).' : ' (whole).') + format;
 
     function refuse(reason) {
       showWholeResult('', '"' + name + '" was not saved. ' + reason);
@@ -1102,7 +1122,8 @@
     webui.fillFields(row, {
       name: sourceName(output),
       preview: info.preview || 'No speech was found in this sound.',
-      duration: typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : ''
+      duration: [typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : '',
+        isTranslated(output) ? 'in English' : ''].filter(Boolean).join(' · ')
     });
     return row;
   }
@@ -1167,7 +1188,7 @@
     },
     settingsFromOutput: function (output) {
       return { language: (output.settings && output.settings.language) || '',
-        model: output.checkpoint && output.checkpoint.id };
+        task: isTranslated(output) ? 'translate' : 'transcribe', model: output.checkpoint && output.checkpoint.id };
     },
     formFocus: function () {
       if (isRecorderBusy()) {
@@ -1190,6 +1211,7 @@
     if (entry && entry.limits) {
       limits = entry.limits;
       fillLanguages(limits.languages || []);
+      byId('transcribe-task').hidden = !limits.can_translate;
       var item = choice.chosen();
       if (item && !item.isReading && !item.isPartChosen) {
         presetPart(item);

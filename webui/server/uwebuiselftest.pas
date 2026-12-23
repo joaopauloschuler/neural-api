@@ -12504,11 +12504,19 @@ function RunWebUISelfTest(): integer;
       Body := Server.Call('GET', '/api/checkpoints/pico-whisper', '');
       Check((Pos('"limits" : { "seconds_max" : 600, "upload_bytes_max" :' +
         ' 33554432, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
-        ' "channels_max" : 2, "languages" : [{ "code" : "en", "name" :' +
-        ' "English" }, { "code" : "zh"', Body) > 0) and
+        ' "channels_max" : 2, "can_translate" : false, "languages" :' +
+        ' [{ "code" : "en", "name" : "English" }, { "code" : "zh"', Body) > 0) and
         (Pos('{ "code" : "su", "name" : "Sundanese" }]', Body) > 0),
         'transcribe: GET /api/checkpoints/<id> gives the limits and the 99' +
-        ' languages: ' + Copy(Body, Pos('"limits"', Body), 300));
+        ' languages; an English-only model cannot translate: ' +
+        Copy(Body, Pos('"limits"', Body), 300));
+      Check(CanWhisperEntryTranslate(Catalogue.FindById('missing-whisper')),
+        'transcribe: a model without a readable config.json counts as able to' +
+        ' translate');
+      Check(IsWhisperTextUnspaced('ja', false) and
+        not IsWhisperTextUnspaced('ja', true) and
+        not IsWhisperTextUnspaced('pt', false), 'transcribe: subtitles split' +
+        ' Japanese into characters, not its English translation');
 
       UploadId := PostAudio(SampleWav(22050, 2, 22050), 'audio/wav');
       Check((Copy(UploadId, 1, 4) = '200 ') and (Info <> nil) and
@@ -12549,6 +12557,12 @@ function RunWebUISelfTest(): integer;
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "language": 7}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "task": "Translate"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "task": 7}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "task": "translate"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "part_start_seconds": -1}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "part_start_seconds": "5"}') + '|' +
@@ -12563,12 +12577,18 @@ function RunWebUISelfTest(): integer;
         '", "model": "missing-whisper"}');
       Check(ErrorText = '400 source_missing|404 upload_unknown|400' +
         ' source_invalid|404 upload_unknown|400 language_unknown|400' +
-        ' language_unknown|400 part_start_invalid|400 part_start_invalid|400' +
+        ' language_unknown|400 task_invalid|400 task_invalid|400' +
+        ' translation_not_offered|400 part_start_invalid|400 part_start_invalid|400' +
         ' part_start_invalid|recording_invalid x12|400 name_invalid|400 wrong_model|409' +
         ' model_not_downloaded', 'transcribe: the refusals: ' + ErrorText);
       Check(not AudioGone(UploadId) and FileExists(Uploads.UploadsDir +
         ImageId + '.png'), 'transcribe: uploads a request refused before' +
         ' taking them stay, an image upload too');
+      Body := Server.Call('POST', csWebUITranscribePath, '{"upload": "' +
+        UploadId + '", "task": "translate"}');
+      Check(Pos('Pico Whisper knows only English, so it cannot translate.' +
+        ' Choose \"The spoken language\", or another model.', Body) > 0,
+        'transcribe: the refusal of a translation names the model: ' + Body);
 
       IsInState := RunTranscribe('{"upload": "' + UploadId + '", "name":' +
         ' "clip.mp3", "language": null}', 'done');
@@ -12597,6 +12617,7 @@ function RunWebUISelfTest(): integer;
         (Settings.Objects['source'].AsJSON =
         '{ "kind" : "upload", "name" : "clip.mp3" }') and
         (Settings.Find('language') is TJSONNull) and
+        (Settings.Get('task', '') = 'transcribe') and
         (Settings.Find('part_start_seconds') = nil) and
         (Output.Get('url', '') = '/files/transcript/' + Output.Get('id', '') +
         '.txt') and (Pos('"Reading the model"', Phases) > 0) and
@@ -12641,7 +12662,7 @@ function RunWebUISelfTest(): integer;
       WebUISubtitleFailureForTest := true;
       try
         IsInState := RunTranscribe('{"upload": "' + UploadId +
-          '", "part_start_seconds": 660.5, "recording": {"id": "rec-1",' +
+          '", "task": "transcribe", "part_start_seconds": 660.5, "recording": {"id": "rec-1",' +
           ' "part": 2, "part_count": 3, "seconds": 1300.5}}', 'done');
       finally
         WebUISubtitleFailureForTest := false;
@@ -12656,13 +12677,14 @@ function RunWebUISelfTest(): integer;
         ' subtitle file and leaves none: ' + Phases);
       Check(IsInState and (Abs(Output.Objects['settings'].Get(
         'part_start_seconds', 0.0) - 660.5) < 1e-9) and
+        (Output.Objects['settings'].Get('task', '') = 'transcribe') and
         (Output.Objects['settings'].Objects['recording'].Get('id', '') =
         'rec-1') and
         (Output.Objects['settings'].Objects['recording'].Get('part', 0) = 2) and
         (Output.Objects['settings'].Objects['recording'].Get('part_count', 0) = 3) and
         (Abs(Output.Objects['settings'].Objects['recording'].Get('seconds', 0.0) -
         1300.5) < 1e-9),
-        'transcribe: the settings hold part_start_seconds and recording');
+        'transcribe: the settings hold task, part_start_seconds and recording');
 
       PublishSection('rec-other', 'fr', 'Bonjour');
       PublishSection('rec-2', 'de', '');

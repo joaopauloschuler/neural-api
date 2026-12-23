@@ -342,7 +342,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 (see `POST /api/cutout/video`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
-2, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages), see
+2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
 `POST /api/transcribe`. Trained classifiers (family
 `cai-image-classifier`) carry `limits` and `classifier`, see `POST
 /api/classify`. Speech voices, music
@@ -1768,7 +1768,8 @@ CPU as `use_graphics_card` says. Body:
 ```jsonc
 {"upload": "<id from POST /api/uploads/audio>",
  "name": "interview.mp3",   // optional: the file name the user chose, display only
- "language": "pt",          // optional: absent or null = detect
+ "language": "pt",          // optional: the spoken language; absent or null = detect
+ "task": "translate",       // optional: "translate" = the text in English; absent, null or "transcribe" = in the spoken language
  "part_start_seconds": 660, // optional: where the upload began in the user's longer recording
  "recording": {"id": "rec-mfa1x2", "part": 2, "part_count": 13, "seconds": 7200},
                             // optional: the upload is a section of a recording sent as several jobs
@@ -1783,6 +1784,8 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
 | --- | --- | --- |
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "transcription model" |
 | 400 | `language_unknown` | `language` is not a code of `limits.languages` (the same 99 for every Whisper entry): ""language" must be one of the codes of limits.languages, such as "en", or absent to detect the language. Choose a language in the list, then press Transcribe again." |
+| 400 | `task_invalid` | `task` is another value: ""task" must be "transcribe" or "translate", or absent." |
+| 400 | `translation_not_offered` | `task` is `translate` and the model is English-only (`limits.can_translate` false): "<name> knows only English, so it cannot translate. Choose "The spoken language", or another model." |
 | 400 | `part_start_invalid` | `part_start_seconds` is not a finite number of 0 or more: ""part_start_seconds" must be a number of seconds, 0 or more, or absent for a whole recording. Choose the part again, then press Transcribe again." |
 | 400 | `recording_invalid` | `recording` is not an object with `id` (1 to 64 letters a-z, digits or `-`), `part` and `part_count` (whole numbers, 1 <= `part` <= `part_count` <= 100) and `seconds` (the length of the whole recording, finite and above 0): ""recording" must be {...}, or absent. Choose the recording again, then press Transcribe again." |
 | 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
@@ -1823,7 +1826,8 @@ uses it. A job with a `recording` and no `language` first looks for the earliest
 stored transcript of the same `recording.id` that has text, and takes its language
 instead (`FindRecordingLanguage`), so that all sections get one language; jobs run in
 order, so the page need not wait between sections. The decoder then starts from `<|startoftranscript|><|lang|>
-<|transcribe|><|notimestamps|>` (`WhisperPrologue`) and takes the likeliest
+<|transcribe|><|notimestamps|>` (`WhisperPrologue`; a translation has `<|translate|>`
+for `<|transcribe|>`) and takes the likeliest
 token at each step (`DecodeWhisperGreedy`, as the example) until the end
 token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
 left out of the text. A part whose decode reaches 224 tokens without the end
@@ -1832,6 +1836,9 @@ unfinished character at the cut is dropped, and the part is counted in
 `info.cut_part_count`. The parts' texts are joined with a space. A model
 whose vocabulary is below 51,865 tokens (English only; none is in the
 catalogue) fails a request for a language other than `en`.
+Turbo and distilled checkpoints have the token `<|translate|>` but are not
+trained to translate: `can_translate` is true for them, and the text may stay
+in the spoken language.
 Limits of this method: in speech without a pause between seconds 25 and 30
 of a part, a word cut by the part boundary may be lost or doubled;
 each decode step runs the whole decoder again (the library has no key-value
@@ -1851,7 +1858,7 @@ files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
  "srt_url": "/files/transcript/20261214-101500-123.srt",
  "vtt_url": "/files/transcript/20261214-101500-123.vtt",
  "checkpoint": {"id": "whisper-base", "name": "Whisper Base"},
- "settings": {"language": null, "source": {"kind": "upload", "name": "interview.mp3"}},
+ "settings": {"language": null, "task": "transcribe", "source": {"kind": "upload", "name": "interview.mp3"}},
  "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
    "is_language_detected": true, "part_count": 1, "token_count": 23,
    "cut_part_count": 0, "preview": "The start of the text, on one line",
@@ -1885,7 +1892,8 @@ come from the decoder's attention to the sound (`WhisperWordTimestamps`),
 narrowed to where the word is not quiet. Next to a pause with noise or music
 in it, a word may take up to 2 seconds of the pause. Where the
 aligned words do not give the text of a part, that part's time is shared over
-its text by character count.
+its text by character count. The times of a translation are less exact, since
+its words follow the order of English, not of the speech.
 
 `settings.part_start_seconds` is the number of the request, absent when the
 request had none. The server only stores it: the subtitle files count from the
@@ -1894,7 +1902,9 @@ start of the upload, and the page adds it to the times it shows.
 the transcripts of one recording share its `id`. `info.is_language_detected` is
 also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
-the one used (null on an English-only model asked for no language).
+the one used (null on an English-only model asked for no language); both are
+the spoken language, also for a translation. `settings.task` is `transcribe` or
+`translate`; a record without it is in the spoken language.
 `info.preview` is the text on one line (control characters as spaces),
 at most 200 bytes cut between two characters, with "..." added when cut.
 `info.cut_part_count` above 0 means part of the speech may be missing from
@@ -1919,8 +1929,8 @@ other features.
    speech into text."); until then a Whisper entry of the catalogue reaches
    code that has no `transcribe` key.
 2. Take `limits` from `GET /api/checkpoints/<id>` of the chosen model: the
-   language list (a "Detect" choice first, sending no `language`) and
-   `seconds_max`.
+   language list (a "Detect" choice first, sending no `language`),
+   `seconds_max`, and `can_translate` (offer the translation only when true).
 3. Let the user choose a sound file (drop, Choose; any format the browser
    plays). Decode it in the browser (`AudioContext.decodeAudioData`), mix to
    mono and resample to 16 kHz (`OfflineAudioContext` of 1 channel at
@@ -1940,13 +1950,13 @@ other features.
    same form.
 5. `POST /api/uploads/audio` with `Content-Type: application/octet-stream`,
    then `POST /api/transcribe` with the upload id, the original file name as
-   `name`, `language` when one is chosen, and `model`.
+   `name`, `language` when one is chosen, `task`, and `model`.
 6. Follow the job as the other features (phases, "Part i of n", ETA, Stop).
 7. Show the result as text the user can select, with Copy and Download
    (`url`, a `.txt`), the detected or chosen language ("English, detected"),
    the length and the model; the gallery lists earlier transcripts by
    `info.preview` (the whole text from `url`). "Reuse settings" sets the
-   model and the language; the sound is not kept, so the user chooses the
+   model, the language and the task; the sound is not kept, so the user chooses the
    file again.
 
 ## Cut Out

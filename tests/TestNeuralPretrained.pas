@@ -1043,6 +1043,7 @@ type
     procedure TestSeamlessM4Tv2RelKeyConfigFromJSONFile;
     procedure TestSeamlessM4Tv2RelKeyS2TTParity;
     procedure TestWhisperConfigFromJSONFile;
+    procedure TestWhisperPrologue;
     procedure TestWhisperParity;
     procedure TestWhisperWordTimestamps;
     procedure TestWhisperWordTimestampsSplitOnCharacters;
@@ -29676,6 +29677,60 @@ begin
         Pos('BuildWhisperFromSafeTensors', E.Message) > 0);
   end;
   NN.Free;
+end;
+
+// WhisperPrologue for both tasks, and its refusal to translate with a
+// tokenizer that has no <|translate|>.
+procedure TTestNeuralPretrained.TestWhisperPrologue;
+
+  // The prologue ids of a tokenizer with TaskTokens, joined by spaces.
+  function PrologueText(const TaskTokens, LanguageCode: string;
+    IsTranslating: boolean): string;
+  var
+    Tokenizer: TNeuralHFTokenizer;
+    Config: TWhisperConfig;
+    FileName: string;
+    Token: integer;
+  begin
+    Config := Default(TWhisperConfig);
+    Config.DecoderStartTokenId := 1;
+    FileName := WriteTempJSON('{"added_tokens": [' +
+      '{"id": 1, "content": "<|startoftranscript|>", "special": true},' +
+      '{"id": 2, "content": "<|pt|>", "special": true},' + TaskTokens +
+      '{"id": 5, "content": "<|notimestamps|>", "special": true}],' +
+      ' "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}}');
+    Tokenizer := TNeuralHFTokenizer.Create;
+    try
+      Tokenizer.LoadFromFile(FileName);
+      Result := '';
+      for Token in WhisperPrologue(Tokenizer, Config, LanguageCode,
+        IsTranslating) do Result := Result + ' ' + IntToStr(Token);
+    finally
+      Tokenizer.Free;
+      DeleteFile(FileName);
+    end;
+  end;
+
+const
+  csTranscribeToken =
+    '{"id": 4, "content": "<|transcribe|>", "special": true},';
+  csTranslateToken =
+    '{"id": 3, "content": "<|translate|>", "special": true},';
+begin
+  AssertEquals('transcribe', ' 1 2 4 5', PrologueText(csTranslateToken +
+    csTranscribeToken, 'pt', false));
+  AssertEquals('translate', ' 1 2 3 5', PrologueText(csTranslateToken +
+    csTranscribeToken, 'pt', true));
+  AssertEquals('transcribe without language and task tokens', ' 1 5',
+    PrologueText('', '', false));
+  try
+    PrologueText(csTranscribeToken, 'pt', true);
+    Fail('a tokenizer without <|translate|> must be refused');
+  except
+    on E: EPretrainedImportError do
+      AssertTrue('the refusal names the token: ' + E.Message,
+        Pos('<|translate|>', E.Message) > 0);
+  end;
 end;
 
 // Verifies the Whisper import target - the FIRST SPEECH model parity test:

@@ -725,7 +725,8 @@ and Classify. `limits.edit` of the details reply is added by
 **Transcribe (`server/uwebuitranscribe.pas`, `server/uwebuiuploads.pas`)**:
 `TWebUITranscribeFeature` serves `POST /api/transcribe` for the entries of
 task `transcribe` (family `whisper`). It checks the model
-(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, then
+(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, the task (`CanWhisperEntryTranslate`
+reads the vocabulary size in the model's `config.json`), then
 the source with `CheckUploadSourceRequest`, last because it takes the upload.
 The upload store and route serve two kinds (`TWebUIUploadKind`): one store,
 and per kind a cap of 10 waiting uploads, a route (`/api/uploads`,

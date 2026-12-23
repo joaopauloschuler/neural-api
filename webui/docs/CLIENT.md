@@ -1271,9 +1271,10 @@ WAV writing and length text are the shared `webui.soundFile` (below). Pressing T
 ("Preparing the sound…") clamps the floats to -1..1, multiplies by 32767 and
 writes a 16-bit PCM WAV with the 44-byte header; then "Sending the sound…" and `POST
 /api/uploads/audio`, then `POST /api/transcribe` with `upload`, `name`,
-`language` (only when one is chosen) and `model`. The language select is
+`language` (only when one is chosen), `task` (only when the model's
+`limits.can_translate` is true; all sections of a recording get the same) and `model`. The language select is
 "Detect" (value `''`) and the model's `limits.languages` sorted by `name`; the
-form remembers `language` (a remembered or reused code waits until the
+form remembers `task` and `language` (a remembered or reused code waits until the
 languages are here). The progress text is the job's `detail`. The result
 shows the file's name, the whole text (read from the output's `url`; a reply
 for an output no longer shown is dropped), the language with ", detected",
@@ -1282,7 +1283,8 @@ missing from this text." when `info.cut_part_count` is above 0; "Copy text"
 uses `webui.copyText`, "Speak" `webui.speakScreen.takeText` and "Ask in Chat"
 `webui.chatScreen.startWithText`; all three use the text also while the times are
 shown. The focus goes to the text after the job. Reuse
-settings writes the language and selects the model when it is on disk;
+settings writes the language and the task (a text without `settings.task` is in the
+spoken language) and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
 (`tpl-transcript-row`) shows the name, `info.preview` and the length.
 

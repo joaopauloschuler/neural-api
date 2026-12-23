@@ -3948,9 +3948,11 @@ procedure BuildWhisperFromSafeTensors(const FileName: string;
   const ConfigFileName: string = '');
 
 // The decode prologue: decoder_start_token_id, then <|LanguageCode|> ('' =
-// none), <|transcribe|> and <|notimestamps|>, each only when Tokenizer has it.
+// none), <|transcribe|> and <|notimestamps|>, each only when Tokenizer has it. pTranslate
+// (to English) puts <|translate|> for <|transcribe|> and raises when Tokenizer lacks it.
 function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
-  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+  const Config: TWhisperConfig; const LanguageCode: string;
+  pTranslate: boolean = false): TNeuralIntegerArray;
 
 // Greedy argmax decode of one window: EncoderStates into DecoderNet's second
 // input, then steps from Prologue to EOS or the decoder's width; no prologue, no EOS.
@@ -47070,7 +47072,8 @@ begin
 end;
 
 function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
-  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+  const Config: TWhisperConfig; const LanguageCode: string;
+  pTranslate: boolean): TNeuralIntegerArray;
 
   procedure TryAppendSpecial(const Token: string);
   var
@@ -47083,10 +47086,14 @@ function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
   end;
 
 begin
+  if pTranslate and (Tokenizer.TokenToId('<|translate|>') < 0) then
+    ImportError('WhisperPrologue: the tokenizer has no <|translate|> token,' +
+      ' so this Whisper model cannot translate.');
   SetLength(Result, 1);
   Result[0] := Config.DecoderStartTokenId;
   if LanguageCode <> '' then TryAppendSpecial('<|' + LanguageCode + '|>');
-  TryAppendSpecial('<|transcribe|>');
+  if pTranslate then TryAppendSpecial('<|translate|>')
+  else TryAppendSpecial('<|transcribe|>');
   TryAppendSpecial('<|notimestamps|>');
 end;
 

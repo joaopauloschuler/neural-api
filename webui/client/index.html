@@ -1902,8 +1902,13 @@
               <select class="form-select" id="transcribe-language" aria-describedby="transcribe-language-hint">
                 <option value="">Detect</option>
               </select>
-              <div class="form-text" id="transcribe-language-hint">Detect picks the language from at most the first 30 seconds.</div>
+              <div class="form-text" id="transcribe-language-hint">The language spoken in the sound. Detect picks it from at most the first 30 seconds.</div>
             </div>
+            <fieldset class="mb-3" id="transcribe-task" hidden>
+              <legend class="form-label">Text in</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-task-mode" id="transcribe-task-transcribe" value="transcribe" checked><label class="form-check-label" for="transcribe-task-transcribe">The spoken language</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-task-mode" id="transcribe-task-translate" value="translate"><label class="form-check-label" for="transcribe-task-translate">English (translated)</label></div>
+            </fieldset>
             <div class="mb-3 checkpoint-choice" id="transcribe-checkpoint-choice" data-state="many" hidden>
               <div class="checkpoint-choice-head">
                 <label class="form-label" for="transcribe-checkpoint-select" data-show-when="many">Model</label>
