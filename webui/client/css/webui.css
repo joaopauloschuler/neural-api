@@ -971,6 +971,18 @@ h3[tabindex="-1"]:focus {
   white-space: nowrap;
 }
 
+/* Icons only on a phone and where the conversation list leaves the header little room;
+   screen readers still read the label. */
+@media (max-width: 575.98px), (min-width: 768px) and (max-width: 991.98px) {
+  .chat-button-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
 .chat-title {
   flex: 1;
   min-width: 0;

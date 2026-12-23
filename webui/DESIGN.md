@@ -335,8 +335,8 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-sidebar`, `#chat-sidebar-open` | The list is a column from 768 px; below that Bootstrap shows it as an offcanvas. Close it after the user opens a conversation |
 | `#chat-conversation-title` | Title of the open conversation (hidden below 768 px) |
 | `#chat-checkpoint-choice`, `#chat-checkpoint-select` | Chat checkpoints on disk, as "Model choice" above says; `#chat-settings-checkpoint-choice` is its copy in the settings panel below 576 px |
-| `#chat-save` | "Save" (accessible name and title "Save conversation"; below 576 px only the icon): saves the open conversation as a Markdown file named after its title and announces "Conversation saved." The file has the title, "Saved on 2026-12-23 at 14:05", the instructions when set, and every question and answer without reasoning; pictures and sounds appear by name ("Picture: photo.jpg"), and "This answer was stopped." or "This answer failed: ..." follows such an answer. `hidden` while the conversation has no messages, disabled while a reply runs |
-| `#chat-settings-open`, `#chat-settings` | Settings offcanvas |
+| `#chat-save` | "Save" (accessible name and title "Save conversation"; below 576 px and from 768 to 991 px only the icon): saves the open conversation as a Markdown file named after its title and announces "Conversation saved." The file has the title, "Saved on 2026-12-23 at 14:05", the instructions when set, and every question and answer without reasoning; pictures and sounds appear by name ("Picture: photo.jpg"), and "This answer was stopped." or "This answer failed: ..." follows such an answer. `hidden` while the conversation has no messages, disabled while a reply runs |
+| `#chat-settings-open`, `#chat-settings` | Settings offcanvas; the button shows only its icon at the widths where Save does |
 | `#chat-scroll` | The scrolling element; keep it scrolled to the end while text streams unless the user scrolled up |
 | `#chat-checkpoint-panel` | Slot for the checkpoint panel |
 | `#chat-empty` | Remove `hidden` when the conversation has no message |

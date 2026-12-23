@@ -789,20 +789,11 @@
     return text.replace(/\s+/g, ' ').trim().replace(/[\\`*_~[\]<>#|]/g, '\\$&');
   }
 
-  // Text plus the closing fence its last code block lacks, so what follows is not code.
-  // A block inside a list or a quote ends with it and needs none.
+  // Text plus the closing fence its last code block lacks: without it a heading that
+  // follows is read as code.
   function withClosedFence(text) {
-    var lastToken = window.marked.lexer(text, { gfm: true }).pop();
-    var opening = lastToken && lastToken.type === 'code' ? /^ {0,3}(`{3,}|~{3,})/.exec(lastToken.raw) : null;
-    if (!opening) {
-      return text;
-    }
-    var fence = opening[1];
-    var lines = lastToken.raw.trimEnd().split('\n');
-    var lastLine = lines[lines.length - 1].trim();
-    var isClosed = lines.length > 1 && lastLine.length >= fence.length &&
-      lastLine === fence[0].repeat(lastLine.length);
-    return isClosed ? text : text + (text.slice(-1) === '\n' ? '' : '\n') + fence;
+    var lastToken = window.marked.lexer(text + '\n\n## Heading', { gfm: true }).pop();
+    return lastToken.type === 'code' ? text.replace(/\n?$/, '\n' + /`{3,}|~{3,}/.exec(lastToken.raw)[0]) : text;
   }
 
   function attachmentLine(attachment) {
