@@ -4,6 +4,8 @@
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
+import { forgetRowSteps, isSavingSteps, keepRowSteps, keptRowSteps, showInspector } from "./inspector.js";
+import { readSteps } from "./stepgrid.js";
 import { copyName, refuse } from "./timeline.js";
 
 const VOLUME_LOW = -30;  // dB at the bar's left end
@@ -338,14 +340,21 @@ function onPointerDown(e) {
 
 // ----- the steps text, edited in place ---------------------------------------------------------
 
+// Whether an open row holds steps not saved yet. `defaultValue` is the text as opened, last saved or kept.
+export function hasTypedRowSteps() {
+  return [...document.querySelectorAll("#tracks .pattern-input")].some((input) => input.value.trim() !== input.defaultValue.trim());
+}
+
+// Enter or leaving the field saves the steps. Steps not saved are kept for the inspector and the next edit here.
 function editPattern(row) {
   const name = row.dataset.name;
   const t = track(name);
   const cell = row.querySelector(".pattern");
   if (!t || row.querySelector(".pattern-input")) return;
+  const opened = keptRowSteps(name);
   const input = document.createElement("input");
   input.className = "field pattern-input";
-  input.value = t.steps;
+  input.defaultValue = input.value = opened?.text ?? t.steps;
   input.spellcheck = false;
   input.autocomplete = "off";
   input.setAttribute("aria-label", `Steps of ${name}`);
@@ -353,58 +362,92 @@ function editPattern(row) {
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
   const problem = row.querySelector(".problem");
-  let valid = true;
-  let timer = 0;
-  let check = Promise.resolve();
-  const ops = () => [{ op: "set", path: `tracks.${name}.steps`, value: input.value.trim() }];
+  const ops = (text) => [{ op: "set", path: `tracks.${name}.steps`, value: text }];
   const showProblem = (r) => {
-    valid = r.ok;
     const p = r.problems?.[0];
     problem.hidden = r.ok;
     problem.textContent = r.ok ? "" : `${p.where ? p.where + ": " : ""}${p.message}`;
     input.setAttribute("aria-invalid", String(!r.ok));
   };
+  if (opened) showProblem(opened.problem);
+
+  let timer = 0;
+  let checkCount = 0; // a check's answer shows only while it is the latest
+  const dropCheck = () => {
+    clearTimeout(timer);
+    return ++checkCount;
+  };
   input.addEventListener("input", () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => { check = ctx.check(ops()).then(showProblem); }, 250);
+    const id = dropCheck();
+    timer = setTimeout(async () => {
+      const r = await ctx.check(ops(input.value.trim()));
+      if (id === checkCount) showProblem(r);
+    }, 250);
   });
-  let done = false;
-  const finish = async (keep) => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    const text = input.value.trim();
-    if (keep && text !== t.steps) {
-      const r = await ctx.commit(ops(), `${name}: steps`);
-      if (!r.ok) {
-        done = false;
-        showProblem(r);
-        input.focus();
-        return;
-      }
-    }
+
+  let isClosed = false;
+  const close = () => {
+    isClosed = true;
+    dropCheck();
     problem.hidden = true;
     input.replaceWith(cell);
     showTracks();
+  };
+  const discard = () => {
+    if (forgetRowSteps(name)) showInspector();
+    close();
+  };
+  const keep = (text, r) => {
+    keepRowSteps(name, text, r);
+    input.defaultValue = text;
+    showProblem(r);
+    ctx.status(`${name}: the steps were not saved. Fix them here or in the Inspector.`, "error");
+    if (document.activeElement !== input) close();
+  };
+
+  let saving = null; // {text}: the last save under way
+  const save = async (isEnter) => {
+    const text = input.value.trim();
+    if (saving?.text === text) return; // its end closes the field
+    if (!saving) {
+      const now = track(name);
+      if (!now) return close();
+      if (text === now.steps.trim()) return discard();
+      const isUntouched = text === input.defaultValue.trim();
+      if (isUntouched && !(isEnter && keptRowSteps(name))) return close();
+    }
+    dropCheck();
+    const { error } = readSteps(text);
+    if (error) return keep(text, refuse(error));
+    const kept = keptRowSteps(name);
+    const isLatest = () => keptRowSteps(name) === kept; // false: the inspector kept newer steps
+    const forget = () => isLatest() && forgetRowSteps(name);
+    const mine = saving = { text };
+    const r = await ctx.commit(ops(text), `${name}: steps`, forget);
+    if (saving !== mine) return;
+    saving = null;
+    if (isClosed) return;
+    if (r.ok) {
+      if (forget()) showInspector();
+      input.defaultValue = text;
+    }
+    if (input.value.trim() !== text) return; // typed during the save: Enter or leaving saves it
+    if (r.ok || r.stale || !track(name) || !isLatest() || isSavingSteps(name)) return close();
+    keep(text, r);
   };
   input.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      check.then(() => finish(true));
+      save(true);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      finish(false);
+      discard();
     }
   });
+  // Switching windows also blurs the field, but it stays the active element.
   input.addEventListener("blur", () => ctx.delayEdit(input, 120, () => {
-    if (done || document.activeElement === input) return;
-    if (!valid) {
-      ctx.status(`${name}: the steps were not kept (they have a problem); the last good ones play`, "error");
-      finish(false);
-    } else {
-      finish(true);
-    }
+    if (!isClosed && document.activeElement !== input) save(false);
   }));
 }
 

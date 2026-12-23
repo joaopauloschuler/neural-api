@@ -1967,6 +1967,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
+- [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
+      one row's open steps to another's saves the first, but that row shows its
+      old steps until the second closes.
 - [ ] Synth Studio, Score file: a `text` request that times out, and that the
       server handles after the page has reopened the project, leaves a
       duplicate version.

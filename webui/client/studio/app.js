@@ -10,7 +10,7 @@ import { finishNote, hasUnsavedWords, initNotes, pinNote, setNotes, showNotes, s
 import { Player } from "./player.js";
 import { initStrip, showFacts, tickChords } from "./strip.js";
 import { initTimeline, refuse, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
-import { initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
+import { hasTypedRowSteps, initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
 import { initVersions, playingVersion, showAB, showVersions, versionName } from "./versions.js";
 
@@ -787,7 +787,7 @@ function wire() {
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();
-  window.webui.askBeforeUnload(() => hasPendingEdits() || hasUnsavedWords() || hasTypedSteps());
+  window.webui.askBeforeUnload(() => hasPendingEdits() || hasUnsavedWords() || hasTypedSteps() || hasTypedRowSteps());
 }
 
 // A Library action already returned the score. A reload or a history visit opens the

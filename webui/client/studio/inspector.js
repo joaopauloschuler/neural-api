@@ -1046,10 +1046,27 @@ function keepRefusedSteps(trackName, section, key, text, problem) {
   if (working && working.text !== text) working.isRetyped = true;
 }
 
-function revertSteps(t) {
-  const key = stepsKey(t);
-  refusedSteps.delete(key);
+// Whether there were refused steps to forget.
+function forgetRefusedSteps(key) {
   if (workingSteps.has(key)) workingSteps.get(key).isRetyped = false;
+  return refusedSteps.delete(key);
+}
+
+// The whole-track steps typed in a track row that are not saved: the row and the inspector share them.
+const rowKey = (name) => stepsKey({ name }, null);
+export const keptRowSteps = (name) => refusedSteps.get(rowKey(name)) ?? null;
+export const isSavingSteps = (name) => Boolean(workingSteps.get(rowKey(name))?.waiting || workingSteps.get(rowKey(name))?.sending);
+
+export function keepRowSteps(name, text, problem) {
+  keepRefusedSteps(name, null, rowKey(name), text, problem);
+  showInspector();
+}
+
+// The caller redraws the inspector when this returns true.
+export const forgetRowSteps = (name) => forgetRefusedSteps(rowKey(name));
+
+function revertSteps(t) {
+  forgetRefusedSteps(stepsKey(t));
   ui.steps = null;
   $("insp-steps").value = keptSteps(t) ?? "";
   showInspector();

@@ -889,7 +889,8 @@ being typed stay in the field, with the caret, when a save that ends redraws
 the Inspector; Enter or leaving the field saves them. Typed steps
 that do not read or that the server refuses stay in the field with the problem
 (`refusedSteps`) until the user fixes them or chooses **Revert**, or their
-track or section is gone. The field stays even when the track then rests in
+track or section is gone. Steps typed in a track row are kept there too; the
+row opens with them again, and Esc in the row discards them. The field stays even when the track then rests in
 that section or holds chords. Until then
 `draftVersion` throws; Play uses the saved draft. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
