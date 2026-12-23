@@ -196,6 +196,8 @@ On a phone, press **All** in the bottom bar, or swipe it, to reach **Train**,
    can choose up to 50 pictures at once and save the answers as CSV.
    To compare the answers with a dataset, choose **View pictures** on it, then
    **Check with held-out pictures**. Choose the model, then **Classify**.
+   **Check all … held-out pictures** in the same dialog counts the correct
+   answers per class over every held-out picture.
    **View in Models** opens the model details.
    **Training details** beside a trained model shows its accuracy per epoch
    and settings, also after a restart.

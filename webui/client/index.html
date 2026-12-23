@@ -3603,6 +3603,49 @@
         </div>
         <p class="small text-body-secondary mt-3 mb-0" id="dataset-pictures-external" hidden>These pictures stay in their own folder on the server, so only the counts are shown here.</p>
         <button class="btn btn-sm btn-outline-primary mt-3" type="button" id="dataset-pictures-check" hidden>Check with held-out pictures</button>
+        <section class="dataset-check mt-3 py-3 border-top border-bottom" id="dataset-check" aria-labelledby="dataset-check-heading" hidden>
+          <h3 class="h6" id="dataset-check-heading">Check every held-out picture</h3>
+          <div id="dataset-check-controls">
+            <label class="form-label small mb-1" for="dataset-check-model">Classifier</label>
+            <div class="d-flex flex-wrap gap-2">
+              <select class="form-select form-select-sm dataset-check-model" id="dataset-check-model"></select>
+              <button class="btn btn-sm btn-outline-primary" type="button" id="dataset-check-start" aria-describedby="dataset-check-reason"></button>
+            </div>
+            <div class="disabled-reason text-start" id="dataset-check-reason"></div>
+          </div>
+          <div id="dataset-check-running" hidden>
+            <p class="small text-body-secondary mb-0" id="dataset-check-running-note"></p>
+            <div class="progress-caption"><span id="dataset-check-progress-text"></span><span id="dataset-check-eta"></span></div>
+            <div class="progress" role="progressbar" id="dataset-check-progress" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar"></div></div>
+            <button class="btn btn-sm btn-outline-secondary mt-2" type="button" id="dataset-check-stop">Stop</button>
+          </div>
+          <div class="alert alert-danger mt-3 mb-0" id="dataset-check-error" role="alert" hidden></div>
+          <p class="mt-3 mb-0" id="dataset-check-stopped" hidden>Check stopped. No result was kept.</p>
+          <div class="mt-3" id="dataset-check-result" hidden>
+            <h4 class="h6" id="dataset-check-result-heading" tabindex="-1">Result</h4>
+            <p class="fw-semibold mb-2" id="dataset-check-summary"></p>
+            <div class="classifiers-table-box" tabindex="0" role="region" aria-label="Accuracy per class">
+              <table class="table table-sm classifiers-table" aria-label="Accuracy per class, lowest first">
+                <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">Correct</th><th scope="col" class="text-end">Pictures</th><th scope="col" class="text-end">Accuracy</th></tr></thead>
+                <tbody id="dataset-check-classes"></tbody>
+              </table>
+            </div>
+            <div class="mt-3" id="dataset-check-confusion" hidden>
+              <p class="small mb-1" id="dataset-check-confusion-caption">Rows: dataset class. Columns: the classifier's answer. A box marks the correct answers.</p>
+              <div class="classifiers-table-box" tabindex="0" role="region" aria-labelledby="dataset-check-confusion-caption">
+                <table class="table table-sm classifiers-table dataset-check-confusion" aria-labelledby="dataset-check-confusion-caption">
+                  <thead><tr id="dataset-check-confusion-head"></tr></thead>
+                  <tbody id="dataset-check-confusion-rows"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="mt-3" id="dataset-check-mix-ups" hidden>
+              <h5 class="h6">Largest mix-ups</h5>
+              <ol class="mb-0" id="dataset-check-mix-ups-list"></ol>
+            </div>
+            <p class="small text-body-secondary mt-2 mb-0">This result stays until the program restarts or newer jobs replace it.</p>
+          </div>
+        </section>
         <section class="mt-3" id="dataset-pictures-area" aria-labelledby="dataset-pictures-class" hidden>
           <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
             <h3 class="h6 mb-0 me-auto" id="dataset-pictures-class"></h3>
@@ -3844,6 +3887,7 @@
 <script src="js/classifiers-details.js"></script>
 <script src="js/classify-batch.js"></script>
 <script src="js/classifiers-classify.js"></script>
+<script src="js/dataset-check.js"></script>
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>

@@ -1290,6 +1290,20 @@ held-out pictures” calls `.takeSample` with the pictures `heldOutSample` picks
 `renderClassifyReason` runs at each `webui.checkpoints` change and disables
 these buttons while `onDisk('classify')` is empty.
 
+**Full held-out check.** `client/js/dataset-check.js` gives
+`webui.datasetCheck` `{show(dataset), hide()}`; `dataset-pictures.js` calls
+them when the classes are shown and cleared. Its `render` reads everything from
+`webui.jobs`: the newest `classifier_check` job with this `result.dataset_id`,
+also one started in another tab. It has no poll of its own, so nothing late can
+arrive for another dataset. The counts are read only when the job is `done`.
+While the dialog shows a running check, `webui.jobs.follow` leaves the
+announcement of its end to the dialog; `hide` gives it back to Activity.
+`starting_points` of `GET /api/classifier-training?dataset=<id>` suggests the
+model: the newest whose `dataset_name` matches, else the newest with the same
+classes and resolution. After `webui:server-restart` a lost running check shows a
+sentence and can be started again. See [the
+route](API.md#post-apiclassifier-check).
+
 **Transform.** `webui.datasetTransformHash(id, width, height)` opens
 `#datasets/image/<id>/transform[/<width>/<height>]`. A target size or a
 mixed dataset selects **Resize all pictures**. `client/js/dataset-transform.js`

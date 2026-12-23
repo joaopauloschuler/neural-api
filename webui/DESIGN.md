@@ -29,7 +29,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge and Cut Out (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
-| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
+| `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-check.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
@@ -1233,8 +1233,8 @@ only. A failed list request offers “Try again”.
 
 **View pictures** (`#dataset-pictures`) opens from a ready image row on
 Datasets or Train. The button reads “View classes” for an external folder:
-the dialog then shows only the counts and says that the pictures stay in
-their own folder on the server. Under the dataset name, a
+the dialog then shows only the counts and “Check every held-out picture”, and
+says that the pictures stay in their own folder on the server. Under the dataset name, a
 table lists each class with its “Training” and “Held out” picture counts. When
 the largest class has at least 5 times the training pictures of the smallest,
 a sentence above the table names both and says that the classifier may
@@ -1266,6 +1266,27 @@ ones give one each. A dataset always gives the same pictures, so models can be
 compared. The button is hidden for an external folder and disabled for the same
 reason as the pictures. During a classification the dialog stays open and says
 to wait or press Stop.
+
+“Check every held-out picture” (`#dataset-check`), also for an external
+folder, has the select “Classifier” and the button “Check all 340 held-out
+pictures”. The select starts with the model of the last check, else the newest
+one trained on this dataset; a choice here leaves Classify's model alone.
+Without a classifier both are disabled: “Train a classifier first to check
+these pictures.”
+
+- **Running**: “Picture 12 of 340”, the bar and “Stop” take the place of the
+  select and the button. The check goes on when the dialog closes; opening it
+  again shows the progress or the result of the dataset's newest check.
+- **Stopped or failed**: “Check stopped. No result was kept.”, or the server's
+  sentence.
+- **Result**: “Fruit: 312 of 340 held-out pictures correct (91.7%).” and a table
+  “Class”, “Correct”, “Pictures”, “Accuracy”, lowest accuracy first. With 20
+  classes or fewer a second table counts each answer (rows: dataset class,
+  columns: answer); a box and bold digits mark the correct ones. With more
+  classes “Largest mix-ups” lists lines such as “cat taken for dog (12)”. A
+  note says how long the result stays.
+- **Focus**: from the start button to “Stop”; from “Stop” to the heading
+  “Result”, or back to the start button when there is no result.
 
 **Transform** (`#dataset-transform`) opens from a ready image row on
 Datasets or Train. The dialog shows the source and suggests a name for

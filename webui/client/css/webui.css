@@ -3781,6 +3781,64 @@ h3[tabindex="-1"]:focus {
   font-weight: 600;
 }
 
+.dataset-check .classifiers-table-box {
+  max-height: min(20rem, 50vh);
+}
+
+.dataset-check .text-end {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dataset-check-model {
+  flex: 0 1 20rem;
+  width: auto;
+  min-width: 0;
+}
+
+/* The head row and the class names on the left stay in view while the counts scroll. */
+.dataset-check-confusion {
+  width: max-content;
+}
+
+.dataset-check-confusion th {
+  min-width: 3.5rem;
+  max-width: 7rem;
+  overflow-wrap: break-word;
+}
+
+.dataset-check-confusion thead th {
+  vertical-align: bottom;
+}
+
+.dataset-check-confusion thead th,
+.dataset-check-confusion tbody td {
+  text-align: center !important;
+}
+
+.dataset-check-confusion thead td,
+.dataset-check-confusion tbody th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+.dataset-check-confusion thead td {
+  top: 0;
+  z-index: 2;
+}
+
+/* A box and bold digits mark a correct answer, not only the colour. */
+.dataset-check-confusion .is-correct {
+  outline: 2px solid var(--bs-primary-text-emphasis);
+  outline-offset: -3px;
+  font-weight: 700;
+}
+
+.dataset-check-confusion .is-zero:not(.is-correct) {
+  color: var(--bs-secondary-color);
+}
+
 .dataset-pictures-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
