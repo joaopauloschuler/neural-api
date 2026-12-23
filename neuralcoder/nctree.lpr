@@ -40,6 +40,7 @@ const
     'backup';
   csPascalExtensions: array[0..4] of string = ('.pas', '.pp', '.lpr', '.dpr', '.inc');
   csMaxOutputLines = 1000;
+  csMaxCountFactor = 10; // the tree is read up to this multiple of the line limit
   csMaxFileSignatures = 200;
   csMaxSignatureBytes = 200;
   csMaxReadFileBytes = 64 * 1024 * 1024; // a larger file is not opened
@@ -191,7 +192,8 @@ var
   begin
     Result := false;
     if NextWord() = '' then
-      if not IsOperator or (CharHere() in [':', ',', '=', ';']) then exit;
+      if not IsOperator or (CharHere() in [',', ';']) or ((CharHere() = ':') and
+        (Copy(Code, Position, 2) <> ':=')) then exit;
     NameEnd := Position;
     // A dotted name is the body of a method; its class shows the header.
     if not SkipThrough([':', ';', '.']) or (Code[Position - 1] = '.') then exit;
@@ -218,6 +220,12 @@ var
     HeaderEnd := Position;
     Kind := NextWord();
     if Kind = 'of' then exit;
+    if Kind = 'helper' then
+    begin
+      // The rest of the line: for the type it extends.
+      while not (CharHere() in [#0, #10, #13, ';']) do Inc(Position);
+      HeaderEnd := Position;
+    end;
     if (Kind = 'abstract') or (Kind = 'sealed') then
     begin
       HeaderEnd := Position;
@@ -434,7 +442,8 @@ begin
     Files.CaseSensitive := true;
     if FindFirst(Folder + '*', faAnyFile or faSymLink, Entry) = 0 then
     repeat
-      if Entry.Name[1] = '.' then continue;
+      // FindFirst cuts a name at a backslash, also on Unix.
+      if (Entry.Name = '') or (Entry.Name[1] = '.') then continue;
       if (Entry.Attr and faSymLink) <> 0 then
         Files.AddObject(Entry.Name, TObject(PtrInt(-1)))
       else if (Entry.Attr and faDirectory) <> 0 then Folders.Add(Entry.Name)
@@ -448,6 +457,7 @@ begin
     if not FOptions.ShowsFiles then Files.Clear();
     for EntryPos := 0 to Folders.Count + Files.Count - 1 do
     begin
+      if FLinesLeftOut >= csMaxCountFactor * FOptions.MaxLines then exit;
       IsLast := EntryPos = Folders.Count + Files.Count - 1;
       Connector := IfThen(IsLast, '└── ', '├── ');
       if EntryPos >= Folders.Count then
@@ -500,7 +510,8 @@ begin
   if FLinesLeftOut > 0 then
     Result := Result + Format('... %s%d more lines left out (the limit is %d): name' +
       ' a subfolder, or use -d, --no-files or --skip-dirs',
-      [IfThen(FOptions.ShowsSignatures, 'at least '), FLinesLeftOut,
+      [IfThen(FOptions.ShowsSignatures or
+      (FLinesLeftOut >= csMaxCountFactor * FOptions.MaxLines), 'at least '), FLinesLeftOut,
       FOptions.MaxLines]) + LineEnding;
 end;
 
@@ -600,6 +611,7 @@ procedure TestTree(const Folder: string);
 var
   Options: TTreeOptions;
   Expected: string;
+  FilePos: integer;
 begin
   WriteTextFile(Folder + 'top/b.txt', 'one'#10'two', false);
   WriteTextFile(Folder + 'top/B.txt', 'one'#10, false);
@@ -637,6 +649,18 @@ begin
   Options.MaxLines := 3;
   Check(Pos('├── sub/'#10'... ', AdjustLineBreaks(TreeText(Options), tlbsLF)) > 0,
     'the output is cut: ' + TreeText(Options));
+  for FilePos := 1 to 15 do
+    WriteTextFile(Folder + 'many/' + IntToStr(FilePos), '', false);
+  Options := DefaultOptions(Folder + 'many');
+  Options.MaxLines := 1;
+  Check(Pos('... at least 10 more', TreeText(Options)) > 0,
+    'a large tree is not read to its end: ' + TreeText(Options));
+  {$IFDEF UNIX}
+  WriteTextFile(Folder + 'odd/a\', '', false);
+  Check(Pos('odd/', TreeText(DefaultOptions(Folder + 'odd'))) = 1,
+    'a name that ends with a backslash');
+  FpUnlink(PChar(Folder + 'odd/a\')); // FindFirst does not name it to the clean-up
+  {$ENDIF}
 end;
 
 procedure TestSignatures(const Folder: string);
@@ -649,7 +673,10 @@ const
     '  TShape = class(TObject, IShape)'#10'  private'#10'    FName: string;'#10 +
     '  public'#10'    constructor Create(const Name: string = '';)'';'#10 +
     '      Size: integer);'#10'    class function Count(): integer; virtual;'#10 +
-    '  end;'#10'  IShape = interface'#10'    procedure Draw(); // procedure No;'#10 +
+    '    class operator =(const A, B: TShape): boolean;'#10 +
+    '    class operator :=(A: integer): TShape;'#10'    Operator: integer;'#10 +
+    '  end;'#10'  THelper = class helper for TShape'#10'  end;'#10 +
+    '  IShape = interface'#10'    procedure Draw(); // procedure No;'#10 +
     '  end;'#10'{$IFDEF A}'#10'function Area(S: TShape): double;'#10'{$ELSE}'#10 +
     'function Area(S: TShape): double;'#10'{$ENDIF}'#10'implementation'#10 +
     'procedure Private1;'#10'begin end;'#10'end.'#10;
@@ -667,7 +694,10 @@ begin
     Check(Signatures.Text = 'unit My.Shapes;'#10'  TPoint = packed record'#10 +
       '  TShape = class(TObject, IShape)'#10 +
       '    constructor Create(const Name: string = '';)''; Size: integer);'#10 +
-      '    class function Count(): integer;'#10'  IShape = interface'#10 +
+      '    class function Count(): integer;'#10 +
+      '    class operator =(const A, B: TShape): boolean;'#10 +
+      '    class operator :=(A: integer): TShape;'#10 +
+      '  THelper = class helper for TShape'#10'  IShape = interface'#10 +
       '    procedure Draw();'#10'function Area(S: TShape): double;'#10,
       'signatures of a unit: ' + Signatures.Text);
     Signatures.Clear();

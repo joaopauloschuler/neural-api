@@ -174,7 +174,12 @@ begin
     end;
     {$IFDEF UNIX}
     // Only root may give a file away; the mode comes last, as chown clears bits.
-    FpChown(Temporary, Info.st_uid, Info.st_gid);
+    if FpChown(Temporary, Info.st_uid, Info.st_gid) <> 0 then
+    begin
+      // The file gets a new owner, for whom a setuid bit was not meant.
+      FpChown(Temporary, TUid(-1), Info.st_gid);
+      Info.st_mode := Info.st_mode and &777;
+    end;
     if FpChmod(Temporary, Info.st_mode and &7777) <> 0 then
       FailWith('set the permissions of', Temporary);
     if FpRename(Temporary, Target) <> 0 then FailWith('replace', Target);
@@ -194,8 +199,11 @@ end;
 function EditFile(const FileName: string; OldText, NewText: string;
   ReplacesAll: boolean): string;
 var
-  Content, NewContent, Hint: string;
+  Content, NewContent, Hint, InnerText: string;
   Matches: TIntegers;
+  {$IFDEF UNIX}
+  Info: TStat;
+  {$ENDIF}
 
   function WithCRLF(const S: string): string;
   begin
@@ -207,6 +215,11 @@ begin
   if OldText = '' then raise EEditError.Create('the old text is empty');
   if not FileExists(FileName) then
     raise EEditError.CreateFmt('there is no file %s', [FileName]);
+  {$IFDEF UNIX}
+  // Reading a pipe or a device might not end, and the rename would replace it.
+  if (FpStat(FileName, Info) = 0) and not FpS_ISREG(Info.st_mode) then
+    raise EEditError.CreateFmt('%s is not a regular file', [FileName]);
+  {$ENDIF}
   Content := ReadTextFile(FileName);
   if UsesCRLF(Content) then
   begin
@@ -219,9 +232,9 @@ begin
   if Length(Matches) = 0 then
   begin
     Hint := '';
-    if AnsiEndsStr(#10, OldText) and (Pos(TrimRightSet(OldText, [#13, #10]), Content) > 0)
-      and (TrimRightSet(OldText, [#13, #10]) <> '') then
-      Hint := '. Without its last line break it occurs';
+    InnerText := TrimSet(OldText, [#13, #10]);
+    if (InnerText <> '') and (InnerText <> OldText) and (Pos(InnerText, Content) > 0) then
+      Hint := '. Without the line breaks at its start and end it occurs';
     raise EEditError.CreateFmt('the old text occurs 0 times in %s; the file is' +
       ' unchanged%s', [FileName, Hint]);
   end;
@@ -229,6 +242,8 @@ begin
     raise EEditError.CreateFmt('the old text occurs %d times in %s, at %s; the file is' +
       ' unchanged. Give a longer old text, or --all', [Length(Matches), FileName,
       LinesText(Matches, Content)]);
+  if Length(Content) + Int64(Length(Matches)) * (Length(NewText) - Length(OldText)) >=
+    High(longint) then raise EEditError.Create('the new content is too large (2 GB or more)');
   NewContent := Replaced(Content, NewText, Matches, Length(OldText));
   ReplaceFile(ResolveWriteTarget(FileName, GetCurrentDir()), NewContent);
   Result := Format('%s: replaced at %s; the file had %d lines and has %d now',
@@ -343,6 +358,9 @@ var
   Entry: TSearchRec;
   {$IFDEF UNIX}
   Info: TStat;
+  Pipe: TFilDes;
+  Report: string;
+  Large: TFileStream;
   {$ENDIF}
 begin
   FileName := Folder + 'a.txt';
@@ -358,7 +376,8 @@ begin
   CheckEdit('a'#13#10'b'#10'c'#10, 'b'#10, 'x'#10, 'a'#13#10'x'#10'c'#10,
     'mixed line breaks');
   CheckFailure('abc', 'x', 'y', 'occurs 0 times');
-  CheckFailure('a b'#10'c', 'b'#10#10, 'y', 'Without its last line break');
+  CheckFailure('a b'#10'c', 'b'#10#10, 'y', 'Without the line breaks');
+  CheckFailure('a b'#10'c', #10'a b'#10, 'y', 'Without the line breaks');
   CheckFailure('b'#10'a'#10'b b', 'b', 'y', 'occurs 3 times in ' + FileName +
     ', at lines 1, 3, 3;');
   CheckFailure('aaa', 'aa', 'b', 'occurs 2 times');
@@ -372,6 +391,31 @@ begin
   Check((FpStat(FileName, Info) = 0) and (Info.st_mode and &7777 = &751) and
     (FileText(FileName) = 'axc') and (FpReadLink(Folder + 'link') = 'a.txt'),
     'permissions and a symbolic link are kept');
+  FpMkfifo(PChar(Folder + 'pipe'), &600);
+  try
+    Report := EditFile(Folder + 'pipe', 'b', 'x', false);
+  except
+    on E: Exception do Report := E.Message;
+  end;
+  Check(Pos('not a regular file', Report) > 0, 'a pipe is not edited: ' + Report);
+  // A text of a here-document may arrive through a pipe.
+  if FpPipe(Pipe) = 0 then
+  begin
+    FpWrite(Pipe[1], 'new'#10, 4);
+    FpClose(Pipe[1]);
+    Report := ReadTextFile('/dev/fd/' + IntToStr(Pipe[0]));
+    FpClose(Pipe[0]);
+  end;
+  Check(Report = 'new'#10, 'a text from a pipe: ' + Report);
+  Large := TFileStream.Create(FileName, fmOpenWrite);
+  Large.Size := Int64(5) shl 30; // sparse
+  Large.Free;
+  try
+    Report := EditFile(FileName, 'b', 'x', false);
+  except
+    on E: Exception do Report := E.Message;
+  end;
+  Check(Pos('too large', Report) > 0, 'a file beyond the size limit: ' + Report);
   {$ENDIF}
   SysUtils.DeleteFile(FileName);
   SysUtils.DeleteFile(Folder + 'link');

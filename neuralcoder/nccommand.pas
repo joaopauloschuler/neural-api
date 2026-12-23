@@ -65,7 +65,7 @@ function CutLine(const Line: string; MaxBytes: integer): string;
 function OwnExecutable(): string;
 // The directory of this program, '' when its name cannot be a part of PATH.
 function OwnDirectory(): string;
-// The existing directories of csToolDirectoriesVariable, as absolute paths.
+// The directories of csToolDirectoriesVariable, as absolute paths.
 function UserToolDirectories(): TStringArray;
 // The PATH of the commands: both of the above, then the PATH of this program.
 function CommandSearchPath(): string;
@@ -227,7 +227,7 @@ begin
   Result := nil;
   for Directory in
     GetEnvironmentVariable(csToolDirectoriesVariable).Split([PathSeparator]) do
-    if (Directory <> '') and DirectoryExists(Directory) then
+    if Directory <> '' then
       Insert(ExpandFileName(Directory), Result, Length(Result));
 end;
 

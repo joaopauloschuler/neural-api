@@ -33,7 +33,8 @@ function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 // size of the file; raises an exception with the reason when it fails.
 function WriteTextFile(const WriteTarget, Content: string;
   IsAppend: boolean): Int64;
-// The bytes of a file; raises an exception when it cannot be read.
+// The bytes of a file or a pipe; raises an exception when it cannot be read or has
+// 2 GB or more.
 function ReadTextFile(const FileName: string): string;
 
 implementation
@@ -113,11 +114,37 @@ end;
 function ReadTextFile(const FileName: string): string;
 var
   Source: TFileStream;
+  KnownSize: Int64;
+  Buffer: array[0..65535] of char;
+  Piece: string;
+  ByteCount: integer;
+
+  procedure CheckSize(ByteCount: Int64);
+  begin
+    // The stream routines count in 32 bits.
+    if ByteCount >= High(longint) then
+      raise EInOutError.CreateFmt('%s is too large (2 GB or more)', [FileName]);
+  end;
+
 begin
+  Result := '';
   Source := TFileStream.Create(FileName, fmOpenRead or fmShareDenyNone);
   try
-    SetLength(Result, Source.Size);
-    if Result <> '' then Source.ReadBuffer(Result[1], Length(Result));
+    KnownSize := Source.Size;
+    CheckSize(KnownSize);
+    if KnownSize > 0 then
+    begin
+      SetLength(Result, KnownSize);
+      Source.ReadBuffer(Result[1], KnownSize);
+    end;
+    // A pipe does not tell its size.
+    repeat
+      ByteCount := Source.Read(Buffer, SizeOf(Buffer));
+      if ByteCount <= 0 then break;
+      CheckSize(Int64(Length(Result)) + ByteCount);
+      SetString(Piece, @Buffer[0], ByteCount);
+      Result := Result + Piece;
+    until false;
   finally
     Source.Free;
   end;

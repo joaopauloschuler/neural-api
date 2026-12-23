@@ -161,6 +161,11 @@ var
     FileName: string;
     FilePos: integer;
   begin
+    if not DirectoryExists(Directory) then
+    begin
+      AddNotice('Tool directory left out: ' + Directory + ' (not a directory)');
+      exit;
+    end;
     FileNames := TStringList.Create();
     try
       if FindFirst(IncludeTrailingPathDelimiter(Directory) + '*', faAnyFile, Entry) = 0 then

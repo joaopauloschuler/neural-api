@@ -2282,7 +2282,7 @@ begin
   SaveTool(UserFolder + 'mine', 'echo "does my work"');
   SaveTool(UserFolder + 'ncgood', 'echo "hidden by the first one"');
   SaveTool(UserFolder + 'twolines', 'echo one; echo two');
-  Tools := FindTools(OwnFolder, [UserFolder], Notice);
+  Tools := FindTools(OwnFolder, [UserFolder, Folder + 'none'], Notice);
   Check(ToolNames(Tools) = 'ncgood, long, mine', 'tools: ' + ToolNames(Tools));
   if Length(Tools) = 3 then
     Check((Tools[0].Description = 'says hello') and
@@ -2291,10 +2291,11 @@ begin
   Check((Pos('escape (--describe gives control', Notice) > 0) and
     (Pos('fails (exit code 2', Notice) > 0) and (Pos('hangs (no answer', Notice) > 0) and
     (Pos('twolines (--describe gives more', Notice) > 0) and
-    (Length(Notice.Split([#10])) = 4) and (Pos(#27, Notice) = 0),
+    (Pos('/none (not a directory)', Notice) > 0) and
+    (Length(Notice.Split([#10])) = 5) and (Pos(#27, Notice) = 0),
     'notice on the tools left out: ' + Notice);
   Output := OutputWithEnvironment(['PATH=/usr/bin:/bin', csToolDirectoriesVariable +
-    '=' + UserFolder + '::' + Folder + 'none'], 'echo "$PATH"; mine');
+    '=' + UserFolder + '::'], 'echo "$PATH"; mine');
   Check(Output = OwnDirectory() + ':' + UserFolder + ':/usr/bin:/bin'#10'does my work'#10,
     'PATH of the commands: ' + Output);
   Output := OutputWithEnvironment(['A=b'], 'echo "$PATH"');

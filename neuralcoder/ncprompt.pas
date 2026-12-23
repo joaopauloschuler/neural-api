@@ -248,7 +248,9 @@ begin
     Result := Result + 'Create a file with <savetofile>. To change a part of a file,' +
       ' save the old text and' + LineEnding + 'the new text to two temporary files with' +
       ' <savetofile>, then run:' + LineEnding + csEditToolName +
-      ' FILE --old OLDFILE --new NEWFILE' + LineEnding;
+      ' FILE --old OLDFILE --new NEWFILE' + LineEnding +
+      'In both files, start the text right after the opening tag and end it with a line' +
+      ' break.' + LineEnding;
   KnownLines := '';
   NamedPurpose := 0;
   for Known in csKnownPrograms do
