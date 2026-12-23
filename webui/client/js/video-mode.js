@@ -386,11 +386,15 @@
       webui.setTextIfChanged(byId(prefix + '-result-detail'), resultDetailText(output));
     }
 
+    function thumbnailUrl(output) {
+      return output.poster_url || '';
+    }
+
     function renderItem(output) {
       var card = webui.cloneTemplate('tpl-video-card');
       var info = output.info || {};
       card.setAttribute('data-video-id', output.id);
-      webui.field(card, 'thumbnail').src = output.poster_url || '';
+      webui.field(card, 'thumbnail').src = thumbnailUrl(output);
       webui.fillFields(card, {
         name: sourceName(output),
         size: [info.width ? sizeText(info.width, info.height) : '',
@@ -486,7 +490,9 @@
       resultActionIds: { remove: prefix + '-delete' },
       focusAfterDoneId: prefix + '-player',
       renderResult: renderResult,
-      renderItem: renderItem
+      renderItem: renderItem,
+      resultName: sourceName,
+      thumbnailUrl: thumbnailUrl
     });
 
     if (config.hasBackgrounds) {

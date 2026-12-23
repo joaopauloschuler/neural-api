@@ -21,6 +21,9 @@
   var MP3_TIMEOUT_MS = 330 * 1000;
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
+  // Of each task screen {kind, outputs(), resultName(output), thumbnailUrl(output)}, for Home (home.js).
+  var resultLists = [];
+
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
     var prefix = config.screen;
@@ -1067,6 +1070,7 @@
         renderComparison();
       }
       applySearch();
+      document.dispatchEvent(new CustomEvent('webui:outputs', { detail: { kind: config.kind } }));
     }
 
     function keptNoteText() {
@@ -1314,12 +1318,6 @@
 
     // POST .../mp3 (the server makes <id>.mp3 once and keeps it beside the WAV),
     // then the browser saves it as "<WAV name>.mp3".
-    // The clip's own words for a failure sentence: its text or description, cut short.
-    function clipName(output) {
-      var settings = output.settings || {};
-      return excerpt(settings.text || settings.prompt || settings.title || settings.sound || output.id, 40);
-    }
-
     function saveMp3(output, button, isRow) {
       if (mp3MakingIds[output.id]) {
         return;
@@ -1331,7 +1329,7 @@
       saveMp3File(config.kind, output.id, baseName(config.fileName(output)) + '.mp3').then(function () {
         return null;
       }, function (error) {
-        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message, error.code);
+        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output, 40) + '": ' + error.message, error.code);
       }).finally(function () {
         delete mp3MakingIds[output.id];
         renderMp3Buttons();
@@ -1450,6 +1448,16 @@
     });
     // The first webui:route came before this script; the list's reply opens the result.
     linkedId = webui.outputIdOfHash(config.kind) || null;
+    resultLists.push({
+      kind: config.kind,
+      outputs: function () {
+        return outputs;
+      },
+      resultName: config.resultName || clipName,
+      thumbnailUrl: config.thumbnailUrl || function () {
+        return '';
+      }
+    });
     validate();
     refreshRecent();
 
@@ -1695,6 +1703,12 @@
       : characters.join('');
   }
 
+  // The clip's own words: its text or description, cut to maxChars characters (default 80).
+  function clipName(output, maxChars) {
+    var settings = output.settings || {};
+    return excerpt(settings.text || settings.prompt || settings.title || settings.sound || output.id, maxChars);
+  }
+
   // Browsers refuse play() without a user gesture; the controls stay usable.
   function playQuietly(player) {
     var playing = player.play();
@@ -1705,6 +1719,7 @@
 
   webui.createTaskScreen = createTaskScreen;
   webui.taskScreen = {
+    resultLists: resultLists,
     advancedSettings: advancedSettings,
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,

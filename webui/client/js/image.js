@@ -1034,7 +1034,11 @@
     seedLineId: 'image-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,
-    renderItem: renderItem
+    renderItem: renderItem,
+    resultName: imageName,
+    thumbnailUrl: function (output) {
+      return output.url;
+    }
   });
 
   // Enlarge and Cut out (picture-screen.js) send the image shown large to their screen.

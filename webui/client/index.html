@@ -263,6 +263,10 @@
           </a>
         </div>
         <p class="home-note">Each task downloads its model once.</p>
+        <section class="home-results" id="home-results" aria-labelledby="home-results-heading" hidden>
+          <h2 class="recent-heading" id="home-results-heading">Recent results</h2>
+          <ul class="home-result-list" id="home-result-list"></ul>
+        </section>
       </div>
     </section>
 
@@ -2552,6 +2556,18 @@
 </div>
 
 <!-- ============================== Ask an AI agent ============================== -->
+<template id="tpl-home-result">
+  <li>
+    <a class="home-result">
+      <span class="home-result-picture"><svg class="icon" aria-hidden="true"><use/></svg><img data-field="thumbnail" alt="" loading="lazy" hidden></span>
+      <span class="home-result-text">
+        <span class="home-result-title" data-field="title"></span>
+        <span class="home-result-detail"><span data-field="tool"></span> · <span data-field="age"></span></span>
+      </span>
+    </a>
+  </li>
+</template>
+
 <template id="tpl-agent-exchange">
   <div class="agent-exchange">
     <label class="d-block mb-2">
@@ -3585,5 +3601,6 @@
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
+<script src="js/home.js"></script>
 </body>
 </html>

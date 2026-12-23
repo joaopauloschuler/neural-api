@@ -131,7 +131,7 @@ Ctrl+C ends it at once.
 3. If the task needs a model, press Download once. Synth Music, Synth Sound
    and Image Enlarge need no model download.
 4. Use the task. The results stay on the server and are listed on the
-   task's screen.
+   task's screen. Home links to the 6 newest under **Recent results**.
 
 ## Train an image classifier
 

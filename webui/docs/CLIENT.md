@@ -16,6 +16,7 @@ folder.
 - [Shared layer (`client/js/webui.js`)](#shared-layer-clientjswebuijs)
 - [Model store (`client/js/checkpoints.js`)](#model-store-clientjscheckpointsjs)
 - [Hash routes](#hash-routes)
+- [Home](#home)
 - [Models screen](#models-screen)
 - [Add a chat model dialog](#add-a-chat-model-dialog)
 - [Chat](#chat)
@@ -177,6 +178,16 @@ opens **Add a chat model** over the current list. Other sub-paths open All.
 See [Datasets](#datasets) for saved rows and [Train](#classifiers) for
 selecting a dataset, choosing a starting point, training and classifying pictures.
 
+## Home
+
+`checkpoints.js` renders the tiles. `client/js/home.js` renders "Recent results"
+from `webui.taskScreen.resultLists`, the lists the task screens hold, and
+sends no request of its own; a kind whose list could not be read is absent. Its table
+`TOOLS` names the output kinds that appear and their icons. It draws only while
+Home shows, on `webui:outputs`, on `webui:route` and at every update of
+`webui.jobs`, which also moves the ages on. A row is kept by its address
+(`webui.outputHash`), so an update leaves the focus where it is.
+
 ## Models screen
 
 `client/js/checkpoints-screen.js` (loaded after `checkpoints.js`) runs the
@@ -321,6 +332,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
 | Optional: `batchBodies(body)`, `batchPartName`, `batchText(madeCount, wantedCount)` | Several jobs from one submit (Image): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; the sentence at the end. See "Several jobs from one submit" below |
+| Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
@@ -331,6 +343,10 @@ deleteOutput(output, button), refreshRecent(showMore), currentOutput(), outputs(
 isBusy()}`. `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
+
+Each screen also adds `{kind, outputs(), resultName(output), thumbnailUrl(output)}`
+to `webui.taskScreen.resultLists`. `webui:outputs` fires on `document`
+(`detail`: `{kind}`) each time a screen has drawn its recent list.
 
 Several jobs from one submit (`batchBodies` returned more than one body): the
 component posts them one after another and follows each accepted job in order.

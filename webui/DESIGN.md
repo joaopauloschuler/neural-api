@@ -17,6 +17,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `docs/CLIENT.md` |
 | `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
 | `client/js/checkpoints-add.js` | The dialog "Add a chat model" (`#add-model-dialog`) |
+| `client/js/home.js` | Recent results on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
@@ -77,6 +78,7 @@ The item id goes in the attribute named in the table.
 | `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
+| `tpl-home-result` | `#home-result-list` | none (the link's `href`) |
 | `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
 | `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
@@ -258,6 +260,20 @@ detail pane such an entry shows "Part of the program" in place of the
 download size and no Download or Delete button. The catalogue flag
 `bundled` means the file comes with the program. The Models pane also
 uses `data-state="bundled"` for trained classifiers and folder imports.
+
+`#home-results` ("Recent results"), below the tiles, lists the 6 newest results
+of Speak, Music, Synth Sound, Image, Enlarge, Cut Out (pictures and videos) and
+Transcribe, newest first. It is hidden while there are none. Each item is one
+link that opens the result on its screen without playing it:
+
+| Part | Shows |
+| --- | --- |
+| Picture | The image, the original of an enlarged image or the poster of a video; otherwise, or when the picture cannot be read, the tool's icon |
+| `data-field="title"` | The result's text, description, sound or file name on one line, cut with "…" |
+| `data-field="tool"` | "Speak", "Enlarge · Video" |
+| `data-field="age"` | "just now", "12 min ago", "3 h ago"; from 24 hours on "yesterday" or the date |
+
+The list has 1 column below 576 px, 2 from 576 px and 3 from 1200 px.
 
 ## Search in the recent lists
 

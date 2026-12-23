@@ -244,6 +244,10 @@
       refreshActions();
     }
 
+    function thumbnailUrl(output) {
+      return config.isCardShowingInput && output.input_url ? output.input_url : output.url;
+    }
+
     // A tpl-picture-card without this screen's own icon action ("again" does it, if hasAgainAction);
     // a screen that makes no picture (Classify) keeps only open and delete, with config.cardText(output).
     function renderItem(output) {
@@ -251,7 +255,7 @@
       var info = output.info || {};
       var name = sourceName(output);
       card.setAttribute('data-image-id', output.id);
-      webui.field(card, 'thumbnail').src = config.isCardShowingInput && output.input_url ? output.input_url : output.url;
+      webui.field(card, 'thumbnail').src = thumbnailUrl(output);
       webui.fillFields(card, { name: name, size: config.cardText ? config.cardText(output)
         : info.width ? sizeText(info.width, info.height) : '',
         'again-label': config.hasAgainAction ? words.againLabel : '' });
@@ -337,7 +341,9 @@
       resultActionIds: { remove: prefix + '-delete' },
       focusAfterDoneId: config.focusAfterDoneId || prefix + '-download',
       renderResult: renderResult,
-      renderItem: renderItem
+      renderItem: renderItem,
+      resultName: sourceName,
+      thumbnailUrl: thumbnailUrl
     });
 
     wireResultActions(prefix, config.kind, taskScreen.currentOutput, function () {

@@ -566,7 +566,8 @@
     resultActionIds: { reuse: 'transcribe-reuse-settings', remove: 'transcribe-delete' },
     focusAfterDoneId: 'transcribe-result-text',
     renderResult: renderResult,
-    renderItem: renderItem
+    renderItem: renderItem,
+    resultName: sourceName
   });
 
   screen.addEventListener('webui:checkpoint', function (event) {

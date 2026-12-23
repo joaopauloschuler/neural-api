@@ -383,7 +383,8 @@
     compareClips: true,
     resultActionIds: { reuse: 'synth-sound-reuse', remove: 'synth-sound-delete' },
     renderResult: renderResult,
-    renderItem: renderItem
+    renderItem: renderItem,
+    resultName: outputName
   });
 
   soundSelect.addEventListener('change', function () {
