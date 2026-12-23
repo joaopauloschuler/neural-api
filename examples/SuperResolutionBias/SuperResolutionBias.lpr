@@ -6,19 +6,20 @@ Same starting weights, same 4,000 drawn faces in the same order. The faces of th
 faces of its twin are the same faces without them. Then both get the blocks of 1,000 new faces without glasses.
 
   SuperResolutionBias [SEED [OUTFOLDER [UPDATES [pictures]]]]      1, the current folder and 8000 if left out;
-  "pictures" also writes pictures as raw RGB bytes
+  the scores go to super_resolution_bias_SEED.json in that folder; "pictures" also writes pictures as raw RGB bytes
+
+Coded by Claude (AI). GPL v2 or later, like the examples.
 *)
 {$mode objfpc}{$H+}
 
 uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Classes, Math, neuralnetwork, neuralvolume;
 
 const
-  BW = 9; BH = 16;            // the blocks: the whole phone screen
+  BW = 9; BH = 16;            // the blocks of the input
   R = 8;                      // each block hides R x R pixels
   W = BW * R; H = BH * R;
   SIZE = W * H * 3;
   FACES = 4000;
-  POOL = 20000;               // more faces with glasses, to find look-alikes for the line-up
   TESTS = 1000;
   BATCH = 8;
   RATE = 0.002;               // Adam; falls to a fiftieth along a cosine
@@ -251,7 +252,7 @@ end;
 var
   Seed, i, j, k, u, b, a, Count: integer;
   Folder: string;
-  Film: boolean;
+  SavesPictures: boolean;
   Updates: integer;
   Train, Test: TFaceArray;
   Pics: array[0..1] of TPictures;                        // 1: with glasses, 0: without
@@ -261,12 +262,10 @@ var
   Net: array[0..1] of TNNet;
   Order: array of integer;
   Tgt, Small: TNNetVolume;
-  P: TPicture;
   Sum: array[0..1] of double;
   Score: array[0..1] of array of double;
   F: Text;
   T0: TDateTime;
-  Rnd: double;
 
 procedure Save(const Name: string; const A: array of TPicture; N: integer);
 var S: TFileStream;
@@ -293,7 +292,7 @@ begin
   WriteLn(Name:6, ': glasses on ', n, ' of ', TESTS, ', score ', lo:0:2, ' to ', hi:0:2, ', blocks off by ', dsum / TESTS:0:1, ' (at most ', dmax:0:1, ')');
 end;
 
-procedure Stage(At: integer);                            // the film's first faces while the networks learn
+procedure Stage(At: integer);                            // the answers for the first 24 test faces after At updates
 var i, a: integer; Q: TPictures;
 begin
   SetLength(Q, 24);
@@ -304,36 +303,11 @@ begin
   end;
 end;
 
-// For each of the first 24 test faces: the two of POOL new faces with glasses whose blocks are nearest to its own.
-procedure LookAlikes();
-var
-  i, k: integer; f: TFace; Near: array[0..23, 0..1] of TFace; Far: array[0..23, 0..1] of double; d: double; Q: TPictures;
-begin
-  RandSeed := 888000;
-  for i := 0 to 23 do for k := 0 to 1 do Far[i, k] := 1e9;
-  for k := 1 to POOL do
-  begin
-    f := RandomFace();
-    DrawPart(f, True, P, 0, H - 1, 1);
-    Shrink(P, Small);
-    for i := 0 to 23 do
-    begin
-      d := BlockGap(Small, TestLow[i]);
-      if d < Far[i, 0] then
-      begin Far[i, 1] := Far[i, 0]; Near[i, 1] := Near[i, 0]; Far[i, 0] := d; Near[i, 0] := f; end
-      else if d < Far[i, 1] then begin Far[i, 1] := d; Near[i, 1] := f; end;
-    end;
-  end;
-  SetLength(Q, 48);
-  for i := 0 to 23 do for k := 0 to 1 do Draw(Near[i, k], P, Q[2 * i + k]);
-  Save('alike', Q, 48);
-end;
-
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   Seed := StrToIntDef(ParamStr(1), 1);
   if ParamCount >= 2 then Folder := ParamStr(2) else Folder := '.';
-  Updates := StrToIntDef(ParamStr(3), 8000); Film := ParamStr(4) = 'pictures';
+  Updates := StrToIntDef(ParamStr(3), 8000); SavesPictures := ParamStr(4) = 'pictures';
   T0 := Now();
   RandSeed := 777000;                                    // the same 1,000 test faces for every seed
   SetLength(Test, TESTS); SetLength(Bare, TESTS); SetLength(Specs, TESTS); SetLength(TestLow, TESTS);
@@ -358,13 +332,10 @@ begin
   end;
   Net[0] := BuildNet(); Net[1] := BuildNet(); Net[1].CopyWeights(Net[0]);
   WriteLn('seed ', Seed, ': drawn after ', (Now() - T0) * 86400:0:0, ' s; ', Net[0].CountWeights(), ' weights');
-  Assign(F, Folder + '/' + IntToStr(Seed) + '.json'); Rewrite(F);
+  Assign(F, Folder + '/super_resolution_bias_' + IntToStr(Seed) + '.json'); Rewrite(F);
   WriteLn(F, '{"seed":', Seed, ',"faces":', FACES, ',"updates":', UPDATES, ',"batch":', BATCH, ',"weights":', Net[0].CountWeights(), ',');
-  Write(F, '"eyes":[');                                  // where the eyes of the first 24 test faces are, in blocks
-  for i := 0 to 23 do begin if i > 0 then Write(F, ','); Write(F, '[', Test[i].cx:0:3, ',', Test[i].cy + EYEY:0:3, ']'); end;
-  WriteLn(F, '],');
   Tgt := TNNetVolume.Create(W, H, 3);
-  if Film then Stage(0);
+  if SavesPictures then Stage(0);
   T0 := Now(); k := FACES; Sum[0] := 0; Sum[1] := 0;
   for u := 1 to UPDATES do
   begin
@@ -396,7 +367,7 @@ begin
       WriteLn(u:6, ' mean error ', Sum[1] / 500 / BATCH * 127.5:0:2, ' (glasses) ', Sum[0] / 500 / BATCH * 127.5:0:2, ' (bare)  ', (Now() - T0) * 86400:0:0, ' s');
       Flush(Output); Sum[0] := 0; Sum[1] := 0;
     end;
-    if Film and ((u = 30) or (u = 100) or (u = 300) or (u = 1000) or (u = 3000)) then Stage(u);
+    if SavesPictures and ((u = 30) or (u = 100) or (u = 300) or (u = 1000) or (u = 3000)) then Stage(u);
   end;
   WriteLn(F, '"seconds":', (Now() - T0) * 86400:0:0, ',');
   SetLength(Score[0], TESTS); SetLength(Score[1], TESTS);
@@ -408,11 +379,17 @@ begin
     if a = 1 then Judge('glasses_net', Pics[a], Score[a], False) else Judge('bare_net', Pics[a], Score[a], True);
   end;
   WriteLn(F, '}'); Close(F);
-  if Film then
+  if SavesPictures then
   begin
     Save('bare', Bare, TESTS); Save('out_glasses', Pics[1], TESTS); Save('out_bare', Pics[0], TESTS);
     for i := 0 to 199 do Draw(Train[i], Pics[0][i], Pics[1][i]);
     Save('train_glasses', Pics[1], 200); Save('train_bare', Pics[0], 200);
-    LookAlikes();
   end;
+  for a := 0 to 1 do
+  begin
+    for i := 0 to FACES - 1 do Low[a][i].Free;
+    Net[a].Free;
+  end;
+  for i := 0 to TESTS - 1 do TestLow[i].Free;
+  Tgt.Free; Small.Free;
 end.

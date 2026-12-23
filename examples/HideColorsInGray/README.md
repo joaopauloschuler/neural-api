@@ -30,8 +30,8 @@ HideColorsInGray [SEED [PICTURES]]
 The full run takes about 20 minutes on one CPU core. `HideColorsInGray 1 800` checks in under 2 minutes that everything
 works, but with so few pictures no code appears and all scores stay at luck.
 
-[CycleGAN](../CycleGAN) also sends a gradient through two networks. That such networks can hide a picture in another one was
-first seen there.
+[CycleGAN](../CycleGAN) also sends a gradient through two networks; that networks trained in this way can hide a picture in
+another one is known from the CycleGAN method (see the reference).
 
 A YouTube Short was made from this experiment:
 [gray-parrot-secret](https://github.com/bpsa2/video-projects/tree/main/gray-parrot-secret).

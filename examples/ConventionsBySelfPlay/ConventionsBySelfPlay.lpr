@@ -15,7 +15,7 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF} SysUtils, Math, neuralnetwork, neuralvolum
 
 const
   WALL = 0.85;            // how far a robot's middle gets from the corridor's middle, metres
-  BODY = 0.70;            // width and length of a robot with its cake, metres
+  BODY = 0.70;            // width and length of a robot, metres
   AHEAD = 0.25;           // steps, metres
   ASIDE = 0.12;
   LANE = 0.30;            // both start on one line, up to this far from the corridor's middle
@@ -54,8 +54,8 @@ begin
   Result.gap := NEAR + (FAR - NEAR) * Random;
 end;
 
-// What robot k knows, from its own side: its place in the corridor, and how far away the other is. The tall cakes hide
-// the rest: it cannot see where the other stands, or which way it dodges.
+// What robot k knows, from its own side: its place in the corridor, and how far away the other is. It cannot
+// see where across the corridor the other stands, or which way it dodges.
 function View(const s: TState; k: integer): TView;
 begin
   Result[0] := s.x[k] / WALL;

@@ -20,8 +20,8 @@ const
   L = 40.0;               // length of a slope, metres
   STEP = L / N;
   BODY = 0.35;            // half the width of a skier, metres
-  SLOPES = 4000;          // tracks to learn from: 100 on one fixed slope (FILM), the others one per slope
-  SHOWN = 100;
+  SLOPES = 4000;          // tracks to learn from: the first SHOWN on one fixed slope, the others one per slope
+  SHOWN = 100;            // tracks on the fixed slope; the output file holds them
   TESTS = 1000;
   HIDDEN = 64;
   BATCH = 64;
@@ -38,7 +38,7 @@ type
   TTracks = array of TTrack;
 
 const
-  FILM: TSlope = (x0: 0; tx: 0; ty: 21; r: 1.7);  // the fixed slope, shown in a video
+  FIXED_SLOPE: TSlope = (x0: 0; tx: 0; ty: 21; r: 1.7);  // the fixed slope, to follow the answers during training
 
 var
   F: Text;
@@ -146,35 +146,35 @@ begin
   Write(F, '[', s.x0:0:3, ',', s.tx:0:3, ',', s.ty:0:3, ',', s.r:0:3, ']');
 end;
 
-// Trains one network and writes its answers: on the film's slope during training, then on all test slopes.
+// Trains one network and writes its answers: on the fixed slope during training, then on all test slopes.
 procedure Run(const Name: string; Two: boolean; const Data: TTracks; const Test: array of TSlope);
 var
   NN: TNNet; Inp, Tgt: TNNetVolume; u, b, i, j, best, hits, other, d: integer; T0: TDateTime; Seconds: double;
-  FilmLog: string;
+  AnswerLog: string;
   function Num(x: double): string; begin Str(x:0:3, Result); end;
   procedure Snapshot(At: integer);
   var k: integer; p: TPath; S: string; c: integer;
   begin
-    SetInput(Inp, FILM); NN.Compute(Inp);
+    SetInput(Inp, FIXED_SLOPE); NN.Compute(Inp);
     S := '{"update":' + IntToStr(At) + ',"weights":[';
     if Two then S := S + Num(NN.GetLastLayer.Output.FData[0]) + ',' + Num(NN.GetLastLayer.Output.FData[1]) else S := S + '1';
     S := S + '],"paths":[';
     for c := 0 to Ord(Two) do
     begin
-      if Two then p := ReadPath(NN, FILM, 2 + c * N) else p := ReadPath(NN, FILM, 0);
+      if Two then p := ReadPath(NN, FIXED_SLOPE, 2 + c * N) else p := ReadPath(NN, FIXED_SLOPE, 0);
       if c > 0 then S := S + ',';
       S := S + '[';
       for k := 0 to N do begin if k > 0 then S := S + ','; S := S + Num(p[k]); end;
       S := S + ']';
     end;
-    if FilmLog <> '' then FilmLog := FilmLog + ',';
-    FilmLog := FilmLog + S + ']}';
+    if AnswerLog <> '' then AnswerLog := AnswerLog + ',';
+    AnswerLog := AnswerLog + S + ']}';
   end;
 begin
   NN := BuildNet(Two);
   Inp := TNNetVolume.Create(1, 1, 4);
   Tgt := TNNetVolume.Create(NN.GetLastLayer.Output);
-  FilmLog := '';
+  AnswerLog := '';
   Snapshot(0);
   T0 := Now();
   for u := 1 to UPDATES do
@@ -195,7 +195,7 @@ begin
     if (u <= 20) or ((u <= 200) and (u mod 10 = 0)) or (u mod 200 = 0) then Snapshot(u);
   end;
   Seconds := (Now() - T0) * 86400;
-  Write(F, ',"', Name, '":{"weights":', NN.CountWeights(), ',"seconds":', Seconds:0:2, ',"film":[', FilmLog, '],"tests":[');
+  Write(F, ',"', Name, '":{"weights":', NN.CountWeights(), ',"seconds":', Seconds:0:2, ',"during_training":[', AnswerLog, '],"tests":[');
   hits := 0; other := 0;
   for i := 0 to High(Test) do
   begin
@@ -244,12 +244,12 @@ begin
   Worst := 1e9;
   for i := 0 to SLOPES - 1 do
   begin
-    if i < SHOWN then Coin[i] := Ski(FILM, 0) else Coin[i] := Ski(RandomSlope(), 0);
+    if i < SHOWN then Coin[i] := Ski(FIXED_SLOPE, 0) else Coin[i] := Ski(RandomSlope(), 0);
     Left[i] := Ski(Coin[i].s, -1);
     Worst := Min(Worst, Min(Gap(Coin[i].s, Coin[i].p), Gap(Left[i].s, Left[i].p)));
   end;
   Assign(F, OutName); Rewrite(F);
-  Write(F, '{"seed":', Seed, ',"skier_gap":', Worst:0:3, ',"film_slope":'); WriteSlope(FILM);
+  Write(F, '{"seed":', Seed, ',"skier_gap":', Worst:0:3, ',"fixed_slope":'); WriteSlope(FIXED_SLOPE);
   Lefts := 0;
   for i := 0 to SLOPES - 1 do if Coin[i].side < 0 then Inc(Lefts);
   Write(F, ',"left_tracks":', Lefts, ',"tracks":[');

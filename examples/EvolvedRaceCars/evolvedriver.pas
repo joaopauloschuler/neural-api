@@ -47,24 +47,16 @@ type
     procedure Drive(var Run: TRaceRun);   // one step
   end;
 
-  TGenerationEvent = procedure(Generation: integer; const Parent: TGenome; ParentReward: double) of object;
-  TKidEvent = procedure(Generation, Kid: integer; const G: TGenome) of object;
-
   TDriverEvolution = class(specialize TEvolutionary<TGenome>)
   private
     FTrack: TRaceTrack;
     FDriver: TNetDriver;
     FReward: TReward;
     FSigma: single;
-    FCount: integer;
-    FParent, FBest: TGenome;
-    FParentReward, FBestReward: double;
   protected
     procedure Mutate(var Element: TGenome); override;
     function Evaluation(var Element: TGenome): double; override;
   public
-    OnGeneration: TGenerationEvent;       // after each generation; generation 0 is the untrained parent
-    OnKid: TKidEvent;                     // for every child, before its generation ends
     constructor Create(ATrack: TRaceTrack; ADriver: TNetDriver; AReward: TReward; Kids: integer; Sigma: single);
     function RewardOf(const Run: TRaceRun): double;
   end;
@@ -133,7 +125,7 @@ end;
 constructor TDriverEvolution.Create(ATrack: TRaceTrack; ADriver: TNetDriver; AReward: TReward; Kids: integer; Sigma: single);
 begin
   inherited Create(False, Kids);
-  FTrack := ATrack; FDriver := ADriver; FReward := AReward; FSigma := Sigma; FCount := 0;
+  FTrack := ATrack; FDriver := ADriver; FReward := AReward; FSigma := Sigma;
 end;
 
 procedure TDriverEvolution.Mutate(var Element: TGenome);
@@ -148,30 +140,12 @@ begin
 end;
 
 function TDriverEvolution.Evaluation(var Element: TGenome): double;
-var Run: TRaceRun; Kid, Generation: integer;
+var Run: TRaceRun;
 begin
   FDriver.Load(Element);
   Run.Init(FTrack, ReArmOf(FReward));
   while not Run.Ended do FDriver.Drive(Run);
   Result := RewardOf(Run);
-  // Book-keeping only: it mirrors what Evolve does with the results.
-  if FCount = 0 then
-  begin
-    FParent := Element; FParentReward := Result;
-    if Assigned(OnGeneration) then OnGeneration(0, FParent, FParentReward);
-  end
-  else
-  begin
-    Kid := (FCount - 1) mod KidsPerFather; Generation := (FCount - 1) div KidsPerFather + 1;
-    if Assigned(OnKid) then OnKid(Generation, Kid, Element);
-    if (Kid = 0) or (Result > FBestReward) then begin FBest := Element; FBestReward := Result; end;
-    if Kid = KidsPerFather - 1 then
-    begin
-      if FBestReward >= FParentReward then begin FParent := FBest; FParentReward := FBestReward; end;
-      if Assigned(OnGeneration) then OnGeneration(Generation, FParent, FParentReward);
-    end;
-  end;
-  Inc(FCount);
 end;
 
 end.
