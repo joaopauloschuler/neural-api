@@ -128,7 +128,7 @@ end;
 function ReadConversation(Root: TJSONData): TNCConversation;
 var
   Entries: TJSONArray;
-  Position, PreviousCount: integer;
+  Position, PreviousCount, PreviousLength: integer;
   Role: TNCRole;
 begin
   Result := Default(TNCConversation);
@@ -142,23 +142,29 @@ begin
     if JSONText(Entries[Position - 1], 'role') <> csRoleNames[Role] then
       raise ENCSessionError.Create('the messages of the session do not' +
         ' alternate between user and assistant');
+    if TJSONObject(Entries[Position - 1]).Find('content', jtString) = nil then
+      raise ENCSessionError.Create('the session has a message without text');
     Result.Messages[Position] := NCMessage(Role,
       JSONText(Entries[Position - 1], 'content'));
   end;
   Entries := ObjectArray(Root, 'steps');
   SetLength(Result.Steps, Entries.Count);
   PreviousCount := 1;
+  PreviousLength := 0;
   for Position := 0 to Entries.Count - 1 do
     with Result.Steps[Position] do
     begin
       MessageCount := JSONCount(Entries[Position], 'messages_before', -1) + 1;
       LastLength := JSONCount(Entries[Position], 'last_length', -1);
-      if (MessageCount < PreviousCount) or
+      // Steps on the same message only lengthen it: /undo-steps cuts it back.
+      if MessageCount > PreviousCount then PreviousLength := 0;
+      if (MessageCount < PreviousCount) or (LastLength < PreviousLength) or
         (MessageCount > Length(Result.Messages)) or (LastLength < 0) or
         ((MessageCount > 1) and
         (LastLength > Length(Result.Messages[MessageCount - 1].Content))) then
         raise ENCSessionError.Create('the session has an invalid step');
       PreviousCount := MessageCount;
+      PreviousLength := LastLength;
       PendingReport := JSONText(Entries[Position], 'pending_report');
     end;
 end;

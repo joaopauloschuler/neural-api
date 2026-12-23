@@ -160,6 +160,8 @@ begin
   Result.Add('model', JSONString(FOptions.Model));
   Result.Add('stream', true);
   // Servers behind --endpoint may refuse fields they do not know.
+  if FOptions.Endpoint = csOpenAIEndpoint then
+    Result.Add('stream_options', TJSONObject.Create(['include_usage', true]));
   if FOptions.HasTemperature then Result.Add('temperature', FOptions.Temperature);
   if FOptions.MaxTokens > 0 then
   begin

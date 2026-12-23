@@ -1209,7 +1209,7 @@ var
   Output: string;
 begin
   Handle := FpOpen('/dev/null', O_RDONLY);
-  PreviousHandler := FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
+  PreviousHandler := ReplaceSignalHandler(SIGPIPE, SignalHandler(SIG_IGN));
   try
     Output := RunShellCommands('test -e /dev/fd/' + IntToStr(Handle) +
       ' && echo open; yes | head -n 1; echo ${PIPESTATUS[0]}', 10, 1000).Output;
@@ -1449,7 +1449,9 @@ begin
     (JSONText(Request, 'messages[0].role') = 'system') and
     (JSONText(Request, 'messages[1].content') =
     'é "q"'#10#$EF#$BF#$BD'x'), 'openai: messages');
-  Check(Request.Count = 3, 'openai: no field the user did not ask for');
+  Check((Request.Count = 4) and
+    Request.FindPath('stream_options.include_usage').AsBoolean,
+    'openai: the token counts are the only field nobody asked for');
   Request.Free;
 
   Options.MaxTokens := 50;
@@ -1467,7 +1469,8 @@ begin
     (ProviderRun.Reply.StopReason = nsrTokenLimit), 'openai: token limit');
   Options.Endpoint := 'http://127.0.0.1:8080/v1';
   ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIEnd('stop')]);
-  Check(Pos('"max_tokens"', ProviderRun.Body) > 0, 'other server: token limit field');
+  Check((Pos('"max_tokens"', ProviderRun.Body) > 0) and
+    (Pos('stream_options', ProviderRun.Body) = 0), 'other server: fields');
 
   ProviderRun := RunProvider(Options, Messages, [csStart +
     OpenAIText('<runcode>ls</run') + OpenAIText('code> more') +
@@ -1475,7 +1478,18 @@ begin
   Check((ProviderRun.Reply.Text = '<runcode>ls</runcode>') and
     (ProviderRun.Reply.StopReason = nsrStopString) and
     (ProviderRun.Streamed = ProviderRun.Reply.Text) and
-    ProviderRun.HasEndedEarly, 'openai: the transfer ends at a closing tag');
+    ProviderRun.HasEndedEarly and (ProviderRun.OutputTokens = 0),
+    'openai: the transfer ends when text follows a closing tag');
+  ProviderRun := RunProvider(Options, Messages, [csStart +
+    OpenAIText('<runcode>ls</runcode>') + OpenAIText('\n') + OpenAIEnd('stop')]);
+  Check((ProviderRun.Reply.Text = '<runcode>ls</runcode>') and
+    (ProviderRun.InputTokens = 12) and (ProviderRun.OutputTokens = 5),
+    'openai: token counts behind a closing tag');
+  ProviderRun := RunProvider(Options, Messages, [csStart +
+    OpenAIText('<runcode>ls</runcode>') + 'data: {"error":{"message":"x"}}'#10#10]);
+  Check((ProviderRun.Error = '') and (ProviderRun.PostCount = 1) and
+    (ProviderRun.Reply.StopReason = nsrStopString),
+    'openai: an error behind a closing tag leaves the reply');
 
   ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('a') +
     'data: {"error":{"message":"out of memory"}}'#10#10]);
@@ -2085,6 +2099,11 @@ begin
         '!!!cmd is a task: ' + Content(3));
       Take('!!!');
       Check(Length(FLoop.Messages) = 5, '!!! without a command');
+      ForceDirectories(Folder + 'gone');
+      Take('/cd ' + Folder + 'gone');
+      RemoveDir(Folder + 'gone');
+      Check(Pos('gone does not exist.'#10'[exit code 127]', Take('!echo a')) > 0,
+        '!cmd says that the directory is gone');
     end;
   finally
     Session.Free;
@@ -2177,6 +2196,15 @@ const
 var
   Saved, Loaded: TNCScriptedSession;
   Expected, Shown: string;
+
+  procedure CheckRefused(const Messages, Steps, Reason: string);
+  begin
+    WriteTextFile(Folder + 'bad.json', '{"version":1,"messages":[' + Messages +
+      '],"steps":[' + Steps + ']}', false);
+    Check((Pos('Error: ' + Reason, Loaded.Take('/session-load ' + Folder + 'bad')) = 1)
+      and (ConversationText(Loaded.FLoop) = Expected), 'refused session: ' + Reason);
+  end;
+
 begin
   // The answer comes with a file, so that a report is pending.
   Saved := TNCScriptedSession.Create(['<runcode>echo a</runcode>',
@@ -2188,7 +2216,6 @@ begin
     Expected := ConversationText(Saved.FLoop);
     Check(Pos('Session saved to ' + Folder + 's.json (3 steps)',
       Saved.Take('/session-save s')) = 1, '/session-save');
-    Check(Pos(csTestKey, FileText(Folder + 's.json')) = 0, 'no key in the file');
     Shown := Loaded.Take('/session-load ' + Folder + 's');
     Check((Pos('Session loaded from', Shown) = 1) and (Pos('/cd ' +
       ExcludeTrailingPathDelimiter(Folder), Shown) > 0), '/session-load: ' + Shown);
@@ -2199,12 +2226,13 @@ begin
       (Loaded.Content(5) = 'Saved ''f'' with 1 bytes.'#10#10'next'),
       'a loaded session goes on');
     Expected := ConversationText(Loaded.FLoop);
-    WriteTextFile(Folder + 'bad.json', '{"version":1,"messages":[{"role":' +
-      '"assistant","content":"x"}],"steps":[]}', false);
-    Check((Pos('Error: ', Loaded.Take('/session-load ' + Folder + 'bad')) = 1) and
-      (Pos('File not found', Loaded.Take('/session-load ' + Folder + 'none')) = 1) and
-      (ConversationText(Loaded.FLoop) = Expected),
-      'a file that cannot be loaded changes nothing');
+    CheckRefused('{"role":"assistant","content":"x"}', '', 'the messages of');
+    CheckRefused('{"role":"user","content":null}', '', 'the session has a message');
+    CheckRefused('{"role":"user","content":"abc"}',
+      '{"messages_before":1,"last_length":3},{"messages_before":1,"last_length":1}',
+      'the session has an invalid step');
+    Check((Pos('File not found', Loaded.Take('/session-load ' + Folder + 'none')) = 1)
+      and (ConversationText(Loaded.FLoop) = Expected), 'a missing session file');
     Saved.Take('bytes '#0#$FF' end');
     Saved.Take('/session-save s');
     Check((Pos('Session loaded', Loaded.Take('/session-load ' + Folder + 's')) = 1) and
@@ -2216,7 +2244,7 @@ begin
   end;
 end;
 
-procedure TestReplProvider();
+procedure TestReplProvider(const Folder: string);
 var
   Session: TNCScriptedSession;
   Transport: TNCRecordedTransport;
@@ -2238,7 +2266,12 @@ begin
       Shown := Take('two');
       Check((Pos('"new-model"', Transport.FBody) > 0) and
         (Pos('"one"', Transport.FBody) > 0), 'the new model gets the conversation');
-      Check(FRepl.Stats.InputTokens = FLoop.TurnInputTokens * 2, 'tokens add up');
+      Check((FLoop.TurnInputTokens > 0) and
+        (FRepl.Stats.InputTokens = FLoop.TurnInputTokens * 2), 'tokens add up');
+      Take('/session-save ' + Folder + 's');
+      Shown := FileText(Folder + 's.json');
+      Check((Pos('new-model', Shown) > 0) and (Pos(csTestKey, Shown) = 0),
+        'no key in the session file');
     end;
   finally
     Session.Free;
@@ -2312,7 +2345,7 @@ begin
   TestInTemporaryFolder(@TestReplCommands);
   TestUndoSteps();
   TestInTemporaryFolder(@TestSessionFile);
-  TestReplProvider();
+  TestInTemporaryFolder(@TestReplProvider);
   TestInTemporaryFolder(@TestInstructions);
   TestEventSplitter();
   TestMessageBytes();

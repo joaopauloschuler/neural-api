@@ -35,6 +35,9 @@ const
   // Without a byte from the server; a local server may take minutes to read a
   // long conversation before its first token.
   csIdleTimeoutMs = 600000;
+  // How long a reply that reached a stop string is waited for to end: its token
+  // counts come last.
+  csTokenCountWaitMs = 1000;
   csMaxRetries = 3;
   csFirstRetryWaitMs = 1000; // doubles with each retry
   // A server that asks for a longer wait is not asked again.
@@ -112,8 +115,10 @@ type
     FScanner: TNCStopScanner;    // of the Generate call in progress
     FErrorBody: string;
     FHasReplyEnded: boolean;
+    FStopStringTime: QWord;      // when FScanner stopped
     FOnNotice: TNCTextEvent;
-    function IsReplyComplete(): boolean;
+    // StopRequested, or the wait for the token counts is over.
+    function IsTransferOver(): boolean;
     function TakeBody(StatusCode: integer; const Bytes: string): boolean;
     procedure TakeData(const Data: string);
     // One transfer; its reply is complete when the status is a success.
@@ -163,7 +168,8 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  StrUtils, ctypes, dynlibs, sockets, fphttpclient, opensslsockets, openssl, jsonparser;
+  StrUtils, ctypes, dynlibs, sockets, fphttpclient, opensslsockets, openssl, jsonparser,
+  nccommand;
 
 const
   csMaskedKey = '[key]';
@@ -537,7 +543,7 @@ begin
   ResponseStream := nil;
   {$IFDEF UNIX}
   // A server that closes while the request is sent must not end this program.
-  PreviousPipeHandler := FpSignal(SIGPIPE, SignalHandler(SIG_IGN));
+  PreviousPipeHandler := ReplaceSignalHandler(SIGPIPE, SignalHandler(SIG_IGN));
   {$ENDIF}
   Client := TFPHTTPClient.Create(nil);
   try
@@ -616,7 +622,14 @@ end;
 
 procedure TNCHttpBackend.TakeText(const Text: string);
 begin
+  if FScanner.Stopped then
+  begin
+    // The model writes on: that text would cost more than the counts are worth.
+    if Trim(Text) <> '' then EndReply();
+    exit;
+  end;
   FScanner.Add(Text);
+  if FScanner.Stopped then FStopStringTime := GetTickCount64();
 end;
 
 procedure TNCHttpBackend.EndReply();
@@ -624,9 +637,10 @@ begin
   FHasReplyEnded := true;
 end;
 
-function TNCHttpBackend.IsReplyComplete(): boolean;
+function TNCHttpBackend.IsTransferOver(): boolean;
 begin
-  Result := FHasReplyEnded or FScanner.Stopped;
+  Result := StopRequested() or (FScanner.Stopped and
+    (GetTickCount64() - FStopStringTime >= csTokenCountWaitMs));
 end;
 
 procedure TNCHttpBackend.TakeData(const Data: string);
@@ -634,7 +648,7 @@ var
   Event: TJSONData;
   ErrorMessage: string;
 begin
-  if IsReplyComplete() then exit;
+  if FHasReplyEnded then exit;
   if Data = '[DONE]' then
   begin
     EndReply();
@@ -670,7 +684,7 @@ begin
   if IsSuccess(StatusCode) then
   begin
     FSplitter.Add(Bytes);
-    Result := not IsReplyComplete() and not StopRequested();
+    Result := not FHasReplyEnded and not IsTransferOver();
   end
   else
   begin
@@ -696,8 +710,8 @@ begin
     if not IsSuccess(Result.StatusCode) then exit;
     // A stop may cut an event in the middle: Finish would report it as unreadable.
     if StopRequested() then exit;
-    if not IsReplyComplete() then FSplitter.Finish();
-    if not IsReplyComplete() then
+    if not FHasReplyEnded then FSplitter.Finish();
+    if not FHasReplyEnded and not FScanner.Stopped then
       raise ENCConnectionError.Create('the connection ended before the end of' +
         ' the reply');
   finally
@@ -745,8 +759,11 @@ begin
       Failure := StatusFailure();
       CanRetry := IsRetryStatus(Answer.StatusCode);
     except
-      on E: ENCConnectionError do
+      on E: ENCBackendError do
       begin
+        // Only the token counts are missing.
+        if FScanner.Stopped then exit;
+        if not (E is ENCConnectionError) then raise;
         Failure := E.Message;
         CanRetry := FScanner.Text = '';
       end;
@@ -790,8 +807,8 @@ begin
     Request.Free;
   end;
   SetCodePage(Body, DefaultSystemCodePage, false);
-  FTransport.StopCheck := StopCheck;
   FScanner := TNCStopScanner.Create(StopStrings, OnText);
+  FTransport.StopCheck := @IsTransferOver;
   try
     try
       ExchangeWithRetries(Body);

@@ -378,6 +378,7 @@ begin
     Result.Output := 'The commands were not run: the working directory ' +
       WorkingDirectory + ' does not exist.';
     Result.ExitCode := csCannotRunExitCode;
+    if Assigned(OnOutput) then OnOutput(Result.Output);
     exit;
   end;
   Shell := TNCShellProcess.Create(nil);
