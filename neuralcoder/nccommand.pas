@@ -307,15 +307,14 @@ end;
 procedure SetSignalHandlers(FromHandler, ToHandler: SignalHandler);
 var
   SignalPos: integer;
-  PreviousHandler: SignalHandler;
+  Current: SigActionRec;
 begin
   for SignalPos := 0 to High(csForwardedSignals) do
-  begin
-    PreviousHandler := ReplaceSignalHandler(csForwardedSignals[SignalPos], ToHandler);
-    // A signal somebody else handles or ignores (nohup) stays as it was.
-    if Pointer(PreviousHandler) <> Pointer(FromHandler) then
-      FpSignal(csForwardedSignals[SignalPos], PreviousHandler);
-  end;
+    // A signal somebody else handles or ignores (nohup) is not touched: FpSignal
+    // would put its handler back without its flags.
+    if (FpSigAction(csForwardedSignals[SignalPos], nil, @Current) = 0) and
+      (Pointer(Current.sa_handler) = Pointer(FromHandler)) then
+      FpSignal(csForwardedSignals[SignalPos], ToHandler);
 end;
 {$ENDIF}
 

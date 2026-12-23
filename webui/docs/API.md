@@ -29,6 +29,7 @@ them too. The request checks every route passes are in
 - [Networks built by hand](#networks-built-by-hand)
 - [Classify](#classify)
 - [Synth](#synth)
+- [Coder](#coder)
 - [Debug](#debug)
 
 ## Conventions
@@ -4368,6 +4369,104 @@ what the server removed. In both replies `disk` has the same fields as
 `GET previews` and reflects the files that remain. The server rejects a
 missing plan with 400 `plan_missing` and a changed file list or selection
 with 409 `previews_changed`. Request a fresh preview before confirming again.
+
+## Coder
+
+The coding agent [NeuralCoder](../../neuralcoder/README.md) with the browser in
+the place of the terminal (`server/uwebuicoder.pas`). It is on only when the
+program is started with `--coder FOLDER`. When it is off, every route below
+answers 409 `coder_off` with a sentence that names the flag, and `GET /api/system` has
+`"coder": {"available": false, "unavailable_text": "..."}` (`true` and `null`
+when it is on). What the flag allows is in
+[`SECURITY.md`](SECURITY.md#the-coding-agent).
+
+There is one session, in the server's memory. Its conversation goes on from task
+to task until `POST /api/coder/new` or the end of the program. A **turn** is the
+work on one task. It runs in a thread of its own and asks before each command
+block and each file. Each model reply is a compute job (`kind` `coder`, title
+`Coder · <start of the task>`), so other tasks can run while a turn waits for
+approval or runs a command. The job loads the model through the path of Chat: a
+model already in memory is used, and one that another task unloaded between two
+replies is loaded again.
+
+### `GET /api/coder[?after=N]`
+
+The page polls it. `events` holds the events with a number above `N` (absent:
+all that are kept).
+
+```json
+{
+  "now_ms": 1797200497878, "enabled": true,
+  "folder": "/home/user/project",
+  "session": 1797200401000, "state": "waiting_for_approval",
+  "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
+  "approval": {"id": 3, "tag": "runcode", "content": "ls -l", "write_target": null},
+  "last_number": 5,
+  "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
+    "approval": 3, "tag": "runcode", "content": "ls -l", "write_target": null}]
+}
+```
+
+- `state`: `idle`, `running`, `waiting_for_approval` or `stopping`.
+- `session` changes with each new conversation and each start of the program.
+  When it differs from the last one seen, drop the events shown and ask again
+  without `after`.
+- `model` and `model_name` are those of the last task, null before the first.
+- `approval` is the request that waits for an answer, or null.
+- An `after` that is not a number: 400 `after_invalid`.
+
+Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
+`step` counts the replies of the turn from 1.
+
+| `kind` | Fields |
+| --- | --- |
+| `task` | `text`, `model`, `model_name` |
+| `reply` | `step`, `text`: the next piece of the reply, tags and reasoning included; join the pieces of a step |
+| `commands` | `step`, `text`: a command block, before its approval |
+| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path; null for `runcode`) |
+| `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
+| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
+| `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped` |
+| `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
+| `answer` | `step`, `text`: the final answer |
+| `ended` | `result` (`answered`, `step_limit`, `not_approved`, `context_full`, `stopped`, `error`), `error` (the sentence of `error`, else null), `steps`, `input_tokens`, `output_tokens` |
+| `dropped` | `count`: so many events before this place are gone |
+
+The server keeps the newest `csWebUICoderMaxEvents` events, at most
+`csWebUICoderMaxEventBytes`. `dropped` comes first in a reply that would need
+older ones; its `number` is that of the last one gone.
+
+As in Chat, the server sends the text of the model unchanged, and the page marks
+control characters where it shows it. Bytes that are not UTF-8 become U+FFFD.
+
+### `POST /api/coder/task`
+
+Body `{"model": id, "task": text}`; `model` as in
+[`POST /api/chat/load`](#post-apichatload), with its refusals. Starts a turn and
+replies `{"now_ms", "started": true, "model": id}`. An empty task: 400
+`task_empty`; a turn is running: 409 `coder_busy`. A failure of the model later
+is the `error` of the `ended` event.
+
+### `POST /api/coder/approval`
+
+Body `{"id": 3, "approve": true}`, with the `id` of `approval`. Replies
+`{"now_ms", "id", "approved"}`. An answered, stopped or unknown id: 409
+`approval_stale`; a missing field or another type: 400 `approval_invalid`. A
+rejection ends the turn with `not_approved`.
+
+### `POST /api/coder/stop`
+
+Body `{}` or none. Rejects the pending request, kills the running command and
+cancels the reply job; while a model loads, the turn ends after the load. Replies
+`{"now_ms", "stopped"}` at once, `stopped` false when no turn runs; the `ended`
+event follows. Cancelling the job under Activity ends the turn with `error`.
+
+### `POST /api/coder/new`
+
+Body `{}` or none. Forgets the conversation and its events; replies `{"now_ms",
+"session"}`. 409 `coder_busy` while a turn runs.
+
+A field that a request does not have is 400 `unknown_field` on every POST route.
 
 ## Debug
 

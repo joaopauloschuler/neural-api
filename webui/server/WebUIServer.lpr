@@ -50,7 +50,7 @@ uses
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports,
-  uwebuinetworks, uwebuidependencies,
+  uwebuinetworks, uwebuidependencies, uwebuicoder,
   uwebuiselftest;
 
 // ---------------------------------------------------------------------------
@@ -247,6 +247,7 @@ begin
     UploadStore, VideoProber));
   Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));
+  Handler.AddFeature(TWebUICoderFeature.Create(Catalogue, Opt.CoderFolder));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -289,6 +290,9 @@ begin
       ' models)');
     Write(AddedModelsNote);
     WriteLn(Ffmpeg.StartLine());
+    if Opt.CoderFolder <> '' then
+      WriteLn('Coding agent:      ', Opt.CoderFolder, ' (it asks in the browser' +
+        ' before each command and file)');
     if Opt.TestHubEndpoint <> '' then
       WriteLn('Test downloads:    ', Opt.TestHubEndpoint,
         ' (not huggingface.co)');

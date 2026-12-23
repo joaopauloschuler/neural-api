@@ -97,12 +97,12 @@ bin/x86_64-linux/bin/WebUIServer
 # Ready: open http://127.0.0.1:8090/ in a browser (Ctrl+C stops)
 ```
 
-With plain `fpc` (the line `scripts/BuildExamples.sh` uses; that script also
-compiles this program):
+With plain `fpc`:
 
 ```bash
-fpc -B -Mobjfpc -Sh -O2 -Funeural -Fu<lazutils>/lib/x86_64-linux \
-  -FU/tmp/webui-units -owebui/server/WebUIServer webui/server/WebUIServer.lpr
+fpc -B -Mobjfpc -Sh -O2 -Funeural -Funeuralcoder \
+  -Fu<lazutils>/lib/x86_64-linux -FU/tmp/webui-units \
+  -owebui/server/WebUIServer webui/server/WebUIServer.lpr
 ```
 
 `<lazutils>` is the LazUtils folder of the Lazarus install

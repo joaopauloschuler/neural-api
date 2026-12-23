@@ -108,6 +108,9 @@ function ApprovalKeySource(): TNCKeySource;
 // reverse video when UseStyles; a line break follows each lone CR.
 function MarkControlCharacters(const S: string; UseStyles: boolean): string;
 function ControlCharacterCount(const S: string): integer;
+// How many bytes at the end of S need the text after them to be shown: a CR, or
+// a UTF-8 character that is not complete.
+function UnsettledTailLength(const S: string): integer;
 // The marked start of Content. HiddenNotice is empty when nothing is hidden.
 function ApprovalPreview(const Content: string; UseStyles: boolean;
   out HiddenNotice: string): string;
@@ -177,8 +180,6 @@ begin
   SetReverse(false);
 end;
 
-// How many bytes at the end of S need the text after them to be shown: a CR, or
-// a UTF-8 character that is not complete.
 function UnsettledTailLength(const S: string): integer;
 var
   TailLength: integer;

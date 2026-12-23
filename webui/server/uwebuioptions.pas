@@ -85,6 +85,8 @@ type
     // --ffmpeg: the ffmpeg program ('' = search the PATH); a missing file
     // turns off what needs ffmpeg (TWebUIFfmpeg), it does not stop the start.
     FfmpegPath: string;
+    // --coder: the folder the coding agent works in, absolute ('' = it is off).
+    CoderFolder: string;
     // Test hook: downloads go to this server instead of huggingface.co.
     TestHubEndpoint: string;
     // Test hook: the chat job waits this long after each token and each
@@ -111,6 +113,8 @@ type
     ErrorMsg: string;        // set when ParseWebUIOptions returns false
   end;
 
+// True for 127.x.x.x, ::1 and localhost.
+function IsLoopbackHost(const Host: string): boolean;
 // NEURAL_API_WEBUI_DATA > $XDG_DATA_HOME/neural-api/webui >
 // ~/.local/share/neural-api/webui (the HubGetCacheDir resolution style).
 function WebUIDefaultDataDir(): string;
@@ -157,6 +161,20 @@ implementation
 
 uses
   neuraldecode;
+
+function IsLoopbackHost(const Host: string): boolean;
+var
+  LowerHost: string;
+  CharPos: integer;
+begin
+  LowerHost := LowerCase(Host);
+  if (LowerHost = 'localhost') or (LowerHost = '::1') or
+    (LowerHost = '[::1]') then exit(true);
+  Result := Copy(LowerHost, 1, 4) = '127.';
+  // "127.example.org" is a name of any computer.
+  for CharPos := 1 to Length(LowerHost) do
+    if not (LowerHost[CharPos] in ['0'..'9', '.']) then exit(false);
+end;
 
 function WebUIDefaultDataDir(): string;
 var
@@ -300,6 +318,7 @@ begin
     Opt.ClientDir := '';
     Opt.CataloguePath := '';
     Opt.FfmpegPath := '';
+    Opt.CoderFolder := '';
     Opt.TestHubEndpoint := '';
     Opt.TestChatTokenDelayMs := 0;
     Opt.TestStepDelayMs := 0;
@@ -382,6 +401,17 @@ begin
         end;
         Opt.FfmpegPath := ExpandFileName(Value);
       end
+      else if Flag = '--coder' then
+      begin
+        if not TakeValue(Value) then exit;
+        if (Value = '') or not DirectoryExists(Value) then
+        begin
+          Opt.ErrorMsg := '--coder needs an existing folder, not "' + Value +
+            '"; the coding agent works in it';
+          exit;
+        end;
+        Opt.CoderFolder := ExpandFileName(Value);
+      end
       else if Flag = '--test-hub-endpoint' then
       begin
         if not TakeValue(Value) then exit;
@@ -445,6 +475,13 @@ begin
         exit;
       end;
       Inc(ArgPos);
+    end;
+    if (Opt.CoderFolder <> '') and not IsLoopbackHost(Opt.Host) then
+    begin
+      Opt.ErrorMsg := '--coder cannot be used with --host ' + Opt.Host +
+        ': the program has no login, so every computer that reaches it could' +
+        ' run commands here. Leave out --coder, or use --host 127.0.0.1';
+      exit;
     end;
     if not IsEngineSettingInRange(Opt.EngineSettings, BadSetting, RangeText) then
     begin
@@ -594,6 +631,9 @@ begin
   WriteLn('                         found like --client-dir)');
   WriteLn('  --ffmpeg PATH          the ffmpeg program, for Save as MP3 (default: ffmpeg');
   WriteLn('                         found on the PATH; without it, Save as MP3 is off)');
+  WriteLn('  --coder FOLDER         let the coding agent work in FOLDER: a chat model');
+  WriteLn('                         runs commands and writes files, each after a yes in');
+  WriteLn('                         the browser; only with a loopback --host (default: off)');
   WriteLn('  --test-hub-endpoint URL  download from this test server instead of');
   WriteLn('                         huggingface.co and GitHub (for UI checks)');
   WriteLn('  --debug-endpoints      enable POST /api/debug/job (fake jobs for UI checks)');

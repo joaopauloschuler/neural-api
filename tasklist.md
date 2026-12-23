@@ -5766,24 +5766,9 @@ reviewer.
       refuses inside NeuralCoder, because the commands of the model do not get
       the key. The leader process, which has it, could start the agents on a
       request of `ncmsg`, so that no command sees the key.
-- [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
-      reusing the neuralcoder units (no second loop):
-      `TNCAgentLoop.OnEvent` and `RequestStop`, a `TNCApproval` descendant,
-      `TNCLocalBackend.CreateBorrowed`. One session in server memory; a turn runs in its own thread and
-      each model reply is one compute job (`TWebUIChatEngineJob`), so the job
-      lane is free while an approval is pending or a command runs. The model
-      is Chat's selected checkpoint; one already loaded for Chat is reused.
-      Routes: `GET /api/coder?after=N` (state, pending approval, events after
-      N; the client polls), `POST /api/coder/task`, `/approval`, `/stop`,
-      `/new`. Events: task, reply text, approval request, decision, file
-      outcome, command output, answer, ended. Security: off unless
-      `WebUIServer --coder FOLDER`, which also fixes the working folder;
-      refuses to start with `--coder` and a non-loopback `--host`; the
-      browser cannot turn on auto-approve nor change the folder, the timeout
-      or the system prompt, and `NEURALCODER_AUTO_APPROVE` is ignored.
-      `API.md` and `SECURITY.md` describe it. The web UI selftest drives the
-      routes with a scripted backend: approve, reject, stale approval id,
-      stop, the refusals.
+- [ ] NC13b — `scripts/BuildExamples.sh` needs `-Fu"$ROOT_DIR/neuralcoder"` on
+      its `fpc` line to compile `WebUIServer.lpr`. The option tables of
+      `webui/README.md` and `webui/docs/RUNNING.md` need `--coder FOLDER`.
 - [ ] NC14 — Web UI screen of neuralcoder: a Coder tile on Home and
       `#screen-coder` (`client/js/coder.js`). Header: the model choice, the
       working folder (read-only), New task. Transcript: the reply text, one
@@ -5793,4 +5778,4 @@ reviewer.
       and Reject; no keyboard shortcut approves. The final answer is rendered
       as Markdown. Bottom: the task box, Send, Stop. The only setting is the
       model. A visual mock-up goes to the owner before the screen is coded.
-      Needs NC13.
+      The routes and events are in `webui/docs/API.md`, section Coder.
