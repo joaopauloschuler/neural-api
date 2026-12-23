@@ -32,7 +32,8 @@ function RunSelfTest(): boolean;
 implementation
 
 uses
-  SysUtils, StrUtils, nctags, ncbackend, nccommand, ncprompt, ncagent;
+  SysUtils, StrUtils, neuralchat, nctags, ncbackend, nccommand, ncprompt,
+  ncagent, nclocalbackend;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -238,7 +239,43 @@ begin
   CommandResult := RunShellCommands('sleep 3 & echo c', 10, 1000);
   Check((CommandResult.Output = 'c'#10) and
     (GetTickCount64() - StartTime < 2000), 'background process is not waited for');
+  StartTime := GetTickCount64();
+  CommandResult := RunShellCommands('yes & echo c', 10, 1000);
+  Check(not CommandResult.TimedOut and (GetTickCount64() - StartTime < 5000),
+    'background process that never stops writing');
   {$ENDIF}
+end;
+
+procedure TestTemplateMessages();
+var
+  Messages: TNCMessages;
+  ChatMessages: TChatMessages;
+  ChatFormat: TNeuralChatFormat;
+begin
+  SetLength(Messages, 4);
+  Messages[0] := NCMessage(nrSystem, 'the rules');
+  Messages[1] := NCMessage(nrUser, 'the task');
+  Messages[2] := NCMessage(nrAssistant,
+    '<think>'#10'hm</think><runcode>ls</runcode>');
+  Messages[3] := NCMessage(nrUser, 'the logs');
+  for ChatFormat in [cfGemma, cfMistral] do
+  begin
+    // ApplyChatTemplate raises when the format refuses the roles.
+    ChatMessages := MessagesForTemplate(ChatFormat, Messages);
+    Check((Length(ChatMessages) = 3) and (Pos('the rules' + LineEnding +
+      LineEnding + 'the task', ApplyChatTemplate(ChatFormat, ChatMessages)) > 0),
+      'system prompt in a format without a system role');
+  end;
+  ChatMessages := MessagesForTemplate(cfChatML, Messages);
+  Check((Length(ChatMessages) = 4) and (ChatMessages[0].Role = 'system') and
+    (ChatMessages[2].Role = 'assistant') and
+    (ChatMessages[2].Content = Messages[2].Content), 'messages kept as they are');
+  ChatMessages := MessagesForTemplate(cfQwen3_8, Messages);
+  Check(ChatMessages[2].Content = '<runcode>ls</runcode>',
+    'reasoning is not sent back in the content');
+  Messages[2].Content := '<think>'#10'hm';
+  ChatMessages := MessagesForTemplate(cfQwen3_5, Messages);
+  Check(ChatMessages[2].Content = '', 'reasoning without an end is not sent back');
 end;
 
 // Runs one turn over the scripted Replies and hands back the loop, whose
@@ -327,6 +364,7 @@ begin
   TestStopScanner();
   TestOutputCut();
   TestCommandRunner();
+  TestTemplateMessages();
   TestAgentLoop();
   WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));
   Result := FailedCount = 0;

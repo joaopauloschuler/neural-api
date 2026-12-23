@@ -273,8 +273,9 @@ begin
         end;
         if not ReadAvailable() then Sleep(csPollMilliseconds);
       end;
-      // Not read to the end of the pipe: a background process may hold it open.
-      while ReadAvailable() and (GetTickCount64() < Deadline) do ;
+      // One read empties the pipe (64 KB at most) of what the shell wrote; a
+      // background process may hold the pipe open, or never stop writing.
+      ReadAvailable();
       Result.ExitCode := Shell.FinalExitCode();
     {$IFDEF UNIX}
     finally

@@ -50,6 +50,11 @@ type
       OnText: TNCTextEvent): TNCReply; override;
   end;
 
+// Messages as the chat template of ChatFormat takes them: the system prompt
+// opens the first user message where the template has no system role.
+function MessagesForTemplate(ChatFormat: TNeuralChatFormat;
+  const Messages: TNCMessages): TChatMessages;
+
 implementation
 
 uses
@@ -57,6 +62,35 @@ uses
 
 const
   csRoleNames: array[TNCRole] of string = ('system', 'user', 'assistant');
+
+function MessagesForTemplate(ChatFormat: TNeuralChatFormat;
+  const Messages: TNCMessages): TChatMessages;
+var
+  MessagePos, SystemCount, TextStart: integer;
+  Content: string;
+begin
+  SystemCount := 0;
+  if (ChatFormat in [cfGemma, cfMistral]) and (Length(Messages) > 1) and
+    (Messages[0].Role = nrSystem) then SystemCount := 1;
+  SetLength(Result, Length(Messages) - SystemCount);
+  for MessagePos := SystemCount to High(Messages) do
+  begin
+    Content := Messages[MessagePos].Content;
+    if (SystemCount = 1) and (MessagePos = 1) then
+      Content := Messages[0].Content + LineEnding + LineEnding + Content;
+    // These templates frame the reasoning themselves: a <think> left in the
+    // content would be a second one, or one without an end.
+    if (Messages[MessagePos].Role = nrAssistant) and
+      (ChatFormat in [cfQwen3_5, cfQwen3_8]) then
+    begin
+      TextStart := AnswerStart(Content);
+      if TextStart = 0 then Content := ''
+      else Content := Copy(Content, TextStart, MaxInt);
+    end;
+    Result[MessagePos - SystemCount] := ChatMessage(
+      csRoleNames[Messages[MessagePos].Role], Content);
+  end;
+end;
 
 constructor TNCLocalBackend.Create(const Options: TChatOptions;
   OnNotice: TNCTextEvent);
@@ -102,18 +136,19 @@ function TNCLocalBackend.Generate(const Messages: TNCMessages;
   const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
 var
   ChatMessages: TChatMessages;
-  MessagePos, ContextLength: integer;
+  ContextLength: integer;
 begin
-  SetLength(ChatMessages, Length(Messages));
-  for MessagePos := 0 to High(Messages) do
-    ChatMessages[MessagePos] := ChatMessage(
-      csRoleNames[Messages[MessagePos].Role], Messages[MessagePos].Content);
+  ChatMessages := MessagesForTemplate(FEngine.ChatFormat, Messages);
   ContextLength := FEngine.SeqLen;
   FScanner := TNCStopScanner.Create(StopStrings, OnText);
   try
-    if PromptOpensReasoning(ChatMessages) then
-      FScanner.Add(csReasoningOpen + LineEnding);
-    FEngine.ChatReply(ChatMessages, FEngine.Opt);
+    try
+      if PromptOpensReasoning(ChatMessages) then
+        FScanner.Add(csReasoningOpen + LineEnding);
+      FEngine.ChatReply(ChatMessages, FEngine.Opt);
+    except
+      on E: ENeuralChatError do raise ENCBackendError.Create(E.Message);
+    end;
     Result.Text := FScanner.Text;
     if FEngine.ContextFull then Result.StopReason := nsrContextFull
     else if FScanner.Stopped then Result.StopReason := nsrStopString
