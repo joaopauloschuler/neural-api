@@ -333,8 +333,7 @@
             <input type="search" class="form-control" id="chat-search" placeholder="Search conversations" autocomplete="off" spellcheck="false" aria-controls="chat-conversation-list" aria-keyshortcuts="/">
             <div class="form-text" id="chat-search-status" role="status"></div>
           </div>
-          <ul class="conversation-list" id="chat-conversation-list" aria-label="Conversations">
-          </ul>
+          <div id="chat-conversation-list" role="group" aria-label="Conversations"></div>
           <div class="chat-backup">
             <div class="chat-backup-buttons">
               <button type="button" class="btn btn-sm btn-outline-secondary" id="chat-backup-save" aria-describedby="chat-backup-reason">Save all chats</button>
@@ -2974,10 +2973,16 @@
   </li>
 </template>
 
+<template id="tpl-conversation-group">
+  <h3 class="conversation-group-heading"></h3>
+  <ul class="conversation-list"></ul>
+</template>
+
 <template id="tpl-conversation-row">
   <li class="conversation-row" data-conversation-id="" data-state="idle">
     <button type="button" class="conversation-open" data-action="open" data-show-when="idle"><span class="conversation-title" data-field="title"></span><span class="conversation-excerpt" data-field="excerpt" hidden></span></button>
     <input type="text" class="form-control form-control-sm" data-field="title-input" data-show-when="renaming" aria-label="Conversation name" maxlength="80">
+    <button type="button" class="icon-button" data-action="pin" aria-label="Pin conversation" title="Pin"><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg></button>
     <button type="button" class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg></button>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete conversation" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>

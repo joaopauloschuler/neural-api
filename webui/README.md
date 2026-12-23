@@ -17,7 +17,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   answer** goes on with a stopped or cut-off answer. **Continue in a new
   chat** under a message copies the conversation up to there. **Search
   conversations** shows the text around the words it found and opens the chat
-  at that message. **Speak**
+  at that message. The list groups chats by the day of their last use, and
+  **Pin** keeps a chat at the top. **Speak**
   under an answer puts its text in the Speak screen. **Save these…** in Chat
   settings keeps instructions under a name, to use in any chat; **Use for new
   chats** starts every new chat with them. **Save all chats** writes every

@@ -1002,6 +1002,18 @@ h3[tabindex="-1"]:focus {
   overflow: auto;
 }
 
+.conversation-group-heading {
+  margin: 1rem 0 0.25rem;
+  padding: 0 0.75rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.conversation-group-heading:first-child {
+  margin-top: 0;
+}
+
 .conversation-list {
   margin: 0;
   padding: 0;
@@ -1054,7 +1066,7 @@ h3[tabindex="-1"]:focus {
   padding: 0;
 }
 
-/* The found text keeps the whole width: Rename and Delete stand over the end of the title's line. */
+/* The found text keeps the whole width: Pin, Rename and Delete stand over the end of the title's line. */
 .conversation-row[data-state="idle"]:has(.conversation-excerpt:not([hidden])) {
   position: relative;
 }
@@ -1069,6 +1081,10 @@ h3[tabindex="-1"]:focus {
   right: 2rem;
 }
 
+.conversation-row[data-state="idle"]:has(.conversation-excerpt:not([hidden])) [data-action="pin"] {
+  right: 4rem;
+}
+
 .conversation-row .icon-button {
   width: 2rem;
   height: 2rem;
@@ -1080,10 +1096,10 @@ h3[tabindex="-1"]:focus {
 }
 
 .conversation-row:is([aria-current="true"], :hover, :focus-within):has(.conversation-excerpt:not([hidden])) .conversation-title {
-  padding-right: 3.5rem;
+  padding-right: 5.5rem;
 }
 
-.conversation-row[data-state="renaming"] [data-action="rename"] {
+.conversation-row[data-state="renaming"] :is([data-action="pin"], [data-action="rename"]) {
   display: none;
 }
 

@@ -56,6 +56,7 @@
   var STORED_TEXT_MAX_CHARS = 300;
   // Why the engine ended an answer early: the longest answer, the model's context, or not known which.
   var CUT_OFF_REASONS = { answer: true, context: true, unknown: true };
+  var LAST_TIME_MS = Date.UTC(9999, 11, 30);    // later times have no four-digit year in every time zone
   // The line under a conversation found by the search: text before the first match, whole length.
   var EXCERPT_LEAD_CHARS = 15;
   var EXCERPT_MAX_CHARS = 120;
@@ -130,6 +131,7 @@
   var isStuckToEnd = true;
   var scrollerSize = '';            // of the scroller and the jump row together
   var renamingId = null;
+  var listedDayMs = 0;            // the start of the day the list's groups were made for
   var isStorageBroken = false;
   // The cards above the message box: {kind, name, state ('reading', 'sending', 'ready'),
   // upload, thumbnail, seconds, isRemoved, element}.
@@ -268,6 +270,10 @@
     return typeof value === 'number' && isFinite(value);
   }
 
+  function isTimeMs(value) {
+    return isFiniteNumber(value) && value >= 0 && value <= LAST_TIME_MS;
+  }
+
   function isShortText(value, maxLength) {
     return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
   }
@@ -362,8 +368,8 @@
       title: typeof raw.title === 'string' ? raw.title : '',
       isTitleSet: raw.isTitleSet === true,
       systemPrompt: typeof raw.systemPrompt === 'string' ? raw.systemPrompt : '',
-      createdMs: isFiniteNumber(raw.createdMs) ? raw.createdMs : now,
-      updatedMs: isFiniteNumber(raw.updatedMs) ? raw.updatedMs : now,
+      createdMs: isTimeMs(raw.createdMs) ? raw.createdMs : now,
+      updatedMs: isTimeMs(raw.updatedMs) ? raw.updatedMs : now,
       messages: messages.map(function (rawMessage) {
         return cleanMessage(rawMessage, isOtherTab);
       }).filter(Boolean)
@@ -371,6 +377,7 @@
     if (raw.hasDefaultInstructions === true) {
       conversation.hasDefaultInstructions = true;
     }
+    setPinned(conversation, raw.isPinned === true);
     return conversation;
   }
 
@@ -459,8 +466,8 @@
     });
   }
 
-  // Another tab saved or deleted a conversation: take its version, except for
-  // the conversation this tab is writing a reply into.
+  // Another tab saved or deleted a conversation: take its version; of the
+  // conversation this tab is writing a reply into, only whether it is pinned.
   function onStorageChange(event) {
     if (event.key && event.key.indexOf(INSTRUCTIONS_KEY_PREFIX) === 0) {
       onInstructionsStorageChange(event.key, event.newValue);
@@ -480,11 +487,15 @@
       return;
     }
     var id = event.key.slice(CONVERSATION_KEY_PREFIX.length);
+    var conversation = cleanConversation(parseStored(event.newValue), true);
     if (activeRequest && activeRequest.conversation.id === id) {
+      if (conversation && conversation.id === id) {
+        setPinned(activeRequest.conversation, conversation.isPinned === true);
+        renderConversationList();
+      }
       return;
     }
     var known = findConversation(id);
-    var conversation = cleanConversation(parseStored(event.newValue), true);
     if (conversation && conversation.id !== id) {
       return;
     }
@@ -674,6 +685,15 @@
     return conversation;
   }
 
+  // Only a pinned conversation has the field.
+  function setPinned(conversation, isPinned) {
+    if (isPinned) {
+      conversation.isPinned = true;
+    } else {
+      delete conversation.isPinned;
+    }
+  }
+
   function touch(conversation) {
     conversation.updatedMs = Date.now();
   }
@@ -713,9 +733,9 @@
       Boolean((conversation.systemPrompt && !conversation.hasDefaultInstructions) || draft);
   }
 
-  // Whether a reload keeps the conversation: it has content or a title the user chose.
+  // Whether a reload keeps the conversation: it has content or a title the user chose, or is pinned.
   function isWorthKeeping(conversation, draft) {
-    return conversation.isTitleSet || hasContent(conversation, draft);
+    return conversation.isTitleSet || conversation.isPinned === true || hasContent(conversation, draft);
   }
 
   // Keeps text as the unsent text of a conversation ('' removes it). The browser may
@@ -838,6 +858,67 @@
     return shownCount + ' of ' + totalCount + (totalCount === 1 ? ' conversation' : ' conversations');
   }
 
+  // Midnight at the start of the day dayCount days ago, on the user's clock.
+  function dayStartMs(dayCount) {
+    var now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayCount).getTime();
+  }
+
+  // The groups of the list from top to bottom; a conversation belongs to the first that takes it.
+  function conversationGroups() {
+    function usedSince(startMs) {
+      return function (conversation) {
+        return conversation.updatedMs >= startMs;
+      };
+    }
+    return [
+      { key: 'pinned', heading: 'Pinned', takes: function (conversation) { return conversation.isPinned === true; } },
+      { key: 'today', heading: 'Today', takes: usedSince(dayStartMs(0)) },
+      { key: 'yesterday', heading: 'Yesterday', takes: usedSince(dayStartMs(1)) },
+      { key: 'week', heading: 'Previous 7 days', takes: usedSince(dayStartMs(7)) },
+      { key: 'older', heading: 'Older', takes: function () { return true; } }
+    ];
+  }
+
+  function conversationRow(conversation, words) {
+    var row = webui.cloneTemplate('tpl-conversation-row');
+    row.setAttribute('data-conversation-id', conversation.id);
+    webui.fillFields(row, { title: conversationTitle(conversation) });
+    var usedTime = localIsoTime(conversation.updatedMs);
+    row.querySelector('[data-action="open"]').title = 'Last used ' + usedTime.slice(0, 10) + ' at ' + usedTime.slice(11, 16);
+    if (conversation.isPinned) {
+      var pinButton = row.querySelector('[data-action="pin"]');
+      pinButton.setAttribute('aria-label', 'Unpin conversation');
+      pinButton.title = 'Unpin';
+    }
+    if (conversation.id === data.openId) {
+      row.setAttribute('aria-current', 'true');
+    }
+    var found = foundMessage(conversation, words);
+    if (found) {
+      var excerpt = webui.field(row, 'excerpt');
+      fillExcerpt(excerpt, answerText(found), words);
+      excerpt.hidden = false;
+    }
+    return row;
+  }
+
+  function findConversationRow(id) {
+    return Array.prototype.filter.call(conversationList.querySelectorAll('[data-conversation-id]'), function (row) {
+      return row.getAttribute('data-conversation-id') === id;
+    })[0] || null;
+  }
+
+  // Focuses a button of a new row, if the row is listed. The open button comes first:
+  // the others may show only while the row has the focus.
+  function focusConversationRow(id, action) {
+    var row = findConversationRow(id);
+    if (row) {
+      row.querySelector('[data-action="open"]').focus({ preventScroll: true });
+      row.querySelector('[data-action="' + action + '"]').focus({ preventScroll: true });
+    }
+  }
+
   function renderConversationList() {
     renderBackupControls();
     if (renamingId !== null) {
@@ -854,24 +935,43 @@
     });
     webui.setTextIfChanged(byId('chat-search-status'),
       words.length > 0 ? searchStatusText(shown.length, totalCount) : '');
+    var focused = conversationList.contains(document.activeElement) ? document.activeElement : null;
+    var focusedRow = focused && focused.closest('[data-conversation-id]');
+    listedDayMs = dayStartMs(0);
     conversationList.textContent = '';
     shown.sort(function (conversationA, conversationB) {
       return conversationB.updatedMs - conversationA.updatedMs;
-    }).forEach(function (conversation) {
-      var row = webui.cloneTemplate('tpl-conversation-row');
-      row.setAttribute('data-conversation-id', conversation.id);
-      webui.fillFields(row, { title: conversationTitle(conversation) });
-      if (conversation.id === data.openId) {
-        row.setAttribute('aria-current', 'true');
-      }
-      var found = foundMessage(conversation, words);
-      if (found) {
-        var excerpt = webui.field(row, 'excerpt');
-        fillExcerpt(excerpt, answerText(found), words);
-        excerpt.hidden = false;
-      }
-      conversationList.appendChild(row);
     });
+    conversationGroups().forEach(function (group) {
+      var members = shown.filter(group.takes);
+      if (members.length === 0) {
+        return;
+      }
+      shown = shown.filter(function (conversation) {
+        return members.indexOf(conversation) < 0;
+      });
+      var elements = webui.cloneTemplateElements('tpl-conversation-group');
+      var heading = elements[0];
+      var list = elements[1];
+      heading.id = 'chat-conversation-group-' + group.key;
+      heading.textContent = group.heading;
+      list.setAttribute('aria-labelledby', heading.id);
+      members.forEach(function (conversation) {
+        list.appendChild(conversationRow(conversation, words));
+      });
+      conversationList.append(heading, list);
+    });
+    if (focusedRow) {
+      // The name box has no action: after a rename the focus goes to Rename.
+      focusConversationRow(focusedRow.getAttribute('data-conversation-id'), focused.getAttribute('data-action') || 'rename');
+    }
+  }
+
+  // "Today" is another day after midnight.
+  function renderListOfNewDay() {
+    if (!document.hidden && listedDayMs !== dayStartMs(0)) {
+      renderConversationList();
+    }
   }
 
   // Text left in the message box after another tab deleted its conversation gets a new one.
@@ -973,6 +1073,21 @@
   }
 
   webui.chatScreen = { startWithText: startWithText };
+
+  // Pinning is no use of the conversation: its time stays.
+  function togglePinned(conversation) {
+    var wasPinned = conversation.isPinned === true;
+    setPinned(conversation, !wasPinned);
+    if (!saveConversation(conversation)) {
+      setPinned(conversation, wasPinned);
+      return;
+    }
+    renderConversationList();
+    var row = findConversationRow(conversation.id);
+    if (row) {
+      row.scrollIntoView({ block: 'nearest' });
+    }
+  }
 
   function startRename(row, conversation) {
     renamingId = conversation.id;
@@ -1335,6 +1450,7 @@
         conversation.id = newId('c');
       }
       if (isTaken) {
+        setPinned(conversation, false);
         conversation.title = copyTitle(conversation);
         conversation.isTitleSet = true;
         plan.copyCount++;
@@ -3597,6 +3713,7 @@
     copy.title = copyTitle(conversation);
     copy.isTitleSet = true;
     delete copy.hasDefaultInstructions;
+    setPinned(copy, false);
     copy.createdMs = copy.updatedMs = Date.now();
     copy.messages = copy.messages.slice(0, conversation.messages.indexOf(message) + (isQuestion ? 0 : 1));
     if (!saveConversation(copy)) {
@@ -3752,6 +3869,8 @@
     var action = button.getAttribute('data-action');
     if (action === 'open') {
       selectConversation(conversation.id, foundMessage(conversation, webui.searchWords(search.value)));
+    } else if (action === 'pin') {
+      togglePinned(conversation);
     } else if (action === 'rename' && renamingId === null) {
       startRename(row, conversation);
     } else if (action === 'delete') {
@@ -4162,7 +4281,9 @@
     document.addEventListener('webui:route', function () {
       fitInput();
       updateJumpRow();
+      renderListOfNewDay();
     });
+    document.addEventListener('visibilitychange', renderListOfNewDay);
     wireSettings();
     wireAttachments();
     wireBackup();
