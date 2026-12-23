@@ -2806,6 +2806,35 @@ begin
   end;
 end;
 
+// The whole body of a conversation without pictures.
+procedure TestPlainRequests();
+const
+  csOpenAIBody = '{ "model" : "test-model", "stream" : true, "stream_options" :' +
+    ' { "include_usage" : true }, "messages" : [{ "role" : "system", "content" :' +
+    ' "sys" }, { "role" : "user", "content" : "one" }, { "role" : "user", "content" :' +
+    ' "two" }, { "role" : "assistant", "content" : "three" }] }';
+  csAnthropicBody = '{ "model" : "test-model", "stream" : true, "max_tokens" : 128000,' +
+    ' "output_config" : { "effort" : "medium" }, "messages" : [{ "role" : "user",' +
+    ' "content" : "one\n\ntwo" }, { "role" : "assistant", "content" : "three" }],' +
+    ' "system" : "sys" }';
+var
+  Messages: TNCMessages;
+  Options: TNCProviderOptions;
+begin
+  SetLength(Messages, 4);
+  Messages[0] := NCMessage(nrSystem, 'sys');
+  Messages[1] := NCMessage(nrUser, 'one');
+  Messages[2] := NCMessage(nrUser, 'two');
+  Messages[3] := NCMessage(nrAssistant, 'three');
+  Options := TestOptions(npOpenAI);
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = csOpenAIBody,
+    'openai: the body without pictures');
+  Options := TestOptions(npAnthropic);
+  Options.Model := 'test-model';
+  Check(RunProvider(Options, Messages, ['400||{}']).Body = csAnthropicBody,
+    'anthropic: the body without pictures');
+end;
+
 procedure TestPictureRequests(const Folder: string);
 const
   csBlock = '<runcode>ncshow s.png</runcode>';
@@ -2902,12 +2931,12 @@ var
   end;
 
 begin
-  Check(IsOnSearchPath('ncshow'), 'ncshow is beside NeuralCoder (lazbuild ncshow.lpi)');
   SaveTestPicture(Folder + 's.png');
   Observer := TNCTurnObserver.Create();
   Session := PictureSession(Folder, ['<runcode>echo "' + csPictureLine + '"</runcode>',
-    '<runcode>D="$NEURALCODER_PICTURES"; stat -c %a "$D"; mkdir "$D/1" "$D/2";' +
+    '<runcode>D="$NEURALCODER_PICTURES"; stat -c %a "$D"; mkdir "$D/1" "$D/2" other;' +
     ' echo no >"$D/1/picture.png"; ln -s "$PWD/s.png" "$D/2/picture.png";' +
+    ' cp s.png other/picture.png; ln -s "$PWD/other" "$D/3";' +
     ' ncshow s.png; echo "$D" >folder</runcode>', csAnswer]);
   try
     Session.FLoop.OnEvent := @Observer.TakeEvent;
@@ -2915,7 +2944,7 @@ begin
     Check((Pos(csPictureLine, Session.Content(3)) > 0) and (Pictures(3) = 0),
       'printed text attaches nothing');
     Check((Pictures(5) = 1) and (Session.FLoop.Messages[5].Pictures[0].Name = 's.png') and
-      (Pos('700'#10'Picture 3: s.png', Session.Content(5)) > 0),
+      (Pos('700'#10'Picture 4: s.png', Session.Content(5)) > 0),
       'only the picture of ncshow is attached: ' + Session.Content(5));
     Check(Pos(':0|picture:s.png:60x30:0|', Observer.FEvents) > 0,
       'the event names the picture: ' + Observer.FEvents);
@@ -3582,11 +3611,19 @@ begin
   TestInTemporaryFolder(@TestReplProvider);
   TestInTemporaryFolder(@TestInstructions);
   TestPicturesOfOldSteps();
-  TestInTemporaryFolder(@TestPictureRequests);
+  TestPlainRequests();
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestTools);
-  TestInTemporaryFolder(@TestPictureBlocks);
   {$ENDIF}
+  if IsOnSearchPath(csShowToolName) then
+  begin
+    TestInTemporaryFolder(@TestPictureRequests);
+    {$IFDEF UNIX}
+    TestInTemporaryFolder(@TestPictureBlocks);
+    {$ENDIF}
+  end
+  else Check(false, 'ncshow is not beside NeuralCoder, no test of pictures ran' +
+    ' (lazbuild ncshow.lpi)');
   TestMessageSettings();
   TestInTemporaryFolder(@TestListener);
   TestInTemporaryFolder(@TestSessionBudget);

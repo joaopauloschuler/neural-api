@@ -56,6 +56,10 @@ function RunWithPictures(const Commands: string; TakesPictures: boolean;
 function NewPictureFolder(const Folder: string; out Number: integer): string;
 // The picture in a numbered folder; false when it is no PNG within the limits.
 function ReadPicture(const Folder: string; out Picture: TNCPicture): boolean;
+// Whether FileName is a file, not a pipe or a device, of at most MaxBytes. A symbolic
+// link is one only with FollowLink.
+function IsRegularFile(const FileName: string; MaxBytes: Int64;
+  FollowLink: boolean = false): boolean;
 // The line that tells the model about a picture.
 function PictureLine(Number: integer; const Picture: TNCPicture): string;
 
@@ -63,7 +67,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  SysUtils, StrUtils, ncapproval, ncfiles;
+  Classes, SysUtils, StrUtils, ncfiles;
 
 const
   csMaxNameBytes = 200;
@@ -88,21 +92,23 @@ begin
   Result := '';
 end;
 
-// Whether FileName is a file, not a link or a pipe, of at most MaxBytes.
-function IsRegularFile(const FileName: string; MaxBytes: Int64): boolean;
+function IsRegularFile(const FileName: string; MaxBytes: Int64;
+  FollowLink: boolean): boolean;
 {$IFDEF UNIX}
 var
   Info: TStat;
 begin
-  Result := (FpLstat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode) and
-    (Info.st_size <= MaxBytes);
+  if FollowLink then Result := FpStat(FileName, Info) = 0
+  else Result := FpLstat(FileName, Info) = 0;
+  Result := Result and FpS_ISREG(Info.st_mode) and (Info.st_size <= MaxBytes);
 end;
 {$ELSE}
 var
   Found: TSearchRec;
 begin
   Result := (FindFirst(FileName, faAnyFile, Found) = 0) and
-    ((Found.Attr and (faDirectory or faSymLink)) = 0) and (Found.Size <= MaxBytes);
+    ((Found.Attr and faDirectory) = 0) and (FollowLink or
+    ((Found.Attr and faSymLink) = 0)) and (Found.Size <= MaxBytes);
   FindClose(Found);
 end;
 {$ENDIF}
@@ -132,24 +138,43 @@ begin
   Result := (Width > 0) and (Height > 0);
 end;
 
+// Name as a part of one line, with ? for a control character.
+function PictureName(const Name: string): string;
+var
+  Position: integer;
+begin
+  Result := Name;
+  for Position := 1 to Length(Result) do
+    if Result[Position] in [#0..#31, #127] then Result[Position] := '?';
+  Result := CutLine(Result, csMaxNameBytes);
+  if Result = '' then Result := 'picture';
+end;
+
 function ReadPicture(const Folder: string; out Picture: TNCPicture): boolean;
 var
   Source, Size: string;
 begin
   Picture := Default(TNCPicture);
-  if not IsRegularFile(Folder + csPictureFile, csMaxPictureBytes) then exit(false);
-  Picture.PNG := ReadTextFile(Folder + csPictureFile);
+  // Not a symbolic link to another folder either.
+  if ((FileGetAttr(ExcludeTrailingPathDelimiter(Folder)) and
+    (faDirectory or faSymLink)) <> faDirectory) or
+    not IsRegularFile(Folder + csPictureFile, csMaxPictureBytes) then exit(false);
+  Source := '';
+  try
+    Picture.PNG := ReadTextFile(Folder + csPictureFile, csMaxPictureBytes);
+    if IsRegularFile(Folder + csSourceFile, csMaxSourceFileBytes) then
+      Source := ReadTextFile(Folder + csSourceFile, csMaxSourceFileBytes);
+  except
+    // A process that the block left behind may change the files meanwhile.
+    on EStreamError do exit(false);
+    on EInOutError do exit(false);
+  end;
   Result := ReadPNGSize(Picture.PNG, Picture.Width, Picture.Height);
   if not Result then exit;
-  Source := '';
-  if IsRegularFile(Folder + csSourceFile, csMaxSourceFileBytes) then
-    Source := ReadTextFile(Folder + csSourceFile);
   Size := Copy2SymbDel(Source, #10);
   Picture.OriginalWidth := StrToIntDef(Copy2SymbDel(Size, 'x'), 0);
   Picture.OriginalHeight := StrToIntDef(Size, 0);
-  Picture.Name := CutLine(MarkControlCharacters(Copy2Symb(Source, #10), false),
-    csMaxNameBytes);
-  if Picture.Name = '' then Picture.Name := 'picture';
+  Picture.Name := PictureName(Source);
 end;
 
 function PictureLine(Number: integer; const Picture: TNCPicture): string;

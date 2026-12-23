@@ -34,8 +34,9 @@ function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 function WriteTextFile(const WriteTarget, Content: string;
   IsAppend: boolean): Int64;
 // The bytes of a file or a pipe; raises an exception when it cannot be read or has
-// 2 GB or more.
-function ReadTextFile(const FileName: string): string;
+// more than MaxBytes, which is below 2 GB: the stream routines count in 32 bits.
+function ReadTextFile(const FileName: string;
+  MaxBytes: longint = High(longint) - 1): string;
 // The bytes of stdin up to its end.
 function ReadStdin(): string;
 // Deletes Folder, which ends with a path delimiter, and what it holds; a symbolic
@@ -116,7 +117,7 @@ begin
   end;
 end;
 
-function ReadTextFile(const FileName: string): string;
+function ReadTextFile(const FileName: string; MaxBytes: longint): string;
 var
   Source: TFileStream;
   KnownSize: Int64;
@@ -126,9 +127,9 @@ var
 
   procedure CheckSize(ByteCount: Int64);
   begin
-    // The stream routines count in 32 bits.
-    if ByteCount >= High(longint) then
-      raise EInOutError.CreateFmt('%s is too large (2 GB or more)', [FileName]);
+    if ByteCount > MaxBytes then
+      raise EInOutError.CreateFmt('%s is too large (more than %d bytes)',
+        [FileName, MaxBytes]);
   end;
 
 begin

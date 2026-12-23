@@ -91,6 +91,7 @@ model provider.** Text that a command prints never attaches anything.
   take none. When it is off, the system prompt leaves `ncshow` out.
 - A picture is scaled down to a longest side of 1568 pixels, or of `--max-side N`,
   up to 8000. It is sent as PNG of up to 7.5 MB, with transparent parts in white.
+  `ncshow` refuses a file of more than 50 million pixels.
 - A command block shows up to 4 pictures. When the conversation holds more than 8,
   only the newest 4 stay; a line in the text names the others.
 - `!!ncshow FILE` and `!!!ncshow FILE` show a picture yourself; `/undo-steps` takes a
