@@ -2783,10 +2783,12 @@
       <span data-field="error"></span>
     </div>
     <div class="chat-message-footer" data-show-when="done failed stopped">
+      <p class="chat-message-cut-off" data-field="cut-off" data-show-when="done" hidden></p>
       <span class="chat-message-stats" data-show-when="stopped">Stopped</span>
       <span class="chat-message-stats" data-field="stats" data-show-when="done stopped"></span>
       <span class="chat-message-actions">
         <button type="button" class="text-button" data-action="copy" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+        <button type="button" class="text-button" data-action="continue" data-show-when="done stopped" hidden><svg class="icon" aria-hidden="true"><use href="#icon-play"/></svg> Continue the answer</button>
         <button type="button" class="text-button" data-action="branch" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Continue in a new chat</button>
         <button type="button" class="text-button" data-action="regenerate"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg> Regenerate</button>
       </span>

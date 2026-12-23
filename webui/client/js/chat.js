@@ -51,6 +51,9 @@
   var THUMBNAIL_MAX_CHARS = 30000;
   var THUMBNAIL_URL_PATTERN = /^data:image\/(jpeg|png);base64,/;
   var STORED_TEXT_MAX_CHARS = 300;
+  // Why the engine ended an answer early: the longest answer, the model's context, or not known which.
+  var CUT_OFF_REASONS = { answer: true, context: true, unknown: true };
+  var CONTINUE_TEXT = 'Continue your answer from where it stopped. Do not repeat what you already wrote.';
   var MESSAGE_STATES = { streaming: true, done: true, stopped: true, failed: true };
   var CONTEXT_FULL_TEXT = 'This conversation is longer than the model can read. Start a new chat, or edit an earlier message: the messages after it are removed.';
   // Tags the rendered Markdown never needs; images would also load from other sites.
@@ -262,6 +265,15 @@
     return attachment;
   }
 
+  // Marks an answer as cut off; 'answer' needs the limit that its notice names.
+  function setCutOff(message, reason, limit) {
+    var isLimitKnown = Number.isInteger(limit) && limit > 0;
+    message.cutOff = reason === 'answer' && !isLimitKnown ? 'unknown' : reason;
+    if (message.cutOff === 'answer') {
+      message.cutOffLimit = limit;
+    }
+  }
+
   // A stored message made safe to show, or null when nothing usable is left.
   function cleanMessage(raw, isOtherTab) {
     if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string' ||
@@ -286,6 +298,9 @@
     }
     if (message.state === 'failed') {
       message.error = typeof raw.error === 'string' && raw.error ? raw.error : 'The answer was not finished. Press Regenerate to try again.';
+    }
+    if (message.state === 'done' && hasOwn(CUT_OFF_REASONS, raw.cutOff)) {
+      setCutOff(message, raw.cutOff, raw.cutOffLimit);
     }
     if (isFiniteNumber(raw.tokenCount) && raw.tokenCount >= 0) {
       message.tokenCount = raw.tokenCount;
@@ -804,6 +819,28 @@
     return message.role === 'user' ? message.text : splitReasoning(message).answer;
   }
 
+  // The notice of an answer that a length limit ended, or ''.
+  function cutOffText(message) {
+    if (message.cutOff === 'answer') {
+      return 'Cut off at the longest answer (' + tokensText(message.cutOffLimit) + ').';
+    }
+    if (message.cutOff === 'context') {
+      return 'Cut off: the conversation is as long as this model can read. Start a new chat, or edit an earlier message.';
+    }
+    return message.cutOff === 'unknown' ? 'Cut off at a length limit.' : '';
+  }
+
+  // True for an answer the model can go on with: stopped or cut off, with answer text to send back.
+  function canContinue(message) {
+    var isUnfinished = message.state === 'stopped' ||
+      message.state === 'done' && (message.cutOff === 'answer' || message.cutOff === 'unknown');
+    if (message.role !== 'assistant' || !isUnfinished || !answerText(message).trim()) {
+      return false;
+    }
+    // Without its end mark, a Qwen text may be all reasoning, whose opening mark is in the prompt.
+    return messageMarks(message) !== THINK_MARKS || reasoningEndPos(message.text, THINK_MARKS.end) >= 0;
+  }
+
   // ---------------------------------------------------------------- save as a file
 
   // Plain text as one line of Markdown that shows the same characters.
@@ -832,6 +869,8 @@
       paragraphs.push('*This answer was stopped.*');
     } else if (message.state === 'failed') {
       paragraphs.push('*This answer failed: ' + escapeMarkdown(message.error) + '*');
+    } else if (message.cutOff) {
+      paragraphs.push('*' + cutOffText(message) + '*');
     }
     return paragraphs;
   }
@@ -1179,11 +1218,15 @@
   }
 
   // "12 tokens · 8.3 tokens per second"; '' while nothing is known.
+  function tokensText(count) {
+    return count === 1 ? '1 token' : count + ' tokens';
+  }
+
   function statsText(message) {
     if (!isFiniteNumber(message.tokenCount) || message.tokenCount === 0) {
       return '';
     }
-    var text = message.tokenCount === 1 ? '1 token' : message.tokenCount + ' tokens';
+    var text = tokensText(message.tokenCount);
     if (isFiniteNumber(message.tokensPerSecond)) {
       text += ' · ' + message.tokensPerSecond.toFixed(1) + ' tokens per second';
     }
@@ -1212,8 +1255,11 @@
     var waitText = activeRequest && activeRequest.message === message && message.state === 'streaming'
       ? activeRequest.waitText : '';
     webui.field(element, 'wait').hidden = !waitText;
+    var cutOffNotice = cutOffText(message);
+    webui.field(element, 'cut-off').hidden = !cutOffNotice;
     webui.fillFields(element, {
       error: message.state === 'failed' ? message.error || '' : '',
+      'cut-off': cutOffNotice,
       stats: statsText(message),
       wait: waitText
     });
@@ -1306,15 +1352,20 @@
     });
   }
 
-  // Save, Edit, Regenerate, "Continue in a new chat" and the changes to an attachment wait
-  // for the running reply; Stop ends it first.
+  // Save, the actions that change or copy messages and "Continue the answer" wait for the
+  // running reply; only the last answer offers "Continue the answer".
   function renderBusy() {
     var isBusy = activeRequest !== null;
     messageList.querySelectorAll('[data-action="edit"], [data-action="regenerate"], [data-action="save-edit"],' +
-        ' [data-action="branch"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
+        ' [data-action="branch"], [data-action="continue"], [data-action="attachment-again"], [data-action="attachment-drop"]').forEach(function (button) {
       button.disabled = isBusy;
     });
     var conversation = openConversation();
+    var lastMessage = conversation ? conversation.messages[conversation.messages.length - 1] : null;
+    messageList.querySelectorAll('[data-action="continue"]').forEach(function (button) {
+      button.hidden = !lastMessage || button.closest('[data-message-id]') !== messageElements[lastMessage.id] ||
+        !canContinue(lastMessage);
+    });
     saveButton.hidden = !conversation || conversation.messages.length === 0;
     saveButton.disabled = isBusy;
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
@@ -1761,6 +1812,7 @@
     var firstFrameMs = 0;
     var lastFrameMs = 0;
     var usage = null;
+    var finishReason = null;
     var body = {
       model: request.entry.id,
       messages: requestMessages(request.conversation, message),
@@ -1800,6 +1852,9 @@
         usage = frame.usage;
       }
       var choice = frame.choices && frame.choices[0];
+      if (choice && choice.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
       if (choice && choice.delta && typeof choice.delta.content === 'string' && choice.delta.content) {
         request.waitText = '';
         frameCount++;
@@ -1824,6 +1879,16 @@
       } else {
         delete message.tokensPerSecond;
       }
+    }
+
+    // An answer that ended below its longest length filled the model's context.
+    function fillCutOff() {
+      if (finishReason !== 'length') {
+        return;
+      }
+      var tokenCount = usage ? usage.completion_tokens : null;
+      var isKnown = isFiniteNumber(tokenCount) && request.maxTokens !== null;
+      setCutOff(message, !isKnown ? 'unknown' : tokenCount < request.maxTokens ? 'context' : 'answer', request.maxTokens);
     }
 
     return window.fetch('/v1/chat/completions', {
@@ -1854,6 +1919,9 @@
     }).then(function () {
       fillStats();
       message.state = request.isStopped ? 'stopped' : 'done';
+      if (message.state === 'done') {
+        fillCutOff();
+      }
     }, function (error) {
       fillStats();
       if (request.isStopped) {
@@ -1973,16 +2041,26 @@
 
   webui.localChat = { load: loadLocalChat, ask: askLocalChat };
 
+  // False, with the reason shown, when no chat model is chosen.
+  function hasChatModel() {
+    if (selectedEntry()) {
+      return true;
+    }
+    showScreenError('There is no chat model on the server.', 'Press Download above, then send the message again.');
+    return false;
+  }
+
   // Adds an empty reply to the open conversation and fills it from the server.
   function startReply(conversation) {
-    var entry = webui.checkpoints && webui.checkpoints.selected('chat');
-    if (!entry) {
-      showScreenError('There is no chat model on the server.', 'Press Download above, then send the message again.');
+    if (!hasChatModel()) {
       return;
     }
+    var entry = selectedEntry();
     webui.checkpoints.noteUsed('chat', entry.id);
     var message = { id: newId('m'), role: 'assistant', text: '', state: 'streaming', model: entry.id };
-    setReasoning(message, defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null);
+    var entryDefaults = defaultsReply && defaultsReply.model === entry.id ? defaultsReply : null;
+    var samplingFields = samplingRequestFields();
+    setReasoning(message, entryDefaults);
     conversation.messages.push(message);
     touch(conversation);
     var request = {
@@ -1990,7 +2068,9 @@
       message: message,
       entry: entry,
       requestId: newId('r'),
-      samplingFields: samplingRequestFields(),
+      samplingFields: samplingFields,
+      // The longest answer in tokens, or null when it is not known.
+      maxTokens: samplingFields.max_tokens || (entryDefaults ? modelDefault('max_tokens') : null),
       attachmentKinds: replyAttachmentKinds(conversation),
       controller: new window.AbortController(),
       loadJobId: null,
@@ -2085,11 +2165,16 @@
       byId('chat-attachments').hidden = true;
     }
     showAttachError('');
+    setDraft(conversation.id, '');
+    showDraft();
+    askQuestion(conversation, message);
+  }
+
+  // Adds a question to the open conversation and starts its answer; the message box stays as it is.
+  function askQuestion(conversation, message) {
     conversation.messages.push(message);
     expireUndo(conversation.id);
     retitle(conversation);
-    setDraft(conversation.id, '');
-    showDraft();
     appendMessageElement(message);
     renderHeader();
     startReply(conversation);
@@ -3134,6 +3219,8 @@
       endEdit(message);
       updateMessageElement(element, message);
       element.querySelector('[data-action="edit"]').focus();
+    } else if (action === 'continue' && !activeRequest && !refuseResend() && hasChatModel()) {
+      askQuestion(conversation, { id: newId('m'), role: 'user', text: CONTINUE_TEXT });
     } else if (action === 'regenerate' && !activeRequest && !refuseResend()) {
       var answerPos = conversation.messages.indexOf(message);
       cutMessages(conversation, answerPos,

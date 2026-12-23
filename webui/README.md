@@ -13,7 +13,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   conversations stay in the browser; **Save** writes the open one to a
   Markdown file. With any chat model you can add a text file of up to 100 KB
   to the message (choose, drop or paste it). With Gemma 4 E2B or E4B a message
-  can carry pictures and sounds (add, drop or paste them). **Continue in a new
+  can carry pictures and sounds (add, drop or paste them). **Continue the
+  answer** goes on with a stopped or cut-off answer. **Continue in a new
   chat** under a message copies the conversation up to there. **Save all
   chats** writes every conversation to one file, without pictures and sounds,
   and **Restore chats…** adds them back in any browser.

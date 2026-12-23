@@ -1113,6 +1113,13 @@ h3[tabindex="-1"]:focus {
   margin-top: 0.25rem;
 }
 
+/* A line of its own above the statistics and the actions. */
+.chat-message-cut-off {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
 .chat-message-stats {
   color: var(--bs-secondary-color);
   font-size: 0.8rem;
