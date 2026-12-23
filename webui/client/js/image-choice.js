@@ -249,6 +249,22 @@
     return bitmapToPng(image.bitmap, image.width, image.height);
   }
 
+  // A promise of the bytes to send for a readPicture result, a picture above the pixel limits made smaller.
+  // Rejects with the sentence when they are above the byte limit; the caller closes the bitmap.
+  function blobWithinLimits(file, picture, limits) {
+    var bitmap = picture.bitmap;
+    var isTooLarge = tooLargeText(bitmap.width, bitmap.height, limits) !== '';
+    var size = isTooLarge ? sizeWithinLimits(bitmap.width, bitmap.height, limits) : bitmap;
+    return fileToSend({ file: file, isSentAsIs: picture.isSentAsIs && !isTooLarge, bitmap: bitmap,
+      width: size.width, height: size.height }).then(function (blob) {
+      var problem = tooManyBytesText(blob.size, limits);
+      if (problem) {
+        throw new Error(problem);
+      }
+      return blob;
+    });
+  }
+
   // ------------------------------------------------------------ the choice
 
   // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
@@ -567,6 +583,7 @@
     thumbnailUrl: thumbnailUrl,
     createPictureModal: createPictureModal,
     fileToSend: fileToSend,
+    blobWithinLimits: blobWithinLimits,
     unreadableText: unreadableText
   };
 })();

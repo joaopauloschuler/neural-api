@@ -211,6 +211,8 @@ job that becomes unseen shows its title with "Finished." or "Failed. " and the
 error. A click shows the page, closes Activity and opens what the job's title in
 Activity links to. A job already seen in another tab shows none. A run of
 several pictures in Classify shows one, at its end; Stop shows none.
+Several images from one press of Generate show one too: "Image · 4 images" with "4 images are ready.", or how
+many were made and the first error.
 `#jobs-notify-state` says why the switch is off:
 
 | Cause | Switch | Sentence |

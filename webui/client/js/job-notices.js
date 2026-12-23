@@ -1,7 +1,7 @@
 /*
  * job-notices.js -- "Notify me when a task finishes" in Activity: a system notification for each counted
- * end of a job while this page is hidden. Loaded after webui.js; classify-batch.js reports a run of
- * pictures as one end. See docs/CLIENT.md "Notifications".
+ * end of a job while this page is hidden. Loaded after webui.js; classify-batch.js and taskscreen.js
+ * report a run of several pictures or images as one end. See docs/CLIENT.md "Notifications".
  */
 (function () {
   'use strict';

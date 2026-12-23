@@ -47,6 +47,9 @@
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
     var batchKey = STORAGE_PREFIX + prefix + '.batch.v1';
     var batch = null;             // the jobs of one submit that starts several, see startBatch
+    // Several jobs of one submit give one notification; not with a player, which would start in a hidden page.
+    var hasRunNotice = Boolean(config.batchBodies) && !config.playerId;
+    var runJobIds = {};           // the jobs of such runs, also ended ones: the jobs list may lag
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
     var recentRequest = null;     // pending list request and the first row requested by Show more
     var isListRead = false;       // the list was read, or a request of it failed; a batch ends only then
@@ -297,7 +300,7 @@
           webui.setDisabledReason(stopButton, 'stopping', null);
           showError(word('failureTitle', jobTracked.job), error.message);
         }
-      });
+      }, { isPolledWhileHidden: batch !== null && hasRunNotice });
     }
 
     // The restarted program lost its jobs: forget them; say so when one was shown.
@@ -306,6 +309,7 @@
       var wasTracked = tracked !== null;
       stopTracking();
       finishedIds = {};
+      runJobIds = {};
       webui.setDisabledReason(stopButton, 'stopping', null);
       if (batch) {
         noteBatchError('The program was restarted, which ended this task. Press ' +
@@ -345,6 +349,7 @@
       batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
         wantedCount: bodies.length, outputIds: [], error: null,
         isPosting: true, isStopping: false, hasFocus: false };
+      runJobIds[firstJob.id] = true;
     }
 
     // A batch of one job needs no record: restoreRunningJob finds that job.
@@ -388,6 +393,7 @@
             throw new Error('The program did not start the next one.');
           }
           webui.jobs.follow(reply.job.id);
+          runJobIds[reply.job.id] = true;
           if (!isPosting()) {
             // Accepted after Stop.
             finishedIds[reply.job.id] = true;
@@ -461,6 +467,15 @@
         : madeCount + ' of ' + wantedCount + ' ' + config.keptNoun + ' ' + (madeCount === 1 ? 'was' : 'were') + ' made.';
     }
 
+    // The one notification of a run, unless the user pressed Stop.
+    function notifyBatchEnd(ended, text) {
+      if (hasRunNotice && !ended.isStopping) {
+        webui.jobNotices.notify(screen.closest('[data-screen]').getAttribute('data-screen-title') + ' · ' +
+          ended.wantedCount + ' ' + config.keptNoun, [text, ended.error && ended.error.text].filter(Boolean).join(' '),
+        webui.outputHash(config.kind), '');
+      }
+    }
+
     // Shows the last output still listed (the user may delete one during the run), or the first with
     // config.showsFirstOfBatch. Several that play in order (config.onBatchEnd) wait on a hidden screen.
     function endBatch() {
@@ -484,6 +499,7 @@
         settleState('ready');
         webui.announce([isComplete ? '' : 'Stopped.', madeCount > 0 ? text : ''].filter(Boolean).join(' '));
       }
+      notifyBatchEnd(ended, text);
       if (config.onBatchEnd) {
         config.onBatchEnd(listedIds);
       }
@@ -546,6 +562,7 @@
       }
       batch.jobs.forEach(function (job) {
         webui.jobs.follow(job.id);
+        runJobIds[job.id] = true;
       });
       showNextBatchJob();
       if (isBatchStopping()) {
@@ -1455,6 +1472,11 @@
     }
     screen.addEventListener('webui:checkpoint', validate);
     document.addEventListener('webui:server-restart', onServerRestart);
+    if (hasRunNotice) {
+      webui.jobNotices.leaveOut(function (jobId) {
+        return runJobIds[jobId] === true;
+      });
+    }
     webui.jobs.subscribe(function (store, changes) {
       if (!hasRestored) {
         hasRestored = true;

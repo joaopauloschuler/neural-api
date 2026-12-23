@@ -446,8 +446,7 @@
       }
     }
 
-    // The bytes to send, as the single screen sends them, a picture above the pixel limits made smaller;
-    // the row gets its thumbnail.
+    // The bytes to send, a picture above the pixel limits made smaller; the row gets its thumbnail.
     async function preparePicture(row, limits) {
       var picture = null;
       try {
@@ -458,19 +457,7 @@
       var bitmap = picture.bitmap;
       try {
         row.thumbnailUrl = pictures.thumbnailUrl(bitmap);
-        var blob = null;
-        if (pictures.tooLargeText(bitmap.width, bitmap.height, limits)) {
-          var size = pictures.sizeWithinLimits(bitmap.width, bitmap.height, limits);
-          blob = await pictures.bitmapToPng(bitmap, size.width, size.height);
-        } else {
-          blob = await pictures.fileToSend({ file: row.file, isSentAsIs: picture.isSentAsIs, bitmap: bitmap,
-            width: bitmap.width, height: bitmap.height });
-        }
-        var problem = pictures.tooManyBytesText(blob.size, limits);
-        if (problem) {
-          throw new Error(problem);
-        }
-        return blob;
+        return await pictures.blobWithinLimits(row.file, picture, limits);
       } finally {
         bitmap.close();
       }
