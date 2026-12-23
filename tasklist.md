@@ -2065,9 +2065,8 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       pointer (`show`, `webui/client/studio/app.js`), so a quick second action
       is lost without a message: a click on "+ bar" right after typing steps, a
       second track's volume, the next inspector slider.
-- [ ] Synth Studio, steps field: text typed while a valid save is on its way is
-      dropped when that save succeeds; an undo, redo or rename that removes the
-      track or section drops its refused steps without a question
+- [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
+      or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
 - [ ] Synth Studio, listening notes: closing the editor while its save is on its
       way loses the words when that save fails (`webui/client/studio/notes.js`).

@@ -884,7 +884,9 @@ when that text cannot be saved. `commit` also refuses an edit that addresses
 a section by index when the saved text changed the sections. After a refusal
 the control shows the score's value again. The Inspector
 keeps edited step text per project, track and section until its last save
-ends or the painting stops; after that the server's score wins. Typed steps
+ends or the painting stops; after that the server's score wins. Steps still
+being typed stay in the field, with the caret, when a save that ends redraws
+the Inspector; Enter or leaving the field saves them. Typed steps
 that do not read or that the server refuses stay in the field with the problem
 (`refusedSteps`) until the user fixes them or chooses **Revert**, or their
 track or section is gone. The field stays even when the track then rests in

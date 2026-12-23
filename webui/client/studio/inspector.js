@@ -17,11 +17,12 @@ const ui = {
   tab: null,
   effect: null,       // the effect chip opened
   brush: "x",         // what a click on a step writes
-  steps: null,        // {key, version, text}: typed steps not committed yet
+  steps: null,        // {key, text}: typed steps not committed yet
   change: null,       // a previewed instrument change {instrument, notes, ok}
 };
 const workingSteps = new Map();  // stepsKey → {text, waiting, sending, isRetyped}: edited steps until their saves end; isRetyped: refusedSteps is newer
 const refusedSteps = new Map();  // stepsKey → {text, problem, trackName, section}: typed steps not saved, `problem` the {ok: false} answer
+let isDrawing = false;      // showInspector is replacing the controls: the browser reports change and focusout for them
 const sliders = new Map();  // slider id → {field, value, commit(value), reset()}
 const KINDS = [["drum", "drums and noises"], ["note", "notes"], ["pad", "pads"]];
 const EFFECTS = ["echo", "reverb", "duck", "gate", "lowpass", "highpass", "width", "spread", "volume"];
@@ -50,6 +51,7 @@ export function initInspector(context) {
   };
   box.addEventListener("input", onInput);
   box.addEventListener("change", onChange);
+  box.addEventListener("focusout", onFocusOut);
   box.addEventListener("click", onClick);
   box.addEventListener("keydown", onKey);
   box.addEventListener("pointerdown", onPointerDown);
@@ -178,7 +180,7 @@ export function showInspector() {
   sliders.clear();
   dropGoneSteps();
   if (!t) {
-    box.replaceChildren(html`<p class="empty-text">Select a track to see its instrument and settings.</p>`);
+    replaceControls(box, html`<p class="empty-text">Select a track to see its instrument and settings.</p>`);
     return;
   }
   const o = ctx.outline();
@@ -193,18 +195,33 @@ export function showInspector() {
   dropSettledSteps();
   const scopeFocused = document.activeElement?.matches("#inspector .scope-tab");
   const focused = box.contains(document.activeElement) && document.activeElement.id;
+  const field = focused === "insp-steps" && $(focused);
+  const typing = field && { text: field.value, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection] };
   const scroll = !changed && $("insp-grid")?.scrollLeft;
   if (changed) $("inspector-panel").scrollTop = 0;
   box.style.setProperty("--tc", ctx.colour(o.tracks.indexOf(t)));
   const rests = ui.scope && !t.sections.includes(ui.scope);
-  box.replaceChildren(scopeHtml(t, o), rests ? html`${restHtml(t)}${refusedSteps.has(stepsKey(t)) ? stepsHtml(t) : ""}${sectionsHtml(t, o)}` : inspectorTabs(t, o));
+  replaceControls(box, scopeHtml(t, o), rests ? html`${restHtml(t)}${hasUnsavedSteps(t) ? stepsHtml(t) : ""}${sectionsHtml(t, o)}` : inspectorTabs(t, o));
   dress(box, o);
   if (scroll && $("insp-grid")) $("insp-grid").scrollLeft = scroll;
   const cell = focused && $(focused)?.matches("#insp-grid .cell") ? $(focused) : box.querySelector("#insp-grid .cell");
   rove(cell);
   if (scopeFocused) box.querySelector('.scope-tab[aria-selected="true"]')?.focus({ preventScroll: true });
   if (focused && $(focused) && box.contains($(focused))) $(focused).focus({ preventScroll: true });
+  if (typing && $("insp-steps")) {
+    if (isTyped(t)) $("insp-steps").value = typing.text; // as typed: ui.steps has no outer spaces
+    $("insp-steps").setSelectionRange(...typing.selection);
+  }
   showRefusedSteps(t);
+}
+
+function replaceControls(box, ...content) {
+  isDrawing = true;
+  try {
+    box.replaceChildren(...content);
+  } finally {
+    isDrawing = false;
+  }
 }
 
 function defaultTab(t) {
@@ -365,7 +382,8 @@ function notesHtml(t) {
 }
 
 const stepsKey = (t, section = ui.scope) => `${ctx.state.session.id}:${t.name}:${section || ""}`;
-const isTyped = (t) => ui.steps?.key === stepsKey(t) && ui.steps.version === ctx.state.score.version;
+const isTyped = (t) => ui.steps?.key === stepsKey(t);
+const hasUnsavedSteps = (t) => isTyped(t) || refusedSteps.has(stepsKey(t));
 
 function currentSteps(t) {
   return isTyped(t) ? ui.steps.text : keptSteps(t);
@@ -416,9 +434,9 @@ function dropSettledSteps() {
   }
 }
 
-// Refused steps keep their field, even when the track now holds chords: it has their only Revert.
+// Typed or refused steps keep their field, even when the track now holds chords: it has their only Revert.
 function stepsHtml(t) {
-  if (specOf(t).play === "chords" && !(ui.scope && isOwn(t, "steps")) && !refusedSteps.has(stepsKey(t))) {
+  if (specOf(t).play === "chords" && !(ui.scope && isOwn(t, "steps")) && !hasUnsavedSteps(t)) {
     return group("steps", "Steps", html`<p class="dim">Holds the progression's chords, cross-faded from one to the next. ${t.kind === "pad" && !ui.scope ? html`Switch <b>play</b> to steps to write a rhythm.` : ""}</p>`);
   }
   const text = currentSteps(t);
@@ -755,6 +773,13 @@ function onInput(e) {
   }
 }
 
+// The browser reports no change for a field showInspector restored. When the whole window loses
+// the focus, the field stays the active element and the user is still typing.
+function onFocusOut(e) {
+  const t = current();
+  if (t && e.target.id === "insp-steps" && !isDrawing && document.activeElement !== e.target) commitTypedSteps(t);
+}
+
 function onChange(e) {
   const el = e.target;
   const t = current();
@@ -789,7 +814,7 @@ function onChange(e) {
     const ops = text === "" ? [{ op: "unset", path: `${base(t)}.accent`, keep: baseDepth() }] : [{ op: "set", path: `${base(t)}.accent`, value: text }];
     return send(ops, `${t.name}${scopeWords()}: accent ${text || "none"}`, el);
   }
-  if (el.id === "insp-steps") return commitTypedSteps(t, el.value.trim());
+  if (el.id === "insp-steps") return isDrawing ? undefined : commitTypedSteps(t);
   if (el.id === "insp-brush") {
     const sym = el.value.trim();
     const read = readSteps(sym);
@@ -985,7 +1010,7 @@ function previewSteps(text) {
   const t = current();
   if (!t) return;
   const read = readSteps(text.trim());
-  ui.steps = { key: stepsKey(t), version: ctx.state.score.version, text: text.trim() };
+  ui.steps = { key: stepsKey(t), text: text.trim() };
   if (read.error) {
     problemAt("steps", { ok: false, problems: [{ where: "", message: read.error }] });
     return;
@@ -1001,7 +1026,13 @@ function commitSteps(t, text, isTypedText = false) {
 }
 
 // Save the text typed in the steps field; text that does not read stays there with its problem.
-function commitTypedSteps(t, text) {
+function commitTypedSteps(t) {
+  if (!isTyped(t)) return;
+  const { text } = ui.steps;
+  if (text === (keptSteps(t) ?? "").trim()) {
+    ui.steps = null;
+    return showRefusedSteps(t);
+  }
   const { error } = readSteps(text);
   if (!error) return commitSteps(t, text, true);
   ui.steps = null;
@@ -1048,16 +1079,15 @@ function saveSteps(t, text, section, delay = 0, isTypedText = false) {
       forgetRefused();
       if (isShown && ui.steps?.key !== key) showRefusedSteps(shown);
     } else {
-      // words typed during the save are newer than the text it sent
-      const newer = ui.steps?.key === key ? ui.steps.text : null;
-      if (newer !== null) keepRefusedSteps(t.name, section, key, newer, r);
-      else if (isTypedText && !working.isRetyped && !r.stale) refusedSteps.set(key, { text, problem: r, trackName: t.name, section });
+      // steps typed during the save replace the text it sent, and are saved in their turn
+      const isTypingNewer = ui.steps?.key === key && ui.steps.text !== text;
+      if (!isTypingNewer && isTypedText && !working.isRetyped && !r.stale) refusedSteps.set(key, { text, problem: r, trackName: t.name, section });
       if (!working.waiting && !working.sending) {
         workingSteps.delete(key);
         if (isShown) {
-          ui.steps = null;
+          if (!isTypingNewer) ui.steps = null;
           showInspector();
-          if (!isTypedText && !working.isRetyped && newer === null) problemAt("steps", r);
+          if (!isTypedText && !working.isRetyped && !isTypingNewer) problemAt("steps", r);
         }
       }
     }
@@ -1132,7 +1162,7 @@ function endPaint() {
 // burst of keys become one version 0.7 s after the last.
 function onKey(e) {
   const el = e.target;
-  if (el.id === "insp-steps") return resendSteps(e);
+  if (el.id === "insp-steps") return onStepsKey(e);
   if (!el.classList?.contains("cell") || !el.dataset.bar) return;
   const t = current();
   const b = Number(el.dataset.bar);
@@ -1161,15 +1191,15 @@ function onKey(e) {
   saveSteps(t, text, ui.scope, 700);
 }
 
-// Enter on refused steps left as they are sends them again: the browser reports no change for them.
-function resendSteps(e) {
+// Enter saves the typed steps. Refused steps left as they are it sends again.
+function onStepsKey(e) {
   const t = current();
   if (e.key !== "Enter" || e.isComposing || !t) return;
   const key = stepsKey(t);
   const text = e.target.value.trim();
-  if (refusedSteps.get(key)?.text !== text || readSteps(text).error) return;
-  e.preventDefault();
-  if (!workingSteps.get(key)?.sending) commitSteps(t, text, true);
+  const isRefused = refusedSteps.get(key)?.text === text && !readSteps(text).error;
+  if (isRefused && !workingSteps.get(key)?.sending) commitSteps(t, text, true);
+  else commitTypedSteps(t);
 }
 
 function rove(cell, focus = false) {
