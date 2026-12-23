@@ -22,7 +22,7 @@ const ui = {
 };
 const workingSteps = new Map();  // stepsKey → {text, waiting, sending, isRetyped}: edited steps until their saves end; isRetyped: refusedSteps is newer
 const refusedSteps = new Map();  // stepsKey → {text, problem, trackName, section}: typed steps not saved, `problem` the {ok: false} answer
-let isDrawing = false;      // showInspector is replacing the controls: the browser reports change and focusout for them
+let isDrawing = false;      // showInspector is replacing the controls: the browser reports focusout for them
 const sliders = new Map();  // slider id → {field, value, commit(value), reset()}
 const KINDS = [["drum", "drums and noises"], ["note", "notes"], ["pad", "pads"]];
 const EFFECTS = ["echo", "reverb", "duck", "gate", "lowpass", "highpass", "width", "spread", "volume"];
@@ -196,7 +196,7 @@ export function showInspector() {
   const scopeFocused = document.activeElement?.matches("#inspector .scope-tab");
   const focused = box.contains(document.activeElement) && document.activeElement.id;
   const field = focused === "insp-steps" && $(focused);
-  const typing = field && { text: field.value, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection] };
+  const typing = field && { text: field.value, scroll: field.scrollLeft, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection] };
   const scroll = !changed && $("insp-grid")?.scrollLeft;
   if (changed) $("inspector-panel").scrollTop = 0;
   box.style.setProperty("--tc", ctx.colour(o.tracks.indexOf(t)));
@@ -211,6 +211,7 @@ export function showInspector() {
   if (typing && $("insp-steps")) {
     if (isTyped(t)) $("insp-steps").value = typing.text; // as typed: ui.steps has no outer spaces
     $("insp-steps").setSelectionRange(...typing.selection);
+    $("insp-steps").scrollLeft = typing.scroll;
   }
   showRefusedSteps(t);
 }
@@ -773,8 +774,8 @@ function onInput(e) {
   }
 }
 
-// The browser reports no change for a field showInspector restored. When the whole window loses
-// the focus, the field stays the active element and the user is still typing.
+// Leaving the steps field saves it. The change event would not do: the browser sends none for a field showInspector
+// restored, and one when the whole window loses the focus, where the user is still typing.
 function onFocusOut(e) {
   const t = current();
   if (t && e.target.id === "insp-steps" && !isDrawing && document.activeElement !== e.target) commitTypedSteps(t);
@@ -814,7 +815,6 @@ function onChange(e) {
     const ops = text === "" ? [{ op: "unset", path: `${base(t)}.accent`, keep: baseDepth() }] : [{ op: "set", path: `${base(t)}.accent`, value: text }];
     return send(ops, `${t.name}${scopeWords()}: accent ${text || "none"}`, el);
   }
-  if (el.id === "insp-steps") return isDrawing ? undefined : commitTypedSteps(t);
   if (el.id === "insp-brush") {
     const sym = el.value.trim();
     const read = readSteps(sym);
@@ -986,7 +986,7 @@ function setWorking(t, text) {
   ui.steps = null;
   if (!workingSteps.has(key)) workingSteps.set(key, { waiting: false, sending: 0 });
   Object.assign(workingSteps.get(key), { text, isRetyped: false });
-  // A focused field is written too: its later change event would save the typed text over a painted note.
+  // A focused field is written too: it must show a painted note, not the text typed before it.
   const field = $("insp-steps");
   if (field && field.value !== text) field.value = text;
   drawSteps(t, text);
