@@ -190,6 +190,9 @@
           if (pair) {
             pair.B = output.id;
           }
+          if (config.onDone) {
+            config.onDone(job);
+          }
           showResult(output, true);
         }
         webui.announce(word('doneAnnouncement', job) || 'Done.');
@@ -334,7 +337,7 @@
         }
         track(reply.job, false);
         if (config.onStarted) {
-          config.onStarted(sentBody);
+          config.onStarted(sentBody, reply.job);
         }
         if (entry) {
           webui.checkpoints.noteUsed(config.task, entry.id);

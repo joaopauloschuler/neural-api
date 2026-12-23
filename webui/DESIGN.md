@@ -1478,6 +1478,7 @@ screens’ `data-screen-state`.
 | `#classify-submit`, `#classify-stop` | "Classify" (reason "Choose a picture first." and the task screen's model reasons), Stop while it loads or runs |
 | `#classify-progress` | The model's loading phases, then the job's text; while another task runs: "Starts after <task>. The program does one task at a time, so this picture waits." |
 | `#classify-result` | The picture, its original size and elapsed time. `#classify-result-model` names the answering model and its input dimensions, including when another model is selected. `#classify-best` and `#classify-classes` show the best answer and ranked probabilities. `#classify-class-count` gives the total. `#classify-weak-note` flags a lead below 15 percentage points. The note explains that the model always picks one of its classes. “Classify another picture” clears the picture and keeps the model. |
+| `#classify-known-class` | Under the best answer, for a picture sent from View pictures: “The model agrees with the dataset: circle.”, “The model does not agree with the dataset. The dataset class is circle.” or “The dataset class is circle. This model does not have that class, so there is no comparison.” Until the model’s classes are known it reads “The dataset class is circle.” For a training picture the line adds “This is a training picture, so the model may have seen it.”, except when the model does not have the class. Hidden for other pictures and after a reload. |
 | `#classify-recent` | Cards show the picture, best answer, answering model and input size when known, with Open and Delete. |
 
 The view follows a classification only when it is of the address's model: one
@@ -1488,8 +1489,9 @@ tab chooses, so Classify always sends it. A picture dropped or pasted while
 the view shows only its alert (no model, unknown or damaged model) is refused
 with "No picture can be classified here. " and the alert's sentence.
 
-The end is announced once: "Most likely: cat, 87%."; the focus goes to
-"Classify another picture". In Activity the title of a classify links to
+The end is announced once: "Most likely: cat, 87%.", then the comparison with
+the dataset class if there is one; the focus goes to "Classify another
+picture". In Activity the title of a classify links to
 `#classifiers/classify/<model id>`, also while it waits.
 
 ## Checkpoints (`#screen-checkpoints`)

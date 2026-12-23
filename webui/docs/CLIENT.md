@@ -302,7 +302,8 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values. Without this function, the component uses `output.settings`. |
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Music and Synth Sound set both keys, Speak only `remove`. The component sets the Save link `#<screen>-download` for each output. |
-| Optional: `onStarted(body)`, `onRefused(body, error)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
+| Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
+| Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
@@ -767,7 +768,7 @@ prefix; `enlarge.js` and `cutout.js` only configure it:
 | `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout` |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; Cut Out has none) |
-| Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. Returns `{choice, taskScreen}` |
+| Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. Returns `{choice, taskScreen}` |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
@@ -1129,6 +1130,14 @@ part})` reserves the picture choice, opens `#classifiers/classify` and fetches
 the picture. A file the user chooses before the fetch ends wins. While an
 upload runs it changes nothing and returns the sentence that says so, which
 `dataset-pictures.js` shows above the pictures and announces.
+
+`takePicture` keeps `{className, part}` by the fetched `File`. `onStarted`
+passes it to the job's id and `onDone` to the output's id, all in memory only.
+`comparisonText(output)` compares the exact class name with the first class of
+the answer. The model lacks the class only when its details
+(`classifier.categories`), or an answer that lists all its classes, say so.
+`renderView` draws the line again when the details arrive. A classification
+that ends while another model is open gets no comparison.
 
 | Part | Does |
 | --- | --- |

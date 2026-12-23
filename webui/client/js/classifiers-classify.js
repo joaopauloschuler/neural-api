@@ -31,6 +31,11 @@
   // Keep the last loadContinuation answer while refreshing (isStale), so the button does not flicker.
   var trainMoreAnswers = {};
   var trainMoreAsked = {};  // model ids with a request on its way
+  // The dataset class {className, part} of a picture from View pictures: by its File, then by
+  // the job that classifies it, then by that job's output.
+  var knownClassOfFile = new window.WeakMap();
+  var knownClassOfJob = {};
+  var knownClassOfOutput = {};
 
   function parts() {
     return webui.classifiers;
@@ -80,6 +85,41 @@
     var second = categories[1];
     return first && second && first.probability - second.probability < CLOSE_GAP ? 'The first two classes are' +
       ' close: ' + probabilityText(first.probability) + ' and ' + probabilityText(second.probability) + '.' : '';
+  }
+
+  // Whether the answer is the dataset's class of the picture; '' for a picture of unknown class.
+  function comparisonText(output) {
+    var known = knownClassOfOutput[output.id];
+    if (!known) {
+      return '';
+    }
+    var answered = categoriesOf(output).map(function (category) {
+      return category.name;
+    });
+    var classText = 'The dataset class is ' + known.className + '.';
+    var trainingText = known.part === 'training' ? ' This is a training picture, so the model may have seen it.' : '';
+    if (answered[0] === known.className) {
+      return 'The model agrees with the dataset: ' + known.className + '.' + trainingText;
+    }
+    var entry = store.find((output.checkpoint || {}).id);
+    var modelClasses = entry && entry.classifier ? entry.classifier.categories
+      : answered.length === output.info.category_count ? answered : null;
+    if (answered.concat(modelClasses || []).indexOf(known.className) >= 0) {
+      return 'The model does not agree with the dataset. ' + classText + trainingText;
+    }
+    // A short answer cannot tell a class the model lacks from one it finds unlikely.
+    return modelClasses ? classText + ' This model does not have that class, so there is no comparison.'
+      : classText + trainingText;
+  }
+
+  // The model's class list comes with its details; their arrival renders the view again.
+  function renderComparison(output) {
+    var text = comparisonText(output);
+    if (text) {
+      store.fetchDetails(output.checkpoint.id).catch(function () {});
+    }
+    webui.setTextIfChanged(byId('classify-known-class'), text);
+    byId('classify-known-class').hidden = !text;
   }
 
   // Older results have no input size. Only the model that answered can supply it.
@@ -143,6 +183,7 @@
     webui.setTextIfChanged(byId('classify-weak-note'), close);
     byId('classify-weak-note').hidden = !close;
     renderAnswerModel(output);
+    renderComparison(output);
   }
 
   // A card's line: "cat, 87% · Shapes C6".
@@ -169,6 +210,12 @@
     progressText: progressText,
     renderAnswer: renderAnswer,
     cardText: cardText,
+    onStarted: function (file, job) {
+      knownClassOfJob[job.id] = knownClassOfFile.get(file);
+    },
+    onDone: function (job) {
+      knownClassOfOutput[job.result.output.id] = knownClassOfJob[job.id];
+    },
     // Drop and paste only while the view can classify (not beside its alert).
     isAccepting: function () {
       return !byId('classify-main').hidden;
@@ -184,8 +231,10 @@
       submitLabel: 'Classify',
       failureTitle: 'The picture was not classified.',
       doneAnnouncement: function (job) {
-        var best = bestClassText(job && job.result && job.result.output);
-        return best ? 'Most likely: ' + best + '.' : 'The picture is classified.';
+        var output = job && job.result && job.result.output;
+        var best = bestClassText(output);
+        return best ? ['Most likely: ' + best + '.', comparisonText(output)].filter(Boolean).join(' ')
+          : 'The picture is classified.';
       },
       deleteTitle: 'Delete this result?',
       resultNoun: 'The classified picture',
@@ -260,6 +309,7 @@
     var output = pictureScreen.taskScreen.currentOutput();
     if (output) {
       renderAnswerModel(output);
+      renderComparison(output);
     }
   }
 
@@ -328,6 +378,7 @@
     }
     window.location.hash = classifyHash('');
     webui.fileChoice.fetchFile(picture.url, picture.name).then(function (file) {
+      knownClassOfFile.set(file, { className: picture.className, part: picture.part });
       choice.choose(file, serial);
     }, function () {
       choice.fail(serial, 'This picture could not be read. Choose another picture.');
@@ -575,6 +626,10 @@
   store.subscribe(function () {
     renderModels();
     renderView();
+  });
+  // A restarted server counts its jobs from 1 again.
+  document.addEventListener('webui:server-restart', function () {
+    knownClassOfJob = {};
   });
   // Ready datasets come and go: the Train more buttons ask again then, not at every read of the list.
   var readyDatasetsKey = null;

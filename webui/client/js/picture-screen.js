@@ -108,6 +108,7 @@
     })[0] || null;
     var limits = null;           // "limits" of the screen's model
     var taskScreen = null;
+    var sentFile = null;         // the chosen file of the last start; the choice may change before its job does
     var pendingTake = null;      // a result sent here before the list of models was read
 
     // The input limits in the words of the shared picture checks.
@@ -318,8 +319,15 @@
       validate: validate,
       // The upload, then the POST of the screen.
       requestBody: function () {
+        sentFile = choice.chosen().file;
         return choice.sourceBody();
       },
+      onStarted: function (body, job) {
+        if (config.onStarted) {
+          config.onStarted(sentFile, job);
+        }
+      },
+      onDone: config.onDone,
       formFocus: function () {
         return choice.chosen() ? chooseOtherButton : chooseButton;
       },
