@@ -44,7 +44,7 @@
   var heldRecordings = [];        // unsaved recordings kept until the sound that replaced them is accepted
   var keptNote = '';              // why the last held recording came back
   var isAskingToReplace = false;  // while "Replace the unsaved recording?" is open
-  var isAskingToDiscard = false;  // while "Discard this recording?" is open
+  var isAskingToDiscard = false;  // while "Discard this recording?" is open and its recording runs
   var shownRecorderState = 'idle';
 
   var DISCARD_UNASKED_MS = 5000;  // Cancel asks from this length on
@@ -353,6 +353,9 @@
       return;
     }
     shownRecorderState = state;
+    if (!isBusy) {
+      isAskingToDiscard = false; // the answer must not discard a later recording
+    }
     recordPanel.hidden = !isBusy;
     stopRecordingButton.hidden = isAsking;
     recordButton.hidden = isBusy;
@@ -413,8 +416,9 @@
       acceptLabel: 'Discard',
       cancelLabel: 'Keep recording'
     }).then(function (isAccepted) {
+      var isStillAsked = isAskingToDiscard;
       isAskingToDiscard = false;
-      if (isAccepted && recorder.state() === 'recording') {
+      if (isAccepted && isStillAsked && recorder.state() === 'recording') {
         cancelRecordingButton.focus();
         recorder.cancel();
       } else if (!isRecorderBusy() && !screen.hidden) {
