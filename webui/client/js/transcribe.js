@@ -1050,12 +1050,20 @@
     showWholeResult('', '');
     try {
       var entries = join.entriesOf((await webui.api.get('/api/outputs/transcript?limit=200')).outputs, recordingOf(output).id);
+      if (entries.length === 0) {
+        refuse('The texts of this recording are no longer on the server.');
+        return;
+      }
+      var missing = entries.filter(function (entry) {
+        return !entry.output;
+      }).map(join.rangeText).join(', ');
+      var missingText = missing && ' Not transcribed: ' + missing + '.';
       var spoken = entries.filter(function (entry) {
         return entry.output && entry.output.info.preview;
       });
       var urlField = format === 'txt' ? 'url' : format + '_url';
       if (spoken.length === 0) {
-        refuse('No speech was found in this recording.');
+        refuse('No speech was found in this recording.' + missingText);
         return;
       }
       var withoutFile = spoken.find(function (entry) {
@@ -1070,11 +1078,8 @@
       }));
       webui.taskScreen.saveBlob(new window.Blob([format === 'txt' ? join.joinTexts(entries, files)
         : join.joinSubtitles(entries, files, format)], { type: WHOLE_TYPES[format] + ';charset=utf-8' }), name);
-      var missing = entries.filter(function (entry) {
-        return !entry.output;
-      }).map(join.rangeText).join(', ');
-      var savedText = '"' + name + '" was saved.' + (missing ? ' Not transcribed: ' + missing + '.' : '');
-      showWholeResult(missing && savedText, '');
+      var savedText = '"' + name + '" was saved.' + missingText;
+      showWholeResult(missingText && savedText, '');
       webui.announce(savedText);
     } catch (error) {
       window.console.error('Transcribe: the whole recording could not be read', error);
