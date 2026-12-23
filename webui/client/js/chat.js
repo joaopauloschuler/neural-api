@@ -13,6 +13,7 @@
   var CONVERSATION_KEY_PREFIX = 'webui.chat.conversation.v1.';
   var DRAFT_KEY_PREFIX = 'webui.chat.draft.v1.';
   var INSTRUCTIONS_KEY_PREFIX = 'webui.chat.instructions.v1.';
+  var DEFAULT_INSTRUCTIONS_KEY = 'webui.chat.instructionsDefault.v1';
   var OPEN_KEY = 'webui.chat.open.v1';
   var LEGACY_CONVERSATIONS_KEY = 'webui.chat.conversations.v1';
   var SETTINGS_KEY = 'webui.chat.settings.v1';
@@ -108,11 +109,13 @@
   var instructionsSelect = byId('chat-instructions-select');
   var instructionsNameRow = byId('chat-instructions-name-row');
   var instructionsNameInput = byId('chat-instructions-name');
+  var instructionsDefaultBox = byId('chat-instructions-default');
 
   var data = { openId: null, conversations: [] };
   var drafts = {};                  // conversation id -> unsent text of the message box
   var settings = {};
   var savedInstructions = [];       // {id, name, text, updatedMs}, in alphabetical order
+  var defaultInstructionsId = '';   // the saved instructions new chats start with; '' or without an item: none
   var lastPutInstructionsIds = {};  // conversation id -> id of the saved instructions last put in its box
   var matchedBox = '';              // the conversation and text the menu's selection was last matched to
   var isInstructionsQuestionOpen = false;
@@ -350,7 +353,7 @@
     }
     var now = Date.now();
     var messages = Array.isArray(raw.messages) ? raw.messages : [];
-    return {
+    var conversation = {
       id: raw.id,
       title: typeof raw.title === 'string' ? raw.title : '',
       isTitleSet: raw.isTitleSet === true,
@@ -361,6 +364,10 @@
         return cleanMessage(rawMessage, isOtherTab);
       }).filter(Boolean)
     };
+    if (raw.hasDefaultInstructions === true) {
+      conversation.hasDefaultInstructions = true;
+    }
+    return conversation;
   }
 
   // The conversations of an earlier build, kept under one key, move to one key each.
@@ -455,6 +462,12 @@
       onInstructionsStorageChange(event.key, event.newValue);
       return;
     }
+    if (event.key === DEFAULT_INSTRUCTIONS_KEY) {
+      defaultInstructionsId = cleanDefaultId(parseStored(event.newValue));
+      applyDefaultInstructions();
+      renderInstructionsMenu();
+      return;
+    }
     if (!isStorageBroken && event.key && event.key.indexOf(DRAFT_KEY_PREFIX) === 0) {
       onDraftStorageChange(event.key.slice(DRAFT_KEY_PREFIX.length), event.oldValue, event.newValue);
       return;
@@ -547,9 +560,58 @@
           setListedInstructions(item.id, item);
         }
       });
+      defaultInstructionsId = cleanDefaultId(readStored(DEFAULT_INSTRUCTIONS_KEY));
     } catch (storageError) {
       savedInstructions = [];
     }
+  }
+
+  function cleanDefaultId(raw) {
+    return typeof raw === 'string' ? raw : '';
+  }
+
+  // The text new chats start with; '' without a default.
+  function defaultInstructionsText() {
+    var item = findInstructions(defaultInstructionsId);
+    return item ? item.text : '';
+  }
+
+  // Makes id the default ('' for none); the error the browser gave, or null.
+  function storeDefaultInstructions(id) {
+    var storageError = null;
+    if (id) {
+      storageError = tryStoreMakingRoom(DEFAULT_INSTRUCTIONS_KEY, id, null);
+    } else {
+      try {
+        window.localStorage.removeItem(DEFAULT_INSTRUCTIONS_KEY);
+      } catch (removeError) {
+        storageError = removeError;
+      }
+    }
+    if (!storageError) {
+      defaultInstructionsId = id;
+    }
+    return storageError;
+  }
+
+  // Gives an empty open chat, or the box when no chat is open, the current default.
+  // The caller then renders the menu.
+  function applyDefaultInstructions() {
+    var conversation = openConversation();
+    if (conversation && !isEmptyConversation(conversation)) {
+      return;
+    }
+    var text = defaultInstructionsText();
+    if (conversation) {
+      conversation.systemPrompt = text;
+      conversation.hasDefaultInstructions = true;
+      if (webui.storage.get(conversationKey(conversation.id)) !== null) {
+        tryStore(conversationKey(conversation.id), conversation);
+      }
+    }
+    instructionsBox.value = text;
+    lastPutInstructionsIds[data.openId] = defaultInstructionsId;
+    matchedBox = '';
   }
 
   // Saves item and lists it; the error the browser gave, or null.
@@ -563,7 +625,11 @@
 
   function onInstructionsStorageChange(key, storedText) {
     var item = cleanInstructions(parseStored(storedText), key);
-    setListedInstructions(key.slice(INSTRUCTIONS_KEY_PREFIX.length), item);
+    var id = key.slice(INSTRUCTIONS_KEY_PREFIX.length);
+    setListedInstructions(id, item);
+    if (id === defaultInstructionsId) {
+      applyDefaultInstructions();
+    }
     if (item && item.text === instructionsBox.value) {
       matchedBox = '';
     }
@@ -587,7 +653,8 @@
       id: newId('c'),
       title: '',
       isTitleSet: false,
-      systemPrompt: '',
+      systemPrompt: defaultInstructionsText(),
+      hasDefaultInstructions: true,
       createdMs: Date.now(),
       updatedMs: Date.now(),
       messages: []
@@ -631,8 +698,10 @@
     return !hasContent(conversation, drafts[conversation.id]);
   }
 
+  // Instructions count only when the user gave them to this conversation.
   function hasContent(conversation, draft) {
-    return conversation.messages.length > 0 || Boolean(conversation.systemPrompt || draft);
+    return conversation.messages.length > 0 ||
+      Boolean((conversation.systemPrompt && !conversation.hasDefaultInstructions) || draft);
   }
 
   // Whether a reload keeps the conversation: it has content or a title the user chose.
@@ -756,6 +825,8 @@
       dropPendingAttachments();
       createConversation();
       showDraft();
+    } else {
+      applyDefaultInstructions();
     }
     selectConversation(data.openId);
     input.focus();
@@ -1609,7 +1680,7 @@
     var conversation = openConversation();
     webui.setTextIfChanged(byId('chat-conversation-title'), conversationTitle(conversation));
     if (document.activeElement !== instructionsBox) {
-      instructionsBox.value = conversation ? conversation.systemPrompt : '';
+      instructionsBox.value = conversation ? conversation.systemPrompt : defaultInstructionsText();
     }
     matchInstructions();
   }
@@ -3417,6 +3488,7 @@
     copy.id = newId('c');
     copy.title = copyTitle(conversation);
     copy.isTitleSet = true;
+    delete copy.hasDefaultInstructions;
     copy.createdMs = copy.updatedMs = Date.now();
     copy.messages = copy.messages.slice(0, conversation.messages.indexOf(message) + (isQuestion ? 0 : 1));
     if (!saveConversation(copy)) {
@@ -3615,7 +3687,7 @@
   function setInstructions(text) {
     var conversation = openConversation();
     if (!conversation) {
-      if (!text) {
+      if (!text && !defaultInstructionsText()) {
         return;
       }
       conversation = createConversation();
@@ -3623,6 +3695,7 @@
       renderConversationList();
     }
     conversation.systemPrompt = text;
+    delete conversation.hasDefaultInstructions;
     var isSaved = saveConversation(conversation);
     // The panel covers #chat-error. An error already shown is not read out at every key.
     var errorText = isSaved ? '' : byId('chat-error-title').textContent + ' ' + byId('chat-error-text').textContent;
@@ -3632,7 +3705,7 @@
   }
 
   // Selects the saved instructions the box holds, once per change of the box, so a
-  // choice in the menu stays; of two with the same text, those last put in the box.
+  // choice in the menu stays; of two with the same text, those last put in the box or the default.
   function matchInstructions() {
     var text = instructionsBox.value;
     byId('chat-instructions-save').disabled = !text.trim();
@@ -3641,13 +3714,36 @@
     }
     matchedBox = data.openId + ' ' + text;
     var matches = findInstructionsByText(text);
+    var preferredId = lastPutInstructionsIds[data.openId] || defaultInstructionsId;
     var match = matches.filter(function (item) {
-      return item.id === lastPutInstructionsIds[data.openId];
+      return item.id === preferredId;
     })[0] || matches[0];
     if (match) {
       lastPutInstructionsIds[data.openId] = match.id;
       instructionsSelect.value = match.id;
+      renderInstructionsDefault();
     }
+  }
+
+  // Ticks "Use for new chats" when the selected instructions are the default, and names the default.
+  function renderInstructionsDefault() {
+    var item = findInstructions(defaultInstructionsId);
+    instructionsDefaultBox.checked = Boolean(item) && instructionsSelect.value === item.id;
+    webui.setTextIfChanged(byId('chat-instructions-default-text'),
+      item ? 'New chats start with "' + item.name + '".' : '');
+  }
+
+  function chooseDefaultInstructions() {
+    showInstructionsError('');
+    var storageError = storeDefaultInstructions(instructionsDefaultBox.checked ? instructionsSelect.value : '');
+    if (storageError) {
+      showInstructionsError('The choice was not saved. ' + storeAdvice(storageError));
+      renderInstructionsDefault();
+      return;
+    }
+    applyDefaultInstructions();
+    renderInstructionsMenu();
+    webui.announce(byId('chat-instructions-default-text').textContent || 'New chats start without instructions.');
   }
 
   function selectInstructions(id) {
@@ -3666,6 +3762,7 @@
       instructionsSelect.value = selectedId;
     }
     matchInstructions();
+    renderInstructionsDefault();
     var hadFocus = group.contains(document.activeElement);
     group.hidden = savedInstructions.length === 0;
     if (group.hidden && hadFocus) {
@@ -3685,6 +3782,13 @@
 
   function showInstructionsError(text) {
     webui.setAlertText(byId('chat-instructions-error'), text);
+  }
+
+  // Why the browser did not store something, and what to do.
+  function storeAdvice(storageError) {
+    return isQuotaError(storageError)
+      ? 'The browser has no room left for this page. Delete old conversations, then try again.'
+      : 'The browser does not let this page store data. Allow site data for this address, then try again.';
   }
 
   function setNameRowOpen(isOpen) {
@@ -3738,9 +3842,7 @@
     function save(id) {
       var storageError = storeInstructions({ id: id, name: name, text: text, updatedMs: Date.now() });
       if (storageError) {
-        showInstructionsError('These instructions were not saved. ' + (isQuotaError(storageError)
-          ? 'The browser has no room left for this page. Delete old conversations, then try again.'
-          : 'The browser does not let this page store data. Allow site data for this address, then try again.'));
+        showInstructionsError('These instructions were not saved. ' + storeAdvice(storageError));
         return;
       }
       setNameRowOpen(false);
@@ -3797,12 +3899,17 @@
     showInstructionsError('');
     askAboutInstructions(item, {
       title: 'Delete "' + item.name + '"?',
-      text: 'Chats that use these instructions keep them.',
+      text: 'Chats that use these instructions keep them.' +
+        (item.id === defaultInstructionsId ? ' New chats then start without instructions.' : ''),
       acceptLabel: 'Delete',
       cancelLabel: 'Keep'
     }, function () {
       window.localStorage.removeItem(INSTRUCTIONS_KEY_PREFIX + item.id);
       setListedInstructions(item.id, null);
+      if (item.id === defaultInstructionsId) {
+        storeDefaultInstructions('');
+        applyDefaultInstructions();
+      }
       renderInstructionsMenu();
       if (savedInstructions.length > 0) {
         instructionsSelect.focus();
@@ -3838,6 +3945,8 @@
     byId('chat-instructions-name-save').addEventListener('click', saveNamedInstructions);
     byId('chat-instructions-name-cancel').addEventListener('click', cancelNameRow);
     instructionsNameRow.addEventListener('keydown', onNameRowKey);
+    instructionsSelect.addEventListener('change', renderInstructionsDefault);
+    instructionsDefaultBox.addEventListener('change', chooseDefaultInstructions);
     byId('chat-instructions-use').addEventListener('click', useInstructions);
     byId('chat-instructions-delete').addEventListener('click', deleteInstructions);
     byId('chat-settings').addEventListener('hidden.bs.offcanvas', function () {

@@ -419,7 +419,7 @@ screen; the latter goes when the task ends.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#chat-new-conversation` | Starts an empty conversation, or stays in the open one when that is empty. Unsent text counts as content: that conversation stays in the list with its text. Clears the search |
+| `#chat-new-conversation` | Starts an empty conversation, or stays in the open one when that is empty. It starts with the default instructions ("Use for new chats"), which do not count as content; instructions the user typed or put in the box do. Unsent text counts as content: that conversation stays in the list with its text. Clears the search |
 | `#chat-search-group`, `#chat-search`, `#chat-search-status` | "Search conversations" above the list, `hidden` while there are no conversations. The list keeps the conversations whose title and message texts (without reasoning) together contain every word; the open conversation stays open when it is left out. The status line reads "3 of 12 conversations" or "No conversation contains all these words.", and is empty without a search. **/** focuses the box, Esc empties it |
 | `#chat-conversation-list` | Conversation rows that match the search, newest first; the open one has `aria-current="true"` |
 | `#chat-backup-save` | "Save all chats", below the list: saves every chat and its unsent text in one file `chats-2026-12-23.json`. `#chat-backup-status` reads "12 chats saved to a file." Disabled while there are no conversations |
@@ -474,7 +474,8 @@ Saved instructions, under `#chat-system-prompt`:
 | Element | Behaviour |
 | --- | --- |
 | `#chat-instructions-save` | "Save these…", disabled while the box is empty. Opens `#chat-instructions-name-row` in its place: `#chat-instructions-name` (at most 60 characters; filled with the name of the saved instructions last put in this box, else the start of the text), "Save", "Cancel". Enter saves; Escape closes the row and not the panel; closing the panel closes the row. A name that is taken (ignoring case) asks 'Replace "Short answers"?': this is how saved instructions are edited |
-| `#chat-instructions-saved` | Shown only when something is saved: `#chat-instructions-select` "Saved instructions" in alphabetical order, "Use" and "Delete". The menu selects the instructions the box holds. Use asks first only when the box holds text that is not saved. Delete asks; chats that use the instructions keep them |
+| `#chat-instructions-saved` | Shown only when something is saved: `#chat-instructions-select` "Saved instructions" in alphabetical order, "Use" and "Delete". The menu selects the instructions the box holds. Use asks first only when the box holds text that is not saved. Delete asks; chats that use the instructions keep them; for the default it adds "New chats then start without instructions." |
+| `#chat-instructions-default`, `#chat-instructions-default-text` | "Use for new chats", ticked when the selected instructions are the default. Ticking replaces an earlier default; unticking means none. Below: 'New chats start with "Short answers".', nothing without a default; the change is announced. An empty open chat, and the box while no chat is open, follow the default at once; a chat with a message, unsent text or its own instructions stays as it is. When the browser refuses, `#chat-instructions-error` says "The choice was not saved. …" and the checkbox goes back |
 | `#chat-instructions-error` | "Type a name.", and why the browser did not store something, since the panel covers `#chat-error` |
 
 ### Files in a message
