@@ -1,7 +1,7 @@
 // The timeline: the sections coloured and sized by their bars, the playhead,
 // the energy curve (the render's loudness bar by bar), a section's right edge dragged to change
 // its bars, a section's name clicked to select it, and the section bar below it (rename, bars,
-// its own chords, add, duplicate, remove).
+// its own chords, move, add, duplicate, remove).
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
@@ -262,6 +262,8 @@ export function showSectionBar() {
       <button class="btn small" data-act="own" disabled="${!(written && s.progression)}" title="${ownReason}">own chords</button>`;
   }
   const removable = written && outline.sections.length > 1;
+  const noEarlier = noList || (index === 0 ? `${s.name} is already the first section` : null);
+  const noLater = noList || (index === outline.sections.length - 1 ? `${s.name} is already the last section` : null);
   const name = bar.querySelector("#sec-name");
   const bars = bar.querySelector("#sec-bars");
   const focused = document.activeElement;
@@ -283,12 +285,18 @@ export function showSectionBar() {
     <span class="sec-chords">${chords}</span>
     <span class="spacer"></span>
     <button class="btn small" data-act="loop" aria-pressed="${ctx.state.loop === s.name}">⟳ loop</button>
+    <span class="sec-move">
+      <button class="btn small" data-act="earlier" disabled="${Boolean(noEarlier)}" title="${noEarlier}" aria-label="Move ${s.name} earlier">← <span class="move-word">earlier</span></button>
+      <button class="btn small" data-act="later" disabled="${Boolean(noLater)}" title="${noLater}" aria-label="Move ${s.name} later"><span class="move-word">later</span> →</button>
+    </span>
     <button class="btn small" data-act="add" disabled="${!written}" title="${noList}">+ section after</button>
     <button class="btn small" data-act="duplicate" disabled="${!written}" title="${noList || `Add a copy of ${s.name} after it, with every track's settings`}">duplicate</button>
     <button class="btn small danger" data-act="remove" disabled="${!removable}" title="${removable ? null : written ? "The only section cannot be removed" : noList}">remove</button>`);
   bar.querySelector(".sec-dot").style.background = ctx.colour(index);
-  // The buttons are new: the one that had the focus keeps it.
-  if (pressed) bar.querySelector(`button[data-act="${pressed}"]`)?.focus({ preventScroll: true });
+  // The buttons are new: the one that had the focus keeps it. A move button now disabled gives it to the other.
+  const button = pressed && bar.querySelector(`button[data-act="${pressed}"]`);
+  const target = button?.disabled ? button.closest(".sec-move")?.querySelector("button:enabled") : button;
+  target?.focus({ preventScroll: true });
 }
 
 function onSectionBarChange(e) {
@@ -338,24 +346,35 @@ export function duplicateSectionOps(data, name) {
   return ops;
 }
 
-async function duplicateSection(sections, index) {
+const refuse = (message) => ({ ok: false, problems: [{ where: "", message }] });
+
+// The score as saved now and the name there of the section clicked at `index` of `sections`:
+// {data, name}, or {refused}, the answer that says why not.
+function readClickedSection(sections, index) {
+  let data;
+  try {
+    data = JSON.parse(ctx.state.score.text);
+  } catch {
+    return { refused: refuse("Fix the score text first.") };
+  }
   const clicked = sections[index].name;
-  const refuse = (message) => ({ ok: false, problems: [{ where: "", message }] });
+  const written = Array.isArray(data.sections) ? data.sections.map((section) => section.name) : [];
+  if (written.includes(clicked)) return { data, name: clicked };
+  // An edit saved since the click may have renamed the section, and another may have moved it. A name
+  // the click already knew is another section.
+  const added = written.filter((name) => !sections.some((section) => section.name === name));
+  if (added.includes(written[index])) return { data, name: written[index] };
+  if (added.length === 1 && written.length === sections.length) return { data, name: added[0] };
+  return { refused: refuse(`there is no section ${clicked} any more`) };
+}
+
+async function duplicateSection(sections, index) {
   let source = null;
   let copy = null;
   const r = await ctx.commitWith((version) => {
-    let data;
-    try {
-      data = JSON.parse(ctx.state.score.text);
-    } catch {
-      return refuse("Fix the score text first.");
-    }
-    const written = Array.isArray(data.sections) ? data.sections : [];
-    source = written.find((section) => section.name === clicked)?.name;
-    // An edit saved since the click may have renamed the section. A name the click already knew
-    // is another section, moved here when this one was removed.
-    if (!source && !sections.some((section) => section.name === written[index]?.name)) source = written[index]?.name;
-    if (!source) return refuse(`there is no section ${clicked} any more`);
+    const { data, name, refused } = readClickedSection(sections, index);
+    if (refused) return refused;
+    source = name;
     const ops = duplicateSectionOps(data, source);
     copy = ops[0].value.name;
     return api.edit(version, ops, `+ section ${copy} (copy of ${source})`);
@@ -363,6 +382,25 @@ async function duplicateSection(sections, index) {
     if (ctx.state.selectedSection === source) ctx.state.selectedSection = copy;
   });
   if (r.ok && ctx.state.selectedSection === copy) revealSection(copy);
+}
+
+// Swap the section with the one before it (step -1) or after it (step 1). Tracks name their
+// sections, so their settings follow.
+async function moveSection(sections, index, step) {
+  let moved = null;
+  const r = await ctx.commitWith((version) => {
+    const { data, name, refused } = readClickedSection(sections, index);
+    if (refused) return refused;
+    moved = name;
+    const from = data.sections.findIndex((section) => section.name === name);
+    const to = from + step;
+    if (to < 0 || to >= data.sections.length) return { ok: true, unchanged: true };
+    return api.edit(version, [
+      { op: "delete", path: `sections[${from}]` },
+      { op: "insert", path: "sections", index: to, value: data.sections[from] },
+    ], `section ${name} moved ${step < 0 ? "earlier" : "later"}`);
+  });
+  if (r.ok && ctx.state.selectedSection === moved) revealSection(moved);
 }
 
 function onSectionBarClick(e) {
@@ -381,6 +419,8 @@ function onSectionBarClick(e) {
     });
   } else if (act === "duplicate" && s) {
     duplicateSection(outline.sections, index);
+  } else if ((act === "earlier" || act === "later") && s) {
+    moveSection(outline.sections, index, act === "earlier" ? -1 : 1);
   } else if (act === "remove" && s) {
     ctx.commit([{ op: "remove_section", name: s.name }]);
   } else if (act === "own" && s) {

@@ -293,8 +293,9 @@ limit includes the JSON wrapper and escaping around the score text.
   new preview is ready. Use **Retry** if playback fails.
 - Click the timeline to seek. Click a section name to select it for editing,
   then click it again to follow playback. Drag the right edge to resize
-  the section, or use the left and right arrow keys on the edge. **Show
-  section** scrolls to an offscreen column. **Loop** controls playback
+  the section, or use the left and right arrow keys on the edge.
+  **Earlier** and **later** move the selected section. **Show section**
+  scrolls to an offscreen column. **Loop** controls playback
   independently. Seeking outside the loop returns to the whole piece.
 - Click a track name to edit the **Whole track** in the Inspector, or a
   **Plays** or **Rests** cell for just that section. A diamond (◆) marks

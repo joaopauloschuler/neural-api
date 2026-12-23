@@ -181,6 +181,7 @@
 .studio .section-bar { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; padding: 8px; border-top: 1px solid var(--line); }
 .studio .section-bar .hint { flex: 1 1 12rem; }
 .studio .section-bar .spacer { flex: 1 1 auto; }
+.studio .section-bar .sec-move { display: inline-flex; gap: 6px; }
 .studio .sec-details { display: contents; }
 .studio .sec-dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .studio .sec-field { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); }
@@ -833,6 +834,6 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
   .studio .sec-table tbody th { white-space: normal; overflow-wrap: anywhere; }
   .studio .sec-table tbody th small { display: block; }
   .studio .sec-table .changes { overflow-wrap: anywhere; }
-  .studio .sec-facts { display: none; }
+  .studio .sec-facts, .studio .move-word { display: none; }
   .studio .v-cards { grid-template-columns: minmax(0, 1fr); }
 }
