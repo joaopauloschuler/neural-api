@@ -24,8 +24,8 @@ not mention it, and every trained rider begins every turn like this.
 | trained with the peg | 66 | 95 | 13 | 0 to 111 |
 | untrained | 0 | 0 | 0 | 0 |
 
-In the seeds 1 to 12, all of the 2,400 turns began the wrong way. With the peg about half of the turns succeed: those in which the
-bumps have already tipped the bicycle the right way.
+In the seeds 1 to 12, all of the 2,400 turns began the wrong way. With the peg about half of the turns succeed, mostly
+those in which the bumps have already tipped the bicycle the right way.
 
 The program also prints one left turn as text, a line every 0.1 s; `O` is the handlebar:
 
