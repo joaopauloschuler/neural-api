@@ -74,6 +74,10 @@ type
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
       OnText: TNCTextEvent): TNCReply; virtual; abstract;
+    // Tokens the model can hold, the conversation and its reply; 0 when unknown.
+    function ContextLength(): integer; virtual;
+    // Tokens of Messages; this one estimates them from the bytes.
+    function CountTokens(const Messages: TNCMessages): integer; virtual;
     // The agent loop sets it for each Generate call; nil never stops.
     property StopCheck: TNCStopCheck read FStopCheck write FStopCheck;
     // Tokens of the last reply, 0 when the backend does not report them.
@@ -105,12 +109,15 @@ type
   end;
 
 const
+  csBytesPerToken = 3; // of the estimate; CHARS_PER_TOKEN of bpsa
   csRoleNames: array[TNCRole] of string = ('system', 'user', 'assistant');
   // Environment variables of the API keys; the commands of the model do not get them.
   csOpenAIKeyVariable = 'OPENAI_API_KEY';
   csAnthropicKeyVariable = 'ANTHROPIC_API_KEY';
 
 function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
+// Bytes of all contents.
+function MessageBytes(const Messages: TNCMessages): Int64;
 
 implementation
 
@@ -123,7 +130,25 @@ begin
   Result.Content := Content;
 end;
 
+function MessageBytes(const Messages: TNCMessages): Int64;
+var
+  Message: TNCMessage;
+begin
+  Result := 0;
+  for Message in Messages do Inc(Result, Length(Message.Content));
+end;
+
 { TNCBackend }
+
+function TNCBackend.ContextLength(): integer;
+begin
+  Result := 0;
+end;
+
+function TNCBackend.CountTokens(const Messages: TNCMessages): integer;
+begin
+  Result := MessageBytes(Messages) div csBytesPerToken;
+end;
 
 function TNCBackend.StopRequested(): boolean;
 begin

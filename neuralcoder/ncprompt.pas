@@ -76,6 +76,9 @@ const
   // Goes in front of the task that follows a stopped turn.
   csTurnStoppedMessage = 'The user stopped the work on the previous task here.';
 
+  csSummaryTagOpen = '<summary>';
+  csSummaryTagClose = '</summary>';
+
   // The files --load-instructions looks for, the first one found wins.
   csInstructionFiles: array[0..1] of string = ('AGENTS.md', 'CLAUDE.md');
 
@@ -83,6 +86,10 @@ const
 function InstructionNotes(const FileName, Content: string): string;
 // Task behind Instructions, which may be empty.
 function PrependInstructions(const Task, Instructions: string): string;
+// Asks for a summary of OldSteps, a result of OldStepsText.
+function SummaryPrompt(const FirstTask, OldSteps: string): string;
+// The summary in a reply to SummaryPrompt, '' when there is none.
+function SummaryFromReply(const Reply: string): string;
 // The part of the system prompt on Tools and on known programs found on PATH.
 function ProgramNotes(const Tools: TNCTools): string;
 // ExtraInstructions and Programs, a result of ProgramNotes, may be empty.
@@ -92,9 +99,42 @@ function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
 implementation
 
 uses
-  SysUtils, nccommand;
+  SysUtils, nccommand, nctags;
 
 const
+  // The summary prompt of bpsa without its knowledge store, for shell commands.
+  csSummaryPromptStart =
+    'Hello super-intelligence!' + LineEnding +
+    'This task is involved in your context compression.' + LineEnding +
+    'Please summarize the following agent execution history into a concise summary.' + LineEnding +
+    'Note: after compression, the original steps will be permanently removed from' + LineEnding +
+    'context. Write as if the reader will never see the originals. The first task and' + LineEnding +
+    'the steps that follow this history stay in context.' + LineEnding +
+    'The summary tells:' + LineEnding +
+    '- what the user asked for;' + LineEnding +
+    '- what was done, and how it ended;' + LineEnding +
+    '- which files were created or changed, with their paths;' + LineEnding +
+    '- what is still open.' + LineEnding +
+    'Preserve the most important information:' + LineEnding +
+    '1. Key decisions, outcomes, and final results' + LineEnding +
+    '2. Critical errors or failures encountered' + LineEnding +
+    '3. Overall progress toward the goal' + LineEnding +
+    '4. Any information that would be needed for continued problem-solving' + LineEnding +
+    '5. KEEP the latest todo list or plan if present.' + LineEnding +
+    '6. KEEP any information that is relevant for the continuation of the task.' + LineEnding +
+    '7. KEEP what a <compressed_history> says: it is the summary of earlier steps.' + LineEnding +
+    'Eliminate redundancy and consolidate overlapping information. Do not spend tokens' + LineEnding +
+    'on section titles. This is a good example:' + LineEnding +
+    '<good-example>' + LineEnding +
+    'I ran `pwd` and found `/home/look/fjup/content`.' + LineEnding +
+    '</good-example>' + LineEnding;
+  csSummaryPromptEnd =
+    'Do not continue the task and do not run commands. Output format:' + LineEnding +
+    csSummaryTagOpen + LineEnding +
+    'Your concise summary of the execution history...' + LineEnding +
+    csSummaryTagClose + LineEnding;
+  csMaxFirstTaskBytes = 4000; // of the first task, as context of the summary
+
   csSystemPromptBody =
     'You are a super-intelligent assistant who can solve any task.' + LineEnding +
     'You are running inside NeuralCoder, a terminal coding agent.' + LineEnding +
@@ -263,6 +303,30 @@ begin
     end;
   if KnownLines <> '' then
     Result := Result + 'These programs are installed too:' + LineEnding + KnownLines;
+end;
+
+function SummaryPrompt(const FirstTask, OldSteps: string): string;
+begin
+  Result := csSummaryPromptStart + 'This is the first task:' + LineEnding +
+    '<first_task>' + CutHeadAndTail(FirstTask, csMaxFirstTaskBytes, 'the task') +
+    '</first_task>' + LineEnding +
+    'This is the execution history to summarize:' + LineEnding +
+    '<execution_history>' + LineEnding + OldSteps + '</execution_history>' +
+    LineEnding + csSummaryPromptEnd;
+end;
+
+function SummaryFromReply(const Reply: string): string;
+var
+  TagPos: integer;
+begin
+  if AnswerStart(Reply) = 0 then exit('');
+  Result := Copy(Reply, AnswerStart(Reply), MaxInt);
+  TagPos := Pos(csSummaryTagOpen, Result);
+  if TagPos > 0 then Delete(Result, 1, TagPos + Length(csSummaryTagOpen) - 1);
+  // Backends may drop the stop string.
+  TagPos := Pos(csSummaryTagClose, Result);
+  if TagPos > 0 then SetLength(Result, TagPos - 1);
+  Result := Trim(Result);
 end;
 
 function InstructionNotes(const FileName, Content: string): string;

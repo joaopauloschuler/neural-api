@@ -5760,10 +5760,9 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
-- [ ] NC6 — Context length. When the history nears the context length of the
-      model, shorten the oldest command outputs first, then summarise the
-      oldest steps with the model. `/show-stats` shows tokens used against
-      the context length.
+- [ ] NC6 — Context length: the last 40 steps (`csKeptRecentSteps`, the value of
+      bpsa) are never reduced, so a turn with long outputs can still fill a short
+      context length such as 32768. Decide whether fewer steps stay there.
 - [ ] NC7 — Showing a picture to the model (screenshots from the GUI and
       browser executables), for providers and checkpoints with image input.
 - [ ] NC10 — Control tokens in command output. Text such as `<|im_end|>` in a

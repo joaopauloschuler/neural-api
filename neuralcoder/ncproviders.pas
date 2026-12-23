@@ -40,6 +40,8 @@ const
   // is the maximum of the default model, as its documentation advises for coding.
   csAnthropicMaxTokens = 128000;
   csEffortNames: array[0..4] of string = ('low', 'medium', 'high', 'xhigh', 'max');
+  csContextLengthFlag = '--context-length';
+  csContextLengthVariable = 'NEURALCODER_CONTEXT_LENGTH';
   csOmittedEffort = 'omit'; // sends no effort: some models refuse the field
   csKeyVariables: array[TNCProvider] of string = ('', csOpenAIKeyVariable,
     csAnthropicKeyVariable);
@@ -68,6 +70,10 @@ type
 function NCProviderFromName(const Name: string; out Provider: TNCProvider): boolean;
 // Fills the defaults of the provider; returns what is wrong, '' when nothing.
 function CompleteProviderOptions(var Options: TNCProviderOptions): string;
+// Sets the context length of a provider: the one of the command line, already in
+// Options, else EnvironmentValue. Warning tells of a value that is ignored.
+procedure ResolveContextLength(var Options: TNCProviderOptions;
+  const EnvironmentValue: string; out Warning: string);
 // A backend for a provider other than npLocal.
 function CreateProviderBackend(const Options: TNCProviderOptions;
   Transport: TNCHttpTransport = nil): TNCHttpBackend;
@@ -98,6 +104,9 @@ begin
         ' --reasoning-effort)');
     if (Options.Model <> '') or (Options.Endpoint <> '') then
       exit('--model and --endpoint need --provider openai or anthropic');
+    if Options.ContextLength > 0 then
+      exit(csContextLengthFlag + ' needs --provider openai or anthropic (--ctx' +
+        ' sets the one of a local model)');
     exit('');
   end;
   if (Options.Effort <> '') and (Options.Effort <> csOmittedEffort) and
@@ -128,6 +137,20 @@ begin
     exit('--provider ' + csProviderNames[Options.Provider] +
       ' needs the environment variable ' + csKeyVariables[Options.Provider]);
   Result := '';
+end;
+
+procedure ResolveContextLength(var Options: TNCProviderOptions;
+  const EnvironmentValue: string; out Warning: string);
+begin
+  Warning := '';
+  if Options.Provider = npLocal then exit;
+  Options.ContextLengthSource := csContextLengthFlag;
+  if (Options.ContextLength > 0) or (EnvironmentValue = '') then exit;
+  Options.ContextLengthSource := csContextLengthVariable;
+  if TryStrToInt(Trim(EnvironmentValue), Options.ContextLength) and
+    (Options.ContextLength > 0) then exit;
+  Options.ContextLength := 0;
+  Warning := csContextLengthVariable + ' is ignored: it is no whole number above 0';
 end;
 
 function CreateProviderBackend(const Options: TNCProviderOptions;

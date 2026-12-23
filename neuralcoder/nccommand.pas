@@ -53,12 +53,13 @@ type
   public
     constructor Create(MaxChars: integer);
     procedure Add(const Chunk: string);
-    // The text; when bytes were left out, a line in the middle says how many.
-    function Text(): string;
+    // The text; when bytes of What were left out, a line in the middle says how many.
+    function Text(const What: string = 'output'): string;
   end;
 
 // S cut by TNCOutputCut.
-function CutHeadAndTail(const S: string; MaxChars: integer): string;
+function CutHeadAndTail(const S: string; MaxChars: integer;
+  const What: string = 'output'): string;
 // Line, or its start with '...' when it is longer than MaxBytes.
 function CutLine(const Line: string; MaxBytes: integer): string;
 // The file of this program, symbolic links resolved.
@@ -162,7 +163,7 @@ begin
     DropTailStart(Length(FTail) - FHalfLimit);
 end;
 
-function TNCOutputCut.Text(): string;
+function TNCOutputCut.Text(const What: string): string;
 var
   HeadBytes, SkippedBytes: integer;
 begin
@@ -178,19 +179,20 @@ begin
   while (SkippedBytes < 3) and (SkippedBytes < Length(FTail)) and
     IsUtf8Continuation(FTail[SkippedBytes + 1]) do Inc(SkippedBytes);
   Result := Copy(FHead, 1, HeadBytes) + LineEnding +
-    Format('... [%d bytes of output left out here] ...', [FOmittedBytes +
-      Length(FHead) - HeadBytes + SkippedBytes]) + LineEnding +
+    Format('... [%d bytes of %s left out here] ...', [FOmittedBytes +
+      Length(FHead) - HeadBytes + SkippedBytes, What]) + LineEnding +
     Copy(FTail, SkippedBytes + 1, MaxInt);
 end;
 
-function CutHeadAndTail(const S: string; MaxChars: integer): string;
+function CutHeadAndTail(const S: string; MaxChars: integer;
+  const What: string): string;
 var
   OutputCut: TNCOutputCut;
 begin
   OutputCut := TNCOutputCut.Create(MaxChars);
   try
     OutputCut.Add(S);
-    Result := OutputCut.Text();
+    Result := OutputCut.Text(What);
   finally
     OutputCut.Free;
   end;

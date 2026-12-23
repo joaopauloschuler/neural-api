@@ -50,8 +50,8 @@ type
       virtual; abstract;
   end;
 
-  TNCSlashCommand = (nscAutoApprove, nscCd, nscClear, nscExit, nscHelp, nscModel,
-    nscPwd, nscSessionLoad, nscSessionSave, nscShowConfig, nscShowStats,
+  TNCSlashCommand = (nscAutoApprove, nscCd, nscClear, nscCompress, nscExit,
+    nscHelp, nscModel, nscPwd, nscSessionLoad, nscSessionSave, nscShowConfig, nscShowStats,
     nscUndoSteps, nscUnknown);
 
   // Coded by Claude (AI).
@@ -68,6 +68,8 @@ type
     FStats: TNCSessionStats;
     // One or more lines of NeuralCoder, control characters marked.
     procedure PrintLine(const S: string);
+    // As PrintLine, then Styled as it is.
+    procedure PrintStyledLine(const S, Styled: string);
     procedure PrintSetting(const Name, Value: string);
     procedure PrintBanner();
     procedure PrintHelp();
@@ -76,6 +78,9 @@ type
     procedure PrintTurnSummary(Seconds: double);
     function ProviderName(): string;
     function ModelName(): string;
+    // '45%' of the context length, or the tokens when it is unknown.
+    function ContextUse(): string;
+    function ContextLengthText(): string;
     function UserPath(const Path: string): string;
     // Joins continued lines; false at the end of the input.
     function ReadInput(out Text: string): boolean;
@@ -86,6 +91,7 @@ type
     procedure ChangeModel(const Name: string);
     procedure ChangeAutoApprove(const Value: string);
     procedure ClearConversation();
+    procedure CompressConversation();
     procedure UndoSteps(const CountText: string);
     procedure SaveSessionFile(const FileName: string);
     procedure LoadSessionFile(const FileName: string);
@@ -111,6 +117,9 @@ function MaskSecret(const Value: string): string;
 // The first instruction file with text in Directory as text for the model, ''
 // when there is none. Notice says what was found.
 function LoadInstructions(const Directory: string; out Notice: string): string;
+// The percentage, with UseStyles green, yellow from csContextWarnPercent on and red
+// from csContextAlertPercent on.
+function ContextPercentText(Percent: integer; UseStyles: boolean): string;
 // Why a turn ended without an answer, '' for ntrAnswered.
 function TurnProblem(TurnResult: TNCTurnResult; MaxSteps: integer): string;
 
@@ -130,7 +139,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
   SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nctools, nchttpbackend,
-  ncproviders;
+  ncproviders, ncconversation;
 
 type
   TCommandHelp = record
@@ -147,6 +156,8 @@ const
      Description: 'Toggle or set auto-approve of commands and file writes'),
     (Name: '/cd'; Parameters: 'DIR'; Description: 'Change the working directory'),
     (Name: '/clear'; Parameters: ''; Description: 'Start a new conversation'),
+    (Name: '/compress'; Parameters: '';
+     Description: 'Let the model summarise the old steps of the conversation'),
     (Name: '/exit'; Parameters: ''; Description: 'End NeuralCoder'),
     (Name: '/help'; Parameters: ''; Description: 'Show this help'),
     (Name: '/model'; Parameters: '[NAME]';
@@ -257,9 +268,22 @@ begin
       ' steps; --max-steps raises the limit]';
     ntrNotApproved: Result := 'Execution rejected by user.';
     ntrContextFull: Result := '[no final answer: the conversation fills the' +
-      ' context length; --ctx sets it]';
+      ' context length; --ctx sets it for a local model, ' + csContextLengthFlag +
+      ' N tells it for a provider, so that old steps are shortened in time]';
     ntrStopped: Result := 'Stopped by the user.';
   end;
+end;
+
+function ContextPercentText(Percent: integer; UseStyles: boolean): string;
+var
+  Color: string;
+begin
+  Result := IntToStr(Percent) + '%';
+  if not UseStyles then exit;
+  if Percent >= csContextAlertPercent then Color := '31'
+  else if Percent >= csContextWarnPercent then Color := '33'
+  else Color := '32';
+  Result := #27'[' + Color + 'm' + Result + #27'[0m';
 end;
 
 function WithThousands(Value: Int64): string;
@@ -299,9 +323,14 @@ begin
   FNeedsInstructions := true;
 end;
 
+procedure TNCRepl.PrintStyledLine(const S, Styled: string);
+begin
+  FTerminal.PrintText(MarkControlCharacters(S, false) + Styled + LineEnding);
+end;
+
 procedure TNCRepl.PrintLine(const S: string);
 begin
-  FTerminal.PrintText(MarkControlCharacters(S, false) + LineEnding);
+  PrintStyledLine(S, '');
 end;
 
 procedure TNCRepl.PrintSetting(const Name, Value: string);
@@ -320,6 +349,25 @@ function TNCRepl.ModelName(): string;
 begin
   if FBackend is TNCHttpBackend then Result := TNCHttpBackend(FBackend).Model
   else Result := FLocalModel;
+end;
+
+function TNCRepl.ContextUse(): string;
+begin
+  if FBackend.ContextLength() = 0 then
+    Result := WithThousands(FAgentLoop.ContextTokens()) + ' tokens'
+  else Result := ContextPercentText(ContextPercent(FAgentLoop.ContextTokens(),
+    FBackend.ContextLength()), OutputShowsStyles());
+end;
+
+function TNCRepl.ContextLengthText(): string;
+begin
+  if FBackend.ContextLength() = 0 then
+    exit('unknown (' + csContextLengthFlag + ' or ' + csContextLengthVariable +
+      ' tells it)');
+  Result := WithThousands(FBackend.ContextLength()) + ' tokens (';
+  if FBackend is TNCHttpBackend then
+    Result := Result + TNCHttpBackend(FBackend).Options.ContextLengthSource + ')'
+  else Result := Result + 'the loaded model; --ctx)';
 end;
 
 function TNCRepl.UserPath(const Path: string): string;
@@ -386,6 +434,10 @@ begin
       PrintSetting('Average tokens/turn', WithThousands(TotalTokens div FStats.Turns));
   end;
   PrintSetting('Conversation', StepsText(FAgentLoop.StepCount()));
+  if FBackend.ContextLength() = 0 then PrintSetting('Context', ContextUse())
+  else PrintStyledLine('  ' + PadRight('Context', 20) +
+    WithThousands(FAgentLoop.ContextTokens()) + ' of ' +
+    WithThousands(FBackend.ContextLength()) + ' tokens, ', ContextUse());
 end;
 
 procedure TNCRepl.PrintConfig();
@@ -408,6 +460,7 @@ begin
     if Options.HasTemperature then
       PrintSetting('Temperature', FormatFloat('0.######', Options.Temperature));
   end;
+  PrintSetting('Context length', ContextLengthText());
   PrintSetting('Max steps', IntToStr(FAgentLoop.MaxSteps));
   PrintSetting('Command timeout', IntToStr(FAgentLoop.CommandTimeoutSeconds) + 's');
   PrintSetting('Auto-approve', OnOff(FApproval.AutoApprove));
@@ -426,8 +479,8 @@ begin
     Summary := Summary + ' | In: ' + WithThousands(FAgentLoop.TurnInputTokens) +
       ' | Out: ' + WithThousands(FAgentLoop.TurnOutputTokens) + ' | Total: ' +
       WithThousands(FAgentLoop.TurnInputTokens + FAgentLoop.TurnOutputTokens);
-  PrintLine(Summary + ' | Memory: ' + StepsText(FAgentLoop.StepCount()) +
-    ' | Auto-approve: ' + OnOff(FApproval.AutoApprove));
+  PrintStyledLine(Summary + ' | Memory: ' + StepsText(FAgentLoop.StepCount()) +
+    ' | Auto-approve: ' + OnOff(FApproval.AutoApprove) + ' | Context: ', ContextUse());
 end;
 
 function TNCRepl.RunUserCommand(const Command: string): string;
@@ -486,7 +539,8 @@ begin
     if TurnResult = ntrStopped then
       Failure := Failure + ' The conversation is kept.'
     else if TurnResult = ntrContextFull then
-      Failure := Failure + LineEnding + '/undo-steps makes room, /clear starts a' +
+      Failure := Failure + LineEnding + '/compress summarises all but the last ' +
+        StepsText(csKeptRecentSteps) + ', /undo-steps makes room, /clear starts a' +
         ' new conversation.';
   except
     on E: Exception do Failure := 'Error: ' + E.Message;
@@ -568,10 +622,29 @@ begin
   PrintBanner();
 end;
 
+procedure TNCRepl.CompressConversation();
+var
+  IsWorthIt: boolean;
+begin
+  BeginInterruptible(FAgentLoop);
+  try
+    IsWorthIt := FAgentLoop.Compress();
+  finally
+    EndInterruptible();
+  end;
+  Inc(FStats.InputTokens, FAgentLoop.TurnInputTokens);
+  Inc(FStats.OutputTokens, FAgentLoop.TurnOutputTokens);
+  if not IsWorthIt then
+    PrintLine('Nothing to summarise: the first task and the last ' +
+      StepsText(csKeptRecentSteps) + ' stay as they are, and there is too little' +
+      ' between them.');
+end;
+
 procedure TNCRepl.UndoSteps(const CountText: string);
 var
   RequestedCount, UndoneCount: integer;
   Removed: TNCMessage;
+  Kind: string;
 begin
   RequestedCount := 1;
   if (CountText <> '') and (not TryStrToInt(CountText, RequestedCount) or
@@ -584,8 +657,9 @@ begin
   while (UndoneCount < RequestedCount) and FAgentLoop.UndoStep(Removed) do
   begin
     Inc(UndoneCount);
-    PrintLine('  Removed: ' + IfThen(Removed.Role = nrUser, 'task', 'reply') +
-      ' - ' + OneLinePreview(Removed.Content));
+    if IsSummary(Removed.Content) then Kind := 'summary'
+    else Kind := IfThen(Removed.Role = nrUser, 'task', 'reply');
+    PrintLine('  Removed: ' + Kind + ' - ' + OneLinePreview(Removed.Content));
   end;
   if UndoneCount = 0 then PrintLine('No steps in the conversation.')
   else PrintLine('Undone ' + StepsText(UndoneCount) + '. ' +
@@ -643,6 +717,7 @@ begin
     nscAutoApprove: ChangeAutoApprove(Arguments);
     nscCd: ChangeDirectory(Arguments);
     nscClear: ClearConversation();
+    nscCompress: CompressConversation();
     nscExit: if FStats.Turns > 0 then PrintStats();
     nscHelp: PrintHelp();
     nscModel: ChangeModel(Arguments);

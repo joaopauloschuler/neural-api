@@ -46,6 +46,8 @@ type
     // True when the chat template already opened the <think> section, so that
     // the reply starts inside it.
     function PromptOpensReasoning(const ChatMessages: TChatMessages): boolean;
+    // How ChatReply renders a conversation.
+    function ReplyTemplateOptions(): TChatTemplateOptions;
   public
     // Loads the checkpoint Options names; raises ENCBackendError when it
     // cannot. OnNotice receives the progress lines of the engine.
@@ -57,6 +59,9 @@ type
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
       OnText: TNCTextEvent): TNCReply; override;
+    function ContextLength(): integer; override;
+    // Exact: what the tokenizer makes of the rendered conversation.
+    function CountTokens(const Messages: TNCMessages): integer; override;
   end;
 
 // Messages as the chat template of ChatFormat takes them: the system prompt
@@ -162,24 +167,45 @@ begin
   if StopRequested() then EndDecoding();
 end;
 
+function TNCLocalBackend.ReplyTemplateOptions(): TChatTemplateOptions;
+begin
+  Result := ChatTemplateOptions({AddGenerationPrompt=}true,
+    {ContinueFinalMessage=}false, FEngine.Opt.ReasoningEffort);
+end;
+
+function TNCLocalBackend.ContextLength(): integer;
+begin
+  Result := FEngine.SeqLen;
+end;
+
+function TNCLocalBackend.CountTokens(const Messages: TNCMessages): integer;
+begin
+  Result := inherited CountTokens(Messages);
+  if not Assigned(FEngine.Tokenizer) then exit;
+  try
+    Result := Length(EncodeChat(FEngine.Tokenizer, FEngine.ChatFormat,
+      MessagesForTemplate(FEngine.ChatFormat, Messages), ReplyTemplateOptions()));
+  except
+    on ENeuralChatError do ; // the template refuses the messages: the estimate
+  end;
+end;
+
 function TNCLocalBackend.PromptOpensReasoning(
   const ChatMessages: TChatMessages): boolean;
 begin
   Result := AnsiEndsStr(csReasoningOpen, TrimRight(ApplyChatTemplate(
-    FEngine.ChatFormat, ChatMessages, ChatTemplateOptions(
-    {AddGenerationPrompt=}true, {ContinueFinalMessage=}false,
-    FEngine.Opt.ReasoningEffort))));
+    FEngine.ChatFormat, ChatMessages, ReplyTemplateOptions())));
 end;
 
 function TNCLocalBackend.Generate(const Messages: TNCMessages;
   const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
 var
   ChatMessages: TChatMessages;
-  ContextLength: integer;
+  EngineSeqLen: integer;
   PreviousToken: TChatTextEvent;
 begin
   ChatMessages := MessagesForTemplate(FEngine.ChatFormat, Messages);
-  ContextLength := FEngine.SeqLen;
+  EngineSeqLen := FEngine.SeqLen;
   PreviousToken := FEngine.OnToken;
   FPreviousPrefillStep := FEngine.OnPrefillStep;
   FPreviousDecodeStep := FEngine.OnDecodeStep;
@@ -204,7 +230,7 @@ begin
       Result.StopReason := nsrEndOfReply
     else Result.StopReason := nsrTokenLimit;
   finally
-    FEngine.SeqLen := ContextLength;
+    FEngine.SeqLen := EngineSeqLen;
     FEngine.OnToken := PreviousToken;
     FEngine.OnPrefillStep := FPreviousPrefillStep;
     FEngine.OnDecodeStep := FPreviousDecodeStep;

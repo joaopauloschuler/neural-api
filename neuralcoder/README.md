@@ -48,9 +48,17 @@ acts. `--auto-approve on` or `/auto-approve on` stops the questions.
 - `!CMD` runs a command; `!!CMD` also gives its output to the next task;
   `!!!CMD` sends the output to the model at once
 - `/auto-approve [on|off]`, `/cd DIR`, `/pwd`, `/model [NAME]`
+- `/compress`: the model summarises all but the first task and the last 40 steps
 - `/clear`, `/undo-steps [N]`, `/session-save FILE`, `/session-load FILE`
 - `/show-config` (also lists the tools), `/show-stats`, `/help`, `/exit`
 - Ctrl-C stops the running task; a `\` at the end of a line continues it
+
+## Context length
+
+Above 75% of the context length, NeuralCoder shortens the outputs and files of
+all but the last 40 steps, and then lets the model summarise them. A local model
+has the length of `--ctx`; for a provider give `--context-length N`. Without it
+nothing is reduced unless you type `/compress`.
 
 ## Tools
 
@@ -73,5 +81,6 @@ headless browser when they are installed.
 | --- | --- |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | keys of the providers; commands do not get them |
 | `NEURALCODER_AUTO_APPROVE` | `on` or `off`, when `--auto-approve` is not given |
+| `NEURALCODER_CONTEXT_LENGTH` | tokens a provider model can hold, when `--context-length` is not given |
 | `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |
 | `SSL_CERT_FILE` | file of trusted certificates for https servers |

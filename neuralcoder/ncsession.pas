@@ -50,7 +50,7 @@ procedure LoadSession(const FileName: string; AgentLoop: TNCAgentLoop;
 implementation
 
 uses
-  fpjson, jsonparser, DateUtils, ncbackend, nchttpbackend, ncfiles;
+  fpjson, jsonparser, DateUtils, ncbackend, ncconversation, nchttpbackend, ncfiles;
 
 const
   csSessionVersion = 1;

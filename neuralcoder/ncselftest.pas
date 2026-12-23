@@ -35,7 +35,7 @@ uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
-  nchttpbackend, ncproviders, ncsession, nctools, nctesting, ncrepl;
+  nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncrepl;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -45,9 +45,12 @@ type
     FReplies: array of string;
     FStopReasonWithoutStop: TNCStopReason;
     FReplyCount: integer;
+    FContextLength: integer;
+    FRequests: array of TNCMessages; // of each Generate call
   public
     constructor Create(const Replies: array of string;
       StopReasonWithoutStop: TNCStopReason = nsrEndOfReply);
+    function ContextLength(): integer; override;
     // The replies in turn; the last one repeats.
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
@@ -201,6 +204,11 @@ begin
   FStopReasonWithoutStop := StopReasonWithoutStop;
 end;
 
+function TNCScriptedBackend.ContextLength(): integer;
+begin
+  Result := FContextLength;
+end;
+
 function TNCScriptedBackend.Generate(const Messages: TNCMessages;
   const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
 const
@@ -213,6 +221,8 @@ begin
   if FReplyCount < Length(FReplies) then Script := FReplies[FReplyCount]
   else Script := FReplies[High(FReplies)];
   Inc(FReplyCount);
+  SetLength(FRequests, FReplyCount);
+  FRequests[FReplyCount - 1] := Copy(Messages);
   Scanner := TNCStopScanner.Create(StopStrings, OnText);
   try
     CharPos := 1;
@@ -838,6 +848,9 @@ begin
       Ord(Event.WriteResult), Event.FileSize]);
     nakCommandOutput: FEvents := FEvents + Format('|output:%s:%d',
       [Event.CommandResult.Output, Event.CommandResult.ExitCode]);
+    nakReduction: FEvents := FEvents + Format('|reduction:%d:%d:%s',
+      [Ord(Event.Reduction.Stage), Event.Reduction.StepCount, BoolToStr(
+      Event.Reduction.TokensAfter < Event.Reduction.TokensBefore, 'less', 'same')]);
     nakFinalAnswer: FEvents := FEvents + '|answer:' + Event.Text;
     nakTurnEnd: FEvents := FEvents + '|end:' + IntToStr(Ord(Event.TurnResult));
   end;
@@ -963,6 +976,8 @@ begin
     Engine.SeqLen := 123;
     Engine.OnToken := @Collector.Add;
     Backend := TNCLocalBackend.CreateBorrowed(Engine);
+    Check((Backend.ContextLength() = 123) and
+      (Backend.CountTokens(nil) = 0), 'context length of a local model');
     SetLength(Messages, 2);
     Messages[0] := NCMessage(nrUser, 'one');
     Messages[1] := NCMessage(nrUser, 'two');
@@ -1589,6 +1604,7 @@ end;
 procedure TestProviderOptions();
 var
   Options: TNCProviderOptions;
+  Warning: string;
 
   function Problem(Provider: TNCProvider; const Model, Endpoint, Key: string;
     const Effort: string = ''): string;
@@ -1619,6 +1635,21 @@ begin
     'unknown effort level');
   Check((Problem(npOpenAI, 'm', '', 'k') = '') and (Options.Effort = ''),
     'openai: no default effort');
+  Options := TestOptions(npAnthropic);
+  ResolveContextLength(Options, ' 5000 ', Warning);
+  Check((Options.ContextLength = 5000) and (Warning = '') and
+    (Options.ContextLengthSource = csContextLengthVariable),
+    'context length of the environment');
+  ResolveContextLength(Options, '7', Warning);
+  Check((Options.ContextLength = 5000) and
+    (Options.ContextLengthSource = csContextLengthFlag), '--context-length wins');
+  Options.ContextLength := 0;
+  ResolveContextLength(Options, 'x', Warning);
+  Check((Options.ContextLength = 0) and (Warning <> ''), 'invalid context length');
+  Options := Default(TNCProviderOptions);
+  Options.ContextLength := 1;
+  Check(Pos('--context-length needs', CompleteProviderOptions(Options)) = 1,
+    'local: --context-length is refused');
   Options := TestOptions(npAnthropic);
   Options.HasTemperature := true;
   Check(Pos('--temperature', CompleteProviderOptions(Options)) > 0,
@@ -2135,6 +2166,236 @@ begin
         LastLength * Ord(MessageCount > 1), PendingReport]);
 end;
 
+// A conversation with 'first', then ReplyCount replies that write a file and get a
+// long output. The task 'second' follows reply TaskPos, in a message of its own
+// when IsNewMessage.
+function LongConversation(ReplyCount: integer; TaskPos: integer = 0;
+  IsNewMessage: boolean = false): TNCConversation;
+
+  procedure Add(Role: TNCRole; const Content: string; IsStep, IsJoined: boolean);
+  begin
+    with Result do
+    begin
+      if IsStep then
+      begin
+        SetLength(Steps, Length(Steps) + 1);
+        Steps[High(Steps)].MessageCount := Length(Messages);
+        Steps[High(Steps)].LastLength := Length(Messages[High(Messages)].Content);
+      end;
+      if IsJoined then
+        Messages[High(Messages)].Content := Messages[High(Messages)].Content +
+          #10#10 + Content
+      else
+      begin
+        SetLength(Messages, Length(Messages) + 1);
+        Messages[High(Messages)] := NCMessage(Role, Content);
+      end;
+    end;
+  end;
+
+var
+  ReplyCnt: integer;
+begin
+  Result := Default(TNCConversation);
+  SetLength(Result.Messages, 1);
+  Add(nrUser, 'first', true, false);
+  for ReplyCnt := 1 to ReplyCount do
+  begin
+    Add(nrAssistant, Format('<think>secret</think>reply %d<savetofile' +
+      ' filename="f%d">%s</savetofile><runcode>ls</runcode>', [ReplyCnt, ReplyCnt,
+      StringOfChar('f', 2000)]), true, false);
+    if (ReplyCnt <> TaskPos) or not IsNewMessage then
+      Add(nrUser, Format('output %d %s'#10'Exit code: 0', [ReplyCnt,
+        StringOfChar('o', 3000)]), false, false);
+    if ReplyCnt = TaskPos then Add(nrUser, 'second', true, not IsNewMessage);
+  end;
+end;
+
+function Alternates(const Messages: TNCMessages): boolean;
+var
+  Position: integer;
+begin
+  Result := (Length(Messages) > 1) and (Messages[0].Role = nrSystem);
+  for Position := 1 to High(Messages) do
+    Result := Result and ((Messages[Position].Role = nrUser) = Odd(Position));
+end;
+
+// A summary at every place a second task can have.
+procedure TestReplaceOldSteps();
+const
+  csReplyCount = 50;
+  csSummaryText = #10#10 + csSummaryOpen + #10'S'#10 + csSummaryClose;
+var
+  Conversation: TNCConversation;
+  Session: TNCScriptedSession;
+  Removed: TNCMessage;
+  TaskPos, NewMessage, StepPos, OldCount, KeptMessages: integer;
+  Name, Start: string;
+begin
+  Session := TNCScriptedSession.Create(['ok']);
+  try
+    for TaskPos := 1 to csReplyCount do
+      for NewMessage := 0 to 1 do
+      begin
+        Name := Format(' (second task after reply %d, %d)', [TaskPos, NewMessage]);
+        Conversation := LongConversation(csReplyCount, TaskPos, NewMessage = 1);
+        KeptMessages := Length(Conversation.Messages) - Conversation.Steps[
+          Length(Conversation.Steps) - csKeptRecentSteps].MessageCount;
+        OldStepsText(Conversation, OldCount);
+        Check(OldCount = 11 - Ord(TaskPos <= 10), 'steps to summarise' + Name);
+        ReplaceOldSteps(Conversation, 'S');
+        Session.FLoop.RestoreConversation(Conversation);
+        Start := 'first' + csSummaryText;
+        // The second task is step TaskPos + 1; the kept steps start at 12.
+        if TaskPos <= 11 then
+          Check(Session.Content(1) = Start + #10#10'second', 'both tasks stay' + Name)
+        else Check(Session.Content(1) = Start, 'first message' + Name);
+        if TaskPos <= 10 then Start := Start + #10#10'second';
+        Check(Alternates(Session.FLoop.Messages) and
+          (Length(Session.FLoop.Messages) - 2 = KeptMessages -
+          Ord((TaskPos = 11) and (NewMessage = 1))), 'valid sequence' + Name);
+        for StepPos := 1 to csKeptRecentSteps do Session.FLoop.UndoStep(Removed);
+        Check((Length(Session.FLoop.Messages) = 2) and (Session.Content(1) = Start),
+          'undo of the kept steps' + Name);
+      end;
+  finally
+    Session.Free;
+  end;
+end;
+
+procedure TestReduction(const Folder: string);
+const
+  csAnswer = '<final_answer>ok</final_answer>';
+  csSummaryReply = '<think>hm</think>Here: <summary>'#10'I wrote f1.'#10'</summary> x';
+  csSummaryText = 'first'#10#10 + csSummaryOpen + #10'I wrote f1.'#10 + csSummaryClose;
+var
+  Session: TNCScriptedSession;
+  Backend: TNCScriptedBackend;
+  Observer: TNCTurnObserver;
+  Before: TNCMessages;
+  Tokens: integer;
+  Prompt, Shown, Expected: string;
+
+  // 50 old replies, the context length so that they are Percent of the limit.
+  procedure Start(const Replies: array of string; Percent: integer);
+  begin
+    FreeAndNil(Session);
+    Session := TNCScriptedSession.Create(Replies);
+    Backend := Session.FBackend as TNCScriptedBackend;
+    Session.FLoop.RestoreConversation(LongConversation(50));
+    Session.FLoop.OnEvent := @Observer.TakeEvent;
+    Observer.FEvents := '';
+    Before := Copy(Session.FLoop.Messages);
+    Tokens := Session.FLoop.ContextTokens();
+    if Percent > 0 then
+      Backend.FContextLength := Round(Tokens / csContextFraction * 100 / Percent);
+  end;
+
+  // The task in progress is step 52: the replies 1 to 11 are old, 12 is kept.
+  function SameMessages(FromPos, Shift: integer): boolean;
+  var
+    Position: integer;
+  begin
+    Result := High(Before) - Shift + 1 = High(Session.FLoop.Messages);
+    for Position := FromPos to High(Before) - 1 do
+      Result := Result and
+        (Session.Content(Position - Shift) = Before[Position].Content);
+  end;
+
+begin
+  Session := nil;
+  Observer := TNCTurnObserver.Create();
+  try
+    Start([csAnswer], 90);
+    Session.Take('next');
+    Check(SameMessages(1, 0) and (Pos('reduction', Observer.FEvents) = 0),
+      'no reduction below the limit');
+    Start([csAnswer], 0);
+    Session.Take('next');
+    Check(SameMessages(1, 0) and (Backend.ReplyCount = 1),
+      'no reduction with an unknown context length');
+
+    Start([csAnswer], 105);
+    Shown := Session.Take('next');
+    Check((Backend.ReplyCount = 1) and
+      (Pos('|reduction:' + IntToStr(Ord(nrsShortened)) + ':11:less|', Observer.FEvents)
+      = 1) and (Pos('[context: shortened the outputs and files of 11 old steps, ',
+      Shown) > 0), 'stage 1: ' + Observer.FEvents);
+    Check((Session.Content(1) = 'first') and SameMessages(24, 0),
+      'stage 1 leaves the first task and the recent steps');
+    Check((Length(Session.Content(22)) < 700) and (Length(Session.Content(23)) < 600)
+      and (Pos('bytes of the file left out here', Session.Content(22)) > 0) and
+      AnsiEndsStr('</savetofile><runcode>ls</runcode>', Session.Content(22)) and
+      (Pos('output 11 ooo', Session.Content(23)) = 1) and
+      AnsiEndsStr('ooo'#10'Exit code: 0', Session.Content(23)),
+      'stage 1 keeps head and tail');
+    Expected := ConversationText(Session.FLoop);
+    Session.Take('/session-save ' + Folder + 'r');
+    Session.Take('/clear');
+    Session.Take('/session-load ' + Folder + 'r');
+    Check(ConversationText(Session.FLoop) = Expected, 'session after stage 1');
+
+    Start([csSummaryReply, csAnswer], 125);
+    Session.Take('next');
+    Check((Backend.ReplyCount = 2) and (Pos('|reduction:0:11:less|reduction:' +
+      IntToStr(Ord(nrsSummarized)) + ':11:less|', Observer.FEvents) = 1),
+      'stage 2: ' + Observer.FEvents);
+    Check((Session.Content(1) = csSummaryText) and SameMessages(24, 22) and
+      Alternates(Backend.FRequests[1]), 'stage 2 keeps the recent steps');
+    Prompt := Backend.FRequests[0][0].Content;
+    Check((Length(Backend.FRequests[0]) = 1) and
+      (Backend.FRequests[0][0].Role = nrUser) and
+      (Pos('what is still open', Prompt) > 0) and
+      (Pos('<first_task>first</first_task>', Prompt) > 0) and
+      (Pos('<model_output>reply 1<savetofile', Prompt) > 0) and
+      (Pos('<result>output 11 ', Prompt) > 0) and (Pos('output 12', Prompt) = 0) and
+      (Pos('secret', Prompt) = 0) and AnsiEndsStr('</summary>'#10, Prompt),
+      'summary prompt');
+
+    Start(['', csAnswer], 125);
+    Session.Take('next');
+    Check((Pos('|reduction:' + IntToStr(Ord(nrsFailed)) + ':11:same|',
+      Observer.FEvents) > 0) and (Length(Session.FLoop.Messages) = Length(Before) + 1)
+      and (Session.FLoop.FinalAnswer = 'ok'), 'the turn goes on without a summary');
+
+    // 51 steps: the replies 1 to 10 are old.
+    Start([csSummaryReply], 0);
+    Shown := Session.Take('/compress');
+    Check((Pos(Format('[context: summarized 10 old steps, %d -> %d tokens]'#10,
+      [Tokens, Session.FLoop.ContextTokens()]), Shown) = 1) and
+      (Session.FLoop.StepCount() = 42) and (Session.Content(1) = csSummaryText),
+      '/compress: ' + Shown);
+    Check(Pos('Nothing to summarise', Session.Take('/compress')) = 1,
+      '/compress with nothing to do');
+    Expected := ConversationText(Session.FLoop);
+    Session.Take('/session-save ' + Folder + 'r');
+    Session.Take('/clear');
+    Session.Take('/session-load ' + Folder + 'r');
+    Check(ConversationText(Session.FLoop) = Expected, 'session after a summary');
+    Session.Take('/undo-steps 40');
+    Check(Session.Content(1) = csSummaryText, 'undo down to the summary');
+    Check((Pos('Removed: summary - ', Session.Take('/undo-steps')) > 0) and
+      (Session.Content(1) = 'first') and (Session.FLoop.StepCount() = 1),
+      'undo of the summary');
+
+    Start([csAnswer], 0);
+    Backend.FContextLength := Tokens * 2;
+    Check(Pos(' tokens, 50%', Session.Take('/show-stats')) > 0, 'context in /show-stats');
+    Check(Pos('the loaded model; --ctx', Session.Take('/show-config')) > 0,
+      'context length in /show-config');
+    Check(Pos('| Context: 50%'#10, Session.Take('next')) > 0, 'context in the summary');
+  finally
+    Observer.Free;
+    Session.Free;
+  end;
+  Check((ContextPercentText(69, true) = #27'[32m69%'#27'[0m') and
+    (ContextPercentText(70, true) = #27'[33m70%'#27'[0m') and
+    (ContextPercentText(89, true) = #27'[33m89%'#27'[0m') and
+    (ContextPercentText(90, true) = #27'[31m90%'#27'[0m') and
+    (ContextPercentText(90, false) = '90%') and (ContextPercent(1, 3) = 33),
+    'context percentage');
+end;
+
 procedure TestSessionFile(const Folder: string);
 const
   csTask = 'say "é\"'#9'<b> '#1' 😀';
@@ -2211,6 +2472,11 @@ begin
       Shown := Take('two');
       Check((Pos('"new-model"', Transport.FBody) > 0) and
         (Pos('"one"', Transport.FBody) > 0), 'the new model gets the conversation');
+      Check((FLoop.TurnInputTokens > 0) and (FBackend.CountTokens(
+        [FLoop.Messages[0], FLoop.Messages[1], FLoop.Messages[2],
+        FLoop.Messages[3]]) = FLoop.TurnInputTokens),
+        'the conversation has the tokens the server reported');
+      Check(Pos('unknown', Take('/show-config')) > 0, 'unknown context length');
       Check((FLoop.TurnInputTokens > 0) and
         (FRepl.Stats.InputTokens = FLoop.TurnInputTokens * 2), 'tokens add up');
       Take('/session-save ' + Folder + 's');
@@ -2355,6 +2621,8 @@ begin
   TestReplInput();
   TestInTemporaryFolder(@TestReplCommands);
   TestUndoSteps();
+  TestReplaceOldSteps();
+  TestInTemporaryFolder(@TestReduction);
   TestInTemporaryFolder(@TestSessionFile);
   TestInTemporaryFolder(@TestReplProvider);
   TestInTemporaryFolder(@TestInstructions);

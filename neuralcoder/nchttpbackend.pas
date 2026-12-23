@@ -104,6 +104,8 @@ type
     MaxTokens: integer; // 0 = not set by the user
     HasTemperature: boolean;
     Temperature: double;
+    ContextLength: integer;      // 0 = unknown
+    ContextLengthSource: string; // the flag or variable that gave it
   end;
 
   // A provider adds the request and the decoding of one event.
@@ -117,6 +119,7 @@ type
     FHasReplyEnded: boolean;
     FStopStringTime: QWord;      // when FScanner stopped
     FOnNotice: TNCTextEvent;
+    FTokensPerByte: double;      // of the last counted conversation, else 0
     // StopRequested, or the wait for the token counts is over.
     function IsTransferOver(): boolean;
     function TakeBody(StatusCode: integer; const Bytes: string): boolean;
@@ -144,6 +147,10 @@ type
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
       OnText: TNCTextEvent): TNCReply; override;
+    function ContextLength(): integer; override;
+    // What the server reported for the last conversation, scaled to the bytes of
+    // Messages; the estimate until a server reports its input tokens.
+    function CountTokens(const Messages: TNCMessages): integer; override;
     property Options: TNCProviderOptions read FOptions;
     // Set it between replies; the other options stay.
     property Model: string read FOptions.Model write FOptions.Model;
@@ -827,9 +834,22 @@ begin
     if FScanner.Stopped then Result.StopReason := nsrStopString
     else if StopRequested() then Result.StopReason := nsrStopped
     else Result.StopReason := FStopReason;
+    if (FInputTokens > 0) and (MessageBytes(Messages) > 0) then
+      FTokensPerByte := FInputTokens / MessageBytes(Messages);
   finally
     FreeAndNil(FScanner);
   end;
+end;
+
+function TNCHttpBackend.ContextLength(): integer;
+begin
+  Result := FOptions.ContextLength;
+end;
+
+function TNCHttpBackend.CountTokens(const Messages: TNCMessages): integer;
+begin
+  if FTokensPerByte > 0 then Result := Round(MessageBytes(Messages) * FTokensPerByte)
+  else Result := inherited CountTokens(Messages);
 end;
 
 end.

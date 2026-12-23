@@ -197,6 +197,9 @@ begin
   WriteLn('                        openai: sent only when given), or ', csOmittedEffort,
     ' to send none,');
   WriteLn('                        for a model that does not take an effort');
+  WriteLn('  --context-length N    tokens the model can hold: old steps are shortened');
+  WriteLn('                        before the conversation exceeds it (default:');
+  WriteLn('                        ', csContextLengthVariable, ', else unknown)');
   WriteLn('  The key comes from ', csKeyVariables[npOpenAI], ' or ',
     csKeyVariables[npAnthropic], '; openai with');
   WriteLn('  --endpoint works without one. The commands of the model run without these');
@@ -270,6 +273,8 @@ begin
     end
     else if Flag = '--model' then Options.Provider.Model := TakeValue()
     else if Flag = '--endpoint' then Options.Provider.Endpoint := TakeValue()
+    else if Flag = csContextLengthFlag then
+      Options.Provider.ContextLength := TakePositiveInteger()
     else if Flag = '--effort' then
       Options.Provider.Effort := LowerCase(TakeValue())
     else if Flag = '--max-new-tokens' then
@@ -296,8 +301,11 @@ end;
 procedure ResolveProvider(var Options: TAgentOptions;
   const ChatOptions: TChatOptions);
 var
-  Problem: string;
+  Problem, Warning: string;
 begin
+  ResolveContextLength(Options.Provider,
+    GetEnvironmentVariable(csContextLengthVariable), Warning);
+  if Warning <> '' then WriteLn(StdErr, Warning);
   with Options.Provider do
     if Provider <> npLocal then
     begin
