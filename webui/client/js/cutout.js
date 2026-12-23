@@ -18,6 +18,7 @@
     isCardShowingInput: false,
     // No "Cut out again": the server multiplies the alphas, so a second pass only erodes soft edges.
     hasAgainAction: false,
+    canMakeSmaller: true,
     words: {
       taker: 'Cut Out',
       compare: 'cut out',

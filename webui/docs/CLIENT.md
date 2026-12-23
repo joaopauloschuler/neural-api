@@ -780,6 +780,7 @@ prefix; `enlarge.js` and `cutout.js` only configure it:
 | `config` key | Holds |
 | --- | --- |
 | `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout` |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Classify; not Image Enlarge) |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; Cut Out has none) |
 | Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. Returns `{choice, taskScreen}` |
@@ -790,7 +791,7 @@ chosen picture against them, uploads it and posts `{upload, name}`; the
 progress text is the job's `detail` (a job without a fraction shows the busy
 bar of the task screen). The result shows in the compare view with its
 caption ("640 × 480 → 1280 × 960 · took 2 s" for Image Enlarge).
-Classify shows only the original size in the caption and the input size
+Classify shows only the size of the picture it received in the caption and the input size
 beside the answering model. For all three screens, the cards are `tpl-picture-card`, whose icon button
 of the screen's own action is removed and whose text button `again` reads
 `againLabel` (removed too without `hasAgainAction`). "Edit" calls `webui.imageEdit.editOutput(kind, ...)`.
@@ -1161,7 +1162,7 @@ that ends while another model is open gets no comparison.
 
 | Part | Does |
 | --- | --- |
-| Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the full-size picture. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
+| Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the picture at the size shown in the drop area; `onMadeSmaller` copies the dataset class of a View pictures item to the smaller file. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Rename and Delete. For a damaged model the only action is Delete. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |
@@ -1250,6 +1251,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
+| Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Classify, Image edit); called before the smaller `File` replaces the chosen one |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `waitingButtons` | One more refusal ('' when none); passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 
@@ -1264,6 +1266,17 @@ upright bitmap into a canvas and sends it as PNG. `chooseOutput` takes an earlie
 is the refusal in the order: "Wait until the image has been read." while it
 is read, the browser cannot open it, file size, pixels, `shapeText`. A paste
 takes an `image/` file. `sourceBody()` uploads with `POST /api/uploads`.
+
+`#<prefix>-choice-shrink`, "Use it at 2508 × 1672", shows while the chosen item
+is a file that was read, `tooLargeText` refuses it and the offered size passes
+`shapeText`; a file above only the byte limit gets no button. `sizeWithinLimits`
+gives the largest size of the same shape within `side_max` and `pixels_max`. A
+press reserves the choice, decodes the file again, draws it upright with its
+transparency at that size and chooses the PNG under the same name, so the
+current limits check it again. A newer choice meanwhile stays. The size line and
+the announcement add "made smaller from 6000 × 4000", always the size of the
+user's own file.
+
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
 the screens' own checks (the actions on a result). The choice's own steps are shared
 there too, for Chat: `.readPicture(file, isSendingFile)` (a promise of `{isSentAsIs, bitmap}`,
@@ -1272,8 +1285,9 @@ failed read closes a bitmap that was made), `.tooManyBytesText(bytes, limits)`, 
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
 drawn from the bitmap), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and
-`.unreadableText(name)`. The preview and the thumbnail share one
-scaling routine (`scaledCanvas`, with `imageSmoothingQuality` `high`).
+`.unreadableText(name)`. The preview and the thumbnail share
+`scaledCanvas`, which limits the long side; it, the smaller picture and the PNG
+conversion draw with `canvasOfSize` (`imageSmoothingQuality` `high`).
 
 `webui.createCompareView(prefix, resultWord)` shows an output in
 `<prefix>-result-image` with its `input_url` in `<prefix>-input-image` over

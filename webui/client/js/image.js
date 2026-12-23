@@ -494,6 +494,7 @@
     },
     isAccepting: isEditOffered,
     waitingButtons: [removePictureButton],
+    canMakeSmaller: true,
     onChange: function () {
       showMode();
       taskScreen.validate();

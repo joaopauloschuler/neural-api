@@ -1074,6 +1074,7 @@
                     <span class="result-detail" id="image-choice-size"></span>
                   </figcaption>
                   <div class="file-choice-actions">
+                    <button type="button" class="text-button" id="image-choice-shrink" aria-describedby="image-choose-reason" hidden></button>
                     <button type="button" class="text-button" id="image-choose-other" aria-describedby="image-choose-reason">Choose another image</button>
                     <button type="button" class="text-button" id="image-choice-remove" aria-describedby="image-choose-reason">Remove the image</button>
                   </div>
@@ -1449,7 +1450,10 @@
                   <span class="result-caption" id="cutout-choice-name"></span>
                   <span class="result-detail" id="cutout-choice-size"></span>
                 </figcaption>
-                <button type="button" class="text-button" id="cutout-choose-other" aria-describedby="cutout-choose-reason">Choose another image</button>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="cutout-choice-shrink" aria-describedby="cutout-choose-reason" hidden></button>
+                  <button type="button" class="text-button" id="cutout-choose-other" aria-describedby="cutout-choose-reason">Choose another image</button>
+                </div>
               </figure>
               <div class="disabled-reason" id="cutout-choose-reason"></div>
             </div>
@@ -2064,11 +2068,14 @@
                       <span class="result-caption" id="classify-choice-name"></span>
                       <span class="result-detail" id="classify-choice-size"></span>
                     </figcaption>
-                    <button type="button" class="text-button" id="classify-choose-other" aria-describedby="classify-choose-reason">Choose another picture</button>
+                    <div class="file-choice-actions">
+                      <button type="button" class="text-button" id="classify-choice-shrink" aria-describedby="classify-choose-reason" hidden></button>
+                      <button type="button" class="text-button" id="classify-choose-other" aria-describedby="classify-choose-reason">Choose another picture</button>
+                    </div>
                   </figure>
                   <div class="disabled-reason" id="classify-choose-reason"></div>
                 </div>
-                <p class="result-note">The browser sends the picture at its original size. The server resizes it to the model’s input size for classification.</p>
+                <p class="result-note">The browser sends the picture at the size shown above. The server resizes it to the model’s input size for classification.</p>
                 <p class="file-choice-status" id="classify-send-status" role="status"></p>
                 <button type="submit" class="btn btn-primary btn-lg w-100" id="classify-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="classify-submit-reason">
                   <svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify

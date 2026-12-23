@@ -126,6 +126,8 @@
       },
       resultWords: words.resultSizeWords || '',
       isAccepting: config.isAccepting,
+      canMakeSmaller: config.canMakeSmaller,
+      onMadeSmaller: config.onMadeSmaller,
       onChange: function () {
         taskScreen.validate();
       },

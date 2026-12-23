@@ -206,6 +206,10 @@
     endpoint: '/api/classify',
     isCardShowingInput: false,
     hasAgainAction: false,
+    canMakeSmaller: true,
+    onMadeSmaller: function (fromFile, toFile) {
+      knownClassOfFile.set(toFile, knownClassOfFile.get(fromFile));
+    },
     focusAfterDoneId: 'classify-again',
     progressText: progressText,
     renderAnswer: renderAnswer,
