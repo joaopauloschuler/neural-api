@@ -2109,6 +2109,16 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] `setConnectionLost` (`webui/client/js/webui.js`) calls `refreshSystem`
       without a `catch`: an unhandled rejection when `GET /api/system` fails
       right after the contact returns.
+- [ ] A number too large for a double (`1e999`) in a JSON request body gives
+      500 (`EOverflow`) instead of 400, and the waiting upload can be lost.
+      `part_start_seconds` of Transcribe is guarded (`HasPendingMathError`,
+      `uwebuitranscribe.pas`); a guard in `ParseWebUIBody` (`uwebuihttp.pas`)
+      would cover every field.
+- [ ] Chat on plain HTTP (no Web Locks): a tab whose page is blocked for more
+      than 250 ms cannot answer a claim, so another tab can take the chat it is
+      answering (`claimConversation`, `webui/client/js/chat.js`).
+- [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
+      in another tab (`webui/client/js/chat.js`).
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 
