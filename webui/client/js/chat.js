@@ -153,6 +153,10 @@
   // What Regenerate or Send again replaced, by conversation id: {fromPos, messages, kind
   // ('regenerate', 'edit'), isSwapped}. Kept out of the conversations, which are stored whole.
   var undos = new window.Map();
+  // #chat-error shows both: the last error that is not about saving, {title, text} or null, and
+  // the saves that failed since the last reply began, storage key -> {title, text}.
+  var screenError = null;
+  var saveErrors = new window.Map();
 
   // ---------------------------------------------------------------- storage
 
@@ -187,23 +191,29 @@
     }
   }
 
-  function showStoreError(storageError) {
-    if (isQuotaError(storageError)) {
-      showScreenError('This conversation was not saved.',
-        'The browser has no room left for this page. Delete old conversations, then try again.');
-    } else {
-      showScreenError('This conversation was not saved.',
-        'The browser does not let this page store data. Allow site data for this address, then reload the page.');
-    }
+  function storeErrorTexts(key, storageError) {
+    return {
+      title: key === SETTINGS_KEY ? 'The chat settings were not saved.' : 'This conversation was not saved.',
+      text: isQuotaError(storageError)
+        ? 'The browser has no room left for this page. Delete old conversations, then try again.'
+        : 'The browser does not let this page store data. Allow site data for this address, then reload the page.'
+    };
   }
 
-  // Saves key; false after it showed why it could not.
-  function writeStored(key, value) {
-    var storageError = tryStore(key, value);
+  // Shows the failed save of key, or takes back an earlier one when storageError is null.
+  // During a reply it only keeps them: finishRequest shows what is left.
+  function noteSave(key, storageError) {
+    var hadError = saveErrors.delete(key);
     if (storageError) {
-      showStoreError(storageError);
+      saveErrors.set(key, storeErrorTexts(key, storageError));
     }
-    return !storageError;
+    if (activeRequest || !storageError && !hadError) {
+      return;
+    }
+    if (screenState() !== 'failed') {
+      screenError = null;
+    }
+    renderScreenError();
   }
 
   function conversationKey(id) {
@@ -256,9 +266,7 @@
       return true;
     }
     var storageError = tryStoreMakingRoom(conversationKey(conversation.id), conversation, conversation);
-    if (storageError) {
-      showStoreError(storageError);
-    }
+    noteSave(conversationKey(conversation.id), storageError);
     return !storageError;
   }
 
@@ -512,6 +520,7 @@
       data.conversations.splice(data.conversations.indexOf(known), 1);
       known.isDeleted = !conversation;
     }
+    noteSave(event.key, null);
     if (known && conversation) {
       keepEdits(known, conversation);
     }
@@ -1187,6 +1196,7 @@
       conversation.isDeleted = true;
       window.localStorage.removeItem(conversationKey(conversation.id));
       setDraft(conversation.id, '');
+      noteSave(conversationKey(conversation.id), null);
     });
     removed.forEach(function (conversation) {
       deleteUploadsOf(conversation.messages);
@@ -1800,9 +1810,46 @@
     });
   }
 
+  // A closed pair without attributes and without the same tag inside; the inside skips code spans.
+  var FORMAT_PAIR = /^<(sub|sup|b|i|kbd)>((?:`[^`]*`|(?!<\/?\1>)[^`])+)<\/\1>/i;
+  // Markdown with single line breaks kept. Raw tags are text, so none hides the words after it.
+  var answerMarkdown = new window.marked.Marked({
+    gfm: true,
+    breaks: true,
+    tokenizer: {
+      html: function () {
+        return undefined;         // no HTML blocks: the lines become paragraphs
+      },
+      tag: function (source) {
+        var match = this.rules.inline.tag.exec(source);
+        if (!match) {
+          return undefined;
+        }
+        if (/^<br\s*\/?>$/i.test(match[0])) {
+          return { type: 'br', raw: match[0] };
+        }
+        // Not "escaped: true": marked appends later, unescaped text to this token.
+        return { type: 'text', raw: match[0], text: match[0].replace(/&/g, '&amp;'), escaped: false };
+      }
+    },
+    extensions: [{
+      name: 'formatPair',
+      level: 'inline',
+      tokenizer: function (source) {
+        var match = FORMAT_PAIR.exec(source);
+        return match ? {
+          type: 'formatPair', raw: match[0], tagName: match[1].toLowerCase(), tokens: this.lexer.inlineTokens(match[2])
+        } : undefined;
+      },
+      renderer: function (token) {
+        return '<' + token.tagName + '>' + this.parser.parseInline(token.tokens) + '</' + token.tagName + '>';
+      }
+    }]
+  });
+
   // Sanitized HTML of Markdown; with hasImageText images leave their alternative text.
   function safeHtml(markdownText, hasImageText) {
-    var html = window.marked.parse(markdownText, { gfm: true, breaks: false, async: false });
+    var html = answerMarkdown.parse(markdownText);
     if (hasImageText) {
       var template = document.createElement('template');
       template.innerHTML = html;
@@ -2098,7 +2145,8 @@
   }
 
   // Save, the actions that change or copy messages and "Continue the answer" wait for the
-  // running reply, a question sent again also its edit box; only the last answer offers "Continue the answer".
+  // running reply, a question sent again also its edit box; only the last answer offers "Continue the answer",
+  // only a last question without a reply "Send again". Earlier questions left out of requests say so.
   function renderBusy() {
     var isBusy = activeRequest !== null;
     messageList.querySelectorAll('[data-action="edit"], [data-action="regenerate"], [data-action="save-edit"],' +
@@ -2116,6 +2164,16 @@
       button.hidden = !lastMessage || button.closest('[data-message-id]') !== messageElements[lastMessage.id] ||
         !canContinue(lastMessage);
     });
+    var isBeforeQuestion = false;
+    for (var messagePos = conversation ? conversation.messages.length - 1 : -1; messagePos >= 0; messagePos--) {
+      var message = conversation.messages[messagePos];
+      if (message.role === 'user') {
+        var element = messageElements[message.id];
+        element.querySelector('[data-action="send-again"]').hidden = isBusy || message !== lastMessage;
+        webui.field(element, 'left-out-note').hidden = !isBeforeQuestion || Boolean(sentAnswer(conversation, messagePos));
+        isBeforeQuestion = true;
+      }
+    }
     saveButton.hidden = !conversation || conversation.messages.length === 0;
     saveButton.disabled = isBusy;
     messageList.setAttribute('aria-busy', activeRequest && activeRequest.isStreaming ? 'true' : 'false');
@@ -2159,23 +2217,45 @@
     return screen.getAttribute('data-screen-state');
   }
 
+  // During a reply the error waits for finishRequest.
   function showScreenError(title, text) {
-    byId('chat-error-title').textContent = title;
-    byId('chat-error-text').textContent = text;
-    byId('chat-storage-reset').hidden = !isStorageBroken;
-    if (!activeRequest) {
-      webui.setScreenState(screen, 'failed');
-      byId('chat-error').scrollIntoView({ block: 'nearest' });
-    } else {
+    if (activeRequest) {
       activeRequest.pendingError = { title: title, text: text };
+      return;
     }
+    screenError = { title: title, text: text };
+    renderScreenError();
   }
 
-  // Back from loading / generating to what the checkpoint store says.
+  // Draws screenError, then one failed save (all of them have the same cause), the settings' only
+  // when no conversation's failed; without either the error goes.
+  function renderScreenError() {
+    var failedKeys = Array.from(saveErrors.keys());
+    var failedKey = failedKeys.filter(function (key) {
+      return key !== SETTINGS_KEY;
+    })[0] || failedKeys[0];
+    var errors = [screenError, saveErrors.get(failedKey)].filter(Boolean);
+    if (errors.length === 0) {
+      settleScreenState();
+      return;
+    }
+    webui.setTextIfChanged(byId('chat-error-title'), errors[0].title);
+    webui.setTextIfChanged(byId('chat-error-text'), errors[0].text +
+      (errors.length > 1 ? ' ' + errors[1].title + ' ' + errors[1].text : ''));
+    byId('chat-storage-reset').hidden = !isStorageBroken;
+    webui.setScreenState(screen, 'failed');
+    byId('chat-error').scrollIntoView({ block: 'nearest' });
+  }
+
+  // Back from loading / generating / failed to what the checkpoint store says.
   function settleScreenState() {
     var availability = webui.checkpoints && webui.checkpoints.reply ? webui.checkpoints.availability('chat').state : 'ready';
     if (webui.JOB_OWNED_SCREEN_STATES[screenState()] || screenState() === 'failed') {
       webui.setScreenState(screen, availability);
+    }
+    if (!activeRequest) {
+      screenError = null;
+      saveErrors.clear();
     }
   }
 
@@ -2274,7 +2354,7 @@
   }
 
   function saveSettings() {
-    writeStored(SETTINGS_KEY, settings);
+    noteSave(SETTINGS_KEY, tryStore(SETTINGS_KEY, settings));
   }
 
   // Send waits while a settings box holds something that is not a usable number.
@@ -2391,8 +2471,15 @@
     }).concat([{ type: 'text', text: message.text }]);
   }
 
-  // The instructions, then the turns before until; a question whose reply failed or
-  // stopped before any text is left out with it, so user and assistant alternate.
+  // The answer text the model gets for the question at messagePos: '' when no answer follows it,
+  // or one that failed or stopped before any text.
+  function sentAnswer(conversation, messagePos) {
+    var answer = conversation.messages[messagePos + 1];
+    return answer && answer.role === 'assistant' && answer.state !== 'failed' ? splitReasoning(answer).answer : '';
+  }
+
+  // The instructions, then the turns before until; an earlier question without an answer
+  // is left out, so user and assistant alternate.
   function requestMessages(conversation, until) {
     var messages = [];
     if (conversation.systemPrompt.trim()) {
@@ -2400,22 +2487,15 @@
     }
     var untilPos = conversation.messages.indexOf(until);
     var maxMessagePos = (untilPos < 0 ? conversation.messages.length : untilPos) - 1;
-    var question = null;
     for (var messagePos = 0; messagePos <= maxMessagePos; messagePos++) {
       var message = conversation.messages[messagePos];
-      if (message.role === 'user') {
-        question = message;
-        continue;
+      var answer = messagePos < maxMessagePos ? sentAnswer(conversation, messagePos) : '';
+      if (message.role === 'user' && (answer || messagePos === maxMessagePos)) {
+        messages.push({ role: 'user', content: userContent(message) });
+        if (answer) {
+          messages.push({ role: 'assistant', content: answer });
+        }
       }
-      var answer = message.state === 'failed' ? '' : splitReasoning(message).answer;
-      if (question && answer) {
-        messages.push({ role: 'user', content: userContent(question) });
-        messages.push({ role: 'assistant', content: answer });
-      }
-      question = null;
-    }
-    if (question) {
-      messages.push({ role: 'user', content: userContent(question) });
     }
     return messages;
   }
@@ -2467,6 +2547,14 @@
     scrollToEndIfStuck();
   }
 
+  // Where the question of a request whose load ended can be sent again.
+  function resendAdvice(request) {
+    if (!request.replaced) {
+      return 'Press Send again under your question.';
+    }
+    return request.replaced.message.role === 'user' ? 'Press Send again in the message you edited.' : 'Press Regenerate.';
+  }
+
   // Follows the load job until it ends; resolves true when the model is ready.
   // Lost contact keeps waiting; the connection banner tells the user.
   function waitForLoad(request, jobId, showInChat) {
@@ -2489,7 +2577,7 @@
           } else {
             if (!request.isStopped) {
               request.loadError = { title: 'The model was not loaded.',
-                text: 'Loading ' + request.entry.name + ' was stopped before it finished. Send the message again to load it.' };
+                text: 'Loading ' + request.entry.name + ' was stopped before it finished. ' + resendAdvice(request) };
             }
             resolve(false);
           }
@@ -2499,13 +2587,13 @@
           request.abandonLoad = null;
           reject(error);
         }
-      });
+      }, { isPolledWhileHidden: true });
       // The program restarted and forgot the job.
       request.abandonLoad = function () {
         watcher.stop();
         request.abandonLoad = null;
         request.loadError = { title: 'The model was not loaded.',
-          text: 'The program was restarted while it loaded ' + request.entry.name + '. Send the message again.' };
+          text: 'The program was restarted while it loaded ' + request.entry.name + '. ' + resendAdvice(request) };
         resolve(false);
       };
     });
@@ -2717,11 +2805,12 @@
       request.unsubscribeJobs();
     }
     request.waitText = '';
-    activeRequest = null;
     var message = request.message;
     var isKept = request.conversation.messages.indexOf(message) >= 0;
+    // Before activeRequest ends: both leave the failed saves for the end of this function.
     saveConversation(request.conversation);
     settleScreenState();
+    activeRequest = null;
     if (!isKept) {
       removeMessageElement(message);
     } else {
@@ -2737,9 +2826,8 @@
       noteAttachmentTime(request);
     }
     renderAttachControls();
-    if (request.pendingError) {
-      showScreenError(request.pendingError.title, request.pendingError.text);
-    }
+    screenError = request.pendingError;
+    renderScreenError();
     focusInput(unsentEditBox(request));
   }
 
@@ -2884,6 +2972,8 @@
       loadError: null
     };
     activeRequest = request;
+    screenError = null;
+    saveErrors.clear();
     isStuckToEnd = true;
     if (replaced) {
       renderBusy();
@@ -2912,7 +3002,7 @@
       });
       request.pendingError = {
         title: 'The model was not loaded.',
-        text: error && error.message ? error.message : 'The program did not say why. Send the message again.'
+        text: error && error.message ? error.message : 'The program did not say why. ' + resendAdvice(request)
       };
     }).then(function () {
       finishRequest(request);
@@ -4038,6 +4128,9 @@
       askQuestion(conversation, { id: newId('m'), role: 'user', text: CONTINUE_TEXT });
     } else if (action === 'regenerate' && !activeRequest && !refuseResend() && hasChatModel()) {
       startReply(conversation, { message: message });
+    } else if (action === 'send-again' && !activeRequest && !refuseResend() && hasChatModel()) {
+      startReply(conversation);
+      input.focus();
     }
   }
 
@@ -4153,10 +4246,11 @@
     }
     conversation.systemPrompt = text;
     delete conversation.hasDefaultInstructions;
-    var isSaved = saveConversation(conversation);
+    saveConversation(conversation);
     // The panel covers #chat-error. An error already shown is not read out at every key.
-    var errorText = isSaved ? '' : byId('chat-error-title').textContent + ' ' + byId('chat-error-text').textContent;
-    if (isSaved || errorText !== byId('chat-instructions-error').textContent) {
+    var saveError = saveErrors.get(conversationKey(conversation.id));
+    var errorText = saveError ? saveError.title + ' ' + saveError.text : '';
+    if (!saveError || errorText !== byId('chat-instructions-error').textContent) {
       showInstructionsError(errorText);
     }
   }

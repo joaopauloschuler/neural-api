@@ -48,6 +48,7 @@
 [data-state="adding"] [data-show-when]:not([data-show-when~="adding"]),
 [data-state="listed"] [data-show-when]:not([data-show-when~="listed"]),
 [data-field="error"]:empty,
+[data-field="stop-error"]:empty,
 .form-error:empty,
 .alert:has(> [data-field="error"]:empty),
 .disabled-reason:empty,

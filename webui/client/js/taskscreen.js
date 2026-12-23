@@ -62,6 +62,8 @@
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
+    var stopErrorLine = alertLine(prefix + '-stop-error');
+    var stopErrorJobId = null;    // the job whose failed Stop stopErrorLine tells about
     var batchKey = STORAGE_PREFIX + prefix + '.batch.v1';
     // The jobs of one submit that starts several. jobs: the accepted ones in order, jobs[pos] the one shown;
     // outputIds: of the outputs made, in order; error: the first one; sentCount: bodies accepted or refused.
@@ -219,6 +221,9 @@
       }
       // A job stopped from Activity leaves Stop usable for the rest of its batch.
       var isStopping = batch ? batch.isStopping : job.cancel_requested;
+      if (job.id === stopErrorJobId && job.cancel_requested) {
+        clearStopError();
+      }
       webui.setDisabledReason(stopButton, 'stopping', isStopping ? true : null);
       webui.setTextIfChanged(byId(prefix + '-loading-name'), checkpoint.name || '');
       webui.setTextIfChanged(byId(prefix + '-loading-elapsed'),
@@ -231,6 +236,9 @@
     function finishJob(job) {
       var hadFocus = tracked.hasFocus || document.activeElement === stopButton;
       finishedIds[job.id] = true;
+      if (job.id === stopErrorJobId) {
+        clearStopError();
+      }
       stopTracking();
       webui.setDisabledReason(stopButton, 'stopping', null);
       webui.jobs.refresh().catch(function () {});
@@ -278,6 +286,9 @@
         tracked.watcher.stop();
       }
       tracked = null;
+      if (!batch) {
+        clearStopError();
+      }
       renderLinkNotice();
     }
 
@@ -537,7 +548,9 @@
           if (!isPosting()) {
             // Accepted after Stop.
             finishedIds[reply.job.id] = true;
-            webui.jobs.cancel(reply.job.id).catch(showStopError);
+            webui.jobs.cancel(reply.job.id).catch(function (error) {
+              webui.announce(webui.jobStopErrorText(reply.job, error.message));
+            });
             return;
           }
           ownBatch.jobs.push(reply.job);
@@ -649,6 +662,7 @@
         (hasRunNotice && document.hidden);
       batch = null;
       saveBatch();
+      clearStopError();
       if (error) {
         showError(text, error.text, error.code);
         webui.announce(text + ' ' + error.text);
@@ -685,15 +699,16 @@
         return;
       }
       var waiting = ownBatch.jobs.slice(ownBatch.pos).reverse();
+      var jobPos = 0;
       try {
-        for (var jobPos = 0; jobPos < waiting.length; jobPos += 1) {
+        for (; jobPos < waiting.length; jobPos += 1) {
           await webui.jobs.cancel(waiting[jobPos].id);
         }
       } catch (error) {
         if (batch === ownBatch) {
           ownBatch.isStopping = false;
           saveBatch();
-          showStopError(error);
+          showStopError(waiting[jobPos].id, error);
         }
       }
     }
@@ -838,9 +853,22 @@
       }
     }
 
-    function showStopError(error) {
-      webui.setDisabledReason(stopButton, 'stopping', null);
-      showError(word('failureTitle', tracked && tracked.job), error.message);
+    // The shown job goes on: the reason stands under Stop, which works again. In a batch,
+    // jobId may be a waiting job.
+    function showStopError(jobId, error) {
+      stopErrorJobId = jobId;
+      webui.setTextIfChanged(stopErrorLine, webui.jobStopErrorText(null, error.message));
+      if (tracked) {
+        renderJob(tracked.job);
+        if (tracked.hasFocus && document.activeElement === document.body) {
+          stopButton.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    function clearStopError() {
+      stopErrorJobId = null;
+      webui.setTextIfChanged(stopErrorLine, '');
     }
 
     function stop() {
@@ -848,12 +876,18 @@
         return;
       }
       (tracked || batch).hasFocus = (tracked || batch).hasFocus || document.activeElement === stopButton;
+      clearStopError();
       webui.setDisabledReason(stopButton, 'stopping', true);
       webui.setTextIfChanged(byId(prefix + '-progress-text'), config.stoppingText || 'Stopping…');
       if (batch) {
         stopBatch();
       } else {
-        webui.jobs.cancel(tracked.id).catch(showStopError);
+        var stopped = tracked;
+        webui.jobs.cancel(stopped.id).catch(function (error) {
+          if (tracked === stopped) {
+            showStopError(stopped.id, error);
+          }
+        });
       }
     }
 
@@ -1382,6 +1416,7 @@
       var deleted = [];
       var firstError = null;
       webui.setAlertText(webui.field(selectionBar, 'error'), '');
+      clearKeepErrors();
       for (var pos = 0; pos < selected.length; pos += 1) {
         selectionRun = { verb: 'Deleting', pos: pos + 1, total: selected.length };
         renderSelection();
@@ -1540,7 +1575,7 @@
             setKept(output.id, recentKeepError);
           });
           deleteButton.addEventListener('click', function () {
-            deleteOutput(output, deleteButton);
+            deleteOutput(output, deleteButton, recentKeepError);
           });
         }
         recentList.appendChild(item);
@@ -1763,7 +1798,8 @@
       }
     }
 
-    function deleteOutput(output, button) {
+    // The reason of a failure goes to errorLine, or above the list once the panel shows another result; the row stays.
+    function deleteOutput(output, button, errorLine) {
       webui.confirm(deletionQuestion(output)).then(function (isAccepted) {
         if (!isAccepted) {
           if (button) {
@@ -1771,6 +1807,7 @@
           }
           return null;
         }
+        clearKeepErrors();
         return requestDeletion(output).then(function () {
           var listPos = outputs.indexOf(findOutput(output.id));
           forgetOutput(output);
@@ -1784,14 +1821,16 @@
           }
           webui.announce(config.deletedAnnouncement || 'Deleted.');
         }, function (error) {
-          showError(config.deleteFailureTitle || 'The item was not deleted.', error.message);
+          var isOtherShown = errorLine === resultKeepError && output.id !== currentId;
+          showKeepError(isOtherShown ? recentKeepError : errorLine,
+            (config.deleteFailureTitle || 'The item was not deleted.') + ' ' + error.message, error.code);
         });
       });
     }
 
     // ------------------------------------------------------------ Keep
 
-    // One line for a failed Keep request or the address's result; the screen itself stays in its state.
+    // One line for a failed Keep or Delete request or the address's result; the screen itself stays in its state.
     function alertLine(id) {
       var line = document.createElement('div');
       line.id = id;
@@ -1806,6 +1845,19 @@
       }
     }
 
+    function clearKeepErrors() {
+      webui.setAlertText(resultKeepError, '');
+      webui.setAlertText(recentKeepError, '');
+    }
+
+    function showKeepError(errorLine, text, code) {
+      webui.setAlertText(errorLine, text, code);
+      if (errorLine === recentKeepError) {
+        // The pressed row may be far below the line.
+        recentSection.querySelector('.recent-head').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
+      }
+    }
+
     // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
     function setKept(outputId, errorLine) {
       var output = findOutput(outputId);
@@ -1814,8 +1866,7 @@
       }
       var isKept = !output.kept_by_user;
       keepSendingIds[outputId] = true;
-      webui.setAlertText(resultKeepError, '');
-      webui.setAlertText(recentKeepError, '');
+      clearKeepErrors();
       webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
         { keep: isKept }).then(function (reply) {
         var listed = findOutput(outputId);
@@ -1830,12 +1881,8 @@
       }, function (error) {
         var isGone = error.status === 404;
         return Promise.resolve(isGone ? refreshRecent() : null).then(function () {
-          webui.setAlertText(errorLine, 'Keep was not changed. ' +
+          showKeepError(errorLine, 'Keep was not changed. ' +
             (isGone ? 'This result is no longer on the server.' : error.message), error.code);
-          if (errorLine === recentKeepError) {
-            // The pressed row may be far below the line.
-            recentSection.querySelector('.recent-head').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
-          }
         });
       }).finally(function () {
         delete keepSendingIds[outputId];
@@ -1945,7 +1992,7 @@
         byId(ids.remove).addEventListener('click', function (event) {
           var output = findOutput(currentId);
           if (output) {
-            deleteOutput(output, event.currentTarget);
+            deleteOutput(output, event.currentTarget, resultKeepError);
           }
         });
       }
@@ -1964,6 +2011,7 @@
       }
     });
     stopButton.addEventListener('click', stop);
+    stopButton.after(stopErrorLine);
     if (moreButton) {
       moreButton.addEventListener('click', function () {
         refreshRecent(true);

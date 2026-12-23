@@ -3037,6 +3037,7 @@
     <ul class="chat-attachments chat-message-attachments" data-field="attachments" aria-label="Pictures and sounds" hidden></ul>
     <p class="chat-message-note" data-field="attachments-note" hidden></p>
     <div class="chat-message-text" data-field="text" data-show-when="done"></div>
+    <p class="chat-message-note" data-field="left-out-note" data-show-when="done" hidden>The model does not see this question, because it has no answer.</p>
     <form class="chat-message-edit" data-show-when="editing">
       <textarea class="form-control" data-field="edit-input" rows="3" aria-label="Edit your message"></textarea>
       <div class="chat-message-edit-actions">
@@ -3045,6 +3046,7 @@
       </div>
     </form>
     <div class="chat-message-actions" data-show-when="done">
+      <button type="button" class="text-button" data-action="send-again" hidden><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Send again</button>
       <button type="button" class="text-button" data-action="copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
       <button type="button" class="text-button" data-action="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
       <button type="button" class="text-button" data-action="branch"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Continue in a new chat</button>
@@ -3779,6 +3781,7 @@
       <span data-field="elapsed"></span>
       <span data-field="eta"></span>
     </div>
+    <div class="job-row-error" data-field="stop-error" data-show-when="queued running"></div>
     <div class="job-row-error" data-field="error" data-show-when="failed"></div>
   </li>
 </template>

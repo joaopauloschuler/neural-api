@@ -5736,6 +5736,22 @@ function RunWebUISelfTest(): integer;
       Check(Store.Delete('image', NewId) and
         not FileExists(ImageDir + NewId + '.png'),
         'keep: Delete removes a marked item');
+      // A folder in the place of the output's MP3 cannot be deleted as a file.
+      IsBlocked := CreateDir(ImageDir + OldId + '.mp3');
+      Store.Delete('image', OldId, nil, Status, ErrorCode, ErrorText);
+      Item := Store.ItemJSON('image', OldId);
+      Check(IsBlocked and (Status = 500) and (ErrorCode = 'output_not_deleted') and
+        (Pos(ExcludeTrailingPathDelimiter(ImageDir), ErrorText) > 0) and
+        not Store.Delete('image', OldId) and (Item <> nil) and IsStored(OldId),
+        'outputs: a file that cannot be deleted fails Delete and the item stays: ' + ErrorText);
+      FreeAndNil(Item);
+      RemoveDir(ImageDir + OldId + '.mp3');
+      Check(Store.Delete('image', OldId) and not IsStored(OldId) and
+        (Pos(OldId, FilesIn(ImageDir, '')) = 0),
+        'outputs: Delete succeeds once every file can be deleted');
+      Store.Delete('image', OldId, nil, Status, ErrorCode, ErrorText);
+      Check((Status = 404) and (ErrorCode = 'unknown_output'),
+        'outputs: deleting a deleted item is 404 unknown_output');
     finally
       Item.Free;
       Store.Free;

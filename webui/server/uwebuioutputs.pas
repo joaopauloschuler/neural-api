@@ -102,6 +102,8 @@ type
     function ReadSidecar(const Kind, Id: string): TJSONObject;
     // Adds "<name>_url" for each present file of the sidecar's "companions".
     procedure AddCompanionURLs(Sidecar: TJSONObject; const Kind, Id: string);
+    // Deletes the companions, the main file, then the sidecar; true when no <id>.* is left. While a
+    // sidecar lists the item, stops at the first file that stays. Caller holds FLock.
     function DeleteItemFiles(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean;
     // The readable sidecars of Kind, newest first; the caller frees the list
     // and its objects. Caller holds FLock.
@@ -148,9 +150,12 @@ type
       out ErrorCode, ErrorText: string): boolean;
     // The most items of one kind the user can mark Keep: half the cap.
     function MaxKeptByUser(): integer;
-    // Deletes the file and the sidecar; false when no such published item.
+    // Deletes every file of the item; false when no such published item or a file is left.
     // With ExpectedFiles, skip the output if it has gained or lost files.
-    function Delete(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean;
+    function Delete(const Kind, Id: string; const ExpectedFiles: TStringArray = nil): boolean; overload;
+    // The same; false with the refusal.
+    function Delete(const Kind, Id: string; const ExpectedFiles: TStringArray;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; overload;
     // Deletes <id>.<Extension> of a published item (not its main file nor its sidecar); false when not deleted.
     function DeleteItemFile(const Kind, Id, Extension: string): boolean;
     // Deletes every *.tmp file of every kind (left by a stopped program);
@@ -1081,9 +1086,20 @@ function TWebUIOutputStore.DeleteItemFiles(const Kind, Id: string; const Expecte
 var
   Info: TSearchRec;
   Names: TStringList;
+  Sidecar: TJSONObject;
+  SidecarName, FileName: string;
   NamePos: integer;
+  HasFolder, IsListed: boolean;
+
+  procedure MoveToEnd(const Name: string);
+  begin
+    if Names.IndexOf(Name) >= 0 then Names.Move(Names.IndexOf(Name), Names.Count - 1);
+  end;
+
 begin
   Result := false;
+  HasFolder := false;
+  SidecarName := Id + csSidecarExtension;
   Names := TStringList.Create;
   try
     if FindFirst(KindDir(Kind) + Id + '.*', faAnyFile, Info) = 0 then
@@ -1091,20 +1107,29 @@ begin
       repeat
         if (ExpectedFiles <> nil) and (not IsStringInList(Info.Name, ExpectedFiles) or
           not IsRegularFile(KindDir(Kind) + Info.Name)) then exit;
-        if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name);
+        if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name)
+        else HasFolder := true;
       until FindNext(Info) <> 0;
     finally
       FindClose(Info);
     end;
-    if ExpectedFiles <> nil then
-    begin
-      if (Names.Count <> Length(ExpectedFiles)) or (Names.IndexOf(Id + csSidecarExtension) < 0) then exit;
-      // Remove the sidecar last. A failed deletion leaves the other files with their owner.
-      Names.Exchange(Names.IndexOf(Id + csSidecarExtension), Names.Count - 1);
-    end;
+    IsListed := Names.IndexOf(SidecarName) >= 0;
+    if (ExpectedFiles <> nil) and ((Names.Count <> Length(ExpectedFiles)) or not IsListed) then exit;
+    // Nothing is deleted from a listed item that would stay anyway.
+    if HasFolder and IsListed then exit;
+    Sidecar := ReadStoredSidecar(Kind, Id);
+    if Sidecar <> nil then MoveToEnd(Sidecar.Get('file', ''));
+    Sidecar.Free;
+    MoveToEnd(SidecarName);
+    Result := not HasFolder;
     for NamePos := 0 to Names.Count - 1 do
-      if DeleteFile(KindDir(Kind) + Names[NamePos]) then Result := true
-      else if ExpectedFiles <> nil then Exit(false);
+    begin
+      FileName := KindDir(Kind) + Names[NamePos];
+      // A file that vanished since the listing is no failure.
+      if DeleteFile(FileName) or not FileExists(FileName) then continue;
+      Result := false;
+      if IsListed then exit;
+    end;
   finally
     Names.Free;
   end;
@@ -1346,15 +1371,33 @@ begin
 end;
 
 function TWebUIOutputStore.Delete(const Kind, Id: string; const ExpectedFiles: TStringArray): boolean;
+var
+  Status: integer;
+  ErrorCode, ErrorText: string;
 begin
-  Result := false;
-  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then exit;
+  Result := Delete(Kind, Id, ExpectedFiles, Status, ErrorCode, ErrorText);
+end;
+
+function TWebUIOutputStore.Delete(const Kind, Id: string; const ExpectedFiles: TStringArray;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then
+    Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
   FLock.Enter;
   try
     // A job still writes a pending id: only its .tmp files exist.
-    if FPendingIds.IndexOf(Kind + '/' + Id) >= 0 then exit;
-    Result := FileExists(KindDir(Kind) + Id + csSidecarExtension) and
-      DeleteItemFiles(Kind, Id, ExpectedFiles);
+    if (FPendingIds.IndexOf(Kind + '/' + Id) >= 0) or
+      not FileExists(KindDir(Kind) + Id + csSidecarExtension) then
+      Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
+    Result := DeleteItemFiles(Kind, Id, ExpectedFiles);
+    if not Result then
+      WebUIRefuse(500, 'output_not_deleted', Format('Not all files named %s.* could be deleted' +
+        ' from %s. Close other programs that use them and check the folder''s rights, then delete' +
+        ' the result again.', [Id, ExcludeTrailingPathDelimiter(KindDir(Kind))]), Status, ErrorCode,
+        ErrorText);
   finally
     FLock.Leave;
   end;
@@ -1554,13 +1597,13 @@ end;
 procedure TWebUIOutputsFeature.HandleDelete(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
-  Kind, Id: string;
+  Kind, Id, ErrorCode, ErrorText: string;
+  Status: integer;
 begin
   if not ParsePath(ARequest, AResponse, PathRest, Kind, Id) then exit;
-  if not FStore.Delete(Kind, Id) then
+  if not FStore.Delete(Kind, Id, nil, Status, ErrorCode, ErrorText) then
   begin
-    SendError(AResponse, 404, 'There is no such output; it may be deleted' +
-      ' already. Reload the page to see the current list.');
+    SendError(AResponse, Status, ErrorText, ErrorCode);
     exit;
   end;
   SendJSON(AResponse, 200, TJSONObject.Create(['now_ms', WebUIUnixMs(),

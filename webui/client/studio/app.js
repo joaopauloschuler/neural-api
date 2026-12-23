@@ -4,12 +4,12 @@
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { initLibrary } from "./library.js";
-import { initInspector, showInspector, tickInspector } from "./inspector.js";
-import { flushScoreText, initYamlEditor, showScoreText } from "./json_edit.js";
-import { finishNote, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
+import { hasTypedSteps, initInspector, showInspector, tickInspector } from "./inspector.js";
+import { flushScoreText, initYamlEditor, retryScoreText, showScoreText } from "./json_edit.js";
+import { finishNote, hasUnsavedWords, initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
 import { initStrip, showFacts, tickChords } from "./strip.js";
-import { initTimeline, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
+import { initTimeline, refuse, setRendering, showEnergy, showLoop, showSectionBar, showTimeline, tickTimeline } from "./timeline.js";
 import { initTracks, mutedTracks, showMuted, showTrackSelection, showTracks, tickMeters } from "./tracks.js";
 import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
 import { initVersions, playingVersion, showAB, showVersions, versionName } from "./versions.js";
@@ -133,6 +133,7 @@ let busyCount = 0;
 let editsPending = 0;
 const delayedEdits = new Map();
 let failedEdits = 0;
+let isContactLost = false; // the last failed edit got no answer
 const hasPendingEdits = () => Boolean(state.typing || editsPending || delayedEdits.size);
 
 function showDraftState() {
@@ -178,6 +179,7 @@ async function draftVersion() {
   await editChain;
   if (savingText) await savingText;
   if (session !== state.session?.id) throw new Error("Another session opened. Try again.");
+  if (failures !== failedEdits && isContactLost) throw new Error("The edit was not saved: no contact with the program. Try again.");
   if (hasPendingEdits() || failures !== failedEdits) throw new Error("The edit was not saved. Fix or revert it first.");
   return state.score?.version;
 }
@@ -189,26 +191,64 @@ function busy(delta) {
   else delete document.body.dataset.busy;
 }
 
-// Autosave edits in order. A refused edit resolves to {ok: false, problems}.
+const TEXT_PROBLEMS = "the score file has typed text with problems: fix or revert it first";
+const sectionNames = () => JSON.stringify(outline()?.sections.map((s) => s.name) ?? []);
+
+// Autosave edits in order. A refused edit resolves to {ok: false, problems}. An edit that names a
+// section by its index is refused when the score text saved before it changed the sections.
 function commit(ops, label, beforeShow) {
-  return commitWith((version) => api.edit(version, ops, label), beforeShow);
+  const byIndex = ops.some((o) => o.op === "add_section" || o.path?.startsWith("sections["));
+  const sections = state.typing && byIndex ? sectionNames() : null;
+  return commitWith((version) => {
+    if (sections !== null && sections !== sectionNames()) return refuse("The sections changed. Try again.");
+    return api.edit(version, ops, label);
+  }, beforeShow);
 }
 
-// Typed score text (the score file) as the next version, as an edit.
-function commitText(text) {
-  return commitWith((version) => api.text(version, text));
-}
-
+// Save waiting score text first, then what `send` asks on top of it. While that text is not saved
+// the edit is refused, as the text would replace it later.
 function commitWith(send, beforeShow) {
+  const savingText = flushScoreText();
+  return queueCommit(async () => {
+    const saved = await savingText;
+    if (state.typing) {
+      const message = document.body.dataset.draft ? TEXT_PROBLEMS : "the typed score text is not saved yet. Try again.";
+      return { ...refuse(message), status: saved?.status };
+    }
+    return send(state.score.version);
+  }, beforeShow);
+}
+
+// Typed score text (the score file) as the next version, as an edit. The server may have saved one
+// of `unanswered`, the texts sent whose reply has not arrived.
+function commitText(text, unanswered) {
+  return queueCommit(async (version) => {
+    if (unanswered.size) {
+      const doc = await api.openSession(state.session.id);
+      if (doc.score?.text === text && doc.score.version !== version) return { ...doc, ok: true };
+      if (unanswered.has(doc.score?.text)) version = doc.score.version;
+    }
+    unanswered.add(text);
+    try {
+      const r = await api.text(version, text);
+      unanswered.clear();
+      return r;
+    } catch (err) {
+      if (err.status !== 0) unanswered.delete(text);
+      throw err;
+    }
+  });
+}
+
+function queueCommit(send, beforeShow) {
   const session = state.session?.id;
   const run = async () => {
     if (!state.score) return { ok: false, problems: [{ where: "", message: "no score open" }] };
     // typed text with problems in the score file waits: a control reached by keyboard does not
     // replace it (the score file's own text is committed once it is valid, the mark gone)
     if (document.body.dataset.draft) {
-      const message = "the score file has typed text with problems: fix or revert it first";
-      status(message, "error");
-      return { ok: false, problems: [{ where: "", message }] };
+      status(TEXT_PROBLEMS, "error");
+      return refuse(TEXT_PROBLEMS);
     }
     const before = state.score.text;
     try {
@@ -229,7 +269,7 @@ function commitWith(send, beforeShow) {
     } catch (err) {
       status(err.message, "error");
       problem(err.message);
-      return { ok: false, problems: [{ where: "", message: err.message }] };
+      return { ok: false, status: err.status, problems: [{ where: "", message: err.message }] };
     }
   };
   busy(1);
@@ -237,7 +277,10 @@ function commitWith(send, beforeShow) {
   showDraftState();
   return serial(async () => {
     const result = await run();
-    if (!result.ok) failedEdits++;
+    if (!result.ok) {
+      failedEdits++;
+      isContactLost = result.status === 0;
+    }
     return result;
   }).finally(() => {
     busy(-1);
@@ -698,7 +741,10 @@ function wireConnection() {
   onConnection((up) => {
     if (up) delete document.body.dataset.offline;
     else document.body.dataset.offline = "1";
-    if (up) reconnect();
+    if (up) {
+      retryScoreText();
+      reconnect();
+    }
   });
 }
 
@@ -738,6 +784,7 @@ function wire() {
   initNotes(ctx);
   initVariations(ctx);
   wirePanes();
+  window.webui.askBeforeUnload(() => hasPendingEdits() || hasUnsavedWords() || hasTypedSteps());
 }
 
 // A Library action already returned the score. A reload or a history visit opens the

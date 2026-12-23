@@ -404,7 +404,10 @@ and draft. To start over, copy and clear the old reply and ask again.
 Studio autosaves valid edits on the server. Wait for **Draft · Autosaved**
 before closing the page. In **Score file**, follow the line links to fix
 invalid JSON or choose **Revert to draft**. The server keeps the last valid
-score. Reloading loses unsaved text.
+score. If the page loses contact with the program, Score file shows
+**Not saved, no contact** and saves the text when contact returns. The browser
+asks before you reload or close the page with unsaved text, edits, note words
+or steps. Reloading anyway loses them.
 
 Open **History** to revisit earlier scores. Star or rename a version to
 keep a score snapshot beyond the 50 undo steps. History lists these
