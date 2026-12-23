@@ -3611,19 +3611,24 @@
     }
   }
 
-  // Gives the open conversation these instructions; false when it could not be saved.
+  // Gives the open conversation these instructions and saves it.
   function setInstructions(text) {
     var conversation = openConversation();
     if (!conversation) {
       if (!text) {
-        return true;
+        return;
       }
       conversation = createConversation();
       saveDraft();
       renderConversationList();
     }
     conversation.systemPrompt = text;
-    return saveConversation(conversation);
+    var isSaved = saveConversation(conversation);
+    // The panel covers #chat-error. An error already shown is not read out at every key.
+    var errorText = isSaved ? '' : byId('chat-error-title').textContent + ' ' + byId('chat-error-text').textContent;
+    if (isSaved || errorText !== byId('chat-instructions-error').textContent) {
+      showInstructionsError(errorText);
+    }
   }
 
   // Selects the saved instructions the box holds, once per change of the box, so a
@@ -3760,13 +3765,9 @@
 
   function putInstructions(item) {
     instructionsBox.value = item.text;
-    var isSaved = setInstructions(item.text);
+    setInstructions(item.text);
     selectInstructions(item.id);
     webui.announce('The instructions are now "' + item.name + '".');
-    if (!isSaved) {
-      // The panel covers #chat-error.
-      showInstructionsError(byId('chat-error-title').textContent + ' ' + byId('chat-error-text').textContent);
-    }
   }
 
   function useInstructions() {

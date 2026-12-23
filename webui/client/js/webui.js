@@ -543,6 +543,10 @@
       // Bootstrap ignores hide() while the dialog still fades in.
       function onShown() {
         isShown = true;
+        // The focus trap of an open side panel takes the focus while the dialog opens.
+        if (!dialogElement.contains(document.activeElement)) {
+          dialogElement.focus();
+        }
         if (answer) {
           dialog.hide();
         }
