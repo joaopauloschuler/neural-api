@@ -224,13 +224,17 @@ so **Back to models** returns to the list even after a visit to Classify.
 
 `client/js/checkpoints-space.js` (loaded after `checkpoints-screen.js`) runs
 the dialog "Free up space" and offers `webui.freeSpace`: `.open(entry,
-openerButton)` (`entry`: a model that needs the room, not used; the focus
-returns to `openerButton`) and `.hasModels(exceptId)`, true when the dialog
+openerButton)` (`entry`: the model that needs the room, which is then not
+listed, or null; the focus returns to `openerButton`) and `.hasModels(exceptId)`, true when the dialog
 would list a model other than `exceptId`. It calls `store.deleteFiles(id)`
 for one ticked model after another, the one in memory last, and checks each
 entry again just before. Failure sentences stay in its own map, because
 `store.errorText` also holds old download errors. While the dialog is open,
-each store change fills the same rows again.
+each store change fills the same rows again. The buttons
+`[data-action="free-space"]` in the panel and size templates open it through
+one click listener on the document; `checkpointParts.showDiskWarning(root,
+entry)` shows the warning and its button. `#free-space-need` waits for a
+states reply sent after the last deletion (`store.statesCount`).
 
 ## Add a chat model dialog
 

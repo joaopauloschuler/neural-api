@@ -1,5 +1,5 @@
-// The dialog "Free up space" of the Models screen (webui.freeSpace): the files of
-// downloaded models, ticked and deleted one after another.
+// The dialog "Free up space" of the Models screen and the disk space warnings
+// (webui.freeSpace): the files of downloaded models, ticked and deleted one after another.
 (function () {
   'use strict';
 
@@ -22,6 +22,8 @@
   var askedMs = 0;             // performance.now() when the question opened
   var isRouteLeft = false;     // the address changed while the dialog faded in
   var opener = null;
+  var neededId = null;         // the model that needs the room, or null
+  var freshStatesCount = 0;    // store.statesCount from which free_bytes counts the last deletion
 
   function dialogElement() {
     return byId('free-space-dialog');
@@ -37,10 +39,10 @@
     return entry.state === 'downloading' || entry.state === 'loading';
   }
 
-  // The listed entries, largest on disk first, then by name.
+  // The listed entries, largest on disk first, then by name; never the model that needs the room.
   function listedEntries() {
     return store.entries.filter(function (entry) {
-      return isListed(entry) && !(run && run.deletedIds[entry.id]);
+      return entry.id !== neededId && isListed(entry) && !(run && run.deletedIds[entry.id]);
     }).sort(function (entryA, entryB) {
       return entryB.bytes_on_disk - entryA.bytes_on_disk || entryA.name.localeCompare(entryB.name);
     });
@@ -70,6 +72,23 @@
     var bytes = bytesOf(entries);
     return entries.length === 0 ? 'Nothing selected'
       : entries.length + ' selected · frees ' + (bytes < parts.HALF_MB ? '' : 'up to ') + parts.diskBytesText(bytes);
+  }
+
+  // Whether the ticked entries make room for the model of the warning; '' without one,
+  // when it downloads or is here, and while the free space is not known.
+  function needText(entries) {
+    var entry = neededId === null ? null : store.find(neededId);
+    var freeBytes = store.reply ? store.reply.free_bytes : null;
+    if (!entry || (entry.state !== 'missing' && entry.state !== 'partial') || typeof freeBytes !== 'number' ||
+        run || store.statesCount < freshStatesCount) {
+      return '';
+    }
+    var missingBytes = entry.size_bytes - entry.bytes_on_disk - freeBytes - bytesOf(entries);
+    if (missingBytes > 0) {
+      return parts.diskBytesText(missingBytes) + ' still missing for ' + entry.name + '.';
+    }
+    return 'Enough for ' + entry.name + '.' + (entries.length > 0 ? ''
+      : ' Close this, then press ' + (entry.state === 'partial' ? 'Continue download.' : 'Download.'));
   }
 
   function questionText(entries) {
@@ -179,7 +198,12 @@
     var entries = listedEntries();
     webui.placeRows(byId('free-space-list'), entries.map(rowOf));
     byId('free-space-empty').hidden = entries.length > 0;
-    webui.setTextIfChanged(byId('free-space-total'), totalText(selected));
+    // Both lines are one live region, which stays quiet while the ticks of a deletion go.
+    if (!run) {
+      webui.setTextIfChanged(byId('free-space-total'), totalText(selected));
+    }
+    webui.setTextIfChanged(byId('free-space-need'), needText(selected));
+    byId('free-space-need').hidden = byId('free-space-need').textContent === '';
     byId('free-space-delete').disabled = selected.length === 0 || isAsking || run !== null;
     byId('free-space-question').hidden = !isAsking;
     if (isAsking) {
@@ -280,7 +304,9 @@
     finish(summary);
   }
 
+  // A fetch on its way may have read the free space before the last deletion.
   function finish(summary) {
+    freshStatesCount = store.statesCount + (store.fetchPromise ? 2 : 1);
     render();
     if (isOpen) {
       byId('free-space-status').textContent = summary;
@@ -294,13 +320,14 @@
 
   // ---------------------------------------------------------------- dialog
 
-  // entry: a model that needs the room, or null; openerButton gets the focus back.
+  // entry: the model that needs the room, or null; openerButton gets the focus back.
   // Bootstrap shows nothing while the dialog still fades out.
   function open(entry, openerButton) {
     if (dialogElement().style.display === 'block') {
       return;
     }
     opener = openerButton;
+    neededId = entry ? entry.id : null;
     isOpen = true;
     isRouteLeft = false;
     render();
@@ -317,22 +344,32 @@
     }
   }
 
-  // The focus goes to the opener, else to the heading of the shown screen, unless it is elsewhere already.
+  // The focus goes to the opener, else to the Download button beside it or the heading of the
+  // shown screen, unless it is elsewhere already.
   function onHidden() {
     byId('free-space-status').textContent = '';
     var focused = document.activeElement;
     if (focused && focused !== document.body && !dialogElement().contains(focused)) {
       return;
     }
-    var target = opener && opener.isConnected && opener.offsetParent !== null ? opener
-      : document.querySelector('[data-screen]:not([hidden]) h1');
-    target.focus();
+    if (opener.offsetParent !== null) {
+      opener.focus();
+    } else {
+      parts.focusDownload(opener.closest('[data-checkpoint-id]'));
+    }
   }
 
   function start() {
     var dialog = dialogElement();
     byId('checkpoints-free-space').addEventListener('click', function (event) {
       open(null, event.currentTarget);
+    });
+    // The buttons at the disk space warnings of the panels and size items.
+    document.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-action="free-space"]');
+      if (button) {
+        open(store.find(button.closest('[data-checkpoint-id]').getAttribute('data-checkpoint-id')), button);
+      }
     });
     byId('free-space-delete').addEventListener('click', ask);
     byId('free-space-keep').addEventListener('click', keep);

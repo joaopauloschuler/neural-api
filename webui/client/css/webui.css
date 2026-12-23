@@ -2618,6 +2618,12 @@ h3[tabindex="-1"]:focus {
   vertical-align: baseline;
 }
 
+.memory-warning .checkpoints-free-space {
+  --bs-btn-color: var(--bs-alert-link-color);
+  --bs-btn-hover-color: var(--bs-alert-link-color);
+  --bs-btn-active-color: var(--bs-alert-link-color);
+}
+
 .checkpoints-block {
   margin-bottom: 1.75rem;
 }
@@ -3331,6 +3337,7 @@ h3[tabindex="-1"]:focus {
 
 .free-space-total {
   flex: 1 1 10rem;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- Classifiers ---------- */

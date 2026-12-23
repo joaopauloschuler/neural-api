@@ -751,7 +751,7 @@
     webui.setTextIfChanged(licenceElement, licence !== groupLicence ? licence : '');
     licenceElement.hidden = licence === groupLicence || licence === '';
     parts.showWarning(webui.field(item, 'memory-warning'), store.memoryWarning(entry));
-    parts.showWarning(webui.field(item, 'disk-warning'), store.diskWarning(entry));
+    parts.showDiskWarning(item, entry);
     if (entry.state === 'downloading') {
       parts.fillDownloadProgress(item, entry);
     }

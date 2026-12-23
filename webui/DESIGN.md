@@ -1781,6 +1781,9 @@ Each size in the pane and the checkpoint panel of a task screen show
 is still to download: "This needs about 6.2 GB more disk space; the server has
 3.1 GB free. The download cannot start until there is enough room." Download
 stays enabled, and the sentence is not shown when the free space is unknown.
+After the sentence a button "Free up space…" (`data-action="free-space"`,
+accessible name "Free up space… for <name>") opens the dialog below for this
+model. It is hidden while no other model can be deleted.
 
 Size item (`tpl-checkpoint-variant`), `data-state`:
 
@@ -1830,21 +1833,23 @@ A model that comes with the program has neither button.
 Lists every model with files on disk, partly downloaded ones included,
 except models that come with the program and models the user added, imported
 or trained. The search and filters do not apply. Largest on disk first, then
-by name.
+by name. Opened from a disk space warning, the dialog leaves out the model
+that needs the room.
 
 | Element | Shows / sends |
 | --- | --- |
 | Row (`tpl-free-space-row`) | A checkbox named by the model. `detail`: "Chat · 2.9 GB", then "Partly downloaded", "in memory now" and "used recently in this browser" when they apply. A model that downloads or loads shows its state text and its checkbox is off. `note`: "Deleting…", or what the program waits for before it frees the memory. `error`: why the model was not deleted |
 | `#free-space-empty` | "No downloaded model is left here." |
-| `#free-space-total` | "Nothing selected", "3 selected · frees up to 12.3 GB" ("frees under 1 MB" below half a megabyte) |
+| `#free-space-total` | "Nothing selected", "3 selected · frees up to 12.3 GB" ("frees under 1 MB" below half a megabyte). Stays as it is during a deletion |
+| `#free-space-need` | Under the total, only when a disk space warning opened the dialog: "2.1 GB still missing for <name>." ("under 1 MB" below half a megabyte) or "Enough for <name>.", counting the ticked models. Enough with nothing ticked: "Enough for <name>. Close this, then press Download." ("Continue download." for a partly downloaded model). Hidden when the free space is unknown, when that model downloads or is on disk, and from the start of a deletion until the new free space is read. One `role="status"` holds both lines |
 | `#free-space-delete` | "Delete", disabled with nothing selected and during a deletion. Opens the question |
 | `#free-space-question` | "Delete 3 models? This frees up to 12.3 GB of disk space. You can download them again later." With a model in memory: " <name> is in memory now; the program frees that memory first." Buttons "Keep" (has the focus) and "Delete 3 models" or "Delete model". The checkboxes wait. Escape answers Keep. The red button takes no click in the first 0.6 s, so a double-click on "Delete" deletes nothing |
 | `#free-space-status` | `role="status"`, the result: "Deleted 3 models. 12.3 GB freed.", "Deleted 2 of 3 models. 8.1 GB freed. 1 was not deleted.", "<name> was not deleted." A model whose files went elsewhere meanwhile counts apart: "1 was already deleted.", "<name> was already deleted." The focus then goes to the first checkbox, else to Close |
 
 Closing the dialog does not stop a deletion: opening it again shows where it
 is, and a result that comes while it is closed is announced. Another address
-closes the dialog. The focus returns to the button, or to the screen's
-heading when the button is gone.
+closes the dialog. The focus returns to the button. When a warning's button
+is gone it goes to the Download button beside it, else to the screen's heading.
 
 ### Add a chat model (`#add-model-dialog`)
 
