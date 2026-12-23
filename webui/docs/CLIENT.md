@@ -568,7 +568,8 @@ clips when each of its pieces does.
 A text over `limits.max_text_chars` is spoken as several clips. `splitText(text,
 limit)` counts code points, as the server does, and ends each piece at the last
 paragraph end (line break) that fits, else sentence end, else white space, else
-at the limit; only white space at a cut and around the text is left out.
+at the limit. A paragraph or sentence end counts only when it leaves the piece
+at least half full. Only white space at a cut and around the text is left out.
 `batchBodies` sends one body per piece, at most 10 (`MAX_CLIPS`), and
 `#speak-clip-count` shows the number. Until the limits arrive the text counts
 as one clip.

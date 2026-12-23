@@ -57,19 +57,23 @@
   }
 
   // The end of the piece of at most limit characters that starts at startPos: the last paragraph
-  // end, else sentence end, else white space, else the limit.
+  // end, else sentence end, that leaves it at least half full, else white space, else the limit.
   function pieceEnd(characters, startPos, limit) {
-    var lastEnds = {};
+    var lastSentenceEnd = 0;
+    var lastWordEnd = 0;
     for (var pos = startPos + limit; pos > startPos; pos -= 1) {
       if (isSpace(characters[pos]) && !isSpace(characters[pos - 1])) {
-        var ending = endingAt(characters, pos);
+        lastWordEnd = lastWordEnd || pos;
+        var ending = pos - startPos >= limit / 2 ? endingAt(characters, pos) : 'word';
         if (ending === 'paragraph') {
           return pos;
         }
-        lastEnds[ending] = lastEnds[ending] || pos;
+        if (ending === 'sentence') {
+          lastSentenceEnd = lastSentenceEnd || pos;
+        }
       }
     }
-    return lastEnds.sentence || lastEnds.word || startPos + limit;
+    return lastSentenceEnd || lastWordEnd || startPos + limit;
   }
 
   // The pieces of text of at most limit characters (code points, as the server counts them);
