@@ -2315,9 +2315,12 @@
     return webui.formatSettingValue(value, OFF_VALUES[key]);
   }
 
+  function defaultOf(reply, key) {
+    return reply && reply.defaults && isFiniteNumber(reply.defaults[key]) ? reply.defaults[key] : null;
+  }
+
   function modelDefault(key) {
-    return defaultsReply && defaultsReply.defaults && isFiniteNumber(defaultsReply.defaults[key])
-      ? defaultsReply.defaults[key] : null;
+    return defaultOf(defaultsReply, key);
   }
 
   // The sampler the user chose (the others are sent as 0), or null.
@@ -2407,6 +2410,12 @@
     return webui.api.get('/api/chat/defaults/' + encodeURIComponent(modelId), { signal: signal });
   }
 
+  function showDefaults(reply) {
+    defaultsReply = reply;
+    renderSettings();
+    renderAttachControls();
+  }
+
   // GET /api/chat/defaults/<id> once per selected model.
   function fetchDefaults(entry) {
     var modelId = entry ? entry.id : null;
@@ -2414,20 +2423,16 @@
       return;
     }
     defaultsModelId = modelId;
-    defaultsReply = null;
-    renderSettings();
-    renderAttachControls();
+    showDefaults(null);
     if (!modelId) {
       return;
     }
     modelDefaults(modelId).then(function (reply) {
       if (defaultsModelId === modelId) {
-        defaultsReply = reply;
-        renderSettings();
-        renderAttachControls();
+        showDefaults(reply);
       }
     }).catch(function () {
-      if (defaultsModelId === modelId) {
+      if (defaultsModelId === modelId && !defaultsReply) {
         defaultsModelId = null;
       }
     });
@@ -2846,6 +2851,22 @@
     }
   }
 
+  // Reads the defaults a reply started without. When that fails the reply goes on without them.
+  function readMissingDefaults(request) {
+    var modelId = request.entry.id;
+    return modelDefaults(modelId, request.controller.signal).then(function (reply) {
+      setReasoning(request.message, reply);
+      if (request.maxTokens === null) {
+        request.maxTokens = defaultOf(reply, 'max_tokens');
+      }
+      var selected = selectedEntry();
+      if (selected && selected.id === modelId && !defaultsReply) {
+        defaultsModelId = modelId;
+        showDefaults(reply);
+      }
+    }).catch(function () {});
+  }
+
   function stopCompletion(requestId) {
     webui.api.post('/api/chat/stop', { request_id: requestId }).catch(function () {});
   }
@@ -2989,6 +3010,15 @@
       addReply(request);
     }
     ensureLoaded(request, true).then(function (isReady) {
+      if (!isReady || entryDefaults) {
+        return isReady;
+      }
+      // Stop shows only in the states loading and generating.
+      webui.setScreenState(screen, 'generating');
+      return readMissingDefaults(request).then(function () {
+        return !request.isStopped;
+      });
+    }).then(function (isReady) {
       if (!isReady) {
         conversation.messages = conversation.messages.filter(function (other) {
           return other !== message;
