@@ -28,7 +28,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  nctags, ncbackend, nccommand, ncapproval;
+  nctags, ncbackend, nccommand, ncapproval, nctools;
 
 const
   csDefaultMaxSteps = 50;
@@ -101,7 +101,8 @@ type
     FApproval: TNCApproval;
     FOnText: TNCTextEvent;
     FOnEvent: TNCAgentEventHandler;
-    FExtraInstructions, FWorkingDirectory: string;
+    FExtraInstructions, FWorkingDirectory, FProgramNotes: string;
+    FTools: TNCTools;
     FStopFlag: longint; // 1 after RequestStop
     FStep: integer;
     FMessages: TNCMessages;
@@ -112,7 +113,9 @@ type
     FCommandTimeoutSeconds: integer;
     FMaxOutputChars: integer;
     FFinalAnswer: string;
+    procedure UpdateSystemPrompt();
     procedure SetWorkingDirectory(const Directory: string);
+    procedure SetTools(const Tools: TNCTools);
     procedure MarkStep();
     // Joins a user message to a user message before it: the chat templates of
     // Gemma, Mistral and Llama 2 refuse two in a row.
@@ -167,6 +170,9 @@ type
     // it. Default: the current directory at creation. Set it between turns.
     property WorkingDirectory: string read FWorkingDirectory
       write SetWorkingDirectory;
+    // The tool programs the system prompt names. Default: none, and no other
+    // program either. Set it between turns.
+    property Tools: TNCTools read FTools write SetTools;
     property Messages: TNCMessages read FMessages;
     property FinalAnswer: string read FFinalAnswer;
     // Of the last turn: its replies, and their tokens when the backend reports them.
@@ -219,10 +225,23 @@ begin
   AddMessage(nrSystem, NCSystemPrompt(FExtraInstructions, FWorkingDirectory));
 end;
 
+procedure TNCAgentLoop.UpdateSystemPrompt();
+begin
+  FMessages[0].Content := NCSystemPrompt(FExtraInstructions, FWorkingDirectory,
+    FProgramNotes);
+end;
+
 procedure TNCAgentLoop.SetWorkingDirectory(const Directory: string);
 begin
   FWorkingDirectory := ExpandFileName(Directory);
-  FMessages[0].Content := NCSystemPrompt(FExtraInstructions, FWorkingDirectory);
+  UpdateSystemPrompt();
+end;
+
+procedure TNCAgentLoop.SetTools(const Tools: TNCTools);
+begin
+  FTools := Tools;
+  FProgramNotes := ProgramNotes(Tools);
+  UpdateSystemPrompt();
 end;
 
 procedure TNCAgentLoop.RequestStop();

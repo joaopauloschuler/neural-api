@@ -129,7 +129,8 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
-  SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nchttpbackend, ncproviders;
+  SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nctools, nchttpbackend,
+  ncproviders;
 
 type
   TCommandHelp = record
@@ -280,17 +281,8 @@ end;
 function OneLinePreview(const S: string): string;
 const
   csPreviewBytes = 60;
-var
-  Line: string;
-  ByteCount: integer;
 begin
-  Line := StringReplace(Trim(S), #10, ' ', [rfReplaceAll]);
-  if Length(Line) <= csPreviewBytes then exit(Line);
-  ByteCount := csPreviewBytes;
-  // Not inside a UTF-8 character.
-  while (ByteCount > 0) and ((Ord(Line[ByteCount + 1]) and $C0) = $80) do
-    Dec(ByteCount);
-  Result := Copy(Line, 1, ByteCount) + '...';
+  Result := CutLine(StringReplace(Trim(S), #10, ' ', [rfReplaceAll]), csPreviewBytes);
 end;
 
 { TNCRepl }
@@ -420,6 +412,7 @@ begin
   PrintSetting('Command timeout', IntToStr(FAgentLoop.CommandTimeoutSeconds) + 's');
   PrintSetting('Auto-approve', OnOff(FApproval.AutoApprove));
   PrintSetting('Working directory', FAgentLoop.WorkingDirectory);
+  PrintSetting('Tools', ToolNames(FAgentLoop.Tools));
   PrintSetting('Instructions', IfThen(FInstructions = '', 'none', 'loaded'));
 end;
 

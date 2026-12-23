@@ -13,7 +13,8 @@ takes the options of ChatTerminal, or a model of an OpenAI-style or Anthropic
 server (ncproviders.pas). Without a task it starts an interactive session
 (ncrepl.pas). The loop is in ncagent.pas, the tag parser
 in nctags.pas, the command runner in nccommand.pas and the prompts in
-ncprompt.pas; ncapproval.pas asks before commands run.
+ncprompt.pas; ncapproval.pas asks before commands run. nctools.pas finds the tool
+programs the model may call (nctree.lpr, ncedit.lpr and the ones of the user).
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
 
@@ -42,7 +43,7 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Classes, SysUtils,
   neuralchatengine, ncbackend, ncapproval, ncagent, nclocalbackend,
-  nchttpbackend, ncproviders, ncprompt, ncrepl, ncselftest;
+  nchttpbackend, ncproviders, ncprompt, nccommand, nctools, ncrepl, ncselftest;
 
 type
   TAgentOptions = record
@@ -182,6 +183,8 @@ begin
     ' or ', csInstructionFiles[1]);
   WriteLn('                        of the working directory');
   WriteLn('  --system "msg"        is appended to the system prompt of NeuralCoder');
+  WriteLn('  The model may call the tool programs beside NeuralCoder and the executables in');
+  WriteLn('  the directories of ', csToolDirectoriesVariable, ', which answer --describe and --help.');
   WriteLn;
   WriteLn('Provider options:');
   WriteLn('  --provider NAME       local (default), openai or anthropic');
@@ -408,6 +411,8 @@ begin
       ChatOptions.SystemPrompt, @Terminal.PrintModelText);
     AgentLoop.MaxSteps := AgentOptions.MaxSteps;
     AgentLoop.CommandTimeoutSeconds := AgentOptions.CommandTimeoutSeconds;
+    AgentLoop.Tools := FindInstalledTools(Notice);
+    if Notice <> '' then Terminal.PrintNotice(MarkControlCharacters(Notice, false));
     Instructions := '';
     if AgentOptions.LoadsInstructions then
     begin

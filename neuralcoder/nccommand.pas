@@ -28,7 +28,11 @@ interface
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  ncbackend;
+  SysUtils, ncbackend;
+
+const
+  // Directories with tool programs of the user, separated as in PATH.
+  csToolDirectoriesVariable = 'NEURALCODER_TOOLS';
 
 type
   TNCCommandResult = record
@@ -55,10 +59,21 @@ type
 
 // S cut by TNCOutputCut.
 function CutHeadAndTail(const S: string; MaxChars: integer): string;
+// Line, or its start with '...' when it is longer than MaxBytes.
+function CutLine(const Line: string; MaxBytes: integer): string;
+// The file of this program, symbolic links resolved.
+function OwnExecutable(): string;
+// The directory of this program, '' when its name cannot be a part of PATH.
+function OwnDirectory(): string;
+// The existing directories of csToolDirectoriesVariable, as absolute paths.
+function UserToolDirectories(): TStringArray;
+// The PATH of the commands: both of the above, then the PATH of this program.
+function CommandSearchPath(): string;
 // Runs Commands through the shell of the platform in WorkingDirectory ('' is the
-// current directory of the process), with empty stdin and without the API keys in
-// the environment. A run past the time limit, or during which StopCheck becomes
-// true, is killed with its children. OnOutput gets the whole output as it arrives.
+// current directory of the process), with empty stdin, CommandSearchPath as PATH and
+// without the API keys in the environment. A run past the time limit, or during
+// which StopCheck becomes true, is killed with its children. OnOutput gets the
+// whole output as it arrives.
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string = '';
   StopCheck: TNCStopCheck = nil; OnOutput: TNCTextEvent = nil): TNCCommandResult;
@@ -90,7 +105,7 @@ implementation
 uses
   {$IFDEF LINUX}Syscall,{$ENDIF}
   {$IFDEF UNIX}ctypes,{$ENDIF}
-  Classes, SysUtils, process;
+  Classes, process, ncfiles;
 
 const
   {$IFDEF UNIX}
@@ -179,6 +194,56 @@ begin
   finally
     OutputCut.Free;
   end;
+end;
+
+function CutLine(const Line: string; MaxBytes: integer): string;
+var
+  ByteCount: integer;
+begin
+  if Length(Line) <= MaxBytes then exit(Line);
+  ByteCount := MaxBytes;
+  while (ByteCount > 0) and IsUtf8Continuation(Line[ByteCount + 1]) do Dec(ByteCount);
+  Result := Copy(Line, 1, ByteCount) + '...';
+end;
+
+function OwnExecutable(): string;
+begin
+  Result := ParamStr(0);
+  // A bare name was found on PATH; it does not mean the current directory.
+  if ExtractFilePath(Result) = '' then Result := ExeSearch(Result, '');
+  if Result <> '' then Result := ResolveWriteTarget(Result, GetCurrentDir());
+end;
+
+function OwnDirectory(): string;
+begin
+  Result := ExtractFileDir(OwnExecutable());
+  if Pos(PathSeparator, Result) > 0 then Result := '';
+end;
+
+function UserToolDirectories(): TStringArray;
+var
+  Directory: string;
+begin
+  Result := nil;
+  for Directory in
+    GetEnvironmentVariable(csToolDirectoriesVariable).Split([PathSeparator]) do
+    if (Directory <> '') and DirectoryExists(Directory) then
+      Insert(ExpandFileName(Directory), Result, Length(Result));
+end;
+
+function CommandSearchPath(): string;
+var
+  Directory: string;
+begin
+  Result := GetEnvironmentVariable('PATH');
+  {$IFDEF UNIX}
+  // The shell has a default of its own only when PATH is not set.
+  if Result = '' then Result := '/usr/local/bin:/usr/bin:/bin';
+  {$ENDIF}
+  Directory := string.Join(PathSeparator, UserToolDirectories());
+  if Directory <> '' then Result := Directory + PathSeparator + Result;
+  Directory := OwnDirectory();
+  if Directory <> '' then Result := Directory + PathSeparator + Result;
 end;
 
 {$IFDEF UNIX}
@@ -327,7 +392,16 @@ begin
   Result := ExitCode;
 end;
 
-procedure CopyEnvironmentWithoutKeys(Target: TStrings);
+function IsSearchPathVariable(const Name: string): boolean;
+begin
+  {$IFDEF UNIX}
+  Result := Name = 'PATH';
+  {$ELSE}
+  Result := SameText(Name, 'PATH');
+  {$ENDIF}
+end;
+
+procedure FillCommandEnvironment(Target: TStrings);
 var
   VariablePos: integer;
   Variable, Name: string;
@@ -336,9 +410,12 @@ begin
   begin
     Variable := GetEnvironmentString(VariablePos);
     Name := Copy(Variable, 1, Pos('=', Variable) - 1);
-    if not SameText(Name, csOpenAIKeyVariable) and
-      not SameText(Name, csAnthropicKeyVariable) then Target.Add(Variable);
+    // TProcess takes an empty string for the end of the list.
+    if (Variable <> '') and not SameText(Name, csOpenAIKeyVariable) and
+      not SameText(Name, csAnthropicKeyVariable) and
+      not IsSearchPathVariable(Name) then Target.Add(Variable);
   end;
+  Target.Add('PATH=' + CommandSearchPath());
 end;
 
 function RunShellCommands(const Commands: string;
@@ -388,7 +465,7 @@ begin
     for ParameterPos := 0 to High(csShellParameters) do
       Shell.Parameters.Add(csShellParameters[ParameterPos]);
     Shell.Parameters.Add(Commands);
-    CopyEnvironmentWithoutKeys(Shell.Environment);
+    FillCommandEnvironment(Shell.Environment);
     if DirectoryExists(WorkingDirectory) then
       Shell.FStartDirectory := WorkingDirectory;
     Shell.Options := [poUsePipes, poStderrToOutPut];

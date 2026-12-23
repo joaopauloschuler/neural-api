@@ -35,7 +35,7 @@ uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
-  nchttpbackend, ncproviders, ncsession, ncrepl;
+  nchttpbackend, ncproviders, ncsession, nctools, nctesting, ncrepl;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -187,19 +187,6 @@ type
   public
     constructor Create(AgentLoop: TNCAgentLoop);
   end;
-
-var
-  PassedCount, FailedCount: integer;
-
-procedure Check(Condition: boolean; const Name: string);
-begin
-  if Condition then Inc(PassedCount)
-  else
-  begin
-    Inc(FailedCount);
-    WriteLn('FAILED: ', Name);
-  end;
-end;
 
 { TNCScriptedBackend }
 
@@ -422,25 +409,34 @@ begin
 end;
 
 {$IFDEF UNIX}
-procedure TestCommandsGetNoKeys();
+// The output of Commands when Variables are the environment of this program.
+function OutputWithEnvironment(const Variables: array of string;
+  const Commands: string): string;
 var
-  Path, Output: string;
-  Variables: array[0..4] of PChar;
+  Environment: array of PChar;
   SavedEnvironment: PPChar;
+  VariablePos: integer;
 begin
-  Path := 'PATH=' + GetEnvironmentVariable('PATH');
-  Variables[0] := csOpenAIKeyVariable + '=secret1';
-  Variables[1] := PChar(Path);
-  Variables[2] := csAnthropicKeyVariable + '=secret2';
-  Variables[3] := 'NC_SELFTEST=a=b';
-  Variables[4] := nil;
+  // GetEnvironmentVariableCount goes on returning the count of its first call.
+  SetLength(Environment, Length(Variables) + GetEnvironmentVariableCount() + 1);
+  for VariablePos := 0 to High(Variables) do
+    Environment[VariablePos] := PChar(Variables[VariablePos]);
   SavedEnvironment := envp;
-  envp := @Variables[0];
+  envp := @Environment[0];
   try
-    Output := RunShellCommands('env', 10, 10000).Output;
+    Result := RunShellCommands(Commands, 10, 10000).Output;
   finally
     envp := SavedEnvironment;
   end;
+end;
+
+procedure TestCommandsGetNoKeys();
+var
+  Output: string;
+begin
+  Output := OutputWithEnvironment([csOpenAIKeyVariable + '=secret1',
+    'PATH=' + GetEnvironmentVariable('PATH'), csAnthropicKeyVariable + '=secret2',
+    'NC_SELFTEST=a=b'], 'env');
   Check((Pos('NC_SELFTEST=a=b'#10, Output) > 0) and (Pos('API_KEY', Output) = 0) and
     (Pos('secret', Output) = 0), 'commands do not get the API keys');
 end;
@@ -988,38 +984,6 @@ begin
   end;
 end;
 
-function FileText(const FileName: string): string;
-var
-  Source: TStringStream;
-  SourceFile: TFileStream;
-begin
-  if not FileExists(FileName) then exit('(no file)');
-  Source := TStringStream.Create('');
-  SourceFile := TFileStream.Create(FileName, fmOpenRead);
-  try
-    Source.CopyFrom(SourceFile, 0);
-    Result := Source.DataString;
-  finally
-    SourceFile.Free;
-    Source.Free;
-  end;
-end;
-
-procedure DeleteFolder(const Folder: string);
-var
-  Found: TSearchRec;
-begin
-  if FindFirst(Folder + '*', faAnyFile or faSymLink, Found) = 0 then
-  repeat
-    if (Found.Name = '.') or (Found.Name = '..') then continue;
-    if (Found.Attr and (faDirectory or faSymLink)) = faDirectory then
-      DeleteFolder(Folder + Found.Name + PathDelim)
-    else DeleteFile(Folder + Found.Name);
-  until FindNext(Found) <> 0;
-  FindClose(Found);
-  RemoveDir(Folder);
-end;
-
 // Folder is empty, resolved and ends with a path delimiter.
 procedure TestFileTags(const Folder: string);
 var
@@ -1122,9 +1086,6 @@ begin
   Check(ResolveWriteTarget(Folder + 'loop', '/') = Folder + 'loop', 'link to itself');
   {$ENDIF}
 end;
-
-type
-  TNCFolderTest = procedure(const Folder: string);
 
 {$IFDEF UNIX}
 // The events of a turn in Folder, which is not the current directory.
@@ -1237,22 +1198,6 @@ begin
   Check(Output = 'real'#10, 'a file named bash is not run: ' + Output);
 end;
 {$ENDIF}
-
-procedure TestInTemporaryFolder(FolderTest: TNCFolderTest);
-var
-  Folder: string;
-begin
-  Folder := GetTempFileName('', 'ncselftest');
-  DeleteFile(Folder);
-  Folder := ResolveWriteTarget(Folder, GetCurrentDir()) + PathDelim;
-  Check(ForceDirectories(Folder), 'temporary folder');
-  try
-    FolderTest(Folder);
-  finally
-    DeleteFolder(Folder);
-  end;
-  Check(not DirectoryExists(Folder), 'temporary folder is removed');
-end;
 
 { TNCRecordedTransport }
 
@@ -2311,10 +2256,75 @@ begin
   end;
 end;
 
+{$IFDEF UNIX}
+procedure TestTools(const Folder: string);
+var
+  Session: TNCScriptedSession;
+  Tools: TNCTools;
+  Notice, Prompt, Output, OwnFolder, UserFolder: string;
+
+  procedure SaveTool(const FileName, Commands: string);
+  begin
+    WriteTextFile(FileName, '#!/bin/sh'#10 + Commands + #10, false);
+    FpChmod(FileName, &755);
+  end;
+
+begin
+  OwnFolder := Folder + 'own/';
+  UserFolder := Folder + 'user''s/';
+  SaveTool(OwnFolder + 'ncgood', 'test "$1" = --describe && echo "ncgood: says hello"');
+  SaveTool(OwnFolder + 'other', 'echo "no tool of NeuralCoder"');
+  WriteTextFile(OwnFolder + 'ncnotes', 'not executable', false);
+  SaveTool(UserFolder + 'escape', 'printf "red \033[31m\n"');
+  SaveTool(UserFolder + 'fails', 'echo no; exit 2');
+  SaveTool(UserFolder + 'hangs', 'sleep 30');
+  SaveTool(UserFolder + 'long', 'printf "%0500d\n" 7');
+  SaveTool(UserFolder + 'mine', 'echo "does my work"');
+  SaveTool(UserFolder + 'ncgood', 'echo "hidden by the first one"');
+  SaveTool(UserFolder + 'twolines', 'echo one; echo two');
+  Tools := FindTools(OwnFolder, [UserFolder], Notice);
+  Check(ToolNames(Tools) = 'ncgood, long, mine', 'tools: ' + ToolNames(Tools));
+  if Length(Tools) = 3 then
+    Check((Tools[0].Description = 'says hello') and
+      (Length(Tools[1].Description) = csMaxDescriptionBytes + 3) and
+      (Tools[2].Description = 'does my work'), 'descriptions of the tools');
+  Check((Pos('escape (--describe gives control', Notice) > 0) and
+    (Pos('fails (exit code 2', Notice) > 0) and (Pos('hangs (no answer', Notice) > 0) and
+    (Pos('twolines (--describe gives more', Notice) > 0) and
+    (Length(Notice.Split([#10])) = 4) and (Pos(#27, Notice) = 0),
+    'notice on the tools left out: ' + Notice);
+  Output := OutputWithEnvironment(['PATH=/usr/bin:/bin', csToolDirectoriesVariable +
+    '=' + UserFolder + '::' + Folder + 'none'], 'echo "$PATH"; mine');
+  Check(Output = OwnDirectory() + ':' + UserFolder + ':/usr/bin:/bin'#10'does my work'#10,
+    'PATH of the commands: ' + Output);
+  Output := OutputWithEnvironment(['A=b'], 'echo "$PATH"');
+  Check(AnsiEndsStr(':/usr/bin:/bin'#10, Output),
+    'PATH of the commands without a PATH: ' + Output);
+  Session := TNCScriptedSession.Create(['ok']);
+  try
+    Check(Pos('--help', Session.Content(0)) = 0, 'no program notes without tools');
+    Session.FLoop.Tools := Tools;
+    Session.Take('/cd ' + Folder);
+    Prompt := Session.Content(0);
+    Check((Pos(#10'- ncgood: says hello'#10, Prompt) > 0) and
+      (Pos('PROGRAM --help', Prompt) > 0) and (Pos('twolines', Prompt) = 0) and
+      (Pos('ncedit', Prompt) = 0) and
+      ((Pos(#10'- tmux: ', Prompt) > 0) = IsOnSearchPath('tmux')),
+      'the prompt names the tools');
+    Check(Pos('ncgood, long, mine'#10, Session.Take('/show-config')) > 0,
+      '/show-config lists the tools');
+  finally
+    Session.Free;
+  end;
+  Check(Pos('ncedit FILE --old', ProgramNotes(FindTools('', [], Notice))) = 0,
+    'no advice on ncedit without it');
+  Tools[0].Name := 'ncedit';
+  Check(Pos('ncedit FILE --old', ProgramNotes(Tools)) > 0, 'advice on ncedit');
+end;
+{$ENDIF}
+
 function RunSelfTest(): boolean;
 begin
-  PassedCount := 0;
-  FailedCount := 0;
   TestTagParser();
   TestFileTagParser();
   TestStopScanner();
@@ -2347,6 +2357,9 @@ begin
   TestInTemporaryFolder(@TestSessionFile);
   TestInTemporaryFolder(@TestReplProvider);
   TestInTemporaryFolder(@TestInstructions);
+  {$IFDEF UNIX}
+  TestInTemporaryFolder(@TestTools);
+  {$ENDIF}
   TestEventSplitter();
   TestMessageBytes();
   TestOpenAIProvider();
@@ -2358,8 +2371,7 @@ begin
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestUntrustedCertificate);
   {$ENDIF}
-  WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));
-  Result := FailedCount = 0;
+  Result := ChecksPassed();
 end;
 
 end.

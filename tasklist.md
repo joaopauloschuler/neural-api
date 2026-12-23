@@ -5760,14 +5760,6 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
-- [ ] NC5 — Tool executables. NeuralCoder puts its tools directory on `PATH`
-      and lists each executable there in the system prompt with one line of
-      description; the model reads `<tool> --help` for the rest. Two Pascal
-      tools: `nctree` (directory tree with line counts and, with `-s`,
-      Pascal signatures; the `bptree` equivalent) and `ncedit` (replace one
-      exact string in a file, failing on zero or several matches). The prompt
-      names `tmux`, `xdotool`, ImageMagick, `tesseract` and a headless
-      browser only when each is found on `PATH`.
 - [ ] NC6 — Context length. When the history nears the context length of the
       model, shorten the oldest command outputs first, then summarise the
       oldest steps with the model. `/show-stats` shows tokens used against
@@ -5797,7 +5789,7 @@ reviewer.
       `<parent>-<k>` up to a member limit, `stop` ends them, and a leader
       that exits stops its members. Settings: the agent name (unset means
       messaging is off), the message folders, the poll interval and the
-      member limit. Needs NC5.
+      member limit.
 - [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
       reusing the neuralcoder units (no second loop):
       `TNCAgentLoop.OnEvent` and `RequestStop`, a `TNCApproval` descendant,

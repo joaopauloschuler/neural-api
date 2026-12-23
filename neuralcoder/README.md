@@ -1,0 +1,77 @@
+# NeuralCoder
+
+NeuralCoder is a terminal coding agent in Free Pascal. A language model works on
+a task by writing shell commands; NeuralCoder runs them, sends the output back
+and repeats until the model gives its final answer. There is no function
+calling: a tool is an executable that the commands call. The model is a local
+checkpoint loaded by this library, or a model of an OpenAI-style or Anthropic
+server.
+
+## Build
+
+```
+lazbuild neuralcoder/NeuralCoder.lpi
+lazbuild neuralcoder/nctree.lpi
+lazbuild neuralcoder/ncedit.lpi
+```
+
+The three programs go to `bin/<cpu>-<os>/bin/`. NeuralCoder finds its tools
+beside itself. Each program has a `--selftest`.
+
+## Run
+
+```
+NeuralCoder /path/to/model
+NeuralCoder --provider openai --endpoint http://localhost:8080/v1 --model NAME
+NeuralCoder --provider anthropic
+```
+
+`-p "task"`, or a task piped into stdin, runs one task and ends; otherwise an
+interactive session starts. `--help` lists all options.
+
+## Tags of the model
+
+| Tag | Effect |
+| --- | --- |
+| `<runcode>` | runs shell commands in the working directory |
+| `<savetofile filename="...">` | writes a file |
+| `<appendtofile filename="...">` | appends to a file |
+| `<final_answer>` | ends the turn with the answer |
+
+## Approval
+
+NeuralCoder shows each command block and each file write and asks before it
+acts. `--auto-approve on` or `/auto-approve on` stops the questions.
+
+## Interactive session
+
+- `!CMD` runs a command; `!!CMD` also gives its output to the next task;
+  `!!!CMD` sends the output to the model at once
+- `/auto-approve [on|off]`, `/cd DIR`, `/pwd`, `/model [NAME]`
+- `/clear`, `/undo-steps [N]`, `/session-save FILE`, `/session-load FILE`
+- `/show-config` (also lists the tools), `/show-stats`, `/help`, `/exit`
+- Ctrl-C stops the running task; a `\` at the end of a line continues it
+
+## Tools
+
+- `nctree [folder] [-d DEPTH] [--no-files] [-s] [--skip-dirs A,B]`: directory
+  tree with line counts; `-s` adds the signatures of Pascal files
+- `ncedit FILE --old OLDFILE --new NEWFILE [--all]`: replaces one exact text;
+  `--old-text` and `--new-text` take short texts directly
+
+To add a tool, put an executable in a directory named in `NEURALCODER_TOOLS`. It
+answers `--describe` with one line (its name and what it does) and `--help` with
+its usage. NeuralCoder runs every executable of these directories with
+`--describe` when it starts, so keep only tools there.
+
+The system prompt also names tmux, xdotool, ImageMagick, tesseract and a
+headless browser when they are installed.
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | keys of the providers; commands do not get them |
+| `NEURALCODER_AUTO_APPROVE` | `on` or `off`, when `--auto-approve` is not given |
+| `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |
+| `SSL_CERT_FILE` | file of trusted certificates for https servers |

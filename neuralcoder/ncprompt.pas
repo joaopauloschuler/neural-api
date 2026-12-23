@@ -27,6 +27,9 @@ Coded by Claude (AI).
 
 interface
 
+uses
+  nctools;
+
 const
   // Sent when a reply has neither <runcode> nor <final_answer>.
   csNoTagReminder =
@@ -80,8 +83,11 @@ const
 function InstructionNotes(const FileName, Content: string): string;
 // Task behind Instructions, which may be empty.
 function PrependInstructions(const Task, Instructions: string): string;
-// ExtraInstructions (may be empty) are appended to the system prompt.
-function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string): string;
+// The part of the system prompt on Tools and on known programs found on PATH.
+function ProgramNotes(const Tools: TNCTools): string;
+// ExtraInstructions and Programs, a result of ProgramNotes, may be empty.
+function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
+  const Programs: string = ''): string;
 
 implementation
 
@@ -192,6 +198,71 @@ const
     'IMPORTANT: <final_answer> must contain the complete result on its own. Do not' + LineEnding +
     'expect users to read anything else.' + LineEnding;
 
+type
+  TKnownProgram = record
+    Purpose: integer; // only the first program found for a purpose is named
+    Name, Description: string;
+  end;
+
+const
+  csEditToolName = 'ncedit';
+  csKnownPrograms: array[0..9] of TKnownProgram = (
+    (Purpose: 1; Name: 'tmux';
+     Description: 'long-running or interactive programs in a detached session'),
+    (Purpose: 2; Name: 'xdotool'; Description: 'keyboard and mouse input on X11'),
+    (Purpose: 3; Name: 'magick'; Description: 'change or convert images (ImageMagick)'),
+    (Purpose: 3; Name: {$IFDEF UNIX}'convert'{$ELSE}''{$ENDIF};
+     Description: 'change or convert images (ImageMagick)'),
+    (Purpose: 4; Name: 'import';
+     Description: 'screenshot (ImageMagick): import -window root FILE.png'),
+    (Purpose: 5; Name: 'tesseract';
+     Description: 'text from an image: tesseract FILE.png stdout'),
+    (Purpose: 6; Name: 'chromium';
+     Description: 'rendered web page: chromium --headless --dump-dom URL'),
+    (Purpose: 6; Name: 'chromium-browser';
+     Description: 'rendered web page: chromium-browser --headless --dump-dom URL'),
+    (Purpose: 6; Name: 'google-chrome';
+     Description: 'rendered web page: google-chrome --headless --dump-dom URL'),
+    (Purpose: 6; Name: 'firefox';
+     Description: 'picture of a web page: firefox --headless --screenshot FILE.png URL'));
+
+function ProgramNotes(const Tools: TNCTools): string;
+var
+  Tool: TNCTool;
+  Known: TKnownProgram;
+  HasEditTool: boolean;
+  NamedPurpose: integer;
+  KnownLines: string;
+begin
+  Result := '';
+  HasEditTool := false;
+  for Tool in Tools do
+  begin
+    Result := Result + '- ' + Tool.Name + ': ' + Tool.Description + LineEnding;
+    if Tool.Name = csEditToolName then HasEditTool := true;
+  end;
+  if Result <> '' then
+    Result := 'Your commands can call these programs. PROGRAM --help shows the full' +
+      ' usage:' + LineEnding + Result;
+  if HasEditTool then
+    Result := Result + 'Create a file with <savetofile>. To change a part of a file,' +
+      ' save the old text and' + LineEnding + 'the new text to two temporary files with' +
+      ' <savetofile>, then run:' + LineEnding + csEditToolName +
+      ' FILE --old OLDFILE --new NEWFILE' + LineEnding;
+  KnownLines := '';
+  NamedPurpose := 0;
+  for Known in csKnownPrograms do
+    if (Known.Purpose <> NamedPurpose) and (Known.Name <> '') and
+      IsOnSearchPath(Known.Name) then
+    begin
+      NamedPurpose := Known.Purpose;
+      KnownLines := KnownLines + '- ' + Known.Name + ': ' + Known.Description +
+        LineEnding;
+    end;
+  if KnownLines <> '' then
+    Result := Result + 'These programs are installed too:' + LineEnding + KnownLines;
+end;
+
 function InstructionNotes(const FileName, Content: string): string;
 begin
   Result := 'The folder contains a file with notes.' + LineEnding +
@@ -213,9 +284,12 @@ begin
     ' the following:' + LineEnding + Task;
 end;
 
-function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string): string;
+function NCSystemPrompt(const ExtraInstructions, WorkingDirectory: string;
+  const Programs: string): string;
 begin
-  Result := csSystemPromptBody + LineEnding +
+  Result := csSystemPromptBody + LineEnding;
+  if Programs <> '' then Result := Result + Programs + LineEnding;
+  Result := Result +
     {$IFDEF UNIX}
     'The commands run in ' + ExtractFileName(ShellExecutable()) + ' on ' + {$I %FPCTARGETOS%} + '.' + LineEnding +
     {$ELSE}

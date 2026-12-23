@@ -1,2 +1,4 @@
-# The binary of a plain fpc build; lazbuild writes to bin/.
+# The binaries of a plain fpc build; lazbuild writes to bin/.
 /NeuralCoder
+/ncedit
+/nctree
