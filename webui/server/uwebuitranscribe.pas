@@ -27,10 +27,10 @@ Coded by Claude (AI).
 // /api/uploads/audio); a TWebUITranscribeJob (a TWebUIGenerateJob of kind
 // "transcript") loads the catalogue entry of family "whisper" into a kept
 // TWebUIWhisperModel when needed (examples/WhisperTranscribe's pipeline, on
-// the graphics card or the CPU as the engine settings say), transcribes the sound one part at a
-// time (at most 30 seconds, cut at a pause where WhisperPartStarts finds one)
-// and writes the text to a .txt of the output store. The upload is deleted when the job ends; no copy
-// of the sound is kept.
+// the graphics card or the CPU as the engine settings say), transcribes the sound
+// one part at a time (at most 30 seconds, cut at a pause where
+// WhisperPartStarts finds one) and writes the text to a .txt of the output
+// store. The upload is deleted when the job ends; no copy of the sound is kept.
 
 {$mode objfpc}{$H+}
 

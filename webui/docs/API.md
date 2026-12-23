@@ -1793,7 +1793,8 @@ Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 `Loaded <name>` (only when the model is not the loaded one: it stays loaded
 between requests, as Kokoro); each request adds `Reading the sound`, then
 `Saving the text`. Progress: the sound is cut into parts of at most
-30 seconds (Whisper's window); `step` / `step_count` count them, `detail` "Part 2 of 7";
+30 seconds (Whisper's window); `step` / `step_count` count them, `detail`
+"Part 2 of 7";
 `generating_started_ms` is reset at the first part, so the ETA counts parts
 only. Stop ends the job at the end of the part being transcribed (one part
 cannot be stopped midway).
@@ -1803,9 +1804,9 @@ How it computes: the WAV is read (channels averaged) and resampled to
 part ends in the middle of the quietest 0.15 seconds between its seconds 25
 and 30, when these have at most a quarter of the mean energy of those 5
 seconds; without such a pause the part is 30 seconds long
-(`WhisperPartStarts`). So a 10-minute sound has 20 to 24 parts. Each part becomes an 80-bin log-mel
-spectrogram (`ComputeWhisperLogMel`, padded to 30 s) and goes through the
-encoder; with `language` absent on a multilingual model, the first part
+(`WhisperPartStarts`). So a 10-minute sound has 20 to 24 parts. Each
+part becomes an 80-bin log-mel spectrogram (`ComputeWhisperLogMel`, padded
+to 30 s) and goes through the encoder; with `language` absent on a multilingual model, the first part
 picks the language (the decoder's likeliest language token after
 `<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
 uses it; the decoder then starts from `<|startoftranscript|><|lang|>
