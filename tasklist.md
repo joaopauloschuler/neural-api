@@ -5755,11 +5755,26 @@ reviewer.
       the local one: `--provider local|openai|anthropic`, `--model`,
       `--endpoint`, the key from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`.
       `POST /v1/chat/completions` and `POST /v1/messages`, both with SSE
-      streaming and the two closing tags as stop sequences, through
+      streaming; generation is stopped on the client by `TNCStopScanner`
+      (stop sequences on the server would cut a file body that holds a
+      closing tag), through
       `fphttpclient` + `opensslsockets` + `fpjson`. `--endpoint` also
       reaches ChatServer. Read the current Anthropic API documentation before
       coding that provider. The selftest parses recorded SSE text; it makes no
       network call.
+- [ ] NC12 — Seams in `neuralcoder/` for a second front end (the web UI,
+      NC13). `TNCLocalBackend`: a constructor that borrows a loaded
+      `TChatEngine` (does not free it, restores `OnToken`).
+      `TNCApproval.Approved` becomes virtual. `TNCAgentLoop`: an optional
+      `OnEvent` with an event kind (reply text, command block, file outcome,
+      command output, final answer) beside `OnText`; a stop check and the
+      result `ntrStopped`; consecutive user messages are merged, since a task
+      that follows a step limit or a stop follows a user message and some
+      chat templates raise on that. `RunShellCommands`: a working directory
+      parameter, a stop check in its polling loop, and a child process that
+      closes inherited files and restores SIGPIPE. `NCSystemPrompt` and
+      `ResolveWriteTarget` take the working directory as a parameter. The
+      terminal program behaves as before.
 - [ ] NC4 — Interactive REPL: `/help`, `/exit`, `/clear`, `/cd`, `/pwd`,
       `/model`, `/auto-approve`, `/undo-steps`, `/show-stats`,
       `/show-config` (key masked), `/session-save`, `/session-load`;
@@ -5810,3 +5825,30 @@ reviewer.
       just before the approval question. Show them marked, as the approval
       preview does (`MarkControlCharacters` in `ncapproval.pas`), keeping
       newline and tab; the text sent to the model stays unchanged.
+- [ ] NC13 — Web UI backend of neuralcoder: `webui/server/uwebuicoder.pas`,
+      reusing the neuralcoder units through the seams of NC12 (no second
+      loop). One session in server memory; a turn runs in its own thread and
+      each model reply is one compute job (`TWebUIChatEngineJob`), so the job
+      lane is free while an approval is pending or a command runs. The model
+      is Chat's selected checkpoint; one already loaded for Chat is reused.
+      Routes: `GET /api/coder?after=N` (state, pending approval, events after
+      N; the client polls), `POST /api/coder/task`, `/approval`, `/stop`,
+      `/new`. Events: task, reply text, approval request, decision, file
+      outcome, command output, answer, ended. Security: off unless
+      `WebUIServer --coder FOLDER`, which also fixes the working folder;
+      refuses to start with `--coder` and a non-loopback `--host`; the
+      browser cannot turn on auto-approve nor change the folder, the timeout
+      or the system prompt, and `NEURALCODER_AUTO_APPROVE` is ignored.
+      `API.md` and `SECURITY.md` describe it. The web UI selftest drives the
+      routes with a scripted backend: approve, reject, stale approval id,
+      stop, the refusals. Needs NC12.
+- [ ] NC14 — Web UI screen of neuralcoder: a Coder tile on Home and
+      `#screen-coder` (`client/js/coder.js`). Header: the model choice, the
+      working folder (read-only), New task. Transcript: the reply text, one
+      card per command block or file write with its whole content and target
+      path shown as plain text with control characters marked, then its
+      result, long output collapsed. The pending card has Run or Save file,
+      and Reject; no keyboard shortcut approves. The final answer is rendered
+      as Markdown. Bottom: the task box, Send, Stop. The only setting is the
+      model. A visual mock-up goes to the owner before the screen is coded.
+      Needs NC13.
