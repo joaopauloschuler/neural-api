@@ -341,7 +341,12 @@
       if (!this.detailRequests[id]) {
         var catalogueVersion = this.catalogueVersion;
         var statesCount = this.statesCount;
-        var request = webui.api.get('/api/checkpoints/' + encodeURIComponent(id)).then(function (reply) {
+        // No longer in flight before notify(), so a view can ask again after a dropped reply.
+        var request = webui.api.get('/api/checkpoints/' + encodeURIComponent(id)).finally(function () {
+          if (checkpointStore.detailRequests[id] === request) {
+            delete checkpointStore.detailRequests[id];
+          }
+        }).then(function (reply) {
           if (checkpointStore.catalogueVersion === catalogueVersion) {
             checkpointStore.applyDetails(reply.checkpoint, statesCount);
             checkpointStore.notify();
@@ -352,10 +357,6 @@
             checkpointStore.noteDetailFailure(id);
           }
           throw error;
-        }).finally(function () {
-          if (checkpointStore.detailRequests[id] === request) {
-            delete checkpointStore.detailRequests[id];
-          }
         });
         this.detailRequests[id] = request;
       }
