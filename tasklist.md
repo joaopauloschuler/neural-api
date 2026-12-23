@@ -5765,9 +5765,13 @@ reviewer.
       the `reduction` event. The screenshot note of the system prompt is
       offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
       (X11 programs) do not work.
-- [ ] NC18 — Memory of the vision tower: Qwen3.5-4B on a GPU peaked at
-      24.5 GB of host memory with one 800x500 picture, against 7.7 GB without.
-      Find where the memory goes and reduce it.
+- [ ] NC18 — Vision tower on OpenCL: a first picture still adds about 2 GB of
+      host memory on Qwen3.5-4B. 1.26 GB is the tower's FP32 weights, kept in
+      `TQwen3VLVisionTower.WeightOwner` for the CPU fallback of
+      `TChatEngine` after an OpenCL error: free them once uploaded and read
+      them again from the checkpoint on that fallback. About 0.5 GB (1.2 GB at
+      1600x1000) is freed build memory that glibc keeps: `malloc_trim` after
+      `PrepareNet` returns it.
 - [ ] NC19 — Six OpenCL failures of `TTestNeuralNumerical` on an NVIDIA L4:
       `TestBicubicUpsampleBackwardOpenCLParity`,
       `FusedSDPANonCausalOpenCLParity`, `FusedSDPAFlashCausalOpenCLParity`,

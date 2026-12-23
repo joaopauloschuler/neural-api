@@ -1024,6 +1024,9 @@ type
     // ShareHostOutputsByLiveness through attention, GEGLU, FiLM, pad and crop
     // layers: the same output as unshared over passes on reused storage.
     procedure TestShareHostOutputsAttentionPadCrop;
+    // TNNetGELU, TNNetGELUErf and TNNetFusedSDPA (uncached and cached) share
+    // their host outputs when inference-only; identical to unshared.
+    procedure TestShareHostOutputsGELUFusedSDPA;
     // ShareHostOutputsByLiveness with outputs of several sizes: a slot grows to
     // its largest user, smaller outputs view its prefix; identical to unshared.
     procedure TestShareHostOutputsGrowingSlots;
@@ -87540,6 +87543,107 @@ begin
     end;
     AssertTrue('layers share host storage',
       NetOn.HostSharedOutputLayerCount() > 0);
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
+
+// Twice: conv (Q|K|V) -> TNNetFusedSDPA -> conv -> TNNetGELU or TNNetGELUErf.
+// The second attention runs its cached non-causal forward over CachedTokens rows.
+function BuildGELUFusedSDPAShareTestNet(CachedTokens: integer): TNNet;
+var
+  LayerCnt, NeuronCnt, WeightCnt: integer;
+  CachedAttention: TNNetFusedSDPA;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer(TNNetInput.Create(CachedTokens, 1, 16));
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(48));
+  Result.AddLayer(TNNetFusedSDPA.Create(4, 4, 4, {pCausalMask=}true));
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(32));
+  Result.AddLayer(TNNetGELU.Create());
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(48));
+  CachedAttention := TNNetFusedSDPA.Create(4, 4, 4, {pCausalMask=}false,
+    {pWindow=}0, {pScoreSoftCap=}0, {pCachedForwardNonCausal=}true);
+  CachedAttention.BeginIncrementalDecode(CachedTokens);
+  Result.AddLayer(CachedAttention);
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(32));
+  Result.AddLayer(TNNetGELUErf.Create());
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(8));
+  Result.SetTrainable(false);
+  for LayerCnt := 0 to Result.GetLastLayerIdx() do
+  begin
+    for NeuronCnt := 0 to Result.Layers[LayerCnt].Neurons.Count - 1 do
+      for WeightCnt := 0 to
+        Result.Layers[LayerCnt].Neurons[NeuronCnt].Weights.Size - 1 do
+        Result.Layers[LayerCnt].Neurons[NeuronCnt].Weights.Raw[WeightCnt] :=
+          0.05 + 0.3 * Sin(LayerCnt * 1.3 + NeuronCnt * 0.7 + WeightCnt * 0.31);
+    Result.Layers[LayerCnt].FlushWeightCache();
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestShareHostOutputsGELUFusedSDPA;
+const
+  TokenCount = 8;
+var
+  NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  PassPos, ElementPos, LayerPos, OtherPos, CheckedCount: integer;
+  Layer: TNNetLayer;
+  WasPoisoned, SharesStorage: boolean;
+
+  procedure RunPass(Net: TNNet; Parallel: boolean);
+  var
+    NetLayerPos: integer;
+  begin
+    for NetLayerPos := 0 to Net.GetLastLayerIdx() do
+      if (Net.Layers[NetLayerPos] is TNNetFusedSDPA) and
+        TNNetFusedSDPA(Net.Layers[NetLayerPos]).CacheEnabled then
+        TNNetFusedSDPA(Net.Layers[NetLayerPos]).TruncateCache(0);
+    Net.Compute(Input, 0, Parallel);
+  end;
+
+begin
+  NetOff := BuildGELUFusedSDPAShareTestNet(TokenCount);
+  NetOn := BuildGELUFusedSDPAShareTestNet(TokenCount);
+  Input := TNNetVolume.Create(TokenCount, 1, 16);
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  try
+    NetOn.ShareHostOutputsByLiveness := true;
+    for PassPos := 0 to 3 do
+    begin
+      // A new input each pass: a stale read of reused storage would show.
+      for ElementPos := 0 to Input.Size - 1 do
+        Input.Raw[ElementPos] := 0.7 * Sin(ElementPos * 0.037 + PassPos) + 0.05;
+      RunPass(NetOff, PassPos >= 2);
+      RunPass(NetOn, PassPos >= 2);
+      AssertEquals('pass ' + IntToStr(PassPos) + ': shared vs private', 0,
+        MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+    end;
+    AssertTrue('the output is not trivial',
+      NetOff.GetLastLayer().Output.GetSumSqr() > 1e-3);
+    CheckedCount := 0;
+    for LayerPos := 0 to NetOn.GetLastLayerIdx() do
+    begin
+      Layer := NetOn.Layers[LayerPos];
+      if not ((Layer is TNNetGELU) or (Layer is TNNetGELUErf) or
+        (Layer is TNNetFusedSDPA)) then continue;
+      Inc(CheckedCount);
+      AssertTrue(Layer.ClassName + ' shares', Layer.CanShareHostOutput());
+      SharesStorage := false;
+      for OtherPos := 0 to NetOn.GetLastLayerIdx() do
+        if (OtherPos <> LayerPos) and (Pointer(Layer.Output.FData) =
+          Pointer(NetOn.Layers[OtherPos].Output.FData)) then
+          SharesStorage := true;
+      AssertTrue(Layer.ClassName + ' holds storage another layer also uses',
+        SharesStorage);
+    end;
+    AssertEquals('checked layers', 4, CheckedCount);
   finally
     NeuralPoisonAllocatedData := WasPoisoned;
     Input.Free;

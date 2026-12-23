@@ -2108,6 +2108,7 @@ type
     constructor Create(); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
+    function CanShareHostOutput(): boolean; override;
   end;
 
   /// GELU with the EXACT erf form (no tanh approximation):
@@ -2124,6 +2125,7 @@ type
     constructor Create(); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
+    function CanShareHostOutput(): boolean; override;
   end;
 
   /// Mish activation function.
@@ -5828,6 +5830,8 @@ type
     // head size and window, Owner earlier in the net, and no OpenCL on
     // either. Their caches would then hold identical rows.
     function CanShareKVCacheOf(Owner: TNNetFusedSDPA): boolean;
+    // Every forward writes each head's slice of each row in full.
+    function CanShareHostOutput(): boolean; override;
     // Arms the cached path as a KV ALIAS of Owner (armed, empty; see
     // CanShareKVCacheOf): this layer keeps no K/V storage, never appends, and
     // scores its own queries over Owner's cache rows, so its output is
@@ -18054,6 +18058,9 @@ type
       // Arms FDotCL on FWeightOwner's lent weights (no upload); re-arming the
       // owner with changed weights leaves this layer on the old buffers.
       function BorrowOwnerOpenCLWeights(pNumBs: integer): boolean;
+      // Uploads the FP32 weights, then frees the storage of FConcatedWeights and
+      // FConcatedWInter (their sizes stay) when no host forward reads them.
+      procedure UploadAndReleaseWeightCaches();
       // True when the device gathers the column matrix of this armed layer, so
       // the host FInputPrepared needs no storage. False here.
       function ColumnMatrixBuiltOnDevice(): boolean; virtual;
@@ -21853,6 +21860,7 @@ type
       // on destroy. DisableOpenCL audits what is left. Coded by Claude (AI).
       FOpenCLOwned: TList;
       FForceOpenCL: boolean;
+      FReleaseUploadedWeightCaches: boolean;
       FShareOpenCLOutputsByLiveness: boolean;
       FFuseOpenCLResidualSums: boolean;
       // PlanOpenCLResidualFusion linked at least one linear to a sum.
@@ -23952,6 +23960,11 @@ type
       function OpenCLSharedOutputPrivateBytes(): int64;
       // Layer LayerIdx writes its OpenCL output into one of this net's slots now.
       function OpenCLOutputInSharedSlot(LayerIdx: integer): boolean;
+      // Read when armed (default false): a low-memory pointwise convolution with
+      // FP32 weights uploads them at once and frees both host copies it made for
+      // the upload; its neurons keep the weights for a host forward.
+      property ReleaseUploadedWeightCaches: boolean
+        read FReleaseUploadedWeightCaches write FReleaseUploadedWeightCaches;
       // Read when armed: dead outputs' OpenCL buffers are reused (one shared
       // queue only). Caller requirements: see TNNet.PlanOutputSlotsByLiveness.
       property ShareOpenCLOutputsByLiveness: boolean
@@ -30034,6 +30047,11 @@ begin
   FActivationOpcode := csActGELU; // tanh approximation
 end;
 
+function TNNetGELU.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetGELU.Compute();
 var
   LocalSize, SizeM1: integer;
@@ -30124,6 +30142,11 @@ constructor TNNetGELUErf.Create();
 begin
   inherited Create();
   FActivationOpcode := csActGELUErf; // exact erf form
+end;
+
+function TNNetGELUErf.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 procedure TNNetGELUErf.Compute();
@@ -40403,6 +40426,11 @@ end;
 function TNNetFusedSDPA.KVCacheSource(): TNNetFusedSDPA;
 begin
   if Assigned(FKVCacheOwner) then Result := FKVCacheOwner else Result := Self;
+end;
+
+function TNNetFusedSDPA.CanShareHostOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and (ClassType = TNNetFusedSDPA);
 end;
 
 function TNNetFusedSDPA.CanShareKVCacheOf(Owner: TNNetFusedSDPA): boolean;
@@ -93683,9 +93711,12 @@ begin
       if not FQuantInt8 and not FQuantInt4 and not DropsLowMemoryWeightCaches() and
         not FBuildLinkPending and not FSkipSharedCacheRebuild then
       begin
+        // UploadAndReleaseWeightCaches may have freed their storage.
+        if not FConcatedWeights.HasData() then FConcatedWeights.UnshareData();
         FNeuronWeightList.ConcatInto(FConcatedWeights);
         if FShouldInterleaveWeights then
         begin
+          if not FConcatedWInter.HasData() then FConcatedWInter.UnshareData();
           FConcatedWInter.InterleaveWithXFrom(FConcatedWeights, FVectorSize);
         end;
       end;
@@ -94642,6 +94673,16 @@ begin
   // PrepareInputForConvolutionFast also gives storage if the host builds it.
   if (FQuantInt8 or FQuantInt4) and (not FPointwise) and
     (not ColumnMatrixBuiltOnDevice()) then FInputPrepared.UnshareData();
+  if FNN.FReleaseUploadedWeightCaches then UploadAndReleaseWeightCaches();
+end;
+
+procedure TNNetConvolutionBase.UploadAndReleaseWeightCaches();
+begin
+  // A low-memory host forward reads the neurons, never these copies.
+  if (not FPointwise) or (not FLowMemory) or (not SupportsLowMemory()) or
+    FWeightCachesFromOwner or (not Assigned(LendOpenCLWeights())) then exit;
+  FConcatedWeights.ReleaseData();
+  FConcatedWInter.ReleaseData();
 end;
 
 function TNNetConvolutionBase.OpenCLWeightsShareable(): boolean;

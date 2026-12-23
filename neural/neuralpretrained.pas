@@ -118199,8 +118199,10 @@ function AddQwen3VLVisionActivation(NN: TNNet;
   HiddenAct: TClipHiddenAct): TNNetLayer;
 begin
   case HiddenAct of
-    chaGeluTanh: Result := NN.AddLayer(TNNetGELU.Create());
-    chaGeluExact: Result := NN.AddLayer(TNNetGELUErf.Create());
+    chaGeluTanh:
+      Result := NN.AddLayer(TNNetGELU.Create().SetTrainable(false));
+    chaGeluExact:
+      Result := NN.AddLayer(TNNetGELUErf.Create().SetTrainable(false));
     else
     begin
       Result := nil;
@@ -118211,7 +118213,8 @@ begin
   end;
 end;
 
-// One pre-LayerNorm block over XInput (N,1,Hidden), bidirectional over all N.
+// One pre-LayerNorm block over XInput (N,1,Hidden), bidirectional over all N;
+// every layer is attached inference-only, so no training buffer is ever sized.
 // CacheOwner <> nil: the attention reuses CacheOwner's K/V cache storage.
 function AddQwen3VLVisionBlock(NN: TNNet; XInput: TNNetLayer;
   const Vision: TQwen3VLVisionConfig; CacheOwner: TNNetFusedSDPA;
@@ -118226,20 +118229,22 @@ begin
   // is (k, k + head_dim/2), h for k < head_dim/4, else w.
   RopePairs := HeadDim div 4;
   Block.Norm1 := NN.AddLayerAfter(
-    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps), XInput);
-  Block.QProj := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Hidden),
-    Block.Norm1);
-  Block.KProj := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Hidden),
-    Block.Norm1);
-  Block.VProj := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Hidden),
-    Block.Norm1);
+    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false),
+    XInput);
+  Block.QProj := NN.AddLayerAfter(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false), Block.Norm1);
+  Block.KProj := NN.AddLayerAfter(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false), Block.Norm1);
+  Block.VProj := NN.AddLayerAfter(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false), Block.Norm1);
   Block.QRope := TNNetAxialRotaryEmbedding.Create(Vision.RopeTheta, 0,
     RopePairs, RopePairs, HeadDim);
-  NN.AddLayerAfter(Block.QRope, Block.QProj);
+  NN.AddLayerAfter(Block.QRope.SetTrainable(false), Block.QProj);
   Block.KRope := TNNetAxialRotaryEmbedding.Create(Vision.RopeTheta, 0,
     RopePairs, RopePairs, HeadDim);
-  NN.AddLayerAfter(Block.KRope, Block.KProj);
-  NN.AddLayer(TNNetDeepConcat.Create([Block.QRope, Block.KRope, Block.VProj]));
+  NN.AddLayerAfter(Block.KRope.SetTrainable(false), Block.KProj);
+  NN.AddLayer(TNNetDeepConcat.Create([Block.QRope, Block.KRope,
+    Block.VProj]).SetTrainable(false));
   Block.Attn := TNNetFusedSDPA.Create(Vision.NumHeads, Vision.NumHeads,
     HeadDim, {pCausalMask=}false, {pWindow=}0, {pScoreSoftCap=}0,
     {pCachedForwardNonCausal=}true);
@@ -118249,16 +118254,20 @@ begin
   // Blocks run one after another and never read their cache again, so one
   // storage serves them all; sharing right away keeps a single extra cache.
   if Assigned(CacheOwner) then Block.Attn.ShareCacheStorageWith(CacheOwner);
-  NN.AddLayer(Block.Attn);
-  Block.OutProj := NN.AddLayer(TNNetPointwiseConvLinear.Create(Hidden));
-  Residual1 := NN.AddLayer(TNNetSum.Create([Block.OutProj, XInput]));
+  NN.AddLayer(Block.Attn.SetTrainable(false));
+  Block.OutProj := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false));
+  Residual1 := NN.AddLayer(
+    TNNetSum.Create([Block.OutProj, XInput]).SetTrainable(false));
   Block.Norm2 := NN.AddLayer(
-    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps));
-  Block.Fc1 := NN.AddLayer(
-    TNNetPointwiseConvLinear.Create(Vision.IntermediateSize));
+    TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false));
+  Block.Fc1 := NN.AddLayer(TNNetPointwiseConvLinear.Create(
+    Vision.IntermediateSize).SetTrainable(false));
   AddQwen3VLVisionActivation(NN, Vision.HiddenAct);
-  Block.Fc2 := NN.AddLayer(TNNetPointwiseConvLinear.Create(Hidden));
-  Block.Output := NN.AddLayer(TNNetSum.Create([Block.Fc2, Residual1]));
+  Block.Fc2 := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(Hidden).SetTrainable(false));
+  Block.Output := NN.AddLayer(
+    TNNetSum.Create([Block.Fc2, Residual1]).SetTrainable(false));
   Result := Block.Output;
 end;
 
@@ -118275,19 +118284,24 @@ begin
   MergedCount := XInput.Output.SizeX div GroupArea;
   if PostShuffleNorm then
   begin
-    NN.AddLayerAfter(TNNetReshape.Create(MergedCount, 1, MergedDepth), XInput);
+    NN.AddLayerAfter(TNNetReshape.Create(MergedCount, 1,
+      MergedDepth).SetTrainable(false), XInput);
     Merger.Norm := NN.AddLayer(
-      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps));
+      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false));
   end
   else
   begin
     Merger.Norm := NN.AddLayerAfter(
-      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps), XInput);
-    NN.AddLayer(TNNetReshape.Create(MergedCount, 1, MergedDepth));
+      TNNetTokenLayerNorm.Create(csQwen3VLVisionNormEps).SetTrainable(false),
+      XInput);
+    NN.AddLayer(TNNetReshape.Create(MergedCount, 1,
+      MergedDepth).SetTrainable(false));
   end;
-  Merger.Fc1 := NN.AddLayer(TNNetPointwiseConvLinear.Create(MergedDepth));
-  NN.AddLayer(TNNetGELUErf.Create()); // nn.GELU()
-  Merger.Fc2 := NN.AddLayer(TNNetPointwiseConvLinear.Create(Vision.OutHidden));
+  Merger.Fc1 := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(MergedDepth).SetTrainable(false));
+  NN.AddLayer(TNNetGELUErf.Create().SetTrainable(false)); // nn.GELU()
+  Merger.Fc2 := NN.AddLayer(
+    TNNetPointwiseConvLinear.Create(Vision.OutHidden).SetTrainable(false));
   Result := Merger.Fc2;
 end;
 
@@ -118327,8 +118341,10 @@ begin
     Vision.Hidden));
   Tower.PositionInput := PositionInput;
   Tower.PatchEmbed := NN.AddLayerAfter(
-    TNNetPointwiseConvLinear.Create(Vision.Hidden), PatchInput);
-  X := NN.AddLayer(TNNetSum.Create([Tower.PatchEmbed, PositionInput]));
+    TNNetPointwiseConvLinear.Create(Vision.Hidden).SetTrainable(false),
+    PatchInput);
+  X := NN.AddLayer(
+    TNNetSum.Create([Tower.PatchEmbed, PositionInput]).SetTrainable(false));
   SetLength(Tower.Blocks, Vision.Depth);
   SetLength(Tower.DeepStack, Length(Vision.DeepStackIndexes));
   MaxBlockPos := Vision.Depth - 1;
@@ -118558,6 +118574,8 @@ begin
   BuildQwen3VLVisionPositions(GridH, GridW, FConfig.SpatialMergeSize, PosH,
     PosW);
   FNet := TNNet.Create();
+  // Set before the first layer: the build then holds no planned activations.
+  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   FNet.BuildWeightOwner := FWeightOwner;
   BuildQwen3VLVisionTowerNet(FNet, FConfig, GridH, GridW, FNetLayers);
   FNet.BuildWeightOwner := nil;
@@ -118572,12 +118590,12 @@ begin
   Qwen3VLInterpolatePositionTable(FPositionTable, GridH, GridW,
     FConfig.SpatialMergeSize, FPositionRows);
   PrepareInferenceThreads(FNet, FParallel, FMaxThreads);
-  FNet.ShareHostOutputsByLiveness := FShareHostOutputs;
   {$IFDEF OpenCL}
   if Assigned(FOpenCLContextNet) then
   begin
     if not FWeightOwnerOnOpenCL then
     begin
+      FWeightOwner.ReleaseUploadedWeightCaches := true;
       ArmWeightOwnerInOpenCLContext(FWeightOwner, FOpenCLContextNet,
         FOpenCLHasSharedKernel);
       FWeightOwnerOnOpenCL := true;

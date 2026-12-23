@@ -1443,6 +1443,12 @@ type
     // Merged of both fixture images with Net on OpenCL (every layer forced)
     // equals the CPU tower's within 1e-4; every layer class reached OpenCL.
     procedure TestQwen35VLVisionTowerOpenCLParity;
+    // PrepareNet leaves every activation unallocated and no layer trainable;
+    // the shared outputs give the same Merged as unshared ones.
+    procedure TestQwen35VLVisionTowerHostMemory;
+    // ReleaseUploadedWeightCaches frees both host weight copies of an armed
+    // owner; borrowers, a new arming and the CPU forward give the same output.
+    procedure TestReleaseUploadedWeightCaches;
     procedure TestQwen35TextOnlyMRoPEEqualsRoPE;
     procedure TestQwen35VLLogitParity;
     procedure TestQwen35VLStreamedDecodeParity;
@@ -46441,6 +46447,192 @@ begin
     ContextNet.Free;
     RefRoot.Free;
     RefJson.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestQwen35VLVisionTowerHostMemory;
+const
+  GridSide = 4;
+var
+  Config: TQwen3VLConfig;
+  Processor: TQwen3VLImageProcessorConfig;
+  Reader: TNNetSafeTensorsReader;
+  Tower: TQwen3VLVisionTower;
+  Patches, SharedMerged, PrivateMerged: TNNetVolume;
+  ValuePos, LayerPos: integer;
+  Layer: TNNetLayer;
+  SharedBytes, PrivateBytes: int64;
+  WasPoisoned: boolean;
+begin
+  Config := ReadQwen3VLConfigFromJSONFile(
+    FixturePath('tiny_qwen3_5_vl_config.json'));
+  Processor := ReadQwen3VLImageProcessorConfig(
+    FixturePath('tiny_qwen3_5_vl_preprocessor_config.json'), Config.Vision);
+  Tower := nil;
+  Patches := TNNetVolume.Create(GridSide * GridSide, 1,
+    3 * Config.Vision.PatchSize * Config.Vision.PatchSize);
+  SharedMerged := TNNetVolume.Create;
+  PrivateMerged := TNNetVolume.Create;
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_qwen3_5_vl.safetensors'));
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  try
+    for ValuePos := 0 to Patches.Size - 1 do
+      Patches.FData[ValuePos] := 0.9 * Sin(ValuePos * 0.013);
+    Tower := TQwen3VLVisionTower.CreateFromReader(Reader, Config.Vision,
+      Processor, 'model.visual.');
+    Tower.ShareHostOutputs := true;
+    Tower.PrepareNet(GridSide, GridSide);
+    for LayerPos := 1 to Tower.Net.GetLastLayerIdx() do
+    begin
+      Layer := Tower.Net.Layers[LayerPos];
+      AssertFalse('layer ' + IntToStr(LayerPos) + ' ' + Layer.ClassName +
+        ' is inference-only', Layer.IsTrainable);
+      if (Layer is TNNetInput) or (Layer is TNNetReshape) then continue;
+      AssertTrue(Layer.ClassName + ' shares', Layer.CanShareHostOutput());
+      AssertFalse('layer ' + IntToStr(LayerPos) + ' ' + Layer.ClassName +
+        ' has no activation before the forward', Layer.Output.HasData());
+    end;
+    Tower.EncodePatches(Patches, GridSide, GridSide, SharedMerged, []);
+    SharedBytes := Tower.Net.HostSharedOutputBytes();
+    PrivateBytes := Tower.Net.HostSharedOutputPrivateBytes();
+    AssertTrue('the shared storage (' + IntToStr(SharedBytes) + ' B) is below' +
+      ' half of the outputs it holds (' + IntToStr(PrivateBytes) + ' B)',
+      SharedBytes * 2 < PrivateBytes);
+    Tower.ReleaseNet();
+    Tower.ShareHostOutputs := false;
+    Tower.EncodePatches(Patches, GridSide, GridSide, PrivateMerged, []);
+    AssertEquals('unshared: no shared bytes', 0,
+      Tower.Net.HostSharedOutputBytes());
+    AssertTrue('Merged is not zero', PrivateMerged.GetSumSqr() > 0);
+    AssertEquals('shared vs unshared', 0,
+      MaxAbsVolumeDiff(SharedMerged, PrivateMerged), 0);
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    Reader.Free;
+    PrivateMerged.Free;
+    SharedMerged.Free;
+    Patches.Free;
+    Tower.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestReleaseUploadedWeightCaches;
+{$IFDEF OpenCL}
+const
+  InputDepth = 16;
+  HiddenDepth = 32;
+  OutputDepth = 8;
+var
+  ContextNet, KeepingOwner, ReleasingOwner, Borrower: TNNet;
+  Input, CPUOutput: TNNetVolume;
+  ArmingPos, LayerPos, NeuronPos, WeightPos: integer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  function BuildNet(TokenCount: integer; WeightOwner: TNNet): TNNet;
+  begin
+    Result := TNNet.Create();
+    Result.BuildWeightOwner := WeightOwner;
+    Result.AddLayer(TNNetInput.Create(TokenCount, 1, InputDepth));
+    Result.AddLayer(
+      TNNetPointwiseConvLinear.Create(HiddenDepth).SetTrainable(false));
+    Result.AddLayer(
+      TNNetPointwiseConvLinear.Create(OutputDepth).SetTrainable(false));
+    Result.BuildWeightOwner := nil;
+    Result.SetTrainable(false);
+  end;
+
+  // A borrower of another token count on OpenCL against the CPU forward.
+  procedure CheckBorrower(TokenCount: integer; const What: string);
+  var
+    ValuePos: integer;
+  begin
+    Input.ReSize(TokenCount, 1, InputDepth);
+    for ValuePos := 0 to Input.Size - 1 do
+      Input.FData[ValuePos] := 0.8 * Sin(ValuePos * 0.053 + TokenCount);
+    Borrower := BuildNet(TokenCount, KeepingOwner);
+    Borrower.Compute(Input);
+    CPUOutput.Copy(Borrower.GetLastLayer().Output);
+    Borrower.Free;
+    Borrower := BuildNet(TokenCount, ReleasingOwner);
+    Borrower.ForceOpenCL(true);
+    Borrower.EnableOpenCLInContextOf(ContextNet, true);
+    Borrower.Compute(Input);
+    Borrower.GetLastLayer().ForceOutputOnRAM();
+    AssertTrue(What + ': ran on OpenCL',
+      Borrower.GetLastLayer().ForwardGPUCnt > 0);
+    AssertTrue(What + ': the output is not zero', CPUOutput.GetSumSqr() > 0);
+    AssertEquals(What + ': OpenCL vs CPU', 0,
+      MaxAbsVolumeDiff(CPUOutput, Borrower.GetLastLayer().Output), 1e-5);
+    FreeAndNil(Borrower);
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Borrower := nil;
+  KeepingOwner := BuildNet(4, nil);
+  ReleasingOwner := BuildNet(4, nil);
+  ContextNet := CreateOpenCLContextNet(PlatformId, DeviceId, true);
+  Input := TNNetVolume.Create;
+  CPUOutput := TNNetVolume.Create;
+  try
+    AssertTrue('OpenCL context net', Assigned(ContextNet));
+    for LayerPos := 1 to 2 do
+    begin
+      for NeuronPos := 0 to KeepingOwner.Layers[LayerPos].Neurons.Count - 1 do
+        with KeepingOwner.Layers[LayerPos].Neurons[NeuronPos] do
+          for WeightPos := 0 to Weights.Size - 1 do
+            Weights.FData[WeightPos] :=
+              0.2 * Sin(LayerPos * 1.3 + NeuronPos * 0.7 + WeightPos * 0.31);
+      KeepingOwner.Layers[LayerPos].FlushWeightCache();
+    end;
+    ReleasingOwner.CopyWeights(KeepingOwner);
+    ReleasingOwner.ReleaseUploadedWeightCaches := true;
+    for ArmingPos := 0 to 1 do
+    begin
+      ArmWeightOwnerInOpenCLContext(KeepingOwner, ContextNet, true);
+      ArmWeightOwnerInOpenCLContext(ReleasingOwner, ContextNet, true);
+      for LayerPos := 1 to 2 do
+        AssertEquals('layer ' + IntToStr(LayerPos) +
+          ': two weight copies fewer in host memory',
+          2 * int64(ReleasingOwner.Layers[LayerPos].CountWeights()) *
+          csNeuralFloatSize, KeepingOwner.Layers[LayerPos].NonWeightBytes() -
+          ReleasingOwner.Layers[LayerPos].NonWeightBytes());
+      DisarmWeightOwnerFromOpenCL(KeepingOwner);
+      CheckBorrower(6, 'arming ' + IntToStr(ArmingPos) + ', 6 tokens');
+      CheckBorrower(9, 'arming ' + IntToStr(ArmingPos) + ', 9 tokens');
+      DisarmWeightOwnerFromOpenCL(ReleasingOwner);
+      Input.ReSize(4, 1, InputDepth);
+      Input.Fill(0.3);
+      KeepingOwner.Compute(Input);
+      ReleasingOwner.Compute(Input);
+      AssertEquals('CPU forward after disarming', 0,
+        MaxAbsVolumeDiff(KeepingOwner.GetLastLayer().Output,
+        ReleasingOwner.GetLastLayer().Output), 0);
+    end;
+    // A weight update of an armed owner rebuilds the freed copies.
+    ArmWeightOwnerInOpenCLContext(ReleasingOwner, ContextNet, true);
+    ReleasingOwner.Layers[1].FlushWeightCache();
+    CheckBorrower(5, 'after a weight update');
+  finally
+    CPUOutput.Free;
+    Input.Free;
+    Borrower.Free;
+    ReleasingOwner.Free;
+    KeepingOwner.Free;
+    ContextNet.Free;
   end;
 end;
 {$ELSE}
