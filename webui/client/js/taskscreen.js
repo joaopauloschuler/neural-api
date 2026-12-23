@@ -1441,6 +1441,13 @@
       webui.onSystem(restoreRunningJob);
     }
     document.addEventListener('webui:route', openAddress);
+    // An Activity link to the address already open fires no hashchange.
+    byId('jobs-panel').addEventListener('click', function (event) {
+      var link = event.target.closest('a');
+      if (linkedId && link && link.hash === window.location.hash) {
+        openAddress();
+      }
+    });
     // The first webui:route came before this script; the list's reply opens the result.
     linkedId = webui.outputIdOfHash(config.kind) || null;
     validate();

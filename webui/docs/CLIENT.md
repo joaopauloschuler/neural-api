@@ -345,14 +345,15 @@ Stopping one job from Activity ends only that job. `sessionStorage`
 A closed tab loses the batch: its jobs run on, and Activity can stop them.
 
 A result named by the address (`#image/<id>`): the component reads the address
-at creation and on `webui:route`, and shows that result without playing it and
-scrolls it into view. While the address names a result, list requests ask for
-200 and the list reaches down to it. `#<screen>-link-notice`, above the result
-panel, says "This result is no longer on the server." only after such a reply
-without it; a failed request says nothing. Another result in the result area
-(a row, a new job, the user's Delete) or a submit puts the screen's own address
-back with `history.replaceState`, so the same link works again. An address
-without an id leaves the shown result alone.
+at creation, on `webui:route` and on a press of an Activity link to the address
+already open, and shows that result without playing it and scrolls it into
+view. While the address names a result, list requests ask for 200 and the list
+reaches down to it. `#<screen>-link-notice`, above the result panel, says "This
+result is no longer on the server." only after such a reply without it; a
+failed request says nothing. Another result in the result area (a row, a new
+job, the user's Delete) or a submit puts the screen's own address back with
+`history.replaceState`, so the same link works again. An address without an id
+leaves the shown result alone.
 
 What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
 and restores it; validates on every input through
