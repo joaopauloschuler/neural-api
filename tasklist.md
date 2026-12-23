@@ -2160,6 +2160,9 @@ Chat runs used the page defaults (int4, graphics card on, prefill window 16,
 tail 0) unless an item says otherwise. Peak RSS is `VmHWM` of a fresh server
 per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
 
+- [ ] `LoadLlamaLinearWeights` (`neural/neuralpretrained.pas`) starts every
+      error with "Llama import:", also when a VAE or UNet loader calls it, so
+      the web UI names Llama in the load error of an image model.
 - [ ] Stable Diffusion memory left after the 2026-12-15 fix (read in the code,
       not measured unless said):
       - [ ] A fresh server reaches 6.6 GB at the end of "Reading the image

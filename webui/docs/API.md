@@ -1014,8 +1014,7 @@ the MusicGen decoder again (whenever the prompt's token count or the clip
 length changes): the job then adds those phase lines and reports the detail
 `Preparing the model for this request` with no fraction. When such a rebuild
 cannot read its weights, the job fails with the load sentence
-(`CheckpointLoadFailureText`: "... could not be loaded (...). If its files
-are damaged, delete it on the Models screen and download it again.");
+(`CheckpointLoadFailureText`);
 running out of memory says "The server ran out of memory while making the
 music. Choose a shorter length or a smaller model."; another failure while
 generating says "The music could not be made (...). Change the description
