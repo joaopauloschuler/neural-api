@@ -1,4 +1,4 @@
-// "All held-out pictures" in View pictures: starts a classifier_check job of the shown dataset, follows it in
+// "Check every held-out picture" in View pictures: starts a classifier_check job of the shown dataset, follows it in
 // webui.jobs and shows its counts. dataset-pictures.js calls show and hide.
 (function () {
   'use strict';
@@ -151,7 +151,12 @@
     if (!shown) {
       return;
     }
-    var job = shown.job = newestJob();
+    var job = newestJob();
+    if (job && !(shown.job && shown.job.id === job.id)) {
+      // A start whose reply was lost still made this check.
+      shown.problem = '';
+    }
+    shown.job = job;
     var isActive = isRunning(job);
     var hasEnded = !isActive && shown.isActive;
     var focused = document.activeElement;
@@ -169,11 +174,9 @@
       shown.resultJobId = job.id;
       showResult(job);
     }
-    // The focused button goes, so the focus moves to what takes its place.
-    if (isActive && controls.contains(focused)) {
-      stop.focus();
-    } else if (!isActive && focused === stop) {
-      (result.hidden ? start : byId('dataset-check-result-heading')).focus();
+    // The focused part goes, also when another tab starts a check, so the focus moves to what takes its place.
+    if (section.contains(focused) && !focused.getClientRects().length) {
+      (isActive ? stop : result.hidden ? start : byId('dataset-check-result-heading')).focus();
     }
     // The alert speaks a failure itself.
     if (hasEnded && job && job.state !== 'failed') {
@@ -218,6 +221,7 @@
   // The restarted program has no earlier check and gives the job ids again.
   document.addEventListener('webui:server-restart', function () {
     if (shown && shown.job) {
+      webui.jobs.unfollow(shown.job.id);
       shown.problem = isRunning(shown.job) ? LOST_TEXT : '';
       shown.job = null;
       shown.resultJobId = null;

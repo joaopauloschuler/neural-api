@@ -244,11 +244,12 @@ summary:focus-visible {
 
 /* A screen's h1 takes the focus on a screen change so screen readers start
    there (also the Models pane's h2 when it opens, and the add dialog's result
-   h3); it is not a control, so
-   it gets no focus ring. */
+   h3 and the dataset check's result h4); it is not a control, so it gets no
+   focus ring. */
 h1[tabindex="-1"]:focus,
 h2[tabindex="-1"]:focus,
-h3[tabindex="-1"]:focus {
+h3[tabindex="-1"]:focus,
+h4[tabindex="-1"]:focus {
   outline: none;
 }
 
