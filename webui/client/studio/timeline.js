@@ -365,7 +365,7 @@ const renames = [];
 
 // Follow the section named `name` at the click through renames saved before its edit runs. Returns a
 // reader of the current score: {data, name}, or {refused}, the answer that says why not.
-function followSection(name) {
+export function followSection(name) {
   const known = renames.length;
   return () => {
     let data;

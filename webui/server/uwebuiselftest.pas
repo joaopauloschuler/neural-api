@@ -6562,11 +6562,11 @@ function RunWebUISelfTest(): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     SessionStore: TWebUISynthSessionStore;
-    TempRoot, SessionsDir, Id, SecondId, ThirdId, EditId, ErrorCodes, Body, Key,
+    TempRoot, SessionsDir, Id, SecondId, ThirdId, EditId, ErrorCodes, Body, Key, NotesFile, NoteStart,
       Url, Reindented, AgentId: string;
     Answer, Reply, Session: TJSONObject;
     Versions: TJSONArray;
-    ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId: integer;
+    ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId, Revision: integer;
     IsDone, IsRight: boolean;
     StudioFeature: TWebUISynthStudioFeature;
 
@@ -8143,7 +8143,51 @@ function RunWebUISelfTest(): integer;
         '{"session": "' + EditId + '", "id": "n1"}');
       Check(ErrorCodes = '400 delete_invalid, 400 note_change_missing', 'studio: notes/update' +
         ' refuses "delete" that is not true or false, and no change at all: ' + ErrorCodes);
-      SaveTextFile(SessionsDir + '/' + EditId + '/notes.json', '{broken');
+      // One request_id pins one note; no request_id pins a new note each time.
+      NotesFile := SessionsDir + '/' + EditId + '/notes.json';
+      NoteStart := '{"session": "' + EditId + '", "seconds": 1, "text": ';
+      Reply := Post('notes', NoteStart + '"it drags", "request_id": "r1"}');
+      IsRight := (Reply <> nil) and (Reply.Get('note', '') = 'n2') and
+        (Reply.Arrays['notes'].Objects[0].Find('request_id') = nil) and
+        (Pos('"request_id" : "r1"', FileBytes(NotesFile)) > 0);
+      Body := FileBytes(NotesFile);
+      Revision := 0;
+      if IsRight then Revision := Reply.Get('revision', 0);
+      Reply := Post('notes', NoteStart + '" it  drags", "version": 99, "request_id": "r1"}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('note', '') = 'n2') and
+        (Reply.Arrays['notes'].Count = 1) and (Reply.Get('revision', 0) = Revision) and
+        (FileBytes(NotesFile) = Body);
+      Reply := Post('notes', NoteStart + '"it rushes", "request_id": "r1"}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('note', '') = 'n2') and
+        (Reply.Arrays['notes'].Count = 1) and (Reply.Get('revision', 0) > Revision) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'it rushes');
+      Post('notes', NoteStart + '"same"}');
+      Reply := Post('notes', NoteStart + '"same"}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Arrays['notes'].Count = 3);
+      Post('notes/update', '{"session": "' + EditId + '", "id": "n2", "delete": true}');
+      Reply := Post('notes', NoteStart + '"it drags", "request_id": "r1"}');
+      Check(IsRight and (Reply <> nil) and (Reply.Get('note', '') = 'n5') and
+        (Reply.Arrays['notes'].Count = 3), 'studio: a repeated request_id returns its note' +
+        ' unchanged, or with the changed words; a deleted note is pinned anew; without' +
+        ' request_id the same words pin two notes');
+      Body := '';
+      for ItemPos := 2 to csSynthStudioMaxNotes do
+        Body := Body + ',{"id":"n' + IntToStr(ItemPos) + '","text":"x","section":"a","answers":[]}';
+      SaveTextFile(NotesFile, '{"format":1,"next":' + IntToStr(csSynthStudioMaxNotes + 1) +
+        ',"notes":[{"id":"n1","text":"x","section":"a","answers":[],"request_id":"r1"}' + Body + ']}');
+      Reply := Post('notes', NoteStart + '"it drags", "request_id": "r1"}');
+      IsRight := (Reply <> nil) and (Reply.Get('note', '') = 'n1') and
+        (Reply.Arrays['notes'].Count = csSynthStudioMaxNotes) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'it drags');
+      ErrorCodes := Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": "r2"}') +
+        ', ' + Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": ""}') +
+        ', ' + Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": 7}') +
+        ', ' + Server.Refusal(csStudio + 'notes', NoteStart + '"a", "request_id": "' +
+        StringOfChar('r', csSynthStudioRequestIdMaxChars + 1) + '"}');
+      Check(IsRight and (ErrorCodes = '409 notes_full, 400 request_id_invalid, 400' +
+        ' request_id_invalid, 400 request_id_invalid'), 'studio: a repeated request_id works at' +
+        ' the note limit; a request_id is 1 to 64 characters: ' + ErrorCodes);
+      SaveTextFile(NotesFile, '{broken');
       Reply := Post('open', '{"session": "' + EditId + '"}');
       ErrorCodes := Server.Refusal(csStudio + 'notes', '{"session": "' + EditId +
         '", "seconds": 1, "text": "a"}');

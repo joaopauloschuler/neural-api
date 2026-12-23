@@ -1970,12 +1970,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
       one row's open steps to another's saves the first, but that row shows its
       old steps until the second closes.
-- [ ] Synth Studio, chords field (`editChords`, `webui/client/studio/strip.js`):
-      leaving it with a mistake, or a save that fails after leaving it,
-      discards the typed chords.
-- [ ] Synth Studio, listening notes: `addNote` carries no request id, so
-      saving again after a reply that was lost can pin the note twice
-      (`saveEditor`, `webui/client/studio/notes.js`).
 - [ ] Image Enlarge and Cut Out: "Enlarge again", or sending a result from
       another screen, empties the list of pictures chosen but not started
       (`takeOutput`, `webui/client/js/picture-screen.js`).

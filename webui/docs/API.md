@@ -4079,7 +4079,11 @@ a note at moment `seconds` of version `version` (default: the current one):
 "frac", "version", "created", "status": "open", "answers": []}` (bar and
 beat from 1; `frac` the point in the bar, 0 to 0.999; a moment past the
 last bar is the last bar's end); the answer is the state plus `"note":
-"<id>"`. `POST notes/update` changes a note's `text` and / or `status`
+"<id>"`. An optional `request_id` (1 to 64 characters) makes `POST notes` safe
+to repeat: while the note it pinned exists, the same `request_id` pins no
+second note. The same words answer the state and that note unchanged; other
+words replace its text. `notes.json` keeps the `request_id`; no answer
+carries it. `POST notes/update` changes a note's `text` and / or `status`
 (`open`, `resolved`), or deletes it with `"delete": true`; the answer is the
 state. Both bump the session's `revision`. The words: runs of white space
 become one space; 1 to 500 characters (the original's `MAX_NOTE_CHARS`).
@@ -4103,6 +4107,7 @@ tab), while adding or changing a note is refused with that 500. Limits: at most 
 (the original's `NOTE_ID`; past it 409 `notes_full`), the 1 MiB body.
 Refused: 400 `seconds_missing`, `seconds_invalid` (not a finite number),
 `note_invalid` (no words, more than 500 characters), `text_missing`,
+`request_id_invalid` (not text, empty or more than 64 characters),
 `score_problems` (the version has problems), `note_refused` (the score has
 no sections to pin a note to; not reached by a score that reads),
 `status_invalid`, `delete_invalid` (`delete` neither true, false nor null),
@@ -4113,7 +4118,7 @@ this server did not write; the sentence names it), `notes_not_saved`.
 Differences from the original: `/api/notes` is `POST notes` and
 `/api/notes/update` is `POST notes/update` with `session`; an unknown note
 is 404 (the original's 400); the original has no limit on the number of
-notes.
+notes and no `request_id`.
 
 | Status, `code` | When |
 | --- | --- |

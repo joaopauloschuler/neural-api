@@ -58,6 +58,7 @@ scripts loaded after it.
 | `webui.cloneTemplate(id)`, `webui.cloneTemplateElements(id)` | Copy of a `<template>`'s first element / all elements |
 | `webui.field(root, name)`, `webui.fillFields(root, {name: text})` | Find and fill `data-field` parts; text that did not change is not set again, so a `role="alert"` part is not read out again |
 | `webui.searchWords(text)`, `webui.matchesWords(searchText, words)` | The lower-case words of a search box, and whether a lower-case text contains all of them (Models, Chat and the recent lists) |
+| `webui.newId(prefix)` | A new id that starts with `prefix`; works on plain HTTP, where `crypto.randomUUID` is missing |
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
@@ -869,10 +870,11 @@ its project if the user has no pending score text.
 | `download.js` | Captures a draft or take and its version. Fetches Saved WAV directly. For new audio, requests a matching render if needed and retries once on `render_missing`. Checks the export's version, format, mix, muted tracks and section before calling `webui.taskScreen.saveUrl`. Uses `mp3UnavailableText()` for MP3 availability. |
 | `strip.js`, `timeline.js` | Song settings and chords, section selection and resizing, looping, seeking and the energy curve. `sizeSections` sets the shared column widths. `revealSection` scrolls the arrangement independently of the playhead. `copyName` names a copy of a section or track. `duplicateSectionOps` lists the edits that copy a section with every track's settings for it. `moveSection` deletes and inserts the section in one edit. |
 | `tracks.js`, `inspector.js`, `stepgrid.js` | Track rows and meters, selection by track and section, instrument settings, effects and step editing. The Inspector writes section changes under `tracks.<name>.sections.<section>`. `duplicateTrack` saves waiting edits, then copies the track in one edit. `mutedTracks()` combines mute and solo for the listening mix. |
+| `text-edit.js` | `editText` runs the text field of a track row's steps and of the chords: check while typing, save on Enter or on leaving, discard on Esc, keep text that was not saved, and leave text typed during a save in the field. The caller supplies the saved text, the kept text and the edit. |
 | `json_edit.js`, `json_view.js` | Highlight score text, changes and problems by line. Validate after 300 ms of inactivity, then commit valid text after another 500 ms. New typing takes precedence over an earlier reply. When a request gets no answer, check the text again on contact and every 5 s; open the project before resending, so a save whose reply was lost adds no second version. |
 | `versions.js` | History, undo, redo and A/B. The browser remembers the previous draft's number per project after Edit take. History shows up to six recent variation batches. |
 | `check.js` | Requests a check on demand or 500 ms after Studio loads a draft preview. Clears another version's report. Uses `facts.bar_lufs` for the timeline and draws spectrogram levels on a canvas in theme colours. Apply sends the checked version, key and edit id. |
-| `notes.js` | Pins and edits listening notes. Asks before deleting a note or discarding unsaved words. The note editor stays open while its save is on its way. Manages the **Ask an AI agent** panel and proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
+| `notes.js` | Pins and edits listening notes. Asks before deleting a note or discarding unsaved words. The note editor stays open while its save is on its way. A new note keeps one `request_id` for all its saves, so a save repeated after a lost reply pins no second note. Manages the **Ask an AI agent** panel and proposals. Polls `GET session?since=…` every 1.5 s while Studio and its browser tab are visible to pick up `Synth propose` replies. |
 | `variations.js` | Follows a batch of four candidates using `GET variations`. **Variations** first saves waiting edits and varies the version that `draftVersion` returns. Each session has at most one request for a batch on its way. During it the **Variations** button is `aria-disabled`, not `disabled`, so it keeps the focus. A reply for a project no longer shown changes nothing on screen; its batch stays in that project's Batches list. The cards remain the same elements while their batch is shown, so clicks and focus survive each poll. Play passes `variation` to the render request. Keep and Open first save waiting edits, then use `POST variations/keep` in the edit queue to make the candidate current. They are refused while an edit or score text cannot be saved. |
 
 **Pending edits.** `app.js` groups rapid changes per control with
@@ -891,7 +893,11 @@ that do not read or that the server refuses stay in the field with the problem
 (`refusedSteps`) until the user fixes them or chooses **Revert**, or their
 track or section is gone. Steps typed in a track row are kept there too; the
 row opens with them again, and Esc in the row discards them. The Inspector's
-field stays even when the track then rests in that section or holds chords. Until then
+field stays even when the track then rests in that section or holds chords.
+Chords that were not saved wait in `keptChords` (`strip.js`), per project and
+section or for the shared chords; the strip shows the problem and **Revert**,
+and the field opens with them again. They follow a section renamed in the
+section bar and are dropped with a removed one. While such steps or chords wait,
 `draftVersion` throws; Play uses the saved draft. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses

@@ -366,6 +366,11 @@
   var pendingAnnouncement = '';  // sentences not yet put into #job-announcer
   var announcementTimer = null;
 
+  // A new id. crypto.randomUUID is missing on plain HTTP.
+  function newId(prefix) {
+    return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
   // One sentence for screen readers through #job-announcer; sentences that come during the
   // wait are read together (a result and another task's end in one poll), none replaces another.
   function announce(text) {
@@ -702,6 +707,7 @@
   webui.setErrorText = setErrorText;
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
+  webui.newId = newId;
   webui.announce = announce;
   webui.askBeforeUnload = askBeforeUnload;
   webui.guardUpload = guardUpload;

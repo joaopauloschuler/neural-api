@@ -6,6 +6,7 @@ import { api } from "./api.js";
 import { html } from "./dom.js";
 import { forgetRowSteps, isSavingSteps, keepRowSteps, keptRowSteps, showInspector } from "./inspector.js";
 import { readSteps } from "./stepgrid.js";
+import { editText, isTextTyped, problemText } from "./text-edit.js";
 import { copyName, refuse } from "./timeline.js";
 
 const VOLUME_LOW = -30;  // dB at the bar's left end
@@ -340,123 +341,51 @@ function onPointerDown(e) {
 
 // ----- the steps text, edited in place ---------------------------------------------------------
 
-// Whether an open row holds steps not saved yet. `defaultValue` is the text as opened, last saved or kept.
+// Whether an open row holds steps not saved yet.
 export function hasTypedRowSteps() {
-  return [...document.querySelectorAll("#tracks .pattern-input")].some((input) => input.value.trim() !== input.defaultValue.trim());
+  return [...document.querySelectorAll("#tracks .pattern-input")].some(isTextTyped);
 }
 
-// Enter or leaving the field saves the steps. Steps not saved are kept for the inspector and the next edit here.
+// Steps not saved are kept for the inspector and the next edit here.
 function editPattern(row) {
   const name = row.dataset.name;
-  const t = track(name);
   const cell = row.querySelector(".pattern");
-  if (!t || row.querySelector(".pattern-input")) return;
-  const opened = keptRowSteps(name);
+  if (!track(name) || row.querySelector(".pattern-input")) return;
   const input = document.createElement("input");
   input.className = "field pattern-input";
-  input.defaultValue = input.value = opened?.text ?? t.steps;
   input.spellcheck = false;
   input.autocomplete = "off";
   input.setAttribute("aria-label", `Steps of ${name}`);
   cell.replaceWith(input);
-  input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
   const problem = row.querySelector(".problem");
   const ops = (text) => [{ op: "set", path: `tracks.${name}.steps`, value: text }];
-  const showProblem = (r) => {
-    const p = r.problems?.[0];
-    problem.hidden = r.ok;
-    problem.textContent = r.ok ? "" : `${p.where ? p.where + ": " : ""}${p.message}`;
-    input.setAttribute("aria-invalid", String(!r.ok));
-  };
-  if (opened) showProblem(opened.problem);
-
-  let timer = 0;
-  let checkCount = 0; // a check's answer shows only while it is the latest
-  const dropCheck = () => {
-    clearTimeout(timer);
-    return ++checkCount;
-  };
-  input.addEventListener("input", () => {
-    const id = dropCheck();
-    timer = setTimeout(async () => {
-      const r = await ctx.check(ops(input.value.trim()));
-      if (id === checkCount) showProblem(r);
-    }, 250);
+  editText(ctx, input, {
+    saved: () => track(name)?.steps ?? null,
+    kept: () => keptRowSteps(name),
+    keep: (text, r) => {
+      keepRowSteps(name, text, r);
+      ctx.status(`${name}: the steps were not saved. Fix them here or in the Inspector.`, "error");
+    },
+    forget: () => forgetRowSteps(name),
+    showForgotten: showInspector,
+    mistake: (text) => {
+      const { error } = readSteps(text);
+      return error ? refuse(error) : null;
+    },
+    check: (text) => ctx.check(ops(text)),
+    save: (text, beforeShow) => ctx.commit(ops(text), `${name}: steps`, beforeShow),
+    isSaving: () => isSavingSteps(name),
+    showProblem: (r) => {
+      problem.hidden = r.ok;
+      problem.textContent = r.ok ? "" : problemText(r);
+      input.setAttribute("aria-invalid", String(!r.ok));
+    },
+    close: () => {
+      problem.hidden = true;
+      input.replaceWith(cell);
+      showTracks();
+    },
   });
-
-  let isClosed = false;
-  const close = () => {
-    isClosed = true;
-    dropCheck();
-    problem.hidden = true;
-    input.replaceWith(cell);
-    showTracks();
-  };
-  const discard = () => {
-    if (forgetRowSteps(name)) showInspector();
-    close();
-  };
-  let isKept = Boolean(opened); // whether this row's text was kept and not saved since
-  const keep = (text, r) => {
-    isKept = true;
-    keepRowSteps(name, text, r);
-    input.defaultValue = text;
-    showProblem(r);
-    ctx.status(`${name}: the steps were not saved. Fix them here or in the Inspector.`, "error");
-    if (document.activeElement !== input) close();
-  };
-
-  let saving = null; // {text}: the last save under way
-  const save = async (isEnter) => {
-    const text = input.value.trim();
-    if (saving?.text === text) return; // its end closes the field
-    if (!saving) {
-      const now = track(name);
-      if (!now) return close();
-      if (text === now.steps.trim()) return discard();
-      const isUntouched = text === input.defaultValue.trim();
-      if (isUntouched && !(isEnter && keptRowSteps(name))) return close();
-    }
-    dropCheck();
-    const { error } = readSteps(text);
-    if (error) return keep(text, refuse(error));
-    const kept = keptRowSteps(name);
-    const isLatest = () => keptRowSteps(name) === kept; // false: the inspector kept newer steps
-    const forget = () => {
-      if (!isLatest()) return false;
-      isKept = false;
-      return forgetRowSteps(name);
-    };
-    const mine = saving = { text };
-    const r = await ctx.commit(ops(text), `${name}: steps`, forget);
-    if (saving !== mine) return;
-    saving = null;
-    if (isClosed) return;
-    if (r.ok) {
-      if (forget()) showInspector();
-      input.defaultValue = text;
-    }
-    if (input.value.trim() !== text) return; // typed during the save: Enter or leaving saves it
-    if (r.ok || r.stale || !track(name) || !isLatest() || isSavingSteps(name)) return close();
-    keep(text, r);
-  };
-  input.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    if (e.key === "Enter") {
-      e.preventDefault();
-      save(true);
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      discard();
-    }
-  });
-  // Switching windows also blurs the field, but it stays the active element.
-  input.addEventListener("blur", () => ctx.delayEdit(input, 120, () => {
-    if (isClosed || document.activeElement === input) return;
-    if (isKept && !keptRowSteps(name)) close(); // Revert in the inspector discards this text too
-    else save(false);
-  }));
 }
 
 // ----- meters ----------------------------------------------------------------------------------

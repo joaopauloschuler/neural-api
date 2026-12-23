@@ -334,7 +334,9 @@ limit includes the JSON wrapper and escaping around the score text.
   **Plays** or **Rests** cell for just that section. A diamond (◆) marks
   section settings. Use **Play in** to enable a resting part. Choose
   **own chords** before editing chords for one section. Otherwise changes
-  to shared chords affect every section that uses them.
+  to shared chords affect every section that uses them. If the chords you
+  typed cannot be saved, the problem shows beside the saved ones: click the
+  chords to fix what you typed, or choose **Revert** to discard it.
 - Choose **⧉** on a track to add a copy with all its settings below the
   last track.
 - In **Steps**, choose a symbol and drag to paint, or tap individual steps
