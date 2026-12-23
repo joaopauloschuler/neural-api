@@ -1,7 +1,8 @@
 /*
  * classify-batch.js -- 2 to 50 pictures in the Classify view (classifiers-classify.js): the table that
  * takes the place of the single picture's layout, and the run that reads, uploads and classifies the
- * pictures one after another with POST /api/classify. See docs/CLIENT.md "Classifiers".
+ * pictures one after another with POST /api/classify. A sample of a dataset's held-out pictures (View
+ * pictures) is compared with the dataset's classes. See docs/CLIENT.md "Classifiers".
  */
 (function () {
   'use strict';
@@ -16,6 +17,7 @@
   var JOBS_KEY = 'webui.classify.batchJobs.v1';
   var STATUS_TEXT = { waiting: 'Waiting', sending: 'Sending', classifying: 'Classifying', done: 'Done',
     failed: 'Failed', stopped: 'Stopped' };
+  var DATASET_READ_ERROR = 'This picture could not be read from the dataset.';
   // Refusals that every later picture would get too.
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved'];
@@ -31,7 +33,8 @@
   }
 
   // config: modelId() (the view's model), busyText() (why the single picture's screen cannot give way, or ''),
-  // onOpen() (it gives way), probabilityText(probability), closeText(categories).
+  // onOpen() (it gives way), probabilityText(probability), closeText(categories),
+  // classNamesOf(modelId) (every class of the model, null before its details are here).
   function createClassifyBatch(config) {
     var panel = byId('classify-batch');
     var singleLayout = byId('classify-single');
@@ -41,9 +44,12 @@
     var closeButton = byId('classify-batch-close');
     var saveButton = byId('classify-batch-save');
     // {file, name, status, className, probability, isClose, error, element} per picture, in the order chosen;
-    // className and probability are set when status is 'done', error when it is 'failed'.
+    // className and probability are set when status is 'done', error when it is 'failed'. A picture of a
+    // sample also has url (fetched as file at its turn), datasetClass and, when 'done', agreement: 'Yes', 'No'
+    // or '' when the model does not have datasetClass.
     var rows = [];
-    // {modelId, modelName, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
+    var isSample = false;
+    // {modelId, modelName, classNames, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
     var run = null;
     var lastModelName = '';   // the model of the last run, for the CSV file
     var keptJobs = readKeptJobs();
@@ -90,10 +96,18 @@
       webui.fillFields(row.element, {
         name: row.name,
         status: STATUS_TEXT[row.status],
+        'dataset-class': row.datasetClass,
         'class': row.className,
         probability: row.status === 'done' ? config.probabilityText(row.probability) : '',
-        note: row.error || (row.isClose ? 'Close call' : '')
+        note: row.error || [comparisonNote(row), row.isClose ? 'Close call' : ''].filter(Boolean).join(' · ')
       });
+    }
+
+    function comparisonNote(row) {
+      if (!isSample || row.status !== 'done') {
+        return '';
+      }
+      return row.agreement === 'No' ? 'Disagrees' : row.agreement ? '' : 'The model does not have this class';
     }
 
     function setStatus(row, status) {
@@ -132,9 +146,10 @@
       byId('classify-batch-counts').hidden = Boolean(run) || !hasStarted;
     }
 
-    function showSummary(text) {
-      webui.setTextIfChanged(byId('classify-batch-summary'), text);
-      byId('classify-batch-summary').hidden = !text;
+    // A line of the panel that shows only while it has a text.
+    function showLine(id, text) {
+      webui.setTextIfChanged(byId(id), text);
+      byId(id).hidden = !text;
     }
 
     function showError(text) {
@@ -152,15 +167,19 @@
       return element.contains(document.activeElement) || document.activeElement === document.body;
     }
 
-    function open(files) {
+    // sampleText: the line above the table of a sample, '' for the user's own pictures.
+    function open(pictureItems, sampleText) {
       var hadFocus = hasFocusIn(singleLayout) || hasFocusIn(panel);
       config.onOpen();
       var list = byId('classify-batch-rows');
       list.textContent = '';
-      rows = files.map(function (file, filePos) {
-        var row = { file: file, name: webui.fileChoice.displayName(file.name) || 'Picture ' + (filePos + 1),
-          status: 'waiting', className: '', probability: null, isClose: false, error: '',
-          element: webui.cloneTemplate('tpl-classify-batch-row') };
+      isSample = sampleText !== '';
+      byId('classify-batch-dataset-class').hidden = !isSample;
+      rows = pictureItems.map(function (item) {
+        var row = Object.assign({ file: null, url: '', datasetClass: '', status: 'waiting', className: '',
+          probability: null, isClose: false, agreement: '', error: '',
+          element: webui.cloneTemplate('tpl-classify-batch-row') }, item);
+        webui.field(row.element, 'dataset-class').hidden = !isSample;
         renderRow(row);
         list.appendChild(row.element);
         return row;
@@ -168,8 +187,10 @@
       byId('classify-batch-table-box').scrollTop = 0;
       webui.setTextIfChanged(byId('classify-batch-heading'), rows.length + ' pictures');
       webui.setTextIfChanged(webui.field(submitButton, 'label'), 'Classify ' + rows.length + ' pictures');
+      showLine('classify-batch-sample', sampleText);
       byId('classify-batch-model').hidden = true;
-      showSummary('');
+      showLine('classify-batch-summary', '');
+      showLine('classify-batch-agreement', '');
       showError('');
       renderState();
       singleLayout.hidden = true;
@@ -211,9 +232,26 @@
       var busyText = config.busyText();
       showRefusal(busyText, true);
       if (!busyText) {
-        open(files);
+        open(files.map(function (file, filePos) {
+          return { file: file, name: webui.fileChoice.displayName(file.name) || 'Picture ' + (filePos + 1) };
+        }), '');
       }
       return true;
+    }
+
+    // The pictures of a dataset {text, pictures: [{url, name, className}]} in the table; returns '', or why not.
+    function openSample(sample) {
+      if (run) {
+        return refusalText();
+      }
+      if (config.busyText()) {
+        return 'Wait until the current picture is classified, or press Stop in Classify.';
+      }
+      showRefusal('');
+      open(sample.pictures.map(function (picture) {
+        return { url: picture.url, name: picture.name, datasetClass: picture.className };
+      }), sample.text);
+      return '';
     }
 
     // Why no picture can be taken now, or ''.
@@ -239,13 +277,25 @@
       }
     }
 
+    // The file of a sample's picture. A program that does not answer rejects with its connection error.
+    async function fetchPicture(ownRun, row) {
+      try {
+        return await webui.fileChoice.fetchFile(row.url, row.name, ownRun.upload.signal);
+      } catch (error) {
+        if (!isEnding(ownRun)) {
+          await webui.refreshSystem();
+        }
+        throw new Error(DATASET_READ_ERROR);
+      }
+    }
+
     // The bytes to send: as the single screen sends them, a picture above the pixel limits made smaller.
     async function preparePicture(row, limits) {
       var picture = null;
       try {
         picture = await pictures.readPicture(row.file);
       } catch (error) {
-        throw new Error(pictures.unreadableText(row.name));
+        throw new Error(row.url ? DATASET_READ_ERROR : pictures.unreadableText(row.name));
       }
       var bitmap = picture.bitmap;
       try {
@@ -288,7 +338,7 @@
       });
     }
 
-    function takeAnswer(row, job) {
+    function takeAnswer(ownRun, row, job) {
       var output = job.result && job.result.output;
       var categories = (output && output.info && output.info.categories) || [];
       if (job.state === 'cancelled') {
@@ -297,6 +347,9 @@
         row.className = categories[0].name;
         row.probability = categories[0].probability;
         row.isClose = config.closeText(categories) !== '';
+        if (isSample && ownRun.classNames.indexOf(row.datasetClass) >= 0) {
+          row.agreement = row.className === row.datasetClass ? 'Yes' : 'No';
+        }
         setStatus(row, 'done');
       } else if (job.error && job.result && job.result.stage === 'loading') {
         // A model that does not load fails every later picture too.
@@ -312,6 +365,9 @@
       var uploadId = '';   // an upload no job has taken
       try {
         setStatus(row, 'sending');
+        if (row.url) {
+          row.file = await fetchPicture(ownRun, row);
+        }
         var blob = await preparePicture(row, ownRun.limits);
         if (isEnding(ownRun)) {
           setStatus(row, 'stopped');
@@ -339,7 +395,7 @@
           cancelJob(ownRun);
         }
         webui.jobs.refresh().catch(function () {});
-        takeAnswer(row, await followToEnd(ownRun, reply.job.id));
+        takeAnswer(ownRun, row, await followToEnd(ownRun, reply.job.id));
       } catch (error) {
         if (!isEnding(ownRun) && (error.isConnectionError || ENDING_CODES.indexOf(error.code) >= 0)) {
           endRun(error.message);
@@ -363,6 +419,26 @@
         (doneCount === rows.length ? 'all ' : doneCount + ' of ') + rows.length + ' pictures.';
     }
 
+    // "Agrees with the dataset: 43 of 50" of the classified pictures whose class the model has; '' without any.
+    function agreementText(ownRun) {
+      if (!isSample) {
+        return '';
+      }
+      var hasSharedClass = rows.some(function (row) {
+        return ownRun.classNames.indexOf(row.datasetClass) >= 0;
+      });
+      if (!hasSharedClass) {
+        return 'This model does not have the classes of this dataset, so there is no comparison.';
+      }
+      var comparedCount = rows.filter(function (row) {
+        return row.agreement !== '';
+      }).length;
+      var agreedCount = rows.filter(function (row) {
+        return row.agreement === 'Yes';
+      }).length;
+      return comparedCount ? 'Agrees with the dataset: ' + agreedCount + ' of ' + comparedCount : '';
+    }
+
     // "dog: 17 · cat: 12 · 1 not classified": the pictures of each best class, the largest first.
     function countsText() {
       var countOfClass = new Map();
@@ -384,12 +460,14 @@
 
     // The table as a file: every text is quoted, the probability is the model's number.
     function saveCsv() {
-      var lines = ['No.,File,Status,Best class,Probability,Close call,Model,Error'];
+      var lines = ['No.,File,Status,Best class,Probability,Close call,Model,Error' +
+        (isSample ? ',Dataset class,Agrees' : '')];
       rows.forEach(function (row, rowPos) {
         var isDone = row.status === 'done';
         lines.push([rowPos + 1, csvText(row.name), csvText(STATUS_TEXT[row.status]), csvText(row.className),
           isDone ? row.probability : '', csvText(isDone ? (row.isClose ? 'Yes' : 'No') : ''),
-          csvText(lastModelName), csvText(row.error)].join(','));
+          csvText(lastModelName), csvText(row.error)].concat(isSample ? [csvText(row.datasetClass),
+          csvText(row.agreement)] : []).join(','));
       });
       // The byte order mark tells a spreadsheet that the text is UTF-8.
       webui.taskScreen.saveBlob(new window.Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'],
@@ -407,11 +485,14 @@
       });
       webui.setDisabledReason(stopButton, 'stopping', null);
       showRefusal('');
-      showSummary(summaryText(ownRun));
+      showLine('classify-batch-summary', summaryText(ownRun));
+      var agreement = agreementText(ownRun);
+      showLine('classify-batch-agreement', agreement);
       webui.setTextIfChanged(byId('classify-batch-counts'), countsText());
       showError(ownRun.endText);
       renderState();
-      webui.announce(summaryText(ownRun) + ' ' + countsText());
+      webui.announce([summaryText(ownRun), agreement && agreement.replace(/\.?$/, '.'), countsText()].filter(Boolean)
+        .join(' '));
       if (hadFocus) {
         chooseButton.focus();
       }
@@ -442,14 +523,18 @@
       if (run || !entry) {
         return;
       }
-      var ownRun = { modelId: entry.id, modelName: entry.name, limits: null, isStopping: false, endText: '',
-        jobId: null, interrupt: null, upload: new window.AbortController() };
+      var ownRun = { modelId: entry.id, modelName: entry.name, classNames: null, limits: null, isStopping: false,
+        endText: '', jobId: null, interrupt: null, upload: new window.AbortController() };
       run = ownRun;
       showRefusal('');
       showError('');
       setStarting(true);
       try {
         ownRun.limits = await askLimits(entry);
+        ownRun.classNames = config.classNamesOf(entry.id);
+        if (isSample && ownRun.limits && !ownRun.classNames) {
+          throw new Error('WebUI could not read the classes of this model. Reload the page, then try again.');
+        }
       } catch (error) {
         endRun(error.message);
       }
@@ -528,6 +613,7 @@
 
     return {
       takeFiles: takeFiles,
+      openSample: openSample,
       refusalText: refusalText,
       close: close,
       isBatchJob: isBatchJob,

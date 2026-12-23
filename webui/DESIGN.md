@@ -1121,6 +1121,16 @@ reads “Press a picture to classify it.” The buttons are disabled while it re
 pictures.” While Classify still sends an image, the dialog stays open and the
 line reads “Wait until the image has been sent.”
 
+“Check with held-out pictures” (`#dataset-pictures-check`), under the table,
+opens Classify with up to 50 held-out pictures as a [table of several
+pictures](#classifiers-screen-classifiers). The user chooses the model and
+presses Classify. The classes take turns giving a picture until 50 are chosen,
+evenly spaced within each class. With more than 50 classes, 50 evenly spaced
+ones give one each. A dataset always gives the same pictures, so models can be
+compared. The button is hidden for an external folder and disabled for the same
+reason as the pictures. During a classification the dialog stays open and says
+to wait or press Stop.
+
 **Transform** (`#dataset-transform`) opens from a ready image row on
 Datasets or Train. The dialog shows the source and suggests a name for
 the copy. It explains that the copy keeps the classes and split. “Unknown”
@@ -1616,6 +1626,19 @@ saves the table as `classified-pictures.csv` with the columns No., File, Status,
 Best class, Probability (the model’s number, not “over 99%”), Close call, Model
 and Error, and announces “CSV file saved.” One picture chosen or dropped then,
 or “Close this list”, brings the single layout back.
+
+**Held-out pictures of a dataset**, sent from View pictures, use the same table
+with a “Dataset class” column. The line above it (`#classify-batch-sample`)
+reads “A sample of 50 of the 1,200 held-out pictures of "Shapes", spread evenly
+over the classes. This is not the held-out accuracy of the whole dataset.”, with
+“over 50 of 100 classes” when some classes are left out, or “All 24 held-out
+pictures of "Shapes".” The note of a row says “Disagrees” when the best class is
+not the dataset class, or “The model does not have this class”. A picture that
+cannot be had fails alone: “This picture could not be read from the dataset.”
+The end adds “Agrees with the dataset: 43 of 50” (`#classify-batch-agreement`),
+which counts only classified pictures whose class the model has, or “This model
+does not have the classes of this dataset, so there is no comparison.” The CSV
+file gets two last columns: Dataset class and Agrees (Yes, No or empty).
 
 The end of a single classification is announced once: "Most likely: cat, 87%.",
 then the comparison with the dataset class if there is one; the focus goes to

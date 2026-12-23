@@ -17,13 +17,17 @@
   var classifyReason = byId('dataset-pictures-classify-reason');
   var countLine = byId('dataset-pictures-count');
   var more = byId('dataset-pictures-more');
+  var checkButton = byId('dataset-pictures-check');
   var external = byId('dataset-pictures-external');
   var partInputs = element.querySelectorAll('[name="dataset-pictures-part"]');
   var modal = window.bootstrap.Modal.getOrCreateInstance(element);
   // The largest class has at least this many times the training pictures of the smallest.
   var IMBALANCE_RATIO_MIN = 5;
   var PICTURES_PER_STEP = 12;
+  // The most pictures Classify takes at once.
+  var SAMPLE_PICTURES_MAX = 50;
   var datasetId = '';
+  var datasetName = '';
   var classes = [];
   var classIndex = 0;
   var part = 'training';
@@ -70,7 +74,8 @@
     clearGrid();
     deletionCheck = null;
     status.textContent = warning.textContent = body.textContent = '';
-    status.hidden = warning.hidden = tableBox.hidden = retry.hidden = area.hidden = external.hidden = true;
+    status.hidden = warning.hidden = tableBox.hidden = retry.hidden = area.hidden = external.hidden =
+      checkButton.hidden = true;
   }
 
   function showDeleted() {
@@ -128,22 +133,83 @@
     grid.querySelectorAll('button').forEach(function (button) {
       webui.setDisabledReason(button, 'model', reason);
     });
+    // While the button is enabled, that line describes only the picture buttons.
+    if (reason) {
+      checkButton.setAttribute('aria-describedby', classifyReason.id);
+    } else {
+      checkButton.removeAttribute('aria-describedby');
+    }
+    webui.setDisabledReason(checkButton, 'model', reason);
     webui.setTextIfChanged(classifyReason, reason || 'Press a picture to classify it.');
   }
 
-  function classifyPicture(url, position) {
-    var className = classes[classIndex].name;
-    var refusal = webui.classifyView.takePicture({
-      url: url,
-      name: className + ', ' + (part === 'training' ? 'training' : 'held-out') + ' picture ' + (position + 1) + '.png',
+  // A stored picture as Classify takes it.
+  function storedPicture(index, partName, position) {
+    var className = classes[index].name;
+    return {
+      url: classifiers.datasetPath(datasetId) + '/pictures/' + index + '/' + partName + '/' + position,
+      name: className + ', ' + partName + ' picture ' + (position + 1) + '.png',
       className: className,
-      part: part
-    });
+      part: partName
+    };
+  }
+
+  function showRefusal(refusal) {
     if (refusal) {
       classifyReason.textContent = refusal;
       webui.announce(refusal);
     }
   }
+
+  function classifyPicture(picture) {
+    showRefusal(webui.classifyView.takePicture(picture));
+  }
+
+  // Up to SAMPLE_PICTURES_MAX held-out pictures, always the same ones of a dataset: one more of each class
+  // per round, evenly spaced within the class; of more classes than that, evenly spaced classes.
+  function heldOutSample() {
+    var classCount = Math.min(classes.length, SAMPLE_PICTURES_MAX);
+    var picked = [];
+    for (var pick = 0; pick < classCount; pick++) {
+      picked.push({ index: Math.floor(pick * classes.length / classCount), count: 0 });
+    }
+    var rounds = [];
+    var sampleCount = 0;
+    var isAdding = true;
+    while (isAdding) {
+      isAdding = false;
+      picked.forEach(function (entry) {
+        if (sampleCount < SAMPLE_PICTURES_MAX && entry.count < classes[entry.index].held_out) {
+          rounds.push({ entry: entry, round: entry.count });
+          entry.count++;
+          sampleCount++;
+          isAdding = true;
+        }
+      });
+    }
+    return rounds.map(function (item) {
+      var heldOutCount = classes[item.entry.index].held_out;
+      return storedPicture(item.entry.index, 'held-out', Math.floor(item.round * heldOutCount / item.entry.count));
+    });
+  }
+
+  function sampleText(sampleCount) {
+    var heldOutCount = classes.reduce(function (sum, category) {
+      return sum + category.held_out;
+    }, 0);
+    var ofDataset = heldOutCount.toLocaleString('en-US') + ' held-out pictures of ' + classifiers.quoted(datasetName);
+    if (sampleCount === heldOutCount) {
+      return 'All ' + ofDataset + '.';
+    }
+    return 'A sample of ' + sampleCount + ' of the ' + ofDataset + ', spread evenly over ' +
+      (classes.length > sampleCount ? sampleCount + ' of ' + classes.length.toLocaleString('en-US') + ' classes'
+        : 'the classes') + '. This is not the held-out accuracy of the whole dataset.';
+  }
+
+  checkButton.onclick = function () {
+    var pictures = heldOutSample();
+    showRefusal(webui.classifyView.takeSample({ text: sampleText(pictures.length), pictures: pictures }));
+  };
 
   function showMore() {
     var serial = gridSerial;
@@ -153,7 +219,7 @@
       var tile = document.createElement('li');
       var button = document.createElement('button');
       var picture = document.createElement('img');
-      var url = classifiers.datasetPath(datasetId) + '/pictures/' + classIndex + '/' + part + '/' + position;
+      var stored = storedPicture(classIndex, part, position);
       picture.loading = 'lazy';
       picture.alt = 'Picture ' + (position + 1).toLocaleString('en-US');
       picture.onerror = onPictureError.bind(null, tile, serial);
@@ -161,11 +227,11 @@
       button.title = 'Classify this picture';
       button.setAttribute('aria-label', button.title + ': ' + picture.alt);
       button.setAttribute('aria-describedby', classifyReason.id);
-      button.onclick = classifyPicture.bind(null, url, position);
+      button.onclick = classifyPicture.bind(null, stored);
       button.appendChild(picture);
       tile.appendChild(button);
       grid.appendChild(tile);
-      picture.src = url;
+      picture.src = stored.url;
     }
     renderClassifyReason();
     countLine.textContent = shownCount.toLocaleString('en-US') + ' of ' + classifiers.count(total, 'picture');
@@ -216,6 +282,7 @@
     warning.hidden = !imbalance;
     warning.textContent = imbalance;
     if (!dataset.external) {
+      checkButton.hidden = false;
       Array.prototype.forEach.call(body.rows, addClassButton);
       classIndex = 0;
       part = 'training';
@@ -279,7 +346,8 @@
   webui.openDatasetPictures = function (dataset, opener) {
     datasetId = dataset.id;
     openerButton = opener;
-    byId('dataset-pictures-title').textContent = dataset.name;
+    datasetName = dataset.name;
+    byId('dataset-pictures-title').textContent = datasetName;
     modal.show();
     load();
   };

@@ -22,9 +22,9 @@
     return BAD_NAME_CHARS.test(name) ? '' : name;
   }
 
-  // A file of the server as a promise of a File; rejected when it cannot be had.
-  function fetchFile(url, name) {
-    return window.fetch(url).then(function (reply) {
+  // A file of the server as a promise of a File; rejected when it cannot be had or signal (optional) aborts.
+  function fetchFile(url, name, signal) {
+    return window.fetch(url, { signal: signal }).then(function (reply) {
       if (!reply.ok) {
         throw new Error('HTTP ' + reply.status);
       }

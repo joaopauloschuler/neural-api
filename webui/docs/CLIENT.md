@@ -1115,9 +1115,10 @@ address](API.md#get-apidatasetsidpicturesclasspartposition) from the class
 index and the counts in that reply. When pictures fail to load, one
 `GET /api/datasets/<id>` tells a deleted dataset (404) from an unreadable
 picture. Errors of a class or part shown earlier are dropped.
-A press on a picture calls `webui.classifyView.takePicture`.
+A press on a picture calls `webui.classifyView.takePicture`. “Check with
+held-out pictures” calls `.takeSample` with the pictures `heldOutSample` picks.
 `renderClassifyReason` runs at each `webui.checkpoints` change and disables
-the picture buttons while `onDisk('classify')` is empty.
+these buttons while `onDisk('classify')` is empty.
 
 **Transform.** `webui.datasetTransformHash(id, width, height)` opens
 `#datasets/image/<id>/transform[/<width>/<height>]`. A target size or a
@@ -1255,6 +1256,11 @@ upload or a run of several pictures goes on it changes nothing and returns the
 sentence that says so, which `dataset-pictures.js` shows above the pictures and
 announces.
 
+`.takeSample({text, pictures: [{url, name, className}]})` hands the pictures to
+the table of several pictures (`openSample`) and opens `#classifiers/classify`.
+During a run, an upload or a single classification it changes nothing and
+returns the sentence that says so.
+
 `takePicture` keeps `{className, part}` by the fetched `File`. `onStarted`
 passes it to the job's id and `onDone` to the output's id, all in memory only.
 `comparisonText(output)` compares the exact class name with the first class of
@@ -1267,7 +1273,7 @@ that ends while another model is open gets no comparison.
 | --- | --- |
 | Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the picture at the size shown in the drop area; `onMadeSmaller` copies the dataset class of a View pictures item to the smaller file. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
-| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, refusalText, close, isBatchJob, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. Pictures above the limits are drawn at `imageChoice.sizeWithinLimits`. `rows` holds `{name, status, className, probability, isClose, error}` in the chosen order. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal in `ENDING_CODES` or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` where a spreadsheet may read a formula (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names are not trusted. |
+| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, openSample, refusalText, close, isBatchJob, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. Pictures above the limits are drawn at `imageChoice.sizeWithinLimits`. `rows` holds `{name, status, className, probability, isClose, error}` in the chosen order. A row from `openSample` also has `url`, which `fetchPicture` reads at its turn, `datasetClass` and `agreement`. The run compares with the class names its model had at Start (`classNamesOf`, from the model details). `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal in `ENDING_CODES` or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` where a spreadsheet may read a formula (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names are not trusted. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Training details, Rename and Delete. For a damaged model the only action is Delete. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |
 | Rename and Delete | The list and pane use `webui.checkpointParts.wireAddedRename`, `confirmRemoveAdded` and `removeBlockedReason`. Loading the model or queuing or running a classification with it blocks deletion. `store.removeAdded` unloads a loaded model first. |

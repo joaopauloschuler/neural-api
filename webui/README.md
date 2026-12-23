@@ -181,6 +181,8 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
 6. Choose **Classify pictures** to try the model. The browser sends the
    picture at full resolution and the server resizes it for prediction. You
    can choose up to 50 pictures at once and save the answers as CSV.
+   To compare the answers with a dataset, choose **View pictures** on it, then
+   **Check with held-out pictures**. Choose the model, then **Classify**.
    **View in Models** opens the model details.
    **Training details** beside a trained model shows its accuracy per epoch
    and settings, also after a restart.

@@ -2126,6 +2126,7 @@
 
             <section class="classify-batch" id="classify-batch" aria-labelledby="classify-batch-heading" hidden>
               <h2 class="classifiers-block-heading" id="classify-batch-heading"></h2>
+              <p class="result-note mb-2" id="classify-batch-sample" hidden></p>
               <p class="result-note mb-2" id="classify-batch-model" hidden></p>
               <p class="result-note" id="classify-batch-shrink-note">Large pictures are made smaller before they are sent.</p>
               <div id="classify-batch-progress" hidden>
@@ -2137,6 +2138,7 @@
                 <div id="classify-batch-error-text"></div>
               </div>
               <p class="classify-best" id="classify-batch-summary" hidden></p>
+              <p class="classify-batch-counts" id="classify-batch-agreement" hidden></p>
               <p class="classify-batch-counts" id="classify-batch-counts" hidden></p>
               <div class="classify-batch-actions">
                 <button type="button" class="btn btn-primary" id="classify-batch-submit"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> <span data-field="label"></span></button>
@@ -2147,7 +2149,7 @@
               </div>
               <div class="table-responsive classifiers-table-box" id="classify-batch-table-box" role="region" aria-labelledby="classify-batch-heading" tabindex="0">
                 <table class="table table-sm classifiers-table classifiers-list-table" aria-labelledby="classify-batch-heading">
-                  <thead><tr><th scope="col">Picture</th><th scope="col">Status</th><th scope="col">Best class</th><th scope="col" class="text-end">Probability</th><th scope="col">Note</th></tr></thead>
+                  <thead><tr><th scope="col">Picture</th><th scope="col">Status</th><th scope="col" id="classify-batch-dataset-class" hidden>Dataset class</th><th scope="col">Best class</th><th scope="col" class="text-end">Probability</th><th scope="col">Note</th></tr></thead>
                   <tbody id="classify-batch-rows"></tbody>
                 </table>
               </div>
@@ -3376,6 +3378,7 @@
           </table>
         </div>
         <p class="small text-body-secondary mt-3 mb-0" id="dataset-pictures-external" hidden>These pictures stay in their own folder on the server, so only the counts are shown here.</p>
+        <button class="btn btn-sm btn-outline-primary mt-3" type="button" id="dataset-pictures-check" hidden>Check with held-out pictures</button>
         <section class="mt-3" id="dataset-pictures-area" aria-labelledby="dataset-pictures-class" hidden>
           <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
             <h3 class="h6 mb-0 me-auto" id="dataset-pictures-class"></h3>
@@ -3526,6 +3529,7 @@
   <tr>
     <th scope="row" class="classify-batch-name" data-field="name"></th>
     <td data-label="Status" data-field="status"></td>
+    <td class="classify-batch-class" data-label="Dataset class" data-field="dataset-class" hidden></td>
     <td class="classify-batch-class" data-label="Best class" data-field="class"></td>
     <td class="text-end" data-label="Probability" data-field="probability"></td>
     <td data-label="Note" data-field="note"></td>

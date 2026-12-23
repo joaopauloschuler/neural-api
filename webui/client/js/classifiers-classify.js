@@ -87,6 +87,12 @@
       ' close: ' + probabilityText(first.probability) + ' and ' + probabilityText(second.probability) + '.' : '';
   }
 
+  // All class names of a model, from its details; null until they are here.
+  function classNamesOf(modelId) {
+    var entry = store.find(modelId);
+    return entry && entry.classifier ? entry.classifier.categories : null;
+  }
+
   // Whether the answer is the dataset's class of the picture; '' for a picture of unknown class.
   function comparisonText(output) {
     var known = knownClassOfOutput[output.id];
@@ -101,9 +107,8 @@
     if (answered[0] === known.className) {
       return 'The model agrees with the dataset: ' + known.className + '.' + trainingText;
     }
-    var entry = store.find((output.checkpoint || {}).id);
-    var modelClasses = entry && entry.classifier ? entry.classifier.categories
-      : answered.length === output.info.category_count ? answered : null;
+    var modelClasses = classNamesOf((output.checkpoint || {}).id) ||
+      (answered.length === output.info.category_count ? answered : null);
     if (answered.concat(modelClasses || []).indexOf(known.className) >= 0) {
       return 'The model does not agree with the dataset. ' + classText + trainingText;
     }
@@ -211,7 +216,8 @@
       pictureScreen.choice.clear();
     },
     probabilityText: probabilityText,
-    closeText: closeText
+    closeText: closeText,
+    classNamesOf: classNamesOf
   });
 
   var pictureScreen = webui.createPictureScreen({
@@ -409,6 +415,16 @@
       choice.fail(serial, 'This picture could not be read. Choose another picture.');
     });
     return '';
+  }
+
+  // Opens the view with a sample {text, pictures: [{url, name, className}]} of a dataset in the table; the
+  // user picks the model and presses Classify. Returns '', or why the sample was not taken.
+  function takeSample(sample) {
+    var refusal = batch.openSample(sample);
+    if (!refusal) {
+      window.location.hash = classifyHash('');
+    }
+    return refusal;
   }
 
   // ---------------------------------------------------------------- Trained models list
@@ -698,6 +714,7 @@
     close: close,
     hash: classifyHash,
     takePicture: takePicture,
+    takeSample: takeSample,
     showModelActions: showModelActions
   };
 })();
