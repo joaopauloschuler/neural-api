@@ -400,7 +400,7 @@ text), one each per conversation, and `webui.chat.settings.v1`).
 | --- | --- |
 | `#chat-attach` | Icon button (paper clip) left of the message box, always shown and never disabled. Its label (`#chat-attach-label`, also its `title`) names what the chosen model reads: "Add a text file", "Add a picture or text file", "Add a sound or text file" or "Add a picture, sound or text file". Opens the hidden `#chat-attach-file` (`multiple`, any file; for "Add it again" one file, `accept` `image/*` or `audio/*,video/*`) |
 | Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A file pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
-| `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied when other files are chosen, dropped or pasted and by Send of a message with cards |
+| `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied when other files are chosen, dropped or pasted and by Send |
 
 **Text files.** Every chat model takes them. The text goes into the message box
 at the cursor (after selected text, on a new line), as "notes.txt:" ("Text file:"
@@ -408,7 +408,8 @@ for a name the page cannot show) and a code block. The fence is three backticks,
 or one more than the longest run in the text. The text is then part of the
 message: the user can edit it, and it stays with the unsent text. The box gets
 the focus; "notes.txt was added to the message." is announced. Several files are
-added in their order. The content decides, not the type, so an SVG picture is
+added in their order. Send waits meanwhile: "Wait until the file has been read."
+("the files have"). The content decides, not the type, so an SVG picture is
 text for a model that does not read pictures. Refusals:
 
 - "This file is empty."

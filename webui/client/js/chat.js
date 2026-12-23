@@ -112,6 +112,7 @@
   var pendingAttachments = [];
   var uploadQueue = Promise.resolve();      // one upload at a time
   var addQueue = Promise.resolve();         // chosen, dropped and pasted files, one after the other
+  var waitingFileCount = 0;                 // files of addQueue not added or refused yet
   var conversationSwitchCount = 0;          // tells a file read late that another conversation is open
   var replaceTarget = null;                 // {conversation, message, attachment} of "Add it again"
   var replacingAttachments = new window.WeakSet();
@@ -2082,8 +2083,8 @@
       pendingAttachments = [];
       byId('chat-attachments').textContent = '';
       byId('chat-attachments').hidden = true;
-      webui.setAlertText(byId('chat-attach-error'), '');
     }
+    showAttachError('');
     conversation.messages.push(message);
     expireUndo(conversation.id);
     retitle(conversation);
@@ -2205,9 +2206,12 @@
     return allAttachments(openConversation()).length + pendingAttachments.length;
   }
 
-  // Why a message cannot go now; null when it can. Only Send (isSend) waits for the
-  // cards; Send, Regenerate and Send again wait for the sent messages' files.
+  // Why a message cannot go now; null when it can. Only Send (isSend) waits for the files
+  // being added and the cards; Send, Regenerate and Send again wait for the sent messages' files.
   function attachmentsBlockReason(isSend) {
+    if (isSend && waitingFileCount > 0) {
+      return 'Wait until the ' + (waitingFileCount === 1 ? 'file has' : 'files have') + ' been read.';
+    }
     var sent = allAttachments(openConversation());
     var busy = sent.filter(function (attachment) {
       return replacingAttachments.has(attachment);
@@ -2757,8 +2761,13 @@
     Array.prototype.forEach.call(files, function (file) {
       addQueue = addQueue.then(function () {
         return addFile(file, switchCount);
+      }).then(function () {
+        waitingFileCount--;
+        renderAttachControls();
       });
     });
+    waitingFileCount += files.length;
+    renderAttachControls();
   }
 
   // A picture the model reads becomes a card; any other file is text when its content is,
