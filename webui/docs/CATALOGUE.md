@@ -314,9 +314,9 @@ GB. The program may become very slow or stop. Choose a smaller model, or use
 a computer with more memory." in the checkpoint panel (before the download),
 for the entry's size in the Models detail pane, and above the submit button of each
 task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
-that checkpoint is the chosen one. Download, Send, Speak and Generate then
-ask once per model and page load through the confirm dialog ("Try anyway" /
-"Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
+that checkpoint is the chosen one. Download, Send (in Chat every action that
+starts an answer), Speak and Generate then ask once per model and page load
+through the confirm dialog ("Try anyway" / "Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
 for memory. Where the two image numbers come from:
 
 | Entry | `ram_bytes` | Source |

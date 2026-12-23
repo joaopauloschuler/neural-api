@@ -581,7 +581,10 @@ out, resolved like `LoadModel` does (`ApplyModelSamplingDefaults`: the launch
 flags, then the model's `generation_config.json`, then the built-in fallback
 top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
 the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
-on the HTTP thread from the files; nothing is loaded. `"reasoning"` is true when
+on the HTTP thread from the files; nothing is loaded. `"context_tokens"` is the
+model's context length as `LoadModel` sets it (`ChatContextTokens`): `--ctx`,
+else `max_position_embeddings` of `config.json`, at most 32768, which is also
+the value when the file gives none. `"reasoning"` is true when
 the model's chat template (or `--format`) writes a `<think>...</think>`
 section before the answer. `"reasoning_in_prompt"` is true when the prompt
 itself opens that section (the Qwen3.5, 3.6 and 3.8 formats, unless the launch

@@ -4567,7 +4567,7 @@ function RunWebUISelfTest(): integer;
       StreamText, ChunkText, RequestText, SlotState, SlotId, FreshReply,
       LongText, GreedyBody: string;
     Code, Port, FilePos, RepoPos, JobId, ProbeId, FrameCount, ReadCount,
-      WordPos: integer;
+      WordPos, ContextTokens: integer;
     Reply, JobObject: TJSONObject;
     Models: TJSONArray;
     StartTick: QWord;
@@ -5023,7 +5023,20 @@ function RunWebUISelfTest(): integer;
         'chat: GET /api/chat/defaults/<id> gives the fallback sampling (top-p' +
         ' 0.2, repetition 1.05) of a model without generation_config.json,' +
         ' and whether its format writes reasoning and its prompt opens it');
+      Check((Reply <> nil) and (Reply.Get('context_tokens', 0) = 2048),
+        'chat: GET /api/chat/defaults/<id> gives --ctx as "context_tokens"');
       FreeAndNil(Reply);
+      ForceDirectories(TempRoot + '/context');
+      WriteTextFile(TempRoot + '/context/config.json',
+        '{"max_position_embeddings": 4096}');
+      ContextTokens := ChatContextTokens(DefaultChatOptions(), TempRoot + '/context');
+      WriteTextFile(TempRoot + '/context/config.json',
+        '{"max_position_embeddings": 131072}');
+      Check((ContextTokens = 4096) and (ChatContextTokens(DefaultChatOptions(),
+        TempRoot + '/context') = 32768) and (ChatContextTokens(
+        DefaultChatOptions(), TempRoot + '/no-context') = 32768),
+        'chat: without --ctx the context is max_position_embeddings, at most' +
+        ' 32768, also when the model gives none');
       HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
 
