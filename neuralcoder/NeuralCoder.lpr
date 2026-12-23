@@ -208,7 +208,8 @@ begin
     ' to send none,');
   WriteLn('                        for a model that does not take an effort');
   WriteLn('  --pictures on|off     send the pictures that ', csShowToolName, ' shows to the model');
-  WriteLn('                        (default: anthropic on, openai off)');
+  WriteLn('                        (default: anthropic and local vision checkpoints on,');
+  WriteLn('                        openai off)');
   WriteLn('  --context-length N    tokens the model can hold: old steps are shortened');
   WriteLn('                        before the conversation exceeds it (default:');
   WriteLn('                        ', csContextLengthVariable, ', else unknown)');
@@ -349,9 +350,15 @@ end;
 
 function CreateBackend(const ChatOptions: TChatOptions;
   const Options: TNCProviderOptions; OnNotice: TNCTextEvent): TNCBackend;
+var
+  LocalOptions: TChatOptions;
 begin
   if Options.Provider = npLocal then
-    exit(TNCLocalBackend.Create(ChatOptions, OnNotice));
+  begin
+    LocalOptions := ChatOptions;
+    if Options.Pictures = nswOff then LocalOptions.NoVision := true;
+    exit(TNCLocalBackend.Create(LocalOptions, OnNotice));
+  end;
   Result := CreateProviderBackend(Options);
   TNCHttpBackend(Result).OnNotice := OnNotice;
 end;

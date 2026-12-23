@@ -3524,6 +3524,10 @@ begin
       Messages[High(Messages) - 1].Content := csMarker;
       Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
       AssertEquals(ChatFormatName(ChatFormat) + ' markers', 3, MarkerCount());
+      AssertEquals('Jinja', csMarker + csMarker + '  the cat |' + csMarker +
+        '|' + csMarker + 'the ' + csMarker + ' cat|', RenderChatTemplate(
+        '{% for m in messages %}{{ m[''content''] }}|{% endfor %}',
+        Messages[High(Messages) - 2..High(Messages)], false));
       // The prefix that a chat engine matches its cache with.
       if ChatFormat = cfPhi3 then continue; // ends in <|endoftext|>
       Expected := EncodeChat(Tok, ChatFormat,

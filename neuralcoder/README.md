@@ -87,8 +87,10 @@ pictures go with the output of the command block. **This sends the picture to th
 model provider.** Text that a command prints never attaches anything.
 
 - `--pictures on|off`: on by default for anthropic, off for openai, because an
-  OpenAI-style server does not tell whether its model takes pictures. Local models
-  take none. When it is off, the system prompt leaves `ncshow` out.
+  OpenAI-style server does not tell whether its model takes pictures. A local
+  Qwen3.5 or Gemma 4 / MedGemma 2 checkpoint with a vision tower takes them unless
+  `--no-vision` or `--pictures off` is given; other local models take none.
+  Without pictures the system prompt leaves `ncshow` out.
 - A picture is scaled down to a longest side of 1568 pixels, or of `--max-side N`,
   up to 8000. It is sent as PNG of up to 7.5 MB, with transparent parts in white.
   `ncshow` refuses a file of more than 50 million pixels.

@@ -1474,7 +1474,9 @@ begin
   FTemplate := ATemplate;
   SetLength(FMessages, Length(AMessages));
   AMessagesHi := High(AMessages);
-  for I := 0 to AMessagesHi do FMessages[I] := AMessages[I];
+  for I := 0 to AMessagesHi do
+    FMessages[I] := ChatMessage(AMessages[I].Role,
+      LeadingText(AMessages[I]) + AMessages[I].Content);
   FAddGen := AAddGen;
   FBos := ABos;
   FEos := AEos;

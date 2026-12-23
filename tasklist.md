@@ -5763,9 +5763,7 @@ reviewer.
 - [ ] NC7b — Pictures for local checkpoints with vision (Qwen3.5, Gemma 4 /
       MedGemma 2). Open: a run with a real vision checkpoint, on a GPU above
       1B parameters: `NeuralCoder <model-dir> --gpu --auto-approve on -p "Show
-      yourself the picture FILE.png with ncshow and describe it."`. Section
-      Pictures of `neuralcoder/README.md` still says that local models take
-      none, and `--pictures off` does nothing for them (`--no-vision` does).
+      yourself the picture FILE.png with ncshow and describe it."`.
 - [ ] NC7c — Pictures in the web UI coder: the capability from the catalogue,
       and the names and sizes of the pictures in the `output` event. Needs
       NC14.

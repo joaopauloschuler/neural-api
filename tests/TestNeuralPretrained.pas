@@ -961,6 +961,7 @@ type
     procedure TestQwen35VLChatImageTokenBudget;
     procedure TestQwen35VLChatImagePromptIds;
     procedure TestQwen35VLChatPlainTextPictures;
+    procedure TestGemma4ChatPlainTextPictures;
     procedure TestQwen35VLChatReplyParity;
     procedure TestQwen35VLChatPrefillWindowInt8Parity;
     // two_images through ChatReply under --gpu against the CPU engine, token
@@ -47570,6 +47571,80 @@ begin
     RemoveChatModelDir(Dir);
     RefRoot.Free;
     RefJson.Free;
+  end;
+end;
+
+// The same on tiny_gemma4mm, with a tokenizer of its 24 ids: LeadingTokens
+// gives the ids of the marker with the option off, a typed marker is text.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGemma4ChatPlainTextPictures;
+const
+  // The byte-level BPE letter of a line end.
+  csLineEndLetter = #$C4#$8A;
+  csTokenizer = '{"added_tokens":[{"id":0,"content":"<bos>","special":true},' +
+    '{"id":1,"content":"<|turn>","special":true},' +
+    '{"id":2,"content":"<turn|>","special":true},' +
+    '{"id":13,"content":"<|image|>","special":true},' +
+    '{"id":14,"content":"<|audio|>","special":true}],' +
+    '"pre_tokenizer":{"type":"ByteLevel","add_prefix_space":false},' +
+    '"decoder":{"type":"ByteLevel"},"model":{"type":"BPE","merges":[],' +
+    '"vocab":{"<bos>":0,"<|turn>":1,"<turn|>":2,"u":3,"s":4,"e":5,"r":6,' +
+    '"m":7,"o":8,"d":9,"l":10,"' + csLineEndLetter + '":11,"i":12,' +
+    '"<|image|>":13,"<|audio|>":14,"boi":15,"eoi":16,"boa":17,"eoa":18,' +
+    '"video":19,"a":20,"g":21,"<":22,"|":23}}}';
+var
+  Dir: string;
+  Engine: TChatEngine;
+  Tokenizer: TStringList;
+  Image: TNNetVolume;
+  Attachments: TChatAttachments;
+  Msgs: TChatMessages;
+  Opt: TChatOptions;
+  Expected: TNeuralIntegerArray;
+  TokenPos, ImageRows: integer;
+begin
+  Dir := MakeChatModelDir('gemma4mm');
+  Engine := nil;
+  Tokenizer := TStringList.Create();
+  Image := TNNetVolume.Create(30, 20, 3);
+  try
+    for TokenPos := 0 to Image.Size - 1 do
+      Image.FData[TokenPos] := (TokenPos * 37) mod 256;
+    Attachments := [ChatAttachment(cakImage, Image)];
+    Tokenizer.Text := csTokenizer;
+    Tokenizer.SaveToFile(Dir + 'tokenizer.json');
+    Engine := NewChatSlotEngine(Dir, 256, 2, ['--format', 'gemma4']);
+    AssertTrue('markers encode', Engine.MMMarkersOK);
+    Engine.ChatReply([ChatMessage('user', 'rude'), ChatMessage('assistant',
+      'dull'), ChatMessage('user', '<|image|>sure')], Attachments, Engine.Opt);
+    Expected := Copy(Engine.CachedTokens, 0, Engine.LastPromptTokens);
+
+    Opt := Engine.Opt;
+    Opt.PlainTextContent := true;
+    Opt.NoCacheReuse := true;
+    Msgs := [ChatMessage('user', 'rude'), ChatMessage('assistant', 'dull'),
+      ChatMessage('user', 'sure')];
+    Msgs[2].LeadingTokens := [Engine.MMConfig.ImagePlaceholderText];
+    Engine.ChatReply(Msgs, Attachments, Opt);
+    AssertEquals('prompt tokens', Length(Expected), Engine.LastPromptTokens);
+    for TokenPos := 0 to High(Expected) do
+      AssertEquals('id ' + IntToStr(TokenPos), Expected[TokenPos],
+        Engine.CachedTokens[TokenPos]);
+
+    Msgs[0].Content := 'rude<|image|>';
+    Engine.ChatReply(Msgs, Attachments, Opt);
+    AssertTrue('the typed marker is text',
+      Engine.LastPromptTokens > Length(Expected));
+    ImageRows := 0;
+    for TokenPos := 0 to Engine.LastPromptTokens - 1 do
+      if Engine.CachedTokens[TokenPos] < 0 then Inc(ImageRows);
+    AssertEquals('rows of the one picture',
+      Engine.ImagePromptTokens(30, 20, Opt) - 2, ImageRows);
+  finally
+    Engine.Free;
+    Image.Free;
+    Tokenizer.Free;
+    RemoveChatModelDir(Dir);
   end;
 end;
 
