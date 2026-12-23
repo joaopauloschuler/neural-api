@@ -85,6 +85,8 @@ type
       OnBody: TNCBodyEvent): TNCHttpAnswer; virtual;
     procedure Wait(Milliseconds: integer); virtual;
     // Ends Post and Wait early once true, also while the server sends nothing.
+    // Not while connecting (csConnectTimeoutMs), nor with https on Windows
+    // before the next bytes of the server.
     property StopCheck: TNCStopCheck read FStopCheck write FStopCheck;
   end;
 
@@ -391,7 +393,7 @@ begin
 end;
 
 // The time limit of one read; the limit of the writes stays csIdleTimeoutMs.
-procedure SetShortReads(Socket: TSocketStream);
+procedure SetReadLimit(Socket: TSocketStream; Milliseconds: integer);
 var
   {$IFDEF WINDOWS}
   Limit: cardinal;
@@ -400,10 +402,10 @@ var
   {$ENDIF}
 begin
   {$IFDEF WINDOWS}
-  Limit := csStopPollMs;
+  Limit := Milliseconds;
   {$ELSE}
-  Limit.tv_sec := 0;
-  Limit.tv_usec := csStopPollMs * 1000;
+  Limit.tv_sec := Milliseconds div 1000;
+  Limit.tv_usec := (Milliseconds mod 1000) * 1000;
   {$ENDIF}
   fpSetSockOpt(Socket.Handle, SOL_SOCKET, SO_RCVTIMEO, @Limit, SizeOf(Limit));
 end;
@@ -421,7 +423,7 @@ function TNCPlainSocketHandler.Recv(const Buffer; Count: Integer): Integer;
 var
   StartTime: QWord;
 begin
-  SetShortReads(Socket);
+  SetReadLimit(Socket, csStopPollMs);
   StartTime := GetTickCount64();
   repeat
     Result := inherited Recv(Buffer, Count);
@@ -473,6 +475,8 @@ var
   VerifyCode: integer;
   Reason: string;
 begin
+  // The handshake blocks: a server that never answers it is given up early.
+  SetReadLimit(Socket, csConnectTimeoutMs);
   Result := inherited Connect();
   if Result or not Assigned(SSL) then exit;
   VerifyCode := SSL.VerifyResult();
@@ -490,7 +494,8 @@ var
   StartTime: QWord;
   ErrorCode: integer;
 begin
-  SetShortReads(Socket);
+  // OpenSSL takes the read time limit of Windows for a broken connection.
+  SetReadLimit(Socket, {$IFDEF WINDOWS}csIdleTimeoutMs{$ELSE}csStopPollMs{$ENDIF});
   StartTime := GetTickCount64();
   // Not the inherited method: it reports a read time limit as the end of the stream.
   repeat
@@ -690,6 +695,8 @@ begin
     AddProviderHeaders(Headers);
     Result := FTransport.Post(RequestURL(), Headers, Body, @TakeBody);
     if not IsSuccess(Result.StatusCode) then exit;
+    // A stop may cut an event in the middle: Finish would report it as unreadable.
+    if StopRequested() then exit;
     if not IsReplyComplete() then FSplitter.Finish();
     if not IsReplyComplete() then
       raise ENCConnectionError.Create('the connection ended before the end of' +

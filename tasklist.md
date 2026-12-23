@@ -5754,7 +5754,9 @@ reviewer.
 - [ ] NC3 — https providers on Windows: OpenSSL does not read the certificate
       store of Windows, so every server is refused unless `SSL_CERT_FILE` names
       a file of trusted certificates. `TNCVerifiedSocketHandler` should add the
-      root certificates of that store (`crypt32`) to the OpenSSL context.
+      root certificates of that store (`crypt32`) to the OpenSSL context. A stop
+      there also waits for the next bytes of the server: OpenSSL takes the short
+      read time limit of the other platforms for a broken connection.
 - [ ] NC4 — Interactive REPL: `/help`, `/exit`, `/clear`, `/cd`, `/pwd`,
       `/model`, `/auto-approve`, `/undo-steps`, `/show-stats`,
       `/show-config` (key masked), `/session-save`, `/session-load`;

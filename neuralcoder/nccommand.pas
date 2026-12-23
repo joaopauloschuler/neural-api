@@ -200,6 +200,7 @@ type
   // Coded by Claude (AI).
   TNCShellProcess = class(TProcess)
   private
+    FStartDirectory: string; // '' is the current directory of this program
     {$IFDEF UNIX}
     procedure PrepareChild(Sender: TObject);
     {$ENDIF}
@@ -235,6 +236,9 @@ end;
 
 procedure TNCShellProcess.PrepareChild(Sender: TObject);
 begin
+  // Not TProcess.CurrentDirectory: its ChDir may allocate in the child.
+  if (FStartDirectory <> '') and (FpChdir(PChar(FStartDirectory)) <> 0) then
+    FpExit(csCannotRunExitCode);
   FpSetsid();
   // exec keeps an ignored signal ignored: "yes | head" would report errors.
   FpSignal(SIGPIPE, SignalHandler(SIG_DFL));
@@ -246,6 +250,8 @@ procedure TNCShellProcess.Start();
 begin
   {$IFDEF UNIX}
   OnForkEvent := @PrepareChild;
+  {$ELSE}
+  CurrentDirectory := FStartDirectory;
   {$ENDIF}
   Execute();
   {$IFDEF UNIX}
@@ -330,7 +336,7 @@ begin
     Shell.Parameters.Add(Commands);
     CopyEnvironmentWithoutKeys(Shell.Environment);
     if DirectoryExists(WorkingDirectory) then
-      Shell.CurrentDirectory := WorkingDirectory;
+      Shell.FStartDirectory := WorkingDirectory;
     Shell.Options := [poUsePipes, poStderrToOutPut];
     {$IFDEF UNIX}
     SetSignalHandlers(SignalHandler(SIG_DFL), @KillCommandsAndExit);

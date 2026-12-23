@@ -1747,7 +1747,8 @@ begin
   Server := nil;
   Options := TestOptions(npOpenAI);
   Transport := TNCRecordedTransport.Create(['200||' + OpenAIText('one') +
-    OpenAIText('two') + OpenAIEnd('stop')], 7);
+    OpenAIText('two') + OpenAIEnd('stop')],
+    {ChunkLength, ends inside the second event=}Length(OpenAIText('one')) + 20);
   Backend := CreateProviderBackend(Options, Transport);
   Approval := TNCApproval.Create(nil, false);
   Observer := TNCTurnObserver.Create();
