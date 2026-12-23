@@ -2000,6 +2000,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       enough.
 - [ ] Video screens (`webui/client/js/video-mode.js`): when Start sends the
       video again, "Cancel sending" stays hidden.
+- [ ] A part of a video that starts after its sound has ended is reported as
+      `sound: aac` (`TWebUIVideoSourceJob.Generate`, `uwebuivideo.pas`), though
+      the MP4 has no sound.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
 - [ ] Chat: until `POST /api/chat/load` answers, a slow request shows no

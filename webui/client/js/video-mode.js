@@ -45,6 +45,10 @@
     return webui.formatClock(hundredths * 10) + (hundredths % 100 / 100).toFixed(2).slice(1).replace(/\.?0+$/, '');
   }
 
+  function framesText(count) {
+    return count + (count === 1 ? ' frame' : ' frames');
+  }
+
   function frameRateText(value) {
     return (Math.round(value * 100) / 100) + ' frames a second';
   }
@@ -147,7 +151,7 @@
     // "320 × 240 · 0:03 · 72 frames at 24 frames a second · with sound · becomes 640 × 480".
     function factsText(upload) {
       var parts = [sizeText(upload.width, upload.height), webui.taskScreen.clipDuration(upload.duration_seconds),
-        upload.frame_count + ' frames at ' + frameRateText(upload.frame_rate_value),
+        framesText(upload.frame_count) + ' at ' + frameRateText(upload.frame_rate_value),
         upload.has_audio ? 'with sound' : 'no sound'];
       var resultSize = config.resultSize(upload, entryLimits);
       if (resultSize) {
@@ -201,10 +205,11 @@
       byId(prefix + '-part-boxes').hidden = !partRange.checked;
       timeNote.hidden = !upload || Boolean(part.reason);
       if (!timeNote.hidden) {
-        webui.setTextIfChanged(timeNote, 'A video takes long: each of ' + (partRange.checked ? 'the part\'s ' : 'its ') +
-          part.frameCount + ' frames is ' + words.done + ' as one picture of ' + sizeText(upload.width, upload.height) +
-          ', so it takes about ' + part.frameCount + ' times as long as ' + words.taker +
-          ' takes for one such picture.');
+        var isOneFrame = part.frameCount === 1;
+        webui.setTextIfChanged(timeNote, (isOneFrame ? 'The one frame of ' + (partRange.checked ? 'the part' : 'this video')
+          : 'A video takes long: each of ' + (partRange.checked ? 'the part\'s ' : 'its ') + framesText(part.frameCount)) +
+          ' is ' + words.done + ' as one picture of ' + sizeText(upload.width, upload.height) + ', so it takes about ' +
+          (isOneFrame ? '' : part.frameCount + ' times ') + 'as long as ' + words.taker + ' takes for one such picture.');
       }
     }
 
@@ -357,7 +362,7 @@
         parts.push('part ' + videoTimeText(info.start_seconds) + ' to ' + videoTimeText(info.end_seconds));
       }
       if (info.frames) {
-        parts.push(info.frames + ' frames at ' + frameRateText(info.frame_rate_value));
+        parts.push(framesText(info.frames) + ' at ' + frameRateText(info.frame_rate_value));
       }
       if (info.background) {
         parts.push('over ' + info.background);
