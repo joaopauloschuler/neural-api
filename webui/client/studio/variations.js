@@ -343,9 +343,12 @@ function blockedWhy() {
 // A version is shown (an edit, undo, a kept candidate...) or the score file's draft changed: the
 // button and the cards' Play state; another session's batch is put away.
 export function showVariationsButton() {
+  const button = $("variations-btn");
   const why = blockedWhy();
-  $("variations-btn").disabled = Boolean(why);
-  $("variations-btn").title = why || READY_TITLE;
+  // during a request it is not `disabled`, which would drop the keyboard focus: `start` refuses
+  button.disabled = Boolean(why) && why !== MAKING;
+  button.setAttribute("aria-disabled", String(Boolean(why)));
+  button.title = why || READY_TITLE;
   if (batch && batchSession !== sessionId()) {
     clearTimeout(polling);
     batch = null;
