@@ -162,7 +162,8 @@ beside **All** and the scroll buttons and brings the active screen into view.
 `buildPanelList()` fills `#screens-panel`, which **All** opens, from the bar's
 links and the screens without one. `closeScreensPanel()` in `webui.js` closes
 it on `webui:route`, on a click on the address already open and at 992 px,
-then focuses the shown screen's `h1`. `revealTask()` keeps
+then focuses the shown screen's `h1`. A close asked for while the panel opens
+waits until it is open. `revealTask()` keeps
 the selected Models task or Datasets type visible on route changes, focus,
 selection and changes to the label widths.
 

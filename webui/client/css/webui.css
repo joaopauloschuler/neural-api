@@ -493,13 +493,15 @@ h3[tabindex="-1"]:focus {
   max-height: 85dvh;
 }
 
+/* With the links' own padding the icons stand under the heading. */
 .screens-panel .offcanvas-body {
-  padding-top: 0;
+  padding: 0 0.5rem 1rem;
 }
 
+/* A column grows for its longest word: "Dependencies" at 320 px. */
 .screens-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: 1fr 1fr;
   gap: 0.25rem;
   margin: 0;
   padding: 0;
@@ -509,10 +511,10 @@ h3[tabindex="-1"]:focus {
 .screens-list a {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.5rem;
   height: 100%;
   min-height: 2.75rem;
-  padding: 0.4rem 0.6rem;
+  padding: 0.4rem 0.5rem;
   border-radius: 0.5rem;
   color: var(--bs-body-color);
   text-decoration: none;

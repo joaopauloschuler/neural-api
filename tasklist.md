@@ -1965,6 +1965,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] A double click on **Activity** or a settings button hides the panel while
+      it opens; the panel then does not take the focus the next time it opens,
+      so Escape does not close it (Bootstrap leaves its focus trap on;
+      `startScreensPanel`, `webui/client/js/webui.js`, waits for the opening).
 - [ ] Deleting a model answers 200 also when a file could not be deleted:
       `DeleteEntryFiles` (`uwebuicheckpoints.pas`) ignores a failed
       `DeleteFile`, so the page says "Deleted" while files remain.

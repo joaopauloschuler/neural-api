@@ -1771,7 +1771,25 @@
   }
 
   function startScreensPanel() {
-    byId('screens-panel').addEventListener('hidden.bs.offcanvas', function () {
+    var panel = byId('screens-panel');
+    function hide() {
+      window.bootstrap.Offcanvas.getOrCreateInstance(panel).hide();
+    }
+    // Close, Escape or a second tap on "All" (it meets the backdrop) while the panel opens:
+    // hidden now, the panel would not take the focus the next time it opens.
+    panel.addEventListener('hide.bs.offcanvas', function (event) {
+      if (panel.classList.contains('showing')) {
+        event.preventDefault();
+        panel.addEventListener('shown.bs.offcanvas', hide, { once: true });
+      }
+    });
+    // "All" keeps the focus until the panel is open, so the panel misses an early Escape.
+    byId('screens-open').addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        hide();
+      }
+    });
+    panel.addEventListener('hidden.bs.offcanvas', function () {
       isScreensPanelClosing = false;
     });
     document.addEventListener('webui:route', closeScreensPanel);
