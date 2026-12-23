@@ -493,7 +493,7 @@ screen; the latter goes when the task ends.
 | "Continue in a new chat" (`data-action="branch"`) | On a question after Edit, on a done or stopped answer after Speak; disabled while a reply runs. Opens a copy named "<title> (copy)" with the same instructions and sends nothing. From an answer: the messages up to and including it, and an empty message box. From a question: the messages before it, its text as the unsent text and its pictures and sounds as cards. The box has the focus, the search is cleared, "Copied to a new chat." is announced. When the browser has no room for the copy, the open conversation stays and `#chat-error` says so |
 | `#chat-undo`, `#chat-undo-text`, `#chat-undo-button` | One line below the messages after Regenerate or Send again: "The earlier answer was replaced. **Bring it back**"; for Send again "The earlier question was replaced. **Bring it back**", "The earlier question and answer were replaced. **Bring them back**" or, with more after the question, "5 messages were removed. **Bring them back**". The button puts back the old question and everything after it, then the line reads "The earlier version is back. **Show the newer one**" and the button exchanges the two again; each exchange is announced and the button keeps the focus. The messages are replaced only when the model has loaded: until then, and when the load fails or is stopped or no model is chosen, they stay, as does an earlier line. Disabled while any reply runs or "Add it again" sends a file. One step per conversation: the next Send or "Continue the answer", a new Regenerate or Send again, a change in another tab, deleting the conversation and leaving the page end it. A copy starts without the line |
 | `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
-| `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
+| `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed, the conversation was not saved; when both happened, both sentences). A load that was stopped elsewhere says where to try again: "Press Send again under your question.", "Press Regenerate." or "Press Send again in the message you edited." A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
 | `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height`. Each conversation keeps its own unsent text, also after a reload; Send removes it, a refused memory question does not |
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply; `save-edit` says when the edit box gets it instead |
@@ -604,7 +604,7 @@ the page part is in `chat.js`. A model reads the kinds in `attachments` of
   conversation or a card holds a kind the chosen model does not read. The
   message still needs text: with cards and an empty box the reason is "Type a
   question about the picture." ("the sound", "the pictures and sounds").
-  Regenerate, "Send again" of an edited message and "Continue the answer" obey
+  Regenerate, "Send again" (also of an edited message) and "Continue the answer" obey
   the same reasons (without the cards'), shown in `#chat-attach-error`.
 - **The message.** Send puts one `image_upload` / `audio_upload` part per card,
   in card order, before the text part. The conversation keeps per attachment
@@ -617,6 +617,7 @@ the page part is in `chat.js`. A model reads the kinds in `attachments` of
   instructions), the page drops the thumbnails of that conversation, then of the others, and saves again; a
   card without a thumbnail shows the picture icon. The ids are never dropped;
   only when that is not enough does "This conversation was not saved." show.
+  During a reply it waits for the end, and goes when a later save succeeds.
 - **Lost files.** The server holds a file until no conversation uses it, a
   restart, or the held cap (40 files or 512 MB in all chats, least recently
   used first). On 404 `upload_unknown` the reply fails with the server's
@@ -710,6 +711,8 @@ User message, `data-state`: `done`, `editing`.
 | Part | Shows / sends |
 | --- | --- |
 | `data-field="text"` | Plain text, not Markdown |
+| `data-field="left-out-note"` | "The model does not see this question, because it has no answer." under an earlier question whose reply is missing, failed or has no answer text; else `hidden` |
+| `data-action="send-again"` | "Send again", first in the row, only on a last message without a reply (the load failed or was stopped), also after a reload; hidden while a reply runs. Asks the same question under the same conditions as Regenerate; the message box gets the focus and keeps its text |
 | `data-action="copy"` | Copies the text |
 | `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text. The edit box and its text stay when the user opens another conversation and returns, not after a reload |
 | `data-action="save-edit"` | Replaces the message, removes the messages after it (`#chat-undo` brings them back), generates again (also Ctrl+Enter in the edit box). Until the model has loaded nothing is replaced and the edit box stays open, read-only and without Cancel; when the load fails or is stopped it can be edited again and gets the focus, unless the message box has it. Stop during the load focuses the edit box at once |

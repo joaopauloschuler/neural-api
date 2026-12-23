@@ -1979,9 +1979,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       resolving from the list by keyboard loses the focus.
 - [ ] Synth Studio, instrument picker: `aria-selected` is always false, and
       letter shortcuts such as M (mute) act while the list has the focus.
-- [ ] Chat: after a failed or stopped model load the page says "Send the
-      message again", but the message box is empty and the question has no
-      "Send again" button. The next request leaves that question out.
 - [ ] Chat: a Markdown image in an answer shows nothing, not even its
       alternative text (`renderMarkdown`, `webui/client/js/chat.js`).
 - [ ] A failed Stop or Cancel download shows no reason: Activity, the top bar
