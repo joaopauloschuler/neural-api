@@ -850,7 +850,7 @@
 
   // The screen hash a job belongs to: downloads and freeing memory to Models.
   var SCREEN_HASH_OF_KIND = {
-    download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
+    download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat', coder: '#coder',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
     cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video',
     video_cutout: '#cutout/video', synth: '#synth-music', synth_sound: '#synth-sound',

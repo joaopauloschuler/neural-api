@@ -12,6 +12,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser. With Gemma 4 E2B or E4B a message can
   carry pictures and sounds (add, drop or paste them).
+- **Coder**: give a chat model a coding task in one folder. It proposes
+  commands and files, and each waits for your approval. Off unless the program
+  is started with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
   from a description with MusicGen.

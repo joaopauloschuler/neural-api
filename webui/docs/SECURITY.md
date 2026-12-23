@@ -832,8 +832,8 @@ updated from the system's packages.
   new request.
 - **What the page shows is written by a model.** A command or a file can hold
   control characters that hide a part of it, and text it read from a file or the
-  network can steer the model. The page has to show the whole content as plain
-  text with such characters marked.
+  network can steer the model. The page shows the whole content as plain text
+  with such characters marked ([`CLIENT.md`](CLIENT.md#coder)).
 
 Stop and the end of the program reject the pending request and kill the running
 command with everything it started in its session.

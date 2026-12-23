@@ -50,6 +50,7 @@
   <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
   <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
+  <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
 </svg>
 
 <div class="app">
@@ -61,6 +62,7 @@
     <nav class="app-nav" id="screen-nav" aria-label="Screens">
       <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
       <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
+      <a href="#coder" data-screen-link="coder"><svg class="icon" aria-hidden="true"><use href="#icon-coder"/></svg><span>Coder</span></a>
       <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
       <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
       <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
@@ -149,6 +151,13 @@
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-coder" href="#coder">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-coder"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Coder</span>
+              <span class="home-tile-description">Give a coding task for one folder and approve each command.</span>
             </span>
           </a>
           <a class="home-tile" id="home-tile-speak" href="#speak" data-task="speech" data-state="loading">
@@ -383,6 +392,65 @@
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
             <div class="disabled-reason" id="chat-attach-reason"></div>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ============================== Coder ============================== -->
+    <section class="screen screen-coder" id="screen-coder" data-screen="coder" data-screen-title="Coder" data-screen-state="loading" aria-labelledby="coder-heading" hidden>
+      <div class="chat-main">
+        <div class="chat-header">
+          <h1 tabindex="-1" class="coder-title" id="coder-heading">Coder</h1>
+          <span class="coder-folder" id="coder-folder" data-show-in="ready generating"></span>
+          <div class="coder-model" data-show-in="ready generating">
+            <div class="chat-checkpoint-choice checkpoint-choice" id="coder-checkpoint-choice" data-state="many" hidden>
+              <label class="visually-hidden" for="coder-checkpoint-select" data-show-when="many">Model used for the Coder</label>
+              <select class="form-select form-select-sm" id="coder-checkpoint-select" data-show-when="many">
+              </select>
+              <span class="checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+              <a class="checkpoint-choice-more" href="#checkpoints/chat">More models</a>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="coder-new" data-show-in="ready generating"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> New task</button>
+        </div>
+
+        <div class="chat-scroll" id="coder-scroll">
+          <div class="chat-column">
+
+            <div class="checkpoint-panel" id="coder-off" data-show-in="unusable">
+              <h2 class="checkpoint-panel-title">The Coder is off</h2>
+              <p>The Coder works on the files of one folder of the computer that runs this program. To turn it on, start the program with that folder:</p>
+              <div class="code-block coder-card"><pre><code>WebUIServer --coder FOLDER</code></pre></div>
+              <p class="mt-3 mb-0">Every command waits for your approval. Approved commands run with the rights of the user who runs the server.</p>
+            </div>
+
+            <p class="empty-hint" id="coder-no-model" data-show-in="ready" hidden>The Coder needs a chat model. <a href="#checkpoints/chat">Choose one in Models</a>.</p>
+
+            <div class="chat-messages" id="coder-messages" role="log" aria-label="Messages" aria-busy="false" data-show-in="ready generating">
+            </div>
+
+            <div class="alert alert-danger screen-error" id="coder-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="coder-error-text" role="alert"></span>
+            </div>
+
+          </div>
+        </div>
+
+        <form class="chat-composer" id="coder-form" data-show-in="ready generating">
+          <div class="chat-column">
+            <div class="chat-composer-row">
+              <label class="visually-hidden" for="coder-input">Task</label>
+              <textarea class="form-control" id="coder-input" rows="1" placeholder="Describe a task" aria-describedby="coder-send-reason"></textarea>
+              <button type="submit" class="btn btn-primary" id="coder-send" data-show-in="ready" disabled aria-describedby="coder-send-reason">
+                <svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Send
+              </button>
+              <button type="button" class="btn btn-danger" id="coder-stop" data-show-in="generating">
+                <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+              </button>
+            </div>
+            <div class="disabled-reason" id="coder-send-reason" data-show-in="ready"></div>
           </div>
         </form>
       </div>
@@ -2666,6 +2734,57 @@
   </article>
 </template>
 
+<template id="tpl-coder-task">
+  <article class="chat-message chat-message-user" data-state="done">
+    <h3 class="visually-hidden">You</h3>
+    <div class="chat-message-text" data-field="text"></div>
+  </article>
+</template>
+
+<template id="tpl-coder-reply">
+  <article class="chat-message chat-message-assistant" data-state="streaming">
+    <h3 class="visually-hidden">Coder</h3>
+    <details class="chat-reasoning" data-field="reasoning-block" hidden>
+      <summary>Reasoning</summary>
+      <div class="chat-reasoning-text" data-field="reasoning"></div>
+    </details>
+    <div class="markdown-body"><p class="coder-reply-text" data-field="text"></p></div>
+  </article>
+</template>
+
+<template id="tpl-coder-answer">
+  <article class="chat-message chat-message-assistant" data-state="done">
+    <h3 class="visually-hidden">Answer</h3>
+    <div class="markdown-body" data-field="text"></div>
+    <div class="chat-message-footer">
+      <span class="chat-message-actions">
+        <button type="button" class="text-button" data-action="copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+      </span>
+    </div>
+  </article>
+</template>
+
+<template id="tpl-coder-card">
+  <article class="code-block coder-card" data-state="running" tabindex="-1">
+    <div class="code-block-header">
+      <h3 class="coder-card-label" data-field="label"></h3>
+      <span class="coder-card-path" data-field="path"></span>
+      <span class="coder-card-state" data-field="state" data-show-when="waiting running"></span>
+    </div>
+    <pre data-field="content-block"><code data-field="content"></code></pre>
+    <div class="coder-card-actions" data-show-when="waiting">
+      <button type="button" class="btn btn-primary" data-action="approve"></button>
+      <button type="button" class="btn btn-outline-secondary" data-action="reject">Reject</button>
+      <span class="coder-card-hint">Reject ends this task.</span>
+    </div>
+    <div class="coder-card-result" data-show-when="done failed rejected">
+      <button type="button" class="text-button" data-action="show-all" hidden></button>
+      <pre data-field="output" tabindex="-1" hidden></pre>
+      <div data-field="result" hidden></div>
+    </div>
+  </article>
+</template>
+
 <template id="tpl-code-block">
   <div class="code-block">
     <div class="code-block-header">
@@ -3248,6 +3367,7 @@
 <script src="js/image-choice.js"></script>
 <script src="js/sound-file.js"></script>
 <script src="js/chat.js"></script>
+<script src="js/coder.js"></script>
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/agent.js"></script>

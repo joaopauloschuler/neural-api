@@ -47,12 +47,16 @@
 [data-state="found"] [data-show-when]:not([data-show-when~="found"]),
 [data-state="adding"] [data-show-when]:not([data-show-when~="adding"]),
 [data-state="listed"] [data-show-when]:not([data-show-when~="listed"]),
+[data-state="waiting"] [data-show-when]:not([data-show-when~="waiting"]),
+[data-state="rejected"] [data-show-when]:not([data-show-when~="rejected"]),
 [data-field="error"]:empty,
 .form-error:empty,
 .alert:has(> [data-field="error"]:empty),
 .disabled-reason:empty,
 .job-row-detail > span:empty,
-.progress-file:empty {
+.progress-file:empty,
+.coder-folder:empty,
+.coder-card-path:empty {
   display: none !important;
 }
 
@@ -668,7 +672,7 @@ h3[tabindex="-1"]:focus {
   }
 }
 
-/* Thirteen links, the brand and Activity share one row only with tighter links below 1200 px. */
+/* Fourteen links, the brand and Activity share one row only with tighter links below 1200 px. */
 @media (min-width: 992px) and (max-width: 1199.98px) {
   .app-nav {
     gap: 0.125rem;
@@ -1387,6 +1391,171 @@ h3[tabindex="-1"]:focus {
 
   .chat-title {
     display: block;
+  }
+}
+
+/* ---------- Coder ---------- */
+
+.screen-coder,
+.screen-coder .chat-main {
+  height: 100%;
+}
+
+.coder-title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.coder-folder {
+  flex: 1;
+  min-width: 0;
+  margin-left: 0.5rem;
+  overflow: hidden;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.coder-card {
+  margin-bottom: 0;
+  overflow: hidden;
+}
+
+.coder-card .code-block-header {
+  justify-content: flex-start;
+  gap: 0.25rem 0.75rem;
+  padding: 0.4rem 1rem;
+}
+
+.coder-card-label {
+  flex: none;
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--bs-emphasis-color);
+  font-weight: 600;
+}
+
+.coder-card-path {
+  min-width: 0;
+  font-family: var(--bs-font-monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.coder-card-state {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Long lines wrap: nothing that is approved may hide past the right edge. */
+.coder-card pre {
+  padding: 0.75rem 1rem;
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.coder-card-result {
+  padding: 0.5rem 1rem;
+  border-top: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.coder-card-result pre {
+  padding: 0;
+}
+
+.coder-card-result .text-button {
+  margin-left: -0.5rem;
+  color: var(--bs-link-color);
+}
+
+.coder-card-failure,
+.coder-note.coder-card-failure {
+  color: var(--bs-danger-text-emphasis);
+}
+
+/* A control or invisible character, written as its code. */
+.coder-mark {
+  background: var(--bs-warning-bg-subtle);
+  color: var(--bs-warning-text-emphasis);
+}
+
+.coder-reply-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* The one card that waits for the user. */
+.coder-card[data-state="waiting"] {
+  border-color: var(--bs-primary);
+  background: var(--bs-body-bg);
+  box-shadow: 0 0 0 1px var(--bs-primary), 0 0.25rem 1rem rgba(var(--bs-primary-rgb), 0.25);
+}
+
+.coder-card[data-state="waiting"] .code-block-header {
+  border-bottom-color: var(--bs-primary-border-subtle);
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+  font-size: 0.95rem;
+}
+
+.coder-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0 1rem 1rem;
+}
+
+.coder-card-actions .btn {
+  min-width: 7rem;
+}
+
+.coder-card-hint,
+.coder-note {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.coder-note {
+  margin: 0;
+  text-align: center;
+}
+
+@media (min-width: 768px) {
+  .screen-coder .chat-checkpoint-choice .form-select {
+    width: 18rem;
+  }
+}
+
+@media (max-width: 767.98px) {
+  .screen-coder .chat-header {
+    flex-wrap: wrap;
+  }
+
+  .coder-title {
+    flex: 1;
+  }
+
+  .coder-folder {
+    order: 1;
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  .coder-model {
+    order: 2;
+    flex-basis: 100%;
+    min-width: 0;
+  }
+
+  .coder-card-actions .btn {
+    flex: 1;
   }
 }
 

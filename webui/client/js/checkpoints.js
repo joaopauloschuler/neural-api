@@ -1180,9 +1180,11 @@
   }
 
   // The model choice #<screen>-checkpoint-choice with its select and "More
-  // models" link; Chat has a second one in its settings panel for narrow screens.
+  // models" link; Chat has a second one in its settings panel for narrow screens,
+  // and the Coder shows the same choice.
   function attachChoice(task) {
-    var boxIds = [SCREEN_OF_TASK[task] + '-checkpoint-choice'].concat(task === 'chat' ? ['chat-settings-checkpoint-choice'] : []);
+    var boxIds = [SCREEN_OF_TASK[task] + '-checkpoint-choice'].concat(task === 'chat'
+      ? ['chat-settings-checkpoint-choice', 'coder-checkpoint-choice'] : []);
     var boxes = boxIds.map(byId);
     boxes.forEach(function (box) {
       var select = box.querySelector('select');

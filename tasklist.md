@@ -5765,15 +5765,4 @@ reviewer.
       1B parameters: `NeuralCoder <model-dir> --gpu --auto-approve on -p "Show
       yourself the picture FILE.png with ncshow and describe it."`.
 - [ ] NC7c — Pictures in the web UI coder: the capability from the catalogue,
-      and the names and sizes of the pictures in the `output` event. Needs
-      NC14.
-- [ ] NC14 — Web UI screen of neuralcoder: a Coder tile on Home and
-      `#screen-coder` (`client/js/coder.js`). Header: the model choice, the
-      working folder (read-only), New task. Transcript: the reply text, one
-      card per command block or file write with its whole content and target
-      path shown as plain text with control characters marked, then its
-      result, long output collapsed. The pending card has Run or Save file,
-      and Reject; no keyboard shortcut approves. The final answer is rendered
-      as Markdown. Bottom: the task box, Send, Stop. The only setting is the
-      model. A visual mock-up goes to the owner before the screen is coded.
-      The routes and events are in `webui/docs/API.md`, section Coder.
+      and the names and sizes of the pictures in the `output` event.
