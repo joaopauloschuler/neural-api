@@ -458,21 +458,34 @@ function NotesTrackChunk(const Name: string; const Notes: TMidiNotes; First, Las
   OwnsChannel: boolean; ScoreTicks: Int64): string;
 var
   Keys: TInt64Array;
-  NotePos, KeyPos, KeyCount, MidiProgram: integer;
+  NotePos, KeyPos, KeyCount, MidiProgram, EventsLength: integer;
   Tick, EventTick: Int64;
   Events: string;
   IsNoteOn: boolean;
+
+  // Appends the event Bytes at EventTick. Events doubles as it fills: one string
+  // joined per event would copy the whole track each time.
+  procedure AddEvent(const Bytes: string);
+  var
+    Timed: string;
+  begin
+    Timed := VariableLength(EventTick - Tick) + Bytes;
+    if EventsLength + Length(Timed) > Length(Events) then SetLength(Events, 2 * Length(Events) + 64);
+    Move(Timed[1], Events[EventsLength + 1], Length(Timed));
+    Inc(EventsLength, Length(Timed));
+    Tick := EventTick;
+  end;
 
   procedure ChangeProgram(const Note: TMidiNote);
   begin
     if not OwnsChannel or (Note.MidiProgram < 0) or (Note.MidiProgram = MidiProgram) then Exit;
     MidiProgram := Note.MidiProgram;
-    Events := Events + VariableLength(EventTick - Tick) + Chr($C0 or Note.Channel) + Chr(MidiProgram);
-    Tick := EventTick;
+    AddEvent(Chr($C0 or Note.Channel) + Chr(MidiProgram));
   end;
 
 begin
   Events := '';
+  EventsLength := 0;
   Tick := 0;
   EventTick := 0;
   MidiProgram := -1;
@@ -496,14 +509,15 @@ begin
     NotePos := Keys[KeyPos] and $7FFFFFFF;
     EventTick := Keys[KeyPos] shr 32;
     IsNoteOn := (Keys[KeyPos] shr 31) and 1 = 1;
-    if IsNoteOn then ChangeProgram(Notes[NotePos]);
-    Events := Events + VariableLength(EventTick - Tick);
     if IsNoteOn then
-      Events := Events + Chr($90 or Notes[NotePos].Channel) + Chr(Notes[NotePos].Pitch) + Chr(Notes[NotePos].Velocity)
+    begin
+      ChangeProgram(Notes[NotePos]);
+      AddEvent(Chr($90 or Notes[NotePos].Channel) + Chr(Notes[NotePos].Pitch) + Chr(Notes[NotePos].Velocity));
+    end
     else
-      Events := Events + Chr($80 or Notes[NotePos].Channel) + Chr(Notes[NotePos].Pitch) + #64;
-    Tick := EventTick;
+      AddEvent(Chr($80 or Notes[NotePos].Channel) + Chr(Notes[NotePos].Pitch) + #64);
   end;
+  SetLength(Events, EventsLength);
   Result := TrackChunk(Name, Events, ScoreTicks - Tick);
 end;
 
