@@ -175,6 +175,9 @@ type
   TChatMessage = record
     Role: string;    // 'system' | 'user' | 'assistant'
     Content: string;
+    // Control tokens in front of Content, for a user message only: the places
+    // of its attachments. With PlainTextContent they stay control tokens.
+    LeadingTokens: TStringArray;
   end;
   TChatMessages = array of TChatMessage;
 
@@ -400,6 +403,7 @@ function ChatMessage(const Role, Content: string): TChatMessage;
 begin
   Result.Role := Role;
   Result.Content := Content;
+  Result.LeadingTokens := nil;
 end;
 
 function ChatTemplateOptions(
@@ -674,6 +678,31 @@ begin
   Rendered := Rendered + Content;
 end;
 
+// The LeadingTokens of a user message as text; '' for the other roles.
+function LeadingText(const Message: TChatMessage): string;
+var
+  Token: string;
+begin
+  Result := '';
+  if Message.Role <> 'user' then exit;
+  for Token in Message.LeadingTokens do Result := Result + Token;
+end;
+
+// Appends the leading tokens, which are no content, and the content of
+// Message; IsStripped strips the two as one text, as the templates do.
+procedure AppendMessage(var Rendered: string; const Message: TChatMessage;
+  IsStripped: boolean; var ContentSpans: TChatSpanArray);
+var
+  Leading, Text: string;
+begin
+  Leading := LeadingText(Message);
+  Text := Leading + Message.Content;
+  if IsStripped then Text := PyStrip(Text);
+  Rendered := Rendered + Leading;
+  AppendContent(Rendered, Copy(Text, Length(Leading) + 1, MaxInt),
+    ContentSpans);
+end;
+
 // Options for the shared ChatML core renderer. Every ChatML-family format
 // (cfChatML, cfQwen, cfQwen3_5, cfQwen3_8) is this ONE renderer with
 // different options; the defaults (ChatMLCoreOptions) reproduce plain
@@ -831,7 +860,7 @@ function RenderChatMLCore(const Messages: array of TChatMessage;
 var
   Cnt, ContentStart, FirstMessage, MessagesHi, LastQueryIdx: integer;
   OutLen, PreSize, Idx: integer;
-  Content, Reasoning: string;
+  Content, Leading, Reasoning: string;
 
   // Appends to Result through a write index over a geometrically grown
   // buffer, so a conversation of N turns costs O(total length) instead of a
@@ -932,7 +961,7 @@ begin
     for Cnt := MessagesHi downto 0 do
       if Messages[Cnt].Role = 'user' then
       begin
-        Content := PyStrip(Messages[Cnt].Content);
+        Content := PyStrip(LeadingText(Messages[Cnt]) + Messages[Cnt].Content);
         if not (AnsiStartsStr('<tool_response>', Content) and
           AnsiEndsStr('</tool_response>', Content)) then
         begin
@@ -942,8 +971,10 @@ begin
       end;
   for Cnt := FirstMessage to MessagesHi do
   begin
-    Content := Messages[Cnt].Content;
+    Leading := LeadingText(Messages[Cnt]);
+    Content := Leading + Messages[Cnt].Content;
     if Opts.TrimContents then Content := PyStrip(Content);
+    Delete(Content, 1, Length(Leading));
     Append('<|im_start|>');
     Append(Messages[Cnt].Role);
     AppendCh(#10);
@@ -970,6 +1001,7 @@ begin
             Append(#10#10);
           end;
       end;
+    Append(Leading);
     ContentStart := OutLen + 1;
     AppendMessageText(Content);
     if Messages[Cnt].Role = 'assistant' then
@@ -993,7 +1025,7 @@ const
   csSystemClose = #10 + '<</SYS>>' + #10#10;
 var
   Cnt, LoopFirst, LoopIdx, MessagesHi, SystemMarkupLen: integer;
-  SystemMessage, Content: string;
+  SystemMessage, Leading, Content: string;
   HasSystem: boolean;
 begin
   Result := '';
@@ -1016,14 +1048,15 @@ begin
     begin
       // The template strips the whole turn, so a blank message also loses the
       // line ends of the markup before it.
+      Leading := LeadingText(Messages[Cnt]);
       Content := PyStrip(csSystemOpen + SystemMessage + csSystemClose +
-        Messages[Cnt].Content);
+        Leading + Messages[Cnt].Content);
       SystemMarkupLen := Length(csSystemOpen) + Length(SystemMessage) +
-        Length(csSystemClose);
+        Length(csSystemClose) + Length(Leading);
       Result := Result + '<s>[INST] ' + csSystemOpen;
       AppendContent(Result, SystemMessage, ContentSpans);
       Result := Result + Copy(Content, Length(csSystemOpen) +
-        Length(SystemMessage) + 1, Length(csSystemClose));
+        Length(SystemMessage) + 1, Length(csSystemClose) + Length(Leading));
       AppendContent(Result, Copy(Content, SystemMarkupLen + 1, MaxInt),
         ContentSpans);
       Result := Result + ' [/INST]';
@@ -1033,7 +1066,7 @@ begin
     if Messages[Cnt].Role = 'user' then
     begin
       Result := Result + '<s>[INST] ';
-      AppendContent(Result, Content, ContentSpans);
+      AppendMessage(Result, Messages[Cnt], {IsStripped=}true, ContentSpans);
       Result := Result + ' [/INST]';
     end
     else if Messages[Cnt].Role = 'assistant' then
@@ -1059,7 +1092,7 @@ begin
     if Cnt = 0 then Result := Result + '<|begin_of_text|>';
     Result := Result + '<|start_header_id|>' + Messages[Cnt].Role +
       '<|end_header_id|>' + #10#10;
-    AppendContent(Result, PyStrip(Messages[Cnt].Content), ContentSpans);
+    AppendMessage(Result, Messages[Cnt], {IsStripped=}true, ContentSpans);
     Result := Result + '<|eot_id|>';
   end;
   if AddGenerationPrompt then
@@ -1081,7 +1114,7 @@ begin
     if (Role = 'user') or (Role = 'system') or (Role = 'assistant') then
     begin
       Result := Result + '<|' + Role + '|>' + #10;
-      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      AppendMessage(Result, Messages[Cnt], {IsStripped=}false, ContentSpans);
       Result := Result + '</s>' + #10;
     end;
     // {% if loop.last and add_generation_prompt %} -- INSIDE the loop, so
@@ -1110,7 +1143,7 @@ begin
     else
       Role := Messages[Cnt].Role;
     Result := Result + '<start_of_turn>' + Role + #10;
-    AppendContent(Result, PyStrip(Messages[Cnt].Content), ContentSpans);
+    AppendMessage(Result, Messages[Cnt], {IsStripped=}true, ContentSpans);
     Result := Result + '<end_of_turn>' + #10;
   end;
   if AddGenerationPrompt then
@@ -1187,7 +1220,7 @@ begin
       AppendContent(Result, Gemma4StripThinking(Messages[Cnt].Content),
         ContentSpans)
     else
-      AppendContent(Result, PyStrip(Messages[Cnt].Content), ContentSpans);
+      AppendMessage(Result, Messages[Cnt], {IsStripped=}true, ContentSpans);
     // ... and the earlier one leaves its turn open for it.
     if not ((Role = 'model') and (Cnt < MessagesHi) and
        (Messages[Cnt + 1].Role = 'assistant')) then
@@ -1212,7 +1245,7 @@ begin
     if (Role = 'system') or (Role = 'user') or (Role = 'assistant') then
     begin
       Result := Result + '<|' + Role + '|>' + #10;
-      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      AppendMessage(Result, Messages[Cnt], {IsStripped=}false, ContentSpans);
       Result := Result + '<|end|>' + #10;
     end;
   end;
@@ -1236,7 +1269,7 @@ begin
     if Messages[Cnt].Role = 'user' then
     begin
       Result := Result + '[INST] ';
-      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      AppendMessage(Result, Messages[Cnt], {IsStripped=}false, ContentSpans);
       Result := Result + ' [/INST]';
     end
     else if Messages[Cnt].Role = 'assistant' then
@@ -1265,7 +1298,7 @@ begin
     if Role = 'user' then Result := Result + 'User: '
     else if Role = 'assistant' then Result := Result + 'Assistant: '
     else if Role <> 'system' then continue;
-    AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+    AppendMessage(Result, Messages[Cnt], {IsStripped=}false, ContentSpans);
     if Role = 'assistant' then Result := Result + csDeepSeekEos
     else Result := Result + #10#10;
     // other roles: the template has no branch for them -> emit nothing.
@@ -1296,7 +1329,7 @@ begin
     if (Role = 'system') or (Role = 'user') or (Role = 'assistant') then
     begin
       Result := Result + '<|' + Role + '|>';
-      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      AppendMessage(Result, Messages[Cnt], {IsStripped=}false, ContentSpans);
       Result := Result + '<|end|>';
     end;
   end;
@@ -1331,7 +1364,7 @@ begin
     if Role = 'user' then Result := Result + ' USER: '
     else if Role = 'assistant' then Result := Result + ' ASSISTANT: '
     else continue;
-    AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+    AppendMessage(Result, Messages[Cnt], {IsStripped=}false, ContentSpans);
     if Role = 'assistant' then Result := Result + '</s>';
   end;
   if AddGenerationPrompt then
@@ -2601,12 +2634,16 @@ function EncodeChat(Tokenizer: TNeuralHFTokenizer;
 var
   Rendered: string;
   ContentSpans: TChatSpanArray;
+  ControlTexts: TStringArray;
+  MessagePos: integer;
 begin
   Rendered := RenderWithOptions(ChatFormat, Messages, Options, ContentSpans);
-  if Options.PlainTextContent then
-    Result := Tokenizer.EncodeWithPlainSpans(Rendered, ContentSpans,
-      TemplateMarks(ChatFormat))
-  else Result := Tokenizer.Encode(Rendered);
+  if not Options.PlainTextContent then exit(Tokenizer.Encode(Rendered));
+  ControlTexts := TemplateMarks(ChatFormat);
+  for MessagePos := 0 to High(Messages) do
+    ControlTexts := Concat(ControlTexts, Messages[MessagePos].LeadingTokens);
+  Result := Tokenizer.EncodeWithPlainSpans(Rendered, ContentSpans,
+    ControlTexts);
 end;
 
 function EncodeChatWithMask(Tokenizer: TNeuralHFTokenizer;

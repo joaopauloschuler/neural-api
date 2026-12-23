@@ -2760,6 +2760,106 @@ begin
   Result.Height := Height;
 end;
 
+// Three steps with pictures on the vision checkpoint of a few kilobytes in
+// tests/fixtures; without a source tree around the program there is none.
+procedure TestLocalPictures(const Folder: string);
+const
+  csImageToken = '<|image_pad|>';
+var
+  Backend: TNCLocalBackend;
+  Engine: TChatEngine;
+  Arguments: TStringList;
+  Options: TChatOptions;
+  Messages: TNCMessages;
+  Reply: TNCReply;
+  Fixtures, Failure: string;
+  ImageTokens, LastImageRow, TextTokens, TokenPos: integer;
+
+  procedure CopyFixture(const Name, NewName: string);
+  begin
+    WriteTextFile(Folder + NewName, FileText(Fixtures + Name), false);
+  end;
+
+begin
+  Fixtures := ExpandFileName(IncludeTrailingPathDelimiter(OwnDirectory()) +
+    '../../../tests/fixtures/tiny_qwen3_5_vl');
+  if not FileExists(Fixtures + '.safetensors') then
+  begin
+    WriteLn('No tests/fixtures: pictures of a local checkpoint are left out');
+    exit;
+  end;
+  CopyFixture('.safetensors', 'model.safetensors');
+  CopyFixture('_config.json', 'config.json');
+  CopyFixture('_tokenizer.json', 'tokenizer.json');
+  CopyFixture('_preprocessor_config.json', 'preprocessor_config.json');
+  SaveTestPicture(Folder + 's.png');
+  Backend := nil;
+  Arguments := TStringList.Create();
+  Engine := TChatEngine.Create();
+  try
+    Arguments.AddStrings([Folder, '--format', 'qwen3_5', '--greedy', '--fp32',
+      '--cpu', '--ctx', '1024', '--max-new-tokens', '3']);
+    Check(ParseArgs(Arguments, Options) and Engine.LoadModel(Options, Failure),
+      'the tiny vision checkpoint loads: ' + Failure);
+    if not Engine.Loaded then exit;
+    Backend := TNCLocalBackend.CreateBorrowed(Engine);
+    Check(Backend.TakesPictures(), 'a local checkpoint with vision takes pictures');
+    SetLength(Messages, 2);
+    Messages[0] := NCMessage(nrSystem, 'the rules');
+    Messages[1] := NCMessage(nrUser, 'the ' + csImageToken + ' cat <|image|>');
+    TextTokens := Backend.CountTokens(Messages);
+    AddPictures(Messages[1].Pictures, [TestPicture('s.png', 60, 30)]);
+    Messages[1].Pictures[0].PNG := FileText(Folder + 's.png');
+    ImageTokens := Engine.ImagePromptTokens(60, 30, Engine.Opt);
+    Check(Abs(Backend.CountTokens(Messages) - TextTokens - ImageTokens) <= 1,
+      'a picture counts as the image tokens of the checkpoint');
+    Reply := Backend.Generate(Messages, [], nil);
+    Check((Backend.InputTokens = Backend.CountTokens(Messages)) and
+      (Backend.OutputTokens > 0) and (Engine.LastEncodedAttachments = 1),
+      'the checkpoint gets the picture');
+    Check(not Engine.Opt.PlainTextContent, 'picture: setting of a borrowed engine');
+
+    // The next step; its second picture is too narrow for the checkpoint.
+    SetLength(Messages, 4);
+    Messages[2] := NCMessage(nrAssistant, Reply.Text);
+    Messages[3] := NCMessage(nrUser, 'the logs');
+    AddPictures(Messages[3].Pictures, [Messages[1].Pictures[0],
+      TestPicture('narrow.png', 1, 900)]);
+    Backend.Generate(Messages, [], nil);
+    LastImageRow := -1;
+    ImageTokens := 0;
+    for TokenPos := 0 to Engine.LastPromptTokens - 1 do
+      if Engine.CachedTokens[TokenPos] < 0 then
+      begin
+        Inc(ImageTokens);
+        if ImageTokens = Engine.ImagePromptTokens(60, 30, Engine.Opt) - 2 then
+          LastImageRow := TokenPos;
+      end;
+    Check((LastImageRow >= 0) and
+      (ImageTokens = 2 * (Engine.ImagePromptTokens(60, 30, Engine.Opt) - 2)),
+      'the next step has both pictures');
+    Check(Pos('[The picture narrow.png (1x900) is not attached',
+      Engine.Tokenizer.Decode(Engine.CachedTokens[Engine.LastReusedTokens..
+      High(Engine.CachedTokens)])) > 0,
+      'the model is told about a picture the checkpoint cannot take');
+    Check(Backend.InputTokens = Backend.CountTokens(Messages),
+      'tokens of two pictures and a refused one');
+
+    // A recurrent checkpoint resumes before the last two messages.
+    SetLength(Messages, 6);
+    Messages[4] := NCMessage(nrAssistant, 'the dog');
+    Messages[5] := NCMessage(nrUser, 'the logs');
+    Backend.Generate(Messages, [], nil);
+    Check((Engine.LastReusedTokens > LastImageRow) and
+      (Engine.LastEncodedAttachments = 0), Format('the third step reuses' +
+      ' the pictures: %d %d', [Engine.LastReusedTokens, LastImageRow]));
+  finally
+    Backend.Free;
+    Engine.Free;
+    Arguments.Free;
+  end;
+end;
+
 // A block shows a picture; Answers are the two replies of the server. The body of the
 // second request has the picture in message MessagePos.
 procedure CheckPictureRequest(Provider: TNCProvider; const Folder: string;
@@ -3612,6 +3712,7 @@ begin
   TestInTemporaryFolder(@TestInstructions);
   TestPicturesOfOldSteps();
   TestPlainRequests();
+  TestInTemporaryFolder(@TestLocalPictures);
   {$IFDEF UNIX}
   TestInTemporaryFolder(@TestTools);
   {$ENDIF}

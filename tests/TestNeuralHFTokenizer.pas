@@ -207,6 +207,8 @@ type
     // Every mark of every format is an added token and stands at both ends of
     // the contents: a span one byte too long would unmatch the markup.
     procedure TestPlainTextContentEveryMark;
+    // LeadingTokens stay control tokens, the same text in a content does not.
+    procedure TestPlainTextContentLeadingTokens;
     procedure TestLoadChatTemplateFromTokenizerConfig;
     procedure TestUnknownFormatRaises;
     // mini-Jinja interpreter (chat templates v2)
@@ -3456,6 +3458,78 @@ begin
       for Cnt := 0 to High(Ids) do
         AssertTrue(ChatFormatName(ChatFormat) + ' content is text',
           Ids[Cnt] <> ProbeId);
+    end;
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentLeadingTokens;
+const
+  csMarker = '<|picture|>';
+var
+  Tok: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat;
+  Messages, InContent: TChatMessages;
+  Options: TChatTemplateOptions;
+  Ids, Expected: TNeuralIntegerArray;
+  MarkerId: integer;
+
+  function MarkerCount(): integer;
+  var
+    Id: integer;
+  begin
+    Result := 0;
+    for Id in Ids do
+      if Id = MarkerId then Inc(Result);
+  end;
+
+  procedure CheckSameIds(const What: string; Count: integer);
+  var
+    IdPos: integer;
+  begin
+    for IdPos := 0 to Count - 1 do
+      AssertEquals(ChatFormatName(ChatFormat) + What + IntToStr(IdPos),
+        Expected[IdPos], Ids[IdPos]);
+  end;
+
+begin
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'));
+    MarkerId := Tok.AddToken(csMarker); // not flagged special
+    for ChatFormat := Succ(cfUnknown) to High(TNeuralChatFormat) do
+    begin
+      Messages := [ChatMessage('user', '  the cat '),
+        ChatMessage('assistant', 'the dog'), ChatMessage('user', 'the cat')];
+      if not (ChatFormat in [cfGemma, cfMistral]) then
+        Messages := Concat([ChatMessage('system', 'the')], Messages);
+      InContent := Copy(Messages);
+      InContent[High(Messages) - 2].Content := csMarker + csMarker +
+        Messages[High(Messages) - 2].Content;
+      InContent[High(Messages)].Content := csMarker + 'the cat';
+      Messages[High(Messages) - 2].LeadingTokens := [csMarker, csMarker];
+      Messages[High(Messages)].LeadingTokens := [csMarker];
+      Options := ChatTemplateOptions();
+      Expected := EncodeChat(Tok, ChatFormat, InContent, Options);
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      AssertEquals('off: id count', Length(Expected), Length(Ids));
+      CheckSameIds(' off: id ', Length(Ids));
+      Options.PlainTextContent := true;
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      AssertEquals('on: id count', Length(Expected), Length(Ids));
+      CheckSameIds(' on: id ', Length(Ids));
+
+      Messages[High(Messages)].Content := 'the ' + csMarker + ' cat';
+      Messages[High(Messages) - 1].Content := csMarker;
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      AssertEquals(ChatFormatName(ChatFormat) + ' markers', 3, MarkerCount());
+      // The prefix that a chat engine matches its cache with.
+      if ChatFormat = cfPhi3 then continue; // ends in <|endoftext|>
+      Expected := EncodeChat(Tok, ChatFormat,
+        Messages[0..High(Messages) - 2], ChatTemplateOptions(false, false,
+        reDefault, {PlainTextContent=}true));
+      CheckSameIds(' prefix id ', Length(Expected));
     end;
   finally
     Tok.Free;

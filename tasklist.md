@@ -5760,11 +5760,12 @@ reviewer.
 - [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
       the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
       handler there.
-- [ ] NC7b — Pictures for local checkpoints with vision. `TNCLocalBackend`
-      sets `PlainTextContent`, and the engine refuses attachments with it:
-      `ChatReply` needs a form that takes the pictures per message, where
-      only the placeholders the engine inserts become control tokens. Needs
-      a run with a real vision checkpoint.
+- [ ] NC7b — Pictures for local checkpoints with vision (Qwen3.5, Gemma 4 /
+      MedGemma 2). Open: a run with a real vision checkpoint, on a GPU above
+      1B parameters: `NeuralCoder <model-dir> --gpu --auto-approve on -p "Show
+      yourself the picture FILE.png with ncshow and describe it."`. Section
+      Pictures of `neuralcoder/README.md` still says that local models take
+      none, and `--pictures off` does nothing for them (`--no-vision` does).
 - [ ] NC7c — Pictures in the web UI coder: the capability from the catalogue,
       and the names and sizes of the pictures in the `output` event. Needs
       NC14.
