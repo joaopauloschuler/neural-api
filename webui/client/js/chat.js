@@ -4117,6 +4117,15 @@
     }
   }
 
+  // True while an edit box of any conversation holds other text than its message.
+  function hasChangedEdit() {
+    return data.conversations.some(function (conversation) {
+      return conversation.messages.some(function (message) {
+        return message.isEditing === true && message.editText !== message.text;
+      });
+    });
+  }
+
   function onMessageAction(event) {
     var button = event.target.closest('button[data-action]');
     if (!button || !messageList.contains(button)) {
@@ -4600,6 +4609,7 @@
     messageList.addEventListener('submit', onEditSubmit);
     messageList.addEventListener('keydown', onEditKey);
     messageList.addEventListener('input', onEditInput);
+    webui.askBeforeUnload(hasChangedEdit);
     // The restarted program forgot the load job a reply waits for.
     document.addEventListener('webui:server-restart', function () {
       if (activeRequest && activeRequest.abandonLoad) {

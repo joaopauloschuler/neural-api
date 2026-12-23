@@ -715,7 +715,7 @@ User message, `data-state`: `done`, `editing`.
 | `data-field="left-out-note"` | "The model does not see this question, because it has no answer." under an earlier question whose reply is missing, failed or has no answer text; else `hidden` |
 | `data-action="send-again"` | "Send again", first in the row, only on a last message without a reply (the load failed or was stopped), also after a reload; hidden while a reply runs. Asks the same question under the same conditions as Regenerate; the message box gets the focus and keeps its text |
 | `data-action="copy"` | Copies the text |
-| `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text. The edit box and its text stay when the user opens another conversation and returns, not after a reload |
+| `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text. The edit box and its text stay when the user opens another conversation and returns, not after a reload; while the text of any edit box is changed, the browser asks before the page closes or reloads |
 | `data-action="save-edit"` | Replaces the message, removes the messages after it (`#chat-undo` brings them back), generates again (also Ctrl+Enter in the edit box). Until the model has loaded nothing is replaced and the edit box stays open, read-only and without Cancel; when the load fails or is stopped it can be edited again and gets the focus, unless the message box has it. Stop during the load focuses the edit box at once |
 | `data-action="cancel-edit"` | Back to `done` (also Escape); the focus returns to Edit |
 
