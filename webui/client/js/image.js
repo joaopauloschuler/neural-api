@@ -786,14 +786,6 @@
     });
   }
 
-  function batchText(madeCount, wantedCount) {
-    if (madeCount === wantedCount) {
-      return madeCount + ' images are ready.';
-    }
-    return madeCount === 0 ? 'None of the ' + wantedCount + ' images was made.'
-      : madeCount + ' of ' + wantedCount + ' images ' + (madeCount === 1 ? 'was' : 'were') + ' made.';
-  }
-
   // The size as width and height; only the Advanced values the user typed. An edit
   // uploads its picture first and sends no size and no sampler.
   function requestBody(values) {
@@ -1024,7 +1016,6 @@
     requestBody: requestBody,
     batchBodies: batchBodies,
     batchPartName: 'Image',
-    batchText: batchText,
     settingsFromOutput: settingsFromOutput,
     resultBodyId: 'image-result-figure',
     recentListId: 'image-gallery',

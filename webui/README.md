@@ -19,7 +19,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   under an answer puts its text in the Speak screen. **Save all
   chats** writes every conversation to one file, without pictures and sounds,
   and **Restore chats…** adds them back in any browser.
-- **Speak**: English text to speech with Kokoro 82M and its voices.
+- **Speak**: English text to speech with Kokoro 82M and its voices. A text of
+  more than 2,000 characters is read in several clips, up to 10 at once.
 - [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
   from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you start from scratch, choose from

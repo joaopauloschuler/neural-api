@@ -9,6 +9,10 @@
   var webui = window.webui;
   var byId = webui.byId;
 
+  var MAX_CLIPS = 10; // that one press of Speak makes
+  var SENTENCE_ENDS = '.!?…';
+  var SENTENCE_CLOSERS = '"\'”’»)]'; // may stand between the end of a sentence and the space
+
   var textBox = byId('speak-text');
   var voiceSelect = byId('speak-voice');
   var speedSlider = byId('speak-speed');
@@ -19,6 +23,7 @@
   var speedValue = byId('speak-speed-value');
   var resultNote = byId('speak-result-note');
   var reuseNote = byId('speak-reuse-note');
+  var clipCountNote = byId('speak-clip-count');
   var noteModelId = null;       // the model the last reuse chose or kept; its note is about no other
   var wantedVoice = null;       // of the remembered form or a clip, until a voice list on disk is checked
   var clipVoiceName = '';       // the name of wantedVoice while the note may still have to name it
@@ -30,6 +35,66 @@
 
   function codePointCount(text) {
     return Array.from(text).length;
+  }
+
+  function isSpace(character) {
+    return /\s/.test(character);
+  }
+
+  // Where the text before the space at pos ends: 'paragraph' (a line break follows, as the
+  // server's reader takes it), 'sentence' or 'word'.
+  function endingAt(characters, pos) {
+    for (var spacePos = pos; spacePos < characters.length && isSpace(characters[spacePos]); spacePos += 1) {
+      if (characters[spacePos] === '\n' || characters[spacePos] === '\r') {
+        return 'paragraph';
+      }
+    }
+    var lastPos = pos - 1;
+    while (lastPos > 0 && SENTENCE_CLOSERS.indexOf(characters[lastPos]) >= 0) {
+      lastPos -= 1;
+    }
+    return SENTENCE_ENDS.indexOf(characters[lastPos]) >= 0 ? 'sentence' : 'word';
+  }
+
+  // The end of the piece of at most limit characters that starts at startPos: the last paragraph
+  // end, else sentence end, else white space, else the limit.
+  function pieceEnd(characters, startPos, limit) {
+    var lastEnds = {};
+    for (var pos = startPos + limit; pos > startPos; pos -= 1) {
+      if (isSpace(characters[pos]) && !isSpace(characters[pos - 1])) {
+        var ending = endingAt(characters, pos);
+        if (ending === 'paragraph') {
+          return pos;
+        }
+        lastEnds[ending] = lastEnds[ending] || pos;
+      }
+    }
+    return lastEnds.sentence || lastEnds.word || startPos + limit;
+  }
+
+  // The pieces of text of at most limit characters (code points, as the server counts them);
+  // a text within the limit is one unchanged piece. Only white space at a cut and around the text goes.
+  function splitText(text, limit) {
+    if (codePointCount(text) <= limit) {
+      return [text];
+    }
+    var characters = Array.from(text.trim());
+    var pieces = [];
+    var startPos = 0;
+    while (characters.length - startPos > limit) {
+      var endPos = pieceEnd(characters, startPos, limit);
+      pieces.push(characters.slice(startPos, endPos).join(''));
+      startPos = endPos;
+      while (isSpace(characters[startPos])) {
+        startPos += 1;
+      }
+    }
+    return pieces.concat(characters.slice(startPos).join(''));
+  }
+
+  // One text per clip; the whole text until the limits are here.
+  function clipTexts(text) {
+    return limits ? splitText(text, limits.max_text_chars) : [text];
   }
 
   // "1.0×", "1.3×", "1.25×"; '' without a speed.
@@ -168,12 +233,15 @@
   }
 
   function validate(values) {
+    var clipCount = clipTexts(values.text).length;
+    webui.setTextIfChanged(clipCountNote,
+      clipCount > 1 && clipCount <= MAX_CLIPS ? 'This text is read in ' + clipCount + ' clips.' : '');
     if (values.text.trim() === '') {
       return 'Type the text to speak first.';
     }
-    var charCount = codePointCount(values.text);
-    if (limits && charCount > limits.max_text_chars) {
-      return webui.tooLongReason('The text', charCount, limits.max_text_chars, 'Shorten the text.');
+    if (clipCount > MAX_CLIPS) {
+      return 'This text needs ' + clipCount + ' clips; Speak makes at most ' + MAX_CLIPS +
+        ' at once. Shorten the text.';
     }
     // The voice list of a voice model on disk is shown and holds none.
     if (!voiceSelect.value && shownVoicesKey === 'ready:') {
@@ -221,6 +289,12 @@
     return { text: values.text, voice: values.voice, speed: values.speed };
   }
 
+  function batchBodies(body) {
+    return clipTexts(body.text).map(function (text) {
+      return Object.assign({}, body, { text: text });
+    });
+  }
+
   // True when the G2P cut, skipped or could not read part of the text.
   function hasSkippedText(info) {
     return !!(info && (info.truncated || info.skipped_symbols || info.unknown_word_count > 0));
@@ -248,14 +322,18 @@
   // ------------------------------------------------------------ text from another screen
 
   // Whether replacing the text of the box loses text that no clip and no running request has.
+  // A long text is spoken when each of its pieces is.
   function isTextUnspoken() {
     var text = textBox.value.trim();
     var spokenTexts = taskScreen.outputs().map(function (output) {
       return (output.settings && output.settings.text) || '';
     }).concat(shownClipText, taskScreen.isBusy() || taskScreen.isSending() ? submittedText : '');
-    return text !== '' && !spokenTexts.some(function (spokenText) {
-      return spokenText.trim() === text;
-    });
+    function isSpoken(wantedText) {
+      return spokenTexts.some(function (spokenText) {
+        return spokenText.trim() === wantedText.trim();
+      });
+    }
+    return text !== '' && !isSpoken(text) && !clipTexts(text).every(isSpoken);
   }
 
   // Opens Speak with text in the box, the voice and the speed as they were; starts nothing.
@@ -317,6 +395,9 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    batchBodies: batchBodies,
+    batchPartName: 'Clip',
+    showsFirstOfBatch: true,
     settingsFromOutput: settingsFromOutput,
     hasMp3: true,
     playerId: 'speak-player',

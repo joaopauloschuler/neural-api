@@ -62,7 +62,7 @@ scripts loaded after it.
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
 | `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where, emptyMeaning)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; `emptyMeaning` replaces "the model's default"). Chat's settings, Speed and memory and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
-| `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Speak, Music and Image) |
+| `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Music and Image) |
 | `webui.defaultedSlider(slider, onInput, preservePrecision)` | `.setDefault(v)` moves the slider until the user moves it or `.setChosen(v)` restores a value. Speak, Music and Synth Sound pass `true` for `preservePrecision`. If the browser rounds the value to a step, the helper sets `step="any"` until the next slider input. |
 | `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
 | `webui.openScreen(screenName, onShown)` | Opens a screen by its hash and calls `onShown` once `webui-shell.js` has focused the heading, so that `onShown` can put the focus elsewhere; at once when the screen is open already |
@@ -333,7 +333,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `batchText(madeCount, wantedCount)` | Several jobs from one submit (Image): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; the sentence at the end. See "Several jobs from one submit" below |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak and Image): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
@@ -355,8 +355,10 @@ Several jobs from one submit (`batchBodies` returned more than one body): the
 component posts them one after another and follows each accepted job in order.
 An output goes to the recent list at once; the result area, the announcement
 and the focus wait for the last job. A refusal after the first job ends the
-sending and keeps the accepted jobs. The first error shows at the end under
-`batchText`. Stop ends the sending, cancels the waiting jobs, the newest
+sending and keeps the accepted jobs. The sentence at the end is made from
+`keptNoun` ("4 clips are ready.", "2 of 4 clips were made.", "None of the 4
+clips was made."); the first error shows under it. After Stop the output shows
+without playing. Stop ends the sending, cancels the waiting jobs, the newest
 first, then the running one, and cancels a job the server accepts after Stop.
 Stopping one job from Activity ends only that job. `sessionStorage`
 (`webui.taskscreen.<screen>.batch.v1`) keeps the batch with the server's
@@ -560,7 +562,16 @@ not on disk, the note says so and the voice is looked up in the current list.
 `webui.speakScreen.takeText(text)` opens Speak with `text` in the box through
 `taskScreen.applySettings` and sends nothing. It asks first when
 the box holds other text that belongs to no listed clip, not to the clip shown
-last and not to the running request (`isTextUnspoken`).
+last and not to the running request (`isTextUnspoken`). A long text belongs to
+clips when each of its pieces does.
+
+A text over `limits.max_text_chars` is spoken as several clips. `splitText(text,
+limit)` counts code points, as the server does, and ends each piece at the last
+paragraph end (line break) that fits, else sentence end, else white space, else
+at the limit; only white space at a cut and around the text is left out.
+`batchBodies` sends one body per piece, at most 10 (`MAX_CLIPS`), and
+`#speak-clip-count` shows the number. Until the limits arrive the text counts
+as one clip.
 
 ## Image
 

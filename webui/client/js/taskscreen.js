@@ -161,6 +161,10 @@
       return submitButton.disabled ? formFocusTarget() : submitButton;
     }
 
+    function focusAfterDone() {
+      return byId(config.focusAfterDoneId || prefix + '-player') || submitButton;
+    }
+
     // ------------------------------------------------------------ progress
 
     // The step text is the live region; elapsed time and ETA are not read out.
@@ -220,7 +224,7 @@
           showOtherResult(output, true);
         }
         webui.announce(word('doneAnnouncement', job) || 'Done.');
-        moveFocusAfterJob(hadFocus, byId(config.focusAfterDoneId || prefix + '-player') || submitButton);
+        moveFocusAfterJob(hadFocus, focusAfterDone());
         refreshRecent();
       } else if (job.state === 'failed') {
         showError(word('failureTitle', job), job.error || 'It ended without a reason. Press ' +
@@ -333,11 +337,12 @@
 
     // ------------------------------------------------------------ several jobs from one submit
 
-    // jobs: the accepted ones in order, jobs[pos] the one shown; error: the first one.
+    // jobs: the accepted ones in order, jobs[pos] the one shown; outputIds: of the outputs made, in
+    // order; error: the first one.
     // sessionStorage keeps the batch over a reload.
     function startBatch(bodies, firstJob) {
       batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
-        wantedCount: bodies.length, madeCount: 0, lastOutputId: null, error: null,
+        wantedCount: bodies.length, outputIds: [], error: null,
         isPosting: true, isStopping: false, hasFocus: false };
     }
 
@@ -427,8 +432,7 @@
       batch.pos += 1;
       batch.hasFocus = hadFocus;
       if (output) {
-        batch.madeCount += 1;
-        batch.lastOutputId = output.id;
+        batch.outputIds.push(output.id);
         addOutput(output);
         renderRecentKeepingFocus();
       } else if (job.state !== 'cancelled') {
@@ -438,11 +442,23 @@
       showNextBatchJob();
     }
 
+    // "4 clips are ready.", "2 of 4 clips were made." or "None of the 4 clips was made."
+    function batchText(madeCount, wantedCount) {
+      if (madeCount === wantedCount) {
+        return madeCount + ' ' + config.keptNoun + ' are ready.';
+      }
+      return madeCount === 0 ? 'None of the ' + wantedCount + ' ' + config.keptNoun + ' was made.'
+        : madeCount + ' of ' + wantedCount + ' ' + config.keptNoun + ' ' + (madeCount === 1 ? 'was' : 'were') + ' made.';
+    }
+
+    // Shows the last output, or the first with config.showsFirstOfBatch.
     function endBatch() {
       var ended = batch;
-      var isComplete = ended.madeCount === ended.wantedCount;
-      var text = config.batchText(ended.madeCount, ended.wantedCount);
-      var output = findOutput(ended.lastOutputId);
+      var madeCount = ended.outputIds.length;
+      var isComplete = madeCount === ended.wantedCount;
+      var isStopped = ended.isStopping || (!isComplete && !ended.error);
+      var text = batchText(madeCount, ended.wantedCount);
+      var output = findOutput(ended.outputIds[config.showsFirstOfBatch ? 0 : madeCount - 1]);
       batch = null;
       saveBatch();
       if (ended.error) {
@@ -450,13 +466,13 @@
         webui.announce(text + ' ' + ended.error.text);
       } else {
         settleState('ready');
-        webui.announce([isComplete ? '' : 'Stopped.', ended.madeCount > 0 ? text : ''].filter(Boolean).join(' '));
+        webui.announce([isComplete ? '' : 'Stopped.', madeCount > 0 ? text : ''].filter(Boolean).join(' '));
       }
       if (output) {
-        showOtherResult(output, true);
+        showOtherResult(output, !isStopped);
       }
       renderLinkNotice();
-      moveFocusAfterJob(ended.hasFocus, isComplete ? byId(config.focusAfterDoneId) : focusAfterStop());
+      moveFocusAfterJob(ended.hasFocus, isComplete ? focusAfterDone() : focusAfterStop());
       refreshRecent();
       validate();
       restoreRunningJob();
@@ -503,6 +519,8 @@
         return false;
       }
       batch = stored;
+      // A page of an older version stored only how many outputs were made and the last one.
+      batch.outputIds = batch.outputIds || Array(batch.madeCount).fill(batch.lastOutputId);
       if (batch.isPosting) {
         batch.isPosting = false;
         batch.wantedCount = batch.jobs.length;
