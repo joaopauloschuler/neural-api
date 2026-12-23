@@ -59,9 +59,12 @@
     var mp3Button = config.hasMp3 ? byId(prefix + '-save-mp3') : null;
     var mp3MakingIds = {};        // outputs whose MP3 the server is making
     var keepButton = null;        // Keep of the result panel, see wireKeep
-    var resultKeepError = keepErrorLine(prefix + '-keep-error');
-    var recentKeepError = keepErrorLine(prefix + '-recent-keep-error');
+    var resultKeepError = alertLine(prefix + '-keep-error');
+    var recentKeepError = alertLine(prefix + '-recent-keep-error');
     var keepSendingIds = {};      // outputs whose Keep request is on its way
+    var linkedId = null;          // the output the page's address names on this screen, see openAddress
+    var isLinkedMissing = false;  // the server no longer has it
+    var linkNotice = alertLine(prefix + '-link-notice');
 
     // A word of config that may depend on the job or output (Image: an edit or a new image).
     function word(name, subject) {
@@ -210,7 +213,7 @@
           if (config.onDone) {
             config.onDone(job);
           }
-          showResult(output, true);
+          showOtherResult(output, true);
         }
         webui.announce(word('doneAnnouncement', job) || 'Done.');
         moveFocusAfterJob(hadFocus, byId(config.focusAfterDoneId || prefix + '-player') || submitButton);
@@ -234,6 +237,7 @@
         tracked.watcher.stop();
       }
       tracked = null;
+      renderLinkNotice();
     }
 
     // After config.isOwnJob changed its answer: a followed job it no longer accepts goes back to Activity
@@ -259,6 +263,7 @@
       var jobTracked = { id: job.id, job: job, watcher: null, hasFocus: hasFocus };
       tracked = jobTracked;
       webui.jobs.follow(job.id);
+      renderLinkNotice();
       byId(prefix + '-phase-log').textContent = '';
       // The next job of a batch shows with its first poll: the jobs list may still have the one before it running.
       if (!batch || !webui.JOB_OWNED_SCREEN_STATES[screenState()]) {
@@ -444,8 +449,9 @@
         webui.announce([isComplete ? '' : 'Stopped.', ended.madeCount > 0 ? text : ''].filter(Boolean).join(' '));
       }
       if (output) {
-        showResult(output, true);
+        showOtherResult(output, true);
       }
+      renderLinkNotice();
       moveFocusAfterJob(ended.hasFocus, isComplete ? byId(config.focusAfterDoneId) : focusAfterStop());
       refreshRecent();
       validate();
@@ -556,6 +562,8 @@
             word('submitLabel') + ' again.');
           return;
         }
+        // The user went on from the linked result.
+        leaveLink();
         if (bodies.length > 1) {
           startBatch(bodies, reply.job);
         }
@@ -668,6 +676,64 @@
       }
     }
 
+    // ------------------------------------------------------------ the result the address names
+
+    // #<screen>/<output id>, an Activity link. An address without an id leaves the shown result alone.
+    function openAddress() {
+      linkedId = webui.outputIdOfHash(config.kind) || null;
+      isLinkedMissing = false;
+      renderLinkNotice();
+      if (linkedId) {
+        if (findOutput(linkedId)) {
+          showLinkedResult();
+        }
+        // In place of a pending Show more, whose end would move the focus; the reply tells whether the result is still there.
+        recentRequest = null;
+        refreshRecent();
+      }
+    }
+
+    function showLinkedResult() {
+      if (linkedId !== currentId) {
+        showResult(findOutput(linkedId), false);
+      }
+      scrollToLinked();
+    }
+
+    // After webui-shell.js and the video mode have shown the screen.
+    function scrollToLinked() {
+      window.requestAnimationFrame(function () {
+        if (linkedId && !screen.hidden) {
+          (linkNotice.textContent ? linkNotice : byId(prefix + '-result'))
+            .scrollIntoView({ block: isPhone() ? 'start' : 'nearest' });
+        }
+      });
+    }
+
+    function renderLinkNotice() {
+      webui.setTextIfChanged(linkNotice, !linkedId ? ''
+        : isLinkedMissing ? 'This result is no longer on the server.'
+          : tracked || batch ? 'Wait until the running task ends, then open this result again.' : '');
+    }
+
+    // Back to the screen's own address, so that the same link opens its result again.
+    function leaveLink() {
+      if (linkedId && webui.outputIdOfHash(config.kind) === linkedId) {
+        window.history.replaceState(window.history.state, '', webui.outputHash(config.kind));
+      }
+      linkedId = null;
+      isLinkedMissing = false;
+      renderLinkNotice();
+    }
+
+    // For a result the user chose or a job made, in place of the one the address names.
+    function showOtherResult(output, isNew, seekTime) {
+      if (!output || output.id !== linkedId) {
+        leaveLink();
+      }
+      showResult(output, isNew, seekTime);
+    }
+
     // Shown when the output recorded the seed it was made with.
     function renderSeedLine(output) {
       if (!seedLine) {
@@ -699,7 +765,7 @@
       var shouldPlay = !player.paused || player.ended;
       var position = player.ended ? 0 : pendingTime || player.currentTime;
       player.pause();
-      showResult(output, false, position);
+      showOtherResult(output, false, position);
       if (shouldPlay) {
         playQuietly(player);
       }
@@ -964,13 +1030,13 @@
         if (openButton) {
           // On a phone the result area is above the list, out of sight.
           openButton.addEventListener('click', function () {
-            showResult(output, false);
+            showOtherResult(output, false);
             byId(prefix + '-result').scrollIntoView({ block: 'nearest' });
           });
         }
         if (playButton && player) {
           playButton.addEventListener('click', function () {
-            showResult(output, false);
+            showOtherResult(output, false);
             playQuietly(player);
           });
         }
@@ -1022,15 +1088,16 @@
     }
 
     // When Show more overlaps a refresh, load both pages together. The old offset
-    // can point at a different clip after another tab adds or deletes one. A search or Kept only reads all.
+    // can point at a different clip after another tab adds or deletes one. A search, Kept only or the result
+    // of the address reads all.
     function refreshRecent(showMore) {
-      var isAppend = showMore && !recentRequest && !pair;
+      var isAppend = showMore && !recentRequest && !pair && !linkedId;
       var firstNewPos = showMore ? outputs.length : !isFiltering() && recentRequest ? recentRequest.firstNewPos : null;
       var request = { firstNewPos: firstNewPos };
       recentRequest = request;
       var limit = isFiltering() ? MAX_RECENT
         : Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
-      var query = pair ? MAX_RECENT : limit;
+      var query = pair || linkedId ? MAX_RECENT : limit;
       if (isAppend) {
         query = RECENT_PAGE + '&offset=' + firstNewPos;
       }
@@ -1038,18 +1105,26 @@
         if (request !== recentRequest) {
           return;
         }
-        // A new clip in another tab can push a saved side past the last visible row.
+        // A new clip in another tab can push a saved side past the last visible row; a linked one may be far down.
         if (!isAppend && reply.outputs.length > limit) {
           reply.outputs.forEach(function (output, index) {
-            if (output.id === currentId || (pair && (output.id === pair.A || output.id === pair.B))) {
+            if (output.id === currentId || output.id === linkedId || (pair && (output.id === pair.A || output.id === pair.B))) {
               limit = Math.max(limit, index + 1);
             }
           });
           reply.outputs = reply.outputs.slice(0, limit);
         }
         applyList(reply, isAppend);
-        if (!findOutput(currentId)) {
+        var wasLinkedMissing = isLinkedMissing;
+        isLinkedMissing = linkedId !== null && !findOutput(linkedId);
+        renderLinkNotice();
+        if (linkedId && linkedId !== currentId && !isLinkedMissing) {
+          showLinkedResult();
+        } else if (!findOutput(currentId)) {
           showResult(fallbackOutput(), false);
+        }
+        if (isLinkedMissing && !wasLinkedMissing) {
+          scrollToLinked();
         }
         // A user who went on to a row while Show more loaded stays there.
         if (firstNewPos !== null && !recentList.contains(document.activeElement)) {
@@ -1132,11 +1207,11 @@
             config.onDelete(output);
           }
           if (output.id === currentId) {
-            showResult(fallbackOutput(), false);
+            showOtherResult(fallbackOutput(), false);
           }
           renderRecent();
           focusNearRow(listPos, 'delete');
-          if (isFiltering() && hasUnlistedOutputs()) {
+          if ((isFiltering() && hasUnlistedOutputs()) || (linkedId && !findOutput(linkedId))) {
             refreshRecent();
           }
           webui.announce(config.deletedAnnouncement || 'Deleted.');
@@ -1148,8 +1223,8 @@
 
     // ------------------------------------------------------------ Keep
 
-    // One line for the reason a Keep request failed; the screen itself stays in its state.
-    function keepErrorLine(id) {
+    // One line for a failed Keep request or the address's result; the screen itself stays in its state.
+    function alertLine(id) {
       var line = document.createElement('div');
       line.id = id;
       line.className = 'form-error';
@@ -1332,6 +1407,8 @@
         refreshRecent(true);
       });
     }
+    linkNotice.classList.add('mb-3');
+    byId(prefix + '-result').before(linkNotice);
     wireResultActions();
     wireSearch();
     if (comparison) {
@@ -1363,6 +1440,9 @@
     if (config.batchBodies) {
       webui.onSystem(restoreRunningJob);
     }
+    document.addEventListener('webui:route', openAddress);
+    // The first webui:route came before this script; the list's reply opens the result.
+    linkedId = webui.outputIdOfHash(config.kind) || null;
     validate();
     refreshRecent();
 
@@ -1386,7 +1466,7 @@
       isSending: function () {
         return isSending;
       },
-      showResult: showResult,
+      showResult: showOtherResult,
       applySettings: applySettings,
       reuseSettings: reuseSettings,
       deleteOutput: deleteOutput,

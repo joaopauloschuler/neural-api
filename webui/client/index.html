@@ -481,7 +481,7 @@
             <div class="disabled-reason" id="speak-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="speak-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="speak-loading-name"></span></h2>
@@ -506,8 +506,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="speak-result" data-show-in="ready failed">
-              <p class="empty-hint" id="speak-result-empty">Your clip appears here.</p>
+            <div class="result-panel" id="speak-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="speak-result-empty" data-show-in="ready failed">Your clip appears here.</p>
               <div id="speak-result-clip" hidden>
                 <p class="result-caption" id="speak-result-text"></p>
                 <p class="result-detail mb-2" id="speak-result-detail"></p>
@@ -1174,7 +1174,7 @@
             <div class="disabled-reason" id="image-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="image-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="image-loading-name"></span></h2>
@@ -1199,8 +1199,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="image-result" data-show-in="ready failed">
-              <p class="empty-hint" id="image-result-empty">Your image appears here.</p>
+            <div class="result-panel" id="image-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="image-result-empty" data-show-in="ready failed">Your image appears here.</p>
               <figure class="image-result" id="image-result-figure" hidden>
                 <div class="compare" id="image-compare" data-compare="off">
                   <img id="image-result-image" alt="">
@@ -1283,7 +1283,7 @@
             <div class="disabled-reason" id="enlarge-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="enlarge-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="enlarge-loading-name"></span></h2>
@@ -1308,8 +1308,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="enlarge-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="enlarge-result-empty">Your enlarged image appears here.</p>
+            <div class="result-panel" id="enlarge-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="enlarge-result-empty" data-show-in="ready failed unusable">Your enlarged image appears here.</p>
               <figure class="picture-result" id="enlarge-result-figure" hidden>
                 <div class="compare" id="enlarge-compare">
                   <img id="enlarge-result-image" alt="">
@@ -1383,7 +1383,7 @@
             <div class="disabled-reason" id="enlarge-video-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="enlarge-video-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="enlarge-video-loading-name"></span></h2>
@@ -1408,8 +1408,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="enlarge-video-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="enlarge-video-result-empty">Your enlarged video appears here.</p>
+            <div class="result-panel" id="enlarge-video-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="enlarge-video-result-empty" data-show-in="ready failed unusable">Your enlarged video appears here.</p>
               <figure class="video-result" id="enlarge-video-result-body" hidden>
                 <video id="enlarge-video-player" controls preload="metadata" playsinline aria-label="Enlarged video"></video>
                 <figcaption>
@@ -1482,7 +1482,7 @@
             <div class="disabled-reason" id="cutout-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="cutout-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="cutout-loading-name"></span></h2>
@@ -1507,8 +1507,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="cutout-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="cutout-result-empty">Your cut-out appears here.</p>
+            <div class="result-panel" id="cutout-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="cutout-result-empty" data-show-in="ready failed unusable">Your cut-out appears here.</p>
               <figure class="picture-result" id="cutout-result-figure" hidden>
                 <div class="compare" id="cutout-compare">
                   <img id="cutout-result-image" alt="">
@@ -1587,7 +1587,7 @@
             <div class="disabled-reason" id="cutout-video-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed unusable">
+          <div class="task-output">
             <div class="progress-panel" id="cutout-video-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="cutout-video-loading-name"></span></h2>
@@ -1612,8 +1612,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="cutout-video-result" data-show-in="ready failed unusable">
-              <p class="empty-hint" id="cutout-video-result-empty">Your cut-out video appears here.</p>
+            <div class="result-panel" id="cutout-video-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="cutout-video-result-empty" data-show-in="ready failed unusable">Your cut-out video appears here.</p>
               <figure class="video-result" id="cutout-video-result-body" hidden>
                 <video id="cutout-video-player" controls preload="metadata" playsinline aria-label="Cut-out video"></video>
                 <figcaption>
@@ -1718,7 +1718,7 @@
             <div class="disabled-reason" id="transcribe-submit-reason"></div>
           </form>
 
-          <div class="task-output" data-show-in="loading ready generating failed">
+          <div class="task-output">
             <div class="progress-panel" id="transcribe-progress" data-show-in="loading generating">
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="transcribe-loading-name"></span></h2>
@@ -1743,8 +1743,8 @@
               </div>
             </div>
 
-            <div class="result-panel" id="transcribe-result" data-show-in="ready failed">
-              <p class="empty-hint" id="transcribe-result-empty">Your text appears here.</p>
+            <div class="result-panel" id="transcribe-result" data-show-in="ready failed missing downloading unusable">
+              <p class="empty-hint" id="transcribe-result-empty" data-show-in="ready failed">Your text appears here.</p>
               <div id="transcribe-result-body" hidden>
                 <p class="result-caption" id="transcribe-result-name"></p>
                 <div class="transcript-text" id="transcribe-result-text" tabindex="0" role="region" aria-label="Transcribed text"></div>

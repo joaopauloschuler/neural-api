@@ -203,7 +203,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -365,6 +365,13 @@ takes longer." (the label of the screen's submit button).
 
 On a phone the result area is below the form: after the user submits, scroll
 `#<screen>-progress` into view.
+
+Result opened from Activity: also without a model on disk, since the results
+and the recent list show then too. A phone scrolls `#<screen>-result` to the
+top. `#<screen>-link-notice` (`role="alert"`, above the result) reads "This
+result is no longer on the server." over the newest result, or "Wait until the
+running task ends, then open this result again." while a task runs on that
+screen; the latter goes when the task ends.
 
 ## Chat (`#screen-chat`)
 

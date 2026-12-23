@@ -74,6 +74,7 @@ scripts loaded after it.
 | `webui.GB` | 1024³, the unit `formatBytes` writes as GB |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as [`DESIGN.md`](../DESIGN.md) words it |
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Activity uses these helpers for progress, timing, row type and links. Model downloads link to the model’s pane when known. Other model downloads and “Free memory” open Models. Dataset downloads open [Datasets](#datasets). Training runs open [Train](#classifiers). |
+| `webui.outputHash(kind, outputId)`, `webui.outputIdOfHash(kind)` | The address of a result on its screen (without `outputId` the screen's own); the output id in the page's address when it opens a result of that kind, else `''`. The Activity title of a `done` job with such a result links there; `jobScreenHash` stays the screen's address |
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)`, `webui.jobs.unfollow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out. `unfollow`: the screen let it go, Activity announces it again |
 | Synth jobs | A sound (`synth_sound`) links to `#synth-sound`. A score (`synth`) and a Studio render (`synth_render`) link to the Library at `#synth-music`. Activity lists Studio renders without announcing them. A render with `result.superseded` true reads "Replaced by a newer request". |
@@ -161,6 +162,12 @@ selection and changes to the label widths.
 `#synth-music` opens the Library, `#synth-music/studio/<id>` opens a project
 and `#synth-sound` opens Synth Sound. Home links to `#dependencies` for
 System Dependencies.
+
+`<screen's hash>/<output id>` opens one result: `#speak/<id>`, `#music/<id>`,
+`#synth-sound/<id>`, `#image/<id>`, `#enlarge/<id>`, `#enlarge/video/<id>`,
+`#cutout/<id>`, `#cutout/video/<id>` and `#transcribe/<id>` (see
+[Task screens](#task-screens-clientjstaskscreenjs)). `#classifiers/classify/<id>`
+names a model, not a result.
 
 `#checkpoints/<task>` opens Models with `chat`, `speech`, `music`, `image`,
 `upscale`, `cutout`, `transcribe` or `classify` selected. Entering a task
@@ -336,6 +343,16 @@ Stopping one job from Activity ends only that job. `sessionStorage`
 (`webui.taskscreen.<screen>.batch.v1`) keeps the batch with the server's
 `started_ms`, so a reload goes on with it; another run of the server drops it.
 A closed tab loses the batch: its jobs run on, and Activity can stop them.
+
+A result named by the address (`#image/<id>`): the component reads the address
+at creation and on `webui:route`, and shows that result without playing it and
+scrolls it into view. While the address names a result, list requests ask for
+200 and the list reaches down to it. `#<screen>-link-notice`, above the result
+panel, says "This result is no longer on the server." only after such a reply
+without it; a failed request says nothing. Another result in the result area
+(a row, a new job, the user's Delete) or a submit puts the screen's own address
+back with `history.replaceState`, so the same link works again. An address
+without an id leaves the shown result alone.
 
 What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
 and restores it; validates on every input through
