@@ -200,14 +200,24 @@ type
     // (cfQwen3_8 for every value, cfQwen3_5 and cfGemma4 for thinking on/off);
     // inert elsewhere. reDefault renders each template's HF default.
     ReasoningEffort: TChatReasoningEffort;
+    // EncodeChat only: control-token text in a message's content is encoded as
+    // ordinary text; only the template's own markup becomes control tokens.
+    PlainTextContent: boolean;
   end;
 
 // Default options: AddGenerationPrompt as given, ContinueFinalMessage off,
-// reasoning effort at the HF default.
+// reasoning effort at the HF default, PlainTextContent off.
 function ChatTemplateOptions(
   AddGenerationPrompt: boolean = true;
   ContinueFinalMessage: boolean = false;
-  ReasoningEffort: TChatReasoningEffort = reDefault): TChatTemplateOptions;
+  ReasoningEffort: TChatReasoningEffort = reDefault;
+  PlainTextContent: boolean = false): TChatTemplateOptions;
+
+// The marks of ChatFormat's template that Tokenizer has no added token for,
+// separated by ' ': ordinary text, which PlainTextContent cannot tell from
+// the same text in a message. '' when every mark is a control token.
+function OrdinaryTextMarkup(Tokenizer: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat): string;
 
 // Convenience constructor: ChatMessage('user', 'Hi!').
 function ChatMessage(const Role, Content: string): TChatMessage;
@@ -395,8 +405,10 @@ end;
 function ChatTemplateOptions(
   AddGenerationPrompt: boolean = true;
   ContinueFinalMessage: boolean = false;
-  ReasoningEffort: TChatReasoningEffort = reDefault): TChatTemplateOptions;
+  ReasoningEffort: TChatReasoningEffort = reDefault;
+  PlainTextContent: boolean = false): TChatTemplateOptions;
 begin
+  Result.PlainTextContent := PlainTextContent;
   Result.AddGenerationPrompt := AddGenerationPrompt;
   Result.ContinueFinalMessage := ContinueFinalMessage;
   Result.ReasoningEffort := ReasoningEffort;
@@ -642,8 +654,8 @@ end;
 // One (Start,Length) char span (1-based, like TNeuralTokenOffset) over the
 // rendered string, marking an assistant message's CONTENT.
 type
-  TChatSpan = record Start, Len: integer; end;
-  TChatSpanArray = array of TChatSpan;
+  TChatSpan = TNeuralTextSpan;
+  TChatSpanArray = TNeuralTextSpanArray;
 
 // Appends a span to the dynamic array.
 procedure AddSpan(var Spans: TChatSpanArray; Start, Len: integer);
@@ -652,6 +664,14 @@ begin
   SetLength(Spans, Length(Spans) + 1);
   Spans[High(Spans)].Start := Start;
   Spans[High(Spans)].Len := Len;
+end;
+
+// Appends message content to Rendered and records where it is.
+procedure AppendContent(var Rendered: string; const Content: string;
+  var ContentSpans: TChatSpanArray);
+begin
+  AddSpan(ContentSpans, Length(Rendered) + 1, Length(Content));
+  Rendered := Rendered + Content;
 end;
 
 // Options for the shared ChatML core renderer. Every ChatML-family format
@@ -803,10 +823,11 @@ end;
 
 // Shared ChatML body used by cfChatML, cfQwen, cfQwen3_5 and cfQwen3_8 (see
 // TChatMLCoreOptions). Records assistant-content spans into Spans (1-based
-// offsets into Result) for return_assistant_tokens_mask.
+// offsets into Result) for return_assistant_tokens_mask, and the content of
+// every message into ContentSpans.
 function RenderChatMLCore(const Messages: array of TChatMessage;
   AddGenerationPrompt: boolean; const Opts: TChatMLCoreOptions;
-  var Spans: TChatSpanArray): string;
+  var Spans, ContentSpans: TChatSpanArray): string;
 var
   Cnt, ContentStart, FirstMessage, MessagesHi, LastQueryIdx: integer;
   OutLen, PreSize, Idx: integer;
@@ -831,6 +852,12 @@ var
     end;
     Move(S[1], Result[OutLen + 1], AppendLen);
     Inc(OutLen, AppendLen);
+  end;
+
+  procedure AppendMessageText(const S: string);
+  begin
+    AddSpan(ContentSpans, OutLen + 1, Length(S));
+    Append(S);
   end;
 
   // Single-character form: avoids the char-to-string temporary Append would
@@ -891,7 +918,7 @@ begin
     begin
       Append('<|im_start|>system');
       AppendCh(#10);
-      Append(Content);
+      AppendMessageText(Content);
       Append('<|im_end|>');
       AppendCh(#10);
     end;
@@ -929,7 +956,7 @@ begin
             begin
               Append('<think>');
               AppendCh(#10);
-              Append(Reasoning);
+              AppendMessageText(Reasoning);
               AppendCh(#10);
               Append('</think>');
               Append(#10#10);
@@ -944,7 +971,7 @@ begin
           end;
       end;
     ContentStart := OutLen + 1;
-    Append(Content);
+    AppendMessageText(Content);
     if Messages[Cnt].Role = 'assistant' then
       AddSpan(Spans, ContentStart, Length(Content));
     Append('<|im_end|>');
@@ -959,18 +986,13 @@ begin
   SetLength(Result, OutLen);
 end;
 
-function RenderChatML(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+function RenderLlama2(const Messages: array of TChatMessage;
+  var ContentSpans: TChatSpanArray): string;
+const
+  csSystemOpen = '<<SYS>>' + #10;
+  csSystemClose = #10 + '<</SYS>>' + #10#10;
 var
-  Spans: TChatSpanArray;
-begin
-  Result := RenderChatMLCore(Messages, AddGenerationPrompt,
-    ChatMLCoreOptions(false), Spans);
-end;
-
-function RenderLlama2(const Messages: array of TChatMessage): string;
-var
-  Cnt, LoopFirst, LoopIdx, MessagesHi: integer;
+  Cnt, LoopFirst, LoopIdx, MessagesHi, SystemMarkupLen: integer;
   SystemMessage, Content: string;
   HasSystem: boolean;
 begin
@@ -991,21 +1013,42 @@ begin
     if (Messages[Cnt].Role = 'user') <> (LoopIdx mod 2 = 0) then
       raise ENeuralChatError.Create(csAlternateError);
     if (LoopIdx = 0) and HasSystem then
-      Content := '<<SYS>>' + #10 + SystemMessage + #10 + '<</SYS>>' +
-        #10#10 + Messages[Cnt].Content
-    else
-      Content := Messages[Cnt].Content;
+    begin
+      // The template strips the whole turn, so a blank message also loses the
+      // line ends of the markup before it.
+      Content := PyStrip(csSystemOpen + SystemMessage + csSystemClose +
+        Messages[Cnt].Content);
+      SystemMarkupLen := Length(csSystemOpen) + Length(SystemMessage) +
+        Length(csSystemClose);
+      Result := Result + '<s>[INST] ' + csSystemOpen;
+      AppendContent(Result, SystemMessage, ContentSpans);
+      Result := Result + Copy(Content, Length(csSystemOpen) +
+        Length(SystemMessage) + 1, Length(csSystemClose));
+      AppendContent(Result, Copy(Content, SystemMarkupLen + 1, MaxInt),
+        ContentSpans);
+      Result := Result + ' [/INST]';
+      continue;
+    end;
+    Content := PyStrip(Messages[Cnt].Content);
     if Messages[Cnt].Role = 'user' then
-      Result := Result + '<s>[INST] ' + PyStrip(Content) + ' [/INST]'
+    begin
+      Result := Result + '<s>[INST] ';
+      AppendContent(Result, Content, ContentSpans);
+      Result := Result + ' [/INST]';
+    end
     else if Messages[Cnt].Role = 'assistant' then
-      Result := Result + ' ' + PyStrip(Content) + ' </s>';
+    begin
+      Result := Result + ' ';
+      AppendContent(Result, Content, ContentSpans);
+      Result := Result + ' </s>';
+    end;
     // other roles: the template has no branch for them -> emit nothing
   end;
   // add_generation_prompt is a no-op: the trailing [/INST] cues the model
 end;
 
 function RenderLlama3(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+  AddGenerationPrompt: boolean; var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
 begin
@@ -1015,8 +1058,9 @@ begin
   begin
     if Cnt = 0 then Result := Result + '<|begin_of_text|>';
     Result := Result + '<|start_header_id|>' + Messages[Cnt].Role +
-      '<|end_header_id|>' + #10#10 + PyStrip(Messages[Cnt].Content) +
-      '<|eot_id|>';
+      '<|end_header_id|>' + #10#10;
+    AppendContent(Result, PyStrip(Messages[Cnt].Content), ContentSpans);
+    Result := Result + '<|eot_id|>';
   end;
   if AddGenerationPrompt then
     Result := Result + '<|start_header_id|>assistant<|end_header_id|>' +
@@ -1024,7 +1068,7 @@ begin
 end;
 
 function RenderZephyr(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+  AddGenerationPrompt: boolean; var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
   Role: string;
@@ -1035,8 +1079,11 @@ begin
   begin
     Role := Messages[Cnt].Role;
     if (Role = 'user') or (Role = 'system') or (Role = 'assistant') then
-      Result := Result + '<|' + Role + '|>' + #10 + Messages[Cnt].Content +
-        '</s>' + #10;
+    begin
+      Result := Result + '<|' + Role + '|>' + #10;
+      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      Result := Result + '</s>' + #10;
+    end;
     // {% if loop.last and add_generation_prompt %} -- INSIDE the loop, so
     // an empty conversation gets no generation prompt (HF parity).
     if (Cnt = MessagesHi) and AddGenerationPrompt then
@@ -1045,7 +1092,7 @@ begin
 end;
 
 function RenderGemma(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+  AddGenerationPrompt: boolean; var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
   Role: string;
@@ -1062,8 +1109,9 @@ begin
       Role := 'model'
     else
       Role := Messages[Cnt].Role;
-    Result := Result + '<start_of_turn>' + Role + #10 +
-      PyStrip(Messages[Cnt].Content) + '<end_of_turn>' + #10;
+    Result := Result + '<start_of_turn>' + Role + #10;
+    AppendContent(Result, PyStrip(Messages[Cnt].Content), ContentSpans);
+    Result := Result + '<end_of_turn>' + #10;
   end;
   if AddGenerationPrompt then
     Result := Result + '<start_of_turn>model' + #10;
@@ -1104,7 +1152,8 @@ end;
 // with a '<|channel>thought ... <channel|>' block before its reply, and that
 // block is cut from model history (Gemma4StripThinking) either way.
 function RenderGemma4(const Messages: array of TChatMessage;
-  AddGenerationPrompt, Thinking: boolean): string;
+  AddGenerationPrompt, Thinking: boolean;
+  var ContentSpans: TChatSpanArray): string;
 var
   Cnt, First, MessagesHi: integer;
   Role, PrevRole: string;
@@ -1120,7 +1169,7 @@ begin
     if Thinking then Result := Result + '<|think|>' + #10;
     if HasSystem then
     begin
-      Result := Result + PyStrip(Messages[0].Content);
+      AppendContent(Result, PyStrip(Messages[0].Content), ContentSpans);
       First := 1;
     end;
     Result := Result + '<turn|>' + #10;
@@ -1135,9 +1184,10 @@ begin
     if not ((Role = 'model') and (PrevRole = 'assistant')) then
       Result := Result + '<|turn>' + Role + #10;
     if Role = 'model' then
-      Result := Result + Gemma4StripThinking(Messages[Cnt].Content)
+      AppendContent(Result, Gemma4StripThinking(Messages[Cnt].Content),
+        ContentSpans)
     else
-      Result := Result + PyStrip(Messages[Cnt].Content);
+      AppendContent(Result, PyStrip(Messages[Cnt].Content), ContentSpans);
     // ... and the earlier one leaves its turn open for it.
     if not ((Role = 'model') and (Cnt < MessagesHi) and
        (Messages[Cnt + 1].Role = 'assistant')) then
@@ -1149,7 +1199,7 @@ begin
 end;
 
 function RenderPhi3(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+  AddGenerationPrompt: boolean; var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
   Role: string;
@@ -1160,8 +1210,11 @@ begin
   begin
     Role := Messages[Cnt].Role;
     if (Role = 'system') or (Role = 'user') or (Role = 'assistant') then
-      Result := Result + '<|' + Role + '|>' + #10 + Messages[Cnt].Content +
-        '<|end|>' + #10;
+    begin
+      Result := Result + '<|' + Role + '|>' + #10;
+      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      Result := Result + '<|end|>' + #10;
+    end;
   end;
   if AddGenerationPrompt then
     Result := Result + '<|assistant|>' + #10
@@ -1169,7 +1222,8 @@ begin
     Result := Result + '<|endoftext|>'; // {% else %}{{ eos_token }}
 end;
 
-function RenderMistral(const Messages: array of TChatMessage): string;
+function RenderMistral(const Messages: array of TChatMessage;
+  var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
 begin
@@ -1180,9 +1234,16 @@ begin
     if (Messages[Cnt].Role = 'user') <> (Cnt mod 2 = 0) then
       raise ENeuralChatError.Create(csAlternateError);
     if Messages[Cnt].Role = 'user' then
-      Result := Result + '[INST] ' + Messages[Cnt].Content + ' [/INST]'
+    begin
+      Result := Result + '[INST] ';
+      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      Result := Result + ' [/INST]';
+    end
     else if Messages[Cnt].Role = 'assistant' then
-      Result := Result + Messages[Cnt].Content + '</s> '
+    begin
+      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      Result := Result + '</s> ';
+    end
     else
       raise ENeuralChatError.Create(
         'Only user and assistant roles are supported!');
@@ -1190,7 +1251,7 @@ begin
 end;
 
 function RenderDeepSeek(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+  AddGenerationPrompt: boolean; var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
   Role: string;
@@ -1201,12 +1262,12 @@ begin
   for Cnt := 0 to MessagesHi do
   begin
     Role := Messages[Cnt].Role;
-    if Role = 'user' then
-      Result := Result + 'User: ' + Messages[Cnt].Content + #10#10
-    else if Role = 'assistant' then
-      Result := Result + 'Assistant: ' + Messages[Cnt].Content + csDeepSeekEos
-    else if Role = 'system' then
-      Result := Result + Messages[Cnt].Content + #10#10;
+    if Role = 'user' then Result := Result + 'User: '
+    else if Role = 'assistant' then Result := Result + 'Assistant: '
+    else if Role <> 'system' then continue;
+    AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+    if Role = 'assistant' then Result := Result + csDeepSeekEos
+    else Result := Result + #10#10;
     // other roles: the template has no branch for them -> emit nothing.
     // NOTE: no content strip and no role-alternation check (HF parity).
   end;
@@ -1220,7 +1281,7 @@ begin
 end;
 
 function RenderPhi4Mini(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+  AddGenerationPrompt: boolean; var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
   Role: string;
@@ -1233,8 +1294,11 @@ begin
   begin
     Role := Messages[Cnt].Role;
     if (Role = 'system') or (Role = 'user') or (Role = 'assistant') then
-      Result := Result + '<|' + Role + '|>' + Messages[Cnt].Content +
-        '<|end|>';
+    begin
+      Result := Result + '<|' + Role + '|>';
+      AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+      Result := Result + '<|end|>';
+    end;
   end;
   if AddGenerationPrompt then
     Result := Result + '<|assistant|>';
@@ -1247,7 +1311,7 @@ end;
 // "<image>\n" placeholder verbatim; EncodeChat / the LLaVA demo expand it to
 // the projected visual tokens. Coded by Claude (AI).
 function RenderLlava(const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean): string;
+  AddGenerationPrompt: boolean; var ContentSpans: TChatSpanArray): string;
 var
   Cnt, MessagesHi: integer;
   Role, SystemMsg: string;
@@ -1257,16 +1321,18 @@ begin
   HaveSystem := (Length(Messages) > 0) and (Messages[0].Role = 'system');
   if HaveSystem then SystemMsg := Messages[0].Content
   else SystemMsg := csLlavaDefaultSystem;
-  Result := SystemMsg;
+  Result := '';
+  AppendContent(Result, SystemMsg, ContentSpans);
   MessagesHi := High(Messages);
   for Cnt := 0 to MessagesHi do
   begin
     Role := Messages[Cnt].Role;
     if Role = 'system' then continue;  // already emitted as the preamble
-    if Role = 'user' then
-      Result := Result + ' USER: ' + Messages[Cnt].Content
-    else if Role = 'assistant' then
-      Result := Result + ' ASSISTANT: ' + Messages[Cnt].Content + '</s>';
+    if Role = 'user' then Result := Result + ' USER: '
+    else if Role = 'assistant' then Result := Result + ' ASSISTANT: '
+    else continue;
+    AppendContent(Result, Messages[Cnt].Content, ContentSpans);
+    if Role = 'assistant' then Result := Result + '</s>';
   end;
   if AddGenerationPrompt then
     Result := Result + ' ASSISTANT:';
@@ -2283,32 +2349,41 @@ end;
 
 // Dispatches to the per-format renderer. ReasoningEffort reaches only the
 // formats that have a reasoning control (FormatHasReasoningControl).
+// ContentSpans receives where each message's content is, in text order.
 function RenderFormat(ChatFormat: TNeuralChatFormat;
   const Messages: array of TChatMessage;
-  AddGenerationPrompt: boolean;
+  AddGenerationPrompt: boolean; out ContentSpans: TChatSpanArray;
   ReasoningEffort: TChatReasoningEffort = reDefault): string;
 var
   Spans: TChatSpanArray;
 begin
+  ContentSpans := nil;
   case ChatFormat of
-    cfChatML: Result := RenderChatML(Messages, AddGenerationPrompt);
-    cfQwen: Result := RenderChatMLCore(Messages, AddGenerationPrompt,
-      ChatMLCoreOptions({InjectQwenDefaultSystem=}true), Spans);
+    cfChatML, cfQwen: Result := RenderChatMLCore(Messages, AddGenerationPrompt,
+      ChatMLCoreOptions({InjectQwenDefaultSystem=}ChatFormat = cfQwen), Spans,
+      ContentSpans);
     cfQwen3_5: Result := RenderChatMLCore(Messages, AddGenerationPrompt,
-      Qwen3_5CoreOptions(ReasoningEffort), Spans);
+      Qwen3_5CoreOptions(ReasoningEffort), Spans, ContentSpans);
     cfQwen3_8: Result := RenderChatMLCore(Messages, AddGenerationPrompt,
-      Qwen3_8CoreOptions(ReasoningEffort), Spans);
-    cfLlama2: Result := RenderLlama2(Messages);
-    cfLlama3: Result := RenderLlama3(Messages, AddGenerationPrompt);
-    cfZephyr: Result := RenderZephyr(Messages, AddGenerationPrompt);
-    cfGemma: Result := RenderGemma(Messages, AddGenerationPrompt);
+      Qwen3_8CoreOptions(ReasoningEffort), Spans, ContentSpans);
+    cfLlama2: Result := RenderLlama2(Messages, ContentSpans);
+    cfLlama3: Result := RenderLlama3(Messages, AddGenerationPrompt,
+      ContentSpans);
+    cfZephyr: Result := RenderZephyr(Messages, AddGenerationPrompt,
+      ContentSpans);
+    cfGemma: Result := RenderGemma(Messages, AddGenerationPrompt,
+      ContentSpans);
     cfGemma4: Result := RenderGemma4(Messages, AddGenerationPrompt,
-      ResolveReasoningEffort(cfGemma4, ReasoningEffort) <> reOff);
-    cfPhi3: Result := RenderPhi3(Messages, AddGenerationPrompt);
-    cfMistral: Result := RenderMistral(Messages);
-    cfDeepSeek: Result := RenderDeepSeek(Messages, AddGenerationPrompt);
-    cfPhi4Mini: Result := RenderPhi4Mini(Messages, AddGenerationPrompt);
-    cfLlava: Result := RenderLlava(Messages, AddGenerationPrompt);
+      ResolveReasoningEffort(cfGemma4, ReasoningEffort) <> reOff,
+      ContentSpans);
+    cfPhi3: Result := RenderPhi3(Messages, AddGenerationPrompt, ContentSpans);
+    cfMistral: Result := RenderMistral(Messages, ContentSpans);
+    cfDeepSeek: Result := RenderDeepSeek(Messages, AddGenerationPrompt,
+      ContentSpans);
+    cfPhi4Mini: Result := RenderPhi4Mini(Messages, AddGenerationPrompt,
+      ContentSpans);
+    cfLlava: Result := RenderLlava(Messages, AddGenerationPrompt,
+      ContentSpans);
     else
       raise ENeuralChatError.Create('Unknown chat format. Pass one of ' +
         'cfChatML/cfLlama2/cfLlama3/cfZephyr/cfGemma/cfPhi3/cfMistral/' +
@@ -2331,25 +2406,27 @@ function RenderFormatWithSpans(ChatFormat: TNeuralChatFormat;
 var
   Cnt, FoundAt, Cursor, MessagesHi, L: integer;
   C: string;
+  ContentSpans: TChatSpanArray;
 begin
   SetLength(Spans, 0);
+  ContentSpans := nil;
   if (ChatFormat = cfChatML) or (ChatFormat = cfQwen) or
     (ChatFormat = cfQwen3_5) or (ChatFormat = cfQwen3_8) then
   begin
     if ChatFormat = cfQwen3_5 then
       Result := RenderChatMLCore(Messages, AddGenerationPrompt,
-        Qwen3_5CoreOptions(ReasoningEffort), Spans)
+        Qwen3_5CoreOptions(ReasoningEffort), Spans, ContentSpans)
     else if ChatFormat = cfQwen3_8 then
       Result := RenderChatMLCore(Messages, AddGenerationPrompt,
-        Qwen3_8CoreOptions(ReasoningEffort), Spans)
+        Qwen3_8CoreOptions(ReasoningEffort), Spans, ContentSpans)
     else
       Result := RenderChatMLCore(Messages, AddGenerationPrompt,
         ChatMLCoreOptions({InjectQwenDefaultSystem=}ChatFormat = cfQwen),
-        Spans);
+        Spans, ContentSpans);
     exit;
   end;
   Result := RenderFormat(ChatFormat, Messages, AddGenerationPrompt,
-    ReasoningEffort);
+    ContentSpans, ReasoningEffort);
   // Generic span recovery: locate each assistant message's content in order.
   Cursor := 1;
   MessagesHi := High(Messages);
@@ -2374,8 +2451,9 @@ end;
 // (no generation prompt), then chop everything after the final message's
 // content and rstrip. We compute it directly by rendering with the final
 // message empty so we can find exactly where its content ends.
+// The last content span may reach past the end of the result.
 function RenderContinueFinal(ChatFormat: TNeuralChatFormat;
-  const Messages: array of TChatMessage;
+  const Messages: array of TChatMessage; out ContentSpans: TChatSpanArray;
   ReasoningEffort: TChatReasoningEffort = reDefault): string;
 var
   Sentinel, Rendered: string;
@@ -2393,7 +2471,7 @@ begin
   for Cnt := 0 to MessagesHi do Tagged[Cnt] := Messages[Cnt];
   Tagged[High(Tagged)].Content := Tagged[High(Tagged)].Content + Sentinel;
   Rendered := RenderFormat(ChatFormat, Tagged, {AddGenerationPrompt=}false,
-    ReasoningEffort);
+    ContentSpans, ReasoningEffort);
   TagLoc := Pos(Trim(Sentinel), Rendered);
   if TagLoc = 0 then
     raise ENeuralChatError.Create(
@@ -2402,23 +2480,75 @@ begin
   Result := PyStrip(Copy(Rendered, 1, TagLoc - 1));
 end;
 
+function RenderWithOptions(ChatFormat: TNeuralChatFormat;
+  const Messages: array of TChatMessage; const Options: TChatTemplateOptions;
+  out ContentSpans: TChatSpanArray): string;
+begin
+  if Options.ContinueFinalMessage then
+    Result := RenderContinueFinal(ChatFormat, Messages, ContentSpans,
+      Options.ReasoningEffort)
+  else
+    Result := RenderFormat(ChatFormat, Messages, Options.AddGenerationPrompt,
+      ContentSpans, Options.ReasoningEffort);
+end;
+
 function ApplyChatTemplate(ChatFormat: TNeuralChatFormat;
   const Messages: array of TChatMessage;
   AddGenerationPrompt: boolean = true): string;
+var
+  ContentSpans: TChatSpanArray;
 begin
-  Result := RenderFormat(ChatFormat, Messages, AddGenerationPrompt);
+  Result := RenderFormat(ChatFormat, Messages, AddGenerationPrompt,
+    ContentSpans);
 end;
 
 function ApplyChatTemplate(ChatFormat: TNeuralChatFormat;
   const Messages: array of TChatMessage;
   const Options: TChatTemplateOptions): string;
+var
+  ContentSpans: TChatSpanArray;
 begin
-  if Options.ContinueFinalMessage then
-    Result := RenderContinueFinal(ChatFormat, Messages,
-      Options.ReasoningEffort)
+  Result := RenderWithOptions(ChatFormat, Messages, Options, ContentSpans);
+end;
+
+// The marks each template writes around the contents: control tokens for
+// PlainTextContent even when tokenizer.json does not flag them special.
+function TemplateMarks(ChatFormat: TNeuralChatFormat): TStringArray;
+begin
+  case ChatFormat of
+    cfChatML, cfQwen: Result := ['<|im_start|>', '<|im_end|>'];
+    cfQwen3_5, cfQwen3_8:
+      Result := ['<|im_start|>', '<|im_end|>', '<think>', '</think>'];
+    cfLlama2:
+      Result := ['<s>', '</s>', '[INST]', '[/INST]', '<<SYS>>', '<</SYS>>'];
+    cfMistral: Result := ['<s>', '</s>', '[INST]', '[/INST]'];
+    cfLlama3: Result := ['<|begin_of_text|>', '<|start_header_id|>',
+      '<|end_header_id|>', '<|eot_id|>'];
+    cfZephyr: Result := ['<|system|>', '<|user|>', '<|assistant|>', '</s>'];
+    cfGemma: Result := ['<bos>', '<start_of_turn>', '<end_of_turn>'];
+    cfGemma4: Result := ['<bos>', '<|turn>', '<turn|>', '<|think|>',
+      csGemma4ThinkingStart, csGemma4ThinkingEnd];
+    cfPhi3: Result := ['<|system|>', '<|user|>', '<|assistant|>', '<|end|>',
+      '<|endoftext|>'];
+    cfPhi4Mini: Result := ['<|system|>', '<|user|>', '<|assistant|>',
+      '<|end|>'];
+    cfDeepSeek: Result := [csDeepSeekBos, csDeepSeekEos, 'User:',
+      'Assistant:'];
+    cfLlava: Result := ['USER:', 'ASSISTANT:', '</s>'];
   else
-    Result := RenderFormat(ChatFormat, Messages, Options.AddGenerationPrompt,
-      Options.ReasoningEffort);
+    Result := nil;
+  end;
+end;
+
+function OrdinaryTextMarkup(Tokenizer: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat): string;
+var
+  Mark: string;
+begin
+  Result := '';
+  for Mark in TemplateMarks(ChatFormat) do
+    if not Tokenizer.HasAddedToken(Mark) then Result := Result + ' ' + Mark;
+  Delete(Result, 1, 1);
 end;
 
 function ApplyChatTemplateString(const ChatTemplate: string;
@@ -2461,9 +2591,15 @@ end;
 function EncodeChat(Tokenizer: TNeuralHFTokenizer;
   ChatFormat: TNeuralChatFormat; const Messages: array of TChatMessage;
   const Options: TChatTemplateOptions): TNeuralIntegerArray;
+var
+  Rendered: string;
+  ContentSpans: TChatSpanArray;
 begin
-  Result := Tokenizer.Encode(
-    ApplyChatTemplate(ChatFormat, Messages, Options));
+  Rendered := RenderWithOptions(ChatFormat, Messages, Options, ContentSpans);
+  if Options.PlainTextContent then
+    Result := Tokenizer.EncodeWithPlainSpans(Rendered, ContentSpans,
+      TemplateMarks(ChatFormat))
+  else Result := Tokenizer.Encode(Rendered);
 end;
 
 function EncodeChatWithMask(Tokenizer: TNeuralHFTokenizer;

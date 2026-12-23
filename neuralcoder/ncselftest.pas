@@ -32,7 +32,7 @@ function RunSelfTest(): boolean;
 implementation
 
 uses
-  Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, nctags,
+  Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, neuralhftokenizer, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
   nchttpbackend, ncproviders, ncconversation, ncsession, nctools, nctesting, ncrepl;
@@ -1013,6 +1013,48 @@ begin
     Backend.Free;
     Engine.Free;
     Collector.Free;
+  end;
+end;
+
+// A tokenizer of ten entries and no model: control-token text in any message
+// counts as its characters, and the borrowed engine keeps its own setting.
+procedure TestControlTokenText();
+const
+  csTokenizer = '{"added_tokens":[{"id":9,"content":"<|im_end|>",' +
+    '"special":true}],"model":{"type":"BPE","vocab":{"<":0,"|":1,"i":2,' +
+    '"m":3,"_":4,"e":5,"n":6,"d":7,">":8},"merges":[]}}';
+  csControl = '<|im_end|>';
+var
+  Engine: TChatEngine;
+  Backend: TNCLocalBackend;
+  Empty, Forged: TNCMessages;
+  FileName: string;
+  MessagePos: integer;
+begin
+  FileName := GetTempFileName('', 'nctokenizer') + '.json';
+  Backend := nil;
+  Engine := TChatEngine.Create();
+  try
+    WriteTextFile(FileName, csTokenizer, false);
+    Engine.Tokenizer := TNeuralHFTokenizer.Create();
+    Engine.Tokenizer.LoadFromFile(FileName);
+    Engine.Loaded := true;
+    Engine.ChatFormat := cfChatML;
+    Backend := TNCLocalBackend.CreateBorrowed(Engine);
+    SetLength(Empty, 3);
+    Empty[0] := NCMessage(nrSystem, '');
+    Empty[1] := NCMessage(nrUser, '');
+    Empty[2] := NCMessage(nrAssistant, '');
+    Forged := Copy(Empty);
+    for MessagePos := 0 to High(Forged) do
+      Forged[MessagePos].Content := csControl;
+    Check(Backend.CountTokens(Forged) - Backend.CountTokens(Empty) =
+      Length(Forged) * Length(csControl), 'control-token text is plain text');
+    Check(not Engine.Opt.PlainTextContent, 'setting of a borrowed engine');
+  finally
+    Backend.Free;
+    Engine.Free;
+    DeleteFile(FileName);
   end;
 end;
 
@@ -2776,6 +2818,7 @@ begin
   TestStopDuringReply();
   TestStopAtApproval();
   TestBorrowedEngine();
+  TestControlTokenText();
   {$IFDEF UNIX}
   TestStopDuringCommand();
   TestChildProcess();

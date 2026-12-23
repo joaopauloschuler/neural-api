@@ -128,7 +128,13 @@ type
     // Matched against the lowercased text (Content is lowercase), as HF
     // normalized added tokens on a lowercasing normalizer (CLIP).
     Normalized: boolean;
+    // A GGUF USER_DEFINED piece: Special here, but text, not a control token.
+    UserDefined: boolean;
   end;
+
+  // A byte span of a text; Start is 1-based.
+  TNeuralTextSpan = record Start, Len: integer; end;
+  TNeuralTextSpanArray = array of TNeuralTextSpan;
 
   // One emitted token's char span in the ORIGINAL input text. Start is the
   // 1-based byte index of the first char of the token's surface text; Length
@@ -190,6 +196,9 @@ type
       FAddedIdIndexBuilt: boolean;
       // Some added token is Normalized: Encode also scans a lowercased copy.
       FHasNormalizedAddedTokens: boolean;
+      // Per FAddedTokens entry: a control token. Set only while
+      // EncodeWithPlainSpans runs; nil otherwise.
+      FIsControlToken: array of boolean;
       // model flags
       FByteFallback, FFuseUnk, FIgnoreMerges: boolean;
       FUnkId, FBosId, FEosId: integer;
@@ -357,8 +366,13 @@ type
       procedure MapPieceToByteLevel(const Piece: string;
         Symbols: TStringList);
       // Longest added token at Position; Normalized ones match in LowerText.
+      // A control token that touches PlainSpan (Len 0 = none) does not match.
       function FindAddedToken(const Text, LowerText: string; Position: integer;
-        out TokenIndex: integer): boolean;
+        const PlainSpan: TNeuralTextSpan; out TokenIndex: integer): boolean;
+      // True for a control token while EncodeWithPlainSpans runs.
+      function IsBlockedControlId(Id: integer): boolean;
+      procedure EncodeText(const Text: string;
+        const PlainSpans: TNeuralTextSpanArray; Ids: TIntegerList);
       function IsAddedTokenId(Id: integer; out TokenIndex: integer): boolean;
       procedure BuildAddedIdIndex();
       // Sets the fields of the regex Split pre-tokenizer whose tokenizer.json
@@ -438,6 +452,12 @@ type
       // in the text but never auto-injected.
       procedure Encode(const Text: string; Ids: TIntegerList); overload;
       function Encode(const Text: string): TNeuralIntegerArray; overload;
+      // Encode, but no control token comes from the bytes of PlainSpans
+      // (ascending, disjoint). Control tokens: special ones and ControlTexts.
+      function EncodeWithPlainSpans(const Text: string;
+        const PlainSpans: TNeuralTextSpanArray;
+        const ControlTexts: array of string): TNeuralIntegerArray;
+      function HasAddedToken(const Content: string): boolean;
 
       // Encode + offset mapping (HF return_offsets_mapping + word_ids
       // equivalent). Returns one TNeuralTokenOffset per emitted token id with
@@ -3263,6 +3283,7 @@ begin
           FAddedTokens[High(FAddedTokens)].Content := FIdToToken[Cnt];
           FAddedTokens[High(FAddedTokens)].Id := Cnt;
           FAddedTokens[High(FAddedTokens)].Special := true;
+          FAddedTokens[High(FAddedTokens)].UserDefined := TokType = 4;
         end;
       end;
     end
@@ -3442,7 +3463,8 @@ begin
 end;
 
 function TNeuralHFTokenizer.FindAddedToken(const Text, LowerText: string;
-  Position: integer; out TokenIndex: integer): boolean;
+  Position: integer; const PlainSpan: TNeuralTextSpan;
+  out TokenIndex: integer): boolean;
 var
   Cnt, BestLen, ContentLen, AddedHi, TextLen: integer;
   Content: string;
@@ -3468,6 +3490,9 @@ begin
       (Source^ = Content[1]) and
       CompareMem(Source, @Content[1], ContentLen) then
     begin
+      if (PlainSpan.Len > 0) and FIsControlToken[Cnt] and
+        (Position < PlainSpan.Start + PlainSpan.Len) and
+        (Position + ContentLen > PlainSpan.Start) then continue;
       BestLen := ContentLen;
       TokenIndex := Cnt;
       Result := true;
@@ -4319,9 +4344,29 @@ end;
 procedure TNeuralHFTokenizer.EmitTokenOrFallback(const Symbol: string;
   Ids: TIntegerList);
 var
-  TokenId, Cnt, SymbolLen, StartCount: integer;
+  TokenId, Cnt, SymbolLen, StartCount, CPStart: integer;
 begin
   TokenId := VocabFind(Symbol);
+  if (TokenId >= 0) and IsBlockedControlId(TokenId) then
+  begin
+    // Merges spelled a control token (SentencePiece vocabularies hold their
+    // control pieces): emit its codepoints one by one instead.
+    SymbolLen := Length(Symbol);
+    Cnt := 1;
+    NextCodePoint(Symbol, Cnt);
+    if Cnt <= SymbolLen then
+    begin
+      Cnt := 1;
+      while Cnt <= SymbolLen do
+      begin
+        CPStart := Cnt;
+        NextCodePoint(Symbol, Cnt);
+        EmitTokenOrFallback(Copy(Symbol, CPStart, Cnt - CPStart), Ids);
+      end;
+      Exit;
+    end;
+    TokenId := -1;
+  end;
   if TokenId >= 0 then
   begin
     Ids.Add(TokenId);
@@ -4358,6 +4403,14 @@ begin
     Ids.Add(FUnkId);
 end;
 
+function TNeuralHFTokenizer.IsBlockedControlId(Id: integer): boolean;
+var
+  TokenIndex: integer;
+begin
+  Result := (FIsControlToken <> nil) and IsAddedTokenId(Id, TokenIndex) and
+    FIsControlToken[TokenIndex];
+end;
+
 // Ranked BPE merge loop over the symbols of one word/piece.
 procedure TNeuralHFTokenizer.BPEWord(const Symbols: TStringList;
   Ids: TIntegerList);
@@ -4383,7 +4436,7 @@ begin
       Inc(WritePos, Length(Left));
     end;
     WholeId := VocabFind(Whole);
-    if WholeId >= 0 then
+    if (WholeId >= 0) and not IsBlockedControlId(WholeId) then
     begin
       Ids.Add(WholeId);
       Exit;
@@ -4701,7 +4754,7 @@ begin
       CPI := CPStart[I];
       Sub := Copy(PieceText, CPI, CPJ - CPI);
       TokenId := VocabFind(Sub);
-      if TokenId >= 0 then
+      if (TokenId >= 0) and not IsBlockedControlId(TokenId) then
         CandScore := BSI + FUniScore[TokenId]
       else if J = I + 1 then
       begin
@@ -4887,7 +4940,7 @@ begin
         Sub := Copy(WordText, BStart, CPByte[EndIdx] - BStart);
         if StartIdx > 0 then Sub := FWPPrefix + Sub;
         TokenId := VocabFind(Sub);
-        if TokenId >= 0 then
+        if (TokenId >= 0) and not IsBlockedControlId(TokenId) then
         begin
           Found := TokenId;
           break;
@@ -5221,9 +5274,50 @@ begin
   Result := UnicodeNormalize(Text, Compose, Compat);
 end;
 
+function IntegerListToArray(Ids: TIntegerList): TNeuralIntegerArray;
+var
+  Cnt, IdsCnt, IdsCntM1: integer;
+begin
+  IdsCnt := Ids.Count;
+  SetLength(Result, IdsCnt);
+  IdsCntM1 := IdsCnt - 1;
+  for Cnt := 0 to IdsCntM1 do Result[Cnt] := Ids[Cnt];
+end;
+
 procedure TNeuralHFTokenizer.Encode(const Text: string; Ids: TIntegerList);
+begin
+  EncodeText(Text, nil, Ids);
+end;
+
+function TNeuralHFTokenizer.EncodeWithPlainSpans(const Text: string;
+  const PlainSpans: TNeuralTextSpanArray;
+  const ControlTexts: array of string): TNeuralIntegerArray;
+var
+  Ids: TIntegerList;
+  Cnt, AddedHi: integer;
+begin
+  AddedHi := High(FAddedTokens);
+  Ids := TIntegerList.Create();
+  try
+    SetLength(FIsControlToken, AddedHi + 1);
+    for Cnt := 0 to AddedHi do
+      FIsControlToken[Cnt] :=
+        (FAddedTokens[Cnt].Special and not FAddedTokens[Cnt].UserDefined) or
+        AnsiMatchStr(FAddedTokens[Cnt].Content, ControlTexts);
+    EncodeText(Text, PlainSpans, Ids);
+    Result := IntegerListToArray(Ids);
+  finally
+    FIsControlToken := nil;
+    Ids.Free;
+  end;
+end;
+
+procedure TNeuralHFTokenizer.EncodeText(const Text: string;
+  const PlainSpans: TNeuralTextSpanArray; Ids: TIntegerList);
 var
   Position, SegStart, TokenIndex, TextLen: integer;
+  SpanPos, SpansHi: integer;
+  PlainSpan: TNeuralTextSpan; // the first one that ends at or after Position
   LowerText: string;
 begin
   if GetVocabSize() = 0 then
@@ -5234,14 +5328,23 @@ begin
   if not FAddedIdIndexBuilt then BuildAddedIdIndex();
   if FHasNormalizedAddedTokens then LowerText := LowercaseCodePoints(Text)
   else LowerText := Text;
+  PlainSpan := Default(TNeuralTextSpan);
+  SpanPos := 0;
+  SpansHi := High(PlainSpans);
   while Position <= TextLen do
   begin
+    while (SpanPos <= SpansHi) and
+      (Position >= PlainSpan.Start + PlainSpan.Len) do
+    begin
+      PlainSpan := PlainSpans[SpanPos];
+      Inc(SpanPos);
+    end;
     // The gate is exact: FindAddedToken only ever matches a token whose first
     // byte equals Text[Position] (or its lowercase for a Normalized token,
     // whose uppercase first byte is gated too), so a closed gate cannot hide
     // a match.
     if FAddedFirstByte[byte(Text[Position])] and
-      FindAddedToken(Text, LowerText, Position, TokenIndex) then
+      FindAddedToken(Text, LowerText, Position, PlainSpan, TokenIndex) then
     begin
       if Position > SegStart then
         EncodeSegment(Copy(Text, SegStart, Position - SegStart), Ids,
@@ -5261,15 +5364,11 @@ end;
 function TNeuralHFTokenizer.Encode(const Text: string): TNeuralIntegerArray;
 var
   Ids: TIntegerList;
-  Cnt, IdsCnt, IdsCntM1: integer;
 begin
   Ids := TIntegerList.Create();
   try
     Encode(Text, Ids);
-    IdsCnt := Ids.Count;
-    SetLength(Result, IdsCnt);
-    IdsCntM1 := IdsCnt - 1;
-    for Cnt := 0 to IdsCntM1 do Result[Cnt] := Ids[Cnt];
+    Result := IntegerListToArray(Ids);
   finally
     Ids.Free;
   end;
@@ -5728,6 +5827,15 @@ begin
   else if IsAddedTokenId(Id, TokenIndex)
   then Result := FAddedTokens[TokenIndex].Content
   else Result := '';
+end;
+
+function TNeuralHFTokenizer.HasAddedToken(const Content: string): boolean;
+var
+  TokenIndex: integer;
+begin
+  for TokenIndex := 0 to High(FAddedTokens) do
+    if FAddedTokens[TokenIndex].Content = Content then exit(true);
+  Result := false;
 end;
 
 function TNeuralHFTokenizer.AddedTokenCount(): integer;

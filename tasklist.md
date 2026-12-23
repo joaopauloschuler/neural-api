@@ -5762,12 +5762,6 @@ reviewer.
       handler there.
 - [ ] NC7 — Showing a picture to the model (screenshots from the GUI and
       browser executables), for providers and checkpoints with image input.
-- [ ] NC10 — Control tokens in command output. Text such as `<|im_end|>` in a
-      file the model reads is encoded as the control token, and a Qwen3.5
-      vision checkpoint refuses the conversation when the text is
-      `<|image_pad|>`. Needs a change in `neural/neuralchat.pas` and
-      `neural/neuralchatengine.pas`: an `EncodeChat` option that encodes
-      message content without matching control tokens.
 - [ ] NC8 — Swarms: port of bpsa's agent-to-agent messages to Free Pascal
       (reference to read: `bp_messages.py`, `run_listen` in `bp_cli.py` and
       "Agent-to-Agent Messages" in `docs/CLI.md` of `../bpsa`). Same file

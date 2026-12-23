@@ -114,6 +114,7 @@ constructor TNCLocalBackend.Create(const Options: TChatOptions;
   OnNotice: TNCTextEvent);
 var
   ErrorMsg: string;
+  LoadOptions: TChatOptions;
 begin
   inherited Create();
   if LowerCase(Options.FormatName) = 'raw' then
@@ -121,7 +122,10 @@ begin
   FOwnsEngine := true;
   FEngine := TChatEngine.Create();
   FEngine.OnNotice := OnNotice;
-  if not FEngine.LoadModel(Options, ErrorMsg) then
+  // Files and command output reach the model as text, not as control tokens.
+  LoadOptions := Options;
+  LoadOptions.PlainTextContent := true;
+  if not FEngine.LoadModel(LoadOptions, ErrorMsg) then
     raise ENCBackendError.Create(ErrorMsg);
 end;
 
@@ -170,7 +174,8 @@ end;
 function TNCLocalBackend.ReplyTemplateOptions(): TChatTemplateOptions;
 begin
   Result := ChatTemplateOptions({AddGenerationPrompt=}true,
-    {ContinueFinalMessage=}false, FEngine.Opt.ReasoningEffort);
+    {ContinueFinalMessage=}false, FEngine.Opt.ReasoningEffort,
+    {PlainTextContent=}true);
 end;
 
 function TNCLocalBackend.ContextLength(): integer;
@@ -203,7 +208,10 @@ var
   ChatMessages: TChatMessages;
   EngineSeqLen: integer;
   PreviousToken: TChatTextEvent;
+  ReplyOptions: TChatOptions; // a copy: a borrowed engine keeps its setting
 begin
+  ReplyOptions := FEngine.Opt;
+  ReplyOptions.PlainTextContent := true;
   ChatMessages := MessagesForTemplate(FEngine.ChatFormat, Messages);
   EngineSeqLen := FEngine.SeqLen;
   PreviousToken := FEngine.OnToken;
@@ -217,7 +225,7 @@ begin
     try
       if PromptOpensReasoning(ChatMessages) then
         FScanner.Add(csReasoningOpen + LineEnding);
-      FEngine.ChatReply(ChatMessages, FEngine.Opt);
+      FEngine.ChatReply(ChatMessages, ReplyOptions);
     except
       on ENCPrefillStopped do ;
       on E: ENeuralChatError do raise ENCBackendError.Create(E.Message);

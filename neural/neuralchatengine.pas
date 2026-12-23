@@ -223,6 +223,10 @@ type
     // reDefault (the default) is each template's HF default: xhigh for Qwen,
     // off for Gemma 4 (ResolveReasoningEffort).
     ReasoningEffort: TChatReasoningEffort;
+    // Control-token text inside messages is encoded as ordinary text
+    // (TChatTemplateOptions.PlainTextContent). No flag: a host sets it when
+    // messages carry text the user did not write. Refuses attachments.
+    PlainTextContent: boolean;
     SystemPrompt: string;
     Prompt: string;              // ChatTerminal only: -p "text" runs this one
                                  // prompt and exits instead of opening the REPL
@@ -1586,6 +1590,7 @@ begin
   Result.Seed := -1;
   Result.FormatName := '';
   Result.ReasoningEffort := reDefault;
+  Result.PlainTextContent := false;
   Result.SystemPrompt := '';
   Result.Prompt := ''; // '' = interactive REPL; -p "text" runs one turn
   Result.SelfTest := false;
@@ -3776,6 +3781,14 @@ begin
     Notice('[reasoning effort ' + ReasoningEffortName(Opt.ReasoningEffort) +
       ' ignored - ' + BoolToStr(RawMode, 'raw mode',
       ChatFormatName(ChatFormat)) + ' has no reasoning control]');
+  if Opt.PlainTextContent and not RawMode then
+  begin
+    Line := OrdinaryTextMarkup(Tokenizer, ChatFormat);
+    if Line <> '' then
+      Notice('[plain text content: this tokenizer has no control token for ' +
+        Line + ' of the ' + ChatFormatName(ChatFormat) + ' format - a message' +
+        ' that holds the same text can still imitate the template]');
+  end;
   if Opt.NoCacheReuse then
     Notice('[KV-cache reuse OFF (--no-cache-reuse) - full re-prefill each turn]')
   else if ReuseOK then
@@ -4108,12 +4121,21 @@ begin
   ImageCount := 0;
   for AttachmentPos := 0 to High(Attachments) do
     if Attachments[AttachmentPos].Kind = cakImage then Inc(ImageCount);
-  CheckQwen3VLMessageText(Msgs, ImageCount);
+  if GenOpt.PlainTextContent then
+  begin
+    // Attachment markers are control-token text inside the messages.
+    if Length(Attachments) > 0 then
+      raise ENeuralChatError.Create('TChatEngine.ChatReply: attachments' +
+        ' cannot be used with PlainTextContent');
+  end
+  else CheckQwen3VLMessageText(Msgs, ImageCount);
   EncodeStartUs := ChatClockMicroseconds();
-  ChatMsgs := MessagesWithImagePlaceholders(Msgs);
+  if GenOpt.PlainTextContent then ChatMsgs := Msgs
+  else ChatMsgs := MessagesWithImagePlaceholders(Msgs);
   PromptIds := EncodeChat(Tokenizer, ChatFormat, ChatMsgs,
     ChatTemplateOptions({AddGenerationPrompt=}true,
-      {ContinueFinalMessage=}false, GenOpt.ReasoningEffort));
+      {ContinueFinalMessage=}false, GenOpt.ReasoningEffort,
+      GenOpt.PlainTextContent));
   BoundaryStartUs := ChatClockMicroseconds();
   EncodeUs := BoundaryStartUs - EncodeStartUs;
   SystemTokens := 0;
@@ -4770,7 +4792,8 @@ begin
   try
     PrefixIds := EncodeChat(Tokenizer, ChatFormat, Msgs[0..LastMessagePos],
       ChatTemplateOptions({AddGenerationPrompt=}false,
-        {ContinueFinalMessage=}false, GenOpt.ReasoningEffort));
+        {ContinueFinalMessage=}false, GenOpt.ReasoningEffort,
+        GenOpt.PlainTextContent));
   except
     // A format that folds the system message into the first user turn
     // cannot render it alone: there is no boundary to capture at.
