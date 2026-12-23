@@ -2512,6 +2512,24 @@
         <label class="form-label" for="chat-system-prompt">Instructions for the assistant</label>
         <textarea class="form-control" id="chat-system-prompt" rows="4" placeholder="Example: Answer briefly and in plain words." aria-describedby="chat-system-prompt-help"></textarea>
         <div class="form-text" id="chat-system-prompt-help">The assistant follows these in every answer of this conversation.</div>
+        <button type="button" class="text-button chat-instructions-save" id="chat-instructions-save" disabled>Save these…</button>
+        <div class="chat-instructions-name-row" id="chat-instructions-name-row" role="group" aria-label="Save these instructions" hidden>
+          <label class="form-label" for="chat-instructions-name">Name</label>
+          <input type="text" class="form-control" id="chat-instructions-name" maxlength="60" autocomplete="off" aria-describedby="chat-instructions-error">
+          <div class="chat-instructions-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="chat-instructions-name-save">Save</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="chat-instructions-name-cancel">Cancel</button>
+          </div>
+        </div>
+        <div class="form-error" id="chat-instructions-error" role="alert"></div>
+        <div class="chat-instructions-saved" id="chat-instructions-saved" hidden>
+          <label class="form-label" for="chat-instructions-select">Saved instructions</label>
+          <select class="form-select" id="chat-instructions-select"></select>
+          <div class="chat-instructions-actions">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="chat-instructions-use">Use</button>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="chat-instructions-delete">Delete</button>
+          </div>
+        </div>
       </div>
       <div class="mb-4" data-settings-part="chat">
         <label class="form-label slider-label" for="chat-creativity"><span>Creativity</span><output id="chat-creativity-value" for="chat-creativity">Model default</output></label>

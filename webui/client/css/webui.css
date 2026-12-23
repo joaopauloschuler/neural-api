@@ -1668,6 +1668,26 @@ h3[tabindex="-1"]:focus {
   margin-top: 0.5rem;
 }
 
+/* Saved instructions, under the box "Instructions for the assistant". */
+.chat-instructions-save {
+  margin-left: -0.5rem;
+}
+
+.chat-instructions-save:disabled {
+  opacity: 0.65;
+}
+
+.chat-instructions-name-row,
+.chat-instructions-saved {
+  margin-top: 0.75rem;
+}
+
+.chat-instructions-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
 /* The reason an Advanced box of Chat settings holds no usable number. */
 .settings-invalid {
   margin: 0.75rem 0 0;

@@ -469,6 +469,14 @@ apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>` and `webui.chat.draft.v1.<id>` (its unsent
 text), one each per conversation, and `webui.chat.settings.v1`).
 
+Saved instructions, under `#chat-system-prompt`:
+
+| Element | Behaviour |
+| --- | --- |
+| `#chat-instructions-save` | "Save these…", disabled while the box is empty. Opens `#chat-instructions-name-row` in its place: `#chat-instructions-name` (at most 60 characters; filled with the name of the saved instructions last put in this box, else the start of the text), "Save", "Cancel". Enter saves; Escape closes the row and not the panel; closing the panel closes the row. A name that is taken (ignoring case) asks 'Replace "Short answers"?': this is how saved instructions are edited |
+| `#chat-instructions-saved` | Shown only when something is saved: `#chat-instructions-select` "Saved instructions" in alphabetical order, "Use" and "Delete". The menu selects the instructions the box holds. Use asks first only when the box holds text that is not saved. Delete asks; chats that use the instructions keep them |
+| `#chat-instructions-error` | "Type a name.", and why the browser did not store something, since the panel covers `#chat-error` |
+
 ### Files in a message
 
 | Element | Shows / sends |
@@ -552,8 +560,8 @@ the page part is in `chat.js`. A model reads the kinds in `attachments` of
   the file. The sent message shows its cards above its text (`data-field=
   "attachments"`, no Remove). Every later turn sends the same ids again in the
   history; nothing is uploaded again.
-- **Storage full.** When `localStorage` refuses a conversation, the page drops
-  the thumbnails of that conversation, then of the others, and saves again; a
+- **Storage full.** When `localStorage` refuses a conversation (or saved
+  instructions), the page drops the thumbnails of that conversation, then of the others, and saves again; a
   card without a thumbnail shows the picture icon. The ids are never dropped;
   only when that is not enough does "This conversation was not saved." show.
 - **Lost files.** The server holds a file until no conversation uses it, a

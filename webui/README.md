@@ -16,7 +16,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   can carry pictures and sounds (add, drop or paste them). **Continue the
   answer** goes on with a stopped or cut-off answer. **Continue in a new
   chat** under a message copies the conversation up to there. **Speak**
-  under an answer puts its text in the Speak screen. **Save all
+  under an answer puts its text in the Speak screen. **Save these…** in Chat
+  settings keeps instructions under a name, to use in any chat. **Save all
   chats** writes every conversation to one file, without pictures and sounds,
   and **Restore chats…** adds them back in any browser.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of

@@ -12,12 +12,14 @@
   // One key per conversation, so two tabs never overwrite each other's conversations.
   var CONVERSATION_KEY_PREFIX = 'webui.chat.conversation.v1.';
   var DRAFT_KEY_PREFIX = 'webui.chat.draft.v1.';
+  var INSTRUCTIONS_KEY_PREFIX = 'webui.chat.instructions.v1.';
   var OPEN_KEY = 'webui.chat.open.v1';
   var LEGACY_CONVERSATIONS_KEY = 'webui.chat.conversations.v1';
   var SETTINGS_KEY = 'webui.chat.settings.v1';
   var RENDER_INTERVAL_MS = 80;
   var PARTIAL_SAVE_MS = 3000;
   var TITLE_MAX_LENGTH = 60;
+  var INSTRUCTIONS_NAME_MAX_LENGTH = 60;     // the maxlength of the name box
   var COPY_SUFFIX = ' (copy)';
   var RENAME_MAX_LENGTH = 80;     // the maxlength of the rename box
   var STICK_TO_END_PX = 48;
@@ -102,10 +104,18 @@
   var FULL_PLACEHOLDER = input.placeholder;
   var sendButton = byId('chat-send');
   var saveButton = byId('chat-save');
+  var instructionsBox = byId('chat-system-prompt');
+  var instructionsSelect = byId('chat-instructions-select');
+  var instructionsNameRow = byId('chat-instructions-name-row');
+  var instructionsNameInput = byId('chat-instructions-name');
 
   var data = { openId: null, conversations: [] };
   var drafts = {};                  // conversation id -> unsent text of the message box
   var settings = {};
+  var savedInstructions = [];       // {id, name, text, updatedMs}, in alphabetical order
+  var lastPutInstructionsIds = {};  // conversation id -> id of the saved instructions last put in its box
+  var matchedBox = '';              // the conversation and text the menu's selection was last matched to
+  var isInstructionsQuestionOpen = false;
   var defaultsReply = null;         // GET /api/chat/defaults/<id> of the selected model
   var defaultsModelId = null;
   var activeRequest = null;         // the reply being loaded or streamed
@@ -203,15 +213,12 @@
     return isDropped;
   }
 
-  // A full storage gives up thumbnails first, this conversation's, then the others'.
-  function saveConversation(conversation) {
-    if (conversation.isDeleted) {
-      return true;
-    }
-    var key = conversationKey(conversation.id);
-    var storageError = tryStore(key, conversation);
-    if (storageError && isQuotaError(storageError) && dropThumbnails([conversation])) {
-      storageError = tryStore(key, conversation);
+  // tryStore, but a full storage gives up thumbnails first: those of conversation
+  // (null when value is not one), then the others'.
+  function tryStoreMakingRoom(key, value, conversation) {
+    var storageError = tryStore(key, value);
+    if (storageError && isQuotaError(storageError) && conversation && dropThumbnails([conversation])) {
+      storageError = tryStore(key, value);
     }
     if (storageError && isQuotaError(storageError)) {
       var others = data.conversations.filter(function (other) {
@@ -221,9 +228,17 @@
         tryStore(conversationKey(other.id), other);
       });
       if (others.length > 0) {
-        storageError = tryStore(key, conversation);
+        storageError = tryStore(key, value);
       }
     }
+    return storageError;
+  }
+
+  function saveConversation(conversation) {
+    if (conversation.isDeleted) {
+      return true;
+    }
+    var storageError = tryStoreMakingRoom(conversationKey(conversation.id), conversation, conversation);
     if (storageError) {
       showStoreError(storageError);
     }
@@ -436,6 +451,10 @@
   // Another tab saved or deleted a conversation: take its version, except for
   // the conversation this tab is writing a reply into.
   function onStorageChange(event) {
+    if (event.key && event.key.indexOf(INSTRUCTIONS_KEY_PREFIX) === 0) {
+      onInstructionsStorageChange(event.key, event.newValue);
+      return;
+    }
     if (!isStorageBroken && event.key && event.key.indexOf(DRAFT_KEY_PREFIX) === 0) {
       onDraftStorageChange(event.key.slice(DRAFT_KEY_PREFIX.length), event.oldValue, event.newValue);
       return;
@@ -473,6 +492,82 @@
       renderMessages();
     }
     renderAttachControls();
+  }
+
+  // ---------------------------------------------------------------- saved instructions
+
+  // The stored instructions of key made safe to show, or null when they are not usable.
+  function cleanInstructions(raw, key) {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id ||
+        INSTRUCTIONS_KEY_PREFIX + raw.id !== key || typeof raw.name !== 'string' ||
+        typeof raw.text !== 'string' || !raw.text.trim() || !isFiniteNumber(raw.updatedMs)) {
+      return null;
+    }
+    var name = cutInstructionsName(raw.name);
+    return name ? { id: raw.id, name: name, text: raw.text, updatedMs: raw.updatedMs } : null;
+  }
+
+  function cutInstructionsName(name) {
+    return name.trim().slice(0, INSTRUCTIONS_NAME_MAX_LENGTH).trim();
+  }
+
+  function findInstructions(id) {
+    return savedInstructions.filter(function (item) {
+      return item.id === id;
+    })[0] || null;
+  }
+
+  function findInstructionsByName(name) {
+    return savedInstructions.filter(function (item) {
+      return item.name.toLowerCase() === name.toLowerCase();
+    })[0] || null;
+  }
+
+  function findInstructionsByText(text) {
+    return savedInstructions.filter(function (item) {
+      return item.text === text;
+    });
+  }
+
+  // Puts item (null: none) in the place of the listed one with that id.
+  function setListedInstructions(id, item) {
+    savedInstructions = savedInstructions.filter(function (other) {
+      return other.id !== id;
+    }).concat(item || []).sort(function (itemA, itemB) {
+      return itemA.name.localeCompare(itemB.name);
+    });
+  }
+
+  // Storage that cannot be read gives an empty list; loadStored reports it for the chats.
+  function loadInstructions() {
+    try {
+      storedKeys(INSTRUCTIONS_KEY_PREFIX).forEach(function (key) {
+        var item = cleanInstructions(readStored(key), key);
+        if (item) {
+          setListedInstructions(item.id, item);
+        }
+      });
+    } catch (storageError) {
+      savedInstructions = [];
+    }
+  }
+
+  // Saves item and lists it; the error the browser gave, or null.
+  function storeInstructions(item) {
+    var storageError = tryStoreMakingRoom(INSTRUCTIONS_KEY_PREFIX + item.id, item, null);
+    if (!storageError) {
+      setListedInstructions(item.id, item);
+    }
+    return storageError;
+  }
+
+  function onInstructionsStorageChange(key, storedText) {
+    var item = cleanInstructions(parseStored(storedText), key);
+    setListedInstructions(key.slice(INSTRUCTIONS_KEY_PREFIX.length), item);
+    if (item && item.text === instructionsBox.value) {
+      matchedBox = '';
+    }
+    renderInstructionsMenu();
   }
 
   // ---------------------------------------------------------------- conversations
@@ -1513,10 +1608,10 @@
   function renderHeader() {
     var conversation = openConversation();
     webui.setTextIfChanged(byId('chat-conversation-title'), conversationTitle(conversation));
-    var systemPrompt = byId('chat-system-prompt');
-    if (document.activeElement !== systemPrompt) {
-      systemPrompt.value = conversation ? conversation.systemPrompt : '';
+    if (document.activeElement !== instructionsBox) {
+      instructionsBox.value = conversation ? conversation.systemPrompt : '';
     }
+    matchInstructions();
   }
 
   // The user messages of the open conversation again (their pictures and sounds changed).
@@ -1613,7 +1708,7 @@
   function resetChatStorage() {
     webui.confirm({
       title: 'Reset chat storage?',
-      text: 'All conversations and chat settings kept in this browser are deleted.',
+      text: 'All conversations and chat settings kept in this browser are deleted. Saved instructions stay.',
       acceptLabel: 'Reset'
     }).then(function (isAccepted) {
       if (!isAccepted) {
@@ -3516,21 +3611,241 @@
     }
   }
 
-  function wireSettings() {
-    var systemPrompt = byId('chat-system-prompt');
-    systemPrompt.addEventListener('input', function () {
-      var conversation = openConversation();
-      if (!conversation) {
-        if (!systemPrompt.value) {
-          return;
-        }
-        conversation = createConversation();
-        saveDraft();
-        renderConversationList();
+  // Gives the open conversation these instructions; false when it could not be saved.
+  function setInstructions(text) {
+    var conversation = openConversation();
+    if (!conversation) {
+      if (!text) {
+        return true;
       }
-      conversation.systemPrompt = systemPrompt.value;
-      saveConversation(conversation);
+      conversation = createConversation();
+      saveDraft();
+      renderConversationList();
+    }
+    conversation.systemPrompt = text;
+    return saveConversation(conversation);
+  }
+
+  // Selects the saved instructions the box holds, once per change of the box, so a
+  // choice in the menu stays; of two with the same text, those last put in the box.
+  function matchInstructions() {
+    var text = instructionsBox.value;
+    byId('chat-instructions-save').disabled = !text.trim();
+    if (matchedBox === data.openId + ' ' + text) {
+      return;
+    }
+    matchedBox = data.openId + ' ' + text;
+    var matches = findInstructionsByText(text);
+    var match = matches.filter(function (item) {
+      return item.id === lastPutInstructionsIds[data.openId];
+    })[0] || matches[0];
+    if (match) {
+      lastPutInstructionsIds[data.openId] = match.id;
+      instructionsSelect.value = match.id;
+    }
+  }
+
+  function selectInstructions(id) {
+    lastPutInstructionsIds[data.openId] = id;
+    matchedBox = '';
+    renderInstructionsMenu();
+  }
+
+  function renderInstructionsMenu() {
+    var selectedId = instructionsSelect.value;
+    var group = byId('chat-instructions-saved');
+    instructionsSelect.replaceChildren.apply(instructionsSelect, savedInstructions.map(function (item) {
+      return new window.Option(item.name, item.id);
+    }));
+    if (findInstructions(selectedId)) {
+      instructionsSelect.value = selectedId;
+    }
+    matchInstructions();
+    var hadFocus = group.contains(document.activeElement);
+    group.hidden = savedInstructions.length === 0;
+    if (group.hidden && hadFocus) {
+      focusInstructions();
+    }
+  }
+
+  // "Save these…", or what stands in for it while the name row is open or the box is empty.
+  function focusInstructions() {
+    var openButton = byId('chat-instructions-save');
+    if (!instructionsNameRow.hidden) {
+      instructionsNameInput.focus();
+    } else {
+      (openButton.disabled ? instructionsBox : openButton).focus();
+    }
+  }
+
+  function showInstructionsError(text) {
+    webui.setAlertText(byId('chat-instructions-error'), text);
+  }
+
+  function setNameRowOpen(isOpen) {
+    showInstructionsError('');
+    instructionsNameRow.hidden = !isOpen;
+    byId('chat-instructions-save').hidden = isOpen;
+  }
+
+  function openNameRow() {
+    var lastPut = findInstructions(lastPutInstructionsIds[data.openId]);
+    setNameRowOpen(true);
+    instructionsNameInput.value = lastPut ? lastPut.name : cutInstructionsName(titleFromText(instructionsBox.value));
+    instructionsNameInput.focus();
+    instructionsNameInput.select();
+  }
+
+  function cancelNameRow() {
+    setNameRowOpen(false);
+    focusInstructions();
+  }
+
+  // Calls onAccepted with the item as it is after the question, unless another tab deleted it.
+  function askAboutInstructions(item, options, onAccepted) {
+    isInstructionsQuestionOpen = true;
+    webui.confirm(options).then(function (isAccepted) {
+      isInstructionsQuestionOpen = false;
+      var current = findInstructions(item.id);
+      if (isAccepted && current) {
+        onAccepted(current);
+      }
     });
+  }
+
+  function saveNamedInstructions() {
+    if (isInstructionsQuestionOpen) {
+      return;
+    }
+    showInstructionsError('');
+    var name = cutInstructionsName(instructionsNameInput.value);
+    var text = instructionsBox.value;
+    if (!name) {
+      showInstructionsError('Type a name.');
+      instructionsNameInput.focus();
+      return;
+    }
+    if (!text.trim()) {
+      showInstructionsError('The box for the instructions is empty. Type the instructions, then press Save.');
+      instructionsBox.focus();
+      return;
+    }
+    function save(id) {
+      var storageError = storeInstructions({ id: id, name: name, text: text, updatedMs: Date.now() });
+      if (storageError) {
+        showInstructionsError('These instructions were not saved. ' + (isQuotaError(storageError)
+          ? 'The browser has no room left for this page. Delete old conversations, then try again.'
+          : 'The browser does not let this page store data. Allow site data for this address, then try again.'));
+        return;
+      }
+      setNameRowOpen(false);
+      selectInstructions(id);
+      focusInstructions();
+      webui.announce('Saved as "' + name + '".');
+    }
+    var taken = findInstructionsByName(name);
+    if (!taken) {
+      save(newId('i'));
+      return;
+    }
+    askAboutInstructions(taken, {
+      title: 'Replace "' + taken.name + '"?',
+      text: 'The saved instructions with this name are replaced.',
+      acceptLabel: 'Replace',
+      cancelLabel: 'Cancel'
+    }, function (current) {
+      save(current.id);
+    });
+  }
+
+  function putInstructions(item) {
+    instructionsBox.value = item.text;
+    var isSaved = setInstructions(item.text);
+    selectInstructions(item.id);
+    webui.announce('The instructions are now "' + item.name + '".');
+    if (!isSaved) {
+      // The panel covers #chat-error.
+      showInstructionsError(byId('chat-error-title').textContent + ' ' + byId('chat-error-text').textContent);
+    }
+  }
+
+  function useInstructions() {
+    var item = findInstructions(instructionsSelect.value);
+    if (!item || isInstructionsQuestionOpen) {
+      return;
+    }
+    showInstructionsError('');
+    var text = instructionsBox.value;
+    if (!text.trim() || findInstructionsByText(text).length > 0) {
+      putInstructions(item);
+      return;
+    }
+    askAboutInstructions(item, {
+      title: 'Replace the instructions in the box?',
+      text: 'They are not saved. "' + item.name + '" takes their place.',
+      acceptLabel: 'Replace',
+      cancelLabel: 'Cancel'
+    }, putInstructions);
+  }
+
+  function deleteInstructions() {
+    var item = findInstructions(instructionsSelect.value);
+    if (!item || isInstructionsQuestionOpen) {
+      return;
+    }
+    showInstructionsError('');
+    askAboutInstructions(item, {
+      title: 'Delete "' + item.name + '"?',
+      text: 'Chats that use these instructions keep them.',
+      acceptLabel: 'Delete',
+      cancelLabel: 'Keep'
+    }, function () {
+      window.localStorage.removeItem(INSTRUCTIONS_KEY_PREFIX + item.id);
+      setListedInstructions(item.id, null);
+      renderInstructionsMenu();
+      if (savedInstructions.length > 0) {
+        instructionsSelect.focus();
+      } else {
+        focusInstructions();
+      }
+    });
+  }
+
+  // Enter saves; Escape closes the row and not the panel.
+  function onNameRowKey(event) {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      if (!event.isComposing) {
+        event.preventDefault();
+        cancelNameRow();
+      }
+    } else if (event.key === 'Enter' && event.target === instructionsNameInput && !event.isComposing) {
+      event.preventDefault();
+      // The Enter held down since "Save these…" does not save.
+      if (!event.repeat) {
+        saveNamedInstructions();
+      }
+    }
+  }
+
+  function wireInstructions() {
+    instructionsBox.addEventListener('input', function () {
+      setInstructions(instructionsBox.value);
+      matchInstructions();
+    });
+    byId('chat-instructions-save').addEventListener('click', openNameRow);
+    byId('chat-instructions-name-save').addEventListener('click', saveNamedInstructions);
+    byId('chat-instructions-name-cancel').addEventListener('click', cancelNameRow);
+    instructionsNameRow.addEventListener('keydown', onNameRowKey);
+    byId('chat-instructions-use').addEventListener('click', useInstructions);
+    byId('chat-instructions-delete').addEventListener('click', deleteInstructions);
+    byId('chat-settings').addEventListener('hidden.bs.offcanvas', function () {
+      setNameRowOpen(false);
+    });
+  }
+
+  function wireSettings() {
+    wireInstructions();
     byId('chat-creativity').addEventListener('input', function (event) {
       settings.temperature = Number(event.target.value);
       saveSettings();
@@ -3634,6 +3949,8 @@
     wireAttachments();
     wireBackup();
     updateSendBlocked();
+    loadInstructions();
+    renderInstructionsMenu();
     try {
       loadStored();
       showDraft();
