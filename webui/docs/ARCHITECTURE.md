@@ -702,13 +702,22 @@ the request names none). It checks the entry's files can read images
 prompts and the advanced fields with the helpers it shares with
 `CheckImageRequest` (`CheckImagePrompts`, `CheckImageAdvanced`), then the
 source, last because it takes the upload. `TWebUIImageEditJob` is a
-`TWebUIImageJob`: the base job's `Generate` calls the virtual `RunPipeline`
+`TWebUIImageWithInputJob`, the `TWebUIImageJob` that owns a source image: the
+base job's `Generate` calls the virtual `RunPipeline`
 (text to image: `TWebUIImagePipeline.Generate`) and `DefaultStepCount`
 (`defaults.edit_steps` here); the edit job's `RunPipeline` reads the source
 into the `input` companion and calls the pipeline's virtual `GenerateEdit`
 (Qwen-Image: `EncodeConditionImages`, `EncodeEditPrompt`,
 `GenerateEditFromEmbeds`, as `examples/QwenImage --image`; the base class
-raises). `Finished` and the destructor delete the upload. The image source
+raises). `Finished` and the destructor of `TWebUIImageWithInputJob` delete the
+upload. Its other child, `TWebUIImageStartJob`, serves a `POST /api/image`
+that starts from a picture: `FitStartImage` crops before it resizes, so a
+strip cannot grow to a huge picture, and lays it over white
+(`LayImageOverWhite`, shared with Chat); the pipeline's virtual
+`GenerateFromImage` (Stable Diffusion; the base class raises) sets a
+`TStableDiffusionImg2Img` as the library pipeline's `Conditioner` for this
+image only. The pipeline gets the steps asked, the progress counts the steps
+that run (`PlannedStepCount`). The image source
 routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 `uwebuiuploads`: `CheckImageSourceRequest` (the request's `upload` / `output`
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
@@ -725,8 +734,9 @@ and Classify. `limits.edit` of the details reply is added by
 **Transcribe (`server/uwebuitranscribe.pas`, `server/uwebuiuploads.pas`)**:
 `TWebUITranscribeFeature` serves `POST /api/transcribe` for the entries of
 task `transcribe` (family `whisper`). It checks the model
-(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, then
-the source with `CheckUploadSourceRequest`, last because it takes the upload.
+(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, the
+task (`CanWhisperEntryTranslate` reads the vocabulary size in the model's
+`config.json`), then the source with `CheckUploadSourceRequest`, last because it takes the upload.
 The upload store and route serve two kinds (`TWebUIUploadKind`): one store,
 and per kind a cap of 10 waiting uploads, a route (`/api/uploads`,
 `/api/uploads/audio`), a body slot, an extension and the check that runs on

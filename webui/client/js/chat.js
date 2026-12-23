@@ -3259,6 +3259,8 @@
   }
 
   webui.localChat = { load: loadLocalChat, ask: askLocalChat };
+  // renderMarkdown(container, markdownText): the sanitized rendering, for the Coder's answer too.
+  webui.renderMarkdown = renderMarkdown;
 
   // False, with the reason shown, when no chat model is chosen or the list is unread.
   function hasChatModel() {

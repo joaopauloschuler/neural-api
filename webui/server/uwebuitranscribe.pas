@@ -22,7 +22,7 @@ Coded by Claude (AI).
 *)
 
 // uwebuitranscribe -- the Transcribe feature of WebUIServer:
-//   POST /api/transcribe  {"upload": "<id>", "name"?, "language"?,
+//   POST /api/transcribe  {"upload": "<id>", "name"?, "language"?, "task"?,
 //                          "part_start_seconds"?, "recording"?, "model"?}
 // The HTTP thread checks the request and takes the sound upload (POST
 // /api/uploads/audio); a TWebUITranscribeJob (a TWebUIGenerateJob of kind
@@ -204,8 +204,15 @@ function FindWebUIWhisperLanguage(const Code: string): integer;
 // settings.recording.id RecordingId; -1 when there is none.
 function FindRecordingLanguage(Store: TWebUIOutputStore;
   const RecordingId: string): integer;
+// False when Entry's config.json tells an English-only model. True when it cannot
+// be read: the load reports that.
+function CanWhisperEntryTranslate(Entry: TWebUICheckpointEntry): boolean;
+// True when a transcript in the spoken language LanguageCode is split into characters,
+// not words, for its subtitles; a translation is English, so never then.
+function IsWhisperTextUnspaced(const LanguageCode: string;
+  IsTranslated: boolean): boolean;
 // {"seconds_max", "upload_bytes_max", "sample_rate_min", "sample_rate_max",
-// "channels_max", "languages": [{"code", "name"}]} of a whisper entry.
+// "channels_max", "can_translate", "languages": [{"code", "name"}]} of a whisper entry.
 function TranscribeLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // The first sample of each part of Samples, at most PartSampleCount long. A part
 // ends at the quietest moment of its last sixth, or at full length without a pause.
@@ -236,6 +243,9 @@ uses
   Math, StrUtils, neuralaudio, uwebuihttp;
 
 const
+  // The values of "task" in a request and in the settings of a transcript.
+  csTranscribeTask = 'transcribe';
+  csTranslateTask = 'translate';
   // Whisper languages written without spaces between words (openai-whisper's list).
   csUnspacedLanguages: array[0..6] of string = ('zh', 'ja', 'th', 'lo', 'my',
     'km', 'bo');
@@ -285,6 +295,24 @@ begin
   end;
 end;
 
+function CanWhisperEntryTranslate(Entry: TWebUICheckpointEntry): boolean;
+begin
+  try
+    Result := ReadWhisperConfigFromJSONFile(IncludeTrailingPathDelimiter(
+      Entry.SnapshotDir(0)) + 'config.json').VocabSize >=
+      csWebUIWhisperMultilingualVocab;
+  except
+    on E: Exception do Result := true;
+  end;
+end;
+
+function IsWhisperTextUnspaced(const LanguageCode: string;
+  IsTranslated: boolean): boolean;
+begin
+  Result := not IsTranslated and
+    IsStringInList(LanguageCode, csUnspacedLanguages);
+end;
+
 function TranscribeLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 var
   Languages: TJSONArray;
@@ -301,6 +329,7 @@ begin
     'sample_rate_min', csWebUIMinUploadSampleRate,
     'sample_rate_max', csWebUIMaxUploadSampleRate,
     'channels_max', csWebUIMaxUploadChannels,
+    'can_translate', CanWhisperEntryTranslate(Entry),
     'languages', Languages]);
 end;
 
@@ -812,7 +841,7 @@ var
   LanguagePos, AllTokenCount, CutPartCount: integer;
   Generated: TNeuralIntegerArray;
   LanguageCode, PartText, Text: string;
-  IsDetected, IsCut, HasSubtitles: boolean;
+  IsTranslating, IsDetected, IsCut, HasSubtitles: boolean;
   StartTick: QWord;
   Words: TWebUITimedTexts;
 
@@ -833,7 +862,7 @@ var
   begin
     PartStartSeconds := PartStarts[PartIndex] / SampleRate;
     NewWords := Model.PartWords(Prologue, Generated, IsCut,
-      IsStringInList(LanguageCode, csUnspacedLanguages), PartText,
+      IsWhisperTextUnspaced(LanguageCode, IsTranslating), PartText,
       PartSamples, SampleRate);
     for WordPos := 0 to High(NewWords) do
     begin
@@ -864,6 +893,7 @@ begin
   Model := (Loaded as TWebUIWhisperCheckpoint).Session;
   LanguageCode := Settings.Get('language', '');
   LanguagePos := FindWebUIWhisperLanguage(LanguageCode);
+  IsTranslating := Settings.Get('task', '') = csTranslateTask;
   if (Model.Config.VocabSize < csWebUIWhisperMultilingualVocab) and (LanguageCode <> '') and
     (LanguageCode <> 'en') then
     raise EWebUIOutputError.Create(Format('%s knows only English. Choose' +
@@ -929,7 +959,8 @@ begin
         end;
         if LanguagePos >= 0 then
           LanguageCode := csWebUIWhisperLanguages[LanguagePos].Code;
-        Prologue := WhisperPrologue(Model.Tokenizer, Model.Config, LanguageCode);
+        Prologue := WhisperPrologue(Model.Tokenizer, Model.Config, LanguageCode,
+          IsTranslating);
       end;
       PartText := Model.DecodePart(Prologue, Generated, IsCut);
       if HasSubtitles then
@@ -1032,7 +1063,8 @@ function TWebUITranscribeFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  Node, PartStartNode, RecordingNode: TJSONData;
+  Node, TaskNode, PartStartNode, RecordingNode: TJSONData;
+  TaskName: string;
   HasMathError: boolean;
   Source: TWebUISourceFile;
   Upload: TWebUIUpload;
@@ -1067,9 +1099,21 @@ begin
       ' the codes of limits.languages, such as "en", or absent to detect the' +
       ' language. Choose a language in the list, then press Transcribe again.',
       Status, ErrorCode, ErrorText));
+  TaskNode := FindRequestValue(RequestObject, 'task');
+  TaskName := csTranscribeTask;
+  if TaskNode is TJSONString then TaskName := TaskNode.AsString;
+  if ((TaskNode <> nil) and not (TaskNode is TJSONString)) or
+    ((TaskName <> csTranscribeTask) and (TaskName <> csTranslateTask)) then
+    Exit(WebUIRefuse(400, 'task_invalid', '"task" must be "transcribe" or' +
+      ' "translate", or absent.', Status, ErrorCode, ErrorText));
+  if (TaskName = csTranslateTask) and not CanWhisperEntryTranslate(Entry) then
+    Exit(WebUIRefuse(400, 'translation_not_offered', Entry.Name + ' knows only' +
+      ' English, so it cannot translate. Choose "The spoken language", or' +
+      ' another model.', Status, ErrorCode, ErrorText));
   Settings := TJSONObject.Create;
   if Node <> nil then Settings.Add('language', Node.AsString)
   else Settings.Add('language', TJSONNull.Create());
+  Settings.Add('task', TaskName);
   if PartStartNode <> nil then
     Settings.Add('part_start_seconds', PartStartNode.Clone);
   if RecordingNode <> nil then Settings.Add('recording', RecordingNode.Clone);

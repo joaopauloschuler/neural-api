@@ -45,7 +45,7 @@ export function initTimeline(context) {
     if (!edge || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     e.preventDefault();
     const s = sectionOf(edge);
-    if (s) setBars(s.index, s.section.bars + (e.key === "ArrowRight" ? 1 : -1));
+    if (s) setBars(s.section, { by: e.key === "ArrowRight" ? 1 : -1 });
   });
   document.getElementById("section-bar").addEventListener("change", onSectionBarChange);
   document.getElementById("section-bar").addEventListener("click", onSectionBarClick);
@@ -70,25 +70,25 @@ function sectionOf(el) {
   return index < 0 ? null : { section: sections[index], index };
 }
 
-function setBars(index, bars) {
-  const section = ctx.outline().sections[index];
-  bars = Math.max(1, Math.min(MAX_BARS, Math.round(bars)));
-  if (!section || bars === section.bars) return;
-  const readSection = ctx.outline().sections_written ? followSection(section.name) : null;
-  ctx.commitWith((version) => {
-    // an edit saved before this one can move the section
-    const { data, name, refused } = readSection?.() ?? {};
-    if (refused) return refused;
-    const path = readSection ? `sections[${data.sections.findIndex((s) => s.name === name)}].bars` : "bars";
-    return api.edit(version, [{ op: "set", path, value: bars }], `section ${section.name}: ${section.bars} → ${bars} bars`);
-  }).then((r) => {
+// Give the section `to` bars, or `by` more than it has once the edits before this one are saved,
+// so that quick arrow keys add up.
+function setBars(section, { to, by }) {
+  const build = (name, path, saved) => {
+    const bars = to ?? Math.max(1, Math.min(MAX_BARS, saved + by));
+    if (bars === saved) return UNCHANGED;
+    return { ops: [{ op: "set", path, value: bars }], label: `section ${name}: ${saved} → ${bars} bars` };
+  };
+  const saving = ctx.outline().sections_written
+    ? commitSection(section.name, ({ name, index }) => build(name, `sections[${index}].bars`, ctx.outline().sections[index].bars))
+    : ctx.commitWith((version) => sendEdit(version, build(section.name, "bars", ctx.outline().bars)));
+  saving.then((r) => {
     if (r.ok) return;
     // refused: the timeline and the field go back to the score's length; a newer typed value stays
     ctx.whenReleased("timeline", () => {
       showTimeline();
       const field = document.getElementById("sec-bars");
       const shown = ctx.outline()?.sections.find((s) => s.name === ctx.state.selectedSection);
-      if (field && shown && Number(field.value) === bars) field.value = shown.bars;
+      if (field && shown && Number(field.value) === to) field.value = shown.bars;
     });
   });
 }
@@ -133,7 +133,7 @@ function endDrag(e) {
   sizeSections(done.sections);
   const sections = ctx.outline()?.sections || [];
   const isSame = sections.length === done.sections.length && sections.every((s, i) => s.name === done.sections[i].name);
-  if (isSame && sections[done.index].bars === done.startBars) setBars(done.index, done.bars);
+  if (isSame && sections[done.index].bars === done.startBars) setBars(sections[done.index], { to: done.bars });
   else ctx.problem("The sections changed. Try again.");
 }
 
@@ -326,12 +326,14 @@ function onSectionBarChange(e) {
       e.target.value = s.bars;
       return;
     }
-    setBars(index, bars);
+    setBars(s, { to: bars });
   } else if (e.target.id === "sec-name") {
     const to = e.target.value.trim();
     if (to === s.name) return;
     ctx.commit([{ op: "rename_section", name: s.name, to }], `section ${s.name} → ${to}`, () => {
       renames.push({ from: s.name, to });
+      // the timeline drawn before the rename can stay on screen while other edits wait
+      for (const el of document.querySelectorAll("#timeline .section")) if (el.dataset.name === s.name) el.dataset.name = to;
       if (ctx.state.selectedSection === s.name) ctx.state.selectedSection = to;
       if (ctx.state.loop === s.name) ctx.state.loop = to;
     }).then((r) => {
@@ -390,17 +392,28 @@ export function followSection(name) {
   };
 }
 
-async function duplicateSection(clicked) {
+// Edit the section named `clicked` where the score has it once the edits before this one are saved.
+// `build` gets {data, name, index} and returns {ops, label}, or the answer when nothing is to be sent.
+function commitSection(clicked, build, beforeShow) {
   const readSection = followSection(clicked);
-  let source = null;
-  let copy = null;
-  const r = await ctx.commitWith((version) => {
+  return ctx.commitWith((version) => {
     const { data, name, refused } = readSection();
     if (refused) return refused;
+    return sendEdit(version, build({ data, name, index: data.sections.findIndex((section) => section.name === name) }));
+  }, beforeShow);
+}
+
+const UNCHANGED = { ok: true, unchanged: true };
+const sendEdit = (version, edit) => (edit.ops ? api.edit(version, edit.ops, edit.label) : edit);
+
+async function duplicateSection(clicked) {
+  let source = null;
+  let copy = null;
+  const r = await commitSection(clicked, ({ data, name }) => {
     source = name;
     const ops = duplicateSectionOps(data, source);
     copy = ops[0].value.name;
-    return api.edit(version, ops, `+ section ${copy} (copy of ${source})`);
+    return { ops, label: `+ section ${copy} (copy of ${source})` };
   }, () => {
     if (ctx.state.selectedSection === source) ctx.state.selectedSection = copy;
   });
@@ -410,46 +423,67 @@ async function duplicateSection(clicked) {
 // Swap the section with the one before it (step -1) or after it (step 1). Tracks name their
 // sections, so their settings follow.
 async function moveSection(clicked, step) {
-  const readSection = followSection(clicked);
   let moved = null;
-  const r = await ctx.commitWith((version) => {
-    const { data, name, refused } = readSection();
-    if (refused) return refused;
+  const r = await commitSection(clicked, ({ data, name, index }) => {
     moved = name;
-    const from = data.sections.findIndex((section) => section.name === name);
-    const to = from + step;
-    if (to < 0 || to >= data.sections.length) return { ok: true, unchanged: true };
-    return api.edit(version, [
-      { op: "delete", path: `sections[${from}]` },
-      { op: "insert", path: "sections", index: to, value: data.sections[from] },
-    ], `section ${name} moved ${step < 0 ? "earlier" : "later"}`);
+    const to = index + step;
+    if (to < 0 || to >= data.sections.length) return UNCHANGED;
+    return {
+      ops: [
+        { op: "delete", path: `sections[${index}]` },
+        { op: "insert", path: "sections", index: to, value: data.sections[index] },
+      ],
+      label: `section ${name} moved ${step < 0 ? "earlier" : "later"}`,
+    };
   });
   if (r.ok && ctx.state.selectedSection === moved) ctx.whenReleased("reveal", () => revealSection(moved));
+}
+
+// Add a section after the one named `clicked`, or after the last one when it is null, and select it
+// unless the selection has changed since.
+function addSection(clicked) {
+  let source = null;
+  let after = 0;
+  const build = ({ name, index }) => {
+    source = name;
+    after = index;
+    return { ops: [{ op: "add_section", after, bars: 4 }], label: null };
+  };
+  const select = (next) => {
+    if (ctx.state.selectedSection === source) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
+  };
+  if (clicked !== null) return commitSection(clicked, build, select);
+  return ctx.commitWith((version) => sendEdit(version, build({ name: null, index: ctx.outline().sections.length - 1 })), select);
+}
+
+// Copy the chords the section plays by then into the section itself.
+function giveOwnChords(clicked) {
+  return commitSection(clicked, ({ name, index }) => {
+    const { own_progression: hasOwnChords, progression } = ctx.outline().sections[index];
+    if (hasOwnChords) return UNCHANGED;
+    if (!progression) return refuse("The score has no chords to copy (drums only)");
+    return { ops: [{ op: "set", path: `sections[${index}].progression`, value: progression.text }], label: `${name} gets its own chords` };
+  });
+}
+
+function useSharedChords(clicked) {
+  return commitSection(clicked, ({ data, name, index }) => {
+    if (!Object.hasOwn(data.sections[index], "progression")) return UNCHANGED;
+    return { ops: [{ op: "delete", path: `sections[${index}].progression` }], label: `${name} plays the score's chords` };
+  });
 }
 
 function onSectionBarClick(e) {
   const button = e.target.closest("button[data-act]");
   if (!button || button.disabled) return;
-  const outline = ctx.outline();
-  const index = outline.sections.findIndex((s) => s.name === ctx.state.selectedSection);
-  const s = outline.sections[index];
+  const name = ctx.outline().sections.find((s) => s.name === ctx.state.selectedSection)?.name ?? null;
   const act = button.dataset.act;
-  if (act === "loop" && s) {
-    ctx.setLoop(ctx.state.loop === s.name ? null : s.name);
-  } else if (act === "add") {
-    const after = index < 0 ? outline.sections.length - 1 : index;
-    ctx.commit([{ op: "add_section", after, bars: 4 }], null, (next) => {
-      if (ctx.state.selectedSection === (s?.name ?? null)) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
-    });
-  } else if (act === "duplicate" && s) {
-    duplicateSection(s.name);
-  } else if ((act === "earlier" || act === "later") && s) {
-    moveSection(s.name, act === "earlier" ? -1 : 1);
-  } else if (act === "remove" && s) {
-    ctx.commit([{ op: "remove_section", name: s.name }]);
-  } else if (act === "own" && s) {
-    ctx.commit([{ op: "set", path: `sections[${index}].progression`, value: s.progression.text }], `${s.name} gets its own chords`);
-  } else if (act === "shared" && s) {
-    ctx.commit([{ op: "delete", path: `sections[${index}].progression` }], `${s.name} plays the score's chords`);
-  }
+  if (act === "add") addSection(name);
+  else if (name === null) return;
+  else if (act === "loop") ctx.setLoop(ctx.state.loop === name ? null : name);
+  else if (act === "duplicate") duplicateSection(name);
+  else if (act === "earlier" || act === "later") moveSection(name, act === "earlier" ? -1 : 1);
+  else if (act === "remove") commitSection(name, (now) => ({ ops: [{ op: "remove_section", name: now.name }], label: null }));
+  else if (act === "own") giveOwnChords(name);
+  else if (act === "shared") useSharedChords(name);
 }

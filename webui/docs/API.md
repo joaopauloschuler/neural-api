@@ -30,6 +30,7 @@ them too. The request checks every route passes are in
 - [Classify](#classify)
   - [Check a classifier with the held-out pictures](#post-apiclassifier-check)
 - [Synth](#synth)
+- [Coder](#coder)
 - [Debug](#debug)
 
 ## Conventions
@@ -341,7 +342,7 @@ the limits an entry already has) and `defaults.edit_pixels` and
 (see `POST /api/cutout/video`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
-2, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages), see
+2, "can_translate": true, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages; `can_translate` is false for an English-only model), see
 `POST /api/transcribe`. Trained classifiers (family
 `cai-image-classifier`) carry `limits` and `classifier`, see `POST
 /api/classify`. Speech voices, music
@@ -715,8 +716,8 @@ page does not send a file twice. The first chat request that names a waiting
 upload moves it to the store's held list (`TWebUIUploadStore.Borrow`), apart
 from the waiting list and its cap; later requests of the conversation name the
 same id again, as often as they need, also twice in one request. Image
-Enlarge, Image edit and Transcribe take only waiting uploads, once, as before:
-a held id is not theirs.
+Enlarge, Image, Image edit and Transcribe take only waiting uploads, once: a
+held id is not theirs.
 
 - The held list keeps at most `csWebUIMaxHeldUploads` (40) uploads and
   `csWebUIMaxHeldUploadBytes` (512 MiB) of stored files. Over either cap the
@@ -1042,7 +1043,8 @@ Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
 "strength": 0.5}}`; only `prompt` is required;
 an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
 `name` of one of the entry's size presets (case ignored); without either the
-first preset is used. Text to image only. `seed` absent or `"random"`: the
+first preset is used. With Stable Diffusion the body may also name a picture
+to start from ("Start image" below). `seed` absent or `"random"`: the
 job picks one (`PickWebUISeed`, on the compute thread) and records it in
 `info.seed`. The HTTP thread checks the request:
 
@@ -1059,6 +1061,11 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `karras_sigmas_invalid` | `karras_sigmas` is not true or false |
 | 400 `karras_sigmas_unused` | `karras_sigmas` is true and the sampler that would run does not use it ("DDIM does not use the Karras schedule. Turn "Karras schedule" off, or choose DPM++ 2M or Euler under Advanced."); false is always accepted |
 | 400 `sampler_not_offered` | `sampler` or `karras_sigmas` for a family without a sampler choice, Qwen-Image ("Qwen-Image 2.1 has no sampler choice. Leave "sampler" and "karras_sigmas" out for this model.") |
+| 400 `start_image_not_offered` | `upload`, `output` or `strength` for a family that cannot start from an image, Qwen-Image |
+| 400 `strength_without_image` | `strength` without `upload` or `output` |
+| 400 `strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
+| 400 `start_image_highres_fix` | An image to start from together with `highres_fix` ("The high res fix does not work with an image to start from. Turn "High res fix" off, or remove the image.") |
+| 400 `start_image_steps_too_few` | Steps (sent or the default) times `strength`, rounded down, is 0 (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
 | 400 `highres_fix_not_offered` | `highres_fix` for a family without it, Qwen-Image ("Qwen-Image 2.1 has no high res fix. Leave "highres_fix" out for this model.") |
 | 400 `highres_fix_invalid` | `highres_fix` is not an object, has no `scale`, or has a field other than `scale` and `strength` |
 | 400 `highres_scale_out_of_range` | `scale`, rounded to 4 decimals as it is stored and run (`WebUISettingNumber`: 1.00001 is 1), is not a number above 1 and at most 4 (`csWebUIImageMaxHighResScale`, the library's limit) |
@@ -1067,6 +1074,20 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `highres_size_too_large` | An enlarged side is above `side_max` ("With the high res fix, 512 × 768 pixels become 768 × 1152 pixels; a side may be at most 1024 pixels. Choose a smaller size, or turn "High res fix" off.") |
 | 400 `highres_steps_too_few` | Steps (sent or the default) times the strength, rounded down, is 0: the refining pass would run no step (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
 | 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
+| 400 `name_invalid`, `source_missing`, `source_invalid`, `image_too_large`, 404 `source_unknown`, `upload_unknown` | The image to start from, as Image Enlarge; `source_missing` only for both `upload` and `output`. Checked last, because it takes the upload |
+
+Start image (Stable Diffusion only, `HasStartImage` in `csWebUIImageFamilies`;
+the library's `TStableDiffusionImg2Img`): the source fields of Image Edit,
+`"upload"` with an optional `"name"`, or `"output": {"kind", "id"}`, and
+`"strength"`, how much to change the picture: above 0, at most 1, default
+0.6. A low strength keeps the picture, a high one follows the prompt. One
+picture makes one image of `width` x `height`. The job lays a see-through
+picture over white, cuts out the largest centred part with the shape of the
+image, resizes it (PIL Lanczos) and keeps it as the input (`input_url`), so
+the input and the output line up. It runs the last `Trunc(steps * strength)`
+steps (`Img2ImgStepCount`). Every sampler, the negative prompt, guidance and
+the seed work as without a picture. The upload is deleted when the job ends;
+an output source is copied, never changed.
 
 Sampler (Stable Diffusion only; the ids and names are the library's
 `csNNetSamplerOptions` in `neuraldiffusion`, which `examples/StableDiffusion
@@ -1094,7 +1115,7 @@ and `HighResStrength`; as `examples/StableDiffusion --highres-scale`):
 object `{"scale", "strength"?}` makes it there first (pass 1), enlarges the
 decoded picture by `scale` (PIL Lanczos) and runs the last `Trunc(steps *
 strength)` steps at the enlarged size from it (pass 2; the job counts them
-with `HighResPassStepCount`), same prompt, seed,
+with `Img2ImgStepCount`), same prompt, seed,
 guidance and sampler. `strength` absent or `null`: the entry's
 `defaults.highres_strength`. The enlarged size is each side times `scale`,
 rounded to a multiple of `size_multiple` (`ImageHighResSize`, the library's
@@ -1108,19 +1129,22 @@ hold the enlarged size is found when the job runs. A failed graphics card
 call ends the job with the graphics card sentence below; when the computer
 runs out of main memory, the operating system ends the server process and no
 sentence is shown. Every other field of the
-request combines with it (each offered sampler runs image to image).
+request combines with it (each offered sampler runs image to image), except
+an image to start from.
 
 Otherwise it submits a compute job of kind `image`, titled `Image · <start
 of the prompt>`; `result` holds `checkpoint`, `stage`,
 `generating_started_ms` and at the end `output`: `settings` are the checked
 request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
 `guidance`, `seed`, `sampler`, `karras_sigmas` when sent; `highres_fix` when
-sent, as `{"scale", "strength"}` with the strength used), `info` is
+sent, as `{"scale", "strength"}` with the strength used; `source` and the
+`strength` used with an image to start from), `info` is
 `{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
 "sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
 `width` and `height` the PNG's (the enlarged size with the high res fix),
 `steps` the steps asked, `step_count` the denoising passes the pipeline ran
-(both passes of a high res fix)
+(both passes of a high res fix; only the steps that `strength` leaves with an
+image to start from, whose size as read is in `input_width` and `input_height`)
 (`guidance` is the scale the pipeline applied: 1 when guidance was off)
 (PNDM runs one more than asked), `scheduler` the scheduler class of the
 checkpoint's `scheduler_config.json` (Stable Diffusion only; Qwen-Image's
@@ -1134,8 +1158,11 @@ Diffusion, RGBA for Qwen-Image 2.1, whose VAE decodes an alpha channel.
 
 Progress: one step per denoising pass with the detail `Step i of n`, where
 `n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
-does not show as "Step 26 of 25"). With the high res fix `n` is the steps of
-both passes (25 and `HighResPassStepCount(25)` = 12: 37) and the detail
+does not show as "Step 26 of 25"). With an image to start from `n` is the
+steps that `strength` leaves (25 at 0.6: 15), and the detail is `Reading the
+image` while the job reads and encodes it, also when it first rebuilds the
+networks for a new size. With the high res fix `n` is the steps of
+both passes (25 and `Img2ImgStepCount(25, 0.5)` = 12: 37) and the detail
 names the pass: `Pass 1 of 2 · step 12 of 37`, then `Pass 2 of 2: enlarging
 to 768 × 768` from pass 1's decode on, while pass 1 is decoded, enlarged and
 encoded (the library's phases there: `sdphLoadVae` for the first size's
@@ -1167,7 +1194,7 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
-| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed; the noise of the VAE sample of an image to start from comes from it too. The first image to start from reads the FP32 VAE encoder from its file; its weights then stay loaded until the model is unloaded. CFG runs when guidance is above 1, with the negative prompt or an empty one |
 | `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder, FP32 VAE decoder | Checks `processor/tokenizer.json`, then `LoadComponents`: `Reading the text encoder`, `Reading the image network` (transformer, its int4 weights uploaded to the graphics card with OpenCL), `Reading the image decoder`; they stay loaded until the model is unloaded (as for Stable Diffusion: another model, a changed engine setting, `POST /api/unload`, a failed graphics card call or running out of memory during an image) | No file is read; each image builds its networks for its size and frees them after their stage. The last prompt's and the last negative prompt's encoded rows are kept with the model, so the same text again skips the text encoder (`Reading the description` shows only while a new text is encoded). Guidance above 1 encodes the negative prompt, an empty one included; the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an edit, Qwen-Image) fails
@@ -1211,7 +1238,10 @@ entry sets them) for Stable Diffusion (`ImageDefaultsJSON`). A family with
 the high res fix (`HasHighResFix` in `csWebUIImageFamilies`, Stable
 Diffusion) adds `limits.highres_fix`: `{"scales": [1.5, 2], "scale_max": 4}`, the
 scales the page offers and the largest a request may ask; Qwen-Image has
-none, and the page shows the switch only when it is there. The size multiple, the native side
+none, and the page shows the switch only when it is there. A family that can
+start from an image adds `limits.start_image`: `{"strength_default": 0.6,
+"input_pixels_max", "input_side_max", "upload_bytes_max"}`, the last three the
+upload store's limits. The size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
 under a lock and read again when the entry's files change), not per request;
@@ -1470,7 +1500,7 @@ output source). Refusals
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
 
 The source fields are checked by `CheckImageSourceRequest`
-(`server/uwebuiuploads.pas`), which Image Edit shares; the job reads the
+(`server/uwebuiuploads.pas`), which Image and Image Edit share; the job reads the
 source with `ReadImageSource`. The upload is taken (`TWebUIUploadStore.Take`) last; from then on it is used
 once and deleted when its job ends, whatever the outcome (done, failed,
 cancelled, cancelled while queued: `TWebUIJob.Finished`), and when the request
@@ -1708,8 +1738,8 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale" | "cutout", "id"}`); a text-to-image record has no
-`source`, which is how the page tells the two apart. `info` is that of
+`{"kind": "image" | "upscale" | "cutout", "id"}`). A record with `source` and
+`strength` is not an edit: `POST /api/image` made it from a start image. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
 
@@ -1752,7 +1782,7 @@ VAE encoder included, is read per request and freed after its stage.
    values and the same source (`{"output": {"kind": "image", "id": <the
    source output>}}` for an output source; an upload source is gone, so the
    page takes the copy kept with the edit, `input_url`, and uploads it again).
-6. Image results with `settings.source` stay in the Image gallery with the
+6. Edited images (`settings.source` without `settings.strength`) stay in the Image gallery with the
    other images; Enlarge works on them as on any image.
 
 ## Transcribe
@@ -1767,7 +1797,8 @@ CPU as `use_graphics_card` says. Body:
 ```jsonc
 {"upload": "<id from POST /api/uploads/audio>",
  "name": "interview.mp3",   // optional: the file name the user chose, display only
- "language": "pt",          // optional: absent or null = detect
+ "language": "pt",          // optional: the spoken language; absent or null = detect
+ "task": "translate",       // optional: "translate" = the text in English; absent, null or "transcribe" = in the spoken language
  "part_start_seconds": 660, // optional: where the upload began in the user's longer recording
  "recording": {"id": "rec-mfa1x2", "part": 2, "part_count": 13, "seconds": 7200},
                             // optional: the upload is a section of a recording sent as several jobs
@@ -1782,6 +1813,8 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
 | --- | --- | --- |
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "transcription model" |
 | 400 | `language_unknown` | `language` is not a code of `limits.languages` (the same 99 for every Whisper entry): ""language" must be one of the codes of limits.languages, such as "en", or absent to detect the language. Choose a language in the list, then press Transcribe again." |
+| 400 | `task_invalid` | `task` is another value: ""task" must be "transcribe" or "translate", or absent." |
+| 400 | `translation_not_offered` | `task` is `translate` and the model is English-only (`limits.can_translate` false): "<name> knows only English, so it cannot translate. Choose "The spoken language", or another model." |
 | 400 | `part_start_invalid` | `part_start_seconds` is not a finite number of 0 or more: ""part_start_seconds" must be a number of seconds, 0 or more, or absent for a whole recording. Choose the part again, then press Transcribe again." |
 | 400 | `recording_invalid` | `recording` is not an object with `id` (1 to 64 letters a-z, digits or `-`), `part` and `part_count` (whole numbers, 1 <= `part` <= `part_count` <= 100) and `seconds` (the length of the whole recording, finite and above 0): ""recording" must be {...}, or absent. Choose the recording again, then press Transcribe again." |
 | 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
@@ -1822,7 +1855,8 @@ uses it. A job with a `recording` and no `language` first looks for the earliest
 stored transcript of the same `recording.id` that has text, and takes its language
 instead (`FindRecordingLanguage`), so that all sections get one language; jobs run in
 order, so the page need not wait between sections. The decoder then starts from `<|startoftranscript|><|lang|>
-<|transcribe|><|notimestamps|>` (`WhisperPrologue`) and takes the likeliest
+<|transcribe|><|notimestamps|>` (`WhisperPrologue`; a translation has `<|translate|>`
+for `<|transcribe|>`) and takes the likeliest
 token at each step (`DecodeWhisperGreedy`, as the example) until the end
 token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
 left out of the text. A part whose decode reaches 224 tokens without the end
@@ -1831,6 +1865,9 @@ unfinished character at the cut is dropped, and the part is counted in
 `info.cut_part_count`. The parts' texts are joined with a space. A model
 whose vocabulary is below 51,865 tokens (English only; none is in the
 catalogue) fails a request for a language other than `en`.
+Turbo and distilled checkpoints have the token `<|translate|>` but are not
+trained to translate: `can_translate` is true for them, and the text may stay
+in the spoken language.
 Limits of this method: in speech without a pause between seconds 25 and 30
 of a part, a word cut by the part boundary may be lost or doubled;
 each decode step runs the whole decoder again (the library has no key-value
@@ -1850,7 +1887,7 @@ files with the same cues, `<id>.srt` (`srt_url`, `application/x-subrip`) and
  "srt_url": "/files/transcript/20261214-101500-123.srt",
  "vtt_url": "/files/transcript/20261214-101500-123.vtt",
  "checkpoint": {"id": "whisper-base", "name": "Whisper Base"},
- "settings": {"language": null, "source": {"kind": "upload", "name": "interview.mp3"}},
+ "settings": {"language": null, "task": "transcribe", "source": {"kind": "upload", "name": "interview.mp3"}},
  "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
    "is_language_detected": true, "part_count": 1, "token_count": 23,
    "cut_part_count": 0, "preview": "The start of the text, on one line",
@@ -1884,7 +1921,8 @@ come from the decoder's attention to the sound (`WhisperWordTimestamps`),
 narrowed to where the word is not quiet. Next to a pause with noise or music
 in it, a word may take up to 2 seconds of the pause. Where the
 aligned words do not give the text of a part, that part's time is shared over
-its text by character count.
+its text by character count. The times of a translation are less exact, since
+its words follow the order of English, not of the speech.
 
 `settings.part_start_seconds` is the number of the request, absent when the
 request had none. The server only stores it: the subtitle files count from the
@@ -1893,7 +1931,9 @@ start of the upload, and the page adds it to the times it shows.
 the transcripts of one recording share its `id`. `info.is_language_detected` is
 also true for a language taken from an earlier section.
 `settings.language` is the code asked for, or null (detect); `info.language`
-the one used (null on an English-only model asked for no language).
+the one used (null on an English-only model asked for no language); both are
+the spoken language, also for a translation. `settings.task` is `transcribe` or
+`translate`; a record without it is in the spoken language.
 `info.preview` is the text on one line (control characters as spaces),
 at most 200 bytes cut between two characters, with "..." added when cut.
 `info.cut_part_count` above 0 means part of the speech may be missing from
@@ -1918,8 +1958,8 @@ other features.
    speech into text."); until then a Whisper entry of the catalogue reaches
    code that has no `transcribe` key.
 2. Take `limits` from `GET /api/checkpoints/<id>` of the chosen model: the
-   language list (a "Detect" choice first, sending no `language`) and
-   `seconds_max`.
+   language list (a "Detect" choice first, sending no `language`),
+   `seconds_max`, and `can_translate` (offer the translation only when true).
 3. Let the user choose a sound file (drop, Choose; any format the browser
    plays). Decode it in the browser (`AudioContext.decodeAudioData`), mix to
    mono and resample to 16 kHz (`OfflineAudioContext` of 1 channel at
@@ -1939,13 +1979,13 @@ other features.
    same form.
 5. `POST /api/uploads/audio` with `Content-Type: application/octet-stream`,
    then `POST /api/transcribe` with the upload id, the original file name as
-   `name`, `language` when one is chosen, and `model`.
+   `name`, `language` when one is chosen, `task`, and `model`.
 6. Follow the job as the other features (phases, "Part i of n", ETA, Stop).
 7. Show the result as text the user can select, with Copy and Download
    (`url`, a `.txt`), the detected or chosen language ("English, detected"),
    the length and the model; the gallery lists earlier transcripts by
    `info.preview` (the whole text from `url`). "Reuse settings" sets the
-   model and the language; the sound is not kept, so the user chooses the
+   model, the language and the task; the sound is not kept, so the user chooses the
    file again.
 
 ## Cut Out
@@ -4580,6 +4620,116 @@ what the server removed. In both replies `disk` has the same fields as
 `GET previews` and reflects the files that remain. The server rejects a
 missing plan with 400 `plan_missing` and a changed file list or selection
 with 409 `previews_changed`. Request a fresh preview before confirming again.
+
+## Coder
+
+The coding agent [NeuralCoder](../../neuralcoder/README.md) with the browser in
+the place of the terminal (`server/uwebuicoder.pas`). It is on only when the
+program is started with `--coder FOLDER`. When it is off, every route below
+answers 409 `coder_off` with a sentence that names the flag, and `GET /api/system` has
+`"coder": {"available": false, "unavailable_text": "..."}` (`true` and `null`
+when it is on). What the flag allows is in
+[`SECURITY.md`](SECURITY.md#the-coding-agent).
+
+There is one session, in the server's memory. Its conversation goes on from task
+to task until `POST /api/coder/new` or the end of the program. A **turn** is the
+work on one task. It runs in a thread of its own and asks before each command
+block and each file. Each model reply is a compute job (`kind` `coder`, title
+`Coder · <start of the task>`), so other tasks can run while a turn waits for
+approval or runs a command. The job loads the model through the path of Chat: a
+model already in memory is used, and one that another task unloaded between two
+replies is loaded again.
+
+### `GET /api/coder[?after=N]`
+
+The page polls it. `events` holds the events with a number above `N` (absent:
+all that are kept).
+
+```json
+{
+  "now_ms": 1797200497878, "enabled": true,
+  "folder": "/home/user/project",
+  "session": 1797200401000, "state": "waiting_for_approval",
+  "model": "qwen2.5-0.5b-instruct", "model_name": "Qwen2.5 0.5B Instruct",
+  "approval": {"id": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null},
+  "last_number": 5,
+  "events": [{"number": 5, "kind": "approval", "time_ms": 1797200497801,
+    "approval": 1797200401003, "tag": "runcode", "content": "ls -l", "write_target": null}]
+}
+```
+
+- `state`: `idle`, `running`, `waiting_for_approval` or `stopping`.
+- `session` changes with each new conversation and each start of the program.
+  When it differs from the last one seen, drop the events shown and ask again
+  without `after`.
+- `model` and `model_name` are those of the last task, null before the first.
+- `approval` is the request that waits for an answer, or null. Its `id` is above
+  2^31 and never used again, also not after a restart.
+- An `after` that is not a number: 400 `after_invalid`.
+
+Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
+`step` counts the replies of the turn from 1.
+
+| `kind` | Fields |
+| --- | --- |
+| `task` | `text`, `model`, `model_name` |
+| `reply` | `step`, `text`: the next piece of the reply, tags and reasoning included; join the pieces of a step |
+| `commands` | `step`, `text`: a command block, before its approval |
+| `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path; null for `runcode`) |
+| `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
+| `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
+| `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
+| `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
+| `answer` | `step`, `text`: the final answer |
+| `ended` | `result` (`answered`, `step_limit`, `not_approved`, `context_full`, `stopped`, `error`), `error` (the sentence of `error`, else null), `steps`, `input_tokens`, `output_tokens` |
+| `dropped` | `count`: so many events before this place are gone |
+
+The server keeps the newest `csWebUICoderMaxEvents` events, at most
+`csWebUICoderMaxEventBytes`. `dropped` comes first in a reply that would need
+older ones; its `number` is that of the last one gone.
+
+A model with vision can show itself picture files with the tool
+[`ncshow`](../../neuralcoder/README.md#pictures); for other models the system
+prompt leaves it out. The server finds the tools in its own folder, so build
+`nctree`, `ncedit` and `ncshow` beside it.
+
+A command block that cannot run as shown (a NUL byte, a byte that is not UTF-8,
+or more bytes than Linux takes) gets no `approval`: its `output` follows
+`commands` at once with exit code 127 and the reason. A file whose content or
+path has a byte that is not UTF-8 gets no `approval` either: its `file` event has
+`result` `failed` and the reason, and the model is told.
+
+As in Chat, the server sends the text of the model unchanged, and the page marks
+control characters where it shows it. Bytes that are not UTF-8 become U+FFFD.
+
+### `POST /api/coder/task`
+
+Body `{"model": id, "task": text}`; `model` as in
+[`POST /api/chat/load`](#post-apichatload), with its refusals. Starts a turn and
+replies `{"now_ms", "started": true, "model": id}`. An empty task: 400
+`task_empty`; a turn is running: 409 `coder_busy`. A failure of the model later
+is the `error` of the `ended` event.
+
+### `POST /api/coder/approval`
+
+Body `{"id": 1797200401003, "approve": true}`, with the `id` of `approval`. Replies
+`{"now_ms", "id", "approved"}`. An answered, stopped or unknown id: 409
+`approval_stale`; a missing field or another type: 400 `approval_invalid`. A
+rejection ends the turn with `not_approved`.
+
+### `POST /api/coder/stop`
+
+Body `{}` or none. Rejects the pending request, kills the running command and
+cancels the reply job; while a model loads, the turn ends after the load. Replies
+`{"now_ms", "stopped"}` at once, `stopped` false when no turn runs; the `ended`
+event follows. Cancelling the job under Activity ends the turn with `error`.
+
+### `POST /api/coder/new`
+
+Body `{}` or none. Forgets the conversation and its events; replies `{"now_ms",
+"session"}`. 409 `coder_busy` while a turn runs.
+
+A field that a request does not have is 400 `unknown_field` on every POST route.
 
 ## Debug
 

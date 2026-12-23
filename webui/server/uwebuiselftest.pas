@@ -39,7 +39,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  neuralpretrained, neuralhftokenizer, Types, Classes, SysUtils, StrUtils, Math,
+  nccommand, neuralpretrained, neuralhftokenizer, Types, Classes, SysUtils, StrUtils, Math,
   SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchat, neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
@@ -48,7 +48,7 @@ uses
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
-  uwebuinetworks, neuralthread, md5,
+  uwebuinetworks, uwebuicoder, ncbackend, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -1397,7 +1397,7 @@ type
     JobObject: TJSONObject;   // the last WaitJob's snapshot
     // Add a feature through Handler.AddFeature, then call Start.
     constructor Create(const ClientDir, DataDir: string;
-      Catalogue: TWebUICheckpointCatalogue);
+      Catalogue: TWebUICheckpointCatalogue; const ChatArgs: TStringArray = nil);
     destructor Destroy; override;
     // Starts listening; waits until GET /api/outputs/<Kind> answers 200.
     function Start(const Kind: string): string;
@@ -1417,7 +1417,7 @@ type
   end;
 
 constructor TGenerateTestServer.Create(const ClientDir, DataDir: string;
-  Catalogue: TWebUICheckpointCatalogue);
+  Catalogue: TWebUICheckpointCatalogue; const ChatArgs: TStringArray);
 var
   Opt: TWebUIOptions;
 begin
@@ -1427,6 +1427,7 @@ begin
   Opt.Port := FindFreeLoopbackPort();
   Opt.DataDir := DataDir;
   Opt.ClientDir := ClientDir;
+  Opt.ChatArgs := ChatArgs;
   BaseURL := Format('http://127.0.0.1:%d', [Opt.Port]);
   Store := TWebUIOutputStore.Create(Opt.DataDir + '/' + csWebUIOutputsFolder);
   JobSystem := TWebUIJobSystem.Create(50);
@@ -1540,6 +1541,40 @@ begin
   if (UploadReply <> nil) and (UploadReply.Find('upload') is TJSONObject) then
     Result := UploadReply.Objects['upload'].Get('id', '');
   UploadReply.Free;
+end;
+
+type
+  // Gives prepared replies, one per call, in the place of a model.
+  // Coded by Claude (AI).
+  TCoderScriptBackend = class(TNCBackend)
+  public
+    Replies: TStringArray;
+    HasVision: boolean;
+    // Of the last request.
+    SystemPrompt: string;
+    RequestPictures: integer;
+    function Generate(const Messages: TNCMessages;
+      const StopStrings: array of string;
+      OnText: TNCTextEvent): TNCReply; override;
+    function TakesPictures(): boolean; override;
+  end;
+
+function TCoderScriptBackend.TakesPictures(): boolean;
+begin
+  Result := HasVision;
+end;
+
+function TCoderScriptBackend.Generate(const Messages: TNCMessages;
+  const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
+begin
+  SystemPrompt := Messages[0].Content;
+  RequestPictures := PictureCount(Messages);
+  if Length(Replies) = 0 then
+    raise ENCBackendError.Create('the script has no reply left');
+  Result.Text := Replies[0];
+  Result.StopReason := nsrStopString;
+  Delete(Replies, 0, 1);
+  if Assigned(OnText) then OnText(Result.Text);
 end;
 
 // Value as 4 little-endian bytes.
@@ -1746,6 +1781,25 @@ function RunWebUISelfTest(): integer;
       not ParseArgs(['--test-music-frame-rate', '0'], ClientDir, Opt) and
       (Pos('--test-music-frame-rate', Opt.ErrorMsg) > 0),
       'options: --test-music-frame-rate 2 is taken, 0 is rejected');
+    Check(ParseArgs(['--coder', GetTempDir(false)], ClientDir, Opt) and
+      (Opt.CoderFolder = ExpandFileName(GetTempDir(false))) and
+      ParseArgs(['--coder', GetTempDir(false), '--host', '127.0.0.2'], ClientDir,
+      Opt) and ParseArgs(['--port', '9123'], ClientDir, Opt) and
+      (Opt.CoderFolder = ''), 'options: --coder FOLDER with a loopback --host;' +
+      ' off without it');
+    Check(not ParseArgs(['--coder', GetTempDir(false), '--host', '0.0.0.0'],
+      ClientDir, Opt) and (Pos('--coder cannot be used with --host 0.0.0.0',
+      Opt.ErrorMsg) = 1) and not ParseArgs(['--host', '127.example.org',
+      '--coder', GetTempDir(false)], ClientDir, Opt) and
+      not ParseArgs(['--host', '127.1', '--coder', GetTempDir(false)], ClientDir,
+      Opt) and not ParseArgs(['--host', '127.0.0.256', '--coder',
+      GetTempDir(false)], ClientDir, Opt) and not ParseArgs(['--host', '::1',
+      '--coder', GetTempDir(false)], ClientDir, Opt) and
+      not ParseArgs(['--coder', '/nonexistent/folder'], ClientDir, Opt) and
+      (Pos('--coder needs an existing folder', Opt.ErrorMsg) = 1) and
+      not ParseArgs(['--coder', ''], ClientDir, Opt),
+      'options: --coder is refused with another --host, and without an' +
+      ' existing folder');
   end;
 
   procedure PathChecks(const RootDir: string);
@@ -4534,6 +4588,23 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  const
+    // A catalogue needs a recommended entry of each task: those besides chat.
+    csNoChatEntries =
+      '{"id": "tiny-music", "name": "Tiny Music", "task": "music", "family":' +
+      ' "musicgen", "description": "d", "recommended": true, "size_bytes": 1000,' +
+      ' "sources": [{"repo": "test/tiny-chat", "files": ["config.json"]}]},' +
+      '{"id": "absent-speech", "name": "Absent Speech", "task": "speech",' +
+      ' "family": "kokoro", "description": "d", "recommended": true,' +
+      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+      ' ["config.json"]}], "voices": {"default": "af_heart", "ids":' +
+      ' ["af_heart"]}},' +
+      '{"id": "absent-image", "name": "Absent Image", "task": "image",' +
+      ' "family": "stable-diffusion", "description": "d", "recommended": true,' +
+      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+      ' ["config.json"]}], "sizes": [{"name": "Square", "width": 512,' +
+      ' "height": 512}]}';
+
   // The chat feature end to end on tests/fixtures' tiny random-weight
   // qwen3_5 model (vocab 400), laid out like the Hub cache: no real checkpoint.
   procedure ChatLoopbackChecks(const ClientDir: string);
@@ -4925,19 +4996,7 @@ function RunWebUISelfTest(): integer;
       ' "size_bytes": 300000, "attachments": ["image"], "sources": [{"repo":' +
       ' "test/tiny-mm-vision", "model_repo": true, "files":' +
       ' ["tokenizer.json"]}]},' +
-      '{"id": "tiny-music", "name": "Tiny Music", "task": "music", "family":' +
-      ' "musicgen", "description": "d", "recommended": true, "size_bytes": 1000,' +
-      ' "sources": [{"repo": "test/tiny-chat", "files": ["config.json"]}]},' +
-      '{"id": "absent-speech", "name": "Absent Speech", "task": "speech",' +
-      ' "family": "kokoro", "description": "d", "recommended": true,' +
-      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
-      ' ["config.json"]}], "voices": {"default": "af_heart", "ids":' +
-      ' ["af_heart"]}},' +
-      '{"id": "absent-image", "name": "Absent Image", "task": "image",' +
-      ' "family": "stable-diffusion", "description": "d", "recommended": true,' +
-      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
-      ' ["config.json"]}], "sizes": [{"name": "Square", "width": 512,' +
-      ' "height": 512}]}]}', 'chat-test.json');
+      csNoChatEntries + ']}', 'chat-test.json');
     Check(ParseArgs(['--cpu', '--ctx', '2048', '--test-chat-token-delay', '30'],
       ClientDir, Opt), 'chat: options --cpu --ctx 2048 --test-chat-token-delay 30');
     Port := FindFreeLoopbackPort();
@@ -5616,6 +5675,474 @@ function RunWebUISelfTest(): integer;
       Handler.Free;
       JobSystem.Free;
       Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // The /api/coder routes on prepared replies, then one reply of the tiny model.
+  procedure CoderChecks(const ClientDir: string);
+  const
+    csFixtureFiles: array[0..2] of string = ('tiny_qwen3_5_w32.safetensors',
+      'tiny_qwen3_5_w32_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
+    csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
+      'tokenizer.json');
+    csVisionFiles: array[0..3] of string = ('.safetensors', '_config.json',
+      '_tokenizer.json', '_preprocessor_config.json');
+    csVisionSnapshotFiles: array[0..3] of string = ('model.safetensors',
+      'config.json', 'tokenizer.json', 'preprocessor_config.json');
+    csReplacementCharacter = #$EF#$BF#$BD;
+    csGetPath = '/api/coder';
+    csTaskPath = '/api/coder/task';
+    csStopPath = '/api/coder/stop';
+    csNewPath = '/api/coder/new';
+    csApprovalPath = '/api/coder/approval';
+    csAnswerReply = '<final_answer>All done.</final_answer>';
+  var
+    Server: TGenerateTestServer;
+    Catalogue: TWebUICheckpointCatalogue;
+    Script: TCoderScriptBackend;
+    Feature: TWebUICoderFeature;
+    Snapshot: TJSONObject;        // the last GET /api/coder
+    SnapshotText: string;         // as sent: the JSON scanner of fpc drops a NUL
+    FixtureDir, TempRoot, WorkFolder, OldCacheDir, Text: string;
+    FilePos: integer;
+    OldSession, OldApprovalId: Int64;
+    LocalServer: TWebUIHTTPServer;
+    IsSeen: boolean;
+    StartTick: QWord;
+
+    procedure SaveTestPicture(const FileName: string);
+    var
+      Picture: TNNetVolume;
+    begin
+      Picture := TNNetVolume.Create(60, 30, 3, 100);
+      try
+        SaveImageFromVolumeIntoPNGFile(Picture, FileName, {pByteSamples=}true);
+      finally
+        Picture.Free;
+      end;
+    end;
+
+    // The backend of the slot with the tiny vision checkpoint.
+    procedure VisionChecks();
+    var
+      Backend: TWebUICoderBackend;
+      Messages: TNCMessages;
+      TextTokens: integer;
+      IsRightOnDisk: boolean;
+    begin
+      Backend := TWebUICoderBackend.Create(Catalogue, Server.JobSystem,
+        Server.Handler.EngineSettings);
+      try
+        Backend.SetTask('tiny-chat', 'x');
+        IsRightOnDisk := not Backend.TakesPictures();
+        Backend.SetTask('tiny-vision', 'x');
+        IsRightOnDisk := IsRightOnDisk and Backend.TakesPictures();
+        SetLength(Messages, 1);
+        Messages[0] := NCMessage(nrUser, 'the cat');
+        Backend.Generate(Messages, [], nil);
+        TextTokens := Backend.InputTokens;
+        SetLength(Messages[0].Pictures, 1);
+        Messages[0].Pictures[0] := Default(TNCPicture);
+        Messages[0].Pictures[0].PNG := FileBytes(WorkFolder + '/s.png');
+        Messages[0].Pictures[0].Name := 's.png';
+        Messages[0].Pictures[0].Width := 60;
+        Messages[0].Pictures[0].Height := 30;
+        Backend.Generate(Messages, [], nil);
+        Check(IsRightOnDisk and Backend.TakesPictures() and (TextTokens > 0) and
+          // More would be the sentence that a refused picture leaves.
+          (Backend.InputTokens > TextTokens + 2) and
+          (Backend.InputTokens < TextTokens + 10), Format('coder: the files tell' +
+          ' whether a model takes pictures before it is loaded; the tiny vision' +
+          ' model gets the picture (%d tokens, %d without it)',
+          [Backend.InputTokens, TextTokens]));
+      finally
+        Backend.Free;
+      end;
+    end;
+
+    // The settings of a request for a summary reach the engine.
+    procedure ShortReplyChecks();
+    var
+      Backend: TWebUICoderBackend;
+      Messages: TNCMessages;
+      WholeReply, ShortReply: TNCReply;
+      WholeTokens: integer;
+    begin
+      Backend := TWebUICoderBackend.Create(Catalogue, Server.JobSystem,
+        Server.Handler.EngineSettings);
+      try
+        Backend.SetTask('tiny-chat', 'x');
+        SetLength(Messages, 1);
+        Messages[0] := NCMessage(nrUser, 'the cat');
+        WholeReply := Backend.Generate(Messages, [], nil);
+        WholeTokens := Backend.OutputTokens;
+        Backend.MaxReplyTokens := 1;
+        Backend.AvoidsReasoning := true;
+        ShortReply := Backend.Generate(Messages, [], nil);
+        Check((WholeTokens > 1) and (Backend.OutputTokens = 1) and
+          (ShortReply.StopReason = nsrTokenLimit) and
+          (Pos('<think>', WholeReply.Text) = 1) and
+          (Pos('<think>', ShortReply.Text) = 0), Format('coder: a request can' +
+          ' limit its reply and turn the reasoning off (%d tokens, %d without)',
+          [Backend.OutputTokens, WholeTokens]));
+      finally
+        Backend.Free;
+      end;
+    end;
+
+    procedure Look();
+    begin
+      FreeAndNil(Snapshot);
+      SnapshotText := Server.Call('GET', csGetPath, '');
+      Snapshot := ParseJSONObject(SnapshotText);
+    end;
+
+    function WaitForCoder(const State: string; TimeoutMs: integer = 10000): boolean;
+    var
+      WaitStart: QWord;
+    begin
+      WaitStart := GetTickCount64();
+      repeat
+        Look();
+        if (Snapshot <> nil) and (Snapshot.Get('state', '') = State) then
+          exit(true);
+        Sleep(20);
+      until GetTickCount64() - WaitStart > QWord(TimeoutMs);
+      Result := false;
+    end;
+
+    // The newest event of Kind in Snapshot; an empty object when there is none.
+    function LastEvent(const Kind: string): TJSONObject;
+    var
+      Events: TJSONArray;
+      EventPos: integer;
+    begin
+      if Snapshot.Find('events') is TJSONArray then
+      begin
+        Events := Snapshot.Arrays['events'];
+        for EventPos := Events.Count - 1 downto 0 do
+          if Events.Objects[EventPos].Get('kind', '') = Kind then
+            exit(Events.Objects[EventPos]);
+      end;
+      Snapshot.Delete('none');
+      Result := TJSONObject.Create();
+      Snapshot.Add('none', Result);
+    end;
+
+    function EventKinds(): string;
+    var
+      EventPos: integer;
+    begin
+      Result := '';
+      for EventPos := 0 to Snapshot.Arrays['events'].Count - 1 do
+        Result := Result + Snapshot.Arrays['events'].Objects[EventPos].Get(
+          'kind', '') + ' ';
+    end;
+
+    // Starts a task that gets Replies; true once it is in State.
+    function RunScript(const Replies: array of string; const State: string): boolean;
+    var
+      ReplyPos: integer;
+    begin
+      SetLength(Script.Replies, Length(Replies));
+      for ReplyPos := 0 to High(Replies) do
+        Script.Replies[ReplyPos] := Replies[ReplyPos];
+      Server.Call('POST', csTaskPath, '{"model": "tiny-chat", "task": "Work"}');
+      Result := (Server.Code = 200) and WaitForCoder(State);
+    end;
+
+    function PendingId(): Int64;
+    begin
+      Result := -1;
+      if (Snapshot <> nil) and (Snapshot.Find('approval') is TJSONObject) then
+        Result := Snapshot.Objects['approval'].Get('id', Int64(-1));
+    end;
+
+    // "200", or the refusal of the answer to request Id.
+    function Answer(Id: Int64; const Approve: string): string;
+    begin
+      Result := Server.Refusal(csApprovalPath, Format('{"id": %d, "approve": %s}',
+        [Id, Approve]));
+    end;
+
+    procedure StartServer(const Folder: string; Backend: TNCBackend;
+      const ChatArgs: TStringArray);
+    begin
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data',
+        Catalogue, ChatArgs);
+      Feature := TWebUICoderFeature.Create(Catalogue, Folder, Backend);
+      Server.Handler.AddFeature(Feature);
+      Server.Start('speech');
+    end;
+
+  begin
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures') + '/';
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-coder-%d', [GetProcessID()]);
+    WorkFolder := TempRoot + '/work';
+    ForceDirectories(WorkFolder);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    ForceDirectories(ExtractFileDir(HubLocalPath('test/tiny-chat', 'config.json')));
+    for FilePos := 0 to High(csFixtureFiles) do
+      CopyFixture(FixtureDir + csFixtureFiles[FilePos],
+        HubLocalPath('test/tiny-chat', csSnapshotFiles[FilePos]));
+    ForceDirectories(ExtractFileDir(HubLocalPath('test/tiny-vision', 'config.json')));
+    for FilePos := 0 to High(csVisionFiles) do
+      CopyFixture(FixtureDir + 'tiny_qwen3_5_vl' + csVisionFiles[FilePos],
+        HubLocalPath('test/tiny-vision', csVisionSnapshotFiles[FilePos]));
+    SaveTestPicture(WorkFolder + '/s.png');
+    Snapshot := nil;
+    Server := nil;
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    try
+      Catalogue.LoadFromJSONText('{"version": 1, "checkpoints": [' +
+        '{"id": "tiny-chat", "name": "Tiny Chat", "task": "chat", "family":' +
+        ' "chat-engine", "description": "d", "recommended": true, "size_bytes":' +
+        ' 300000, "sources": [{"repo": "test/tiny-chat", "model_repo": true,' +
+        ' "files": ["tokenizer.json"]}]},' +
+        '{"id": "tiny-vision", "name": "Tiny Vision", "task": "chat", "family":' +
+        ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
+        ' 300000, "sources": [{"repo": "test/tiny-vision", "model_repo": true,' +
+        ' "files": ["tokenizer.json", "preprocessor_config.json"]}]},' +
+        csNoChatEntries + ']}', 'coder-test.json');
+
+      StartServer('', nil, nil);
+      Text := Server.Call('GET', csGetPath, '');
+      Check((Server.Code = 409) and (Pos('"coder_off"', Text) > 0) and
+        (Pos('--coder FOLDER', Text) > 0) and
+        (Server.Refusal(csTaskPath, '{"task": "x"}') = '409 coder_off') and
+        (Answer(1, 'true') = '409 coder_off') and
+        (Server.Refusal(csStopPath, '') = '409 coder_off') and
+        (Server.Refusal(csNewPath, '') = '409 coder_off') and
+        (Pos('"coder" : { "available" : false', Server.Call('GET', '/api/system',
+        '')) > 0), 'coder: without --coder every route is 409 coder_off and' +
+        ' names the flag; GET /api/system says it is not available: ' + Text);
+      FreeAndNil(Server);
+
+      Script := TCoderScriptBackend.Create();
+      StartServer(WorkFolder, Script, nil);
+      Look();
+      Check((Server.Code = 200) and (Snapshot.Get('state', '') = 'idle') and
+        (Snapshot.Get('folder', '') = WorkFolder) and (EventKinds() = ''),
+        'coder: GET /api/coder is idle, names the folder and has no event');
+      HttpCallWithHeaders('POST', Server.BaseURL + csTaskPath, '{"task": "x"}',
+        ['Origin: http://other.example'], FilePos, Text);
+      Check((FilePos = 403) and
+        (Server.Refusal(csTaskPath, '{"task": " "}') = '400 task_empty') and
+        (Server.Refusal(csTaskPath, '{"task": "x", "auto_approve": true}') =
+        '400 unknown_field') and (Server.Refusal(csTaskPath,
+        '{"model": "absent", "task": "x"}') = '404 ') and
+        (Server.Refusal(csGetPath + '/stop', '{"folder": "/"}') =
+        '400 unknown_field') and (Answer(1, '"yes"') = '400 approval_invalid') and
+        (Answer(1, 'true') = '409 approval_stale'), 'coder: refused are another' +
+        ' site''s page, an empty task, an unknown field or model, and an answer' +
+        ' to nothing');
+      LocalServer := CreateWebUIHTTPServer(Server.Handler, 'localhost', 8090);
+      Check(LocalServer.Address = '127.0.0.1',
+        'coder: --host localhost listens on 127.0.0.1 only');
+      LocalServer.Free;
+
+      {$IFDEF UNIX}
+      // Approve a file and a command; the bytes \377 are not UTF-8.
+      IsSeen := RunScript(['I look.<savetofile filename="a.txt">hello' +
+        '</savetofile><runcode>cat a.txt; printf "\377"; exit 3</runcode>',
+        csAnswerReply], 'waiting_for_approval');
+      OldApprovalId := PendingId();
+      Check(IsSeen and (OldApprovalId > Snapshot.Get('session', Int64(0))) and (LastEvent('approval').Get(
+        'approval', Int64(-1)) = OldApprovalId) and (LastEvent('approval').Get('tag', '') =
+        'savetofile') and (LastEvent('approval').Get('write_target', '') =
+        ExpandFileName(WorkFolder + '/a.txt')) and
+        not FileExists(WorkFolder + '/a.txt'),
+        'coder: a file waits for approval with its resolved target');
+      Check((Server.Refusal(csTaskPath, '{"task": "x"}') = '409 coder_busy') and
+        (Server.Refusal(csNewPath, '') = '409 coder_busy') and
+        (Answer(OldApprovalId + 1, 'true') = '409 approval_stale'), 'coder: a' +
+        ' second task, a new conversation and a wrong approval id are 409');
+      IsSeen := Answer(OldApprovalId, 'true') = '200';
+      StartTick := GetTickCount64();
+      repeat
+        IsSeen := IsSeen and WaitForCoder('waiting_for_approval');
+      until (PendingId() <> OldApprovalId) or
+        (GetTickCount64() - StartTick > 10000);
+      Check(IsSeen and (LastEvent('file').Get('result', '') = 'done') and
+        (LastEvent('file').Get('file_size', 0) = 5) and
+        (LastEvent('approval').Get('tag', '') = 'runcode') and
+        (Answer(OldApprovalId, 'true') = '409 approval_stale'),
+        'coder: the approved file is written; its approval id is stale then');
+      IsSeen := (Answer(PendingId(), 'true') = '200') and WaitForCoder('idle');
+      Check(IsSeen and (EventKinds() = 'task reply approval decision file commands' +
+        ' approval decision output reply answer ended ') and
+        (Pos('"text" : "hello' + csReplacementCharacter + '"',
+        LastEvent('output').AsJSON) > 0) and
+        (LastEvent('output').Get('exit_code', 0) = 3) and
+        (LastEvent('answer').Get('text', '') = 'All done.') and
+        (LastEvent('ended').Get('result', '') = 'answered') and
+        (LastEvent('ended').Get('steps', 0) = 2), 'coder: approved commands run;' +
+        ' the events are in order, bytes that are not UTF-8 become U+FFFD: ' +
+        Snapshot.AsJSON);
+      FreeAndNil(Snapshot);
+      Snapshot := ParseJSONObject(Server.Call('GET', csGetPath + '?after=11', ''));
+      Check(EventKinds() = 'ended ', 'coder: ?after=N gives the later events');
+
+      IsSeen := RunScript(['<runcode>touch rejected</runcode>'],
+        'waiting_for_approval') and (Answer(PendingId(), 'false') = '200') and
+        WaitForCoder('idle');
+      Check(IsSeen and (LastEvent('ended').Get('result', '') = 'not_approved') and
+        not LastEvent('decision').Get('approved', true) and
+        not FileExists(WorkFolder + '/rejected'),
+        'coder: a rejected command does not run and ends the turn');
+
+      IsSeen := RunScript(['<runcode>touch rejected</runcode>'],
+        'waiting_for_approval') and (Server.Refusal(csStopPath, '{}') = '200') and
+        WaitForCoder('idle');
+      Check(IsSeen and (LastEvent('ended').Get('result', '') = 'stopped') and
+        LastEvent('decision').Get('stopped', false) and
+        not FileExists(WorkFolder + '/rejected'),
+        'coder: Stop rejects the pending request and ends the turn');
+
+      IsSeen := RunScript(['I finished.', 'I finished.', 'I finished.'], 'idle');
+      Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
+        (Pos('the same reply', LastEvent('ended').Get('error', '')) > 0),
+        'coder: the same reply again and again ends the turn with the reason');
+
+      IsSeen := RunScript(['<runcode>touch started; sleep 30</runcode>'],
+        'waiting_for_approval') and (Answer(PendingId(), 'true') = '200');
+      StartTick := GetTickCount64();
+      while not FileExists(WorkFolder + '/started') and
+        (GetTickCount64() - StartTick < 10000) do Sleep(20);
+      StartTick := GetTickCount64();
+      IsSeen := IsSeen and (Server.Refusal(csStopPath, '{}') = '200') and
+        WaitForCoder('idle');
+      Check(IsSeen and (GetTickCount64() - StartTick < 5000) and
+        LastEvent('output').Get('stopped', false) and
+        (LastEvent('ended').Get('result', '') = 'stopped'),
+        'coder: Stop kills the running command');
+
+      // Two pictures as ncshow leaves them; the second one without its source.
+      Script.HasVision := true;
+      IsSeen := RunScript(['<runcode>cd "$NEURALCODER_PICTURES" && mkdir 1 2 &&' +
+        ' cp "$OLDPWD/s.png" 1/picture.png && cp 1/picture.png 2 &&' +
+        ' printf "1920x1080\n<b>s.png" >1/source.txt</runcode>', csAnswerReply],
+        'waiting_for_approval') and (Answer(PendingId(), 'true') = '200') and
+        WaitForCoder('idle');
+      Text := '';
+      if LastEvent('output').Find('pictures') <> nil then
+        Text := LastEvent('output').Find('pictures').AsJSON;
+      Check(IsSeen and (Script.RequestPictures = 2) and (Text = '[{ "name" :' +
+        ' "<b>s.png", "original_width" : 1920, "original_height" : 1080, "width"' +
+        ' : 60, "height" : 30 }, { "name" : "picture", "original_width" : null,' +
+        ' "original_height" : null, "width" : 60, "height" : 30 }]'),
+        'coder: the output event names the pictures the model gets: ' + Text);
+      IsSeen := Pos('- ncshow:', Script.SystemPrompt) > 0;
+      if FileExists(OwnDirectory() + '/ncshow') then
+        Check(IsSeen, 'coder: a model that takes pictures is told about ncshow')
+      else Skip('coder: ncshow in the system prompt', 'ncshow is not built');
+
+      Script.HasVision := false;
+      IsSeen := RunScript(['<runcode>echo "[$NEURALCODER_PICTURES]"</runcode>',
+        csAnswerReply], 'waiting_for_approval') and
+        (Answer(PendingId(), 'true') = '200') and WaitForCoder('idle');
+      Check(IsSeen and (Trim(LastEvent('output').Get('text', '')) = '[]') and
+        (LastEvent('output').Arrays['pictures'].Count = 0) and
+        (Pos('- ncshow:', Script.SystemPrompt) = 0),
+        'coder: a model without pictures has no ncshow and no place for pictures');
+
+      IsSeen := RunScript(['<runcode>echo "a'#0'"</runcode>',
+        '<runcode>echo "'#$FF'"</runcode>', csAnswerReply], 'idle');
+      Text := 'task reply commands output reply commands output reply answer ended ';
+      Check(IsSeen and (Copy(EventKinds(), Length(EventKinds()) - Length(Text) + 1,
+        MaxInt) = Text) and (LastEvent('output').Get('exit_code', 0) = 127) and
+        (Pos('"text" : "echo \"a\u0000\""', SnapshotText) > 0), 'coder: commands' +
+        ' with a NUL byte or a byte that is not UTF-8 are not asked for, and the' +
+        ' page gets the NUL byte: ' + EventKinds());
+
+      IsSeen := RunScript(['<savetofile filename="b.bin">a'#$FF'</savetofile>',
+        '<appendtofile filename="b'#$FE'.txt">x</appendtofile>',
+        '<savetofile filename="b.txt">'#$C3#$A9#0'</savetofile>', csAnswerReply],
+        'waiting_for_approval');
+      Text := 'task reply file reply file reply approval ';
+      Check(IsSeen and (Copy(EventKinds(), Length(EventKinds()) - Length(Text) + 1,
+        MaxInt) = Text) and (LastEvent('file').Get('result', '') = 'failed') and
+        (Pos('the content holds a byte that is not UTF-8', SnapshotText) > 0) and
+        (Pos('the path holds a byte that is not UTF-8',
+        LastEvent('file').Get('error', '')) = 1) and
+        not FileExists(WorkFolder + '/b.bin') and
+        not FileExists(WorkFolder + '/b'#$FE'.txt'), 'coder: a file whose content' +
+        ' or path has a byte that is not UTF-8 is not asked for and not written: ' +
+        EventKinds());
+      IsSeen := (Answer(PendingId(), 'true') = '200') and WaitForCoder('idle');
+      Check(IsSeen and (LastEvent('file').Get('result', '') = 'done') and
+        (LastEvent('file').Get('file_size', 0) = 3), 'coder: a file with a NUL' +
+        ' byte is asked for and written');
+
+      IsSeen := RunScript([], 'idle');
+      Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
+        (LastEvent('ended').Get('error', '') = 'the script has no reply left'),
+        'coder: an error of the model ends the turn with its text');
+
+      OldSession := Snapshot.Get('session', Int64(0));
+      IsSeen := Server.Refusal(csNewPath, '{}') = '200';
+      Look();
+      Check(IsSeen and (EventKinds() = '') and
+        (Snapshot.Get('session', Int64(0)) <> OldSession),
+        'coder: a new conversation has no events and another session id');
+
+      Feature.Session.MaxEvents := 3;
+      IsSeen := RunScript([csAnswerReply], 'idle');
+      Check(IsSeen and (EventKinds() = 'dropped reply answer ended ') and
+        (LastEvent('dropped').Get('count', 0) = 1), 'coder: past the limit the' +
+        ' oldest events go and a "dropped" event says so: ' + EventKinds());
+
+      IsSeen := RunScript(['<runcode>touch rejected</runcode>'],
+        'waiting_for_approval');
+      StartTick := GetTickCount64();
+      FreeAndNil(Server);
+      Check(IsSeen and (GetTickCount64() - StartTick < 5000) and
+        not FileExists(WorkFolder + '/rejected'),
+        'coder: the program ends while a request is pending');
+      {$ELSE}
+      Skip('coder: turns with prepared replies', 'the commands need a Unix shell');
+      FreeAndNil(Server);
+      {$ENDIF}
+
+      // TWebUICoderBackend: the tiny model writes no tags, so it is stopped.
+      StartServer(WorkFolder, nil, ['--ctx', '16384']);
+      Text := Server.Call('POST', csTaskPath, '{"task": "Say hello"}');
+      IsSeen := Server.Code = 200;
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(50);
+        Look();
+        // The first event may be only the "<think>" of the chat template.
+        IsSeen := IsSeen and (Snapshot <> nil);
+      until not IsSeen or (Snapshot.Get('state', '') = 'idle') or
+        (Snapshot.Arrays['events'].Count > 2) or
+        (GetTickCount64() - StartTick > 60000);
+      Text := Text + EventKinds();
+      Server.Call('POST', csStopPath, '');
+      IsSeen := IsSeen and WaitForCoder('idle', 30000);
+      // As sent: this model may write a reply event of NUL bytes only.
+      Check(IsSeen and (Pos('reply ', EventKinds()) > 0) and
+        (Pos('"text" : ""', SnapshotText) = 0) and
+        (LastEvent('ended').Get('result', '') = 'stopped') and
+        (Pos('"id" : "tiny-chat"', Server.Call('GET', '/api/system', '')) > 0),
+        Format('coder: the model of the slot replies in a compute job and Stop' +
+        ' ends it (%d ms): %s', [GetTickCount64() - StartTick, Text +
+        LastEvent('ended').AsJSON]));
+      FreeAndNil(Server);
+
+      StartServer('', nil, ['--ctx', '1024', '--max-new-tokens', '3', '--format',
+        'qwen3_5']); // its template opens the reasoning
+      VisionChecks();
+      ShortReplyChecks();
+    finally
+      Snapshot.Free;
+      Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
       RemoveFolderTree(TempRoot);
@@ -8766,6 +9293,7 @@ function RunWebUISelfTest(): integer;
   var
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
     FixtureDir, TempRoot, OldCacheDir, Body, ImageDir, FirstId, FirstBytes,
       ErrorCodes, Phases, RandomSeedText, SdDir, QwenDir, QwenTokenizerFile,
       QwenVaeFile, SdBytes, QwenGuidedBytes, WideBytes, WideRequest,
@@ -8959,6 +9487,170 @@ function RunWebUISelfTest(): integer;
         Phases := Server.JobObject.Arrays['phases'].AsJSON;
     end;
 
+    // POST /api/image that starts from a picture: the refusals, the steps, the
+    // picture used, and plain images unchanged by one.
+    procedure StartImageChecks();
+    const
+      csPlainRequest = '{"prompt": "a red cat", "model": "pico-sd-dpm",' +
+        ' "steps": 4, "seed": 7}';
+    var
+      UploadId, PlainId, PlainBytes, StartBytes, StartRequest: string;
+      Settings: TJSONObject;
+      IsSame: boolean;
+
+      // A request for "a red cat" with 4 steps and seed 7; Fields: more of it.
+      function StartBody(const Fields: string): string;
+      begin
+        Result := '{"prompt": "a red cat", "model": "pico-sd-dpm", "steps": 4,' +
+          ' "seed": 7, ' + Fields + '}';
+      end;
+
+      function UploadField(const Id: string): string;
+      begin
+        Result := '"upload": "' + Id + '"';
+      end;
+
+      function IsWaiting(const Id: string): boolean;
+      begin
+        Result := FileExists(Uploads.UploadsDir + Id + '.png');
+      end;
+
+      // "WxH r,g,b" of the last output's input picture, the colour at (X, Y).
+      function InputPixel(X, Y: integer): string;
+      var
+        Picture: TFPMemoryImage;
+        Colour: TFPColor;
+      begin
+        Result := '';
+        if Server.OutputOfJob() = nil then exit;
+        Picture := TFPMemoryImage.Create(0, 0);
+        try
+          Picture.LoadFromFile(ImageDir + Server.OutputOfJob().Get('id', '') +
+            '.input.png');
+          Colour := Picture.Colors[X, Y];
+          Result := Format('%dx%d %d,%d,%d', [Picture.Width, Picture.Height,
+            Colour.Red shr 8, Colour.Green shr 8, Colour.Blue shr 8]);
+        finally
+          Picture.Free;
+        end;
+      end;
+
+    begin
+      UploadId := Server.PostUpload(SamplePng(48, 16, false));
+      ErrorCodes := Server.Refusal('/api/image', '{"prompt": "x", "model":' +
+        ' "pico-qwen", ' + UploadField(UploadId) + '}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "model": "pico-qwen",' +
+        ' "strength": 0.5}') + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0.5')) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0.00001, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 1.5, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": "x", ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"highres_fix": {"scale": 2}, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0.2, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"output": {"kind": "image",' +
+        ' "id": "20200101-000000-000"}, ' + UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"output": {"kind": "image",' +
+        ' "id": "20200101-000000-000"}'));
+      Check((ErrorCodes = '400 start_image_not_offered, 400' +
+        ' start_image_not_offered, 400 strength_without_image, 400' +
+        ' strength_out_of_range, 400 strength_out_of_range, 400' +
+        ' strength_out_of_range, 400 strength_out_of_range, 400' +
+        ' start_image_highres_fix, 400 start_image_steps_too_few, 400' +
+        ' source_missing, 404 source_unknown') and IsWaiting(UploadId),
+        'image: the refusals of a picture to start from leave the upload' +
+        ' waiting: ' + ErrorCodes);
+
+      IsDone := GenerateImage(csPlainRequest, 'done');
+      PlainBytes := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+      if IsDone then PlainId := Server.OutputOfJob().Get('id', '');
+      IsDone := WatchImage(StartBody('"strength": 0.5, "name": "photo.png", ' +
+        UploadField(UploadId)), '', 'done');
+      Output := Server.OutputOfJob();
+      if IsDone and (Output <> nil) then
+      begin
+        Info := Output.Objects['info'];
+        Settings := Output.Objects['settings'];
+        StartBytes := ServedPng(Output, PngWidth, PngHeight);
+        Check((StartBytes <> '') and (StartBytes <> PlainBytes) and
+          (PngWidth = 16) and (PngHeight = 16) and
+          (Info.Get('steps', 0) = 4) and (Info.Get('step_count', 0) = 2) and
+          (Info.Get('input_width', 0) = 48) and (Info.Get('input_height', 0) = 16)
+          and (Server.JobObject.Get('step', 0) = 2) and
+          (Server.JobObject.Get('step_count', 0) = 2) and
+          (Pos('Image · a red cat', Server.JobObject.Get('title', '')) = 1) and
+          (Settings.Get('strength', 0.0) = 0.5) and
+          (Settings.Objects['source'].AsJSON =
+          '{ "kind" : "upload", "name" : "photo.png" }') and
+          (Settings.Count = 7) and not IsWaiting(UploadId),
+          'image: a start image at strength 0.5 runs 2 of the 4 steps asked;' +
+          ' settings keep the source and the strength; the upload is gone: ' +
+          Output.AsJSON);
+        // Column 16 of the 48 x 16 picture: 16 * 37 + 11, 16 * 5 + 23, 16.
+        Check(InputPixel(0, 1) = '16x16 91,103,16', 'image: the input kept is' +
+          ' the centre of the 48 x 16 picture at the output''s size: ' +
+          InputPixel(0, 1));
+        Check((Pos(csWebUIImageReadingSourceText, Details) > 0) and
+          (Pos('Step 1 of 2', Details) > 0) and
+          (Pos('to edit', Details) = 0) and (Pos('new size', Details) = 0) and
+          (Phases = '[]'), 'image: a start image reports "Reading the image",' +
+          ' then its own steps:' + Details + ' ' + Phases);
+      end
+      else Check(false, 'image: a start image makes an image: ' + Phases);
+
+      StartRequest := StartBody('"output": {"kind": "image", "id": "' + PlainId +
+        '"}');
+      IsDone := GenerateImage(StartRequest, 'done');
+      StartBytes := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+      IsSame := IsDone and (StartBytes <> '') and (StartBytes <> PlainBytes) and
+        SameValue(Server.OutputOfJob().Objects['settings'].Get('strength', 0.0),
+        0.6, 1e-9) and
+        (Server.OutputOfJob().Objects['settings'].Objects['source'].Get('id', '') =
+        PlainId) and GenerateImage(StartRequest, 'done') and
+        (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = StartBytes);
+      Check(IsSame and FileExists(ImageDir + PlainId + '.png'), 'image: an' +
+        ' earlier output starts an image at the default strength 0.6 and stays;' +
+        ' the same seed gives identical PNG bytes ' + Phases);
+      IsSame := GenerateImage(csPlainRequest, 'done') and (PlainBytes <> '') and
+        (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = PlainBytes);
+      UploadId := Server.PostUpload(SamplePng(20, 30, false));
+      IsDone := WatchImage(StartBody('"strength": 1, ' + UploadField(UploadId)),
+        'Step 2', 'cancelled');
+      Check(IsDone and (Server.OutputOfJob() = nil) and not IsWaiting(UploadId)
+        and (FilesIn(ImageDir, '.tmp') = ''), 'image: Stop during a start image' +
+        ' leaves no file, and the upload is gone:' + Details);
+      Check(IsSame and GenerateImage(csPlainRequest, 'done') and
+        (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = PlainBytes),
+        'image: a plain image has identical PNG bytes before a start image,' +
+        ' after one and after a stopped one ' + Phases);
+
+      IsDone := GenerateImage(StartBody(UploadField(Server.PostUpload(
+        SamplePng(16, 16, true)))), 'done');
+      // Black at half opacity (alpha $80 of $FF) over white.
+      Check(IsDone and (InputPixel(0, 0) = '16x16 127,127,127'), 'image: a' +
+        ' see-through picture is laid over white: ' + InputPixel(0, 0));
+      IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-sd",' +
+        ' "steps": 4, "size": "wide", ' + UploadField(Server.PostUpload(
+        SamplePng(4096, 8, false))) + '}', 'done');
+      Body := InputPixel(0, 0);
+      Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) <> '')
+        and (PngWidth = 32) and (PngHeight = 16) and (Pos('32x16 ', Body) = 1),
+        'image: a 4096 x 8 picture starts a 32 x 16 image: ' + Body + ' ' +
+        Phases);
+      IsDone := GenerateImage(StartBody('"sampler": "pndm", "strength": 0.5, ' +
+        UploadField(Server.PostUpload(SamplePng(8, 8, false)))), 'done');
+      Check(IsDone and (Server.JobObject.Get('step', 0) =
+        Server.OutputOfJob().Objects['info'].Get('step_count', -1)) and
+        (Pos('16x16 ', InputPixel(0, 0)) = 1), 'image: a start image with PNDM,' +
+        ' from a picture smaller than the output ' + Phases);
+    end;
+
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures') + '/';
@@ -9066,9 +9758,13 @@ function RunWebUISelfTest(): integer;
     Catalogue.LoadFromJSONText(ImageCatalogueText('[{"name": "Square", "width":' +
       ' 16, "height": 16}, {"name": "Wide", "width": 32, "height": 16}]',
       '{"steps": 2}'), 'image-test.json');
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
     try
-      Server.Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, Server.Store));
+      Uploads.RemoveAllFiles();
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIImageFeature.Create(Catalogue,
+        Server.Store, Uploads));
       ImageDir := Server.Store.KindDir('image');
       Body := Server.Start('image');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
@@ -9097,9 +9793,13 @@ function RunWebUISelfTest(): integer;
         ' model''s own ("auto") without Karras sigmas: ' + Body);
       Check(Pos('"seed_max" : 2147483647, "highres_fix" : { "scales" :' +
         ' [1.5000000000000000E+000, 2.0000000000000000E+000], "scale_max" :' +
-        ' 4.0000000000000000E+000 }, "samplers" :', Body) > 0,
+        ' 4.0000000000000000E+000 }, "start_image" : { "strength_default" :' +
+        ' 5.9999999999999998E-001, "input_pixels_max" : 4194304,' +
+        ' "input_side_max" : 4096, "upload_bytes_max" : 33554432 },' +
+        ' "samplers" :', Body) > 0,
         'image: the pico SD limits offer the high res fix at 1.5 and 2 (at most' +
-        ' 4 through the API) with no pixel limit of its own: ' + Body);
+        ' 4 through the API) with no pixel limit of its own, and a picture to' +
+        ' start from: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
       Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
         ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +
@@ -9118,8 +9818,9 @@ function RunWebUISelfTest(): integer;
       Body := Server.Call('GET', '/api/checkpoints/pico-qwen', '');
       Check((Pos('"samplers" : [] }', Body) > 0) and (Pos('"model_sampler"',
         Body) = 0) and (Pos('"sampler" :', Body) = 0) and
-        (Pos('highres', Body) = 0),
-        'image: the Qwen-Image details offer no sampler and no high res fix: ' +
+        (Pos('highres', Body) = 0) and (Pos('start_image', Body) = 0),
+        'image: the Qwen-Image details offer no sampler, no high res fix and' +
+        ' no picture to start from: ' +
         Body);
       Check((Pos('"negative_prompt_needs_guidance" : true, "size_multiple" : 32,' +
         ' "side_min" : 32, "side_max" : 2048, "pixels_max" : 2097152,' +
@@ -9498,6 +10199,8 @@ function RunWebUISelfTest(): integer;
         'image: after that Stop the same high res request makes identical PNG' +
         ' bytes ' + Phases);
 
+      StartImageChecks();
+
       // Qwen-Image 2.1: no word list fails the load with the load sentence.
       IsDone := GenerateImage(csQwenSevenSeedRequest, 'failed');
       Check(IsDone and (Pos('Pico Qwen could not be loaded (', Server.JobObject.Get(
@@ -9673,6 +10376,7 @@ function RunWebUISelfTest(): integer;
         ' PNG bytes) ' + Phases);
     finally
       Server.Free;
+      Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
       RemoveFolderTree(TempRoot);
@@ -11977,11 +12681,19 @@ function RunWebUISelfTest(): integer;
       Body := Server.Call('GET', '/api/checkpoints/pico-whisper', '');
       Check((Pos('"limits" : { "seconds_max" : 600, "upload_bytes_max" :' +
         ' 33554432, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
-        ' "channels_max" : 2, "languages" : [{ "code" : "en", "name" :' +
-        ' "English" }, { "code" : "zh"', Body) > 0) and
+        ' "channels_max" : 2, "can_translate" : false, "languages" :' +
+        ' [{ "code" : "en", "name" : "English" }, { "code" : "zh"', Body) > 0) and
         (Pos('{ "code" : "su", "name" : "Sundanese" }]', Body) > 0),
         'transcribe: GET /api/checkpoints/<id> gives the limits and the 99' +
-        ' languages: ' + Copy(Body, Pos('"limits"', Body), 300));
+        ' languages; an English-only model cannot translate: ' +
+        Copy(Body, Pos('"limits"', Body), 300));
+      Check(CanWhisperEntryTranslate(Catalogue.FindById('missing-whisper')),
+        'transcribe: a model without a readable config.json counts as able to' +
+        ' translate');
+      Check(IsWhisperTextUnspaced('ja', false) and
+        not IsWhisperTextUnspaced('ja', true) and
+        not IsWhisperTextUnspaced('pt', false), 'transcribe: subtitles split' +
+        ' Japanese into characters, not its English translation');
 
       UploadId := PostAudio(SampleWav(22050, 2, 22050), 'audio/wav');
       Check((Copy(UploadId, 1, 4) = '200 ') and (Info <> nil) and
@@ -12022,6 +12734,12 @@ function RunWebUISelfTest(): integer;
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "language": 7}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "task": "Translate"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "task": 7}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "task": "translate"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "part_start_seconds": -1}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "part_start_seconds": "5"}') + '|' +
@@ -12036,12 +12754,18 @@ function RunWebUISelfTest(): integer;
         '", "model": "missing-whisper"}');
       Check(ErrorText = '400 source_missing|404 upload_unknown|400' +
         ' source_invalid|404 upload_unknown|400 language_unknown|400' +
-        ' language_unknown|400 part_start_invalid|400 part_start_invalid|400' +
+        ' language_unknown|400 task_invalid|400 task_invalid|400' +
+        ' translation_not_offered|400 part_start_invalid|400 part_start_invalid|400' +
         ' part_start_invalid|recording_invalid x12|400 name_invalid|400 wrong_model|409' +
         ' model_not_downloaded', 'transcribe: the refusals: ' + ErrorText);
       Check(not AudioGone(UploadId) and FileExists(Uploads.UploadsDir +
         ImageId + '.png'), 'transcribe: uploads a request refused before' +
         ' taking them stay, an image upload too');
+      Body := Server.Call('POST', csWebUITranscribePath, '{"upload": "' +
+        UploadId + '", "task": "translate"}');
+      Check(Pos('Pico Whisper knows only English, so it cannot translate.' +
+        ' Choose \"The spoken language\", or another model.', Body) > 0,
+        'transcribe: the refusal of a translation names the model: ' + Body);
 
       IsInState := RunTranscribe('{"upload": "' + UploadId + '", "name":' +
         ' "clip.mp3", "language": null}', 'done');
@@ -12070,6 +12794,7 @@ function RunWebUISelfTest(): integer;
         (Settings.Objects['source'].AsJSON =
         '{ "kind" : "upload", "name" : "clip.mp3" }') and
         (Settings.Find('language') is TJSONNull) and
+        (Settings.Get('task', '') = 'transcribe') and
         (Settings.Find('part_start_seconds') = nil) and
         (Output.Get('url', '') = '/files/transcript/' + Output.Get('id', '') +
         '.txt') and (Pos('"Reading the model"', Phases) > 0) and
@@ -12114,7 +12839,7 @@ function RunWebUISelfTest(): integer;
       WebUISubtitleFailureForTest := true;
       try
         IsInState := RunTranscribe('{"upload": "' + UploadId +
-          '", "part_start_seconds": 660.5, "recording": {"id": "rec-1",' +
+          '", "task": "transcribe", "part_start_seconds": 660.5, "recording": {"id": "rec-1",' +
           ' "part": 2, "part_count": 3, "seconds": 1300.5}}', 'done');
       finally
         WebUISubtitleFailureForTest := false;
@@ -12129,13 +12854,14 @@ function RunWebUISelfTest(): integer;
         ' subtitle file and leaves none: ' + Phases);
       Check(IsInState and (Abs(Output.Objects['settings'].Get(
         'part_start_seconds', 0.0) - 660.5) < 1e-9) and
+        (Output.Objects['settings'].Get('task', '') = 'transcribe') and
         (Output.Objects['settings'].Objects['recording'].Get('id', '') =
         'rec-1') and
         (Output.Objects['settings'].Objects['recording'].Get('part', 0) = 2) and
         (Output.Objects['settings'].Objects['recording'].Get('part_count', 0) = 3) and
         (Abs(Output.Objects['settings'].Objects['recording'].Get('seconds', 0.0) -
         1300.5) < 1e-9),
-        'transcribe: the settings hold part_start_seconds and recording');
+        'transcribe: the settings hold task, part_start_seconds and recording');
 
       PublishSection('rec-other', 'fr', 'Bonjour');
       PublishSection('rec-2', 'de', '');
@@ -17219,6 +17945,7 @@ begin
     if ClientDir <> '' then AddedModelsChecks(ClientDir);
     if ClientDir <> '' then EngineSettingsChecks(ClientDir);
     if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
+    if ClientDir <> '' then CoderChecks(ClientDir);
     OutputStoreChecks();
     KeptOutputChecks();
     GenerateJobChecks();

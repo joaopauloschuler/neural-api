@@ -1,7 +1,7 @@
 # Web UI browser code
 
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
-the model store, the hash routes, the Models screen and its add dialog, Chat,
+the model store, the hash routes, the Models screen and its add dialog, Chat, Coder,
 Speed and memory, the shared task screen component, the shared file choice,
 picture choice and sound file, the shared picture screen, the Speak, Image,
 Music, Synth Sound, Image Enlarge, Cut Out, Transcribe, Train and Datasets
@@ -21,6 +21,7 @@ folder.
 - [Models screen](#models-screen)
 - [Add a chat model dialog](#add-a-chat-model-dialog)
 - [Chat](#chat)
+- [Coder](#coder)
 - [Speed and memory](#speed-and-memory)
 - [Task screens (`client/js/taskscreen.js`)](#task-screens-clientjstaskscreenjs)
 - [Agent prompts and replies](#agent-prompts-and-replies)
@@ -330,6 +331,21 @@ highlight.js, and after `file-choice.js`, `image-choice.js` and
 | Several conversations | `wireSelection` puts `tpl-recent-selection` above the list. `selectedIds` holds the ticks by id, not stored; each `renderConversationList` drops those of conversations that are gone or being answered (`dropLostTicks`), while a tick redraws only the bar (`renderSelectionBar`). The bar and a row's Delete share `askToDelete(conversations)`, whose open question `isAskingToDelete` marks, and `claimAndRemove(ids)`, which leaves out the conversations another tab has. Its `removeConversations(ids)` looks the ids up again, since another tab may have replaced a conversation meanwhile, and takes all of them out of the list and the storage before it deletes uploads, which they may share. A late event of another tab's write to a conversation deleted here changes nothing, since `takeStored` reads the storage. The count's words come from `webui.taskScreen.selectionCountText` |
 | Keys | Enter sends, Shift+Enter starts a new line (the box's placeholder says so); in a message being edited Ctrl+Enter sends it again and Escape leaves it as it was. `/` focuses the conversation search while it shows; Escape there empties it, and closes the list on a phone only when the box is already empty |
 
+## Coder
+
+`client/js/coder.js` (loaded after `chat.js`, whose `webui.renderMarkdown` it
+uses) runs the Coder screen on the routes of [`API.md`](API.md#coder):
+
+| Part | Does |
+| --- | --- |
+| Polling | `GET /api/coder?after=N` every 0.5 s during a turn, else every 3 s, only while the screen and the page are shown. Events are applied in the order of their numbers, each once. Another `session` (New task, a restarted program) and the `dropped` event empty the transcript, which is then built from the events kept; a reload and a second tab build it the same way. 409 `coder_off` sets the screen state `unusable`, which shows `#coder-off` |
+| Replies | `splitReply` leaves out the tagged blocks that a card or the answer shows, compared by their content; a block that nothing showed stays in the text. A leading `<think>` section goes into the Reasoning block of Chat |
+| Cards | One `tpl-coder-card` per command block and file, `data-state` `waiting`, `running`, `done`, `failed` or `rejected`. An output of more than 8 lines shows its last 4 below "Show all N lines". Below the output, one line of text names each picture of `pictures` with its original size and the size sent; the page never loads the picture |
+| Approval | The two buttons of a card send the `approval` id that the card was drawn with, so a click cannot answer another request (409 `approval_stale`). The approve button never takes the focus by itself, does nothing in the first 0.5 s of its card (a double click on the card before) and has no key of its own. A waiting card taller than the screen is scrolled to its first line |
+| Untrusted text | `setMarkedText` inserts tasks, replies, commands, files, paths, outputs and errors as text nodes, with the characters of `NextDisplayEscape` (`neuralcoder/nctext.pas`) as escapes in `.coder-mark`. In the content, the path and the picture lines of a card also blanks other than the space, variation selectors and other characters without a shape, and its right-to-left letters stay in the order of the text. Only the final answer goes through `webui.renderMarkdown`; its Copy gives the text with the escapes |
+| Model | `#coder-checkpoint-choice` is a copy of Chat's choice (`attachChoice('chat')`): both screens use the same model. During a turn it shows the model at work and is disabled |
+| Task box | Enter sends, Shift+Enter starts a new line. During a turn nothing is sent and the text stays |
+
 ## Speed and memory
 
 `client/js/engine-settings.js` (loaded after `chat.js`) runs the Speed and
@@ -370,7 +386,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 
 | `config` key | Holds |
 | --- | --- |
-| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`). `endpoint` may be a function of the body (Image uses `/api/image-edit` for a body with `upload` or `output`). With `task` null (Synth Sound), the form skips the model and memory checks and omits `model` from the render request. |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`). `endpoint` may be a function of the body (Image uses `/api/image-edit` for a body with `upload` or `output` and no `strength`). With `task` null (Synth Sound), the form skips the model and memory checks and omits `model` from the render request. |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body or a promise of it. Image Enlarge uploads the image first and shows any rejection in the error area. For tasks that use a model, the component adds the selected checkpoint id as `model`. |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
@@ -735,7 +751,7 @@ open Advanced. The body sends `sampler` only when it is not the default and
 made for). The body sends the chosen
 preset as `width` and `height`. "Number of images" (`count` in the remembered
 form; Reuse settings leaves it alone) starts one job per image: a fixed seed
-goes up by one per image, a random one is left out, and an edit always starts
+goes up by one per image, a random one is left out, and a chosen picture always starts
 one job. The progress text is the server's detail
 ("Step 12 of 25"). The result figure sets the image's `width` and `height`
 from `info` before its `src`, so the page does not jump while it loads, `alt`
@@ -758,7 +774,7 @@ the server; the other settings were left as they are."). A gallery card's image 
 view. The saved file's name is `image-<id>.png`.
 
 **High res fix**: for a model whose `limits.highres_fix` is there (Stable
-Diffusion), `#image-highres` shows below the sizes (hidden while editing):
+Diffusion), `#image-highres` shows below the sizes (hidden while a picture is chosen):
 the switch `#image-highres-switch` "High res fix", its hint, and while it is
 on `#image-highres-size` (`aria-live="polite"`): "Enlarges 1.5× to 768 × 768
 pixels", the enlarged size of the chosen preset in the server's rule (each
@@ -802,7 +818,7 @@ the model's name in the sentences), whose result size is the server's rule
 at least one multiple; `r` = width / height) and whose shape check refuses an
 edited side above `limits.edit.side_max` with the server's
 `image_shape_not_supported` sentence. With an image chosen `#image-form` gets
-`data-mode="edit"` (else `draw`); the Steps placeholder becomes
+`data-mode="edit"` (`formMode()`); the Steps placeholder becomes
 `defaults.edit_steps`, the body is the choice's source (`upload` and `name`
 after `POST /api/uploads`, or `output`) with `prompt`, `negative_prompt` and
 the typed Advanced values, without size and sampler, sent to
@@ -811,8 +827,9 @@ detail is "Preparing the model for this request", the progress text of an
 edit adds the part of the last part line: "(part 2 of 5)"; `phaseRules(job)`
 words the same lines "Reading the model (part 2 of 5)" (three parts for a new
 image), so both count alike. The result goes through
-`webui.createCompareView('image', 'edited')`; `settings.source` makes the
-caption start with "Edited from photo.jpg" and the card text with "Edited: ".
+`webui.createCompareView('image', 'edited')`; `settings.source` without
+`settings.strength` makes the caption start with "Edited from photo.jpg" and
+the card text with "Edited: ".
 `webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
 Image Enlarge and Cut Out) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
@@ -829,6 +846,20 @@ file (no `name` when the source had none), else fails with "The original
 image of this edit could not be loaded; choose it again."; of a new image it
 removes a chosen image. `#image-submit` carries `data-label="Edit"` only while
 editing.
+
+**Starting from a picture**: a model with `limits.start_image` (Stable
+Diffusion) shows the same picture choice, with those limits and no shape check;
+the result size is the chosen size. With an image chosen the form's mode is
+`start`: "Number of images" and the high res fix are hidden, and the slider
+`#image-strength` shows (percent; its default is
+`limits.start_image.strength_default`). The body is that of a new image with the
+choice's source and `strength`, sent to `POST /api/image`. While Steps times
+the strength leaves no step, Generate is disabled with the reason. A record
+with `settings.source` and `settings.strength` reads "Started from photo.jpg ·
+60% changed", never "Edited", and its compare view ends in "New". Reuse
+settings fills the form as for a new image, with the slider and the picture
+(as for an edit). Choosing the other model keeps the picture and changes the
+mode. The Edit buttons and Home's file choice always edit.
 
 ## Music
 
@@ -904,13 +935,14 @@ its project if the user has no pending score text.
 flushes delayed controls and typed score text and waits for the queue
 before a check, save or download reads the draft. `commitWith` saves waiting
 score text before the edit. It refuses the edit, and keeps the typed text,
-when that text cannot be saved. `commit` also refuses an edit that addresses
-a section by index when the saved text changed the sections. A new length
-goes to its section by name (`followSection`), wherever it is by then. After a refusal
-the control shows the score's value again. A reply updates `state` at once,
-but a redraw replaces the controls, so it goes through `whenReleased(key,
-draw)`: it waits while a pointer or Space is pressed, an edit is delayed or
-a commit is pending. Code that runs after a commit and needs the new controls
+when that text cannot be saved. Every edit of the section bar and the timeline
+goes to its section by name (`followSection`), wherever it is once the edits
+before it are saved. An arrow key on a section's edge counts from the length
+saved by then, so quick presses add up. After a refusal the control shows the
+score's value again. A reply updates `state` at once, but a redraw replaces the
+controls, so it goes through `whenReleased(key, draw)`: it waits while a
+pointer or Space is pressed, an edit is delayed or a commit is pending. Code
+that runs after a commit and needs the new controls
 uses `whenReleased` too. When the sections changed during the drag of a
 section's edge, the drag is not saved and a message says so. The Inspector
 keeps edited step text per project, track and section until its last save
@@ -1254,9 +1286,10 @@ WAV writing and length text are the shared `webui.soundFile` (below). Pressing T
 ("Preparing the sound…") clamps the floats to -1..1, multiplies by 32767 and
 writes a 16-bit PCM WAV with the 44-byte header; then "Sending the sound…" and `POST
 /api/uploads/audio`, then `POST /api/transcribe` with `upload`, `name`,
-`language` (only when one is chosen) and `model`. The language select is
+`language` (only when one is chosen), `task` (only when the model's
+`limits.can_translate` is true; all sections of a recording get the same) and `model`. The language select is
 "Detect" (value `''`) and the model's `limits.languages` sorted by `name`; the
-form remembers `language` (a remembered or reused code waits until the
+form remembers `task` and `language` (a remembered or reused code waits until the
 languages are here). The progress text is the job's `detail`. The result
 shows the file's name, the whole text (read from the output's `url`; a reply
 for an output no longer shown is dropped), the language with ", detected",
@@ -1265,9 +1298,11 @@ missing from this text." when `info.cut_part_count` is above 0; "Copy text"
 uses `webui.copyText`, "Speak" `webui.speakScreen.takeText` and "Ask in Chat"
 `webui.chatScreen.startWithText`; all three use the text also while the times are
 shown. The focus goes to the text after the job. Reuse
-settings writes the language and selects the model when it is on disk;
+settings writes the language and the task (a text without `settings.task` is in the
+spoken language) and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
-(`tpl-transcript-row`) shows the name, `info.preview` and the length.
+(`tpl-transcript-row`) shows the name, `info.preview` and the length, with
+"in English" for a translation.
 
 `#transcribe-part` offers "Whole recording" or "Part" with From and To, once the sound
 and the limits are known. `presetPart` chooses Whole, for a sound over
@@ -1289,6 +1324,15 @@ the entries keep the samples, so another sound can be chosen meanwhile, and buil
 at its turn. Each request has the fields of a part and `recording` with a new id. A failed
 or refused section does not stop the others, and the end names it; Stop keeps the
 finished texts.
+
+"Save whole recording" (`saveWhole`) reads the list of texts at the press, so it needs
+nothing from the run, and all files before it saves. `client/js/transcript-join.js`
+(`webui.transcriptJoin`, loaded before `transcribe.js`) joins them: `entriesOf` groups by
+`settings.recording.id` and orders by `part`; missing parts become one entry without an output, from
+the end of the section before to the start of the next one or to `recording.seconds`.
+`joinSubtitles` adds `part_start_seconds` to the times lines in whole milliseconds,
+ends each cue at the latest with its section, and numbers SRT cues anew. An empty
+`info.preview` means a section without speech, which adds nothing.
 
 "Show times" reads the output's `vtt_url` on first use and parses only the VTT the
 server writes ([`API.md`](API.md#transcribe) "Subtitles"); cue text goes in as text,
@@ -1620,7 +1664,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | --- | --- |
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
-| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
+| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Classify, Image edit); called before the smaller `File` replaces the chosen one |
 | Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Image edit); called when the user crops or undoes a crop |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons` | One more refusal ('' when none); the others are passed on to the file choice |
@@ -1691,6 +1735,9 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `<prefix>-compare-control`. The three screens use the file choice's CSS classes, `image-choice-figure` and
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
+
+`setResultWords(word, endLabel)` changes `resultWord` and the visible name of the
+result's end (Image: "Edited" or "New").
 
 `setBackground(item)` puts a background choice's item (`backgroundCss`) behind the
 result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-through" the checkerboard shows.

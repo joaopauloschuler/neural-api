@@ -25,6 +25,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   chats** starts every new chat with them. **Save all chats** writes every
   conversation to one file, without pictures and sounds, and **Restore
   chats…** adds them back in any browser.
+- **Coder**: give a chat model a coding task in one folder. It proposes
+  commands and files, and each waits for your approval. Off unless the program
+  is started with `--coder FOLDER`.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once.
 - [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
@@ -44,7 +47,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   edits a picture by an instruction ("Make the red ball blue"): choose, drop or
   paste one, or press Edit on an earlier result. With Stable Diffusion the
   "High res fix" switch makes the picture, then enlarges it 1.5 or 2 times and
-  refines it.
+  refines it. Stable Diffusion can also start from a picture you choose: "How
+  much to change" sets whether the result stays close to it or follows the
+  description.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Up to 20 pictures
   chosen at once are enlarged one after another. Its Video
@@ -53,9 +58,11 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays) or of a microphone recording into text (up to 10 minutes; a sound
   file up to 2 hours, sent as several texts, or a chosen part of it), with OpenAI's Whisper; the
-  language is detected or chosen, and the text can be copied, saved, or put in
-  Speak or a new chat. Subtitles can be saved as SRT or VTT, or shown as lines with
-  their times; pressing a line plays the sound from there. A chosen
+  language is detected or chosen, and the text is in that language or translated
+  to English. The text can be copied, saved, or put in Speak or a new chat.
+  Subtitles can be saved as SRT or VTT, or shown as lines with
+  their times; pressing a line plays the sound from there. The texts or subtitles
+  of a long recording can be saved as one file. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting; the result is a transparent PNG. Up to 20 pictures
@@ -121,12 +128,12 @@ bin/x86_64-linux/bin/WebUIServer
 # Ready: open http://127.0.0.1:8090/ in a browser (Ctrl+C stops)
 ```
 
-With plain `fpc` (the line `scripts/BuildExamples.sh` uses; that script also
-compiles this program):
+With plain `fpc`:
 
 ```bash
-fpc -B -Mobjfpc -Sh -O2 -Funeural -Fu<lazutils>/lib/x86_64-linux \
-  -FU/tmp/webui-units -owebui/server/WebUIServer webui/server/WebUIServer.lpr
+fpc -B -Mobjfpc -Sh -O2 -Funeural -Funeuralcoder \
+  -Fu<lazutils>/lib/x86_64-linux -FU/tmp/webui-units \
+  -owebui/server/WebUIServer webui/server/WebUIServer.lpr
 ```
 
 `<lazutils>` is the LazUtils folder of the Lazarus install
@@ -487,6 +494,7 @@ The main command line options:
 | `--gpu`, `--cpu` | Enable or disable OpenCL for model inference. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--ffmpeg PATH` | The server uses ffmpeg for MP3 downloads in Speak, Music, Synth Music and Synth Sound and for the videos of Image Enlarge and Cut Out (with `ffprobe` beside it). By default the server looks on `PATH`. Everything else works without ffmpeg. |
+| `--coder FOLDER` | Turn on the coding agent, which works in this existing folder and asks in the browser before each command and file. Default off. Only with a loopback `--host`; read [the security notes](docs/SECURITY.md#the-coding-agent) first |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
 

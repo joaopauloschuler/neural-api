@@ -13,13 +13,14 @@
       "name": "Qwen3.8 27B",
       "description": "A very large chat model, newer than Qwen3.6; needs a computer with a very large memory.",
       "recommended": false,
-      "size_bytes": 55575951814,
+      "size_bytes": 55575952204,
       "sources": [
         {
           "repo": "Qwen/Qwen3.8-27B",
           "model_repo": true,
           "files": ["tokenizer.json"],
-          "optional_files": ["tokenizer_config.json", "chat_template.jinja", "generation_config.json"]
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja", "generation_config.json",
+            "preprocessor_config.json"]
         }
       ]
     }

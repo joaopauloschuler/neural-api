@@ -2,7 +2,8 @@
  * transcribe.js -- the Transcribe screen: one sound file chosen (button or drop;
  * file-choice.js) or recorded from the microphone (sound-record.js), decoded and resampled to 16 kHz and mixed to mono when it is
  * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it or of the chosen part, sends it with
- * POST /api/uploads/audio, then POST /api/transcribe; a whole recording over the limit goes as sections, one job each;
+ * POST /api/uploads/audio, then POST /api/transcribe; a whole recording over the limit goes as sections, one job each,
+ * whose texts can be saved as one (transcript-join.js);
  * texts from GET /api/outputs/transcript, their times from the .vtt file beside each. The limits and the languages come from
  * "limits" of the chosen model in GET /api/checkpoints/<id>.
  */
@@ -33,6 +34,8 @@
   var partStart = byId('transcribe-part-start');
   var partEnd = byId('transcribe-part-end');
   var languageSelect = byId('transcribe-language');
+  var spokenRadio = byId('transcribe-task-transcribe');
+  var translateRadio = byId('transcribe-task-translate');
   var reuseNote = byId('transcribe-reuse-note');
   var textBox = byId('transcribe-result-text');
   var copyButton = byId('transcribe-copy');
@@ -40,6 +43,8 @@
   var chatButton = byId('transcribe-chat');
   var timesButton = byId('transcribe-times');
   var timesError = byId('transcribe-times-error');
+  var wholeError = byId('transcribe-whole-error');
+  var wholeNote = byId('transcribe-whole-note');
   var limits = null;              // "limits" of the chosen model
   var wantedLanguage = '';        // remembered or reused, until the model's languages are here
   var languagesKey = null;        // the language list the select holds
@@ -688,7 +693,8 @@
   }
 
   function readForm() {
-    return { language: languagesKey === null ? wantedLanguage : languageSelect.value };
+    return { language: languagesKey === null ? wantedLanguage : languageSelect.value,
+      task: translateRadio.checked ? 'translate' : 'transcribe' };
   }
 
   // values.model comes only from Reuse settings; the sound is not kept, so the note says so.
@@ -699,6 +705,7 @@
         languageSelect.value = isLanguageListed(wantedLanguage) ? wantedLanguage : '';
       }
     }
+    (values.task === 'translate' ? translateRadio : spokenRadio).checked = true;
     if (typeof values.model !== 'string') {
       return;
     }
@@ -724,13 +731,15 @@
     return choice.chosen() ? choice.reason() : 'Choose a sound file first.';
   }
 
-  // The upload, then POST /api/transcribe; no language means Detect. Of several sections only the first
-  // is sent here: the task screen sends the others from sentEntries, also when another sound is chosen by then.
+  // The upload, then POST /api/transcribe; no language means Detect, and no task is sent to a model that
+  // cannot translate. Of several sections only the first is sent here: the task screen sends the others from
+  // sentEntries, also when another sound is chosen by then.
   function requestBody(values) {
     var item = choice.chosen();
     var samples = item.samples;
     var recordingId = webui.newId('rec-');
     var sections = null;
+    var task = limits.can_translate ? values.task : null;
     sentItem = item;
     sentPart = chosenPart(item);
     if (sentPart.isWhole && isOverLimit(item.seconds)) {
@@ -747,6 +756,9 @@
       }
       if (values.language) {
         body.language = values.language;
+      }
+      if (task) {
+        body.task = task;
       }
       if (sections) {
         body.recording = { id: recordingId, part: sections.indexOf(part) + 1, part_count: sections.length,
@@ -777,19 +789,29 @@
     return outputSource(output).name || 'Sound file';
   }
 
-  // "interview.m4a" -> "interview.txt".
-  function fileName(output) {
-    var source = outputSource(output);
-    var base = source.name ? webui.taskScreen.baseName(source.name) : '';
-    return (base || 'transcript-' + output.id) + '.txt';
+  // Whether the text is an English translation; a text without a task is in the spoken language.
+  function isTranslated(output) {
+    return (output.settings || {}).task === 'translate';
   }
 
-  // "English, detected · 3:12 · Whisper Base · took 1 min 2 s".
+  // "interview.m4a" -> "interview".
+  function sourceBase(output) {
+    var source = outputSource(output);
+    return (source.name && webui.taskScreen.baseName(source.name)) || 'transcript-' + output.id;
+  }
+
+  // "interview.m4a" -> "interview.txt", translated "interview (English).txt".
+  function fileName(output) {
+    return sourceBase(output) + (isTranslated(output) ? ' (English)' : '') + '.txt';
+  }
+
+  // "Portuguese, detected, translated to English · 3:12 · Whisper Base · took 1 min 2 s".
   function resultDetailText(output) {
     var info = output.info || {};
     var parts = [];
     if (info.language_name) {
-      parts.push(info.language_name + (info.is_language_detected ? ', detected' : ''));
+      parts.push(info.language_name + (info.is_language_detected ? ', detected' : '') +
+        (isTranslated(output) ? ', translated to English' : ''));
     }
     if (typeof info.duration_seconds === 'number') {
       parts.push(webui.taskScreen.clipDuration(info.duration_seconds));
@@ -831,7 +853,11 @@
   function renderResult(output) {
     var focused = document.activeElement;
     var hadFocus = byId('transcribe-result-body').contains(focused);
+    if (!shownOutput || shownOutput.id !== output.id) {
+      showWholeResult('', '');
+    }
     shownOutput = output;
+    byId('transcribe-whole').hidden = !recordingOf(output);
     webui.setTextIfChanged(byId('transcribe-result-name'), sourceName(output));
     webui.setTextIfChanged(byId('transcribe-result-detail'), resultDetailText(output));
     byId('transcribe-result-note').hidden = !((output.info || {}).cut_part_count > 0);
@@ -845,6 +871,15 @@
     }
   }
 
+  function fetchText(url) {
+    return window.fetch(url, { cache: 'no-store' }).then(function (reply) {
+      if (!reply.ok) {
+        throw new Error('HTTP ' + reply.status);
+      }
+      return reply.text();
+    });
+  }
+
   // The whole text comes from the output's .txt file; a reply for another output is dropped.
   function readText(output) {
     if (shownText && shownText.id === output.id) {
@@ -854,12 +889,7 @@
     shownText = { id: output.id, text: null };
     showText(null);
     var request = shownText;
-    window.fetch(output.url, { cache: 'no-store' }).then(function (reply) {
-      if (!reply.ok) {
-        throw new Error('HTTP ' + reply.status);
-      }
-      return reply.text();
-    }).then(function (text) {
+    fetchText(output.url).then(function (text) {
       if (shownText === request) {
         request.text = text.replace(/\s+$/, '');
         showText(request.text);
@@ -926,12 +956,7 @@
     if (!shownTimes || shownTimes.id !== output.id) {
       var request = { id: output.id, cues: null };
       shownTimes = request;
-      window.fetch(output.vtt_url, { cache: 'no-store' }).then(function (reply) {
-        if (!reply.ok) {
-          throw new Error('HTTP ' + reply.status);
-        }
-        return reply.text();
-      }).then(function (vtt) {
+      fetchText(output.vtt_url).then(function (vtt) {
         return parseCues(vtt, partStartSeconds(output) || 0);
       }).then(function (cues) {
         request.cues = cues;
@@ -954,7 +979,7 @@
 
   // Whether the player holds the sound of the shown text and can play.
   function isShownSoundPlayable() {
-    var recording = (shownOutput.settings || {}).recording;
+    var recording = recordingOf(shownOutput);
     return playableSamples() !== null && !isRecorderBusy() &&
       itemsByOutput[recording ? recording.id : shownOutput.id] === choice.chosen();
   }
@@ -1015,6 +1040,81 @@
     renderResult(shownOutput);
   });
 
+  // ------------------------------------------------------------ the whole recording
+
+  var WHOLE_TYPES = { txt: 'text/plain', srt: 'application/x-subrip', vtt: 'text/vtt' };
+
+  // {id, part, part_count, seconds} of a text made from a section; undefined for another text.
+  function recordingOf(output) {
+    return (output.settings || {}).recording;
+  }
+
+  // Both name the saved file, so they stay true when another text is shown meanwhile.
+  function showWholeResult(note, error) {
+    wholeNote.textContent = note;
+    wholeNote.hidden = note === '';
+    webui.setAlertText(wholeError, error);
+  }
+
+  // Joins the files of all sections of the output's recording and saves them as one; saves nothing when one cannot be read.
+  async function saveWhole(output, format) {
+    var join = webui.transcriptJoin;
+    // "interview (10m00s-20m00s)" -> "interview (whole).txt", translated "interview (whole, English).txt"; see partName.
+    var name = sourceBase(output).replace(/ \([\dhms]+-[\dhms]+\)$/, '') +
+      (isTranslated(output) ? ' (whole, English).' : ' (whole).') + format;
+
+    function refuse(reason) {
+      showWholeResult('', '"' + name + '" was not saved. ' + reason);
+    }
+
+    showWholeResult('', '');
+    try {
+      var entries = join.entriesOf((await webui.api.get('/api/outputs/transcript?limit=200')).outputs, recordingOf(output).id);
+      if (entries.length === 0) {
+        refuse('The texts of this recording are no longer on the server.');
+        return;
+      }
+      var missing = entries.filter(function (entry) {
+        return !entry.output;
+      }).map(join.rangeText).join(', ');
+      var missingText = missing && ' Not transcribed: ' + missing + '.';
+      var spoken = entries.filter(function (entry) {
+        return entry.output && entry.output.info.preview;
+      });
+      var urlField = format === 'txt' ? 'url' : format + '_url';
+      if (spoken.length === 0) {
+        refuse('No speech was found in this recording.' + missingText);
+        return;
+      }
+      var withoutFile = spoken.find(function (entry) {
+        return !entry.output[urlField];
+      });
+      if (withoutFile) {
+        refuse('The text of ' + join.rangeText(withoutFile) + ' has no subtitles. Save the text instead.');
+        return;
+      }
+      var files = await Promise.all(entries.map(function (entry) {
+        return spoken.includes(entry) ? fetchText(entry.output[urlField]) : '';
+      }));
+      webui.taskScreen.saveBlob(new window.Blob([format === 'txt' ? join.joinTexts(entries, files)
+        : join.joinSubtitles(entries, files, format)], { type: WHOLE_TYPES[format] + ';charset=utf-8' }), name);
+      var savedText = '"' + name + '" was saved.' + missingText;
+      showWholeResult(missingText && savedText, '');
+      webui.announce(savedText);
+    } catch (error) {
+      window.console.error('Transcribe: the whole recording could not be read', error);
+      refuse('The texts of this recording could not be read. Try again.');
+    }
+  }
+
+  byId('transcribe-whole').addEventListener('click', function (event) {
+    var item = event.target.closest('[data-whole-format]');
+    if (item) {
+      byId('transcribe-save-whole').focus(); // the menu, which had the focus, closes
+      saveWhole(shownOutput, item.getAttribute('data-whole-format'));
+    }
+  });
+
   function renderItem(output) {
     var row = webui.cloneTemplate('tpl-transcript-row');
     var info = output.info || {};
@@ -1022,7 +1122,8 @@
     webui.fillFields(row, {
       name: sourceName(output),
       preview: info.preview || 'No speech was found in this sound.',
-      duration: typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : ''
+      duration: [typeof info.duration_seconds === 'number' ? webui.taskScreen.clipDuration(info.duration_seconds) : '',
+        isTranslated(output) ? 'in English' : ''].filter(Boolean).join(' · ')
     });
     return row;
   }
@@ -1087,7 +1188,7 @@
     },
     settingsFromOutput: function (output) {
       return { language: (output.settings && output.settings.language) || '',
-        model: output.checkpoint && output.checkpoint.id };
+        task: isTranslated(output) ? 'translate' : 'transcribe', model: output.checkpoint && output.checkpoint.id };
     },
     formFocus: function () {
       if (isRecorderBusy()) {
@@ -1110,6 +1211,7 @@
     if (entry && entry.limits) {
       limits = entry.limits;
       fillLanguages(limits.languages || []);
+      byId('transcribe-task').hidden = !limits.can_translate;
       var item = choice.chosen();
       if (item && !item.isReading && !item.isPartChosen) {
         presetPart(item);

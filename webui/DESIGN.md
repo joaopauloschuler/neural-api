@@ -23,8 +23,9 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/results.js` | The Results screen, and the tools and row builder it shares with Home; see `docs/CLIENT.md` "Results" |
 | `client/js/home-file.js` | The file area on Home; see `docs/CLIENT.md` "Home" |
 | `client/js/chat.js` | The Chat screen |
+| `client/js/coder.js` | The Coder screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js`, `client/js/transcript-join.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge and Cut Out (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
@@ -51,7 +52,7 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-Keep the fixed `.home-tile` elements. The Train, Models and Datasets tiles
+Keep the fixed `.home-tile` elements. The Coder, Train, Models and Datasets tiles
 have no status line. The Synth Music and Synth Sound tiles always show “Ready”.
 Sizes, speeds, file names and voice names in the examples are invented.
 
@@ -62,7 +63,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
+| `data-screen-state` on `#screen-chat`, `#screen-coder`, `#screen-speak`, `#screen-music`, `#screen-synth-sound`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` `unusable` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` in the image import template | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `hub` `downloading` `saved` |
@@ -269,7 +270,7 @@ why a file is refused, or why a tool's screen is busy; then Home stays open and
 the busy screen keeps its own file.
 
 Tiles, in this order in the markup (so the keyboard order is the order on screen): `#home-tile-synth-music`,
-`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-speak`, `#home-tile-transcribe`,
+`#home-tile-synth-sound`, `#home-tile-enlarge`, `#home-tile-chat`, `#home-tile-coder`, `#home-tile-speak`, `#home-tile-transcribe`,
 `#home-tile-music`, `#home-tile-image`, `#home-tile-cutout`, `#home-tile-classifiers`,
 `#home-tile-checkpoints`, `#home-tile-datasets` and `#home-tile-dependencies`.
 “Train Image Classifiers”, “Models” and “Datasets” open the same screens as
@@ -280,10 +281,9 @@ needed.") and `#home-tile-synth-sound` ("Synth Sound", "Make a sound effect: pic
 pitch. No download needed.") are the first two tiles; their status line is always "Ready", like Speak's when its model is on disk.
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
-and 4 columns from 1200 px (two full rows of the first eight tiles: Synth
-Music, Synth Sound, Enlarge, Chat, then Speak, Transcribe, Music, Image; Cut
-Out, Train Image Classifiers, Models and Datasets on the third row, then
-System Dependencies on the fourth). From 1200 px the Home container
+and 4 columns from 1200 px (Synth Music, Synth Sound, Enlarge, Chat; Coder,
+Speak, Transcribe, Music; Image, Cut Out, Train Image Classifiers, Models;
+Datasets, System Dependencies). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -780,6 +780,21 @@ reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
 Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 `data-action="copy-code"`, and the `<code>` element for the code text.
 
+## Coder (`#screen-coder`)
+
+The coding agent, with the header, the message column and the composer of Chat.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#coder-folder` | "Works in &lt;folder&gt;", the whole path as its `title`; the folder is set by `--coder` |
+| `#coder-checkpoint-choice` | The model, the only setting; disabled during a turn |
+| `#coder-new` | "New task": forgets the conversation; disabled during a turn |
+| `#coder-messages` | The task, the reply text, a card per command block and file, notes, the final answer with Copy |
+| `.coder-card` | "Command", "Save file" or "Append to file" with the target path, the whole content with long lines wrapped, then the result. The waiting card has a blue frame, "Run" or "Save file", "Reject" and "Reject ends this task." |
+| `#coder-input`, `#coder-send`, `#coder-stop` | The task box stays enabled; Stop takes the place of Send during a turn |
+| `#coder-no-model` | Without a chat model on disk: a link to Models |
+| `#coder-off` | The one panel while the program runs without `--coder` (screen state `unusable`) |
+
 ## Speak (`#screen-speak`)
 
 | Element | Shows / sends |
@@ -949,8 +964,8 @@ Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 | `#image-reuse-note` | After Reuse settings of an image whose model is not on the server: "The model of this image is not on the server; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
 | `.reuse-undo` in `#image-form` | The same line and **Undo** as on Speak, for the whole Image form, its model and the chosen picture; choosing, removing or making smaller a picture also hides it |
 | `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
-| `#image-count` | Radio buttons "Number of images": 1, 2 or 4; `hidden` until the presets are known, not shown while editing. "4 images are ready." is announced once, at the end. With a fixed seed each image takes the next seed; when the last one would pass `seed_max`, Generate is disabled with "For 4 images, the seed under Advanced can be at most 2147483644." |
-| `#image-highres` | Below the number of images, only for a model with the high res fix (`limits.highres_fix`, Stable Diffusion; `hidden` for Qwen-Image and while editing). The switch `#image-highres-switch` "High res fix" with the hint "Makes the picture at the chosen size, then enlarges and refines it."; while it is on, the line `#image-highres-size` "Enlarges 1.5× to 768 × 768 pixels" (announced politely). While it is on, `#image-highres-scales` shows "Enlarge by" radios, 1.5× and 2× (`limits.highres_fix.scales`). A scale whose enlarged side passes `side_max` has its radio disabled, and `#image-highres-reason` names that scale, its enlarged size and `side_max`; when no scale fits, the switch is disabled with the sentence for the first scale plus "Choose a smaller size to use it.", e.g. "At 768 × 512 the high res fix at 1.5× would make 1152 × 768 pixels; a side may be at most 1024 pixels. Choose a smaller size to use it." The page sets no limit from graphics card memory: a failed graphics card call ends the job with the server's graphics card sentence; when the computer runs out of main memory, the operating system ends the server process and no sentence is shown. The strength is not shown (the model's default, 0.5); no memory estimate |
+| `#image-count` | Radio buttons "Number of images": 1, 2 or 4; `hidden` until the presets are known, not shown while a picture is chosen. "4 images are ready." is announced once, at the end. With a fixed seed each image takes the next seed; when the last one would pass `seed_max`, Generate is disabled with "For 4 images, the seed under Advanced can be at most 2147483644." |
+| `#image-highres` | Below the number of images, only for a model with the high res fix (`limits.highres_fix`, Stable Diffusion; `hidden` for Qwen-Image and while a picture is chosen). The switch `#image-highres-switch` "High res fix" with the hint "Makes the picture at the chosen size, then enlarges and refines it."; while it is on, the line `#image-highres-size` "Enlarges 1.5× to 768 × 768 pixels" (announced politely). While it is on, `#image-highres-scales` shows "Enlarge by" radios, 1.5× and 2× (`limits.highres_fix.scales`). A scale whose enlarged side passes `side_max` has its radio disabled, and `#image-highres-reason` names that scale, its enlarged size and `side_max`; when no scale fits, the switch is disabled with the sentence for the first scale plus "Choose a smaller size to use it.", e.g. "At 768 × 512 the high res fix at 1.5× would make 1152 × 768 pixels; a side may be at most 1024 pixels. Choose a smaller size to use it." The page sets no limit from graphics card memory: a failed graphics card call ends the job with the server's graphics card sentence; when the computer runs out of main memory, the operating system ends the server process and no sentence is shown. The strength is not shown (the model's default, 0.5); no memory estimate |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
 | `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), seed (hint as in Music) |
 | `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 17 GB of memory while it works (an estimate). The server has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above the server's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"), in Chat also Regenerate, "Continue the answer" and Send again; Cancel sends nothing, keeps an open edit box and puts the focus back |
@@ -982,24 +997,25 @@ Fixed into the form; the size is the one asked, before the high res fix),
 Editing is part of the Image screen, not a screen of its own; the server side
 is `POST /api/image-edit` ([`docs/API.md`](docs/API.md#image-edit), "What the
 page must do"). It is offered only while the chosen model is on the server
-and can edit (catalogue `can_edit`, Qwen-Image 2.1; Stable Diffusion cannot).
-`#image-form` has `data-mode` `draw` (no image chosen: a new image, as above)
-or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
-`"edit"` show only in that mode (CSS).
+and can edit (catalogue `can_edit`, Qwen-Image 2.1; Stable Diffusion starts
+from an image instead, see below). `#image-form` has `data-mode` `draw` (no
+image chosen: a new image, as above), `edit` (an image chosen) or `start` (an
+image chosen for Stable Diffusion); a part with `data-show-mode="draw start"`
+shows only in the modes it names (CSS).
 
 | Element | Shows / sends |
 | --- | --- |
-| `#image-picture` | Above the description, `hidden` unless the chosen model can edit. Label "Start from an image (optional)" |
+| `#image-picture` | Above the description, `hidden` unless the chosen model can edit or start from an image. Label "Start from an image (optional)" |
 | `#image-drop` | The drop area of Image Enlarge (`data-state` `empty` / `chosen`, the same shared classes `file-choice-*` and behaviour): "Drop an image here, or paste one.", `#image-choose` "Choose an image" (hidden `#image-file`); a file dropped on the screen or pasted while editing is offered is chosen. `chosen`: preview `#image-choice-image`, name `#image-choice-name`, `#image-choice-size` "640 × 480 → 1184 × 896" (the edited size from `limits.edit`; "Reading the image…" meanwhile), `#image-choice-shrink` "Use it at 2508 × 1672" (as `#cutout-choice-shrink`, only when the edit takes that shape; then "2508 × 1672 → 1248 × 832 · made smaller from 6000 × 4000"), `#image-choose-other` "Choose another image" and `#image-choice-remove` "Remove the image" (back to a new picture; the focus goes to "Choose an image"). Only a dragged file is taken (dragged text still goes into a text box); a paste into a text box while the clipboard also holds text stays text. While the file is sent the buttons wait with "Wait until the image has been sent." (`#image-choose-reason`). After a choice by a button the focus goes to Edit, to the description while it is empty, to "Choose another image" when the image is refused |
 | `#image-prompt` and its label | Label "What to change" in `edit` mode ("Describe the image" in `draw`); placeholder "For example: Make the red ball blue (Ctrl+Enter edits)" |
-| `#image-size`, `#image-sampler-box` | `data-show-mode="draw"`: hidden while editing (the edited image keeps the shape of the original; Qwen-Image has no sampler) |
+| `#image-size`, `#image-sampler-box` | `data-show-mode="draw start"`: hidden while editing (the edited image keeps the shape of the original; Qwen-Image has no sampler) |
 | `#image-steps` | Placeholder `defaults.edit_steps` (40) while editing, `defaults.steps` otherwise. Advanced is otherwise as for a new image |
 | `#image-send-status` | `role="status"` above the button: "Preparing the image…" / "Sending the image…" during the upload, as on Image Enlarge |
 | `#image-submit` | "Edit" (pencil icon) in `edit` mode, "Generate" otherwise; while editing its `data-label` is "Edit", the word `#image-swap-note` then uses ("Edit first replaces it with …") |
 | `#image-submit-reason` | While editing, in this order: "Wait until the image has been read." while the browser opens it (also on Image Enlarge); "The original image of this edit could not be loaded; choose it again." after a Reuse settings whose original could not be read (also announced); the image's refusal (Image Enlarge's pixel and file-size sentences with the model's name, "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. …", "This file is larger than 32 MB; Qwen-Image 2.1 takes files up to that size. …"; for a shape the model cannot make the server's `image_shape_not_supported` sentence, "This image is 4000 × 900 pixels; the edited image would be 2144 × 480 pixels, and a side may be at most 2048 pixels. Choose an image at most 4 times as wide as it is tall (or as tall as it is wide), or crop this one first."); "Describe what to change first."; "The instruction has 1,001 characters; …" |
 | Progress | As for an image (`#image-progress-text`: the job's detail, "Reading the image", "Reading the image to edit", "Reading the description", "Step 12 of 40" with the ETA, "Finishing the image"), with the part being read named while the detail is "Preparing the model for this request": "Preparing the model for this request (part 2 of 5)". An edit reads five parts per request (vision encoder, image encoder, text encoder, image network, image decoder); its phase lines read "Reading the model (part 1 of 5)" … "(part 5 of 5)" in the phase log and Details, in the same numbering (a new image: "part 1 of 3" … "3 of 3"). The bar is indeterminate until the steps run; the elapsed time moves every poll |
 | Words of an edit's job | Error title "The image was not edited.", "Press Edit again.", announcement "The edited image is ready." (a job titled "Edit · …") |
-| `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited", `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
+| `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited" ("New" for an image that started from it), `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
 | `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on the server edits: "Editing needs Qwen-Image 2.1, which is not on the server. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
 | `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason` | The same on Image Enlarge's and Cut Out's result (`"kind": "upscale"`, `"cutout"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out" |
@@ -1007,6 +1023,24 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
 | Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from the server.' |
+
+### Start from an image (Stable Diffusion)
+
+The same drop area makes a new image from the chosen one (`data-mode`
+`start`, `POST /api/image` with `strength`). The form stays that of a new
+image, without "Number of images" and "High res fix"; the button stays
+"Generate". The words of an edit are not used.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#image-choice-size` | "640 × 480 → 512 × 768": the chosen size, drawn again when the size changes |
+| `#image-strength-box`, `#image-strength`, `#image-strength-value` | Below the description: the slider "How much to change", 5 to 100 % in steps of 5, starting at the model's default (60%), and "Low keeps the picture. High follows the description." (`#image-strength-help`) |
+| `#image-size` | Under the sizes: "The image is cropped to the chosen shape." |
+| `#image-submit-reason` | 'Raise Steps or "How much to change": 10 steps at 5% leaves no step to run.' |
+| `#image-progress-text` | "Reading the image", then "Step 3 of 15": the steps that run, 25 at 60% |
+| `#image-result-detail`, the card | "Started from photo.jpg · 60% changed · 512 × 768 · 25 steps · …" ("Started from an earlier image", "… an enlarged image", "… a cut-out"); the card shows the description alone |
+| Reuse settings | As for a new image, with the slider and the same picture, found as for an edit; "High res fix" off |
+| Delete | "Delete this image?", with the sentence of an edit about the copy of the original |
 
 ## Image Enlarge (`#screen-enlarge`)
 
@@ -1111,7 +1145,8 @@ says "Text" with a microphone icon.
 | `#transcribe-reuse-note` | After Reuse settings while no file is chosen: "The sound itself is not kept: choose the sound file again." (before it "The model of this text is not on the server; the model was left as it is." when that is so); also announced; `hidden` again at the next choice or Transcribe |
 | `#transcribe-send-status` | `role="status"`: "Preparing the sound…" while the page builds the WAV of the sound it decoded at the choice, "Sending the sound…" during `POST /api/uploads/audio`; empty otherwise |
 | `#transcribe-part` | "How much of the recording": "Whole recording" (`#transcribe-part-whole`) or "Part" (`#transcribe-part-range`); `hidden` until the sound and the model's limits are known. Whole is chosen for a new sound; above `limits.seconds_max` `#transcribe-part-note` says "Sent as 13 sections of at most 10:00.", and Part starts as 0:00 to 10:00. Part shows "From" (`#transcribe-part-start`) and "To" (`#transcribe-part-end`), which take "90", "1:30", "1:02:03" and a decimal part; empty is the start or the end. "Use player position" under each (`#transcribe-part-start-player`, `#transcribe-part-end-player`) fills in the player's position to a tenth of a second. Another sound resets it; it waits while the sound is sent |
-| `#transcribe-language` | "Language": "Detect" first (the default, sends no `language`), then the model's `limits.languages` by name ("Afrikaans", "Albanian", ...); hint `#transcribe-language-hint` "Detect picks the language from at most the first 30 seconds." |
+| `#transcribe-language` | "Language": "Detect" first (the default, sends no `language`), then the model's `limits.languages` by name ("Afrikaans", "Albanian", ...); hint `#transcribe-language-hint` "The language spoken in the sound. Detect picks it from at most the first 30 seconds." |
+| `#transcribe-task` | "Text in": "The spoken language" (`#transcribe-task-transcribe`, the default) or "English (translated)" (`#transcribe-task-translate`); hint `#transcribe-task-hint` "A small model may leave out or mistranslate words; a larger one translates better." `hidden` for an English-only model, which gets no `task`; the choice is kept |
 | `#transcribe-checkpoint-choice`, `#transcribe-checkpoint-select` | The model choice ("Model: Whisper Base" with one model on disk), "More models" to `#checkpoints/transcribe` |
 | `#transcribe-memory-warning`, `#transcribe-swap-note` | As on the other screens ("... Transcribe first replaces it with Whisper Base, ...") |
 | `#transcribe-submit`, `#transcribe-stop`, `#transcribe-submit-reason` | "Transcribe" / "Stop". Reasons: "Choose a sound file first."; "Wait until the sound has been read."; "This sound file cannot be read by this browser. Choose another file."; above 1 GB, before the file is read: "This file is larger than 1.0 GB; this program takes recordings up to 2:00:00. Choose a shorter recording, or save only its sound."; over 2 hours: "This recording is 2:00:01 long; this program takes at most 2:00:00. Choose a shorter recording, or cut this one first." (the length rounded up, so it never reads as the limit); for a part: "From must be a time such as 90, 1:30 or 1:02:03, or empty for the recording's start." (To: "... the recording's end."), "From must be before the end of the recording (12:00).", "To is past the end of the recording (12:00).", "Choose a To time later than From.", "The part must be at least a tenth of a second long.", "The part is 10:01 long; this program takes at most 10:00 at a time. Choose a shorter part."; under a tenth of a second the server's "This sound file holds no sound, or less than a tenth of a second. Choose another file." |
@@ -1119,20 +1154,22 @@ says "Text" with a microphone icon.
 | `#transcribe-progress-text`, `#transcribe-progress-eta`, `#transcribe-progress-bar` | The job's detail: "Reading the sound", "Part 2 of 7", "Saving the text" (the live region), for a recording sent in sections after "Section 3 of 13 · "; "Sending the section" while none runs; "Starts after Image · cat (about 40 s left)" while it waits; elapsed time and ETA (not live); fraction |
 | `#transcribe-error`, `#transcribe-error-title`, `#transcribe-error-text` | "The sound was not transcribed." and the server's sentence (an upload or request refusal, a failed job, lost contact, a restarted program). After sections: "12 of 13 texts were made." and the failed ones by name; after a reload that lost some "The page was reloaded before 5 sections were sent. Choose the recording again and transcribe the missing part." |
 | `#transcribe-result-empty` | "Your text appears here." while there is no text |
-| `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0; `#transcribe-result-part-note` "Times in the saved subtitles count from the start of the part." for a part with subtitles |
+| `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language; for a translation "Portuguese, detected, translated to English · ..."); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0; `#transcribe-result-part-note` "Times in the saved subtitles count from the start of the part." for a part with subtitles |
 | `#transcribe-times` | "Show times" / "Show text" (`#transcribe-times-label`): the result area holds the subtitles, one line per cue (`.transcript-cue`: "0:12" and its text; "Reading the times…" meanwhile; for a part the times are those of the whole recording), or the text; the choice stays for the next results. While the sound this page sent for the text is still chosen and no recording runs, each line is a button "Play from 0:12" that plays the sound from its time, also when the player was paused; Pause is in `#transcribe-player`. Otherwise, also after a reload or when the same file is chosen again, the lines are plain. `hidden` for a text without subtitles, which shows its text |
 | `#transcribe-times-error` | `role="alert"`: "The times could not be read. Press Show times to try again.", and the text shows again; or, when the browser refuses to play, "The sound could not be played. Press the line again." |
-| `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt"). `hidden` for a text without subtitles |
+| `#transcribe-subtitles` | "Save subtitles" (`#transcribe-save-subtitles`), a menu: `#transcribe-save-srt` "SRT (most players)" and `#transcribe-save-vtt` "VTT (web pages)", named as "Save text" with `.srt` / `.vtt` ("interview.srt", "interview (English).srt"). `hidden` for a text without subtitles |
+| `#transcribe-whole` | "Save whole recording" (`#transcribe-save-whole`), only for a text of a recording sent in sections: a menu "Text", "SRT (most players)", "VTT (web pages)" that saves the texts of all sections as one file, "interview (whole).txt", translated "interview (whole, English).txt"; subtitle times count from the start of the recording. Text puts a blank line between sections. A missing section (failed, stopped, deleted, not sent) leaves "[Not transcribed: 20:00 to 29:41]" in the text and a gap in the subtitles |
+| `#transcribe-whole-note`, `#transcribe-whole-error` | '"interview (whole).txt" was saved. Not transcribed: 20:00 to 29:41.', shown only when sections are missing; announced after every save. The alert: '"interview (whole).srt" was not saved. ' and "The texts of this recording could not be read. Try again.", "The text of 10:00 to 20:00 has no subtitles. Save the text instead.", "The texts of this recording are no longer on the server." or "No speech was found in this recording.", followed by " Not transcribed: 20:00 to 29:41." when sections are missing |
 | `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, also while the times are shown; the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
 | `#transcribe-speak`, `#transcribe-chat` | "Speak" puts the text in Speak ([Speak](#speak-screen-speak)). "Ask in Chat" opens a new chat with the text and a blank line in the message box and the cursor at the end; nothing is sent, and unsent text of the open chat stays with that chat. When the open chat has files not yet sent, a dialog asks first: "Start a new chat?" "The files not yet sent in the open chat are removed." Start new chat / Cancel. Both buttons are disabled with the reasons of "Copy text", in `#transcribe-copy-reason` |
-| `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", else "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on the server, and the language; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from the server.') |
+| `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", translated "interview (English).txt"; without a name "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on the server, the language and "Text in"; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from the server.') |
 | `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
 | `#transcribe-recent-note`, `#transcribe-recent-more` | "The server holds up to 200 texts and deletes the oldest automatically. Texts marked Keep stay (3 of at most 100). The sound files are not kept." and Show more |
 
 Row (`tpl-transcript-row`): `data-action="open"`, a button holding the file
 name (`data-field="name"`), the start of the text (`preview`, the server's
 `info.preview`, cut by CSS to two lines; "No speech was found in this
-sound." when empty) and the length (`duration`, "3:12"); then
+sound." when empty) and the length (`duration`, "3:12", translated "3:12 · in English"); then
 `data-action="download"` ("Save text") and `delete`. Announcements: "The text
 is ready.", "Stopped.", "Text deleted.", the failure title and sentence. The
 focus goes to the text after the job, to Stop after Transcribe. Sections: each gives its own
@@ -2197,6 +2234,9 @@ screen opens from another screen, not on a move inside it.
   (`upload_bytes_max`), never memory; the result item with `url`,
   `input_url` and `info` (input and output sizes, `has_alpha`, `tile_count`,
   `elapsed_seconds`); progress as parts ("Enlarging part 12 of 48") with ETA.
+- Start from an image (`POST /api/image` `upload` or `output`, `strength`): per
+  image model `limits.start_image` (the default strength and the input limits);
+  the result item with `input_url`, `settings.source` and `settings.strength`.
 - Image edit (`POST /api/image-edit`, "Image edit" above): per image
   model `can_edit` in `/api/catalogue`; `limits.edit` (the edited picture's
   pixels, side multiple and largest side; the input limits as Image Enlarge);

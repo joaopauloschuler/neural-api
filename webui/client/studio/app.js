@@ -262,18 +262,10 @@ function busy(delta) {
 }
 
 const TEXT_PROBLEMS = "the score file has typed text with problems: fix or revert it first";
-const sectionNames = () => JSON.stringify(outline()?.sections.map((s) => s.name) ?? []);
 
-// Autosave edits in order. A refused edit resolves to {ok: false, problems}. An edit that names a
-// section by its index is refused when the score text saved before it changed the sections.
-function commit(ops, label, beforeShow) {
-  const byIndex = ops.some((o) => o.op === "add_section" || o.path?.startsWith("sections["));
-  const sections = state.typing && byIndex ? sectionNames() : null;
-  return commitWith((version) => {
-    if (sections !== null && sections !== sectionNames()) return refuse("The sections changed. Try again.");
-    return api.edit(version, ops, label);
-  }, beforeShow);
-}
+// Autosave edits in order. A refused edit resolves to {ok: false, problems}. An edit that needs a
+// section's index is built in `commitWith`, as an edit saved before it can move the section.
+const commit = (ops, label, beforeShow) => commitWith((version) => api.edit(version, ops, label), beforeShow);
 
 // Save waiting score text first, then what `send` asks on top of it. While that text is not saved
 // the edit is refused, as the text would replace it later.

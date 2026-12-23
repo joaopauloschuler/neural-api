@@ -485,9 +485,10 @@
       },
       chosenText: function (item) {
         var result = config.resultSize(item.width, item.height);
+        var resultWords = typeof config.resultWords === 'function' ? config.resultWords() : config.resultWords;
         return (item.name ? item.name + ': ' : '') + sizeText(item.width, item.height) + ' pixels' +
           changesText(item, ', ') +
-          (result ? ', ' + config.resultWords + ' ' + sizeText(result.width, result.height) : '') + '.';
+          (result ? ', ' + resultWords + ' ' + sizeText(result.width, result.height) : '') + '.';
       },
       renderChosen: function (item) {
         if (!item || item.isReading || item.problem) {
@@ -565,10 +566,16 @@
       resultImage.style.background = background ? backgroundCss(background) : '';
     }
 
+    // Names the result's end of the range: the word in its value text, and the visible label.
+    function setResultWords(word, endLabel) {
+      resultWord = word;
+      compareControl.querySelector('.compare-ends').lastElementChild.textContent = endLabel;
+      setWipe();
+    }
+
     // Takes another view's comparison ({resultWord, resultEnd, wipe, background}).
     function setComparison(comparison) {
-      resultWord = comparison.resultWord;
-      compareControl.querySelector('.compare-ends').lastElementChild.textContent = comparison.resultEnd;
+      setResultWords(comparison.resultWord, comparison.resultEnd);
       range.value = comparison.wipe;
       setBackground(comparison.background);
       setWipe();
@@ -587,7 +594,7 @@
         });
       });
     }
-    return { show: show, setComparison: setComparison, setBackground: setBackground };
+    return { show: show, setResultWords: setResultWords, setComparison: setComparison, setBackground: setBackground };
   }
 
   // ------------------------------------------------------------ actual size

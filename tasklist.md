@@ -1965,6 +1965,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Image, starting from a picture with OpenCL on: the VAE encoder net keeps
+      its graphics card memory during the steps and for later images, until the
+      size changes. The high res fix frees it after the encode
+      (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
+      (`webui/server/uwebuiimage.pas`) does not. Read in the code.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
@@ -2083,13 +2088,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio: a save reply that redraws the controls closes an open
       select list, and empties a text field being typed in (accent, a slider's
       number), except the steps, chords, name, bars, tempo and seed fields.
-- [ ] Synth Studio, timeline (`setBars`, `webui/client/studio/timeline.js`):
-      quick arrow keys on a section's edge add one bar in all, as each counts
-      from the saved length.
-- [ ] Synth Studio, section bar (`onSectionBarClick`,
-      `webui/client/studio/timeline.js`): "own chords" and "use the score's"
-      pressed before a duplicate or move is saved change the wrong section, as
-      they address it by index.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
@@ -2109,8 +2107,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Transcribe, subtitles (`GroupSubtitleCues`, `uwebuitranscribe.pas`): a
       full stop after an abbreviation ("Mr. Smith") ends a cue, a cue can be as
       short as 1 ms, and text without spaces can wrap before a closing quote.
-- [ ] Transcribe, a recording sent in sections: "Save whole" is missing (one
-      text, SRT or VTT of all sections; `settings.recording` groups them).
 - [ ] Transcribe: a failed or stopped section cannot be sent again into its
       recording; the user must transcribe that part by itself.
 - [ ] Transcribe, "Show times" on a phone: the player is above the text, so
@@ -2128,6 +2124,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Chat on plain HTTP (no Web Locks): a tab whose page is blocked for more
       than 250 ms cannot answer a claim, so another tab can take the chat it is
       answering (`claimConversation`, `webui/client/js/chat.js`).
+- [ ] Chat: when the chosen model disappears while the memory question is open,
+      the model used instead is loaded without its own question
+      (`confirmChatMemory`, `webui/client/js/chat.js`). Read in the code.
 - [ ] Chat: a draft typed in one tab can replace the text typed in the same chat
       in another tab (`webui/client/js/chat.js`).
 
@@ -2708,11 +2707,13 @@ Open points left by removed tasks:
         (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
         transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
         wire it if a real Nemotron-H-MoE checkpoint sets it.
-- [ ] The two published Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
-      Nemotron-3.5-Lightning) store one tensor per expert
-      (`experts.N.up_proj.weight`); `LoadMoEExpertSlab` needs one
-      `experts.up_proj` tensor. Lightning also has `mtp.*` tensors, which the
-      importer refuses as unexpected.
+- [ ] The full Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
+      Nemotron-3.5-Lightning) have not been run; fit, speed and build time
+      are unmeasured. `BuildNemotronHFromSafeTensorsWithConfig` wires each
+      routed expert as its own layer chain, so every token computes all 128
+      routed experts. A sparse path needs a non-gated relu² mode in the
+      expert bank: `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
+      hard-code SwiGLU and have no int4 path.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
       `LoadImportJSONObject`, `BuildFromPretrained`, `ReadModelType` and
       `ReadConfigInt` of `neuralchatengine.pas`. The other config readers that
@@ -5865,3 +5866,32 @@ Open points:
 
 Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
 the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).
+
+## neuralcoder: a terminal coding agent (owner's request of 2026-12-23)
+
+A terminal program in Free Pascal in the manner of bpsa
+(`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
+calling: it acts by writing OS shell commands inside `<runcode></runcode>`,
+writes files with `<savetofile>` and `<appendtofile>`, and ends a turn with
+`<final_answer></final_answer>`. A tool is an executable in the file system.
+neuralcoder does not depend on Python in any form (program, tools, tests,
+build): bpsa is a source of ideas only. All of the code lives in the folder
+`neuralcoder/` at the repository root: the units (loop, tag parsing,
+command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
+README. Tasks are done in this order, each by one coding agent and then one
+reviewer.
+
+- [ ] NC3 — https providers on Windows: OpenSSL does not read the certificate
+      store of Windows, so every server is refused unless `SSL_CERT_FILE` names
+      a file of trusted certificates. `TNCVerifiedSocketHandler` should add the
+      root certificates of that store (`crypt32`) to the OpenSSL context. A stop
+      there also waits for the next bytes of the server: OpenSSL takes the short
+      read time limit of the other platforms for a broken connection.
+- [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
+      the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
+      handler there.
+- [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
+      shortened" also when steps were left out: `coder.js` ignores the text of
+      the `reduction` event. The screenshot note of the system prompt is
+      offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
+      (X11 programs) do not work.

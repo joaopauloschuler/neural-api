@@ -26,6 +26,8 @@ Coded by Claude (AI).
 //                     "width"? + "height"?, "steps"?, "guidance"?, "seed"?,
 //                     "sampler"?, "karras_sigmas"?, "highres_fix"?: {"scale",
 //                     "strength"?}}  -> the job
+//                     and to start from a picture: {"upload", "name"? |
+//                     "output"}, "strength"?
 //   POST /api/image-edit  {"upload": "<id>", "name"? | "output": {"kind",
 //                     "id"}, "prompt", "model"?, "negative_prompt"?,
 //                     "steps"?, "guidance"?, "seed"?}  -> the job
@@ -34,9 +36,10 @@ Coded by Claude (AI).
 // family when needed and writes a PNG into the output store. The families
 // differ only in a TWebUIImagePipeline subclass: both keep their parts
 // between images (Stable Diffusion rebuilds its networks for a new size from
-// the weights in memory). A TWebUIImageEditJob
-// changes a source image (an upload or an output) by the prompt into an
-// "image" output with the input beside it (<id>.input.png, "input_url").
+// the weights in memory). A TWebUIImageWithInputJob has a source image (an
+// upload or an output) and makes an "image" output with the input beside it
+// (<id>.input.png, "input_url"): TWebUIImageEditJob changes the source by the
+// prompt, TWebUIImageStartJob starts the denoising from it.
 
 {$mode objfpc}{$H+}
 
@@ -92,7 +95,12 @@ type
     procedure GenerateEdit(const Prompt, NegativePrompt: string;
       Source: TNNetVolume; TargetArea: double; StepCount: integer;
       Guidance: double; Seed: cardinal; Image: TNNetVolume); virtual;
-    // The guidance scale the last Generate or GenerateEdit ran (1: none).
+    // Generate from Source (Width, Height, 3) of 0..255 noised to Strength
+    // (above 0, at most 1). Base: raises (the family cannot).
+    procedure GenerateFromImage(const Prompt, NegativePrompt: string;
+      Source: TNNetVolume; Strength: double; StepCount: integer;
+      Guidance: double; Seed: cardinal; Image: TNNetVolume); virtual;
+    // The guidance scale the last image ran (1: none).
     property AppliedGuidance: double read FAppliedGuidance;
     // The scheduler the checkpoint configures; '' when the pipeline names none.
     function SchedulerName(): string; virtual;
@@ -108,9 +116,10 @@ type
     procedure SelectHighResFix(Scale, Strength: double); virtual;
     // During Generate; base: pass 0 of 1.
     function CurrentPass(): TWebUIImagePass; virtual;
-    // The step events of the high res fix's pass for StepCount, at the
-    // selected strength and sampler. Base: 0 (none).
-    function HighResPassStepCount(StepCount: integer): integer; virtual;
+    // The step events of a run of StepCount that starts from an image at
+    // Strength (also the high res fix's pass), with the selected sampler. Base: 0.
+    function Img2ImgStepCount(StepCount: integer; Strength: double): integer;
+      virtual;
     // The weight format of each part, set by the family's subclass.
     property WeightFormat: string read FWeightFormat;
     property OnStage: TWebUIImageStageEvent read FOnStage write FOnStage;
@@ -123,6 +132,7 @@ type
   private
     FPipeline: TStableDiffusionPipeline;
     FIsLoaded: boolean;
+    FIsEncodingImage: boolean;  // GenerateFromImage before its first step
     // The scheduler config's choice, which SelectSampler(-1, -1) restores.
     FModelSampler: TNNetSamplerMethod;
     FModelAlgorithm: TNNetDPMSolverAlgorithm;
@@ -136,6 +146,10 @@ type
     procedure Generate(const Prompt, NegativePrompt: string; Width, Height,
       StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume);
       override;
+    // Generate with a TStableDiffusionImg2Img as the pipeline's Conditioner.
+    procedure GenerateFromImage(const Prompt, NegativePrompt: string;
+      Source: TNNetVolume; Strength: double; StepCount: integer;
+      Guidance: double; Seed: cardinal; Image: TNNetVolume); override;
     function SchedulerName(): string; override;
     // Sets the pipeline's Sampler and KarrasSigmas; no file is read.
     procedure SelectSampler(SamplerPos, KarrasChoice: integer); override;
@@ -145,7 +159,8 @@ type
     procedure SelectHighResFix(Scale, Strength: double); override;
     // GeneratePassIndex, GeneratePassCount and GenerateStepOffset.
     function CurrentPass(): TWebUIImagePass; override;
-    function HighResPassStepCount(StepCount: integer): integer; override;
+    function Img2ImgStepCount(StepCount: integer; Strength: double): integer;
+      override;
   end;
 
   // Qwen-Image 2.1: int4 transformer, int8 text encoder, fp32 VAE decoder,
@@ -190,7 +205,7 @@ type
   TWebUIImageJob = class(TWebUIGenerateJob)
   private
     FPipeline: TWebUIImagePipeline;  // during Generate
-    FStepCount: integer;       // the denoising steps asked
+    FStepCount: integer;       // the denoising steps the user sees
     FHighResStepCount: integer;  // the high res fix pass's steps; 0: none
     FHighResWidth, FHighResHeight: integer;
     FRunStepCount: integer;    // the pipeline's steps (PNDM: one more)
@@ -211,8 +226,12 @@ type
     // The size the nets build for: the high res fix's from its first decode on.
     procedure PassSize(out Width, Height: integer);
   protected
+    FEncodingSourceText: string;  // the detail of wisEncodeImage
     // The steps of a request without "steps".
     function DefaultStepCount(): integer; virtual;
+    // The steps shown of the StepCount asked: all of them.
+    function PlannedStepCount(Pipeline: TWebUIImagePipeline;
+      StepCount: integer): integer; virtual;
     // Runs Pipeline for Settings into Image in [0, 1]; Info may get fields.
     procedure RunPipeline(Pipeline: TWebUIImagePipeline; StepCount: integer;
       Guidance: double; Seed: cardinal; Image: TNNetVolume;
@@ -231,18 +250,14 @@ type
       ASettings: TJSONObject; AStepDelayMs: integer);
   end;
 
-  // Changes the source image of Settings by Settings.prompt into a PNG with
-  // the input beside it; the upload is deleted when the job ends.
-  TWebUIImageEditJob = class(TWebUIImageJob)
+  // An image job with a source image, kept beside the output as its input;
+  // the upload is deleted when the job ends.
+  TWebUIImageWithInputJob = class(TWebUIImageJob)
   private
     FSource: TWebUISourceFile;
   protected
-    // The entry's defaults.edit_steps.
-    function DefaultStepCount(): integer; override;
-    procedure RunPipeline(Pipeline: TWebUIImagePipeline; StepCount: integer;
-      Guidance: double; Seed: cardinal; Image: TNNetVolume;
-      Info: TJSONObject); override;
-    function GenerateFailureText(const Reason: string): string; override;
+    // ReadImageSource into Source and the input; Info gets the size read.
+    procedure ReadSource(Source: TNNetVolume; Info: TJSONObject);
     procedure Finished(); override;
   public
     // ASettings carries the source (CheckImageSourceRequest); the
@@ -254,8 +269,43 @@ type
     destructor Destroy; override;
   end;
 
-  // POST /api/image. The catalogue and the store are not owned.
+  // Draws Settings.prompt starting from the source image, which Settings.strength
+  // changes; the input becomes the picture used: cropped, at the output's size.
+  TWebUIImageStartJob = class(TWebUIImageWithInputJob)
+  protected
+    // The steps that Settings.strength leaves.
+    function PlannedStepCount(Pipeline: TWebUIImagePipeline;
+      StepCount: integer): integer; override;
+    procedure RunPipeline(Pipeline: TWebUIImagePipeline; StepCount: integer;
+      Guidance: double; Seed: cardinal; Image: TNNetVolume;
+      Info: TJSONObject); override;
+  public
+    constructor Create(const ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer);
+  end;
+
+  // Changes the source image by Settings.prompt.
+  TWebUIImageEditJob = class(TWebUIImageWithInputJob)
+  protected
+    // The entry's defaults.edit_steps.
+    function DefaultStepCount(): integer; override;
+    procedure RunPipeline(Pipeline: TWebUIImagePipeline; StepCount: integer;
+      Guidance: double; Seed: cardinal; Image: TNNetVolume;
+      Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor Create(const ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer);
+  end;
+
+  // POST /api/image. The catalogue and the stores are not owned.
   TWebUIImageFeature = class(TWebUIGenerateFeature)
+  private
+    FUploads: TWebUIUploadStore;
   protected
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
@@ -264,7 +314,7 @@ type
       Settings: TJSONObject): TWebUIGenerateJob; override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
-      AStore: TWebUIOutputStore);
+      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
   // POST /api/image-edit. The catalogue and the stores are not owned.
@@ -287,7 +337,7 @@ const
   // The detail while a pipeline reads or rebuilds a part before the steps.
   csWebUIImagePreparingText = 'Preparing the model for this request';
   csWebUIImageEncodingText = 'Reading the description';
-  // The detail while an edit's source image is read and encoded.
+  // The details while a source image is read, and while an edit's is encoded.
   csWebUIImageReadingSourceText = 'Reading the image';
   csWebUIImageEncodingSourceText = 'Reading the image to edit';
   // The phase line and detail of a Stable Diffusion rebuild for a new size.
@@ -308,10 +358,11 @@ const
      'Reading the image encoder');
 
 // Checks a POST /api/image body: true with Entry and Settings (prompt, width,
-// height, the fields given, highres_fix's strength resolved; caller frees).
+// height, the fields given, strengths resolved; caller frees). HasSource: it
+// names a picture to start from, which CheckImageSourceRequest then takes.
 function CheckImageRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
-  out Settings: TJSONObject; out Status: integer;
+  out Settings: TJSONObject; out HasSource: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 // The size the high res fix at Scale makes of Width x Height: each side as
 // TStableDiffusionPipeline.HighResSizeFor rounds it (HighResSide).
@@ -340,7 +391,7 @@ function CreateWebUIImagePipeline(const Family, Folder: string;
 implementation
 
 uses
-  Math, neuraldatasets, neuralhftokenizer
+  Math, neuraldatasets, neuralhftokenizer, neuralimageresize
   {$IF DEFINED(LINUX) AND NOT DEFINED(ANDROID)}, dynlibs{$ENDIF};
 
 // glibc keeps what the compute thread freed (the read weights, the nets of the
@@ -418,9 +469,9 @@ begin
   Result := true;
 end;
 
-// True when the high res fix's pass runs a step: the library's rule
-// (Img2ImgStartStep raises when none runs); the pipeline is not needed.
-function HasHighResPassStep(StepCount: integer; Strength: double): boolean;
+// True when a run from an image at Strength (also the high res fix's pass)
+// has a step: Img2ImgStartStep raises when none; no pipeline is needed.
+function HasImg2ImgStep(StepCount: integer; Strength: double): boolean;
 begin
   try
     TNNetDiffusionScheduler.Img2ImgStartStep(StepCount, Strength);
@@ -443,7 +494,7 @@ end;
 
 function CheckImageRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
-  out Settings: TJSONObject; out Status: integer;
+  out Settings: TJSONObject; out HasSource: boolean; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Node, WidthNode, HeightNode: TJSONData;
@@ -561,13 +612,57 @@ var
         ' %d pixels. Choose a smaller size, or turn "High res fix" off.', [Width, Height, HighResWidth, HighResHeight, MaxSide]), Status,
         ErrorCode, ErrorText));
     StepCount := Fields.Get('steps', ImageDefaultSteps(Entry));
-    if not HasHighResPassStep(StepCount, Strength) then
+    if not HasImg2ImgStep(StepCount, Strength) then
       Exit(WebUIRefuse(400, 'highres_steps_too_few', Format('The high res fix' +
         ' refines with Steps times its strength (%d × %.6g), rounded down, which' +
         ' leaves no step. Raise Steps under Advanced, or turn "High res fix"' +
         ' off.', [StepCount, Strength]), Status, ErrorCode, ErrorText));
     Fields.Add('highres_fix', TJSONObject.Create(['scale', Scale, 'strength',
       Strength]));
+    Result := true;
+  end;
+
+  // "strength" of a picture to start from into Fields, resolved. The picture
+  // itself is checked last, by the caller: that takes the upload.
+  function CheckStartImage(Fields: TJSONObject): boolean;
+  var
+    StrengthNode: TJSONData;
+    Strength: double;
+    StepCount: integer;
+  begin
+    StrengthNode := FindRequestValue(RequestObject, 'strength');
+    if not HasSource and (StrengthNode = nil) then Exit(true);
+    if not Family.HasStartImage then
+      Exit(WebUIRefuse(400, 'start_image_not_offered', Format('%s cannot start' +
+        ' from an image here. Leave "upload", "output" and "strength" out for' +
+        ' this model.', [Entry.Name]), Status, ErrorCode, ErrorText));
+    if not HasSource then
+      Exit(WebUIRefuse(400, 'strength_without_image', '"strength" says how much' +
+        ' to change an image, and no image was given. Choose an image, or leave' +
+        ' "strength" out.', Status, ErrorCode, ErrorText));
+    Strength := csWebUIImageDefaultStartStrength;
+    if StrengthNode <> nil then
+    begin
+      Strength := -1;
+      if StrengthNode is TJSONNumber then
+        Strength := WebUISettingNumber(StrengthNode.AsFloat);
+    end;
+    if not ((Strength > 0) and (Strength <= 1)) then
+      Exit(WebUIRefuse(400, 'strength_out_of_range', Format('"strength" must be' +
+        ' a number above 0 and at most 1. Leave it out for the default (%.6g),' +
+        ' or move "How much to change".', [csWebUIImageDefaultStartStrength]),
+        Status, ErrorCode, ErrorText));
+    if FindRequestValue(RequestObject, 'highres_fix') <> nil then
+      Exit(WebUIRefuse(400, 'start_image_highres_fix', 'The high res fix does' +
+        ' not work with an image to start from. Turn "High res fix" off, or' +
+        ' remove the image.', Status, ErrorCode, ErrorText));
+    StepCount := Fields.Get('steps', ImageDefaultSteps(Entry));
+    if not HasImg2ImgStep(StepCount, Strength) then
+      Exit(WebUIRefuse(400, 'start_image_steps_too_few', Format('An image to' +
+        ' start from runs Steps times how much to change (%d × %.6g), rounded' +
+        ' down, which leaves no step. Raise Steps or "How much to change".',
+        [StepCount, Strength]), Status, ErrorCode, ErrorText));
+    Fields.Add('strength', Strength);
     Result := true;
   end;
 
@@ -581,6 +676,8 @@ var
 
 begin
   Settings := nil;
+  HasSource := (FindRequestValue(RequestObject, 'upload') <> nil) or
+    (FindRequestValue(RequestObject, 'output') <> nil);
   if not FindGenerateEntry(Catalogue, RequestObject, 'image', 'image model',
     Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
@@ -635,6 +732,7 @@ begin
       ErrorText) then
       Exit(false);
     if not CheckSampler(Fields) then Exit(false);
+    if not CheckStartImage(Fields) then Exit(false);
     if not CheckHighResFix(Fields) then Exit(false);
     Settings := Fields;
     Fields := nil;
@@ -753,6 +851,13 @@ begin
   raise Exception.Create('this model family cannot edit images');
 end;
 
+procedure TWebUIImagePipeline.GenerateFromImage(const Prompt,
+  NegativePrompt: string; Source: TNNetVolume; Strength: double;
+  StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume);
+begin
+  raise Exception.Create('this model family cannot start from an image');
+end;
+
 function TWebUIImagePipeline.SchedulerName(): string;
 begin
   Result := '';
@@ -785,7 +890,8 @@ begin
   Result.StepOffset := 0;
 end;
 
-function TWebUIImagePipeline.HighResPassStepCount(StepCount: integer): integer;
+function TWebUIImagePipeline.Img2ImgStepCount(StepCount: integer;
+  Strength: double): integer;
 begin
   Result := 0;
 end;
@@ -827,11 +933,15 @@ begin
   case Phase of
     sdphLoadTextEncoder: DoStage(wisReadTextEncoder);
     sdphEncodePrompt: DoStage(wisEncodePrompt);
+    sdphDenoise: FIsEncodingImage := false;
+    // A start image is encoded in the load phases, also when no net is rebuilt.
     sdphLoadUNet:
-      if FIsLoaded then DoStage(wisBuildImageNetwork)
+      if FIsEncodingImage then DoStage(wisEncodeImage)
+      else if FIsLoaded then DoStage(wisBuildImageNetwork)
       else DoStage(wisReadImageNetwork);
     sdphLoadVae:
-      if FIsLoaded then DoStage(wisBuildImageNetwork)
+      if FIsEncodingImage then DoStage(wisEncodeImage)
+      else if FIsLoaded then DoStage(wisBuildImageNetwork)
       else DoStage(wisReadDecoder);
     sdphDecode: DoStage(wisDecode);
   end;
@@ -855,6 +965,27 @@ begin
   FPipeline.Generate(Prompt, Width, Height, StepCount, Seed, Image);
   // CFG runs when the scale is above 1 (an LCM UNet: never).
   FAppliedGuidance := Max(1, FPipeline.CFGGuidanceScale);
+end;
+
+procedure TWebUIStableDiffusionPipeline.GenerateFromImage(const Prompt,
+  NegativePrompt: string; Source: TNNetVolume; Strength: double;
+  StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume);
+var
+  Img2Img: TStableDiffusionImg2Img;
+begin
+  Img2Img := TStableDiffusionImg2Img.Create();
+  try
+    Img2Img.SetImage(Source);
+    Img2Img.Strength := Strength;
+    FPipeline.Conditioner := Img2Img;
+    FIsEncodingImage := true;
+    Generate(Prompt, NegativePrompt, Source.SizeX, Source.SizeY, StepCount,
+      Guidance, Seed, Image);
+  finally
+    FIsEncodingImage := false;
+    FPipeline.Conditioner := nil;
+    Img2Img.Free;
+  end;
 end;
 
 function TWebUIStableDiffusionPipeline.SchedulerName(): string;
@@ -900,10 +1031,10 @@ begin
   Result.StepOffset := FPipeline.GenerateStepOffset;
 end;
 
-function TWebUIStableDiffusionPipeline.HighResPassStepCount(
-  StepCount: integer): integer;
+function TWebUIStableDiffusionPipeline.Img2ImgStepCount(StepCount: integer;
+  Strength: double): integer;
 begin
-  Result := FPipeline.HighResPassStepCount(StepCount);
+  Result := FPipeline.Img2ImgStepCount(StepCount, Strength);
 end;
 
 { TWebUIQwenImagePipeline }
@@ -1075,6 +1206,7 @@ begin
   inherited Create('image', ATitle, ACatalogue, ASlot, AStore, AEntry,
     ASettings, 'png', AStepDelayMs);
   FDoingText := 'making the image';
+  FEncodingSourceText := csWebUIImageEncodingSourceText;
   FSmallerText := ImageSmallerText();
 end;
 
@@ -1134,7 +1266,7 @@ begin
   else if Stage = wisEncodePrompt then
     ReportStep(-1, 0, 0, csWebUIImageEncodingText)
   else if Stage = wisEncodeImage then
-    ReportStep(-1, 0, 0, csWebUIImageEncodingSourceText)
+    ReportStep(-1, 0, 0, FEncodingSourceText)
   else if FIsReadingWeights or (Stage = wisBuildImageNetwork) then
     ReportStep(-1, 0, 0, Detail);
 end;
@@ -1237,18 +1369,19 @@ procedure TWebUIImageJob.Generate(Loaded: TWebUILoadedCheckpoint;
 var
   Pipeline: TWebUIImagePipeline;
   Image: TNNetVolume;
-  SamplerPos, KarrasChoice: integer;
+  SamplerPos, KarrasChoice, AskedStepCount: integer;
   Guidance, HighResScale, HighResStrength: double;
   Seed: int64;
   StartTick: QWord;
 begin
   Pipeline := (Loaded as TWebUIImageCheckpoint).Session;
-  FStepCount := Settings.Get('steps', DefaultStepCount());
+  AskedStepCount := Settings.Get('steps', DefaultStepCount());
   Guidance := Settings.Get('guidance', ImageDefaultGuidance(Entry));
   Seed := Settings.Get('seed', int64(-1));
   if Seed < 0 then Seed := PickWebUISeed();
   ImageSamplerChoice(Entry, Settings, SamplerPos, KarrasChoice);
   Pipeline.SelectSampler(SamplerPos, KarrasChoice);
+  FStepCount := PlannedStepCount(Pipeline, AskedStepCount);
   // The checked request's high res fix, else Scale 1 (off).
   HighResScale := 1;
   HighResStrength := csWebUIImageDefaultHighResStrength;
@@ -1265,7 +1398,8 @@ begin
   end;
   Pipeline.SelectHighResFix(HighResScale, HighResStrength);
   if HighResScale > 1 then
-    FHighResStepCount := Pipeline.HighResPassStepCount(FStepCount);
+    FHighResStepCount := Pipeline.Img2ImgStepCount(AskedStepCount,
+      HighResStrength);
   FRunStepCount := 0;
   FFraction := 0;
   FShownStep := 0;
@@ -1280,7 +1414,7 @@ begin
       // Stop arrives through ReportStep in these events.
       Pipeline.OnStage := @PipelineStage;
       Pipeline.OnStep := @PipelineStep;
-      RunPipeline(Pipeline, FStepCount, Guidance, cardinal(Seed), Image, Info);
+      RunPipeline(Pipeline, AskedStepCount, Guidance, cardinal(Seed), Image, Info);
     finally
       Pipeline.OnStage := nil;
       Pipeline.OnStep := nil;
@@ -1316,7 +1450,7 @@ begin
     end;
   end;
   Image.Free;
-  Info.Add('steps', FStepCount);
+  Info.Add('steps', AskedStepCount);
   Info.Add('step_count', FRunStepCount);
   Info.Add('guidance', WebUISettingNumber(Pipeline.AppliedGuidance));
   Info.Add('seed', Seed);
@@ -1336,6 +1470,12 @@ end;
 function TWebUIImageJob.DefaultStepCount(): integer;
 begin
   Result := ImageDefaultSteps(Entry);
+end;
+
+function TWebUIImageJob.PlannedStepCount(Pipeline: TWebUIImagePipeline;
+  StepCount: integer): integer;
+begin
+  Result := StepCount;
 end;
 
 procedure TWebUIImageJob.RunPipeline(Pipeline: TWebUIImagePipeline;
@@ -1361,25 +1501,139 @@ end;
 { TWebUIImageFeature }
 
 constructor TWebUIImageFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
-  AStore: TWebUIOutputStore);
+  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
 begin
   inherited Create(ACatalogue, AStore, '/api/image');
+  FUploads := AUploads;
 end;
 
 function TWebUIImageFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  HasSource: boolean;
+  Source: TWebUISourceFile;
+  Width, Height: int64;
 begin
   Result := CheckImageRequest(FCatalogue, RequestObject, Entry, Settings,
-    Status, ErrorCode, ErrorText);
+    HasSource, Status, ErrorCode, ErrorText);
+  if not (Result and HasSource) then exit;
+  // Last: it takes the upload.
+  Result := CheckImageSourceRequest(RequestObject, FStore, FUploads,
+    'start from', 'Generate', Settings, Source, Width, Height, Status,
+    ErrorCode, ErrorText);
+  if not Result then FreeAndNil(Settings);
 end;
 
 function TWebUIImageFeature.CreateJob(Entry: TWebUICheckpointEntry;
   Settings: TJSONObject): TWebUIGenerateJob;
+var
+  Title: string;
 begin
-  Result := TWebUIImageJob.Create(WebUIJobTitle('Image',
-    Settings.Get('prompt', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,
-    FStore, Entry, Settings, Handler.Options.TestStepDelayMs);
+  Title := WebUIJobTitle('Image', Settings.Get('prompt', ''));
+  if Settings.Find('source') <> nil then
+    Result := TWebUIImageStartJob.Create(Title, FCatalogue,
+      Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+      Handler.Options.TestStepDelayMs)
+  else
+    Result := TWebUIImageJob.Create(Title, FCatalogue,
+      Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+      Handler.Options.TestStepDelayMs);
+end;
+
+{ TWebUIImageWithInputJob }
+
+constructor TWebUIImageWithInputJob.Create(const ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer);
+begin
+  FSource := TakeSourceFileSettings(ASettings);
+  inherited Create(ATitle, ACatalogue, ASlot, AStore, AEntry, ASettings,
+    AStepDelayMs);
+  AddCompanion('input', 'input.png');
+end;
+
+destructor TWebUIImageWithInputJob.Destroy;
+begin
+  // A job freed without running (the job system was stopping).
+  DeleteSourceUpload(FSource);
+  inherited Destroy;
+end;
+
+procedure TWebUIImageWithInputJob.Finished();
+begin
+  DeleteSourceUpload(FSource);
+end;
+
+procedure TWebUIImageWithInputJob.ReadSource(Source: TNNetVolume;
+  Info: TJSONObject);
+begin
+  ReportStep(-1, 0, 0, csWebUIImageReadingSourceText);
+  ReadImageSource(FSource, Source, CompanionTempName('input.png'));
+  Info.Add('input_width', Source.SizeX);
+  Info.Add('input_height', Source.SizeY);
+end;
+
+{ TWebUIImageStartJob }
+
+// Source (W, H, 3 or 4) of 0..255 becomes Width x Height RGB: the largest
+// centred part of that shape, resized. Cropped first, or a strip would explode.
+procedure FitStartImage(Source: TNNetVolume; Width, Height: integer);
+var
+  Cropped: TNNetVolume;
+  CropWidth, CropHeight: integer;
+begin
+  CropWidth := EnsureRange(Round(Source.SizeY * Width / Height), 1,
+    Source.SizeX);
+  CropHeight := EnsureRange(Round(Source.SizeX * Height / Width), 1,
+    Source.SizeY);
+  Cropped := TNNetVolume.Create();
+  try
+    Cropped.CopyCropping(Source, (Source.SizeX - CropWidth) div 2,
+      (Source.SizeY - CropHeight) div 2, CropWidth, CropHeight);
+    if Cropped.Depth = 4 then LayImageOverWhite(Cropped);
+    ResizeImagePIL(Cropped, Source, Width, Height, irfLanczos,
+      {RoundToBytes=}true);
+  finally
+    Cropped.Free;
+  end;
+end;
+
+constructor TWebUIImageStartJob.Create(const ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer);
+begin
+  inherited Create(ATitle, ACatalogue, ASlot, AStore, AEntry, ASettings,
+    AStepDelayMs);
+  FEncodingSourceText := csWebUIImageReadingSourceText;
+end;
+
+function TWebUIImageStartJob.PlannedStepCount(Pipeline: TWebUIImagePipeline;
+  StepCount: integer): integer;
+begin
+  Result := Pipeline.Img2ImgStepCount(StepCount, Settings.Get('strength', 1.0));
+end;
+
+procedure TWebUIImageStartJob.RunPipeline(Pipeline: TWebUIImagePipeline;
+  StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume;
+  Info: TJSONObject);
+var
+  Source: TNNetVolume;
+begin
+  Source := TNNetVolume.Create();
+  try
+    ReadSource(Source, Info);
+    FitStartImage(Source, Settings.Get('width', 0), Settings.Get('height', 0));
+    // The input is what the image started from, so before and after line up.
+    SaveImageFromVolumeIntoPNGFile(Source, CompanionTempName('input.png'));
+    Pipeline.GenerateFromImage(Settings.Get('prompt', ''),
+      Settings.Get('negative_prompt', ''), Source, Settings.Get('strength', 1.0),
+      StepCount, Guidance, Seed, Image);
+  finally
+    Source.Free;
+  end;
 end;
 
 { TWebUIImageEditJob }
@@ -1389,24 +1643,10 @@ constructor TWebUIImageEditJob.Create(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  FSource := TakeSourceFileSettings(ASettings);
   inherited Create(ATitle, ACatalogue, ASlot, AStore, AEntry, ASettings,
     AStepDelayMs);
-  AddCompanion('input', 'input.png');
   FDoingText := 'editing the image';
   FSmallerText := 'Close other programs, or use a computer with more memory.';
-end;
-
-destructor TWebUIImageEditJob.Destroy;
-begin
-  // A job freed without running (the job system was stopping).
-  DeleteSourceUpload(FSource);
-  inherited Destroy;
-end;
-
-procedure TWebUIImageEditJob.Finished();
-begin
-  DeleteSourceUpload(FSource);
 end;
 
 function TWebUIImageEditJob.DefaultStepCount(): integer;
@@ -1420,12 +1660,9 @@ procedure TWebUIImageEditJob.RunPipeline(Pipeline: TWebUIImagePipeline;
 var
   Source: TNNetVolume;
 begin
-  ReportStep(-1, 0, 0, csWebUIImageReadingSourceText);
   Source := TNNetVolume.Create();
   try
-    ReadImageSource(FSource, Source, CompanionTempName('input.png'));
-    Info.Add('input_width', Source.SizeX);
-    Info.Add('input_height', Source.SizeY);
+    ReadSource(Source, Info);
     Pipeline.GenerateEdit(Settings.Get('prompt', ''),
       Settings.Get('negative_prompt', ''), Source, ImageEditArea(Entry),
       StepCount, Guidance, Seed, Image);

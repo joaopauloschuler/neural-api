@@ -56,6 +56,7 @@
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
   <symbol id="icon-results" viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="3" y="14" width="6" height="6" rx="1"/><path d="M13 7h8"/><path d="M13 17h8"/></symbol>
   <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="icon-coder" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></symbol>
 </svg>
 
 <div class="app">
@@ -67,6 +68,7 @@
     <nav class="app-nav" id="screen-nav" aria-label="Screens">
       <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
       <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
+      <a href="#coder" data-screen-link="coder"><svg class="icon" aria-hidden="true"><use href="#icon-coder"/></svg><span>Coder</span></a>
       <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
       <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
       <a href="#synth-music" data-screen-link="synth-music"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg><span>Synth</span></a>
@@ -194,6 +196,13 @@
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-coder" href="#coder">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-coder"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Coder</span>
+              <span class="home-tile-description">Give a coding task for one folder and approve each command.</span>
             </span>
           </a>
           <a class="home-tile" id="home-tile-speak" href="#speak" data-task="speech" data-state="loading">
@@ -499,6 +508,65 @@
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
             <p class="chat-context-use" id="chat-context-use" hidden></p>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ============================== Coder ============================== -->
+    <section class="screen screen-coder" id="screen-coder" data-screen="coder" data-screen-title="Coder" data-screen-state="loading" aria-labelledby="coder-heading" hidden>
+      <div class="chat-main">
+        <div class="chat-header">
+          <h1 tabindex="-1" class="coder-title" id="coder-heading">Coder</h1>
+          <span class="coder-folder" id="coder-folder" data-show-in="ready generating"></span>
+          <div class="coder-model" data-show-in="ready generating">
+            <div class="chat-checkpoint-choice checkpoint-choice" id="coder-checkpoint-choice" data-state="many" hidden>
+              <label class="visually-hidden" for="coder-checkpoint-select" data-show-when="many">Model used for the Coder</label>
+              <select class="form-select form-select-sm" id="coder-checkpoint-select" data-show-when="many">
+              </select>
+              <span class="checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+              <a class="checkpoint-choice-more" href="#checkpoints/chat">More models</a>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="coder-new" data-show-in="ready generating"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> New task</button>
+        </div>
+
+        <div class="chat-scroll" id="coder-scroll">
+          <div class="chat-column">
+
+            <div class="checkpoint-panel" id="coder-off" data-show-in="unusable">
+              <h2 class="checkpoint-panel-title">The Coder is off</h2>
+              <p>The Coder works on the files of one folder of the computer that runs this program. To turn it on, start the program with that folder:</p>
+              <div class="code-block coder-card"><pre><code>WebUIServer --coder FOLDER</code></pre></div>
+              <p class="mt-3 mb-0">Every command waits for your approval. Approved commands run with the rights of the user who runs the server.</p>
+            </div>
+
+            <p class="empty-hint" id="coder-no-model" data-show-in="ready" hidden>The Coder needs a chat model. <a href="#checkpoints/chat">Choose one in Models</a>.</p>
+
+            <div class="chat-messages" id="coder-messages" role="log" aria-label="Messages" aria-busy="false" data-show-in="ready generating">
+            </div>
+
+            <div class="alert alert-danger screen-error" id="coder-error" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <span id="coder-error-text" role="alert"></span>
+            </div>
+
+          </div>
+        </div>
+
+        <form class="chat-composer" id="coder-form" data-show-in="ready generating">
+          <div class="chat-column">
+            <div class="chat-composer-row">
+              <label class="visually-hidden" for="coder-input">Task</label>
+              <textarea class="form-control" id="coder-input" rows="1" placeholder="Describe a task" aria-describedby="coder-send-reason"></textarea>
+              <button type="submit" class="btn btn-primary" id="coder-send" data-show-in="ready" disabled aria-describedby="coder-send-reason">
+                <svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Send
+              </button>
+              <button type="button" class="btn btn-danger" id="coder-stop" data-show-in="generating">
+                <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+              </button>
+            </div>
+            <div class="disabled-reason" id="coder-send-reason" data-show-in="ready"></div>
           </div>
         </form>
       </div>
@@ -1168,13 +1236,19 @@
               </div>
             </div>
             <div class="mb-3">
-              <label class="form-label" for="image-prompt"><span data-show-mode="draw">Describe the image</span><span data-show-mode="edit">What to change</span></label>
+              <label class="form-label" for="image-prompt"><span data-show-mode="draw start">Describe the image</span><span data-show-mode="edit">What to change</span></label>
               <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting&#10;(Ctrl+Enter generates)"></textarea>
               <div class="form-text" id="image-reuse-note" hidden></div>
             </div>
-            <fieldset class="mb-3" id="image-size" data-show-mode="draw" hidden>
+            <div class="mb-3" id="image-strength-box" data-show-mode="start">
+              <label class="form-label slider-label" for="image-strength"><span>How much to change</span><output id="image-strength-value" for="image-strength">60%</output></label>
+              <input type="range" class="form-range" id="image-strength" min="5" max="100" step="5" value="60" aria-describedby="image-strength-help">
+              <div class="form-text" id="image-strength-help">Low keeps the picture. High follows the description.</div>
+            </div>
+            <fieldset class="mb-3" id="image-size" data-show-mode="draw start" hidden>
               <legend class="form-label">Size</legend>
               <div class="size-options" id="image-size-options"></div>
+              <div class="form-text" data-show-mode="start">The image is cropped to the chosen shape.</div>
             </fieldset>
             <fieldset class="mb-3" id="image-count" data-show-mode="draw" hidden>
               <legend class="form-label">Number of images</legend>
@@ -1218,7 +1292,7 @@
                 <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help image-guidance-time"><div class="form-text" id="image-guidance-help">How closely the result follows the description.</div></div>
                 <p class="form-text advanced-grid-full mb-0" id="image-guidance-time" hidden>Guidance above 1 about doubles the time for each step.</p>
                 <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default.</p>
-                <div class="advanced-grid-full" id="image-sampler-box" data-show-mode="draw" hidden>
+                <div class="advanced-grid-full" id="image-sampler-box" data-show-mode="draw start" hidden>
                   <label class="form-label" for="image-sampler">Sampler</label>
                   <select class="form-select" id="image-sampler" aria-describedby="image-sampler-help image-sampler-notice"></select>
                   <div class="form-text" id="image-sampler-help">How each step removes noise. The default suits most images.</div>
@@ -1244,7 +1318,7 @@
             <p class="swap-note" id="image-swap-note" hidden></p>
             <p class="file-choice-status" id="image-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="image-submit-reason">
-              <span data-show-mode="draw"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate</span><span data-show-mode="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</span>
+              <span data-show-mode="draw start"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate</span><span data-show-mode="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="image-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
@@ -1834,8 +1908,14 @@
               <select class="form-select" id="transcribe-language" aria-describedby="transcribe-language-hint">
                 <option value="">Detect</option>
               </select>
-              <div class="form-text" id="transcribe-language-hint">Detect picks the language from at most the first 30 seconds.</div>
+              <div class="form-text" id="transcribe-language-hint">The language spoken in the sound. Detect picks it from at most the first 30 seconds.</div>
             </div>
+            <fieldset class="mb-3" id="transcribe-task" hidden>
+              <legend class="form-label">Text in</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-task-mode" id="transcribe-task-transcribe" value="transcribe" checked><label class="form-check-label" for="transcribe-task-transcribe">The spoken language</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-task-mode" id="transcribe-task-translate" value="translate" aria-describedby="transcribe-task-hint"><label class="form-check-label" for="transcribe-task-translate">English (translated)</label></div>
+              <div class="form-text" id="transcribe-task-hint">A small model may leave out or mistranslate words; a larger one translates better.</div>
+            </fieldset>
             <div class="mb-3 checkpoint-choice" id="transcribe-checkpoint-choice" data-state="many" hidden>
               <div class="checkpoint-choice-head">
                 <label class="form-label" for="transcribe-checkpoint-select" data-show-when="many">Model</label>
@@ -1889,6 +1969,7 @@
                 <p class="result-detail" id="transcribe-result-detail"></p>
                 <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
                 <p class="result-note" id="transcribe-result-part-note" hidden>Times in the saved subtitles count from the start of the part.</p>
+                <p class="result-note" id="transcribe-whole-note" hidden></p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-times" hidden><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg> <span id="transcribe-times-label">Show times</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
@@ -1902,11 +1983,20 @@
                       <li><a class="dropdown-item" id="transcribe-save-vtt" href="#" download="transcript.vtt">VTT (web pages)</a></li>
                     </ul>
                   </div>
+                  <div class="dropdown" id="transcribe-whole" hidden>
+                    <button type="button" class="btn btn-outline-secondary dropdown-toggle" id="transcribe-save-whole" data-bs-toggle="dropdown" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save whole recording</button>
+                    <ul class="dropdown-menu" aria-labelledby="transcribe-save-whole">
+                      <li><button type="button" class="dropdown-item" data-whole-format="txt">Text</button></li>
+                      <li><button type="button" class="dropdown-item" data-whole-format="srt">SRT (most players)</button></li>
+                      <li><button type="button" class="dropdown-item" data-whole-format="vtt">VTT (web pages)</button></li>
+                    </ul>
+                  </div>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="transcribe-copy-reason"></div>
                 <div class="form-error mp3-error" id="transcribe-times-error" role="alert"></div>
+                <div class="form-error mp3-error" id="transcribe-whole-error" role="alert"></div>
               </div>
             </div>
 
@@ -3253,6 +3343,58 @@
   </article>
 </template>
 
+<template id="tpl-coder-task">
+  <article class="chat-message chat-message-user" data-state="done">
+    <h3 class="visually-hidden">You</h3>
+    <div class="chat-message-text" data-field="text"></div>
+  </article>
+</template>
+
+<template id="tpl-coder-reply">
+  <article class="chat-message chat-message-assistant" data-state="streaming">
+    <h3 class="visually-hidden">Coder</h3>
+    <details class="chat-reasoning" data-field="reasoning-block" hidden>
+      <summary>Reasoning</summary>
+      <div class="chat-reasoning-text" data-field="reasoning"></div>
+    </details>
+    <div class="markdown-body"><p class="coder-reply-text" data-field="text"></p></div>
+  </article>
+</template>
+
+<template id="tpl-coder-answer">
+  <article class="chat-message chat-message-assistant" data-state="done">
+    <h3 class="visually-hidden">Answer</h3>
+    <div class="markdown-body" data-field="text"></div>
+    <div class="chat-message-footer">
+      <span class="chat-message-actions">
+        <button type="button" class="text-button" data-action="copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+      </span>
+    </div>
+  </article>
+</template>
+
+<template id="tpl-coder-card">
+  <article class="code-block coder-card" data-state="running" tabindex="-1">
+    <div class="code-block-header">
+      <h3 class="coder-card-label" data-field="label"></h3>
+      <span class="coder-card-path" data-field="path"></span>
+      <span class="coder-card-state" data-field="state" data-show-when="waiting running"></span>
+    </div>
+    <pre data-field="content-block"><code data-field="content"></code></pre>
+    <div class="coder-card-actions" data-show-when="waiting">
+      <button type="button" class="btn btn-primary" data-action="approve"></button>
+      <button type="button" class="btn btn-outline-secondary" data-action="reject">Reject</button>
+      <span class="coder-card-hint">Reject ends this task.</span>
+    </div>
+    <div class="coder-card-result" data-show-when="done failed rejected">
+      <button type="button" class="text-button" data-action="show-all" hidden></button>
+      <pre data-field="output" tabindex="-1" hidden></pre>
+      <div class="coder-card-pictures" data-field="pictures" hidden></div>
+      <div data-field="result" hidden></div>
+    </div>
+  </article>
+</template>
+
 <template id="tpl-code-block">
   <div class="code-block">
     <div class="code-block-header">
@@ -4001,6 +4143,7 @@
 <script src="js/sound-file.js"></script>
 <script src="js/sound-record.js"></script>
 <script src="js/chat.js"></script>
+<script src="js/coder.js"></script>
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/agent.js"></script>
@@ -4015,6 +4158,7 @@
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>
 <script src="js/cutout.js"></script>
+<script src="js/transcript-join.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/classifiers.js"></script>
 <script src="js/classifiers-hub.js"></script>
