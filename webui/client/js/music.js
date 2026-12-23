@@ -1,6 +1,6 @@
 /*
- * music.js -- the Music screen: the description, the length slider and the
- * Advanced settings (empty box = the model's default), and
+ * music.js -- the Music screen: the description, the length slider, the number
+ * of clips, the Advanced settings (empty box = the model's default), and
  * webui.createTaskScreen for POST /api/music and the clips of
  * GET /api/outputs/music. Ranges and defaults come from the music model's
  * "limits" and "defaults" in GET /api/checkpoints/<id>.
@@ -32,6 +32,7 @@
   // The model's default length until the user or the remembered form sets one.
   var lengthDefault = webui.defaultedSlider(lengthSlider, showLength, true);
   var lengthValue = byId('music-length-value');
+  var clipCount = webui.taskScreen.countChoice('music', 'clips');
   var advanced = webui.taskScreen.advancedSettings('music', ADVANCED_FIELDS);
   var limits = null;            // "limits" of the music model in GET /api/checkpoints/<id>
   var taskScreen = null;
@@ -67,7 +68,8 @@
   function readForm() {
     return advanced.read({
       prompt: promptBox.value,
-      seconds: Number(lengthSlider.value)
+      seconds: Number(lengthSlider.value),
+      count: clipCount.count()
     });
   }
 
@@ -78,6 +80,7 @@
     if (typeof values.seconds === 'number' && values.seconds > 0) {
       lengthDefault.setChosen(values.seconds);
     }
+    clipCount.write(values.count);
     if (values.seedMode || values.seed !== undefined || ADVANCED_FIELDS.some(function (field) {
       return values[field.key] !== undefined;
     })) {
@@ -98,7 +101,7 @@
   }
 
   function validate(values) {
-    return descriptionProblem(values.prompt) || advanced.reason(values);
+    return descriptionProblem(values.prompt) || advanced.reason(values) || clipCount.seedReason(values, limits);
   }
 
   function descriptionPrompt(request) {
@@ -219,6 +222,8 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    batchBodies: clipCount.bodies,
+    batchPartName: 'Clip',
     settingsFromOutput: settingsFromOutput,
     hasMp3: true,
     playerId: 'music-player',

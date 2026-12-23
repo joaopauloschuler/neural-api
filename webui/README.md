@@ -27,8 +27,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   chats…** adds them back in any browser.
 - **Speak**: English text to speech with Kokoro 82M and its voices. A text of
   more than 2,000 characters is read in several clips, up to 10 at once.
-- [**Music**](#synth-sound-and-music-clips) makes a clip of 5 to 30 seconds
-  from a description with MusicGen.
+- [**Music**](#synth-sound-and-music-clips) makes 1, 2 or 4 clips of 5 to 30
+  seconds from a description with MusicGen.
 - [**Synth Music**](#synth-music) lets you start from scratch, choose from
   17 templates or ask an agent to compose a piece. Edit the score with 44
   built-in instruments and track effects. Keep drafts and named takes in
@@ -216,9 +216,12 @@ the only match or focuses the first of several. **Esc** clears the search.
 Choosing a different sound or pressing **Reset to defaults** restores that
 sound's duration, pitch, intensity and seed. Press **Render** to hear it.
 
-On **Music** (`#music`), describe the clip, set **Length** and press
-**Generate**. Generation requires a MusicGen download. You can still
-play saved clips without the original model.
+On **Music** (`#music`), describe the clip, set **Length** and
+**Number of clips** (1, 2 or 4) and press **Generate**. Several clips are
+made one after another and join the list as they finish; the last one
+shows at the end. With a fixed seed each clip takes the next seed.
+Generation requires a MusicGen download. You can still play saved clips
+without the original model.
 
 On either screen, choose **Use these settings** under the player or
 **Reuse settings** on a recent clip. Music restores the model, description,

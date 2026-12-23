@@ -67,8 +67,9 @@
     // outputIds: of the outputs made, in order; error: the first one; sentCount: bodies accepted or refused.
     // A named run also has names (of all entries), entryPositions (of jobs) and failures ({name, text, code}).
     var batch = null;
-    // Several jobs of one submit give one notification; not with a player, which would start in a hidden page.
-    var hasRunNotice = Boolean(config.batchBodies) && !config.playerId;
+    // Several jobs of one submit give one notification; not with onBatchEnd (Speak), whose clips would
+    // start to play in order in a hidden page.
+    var hasRunNotice = Boolean(config.batchBodies) && !config.onBatchEnd;
     var entriesByJob = {};        // job id -> the entry of a named run it was started from, until it ends
     var runJobIds = {};           // the jobs of such runs, also ended ones: the jobs list may lag
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
@@ -294,7 +295,8 @@
     // Lost contact keeps the job tracked; the connection banner tells the user.
     function track(job, hasFocus) {
       stopTracking();
-      if (comparison) {
+      // The later jobs of a batch leave a clip the user plays meanwhile alone.
+      if (comparison && (!batch || batch.pos === 0)) {
         player.pause();
       }
       var jobTracked = { id: job.id, job: job, watcher: null, hasFocus: hasFocus };
@@ -626,7 +628,8 @@
     }
 
     // Shows the last output still listed (the user may delete one during the run), or the first with
-    // config.showsFirstOfBatch. Several that play in order (config.onBatchEnd) wait on a hidden screen.
+    // config.showsFirstOfBatch. Several that play in order (config.onBatchEnd) wait on a hidden screen;
+    // nothing starts to play in a hidden page.
     function endBatch() {
       var ended = batch;
       var madeCount = ended.outputIds.length;
@@ -639,7 +642,8 @@
         return findOutput(id) && ended.outputIds.indexOf(id) === idPos;
       });
       var output = findOutput(listedIds[config.showsFirstOfBatch ? 0 : listedIds.length - 1]);
-      var isWaiting = !!config.onBatchEnd && listedIds.length > 1 && screen.hidden;
+      var isWaiting = (!!config.onBatchEnd && listedIds.length > 1 && screen.hidden) ||
+        (player !== null && document.hidden);
       batch = null;
       saveBatch();
       if (error) {
@@ -654,6 +658,9 @@
         config.onBatchEnd(listedIds);
       }
       if (output) {
+        if (pair) {
+          pair.B = output.id;
+        }
         showOtherResult(output, !isStopped && !isWaiting);
       }
       renderLinkNotice();
@@ -2109,6 +2116,41 @@
     };
   }
 
+  // The radio buttons <prefix>-count of Music and Image: how many results one submit makes, 1, 2 or 4.
+  // noun: their plural in the seed sentence ("clips").
+  function countChoice(prefix, noun) {
+    var form = byId(prefix + '-form');
+
+    function count() {
+      return Number(form.elements[prefix + '-count'].value);
+    }
+
+    return {
+      count: count,
+      // A value that is not offered leaves the choice alone.
+      write: function (value) {
+        if ([1, 2, 4].indexOf(value) >= 0) {
+          form.elements[prefix + '-count'].value = String(value);
+        }
+      },
+      // Each result takes the next seed, so the last one must still be a seed the server takes; '' when it is.
+      seedReason: function (values, limits) {
+        var maxSeed = limits ? limits.seed_max - count() + 1 : Infinity;
+        if (count() === 1 || values.seedMode !== 'fixed' || Number(values.seed) <= maxSeed) {
+          return '';
+        }
+        byId(prefix + '-seed').classList.add('is-invalid');
+        return 'For ' + count() + ' ' + noun + ', the seed under Advanced can be at most ' + maxSeed + '.';
+      },
+      // One body per result, a fixed seed counting up.
+      bodies: function (body) {
+        return Array.from({ length: count() }, function (unused, resultPos) {
+          return Object.assign({}, body, Number.isInteger(body.seed) ? { seed: body.seed + resultPos } : {});
+        });
+      }
+    };
+  }
+
   // "took 1 min 12 s"; "took under 1 s" where the rounded time would read "0 s".
   function tookText(seconds) {
     return seconds < 0.5 ? 'took under 1 s' : 'took ' + webui.formatDuration(seconds * 1000);
@@ -2224,6 +2266,7 @@
     resultLists: resultLists,
     selectionCountText: selectionCountText,
     advancedSettings: advancedSettings,
+    countChoice: countChoice,
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,
     excerpt: excerpt,
