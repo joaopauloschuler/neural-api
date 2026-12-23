@@ -2067,13 +2067,43 @@
               <p class="result-note" id="classify-swap-note" hidden></p>
             </div>
 
-            <div class="task-layout">
+            <p class="file-choice-status text-danger-emphasis" id="classify-batch-refusal" role="alert"></p>
+
+            <section class="classify-batch" id="classify-batch" aria-labelledby="classify-batch-heading" hidden>
+              <h2 class="classifiers-block-heading" id="classify-batch-heading"></h2>
+              <p class="result-note mb-2" id="classify-batch-model" hidden></p>
+              <p class="result-note" id="classify-batch-shrink-note">Large pictures are made smaller before they are sent.</p>
+              <div id="classify-batch-progress" hidden>
+                <div class="progress-caption"><span id="classify-batch-progress-text"></span><span id="classify-batch-progress-detail"></span></div>
+                <div class="progress" role="progressbar" aria-label="Pictures classified" aria-valuemin="0" aria-valuemax="100" id="classify-batch-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+              <div class="alert alert-danger screen-error" id="classify-batch-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div id="classify-batch-error-text"></div>
+              </div>
+              <p class="classify-best" id="classify-batch-summary" hidden></p>
+              <div class="classify-batch-actions">
+                <button type="button" class="btn btn-primary" id="classify-batch-submit"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> <span data-field="label"></span></button>
+                <button type="button" class="btn btn-danger" id="classify-batch-stop" hidden><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <button type="button" class="btn btn-outline-primary" id="classify-batch-choose">Choose other pictures</button>
+                <button type="button" class="text-button" id="classify-batch-close">Close this list</button>
+              </div>
+              <div class="table-responsive classifiers-table-box" id="classify-batch-table-box" role="region" aria-labelledby="classify-batch-heading" tabindex="0">
+                <table class="table table-sm classifiers-table classifiers-list-table" aria-labelledby="classify-batch-heading">
+                  <thead><tr><th scope="col">Picture</th><th scope="col">Status</th><th scope="col">Best class</th><th scope="col" class="text-end">Probability</th><th scope="col">Note</th></tr></thead>
+                  <tbody id="classify-batch-rows"></tbody>
+                </table>
+              </div>
+              <p class="result-note">The model always picks one of its classes, even when none match the picture.</p>
+            </section>
+
+            <div class="task-layout" id="classify-single">
               <form class="task-form" id="classify-form">
                 <div class="file-choice-drop mb-3" id="classify-drop" data-state="empty">
-                  <input type="file" id="classify-file" accept="image/*" hidden>
+                  <input type="file" id="classify-file" accept="image/*" multiple hidden>
                   <div class="file-choice-empty" data-show-when="empty">
                     <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
-                    <p class="file-choice-text" id="classify-drop-text">Drop a picture here, or paste one.</p>
+                    <p class="file-choice-text" id="classify-drop-text">Drop a picture here, or paste one. Choose up to 50 to classify them one after another.</p>
                     <button type="button" class="btn btn-outline-primary" id="classify-choose" aria-describedby="classify-choose-reason">Choose a picture</button>
                   </div>
                   <figure class="image-choice-figure" data-show-when="chosen">
@@ -3409,6 +3439,16 @@
   </li>
 </template>
 
+<template id="tpl-classify-batch-row">
+  <tr>
+    <th scope="row" class="classify-batch-name" data-field="name"></th>
+    <td data-label="Status" data-field="status"></td>
+    <td class="classify-batch-class" data-label="Best class" data-field="class"></td>
+    <td class="text-end" data-label="Probability" data-field="probability"></td>
+    <td data-label="Note" data-field="note"></td>
+  </tr>
+</template>
+
 <template id="tpl-classify-class">
   <li class="classify-class">
     <span class="classify-class-name" data-field="name"></span>
@@ -3473,6 +3513,7 @@
 <script src="js/classifiers-hub.js"></script>
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
+<script src="js/classify-batch.js"></script>
 <script src="js/classifiers-classify.js"></script>
 <script src="js/dataset-pictures.js"></script>
 <script src="js/dataset-transform.js"></script>

@@ -1,8 +1,8 @@
 /*
  * classifiers-classify.js -- the Classify view of the Classifiers screen
  * (#classifiers/classify[/<model id>]): one picture classified by a trained
- * model with POST /api/classify on the shared picture
- * screen (picture-screen.js); and the Trained models list of the lists view
+ * model with POST /api/classify on the shared picture screen (picture-screen.js),
+ * or several with classify-batch.js; and the Trained models list of the lists view
  * (catalogue entries of task "classify" with trained_by_user; Rename and Delete
  * through /api/added-models/<id>, as on the Models screen; "Train more" opens step 3 of a
  * dataset GET /api/classifier-training?start_from=<id> offers). classifiers.js picks
@@ -199,6 +199,21 @@
     return webui.taskScreen.jobDetailText(job);
   }
 
+  var batch = webui.createClassifyBatch({
+    modelId: function () {
+      return routeModelId;
+    },
+    busyText: function () {
+      return pictureScreen.taskScreen.isBusy() || pictureScreen.taskScreen.isSending() ||
+        pictureScreen.choice.isUploading() ? 'Wait until the current picture is classified, or press Stop.' : '';
+    },
+    onOpen: function () {
+      pictureScreen.choice.clear();
+    },
+    probabilityText: probabilityText,
+    closeText: closeText
+  });
+
   var pictureScreen = webui.createPictureScreen({
     prefix: 'classify',
     task: TASK,
@@ -224,9 +239,11 @@
     isAccepting: function () {
       return !byId('classify-main').hidden;
     },
+    takeFiles: batch.takeFiles,
     // Only a classification by the model of the address is followed here; another is left to Activity.
+    // During a batch none is: the list of jobs can name its job before the answer of the POST does.
     isOwnJob: function (job) {
-      return Boolean(routeModelId) && Boolean(job.result && job.result.checkpoint) &&
+      return !batch.isRunning() && !batch.isBatchJob(job.id) && Boolean(routeModelId) && Boolean(job.result && job.result.checkpoint) &&
         job.result.checkpoint.id === routeModelId;
     },
     words: {
@@ -376,10 +393,14 @@
   // Returns '', or why the picture was not taken.
   function takePicture(picture) {
     var choice = pictureScreen.choice;
+    if (batch.isRunning()) {
+      return batch.refusalText();
+    }
     var serial = choice.reserve(picture.name);
     if (!serial) {
       return 'Wait until the image has been sent.';
     }
+    batch.close();
     window.location.hash = classifyHash('');
     webui.fileChoice.fetchFile(picture.url, picture.name).then(function (file) {
       knownClassOfFile.set(file, { className: picture.className, part: picture.part });

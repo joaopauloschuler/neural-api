@@ -195,15 +195,19 @@
     });
   }
 
+  // A promise of the bitmap as a PNG of width × height; a drawing error rejects instead of throwing.
+  function bitmapToPng(bitmap, width, height) {
+    return Promise.resolve().then(function () {
+      return canvasToPng(canvasOfSize(bitmap, width, height));
+    });
+  }
+
   // The bytes to send: the file as it is, or the upright image drawn into a PNG.
   function fileToSend(image) {
     if (image.isSentAsIs) {
       return Promise.resolve(image.file);
     }
-    // Drawn inside the chain, so a drawing error rejects instead of throwing.
-    return Promise.resolve().then(function () {
-      return canvasToPng(canvasOfSize(image.bitmap, image.width, image.height));
-    });
+    return bitmapToPng(image.bitmap, image.width, image.height);
   }
 
   // ------------------------------------------------------------ the choice
@@ -267,9 +271,7 @@
         return;
       }
       readPicture(file, false).then(function (picture) {
-        return Promise.resolve().then(function () {
-          return canvasToPng(canvasOfSize(picture.bitmap, size.width, size.height));
-        }).finally(function () {
+        return bitmapToPng(picture.bitmap, size.width, size.height).finally(function () {
           picture.bitmap.close();
         }).then(function (blob) {
           var smallerFile = new File([blob], file.name, { type: 'image/png' });
@@ -297,6 +299,7 @@
       prefix: config.prefix,
       screen: config.screen,
       isAccepting: config.isAccepting,
+      takeFiles: config.takeFiles,
       waitingButtons: (config.waitingButtons || []).concat(shrinkButton || []),
       onChange: config.onChange,
       focusAfterChoice: config.focusAfterChoice,
@@ -499,6 +502,8 @@
     tooLargeText: tooLargeText,
     tooManyBytesText: tooManyBytesText,
     readPicture: readPicture,
+    sizeWithinLimits: sizeWithinLimits,
+    bitmapToPng: bitmapToPng,
     thumbnailUrl: thumbnailUrl,
     fileToSend: fileToSend,
     unreadableText: unreadableText

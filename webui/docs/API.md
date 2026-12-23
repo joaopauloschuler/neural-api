@@ -3220,8 +3220,8 @@ slot like any other model ("In memory"); the next classify with it does not
 load it again, and another model's job unloads it as usual.
 
 **Prediction.** The browser sends the picture at the size shown in the
-drop area. It makes a picture above the pixel or side limit smaller only when
-the user asks. `ReadSplitImageSource` separates alpha from RGB.
+drop area. It makes a single picture above the pixel or side limit smaller only
+when the user asks, and does so by itself for several pictures. `ReadSplitImageSource` separates alpha from RGB.
 `TWebUIImageClassifier.Classify` uses `CopyResizing` (nearest pixel)
 to fit the RGB picture to the exact model dimensions. A
 different aspect ratio stretches the picture. Only legacy models first

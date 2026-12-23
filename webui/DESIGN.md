@@ -25,7 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
-| `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models and Classify |
+| `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classify-batch.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -1518,6 +1518,8 @@ screens’ `data-screen-state`.
 | `#classify-result` | The picture, the size it was sent at and elapsed time. `#classify-result-model` names the answering model and its input dimensions, including when another model is selected. `#classify-best` and `#classify-classes` show the best answer and ranked probabilities. `#classify-class-count` gives the total. `#classify-weak-note` flags a lead below 15 percentage points. The note explains that the model always picks one of its classes. “Classify another picture” clears the picture and keeps the model. |
 | `#classify-known-class` | Under the best answer, for a picture sent from View pictures: “The model agrees with the dataset: circle.”, “The model does not agree with the dataset. The dataset class is circle.” or “The dataset class is circle. This model does not have that class, so there is no comparison.” Until the model’s classes are known it reads “The dataset class is circle.” For a training picture the line adds “This is a training picture, so the model may have seen it.”, except when the model does not have the class. Hidden for other pictures and after a reload. |
 | `#classify-recent` | Cards show the picture, best answer, answering model and input size when known, with Open and Delete. |
+| `#classify-batch` | For 2 to 50 pictures from one choice, drop or paste, in place of the drop area and the result (`#classify-single`) |
+| `#classify-batch-refusal` | Above either layout: “Choose up to 50 pictures at once. You chose 73.”, or the wait for a classification that runs. The pictures are not taken and nothing else changes. |
 
 The view follows a classification only when it is of the address's model: one
 of another model (another tab) is left to Activity, and opening another
@@ -1527,7 +1529,23 @@ tab chooses, so Classify always sends it. A picture dropped or pasted while
 the view shows only its alert (no model, unknown or damaged model) is refused
 with "No picture can be classified here. " and the alert's sentence.
 
-The end is announced once: "Most likely: cat, 87%.", then the comparison with
+**Several pictures.** The table names each picture with its status (Waiting,
+Sending, Classifying, Done, Failed, Stopped), best class, probability and a
+note: “Close call” for a lead below 15 percentage points, or why it failed. On a
+phone each picture is a block. “Classify 30 pictures” sends them one after
+another to the model chosen at that moment, which the panel names; the run goes
+on in a hidden tab, on other screens and when the user chooses another model.
+“Large pictures are made smaller before they are sent.” stands above the button.
+While it runs the panel shows “7 of 30”, what the picture waits for and Stop,
+and takes no other picture. A picture that cannot be opened or classified fails
+alone. Lost contact, a restarted program or a missing model ends the run with
+one sentence, and the pictures left read Stopped. The end is shown and announced
+(“Classified 28 of 30 pictures.”) and the focus goes from Stop to “Choose
+other pictures”. One picture chosen or dropped then, or “Close this list”,
+brings the single layout back. The browser asks before the page closes during a
+run; a reload ends it.
+
+The end of a single classification is announced once: "Most likely: cat, 87%.", then the comparison with
 the dataset class if there is one; the focus goes to "Classify another
 picture". In Activity the title of a classify links to
 `#classifiers/classify/<model id>`, also while it waits.

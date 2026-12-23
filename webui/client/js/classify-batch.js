@@ -1,0 +1,479 @@
+/*
+ * classify-batch.js -- 2 to 50 pictures in the Classify view (classifiers-classify.js): the table that
+ * takes the place of the single picture's layout, and the run that reads, uploads and classifies the
+ * pictures one after another with POST /api/classify. See docs/CLIENT.md "Classifiers".
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+  var pictures = webui.imageChoice;
+
+  var MAX_PICTURES = 50;
+  var TASK = 'classify';
+  // {startedMs, ids}: the jobs of the last run and the start of the program that numbered them.
+  var JOBS_KEY = 'webui.classify.batchJobs.v1';
+  var STATUS_TEXT = { waiting: 'Waiting', sending: 'Sending', classifying: 'Classifying', done: 'Done',
+    failed: 'Failed', stopped: 'Stopped' };
+  // Refusals that every later picture would get too.
+  var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
+    'upload_not_saved'];
+
+  // config: modelId() (the view's model), busyText() (why the single picture's screen cannot give way, or ''),
+  // onOpen() (it gives way), probabilityText(probability), closeText(categories).
+  function createClassifyBatch(config) {
+    var panel = byId('classify-batch');
+    var singleLayout = byId('classify-single');
+    var submitButton = byId('classify-batch-submit');
+    var stopButton = byId('classify-batch-stop');
+    var chooseButton = byId('classify-batch-choose');
+    var closeButton = byId('classify-batch-close');
+    // {file, name, status, className, probability, isClose, error, element} per picture, in the order chosen;
+    // className and probability are set when status is 'done', error when it is 'failed'.
+    var rows = [];
+    // {modelId, modelName, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
+    var run = null;
+    var keptJobs = readKeptJobs();
+    var isRefusalForBusy = false;
+
+    // ---------------------------------------------------------------- the jobs of a run
+
+    function readKeptJobs() {
+      try {
+        var kept = JSON.parse(window.sessionStorage.getItem(JOBS_KEY) || 'null');
+        return kept && Array.isArray(kept.ids) ? kept : { startedMs: null, ids: [] };
+      } catch (storageError) {
+        return { startedMs: null, ids: [] };
+      }
+    }
+
+    function keepJobs(ids) {
+      keptJobs = { startedMs: webui.system && webui.system.started_ms, ids: ids };
+      try {
+        if (ids.length) {
+          window.sessionStorage.setItem(JOBS_KEY, JSON.stringify(keptJobs));
+        } else {
+          window.sessionStorage.removeItem(JOBS_KEY);
+        }
+      } catch (storageError) {
+        // Without the record, the single screen follows a run's last job after a reload.
+      }
+    }
+
+    // Another run of the program numbers its jobs from 1 again.
+    function isBatchJob(jobId) {
+      return keptJobs.ids.indexOf(jobId) >= 0 &&
+        (!webui.system || keptJobs.startedMs === null || keptJobs.startedMs === webui.system.started_ms);
+    }
+
+    // ---------------------------------------------------------------- the panel
+
+    function isEnded(row) {
+      return row.status === 'done' || row.status === 'failed' || row.status === 'stopped';
+    }
+
+    function renderRow(row) {
+      row.element.setAttribute('data-status', row.status);
+      webui.fillFields(row.element, {
+        name: row.name,
+        status: STATUS_TEXT[row.status],
+        'class': row.className,
+        probability: row.status === 'done' ? config.probabilityText(row.probability) : '',
+        note: row.error || (row.isClose ? 'Close call' : '')
+      });
+    }
+
+    function setStatus(row, status) {
+      row.status = status;
+      renderRow(row);
+      if (isEnded(row)) {
+        row.file = null;
+        renderProgress('');
+      }
+    }
+
+    // "7 of 30", and what the current picture waits for.
+    function renderProgress(detail) {
+      var endedCount = rows.filter(isEnded).length;
+      webui.setTextIfChanged(byId('classify-batch-progress-text'), endedCount + ' of ' + rows.length);
+      webui.setTextIfChanged(byId('classify-batch-progress-detail'), run && run.isStopping ? 'Stopping…' : detail);
+      webui.setProgress(byId('classify-batch-progress-bar'), endedCount / rows.length);
+    }
+
+    function renderJob(job) {
+      var isLoading = job.result && job.result.stage === 'loading';
+      renderProgress(job.state === 'queued' ? webui.jobProgressText(job)
+        : isLoading ? 'Loading ' + run.modelName : '');
+    }
+
+    // The parts for pictures chosen (no run yet), running, or ended.
+    function renderState() {
+      var hasStarted = rows.some(isEnded);
+      submitButton.hidden = Boolean(run) || hasStarted;
+      byId('classify-batch-shrink-note').hidden = Boolean(run) || hasStarted;
+      stopButton.hidden = !run;
+      byId('classify-batch-progress').hidden = !run;
+      chooseButton.hidden = Boolean(run);
+      closeButton.hidden = Boolean(run);
+    }
+
+    function showSummary(text) {
+      webui.setTextIfChanged(byId('classify-batch-summary'), text);
+      byId('classify-batch-summary').hidden = !text;
+    }
+
+    function showError(text) {
+      byId('classify-batch-error').hidden = !text;
+      webui.setTextIfChanged(byId('classify-batch-error-text'), text);
+    }
+
+    // Beside whichever layout shows; '' clears it.
+    function showRefusal(text, isForBusy) {
+      isRefusalForBusy = Boolean(isForBusy);
+      webui.setAlertText(byId('classify-batch-refusal'), text);
+    }
+
+    function hasFocusIn(element) {
+      return element.contains(document.activeElement) || document.activeElement === document.body;
+    }
+
+    function open(files) {
+      var hadFocus = hasFocusIn(singleLayout) || hasFocusIn(panel);
+      config.onOpen();
+      var list = byId('classify-batch-rows');
+      list.textContent = '';
+      rows = files.map(function (file, filePos) {
+        var row = { file: file, name: webui.fileChoice.displayName(file.name) || 'Picture ' + (filePos + 1),
+          status: 'waiting', className: '', probability: null, isClose: false, error: '',
+          element: webui.cloneTemplate('tpl-classify-batch-row') };
+        renderRow(row);
+        list.appendChild(row.element);
+        return row;
+      });
+      byId('classify-batch-table-box').scrollTop = 0;
+      webui.setTextIfChanged(byId('classify-batch-heading'), rows.length + ' pictures');
+      webui.setTextIfChanged(webui.field(submitButton, 'label'), 'Classify ' + rows.length + ' pictures');
+      byId('classify-batch-model').hidden = true;
+      showSummary('');
+      showError('');
+      renderState();
+      singleLayout.hidden = true;
+      panel.hidden = false;
+      webui.announce(rows.length + ' pictures chosen.');
+      if (hadFocus) {
+        submitButton.focus();
+      }
+    }
+
+    // The single picture's layout comes back; the focus is the caller's.
+    function close() {
+      showRefusal('');
+      rows = [];
+      panel.hidden = true;
+      singleLayout.hidden = false;
+    }
+
+    // The files of one choice, drop or paste: true when they are taken or refused here;
+    // one file is left to the single picture's screen.
+    function takeFiles(files) {
+      if (run) {
+        showRefusal(refusalText());
+        return true;
+      }
+      if (files.length === 1) {
+        var hadFocus = panel.contains(document.activeElement);
+        close();
+        if (hadFocus) {
+          // The file choice moves the focus on from its own button.
+          byId('classify-choose').focus();
+        }
+        return false;
+      }
+      if (files.length > MAX_PICTURES) {
+        showRefusal('Choose up to ' + MAX_PICTURES + ' pictures at once. You chose ' + files.length + '.');
+        return true;
+      }
+      var busyText = config.busyText();
+      showRefusal(busyText, true);
+      if (!busyText) {
+        open(files);
+      }
+      return true;
+    }
+
+    // Why no picture can be taken now, or ''.
+    function refusalText() {
+      return run ? 'Wait until the ' + rows.length + ' pictures are classified, or press Stop in Classify.' : '';
+    }
+
+    // ---------------------------------------------------------------- the run
+
+    function isEnding(ownRun) {
+      return ownRun.isStopping || ownRun.endText !== '';
+    }
+
+    // Ends the run with one sentence instead of a failure on every picture left.
+    function endRun(text) {
+      if (!run || run.endText) {
+        return;
+      }
+      run.endText = text;
+      run.upload.abort();
+      if (run.interrupt) {
+        run.interrupt(new Error(text));
+      }
+    }
+
+    // The bytes to send: as the single screen sends them, a picture above the pixel limits made smaller.
+    async function preparePicture(row, limits) {
+      var picture = null;
+      try {
+        picture = await pictures.readPicture(row.file);
+      } catch (error) {
+        throw new Error(pictures.unreadableText(row.name));
+      }
+      var bitmap = picture.bitmap;
+      try {
+        var blob = null;
+        if (pictures.tooLargeText(bitmap.width, bitmap.height, limits)) {
+          var size = pictures.sizeWithinLimits(bitmap.width, bitmap.height, limits);
+          blob = await pictures.bitmapToPng(bitmap, size.width, size.height);
+        } else {
+          blob = await pictures.fileToSend({ file: row.file, isSentAsIs: picture.isSentAsIs, bitmap: bitmap,
+            width: bitmap.width, height: bitmap.height });
+        }
+        var problem = pictures.tooManyBytesText(blob.size, limits);
+        if (problem) {
+          throw new Error(problem);
+        }
+        return blob;
+      } finally {
+        bitmap.close();
+      }
+    }
+
+    // A promise of the ended job; endRun rejects it.
+    function followToEnd(ownRun, jobId) {
+      var watcher = null;
+      return new Promise(function (resolve, reject) {
+        ownRun.interrupt = reject;
+        watcher = webui.watchJob(jobId, {
+          onUpdate: renderJob,
+          onFinish: resolve,
+          onError: function (error) {
+            // A restarted program does not know the job: its webui:server-restart ends the run first.
+            webui.refreshSystem().catch(function () {}).then(function () {
+              reject(error);
+            });
+          }
+        }, { isPolledWhileHidden: true });
+      }).finally(function () {
+        ownRun.interrupt = null;
+        watcher.stop();
+      });
+    }
+
+    function takeAnswer(row, job) {
+      var output = job.result && job.result.output;
+      var categories = (output && output.info && output.info.categories) || [];
+      if (job.state === 'cancelled') {
+        setStatus(row, 'stopped');
+      } else if (job.state === 'done' && categories.length) {
+        row.className = categories[0].name;
+        row.probability = categories[0].probability;
+        row.isClose = config.closeText(categories) !== '';
+        setStatus(row, 'done');
+      } else {
+        row.error = job.error || 'It ended without a reason.';
+        setStatus(row, 'failed');
+      }
+    }
+
+    async function classifyRow(ownRun, row) {
+      var uploadId = '';   // an upload no job has taken
+      try {
+        setStatus(row, 'sending');
+        var blob = await preparePicture(row, ownRun.limits);
+        if (isEnding(ownRun)) {
+          setStatus(row, 'stopped');
+          return;
+        }
+        var uploaded = await webui.api.postFile('/api/uploads', blob, { timeoutMs: 0, signal: ownRun.upload.signal });
+        uploadId = uploaded.upload.id;
+        if (isEnding(ownRun)) {
+          setStatus(row, 'stopped');
+          return;
+        }
+        var body = { model: ownRun.modelId, upload: uploadId };
+        var sentName = webui.fileChoice.displayName(row.file.name);
+        if (sentName) {
+          body.name = sentName;
+        }
+        var reply = await webui.api.post('/api/classify', body);
+        uploadId = '';
+        webui.jobs.follow(reply.job.id);
+        keepJobs(keptJobs.ids.concat(reply.job.id));
+        webui.checkpoints.noteUsed(TASK, ownRun.modelId);
+        ownRun.jobId = reply.job.id;
+        setStatus(row, 'classifying');
+        if (isEnding(ownRun)) {
+          cancelJob(ownRun);
+        }
+        webui.jobs.refresh().catch(function () {});
+        takeAnswer(row, await followToEnd(ownRun, reply.job.id));
+      } catch (error) {
+        if (!isEnding(ownRun) && (error.isConnectionError || ENDING_CODES.indexOf(error.code) >= 0)) {
+          endRun(error.message);
+        }
+        row.error = isEnding(ownRun) ? '' : error.message;
+        setStatus(row, isEnding(ownRun) ? 'stopped' : 'failed');
+      } finally {
+        ownRun.jobId = null;
+        if (uploadId) {
+          webui.api.del('/api/uploads/' + encodeURIComponent(uploadId)).catch(function () {});
+        }
+      }
+    }
+
+    // "Classified all 30 pictures.", "Stopped. Classified 7 of 30 pictures."
+    function summaryText(ownRun) {
+      var doneCount = rows.filter(function (row) {
+        return row.status === 'done';
+      }).length;
+      return (ownRun.isStopping && doneCount < rows.length ? 'Stopped. ' : '') + 'Classified ' +
+        (doneCount === rows.length ? 'all ' : doneCount + ' of ') + rows.length + ' pictures.';
+    }
+
+    function finish(ownRun) {
+      var hadFocus = hasFocusIn(stopButton);
+      run = null;
+      rows.forEach(function (row) {
+        if (!isEnded(row)) {
+          setStatus(row, 'stopped');
+        }
+      });
+      webui.setDisabledReason(stopButton, 'stopping', null);
+      showRefusal('');
+      showSummary(summaryText(ownRun));
+      showError(ownRun.endText);
+      renderState();
+      webui.announce(summaryText(ownRun));
+      if (hadFocus) {
+        chooseButton.focus();
+      }
+      webui.jobs.refresh().catch(function () {});
+    }
+
+    // The limits of the model; null when the user cancelled at the memory question.
+    async function askLimits(entry) {
+      if (!await webui.checkpoints.confirmMemory(entry)) {
+        return null;
+      }
+      var detailed = await webui.checkpoints.fetchDetails(entry.id);
+      if (!detailed || !detailed.limits) {
+        throw new Error('WebUI could not read what this model takes. Reload the page, then try again.');
+      }
+      return Object.assign({ taker: 'Classify' }, detailed.limits);
+    }
+
+    async function start() {
+      var entry = webui.checkpoints.find(config.modelId() || '');
+      if (run || !entry) {
+        return;
+      }
+      var ownRun = { modelId: entry.id, modelName: entry.name, limits: null, isStopping: false, endText: '',
+        jobId: null, interrupt: null, upload: new window.AbortController() };
+      run = ownRun;
+      showRefusal('');
+      showError('');
+      webui.setDisabledReason(submitButton, 'starting', true);
+      try {
+        ownRun.limits = await askLimits(entry);
+      } catch (error) {
+        endRun(error.message);
+      }
+      webui.setDisabledReason(submitButton, 'starting', null);
+      if (!ownRun.limits || ownRun.endText) {
+        run = null;
+        showError(ownRun.endText);
+        submitButton.focus();
+        return;
+      }
+      keepJobs([]);
+      webui.setTextIfChanged(byId('classify-batch-model'), 'Model: ' + ownRun.modelName);
+      byId('classify-batch-model').hidden = false;
+      renderState();
+      renderProgress('');
+      stopButton.focus();
+      for (var rowPos = 0; rowPos < rows.length && !isEnding(ownRun); rowPos += 1) {
+        await classifyRow(ownRun, rows[rowPos]);
+      }
+      finish(ownRun);
+    }
+
+    function cancelJob(ownRun) {
+      webui.jobs.cancel(ownRun.jobId).catch(function (error) {
+        if (run === ownRun && !ownRun.endText) {
+          webui.setDisabledReason(stopButton, 'stopping', null);
+          showError(error.message);
+        }
+      });
+    }
+
+    // The current picture ends first: an upload on its way is deleted when it has arrived.
+    function stop() {
+      if (!run) {
+        return;
+      }
+      run.isStopping = true;
+      webui.setDisabledReason(stopButton, 'stopping', true);
+      renderProgress('');
+      if (run.jobId !== null) {
+        cancelJob(run);
+      }
+    }
+
+    // ---------------------------------------------------------------- wiring
+
+    submitButton.addEventListener('click', start);
+    stopButton.addEventListener('click', stop);
+    chooseButton.addEventListener('click', function () {
+      byId('classify-file').click();
+    });
+    closeButton.addEventListener('click', function () {
+      close();
+      byId('classify-choose').focus();
+    });
+    webui.askBeforeUnload(function () {
+      return run !== null;
+    });
+    webui.connection.subscribe(function (isLost) {
+      if (isLost) {
+        endRun('This page lost contact with the program, so the other pictures were not classified. If the program' +
+          ' stopped, start it again, then choose them again.');
+      }
+    });
+    document.addEventListener('webui:server-restart', function () {
+      keepJobs([]);
+      endRun('The program was restarted, so the other pictures were not classified. Choose them again.');
+    });
+    webui.jobs.subscribe(function () {
+      if (isRefusalForBusy && !config.busyText()) {
+        showRefusal('');
+      }
+    });
+
+    return {
+      takeFiles: takeFiles,
+      refusalText: refusalText,
+      close: close,
+      isBatchJob: isBatchJob,
+      isRunning: function () {
+        return run !== null;
+      }
+    };
+  }
+
+  webui.createClassifyBatch = createClassifyBatch;
+})();

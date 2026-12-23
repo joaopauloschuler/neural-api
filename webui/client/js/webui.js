@@ -1397,8 +1397,9 @@
   };
 
   // Polls GET /api/jobs/<id>: handlers.onUpdate(job) while active, onFinish(job) once,
-  // onError(error) on a real failure (404); lost contact keeps polling. {stop, pollNow}.
-  function watchJob(jobId, handlers) {
+  // onError(error) on a real failure (404); lost contact keeps polling. options.isPolledWhileHidden. {stop, pollNow}.
+  function watchJob(jobId, handlers, options) {
+    var isPolledWhileHidden = Boolean(options && options.isPolledWhileHidden);
     var timer = null;
     var isStopped = false;
     var isPolling = false;
@@ -1406,7 +1407,7 @@
 
     function schedule(delayMs) {
       window.clearTimeout(timer);
-      timer = isStopped || document.hidden ? null : window.setTimeout(poll, delayMs);
+      timer = isStopped || (document.hidden && !isPolledWhileHidden) ? null : window.setTimeout(poll, delayMs);
     }
 
     // Back from lost contact: GET /api/system first, so a restarted program

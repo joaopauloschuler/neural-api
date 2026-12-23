@@ -3917,6 +3917,34 @@ h3[tabindex="-1"]:focus {
   margin-bottom: 1.5rem;
 }
 
+/* Several pictures (classify-batch.js). */
+.classify-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.classify-batch .classifiers-table-box {
+  max-height: 60vh;
+  margin-bottom: 0.75rem;
+}
+
+.classify-batch-name,
+.classify-batch-class {
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+}
+
+.classify-batch .classifiers-table td {
+  padding-right: 1rem;
+}
+
+.classify-batch [data-status="failed"] > [data-field="status"] {
+  color: var(--bs-danger-text-emphasis);
+}
+
 .classify-answer {
   display: flex;
   flex-wrap: wrap;

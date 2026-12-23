@@ -126,6 +126,7 @@
       },
       resultWords: words.resultSizeWords || '',
       isAccepting: config.isAccepting,
+      takeFiles: config.takeFiles,
       canMakeSmaller: config.canMakeSmaller,
       onMadeSmaller: config.onMadeSmaller,
       onChange: function () {
