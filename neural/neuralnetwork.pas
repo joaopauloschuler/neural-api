@@ -14136,7 +14136,8 @@ type
   // log|det J| = sum over all transformed positions of s, exposed as the public
   // read-only LogDetJacobian (sum for the current forward) so a flow's NLL is
   // loss = 0.5*||z||^2 - sum_couplings(LogDetJacobian). FStruct[0]=transform-
-  // second flag (0/1), FStruct[1]=inverse flag (0/1); FFloatSt[0]=s clamp. The
+  // second flag (0/1), FStruct[1]=inverse flag (0/1), FStruct[2]=1 once
+  // LogDetLossWeight was set; FFloatSt[0]=s clamp, FFloatSt[1]=LogDetLossWeight. The
   // conditioner is one neuron per conditioner output row: 2*HalfB neurons, each
   // FWeights (HalfA,1,1) + scalar bias; rows [0..HalfB-1] = s_pre, rows
   // [HalfB..2*HalfB-1] = t. Allocated in SetPrevLayer and round-tripped via the
@@ -14162,6 +14163,8 @@ type
       FSDPtrs, FTDPtrs: array of TNeuralFloatArrPtr;
       FSNr, FTNr: array of TNNetNeuron;
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
+      // Saves the value and FStruct[2] = 1, which tells a saved 0 from no value.
+      procedure SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
     public
       constructor Create(); overload; override;
       constructor Create(pTransformSecond: boolean; pInverse: boolean = false;
@@ -14174,9 +14177,9 @@ type
       property Inverse: boolean read FInverse;
       // Weight of the -sum(s) (negative log-det) term folded into backward so a
       // single ML loss = 0.5*||z||^2 trains every coupling end to end. Default
-      // 1.0 (the standard normalizing-flow objective); set 0.0 to gradient-check
-      // the pure transform with no log-det contribution.
-      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write FLogDetLossWeight;
+      // 1.0 (the standard normalizing-flow objective); set 0.0 when the net is not
+      // a flow. Saved with the structure, so Clone and the clones of Fit keep it.
+      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write SetLogDetLossWeight;
   end;
 
   /// TNNetInvertible1x1Conv: Glow's LEARNABLE invertible 1x1 convolution
@@ -14210,7 +14213,8 @@ type
   // matrix LUm with LUm[i][j]=U[i][j] for j>i, LUm[i][j]=L[i][j] for j<i (the
   // diagonal LUm[i][i] is unused -> implicit L_ii=1, U_ii=0); neuron 1 = the
   // (C,1,1) log-scale vector s. Both round-trip via the standard per-neuron save.
-  // FStruct[0]=C, FStruct[1]=permutation seed, FStruct[2]=inverse flag (0/1).
+  // FStruct[0]=C, FStruct[1]=permutation seed, FStruct[2]=inverse flag (0/1),
+  // FStruct[3]=1 once LogDetLossWeight was set, its value then in FFloatSt[0].
   // Coded by Claude (AI).
   TNNetInvertible1x1Conv = class(TNNetLayer)
     private
@@ -14229,6 +14233,8 @@ type
       procedure BuildPermutation();
       procedure FreeBackpropScratch();
       procedure SizeBackpropScratch();
+      // Saves the value and FStruct[3] = 1, which tells a saved 0 from no value.
+      procedure SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
     public
       constructor Create(); overload; override;
       constructor Create(pInverse: boolean; pPermSeed: integer = 0); reintroduce; overload;
@@ -14240,9 +14246,9 @@ type
       property LogDetJacobian: TNeuralFloat read FLogDet;
       property Inverse: boolean read FInverse;
       // Weight of the -logdet term folded into backward so a single ML loss
-      // 0.5*||z||^2 trains the matrix end to end. Default 1.0; set 0.0 to
-      // gradient-check the pure transform with no log-det contribution.
-      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write FLogDetLossWeight;
+      // 0.5*||z||^2 trains the matrix end to end. Default 1.0; set 0.0 when the net
+      // is not a flow. Saved with the structure, so Clone and the clones of Fit keep it.
+      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write SetLogDetLossWeight;
   end;
 
   /// TNNetActNorm: Glow's data-dependent ACTIVATION NORMALIZATION flow primitive
@@ -79383,6 +79389,13 @@ begin
   FExpS := TNNetVolume.Create();
 end;
 
+procedure TNNetAffineCoupling.SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
+begin
+  FLogDetLossWeight := pLogDetLossWeight;
+  FStruct[2] := 1;
+  FFloatSt[1] := pLogDetLossWeight;
+end;
+
 destructor TNNetAffineCoupling.Destroy();
 begin
   FExpS.Free;
@@ -79703,6 +79716,13 @@ begin
   FStruct[2] := Ord(FInverse);
   FT1 := TNNetVolume.Create();
   FT2 := TNNetVolume.Create();
+end;
+
+procedure TNNetInvertible1x1Conv.SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
+begin
+  FLogDetLossWeight := pLogDetLossWeight;
+  FStruct[3] := 1;
+  FFloatSt[0] := pLogDetLossWeight;
 end;
 
 procedure TNNetInvertible1x1Conv.FreeBackpropScratch();
@@ -148498,8 +148518,18 @@ begin
       'TNNetLRU':                   Result := TNNetLRU.Create();
       'TNNetRGLRU':                 Result := TNNetRGLRU.Create();
       'TNNetCrossWKV':              Result := TNNetCrossWKV.Create(aL[0], St[1] = 1);
-      'TNNetAffineCoupling':        Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]);
-      'TNNetInvertible1x1Conv':     Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]);
+      // St[2] = 0: no LogDetLossWeight was saved, the constructor's 1.0 stays.
+      'TNNetAffineCoupling':
+        begin
+          Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]);
+          if St[2] = 1 then TNNetAffineCoupling(Result).LogDetLossWeight := Ft[1];
+        end;
+      // St[3] = 0: no LogDetLossWeight was saved, the constructor's 1.0 stays.
+      'TNNetInvertible1x1Conv':
+        begin
+          Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]);
+          if St[3] = 1 then TNNetInvertible1x1Conv(Result).LogDetLossWeight := Ft[0];
+        end;
       // St[3] = 0: no LogDetLossWeight was saved, the constructor's 1.0 stays.
       'TNNetActNorm':
         begin
@@ -148976,8 +149006,16 @@ begin
       if S[0] = 'TNNetLRU' then Result := TNNetLRU.Create() else
       if S[0] = 'TNNetRGLRU' then Result := TNNetRGLRU.Create() else
       if S[0] = 'TNNetCrossWKV' then Result := TNNetCrossWKV.Create(aL[0], St[1] = 1) else
-      if S[0] = 'TNNetAffineCoupling' then Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]) else
-      if S[0] = 'TNNetInvertible1x1Conv' then Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]) else
+      if S[0] = 'TNNetAffineCoupling' then
+        begin
+          Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]);
+          if St[2] = 1 then TNNetAffineCoupling(Result).LogDetLossWeight := Ft[1];
+        end else
+      if S[0] = 'TNNetInvertible1x1Conv' then
+        begin
+          Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]);
+          if St[3] = 1 then TNNetInvertible1x1Conv(Result).LogDetLossWeight := Ft[0];
+        end else
       if S[0] = 'TNNetActNorm' then
         begin
           Result := TNNetActNorm.Create(St[2] = 1, {pInitialised=}St[1] = 1);

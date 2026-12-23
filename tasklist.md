@@ -1777,11 +1777,6 @@ the code and not tested:
 
 ## Bugs
 
-- [ ] `TNNetAffineCoupling` and `TNNetInvertible1x1Conv` do not save
-      `LogDetLossWeight` (by reading, not by a run): `TNNet.Clone` and a
-      reload return it to 1, so `Fit`, which trains on clones, uses 1
-      whatever the user set. `TNNetActNorm.SetLogDetLossWeight` shows a
-      representation that keeps a saved 0 apart from no saved value.
 - [ ] A `TNNetActNorm` that borrows its weights from an owner that is not
       initialised yet keeps its own cleared flag when the owner initialises
       later. The first forward of the borrower then runs `DataDependentInit`
