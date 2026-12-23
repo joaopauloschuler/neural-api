@@ -716,8 +716,8 @@ page does not send a file twice. The first chat request that names a waiting
 upload moves it to the store's held list (`TWebUIUploadStore.Borrow`), apart
 from the waiting list and its cap; later requests of the conversation name the
 same id again, as often as they need, also twice in one request. Image
-Enlarge, Image, Image edit and Transcribe take only waiting uploads, once, as before:
-a held id is not theirs.
+Enlarge, Image, Image edit and Transcribe take only waiting uploads, once: a
+held id is not theirs.
 
 - The held list keeps at most `csWebUIMaxHeldUploads` (40) uploads and
   `csWebUIMaxHeldUploadBytes` (512 MiB) of stored files. Over either cap the
@@ -1160,7 +1160,8 @@ Progress: one step per denoising pass with the detail `Step i of n`, where
 `n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
 does not show as "Step 26 of 25"). With an image to start from `n` is the
 steps that `strength` leaves (25 at 0.6: 15), and the detail is `Reading the
-image` while the job reads and encodes it. With the high res fix `n` is the steps of
+image` while the job reads and encodes it, also when it first rebuilds the
+networks for a new size. With the high res fix `n` is the steps of
 both passes (25 and `Img2ImgStepCount(25, 0.5)` = 12: 37) and the detail
 names the pass: `Pass 1 of 2 · step 12 of 37`, then `Pass 2 of 2: enlarging
 to 768 × 768` from pass 1's decode on, while pass 1 is decoded, enlarged and
@@ -1193,7 +1194,7 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
-| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed; the noise of the VAE sample of an image to start from comes from it too. The first image to start from reads the FP32 VAE encoder from its file; its weights then stay loaded until the model is unloaded. CFG runs when guidance is above 1, with the negative prompt or an empty one |
 | `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder, FP32 VAE decoder | Checks `processor/tokenizer.json`, then `LoadComponents`: `Reading the text encoder`, `Reading the image network` (transformer, its int4 weights uploaded to the graphics card with OpenCL), `Reading the image decoder`; they stay loaded until the model is unloaded (as for Stable Diffusion: another model, a changed engine setting, `POST /api/unload`, a failed graphics card call or running out of memory during an image) | No file is read; each image builds its networks for its size and frees them after their stage. The last prompt's and the last negative prompt's encoded rows are kept with the model, so the same text again skips the text encoder (`Reading the description` shows only while a new text is encoded). Guidance above 1 encodes the negative prompt, an empty one included; the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an edit, Qwen-Image) fails

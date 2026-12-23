@@ -1965,6 +1965,11 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
+- [ ] Image, starting from a picture with OpenCL on: the VAE encoder net keeps
+      its graphics card memory during the steps and for later images, until the
+      size changes. The high res fix frees it after the encode
+      (`ReleaseVaeEncoder`, `neural/neuralpretrained.pas`); `GenerateFromImage`
+      (`webui/server/uwebuiimage.pas`) does not. Read in the code.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
 - [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
