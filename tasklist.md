@@ -1983,9 +1983,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       (`webui/client/js/chat.js`) follows the model load without
       `isPolledWhileHidden`, so the question is sent only when the user comes
       back to the tab.
-- [ ] Chat shows single line breaks of an answer as spaces (`safeHtml` in
-      `webui/client/js/chat.js` passes `breaks: false` to `marked`): a poem or
-      "one per line" list becomes one line.
 - [ ] If `GET /api/checkpoints/<id>` fails once, the submit button of that
       model's screen stays disabled with no reason and no retry
       (`failedDetailIds`, `webui/client/js/checkpoints.js`).
@@ -2172,10 +2169,6 @@ patches named below were never applied to this tree.
       and unloading Qwen2.5 0.5B gave 18.74 GB loaded and 18.54 GB unloaded
       every time (no growth). The memory is only not returned to the system,
       so the status line overstates what the program uses.
-- [ ] Chat answers lose single line breaks: a four-line poem, or "Red\nGreen\nBlue"
-      for "one per line", shows as one paragraph. Cause:
-      `webui/client/js/chat.js:491` calls `marked.parse` with `breaks: false`,
-      and no `white-space` rule keeps the breaks.
 - [ ] Qwen-Image 2.1: the provider's size is refused. Its model card's
       text-to-image example uses 2048 x 2048; the web UI takes 1024 as the
       native side (`csWebUIImageFamilies`, `webui/server/uwebuicheckpoints.pas`
