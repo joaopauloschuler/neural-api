@@ -24,6 +24,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/synth-sound.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | Speak, Music, Synth Sound, Image, Image Enlarge, Cut Out and Transcribe share `webui.createTaskScreen`. Image Enlarge and Cut Out use `video-mode.js` for video. See [Task screens](docs/CLIENT.md#task-screens-clientjstaskscreenjs). |
 | `client/js/agent.js` | [Prompt and reply fields](docs/CLIENT.md#agent-prompts-and-replies) for Synth Sound, Music and Synth Music. Both Synth screens offer local Chat. Synth Sound and Music share a review dialog. |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-several.js` | 2 to 20 pictures at once on Image Enlarge and Cut Out (`webui.createPictureSeveral`): the list and its uploads; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
@@ -92,6 +93,7 @@ The item id goes in the attribute named in the table.
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
+| `tpl-picture-several-row` | `#enlarge-several-list`, `#cutout-several-list` | none (`data-state`: `chosen`, `refused`) |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
 | `tpl-dataset-entry` | `#datasets-installed-list`, `#datasets-available-list` | `data-dataset-id` |
 | `tpl-training-row` | `#classifiers-training-list` | `data-job-id`, `data-state` |
@@ -878,9 +880,11 @@ The Home tile and the navigation link say "Enlarge".
 
 | Element | Shows / sends |
 | --- | --- |
-| `#enlarge-drop` | The drop area, `data-state` `empty` / `chosen`. `empty`: "Drop an image here, or paste one." and `#enlarge-choose` "Choose an image" (opens the hidden `#enlarge-file`, `accept="image/*"`). A file dropped anywhere on the screen, or pasted (Ctrl+V) while it shows, is chosen too; while a file is dragged over the screen the area has `data-drop-over="true"` (primary border). `chosen`: a preview `#enlarge-choice-image` (at most 1024 px on a side, drawn in the page), the name `#enlarge-choice-name`, `#enlarge-choice-size` "640 × 480 → 1280 × 960" ("Reading the image…" while the browser opens it) and the text button `#enlarge-choose-other` "Choose another image". After a choice by a Choose button the focus goes to Enlarge (to "Choose another image" when Enlarge is disabled) and "photo.jpg: 640 × 480 pixels, enlarged to 1280 × 960." (or the refusal) is announced |
+| `#enlarge-drop` | The drop area, `data-state` `empty` / `chosen`. `empty`: "Drop an image here, or paste one. Choose up to 20 to enlarge them one after another." and `#enlarge-choose` "Choose an image" (opens the hidden `#enlarge-file`, `accept="image/*"`, `multiple`). A file dropped anywhere on the screen, or pasted (Ctrl+V) while it shows, is chosen too; while a file is dragged over the screen the area has `data-drop-over="true"` (primary border). `chosen`: a preview `#enlarge-choice-image` (at most 1024 px on a side, drawn in the page), the name `#enlarge-choice-name`, `#enlarge-choice-size` "640 × 480 → 1280 × 960" ("Reading the image…" while the browser opens it) and the text button `#enlarge-choose-other` "Choose another image". After a choice by a Choose button the focus goes to Enlarge (to "Choose another image" when Enlarge is disabled) and "photo.jpg: 640 × 480 pixels, enlarged to 1280 × 960." (or the refusal) is announced |
+| `#enlarge-several`, `#enlarge-several-heading`, `#enlarge-several-clear`, `#enlarge-several-list` | 2 to 20 images chosen at once; the drop area then shows its empty state. "11 images", "Clear list" and one row per file: its name ("Image 3" without a usable one) and "Reading the image…", then "640 × 480 → 1280 × 960", or the refusal sentence in the danger colour. "11 images chosen. 2 cannot be used." is announced. One image, or a result sent here, clears the list |
+| `#enlarge-several-refusal` | `role="alert"`: "Choose up to 20 images at once. You chose 34." (the earlier choice stays); "Wait until the images have been sent, or press Stop."; "Wait until the image has been sent." |
 | `#enlarge-send-status` | `role="status"`: "Preparing the image…" while the page converts it to PNG, "Sending the image…" during `POST /api/uploads`; empty otherwise |
-| `#enlarge-submit`, `#enlarge-stop`, `#enlarge-submit-reason` | "Enlarge" / "Stop". Reasons: "Choose an image first."; "This browser cannot open "x.heic" as an image. Choose a PNG or JPEG image."; over the limits of `GET /api/checkpoints/<id>` (before any upload): "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first.", "This image is 3000 × 2000 pixels, more than the 4,194,304 pixels (2048 × 2048) Image Enlarge takes. ...", "This file is larger than 32 MB; Image Enlarge takes files up to that size. Choose a smaller image, for example one saved as JPEG."; while `unusable` the server's sentence |
+| `#enlarge-submit`, `#enlarge-stop`, `#enlarge-submit-reason` | "Enlarge" / "Stop"; with a list "Enlarge 9 images", the ones that can be used. Reasons: "Choose an image first."; with a list "Wait until the images have been read." or "None of these images can be used. Choose other images."; "This browser cannot open "x.heic" as an image. Choose a PNG or JPEG image."; over the limits of `GET /api/checkpoints/<id>` (before any upload): "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first.", "This image is 3000 × 2000 pixels, more than the 4,194,304 pixels (2048 × 2048) Image Enlarge takes. ...", "This file is larger than 32 MB; Image Enlarge takes files up to that size. Choose a smaller image, for example one saved as JPEG."; while `unusable` the server's sentence |
 | `#enlarge-progress`, `#enlarge-loading-name`, `#enlarge-phase-log`, `#enlarge-phase-details` | Loading, as the other task screens |
 | `#enlarge-progress-text`, `#enlarge-progress-eta`, `#enlarge-progress-bar` | The job's detail: "Reading the image", "Enlarging part 12 of 48", "Saving the image" (the live region); "Starts after Image · cat (about 40 s left)" while it waits in the queue; elapsed time and ETA (not live); fraction |
 | `#enlarge-error`, `#enlarge-error-title`, `#enlarge-error-text` | "The image was not enlarged." and the server's sentence (an upload or request refusal, a failed job, lost contact); "Image Enlarge cannot run." while `unusable` |
@@ -909,6 +913,12 @@ chosen file is being sent, a new choice is ignored and both Choose buttons
 wait with "Wait until the image has been sent." (`#enlarge-choose-reason`).
 If a PNG or JPEG needs rotation or mirroring, or the first 64 KiB leave its
 orientation uncertain, the browser sends a PNG that matches the preview.
+Several images: "Image 3 of 11 · Enlarging part 12 of 48", or "Image 4 of 11 ·
+Sending the image" while none runs. Each result goes to the recent list at once. The end
+says "11 enlarged images are ready." and shows the last one, or the error area says "9 of
+11 enlarged images were made." and '"bad.jpg": <its sentence> Also not made: "b.jpg".' Stop
+keeps the results made; images that were not sent stay in the list, and so does one
+refused during the run, with its sentence.
 Cards show the input picture (`input_url`, a quarter of the
 pixels); the large view shows the result. While Image Enlarge is `unusable`,
 the "Enlarge" of a large view (`#image-enlarge`, reason in
@@ -1005,6 +1015,7 @@ the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 | --- | --- |
 | `#cutout-checkpoint-panel` | The checkpoint panel while no model is on disk; missing title "Cut Out needs a model", link "Choose another cut out model" |
 | `#cutout-drop` | As `#enlarge-drop`; the size line is the picture's size alone ("640 × 480"), the announcement "photo.jpg: 640 × 480 pixels." For a file above the pixel or side limit the text button `#cutout-choice-shrink` "Use it at 2508 × 1672" stands before "Choose another image". After a press ("Reading the image…" meanwhile) the size line reads "2508 × 1672 · made smaller from 6000 × 4000", the announcement "photo.jpg: 2508 × 1672 pixels, made smaller from 6000 × 4000." |
+| `#cutout-several` | As `#enlarge-several`; the size alone ("640 × 480"), and an image above the limits is not refused: "2508 × 1672 · made smaller from 6000 × 4000" |
 | `#cutout-people-note` | "Works best on pictures of people." above the drop area, read before choosing |
 | `#cutout-submit`, `#cutout-stop`, `#cutout-submit-reason` | "Cut out" / "Stop". Reasons: "Choose an image first."; the Image Enlarge sentences with "Cut Out" for "Image Enlarge"; "Download the model first." / "Cut out turns on when the download finishes." while the model is missing |
 | `#cutout-progress-text`, `#cutout-progress-bar` | The job's detail: "Reading the image", "Preparing the model for this size", "Cutting out", "Saving the image"; the bar is a busy bar (the server gives no fraction for the one pass); Stop ends the job before the pass, not during it |
@@ -1066,7 +1077,8 @@ has Enlarge and Edit only. Enlarge and Cut out send `{"output": {"kind",
 - The list of models has not been read yet (just after a reload): the page
   switches to the screen and decides when the list arrives.
 - The target is sending a picture: nothing changes and "Wait until the image
-  has been sent." is announced.
+  has been sent." is announced; while it works through several, "Wait until the
+  images are finished, or press Stop."
 
 A button of the large view is disabled with a sentence in its reason element,
 and a card's button is hidden, when the result cannot go: the target's model is

@@ -1262,10 +1262,10 @@
         <div class="task-layout">
           <form class="task-form" id="enlarge-form">
             <div class="file-choice-drop mb-3" id="enlarge-drop" data-state="empty">
-              <input type="file" id="enlarge-file" accept="image/*" hidden>
+              <input type="file" id="enlarge-file" accept="image/*" multiple hidden>
               <div class="file-choice-empty" data-show-when="empty">
                 <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
-                <p class="file-choice-text" id="enlarge-drop-text">Drop an image here, or paste one.</p>
+                <p class="file-choice-text" id="enlarge-drop-text">Drop an image here, or paste one. Choose up to 20 to enlarge them one after another.</p>
                 <button type="button" class="btn btn-outline-primary" id="enlarge-choose" aria-describedby="enlarge-choose-reason">Choose an image</button>
               </div>
               <figure class="image-choice-figure" data-show-when="chosen">
@@ -1278,9 +1278,17 @@
               </figure>
               <div class="disabled-reason" id="enlarge-choose-reason"></div>
             </div>
+            <p class="file-choice-status text-danger-emphasis" id="enlarge-several-refusal" role="alert"></p>
+            <div class="picture-several mb-3" id="enlarge-several" data-show-in="missing downloading ready failed unusable" hidden>
+              <div class="picture-several-head">
+                <h2 class="picture-several-heading" id="enlarge-several-heading"></h2>
+                <button type="button" class="text-button" id="enlarge-several-clear">Clear list</button>
+              </div>
+              <ul class="picture-several-list" id="enlarge-several-list" tabindex="0" aria-labelledby="enlarge-several-heading"></ul>
+            </div>
             <p class="file-choice-status" id="enlarge-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="enlarge-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="enlarge-submit-reason">
-              <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge
+              <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> <span data-field="label">Enlarge</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="enlarge-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
@@ -1458,10 +1466,10 @@
           <form class="task-form" id="cutout-form">
             <p class="form-text mt-0 mb-2" id="cutout-people-note">Works best on pictures of people.</p>
             <div class="file-choice-drop mb-3" id="cutout-drop" data-state="empty">
-              <input type="file" id="cutout-file" accept="image/*" hidden>
+              <input type="file" id="cutout-file" accept="image/*" multiple hidden>
               <div class="file-choice-empty" data-show-when="empty">
                 <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
-                <p class="file-choice-text" id="cutout-drop-text">Drop an image here, or paste one.</p>
+                <p class="file-choice-text" id="cutout-drop-text">Drop an image here, or paste one. Choose up to 20 to cut them out one after another.</p>
                 <button type="button" class="btn btn-outline-primary" id="cutout-choose" aria-describedby="cutout-choose-reason">Choose an image</button>
               </div>
               <figure class="image-choice-figure" data-show-when="chosen">
@@ -1477,9 +1485,17 @@
               </figure>
               <div class="disabled-reason" id="cutout-choose-reason"></div>
             </div>
+            <p class="file-choice-status text-danger-emphasis" id="cutout-several-refusal" role="alert"></p>
+            <div class="picture-several mb-3" id="cutout-several" data-show-in="missing downloading ready failed unusable" hidden>
+              <div class="picture-several-head">
+                <h2 class="picture-several-heading" id="cutout-several-heading"></h2>
+                <button type="button" class="text-button" id="cutout-several-clear">Clear list</button>
+              </div>
+              <ul class="picture-several-list" id="cutout-several-list" tabindex="0" aria-labelledby="cutout-several-heading"></ul>
+            </div>
             <p class="file-choice-status" id="cutout-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="cutout-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="cutout-submit-reason">
-              <svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out
+              <svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> <span data-field="label">Cut out</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="cutout-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
@@ -3575,6 +3591,13 @@
   </li>
 </template>
 
+<template id="tpl-picture-several-row">
+  <li class="picture-several-row">
+    <span class="picture-several-name" data-field="name"></span>
+    <span class="picture-several-detail" data-field="detail"></span>
+  </li>
+</template>
+
 <template id="tpl-classify-batch-row">
   <tr>
     <th scope="row" class="classify-batch-name">
@@ -3642,6 +3665,7 @@
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/agent.js"></script>
+<script src="js/picture-several.js"></script>
 <script src="js/picture-screen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>

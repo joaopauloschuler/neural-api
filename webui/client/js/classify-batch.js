@@ -20,9 +20,6 @@
   var STATUS_TEXT = { waiting: 'Waiting', sending: 'Sending', classifying: 'Classifying', done: 'Done',
     failed: 'Failed', stopped: 'Stopped' };
   var DATASET_READ_ERROR = 'This picture could not be read from the dataset.';
-  // Refusals that every later picture would get too.
-  var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
-    'upload_not_saved'];
 
   // Where a spreadsheet may read a formula: at the start of a text and, because one that separates fields
   // with ";" splits a quoted text too, after a ";" or a line end. Full-width signs count as well.
@@ -544,7 +541,7 @@
         webui.jobs.refresh().catch(function () {});
         takeAnswer(ownRun, row, await followToEnd(ownRun, reply.job.id));
       } catch (error) {
-        if (!isEnding(ownRun) && (error.isConnectionError || ENDING_CODES.indexOf(error.code) >= 0)) {
+        if (!isEnding(ownRun) && webui.pictureScreens.isRefusalForAll(error)) {
           endRun(error.message);
         }
         row.error = isEnding(ownRun) ? '' : error.message;

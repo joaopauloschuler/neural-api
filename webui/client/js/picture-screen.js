@@ -16,6 +16,8 @@
   var PICTURE_ACTIONS = [{ kind: 'upscale', action: 'enlarge' }, { kind: 'cutout', action: 'cutout' }];
   // The caption of a result made from a result of another screen, by that result's kind.
   var FROM_TEXT = { image: 'From the Image screen', upscale: 'From Image Enlarge', cutout: 'From Cut Out' };
+  var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
+    'upload_not_saved'];
   var screensByKind = {};
   // Action button -> {outputOf(), isCard}: the result it sends.
   var actionTargets = new WeakMap();
@@ -23,6 +25,11 @@
   var sizeText = webui.imageChoice.sizeText;
   var outputSource = webui.taskScreen.outputSource;
   var excerpt = webui.taskScreen.excerpt;
+
+  // Whether every later picture would get the same refusal (or the program does not answer).
+  function isRefusalForAll(error) {
+    return error.isConnectionError === true || ENDING_CODES.indexOf(error.code) >= 0;
+  }
 
   // ------------------------------------------------------------ actions on results
 
@@ -117,6 +124,31 @@
         upload_bytes_max: limits.upload_bytes_max, taker: words.taker } : null;
     }
 
+    // Several pictures at once, only on a screen that makes a picture.
+    var several = ownPictureAction ? webui.createPictureSeveral({
+      prefix: prefix,
+      words: words,
+      limits: inputLimits,
+      canMakeSmaller: config.canMakeSmaller,
+      resultSize: function (width, height) {
+        return config.resultSize ? config.resultSize(width, height, limits) : null;
+      },
+      busyText: function () {
+        return taskScreen.isBatchPosting() ? 'Wait until the images have been sent, or press Stop.'
+          : taskScreen.isSending() || choice.isUploading() ? 'Wait until the image has been sent.' : '';
+      },
+      onOpen: function () {
+        choice.clear();
+      },
+      onChange: function () {
+        taskScreen.validate();
+      }
+    }) : null;
+
+    function isSeveral() {
+      return several !== null && several.isOpen();
+    }
+
     var choice = webui.createImageChoice({
       prefix: prefix,
       screen: screen,
@@ -126,7 +158,7 @@
       },
       resultWords: words.resultSizeWords || '',
       isAccepting: config.isAccepting,
-      takeFiles: config.takeFiles,
+      takeFiles: several ? several.takeFiles : config.takeFiles,
       canMakeSmaller: config.canMakeSmaller,
       onMadeSmaller: config.onMadeSmaller,
       onChange: function () {
@@ -139,6 +171,9 @@
     });
 
     function validate() {
+      if (isSeveral()) {
+        return several.reason();
+      }
       return choice.chosen() ? choice.reason() : words.chooseFirst || 'Choose an image first.';
     }
 
@@ -192,6 +227,10 @@
         webui.announce('Wait until the image has been sent.');
         return;
       }
+      if (taskScreen.isBatchRunning()) {
+        webui.announce('Wait until the images are finished, or press Stop.');
+        return;
+      }
       if (window.location.hash !== '#' + prefix) {
         window.location.hash = '#' + prefix;
       }
@@ -202,6 +241,7 @@
       var problem = sourceTooLargeText(output);
       var modelState = webui.checkpoints.availability(config.task).state;
       if (modelState !== 'ready') {
+        several.clear();
         choice.chooseOutput(sourceKind, output, name);
         webui.announce('The image is in the drop area. ' + (modelState === 'downloading'
           ? 'Press ' + words.submitLabel + ' when the download finishes.'
@@ -212,6 +252,7 @@
       } else if (problem) {
         taskScreen.showError(words.failureTitle, problem);
       } else {
+        several.clear();
         taskScreen.sendBody({ output: { kind: sourceKind, id: output.id } });
       }
     }
@@ -324,9 +365,15 @@
       validate: validate,
       // The upload, then the POST of the screen.
       requestBody: function () {
+        if (isSeveral()) {
+          return several.firstBody();
+        }
         sentFile = choice.chosen().file;
         return choice.sourceBody();
       },
+      batchBodies: several ? several.batchBodies : undefined,
+      batchPartName: 'Image',
+      isRefusalForAll: isRefusalForAll,
       onStarted: function (body, job) {
         if (config.onStarted) {
           config.onStarted(sentFile, job);
@@ -365,6 +412,9 @@
       if (entry && entry.limits) {
         limits = entry.limits;
         choice.render();
+        if (several) {
+          several.render();
+        }
         taskScreen.validate();
         refreshActions();
       }
@@ -398,6 +448,7 @@
     wireCardActions: wireCardActions,
     refreshActions: refreshActions,
     showResultActionBlock: showResultActionBlock,
-    outputName: outputName
+    outputName: outputName,
+    isRefusalForAll: isRefusalForAll
   };
 })();

@@ -40,7 +40,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   "High res fix" switch makes the picture, then enlarges it 1.5 or 2 times and
   refines it.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
-  Super Resolution. This model comes with the program. Its Video
+  Super Resolution. This model comes with the program. Up to 20 pictures
+  chosen at once are enlarged one after another. Its Video
   mode enlarges every frame of an MP4 or MOV video and keeps the sound (needs
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
@@ -49,7 +50,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   Speak or a new chat. A chosen
   sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
-  Robust Video Matting; the result is a transparent PNG. **Background** puts
+  Robust Video Matting; the result is a transparent PNG. Up to 20 pictures
+  chosen at once are cut out one after another. **Background** puts
   a colour or a picture of yours behind it in the view and in **Save image**. Its
   Video mode cuts out every frame of an MP4 or MOV video, carrying the
   model's memory from frame to frame, and puts it over a colour you choose

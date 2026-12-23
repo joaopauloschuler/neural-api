@@ -19,6 +19,7 @@
   var STORAGE_PREFIX = 'webui.taskscreen.';
   // The server stops ffmpeg after 300 s (csWebUIMp3TimeLimitMs); its answer comes before this.
   var MP3_TIMEOUT_MS = 330 * 1000;
+  var LEAVING_PAGE_MS = 1000; // a page that reloads is gone after it
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
   // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for Home
@@ -46,7 +47,10 @@
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
     var batchKey = STORAGE_PREFIX + prefix + '.batch.v1';
-    var batch = null;             // the jobs of one submit that starts several, see startBatch
+    // The jobs of one submit that starts several. jobs: the accepted ones in order, jobs[pos] the one shown;
+    // outputIds: of the outputs made, in order; error: the first one; sentCount: bodies accepted or refused.
+    // A named run also has names (of all entries), entryPositions (of jobs) and failures ({name, text, code}).
+    var batch = null;
     // Several jobs of one submit give one notification; not with a player, which would start in a hidden page.
     var hasRunNotice = Boolean(config.batchBodies) && !config.playerId;
     var runJobIds = {};           // the jobs of such runs, also ended ones: the jobs list may lag
@@ -342,20 +346,25 @@
 
     // ------------------------------------------------------------ several jobs from one submit
 
-    // jobs: the accepted ones in order, jobs[pos] the one shown; outputIds: of the outputs made, in
-    // order; error: the first one.
-    // sessionStorage keeps the batch over a reload.
+    // The batch of a submit whose first job was accepted; sessionStorage keeps it over a reload.
     function startBatch(bodies, firstJob) {
       batch = { startedMs: webui.system && webui.system.started_ms, jobs: [firstJob], pos: 0,
-        wantedCount: bodies.length, outputIds: [], error: null,
+        wantedCount: bodies.length, outputIds: [], error: null, names: isNamedRun(bodies) ? bodies.map(function (entry) {
+          return entry.name;
+        }) : null, entryPositions: [0], sentCount: 1, failures: [],
         isPosting: true, isStopping: false, hasFocus: false };
       runJobIds[firstJob.id] = true;
     }
 
-    // A batch of one job needs no record: restoreRunningJob finds that job.
+    // config.batchBodies returned entries {name, makeBody(), onEnd(error)}, whose bodies are made at their turn.
+    function isNamedRun(bodies) {
+      return bodies.length > 0 && typeof bodies[0].makeBody === 'function';
+    }
+
+    // A batch of one job needs no record, except a named run: restoreRunningJob finds that job.
     function saveBatch() {
       try {
-        if (batch && batch.jobs.length > 1) {
+        if (batch && (batch.names || batch.jobs.length > 1)) {
           window.sessionStorage.setItem(batchKey, JSON.stringify(batch));
         } else {
           window.sessionStorage.removeItem(batchKey);
@@ -365,30 +374,116 @@
       }
     }
 
+    // A named run, whose followed job another start must not replace.
+    function isBatchRunning() {
+      return batch !== null && Boolean(batch.names);
+    }
+
+    function isBatchPosting() {
+      return isBatchRunning() && batch.isPosting;
+    }
+
     function isBatchStopping() {
       return batch !== null && batch.isStopping;
     }
 
-    // "Image 2 of 4 · "; empty without a batch and while it stops.
+    // "Image 2 of 4 · "; empty without a batch and while it stops. A named run counts its refused entries too.
     function batchPrefix() {
-      var total = batch ? (batch.isPosting ? batch.wantedCount : batch.jobs.length) : 1;
-      return total > 1 && !batch.isStopping ? config.batchPartName + ' ' + (batch.pos + 1) + ' of ' + total + ' · ' : '';
+      if (!batch || batch.isStopping) {
+        return '';
+      }
+      var total = batch.isPosting || batch.names ? batch.wantedCount : batch.jobs.length;
+      var entryPos = !batch.names ? batch.pos
+        : batch.pos < batch.jobs.length ? batch.entryPositions[batch.pos] : batch.sentCount;
+      return total > 1 ? config.batchPartName + ' ' + (entryPos + 1) + ' of ' + total + ' · ' : '';
     }
 
     function noteBatchError(text, code) {
       batch.error = batch.error || { text: text, code: code };
     }
 
-    // Sends the bodies after the first one by one. A refusal ends the sending and keeps the accepted jobs.
-    async function postBatch(bodies) {
+    function noteBatchFailure(entryPos, text, code) {
+      batch.failures.push({ name: batch.names[entryPos], text: text, code: code });
+    }
+
+    // What the error area says at the end, null without an error: what ended the run, else the first
+    // failure with its name; then the names of the other failures.
+    function batchEndError(ended) {
+      var failures = ended.failures || [];
+      var first = ended.error || failures[0];
+      if (!first) {
+        return null;
+      }
+      var others = (ended.error ? failures : failures.slice(1)).map(function (failure) {
+        return '"' + failure.name + '"';
+      });
+      return { text: (ended.error ? '' : '"' + first.name + '": ') + first.text +
+        (others.length ? ' Also not made: ' + others.join(', ') + '.' : ''), code: first.code };
+    }
+
+    // No job of the named run is left to show, and the next entry is on its way.
+    function showBatchSending() {
+      webui.setScreenState(screen, 'generating');
+      webui.setTextIfChanged(byId(prefix + '-progress-text'),
+        batchPrefix() + 'Sending the ' + config.batchPartName.toLowerCase());
+      webui.setTextIfChanged(byId(prefix + '-progress-eta'), '');
+      webui.setProgress(byId(prefix + '-progress-bar'), null);
+    }
+
+    // Makes and posts one body of ownBatch; null when the run stopped meanwhile. An upload no job took is deleted.
+    async function postEntry(ownBatch, entry, firstBody) {
+      if (!ownBatch.names) {
+        return postBody(entry);
+      }
+      var body = await entry.makeBody();
+      var isTaken = false;
+      try {
+        if (batch !== ownBatch || !ownBatch.isPosting) {
+          return null;
+        }
+        if (firstBody.model) {
+          body.model = firstBody.model;
+        }
+        var reply = await postBody(body);
+        isTaken = true;
+        return reply;
+      } finally {
+        if (!isTaken && body.upload) {
+          webui.api.del('/api/uploads/' + encodeURIComponent(body.upload)).catch(function () {});
+        }
+      }
+    }
+
+    // Sends the bodies after the first one by one. A refusal ends the sending and keeps the accepted jobs;
+    // in a named run one that concerns only its entry is noted, and the sending goes on.
+    async function postBatch(bodies, firstBody) {
       var ownBatch = batch;
       var isContactLost = false;
       function isPosting() {
         return batch === ownBatch && ownBatch.isPosting;
       }
+      saveBatch();
       try {
         for (var bodyPos = 1; bodyPos < bodies.length && isPosting(); bodyPos += 1) {
-          var reply = await postBody(bodies[bodyPos]);
+          var reply = null;
+          try {
+            reply = await postEntry(ownBatch, bodies[bodyPos], firstBody);
+          } catch (error) {
+            if (!isPosting() || !ownBatch.names || config.isRefusalForAll(error)) {
+              throw error;
+            }
+            noteBatchFailure(bodyPos, error.message, error.code);
+            ownBatch.sentCount += 1;
+            bodies[bodyPos].onEnd(error);
+            saveBatch();
+            if (!tracked) {
+              showNextBatchJob();
+            }
+            continue;
+          }
+          if (!reply && !isPosting()) {
+            return;
+          }
           if (!reply || !reply.job) {
             throw new Error('The program did not start the next one.');
           }
@@ -401,6 +496,11 @@
             return;
           }
           ownBatch.jobs.push(reply.job);
+          ownBatch.entryPositions.push(bodyPos);
+          ownBatch.sentCount += 1;
+          if (ownBatch.names) {
+            bodies[bodyPos].onEnd(null);
+          }
           saveBatch();
           if (!tracked) {
             showNextBatchJob();
@@ -414,13 +514,16 @@
       }
       if (isPosting()) {
         ownBatch.isPosting = false;
-        // A reload during a POST also fails as lost contact; the reloaded page must not show that.
+        // A reload during a POST also fails as lost contact; the reloaded page must not show that, and
+        // the end, which drops the record, waits until a page that is going away is gone.
         if (!isContactLost) {
           saveBatch();
         }
-        if (!tracked) {
-          showNextBatchJob();
-        }
+        window.setTimeout(function () {
+          if (batch === ownBatch && !tracked) {
+            showNextBatchJob();
+          }
+        }, isContactLost ? LEAVING_PAGE_MS : 0);
       }
     }
 
@@ -430,6 +533,8 @@
       var next = batch.jobs[batch.pos];
       if (next) {
         track(webui.jobs.find(next.id) || next, batch.hasFocus);
+      } else if (batch.isPosting && batch.names) {
+        showBatchSending();
       } else if (!batch.isPosting && isListRead) {
         endBatch();
       }
@@ -445,6 +550,7 @@
 
     function finishBatchJob(job, hadFocus) {
       var output = job.state === 'done' && job.result && job.result.output;
+      var entryPos = batch.names ? batch.entryPositions[batch.pos] : 0;
       batch.pos += 1;
       batch.hasFocus = hadFocus;
       if (output) {
@@ -452,7 +558,12 @@
         addOutput(output);
         renderRecentKeepingFocus();
       } else if (job.state !== 'cancelled') {
-        noteBatchError(job.error || 'It ended without a reason.');
+        var problem = job.error || 'It ended without a reason.';
+        if (batch.names) {
+          noteBatchFailure(entryPos, problem);
+        } else {
+          noteBatchError(problem);
+        }
       }
       saveBatch();
       showNextBatchJob();
@@ -468,10 +579,10 @@
     }
 
     // The one notification of a run, unless the user pressed Stop.
-    function notifyBatchEnd(ended, text) {
+    function notifyBatchEnd(ended, text, error) {
       if (hasRunNotice && !ended.isStopping) {
         webui.jobNotices.notify(screen.closest('[data-screen]').getAttribute('data-screen-title') + ' · ' +
-          ended.wantedCount + ' ' + config.keptNoun, [text, ended.error && ended.error.text].filter(Boolean).join(' '),
+          ended.wantedCount + ' ' + config.keptNoun, [text, error && error.text].filter(Boolean).join(' '),
         webui.outputHash(config.kind), '');
       }
     }
@@ -482,7 +593,8 @@
       var ended = batch;
       var madeCount = ended.outputIds.length;
       var isComplete = madeCount === ended.wantedCount;
-      var isStopped = ended.isStopping || (!isComplete && !ended.error);
+      var error = batchEndError(ended);
+      var isStopped = ended.isStopping || (!isComplete && !error);
       var text = batchText(madeCount, ended.wantedCount);
       // The outputIds of an older page's record repeat the last one, see restoreBatch.
       var listedIds = ended.outputIds.filter(function (id, idPos) {
@@ -492,14 +604,14 @@
       var isWaiting = !!config.onBatchEnd && listedIds.length > 1 && screen.hidden;
       batch = null;
       saveBatch();
-      if (ended.error) {
-        showError(text, ended.error.text, ended.error.code);
-        webui.announce(text + ' ' + ended.error.text);
+      if (error) {
+        showError(text, error.text, error.code);
+        webui.announce(text + ' ' + error.text);
       } else {
         settleState('ready');
         webui.announce([isComplete ? '' : 'Stopped.', madeCount > 0 ? text : ''].filter(Boolean).join(' '));
       }
-      notifyBatchEnd(ended, text);
+      notifyBatchEnd(ended, text, error);
       if (config.onBatchEnd) {
         config.onBatchEnd(listedIds);
       }
@@ -538,6 +650,15 @@
       }
     }
 
+    // The files of a named run that were still to be sent are gone with the page.
+    function noteUnsentEntries(unsentCount) {
+      var noun = config.batchPartName.toLowerCase();
+      if (unsentCount > 0) {
+        noteBatchError('The page was reloaded before the other ' + (unsentCount === 1
+          ? noun + ' was sent. Choose it again.' : unsentCount + ' ' + noun + 's were sent. Choose them again.'));
+      }
+    }
+
     // After a reload; true while there is a stored batch. Another run of the program reuses the job ids.
     function restoreBatch() {
       var stored = null;
@@ -558,7 +679,11 @@
       batch.outputIds = batch.outputIds || Array(batch.madeCount).fill(batch.lastOutputId);
       if (batch.isPosting) {
         batch.isPosting = false;
-        batch.wantedCount = batch.jobs.length;
+        if (batch.names) {
+          noteUnsentEntries(batch.wantedCount - batch.sentCount);
+        } else {
+          batch.wantedCount = batch.jobs.length;
+        }
       }
       batch.jobs.forEach(function (job) {
         webui.jobs.follow(job.id);
@@ -607,7 +732,7 @@
           }
           sentBody = body;
           bodies = config.batchBodies ? config.batchBodies(body) : [body];
-          return postBody(bodies[0]);
+          return postBody(isNamedRun(bodies) ? body : bodies[0]);
         }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
         isSending = false;
@@ -622,6 +747,9 @@
         }
         // The user went on from the linked result.
         leaveLink();
+        if (isNamedRun(bodies)) {
+          bodies[0].onEnd(null);
+        }
         if (bodies.length > 1) {
           startBatch(bodies, reply.job);
         }
@@ -641,7 +769,7 @@
         }
         webui.jobs.refresh().catch(function () {});
         if (batch) {
-          postBatch(bodies);
+          postBatch(bodies, sentBody);
         }
       }
 
@@ -649,7 +777,12 @@
         if (config.onRefused && sentBody) {
           config.onRefused(sentBody, error);
         }
-        showError(word('failureTitle'), error.message, error.code);
+        var name = '';
+        if (isNamedRun(bodies) && !config.isRefusalForAll(error)) {
+          name = '"' + bodies[0].name + '": ';
+          bodies[0].onEnd(error);
+        }
+        showError(word('failureTitle'), name + error.message, error.code);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
@@ -1500,6 +1633,7 @@
     });
     if (config.batchBodies) {
       webui.onSystem(restoreRunningJob);
+      webui.askBeforeUnload(isBatchPosting);
     }
     document.addEventListener('webui:route', openAddress);
     // An Activity link to the address already open fires no hashchange.
@@ -1558,6 +1692,8 @@
       isBusy: function () {
         return tracked !== null || batch !== null;
       },
+      isBatchRunning: isBatchRunning,
+      isBatchPosting: isBatchPosting,
       followOwnJob: followOwnJob
     };
   }
