@@ -32,8 +32,9 @@ function RunSelfTest(): boolean;
 implementation
 
 uses
-  Classes, SysUtils, StrUtils, neuralchat, nctags, ncbackend, nccommand, ncprompt,
-  ncfiles, ncapproval, ncagent, nclocalbackend;
+  Classes, SysUtils, StrUtils, sockets, ssockets, fpjson, neuralchat, nctags,
+  ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
+  nchttpbackend, ncproviders;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -59,6 +60,7 @@ type
     FText: string;
   public
     procedure Add(const S: string);
+    procedure AddLine(const S: string); // S and a '|'
     property Text: string read FText;
   end;
 
@@ -71,6 +73,51 @@ type
     function ReadKey(out Key: string): boolean; override;
   public
     property Keys: string read FKeys write FKeys;
+  end;
+
+  // Gives recorded answers, each 'status|Retry-After|body'; a status of 0 is a
+  // failed connection. The last one repeats. Records what is sent.
+  // Coded by Claude (AI).
+  TNCRecordedTransport = class(TNCHttpTransport)
+  private
+    FAnswers: array of string;
+    FChunkLength: integer;
+    FURL, FHeaders, FBody, FWaits: string;
+    FPostCount: integer;
+    FHasEndedEarly: boolean; // the backend ended the last transfer
+  public
+    constructor Create(const Answers: array of string; ChunkLength: integer);
+    function Post(const URL: string; Headers: TStrings; const Body: string;
+      OnBody: TNCBodyEvent): TNCHttpAnswer; override;
+    procedure Wait(Milliseconds: integer); override;
+  end;
+
+  // What one Generate call of a provider did.
+  TProviderRun = record
+    Reply: TNCReply;
+    Streamed, Error: string;
+    URL, Headers, Body, Waits: string;
+    PostCount, InputTokens, OutputTokens: integer;
+    HasEndedEarly: boolean;
+  end;
+
+  // Serves two requests on 127.0.0.1: status 503, then the start of a reply on
+  // a connection that stays open until the client closes it.
+  // Coded by Claude (AI).
+  TNCLoopbackServer = class(TThread)
+  private
+    FServer: TInetServer;
+    FPort: integer;
+    FRequestCount: integer;
+    FRequest: string;
+    FIsClosedByClient: boolean;
+    procedure StopWhenTerminated(Sender: TObject);
+    procedure Serve(Sender: TObject; Client: TSocketStream);
+  protected
+    procedure Execute(); override;
+  public
+    constructor Create();
+    destructor Destroy(); override;
   end;
 
 var
@@ -132,6 +179,11 @@ end;
 procedure TNCTextCollector.Add(const S: string);
 begin
   FText := FText + S;
+end;
+
+procedure TNCTextCollector.AddLine(const S: string);
+begin
+  FText := FText + S + '|';
 end;
 
 { TNCScriptedApproval }
@@ -809,6 +861,517 @@ begin
   Check(not DirectoryExists(Folder), 'temporary folder is removed');
 end;
 
+{ TNCRecordedTransport }
+
+constructor TNCRecordedTransport.Create(const Answers: array of string;
+  ChunkLength: integer);
+var
+  AnswerPos: integer;
+begin
+  inherited Create();
+  SetLength(FAnswers, Length(Answers));
+  for AnswerPos := 0 to High(Answers) do FAnswers[AnswerPos] := Answers[AnswerPos];
+  FChunkLength := ChunkLength;
+end;
+
+function TNCRecordedTransport.Post(const URL: string; Headers: TStrings;
+  const Body: string; OnBody: TNCBodyEvent): TNCHttpAnswer;
+var
+  Answer: string;
+  BytePos: integer;
+begin
+  FURL := URL;
+  FHeaders := Headers.Text;
+  FBody := Body;
+  if FPostCount < Length(FAnswers) then Answer := FAnswers[FPostCount]
+  else Answer := FAnswers[High(FAnswers)];
+  Inc(FPostCount);
+  Result.StatusCode := StrToInt(Copy2SymbDel(Answer, '|'));
+  Result.RetryAfter := Copy2SymbDel(Answer, '|');
+  if Result.StatusCode = 0 then
+    raise ENCConnectionError.Create('connection failed');
+  FHasEndedEarly := false;
+  BytePos := 1;
+  while (BytePos <= Length(Answer)) and not FHasEndedEarly do
+  begin
+    FHasEndedEarly := not OnBody(Result.StatusCode,
+      Copy(Answer, BytePos, FChunkLength));
+    Inc(BytePos, FChunkLength);
+  end;
+end;
+
+procedure TNCRecordedTransport.Wait(Milliseconds: integer);
+begin
+  FWaits := FWaits + IntToStr(Milliseconds) + ' ';
+end;
+
+const
+  csTestKey = 'sk-test-0123456789';
+
+function TestOptions(Provider: TNCProvider): TNCProviderOptions;
+begin
+  Result := Default(TNCProviderOptions);
+  Result.Provider := Provider;
+  Result.Key := csTestKey;
+  if Provider = npOpenAI then Result.Model := 'test-model';
+  Check(CompleteProviderOptions(Result) = '', 'provider options');
+end;
+
+function RunProvider(const Options: TNCProviderOptions;
+  const Messages: TNCMessages; const Answers: array of string;
+  ChunkLength: integer = 7): TProviderRun;
+var
+  Transport: TNCRecordedTransport;
+  Backend: TNCHttpBackend;
+  Streamed: TNCTextCollector;
+begin
+  Result := Default(TProviderRun);
+  Transport := TNCRecordedTransport.Create(Answers, ChunkLength);
+  Backend := CreateProviderBackend(Options, Transport);
+  Streamed := TNCTextCollector.Create();
+  try
+    try
+      Result.Reply := Backend.Generate(Messages, [csRunCodeClose,
+        csFinalAnswerClose], @Streamed.Add);
+    except
+      on E: ENCBackendError do Result.Error := E.Message;
+    end;
+    Result.Streamed := Streamed.Text;
+    Result.URL := Transport.FURL;
+    Result.Headers := Transport.FHeaders;
+    Result.Body := Transport.FBody;
+    Result.Waits := Transport.FWaits;
+    Result.PostCount := Transport.FPostCount;
+    Result.HasEndedEarly := Transport.FHasEndedEarly;
+    Result.InputTokens := Backend.InputTokens;
+    Result.OutputTokens := Backend.OutputTokens;
+  finally
+    Streamed.Free;
+    Backend.Free;
+  end;
+end;
+
+procedure TestEventSplitter();
+const
+  csStream = ': comment'#10'event: a'#10'data: {"x": 1}'#10#10#10'data:é'#13#10 +
+    'data: two'#13#10#13#10'id: 7'#10#10'data: last';
+  csExpected = '{"x": 1}|é'#10'two|last|';
+var
+  CutPos, WrongCount: integer;
+
+  function Split(const First, Second: string): string;
+  var
+    Splitter: TNCEventSplitter;
+    Collector: TNCTextCollector;
+  begin
+    Collector := TNCTextCollector.Create();
+    Splitter := TNCEventSplitter.Create(@Collector.AddLine);
+    try
+      Splitter.Add(First);
+      Splitter.Add(Second);
+      Splitter.Finish();
+      Result := Collector.Text;
+    finally
+      Splitter.Free;
+      Collector.Free;
+    end;
+  end;
+
+begin
+  WrongCount := 0;
+  for CutPos := 0 to Length(csStream) do
+    if Split(Copy(csStream, 1, CutPos), Copy(csStream, CutPos + 1, MaxInt)) <>
+      csExpected then Inc(WrongCount);
+  Check(WrongCount = 0, 'events cut at every byte');
+end;
+
+procedure TestMessageBytes();
+const
+  csBad = #$EF#$BF#$BD;
+
+  function Sent(const Content: string): string;
+  var
+    MessageData: TJSONData;
+  begin
+    MessageData := MessageObject(nrUser, Content);
+    Result := JSONText(MessageData, 'content');
+    MessageData.Free;
+  end;
+
+begin
+  Check(Sent('aé'#$E2#$82#$AC#$F0#$9F#$98#$80#10) =
+    'aé'#$E2#$82#$AC#$F0#$9F#$98#$80#10, 'UTF-8 text is not changed');
+  Check(Sent(#$FF'x'#$C0#$80#$ED#$A0#$80'y'#$F4#$90#$80#$80#$E2#$82) =
+    csBad + 'x' + csBad + csBad + csBad + csBad + csBad + 'y' + csBad + csBad +
+    csBad + csBad + csBad + csBad, 'bytes that are not UTF-8 are replaced');
+end;
+
+function OpenAIText(const Text: string): string;
+begin
+  Result := 'data: {"object":"chat.completion.chunk","choices":[{"index":0,' +
+    '"delta":{"content":"' + Text + '"},"finish_reason":null}]}'#10#10;
+end;
+
+function OpenAIEnd(const FinishReason: string): string;
+begin
+  Result := 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"' +
+    FinishReason + '"}]}'#10#10'data: {"choices":[],"usage":{"prompt_tokens":12,' +
+    '"completion_tokens":5}}'#10#10'data: [DONE]'#10#10;
+end;
+
+procedure TestOpenAIProvider();
+const
+  csStart = '200||: ping'#10#10'data: {"choices":[{"index":0,"delta":{"role":' +
+    '"assistant","content":null,"reasoning_content":"hm","tool_calls":[]},' +
+    '"finish_reason":null}],"error":null}'#10#10;
+  csEscapes = '\' + 'ud83d\' + 'ude00\n\' + 'u00e9'; // an emoji, LF, e acute
+var
+  Options: TNCProviderOptions;
+  Messages: TNCMessages;
+  ProviderRun: TProviderRun;
+  Request: TJSONData;
+  RunCnt: integer;
+begin
+  Options := TestOptions(npOpenAI);
+  SetLength(Messages, 2);
+  Messages[0] := NCMessage(nrSystem, 'sys');
+  Messages[1] := NCMessage(nrUser, 'é "q"'#10#$FF'x');
+  for RunCnt := 0 to 2 do
+  begin
+    ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('Olá ') +
+      OpenAIText(csEscapes) + OpenAIEnd('stop')], RunCnt * 40 + 1);
+    Check((ProviderRun.Error = '') and
+      (ProviderRun.Reply.Text = 'Olá '#$F0#$9F#$98#$80#10'é') and
+      (ProviderRun.Reply.StopReason = nsrEndOfReply) and
+      (ProviderRun.Streamed = ProviderRun.Reply.Text), 'openai: recorded stream');
+  end;
+  Check((ProviderRun.InputTokens = 12) and (ProviderRun.OutputTokens = 5),
+    'openai: token counts');
+  Check((ProviderRun.URL = 'https://api.openai.com/v1/chat/completions') and
+    (Pos('Authorization: Bearer ' + csTestKey, ProviderRun.Headers) > 0) and
+    (Pos(csTestKey, ProviderRun.Body) = 0), 'openai: address and key');
+  Request := GetJSON(ProviderRun.Body);
+  Check((JSONText(Request, 'model') = 'test-model') and
+    Request.FindPath('stream').AsBoolean and
+    (JSONText(Request, 'messages[0].role') = 'system') and
+    (JSONText(Request, 'messages[1].content') =
+    'é "q"'#10#$EF#$BF#$BD'x'), 'openai: messages');
+  Check(Request.Count = 3, 'openai: no field the user did not ask for');
+  Request.Free;
+
+  Options.MaxTokens := 50;
+  Options.HasTemperature := true;
+  Options.Temperature := 0.5;
+  Options.Effort := 'high';
+  ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('cut') +
+    OpenAIEnd('length')]);
+  Request := GetJSON(ProviderRun.Body);
+  Check((JSONCount(Request, 'max_tokens', 0) = 50) and
+    (Request.FindPath('temperature').AsFloat = 0.5) and
+    (JSONText(Request, 'reasoning_effort') = 'high'), 'openai: optional fields');
+  Request.Free;
+  Check((ProviderRun.Reply.Text = 'cut') and
+    (ProviderRun.Reply.StopReason = nsrTokenLimit), 'openai: token limit');
+
+  ProviderRun := RunProvider(Options, Messages, [csStart +
+    OpenAIText('<runcode>ls</run') + OpenAIText('code> more') +
+    OpenAIText('never') + OpenAIEnd('stop')]);
+  Check((ProviderRun.Reply.Text = '<runcode>ls</runcode>') and
+    (ProviderRun.Reply.StopReason = nsrStopString) and
+    (ProviderRun.Streamed = ProviderRun.Reply.Text) and
+    ProviderRun.HasEndedEarly, 'openai: the transfer ends at a closing tag');
+
+  ProviderRun := RunProvider(Options, Messages, [csStart + OpenAIText('a') +
+    'data: {"error":{"message":"out of memory"}}'#10#10]);
+  Check((ProviderRun.Error = 'openai: error during the reply: out of memory') and
+    (ProviderRun.PostCount = 1), 'openai: error during the reply');
+end;
+
+function AnthropicEvent(const EventType, Fields: string): string;
+begin
+  Result := 'event: ' + EventType + #10'data: {"type": "' + EventType + '"' +
+    Fields + '}'#10#10;
+end;
+
+function AnthropicDelta(const Delta: string): string;
+begin
+  Result := AnthropicEvent('content_block_delta', ', "index": 0, "delta": {' +
+    Delta + '}');
+end;
+
+procedure TestAnthropicProvider();
+var
+  Options: TNCProviderOptions;
+  Messages: TNCMessages;
+  ProviderRun: TProviderRun;
+  Request: TJSONData;
+  StreamStart: string;
+
+  function StreamEnd(const StopReason: string): string;
+  begin
+    Result := AnthropicEvent('content_block_stop', ', "index": 1') +
+      AnthropicEvent('message_delta', ', "delta": {"stop_reason": "' + StopReason +
+      '", "stop_details": {"category": "cyber"}}, "usage": {"output_tokens": 15}') +
+      AnthropicEvent('message_stop', '');
+  end;
+
+begin
+  Options := TestOptions(npAnthropic);
+  SetLength(Messages, 6);
+  Messages[0] := NCMessage(nrSystem, 'sys');
+  Messages[1] := NCMessage(nrUser, 'one');
+  Messages[2] := NCMessage(nrAssistant, '');
+  Messages[3] := NCMessage(nrUser, 'two');
+  Messages[4] := NCMessage(nrAssistant, 'three');
+  Messages[5] := NCMessage(nrUser, 'four');
+  StreamStart := '200||' + AnthropicEvent('message_start', ', "message":' +
+    ' {"content": [], "usage": {"input_tokens": 25, "output_tokens": 1}}') +
+    AnthropicEvent('content_block_start', ', "index": 0, "content_block": {"type":' +
+    ' "thinking", "thinking": ""}') + AnthropicEvent('ping', '') +
+    AnthropicDelta('"type": "thinking_delta", "thinking": "a</runcode>"') +
+    AnthropicDelta('"type": "signature_delta", "signature": "Eq"') +
+    AnthropicDelta('"type": "input_json_delta", "partial_json": "{"') +
+    AnthropicEvent('new_event_type', '') +
+    AnthropicDelta('"type": "text_delta", "text": "Hel"') +
+    AnthropicDelta('"type": "text_delta", "text": "lo é"');
+
+  ProviderRun := RunProvider(Options, Messages,
+    [StreamStart + StreamEnd('end_turn')], 1);
+  Check((ProviderRun.Error = '') and (ProviderRun.Reply.Text = 'Hello é') and
+    (ProviderRun.Reply.StopReason = nsrEndOfReply), 'anthropic: recorded stream');
+  Check((ProviderRun.InputTokens = 25) and (ProviderRun.OutputTokens = 15),
+    'anthropic: token counts');
+  Check((ProviderRun.URL = 'https://api.anthropic.com/v1/messages') and
+    (Pos('x-api-key: ' + csTestKey, ProviderRun.Headers) > 0) and
+    (Pos('anthropic-version: 2026-10-21', ProviderRun.Headers) > 0) and
+    (Pos(csTestKey, ProviderRun.Body) = 0), 'anthropic: address, version, key');
+  Request := GetJSON(ProviderRun.Body);
+  Check((JSONText(Request, 'model') = 'claude-opus-5-6') and
+    (JSONText(Request, 'output_config.effort') = 'medium') and
+    (JSONCount(Request, 'max_tokens', 0) = 8192) and (Request.Count = 6),
+    'anthropic: default model, effort and token limit');
+  Check((JSONText(Request, 'system') = 'sys') and
+    (Request.FindPath('messages').Count = 3) and
+    (JSONText(Request, 'messages[0].role') = 'user') and
+    (JSONText(Request, 'messages[0].content') = 'one' + LineEnding + LineEnding +
+    'two') and (JSONText(Request, 'messages[1].role') = 'assistant') and
+    (JSONText(Request, 'messages[2].content') = 'four'),
+    'anthropic: system field, merged roles, no empty message');
+  Request.Free;
+
+  Options.Effort := 'low';
+  Options.MaxTokens := 50;
+  ProviderRun := RunProvider(Options, Messages,
+    [StreamStart + StreamEnd('max_tokens')]);
+  Request := GetJSON(ProviderRun.Body);
+  Check((JSONText(Request, 'output_config.effort') = 'low') and
+    (JSONCount(Request, 'max_tokens', 0) = 50) and
+    (ProviderRun.Reply.StopReason = nsrTokenLimit),
+    'anthropic: given effort and token limit');
+  Request.Free;
+  ProviderRun := RunProvider(Options, Messages, [StreamStart +
+    StreamEnd('model_context_window_exceeded')]);
+  Check(ProviderRun.Reply.StopReason = nsrContextFull, 'anthropic: context full');
+  ProviderRun := RunProvider(Options, Messages, [StreamStart + StreamEnd('refusal')]);
+  Check(ProviderRun.Error = 'anthropic: the model declined to answer (cyber)',
+    'anthropic: refusal');
+  ProviderRun := RunProvider(Options, Messages, [StreamStart + AnthropicEvent(
+    'error', ', "error": {"type": "overloaded_error", "message": "Overloaded"}')]);
+  Check((ProviderRun.Error = 'anthropic: error during the reply: Overloaded') and
+    (ProviderRun.PostCount = 1), 'anthropic: error during the reply');
+  ProviderRun := RunProvider(Options, Messages, [StreamStart +
+    AnthropicDelta('"type": "text_delta", "text": "<runcode>ls</runcode>x"') +
+    StreamEnd('end_turn')]);
+  Check((ProviderRun.Reply.Text = 'Hello é<runcode>ls</runcode>') and
+    (ProviderRun.Reply.StopReason = nsrStopString) and ProviderRun.HasEndedEarly,
+    'anthropic: the transfer ends at a closing tag');
+end;
+
+procedure TestProviderErrors();
+const
+  csBusy = '|{"error":{"message":"slow down"}}';
+var
+  Options: TNCProviderOptions;
+  ProviderRun: TProviderRun;
+  GoodAnswer: string;
+begin
+  Options := TestOptions(npOpenAI);
+  GoodAnswer := '200||' + OpenAIText('ok') + OpenAIEnd('stop');
+  ProviderRun := RunProvider(Options, nil, ['401||{"error":{"message":"Bad key ' +
+    csTestKey + '."}}']);
+  Check((ProviderRun.Error = 'openai: status 401: Bad key [key].') and
+    (ProviderRun.PostCount = 1), 'status 401: no retry, key masked');
+  ProviderRun := RunProvider(Options, nil, ['404||<html>']);
+  Check(ProviderRun.Error = 'openai: status 404', 'error body that is not JSON');
+  ProviderRun := RunProvider(Options, nil, ['429|' + csBusy]);
+  Check((ProviderRun.Error = 'openai: status 429: slow down') and
+    (ProviderRun.PostCount = 4) and (ProviderRun.Waits = '1000 2000 4000 '),
+    'status 429: retries with a growing wait');
+  ProviderRun := RunProvider(Options, nil, ['429|7' + csBusy, '529|' + csBusy, '0||',
+    GoodAnswer]);
+  Check((ProviderRun.Reply.Text = 'ok') and (ProviderRun.Waits = '7000 2000 4000 '),
+    'Retry-After, then a reply');
+  ProviderRun := RunProvider(Options, nil, ['429|3600' + csBusy]);
+  Check((ProviderRun.PostCount = 1) and (ProviderRun.Error = 'openai: status 429:' +
+    ' slow down (the server asks to wait 3600 seconds)'), 'long Retry-After');
+  ProviderRun := RunProvider(Options, nil, ['200||' + OpenAIText('half'),
+    GoodAnswer]);
+  Check((ProviderRun.PostCount = 1) and (ProviderRun.Streamed = 'half') and
+    (ProviderRun.Error = 'openai: the connection ended before the end of the reply'),
+    'no retry after text was shown');
+end;
+
+procedure TestProviderOptions();
+var
+  Options: TNCProviderOptions;
+
+  function Problem(Provider: TNCProvider; const Model, Endpoint, Key: string;
+    const Effort: string = ''): string;
+  begin
+    Options := Default(TNCProviderOptions);
+    Options.Provider := Provider;
+    Options.Model := Model;
+    Options.Endpoint := Endpoint;
+    Options.Key := Key;
+    Options.Effort := Effort;
+    Result := CompleteProviderOptions(Options);
+  end;
+
+begin
+  Check(Problem(npOpenAI, 'm', 'http://127.0.0.1:8080/v1/', '') = '',
+    'openai: no key with --endpoint');
+  Check(Options.Endpoint = 'http://127.0.0.1:8080/v1', 'endpoint without the slash');
+  Check(Pos('OPENAI_API_KEY', Problem(npOpenAI, 'm', '', '')) > 0, 'openai: no key');
+  Check(Pos('--model', Problem(npOpenAI, '', '', 'k')) > 0, 'openai: no model');
+  Check(Pos('ANTHROPIC_API_KEY', Problem(npAnthropic, '', 'http://a', '')) > 0,
+    'anthropic: no key');
+  Check(Pos('http', Problem(npAnthropic, '', 'a.b', 'k')) > 0, 'endpoint scheme');
+  Check(Problem(npLocal, '', '', '') = '', 'local: nothing to complete');
+  Check(Pos('--effort needs', Problem(npLocal, '', '', '', 'low')) = 1,
+    'local: --effort is refused');
+  Check(Problem(npAnthropic, '', '', 'k', 'xhigh') = '', 'effort level');
+  Check(Pos('--effort takes', Problem(npAnthropic, '', '', 'k', 'huge')) = 1,
+    'unknown effort level');
+  Check((Problem(npOpenAI, 'm', '', 'k') = '') and (Options.Effort = ''),
+    'openai: no default effort');
+  Options := TestOptions(npAnthropic);
+  Options.HasTemperature := true;
+  Check(Pos('--temperature', CompleteProviderOptions(Options)) > 0,
+    'anthropic: --temperature is refused');
+end;
+
+{ TNCLoopbackServer }
+
+constructor TNCLoopbackServer.Create();
+var
+  Address: TInetSockAddr;
+  AddressLength: TSockLen;
+begin
+  inherited Create({CreateSuspended=}true);
+  FServer := TInetServer.Create('127.0.0.1', 0);
+  FServer.MaxConnections := 2;
+  FServer.AcceptIdleTimeOut := 50;
+  FServer.OnIdle := @StopWhenTerminated;
+  FServer.OnConnect := @Serve;
+  FServer.Listen();
+  AddressLength := SizeOf(Address);
+  if fpGetSockName(FServer.Socket, @Address, @AddressLength) = 0 then
+    FPort := NToHs(Address.sin_port);
+  Start();
+end;
+
+destructor TNCLoopbackServer.Destroy();
+begin
+  Terminate();
+  WaitFor();
+  FServer.Free;
+  inherited Destroy();
+end;
+
+procedure TNCLoopbackServer.StopWhenTerminated(Sender: TObject);
+begin
+  if Terminated then FServer.StopAccepting();
+end;
+
+procedure TNCLoopbackServer.Execute();
+begin
+  FServer.StartAccepting();
+end;
+
+procedure TNCLoopbackServer.Serve(Sender: TObject; Client: TSocketStream);
+const
+  csLengthHeader = 'Content-Length:';
+var
+  Buffer: array[0..4095] of char;
+  ByteCount, BodyStart, BodyLength: integer;
+  Answer, Chunk, Received, Piece: string;
+begin
+  try
+    Client.IOTimeout := 3000;
+    Received := '';
+    repeat
+      ByteCount := Client.Read(Buffer, SizeOf(Buffer));
+      if ByteCount <= 0 then exit;
+      SetString(Piece, PChar(@Buffer), ByteCount);
+      Received := Received + Piece;
+      BodyStart := Pos(#13#10#13#10, Received) + 4;
+      BodyLength := StrToIntDef(Trim(ExtractDelimited(1, Copy(Received,
+        Pos(csLengthHeader, Received) + Length(csLengthHeader), 20), [#13])), MaxInt);
+    until (BodyStart > 4) and (Length(Received) - BodyStart + 1 >= BodyLength);
+    FRequest := Received;
+    Inc(FRequestCount);
+    if FRequestCount = 1 then
+      Answer := 'HTTP/1.1 503 Busy'#13#10'Retry-After: 0'#13#10 +
+        'Content-Length: 0'#13#10#13#10
+    else
+    begin
+      Chunk := OpenAIText('<runcode>ls</runcode>');
+      Answer := 'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10#13#10 +
+        IntToHex(Length(Chunk), 1) + #13#10 + Chunk + #13#10;
+    end;
+    Client.WriteBuffer(Answer[1], Length(Answer));
+    if FRequestCount = 2 then
+      FIsClosedByClient := Client.Read(Buffer, SizeOf(Buffer)) = 0;
+  finally
+    Client.Free;
+  end;
+end;
+
+// The real transport: request, retry, chunked reply, end at the closing tag.
+procedure TestLoopbackTransfer();
+var
+  Server: TNCLoopbackServer;
+  Options: TNCProviderOptions;
+  Backend: TNCHttpBackend;
+  Messages: TNCMessages;
+  Reply: TNCReply;
+begin
+  SetLength(Messages, 1);
+  Messages[0] := NCMessage(nrUser, 'hi');
+  Backend := nil;
+  Server := TNCLoopbackServer.Create();
+  try
+    Options := TestOptions(npOpenAI);
+    Options.Endpoint := 'http://127.0.0.1:' + IntToStr(Server.FPort) + '/v1';
+    Backend := CreateProviderBackend(Options);
+    try
+      Reply := Backend.Generate(Messages, [csRunCodeClose], nil);
+      Server.WaitFor();
+      Check((Reply.Text = '<runcode>ls</runcode>') and
+        (Reply.StopReason = nsrStopString), 'loopback: reply');
+      Check((Pos('POST /v1/chat/completions HTTP/1.1', Server.FRequest) = 1) and
+        (Pos('Bearer ' + csTestKey, Server.FRequest) > 0) and
+        (Pos('"hi"', Server.FRequest) > 0), 'loopback: request');
+      Check(Server.FIsClosedByClient, 'loopback: the client closes at the tag');
+    except
+      on E: ENCBackendError do Check(false, 'loopback: ' + E.Message);
+    end;
+  finally
+    Backend.Free;
+    Server.Free;
+  end;
+end;
+
 function RunSelfTest(): boolean;
 begin
   PassedCount := 0;
@@ -827,6 +1390,13 @@ begin
   TestMarkedConversation();
   TestAgentLoop();
   TestFileTagsInTemporaryFolder();
+  TestEventSplitter();
+  TestMessageBytes();
+  TestOpenAIProvider();
+  TestAnthropicProvider();
+  TestProviderErrors();
+  TestProviderOptions();
+  TestLoopbackTransfer();
   WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));
   Result := FailedCount = 0;
 end;

@@ -60,9 +60,6 @@ implementation
 uses
   SysUtils, StrUtils, nctags;
 
-const
-  csRoleNames: array[TNCRole] of string = ('system', 'user', 'assistant');
-
 function MessagesForTemplate(ChatFormat: TNeuralChatFormat;
   const Messages: TNCMessages): TChatMessages;
 var

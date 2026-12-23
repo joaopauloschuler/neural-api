@@ -1,0 +1,618 @@
+unit nchttpbackend;
+
+(*
+nchttpbackend: what the providers reached over HTTP share: the transfer, the
+splitting of server-sent events, the stop at a closing tag, retries and errors.
+
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, fpjson, ncbackend;
+
+const
+  csConnectTimeoutMs = 15000;
+  // Without a byte from the server; a local server may take minutes to read a
+  // long conversation before its first token.
+  csIdleTimeoutMs = 600000;
+  csMaxRetries = 3;
+  csFirstRetryWaitMs = 1000; // doubles with each retry
+  // A server that asks for a longer wait is not asked again.
+  csMaxRetryAfterSeconds = 120;
+
+type
+  // The connection failed, or ended before the end of the reply.
+  ENCConnectionError = class(ENCBackendError);
+
+  TNCHttpAnswer = record
+    StatusCode: integer;
+    RetryAfter: string; // header; '' when absent
+  end;
+
+  // Receives the response body as it arrives; false ends the transfer.
+  TNCBodyEvent = function(StatusCode: integer; const Bytes: string): boolean
+    of object;
+
+  TNCDataEvent = procedure(const Data: string) of object;
+
+  // Splits a stream of server-sent events, cut anywhere, into the data of each
+  // event. Comments and fields other than data are dropped.
+  // Coded by Claude (AI).
+  TNCEventSplitter = class(TObject)
+  private
+    FOnData: TNCDataEvent;
+    FLine, FData: string;
+    FHasData, FIsAfterCarriageReturn: boolean;
+    procedure TakeLine();
+    procedure EndEvent();
+  public
+    constructor Create(OnData: TNCDataEvent);
+    procedure Add(const Bytes: string);
+    // The stream ended: delivers an event that no blank line followed.
+    procedure Finish();
+  end;
+
+  // Coded by Claude (AI).
+  TNCHttpTransport = class(TObject)
+  public
+    // Raises ENCConnectionError when the server gives no whole answer.
+    function Post(const URL: string; Headers: TStrings; const Body: string;
+      OnBody: TNCBodyEvent): TNCHttpAnswer; virtual;
+    procedure Wait(Milliseconds: integer); virtual;
+  end;
+
+  TNCProvider = (npLocal, npOpenAI, npAnthropic);
+
+  TNCProviderOptions = record
+    Provider: TNCProvider;
+    Endpoint: string;   // base URL
+    Model: string;
+    Key: string;        // '' sends none
+    Effort: string;     // '' sends none
+    MaxTokens: integer; // 0 = not set by the user
+    HasTemperature: boolean;
+    Temperature: double;
+  end;
+
+  // A provider adds the request and the decoding of one event.
+  // Coded by Claude (AI).
+  TNCHttpBackend = class(TNCBackend)
+  private
+    FTransport: TNCHttpTransport;
+    FSplitter: TNCEventSplitter; // of the transfer in progress
+    FScanner: TNCStopScanner;    // of the Generate call in progress
+    FErrorBody: string;
+    FHasReplyEnded: boolean;
+    FOnNotice: TNCTextEvent;
+    function IsReplyComplete(): boolean;
+    function TakeBody(StatusCode: integer; const Bytes: string): boolean;
+    procedure TakeData(const Data: string);
+    // One transfer; its reply is complete when the status is a success.
+    function Exchange(const Body: string): TNCHttpAnswer;
+    procedure ExchangeWithRetries(const Body: string);
+  protected
+    FOptions: TNCProviderOptions;
+    FStopReason: TNCStopReason; // of a reply that reached no stop string
+    FInputTokens, FOutputTokens: integer;
+    function RequestURL(): string; virtual; abstract;
+    procedure AddProviderHeaders(Headers: TStrings); virtual; abstract;
+    function BuildRequest(const Messages: TNCMessages): TJSONObject;
+      virtual; abstract;
+    // Calls TakeText and EndReply, and sets FStopReason, as the event says.
+    procedure DecodeEvent(Event: TJSONObject); virtual; abstract;
+    procedure TakeText(const Text: string);
+    procedure EndReply();
+  public
+    // Owns Transport; nil is the real one.
+    constructor Create(const Options: TNCProviderOptions;
+      Transport: TNCHttpTransport = nil);
+    destructor Destroy(); override;
+    function Generate(const Messages: TNCMessages;
+      const StopStrings: array of string;
+      OnText: TNCTextEvent): TNCReply; override;
+    // Tokens of the last reply as the server counted them, 0 when it did not.
+    property InputTokens: integer read FInputTokens;
+    property OutputTokens: integer read FOutputTokens;
+    // A line for the user before the wait of each retry.
+    property OnNotice: TNCTextEvent read FOnNotice write FOnNotice;
+  end;
+
+const
+  csProviderNames: array[TNCProvider] of string = ('local', 'openai',
+    'anthropic');
+
+// A string as JSON takes it: bytes that are not UTF-8 become U+FFFD.
+function JSONString(const S: string): TJSONStringType;
+function MessageObject(Role: TNCRole; const Content: string): TJSONObject;
+// The string at Path; '' when there is none.
+function JSONText(Data: TJSONData; const Path: string): string;
+// The number at Path; Default when there is none.
+function JSONCount(Data: TJSONData; const Path: string;
+  Default: integer): integer;
+
+implementation
+
+uses
+  StrUtils, fphttpclient, ssockets, opensslsockets, openssl, jsonparser;
+
+const
+  csMaskedKey = '[key]';
+  csMaxErrorBodyBytes = 65536;
+  csReplacementCharacter = #$EF#$BF#$BD;
+
+type
+  // Leaves TFPHTTPClient, which closes the connection on the way.
+  ENCTransferEnd = class(Exception);
+
+  // Coded by Claude (AI).
+  TNCResponseStream = class(TStream)
+  private
+    FClient: TFPHTTPClient;
+    FOnBody: TNCBodyEvent;
+  public
+    constructor Create(Client: TFPHTTPClient; OnBody: TNCBodyEvent);
+    function Write(const Buffer; Count: Longint): Longint; override;
+  end;
+
+// Bytes of the UTF-8 character at Position, 0 when there is no valid one (the
+// RTL function Utf8CodePointLen takes surrogates and overlong forms).
+function ValidUtf8Length(const S: string; Position: integer): integer;
+var
+  SecondMin, SecondMax: char;
+  BytePos: integer;
+begin
+  SecondMin := #$80;
+  SecondMax := #$BF;
+  case S[Position] of
+    #0..#$7F: exit(1);
+    #$C2..#$DF: Result := 2;
+    #$E0..#$EF: Result := 3;
+    #$F0..#$F4: Result := 4;
+    else exit(0);
+  end;
+  case S[Position] of
+    #$E0: SecondMin := #$A0;
+    #$ED: SecondMax := #$9F;
+    #$F0: SecondMin := #$90;
+    #$F4: SecondMax := #$8F;
+  end;
+  if (Position + Result - 1 > Length(S)) or (S[Position + 1] < SecondMin) or
+    (S[Position + 1] > SecondMax) then exit(0);
+  for BytePos := Position + 2 to Position + Result - 1 do
+    if not (S[BytePos] in [#$80..#$BF]) then exit(0);
+end;
+
+function JSONString(const S: string): TJSONStringType;
+var
+  Valid: RawByteString;
+  Position, RunStart, CharLength: integer;
+begin
+  Valid := '';
+  RunStart := 1;
+  Position := 1;
+  while Position <= Length(S) do
+  begin
+    CharLength := ValidUtf8Length(S, Position);
+    if CharLength = 0 then
+    begin
+      Valid := Valid + Copy(S, RunStart, Position - RunStart) +
+        csReplacementCharacter;
+      CharLength := 1;
+      RunStart := Position + 1;
+    end;
+    Inc(Position, CharLength);
+  end;
+  Valid := Valid + Copy(S, RunStart, MaxInt);
+  // The bytes are UTF-8 already: no conversion from the system code page.
+  SetCodePage(Valid, CP_UTF8, false);
+  Result := Valid;
+end;
+
+function JSONText(Data: TJSONData; const Path: string): string;
+var
+  Found: TJSONData;
+  Bytes: RawByteString;
+begin
+  Found := Data.FindPath(Path);
+  if not Assigned(Found) or (Found.JSONType <> jtString) then exit('');
+  Bytes := Found.AsString;
+  SetCodePage(Bytes, DefaultSystemCodePage, false);
+  Result := Bytes;
+end;
+
+function JSONCount(Data: TJSONData; const Path: string;
+  Default: integer): integer;
+var
+  Found: TJSONData;
+begin
+  Found := Data.FindPath(Path);
+  if Assigned(Found) and (Found.JSONType = jtNumber) then
+    Result := Found.AsInteger
+  else Result := Default;
+end;
+
+// The message of an error body or event; '' when there is none.
+function JSONErrorMessage(Data: TJSONData): string;
+begin
+  Result := JSONText(Data, 'error.message');
+  if Result = '' then Result := JSONText(Data, 'error');
+end;
+
+function MessageObject(Role: TNCRole; const Content: string): TJSONObject;
+begin
+  Result := TJSONObject.Create();
+  Result.Add('role', csRoleNames[Role]);
+  Result.Add('content', JSONString(Content));
+end;
+
+{ TNCEventSplitter }
+
+constructor TNCEventSplitter.Create(OnData: TNCDataEvent);
+begin
+  inherited Create();
+  FOnData := OnData;
+end;
+
+procedure TNCEventSplitter.EndEvent();
+var
+  Data: string;
+begin
+  if not FHasData then exit;
+  Data := FData;
+  FData := '';
+  FHasData := false;
+  FOnData(Data);
+end;
+
+procedure TNCEventSplitter.TakeLine();
+const
+  csDataField = 'data:';
+var
+  Value: string;
+begin
+  if FLine = '' then EndEvent()
+  else if AnsiStartsStr(csDataField, FLine) then
+  begin
+    Value := Copy(FLine, Length(csDataField) + 1, MaxInt);
+    if AnsiStartsStr(' ', Value) then Delete(Value, 1, 1);
+    if FHasData then FData := FData + #10;
+    FData := FData + Value;
+    FHasData := true;
+  end;
+  FLine := '';
+end;
+
+procedure TNCEventSplitter.Add(const Bytes: string);
+var
+  BytePos, LineStart: integer;
+begin
+  LineStart := 1;
+  for BytePos := 1 to Length(Bytes) do
+  begin
+    if FIsAfterCarriageReturn and (Bytes[BytePos] = #10) then
+      LineStart := BytePos + 1
+    else if Bytes[BytePos] in [#10, #13] then
+    begin
+      FLine := FLine + Copy(Bytes, LineStart, BytePos - LineStart);
+      LineStart := BytePos + 1;
+      TakeLine();
+    end;
+    FIsAfterCarriageReturn := Bytes[BytePos] = #13;
+  end;
+  FLine := FLine + Copy(Bytes, LineStart, MaxInt);
+end;
+
+procedure TNCEventSplitter.Finish();
+begin
+  if FLine <> '' then TakeLine();
+  EndEvent();
+end;
+
+{ TNCResponseStream }
+
+constructor TNCResponseStream.Create(Client: TFPHTTPClient; OnBody: TNCBodyEvent);
+begin
+  inherited Create();
+  FClient := Client;
+  FOnBody := OnBody;
+end;
+
+function TNCResponseStream.Write(const Buffer; Count: Longint): Longint;
+var
+  Bytes: string;
+begin
+  SetString(Bytes, PChar(@Buffer), Count);
+  // TFPHTTPClient.Terminate may wait for one more read: only this ends at once.
+  if not FOnBody(FClient.ResponseStatusCode, Bytes) then
+    raise ENCTransferEnd.Create('');
+  Result := Count;
+end;
+
+{ TNCHttpTransport }
+
+function TNCHttpTransport.Post(const URL: string; Headers: TStrings;
+  const Body: string; OnBody: TNCBodyEvent): TNCHttpAnswer;
+var
+  Client: TFPHTTPClient;
+  RequestStream: TStringStream;
+  ResponseStream: TNCResponseStream;
+begin
+  RequestStream := nil;
+  ResponseStream := nil;
+  Client := TFPHTTPClient.Create(nil);
+  try
+    RequestStream := TStringStream.Create(Body);
+    ResponseStream := TNCResponseStream.Create(Client, OnBody);
+    Client.ConnectTimeout := csConnectTimeoutMs;
+    Client.IOTimeout := csIdleTimeoutMs;
+    Client.RequestHeaders.AddStrings(Headers);
+    Client.RequestBody := RequestStream;
+    try
+      Client.HTTPMethod('POST', URL, ResponseStream, []);
+    except
+      on ENCTransferEnd do ;
+      on E: ESocketError do raise ENCConnectionError.Create(E.Message);
+      on E: EHTTPClient do raise ENCConnectionError.Create(E.Message);
+      on E: EStreamError do raise ENCConnectionError.Create(E.Message);
+    end;
+    Result.StatusCode := Client.ResponseStatusCode;
+    if Result.StatusCode = 0 then
+      raise ENCConnectionError.Create('the server closed the connection' +
+        ' without an answer');
+    Result.RetryAfter := Client.GetHeader(Client.ResponseHeaders, 'Retry-After');
+  finally
+    Client.Free;
+    ResponseStream.Free;
+    RequestStream.Free;
+  end;
+end;
+
+procedure TNCHttpTransport.Wait(Milliseconds: integer);
+begin
+  Sleep(Milliseconds);
+end;
+
+{ TNCHttpBackend }
+
+function IsSuccess(StatusCode: integer): boolean;
+begin
+  Result := (StatusCode >= 200) and (StatusCode <= 299);
+end;
+
+function IsRetryStatus(StatusCode: integer): boolean;
+begin
+  case StatusCode of
+    429, 500, 502, 503, 529: Result := true;
+    else Result := false;
+  end;
+end;
+
+constructor TNCHttpBackend.Create(const Options: TNCProviderOptions;
+  Transport: TNCHttpTransport);
+begin
+  inherited Create();
+  FOptions := Options;
+  FTransport := Transport;
+  if Assigned(FTransport) then exit;
+  FTransport := TNCHttpTransport.Create();
+  if AnsiStartsText('https:', FOptions.Endpoint) and not InitSSLInterface() then
+    raise ENCBackendError.Create('https needs the OpenSSL library, which could' +
+      ' not be loaded');
+end;
+
+destructor TNCHttpBackend.Destroy();
+begin
+  FTransport.Free;
+  inherited Destroy();
+end;
+
+procedure TNCHttpBackend.TakeText(const Text: string);
+begin
+  FScanner.Add(Text);
+end;
+
+procedure TNCHttpBackend.EndReply();
+begin
+  FHasReplyEnded := true;
+end;
+
+function TNCHttpBackend.IsReplyComplete(): boolean;
+begin
+  Result := FHasReplyEnded or FScanner.Stopped;
+end;
+
+procedure TNCHttpBackend.TakeData(const Data: string);
+var
+  Event: TJSONData;
+  ErrorMessage: string;
+begin
+  if IsReplyComplete() then exit;
+  if Data = '[DONE]' then
+  begin
+    EndReply();
+    exit;
+  end;
+  Event := nil;
+  try
+    try
+      Event := GetJSON(Data);
+    except
+      on E: Exception do
+        raise ENCBackendError.Create('unreadable event in the reply: ' + E.Message);
+    end;
+    if not (Event is TJSONObject) then exit;
+    ErrorMessage := JSONErrorMessage(Event);
+    if (ErrorMessage <> '') or (JSONText(Event, 'type') = 'error') then
+      raise ENCBackendError.Create('error during the reply: ' + ErrorMessage);
+    DecodeEvent(TJSONObject(Event));
+  finally
+    Event.Free;
+  end;
+end;
+
+function TNCHttpBackend.TakeBody(StatusCode: integer;
+  const Bytes: string): boolean;
+begin
+  if IsSuccess(StatusCode) then
+  begin
+    FSplitter.Add(Bytes);
+    Result := not IsReplyComplete();
+  end
+  else
+  begin
+    FErrorBody := FErrorBody + Bytes;
+    Result := Length(FErrorBody) < csMaxErrorBodyBytes;
+  end;
+end;
+
+function TNCHttpBackend.Exchange(const Body: string): TNCHttpAnswer;
+var
+  Headers: TStringList;
+begin
+  FErrorBody := '';
+  FHasReplyEnded := false;
+  FStopReason := nsrEndOfReply;
+  FSplitter := TNCEventSplitter.Create(@TakeData);
+  Headers := TStringList.Create();
+  try
+    Headers.Add('Content-Type: application/json');
+    Headers.Add('User-Agent: NeuralCoder');
+    AddProviderHeaders(Headers);
+    Result := FTransport.Post(RequestURL(), Headers, Body, @TakeBody);
+    if not IsSuccess(Result.StatusCode) then exit;
+    if not IsReplyComplete() then FSplitter.Finish();
+    if not IsReplyComplete() then
+      raise ENCConnectionError.Create('the connection ended before the end of' +
+        ' the reply');
+  finally
+    Headers.Free;
+    FreeAndNil(FSplitter);
+  end;
+end;
+
+procedure TNCHttpBackend.ExchangeWithRetries(const Body: string);
+var
+  Answer: TNCHttpAnswer;
+  RetryCount, WaitMs, RetryAfterSeconds: integer;
+  Failure: string;
+  CanRetry: boolean;
+
+  function StatusFailure(): string;
+  var
+    ErrorData: TJSONData;
+    ErrorMessage: string;
+  begin
+    ErrorMessage := '';
+    ErrorData := nil;
+    try
+      try
+        ErrorData := GetJSON(FErrorBody);
+        if Assigned(ErrorData) then ErrorMessage := JSONErrorMessage(ErrorData);
+      except
+        on Exception do ; // not JSON: the status has to do
+      end;
+    finally
+      ErrorData.Free;
+    end;
+    Result := 'status ' + IntToStr(Answer.StatusCode);
+    if ErrorMessage <> '' then Result := Result + ': ' + ErrorMessage;
+  end;
+
+begin
+  RetryCount := 0;
+  repeat
+    Answer.RetryAfter := '';
+    try
+      Answer := Exchange(Body);
+      if IsSuccess(Answer.StatusCode) then exit;
+      Failure := StatusFailure();
+      CanRetry := IsRetryStatus(Answer.StatusCode);
+    except
+      on E: ENCConnectionError do
+      begin
+        Failure := E.Message;
+        CanRetry := FScanner.Text = '';
+      end;
+    end;
+    WaitMs := csFirstRetryWaitMs shl RetryCount;
+    if TryStrToInt(Trim(Answer.RetryAfter), RetryAfterSeconds) and
+      (RetryAfterSeconds >= 0) then
+    begin
+      if RetryAfterSeconds > csMaxRetryAfterSeconds then
+      begin
+        Failure := Failure + ' (the server asks to wait ' +
+          IntToStr(RetryAfterSeconds) + ' seconds)';
+        CanRetry := false;
+      end
+      else WaitMs := RetryAfterSeconds * 1000;
+    end;
+    if not CanRetry or (RetryCount = csMaxRetries) then
+      raise ENCBackendError.Create(Failure);
+    if Assigned(FOnNotice) then
+      FOnNotice(Format('[%s: no reply yet, retry in %d s]',
+        [csProviderNames[FOptions.Provider], WaitMs div 1000]));
+    FTransport.Wait(WaitMs);
+    Inc(RetryCount);
+  until false;
+end;
+
+function TNCHttpBackend.Generate(const Messages: TNCMessages;
+  const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
+var
+  Request: TJSONObject;
+  Body: RawByteString;
+  ErrorMessage: string;
+begin
+  FInputTokens := 0;
+  FOutputTokens := 0;
+  Request := BuildRequest(Messages);
+  try
+    Body := Request.AsJSON;
+  finally
+    Request.Free;
+  end;
+  SetCodePage(Body, DefaultSystemCodePage, false);
+  FScanner := TNCStopScanner.Create(StopStrings, OnText);
+  try
+    try
+      ExchangeWithRetries(Body);
+    except
+      on E: ENCBackendError do
+      begin
+        ErrorMessage := csProviderNames[FOptions.Provider] + ': ' + E.Message;
+        // A server may repeat the key it was sent.
+        if FOptions.Key <> '' then
+          ErrorMessage := StringReplace(ErrorMessage, FOptions.Key, csMaskedKey,
+            [rfReplaceAll]);
+        raise ENCBackendError.Create(ErrorMessage);
+      end;
+    end;
+    Result.Text := FScanner.Text;
+    if FScanner.Stopped then Result.StopReason := nsrStopString
+    else Result.StopReason := FStopReason;
+  finally
+    FreeAndNil(FScanner);
+  end;
+end;
+
+end.

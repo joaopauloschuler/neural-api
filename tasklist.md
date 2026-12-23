@@ -5751,17 +5751,9 @@ command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
 README. Tasks are done in this order, each by one coding agent and then one
 reviewer.
 
-- [ ] NC3 — OpenAI and Anthropic providers behind the same backend class as
-      the local one: `--provider local|openai|anthropic`, `--model`,
-      `--endpoint`, the key from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`.
-      `POST /v1/chat/completions` and `POST /v1/messages`, both with SSE
-      streaming; generation is stopped on the client by `TNCStopScanner`
-      (stop sequences on the server would cut a file body that holds a
-      closing tag), through
-      `fphttpclient` + `opensslsockets` + `fpjson`. `--endpoint` also
-      reaches ChatServer. Read the current Anthropic API documentation before
-      coding that provider. The selftest parses recorded SSE text; it makes no
-      network call.
+- [ ] NC3 — Check the TLS certificate and the host name of an https provider:
+      FPC's `opensslsockets` accepts any certificate by default, and the
+      connection carries the API key and the commands the agent runs.
 - [ ] NC12 — Seams in `neuralcoder/` for a second front end (the web UI,
       NC13). `TNCLocalBackend`: a constructor that borrows a loaded
       `TChatEngine` (does not free it, restores `OnToken`).

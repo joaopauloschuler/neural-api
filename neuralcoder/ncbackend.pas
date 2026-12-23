@@ -89,6 +89,9 @@ type
     property Stopped: boolean read FStopped;
   end;
 
+const
+  csRoleNames: array[TNCRole] of string = ('system', 'user', 'assistant');
+
 function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
 
 implementation

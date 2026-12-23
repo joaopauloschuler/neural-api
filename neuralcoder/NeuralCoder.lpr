@@ -7,8 +7,9 @@ their output back to the model, and repeats until the model gives its
 
   NeuralCoder /path/to/model --auto-approve on -p "list the largest files"
 
-The model is a checkpoint loaded into this process (nclocalbackend.pas) and
-takes the options of ChatTerminal. The loop is in ncagent.pas, the tag parser
+The model is a checkpoint loaded into this process (nclocalbackend.pas), which
+takes the options of ChatTerminal, or a model of an OpenAI-style or Anthropic
+server (ncproviders.pas). The loop is in ncagent.pas, the tag parser
 in nctags.pas, the command runner in nccommand.pas and the prompts in
 ncprompt.pas; ncapproval.pas asks before commands run.
 
@@ -39,13 +40,15 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
   Classes, SysUtils,
   neuralchatengine, ncbackend, ncprompt, ncapproval, ncagent, nclocalbackend,
-  ncselftest;
+  nchttpbackend, ncproviders, ncselftest;
 
 type
   TAgentOptions = record
     AutoApprove: TNCSwitch;
     MaxSteps: integer;
     CommandTimeoutSeconds: integer;
+    HasMaxNewTokens: boolean;
+    Provider: TNCProviderOptions;
   end;
 
   // Coded by Claude (AI).
@@ -103,6 +106,7 @@ procedure PrintUsage();
 begin
   WriteLn('Usage: NeuralCoder <model> [options] -p "task"');
   WriteLn('       echo "task" | NeuralCoder <model> [options]');
+  WriteLn('       NeuralCoder --provider openai|anthropic [options] -p "task"');
   WriteLn('       NeuralCoder --selftest');
   WriteLn;
   WriteLn('<model> is a HuggingFace-style model directory or a .gguf file.');
@@ -117,12 +121,29 @@ begin
   WriteLn('                        (default ', csDefaultCommandTimeoutSeconds, ')');
   WriteLn('  --system "msg"        is appended to the system prompt of NeuralCoder');
   WriteLn;
+  WriteLn('Provider options:');
+  WriteLn('  --provider NAME       local (default), openai or anthropic');
+  WriteLn('  --model NAME          model of the provider (anthropic: default');
+  WriteLn('                        ', csAnthropicModel, ')');
+  WriteLn('  --endpoint URL        base URL (default ', csOpenAIEndpoint, ' or');
+  WriteLn('                        ', csAnthropicEndpoint, ')');
+  WriteLn('  --effort LEVEL        low|medium|high|xhigh|max (anthropic: default ',
+    csAnthropicEffort, ';');
+  WriteLn('                        openai: sent only when given)');
+  WriteLn('  The key comes from ', csKeyVariables[npOpenAI], ' or ',
+    csKeyVariables[npAnthropic], '; openai with');
+  WriteLn('  --endpoint works without one. Of the options below, the providers use');
+  WriteLn('  --max-new-tokens (openai: no limit is sent unless given; anthropic:');
+  WriteLn('  default ', csAnthropicMaxTokens,
+    ') and, openai only, --temperature (sent only when given).');
+  WriteLn;
   PrintChatOptionsHelp();
 end;
 
 procedure Fail(const ErrorMsg: string);
 begin
-  WriteLn(StdErr, 'Error: ', ErrorMsg);
+  // The message may come from a server.
+  WriteLn(StdErr, 'Error: ', MarkControlCharacters(ErrorMsg, false));
   Halt(1);
 end;
 
@@ -159,6 +180,8 @@ begin
   Options.AutoApprove := nswUnset;
   Options.MaxSteps := csDefaultMaxSteps;
   Options.CommandTimeoutSeconds := csDefaultCommandTimeoutSeconds;
+  Options.HasMaxNewTokens := false;
+  Options.Provider := Default(TNCProviderOptions);
   ArgPos := 0;
   while ArgPos < Args.Count do
   begin
@@ -167,10 +190,60 @@ begin
     else if Flag = '--max-steps' then Options.MaxSteps := TakePositiveInteger()
     else if Flag = '--command-timeout' then
       Options.CommandTimeoutSeconds := TakePositiveInteger()
+    else if Flag = '--provider' then
+    begin
+      if not NCProviderFromName(TakeValue(), Options.Provider.Provider) then
+        Fail('--provider takes local, openai or anthropic');
+    end
+    else if Flag = '--model' then Options.Provider.Model := TakeValue()
+    else if Flag = '--endpoint' then Options.Provider.Endpoint := TakeValue()
+    else if Flag = '--effort' then
+      Options.Provider.Effort := LowerCase(TakeValue())
+    else if Flag = '--max-new-tokens' then
+    begin
+      Options.HasMaxNewTokens := true; // ParseArgs reads the value
+      Inc(ArgPos, 2);
+    end
     // The value of -p or --system may read like a flag.
     else if (Flag = '-p') or (Flag = '--system') then Inc(ArgPos, 2)
     else Inc(ArgPos);
   end;
+end;
+
+// Completes Options with what ParseArgs and the environment gave.
+procedure ResolveProvider(var Options: TAgentOptions;
+  const ChatOptions: TChatOptions);
+var
+  Problem: string;
+begin
+  with Options.Provider do
+    if Provider <> npLocal then
+    begin
+      if ChatOptions.ModelDir <> '' then
+        Fail('--provider ' + csProviderNames[Provider] + ' takes no model path: ' +
+          ChatOptions.ModelDir + ' (--model names the model)');
+      Key := Trim(GetEnvironmentVariable(csKeyVariables[Provider]));
+      if Options.HasMaxNewTokens then
+      begin
+        if ChatOptions.MaxNewTokens < 1 then
+          Fail('--max-new-tokens needs a whole number above 0');
+        MaxTokens := ChatOptions.MaxNewTokens;
+      end;
+      HasTemperature := ChatOptions.TemperatureSet;
+      // The option is a single: 0.7 is not to be sent as 0.699999988.
+      Temperature := Round(ChatOptions.Temperature * 1E6) / 1E6;
+    end;
+  Problem := CompleteProviderOptions(Options.Provider);
+  if Problem <> '' then Fail(Problem);
+end;
+
+function CreateBackend(const ChatOptions: TChatOptions;
+  const Options: TNCProviderOptions; OnNotice: TNCTextEvent): TNCBackend;
+begin
+  if Options.Provider = npLocal then
+    exit(TNCLocalBackend.Create(ChatOptions, OnNotice));
+  Result := CreateProviderBackend(Options);
+  TNCHttpBackend(Result).OnNotice := OnNotice;
 end;
 
 function ReadStdin(): string;
@@ -211,7 +284,8 @@ begin
     HandleIsTerminal(StdOutputHandle), AutoApprove));
   Approval := TNCApproval.Create(@Terminal.PrintText, OutputShowsStyles());
   try
-    Backend := TNCLocalBackend.Create(ChatOptions, @Terminal.PrintNotice);
+    Backend := CreateBackend(ChatOptions, AgentOptions.Provider,
+      @Terminal.PrintNotice);
     Approval.AutoApprove := AutoApprove;
     AgentLoop := TNCAgentLoop.Create(Backend, Approval,
       NCSystemPrompt(ChatOptions.SystemPrompt), @Terminal.PrintModelText);
@@ -261,12 +335,14 @@ begin
     if RunSelfTest() then Halt(0);
     Halt(1);
   end;
-  if ChatOptions.ShowHelp or (ChatOptions.ModelDir = '') then
+  if ChatOptions.ShowHelp or ((ChatOptions.ModelDir = '') and
+    (AgentOptions.Provider.Provider = npLocal)) then
   begin
     PrintUsage();
     if ChatOptions.ShowHelp then Halt(0);
     Halt(1);
   end;
+  ResolveProvider(AgentOptions, ChatOptions);
   Task := ChatOptions.Prompt;
   if (Task = '') and not HandleIsTerminal(StdInputHandle) then Task := ReadStdin();
   if Trim(Task) = '' then Fail('no task: use -p "task" or pipe the task in');
