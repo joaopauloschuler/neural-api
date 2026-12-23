@@ -1095,11 +1095,12 @@ h3[tabindex="-1"]:focus {
   display: none;
 }
 
-.conversation-row:is([aria-current="true"], :hover, :focus-within):has(.conversation-excerpt:not([hidden])) .conversation-title {
+.conversation-row:is([aria-current="true"], :hover, :focus-within):has(.conversation-excerpt:not([hidden])):not(:has(.row-select)) .conversation-title {
   padding-right: 5.5rem;
 }
 
-.conversation-row[data-state="renaming"] :is([data-action="pin"], [data-action="rename"]) {
+.conversation-row[data-state="renaming"] :is([data-action="pin"], [data-action="rename"]),
+.conversation-row:has(.row-select) .icon-button {
   display: none;
 }
 
@@ -1941,8 +1942,25 @@ h3[tabindex="-1"]:focus {
   margin-top: 0;
 }
 
+/* In the conversation list the bar covers the padding above it, where rows would show. */
+.chat-sidebar-body > .recent-selection {
+  top: -1rem;
+}
+
+/* The narrow column holds the three buttons on one line, also beside a scroll bar. */
+@media (min-width: 768px) {
+  .chat-sidebar-body > .recent-selection {
+    column-gap: 0.25rem;
+  }
+
+  .chat-sidebar-body > .recent-selection .btn {
+    padding-inline: 0.3rem;
+    font-size: 0.8rem;
+  }
+}
+
 /* A row that gets the focus must not stay under the bar. */
-.recent-selection:not([hidden]) ~ ul [data-action] {
+.recent-selection:not([hidden]) ~ :is(ul, #chat-conversation-list) [data-action] {
   scroll-margin-top: 6rem;
 }
 
