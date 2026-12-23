@@ -1,7 +1,7 @@
 /*
  * transcribe.js -- the Transcribe screen: one sound file chosen (button or drop;
  * file-choice.js) or recorded from the microphone (sound-record.js), decoded and resampled to 16 kHz and mixed to mono when it is
- * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it, sends it with
+ * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it or of the chosen part, sends it with
  * POST /api/uploads/audio, then POST /api/transcribe;
  * texts from GET /api/outputs/transcript, their times from the .vtt file beside each. The limits and the languages come from
  * "limits" of the chosen model in GET /api/checkpoints/<id>.
@@ -27,6 +27,11 @@
   var saveRecordingButton = byId('transcribe-record-save');
   var playButton = byId('transcribe-play');
   var seekSlider = byId('transcribe-seek');
+  var partFieldset = byId('transcribe-part');
+  var partWhole = byId('transcribe-part-whole');
+  var partRange = byId('transcribe-part-range');
+  var partStart = byId('transcribe-part-start');
+  var partEnd = byId('transcribe-part-end');
   var languageSelect = byId('transcribe-language');
   var reuseNote = byId('transcribe-reuse-note');
   var textBox = byId('transcribe-result-text');
@@ -44,6 +49,7 @@
   var shownTimes = null;          // {id, cues} of the output whose times are shown; cues null until read
   var drawnTimes = null;          // {cues, isPlayable} as the result area holds them, null for a text
   var sentItem = null;            // the chosen sound of the last Transcribe
+  var sentPart = null;            // chosenPart() of the last Transcribe
   var startedSound = null;        // {jobId, item} of the last job this page started
   var itemsByOutput = {};         // the sound of each text made from the sound still chosen
   var taskScreen = null;
@@ -56,6 +62,7 @@
   var isAskingToDiscard = false;  // while "Discard this recording?" is open and its recording runs
   var shownRecorderState = 'idle';
 
+  var KEPT_SECONDS = 7200;        // a sound up to this length, or the model's longer limit, can give a part
   var DISCARD_UNASKED_MS = 5000;  // Cancel asks from this length on
   var STOP_FIRST_TEXT = 'Stop the recording first.';
   var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
@@ -199,13 +206,129 @@
     return limits !== null && seconds > limits.seconds_max;
   }
 
-  // The item's sound fields: seconds, samples (mono 16 kHz floats; null for a sound
-  // over the limit) and isFileTooLarge.
+  function keptSecondsMax() {
+    return Math.max(limits ? limits.seconds_max : 0, KEPT_SECONDS);
+  }
+
+  // The seconds of "90", "1:30", "1:02:03" or "1:30.5" ("," works as "."); NaN for other text.
+  function parseClock(text) {
+    var match = /^(?:(?:(\d+):)?(\d+):)?(\d+(?:[.,]\d*)?|[.,]\d+)$/.exec(text);
+    if (!match) {
+      return NaN;
+    }
+    var minutes = Number(match[2] || 0);
+    var seconds = Number(match[3].replace(',', '.'));
+    return (match[2] && seconds >= 60) || (match[1] && minutes >= 60) ? NaN
+      : Number(match[1] || 0) * 3600 + minutes * 60 + seconds;
+  }
+
+  // A new sound starts as Whole, or above the limit as the longest part from its start.
+  function presetPart(item) {
+    var isLong = isOverLimit(item.seconds);
+    (isLong ? partRange : partWhole).checked = true;
+    partStart.value = '0:00';
+    partEnd.value = isLong ? webui.videoTimeText(limits.seconds_max) : lengthText(item.seconds);
+  }
+
+  // The samples to send: {isWhole, firstSample, endSample, reason (why they cannot go, or ''),
+  // invalidBox (the From or To box the reason is about, or null)}.
+  function chosenPart(item) {
+    var part = { isWhole: !partRange.checked, firstSample: 0, endSample: item.samples ? item.samples.length : 0,
+      reason: '', invalidBox: null };
+    if (part.isWhole) {
+      if (isOverLimit(item.seconds)) {
+        part.reason = 'This recording is ' + lengthText(item.seconds) + ' long; this program takes at most ' +
+          lengthText(limits.seconds_max) + ' at a time. Choose Part to transcribe a part of it.';
+      }
+      return part;
+    }
+    function refuse(box, reason) {
+      part.invalidBox = box;
+      part.reason = reason;
+      return part;
+    }
+    var startText = partStart.value.trim();
+    var endText = partEnd.value.trim();
+    var start = startText ? parseClock(startText) : 0;
+    var end = endText ? parseClock(endText) : item.seconds;
+    if (isNaN(start)) {
+      return refuse(partStart, 'From must be a time such as 90, 1:30 or 1:02:03, or empty for the recording\'s start.');
+    }
+    if (isNaN(end)) {
+      return refuse(partEnd, 'To must be a time such as 90, 1:30 or 1:02:03, or empty for the recording\'s end.');
+    }
+    if (start >= item.seconds) {
+      return refuse(partStart, 'From must be before the end of the recording (' + webui.videoTimeText(item.seconds) + ').');
+    }
+    // The shown length is rounded up, so it is taken as the end.
+    if (end > Math.ceil(item.seconds)) {
+      return refuse(partEnd, 'To is past the end of the recording (' + lengthText(item.seconds) + ').');
+    }
+    if (end <= start) {
+      return refuse(partEnd, 'Choose a To time later than From.');
+    }
+    part.firstSample = Math.round(start * soundFile.SAMPLE_RATE);
+    part.endSample = Math.min(part.endSample, Math.round(end * soundFile.SAMPLE_RATE));
+    var partSeconds = (part.endSample - part.firstSample) / soundFile.SAMPLE_RATE;
+    if (partSeconds < soundFile.SHORTEST_SECONDS) {
+      return refuse(partEnd, 'The part must be at least a tenth of a second long.');
+    }
+    if (isOverLimit(partSeconds)) {
+      return refuse(partEnd, 'The part is ' + lengthText(partSeconds) + ' long; this program takes at most ' +
+        lengthText(limits.seconds_max) + ' at a time. Choose a shorter part.');
+    }
+    return part;
+  }
+
+  // The part's controls, for a sound that can be sent once the limits are known.
+  function renderPart() {
+    var item = playableSamples() && choice.chosen();
+    var isShown = Boolean(item) && limits !== null && item.seconds >= soundFile.SHORTEST_SECONDS;
+    var invalidBox = isShown ? chosenPart(item).invalidBox : null;
+    partFieldset.hidden = !isShown;
+    byId('transcribe-part-boxes').hidden = !partRange.checked;
+    [partStart, partEnd].forEach(function (box) {
+      box.classList.toggle('is-invalid', box === invalidBox);
+      box.setAttribute('aria-invalid', String(box === invalidBox));
+    });
+  }
+
+  function onPartChange() {
+    choice.chosen().isPartChosen = true;
+    renderPart();
+    taskScreen.validate();
+  }
+
+  // "interview.m4a" -> "interview (10m00s-20m00s).m4a", at most the server's 255 characters.
+  function partName(name, part) {
+    function timeText(seconds) {
+      return webui.formatClock(seconds * 1000).replace(/^(\d+):(\d\d):/, '$1h$2m').replace(':', 'm') + 's';
+    }
+    var base = webui.taskScreen.baseName(name);
+    var extension = name.slice(base.length);
+    var rangeText = ' (' + timeText(Math.floor(part.firstSample / soundFile.SAMPLE_RATE)) + '-' +
+      timeText(Math.ceil(part.endSample / soundFile.SAMPLE_RATE)) + ')';
+    var baseCharsMax = Math.max(0, 255 - rangeText.length - Array.from(extension).length);
+    return webui.fileChoice.displayName(Array.from(base).slice(0, baseCharsMax).join('') + rangeText + extension);
+  }
+
+  partFieldset.addEventListener('input', onPartChange);
+  partFieldset.addEventListener('change', onPartChange);
+  [partStart, partEnd].forEach(function (box) {
+    byId(box.id + '-player').addEventListener('click', function () {
+      var seconds = Math.min(playerSeconds(), choice.chosen().seconds);
+      box.value = webui.videoTimeText(Math.round(seconds * 10) / 10);
+      onPartChange();
+    });
+  });
+
+  // The item's sound fields: seconds, samples (mono 16 kHz floats; null for a sound too long
+  // to keep) and isFileTooLarge; isPartChosen once the user has changed the part.
   var choice = webui.createFileChoice({
     prefix: 'transcribe',
     screen: screen,
     uploadPath: '/api/uploads/audio',
-    waitingButtons: [recordButton, recordOtherButton],
+    waitingButtons: [recordButton, recordOtherButton, partFieldset],
     isAccepting: function () {
       return !isRecorderBusy();
     },
@@ -236,7 +359,8 @@
     },
     read: soundFile.decode,
     take: function (item, decoded) {
-      Object.assign(item, soundFile.soundFields(decoded, limits ? limits.seconds_max : null));
+      Object.assign(item, soundFile.soundFields(decoded, keptSecondsMax()));
+      presetPart(item);
     },
     forget: function (item) {
       item.samples = null;
@@ -250,22 +374,23 @@
     problemText: function (item) {
       if (item.isFileTooLarge) {
         return 'This file is larger than ' + webui.formatBytes(soundFile.FILE_BYTES_MAX) + '; this program takes recordings up to ' +
-          (limits ? lengthText(limits.seconds_max) : '10:00') + '. Choose a shorter recording, or save only its sound.';
+          lengthText(keptSecondsMax()) + '. Choose a shorter recording, or save only its sound.';
       }
       if (item.seconds < soundFile.SHORTEST_SECONDS) {
         return soundFile.tooShortText;
       }
-      if (isOverLimit(item.seconds)) {
+      if (item.seconds > keptSecondsMax()) {
         return 'This recording is ' + lengthText(item.seconds) + ' long; this program takes at most ' +
-          lengthText(limits.seconds_max) + '. Choose a shorter recording, or cut this one first.';
+          lengthText(keptSecondsMax()) + '. Choose a shorter recording, or cut this one first.';
       }
-      return '';
+      return chosenPart(item).reason;
     },
     detailText: function (item) {
       return item.isFileTooLarge ? '' : lengthText(item.seconds);
     },
     chosenText: function (item) {
-      return (item.name ? item.name + ': ' : '') + webui.formatDuration(item.seconds * 1000) + ' of sound.';
+      return (item.name ? item.name + ': ' : '') + webui.formatDuration(item.seconds * 1000) + ' of sound.' +
+        (partRange.checked ? ' The part from ' + partStart.value + ' to ' + partEnd.value + ' is chosen.' : '');
     },
     isConverted: function () {
       return true;
@@ -274,7 +399,7 @@
       if (!item.samples) {
         throw new Error('Choose the sound file again, then press Transcribe.');
       }
-      return soundFile.wavBlob(item.samples);
+      return soundFile.wavBlob(sentPart.isWhole ? item.samples : item.samples.subarray(sentPart.firstSample, sentPart.endSample));
     },
     onChange: function () {
       if (choice && choice.chosen()) {
@@ -286,6 +411,7 @@
         }
       }
       renderPlayer();
+      renderPart();
       renderTimes();
       saveRecordingButton.hidden = !isRecordingChosen();
       // The browser takes the focus off a hidden button only later; focusAfterChoice needs it gone now.
@@ -550,7 +676,14 @@
   // The upload, then POST /api/transcribe; no language means Detect.
   function requestBody(values) {
     sentItem = choice.chosen();
+    sentPart = chosenPart(sentItem);
     return choice.sourceBody().then(function (body) {
+      if (!sentPart.isWhole) {
+        body.part_start_seconds = sentPart.firstSample / soundFile.SAMPLE_RATE;
+        if (body.name) {
+          body.name = partName(body.name, sentPart);
+        }
+      }
       if (values.language) {
         body.language = values.language;
       }
@@ -670,10 +803,17 @@
     return isTimesWanted && Boolean(shownOutput.vtt_url);
   }
 
+  // Where the sent part began in the chosen sound; null for a whole sound.
+  function partStartSeconds(output) {
+    var seconds = (output.settings || {}).part_start_seconds;
+    return typeof seconds === 'number' ? seconds : null;
+  }
+
   function renderSubtitleControls(output) {
     var hasSubtitles = Boolean(output.vtt_url);
     webui.setAlertText(timesError, '');
     timesButton.hidden = !hasSubtitles;
+    byId('transcribe-result-part-note').hidden = !hasSubtitles || partStartSeconds(output) === null;
     byId('transcribe-subtitles').hidden = !hasSubtitles;
     webui.setTextIfChanged(byId('transcribe-times-label'), areTimesShown() ? 'Show text' : 'Show times');
     if (hasSubtitles) {
@@ -685,14 +825,15 @@
     }
   }
 
-  // The cues {startSeconds, text} of a VTT file as this server writes it (docs/API.md "Subtitles").
-  function parseCues(vtt) {
+  // The cues {startSeconds, text} of a VTT file as this server writes it (docs/API.md "Subtitles"),
+  // offsetSeconds later than in the file.
+  function parseCues(vtt, offsetSeconds) {
     var cues = [];
     vtt.split(/\n{2,}/).forEach(function (block) {
       var match = /^(\d+):(\d\d):(\d\d\.\d{3}) --> .*\n([^]+)$/.exec(block);
       if (match) {
         cues.push({
-          startSeconds: Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]),
+          startSeconds: offsetSeconds + Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]),
           text: match[4].trimEnd().replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
         });
       }
@@ -713,7 +854,9 @@
           throw new Error('HTTP ' + reply.status);
         }
         return reply.text();
-      }).then(parseCues).then(function (cues) {
+      }).then(function (vtt) {
+        return parseCues(vtt, partStartSeconds(output) || 0);
+      }).then(function (cues) {
         request.cues = cues;
         renderTimes();
       }, function (error) {
@@ -875,7 +1018,12 @@
     if (entry && entry.limits) {
       limits = entry.limits;
       fillLanguages(limits.languages || []);
+      var item = choice.chosen();
+      if (item && !item.isReading && !item.isPartChosen) {
+        presetPart(item);
+      }
       choice.render();
+      renderPart();
       taskScreen.validate();
     }
   });

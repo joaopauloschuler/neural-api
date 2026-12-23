@@ -2070,8 +2070,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the large view hides its button. "Save" for several results follows the card.
 - [ ] A non-streamed chat reply notices a closed connection only when the
       generation has finished.
-- [ ] Chat: if another browser tab deletes the conversation this tab is
-      streaming into, later saves bring it back.
 - [ ] Chat asks the memory question on Send only, not on regenerate or edit.
 - [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
       arming happens per image and a failure only writes to stdout.
