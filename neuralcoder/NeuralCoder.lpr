@@ -10,7 +10,7 @@ their output back to the model, and repeats until the model gives its
 The model is a checkpoint loaded into this process (nclocalbackend.pas) and
 takes the options of ChatTerminal. The loop is in ncagent.pas, the tag parser
 in nctags.pas, the command runner in nccommand.pas and the prompts in
-ncprompt.pas.
+ncprompt.pas; ncapproval.pas asks before commands run.
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler
 
@@ -36,14 +36,14 @@ Coded by Claude (AI).
 uses
   // cmem is skipped in the Debug build mode: it enables Valgrind (-gv), and
   // FPC then pulls in cmem itself, so naming it here is a duplicate.
-  {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, termio,{$ENDIF}
-  {$IFDEF WINDOWS}Windows,{$ENDIF}
+  {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
   Classes, SysUtils,
-  neuralchatengine, ncbackend, ncprompt, ncagent, nclocalbackend, ncselftest;
+  neuralchatengine, ncbackend, ncprompt, ncapproval, ncagent, nclocalbackend,
+  ncselftest;
 
 type
   TAgentOptions = record
-    AutoApprove: boolean;
+    AutoApprove: TNCSwitch;
     MaxSteps: integer;
     CommandTimeoutSeconds: integer;
   end;
@@ -76,7 +76,7 @@ begin
   WriteLn('Agent options:');
   WriteLn('  -p "task"             the task; without it, the text piped into stdin');
   WriteLn('  --auto-approve on|off run the commands of the model without asking');
-  WriteLn('                        (default off: no command runs)');
+  WriteLn('                        (default: ', csAutoApproveVariable, ', else off)');
   WriteLn('  --max-steps N         model replies before the turn ends without an');
   WriteLn('                        answer (default ', csDefaultMaxSteps, ')');
   WriteLn('  --command-timeout N   seconds before running commands are killed');
@@ -112,17 +112,17 @@ var
       Fail(Flag + ' needs a whole number above 0');
   end;
 
-  function TakeOnOff(): boolean;
+  function TakeOnOff(): TNCSwitch;
   var
     Value: string;
   begin
     Value := LowerCase(TakeValue());
     if (Value <> 'on') and (Value <> 'off') then Fail(Flag + ' takes on or off');
-    Result := Value = 'on';
+    if Value = 'on' then Result := nswOn else Result := nswOff;
   end;
 
 begin
-  Options.AutoApprove := false;
+  Options.AutoApprove := nswUnset;
   Options.MaxSteps := csDefaultMaxSteps;
   Options.CommandTimeoutSeconds := csDefaultCommandTimeoutSeconds;
   ArgPos := 0;
@@ -137,15 +137,6 @@ begin
     else if (Flag = '-p') or (Flag = '--system') then Inc(ArgPos, 2)
     else Inc(ArgPos);
   end;
-end;
-
-function StdinIsTerminal(): boolean;
-begin
-  {$IFDEF UNIX}
-  Result := IsATTY(StdInputHandle) = 1;
-  {$ELSE}
-  Result := GetFileType(StdInputHandle) = FILE_TYPE_CHAR;
-  {$ENDIF}
 end;
 
 function ReadStdin(): string;
@@ -171,21 +162,24 @@ end;
 
 // Runs the one-shot task and prints its outcome; true when it was answered.
 function RunOneShot(const ChatOptions: TChatOptions;
-  const AgentOptions: TAgentOptions; const Task: string): boolean;
+  const AgentOptions: TAgentOptions; AutoApprove: boolean;
+  const Task: string): boolean;
 var
   Terminal: TTerminalOutput;
   Backend: TNCBackend;
+  Approval: TNCApproval;
   AgentLoop: TNCAgentLoop;
   TurnResult: TNCTurnResult;
 begin
   Backend := nil;
   AgentLoop := nil;
   Terminal := TTerminalOutput.Create();
+  Approval := TNCApproval.Create(@Terminal.PrintText, OutputShowsStyles());
   try
     Backend := TNCLocalBackend.Create(ChatOptions, @Terminal.PrintNotice);
-    AgentLoop := TNCAgentLoop.Create(Backend,
+    Approval.AutoApprove := AutoApprove;
+    AgentLoop := TNCAgentLoop.Create(Backend, Approval,
       NCSystemPrompt(ChatOptions.SystemPrompt), @Terminal.PrintText);
-    AgentLoop.AutoApprove := AgentOptions.AutoApprove;
     AgentLoop.MaxSteps := AgentOptions.MaxSteps;
     AgentLoop.CommandTimeoutSeconds := AgentOptions.CommandTimeoutSeconds;
     TurnResult := AgentLoop.RunTurn(Task);
@@ -198,12 +192,14 @@ begin
       ntrContextFull:
         WriteLn(StdErr, '[no final answer: the conversation fills the context' +
           ' length; --ctx sets it]');
-      ntrNotApproved: ; // CommandsApproved said why
+      ntrNotApproved:
+        WriteLn(StdErr, LineEnding, 'Execution rejected by user.');
     end;
     Result := TurnResult = ntrAnswered;
   finally
     AgentLoop.Free;
     Backend.Free;
+    Approval.Free;
     Terminal.Free;
   end;
 end;
@@ -212,9 +208,9 @@ var
   Args: TStringList;
   ChatOptions: TChatOptions;
   AgentOptions: TAgentOptions;
-  Task: string;
+  Task, Warning: string;
   ArgPos: integer;
-  Answered: boolean;
+  AutoApprove, Answered: boolean;
 begin
   Args := TStringList.Create();
   for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
@@ -233,11 +229,17 @@ begin
     Halt(1);
   end;
   Task := ChatOptions.Prompt;
-  if (Task = '') and not StdinIsTerminal() then Task := ReadStdin();
+  if (Task = '') and not HandleIsTerminal(StdInputHandle) then Task := ReadStdin();
   if Trim(Task) = '' then Fail('no task: use -p "task" or pipe the task in');
+  AutoApprove := ResolveAutoApprove(AgentOptions.AutoApprove,
+    GetEnvironmentVariable(csAutoApproveVariable), Warning);
+  if Warning <> '' then WriteLn(StdErr, Warning);
+  if not AutoApprove and (ApprovalKeySource() = nksNone) then
+    Fail('cannot ask for approval: no terminal to read a key from. ' +
+      csNoTerminalAdvice);
   Answered := false;
   try
-    Answered := RunOneShot(ChatOptions, AgentOptions, Task);
+    Answered := RunOneShot(ChatOptions, AgentOptions, AutoApprove, Task);
   except
     on E: Exception do Fail(E.Message);
   end;

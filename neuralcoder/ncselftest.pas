@@ -33,7 +33,7 @@ implementation
 
 uses
   SysUtils, StrUtils, neuralchat, nctags, ncbackend, nccommand, ncprompt,
-  ncagent, nclocalbackend;
+  ncapproval, ncagent, nclocalbackend;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -60,6 +60,17 @@ type
   public
     procedure Add(const S: string);
     property Text: string read FText;
+  end;
+
+  // Answers with a script of keys; no key can be read after the last one.
+  // Coded by Claude (AI).
+  TNCScriptedApproval = class(TNCApproval)
+  private
+    FKeys: string;
+  protected
+    function ReadKey(out Key: string): boolean; override;
+  public
+    property Keys: string read FKeys write FKeys;
   end;
 
 var
@@ -121,6 +132,15 @@ end;
 procedure TNCTextCollector.Add(const S: string);
 begin
   FText := FText + S;
+end;
+
+{ TNCScriptedApproval }
+
+function TNCScriptedApproval.ReadKey(out Key: string): boolean;
+begin
+  Key := Copy(FKeys, 1, 1);
+  Delete(FKeys, 1, 1);
+  Result := Key <> '';
 end;
 
 procedure CheckReply(const Reply: string; CutAtTokenLimit: boolean;
@@ -282,23 +302,127 @@ end;
 // backend is freed: only its results are to be read.
 function RunScriptedTurn(const Replies: array of string; AutoApprove: boolean;
   out TurnResult: TNCTurnResult; out Printed: string;
-  StopReasonWithoutStop: TNCStopReason = nsrEndOfReply): TNCAgentLoop;
+  StopReasonWithoutStop: TNCStopReason = nsrEndOfReply;
+  const Keys: string = ''): TNCAgentLoop;
 var
+  Approval: TNCScriptedApproval;
   Backend: TNCScriptedBackend;
   Collector: TNCTextCollector;
 begin
   Backend := TNCScriptedBackend.Create(Replies, StopReasonWithoutStop);
   Collector := TNCTextCollector.Create();
+  Approval := TNCScriptedApproval.Create(@Collector.Add, false);
   try
-    Result := TNCAgentLoop.Create(Backend, NCSystemPrompt(''), @Collector.Add);
-    Result.AutoApprove := AutoApprove;
+    Approval.AutoApprove := AutoApprove;
+    Approval.Keys := Keys;
+    Result := TNCAgentLoop.Create(Backend, Approval, NCSystemPrompt(''),
+      @Collector.Add);
     Result.MaxSteps := 4;
     TurnResult := Result.RunTurn('the task');
     Printed := Collector.Text;
   finally
+    Approval.Free;
     Collector.Free;
     Backend.Free;
   end;
+end;
+
+procedure TestAutoApproveOrder();
+var
+  Warning: string;
+
+  procedure CheckResolved(CommandLineValue: TNCSwitch; const EnvironmentValue: string;
+    Expected, IsWarned: boolean);
+  begin
+    Check((ResolveAutoApprove(CommandLineValue, EnvironmentValue, Warning) =
+      Expected) and ((Warning <> '') = IsWarned), 'auto-approve from ' +
+      IntToStr(Ord(CommandLineValue)) + ' and "' + EnvironmentValue + '"');
+  end;
+
+begin
+  CheckResolved(nswOff, 'on', false, false);
+  CheckResolved(nswOn, 'off', true, false);
+  CheckResolved(nswOn, 'maybe', true, false);
+  CheckResolved(nswUnset, ' YES ', true, false);
+  CheckResolved(nswUnset, '1', true, false);
+  CheckResolved(nswUnset, 'off', false, false);
+  CheckResolved(nswUnset, '', false, false);
+  CheckResolved(nswUnset, 'maybe', false, true);
+end;
+
+procedure TestApprovalTexts();
+var
+  HiddenNotice: string;
+begin
+  Check((ApprovalPreview('1'#10'2'#10'3'#10'4'#10'5', false, HiddenNotice) =
+    '1'#10'2'#10'3'#10'4'#10'5') and (HiddenNotice = ''), 'five lines are not cut');
+  Check((ApprovalPreview('1'#10'2'#10'3'#10'4'#10'5'#10'six'#10'7', false,
+    HiddenNotice) = '1'#10'2'#10'3'#10'4'#10'5') and (HiddenNotice =
+    '... (hidden: 5 characters, 2 more lines, press ''f'' to see full content)'),
+    'preview cut after five lines');
+  Check((ApprovalPreview(StringOfChar('a', 5001), false, HiddenNotice) =
+    StringOfChar('a', 4000)) and (HiddenNotice = '... (the line above is cut' +
+    ' here; hidden: 1,001 characters, 0 more lines, press ''f'' to see full' +
+    ' content)'), 'preview cut inside a long line');
+  Check(ApprovalPreview(StringOfChar('a', 3998) + #27'b', false, HiddenNotice) =
+    StringOfChar('a', 3998), 'preview does not split an escape');
+  Check(MarkControlCharacters('a'#9'b'#10'é'#27'[2J'#13'c'#13#10, false) =
+    'a'#9'b'#10'é\x1b[2J\x0d' + LineEnding + 'c\x0d'#10, 'control characters');
+  Check(MarkControlCharacters('a'#27#7'b', true) = 'a'#27'[7m\x1b\x07'#27'[27mb',
+    'control characters in reverse video');
+  // Right-to-left override, C1 control, bytes that are not UTF-8, tag space.
+  Check(MarkControlCharacters(#$E2#$80#$AE#$C2#$9B#$9B#$E2#$9B'x'#$F3#$A0#$80#$A0,
+    false) = '\u202e\x9b\x9b\xe2\x9bx\U000e0020',
+    'format characters and invalid bytes');
+  Check(ControlCharacterCount('a'#10#27#$E2#$80#$AE'é') = 2, 'control character count');
+end;
+
+procedure TestKeySource();
+begin
+  Check(ChooseKeySource(true, true, true) = nksStdin, 'key from stdin');
+  Check(ChooseKeySource(true, false, false) = nksStdin,
+    'key from stdin with the output in a file');
+  Check(ChooseKeySource(false, true, true) = nksTerminal, 'key from /dev/tty');
+  Check(ChooseKeySource(false, true, false) = nksNone, 'no /dev/tty');
+  Check(ChooseKeySource(false, false, true) = nksNone, 'question would not be seen');
+end;
+
+// Asks once, answered with Keys; every key has to be used.
+procedure CheckQuestion(const Keys, Content, WriteTarget: string;
+  Expected: boolean; const PrintedPart, Name: string);
+var
+  Approval: TNCScriptedApproval;
+  Collector: TNCTextCollector;
+begin
+  Collector := TNCTextCollector.Create();
+  Approval := TNCScriptedApproval.Create(@Collector.Add, false);
+  try
+    Approval.Keys := Keys;
+    Check((Approval.Approved('runcode', Content, WriteTarget) = Expected) and
+      (Approval.Keys = '') and (Pos(PrintedPart, Collector.Text) > 0) and
+      (Pos(#27, Collector.Text) = 0), Name);
+  finally
+    Approval.Free;
+    Collector.Free;
+  end;
+end;
+
+procedure TestApprovalQuestion();
+const
+  csLongContent = '1'#10'2'#10'3'#10'4'#10'5'#10'line six';
+begin
+  CheckQuestion('y', 'ls', '', true, 'Approval required: RUNCODE', 'key y');
+  CheckQuestion('n', 'ls', '', false, 'Approve? (y)es / (n)o: n', 'key n');
+  CheckQuestion('fy', csLongContent, '', true, 'line six', 'key f, then y');
+  CheckQuestion('xn', csLongContent, '', false, 'Please press y, n, or f',
+    'unknown key, then n');
+  CheckQuestion('fn', 'ls', '', false, 'Please press y or n', 'no f without a cut');
+  CheckQuestion(csCtrlC, 'ls', '', false, 'Approve?', 'Ctrl-C');
+  CheckQuestion('', 'ls', '', false, csNoTerminalAdvice, 'no key can be read');
+  CheckQuestion(#27'n', 'ls '#27'[2J', '', false,
+    'holds 1 real control or format character,', 'control characters are marked');
+  CheckQuestion('y', 'text', '/tmp/a    b'#10'c', true,
+    'Write target: /tmp/a[4 whitespace characters]b\x0ac', 'target path line');
 end;
 
 procedure TestAgentLoop();
@@ -326,7 +450,7 @@ begin
       LineEnding + 'Exit code: 0'), 'command output goes back to the model');
   end;
   Check((Pos('Let me think.', Printed) > 0) and (Pos('Exit code: 0', Printed) > 0)
-    and (Pos('ignored', Printed) = 0), 'replies and output are shown');
+    and (Pos('Auto-approved: runcode', Printed) > 0) and (Pos('ignored', Printed) = 0), 'replies and output are shown');
   AgentLoop.Free;
 
   AgentLoop := RunScriptedTurn(['<runcode>true</runcode>'], true, TurnResult,
@@ -341,6 +465,13 @@ begin
     Printed);
   Check((TurnResult = ntrNotApproved) and (Length(AgentLoop.Messages) = 3) and
     (Pos('--auto-approve on', Printed) > 0), 'nothing runs without approval');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn(['<runcode>echo $((6*7))</runcode>'], false,
+    TurnResult, Printed, nsrEndOfReply, 'yn');
+  Check((TurnResult = ntrNotApproved) and (Length(AgentLoop.Messages) = 5) and
+    (Pos('42', AgentLoop.Messages[3].Content) > 0),
+    'approved commands run, a rejection ends the turn');
   AgentLoop.Free;
 
   AgentLoop := RunScriptedTurn(['<runcode>echo ran', 'long text',
@@ -365,6 +496,10 @@ begin
   TestOutputCut();
   TestCommandRunner();
   TestTemplateMessages();
+  TestAutoApproveOrder();
+  TestApprovalTexts();
+  TestKeySource();
+  TestApprovalQuestion();
   TestAgentLoop();
   WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));
   Result := FailedCount = 0;

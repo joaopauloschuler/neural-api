@@ -27,7 +27,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  ncbackend, nccommand;
+  ncbackend, nccommand, ncapproval;
 
 const
   csDefaultMaxSteps = 50;
@@ -38,7 +38,7 @@ type
   TNCTurnResult = (
     ntrAnswered,      // FinalAnswer holds the answer
     ntrStepLimit,     // MaxSteps replies without a final answer
-    ntrNotApproved,   // a <runcode> block was not approved
+    ntrNotApproved,   // the user rejected a block; the model is not told
     ntrContextFull    // the conversation no longer fits the context length
   );
 
@@ -47,9 +47,9 @@ type
   TNCAgentLoop = class(TObject)
   private
     FBackend: TNCBackend;
+    FApproval: TNCApproval;
     FOnText: TNCTextEvent;
     FMessages: TNCMessages;
-    FAutoApprove: boolean;
     FMaxSteps: integer;
     FCommandTimeoutSeconds: integer;
     FMaxOutputChars: integer;
@@ -57,22 +57,18 @@ type
     procedure AddMessage(Role: TNCRole; const Content: string);
     procedure Print(const S: string);
   protected
-    // The one place that decides whether a <runcode> block may run: the
-    // approval question of the terminal belongs here.
-    function CommandsApproved(const Commands: string): boolean; virtual;
     // Runs an approved block; returns the user message that reports it.
     function RunCommands(const Commands: string): string;
   public
-    // Backend stays owned by the caller. OnText receives all that the user
-    // sees: the streamed replies and the command output.
-    constructor Create(Backend: TNCBackend; const SystemPrompt: string;
-      OnText: TNCTextEvent);
+    // Backend and Approval stay owned by the caller. OnText receives the
+    // streamed replies and the command output.
+    constructor Create(Backend: TNCBackend; Approval: TNCApproval;
+      const SystemPrompt: string; OnText: TNCTextEvent);
     // Works on Task until the model gives its final answer or a limit ends
     // the turn.
     function RunTurn(const Task: string): TNCTurnResult;
     property Messages: TNCMessages read FMessages;
     property FinalAnswer: string read FFinalAnswer;
-    property AutoApprove: boolean read FAutoApprove write FAutoApprove;
     property MaxSteps: integer read FMaxSteps write FMaxSteps;
     property CommandTimeoutSeconds: integer read FCommandTimeoutSeconds
       write FCommandTimeoutSeconds;
@@ -102,11 +98,12 @@ end;
 
 { TNCAgentLoop }
 
-constructor TNCAgentLoop.Create(Backend: TNCBackend; const SystemPrompt: string;
-  OnText: TNCTextEvent);
+constructor TNCAgentLoop.Create(Backend: TNCBackend; Approval: TNCApproval;
+  const SystemPrompt: string; OnText: TNCTextEvent);
 begin
   inherited Create();
   FBackend := Backend;
+  FApproval := Approval;
   FOnText := OnText;
   FMaxSteps := csDefaultMaxSteps;
   FCommandTimeoutSeconds := csDefaultCommandTimeoutSeconds;
@@ -123,14 +120,6 @@ end;
 procedure TNCAgentLoop.Print(const S: string);
 begin
   if Assigned(FOnText) then FOnText(S);
-end;
-
-function TNCAgentLoop.CommandsApproved(const Commands: string): boolean;
-begin
-  Result := FAutoApprove;
-  if not Result then
-    Print('[the commands were not run: the approval prompt is not available' +
-      ' yet, use --auto-approve on]' + LineEnding);
 end;
 
 function TNCAgentLoop.RunCommands(const Commands: string): string;
@@ -166,7 +155,8 @@ begin
       end;
       nrkRunCode:
       begin
-        if not CommandsApproved(ParsedReply.Body) then exit(ntrNotApproved);
+        if not FApproval.Approved('runcode', ParsedReply.Body) then
+          exit(ntrNotApproved);
         AddMessage(nrUser, RunCommands(ParsedReply.Body));
       end;
       nrkCutRunCode: AddMessage(nrUser, csCutCommandsMessage);

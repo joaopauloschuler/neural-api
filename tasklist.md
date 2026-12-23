@@ -5751,14 +5751,6 @@ command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
 README. Tasks are done in this order, each by one coding agent and then one
 reviewer.
 
-- [ ] NC2 — Approval, copied from bpsa (`interactive_approval_callback`,
-      `approval_key_source`, `resolve_auto_approve`). Auto-approve is
-      `--auto-approve on|off`, else `NEURALCODER_AUTO_APPROVE`, else off.
-      When off, each `<runcode>` block shows a header and a cut preview and
-      asks with one key: (y)es / (n)o, plus (f)ull when the preview was cut.
-      The key comes from stdin when it is a terminal, else from `/dev/tty`
-      when stdout is a terminal; with no terminal the answer is no and the
-      message names `--auto-approve on`. A rejection is told to the model.
 - [ ] NC9 — File tags, with the semantics of bpsa (reference to read: the tag
       handling in `agents.py` and `bp_utils.py` of `../bpsa`, and the examples
       in `prompts/code_agent.yaml`). `<savetofile filename="...">text
@@ -5821,4 +5813,4 @@ reviewer.
       `<parent>-<k>` up to a member limit, `stop` ends them, and a leader
       that exits stops its members. Settings: the agent name (unset means
       messaging is off), the message folders, the poll interval and the
-      member limit. Needs NC2 and NC5.
+      member limit. Needs NC5.

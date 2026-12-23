@@ -26,6 +26,11 @@ Coded by Claude (AI).
 
 interface
 
+{$IFDEF UNIX}
+uses
+  BaseUnix;
+{$ENDIF}
+
 type
   TNCCommandResult = record
     Output: string;      // stdout and stderr merged, cut to head and tail
@@ -55,10 +60,17 @@ function CutHeadAndTail(const S: string; MaxChars: integer): string;
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer): TNCCommandResult;
 
+{$IFDEF UNIX}
+// Moves SIGINT, SIGTERM and SIGHUP from FromHandler to ToHandler; a signal that
+// has another handler keeps it.
+procedure SetSignalHandlers(FromHandler, ToHandler: SignalHandler);
+// For the end of a signal handler: the signal ends this program after all.
+procedure EndBySignal(Signal: cint);
+{$ENDIF}
+
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   Classes, SysUtils, process;
 
 const
@@ -147,13 +159,18 @@ const
 var
   RunningProcessGroup: TPid = 0;
 
+procedure EndBySignal(Signal: cint);
+begin
+  FpSignal(Signal, SignalHandler(SIG_DFL));
+  FpKill(FpGetPid(), Signal);
+end;
+
 // The commands run in their own session, so Ctrl-C does not reach them: end
 // them here, then let the signal end this program as it would have.
 procedure KillCommandsAndExit(Signal: cint); cdecl;
 begin
   if RunningProcessGroup > 0 then FpKill(-RunningProcessGroup, SIGKILL);
-  FpSignal(Signal, SignalHandler(SIG_DFL));
-  FpKill(FpGetPid(), Signal);
+  EndBySignal(Signal);
 end;
 
 procedure SetSignalHandlers(FromHandler, ToHandler: SignalHandler);
