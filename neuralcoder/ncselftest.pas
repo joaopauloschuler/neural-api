@@ -345,7 +345,12 @@ begin
   CheckResolved(nswOn, 'maybe', true, false);
   CheckResolved(nswUnset, ' YES ', true, false);
   CheckResolved(nswUnset, '1', true, false);
+  CheckResolved(nswUnset, 'true', true, false);
+  CheckResolved(nswUnset, 'on', true, false);
   CheckResolved(nswUnset, 'off', false, false);
+  CheckResolved(nswUnset, '0', false, false);
+  CheckResolved(nswUnset, 'False', false, false);
+  CheckResolved(nswUnset, 'no', false, false);
   CheckResolved(nswUnset, '', false, false);
   CheckResolved(nswUnset, 'maybe', false, true);
 end;
@@ -409,11 +414,12 @@ end;
 
 procedure TestApprovalQuestion();
 const
-  csLongContent = '1'#10'2'#10'3'#10'4'#10'5'#10'line six';
+  csLongContent = '1'#10'2'#10'3'#10'4'#10'5'#10'line six'#27'[2J';
 begin
   CheckQuestion('y', 'ls', '', true, 'Approval required: RUNCODE', 'key y');
   CheckQuestion('n', 'ls', '', false, 'Approve? (y)es / (n)o: n', 'key n');
-  CheckQuestion('fy', csLongContent, '', true, 'line six', 'key f, then y');
+  CheckQuestion('fy', csLongContent, '', true, 'line six\x1b[2J',
+    'key f shows the full content marked, then y');
   CheckQuestion('xn', csLongContent, '', false, 'Please press y, n, or f',
     'unknown key, then n');
   CheckQuestion('fn', 'ls', '', false, 'Please press y or n', 'no f without a cut');
@@ -450,7 +456,8 @@ begin
       LineEnding + 'Exit code: 0'), 'command output goes back to the model');
   end;
   Check((Pos('Let me think.', Printed) > 0) and (Pos('Exit code: 0', Printed) > 0)
-    and (Pos('Auto-approved: runcode', Printed) > 0) and (Pos('ignored', Printed) = 0), 'replies and output are shown');
+    and (Pos('Auto-approved: runcode', Printed) > 0) and
+    (Pos('ignored', Printed) = 0), 'replies and output are shown');
   AgentLoop.Free;
 
   AgentLoop := RunScriptedTurn(['<runcode>true</runcode>'], true, TurnResult,
