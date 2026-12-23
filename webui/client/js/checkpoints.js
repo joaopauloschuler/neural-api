@@ -42,6 +42,9 @@
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
     transcribe: 'transcription', cutout: 'cut out', classify: 'trained' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
+  // The wait before the details of a model are asked for again; it doubles after each failure.
+  var DETAIL_RETRY_FIRST_MS = 5000;
+  var DETAIL_RETRY_MAX_MS = 60000;
   // Below this many bytes on disk a count would read "0 MB".
   var HALF_MB = 512 * 1024;
 
@@ -125,7 +128,7 @@
     entriesByGroup: newMap(),   // group (id for a version 1 entry) -> its entries in catalogue order
     downloadEntryIds: newMap(), // download job id -> entry id, as the states named them
     detailRequests: newMap(),   // id -> GET /api/checkpoints/<id> in flight
-    failedDetailIds: newMap(),  // id -> true when that request failed, until the next fetch
+    detailFailures: newMap(),   // id -> {delayMs, timer} once that request failed; timer null: ask again
     requestErrors: newMap(),    // id -> sentence of a failed download or delete request
     pins: newMap(),             // task -> {id, onChoose} while a view of this page fixes the task's model
     unsavedSelections: newMap(), // task -> model id when the browser refuses to save the choice
@@ -162,10 +165,10 @@
       var statesPath = '/api/checkpoint-states' + (this.isRescanWanted ? '?rescan=1' : '');
       this.isFetchWanted = false;
       this.isRescanWanted = false;
-      this.failedDetailIds = newMap();
       this.fetchPromise = this.fetchCatalogue().then(function () {
         return webui.api.get(statesPath);
       }).then(function (reply) {
+        checkpointStore.clearDetailFailures();
         checkpointStore.applyStates(reply);
         checkpointStore.notify();
         return checkpointStore;
@@ -227,6 +230,7 @@
       this.recommendedByTask = recommendedByTask;
       this.stateIds = newMap();
       this.detailRequests = newMap();
+      this.clearDetailFailures();
       this.catalogueVersion = catalogue.catalogue_version;
     },
 
@@ -288,6 +292,7 @@
         }
       });
       entry.detailKey = diskKey(entry);
+      this.clearDetailFailure(entry.id);
     },
 
     // True when the entry carries the DETAIL_FIELDS its task has.
@@ -295,12 +300,42 @@
       return entry.detailKey !== undefined;
     },
 
-    // GET /api/checkpoints/<id> unless the details are here, on their way, or failed
-    // since the last fetch; resolves the entry. A reply for another catalogue is dropped.
+    // True from a failed request for the details until they are here or the states are read again.
+    hasDetailFailure: function (entry) {
+      return this.detailFailures[entry.id] !== undefined;
+    },
+
+    // Waits longer after each failure, then lets the views that still show the entry ask again.
+    noteDetailFailure: function (id) {
+      var checkpointStore = this;
+      var former = this.detailFailures[id];
+      var failure = { delayMs: former ? Math.min(former.delayMs * 2, DETAIL_RETRY_MAX_MS) : DETAIL_RETRY_FIRST_MS };
+      failure.timer = window.setTimeout(function () {
+        failure.timer = null;
+        checkpointStore.notify();
+      }, failure.delayMs);
+      this.detailFailures[id] = failure;
+      this.notify();
+    },
+
+    clearDetailFailure: function (id) {
+      if (this.detailFailures[id]) {
+        window.clearTimeout(this.detailFailures[id].timer);
+        delete this.detailFailures[id];
+      }
+    },
+
+    clearDetailFailures: function () {
+      Object.keys(this.detailFailures).forEach(this.clearDetailFailure, this);
+    },
+
+    // GET /api/checkpoints/<id> unless the details are here, on their way, or wait for
+    // their retry; resolves the entry. A reply for another catalogue is dropped.
     fetchDetails: function (id) {
       var checkpointStore = this;
       var entry = this.entryById[id];
-      if (!entry || this.hasDetails(entry) || this.failedDetailIds[id]) {
+      var failure = this.detailFailures[id];
+      if (!entry || this.hasDetails(entry) || (failure && failure.timer !== null)) {
         return Promise.resolve(entry || null);
       }
       if (!this.detailRequests[id]) {
@@ -314,7 +349,7 @@
           return checkpointStore.entryById[id] || null;
         }, function (error) {
           if (checkpointStore.catalogueVersion === catalogueVersion) {
-            checkpointStore.failedDetailIds[id] = true;
+            checkpointStore.noteDetailFailure(id);
           }
           throw error;
         }).finally(function () {
@@ -1104,7 +1139,8 @@
         availability.state === 'ready' ? memoryWarning(entry) : '');
       if (availability.state === 'ready') {
         // Without the details the screen keeps what it shows and its button waits.
-        setSubmitBlocked(hasDetails ? '' : true);
+        setSubmitBlocked(hasDetails ? '' : !store.hasDetailFailure(entry) ||
+          'The details of this model could not be read. Trying again.');
         if (!hasDetails) {
           return;
         }

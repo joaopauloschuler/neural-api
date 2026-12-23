@@ -1979,13 +1979,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       checks or saves it again until the user types. A reload then loses typed
       text, pending edits and an unsaved listening note without a browser
       question: Studio never calls `webui.askBeforeUnload`.
-- [ ] Chat does not start the answer while its tab is hidden: `waitForLoad`
-      (`webui/client/js/chat.js`) follows the model load without
-      `isPolledWhileHidden`, so the question is sent only when the user comes
-      back to the tab.
-- [ ] If `GET /api/checkpoints/<id>` fails once, the submit button of that
-      model's screen stays disabled with no reason and no retry
-      (`failedDetailIds`, `webui/client/js/checkpoints.js`).
 - [ ] Chat: Stop pressed before `POST /api/chat/load` has answered does not
       cancel the load (`ensureLoaded` reads `request.signal`, which
       `startReply` never sets). Read in the code.

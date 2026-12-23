@@ -561,7 +561,7 @@
       return '';
     }
     if (!editLimitsOf(model)) {
-      webui.checkpoints.fetchDetails(model.id);
+      webui.checkpoints.fetchDetails(model.id).catch(function () {});
       return '';
     }
     return webui.imageChoice.tooLargeText(info.width, info.height, inputLimitsOf(model)) ||

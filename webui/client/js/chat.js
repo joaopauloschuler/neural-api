@@ -2536,7 +2536,7 @@
           request.abandonLoad = null;
           reject(error);
         }
-      });
+      }, { isPolledWhileHidden: true });
       // The program restarted and forgot the job.
       request.abandonLoad = function () {
         watcher.stop();
