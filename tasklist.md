@@ -1993,9 +1993,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       sending" stays hidden.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
-- [ ] Chat: Stop pressed before `POST /api/chat/load` has answered does not
-      cancel the load (`ensureLoaded` reads `request.signal`, which
-      `startReply` never sets). Read in the code.
+- [ ] Chat: until `POST /api/chat/load` answers, a slow request shows no
+      progress and no Stop button (`ensureLoaded`, `webui/client/js/chat.js`;
+      it also reads `request.signal`, which `startReply` never sets).
 - [ ] If the server restarts while Delete waits for a model's memory to be
       freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
       minutes for a job that no longer exists. Read in the code.
@@ -2006,6 +2006,15 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Removing a model that the user added takes it off the list before its
       files are deleted (`RemoveAddedEntry`, `uwebuicheckpoints.pas`): a failed
       delete leaves files that the page no longer lists. Read in the code.
+      `RemoveOwnedEntry` (trained and uploaded models) has the same order.
+- [ ] Activity: after a successful Stop pressed by keyboard in a row, the
+      focus falls out of the panel, so Escape does not close it
+      (`createJobRow`, `webui/client/js/webui.js`).
+- [ ] Task screens: when the cancel of a job accepted after Stop fails, the
+      job stays marked as followed, so its end is not announced (`postBatch`,
+      `webui/client/js/taskscreen.js`). Read in the code.
+- [ ] Studio Variations: when the server finds nothing to vary, the button is
+      disabled and the keyboard focus is lost (`webui/client/studio/variations.js`).
 - [ ] Image, Reuse settings: while the details of the image's model are still
       loading, `writeForm` (`webui/client/js/image.js`) checks the sampler and
       high res scale against the previously selected model's `limits`. A value
