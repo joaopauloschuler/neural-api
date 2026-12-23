@@ -2577,11 +2577,13 @@ Open points left by removed tasks:
         (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
         transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
         wire it if a real Nemotron-H-MoE checkpoint sets it.
-- [ ] The two published Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
-      Nemotron-3.5-Lightning) store one tensor per expert
-      (`experts.N.up_proj.weight`); `LoadMoEExpertSlab` needs one
-      `experts.up_proj` tensor. Lightning also has `mtp.*` tensors, which the
-      importer refuses as unexpected.
+- [ ] The full Nemotron-H 30B-A3B checkpoints (Nemotron-3-Nano,
+      Nemotron-3.5-Lightning) have not been run; fit, speed and build time
+      are unmeasured. `BuildNemotronHFromSafeTensorsWithConfig` wires each
+      routed expert as its own layer chain, so every token computes all 128
+      routed experts. A sparse path needs a non-gated relu² mode in the
+      expert bank: `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
+      hard-code SwiGLU and have no int4 path.
 - [ ] Bare `Infinity` / `NaN` in config.json: `QuoteNonFiniteJSONNumbers` serves
       `LoadImportJSONObject`, `BuildFromPretrained`, `ReadModelType` and
       `ReadConfigInt` of `neuralchatengine.pas`. The other config readers that
@@ -5734,3 +5736,32 @@ Open points:
 
 Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
 the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).
+
+## neuralcoder: a terminal coding agent (owner's request of 2026-12-23)
+
+A terminal program in Free Pascal in the manner of bpsa
+(`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
+calling: it acts by writing OS shell commands inside `<runcode></runcode>`,
+writes files with `<savetofile>` and `<appendtofile>`, and ends a turn with
+`<final_answer></final_answer>`. A tool is an executable in the file system.
+neuralcoder does not depend on Python in any form (program, tools, tests,
+build): bpsa is a source of ideas only. All of the code lives in the folder
+`neuralcoder/` at the repository root: the units (loop, tag parsing,
+command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
+README. Tasks are done in this order, each by one coding agent and then one
+reviewer.
+
+- [ ] NC3 — https providers on Windows: OpenSSL does not read the certificate
+      store of Windows, so every server is refused unless `SSL_CERT_FILE` names
+      a file of trusted certificates. `TNCVerifiedSocketHandler` should add the
+      root certificates of that store (`crypt32`) to the OpenSSL context. A stop
+      there also waits for the next bytes of the server: OpenSSL takes the short
+      read time limit of the other platforms for a broken connection.
+- [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
+      the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
+      handler there.
+- [ ] NC17 — Two small leftovers. The Coder page shows "Older steps were
+      shortened" also when steps were left out: `coder.js` ignores the text of
+      the `reduction` event. The screenshot note of the system prompt is
+      offered with only `WAYLAND_DISPLAY` set, where `import` and `xdotool`
+      (X11 programs) do not work.

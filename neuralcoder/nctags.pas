@@ -1,0 +1,361 @@
+unit nctags;
+
+(*
+nctags: reads the tags of a model reply: <runcode>, <final_answer>,
+<savetofile> and <appendtofile>.
+
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+const
+  csRunCodeOpen = '<runcode>';
+  csRunCodeClose = '</runcode>';
+  csFinalAnswerOpen = '<final_answer>';
+  csFinalAnswerClose = '</final_answer>';
+  csReasoningOpen = '<think>';
+  csReasoningClose = '</think>';
+
+type
+  TNCTagKind = (ntkRunCode, ntkFinalAnswer, ntkSaveToFile, ntkAppendToFile);
+  TNCFileTagKind = ntkSaveToFile..ntkAppendToFile;
+
+const
+  csTagNames: array[TNCTagKind] of string =
+    ('runcode', 'final_answer', 'savetofile', 'appendtofile');
+
+type
+  TNCOpeningTagState = (
+    otsNone,
+    otsWhole,
+    otsCut    // the text ends where an opening tag may still continue
+  );
+
+  TNCOpeningTag = record
+    Kind: TNCTagKind;
+    TagStart, BodyStart: integer;
+    FileName: string;  // '' when a file tag has no valid filename attribute
+    MayBeMention: boolean; // a file tag without attributes, inside a line
+  end;
+
+  TNCFileTag = record
+    Kind: TNCFileTagKind;
+    FileName: string;  // '' when the tag has no valid filename attribute
+    Content: string;   // exactly the text between the tags
+    HasClosingTag: boolean;
+  end;
+  TNCFileTags = array of TNCFileTag;
+
+  TNCReplyKind = (
+    nrkNoTag,       // neither commands nor an answer, or an empty <runcode>
+    nrkRunCode,     // Body holds the shell commands
+    nrkCutRunCode,  // <runcode> whose commands are incomplete: not to be run
+    nrkFinalAnswer  // Body holds the answer
+  );
+
+  TNCParsedReply = record
+    Kind: TNCReplyKind;
+    Body: string;
+    HasClosingTag: boolean;
+    Files: TNCFileTags;  // the file tags before the block, in reply order
+    Prose: string;       // the text before the block, without reasoning and file tags
+  end;
+
+// Where the text after a leading <think> section starts: 1 without such a
+// section, 0 while the section is still open.
+function AnswerStart(const Reply: string): integer;
+// The first opening tag at or after FromPos that is not quoted in backticks.
+// otsCut is only returned when MayContinue: more text may follow Reply.
+function NextOpeningTag(const Reply: string; FromPos: integer;
+  MayContinue: boolean; out Tag: TNCOpeningTag): TNCOpeningTagState;
+function ClosingTag(Kind: TNCTagKind): string;
+// 0 when there is none. The names of the file tags match in any case.
+function FindClosingTag(Kind: TNCTagKind; const Reply: string;
+  FromPos: integer): integer;
+// The first <runcode> or <final_answer> outside the file tags decides the kind.
+// Text inside a tag, or after an unclosed file tag, is never read as tags.
+function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
+// The next <Name> or <Name Arguments> at the start of a line of Prose, from FromPos
+// on, which moves behind it. False when there is none.
+function NextOtherTag(const Prose: string; var FromPos: integer;
+  out Name, Arguments: string): boolean;
+
+implementation
+
+uses
+  SysUtils, StrUtils;
+
+const
+  csBlanks = [' ', #9, #10, #13];
+
+function AnswerStart(const Reply: string): integer;
+begin
+  if not AnsiStartsStr(csReasoningOpen, TrimLeft(Reply)) then exit(1);
+  Result := Pos(csReasoningClose, Reply);
+  if Result > 0 then Inc(Result, Length(csReasoningClose));
+end;
+
+// Whether only blanks separate Position from the start of its line or from the
+// > of another tag.
+function StartsLine(const Reply: string; Position: integer): boolean;
+begin
+  Dec(Position);
+  while (Position > 0) and (Reply[Position] in [' ', #9]) do Dec(Position);
+  Result := (Position <= 0) or (Reply[Position] in [#10, #13, '>']);
+end;
+
+// Reads what follows the name of a file tag, from Position on.
+function ReadFileNameAttribute(const Reply: string; Position: integer;
+  MayContinue: boolean; var Tag: TNCOpeningTag): TNCOpeningTagState;
+const
+  csAttribute = 'filename';
+var
+  NameEnd, NameStart: integer;
+  Quote: char;
+
+  procedure SkipBlanks();
+  begin
+    while (Position <= Length(Reply)) and (Reply[Position] in csBlanks) do
+      Inc(Position);
+  end;
+
+  function Take(const Expected: string): boolean;
+  begin
+    Result := SameText(Copy(Reply, Position, Length(Expected)), Expected);
+    if Result then Inc(Position, Length(Expected));
+  end;
+
+begin
+  NameEnd := Position;
+  if Take('>') then
+  begin
+    // At the start of a line it is a file without its filename: were it taken
+    // as a mention, a <runcode> in the text of that file would run.
+    Tag.MayBeMention := not StartsLine(Reply, Tag.TagStart);
+    Tag.BodyStart := Position;
+    exit(otsWhole);
+  end;
+  if not (Reply[Position] in csBlanks) then exit(otsNone);
+  SkipBlanks();
+  if Take(csAttribute) then
+  begin
+    SkipBlanks();
+    if Take('=') then
+    begin
+      SkipBlanks();
+      if (Position <= Length(Reply)) and (Reply[Position] in ['"', '''']) then
+      begin
+        Quote := Reply[Position];
+        Inc(Position);
+        NameStart := Position;
+        while (Position <= Length(Reply)) and (Reply[Position] <> Quote) and
+          (Reply[Position] >= ' ') do Inc(Position);
+        if (Position > Length(Reply)) and MayContinue then exit(otsCut);
+        if Take(Quote) then
+        begin
+          Tag.FileName := Copy(Reply, NameStart, Position - 1 - NameStart);
+          SkipBlanks();
+          Tag.BodyStart := Position + 1;
+          if Take('>') then exit(otsWhole);
+          if (Position > Length(Reply)) and MayContinue then exit(otsCut);
+          Tag.FileName := '';
+        end;
+      end;
+    end;
+  end;
+  // Not a valid attribute; it is still an opening tag when a > ends it.
+  Position := NameEnd;
+  while (Position <= Length(Reply)) and not (Reply[Position] in ['<', '>']) do
+    Inc(Position);
+  Tag.BodyStart := Position + 1;
+  if Position > Length(Reply) then Result := otsCut
+  else if Reply[Position] = '>' then Result := otsWhole
+  else Result := otsNone;
+end;
+
+// Reads the opening tag whose < is at TagStart.
+function ReadOpeningTag(const Reply: string; TagStart: integer;
+  MayContinue: boolean; out Tag: TNCOpeningTag): TNCOpeningTagState;
+var
+  Kind: TNCTagKind;
+  WholeTag, Candidate: string;
+begin
+  Result := otsNone;
+  Tag.TagStart := TagStart;
+  Tag.FileName := '';
+  Tag.MayBeMention := false;
+  for Kind := Low(TNCTagKind) to High(TNCTagKind) do
+  begin
+    Tag.Kind := Kind;
+    WholeTag := '<' + csTagNames[Kind] + '>';
+    Candidate := Copy(Reply, TagStart, Length(WholeTag));
+    if Kind in [Low(TNCFileTagKind)..High(TNCFileTagKind)] then
+      Candidate := LowerCase(Candidate);
+    Tag.BodyStart := TagStart + Length(WholeTag);
+    if (Length(Candidate) < Length(WholeTag)) and
+      AnsiStartsStr(Candidate, WholeTag) then exit(otsCut);
+    if Kind in [Low(TNCFileTagKind)..High(TNCFileTagKind)] then
+    begin
+      if AnsiStartsStr('<' + csTagNames[Kind], Candidate) then
+        exit(ReadFileNameAttribute(Reply, Tag.BodyStart - 1, MayContinue, Tag));
+    end
+    else if Candidate = WholeTag then exit(otsWhole);
+  end;
+end;
+
+function NextOpeningTag(const Reply: string; FromPos: integer;
+  MayContinue: boolean; out Tag: TNCOpeningTag): TNCOpeningTagState;
+var
+  TagStart: integer;
+begin
+  TagStart := PosEx('<', Reply, FromPos);
+  while TagStart > 0 do
+  begin
+    Result := ReadOpeningTag(Reply, TagStart, MayContinue, Tag);
+    if (Result = otsWhole) and (TagStart > 1) and (Reply[TagStart - 1] = '`') then
+    begin
+      if Copy(Reply, Tag.BodyStart, 1) = '`' then Result := otsNone
+      else if MayContinue and (Tag.BodyStart > Length(Reply)) then Result := otsCut;
+    end;
+    if (Result = otsWhole) or ((Result = otsCut) and MayContinue) then exit;
+    TagStart := PosEx('<', Reply, TagStart + 1);
+  end;
+  Result := otsNone;
+end;
+
+function ClosingTag(Kind: TNCTagKind): string;
+begin
+  Result := '</' + csTagNames[Kind] + '>';
+end;
+
+function FindClosingTag(Kind: TNCTagKind; const Reply: string;
+  FromPos: integer): integer;
+var
+  CloseTag: string;
+begin
+  CloseTag := ClosingTag(Kind);
+  if not (Kind in [Low(TNCFileTagKind)..High(TNCFileTagKind)]) then
+    exit(PosEx(CloseTag, Reply, FromPos));
+  Result := PosEx('</', Reply, FromPos);
+  while (Result > 0) and
+    not SameText(Copy(Reply, Result, Length(CloseTag)), CloseTag) do
+    Result := PosEx('</', Reply, Result + 1);
+end;
+
+function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
+var
+  Position, ClosePos: integer;
+  Tag: TNCOpeningTag;
+  TagBody: string;
+  IsClosed: boolean;
+
+  // <savetofile> and <savetofile></savetofile> name the tag in a sentence.
+  function IsMention(): boolean;
+  begin
+    Result := Tag.MayBeMention and (not IsClosed or (Trim(TagBody) = '') or
+      (Pos('<' + csTagNames[Tag.Kind], LowerCase(TagBody)) > 0));
+  end;
+
+  procedure AddFile();
+  begin
+    SetLength(Result.Files, Length(Result.Files) + 1);
+    with Result.Files[High(Result.Files)] do
+    begin
+      Kind := Tag.Kind;
+      FileName := Tag.FileName;
+      Content := TagBody;
+      HasClosingTag := IsClosed;
+    end;
+  end;
+
+  procedure TakeBlock();
+  begin
+    Result.Body := Trim(TagBody);
+    Result.HasClosingTag := IsClosed;
+    if Tag.Kind = ntkFinalAnswer then Result.Kind := nrkFinalAnswer
+    // Backends may drop the stop string, so a missing </runcode> is accepted;
+    // a </final_answer> inside the commands also stops the generation.
+    else if not IsClosed and (CutAtTokenLimit or
+      AnsiEndsStr(csFinalAnswerClose, Result.Body)) then
+      Result.Kind := nrkCutRunCode
+    else if Result.Body <> '' then Result.Kind := nrkRunCode;
+  end;
+
+begin
+  Result.Kind := nrkNoTag;
+  Result.Body := '';
+  Result.HasClosingTag := false;
+  Result.Files := nil;
+  Result.Prose := '';
+  Position := AnswerStart(Reply);
+  if Position = 0 then exit;
+  while NextOpeningTag(Reply, Position, {MayContinue=}false, Tag) = otsWhole do
+  begin
+    ClosePos := FindClosingTag(Tag.Kind, Reply, Tag.BodyStart);
+    IsClosed := ClosePos > 0;
+    if not IsClosed then ClosePos := Length(Reply) + 1;
+    TagBody := Copy(Reply, Tag.BodyStart, ClosePos - Tag.BodyStart);
+    Result.Prose := Result.Prose + Copy(Reply, Position, Tag.TagStart - Position);
+    if Tag.Kind in [ntkRunCode, ntkFinalAnswer] then
+    begin
+      TakeBlock();
+      exit;
+    end;
+    if IsMention() then
+    begin
+      Position := Tag.BodyStart;
+      continue;
+    end;
+    AddFile();
+    if not IsClosed then exit;
+    Position := ClosePos + Length(ClosingTag(Tag.Kind));
+  end;
+  Result.Prose := Result.Prose + Copy(Reply, Position, MaxInt);
+end;
+
+function NextOtherTag(const Prose: string; var FromPos: integer;
+  out Name, Arguments: string): boolean;
+const
+  csNameCharacters = ['A'..'Z', 'a'..'z', '0'..'9', '_', '-', '.', '+'];
+var
+  TagStart, NameEnd, TagEnd: integer;
+begin
+  Result := false;
+  repeat
+    TagStart := PosEx('<', Prose, FromPos);
+    if TagStart = 0 then exit;
+    FromPos := TagStart + 1;
+    if not StartsLine(Prose, TagStart) then continue;
+    NameEnd := FromPos;
+    while (NameEnd <= Length(Prose)) and (Prose[NameEnd] in csNameCharacters) do
+      Inc(NameEnd);
+    TagEnd := PosEx('>', Prose, NameEnd);
+    if (NameEnd = FromPos) or (TagEnd = 0) or
+      not (Prose[NameEnd] in csBlanks + ['>']) then continue;
+    Name := Copy(Prose, FromPos, NameEnd - FromPos);
+    Arguments := Trim(Copy(Prose, NameEnd, TagEnd - NameEnd));
+    FromPos := TagEnd + 1;
+    exit(true);
+  until false;
+end;
+
+end.

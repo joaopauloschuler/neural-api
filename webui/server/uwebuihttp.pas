@@ -311,8 +311,6 @@ function WebUIJSONBodyRule(): TWebUIBodyRule;
 function RequestBodyBytes(ARequest: TFPHTTPConnectionRequest): int64;
 // No body is read past TimeMs; SO_RCVTIMEO only, so writing has no limit.
 procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
-// True for 127.x.x.x, ::1 and localhost.
-function IsLoopbackHost(const Host: string): boolean;
 // True when Text is 1..MaxDigits characters, all '0'..'9'.
 function IsDecimalDigits(const Text: string; MaxDigits: integer): boolean;
 // The request path without the query string, still percent-encoded.
@@ -650,6 +648,8 @@ begin
   Result.Handler := Handler;
   Result.ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
   Result.Address := Host;
+  // fcl-net does not look names up: it would listen on every network.
+  if SameText(Host, 'localhost') then Result.Address := '127.0.0.1';
   Result.Port := Port;
   Result.Threaded := true;
   Result.OnRequest := @Handler.HandleRequest;
@@ -681,15 +681,6 @@ begin
   LengthText := Trim(ARequest.GetFieldByName('Content-Length'));
   if IsDecimalDigits(LengthText, 18) then Result := StrToInt64(LengthText)
   else Result := -1;
-end;
-
-function IsLoopbackHost(const Host: string): boolean;
-var
-  LowerHost: string;
-begin
-  LowerHost := LowerCase(Host);
-  Result := (LowerHost = 'localhost') or (LowerHost = '::1') or
-    (LowerHost = '[::1]') or (Copy(LowerHost, 1, 4) = '127.');
 end;
 
 function IsDecimalDigits(const Text: string; MaxDigits: integer): boolean;

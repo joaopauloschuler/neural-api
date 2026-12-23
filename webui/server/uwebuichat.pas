@@ -206,6 +206,12 @@ type
 
 // True for a catalogue entry this unit can load.
 function IsWebUIChatEntry(Entry: TWebUICheckpointEntry): boolean;
+// The chat entry ModelId names, on disk ('': the chat model in memory, else the
+// recommended one); false after it sent 400, 404 or 409.
+function FindWebUIChatEntry(Catalogue: TWebUICheckpointCatalogue;
+  Slot: TWebUICheckpointSlot; const ModelId: string;
+  AResponse: TFPHTTPConnectionResponse;
+  out Entry: TWebUICheckpointEntry): boolean;
 // The sampling fields of a request that a reply of the model in ModelDir
 // uses when the request leaves them out (LoadModel's resolution).
 function ChatSamplingDefaultsJSON(const LaunchOptions: TChatOptions;
@@ -899,30 +905,23 @@ begin
     Handler.EngineSettings.Values());
 end;
 
-function TWebUIChatFeature.FindChatEntry(const ModelId: string;
+function FindWebUIChatEntry(Catalogue: TWebUICheckpointCatalogue;
+  Slot: TWebUICheckpointSlot; const ModelId: string;
   AResponse: TFPHTTPConnectionResponse;
-  out Entry: TWebUICheckpointEntry; RequireLoaded: boolean): boolean;
+  out Entry: TWebUICheckpointEntry): boolean;
 var
   Local: TWebUICheckpointLocal;
   SlotState, SlotId, ErrorText: string;
 begin
-  if RequireLoaded then
-  begin
-    Entry := LoadedChatEntry(FCatalogue, Handler.JobSystem.CheckpointSlot,
-      Handler.EngineSettings, ModelId);
-    if Entry = nil then
-      SendError(AResponse, 409, csChatModelNotLoadedText, csChatModelNotLoaded);
-    exit(Entry <> nil);
-  end;
   Result := false;
   Entry := nil;
-  if ModelId <> '' then Entry := FCatalogue.FindById(ModelId)
+  if ModelId <> '' then Entry := Catalogue.FindById(ModelId)
   else
   begin
     // No model named: the chat model in memory, else the recommended one.
-    Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
-    if SlotState <> 'empty' then Entry := FCatalogue.FindById(SlotId);
-    if not IsWebUIChatEntry(Entry) then Entry := FCatalogue.Recommended('chat');
+    Slot.ReadState(SlotState, SlotId);
+    if SlotState <> 'empty' then Entry := Catalogue.FindById(SlotId);
+    if not IsWebUIChatEntry(Entry) then Entry := Catalogue.Recommended('chat');
     if Entry = nil then
     begin
       SendError(AResponse, 404, 'There is no chat model in the model list.' +
@@ -933,7 +932,7 @@ begin
   end;
   if Entry = nil then
   begin
-    FCatalogue.ResolveLocal(ModelId, Local, ErrorText);
+    Catalogue.ResolveLocal(ModelId, Local, ErrorText);
     SendError(AResponse, 404, ErrorText);
     exit;
   end;
@@ -943,12 +942,28 @@ begin
       ' model in the list above the conversation.', [Entry.Name]));
     exit;
   end;
-  if not FCatalogue.ResolveLocal(Entry.Id, Local, ErrorText) then
+  if not Catalogue.ResolveLocal(Entry.Id, Local, ErrorText) then
   begin
     SendError(AResponse, 409, ErrorText);
     exit;
   end;
   Result := true;
+end;
+
+function TWebUIChatFeature.FindChatEntry(const ModelId: string;
+  AResponse: TFPHTTPConnectionResponse;
+  out Entry: TWebUICheckpointEntry; RequireLoaded: boolean): boolean;
+begin
+  if RequireLoaded then
+  begin
+    Entry := LoadedChatEntry(FCatalogue, Handler.JobSystem.CheckpointSlot,
+      Handler.EngineSettings, ModelId);
+    if Entry = nil then
+      SendError(AResponse, 409, csChatModelNotLoadedText, csChatModelNotLoaded);
+    exit(Entry <> nil);
+  end;
+  Result := FindWebUIChatEntry(FCatalogue, Handler.JobSystem.CheckpointSlot,
+    ModelId, AResponse, Entry);
 end;
 
 procedure TWebUIChatFeature.HandleDefaults(ARequest: TFPHTTPConnectionRequest;

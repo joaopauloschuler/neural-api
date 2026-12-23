@@ -223,6 +223,11 @@ type
     // reDefault (the default) is each template's HF default: xhigh for Qwen,
     // off for Gemma 4 (ResolveReasoningEffort).
     ReasoningEffort: TChatReasoningEffort;
+    // Control-token text inside messages is encoded as ordinary text
+    // (TChatTemplateOptions.PlainTextContent). No flag: a host sets it when
+    // messages carry text the user did not write. The marker of an attachment
+    // then has to be in LeadingTokens of its message, not in the content.
+    PlainTextContent: boolean;
     SystemPrompt: string;
     Prompt: string;              // ChatTerminal only: -p "text" runs this one
                                  // prompt and exits instead of opening the REPL
@@ -349,11 +354,27 @@ type
   // (LoadWavResampledToVolume); the caller owns it and keeps it alive for the
   // call. In the messages each attachment is its marker
   // (ChatAttachmentMarker: '<|image|>' / '<|audio|>') where the HF content
-  // list has its item, the attachments listed in prompt order.
+  // list has its item, the attachments listed in prompt order. A host that
+  // cannot trust the text of its messages puts MMConfig.ImagePlaceholderText
+  // into TChatMessage.LeadingTokens instead, one per picture of the message.
   TChatAttachmentKind = (cakImage, cakAudio);
+
+  // A picture whose pixels the engine asks for only when it encodes them, not
+  // while it still holds the soft tokens. The caller owns it like Data.
+  // Coded by Claude (AI).
+  TChatImageSource = class
+  public
+    Width, Height: integer;
+    // Equal for equal pictures only: ChatContentHash of the picture file.
+    ContentHash: UInt64;
+    // The (Width, Height, 3) pixels as Data has them; the engine frees them.
+    function CreatePixels(): TNNetVolume; virtual; abstract;
+  end;
+
   TChatAttachment = record
     Kind: TChatAttachmentKind;
     Data: TNNetVolume;
+    ImageSource: TChatImageSource; // an image without Data; nil: Data has it
   end;
   TChatAttachments = array of TChatAttachment;
 
@@ -392,6 +413,7 @@ type
                                  // settings: budget or pixel limits)
     Count: integer;              // soft tokens = placeholder rows
     Data: TNNetVolume;           // the attachment's data (the caller's)
+    ImageSource: TChatImageSource; // of the attachment, instead of Data
     ImageSoftTokenBudget: integer; // images: soft tokens at most (Gemma 4: the
                                  // budget; Qwen3.5: --image-tokens, 0 = none)
     // Qwen3.5: the merged patch grid (image_grid_thw H and W over the merge
@@ -402,6 +424,9 @@ type
     Tokens: TNNetVolume;         // owned: the soft tokens, nil until a prefill
                                  // window needs one of them
   end;
+
+  // The settings that size the soft tokens of an attachment, part of its key.
+  TChatSizeSettings = array of Int64;
 
   // The encoded soft tokens (owned) of the attachment whose key is Key.
   TChatRetainedSoftTokens = record
@@ -656,6 +681,10 @@ type
       SystemPromptTokenCount: integer = 0; LastUserTokenCount: integer = 0;
       AllButLastTwoTokenCount: integer = 0;
       FirstHalfTokenCount: integer = 0): string;
+    // Prompt ids that an image of Width x Height pixels takes, the two marks
+    // around its rows included; raises when the checkpoint cannot take it.
+    function ImagePromptTokens(Width, Height: integer;
+      const GenOpt: TChatOptions): integer;
     // One reply from PromptIds sampled with GenOpt; the counts are where the
     // system, last user, Msgs[0..High-2], Msgs[0..High div 2] end (0 = unknown).
     function GenerateFromIds(const PromptIds: TNeuralIntegerArray;
@@ -781,10 +810,10 @@ type
     // Msgs itself when the two are the same text or no vision tower is on.
     function MessagesWithImagePlaceholders(
       const Msgs: TChatMessages): TChatMessages;
-    // Qwen3.5 with vision on: raises ENeuralChatError when a message spells a
-    // reserved vision token or the image markers do not match ImageCount.
+    // Qwen3.5 with vision on: raises ENeuralChatError when the image markers do
+    // not match ImageCount or, unless IsPlainText, a content has a vision token.
     procedure CheckQwen3VLMessageText(const Msgs: TChatMessages;
-      ImageCount: integer);
+      ImageCount: integer; IsPlainText: boolean);
     // The placeholder texts the tokenizer must encode, for the refusals.
     function PlaceholderTextNames(): string;
     // '' when the loaded family takes --image-tokens ImageTokens, else why not.
@@ -792,6 +821,11 @@ type
     // The checkpoint's Qwen3.5 processor, MaxPixels capped at ImageRowCap rows.
     function Qwen3VLImageProcessor(
       ImageRowCap: integer): TQwen3VLImageProcessorConfig;
+    // Count, budget and grid of an image of Width x Height pixels, and what
+    // sizes its soft tokens; raises when the checkpoint cannot take it.
+    procedure SizeImageSource(Width, Height: integer;
+      const GenOpt: TChatOptions; var Source: TChatSoftSource;
+      out SizeSettings: TChatSizeSettings);
     // Count and key of an attachment (a clip: its log-mel too).
     procedure PrepareSoftSource(const Attachment: TChatAttachment;
       const GenOpt: TChatOptions; var Source: TChatSoftSource);
@@ -826,6 +860,10 @@ function ChatAttachmentMarker(Kind: TChatAttachmentKind): string;
 // An attachment record.
 function ChatAttachment(Kind: TChatAttachmentKind;
   Data: TNNetVolume): TChatAttachment;
+// An image whose pixels ImageSource gives when they are needed.
+function ChatImageAttachment(ImageSource: TChatImageSource): TChatAttachment;
+// The hash of ByteCount bytes for TChatImageSource.ContentHash.
+function ChatContentHash(Data: pointer; ByteCount: PtrInt): UInt64;
 // The key id of soft-token row Row of an attachment whose content hashes to
 // Key: negative, so it never equals a token id.
 function SoftTokenKeyId(Key: UInt64; Row: integer): integer;
@@ -1586,6 +1624,7 @@ begin
   Result.Seed := -1;
   Result.FormatName := '';
   Result.ReasoningEffort := reDefault;
+  Result.PlainTextContent := false;
   Result.SystemPrompt := '';
   Result.Prompt := ''; // '' = interactive REPL; -p "text" runs one turn
   Result.SelfTest := false;
@@ -3776,6 +3815,14 @@ begin
     Notice('[reasoning effort ' + ReasoningEffortName(Opt.ReasoningEffort) +
       ' ignored - ' + BoolToStr(RawMode, 'raw mode',
       ChatFormatName(ChatFormat)) + ' has no reasoning control]');
+  if Opt.PlainTextContent and not RawMode then
+  begin
+    Line := OrdinaryTextMarkup(Tokenizer, ChatFormat);
+    if Line <> '' then
+      Notice('[plain text content: this tokenizer has no control token for ' +
+        Line + ' of the ' + ChatFormatName(ChatFormat) + ' format - a message' +
+        ' that holds the same text can still imitate the template]');
+  end;
   if Opt.NoCacheReuse then
     Notice('[KV-cache reuse OFF (--no-cache-reuse) - full re-prefill each turn]')
   else if ReuseOK then
@@ -4004,14 +4051,14 @@ begin
 end;
 
 procedure TChatEngine.CheckQwen3VLMessageText(const Msgs: TChatMessages;
-  ImageCount: integer);
+  ImageCount: integer; IsPlainText: boolean);
 const
   // Typed, the tokenizer encodes each to its special id.
   csReservedVisionTexts: array[0..4] of string = ('<|image_pad|>',
     '<|video_pad|>', '<|vision_start|>', '<|vision_end|>', '<|vision_pad|>');
 var
   MsgPos, TextPos, MarkerCount, SearchFrom: integer;
-  Marker: string;
+  Marker, LeadingToken: string;
 begin
   if not (HasMM and MMConfig.HasVision and (MMConfig.Family = cafQwen3VL)) then
     exit;
@@ -4019,6 +4066,9 @@ begin
   MarkerCount := 0;
   for MsgPos := 0 to High(Msgs) do
   begin
+    for LeadingToken in Msgs[MsgPos].LeadingTokens do
+      if LeadingToken = MMConfig.ImagePlaceholderText then Inc(MarkerCount);
+    if IsPlainText then continue;
     for TextPos := 0 to High(csReservedVisionTexts) do
       if Pos(csReservedVisionTexts[TextPos], Msgs[MsgPos].Content) > 0 then
         raise ENeuralChatError.CreateFmt('message %d (%s) contains the' +
@@ -4108,12 +4158,14 @@ begin
   ImageCount := 0;
   for AttachmentPos := 0 to High(Attachments) do
     if Attachments[AttachmentPos].Kind = cakImage then Inc(ImageCount);
-  CheckQwen3VLMessageText(Msgs, ImageCount);
+  CheckQwen3VLMessageText(Msgs, ImageCount, GenOpt.PlainTextContent);
   EncodeStartUs := ChatClockMicroseconds();
-  ChatMsgs := MessagesWithImagePlaceholders(Msgs);
+  if GenOpt.PlainTextContent then ChatMsgs := Msgs
+  else ChatMsgs := MessagesWithImagePlaceholders(Msgs);
   PromptIds := EncodeChat(Tokenizer, ChatFormat, ChatMsgs,
     ChatTemplateOptions({AddGenerationPrompt=}true,
-      {ContinueFinalMessage=}false, GenOpt.ReasoningEffort));
+      {ContinueFinalMessage=}false, GenOpt.ReasoningEffort,
+      GenOpt.PlainTextContent));
   BoundaryStartUs := ChatClockMicroseconds();
   EncodeUs := BoundaryStartUs - EncodeStartUs;
   SystemTokens := 0;
@@ -4163,6 +4215,13 @@ function ChatAttachment(Kind: TChatAttachmentKind;
 begin
   Result.Kind := Kind;
   Result.Data := Data;
+  Result.ImageSource := nil;
+end;
+
+function ChatImageAttachment(ImageSource: TChatImageSource): TChatAttachment;
+begin
+  Result := ChatAttachment(cakImage, nil);
+  Result.ImageSource := ImageSource;
 end;
 
 {$PUSH}{$Q-}{$R-}
@@ -4171,18 +4230,48 @@ begin
   Result := -1 - integer(SplitMix64(Key + UInt64(Row)) and $3FFFFFFF);
 end;
 
-// The content key of an attachment: kind, shape, the settings that size its
-// soft tokens and every byte of the data, folded 8 bytes at a time.
-function ChatAttachmentKey(const Attachment: TChatAttachment;
-  const SizeSettings: array of Int64): UInt64;
+// Extends Hash by the bytes at Data, 8 at a time.
+function ExtendHashByBytes(Hash: UInt64; Data: pointer;
+  ByteCount: PtrInt): UInt64;
 var
   Words: PQWord;
   Bytes: PByte;
-  ByteCount, WordCnt, ByteCnt: PtrInt;
+  WordCnt, ByteCnt: PtrInt;
+begin
+  Words := PQWord(Data);
+  for WordCnt := 0 to ByteCount div 8 - 1 do
+    Hash := (Hash xor Words[WordCnt]) * QWord($100000001B3);
+  Bytes := PByte(Data);
+  for ByteCnt := (ByteCount div 8) * 8 to ByteCount - 1 do
+    Hash := (Hash xor Bytes[ByteCnt]) * QWord($100000001B3);
+  Result := Hash;
+end;
+
+function ChatContentHash(Data: pointer; ByteCount: PtrInt): UInt64;
+begin
+  Result := SplitMix64(ExtendHashByBytes(
+    SplitMix64(csTokenPrefixHashSeed xor UInt64(ByteCount)), Data, ByteCount));
+end;
+
+// The content key of an attachment: kind, shape, the settings that size its
+// soft tokens and every byte of the data (an ImageSource: its ContentHash).
+function ChatAttachmentKey(const Attachment: TChatAttachment;
+  const SizeSettings: array of Int64): UInt64;
+var
+  ByteCount: PtrInt;
   SettingPos: integer;
   Hash: UInt64;
 begin
   Hash := csTokenPrefixHashSeed;
+  if Assigned(Attachment.ImageSource) then
+  begin
+    // Its own first word: never the key of an attachment with Data.
+    Hash := SplitMix64(Hash xor UInt64(Ord(High(TChatAttachmentKind)) + 2));
+    Hash := SplitMix64(Hash xor Attachment.ImageSource.ContentHash);
+    for SettingPos := 0 to High(SizeSettings) do
+      Hash := SplitMix64(Hash xor UInt64(SizeSettings[SettingPos]));
+    exit(Hash);
+  end;
   Hash := SplitMix64(Hash xor UInt64(Ord(Attachment.Kind) + 1));
   Hash := SplitMix64(Hash xor UInt64(UInt32(Attachment.Data.SizeX)));
   Hash := SplitMix64(Hash xor UInt64(UInt32(Attachment.Data.SizeY)));
@@ -4191,80 +4280,98 @@ begin
     Hash := SplitMix64(Hash xor UInt64(SizeSettings[SettingPos]));
   ByteCount := PtrInt(Attachment.Data.Size) * SizeOf(TNeuralFloat);
   if ByteCount > 0 then
-  begin
-    Words := PQWord(@Attachment.Data.FData[0]);
-    for WordCnt := 0 to ByteCount div 8 - 1 do
-      Hash := (Hash xor Words[WordCnt]) * QWord($100000001B3);
-    Bytes := PByte(@Attachment.Data.FData[0]);
-    for ByteCnt := (ByteCount div 8) * 8 to ByteCount - 1 do
-      Hash := (Hash xor Bytes[ByteCnt]) * QWord($100000001B3);
-  end;
+    Hash := ExtendHashByBytes(Hash, @Attachment.Data.FData[0], ByteCount);
   Result := SplitMix64(Hash);
 end;
 {$POP}
 
-procedure TChatEngine.PrepareSoftSource(const Attachment: TChatAttachment;
-  const GenOpt: TChatOptions; var Source: TChatSoftSource);
+procedure TChatEngine.SizeImageSource(Width, Height: integer;
+  const GenOpt: TChatOptions; var Source: TChatSoftSource;
+  out SizeSettings: TChatSizeSettings);
 var
   PatchSize, PoolK, ResizedH, ResizedW, TargetH, TargetW: integer;
   Processor: TQwen3VLImageProcessorConfig;
-  // What sizes the soft tokens of an image, part of its key.
-  SizeSettings: array of Int64;
   BudgetProblem: string;
+begin
+  if not MMConfig.HasVision then
+    raise ENeuralChatError.Create('TChatEngine: this checkpoint has no' +
+      ' vision tower');
+  // The sizes Qwen3VLResizeImageForProcessor and Gemma4PreprocessImage
+  // resize to, without the pixels: EncodeSoftSource preprocesses.
+  BudgetProblem := ImageTokensProblem(GenOpt.ImageSoftTokens);
+  if BudgetProblem <> '' then raise ENeuralChatError.Create(BudgetProblem);
+  Source.ImageSoftTokenBudget := GenOpt.ImageSoftTokens;
+  if MMConfig.Family = cafQwen3VL then
+  begin
+    Processor := Qwen3VLImageProcessor(Source.ImageSoftTokenBudget);
+    Qwen3VLSmartResize(Height, Width,
+      Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
+      Processor.MaxPixels, ResizedH, ResizedW);
+    Source.Count := Qwen3VLImageSlotCount(ResizedH div Processor.PatchSize,
+      ResizedW div Processor.PatchSize, Processor.MergeSize);
+    Source.MergedGridH := ResizedH div
+      (Processor.PatchSize * Processor.MergeSize);
+    Source.MergedGridW := ResizedW div
+      (Processor.PatchSize * Processor.MergeSize);
+    SizeSettings := [Processor.MinPixels, Processor.MaxPixels];
+    exit;
+  end;
+  if Source.ImageSoftTokenBudget <= 0 then
+    Source.ImageSoftTokenBudget := MMConfig.Gemma4.VisionSoftTokensPerImage;
+  PatchSize := MMConfig.Gemma4.Vision.PatchSize;
+  PoolK := MMConfig.Gemma4.Vision.PoolingKernelSize;
+  Gemma4ImageTargetSize(Height, Width, PatchSize,
+    Source.ImageSoftTokenBudget * PoolK * PoolK, PoolK, TargetH, TargetW);
+  Source.Count := ((TargetH div PatchSize) * (TargetW div PatchSize)) div
+    (PoolK * PoolK);
+  SizeSettings := [Source.ImageSoftTokenBudget];
+end;
+
+function TChatEngine.ImagePromptTokens(Width, Height: integer;
+  const GenOpt: TChatOptions): integer;
+var
+  Source: TChatSoftSource;
+  SizeSettings: TChatSizeSettings;
+begin
+  Source := Default(TChatSoftSource);
+  SizeImageSource(Width, Height, GenOpt, Source, SizeSettings);
+  Result := Source.Count + 2;
+end;
+
+procedure TChatEngine.PrepareSoftSource(const Attachment: TChatAttachment;
+  const GenOpt: TChatOptions; var Source: TChatSoftSource);
+var
+  SizeSettings: TChatSizeSettings;
 begin
   Source.Kind := Attachment.Kind;
   Source.Count := 0;
   Source.Data := Attachment.Data;
+  Source.ImageSource := Attachment.ImageSource;
   Source.ImageSoftTokenBudget := 0;
   Source.MergedGridH := 0;
   Source.MergedGridW := 0;
   Source.Mel := nil;
   Source.Tokens := nil;
   SetLength(Source.Mask, 0);
-  if Attachment.Data = nil then
-    raise ENeuralChatError.Create('TChatEngine: an attachment without data');
-  if Attachment.Kind = cakImage then
+  if Assigned(Attachment.ImageSource) and (Attachment.Kind = cakImage) then
   begin
-    if not MMConfig.HasVision then
-      raise ENeuralChatError.Create('TChatEngine: this checkpoint has no' +
-        ' vision tower');
+    if (Attachment.ImageSource.Width < 1) or
+      (Attachment.ImageSource.Height < 1) then
+      raise ENeuralChatError.Create('TChatEngine: an image source without' +
+        ' Width and Height');
+    SizeImageSource(Attachment.ImageSource.Width, Attachment.ImageSource.Height,
+      GenOpt, Source, SizeSettings);
+  end
+  else if Attachment.Data = nil then
+    raise ENeuralChatError.Create('TChatEngine: an attachment without data')
+  else if Attachment.Kind = cakImage then
+  begin
     if (Attachment.Data.Depth <> 3) or (Attachment.Data.SizeX < 1) or
       (Attachment.Data.SizeY < 1) then
       raise ENeuralChatError.Create('TChatEngine: an image attachment must be' +
         ' (W,H,3) RGB');
-    // The sizes Qwen3VLResizeImageForProcessor and Gemma4PreprocessImage
-    // resize to, without the pixels: EncodeSoftSource preprocesses.
-    BudgetProblem := ImageTokensProblem(GenOpt.ImageSoftTokens);
-    if BudgetProblem <> '' then raise ENeuralChatError.Create(BudgetProblem);
-    if MMConfig.Family = cafQwen3VL then
-    begin
-      Source.ImageSoftTokenBudget := GenOpt.ImageSoftTokens;
-      Processor := Qwen3VLImageProcessor(Source.ImageSoftTokenBudget);
-      Qwen3VLSmartResize(Attachment.Data.SizeY, Attachment.Data.SizeX,
-        Processor.PatchSize * Processor.MergeSize, Processor.MinPixels,
-        Processor.MaxPixels, ResizedH, ResizedW);
-      Source.Count := Qwen3VLImageSlotCount(ResizedH div Processor.PatchSize,
-        ResizedW div Processor.PatchSize, Processor.MergeSize);
-      Source.MergedGridH := ResizedH div
-        (Processor.PatchSize * Processor.MergeSize);
-      Source.MergedGridW := ResizedW div
-        (Processor.PatchSize * Processor.MergeSize);
-      SizeSettings := [Processor.MinPixels, Processor.MaxPixels];
-    end
-    else
-    begin
-      Source.ImageSoftTokenBudget := GenOpt.ImageSoftTokens;
-      if Source.ImageSoftTokenBudget <= 0 then
-        Source.ImageSoftTokenBudget := MMConfig.Gemma4.VisionSoftTokensPerImage;
-      PatchSize := MMConfig.Gemma4.Vision.PatchSize;
-      PoolK := MMConfig.Gemma4.Vision.PoolingKernelSize;
-      Gemma4ImageTargetSize(Attachment.Data.SizeY, Attachment.Data.SizeX,
-        PatchSize, Source.ImageSoftTokenBudget * PoolK * PoolK, PoolK,
-        TargetH, TargetW);
-      Source.Count := ((TargetH div PatchSize) * (TargetW div PatchSize)) div
-        (PoolK * PoolK);
-      SizeSettings := [Source.ImageSoftTokenBudget];
-    end;
+    SizeImageSource(Attachment.Data.SizeX, Attachment.Data.SizeY, GenOpt,
+      Source, SizeSettings);
   end
   else
   begin
@@ -4291,7 +4398,7 @@ var
   Reader: TNNetSafeTensorsReader;
   What: string;
   RetainedPos, PatchedSoftTokens, GridH, GridW: integer;
-  TowerInput, Patches: TNNetVolume;
+  Pixels, SourcePixels, TowerInput, Patches: TNNetVolume;
   PosX, PosY: TNeuralIntegerArray;
   Processor: TQwen3VLImageProcessorConfig;
 begin
@@ -4333,11 +4440,23 @@ begin
   begin
     TowerInput := TNNetVolume.Create();
     Patches := TNNetVolume.Create();
+    Pixels := Source.Data;
+    SourcePixels := nil; // of ImageSource, freed before the tower runs
     try
+      if Assigned(Source.ImageSource) then
+      begin
+        SourcePixels := Source.ImageSource.CreatePixels();
+        Pixels := SourcePixels;
+        if (Pixels = nil) or (Pixels.SizeX <> Source.ImageSource.Width) or
+          (Pixels.SizeY <> Source.ImageSource.Height) or (Pixels.Depth <> 3) then
+          raise ENeuralChatError.Create('TChatEngine: the pixels of an image' +
+            ' source are not (Width,Height,3) RGB');
+      end;
       if MMConfig.Family = cafQwen3VL then
       begin
         Processor := Qwen3VLImageProcessor(Source.ImageSoftTokenBudget);
-        Qwen3VLResizeImageForProcessor(Source.Data, Processor, TowerInput);
+        Qwen3VLResizeImageForProcessor(Pixels, Processor, TowerInput);
+        FreeAndNil(SourcePixels);
         // The max_pixels branch of smart_resize can end below min_pixels;
         // transformers keeps that size, and MinPixels 0 keeps it here.
         Processor.MinPixels := 0;
@@ -4346,13 +4465,15 @@ begin
       end
       else
       begin
-        Gemma4PreprocessImage(Source.Data, MMConfig.Gemma4.Vision.PatchSize,
+        Gemma4PreprocessImage(Pixels, MMConfig.Gemma4.Vision.PatchSize,
           Source.ImageSoftTokenBudget,
           MMConfig.Gemma4.Vision.PoolingKernelSize, TowerInput, PosX, PosY,
           PatchedSoftTokens);
+        FreeAndNil(SourcePixels);
         VisionTower.Encode(TowerInput, PosX, PosY, Source.Tokens);
       end;
     finally
+      SourcePixels.Free;
       Patches.Free;
       TowerInput.Free;
     end;
@@ -4770,7 +4891,8 @@ begin
   try
     PrefixIds := EncodeChat(Tokenizer, ChatFormat, Msgs[0..LastMessagePos],
       ChatTemplateOptions({AddGenerationPrompt=}false,
-        {ContinueFinalMessage=}false, GenOpt.ReasoningEffort));
+        {ContinueFinalMessage=}false, GenOpt.ReasoningEffort,
+        GenOpt.PlainTextContent));
   except
     // A format that folds the system message into the first user turn
     // cannot render it alone: there is no boundary to capture at.

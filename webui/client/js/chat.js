@@ -1462,6 +1462,8 @@
   }
 
   webui.localChat = { load: loadLocalChat, ask: askLocalChat };
+  // renderMarkdown(container, markdownText): the sanitized rendering, for the Coder's answer too.
+  webui.renderMarkdown = renderMarkdown;
 
   // Adds an empty reply to the open conversation and fills it from the server.
   function startReply(conversation) {

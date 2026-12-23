@@ -28,9 +28,14 @@ ticket (see *Sanity check: does the model read the state?* in [ChatServer.md](Ch
 
 Both programs drive the generic model importer dispatch
 (`BuildFromPretrained` in `neural/neuralpretrained.pas`). It supports: qwen2, qwen2.5, qwen3,
-qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe, nemotron_h (the
-dense checkpoints; the 30B-A3B mixture-of-experts ones do not load; see the
-tested-models list below).
+qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe, nemotron_h (see
+the tested-models list below; for the 30B-A3B mixture-of-experts checkpoints,
+the loader and the real weights of nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16
+were checked on its first four layers only, against transformers 5.17.0 in
+float32 on the GPU with transformers' clamp of the Mamba-2 time step at
+`time_step_min` removed, as NVIDIA's own model code has no clamp: logits within
+3.6e-4, the same top-1 token at 19 of 19 positions; the full model was not
+run).
 It is planned (coded) to support: mixtral,
 gemma/2/3, recurrent_gemma, phi, gpt_oss, gpt_neo(x), gptj,
 gpt_bigcode, starcoder2, opt, cohere/cohere2, olmo2,

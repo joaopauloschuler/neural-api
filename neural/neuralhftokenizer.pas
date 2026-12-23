@@ -128,7 +128,13 @@ type
     // Matched against the lowercased text (Content is lowercase), as HF
     // normalized added tokens on a lowercasing normalizer (CLIP).
     Normalized: boolean;
+    // A GGUF USER_DEFINED piece: Special here, but text, not a control token.
+    UserDefined: boolean;
   end;
+
+  // A byte span of a text; Start is 1-based.
+  TNeuralTextSpan = record Start, Len: integer; end;
+  TNeuralTextSpanArray = array of TNeuralTextSpan;
 
   // One emitted token's char span in the ORIGINAL input text. Start is the
   // 1-based byte index of the first char of the token's surface text; Length
@@ -152,6 +158,13 @@ type
     Key: PAnsiChar;
     KeyLen: integer;
     Rank: integer;
+  end;
+
+  // A candidate adjacent pair of the heap merge loop of BPEWord: Key is
+  // rank shl 32 + left symbol slot; the stamps are those of both symbols.
+  TNeuralHFPairEntry = record
+    Key: Int64;
+    StampLeft, StampRight: integer;
   end;
 
   { TNeuralHFTokenizer }
@@ -183,6 +196,9 @@ type
       FAddedIdIndexBuilt: boolean;
       // Some added token is Normalized: Encode also scans a lowercased copy.
       FHasNormalizedAddedTokens: boolean;
+      // Per FAddedTokens entry: a control token. Set only while
+      // EncodeWithPlainSpans runs; nil otherwise.
+      FIsControlToken: array of boolean;
       // model flags
       FByteFallback, FFuseUnk, FIgnoreMerges: boolean;
       FUnkId, FBosId, FEosId: integer;
@@ -293,6 +309,13 @@ type
       // live at two places at once -- every encode branch below fills it,
       // BPEs it, and is done with it before the next word.
       FSymbolBuf: TStringList;
+      // Heap merge loop of BPEWordHeap: symbols in their original slots,
+      // linked by FBPEPrev/FBPENext (-1 ends); FBPEStamp changes on every
+      // change of a symbol (-1 once merged away). Reused across words.
+      FBPEHeapMinSymbols: integer;
+      FBPESym: array of string;
+      FBPEPrev, FBPENext, FBPEStamp: array of integer;
+      FBPEHeap: array of TNeuralHFPairEntry;
       // Open-addressed hash over FMerges, keyed on the SAME 'left'#1'right'
       // byte sequence the sorted-list Find() matched -- but probed straight
       // from the two symbols, so a rank lookup neither builds the temporary
@@ -311,12 +334,19 @@ type
       function VocabFind(const Token: string): integer; // id or -1
       function MergeRank(const A, B: string): integer;  // rank or MaxInt
       procedure BPEWord(const Symbols: TStringList; Ids: TIntegerList);
+      // Deterministic BPEWord merges through a min-heap of (rank, left slot):
+      // O(n log n) for n symbols; same ids as the rescan loop of BPEWord.
+      procedure BPEWordHeap(const Symbols: TStringList; Ids: TIntegerList);
       // Reconstructs FMerges from BPE-.model pieces (HF generate_merges).
       // PieceScoreV non-empty: a higher merged-piece score ranks first.
       procedure ReconstructBPEMerges(const PieceTextV: array of string;
         APieceCount: integer; const PieceScoreV: array of double);
       procedure UnigramWord(const PieceText: string; Ids: TIntegerList);
       procedure EmitTokenOrFallback(const Symbol: string; Ids: TIntegerList);
+      // For a control token that merges spelled out of plain text: emits its
+      // codepoints one by one. False for a single codepoint. Apart from
+      // EmitTokenOrFallback, whose hot path then has no managed temporary.
+      function EmitCodePoints(const Symbol: string; Ids: TIntegerList): boolean;
       function BertNormalize(const Segment: string): string;
       procedure BertPieces(const Segment: string; Pieces: TStringList);
       procedure WordPieceWord(const WordText: string; Ids: TIntegerList);
@@ -340,8 +370,13 @@ type
       procedure MapPieceToByteLevel(const Piece: string;
         Symbols: TStringList);
       // Longest added token at Position; Normalized ones match in LowerText.
+      // A control token that touches PlainSpan (Len 0 = none) does not match.
       function FindAddedToken(const Text, LowerText: string; Position: integer;
-        out TokenIndex: integer): boolean;
+        const PlainSpan: TNeuralTextSpan; out TokenIndex: integer): boolean;
+      // True for a control token while EncodeWithPlainSpans runs.
+      function IsBlockedControlId(Id: integer): boolean;
+      procedure EncodeText(const Text: string;
+        const PlainSpans: TNeuralTextSpanArray; Ids: TIntegerList);
       function IsAddedTokenId(Id: integer; out TokenIndex: integer): boolean;
       procedure BuildAddedIdIndex();
       // Sets the fields of the regex Split pre-tokenizer whose tokenizer.json
@@ -421,6 +456,12 @@ type
       // in the text but never auto-injected.
       procedure Encode(const Text: string; Ids: TIntegerList); overload;
       function Encode(const Text: string): TNeuralIntegerArray; overload;
+      // Encode, but no control token comes from the bytes of PlainSpans
+      // (ascending, disjoint). Control tokens: special ones and ControlTexts.
+      function EncodeWithPlainSpans(const Text: string;
+        const PlainSpans: TNeuralTextSpanArray;
+        const ControlTexts: array of string): TNeuralIntegerArray;
+      function HasAddedToken(const Content: string): boolean;
 
       // Encode + offset mapping (HF return_offsets_mapping + word_ids
       // equivalent). Returns one TNeuralTokenOffset per emitted token id with
@@ -512,6 +553,10 @@ type
       // so reseed RandSeed for reproducible segmentations. No effect on the
       // WordPiece or Unigram paths (only the BPE merge loop drops merges).
       property DropoutProb: TNeuralFloat read FDropoutProb write FDropoutProb;
+      // A word of more symbols than this takes the heap merge loop
+      // (BPEWordHeap); shorter words take the rescan loop. Same ids either way.
+      property BPEHeapMinSymbols: integer read FBPEHeapMinSymbols
+        write FBPEHeapMinSymbols;
   end;
 
 // fpjson portability helpers, exported for the other HF-JSON readers
@@ -1411,6 +1456,8 @@ begin
   FMerges.Duplicates := dupIgnore;
   FSymbolBuf := TStringList.Create();
   FDropoutProb := 0.0;
+  // Up to 4 symbols both merge loops take the same time; above, the heap is faster.
+  FBPEHeapMinSymbols := 4;
   BuildByteTable();
   ClearState();
 end;
@@ -3240,6 +3287,7 @@ begin
           FAddedTokens[High(FAddedTokens)].Content := FIdToToken[Cnt];
           FAddedTokens[High(FAddedTokens)].Id := Cnt;
           FAddedTokens[High(FAddedTokens)].Special := true;
+          FAddedTokens[High(FAddedTokens)].UserDefined := TokType = 4;
         end;
       end;
     end
@@ -3419,7 +3467,8 @@ begin
 end;
 
 function TNeuralHFTokenizer.FindAddedToken(const Text, LowerText: string;
-  Position: integer; out TokenIndex: integer): boolean;
+  Position: integer; const PlainSpan: TNeuralTextSpan;
+  out TokenIndex: integer): boolean;
 var
   Cnt, BestLen, ContentLen, AddedHi, TextLen: integer;
   Content: string;
@@ -3445,6 +3494,9 @@ begin
       (Source^ = Content[1]) and
       CompareMem(Source, @Content[1], ContentLen) then
     begin
+      if (PlainSpan.Len > 0) and FIsControlToken[Cnt] and
+        (Position < PlainSpan.Start + PlainSpan.Len) and
+        (Position + ContentLen > PlainSpan.Start) then continue;
       BestLen := ContentLen;
       TokenIndex := Cnt;
       Result := true;
@@ -4299,6 +4351,11 @@ var
   TokenId, Cnt, SymbolLen, StartCount: integer;
 begin
   TokenId := VocabFind(Symbol);
+  if (TokenId >= 0) and IsBlockedControlId(TokenId) then
+  begin
+    if EmitCodePoints(Symbol, Ids) then Exit;
+    TokenId := -1;
+  end;
   if TokenId >= 0 then
   begin
     Ids.Add(TokenId);
@@ -4335,12 +4392,39 @@ begin
     Ids.Add(FUnkId);
 end;
 
+function TNeuralHFTokenizer.EmitCodePoints(const Symbol: string;
+  Ids: TIntegerList): boolean;
+var
+  Position, CPStart, SymbolLen: integer;
+begin
+  SymbolLen := Length(Symbol);
+  Position := 1;
+  NextCodePoint(Symbol, Position);
+  Result := Position <= SymbolLen;
+  if not Result then exit;
+  Position := 1;
+  while Position <= SymbolLen do
+  begin
+    CPStart := Position;
+    NextCodePoint(Symbol, Position);
+    EmitTokenOrFallback(Copy(Symbol, CPStart, Position - CPStart), Ids);
+  end;
+end;
+
+function TNeuralHFTokenizer.IsBlockedControlId(Id: integer): boolean;
+var
+  TokenIndex: integer;
+begin
+  Result := (FIsControlToken <> nil) and IsAddedTokenId(Id, TokenIndex) and
+    FIsControlToken[TokenIndex];
+end;
+
 // Ranked BPE merge loop over the symbols of one word/piece.
 procedure TNeuralHFTokenizer.BPEWord(const Symbols: TStringList;
   Ids: TIntegerList);
 var
   Cnt, BestIdx, BestRank, Rank, WholeId, SymMax, SymCntM2: integer;
-  SymCount, PairMax, TailCnt: integer;
+  SymCount, PairMax, TailCnt, WholeLen, WritePos: integer;
   Whole, Left, Right: string;
 begin
   if Symbols.Count = 0 then exit;
@@ -4348,11 +4432,19 @@ begin
   // below runs and dropout can produce an alternative segmentation.
   if FIgnoreMerges and (FDropoutProb <= 0) then
   begin
-    Whole := '';
     SymMax := Symbols.Count - 1;
-    for Cnt := 0 to SymMax do Whole := Whole + Symbols[Cnt];
+    WholeLen := 0;
+    for Cnt := 0 to SymMax do Inc(WholeLen, Length(Symbols[Cnt]));
+    SetLength(Whole, WholeLen);
+    WritePos := 1;
+    for Cnt := 0 to SymMax do
+    begin
+      Left := Symbols[Cnt];
+      if Left <> '' then Move(Left[1], Whole[WritePos], Length(Left));
+      Inc(WritePos, Length(Left));
+    end;
     WholeId := VocabFind(Whole);
-    if WholeId >= 0 then
+    if (WholeId >= 0) and not IsBlockedControlId(WholeId) then
     begin
       Ids.Add(WholeId);
       Exit;
@@ -4394,6 +4486,11 @@ begin
       Symbols[BestIdx] := Symbols[BestIdx] + Symbols[BestIdx + 1];
       Symbols.Delete(BestIdx + 1);
     end;
+  end
+  else if Symbols.Count > FBPEHeapMinSymbols then
+  begin
+    BPEWordHeap(Symbols, Ids);
+    exit;
   end
   else
   begin
@@ -4445,6 +4542,121 @@ begin
   SymMax := Symbols.Count - 1;
   for Cnt := 0 to SymMax do
     EmitTokenOrFallback(Symbols[Cnt], Ids);
+end;
+
+procedure TNeuralHFTokenizer.BPEWordHeap(const Symbols: TStringList;
+  Ids: TIntegerList);
+var
+  SymCount, SymMax, HeapCount, Slot, Left, Right, After: integer;
+  Top: TNeuralHFPairEntry;
+
+  procedure SiftDown(Pos: integer);
+  var
+    Child: integer;
+    Entry: TNeuralHFPairEntry;
+  begin
+    Entry := FBPEHeap[Pos];
+    while true do
+    begin
+      Child := 2 * Pos + 1;
+      if Child >= HeapCount then break;
+      if (Child + 1 < HeapCount) and
+        (FBPEHeap[Child + 1].Key < FBPEHeap[Child].Key) then Inc(Child);
+      if FBPEHeap[Child].Key >= Entry.Key then break;
+      FBPEHeap[Pos] := FBPEHeap[Child];
+      Pos := Child;
+    end;
+    FBPEHeap[Pos] := Entry;
+  end;
+
+  // Appends the pair (PairLeft, PairRight) when the merges hold it; the
+  // caller sifts it up, or heapifies after the first fill.
+  function AppendPair(PairLeft, PairRight: integer): boolean;
+  var
+    Rank: integer;
+  begin
+    Rank := MergeRank(FBPESym[PairLeft], FBPESym[PairRight]);
+    Result := Rank < High(integer);
+    if not Result then exit;
+    FBPEHeap[HeapCount].Key := (Int64(Rank) shl 32) or PairLeft;
+    FBPEHeap[HeapCount].StampLeft := FBPEStamp[PairLeft];
+    FBPEHeap[HeapCount].StampRight := FBPEStamp[PairRight];
+    Inc(HeapCount);
+  end;
+
+  procedure PushPair(PairLeft, PairRight: integer);
+  var
+    Pos, Parent: integer;
+    Entry: TNeuralHFPairEntry;
+  begin
+    if not AppendPair(PairLeft, PairRight) then exit;
+    Pos := HeapCount - 1;
+    Entry := FBPEHeap[Pos];
+    while Pos > 0 do
+    begin
+      Parent := (Pos - 1) shr 1;
+      if FBPEHeap[Parent].Key <= Entry.Key then break;
+      FBPEHeap[Pos] := FBPEHeap[Parent];
+      Pos := Parent;
+    end;
+    FBPEHeap[Pos] := Entry;
+  end;
+
+begin
+  SymCount := Symbols.Count;
+  SymMax := SymCount - 1;
+  if Length(FBPESym) < SymCount then
+  begin
+    SetLength(FBPESym, SymCount);
+    SetLength(FBPEPrev, SymCount);
+    SetLength(FBPENext, SymCount);
+    SetLength(FBPEStamp, SymCount);
+  end;
+  // At most SymCount - 1 initial pairs plus two new pairs per merge.
+  if Length(FBPEHeap) < 3 * SymCount then SetLength(FBPEHeap, 3 * SymCount);
+  for Slot := 0 to SymMax do
+  begin
+    FBPESym[Slot] := Symbols[Slot];
+    FBPEPrev[Slot] := Slot - 1;
+    FBPENext[Slot] := Slot + 1;
+    FBPEStamp[Slot] := 0;
+  end;
+  FBPENext[SymMax] := -1;
+  HeapCount := 0;
+  for Slot := 0 to SymMax - 1 do AppendPair(Slot, Slot + 1);
+  for Slot := (HeapCount div 2) - 1 downto 0 do SiftDown(Slot);
+  while HeapCount > 0 do
+  begin
+    Top := FBPEHeap[0];
+    Dec(HeapCount);
+    if HeapCount > 0 then
+    begin
+      FBPEHeap[0] := FBPEHeap[HeapCount];
+      SiftDown(0);
+    end;
+    // FBPENext[Left] changes only when Left merges, which changes its
+    // stamp, so equal stamps mean the entry is still the pair at Left.
+    Left := integer(Top.Key and $FFFFFFFF);
+    if FBPEStamp[Left] <> Top.StampLeft then continue;
+    Right := FBPENext[Left];
+    if (Right < 0) or (FBPEStamp[Right] <> Top.StampRight) then continue;
+    FBPESym[Left] := FBPESym[Left] + FBPESym[Right];
+    FBPESym[Right] := '';
+    Inc(FBPEStamp[Left]);
+    FBPEStamp[Right] := -1;
+    After := FBPENext[Right];
+    FBPENext[Left] := After;
+    if After >= 0 then FBPEPrev[After] := Left;
+    if FBPEPrev[Left] >= 0 then PushPair(FBPEPrev[Left], Left);
+    if After >= 0 then PushPair(Left, After);
+  end;
+  Slot := 0;
+  while Slot >= 0 do
+  begin
+    EmitTokenOrFallback(FBPESym[Slot], Ids);
+    FBPESym[Slot] := '';
+    Slot := FBPENext[Slot];
+  end;
 end;
 
 // Unigram (SentencePiece) Viterbi segmentation of one pre-tokenized piece.
@@ -4550,7 +4762,7 @@ begin
       CPI := CPStart[I];
       Sub := Copy(PieceText, CPI, CPJ - CPI);
       TokenId := VocabFind(Sub);
-      if TokenId >= 0 then
+      if (TokenId >= 0) and not IsBlockedControlId(TokenId) then
         CandScore := BSI + FUniScore[TokenId]
       else if J = I + 1 then
       begin
@@ -4736,7 +4948,7 @@ begin
         Sub := Copy(WordText, BStart, CPByte[EndIdx] - BStart);
         if StartIdx > 0 then Sub := FWPPrefix + Sub;
         TokenId := VocabFind(Sub);
-        if TokenId >= 0 then
+        if (TokenId >= 0) and not IsBlockedControlId(TokenId) then
         begin
           Found := TokenId;
           break;
@@ -5070,9 +5282,50 @@ begin
   Result := UnicodeNormalize(Text, Compose, Compat);
 end;
 
+function IntegerListToArray(Ids: TIntegerList): TNeuralIntegerArray;
+var
+  Cnt, IdsCnt, IdsCntM1: integer;
+begin
+  IdsCnt := Ids.Count;
+  SetLength(Result, IdsCnt);
+  IdsCntM1 := IdsCnt - 1;
+  for Cnt := 0 to IdsCntM1 do Result[Cnt] := Ids[Cnt];
+end;
+
 procedure TNeuralHFTokenizer.Encode(const Text: string; Ids: TIntegerList);
+begin
+  EncodeText(Text, nil, Ids);
+end;
+
+function TNeuralHFTokenizer.EncodeWithPlainSpans(const Text: string;
+  const PlainSpans: TNeuralTextSpanArray;
+  const ControlTexts: array of string): TNeuralIntegerArray;
+var
+  Ids: TIntegerList;
+  Cnt, AddedHi: integer;
+begin
+  AddedHi := High(FAddedTokens);
+  Ids := TIntegerList.Create();
+  try
+    SetLength(FIsControlToken, AddedHi + 1);
+    for Cnt := 0 to AddedHi do
+      FIsControlToken[Cnt] :=
+        (FAddedTokens[Cnt].Special and not FAddedTokens[Cnt].UserDefined) or
+        AnsiMatchStr(FAddedTokens[Cnt].Content, ControlTexts);
+    EncodeText(Text, PlainSpans, Ids);
+    Result := IntegerListToArray(Ids);
+  finally
+    FIsControlToken := nil;
+    Ids.Free;
+  end;
+end;
+
+procedure TNeuralHFTokenizer.EncodeText(const Text: string;
+  const PlainSpans: TNeuralTextSpanArray; Ids: TIntegerList);
 var
   Position, SegStart, TokenIndex, TextLen: integer;
+  SpanPos, SpansHi: integer;
+  PlainSpan: TNeuralTextSpan; // the first one that ends at or after Position
   LowerText: string;
 begin
   if GetVocabSize() = 0 then
@@ -5083,14 +5336,23 @@ begin
   if not FAddedIdIndexBuilt then BuildAddedIdIndex();
   if FHasNormalizedAddedTokens then LowerText := LowercaseCodePoints(Text)
   else LowerText := Text;
+  PlainSpan := Default(TNeuralTextSpan);
+  SpanPos := 0;
+  SpansHi := High(PlainSpans);
   while Position <= TextLen do
   begin
+    while (SpanPos <= SpansHi) and
+      (Position >= PlainSpan.Start + PlainSpan.Len) do
+    begin
+      PlainSpan := PlainSpans[SpanPos];
+      Inc(SpanPos);
+    end;
     // The gate is exact: FindAddedToken only ever matches a token whose first
     // byte equals Text[Position] (or its lowercase for a Normalized token,
     // whose uppercase first byte is gated too), so a closed gate cannot hide
     // a match.
     if FAddedFirstByte[byte(Text[Position])] and
-      FindAddedToken(Text, LowerText, Position, TokenIndex) then
+      FindAddedToken(Text, LowerText, Position, PlainSpan, TokenIndex) then
     begin
       if Position > SegStart then
         EncodeSegment(Copy(Text, SegStart, Position - SegStart), Ids,
@@ -5110,15 +5372,11 @@ end;
 function TNeuralHFTokenizer.Encode(const Text: string): TNeuralIntegerArray;
 var
   Ids: TIntegerList;
-  Cnt, IdsCnt, IdsCntM1: integer;
 begin
   Ids := TIntegerList.Create();
   try
     Encode(Text, Ids);
-    IdsCnt := Ids.Count;
-    SetLength(Result, IdsCnt);
-    IdsCntM1 := IdsCnt - 1;
-    for Cnt := 0 to IdsCntM1 do Result[Cnt] := Ids[Cnt];
+    Result := IntegerListToArray(Ids);
   finally
     Ids.Free;
   end;
@@ -5577,6 +5835,15 @@ begin
   else if IsAddedTokenId(Id, TokenIndex)
   then Result := FAddedTokens[TokenIndex].Content
   else Result := '';
+end;
+
+function TNeuralHFTokenizer.HasAddedToken(const Content: string): boolean;
+var
+  TokenIndex: integer;
+begin
+  for TokenIndex := 0 to High(FAddedTokens) do
+    if FAddedTokens[TokenIndex].Content = Content then exit(true);
+  Result := false;
 end;
 
 function TNeuralHFTokenizer.AddedTokenCount(): integer;

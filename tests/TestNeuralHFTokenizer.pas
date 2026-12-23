@@ -111,6 +111,9 @@ type
     procedure TestDropoutZeroIsBitIdentical;
     procedure TestDropoutOneIsMaximallySplit;
     procedure TestDropoutSeededIsDeterministicAndDiffers;
+    // BPEHeapMinSymbols 0 sends every word through the heap merge loop; its
+    // ids must equal those of the rescan loop on long equal-rank pieces.
+    procedure TestBPEHeapLoopMatchesRescanLoop;
     // GGUF embedded-tokenizer loader (LoadFromGGUF): write the unigram /
     // cl100k-BPE fixture's vocab+scores(+merges) into a temp .gguf as
     // tokenizer.ggml.* (model "t5" / "gpt2"), read it back, and assert
@@ -165,6 +168,11 @@ type
   private
     function FixturePath(const FileName: string): string;
     procedure RunChatBattery(const FormatName: string);
+    // A history whose contents hold Control: PlainTextContent off is the plain
+    // encode of the rendered text; on, the ids hold Control's id as often as
+    // with harmless contents, and the contents decode back to the same text.
+    procedure CheckPlainTextContent(Tok: TNeuralHFTokenizer;
+      ChatFormat: TNeuralChatFormat; const Control: string);
     // Runs every pinned case of FormatName through the mini-Jinja
     // INTERPRETER fed that family's AUTHENTIC chat_template string, with
     // the right bos/eos, and asserts byte-exact parity with ground truth.
@@ -188,6 +196,19 @@ type
     procedure TestRenderGemma4;
     procedure TestEncodeChatLlama2SpecialTokens;
     procedure TestEncodeChatChatMLAddedToken;
+    procedure TestPlainTextContentChatML;
+    procedure TestPlainTextContentLlama2;
+    procedure TestPlainTextContentQwen35;
+    // Vocabularies that hold their control pieces: Unigram and the
+    // SentencePiece BPE of a GGUF file.
+    procedure TestPlainTextContentUnigram;
+    procedure TestPlainTextContentMergedControlPiece;
+    procedure TestPlainTextContentAllFormats;
+    // Every mark of every format is an added token and stands at both ends of
+    // the contents: a span one byte too long would unmatch the markup.
+    procedure TestPlainTextContentEveryMark;
+    // LeadingTokens stay control tokens, the same text in a content does not.
+    procedure TestPlainTextContentLeadingTokens;
     procedure TestLoadChatTemplateFromTokenizerConfig;
     procedure TestUnknownFormatRaises;
     // mini-Jinja interpreter (chat templates v2)
@@ -208,6 +229,12 @@ type
   end;
 
 implementation
+
+function ChatSpan(Start, Len: integer): TNeuralTextSpan;
+begin
+  Result.Start := Start;
+  Result.Len := Len;
+end;
 
 function TTestNeuralHFTokenizer.FixturePath(const FileName: string): string;
 begin
@@ -1844,6 +1871,100 @@ begin
   end;
 end;
 
+procedure TTestNeuralHFTokenizer.TestBPEHeapLoopMatchesRescanLoop;
+var
+  Tok: TNeuralHFTokenizer;
+  TempFile, Text: string;
+  SL, Texts: TStringList;
+  HeapIds, RescanIds: TNeuralIntegerArray;
+  DrawCount: integer;
+
+  function Repeated(const Part: string; Count: integer): string;
+  var
+    PartPos: integer;
+  begin
+    Result := '';
+    for PartPos := 1 to Count do Result := Result + Part;
+  end;
+
+  function Drawn(const Alphabet: array of string; Count: integer): string;
+  var
+    DrawPos: integer;
+  begin
+    Result := '';
+    for DrawPos := 1 to Count do
+      Result := Result + Alphabet[Random(Length(Alphabet))];
+  end;
+
+  procedure CompareLoops(const GroupName: string);
+  var
+    MaxTextPos, TextPos, I: integer;
+  begin
+    MaxTextPos := Texts.Count - 1;
+    for TextPos := 0 to MaxTextPos do
+    begin
+      Text := Texts[TextPos];
+      Tok.BPEHeapMinSymbols := 0;
+      HeapIds := Tok.Encode(Text);
+      Tok.BPEHeapMinSymbols := High(integer);
+      RescanIds := Tok.Encode(Text);
+      AssertEquals(GroupName + ' text ' + IntToStr(TextPos) + ' id count',
+        Length(RescanIds), Length(HeapIds));
+      for I := 0 to High(RescanIds) do
+        AssertEquals(GroupName + ' text ' + IntToStr(TextPos) + ' id[' +
+          IntToStr(I) + ']', RescanIds[I], HeapIds[I]);
+    end;
+  end;
+
+begin
+  TempFile := GetTempDir(true) + 'bpe_heap_tokenizer.json';
+  SL := TStringList.Create();
+  Texts := TStringList.Create();
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    RandSeed := 20261223;
+    // No pre_tokenizer: each text is one BPE word. The merges overlap
+    // ('a a' then 'aa a' or 'aa aa'), so ties of rank decide the result.
+    SL.Text := '{"model": {"type": "BPE", "unk_token": "<unk>", "vocab":'
+      + ' {"<unk>": 0, "a": 1, "b": 2, "c": 3, "aa": 4, "ba": 5, "ab": 6,'
+      + ' "aaa": 7, "aaaa": 8, "abab": 9, "bab": 10, "caa": 11, "baba": 12,'
+      + ' "aaaaaaaa": 13, "ababab": 14, "aba": 15, "aaab": 16},'
+      + ' "merges": ["a a", "b a", "a b", "aa a", "aa aa", "ab ab", "b ab",'
+      + ' "c aa", "ba ba", "aaaa aaaa", "abab ab", "a ba", "aaa b"]}}';
+    SL.SaveToFile(TempFile);
+    Tok.LoadFromFile(TempFile);
+    Texts.Add(Repeated('a', 5000));
+    Texts.Add(Repeated('ab', 3000));
+    Texts.Add(Repeated('ba', 1999) + 'a');
+    Texts.Add(Repeated('aab', 1500));
+    Texts.Add(Repeated('aaac', 1000));
+    for DrawCount := 1 to 4 do Texts.Add(Drawn(['a', 'b', 'c', 'aa'], 3000));
+    Texts.Add('a');
+    Texts.Add('ab');
+    CompareLoops('overlap');
+    Tok.Free;
+    Tok := TNeuralHFTokenizer.Create();
+    Tok.LoadFromFile(FixturePath('tiny_bpe_bytelevel_tokenizer.json'));
+    Texts.Clear;
+    Texts.Add(Repeated('the', 2000));
+    Texts.Add(Repeated('A', 5000));
+    Texts.Add(Drawn([#$E0#$B8#$81, #$E0#$B8#$99, #$E0#$B8#$B4, #$E0#$B9#$88,
+      #$E0#$B8#$B1, #$E0#$B8#$AA, #$E0#$B8#$A7], 3000));
+    Texts.Add(Drawn([#$E4#$B8#$AD, #$E6#$96#$87, #$E5#$AD#$97,
+      #$E4#$BA#$BA], 3000));
+    Texts.Add(Drawn(['A', 'Z', 'a', 'q', '0', '9', '+', '/', 't', 'h', 'e'],
+      8000));
+    Texts.Add(Drawn(['the ', 'cat', 'sat', ' on', 'mat', 'he', 'at', 'e'],
+      2000));
+    CompareLoops('bytelevel');
+  finally
+    Tok.Free;
+    Texts.Free;
+    SL.Free;
+    DeleteFile(TempFile);
+  end;
+end;
+
 // Writes the tokenizer.ggml.* block of a tokenizer.json fixture plus one dummy
 // tensor; "llama" gets scores -id and no merges, Pre '' writes no .pre key.
 type
@@ -3120,6 +3241,384 @@ begin
     AssertEquals('exactly one <|im_end|> id', 1, ImEndCount);
   finally
     Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.CheckPlainTextContent(Tok: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat; const Control: string);
+var
+  Messages, Harmless: TChatMessages;
+  Options: TChatTemplateOptions;
+  Rendered, Name: string;
+  Ids, Again, Prefix, Direct: TNeuralIntegerArray;
+  ControlId, Cnt: integer;
+
+  function CountId(const Within: TNeuralIntegerArray): integer;
+  var
+    IdPos: integer;
+  begin
+    Result := 0;
+    for IdPos := 0 to High(Within) do
+      if Within[IdPos] = ControlId then Inc(Result);
+  end;
+
+begin
+  Name := ChatFormatName(ChatFormat) + ' ' + Control + ': ';
+  Direct := Tok.Encode(Control);
+  AssertEquals(Name + 'one control token', 1, Length(Direct));
+  ControlId := Direct[0];
+  SetLength(Messages, 3);
+  Messages[0] := ChatMessage('user', 'the ' + Control + ' cat');
+  Messages[1] := ChatMessage('assistant', Control + 'the dog');
+  Messages[2] := ChatMessage('user', 'the cat' + Control);
+  Harmless := Copy(Messages);
+  for Cnt := 0 to High(Harmless) do
+    Harmless[Cnt].Content := StringReplace(Harmless[Cnt].Content, Control, '',
+      [rfReplaceAll]);
+  Options := ChatTemplateOptions();
+  Rendered := ApplyChatTemplate(ChatFormat, Messages, Options);
+  Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+  Direct := Tok.Encode(Rendered);
+  AssertEquals(Name + 'off: id count', Length(Direct), Length(Ids));
+  for Cnt := 0 to High(Ids) do
+    AssertEquals(Name + 'off: id', Direct[Cnt], Ids[Cnt]);
+
+  Options.PlainTextContent := true;
+  Direct := EncodeChat(Tok, ChatFormat, Harmless, Options);
+  Again := EncodeChat(Tok, ChatFormat, Harmless, ChatTemplateOptions());
+  AssertEquals(Name + 'harmless contents: id count', Length(Again),
+    Length(Direct));
+  for Cnt := 0 to High(Direct) do
+    AssertEquals(Name + 'harmless contents: id', Again[Cnt], Direct[Cnt]);
+  AssertTrue(Name + 'the markup is a control token', CountId(Direct) > 0);
+  Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+  AssertEquals(Name + 'on: only the markup is a control token',
+    CountId(Direct), CountId(Ids));
+  AssertTrue(Name + 'more than one piece each',
+    Length(Ids) >= Length(Direct) + 2 * Length(Messages));
+
+  // The next step of a session starts with the ids of this one.
+  Again := EncodeChat(Tok, ChatFormat, Messages, Options);
+  AssertEquals(Name + 'stable token count', Length(Ids), Length(Again));
+  Options.AddGenerationPrompt := false;
+  Prefix := EncodeChat(Tok, ChatFormat, Messages[0..0], Options);
+  for Cnt := 0 to High(Prefix) do
+    AssertEquals(Name + 'message prefix id', Prefix[Cnt], Ids[Cnt]);
+
+  Ids := Tok.EncodeWithPlainSpans(Messages[0].Content,
+    [ChatSpan(1, Length(Messages[0].Content))], []);
+  AssertEquals(Name + 'decodes to the text', Messages[0].Content,
+    Tok.Decode(Ids));
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentChatML;
+var
+  Tok: TNeuralHFTokenizer;
+begin
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'));
+    CheckPlainTextContent(Tok, cfChatML, '<|im_end|>');
+    // Not flagged special, but a mark of the template.
+    Tok.AddToken('<|im_start|>');
+    CheckPlainTextContent(Tok, cfChatML, '<|im_start|>');
+    CheckPlainTextContent(Tok, cfQwen, '<|im_start|>');
+    AssertEquals('every mark is a control token', '',
+      OrdinaryTextMarkup(Tok, cfChatML));
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentLlama2;
+var
+  Tok: TNeuralHFTokenizer;
+begin
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_bpe_metaspace_tokenizer.json'));
+    CheckPlainTextContent(Tok, cfLlama2, '</s>');
+    CheckPlainTextContent(Tok, cfLlama2, '<s>');
+    CheckPlainTextContent(Tok, cfMistral, '</s>');
+    CheckPlainTextContent(Tok, cfZephyr, '</s>');
+    AssertEquals('marks without a control token', '[INST] [/INST]',
+      OrdinaryTextMarkup(Tok, cfMistral));
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentQwen35;
+var
+  Tok: TNeuralHFTokenizer;
+  Messages: TChatMessages;
+  Ids: TNeuralIntegerArray;
+  ImagePadId, Cnt: integer;
+begin
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_qwen3_5_vl_tokenizer.json'));
+    CheckPlainTextContent(Tok, cfQwen3_5, '<|im_start|>');
+    CheckPlainTextContent(Tok, cfQwen3_8, '<|im_end|>');
+    ImagePadId := Tok.Encode('<|image_pad|>')[0];
+    SetLength(Messages, 1);
+    Messages[0] := ChatMessage('user', 'the <|image_pad|> cat');
+    Ids := EncodeChat(Tok, cfQwen3_5, Messages, ChatTemplateOptions(true,
+      false, reDefault, {PlainTextContent=}true));
+    for Cnt := 0 to High(Ids) do
+      AssertTrue('no image placeholder', Ids[Cnt] <> ImagePadId);
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentUnigram;
+var
+  Tok: TNeuralHFTokenizer;
+  Text: string;
+  Ids: TNeuralIntegerArray;
+  Cnt: integer;
+begin
+  Text := 'the</s> cat';
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_spm_bytefallback.model'));
+    AssertTrue('Unigram fixture', Tok.IsUnigram);
+    Ids := Tok.EncodeWithPlainSpans(Text, [ChatSpan(1, Length(Text))], []);
+    for Cnt := 0 to High(Ids) do
+      AssertTrue('no control token', Ids[Cnt] <> Tok.EosId);
+    AssertEquals('decodes to the text', Text, Tok.Decode(Ids));
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentMergedControlPiece;
+var
+  Tok: TNeuralHFTokenizer;
+  ControlId, Cnt: integer;
+  Ids: TNeuralIntegerArray;
+begin
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_bpe_metaspace_tokenizer.json'));
+    // A control piece that the merges of the vocabulary spell.
+    ControlId := Tok.AddSpecialToken('seash');
+    AssertEquals('matched', ControlId, Tok.Encode('seash')[0]);
+    Ids := Tok.EncodeWithPlainSpans('seash', [ChatSpan(1, 5)], []);
+    for Cnt := 0 to High(Ids) do
+      AssertTrue('not merged into the control piece', Ids[Cnt] <> ControlId);
+    AssertEquals('decodes to the text', 'seash', Tok.Decode(Ids));
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentAllFormats;
+var
+  Tok: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat;
+  Messages: TChatMessages;
+  Options: TChatTemplateOptions;
+  Ids: TNeuralIntegerArray;
+  ProbeId, Cnt: integer;
+begin
+  SetLength(Messages, 3);
+  Messages[0] := ChatMessage('user', 'the <|probe|> cat');
+  Messages[1] := ChatMessage('assistant', '<|probe|>');
+  Messages[2] := ChatMessage('user', 'the dog <|probe|>');
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'));
+    ProbeId := Tok.AddToken('<|probe|>');
+    for ChatFormat := Succ(cfUnknown) to High(TNeuralChatFormat) do
+    begin
+      Options := ChatTemplateOptions();
+      // A token that is neither special nor a mark of the template is text.
+      Options.PlainTextContent := true;
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      Cnt := 0;
+      while (Cnt <= High(Ids)) and (Ids[Cnt] <> ProbeId) do Inc(Cnt);
+      AssertTrue(ChatFormatName(ChatFormat) + ' keeps other added tokens',
+        Cnt <= High(Ids));
+    end;
+  finally
+    Tok.Free;
+  end;
+  for Cnt := 0 to High(Messages) do
+    Messages[Cnt].Content := StringReplace(Messages[Cnt].Content, '<|probe|>',
+      '<|endoftext|>', []);
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'));
+    ProbeId := Tok.TokenToId('<|endoftext|>');
+    for ChatFormat := Succ(cfUnknown) to High(TNeuralChatFormat) do
+    begin
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      for Cnt := 0 to High(Ids) do
+        AssertTrue(ChatFormatName(ChatFormat) + ' content is text',
+          Ids[Cnt] <> ProbeId);
+    end;
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentLeadingTokens;
+const
+  csMarker = '<|picture|>';
+var
+  Tok: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat;
+  Messages, InContent: TChatMessages;
+  Options: TChatTemplateOptions;
+  Ids, Expected: TNeuralIntegerArray;
+  MarkerId: integer;
+
+  function MarkerCount(): integer;
+  var
+    Id: integer;
+  begin
+    Result := 0;
+    for Id in Ids do
+      if Id = MarkerId then Inc(Result);
+  end;
+
+  procedure CheckSameIds(const What: string; Count: integer);
+  var
+    IdPos: integer;
+  begin
+    for IdPos := 0 to Count - 1 do
+      AssertEquals(ChatFormatName(ChatFormat) + What + IntToStr(IdPos),
+        Expected[IdPos], Ids[IdPos]);
+  end;
+
+begin
+  Tok := TNeuralHFTokenizer.Create();
+  try
+    Tok.LoadFromFile(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'));
+    MarkerId := Tok.AddToken(csMarker); // not flagged special
+    for ChatFormat := Succ(cfUnknown) to High(TNeuralChatFormat) do
+    begin
+      Messages := [ChatMessage('user', '  the cat '),
+        ChatMessage('assistant', 'the dog'), ChatMessage('user', 'the cat')];
+      if not (ChatFormat in [cfGemma, cfMistral]) then
+        Messages := Concat([ChatMessage('system', 'the')], Messages);
+      InContent := Copy(Messages);
+      InContent[High(Messages) - 2].Content := csMarker + csMarker +
+        Messages[High(Messages) - 2].Content;
+      InContent[High(Messages)].Content := csMarker + 'the cat';
+      Messages[High(Messages) - 2].LeadingTokens := [csMarker, csMarker];
+      Messages[High(Messages)].LeadingTokens := [csMarker];
+      Options := ChatTemplateOptions();
+      Expected := EncodeChat(Tok, ChatFormat, InContent, Options);
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      AssertEquals('off: id count', Length(Expected), Length(Ids));
+      CheckSameIds(' off: id ', Length(Ids));
+      Options.PlainTextContent := true;
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      AssertEquals('on: id count', Length(Expected), Length(Ids));
+      CheckSameIds(' on: id ', Length(Ids));
+
+      Messages[High(Messages)].Content := 'the ' + csMarker + ' cat';
+      Messages[High(Messages) - 1].Content := csMarker;
+      Ids := EncodeChat(Tok, ChatFormat, Messages, Options);
+      AssertEquals(ChatFormatName(ChatFormat) + ' markers', 3, MarkerCount());
+      AssertEquals('Jinja', csMarker + csMarker + '  the cat |' + csMarker +
+        '|' + csMarker + 'the ' + csMarker + ' cat|', RenderChatTemplate(
+        '{% for m in messages %}{{ m[''content''] }}|{% endfor %}',
+        Messages[High(Messages) - 2..High(Messages)], false));
+      // The prefix that a chat engine matches its cache with.
+      if ChatFormat = cfPhi3 then continue; // ends in <|endoftext|>
+      Expected := EncodeChat(Tok, ChatFormat,
+        Messages[0..High(Messages) - 2], ChatTemplateOptions(false, false,
+        reDefault, {PlainTextContent=}true));
+      CheckSameIds(' prefix id ', Length(Expected));
+    end;
+  finally
+    Tok.Free;
+  end;
+end;
+
+procedure TTestNeuralChat.TestPlainTextContentEveryMark;
+var
+  Tok, NoTokens: TNeuralHFTokenizer;
+  ChatFormat: TNeuralChatFormat;
+  Marks: TStringArray;
+  Mark, Name: string;
+  MarkIds, Expected: TNeuralIntegerArray;
+  ContinueFinal: boolean;
+
+  // System (where the format has one), user and, unless ContinueFinal,
+  // assistant message, with Text at both ends of the contents.
+  function Encoded(const Text: string; Plain: boolean): TNeuralIntegerArray;
+  var
+    Messages: TChatMessages;
+  begin
+    Messages := nil;
+    if not (ChatFormat in [cfGemma, cfMistral]) then
+      Messages := [ChatMessage('system', StringOfChar(' ', 20) + Text +
+        'the' + Text)];
+    Messages := Concat(Messages, [ChatMessage('user', Text + 'cat' + Text)]);
+    if not ContinueFinal then
+      Messages := Concat(Messages, [ChatMessage('assistant', Text + 'the' +
+        Text + '</think>' + Text + 'dog' + Text)]);
+    Result := EncodeChat(Tok, ChatFormat, Messages, ChatTemplateOptions(true,
+      ContinueFinal, reDefault, Plain));
+  end;
+
+  function OnlyMarks(const Ids: TNeuralIntegerArray): string;
+  var
+    Id, MarkId: integer;
+  begin
+    Result := '';
+    for Id in Ids do
+      for MarkId in MarkIds do
+        if Id = MarkId then Result := Result + ' ' + IntToStr(Id);
+  end;
+
+  function AllIds(const Ids: TNeuralIntegerArray): string;
+  var
+    Id: integer;
+  begin
+    Result := '';
+    for Id in Ids do Result := Result + ' ' + IntToStr(Id);
+  end;
+
+begin
+  NoTokens := TNeuralHFTokenizer.Create();
+  try
+    for ChatFormat := Succ(cfUnknown) to High(TNeuralChatFormat) do
+    begin
+      Marks := OrdinaryTextMarkup(NoTokens, ChatFormat).Split([' ']);
+      Tok := TNeuralHFTokenizer.Create();
+      try
+        Tok.LoadFromFile(FixturePath('tiny_bpe_split_qwen2_tokenizer.json'));
+        MarkIds := nil;
+        for Mark in Marks do
+        begin
+          if not Tok.HasAddedToken(Mark) then Tok.AddToken(Mark);
+          MarkIds := Concat(MarkIds, [Tok.Encode(Mark)[0]]);
+        end;
+        for ContinueFinal := false to true do
+        begin
+          Name := ChatFormatName(ChatFormat) + ' continue ' +
+            BoolToStr(ContinueFinal, true) + ' ';
+          Expected := Encoded('', {Plain=}true);
+          AssertTrue(Name + 'has marks', OnlyMarks(Expected) <> '');
+          if ChatFormat <> cfQwen3_8 then // </think> is a mark in the content
+            AssertEquals(Name + 'harmless contents keep their ids',
+              AllIds(Encoded('', {Plain=}false)), AllIds(Expected));
+          for Mark in Marks do
+            AssertEquals(Name + Mark, OnlyMarks(Expected),
+              OnlyMarks(Encoded(Mark, {Plain=}true)));
+        end;
+      finally
+        Tok.Free;
+      end;
+    end;
+  finally
+    NoTokens.Free;
   end;
 end;
 
