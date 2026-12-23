@@ -907,7 +907,20 @@
     return parts.join(' · ');
   }
 
-  var compareView = webui.createCompareView('image', 'edited');
+  function altText(output) {
+    var prompt = (output.settings && output.settings.prompt) || '';
+    return editSource(output) ? 'Edited: ' + prompt : prompt;
+  }
+
+  var compareView = webui.createCompareView('image', 'edited', {
+    ids: function () {
+      return taskScreen.shownIds();
+    },
+    find: function (id) {
+      return taskScreen.findOutput(id);
+    },
+    alt: altText
+  });
 
   // An edited image shows its original over it (input_url), as Image Enlarge does.
   function renderResult(output) {
@@ -915,7 +928,7 @@
     compareView.show(output);
     showEditBlock(byId('image-edit'), false, output);
     webui.pictureScreens.refreshActions();
-    resultImage.alt = editSource(output) ? 'Edited: ' + prompt : prompt;
+    resultImage.alt = altText(output);
     webui.setTextIfChanged(byId('image-result-prompt'), prompt);
     webui.setTextIfChanged(byId('image-result-detail'), detailText(output));
   }

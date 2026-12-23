@@ -1134,8 +1134,13 @@ dialog `#picture-view-dialog`, titled "Image · 1280 × 960". It starts at
 shrinks a larger picture to the window and never enlarges. The picture area
 scrolls with the mouse wheel, touch and the arrow keys. With `input_url` the
 slider "Compare with the original" is below it and starts at the screen's cut.
-A result that arrives meanwhile does not change the open dialog. Close and
-Escape return the focus to the button; the browser's Back closes the dialog.
+"Previous image", "2 of 14" and "Next image" in its header step through the
+recent list, newest first: the rows a search or Kept only leaves visible, and
+the result shown large. The size, the cut and Cut Out's background stay; the
+first and the last picture disable their button; with one picture the three are
+hidden. A result deleted meanwhile is skipped and not counted; one that arrives
+meanwhile does not change the open dialog. The result shown large stays the one
+the dialog was opened from. Close and Escape return the focus to the button; the browser's Back closes the dialog.
 
 Every compare view, card picture and chosen-picture preview lies over a
 checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a

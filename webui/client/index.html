@@ -2684,8 +2684,13 @@
 <div class="modal" id="picture-view-dialog" tabindex="-1" aria-labelledby="picture-view-title" aria-hidden="true">
   <div class="modal-dialog modal-fullscreen">
     <div class="modal-content">
-      <div class="modal-header gap-2 py-2">
+      <div class="modal-header picture-view-header gap-2 py-2">
         <h2 class="modal-title h5 me-auto" id="picture-view-title"></h2>
+        <div class="picture-view-steps" id="picture-view-steps" role="group" aria-label="Images" hidden>
+          <button type="button" class="icon-button" id="picture-view-previous" aria-label="Previous image"><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg></button>
+          <span class="picture-view-count" id="picture-view-count" role="status"></span>
+          <button type="button" class="icon-button" id="picture-view-next" aria-label="Next image"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+        </div>
         <div class="btn-group btn-group-sm flex-shrink-0" role="group" aria-label="Size">
           <input type="radio" class="btn-check" name="picture-view-size" id="picture-view-fit" value="fit">
           <label class="btn btn-outline-secondary" for="picture-view-fit">Fit</label>

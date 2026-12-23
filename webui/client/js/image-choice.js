@@ -439,7 +439,8 @@
 
   // The result <prefix>-result-image with its original <prefix>-input-image over it, cut
   // at --compare-wipe by <prefix>-compare-range; resultWord names the result's end.
-  function createCompareView(prefix, resultWord) {
+  // pictures, with an #<prefix>-actual-size: the results its dialog steps through, {ids(), find(id), alt(output)}.
+  function createCompareView(prefix, resultWord, pictures) {
     var compare = byId(prefix + '-compare');
     var range = byId(prefix + '-compare-range');
     var resultImage = byId(prefix + '-result-image');
@@ -479,10 +480,9 @@
       resultImage.style.background = background ? backgroundCss(background) : '';
     }
 
-    // Takes another view's comparison ({alt, resultWord, resultEnd, wipe, background}).
+    // Takes another view's comparison ({resultWord, resultEnd, wipe, background}).
     function setComparison(comparison) {
       resultWord = comparison.resultWord;
-      resultImage.alt = comparison.alt;
       compareControl.querySelector('.compare-ends').lastElementChild.textContent = comparison.resultEnd;
       range.value = comparison.wipe;
       setBackground(comparison.background);
@@ -494,8 +494,7 @@
     // The dialog's own view has no such button.
     if (actualSizeButton) {
       actualSizeButton.addEventListener('click', function () {
-        openPictureView(actualSizeButton, shownOutput, {
-          alt: resultImage.alt,
+        openPictureView(actualSizeButton, shownOutput, pictures, {
           resultWord: resultWord,
           resultEnd: compareControl.querySelector('.compare-ends').lastElementChild.textContent,
           wipe: range.value,
@@ -523,13 +522,20 @@
     return modal;
   }
 
-  // The dialog "Actual size", one for all screens: open(opener, output, comparison).
+  // The dialog "Actual size", one for all screens: open(opener, output, pictures, comparison).
   function createPictureView() {
     var element = byId('picture-view-dialog');
     var scroller = byId('picture-view-scroller');
     var actualRadio = byId('picture-view-actual');
+    var resultImage = byId('picture-view-result-image');
+    var steps = byId('picture-view-steps');
+    var previousButton = byId('picture-view-previous');
+    var nextButton = byId('picture-view-next');
     var compareView = createCompareView('picture-view', '');
     var openerButton = null;
+    var pictures = null;          // of the screen that opened the dialog, see createCompareView
+    var stepIds = [];             // the results listed at the opening, in list order
+    var shownId = null;
     var modal = createPictureModal(element, function () {
       return openerButton;
     });
@@ -544,22 +550,74 @@
       centre();
     }
 
+    function showPicture(output) {
+      var info = output.info || {};
+      shownId = output.id;
+      byId('picture-view-title').textContent = 'Image' +
+        (info.width && info.height ? ' · ' + sizeText(info.width, info.height) : '');
+      compareView.show(output);
+      resultImage.alt = pictures.alt(output);
+      renderSteps();
+    }
+
+    // The results still in the list, and the shown one also when it was deleted meanwhile.
+    function availableIds() {
+      return stepIds.filter(function (id) {
+        return id === shownId || pictures.find(id) !== null;
+      });
+    }
+
+    function renderSteps() {
+      var ids = availableIds();
+      var shownPos = ids.indexOf(shownId);
+      var focused = document.activeElement;
+      steps.hidden = ids.length < 2;
+      previousButton.disabled = shownPos <= 0;
+      nextButton.disabled = shownPos === ids.length - 1;
+      webui.setTextIfChanged(byId('picture-view-count'), steps.hidden ? '' : (shownPos + 1) + ' of ' + ids.length);
+      if ((focused === previousButton || focused === nextButton) && (steps.hidden || focused.disabled)) {
+        var otherButton = focused === nextButton ? previousButton : nextButton;
+        (steps.hidden || otherButton.disabled ? scroller : otherButton).focus();
+      }
+    }
+
+    // offset: -1 or 1. A list being deleted can lose the neighbour before webui:outputs tells.
+    function step(offset) {
+      var ids = availableIds();
+      var output = pictures.find(ids[ids.indexOf(shownId) + offset]);
+      if (output) {
+        showPicture(output);
+      } else {
+        renderSteps();
+      }
+    }
+
+    previousButton.addEventListener('click', function () {
+      step(-1);
+    });
+    nextButton.addEventListener('click', function () {
+      step(1);
+    });
+    document.addEventListener('webui:outputs', function () {
+      if (pictures) {
+        renderSteps();
+      }
+    });
     [actualRadio, byId('picture-view-fit')].forEach(function (radio) {
       radio.addEventListener('change', applySize);
     });
     // The picture can load before or after the dialog shows: centre at both.
-    byId('picture-view-result-image').addEventListener('load', centre);
+    resultImage.addEventListener('load', centre);
     element.addEventListener('shown.bs.modal', function () {
       applySize();
       scroller.focus();
     });
 
-    return function (opener, output, comparison) {
-      var info = output.info || {};
+    return function (opener, output, openerPictures, comparison) {
       openerButton = opener;
-      byId('picture-view-title').textContent = 'Image' +
-        (info.width && info.height ? ' · ' + sizeText(info.width, info.height) : '');
-      compareView.show(output);
+      pictures = openerPictures;
+      stepIds = pictures.ids();
+      showPicture(output);
       compareView.setComparison(comparison);
       actualRadio.checked = true;
       modal.show();

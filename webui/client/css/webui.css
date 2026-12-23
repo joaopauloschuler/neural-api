@@ -2514,6 +2514,41 @@ h3[tabindex="-1"]:focus {
   font-size: 0.85rem;
 }
 
+.picture-view-steps {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.picture-view-steps .icon-button:disabled {
+  background: none;
+  opacity: 0.35;
+}
+
+/* As wide as "200 of 200", so that Previous and Next stay in place. */
+.picture-view-count {
+  min-width: 10ch;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* On a phone Previous, Next and the size go to a second line. */
+@media (max-width: 575.98px) {
+  .picture-view-header:has(.picture-view-steps:not([hidden])) {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
+  .picture-view-header:has(.picture-view-steps:not([hidden])) .modal-title {
+    flex: 1 1 calc(100% - 4rem);
+  }
+
+  .picture-view-steps,
+  .picture-view-steps ~ .btn-group {
+    order: 1;
+  }
+}
+
 /* The dialog "Actual size": margin auto centres a small picture and keeps every edge of a
    large one in reach of the scrollbars. */
 .picture-view-scroller {

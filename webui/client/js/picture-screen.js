@@ -262,8 +262,20 @@
       webui.imageEdit.editOutput(config.kind, output, words.outputName);
     }
 
+    function altText(output) {
+      return words.alt + ': ' + sourceName(output);
+    }
+
     // Without #<prefix>-compare (Classify) the result picture shows alone.
-    var compareView = byId(prefix + '-compare') ? webui.createCompareView(prefix, words.compare) : null;
+    var compareView = byId(prefix + '-compare') ? webui.createCompareView(prefix, words.compare, {
+      ids: function () {
+        return taskScreen.shownIds();
+      },
+      find: function (id) {
+        return taskScreen.findOutput(id);
+      },
+      alt: altText
+    }) : null;
 
     // config.renderAnswer(output) draws what a result says besides its picture (Classify: the classes).
     function renderResult(output) {
@@ -276,7 +288,7 @@
       if (editButton) {
         webui.imageEdit.showEditBlock(editButton, false, output);
       }
-      resultImage.alt = words.alt + ': ' + name;
+      resultImage.alt = altText(output);
       webui.setTextIfChanged(byId(prefix + '-result-name'), name);
       webui.setTextIfChanged(byId(prefix + '-result-detail'), detailText(output));
       if (config.renderAnswer) {

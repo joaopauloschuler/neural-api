@@ -361,8 +361,8 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
 sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output),
-deleteOutput(output, button), refreshRecent(showMore), currentOutput(), outputs(),
-isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, not from the form (Enlarge
+deleteOutput(output, button), refreshRecent(showMore), currentOutput(), outputs(), findOutput(id),
+shownIds() (the rows a search leaves visible, and the result shown large), isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
 
@@ -1505,7 +1505,7 @@ px on the long side, drawn over white, quality 0.8: about 3 KB) and
 `scaledCanvas`, which limits the long side; it, the smaller picture and the PNG
 conversion draw with `canvasOfSize` (`imageSmoothingQuality` `high`).
 
-`webui.createCompareView(prefix, resultWord)` shows an output in
+`webui.createCompareView(prefix, resultWord, pictures)` shows an output in
 `<prefix>-result-image` with its `input_url` in `<prefix>-input-image` over
 it, cut at `--compare-wipe` by the range `<prefix>-compare-range`
 (`aria-valuetext` "20% original, 80% <resultWord>"); without `input_url` it
@@ -1519,13 +1519,19 @@ result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-throug
 
 `<prefix>-actual-size`, where it exists, opens `#picture-view-dialog` with the
 output last given to `show`. The dialog has a compare view of its own (prefix
-`picture-view`); `setComparison({alt, resultWord, resultEnd, wipe, background})` gives it
+`picture-view`); `setComparison({resultWord, resultEnd, wipe, background})` gives it
 the texts, the cut and the background of the screen's view. `data-size` (`actual` / `fit`) on
 `#picture-view-scroller` picks the CSS size. The dialog centres the picture
 when it shows, when the picture has loaded and when the size changes. It hides on
 `webui:route`; if the opening button is not visible then, the focus goes to
 the shown screen's heading. `imageChoice.createPictureModal(element, opener)`
 does both, also for the dialog of several pictures in Classify.
+
+`pictures` `{ids(), find(id), alt(output)}` tells the dialog what Previous and
+Next step through. The dialog copies `ids()` (the task screen's `shownIds()`)
+when it opens and asks `find(id)` (`findOutput`) at each step; null means that
+the result is gone. It counts again on `webui:outputs`. When the focused button
+becomes disabled, the focus goes to the other one, else to the picture area.
 
 ## Sound file (`client/js/sound-file.js`)
 

@@ -477,7 +477,8 @@ option, and how a choice on the page and a flag combine, is in
   For other results in `outputs/`, the program holds up to 200 of each
   kind and deletes the oldest. It never deletes a result marked **Keep**
   automatically; at most 100 of each kind can be marked. **Select** above a
-  recent list saves or deletes several results at once.
+  recent list saves or deletes several results at once. **Actual size** on a
+  picture steps through the listed ones with Previous and Next.
 - **Chat conversations and page choices**: in the browser (`localStorage`).
 - **Synth templates**: read from `examples/Synth/templates` below the
   current folder, or below the program's folder or one of its parents.

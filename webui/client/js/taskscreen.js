@@ -1152,6 +1152,15 @@
       renderSelection();
     }
 
+    // The ids of the listed results a search leaves visible, and of the result shown large, in list order.
+    function shownIds() {
+      return Array.from(recentList.children).filter(function (row) {
+        return !row.hidden || row.dataset.outputId === currentId;
+      }).map(function (row) {
+        return row.dataset.outputId;
+      });
+    }
+
     // The first word, or Kept only, loads every output, in place of a pending Show more.
     function setFilter(words, isOnlyKept) {
       var wasFiltering = isFiltering();
@@ -1977,6 +1986,8 @@
       outputs: function () {
         return outputs;
       },
+      findOutput: findOutput,
+      shownIds: shownIds,
       isBusy: function () {
         return tracked !== null || batch !== null;
       },
