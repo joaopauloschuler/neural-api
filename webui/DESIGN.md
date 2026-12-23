@@ -353,7 +353,7 @@ automatically".
 | --- | --- |
 | `#<screen>-keep` | Text button "Keep" of the result shown |
 | `data-action="keep"` | Icon button "Keep" of a row |
-| `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence, or "This result is no longer on the server." after a delete elsewhere. The screen state does not change; a failure from a row scrolls the head of the list into view |
+| `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence, or "This result is no longer on the server." after a delete elsewhere; after a failed Delete "The image was not deleted." (the screen's own words) and the server's sentence. The screen state does not change; a failure from a row scrolls the head of the list into view |
 
 Announced: "Kept.", "No longer kept." When "Kept only" hides the row just
 turned off, the focus goes to Keep of the next row, else of the previous one,

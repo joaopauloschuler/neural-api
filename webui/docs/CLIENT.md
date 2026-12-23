@@ -373,11 +373,11 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home). Without them: the clip's text or description, and no picture |
 | Optional: `keptNote` | A last sentence of the note under the list (Transcribe: "The sound files are not kept.") |
 | Optional: `searchHint` | A line under the search box of the recent list, for a search that covers less than the user may expect (Transcribe) |
-| Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
+| Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle` (stands before the server's reason in the alert line of a failed single delete), `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
 sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output), forgetReuse(),
-deleteOutput(output, button), refreshRecent(showMore), currentOutput(), outputs(), findOutput(id),
+deleteOutput(output, button, errorLine), refreshRecent(showMore), currentOutput(), outputs(), findOutput(id),
 shownIds() (the rows a search leaves visible, and the result shown large), isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
 listed when it ends.
@@ -512,7 +512,9 @@ and `refreshRecent` keeps ticked rows listed as it does for `pair`.
 `deleteSelected` takes the ticked results at the press and sends one DELETE at
 a time (`selectionRun`); a connection error ends the run, any other failure
 does not. `requestDeletion` (a 404 counts as deleted) and `forgetOutput` serve
-this and the single delete. `saveSelected` presses the Save link of each ticked
+this and the single delete. Any failure other than a 404 keeps the row; the
+single delete writes `deleteFailureTitle` and the reason to the `errorLine`
+next to the pressed button, as `setKept` does. `saveSelected` presses the Save link of each ticked
 row, one every `SAVE_INTERVAL_MS`; `saveLinkOf` finds none in a row that offers
 no file. `selectionRun` and `isAskingToDelete` keep the two from running at
 once. The failure text stays in the bar, not in

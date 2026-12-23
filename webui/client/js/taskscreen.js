@@ -1540,7 +1540,7 @@
             setKept(output.id, recentKeepError);
           });
           deleteButton.addEventListener('click', function () {
-            deleteOutput(output, deleteButton);
+            deleteOutput(output, deleteButton, recentKeepError);
           });
         }
         recentList.appendChild(item);
@@ -1763,7 +1763,8 @@
       }
     }
 
-    function deleteOutput(output, button) {
+    // The reason of a failure goes to errorLine; the row stays.
+    function deleteOutput(output, button, errorLine) {
       webui.confirm(deletionQuestion(output)).then(function (isAccepted) {
         if (!isAccepted) {
           if (button) {
@@ -1771,6 +1772,7 @@
           }
           return null;
         }
+        clearKeepErrors();
         return requestDeletion(output).then(function () {
           var listPos = outputs.indexOf(findOutput(output.id));
           forgetOutput(output);
@@ -1784,14 +1786,14 @@
           }
           webui.announce(config.deletedAnnouncement || 'Deleted.');
         }, function (error) {
-          showError(config.deleteFailureTitle || 'The item was not deleted.', error.message);
+          showKeepError(errorLine, (config.deleteFailureTitle || 'The item was not deleted.') + ' ' + error.message, error.code);
         });
       });
     }
 
     // ------------------------------------------------------------ Keep
 
-    // One line for a failed Keep request or the address's result; the screen itself stays in its state.
+    // One line for a failed Keep or Delete request or the address's result; the screen itself stays in its state.
     function alertLine(id) {
       var line = document.createElement('div');
       line.id = id;
@@ -1806,6 +1808,19 @@
       }
     }
 
+    function clearKeepErrors() {
+      webui.setAlertText(resultKeepError, '');
+      webui.setAlertText(recentKeepError, '');
+    }
+
+    function showKeepError(errorLine, text, code) {
+      webui.setAlertText(errorLine, text, code);
+      if (errorLine === recentKeepError) {
+        // The pressed row may be far below the line.
+        recentSection.querySelector('.recent-head').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
+      }
+    }
+
     // Turns the Keep mark of an output over; the reason of a failure goes to errorLine.
     function setKept(outputId, errorLine) {
       var output = findOutput(outputId);
@@ -1814,8 +1829,7 @@
       }
       var isKept = !output.kept_by_user;
       keepSendingIds[outputId] = true;
-      webui.setAlertText(resultKeepError, '');
-      webui.setAlertText(recentKeepError, '');
+      clearKeepErrors();
       webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(outputId) + '/keep',
         { keep: isKept }).then(function (reply) {
         var listed = findOutput(outputId);
@@ -1830,12 +1844,8 @@
       }, function (error) {
         var isGone = error.status === 404;
         return Promise.resolve(isGone ? refreshRecent() : null).then(function () {
-          webui.setAlertText(errorLine, 'Keep was not changed. ' +
+          showKeepError(errorLine, 'Keep was not changed. ' +
             (isGone ? 'This result is no longer on the server.' : error.message), error.code);
-          if (errorLine === recentKeepError) {
-            // The pressed row may be far below the line.
-            recentSection.querySelector('.recent-head').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
-          }
         });
       }).finally(function () {
         delete keepSendingIds[outputId];
@@ -1945,7 +1955,7 @@
         byId(ids.remove).addEventListener('click', function (event) {
           var output = findOutput(currentId);
           if (output) {
-            deleteOutput(output, event.currentTarget);
+            deleteOutput(output, event.currentTarget, resultKeepError);
           }
         });
       }
