@@ -1,0 +1,597 @@
+program JellyReservoir;
+(*
+JellyReservoir: a simulated jelly as a computer (physical reservoir computing, after Hauser, Ijspeert, Fuechslin,
+Pfeifer, Maass 2011, "Towards a theoretical foundation for morphological computation with compliant bodies").
+
+A block of 273 masses and 972 springs is poked by a finger and wobbles by itself. Nothing in it is ever trained. Every
+spring has a noisy sensor with two signals: how far the spring is stretched now, and how far it is squashed now. One
+linear layer turns these 1,944 signals into three numbers: the pen's x and y, and pen down or up. After a poke on the
+left it has to draw a cat, after a poke on the right a fish. It gets no clock, no history and no word on which side was
+poked: all of that has to be in the wobble. It is fitted in one step (ridge regression with NeuralLinearSolve).
+
+The control is the same block, with the same springs, pokes, noise and training, but stiff and heavily damped: wood.
+Wood hardly bends, so it gets a second chance with sensors so fine that their noise is as small, compared with its own
+bending, as the jelly's.
+
+Usage: JellyReservoir [SEED [POKES]]      (1 and 200 training pokes; the test is 100 new pokes)
+
+Copyright (C) 2026 Joao Paulo Schwarz Schuler. GNU General Public License, version 2 or later.
+*)
+
+{$mode objfpc}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  SysUtils, Math,
+  neuralnetwork, neuralvolume, neuralthread;
+
+const
+  // the block: 2 wide at the plate, 1.25 high, every mass is 1; the bottom row is glued to the plate
+  cCols = 21; cRows = 13; cMasses = cCols * cRows;
+  cHeight       = 1.25;
+  cSpring       = 8160;      // mean stiffness of a spring
+  cPressure     = 8160;      // how strongly the block keeps its area, as watery things do
+  cTypicalArea  = 0.00466;   // of a triangle
+  // the poke
+  cPressTime    = 0.3;       // seconds from the finger's start to its release
+  cFinger       = 0.4;       // radius of the fingertip
+  cTouch        = 5714;      // stiffness of the fingertip, per mass it touches
+  // the sensors and the drawing
+  cReadRate     = 300;       // readings per second
+  cPressReads   = 90;        // readings during the press; the drawing starts after them
+  cDrawReads    = 300;       // readings while the pen draws
+  cReads        = cPressReads + cDrawReads;
+  cNoise        = 0.01;      // sensor noise, as a share of the jelly's typical stretch
+  cPenX = 0; cPenY = 1; cPenDown = 2; cOutputs = 3;
+  // training and test
+  cRidge        = 1e-5;
+  cTestPokes    = 100;
+  cGoodError    = 0.05;      // a good drawing: mean pen error below this share of the drawing's width ...
+  cGoodPen      = 0.95;      // ... and the pen rightly down or up for this share of the time
+  // the drawings on the screen, in characters
+  cShowCols = 38; cShowRows = 18;
+
+type
+  TSpring = record a, b: integer; Rest, Stiffness: double; end;
+  TTriangle = record a, b, c: integer; Area: double; end;
+  TBody = record x, y, vx, vy: array[0..cMasses - 1] of double; end;
+  TMaterial = record
+    Stiffness, AirDrag, SpringDrag: double;
+    StepsPerRead: integer;
+  end;
+  TArm = (arJelly, arWood, arWoodFine);
+  TPoke = record Side: integer; Height, Depth, Angle: double; end;     // Side: 0 = left, 1 = right
+  TPokes = array of TPoke;
+  TStretches = array of array of single;                               // [reading, spring]
+  TWobbles = array of TStretches;                                      // one per poke
+  TPenPath = array[0..cDrawReads - 1, 0..cOutputs - 1] of double;
+  TScreen = array[0..cShowRows - 1] of string;
+
+const
+  cMaterials: array[arJelly..arWood] of TMaterial = (
+    (Stiffness: 1;   AirDrag: 0.7; SpringDrag: 2;  StepsPerRead: 9),
+    (Stiffness: 100; AirDrag: 40;  SpringDrag: 80; StepsPerRead: 60));
+  cArms: array[TArm] of string = ('jelly', 'wood', 'wood, fine sensors');
+
+var
+  Springs: array of TSpring;
+  Triangles: array of TTriangle;
+  Home: TBody;                                       // the block at rest
+  Drawings: array[0..1] of TPenPath;                 // poked on the left: the cat; on the right: the fish
+
+// ---- the two drawings ------------------------------------------------------------------------------------------------
+
+type
+  TPiece = record
+    Down: boolean;                                   // false: a hop in the air
+    x, y: array[0..200] of double;                   // evenly spaced along the piece
+    Length: double;
+  end;
+  TPieces = array of TPiece;
+
+// A smooth curve (Catmull-Rom) through the points; through two points it is a straight line.
+procedure AddPiece(var Pieces: TPieces; const XY: array of double; Down: boolean = true);
+var
+  n, i, k, at: integer;
+  u, along: double;
+  p: array[0..1, 0..2000] of double;
+  sum: array[0..2000] of double;
+
+  function Curve(Axis: integer): double;
+  var
+    a, b, c, d: double;
+  begin
+    b := XY[2 * i + Axis];
+    c := XY[2 * i + 2 + Axis];
+    if i > 0 then a := XY[2 * i - 2 + Axis] else a := 2 * b - c;
+    if i < n - 2 then d := XY[2 * i + 4 + Axis] else d := 2 * c - b;
+    Result := 0.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u * u + (3 * b - a - 3 * c + d) * u * u * u);
+  end;
+
+begin
+  n := Length(XY) div 2;
+  sum[0] := 0;
+  for k := 0 to 2000 do
+  begin
+    i := Min(n - 2, Trunc(k / 2000 * (n - 1)));
+    u := k / 2000 * (n - 1) - i;
+    p[0, k] := Curve(0);
+    p[1, k] := Curve(1);
+    if k > 0 then sum[k] := sum[k - 1] + Hypot(p[0, k] - p[0, k - 1], p[1, k] - p[1, k - 1]);
+  end;
+  SetLength(Pieces, Length(Pieces) + 1);
+  with Pieces[High(Pieces)] do
+  begin
+    Length := sum[2000];
+    at := 0;
+    for k := 0 to 200 do
+    begin
+      along := Length * k / 200;
+      while (at < 2000) and (sum[at] < along) do Inc(at);
+      x[k] := p[0, at];
+      y[k] := p[1, at];
+    end;
+  end;
+  Pieces[High(Pieces)].Down := Down;
+end;
+
+// The pen's path in time: it goes slower where two pieces meet, and lifts for the hops.
+function PenPath(const Pieces: TPieces): TPenPath;
+const
+  cLead = 9; cHop = 13; cCorner = 6; cTail = 12;     // readings: before the start, per hop, extra per piece, at the end
+var
+  i, r, at: integer;
+  start, span, speed, total, fixed, u: double;
+begin
+  total := 0;
+  fixed := cLead + cTail;
+  for i := 0 to High(Pieces) do
+    if Pieces[i].Down then
+    begin
+      total := total + Pieces[i].Length;
+      fixed := fixed + cCorner;
+    end
+    else fixed := fixed + cHop;
+  speed := total / (cDrawReads - fixed);
+  i := 0;
+  start := cLead;
+  for r := 0 to cDrawReads - 1 do
+  begin
+    repeat
+      if Pieces[i].Down then span := cCorner + Pieces[i].Length / speed else span := cHop;
+      if (r < start + span) or (i = High(Pieces)) then break;
+      start := start + span;
+      Inc(i);
+    until false;
+    u := EnsureRange((r - start) / span, 0, 1);
+    at := Round(200 * (u - 0.8 * Sin(2 * Pi * u) / (2 * Pi)));
+    Result[r, cPenX] := Pieces[i].x[at];
+    Result[r, cPenY] := Pieces[i].y[at];
+    Result[r, cPenDown] := Ord(Pieces[i].Down and (r >= cLead) and (r < start + span));
+  end;
+end;
+
+procedure MakeDrawings();
+var
+  Cat, Fish: TPieces;
+begin
+  Cat := nil;
+  AddPiece(Cat, [-0.24, 0.02, -0.18, 0.12, -0.12, 0.02]);                           // eyes
+  AddPiece(Cat, [-0.12, 0.02, 0.12, 0.02], false);
+  AddPiece(Cat, [0.12, 0.02, 0.18, 0.12, 0.24, 0.02]);
+  AddPiece(Cat, [0.24, 0.02, 0.15, -0.14], false);
+  AddPiece(Cat, [0.15, -0.14, 0.08, -0.21, 0.0, -0.13]);                            // mouth
+  AddPiece(Cat, [0.0, -0.13, -0.08, -0.21, -0.15, -0.14]);
+  AddPiece(Cat, [-0.15, -0.14, -0.42, 0.22], false);
+  AddPiece(Cat, [-0.42, 0.22, -0.46, 0.05, -0.42, -0.18, -0.25, -0.35, 0.0, -0.40, 0.25, -0.35, 0.42, -0.18,
+    0.46, 0.05, 0.42, 0.22]);                                                       // head
+  AddPiece(Cat, [0.42, 0.22, 0.40, 0.50]);                                          // ears
+  AddPiece(Cat, [0.40, 0.50, 0.16, 0.31]);
+  AddPiece(Cat, [0.16, 0.31, 0.0, 0.33, -0.16, 0.31]);
+  AddPiece(Cat, [-0.16, 0.31, -0.40, 0.50]);
+  AddPiece(Cat, [-0.40, 0.50, -0.42, 0.20]);
+  Drawings[0] := PenPath(Cat);
+  Fish := nil;
+  AddPiece(Fish, [-0.26, 0.07, -0.30, 0.03, -0.26, -0.01, -0.22, 0.03, -0.26, 0.07]);      // eye
+  AddPiece(Fish, [-0.26, 0.07, 0.27, 0.02], false);
+  AddPiece(Fish, [0.27, 0.02, 0.02, -0.20, -0.25, -0.22, -0.50, 0.0]);              // body
+  AddPiece(Fish, [-0.50, 0.0, -0.25, 0.22, 0.02, 0.20, 0.28, -0.03, 0.50, -0.24]);
+  AddPiece(Fish, [0.50, -0.24, 0.42, 0.0, 0.50, 0.25]);                             // tail
+  AddPiece(Fish, [0.50, 0.25, 0.38, 0.12, 0.25, 0.0]);
+  Drawings[1] := PenPath(Fish);
+end;
+
+// What the pen should do at a reading: wait in the air above the start while the finger presses, then draw.
+function Wanted(Side, Reading, Output: integer): double;
+begin
+  Result := Drawings[Side][Max(0, Reading - cPressReads), Output];
+end;
+
+// ---- the block ---------------------------------------------------------------------------------------------------------
+
+procedure BuildBlock();
+var
+  i, j, n: integer;
+  u, v: double;
+
+  procedure Link(P, Q: integer);
+  begin
+    if (P < cCols) and (Q < cCols) then exit;        // both are glued to the plate
+    SetLength(Springs, Length(Springs) + 1);
+    with Springs[High(Springs)] do
+    begin
+      a := P; b := Q;
+      Rest := Hypot(Home.x[P] - Home.x[Q], Home.y[P] - Home.y[Q]);
+      Stiffness := cSpring * (0.8 + 0.4 * Random);   // every block is a little uneven inside, in its own way
+    end;
+  end;
+
+  procedure Fill(P, Q, R: integer);
+  begin
+    SetLength(Triangles, Length(Triangles) + 1);
+    with Triangles[High(Triangles)] do
+    begin
+      a := P; b := Q; c := R;
+      Area := 0.5 * ((Home.x[Q] - Home.x[P]) * (Home.y[R] - Home.y[P])
+        - (Home.x[R] - Home.x[P]) * (Home.y[Q] - Home.y[P]));
+    end;
+  end;
+
+begin
+  FillChar(Home, SizeOf(Home), 0);
+  for j := 0 to cRows - 1 do
+    for i := 0 to cCols - 1 do
+    begin
+      u := 2 * i / (cCols - 1) - 1;
+      v := j / (cRows - 1);
+      Home.x[j * cCols + i] := u * (1 - 0.30 * v - 0.12 * v * v * v);        // narrower and rounder at the top
+      Home.y[j * cCols + i] := cHeight * v * (1 - 0.09 * u * u * u * u * v);
+    end;
+  for j := 0 to cRows - 1 do
+    for i := 0 to cCols - 1 do
+    begin
+      n := j * cCols + i;
+      if i < cCols - 1 then Link(n, n + 1);
+      if j < cRows - 1 then Link(n, n + cCols);
+      if (i = cCols - 1) or (j = cRows - 1) then continue;
+      Link(n, n + cCols + 1);
+      Link(n + 1, n + cCols);
+      Fill(n, n + 1, n + cCols);
+      Fill(n + 1, n + cCols + 1, n + cCols);
+      Fill(n, n + 1, n + cCols + 1);
+      Fill(n, n + cCols + 1, n + cCols);
+    end;
+end;
+
+// Every poke is a little different.
+function RandomPoke(Side: integer): TPoke;
+begin
+  Result.Side := Side;
+  Result.Height := 0.72 + 0.06 * (2 * Random - 1);           // where on the side, in heights of the block
+  Result.Depth := 0.45 * (1 + 0.12 * (2 * Random - 1));      // how far the fingertip goes past the surface
+  Result.Angle := 0.35 + 0.10 * (2 * Random - 1);            // how steeply down, in radians
+end;
+
+// The fingertip's centre, Time seconds after it started to move.
+procedure FingerAt(const Poke: TPoke; Time: double; out X, Y: double);
+var
+  row, share, reach: double;
+  m, inwards: integer;
+begin
+  row := Poke.Height * (cRows - 1);
+  share := Frac(row);
+  m := Trunc(row) * cCols + Poke.Side * (cCols - 1);         // the mass on the side just below the poke
+  inwards := 1 - 2 * Poke.Side;
+  reach := Sqr(Sin(Pi * Time / cPressTime)) * (Poke.Depth + 0.03) - (cFinger + 0.03);
+  X := Home.x[m] * (1 - share) + Home.x[m + cCols] * share + inwards * Cos(Poke.Angle) * reach;
+  Y := Home.y[m] * (1 - share) + Home.y[m + cCols] * share - Sin(Poke.Angle) * reach;
+end;
+
+// One poke: how far every spring is stretched at every reading, while the finger presses and while the pen draws.
+function Wobble(const Poke: TPoke; const Material: TMaterial): TStretches;
+var
+  Body: TBody;
+  fx, fy: array[0..cMasses - 1] of double;
+  r, step, i: integer;
+  time, dt, fingerX, fingerY, dx, dy, d, force, motion: double;
+  atRest: boolean;
+begin
+  SetLength(Result, cReads, Length(Springs));
+  Body := Home;
+  time := 0;
+  dt := 1 / (cReadRate * Material.StepsPerRead);
+  atRest := false;
+  for r := 0 to cReads - 1 do
+  begin
+    for i := 0 to High(Springs) do
+      with Springs[i] do Result[r, i] := Hypot(Body.x[a] - Body.x[b], Body.y[a] - Body.y[b]) - Rest;
+    if atRest then continue;
+    for step := 1 to Material.StepsPerRead do
+    begin
+      for i := 0 to cMasses - 1 do
+      begin
+        fx[i] := -Material.AirDrag * Body.vx[i];
+        fy[i] := -Material.AirDrag * Body.vy[i];
+      end;
+      for i := 0 to High(Springs) do
+        with Springs[i] do
+        begin
+          dx := Body.x[b] - Body.x[a];
+          dy := Body.y[b] - Body.y[a];
+          d := Sqrt(dx * dx + dy * dy);
+          dx := dx / d;
+          dy := dy / d;
+          force := Material.Stiffness * Stiffness * (d - Rest)
+            + Material.SpringDrag * ((Body.vx[b] - Body.vx[a]) * dx + (Body.vy[b] - Body.vy[a]) * dy);
+          fx[a] := fx[a] + force * dx; fy[a] := fy[a] + force * dy;
+          fx[b] := fx[b] - force * dx; fy[b] := fy[b] - force * dy;
+        end;
+      for i := 0 to High(Triangles) do
+        with Triangles[i] do
+        begin
+          d := 0.5 * ((Body.x[b] - Body.x[a]) * (Body.y[c] - Body.y[a]) - (Body.x[c] - Body.x[a]) * (Body.y[b] - Body.y[a]));
+          force := -0.5 * Material.Stiffness * cPressure * (d - Area) / cTypicalArea;
+          fx[a] := fx[a] + force * (Body.y[b] - Body.y[c]); fy[a] := fy[a] + force * (Body.x[c] - Body.x[b]);
+          fx[b] := fx[b] + force * (Body.y[c] - Body.y[a]); fy[b] := fy[b] + force * (Body.x[a] - Body.x[c]);
+          fx[c] := fx[c] + force * (Body.y[a] - Body.y[b]); fy[c] := fy[c] + force * (Body.x[b] - Body.x[a]);
+        end;
+      if time < cPressTime then
+      begin
+        FingerAt(Poke, time, fingerX, fingerY);
+        for i := cCols to cMasses - 1 do
+        begin
+          dx := Body.x[i] - fingerX;
+          dy := Body.y[i] - fingerY;
+          d := Sqrt(dx * dx + dy * dy);
+          if d >= cFinger then continue;
+          fx[i] := fx[i] + cTouch * (cFinger - d) * dx / d;
+          fy[i] := fy[i] + cTouch * (cFinger - d) * dy / d;
+        end;
+      end;
+      for i := cCols to cMasses - 1 do
+      begin
+        Body.vx[i] := Body.vx[i] + dt * fx[i]; Body.vy[i] := Body.vy[i] + dt * fy[i];
+        Body.x[i] := Body.x[i] + dt * Body.vx[i]; Body.y[i] := Body.y[i] + dt * Body.vy[i];
+      end;
+      time := time + dt;
+    end;
+    if time < cPressTime + 0.1 then continue;
+    motion := 0;                                     // a block that has come to rest needs no more computing
+    for i := 0 to cMasses - 1 do motion := motion + Sqr(Body.vx[i]) + Sqr(Body.vy[i]);
+    atRest := motion < 1e-14;
+  end;
+end;
+
+type
+  // Simulates a list of pokes on all CPU cores; the pokes do not depend on each other.
+  TWobbler = class
+  private
+    FMaterial: TMaterial;
+    FPokes: TPokes;
+    FWobbles: TWobbles;
+    procedure SimulateShare(Index, ThreadCount: integer);
+  public
+    procedure Collect(Count: integer; const Material: TMaterial; out Pokes: TPokes; out Wobbles: TWobbles);
+  end;
+
+procedure TWobbler.SimulateShare(Index, ThreadCount: integer);
+var
+  i: integer;
+begin
+  i := Index;
+  while i < Length(FPokes) do
+  begin
+    FWobbles[i] := Wobble(FPokes[i], FMaterial);
+    Inc(i, ThreadCount);
+  end;
+end;
+
+procedure TWobbler.Collect(Count: integer; const Material: TMaterial; out Pokes: TPokes; out Wobbles: TWobbles);
+var
+  i: integer;
+begin
+  FMaterial := Material;
+  SetLength(FPokes, Count);
+  for i := 0 to Count - 1 do FPokes[i] := RandomPoke(i mod 2);
+  FWobbles := nil;
+  SetLength(FWobbles, Count);
+  CreateNeuralThreadListIfRequired();
+  fNTL.StartProc(@SimulateShare);
+  Pokes := Copy(FPokes);
+  Wobbles := FWobbles;
+end;
+
+// The springs' typical (root mean square) stretch between two readings.
+function TypicalStretch(const Wobbles: TWobbles; FirstRead, LastRead: integer): double;
+var
+  i, r, k: integer;
+  sum: double;
+begin
+  sum := 0;
+  for i := 0 to High(Wobbles) do
+    for r := FirstRead to LastRead do
+      for k := 0 to High(Springs) do sum := sum + Sqr(double(Wobbles[i][r, k]));
+  Result := Sqrt(sum / (Length(Wobbles) * double(LastRead - FirstRead + 1) * Length(Springs)));
+end;
+
+// ---- the one trained layer -------------------------------------------------------------------------------------------
+
+// One noisy reading: the first half of the signals are the stretched springs, the second half the squashed ones.
+procedure ReadSensors(const Stretch: array of single; Noise, Scale: double; Signals: TNNetVolume);
+var
+  k: integer;
+  s: double;
+begin
+  for k := 0 to High(Springs) do
+  begin
+    s := (Stretch[k] + RandG(0, Noise)) * Scale;
+    Signals.FData[k] := Max(s, 0);
+    Signals.FData[Length(Springs) + k] := Max(-s, 0);
+  end;
+end;
+
+// Ridge regression: solves (S'S / rows + ridge) W = S'T / rows, with S the signals (and a 1 for the bias), T the pen.
+function FitReadout(const Pokes: TPokes; const Wobbles: TWobbles; Noise, Scale: double): TNNet;
+var
+  inputs, n, i, r, p, q, o, rows: integer;
+  A, B, OnePoke: array of TNeuralFloat;
+  SumA, SumB: array of double;
+  Signals: TNNetVolume;
+begin
+  inputs := 2 * Length(Springs);
+  n := inputs + 1;
+  SetLength(A, n * n); SetLength(OnePoke, n * n); SetLength(SumA, n * n);
+  SetLength(B, n * cOutputs); SetLength(SumB, n * cOutputs);
+  Signals := TNNetVolume.Create(n);
+  Signals.FData[inputs] := 1;
+  rows := 0;
+  for i := 0 to High(Pokes) do
+  begin
+    FillChar(OnePoke[0], Length(OnePoke) * SizeOf(TNeuralFloat), 0);
+    r := i mod 3;                                    // every third reading is plenty
+    while r < cReads do
+    begin
+      ReadSensors(Wobbles[i][r], Noise, Scale, Signals);
+      for p := 0 to n - 1 do
+      begin
+        if Signals.FData[p] = 0 then continue;
+        // S'S is symmetric: only its upper half is summed
+        TNNetVolume.MulAdd(TNeuralFloatArrPtr(@OnePoke[p * n + p]), TNeuralFloatArrPtr(@Signals.FData[p]), Signals.FData[p], n - p);
+        for o := 0 to cOutputs - 1 do
+          SumB[p * cOutputs + o] := SumB[p * cOutputs + o] + Signals.FData[p] * Wanted(Pokes[i].Side, r, o);
+      end;
+      Inc(rows);
+      Inc(r, 3);
+    end;
+    for p := 0 to High(SumA) do SumA[p] := SumA[p] + OnePoke[p];
+  end;
+  Signals.Free;
+  for p := 0 to n - 1 do
+    for q := p to n - 1 do
+    begin
+      A[p * n + q] := SumA[p * n + q] / rows + cRidge * Ord((p = q) and (p < inputs));      // no ridge on the bias
+      A[q * n + p] := A[p * n + q];
+    end;
+  for p := 0 to High(B) do B[p] := SumB[p] / rows;
+  if not NeuralLinearSolve(A, B, n, cOutputs) then raise Exception.Create('The readout has no solution.');
+
+  Result := TNNet.Create();
+  Result.AddLayer([TNNetInput.Create(inputs), TNNetFullConnectLinear.Create(cOutputs)]);
+  for o := 0 to cOutputs - 1 do
+  begin
+    for q := 0 to inputs - 1 do Result.GetLastLayer().Neurons[o].Weights.FData[q] := B[q * cOutputs + o];
+    Result.GetLastLayer().Neurons[o].BiasWeight := B[inputs * cOutputs + o];
+  end;
+end;
+
+// ---- the test ----------------------------------------------------------------------------------------------------------
+
+function Draw(Readout: TNNet; const Stretches: TStretches; Noise, Scale: double): TPenPath;
+var
+  r, o: integer;
+  Signals: TNNetVolume;
+begin
+  Signals := TNNetVolume.Create(2 * Length(Springs));
+  for r := 0 to cDrawReads - 1 do
+  begin
+    ReadSensors(Stretches[cPressReads + r], Noise, Scale, Signals);
+    Readout.Compute(Signals);
+    for o := 0 to cOutputs - 1 do Result[r, o] := Readout.GetLastLayer().Output.FData[o];
+  end;
+  Signals.Free;
+end;
+
+// MeanError: the mean distance to the wanted pen position while the pen should be down (the drawings are about 1 wide).
+// PenRight: the share of the time with the pen rightly down or up.
+procedure Judge(const Pen, Truth: TPenPath; out MeanError, PenRight: double);
+var
+  r, down: integer;
+begin
+  MeanError := 0; PenRight := 0; down := 0;
+  for r := 0 to cDrawReads - 1 do
+  begin
+    if (Pen[r, cPenDown] > 0.5) = (Truth[r, cPenDown] > 0.5) then PenRight := PenRight + 1 / cDrawReads;
+    if Truth[r, cPenDown] < 0.5 then continue;
+    MeanError := MeanError + Hypot(Pen[r, cPenX] - Truth[r, cPenX], Pen[r, cPenY] - Truth[r, cPenY]);
+    Inc(down);
+  end;
+  MeanError := MeanError / down;
+end;
+
+function OnScreen(const Pen: TPenPath): TScreen;
+var
+  r, k, x, y: integer;
+begin
+  for y := 0 to cShowRows - 1 do Result[y] := StringOfChar(' ', cShowCols);
+  for r := 0 to cDrawReads - 2 do
+    if (Pen[r, cPenDown] > 0.5) and (Pen[r + 1, cPenDown] > 0.5) then
+      for k := 0 to 3 do                             // points between two readings close the gaps
+      begin
+        x := Round((Pen[r, cPenX] + k / 4 * (Pen[r + 1, cPenX] - Pen[r, cPenX]) + 0.55) / 1.1 * (cShowCols - 1));
+        y := Round((0.55 - Pen[r, cPenY] - k / 4 * (Pen[r + 1, cPenY] - Pen[r, cPenY])) / 1.0 * (cShowRows - 1));
+        if InRange(x, 0, cShowCols - 1) and InRange(y, 0, cShowRows - 1) then Result[y][x + 1] := '#';
+      end;
+end;
+
+var
+  Pokes, NewPokes: TPokes;
+  Wobbles, NewWobbles: TWobbles;
+  Wobbler: TWobbler;
+  Readout: TNNet;
+  Pen: TPenPath;
+  Screens: array[TArm, 0..1] of TScreen;             // the first new poke on each side
+  Arm: TArm;
+  seed, trainCount, i, y, good, rightAnimal: integer;
+  noise, stretch, late, scale, error, penRight, otherError, otherPen, sumError, worst: double;
+begin
+  DefaultFormatSettings.DecimalSeparator := '.';
+  seed := StrToIntDef(ParamStr(1), 1);
+  trainCount := StrToIntDef(ParamStr(2), 200);
+  MakeDrawings();
+  RandSeed := 1000 * seed;
+  BuildBlock();
+  WriteLn(Format('Seed %d: %d masses, %d springs, %d signals; %d pokes to train the readout, %d new pokes to test it.',
+    [seed, cMasses, Length(Springs), 2 * Length(Springs), trainCount, cTestPokes]));
+  WriteLn;
+  WriteLn('                        stretch / noise');
+  WriteLn('block              while drawing  at the end  good drawings  right animal  mean error   worst');
+  Wobbler := TWobbler.Create();
+  for Arm in TArm do
+  begin
+    if Arm <> arWoodFine then                        // that one uses the wobbles of the wood again
+    begin
+      RandSeed := 1000 * seed + 1;                   // both blocks get exactly the same pokes
+      Wobbler.Collect(trainCount, cMaterials[Arm], Pokes, Wobbles);
+      Wobbler.Collect(cTestPokes, cMaterials[Arm], NewPokes, NewWobbles);
+      stretch := TypicalStretch(Wobbles, cPressReads, cReads - 1);
+      late := TypicalStretch(Wobbles, cReads - 30, cReads - 1);
+    end;
+    if Arm <> arWood then noise := cNoise * stretch;           // the plain wood has the jelly's sensors
+    scale := 1 / Max(stretch, noise);                          // signals of about 1
+    RandSeed := 1000 * seed + 2;
+    Readout := FitReadout(Pokes, Wobbles, noise, scale);
+    good := 0; rightAnimal := 0; sumError := 0; worst := 0;
+    for i := 0 to cTestPokes - 1 do
+    begin
+      Pen := Draw(Readout, NewWobbles[i], noise, scale);
+      if i < 2 then Screens[Arm, i] := OnScreen(Pen);
+      Judge(Pen, Drawings[NewPokes[i].Side], error, penRight);
+      Judge(Pen, Drawings[1 - NewPokes[i].Side], otherError, otherPen);
+      Inc(rightAnimal, Ord(error < otherError));
+      Inc(good, Ord((error < otherError) and (error < cGoodError) and (penRight >= cGoodPen)));
+      sumError := sumError + error;
+      worst := Max(worst, error);
+    end;
+    WriteLn(Format('%-19s %12.3f %11.3f %7d of %d %13d %9.1f %% %5.1f %%', [cArms[Arm], stretch / noise, late / noise,
+      good, cTestPokes, rightAnimal, 100 * sumError / cTestPokes, 100 * worst]));
+    Flush(Output);
+    Readout.Free;
+  end;
+  Wobbler.Free;
+  for Arm := arJelly to arWood do
+  begin
+    WriteLn;
+    WriteLn(Format('%s: the first new poke on the left (wanted: a cat) and on the right (wanted: a fish)', [cArms[Arm]]));
+    for y := 0 to cShowRows - 1 do WriteLn(TrimRight(Screens[Arm, 0][y] + '|' + Screens[Arm, 1][y]));
+  end;
+end.
