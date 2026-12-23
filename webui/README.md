@@ -230,6 +230,10 @@ Music restores only the description and seed settings. Both screens keep
 values between slider steps until you move that slider. Synth Sound shows
 durations to the nearest millisecond.
 
+On Speak, Music and Image, **Undo** under the text box brings back the form
+from before the reuse, with its model and, on Image, its picture. It goes
+away when you change the form or start a job.
+
 With at least two clips on the same screen, choose **Compare A/B**.
 The player sets the current clip as **B** and the next row in the list as
 **A**. If B is the last row, the player uses the first row for A. Use

@@ -448,6 +448,7 @@
     },
     onStarted: endSeries,
     settingsFromOutput: settingsFromOutput,
+    hideReuseNote: hideReuseNote,
     hasMp3: true,
     playerId: 'speak-player',
     resultActionIds: { reuse: 'speak-reuse', remove: 'speak-delete' },

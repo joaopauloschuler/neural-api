@@ -1343,7 +1343,8 @@ h3[tabindex="-1"]:focus {
   font-size: 0.875rem;
 }
 
-.chat-undo .text-button {
+.chat-undo .text-button,
+.reuse-undo .text-button {
   color: var(--bs-primary-text-emphasis);
   font-weight: 600;
 }

@@ -354,6 +354,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | Returns the values for Reuse settings. Music and Image use the checkpoint and resolved seed alongside the form values; Speak selects the checkpoint and returns the text and speed (see [Speak](#speak)). Without this function, the component uses `output.settings`. |
 | Optional: `reuseFocus()` | The element Reuse settings focuses (Synth Sound: the sound picker); default the form's first field |
+| Optional: `hideReuseNote()`, `pictureChoice` | With `hideReuseNote` (Speak, Music, Image) the component offers Undo after Reuse settings; Undo calls it to drop the note of the reuse. `pictureChoice`: the picture choice Undo also puts back (Image) |
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
@@ -366,7 +367,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
-sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output),
+sendBody(body), showResult(output, isNew, seekTime), applySettings(values), reuseSettings(output), forgetReuse(),
 deleteOutput(output, button), refreshRecent(showMore), currentOutput(), outputs(), findOutput(id),
 shownIds() (the rows a search leaves visible, and the result shown large), isBusy(), isBatchRunning(), isBatchPosting()}` (the last two: a named run, below, exists, or still sends). `sendBody` starts a job with that body, not from the form (Enlarge
 again); a job the screen shows gives way to the new one, and its result is
@@ -457,6 +458,17 @@ kept output is listed; `#<screen>-recent-note` holds the note made from `keptNou
 Delete asks through `webui.confirm`. `reuseSettings` passes the output's
 settings to `applySettings`, which writes, saves and validates the form,
 then focuses `reuseFocus()` or the first editable field.
+
+**Undo of Reuse settings.** `reuseSettings` keeps the earlier form values, model
+id and picture (`currentForm`) in `formBeforeReuse` and shows `tpl-reuse-undo`
+after `#<screen>-reuse-note` when one of them changed. A second reuse of the same
+result keeps the first copy. There is no Undo while the earlier model's details
+or the earlier picture are still on their way from the server. `onFormChange`,
+`submit` and `forgetReuse()` (Image: another picture) end it.
+`undoReuse` writes the form twice: first so that nothing of the reuse waits for
+model details, then after `checkpoints.select`, because the reused model's limits
+may have cut a value. When the earlier model is no longer on the server, the
+chosen model stays.
 
 **Search in the recent list.** `wireSearch` puts a clone of
 `tpl-recent-search` beside the section's `.recent-heading` and builds its
@@ -1428,14 +1440,15 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | `isConverted(item)`, `fileToSend(item)` | Whether the upload starts with "Preparing…"; the `Blob` to upload or a promise of it (called inside the upload's promise chain, so a throw ends the upload state and shows in the error area) |
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
-| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out and Classify set it |
+| Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out and Classify set it; Image only ends the Undo of Reuse settings there |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
 
 It returns `{choose(file), chooseOutput(kind, output, name), reserve(name),
 fail(serial, text), clear(), render(), reason(), sourceBody(), chosen(),
-isUploading()}`. The chosen item is `{file, output, name, isReading,
-problem}` plus the fields `take` adds. `reason()` is "Wait until … has been
+restore(item), isUploading()}`. The chosen item is `{file, output, result, name,
+isReading, problem}` plus the fields `take` adds. `restore(item)` puts back an
+item of `chosen()` (null: none); it reads a file again. `reason()` is "Wait until … has been
 read." while it is read, then the item's `problem` (a failed read or `fail`),
 then `problemText`; `''` when it fits or nothing is chosen. `reserve(name)`
 shows a file on its way (`words.reading`) and returns a serial;

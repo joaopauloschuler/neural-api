@@ -495,6 +495,14 @@
       return shapeText(width, height, editLimits());
     },
     isAccepting: isEditOffered,
+    // Another picture is a change of the form, which ends the Undo of Reuse settings.
+    takeFiles: function () {
+      taskScreen.forgetReuse();
+      return false;
+    },
+    onMadeSmaller: function () {
+      taskScreen.forgetReuse();
+    },
     waitingButtons: [removePictureButton],
     canMakeSmaller: true,
     onChange: function () {
@@ -598,7 +606,8 @@
       webui.checkpoints.select('image', model.id);
     }
     choice.chooseOutput(kind, output, name);
-    byId('image-reuse-note').hidden = true;
+    taskScreen.forgetReuse();
+    hideReuseNote();
     if (window.location.hash === '#image') {
       promptBox.focus();
       promptBox.scrollIntoView({ block: 'nearest' });
@@ -607,6 +616,10 @@
     webui.openScreen('image', function () {
       promptBox.focus();
     });
+  }
+
+  function hideReuseNote() {
+    byId('image-reuse-note').hidden = true;
   }
 
   function imageName(output) {
@@ -769,7 +782,7 @@
   // The size as width and height; only the Advanced values the user typed. An edit
   // uploads its picture first and sends no size and no sampler.
   function requestBody(values) {
-    byId('image-reuse-note').hidden = true;
+    hideReuseNote();
     if (isEditing()) {
       return choice.sourceBody().then(function (body) {
         body.prompt = values.prompt;
@@ -1010,6 +1023,8 @@
     batchBodies: batchBodies,
     batchPartName: 'Image',
     settingsFromOutput: settingsFromOutput,
+    hideReuseNote: hideReuseNote,
+    pictureChoice: choice,
     resultBodyId: 'image-result-figure',
     recentListId: 'image-gallery',
     phaseRules: phaseRules,
@@ -1039,6 +1054,7 @@
   });
   removePictureButton.addEventListener('click', function () {
     choice.clear();
+    taskScreen.forgetReuse();
     chooseButton.focus();
   });
 

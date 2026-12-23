@@ -86,7 +86,8 @@
     var chooseOtherButton = byId(prefix + '-choose-other');
     var sendStatus = byId(prefix + '-send-status');
     var waitingButtons = [chooseButton, chooseOtherButton].concat(config.waitingButtons || []);
-    // {file, output ({kind, id} of an earlier result, no file), name, isReading, problem}
+    // {file, output ({kind, id} of an earlier result, no file) and result (that result as the
+    // server listed it), name, isReading, problem}
     // plus the fields the kind's read() gives (take()).
     var chosen = null;
     var chooseSerial = 0;
@@ -224,10 +225,27 @@
       chooseSerial += 1;
       var item = newItem(null, name, false);
       item.output = { kind: kind, id: output.id };
+      item.result = output;
       setChosen(item);
       config.takeOutput(item, output);
       render();
       config.onChange();
+    }
+
+    // Puts back an item chosen() gave earlier (null: none). A file is read again, since its details were freed.
+    function restore(item) {
+      if (item === chosen) {
+        return;
+      }
+      if (!item) {
+        clear();
+      } else if (item.file) {
+        choose(item.file);
+      } else if (item.output) {
+        chooseOutput(item.output.kind, item.result, item.name);
+      } else {
+        fail(reserve(item.name), item.problem);
+      }
     }
 
     // The files of one choice, drop or paste: config.takeFiles may take them all, else the first is chosen.
@@ -329,6 +347,7 @@
       reserve: reserve,
       fail: fail,
       clear: clear,
+      restore: restore,
       render: render,
       reason: reason,
       sourceBody: sourceBody,

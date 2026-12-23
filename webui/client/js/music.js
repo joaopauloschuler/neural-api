@@ -127,8 +127,12 @@
     };
   }
 
-  function requestBody(values) {
+  function hideReuseNote() {
     reuseNote.hidden = true;
+  }
+
+  function requestBody(values) {
+    hideReuseNote();
     return advanced.addToBody(values, { prompt: values.prompt, seconds: values.seconds });
   }
 
@@ -225,6 +229,7 @@
     batchBodies: clipCount.bodies,
     batchPartName: 'Clip',
     settingsFromOutput: settingsFromOutput,
+    hideReuseNote: hideReuseNote,
     hasMp3: true,
     playerId: 'music-player',
     compareClips: true,

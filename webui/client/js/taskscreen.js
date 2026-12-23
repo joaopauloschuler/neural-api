@@ -95,6 +95,8 @@
     var linkedId = null;          // the output the page's address names on this screen, see openAddress
     var isLinkedMissing = false;  // the server no longer has it
     var linkNotice = alertLine(prefix + '-link-notice');
+    var reuseUndoLine = config.hideReuseNote ? webui.cloneTemplate('tpl-reuse-undo') : null;
+    var formBeforeReuse = null;   // see currentForm; set while reuseUndoLine shows
 
     // A word of config that may depend on the job or output (Image: an edit or a new image).
     function word(name, subject) {
@@ -140,6 +142,7 @@
     }
 
     function onFormChange() {
+      forgetReuse();
       rememberForm();
       validate();
     }
@@ -754,6 +757,7 @@
       }
       var values = config.readForm();
       var hadFocus = document.activeElement === submitButton || form.contains(document.activeElement);
+      forgetReuse();
       send(function () {
         return config.requestBody(values);
       }, hadFocus);
@@ -1630,12 +1634,74 @@
     }
 
     function reuseSettings(output) {
+      // A second press on the same result keeps the form from before the first one.
+      var before = formBeforeReuse && formBeforeReuse.outputId === output.id ? formBeforeReuse
+        : reuseUndoLine && currentForm(output.id);
       applySettings(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
+      if (before && isFormChangedSince(before)) {
+        formBeforeReuse = before;
+        reuseUndoLine.hidden = false;
+        webui.announce(reuseUndoLine.querySelector('span').textContent);
+      }
+    }
+
+    // What Undo puts back after the reuse of outputId; null while a part of it is still being read:
+    // the model's details, or a picture on its way from the server.
+    function currentForm(outputId) {
+      var entry = webui.checkpoints.selected(config.task);
+      var picture = config.pictureChoice ? config.pictureChoice.chosen() : null;
+      if ((entry && !webui.checkpoints.hasDetails(entry)) || (picture && picture.isReading && !picture.file)) {
+        return null;
+      }
+      return { outputId: outputId, values: config.readForm(), modelId: entry && entry.id, picture: picture };
+    }
+
+    function isFormChangedSince(before) {
+      var entry = webui.checkpoints.selected(config.task);
+      return JSON.stringify(config.readForm()) !== JSON.stringify(before.values) ||
+        (entry && entry.id) !== before.modelId ||
+        Boolean(config.pictureChoice) && config.pictureChoice.chosen() !== before.picture;
+    }
+
+    // The form was changed after the reuse, or sent: Undo would lose more than the reuse.
+    function forgetReuse() {
+      if (reuseUndoLine) {
+        formBeforeReuse = null;
+        reuseUndoLine.hidden = true;
+      }
+    }
+
+    function undoReuse() {
+      var before = formBeforeReuse;
+      var checkpoints = webui.checkpoints;
+      var entry = checkpoints.selected(config.task);
+      config.hideReuseNote();
+      // First, so that no value of the reuse still waits for a model's details.
+      config.writeForm(before.values);
+      if (config.pictureChoice) {
+        config.pictureChoice.restore(before.picture);
+      }
+      if ((entry && entry.id) !== before.modelId && checkpoints.onDisk(config.task).some(function (other) {
+        return other.id === before.modelId;
+      })) {
+        checkpoints.select(config.task, before.modelId);
+        // The limits of the reused model may have cut the values above.
+        config.writeForm(before.values);
+      } else {
+        checkpoints.notify(); // Speak shows the voice on webui:checkpoint
+      }
+      onFormChange();
+      focusFirstField();
+      webui.announce('The earlier form is back.');
     }
 
     function applySettings(values) {
       config.writeForm(values);
       onFormChange();
+      focusFirstField();
+    }
+
+    function focusFirstField() {
       // The screen's own choice (config.reuseFocus), else the form's first field the user types in (not the
       // hidden file input of a picture choice).
       var firstField = (config.reuseFocus && config.reuseFocus()) ||
@@ -1905,6 +1971,10 @@
     }
     linkNotice.classList.add('mb-3');
     byId(prefix + '-result').before(linkNotice);
+    if (reuseUndoLine) {
+      byId(prefix + '-reuse-note').after(reuseUndoLine);
+      reuseUndoLine.querySelector('button').addEventListener('click', undoReuse);
+    }
     wireResultActions();
     wireSearch();
     wireSelection();
@@ -1989,6 +2059,7 @@
       showResult: showOtherResult,
       applySettings: applySettings,
       reuseSettings: reuseSettings,
+      forgetReuse: forgetReuse,
       deleteOutput: deleteOutput,
       refreshRecent: refreshRecent,
       currentOutput: function () {
