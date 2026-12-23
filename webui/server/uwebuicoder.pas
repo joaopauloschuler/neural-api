@@ -39,7 +39,7 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver, neuralchathttp,
   uwebuijobs, uwebuihttp, uwebuicheckpoints, uwebuichat, uwebuisettings,
-  ncbackend, ncapproval, ncagent;
+  ncbackend, ncapproval, ncagent, nctools;
 
 const
   // The events kept for the page; the oldest go first.
@@ -67,6 +67,7 @@ type
     Reply: TNCReply;
     InputTokens, OutputTokens: integer;
     ContextLength: integer; // set before the reply starts; 0 = not loaded
+    TakesPictures: boolean; // set with ContextLength
     // OnText (may be nil) is called on the compute thread.
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
@@ -86,6 +87,8 @@ type
     // Of the last reply: the engine itself belongs to the compute thread.
     FContextLength: integer;
     FTokensPerByte: double;
+    // Of the files of the model until its first reply, then of the engine.
+    FTakesPictures: boolean;
   public
     // Owns none of them.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -98,6 +101,7 @@ type
     function ContextLength(): integer; override;
     // Scaled from the last reply's exact count; an estimate before it.
     function CountTokens(const Messages: TNCMessages): integer; override;
+    function TakesPictures(): boolean; override;
   end;
 
   TWebUICoderSession = class;
@@ -134,6 +138,7 @@ type
     FBackend: TNCBackend;
     FApproval: TWebUICoderApproval;
     FLoop: TNCAgentLoop;          // the turn's thread uses it while FIsRunning
+    FTools: TNCTools;             // all that were found, for models of any kind
     FTurn: TWebUICoderTurn;       // the last one, nil before the first
     FIsRunning, FIsStopping: boolean;
     FSessionId: Int64;
@@ -216,7 +221,7 @@ type
 implementation
 
 uses
-  neuralchatengine, nctags, nctools, ncconversation, nclocalbackend,
+  neuralchatengine, neuralpretrained, nctags, ncconversation, nclocalbackend,
   // JSONString only: the web UI has no provider.
   nchttpbackend;
 
@@ -239,6 +244,45 @@ function TextOrNull(const Text: string): TJSONData;
 begin
   if Text = '' then Result := TJSONNull.Create()
   else Result := TJSONString.Create(JSONString(Text));
+end;
+
+// Whether the files in ModelDir have a vision tower, by the engine's own test. Not
+// ChatAttachmentKindsOnDisk: that one knows the Gemma 4 family only.
+function HasVisionOnDisk(const ModelDir: string): boolean;
+var
+  Config: TChatAttachmentConfig;
+  Problem: string;
+begin
+  Result := ReadChatAttachmentConfig(ModelDir, ReadModelType(
+    IncludeTrailingPathDelimiter(ModelDir) + 'config.json'), Config, Problem) and
+    Config.HasVision;
+end;
+
+// The "pictures" of an output event: names and sizes, no pixels.
+function PicturesJSON(const Pictures: TNCPictures): TJSONArray;
+var
+  Picture: TNCPicture;
+  Fields: TJSONObject;
+begin
+  Result := TJSONArray.Create();
+  for Picture in Pictures do
+  begin
+    Fields := TJSONObject.Create();
+    Fields.Add('name', JSONString(Picture.Name));
+    if (Picture.OriginalWidth > 0) and (Picture.OriginalHeight > 0) then
+    begin
+      Fields.Add('original_width', Picture.OriginalWidth);
+      Fields.Add('original_height', Picture.OriginalHeight);
+    end
+    else
+    begin
+      Fields.Add('original_width', TJSONNull.Create());
+      Fields.Add('original_height', TJSONNull.Create());
+    end;
+    Fields.Add('width', Picture.Width);
+    Fields.Add('height', Picture.Height);
+    Result.Add(Fields);
+  end;
 end;
 
 // {"step": Step, "text": Text}
@@ -290,6 +334,7 @@ begin
   Backend := TNCLocalBackend.CreateBorrowed(Engine);
   try
     ContextLength := Backend.ContextLength();
+    TakesPictures := Backend.TakesPictures();
     Backend.StopCheck := @ShouldStop;
     // The backend calls the handler it finds on the engine.
     Engine.OnDecodeStep := @DecodeStep;
@@ -318,12 +363,23 @@ begin
 end;
 
 procedure TWebUICoderBackend.SetTask(const ModelId, Task: string);
+var
+  Local: TWebUICheckpointLocal;
+  ErrorText: string;
 begin
   FJobTitle := WebUIJobTitle('Coder', Task);
   if FModelId = ModelId then exit;
   FModelId := ModelId;
   FContextLength := 0;
   FTokensPerByte := 0;
+  // The system prompt is written before the first reply loads the model.
+  FTakesPictures := FCatalogue.ResolveLocal(ModelId, Local, ErrorText) and
+    HasVisionOnDisk(Local.SourceDirs[0]);
+end;
+
+function TWebUICoderBackend.TakesPictures(): boolean;
+begin
+  Result := FTakesPictures;
 end;
 
 function TWebUICoderBackend.ContextLength(): integer;
@@ -364,7 +420,11 @@ begin
     while not Job.WaitUntilFinished(csWebUICoderPollMs) do
       if StopRequested() then
         FJobSystem.Jobs.RequestCancel(Job.Id, WasActive);
-    if Job.ContextLength > 0 then FContextLength := Job.ContextLength;
+    if Job.ContextLength > 0 then
+    begin
+      FContextLength := Job.ContextLength;
+      FTakesPictures := Job.TakesPictures;
+    end;
     if Job.State = wjsDone then
     begin
       Result := Job.Reply;
@@ -433,7 +493,7 @@ begin
   FApproval := TWebUICoderApproval.Create(Self);
   FLoop := TNCAgentLoop.Create(FBackend, FApproval, '', nil);
   FLoop.WorkingDirectory := Folder;
-  FLoop.Tools := FindInstalledTools(Notice);
+  FTools := FindInstalledTools(Notice);
   if Notice <> '' then WriteLn(MarkControlCharacters(Notice, false));
   FLoop.OnEvent := @TakeAgentEvent;
 end;
@@ -511,6 +571,7 @@ begin
         Fields.Add('exit_code', Event.CommandResult.ExitCode);
         Fields.Add('timed_out', Event.CommandResult.TimedOut);
         Fields.Add('stopped', Event.CommandResult.Stopped);
+        Fields.Add('pictures', PicturesJSON(Event.Pictures));
         AddEvent('output', Fields);
       end;
       nakFileOutcome:
@@ -633,6 +694,8 @@ begin
     FModelName := ModelName;
     if FBackend is TWebUICoderBackend then
       TWebUICoderBackend(FBackend).SetTask(ModelId, Task);
+    // The loop leaves ncshow out when this model takes no pictures.
+    FLoop.Tools := FTools;
     FIsRunning := true;
     try
       FTurn := TWebUICoderTurn.Create(Self, Task); // its events need the lock

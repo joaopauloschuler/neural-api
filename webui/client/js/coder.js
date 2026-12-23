@@ -330,6 +330,21 @@
     finishCard(target, state, fileResultText(event));
   }
 
+  // One line per picture that goes to the model with the output. A line of text only:
+  // the name comes from the model.
+  function addPictures(target, pictures) {
+    var lines = webui.field(target.element, 'pictures');
+    pictures.forEach(function (picture) {
+      var line = document.createElement('div');
+      var originalSize = picture.original_width === null ? ''
+        : ', ' + picture.original_width + 'x' + picture.original_height;
+      setMarkedText(line, 'Shown to the model: ' + picture.name + originalSize +
+        ', sent as ' + picture.width + 'x' + picture.height, UNCLEAR_CHARS);
+      lines.appendChild(line);
+    });
+    lines.hidden = pictures.length === 0;
+  }
+
   function addOutput(event) {
     var target = card && card.tag === 'runcode' ? card : addCard('runcode', null, '');
     var output = webui.field(target.element, 'output');
@@ -346,6 +361,7 @@
       showAll.hidden = true;
       output.focus({ preventScroll: true });
     });
+    addPictures(target, event.pictures);
     if (event.stopped) {
       finishCard(target, 'failed', 'Stopped');
     } else if (event.timed_out) {

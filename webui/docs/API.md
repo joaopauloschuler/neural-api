@@ -4427,7 +4427,7 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 | `approval` | `approval` (the id), `tag` (`runcode`, `savetofile`, `appendtofile`), `content`, `write_target` (the resolved path; null for `runcode`) |
 | `decision` | `approval`, `approved`, `stopped` (true: Stop rejected it) |
 | `file` | `step`, `tag`, `file_name` (as the model wrote it), `write_target` or null, `result` (`done`, `failed`, `not_attempted`, `not_approved`, `stopped`), `error` or null, `file_size` of the whole file or null |
-| `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped` |
+| `output` | `step`, `text` (stdout and stderr; the middle of a long one is left out), `exit_code`, `timed_out`, `stopped`, `pictures`: those that go to the model with this output, `[]` for none. Each has `name` (as the command gave it), `original_width` and `original_height` (null when unknown), `width` and `height` as sent |
 | `reduction` | `step`, `text` (one line for the user), `stage` (`shortened`, `summarized`, `failed`), `step_count`, `tokens_before`, `tokens_after`: old steps were cut to fit the context length |
 | `answer` | `step`, `text`: the final answer |
 | `ended` | `result` (`answered`, `step_limit`, `not_approved`, `context_full`, `stopped`, `error`), `error` (the sentence of `error`, else null), `steps`, `input_tokens`, `output_tokens` |
@@ -4436,6 +4436,14 @@ Every event has `number` (1, 2, ...), `kind` and, except `dropped`, `time_ms`.
 The server keeps the newest `csWebUICoderMaxEvents` events, at most
 `csWebUICoderMaxEventBytes`. `dropped` comes first in a reply that would need
 older ones; its `number` is that of the last one gone.
+
+A model with vision can show itself picture files with the tool
+[`ncshow`](../../neuralcoder/README.md#pictures); for other models the system
+prompt leaves it out. The server finds the tools in its own folder, so build
+`nctree`, `ncedit` and `ncshow` beside it.
+
+A command block with a NUL byte gets no `approval`: its `output` follows
+`commands` at once with exit code 127 and the reason.
 
 As in Chat, the server sends the text of the model unchanged, and the page marks
 control characters where it shows it. Bytes that are not UTF-8 become U+FFFD.

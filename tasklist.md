@@ -5764,5 +5764,3 @@ reviewer.
       MedGemma 2). Open: a run with a real vision checkpoint, on a GPU above
       1B parameters: `NeuralCoder <model-dir> --gpu --auto-approve on -p "Show
       yourself the picture FILE.png with ncshow and describe it."`.
-- [ ] NC7c — Pictures in the web UI coder: the capability from the catalogue,
-      and the names and sizes of the pictures in the `output` event.

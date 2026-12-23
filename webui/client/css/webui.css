@@ -1459,9 +1459,14 @@ h3[tabindex="-1"]:focus {
 
 /* What is approved stays in the order it runs in: right-to-left letters would move the text around them. */
 .coder-card-path,
+.coder-card-pictures,
 .coder-card [data-field="content"] {
   direction: ltr;
   unicode-bidi: bidi-override;
+}
+
+.coder-card-pictures {
+  overflow-wrap: anywhere;
 }
 
 .coder-card-result {

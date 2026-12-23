@@ -39,7 +39,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  nccommand, neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
@@ -1545,14 +1545,26 @@ type
   TCoderScriptBackend = class(TNCBackend)
   public
     Replies: TStringArray;
+    HasVision: boolean;
+    // Of the last request.
+    SystemPrompt: string;
+    RequestPictures: integer;
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
       OnText: TNCTextEvent): TNCReply; override;
+    function TakesPictures(): boolean; override;
   end;
+
+function TCoderScriptBackend.TakesPictures(): boolean;
+begin
+  Result := HasVision;
+end;
 
 function TCoderScriptBackend.Generate(const Messages: TNCMessages;
   const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
 begin
+  SystemPrompt := Messages[0].Content;
+  RequestPictures := PictureCount(Messages);
   if Length(Replies) = 0 then
     raise ENCBackendError.Create('the script has no reply left');
   Result.Text := Replies[0];
@@ -5630,6 +5642,10 @@ function RunWebUISelfTest(): integer;
       'tiny_qwen3_5_w32_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
     csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
       'tokenizer.json');
+    csVisionFiles: array[0..3] of string = ('.safetensors', '_config.json',
+      '_tokenizer.json', '_preprocessor_config.json');
+    csVisionSnapshotFiles: array[0..3] of string = ('model.safetensors',
+      'config.json', 'tokenizer.json', 'preprocessor_config.json');
     csReplacementCharacter = #$EF#$BF#$BD;
     csGetPath = '/api/coder';
     csTaskPath = '/api/coder/task';
@@ -5649,6 +5665,54 @@ function RunWebUISelfTest(): integer;
     LocalServer: TWebUIHTTPServer;
     IsSeen: boolean;
     StartTick: QWord;
+
+    procedure SaveTestPicture(const FileName: string);
+    var
+      Picture: TNNetVolume;
+    begin
+      Picture := TNNetVolume.Create(60, 30, 3, 100);
+      try
+        SaveImageFromVolumeIntoPNGFile(Picture, FileName, {pByteSamples=}true);
+      finally
+        Picture.Free;
+      end;
+    end;
+
+    // The backend of the slot with the tiny vision checkpoint.
+    procedure VisionChecks();
+    var
+      Backend: TWebUICoderBackend;
+      Messages: TNCMessages;
+      TextTokens: integer;
+      IsRightOnDisk: boolean;
+    begin
+      Backend := TWebUICoderBackend.Create(Catalogue, Server.JobSystem,
+        Server.Handler.EngineSettings);
+      try
+        Backend.SetTask('tiny-chat', 'x');
+        IsRightOnDisk := not Backend.TakesPictures();
+        Backend.SetTask('tiny-vision', 'x');
+        IsRightOnDisk := IsRightOnDisk and Backend.TakesPictures();
+        SetLength(Messages, 1);
+        Messages[0] := NCMessage(nrUser, 'the cat');
+        Backend.Generate(Messages, [], nil);
+        TextTokens := Backend.InputTokens;
+        SetLength(Messages[0].Pictures, 1);
+        Messages[0].Pictures[0] := Default(TNCPicture);
+        Messages[0].Pictures[0].PNG := FileBytes(WorkFolder + '/s.png');
+        Messages[0].Pictures[0].Name := 's.png';
+        Messages[0].Pictures[0].Width := 60;
+        Messages[0].Pictures[0].Height := 30;
+        Backend.Generate(Messages, [], nil);
+        Check(IsRightOnDisk and Backend.TakesPictures() and (TextTokens > 0) and
+          (Backend.InputTokens > TextTokens + 2), Format('coder: the files tell' +
+          ' whether a model takes pictures before it is loaded; the tiny vision' +
+          ' model gets the picture (%d tokens, %d without it)',
+          [Backend.InputTokens, TextTokens]));
+      finally
+        Backend.Free;
+      end;
+    end;
 
     procedure Look();
     begin
@@ -5747,6 +5811,11 @@ function RunWebUISelfTest(): integer;
     for FilePos := 0 to High(csFixtureFiles) do
       CopyFixture(FixtureDir + csFixtureFiles[FilePos],
         HubLocalPath('test/tiny-chat', csSnapshotFiles[FilePos]));
+    ForceDirectories(ExtractFileDir(HubLocalPath('test/tiny-vision', 'config.json')));
+    for FilePos := 0 to High(csVisionFiles) do
+      CopyFixture(FixtureDir + 'tiny_qwen3_5_vl' + csVisionFiles[FilePos],
+        HubLocalPath('test/tiny-vision', csVisionSnapshotFiles[FilePos]));
+    SaveTestPicture(WorkFolder + '/s.png');
     Snapshot := nil;
     Server := nil;
     Catalogue := TWebUICheckpointCatalogue.Create;
@@ -5755,8 +5824,12 @@ function RunWebUISelfTest(): integer;
         '{"id": "tiny-chat", "name": "Tiny Chat", "task": "chat", "family":' +
         ' "chat-engine", "description": "d", "recommended": true, "size_bytes":' +
         ' 300000, "sources": [{"repo": "test/tiny-chat", "model_repo": true,' +
-        ' "files": ["tokenizer.json"]}]},' + csNoChatEntries + ']}',
-        'coder-test.json');
+        ' "files": ["tokenizer.json"]}]},' +
+        '{"id": "tiny-vision", "name": "Tiny Vision", "task": "chat", "family":' +
+        ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
+        ' 300000, "sources": [{"repo": "test/tiny-vision", "model_repo": true,' +
+        ' "files": ["tokenizer.json", "preprocessor_config.json"]}]},' +
+        csNoChatEntries + ']}', 'coder-test.json');
 
       StartServer('', nil, nil);
       Text := Server.Call('GET', csGetPath, '');
@@ -5865,6 +5938,35 @@ function RunWebUISelfTest(): integer;
         (LastEvent('ended').Get('result', '') = 'stopped'),
         'coder: Stop kills the running command');
 
+      // Two pictures as ncshow leaves them; the second one without its source.
+      Script.HasVision := true;
+      IsSeen := RunScript(['<runcode>cd "$NEURALCODER_PICTURES" && mkdir 1 2 &&' +
+        ' cp "$OLDPWD/s.png" 1/picture.png && cp 1/picture.png 2 &&' +
+        ' printf "1920x1080\n<b>s.png" >1/source.txt</runcode>', csAnswerReply],
+        'waiting_for_approval') and (Answer(PendingId(), 'true') = '200') and
+        WaitForCoder('idle');
+      Text := '';
+      if LastEvent('output').Find('pictures') <> nil then
+        Text := LastEvent('output').Find('pictures').AsJSON;
+      Check(IsSeen and (Script.RequestPictures = 2) and (Text = '[{ "name" :' +
+        ' "<b>s.png", "original_width" : 1920, "original_height" : 1080, "width"' +
+        ' : 60, "height" : 30 }, { "name" : "picture", "original_width" : null,' +
+        ' "original_height" : null, "width" : 60, "height" : 30 }]'),
+        'coder: the output event names the pictures the model gets: ' + Text);
+      IsSeen := Pos('- ncshow:', Script.SystemPrompt) > 0;
+      if FileExists(OwnDirectory() + '/ncshow') then
+        Check(IsSeen, 'coder: a model that takes pictures is told about ncshow')
+      else Skip('coder: ncshow in the system prompt', 'ncshow is not built');
+
+      Script.HasVision := false;
+      IsSeen := RunScript(['<runcode>echo "[$NEURALCODER_PICTURES]"</runcode>',
+        csAnswerReply], 'waiting_for_approval') and
+        (Answer(PendingId(), 'true') = '200') and WaitForCoder('idle');
+      Check(IsSeen and (Trim(LastEvent('output').Get('text', '')) = '[]') and
+        (LastEvent('output').Arrays['pictures'].Count = 0) and
+        (Pos('- ncshow:', Script.SystemPrompt) = 0),
+        'coder: a model without pictures has no ncshow and no place for pictures');
+
       IsSeen := RunScript([], 'idle');
       Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
         (LastEvent('ended').Get('error', '') = 'the script has no reply left'),
@@ -5911,12 +6013,17 @@ function RunWebUISelfTest(): integer;
       Text := Text + EventKinds();
       Server.Call('POST', csStopPath, '');
       IsSeen := IsSeen and WaitForCoder('idle', 30000);
-      Check(IsSeen and (LastEvent('reply').Get('text', '') <> '') and
+      // Not the text: this model may write a NUL byte, which fpjson drops.
+      Check(IsSeen and (Pos('reply ', EventKinds()) > 0) and
         (LastEvent('ended').Get('result', '') = 'stopped') and
         (Pos('"id" : "tiny-chat"', Server.Call('GET', '/api/system', '')) > 0),
         Format('coder: the model of the slot replies in a compute job and Stop' +
         ' ends it (%d ms): %s', [GetTickCount64() - StartTick, Text +
         LastEvent('ended').AsJSON]));
+      FreeAndNil(Server);
+
+      StartServer('', nil, ['--ctx', '1024', '--max-new-tokens', '3']);
+      VisionChecks();
     finally
       Snapshot.Free;
       Server.Free;
