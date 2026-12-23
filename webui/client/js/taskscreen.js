@@ -629,7 +629,7 @@
 
     // Shows the last output still listed (the user may delete one during the run), or the first with
     // config.showsFirstOfBatch. Several that play in order (config.onBatchEnd) wait on a hidden screen;
-    // nothing starts to play in a hidden page.
+    // the last clip of a run followed in a hidden page (hasRunNotice) does not start to play there.
     function endBatch() {
       var ended = batch;
       var madeCount = ended.outputIds.length;
@@ -643,7 +643,7 @@
       });
       var output = findOutput(listedIds[config.showsFirstOfBatch ? 0 : listedIds.length - 1]);
       var isWaiting = (!!config.onBatchEnd && listedIds.length > 1 && screen.hidden) ||
-        (player !== null && document.hidden);
+        (hasRunNotice && document.hidden);
       batch = null;
       saveBatch();
       if (error) {
