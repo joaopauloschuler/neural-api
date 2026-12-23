@@ -5764,6 +5764,12 @@ reviewer.
       MedGemma 2). Open: a run with a real vision checkpoint, on a GPU above
       1B parameters: `NeuralCoder <model-dir> --gpu --auto-approve on -p "Show
       yourself the picture FILE.png with ncshow and describe it."`.
+- [ ] NC7d — Memory of pictures for a local vision checkpoint.
+      `TNCLocalBackend.Generate` decodes every picture of the conversation
+      again at each step and keeps the pixels until the reply ends; a picture
+      shown with a large `--max-side` can take hundreds of MB. Keep each
+      picture once, at the size the checkpoint's own preprocessing uses,
+      without changing the resulting ids.
 - [ ] NC7c — Pictures in the web UI coder: the capability from the catalogue,
       and the names and sizes of the pictures in the `output` event. Needs
       NC14.
