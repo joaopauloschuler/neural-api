@@ -20,8 +20,9 @@ The same rule finds 0 and 1,000 on the true pictures without and with glasses.
 SuperResolutionBias [SEED [OUTFOLDER [UPDATES [pictures]]]]
 ```
 
-The full run takes a quarter of an hour or more on one CPU core. For a quick look use fewer updates, for example
-`SuperResolutionBias 1 . 300`. `pictures` also writes the faces and answers as raw 72x128 RGB bytes, one picture after another.
+The full run takes a quarter of an hour or more on one CPU core. `SuperResolutionBias 1 . 300` checks in under 3 minutes
+that everything works, but 300 updates are too few: the pictures are still blurred and no glasses appear.
+`pictures` also writes the faces and answers as raw 72x128 RGB bytes, one picture after another.
 
 The faces are procedural drawings. The training sets are one-sided on purpose.
 
