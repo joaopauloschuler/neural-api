@@ -10,14 +10,16 @@
   var newMap = parts.newMap;
 
   var IN_USE_TEXT = 'This model is in use now, so it was not deleted.';
+  var DOUBLE_CLICK_MS = 600;
 
   var rowById = newMap();      // entry id -> its row
   var rowSerial = 0;           // makes the ids that tie a row's label and texts to its checkbox
   var selectedIds = newMap();  // the ticked models; during a deletion those still to delete
   var failures = newMap();     // id -> why the last deletion left the model
-  var run = null;              // {currentId, deletedIds} while models are being deleted
+  var run = null;              // {currentId, deletedIds, freedBytes} while models are being deleted
   var isOpen = false;
   var isAsking = false;        // the question above the footer shows
+  var askedMs = 0;             // performance.now() when the question opened
   var isRouteLeft = false;     // the address changed while the dialog faded in
   var opener = null;
 
@@ -82,16 +84,21 @@
       (loadedEntry ? ' ' + loadedEntry.name + ' is in memory now; the program frees that memory first.' : '');
   }
 
-  // names: every model of the run; freedBytes: the sum of the server's freed_bytes.
-  function summaryText(names, deletedCount, freedBytes) {
-    var failedCount = names.length - deletedCount;
-    if (names.length === 1 && failedCount === 1) {
-      return names[0] + ' was not deleted.';
+  // " 2 were not deleted." for the summary, '' for none.
+  function countText(count, what) {
+    return count === 0 ? '' : ' ' + count + (count === 1 ? ' was ' : ' were ') + what + '.';
+  }
+
+  // names: every model of the run; goneCount: those without files at their turn (deleted elsewhere);
+  // freedBytes: the sum of the server's freed_bytes.
+  function summaryText(names, deletedCount, goneCount, freedBytes) {
+    if (names.length === 1 && deletedCount === 0) {
+      return names[0] + (goneCount === 1 ? ' was already deleted.' : ' was not deleted.');
     }
     return 'Deleted ' + (names.length === 1 ? names[0]
-      : failedCount > 0 ? deletedCount + ' of ' + names.length + ' models' : names.length + ' models') + '.' +
+      : deletedCount < names.length ? deletedCount + ' of ' + names.length + ' models' : names.length + ' models') + '.' +
       (freedBytes <= 0 ? '' : freedBytes < parts.HALF_MB ? ' Less than 1 MB freed.' : ' ' + webui.formatBytes(freedBytes) + ' freed.') +
-      (failedCount > 0 ? ' ' + failedCount + (failedCount === 1 ? ' was' : ' were') + ' not deleted.' : '');
+      countText(goneCount, 'already deleted') + countText(names.length - deletedCount - goneCount, 'not deleted');
   }
 
   function detailText(entry) {
@@ -199,6 +206,7 @@
 
   function ask() {
     isAsking = true;
+    askedMs = performance.now();
     render();
     if (isAsking) {
       byId('free-space-keep').focus();
@@ -211,20 +219,33 @@
     byId('free-space-delete').focus();
   }
 
-  // Resolves the bytes freed, or null when the model stays (its reason is then in failures).
-  function deleteOne(id) {
+  // Resolves 'deleted', 'gone' (no files are left) or 'failed' (its reason is then in failures).
+  // A fetch on its way ends first: with a new catalogue every entry is without files until then.
+  async function deleteOne(id) {
+    await Promise.resolve(store.fetchPromise).catch(function () {});
     var entry = store.find(id);
-    if (!entry || !isListed(entry) || isBusy(entry)) {
-      failures[id] = IN_USE_TEXT;
-      return Promise.resolve(null);
+    if (!entry || !isListed(entry)) {
+      return 'gone';
     }
-    return store.deleteFiles(id).then(function (reply) {
+    if (isBusy(entry)) {
+      failures[id] = IN_USE_TEXT;
+      return 'failed';
+    }
+    try {
+      run.freedBytes += (await store.deleteFiles(id)).freed_bytes;
       run.deletedIds[id] = true;
-      return reply.freed_bytes;
-    }, function (error) {
+      return 'deleted';
+    } catch (error) {
       failures[id] = error.message;
-      return null;
-    });
+      return 'failed';
+    }
+  }
+
+  // The question opens under the pointer, so the second click of a double-click on Delete is no answer.
+  function confirmDeletion() {
+    if (isAsking && performance.now() - askedMs >= DOUBLE_CLICK_MS) {
+      deleteSelected();
+    }
   }
 
   // Deletes the ticked models one after another, the one in memory last, then gives one summary.
@@ -243,24 +264,20 @@
     })).map(function (entry) {
       return entry.id;
     });
-    var deletedCount = 0;
-    var freedBytes = 0;
-    run = { currentId: null, deletedIds: newMap() };
+    var counts = { deleted: 0, gone: 0, failed: 0 };
+    run = { currentId: null, deletedIds: newMap(), freedBytes: 0 };
     failures = newMap();
     isAsking = false;
     webui.setTextIfChanged(byId('free-space-status'), '');
     for (var idPos = 0; idPos < pendingIds.length; idPos += 1) {
       run.currentId = pendingIds[idPos];
       render();
-      var freed = await deleteOne(run.currentId);
+      counts[await deleteOne(run.currentId)] += 1;
       delete selectedIds[run.currentId];
-      if (freed !== null) {
-        deletedCount += 1;
-        freedBytes += freed;
-      }
     }
+    var summary = summaryText(names, counts.deleted, counts.gone, run.freedBytes);
     run = null;
-    finish(summaryText(names, deletedCount, freedBytes));
+    finish(summary);
   }
 
   function finish(summary) {
@@ -319,7 +336,7 @@
     });
     byId('free-space-delete').addEventListener('click', ask);
     byId('free-space-keep').addEventListener('click', keep);
-    byId('free-space-confirm').addEventListener('click', deleteSelected);
+    byId('free-space-confirm').addEventListener('click', confirmDeletion);
     // Before Bootstrap, which closes the dialog on Escape.
     dialog.addEventListener('keydown', function (event) {
       if (event.key === 'Escape' && isAsking) {

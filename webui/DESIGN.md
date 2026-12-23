@@ -1838,8 +1838,8 @@ by name.
 | `#free-space-empty` | "No downloaded model is left here." |
 | `#free-space-total` | "Nothing selected", "3 selected · frees up to 12.3 GB" ("frees under 1 MB" below half a megabyte) |
 | `#free-space-delete` | "Delete", disabled with nothing selected and during a deletion. Opens the question |
-| `#free-space-question` | "Delete 3 models? This frees up to 12.3 GB of disk space. You can download them again later." With a model in memory: " <name> is in memory now; the program frees that memory first." Buttons "Keep" (has the focus) and "Delete 3 models" or "Delete model". The checkboxes wait. Escape answers Keep |
-| `#free-space-status` | `role="status"`, the result: "Deleted 3 models. 12.3 GB freed.", "Deleted 2 of 3 models. 8.1 GB freed. 1 was not deleted.", "<name> was not deleted." The focus then goes to the first checkbox, else to Close |
+| `#free-space-question` | "Delete 3 models? This frees up to 12.3 GB of disk space. You can download them again later." With a model in memory: " <name> is in memory now; the program frees that memory first." Buttons "Keep" (has the focus) and "Delete 3 models" or "Delete model". The checkboxes wait. Escape answers Keep. The red button takes no click in the first 0.6 s, so a double-click on "Delete" deletes nothing |
+| `#free-space-status` | `role="status"`, the result: "Deleted 3 models. 12.3 GB freed.", "Deleted 2 of 3 models. 8.1 GB freed. 1 was not deleted.", "<name> was not deleted." A model whose files went elsewhere meanwhile counts apart: "1 was already deleted.", "<name> was already deleted." The focus then goes to the first checkbox, else to Close |
 
 Closing the dialog does not stop a deletion: opening it again shows where it
 is, and a result that comes while it is closed is announced. Another address
