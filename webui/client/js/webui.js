@@ -403,6 +403,71 @@
     unloadQuestions.push(isNeeded);
   }
 
+  // Asks above the footer of the dialog before an upload is thrown away. The upload code calls
+  // setSending as its transfer starts and ends; hide() closes the dialog without asking.
+  function guardUpload(dialogElement) {
+    var modal = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
+    var question = cloneTemplate('tpl-upload-question');
+    var keepButton = field(question, 'keep');
+    var stopButton = field(question, 'stop');
+    var isSending = false;
+    var focusedBefore = null;
+    var stopUpload = null;
+
+    function closeQuestion() {
+      if (question.contains(document.activeElement)) {
+        focusedBefore.focus();
+        if (document.activeElement !== focusedBefore) {
+          dialogElement.querySelector('.btn-close').focus();
+        }
+      }
+      question.hidden = true;
+    }
+
+    function setSending(value) {
+      isSending = value;
+      if (!value) {
+        closeQuestion();
+      } else if (!dialogElement.contains(document.activeElement) || document.activeElement.matches(':disabled')) {
+        dialogElement.focus();   // the form that started the upload is disabled; Escape needs the focus inside
+      }
+    }
+
+    // Calls onStop at once when nothing is being sent, else after the user chose to stop.
+    function ask(stopLabel, onStop) {
+      if (!isSending) {
+        onStop();
+        return;
+      }
+      if (question.hidden) {
+        focusedBefore = document.activeElement;
+      }
+      stopUpload = onStop;
+      stopButton.textContent = stopLabel;
+      question.hidden = false;
+      keepButton.focus();
+    }
+
+    function hide() {
+      setSending(false);
+      modal.hide();
+    }
+
+    dialogElement.querySelector('.modal-footer').before(question);
+    keepButton.addEventListener('click', closeQuestion);
+    stopButton.addEventListener('click', function () { stopUpload(); });
+    dialogElement.addEventListener('hide.bs.modal', function (event) {
+      if (isSending) {
+        event.preventDefault();
+        ask('Stop and close', hide);
+      }
+    });
+    // An upload whose first reply came while the dialog faded out.
+    dialogElement.addEventListener('hidden.bs.modal', function () { setSending(false); });
+    askBeforeUnload(function () { return isSending; });
+    return { setSending: setSending, ask: ask, hide: hide };
+  }
+
   var COPIED_LABEL_MS = 1500;
 
   // On refusal a caller can offer a visible selection instead of the hidden text box.
@@ -624,6 +689,7 @@
   webui.setProgress = setProgress;
   webui.announce = announce;
   webui.askBeforeUnload = askBeforeUnload;
+  webui.guardUpload = guardUpload;
   webui.copyText = copyText;
   webui.setAlertText = setAlertText;
   webui.confirm = confirmAction;
@@ -914,7 +980,7 @@
     INTERNAL_ERROR_TEXT: INTERNAL_ERROR_TEXT
   };
 
-  webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent) {
+  webui.uploadFolder = async function (imports, operation, body, folder, status, isCurrent, guard) {
     body.files = folder.map(function (file) { return { name: file.name, size: file.size }; });
     var upload = (await webui.api.post(imports, body, { timeoutMs: 0 })).upload;
     var target = imports + '/' + encodeURIComponent(upload.id);
@@ -927,7 +993,13 @@
         method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
       }).catch(function () {});
     }
+    function setSending(isSending) {
+      if (isCurrent()) {
+        guard.setSending(isSending);
+      }
+    }
     window.addEventListener('pagehide', cancelOnLeave);
+    setSending(true);
     var complete = false;
     var failed = false;
     try {
@@ -953,6 +1025,7 @@
       return;
     } finally {
       window.removeEventListener('pagehide', cancelOnLeave);
+      setSending(false);
       if (!complete) {
         // The server may already have cleared a failed upload. Preserve its validation error.
         try {

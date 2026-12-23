@@ -658,6 +658,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   // Ends a send that has not reached its finish: stops the pictures and deletes the dataset,
   // also one whose create answer comes only now. Resolves the delete's outcome.
   function cutSend(current) {
+    dialog.guard.setSending(false);
     current.isStopped = true;
     current.controller.abort();
     return current.created.then(function (datasetId) {
@@ -720,6 +721,7 @@ window.webui.createImageDatasetForm = function (dialog) {
       startedMs: Date.now(), created: null
     };
     send = current;
+    dialog.guard.setSending(true);
     showSendError('');
     showSendNote('');
     setStep('sending');
@@ -747,6 +749,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     }).then(function () {
       renderSendProgress(current, queue.length);
       current.isFinishing = true;
+      dialog.guard.setSending(false);
       return webui.api.post(datasetPath(current.datasetId) + '/finish', {}, { timeoutMs: 0 });
     }).then(function (reply) {
       if (current.isLeft) {

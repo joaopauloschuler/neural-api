@@ -3051,6 +3051,14 @@
         </div>
 </template>
 
+<template id="tpl-upload-question">
+  <div class="upload-question" hidden>
+    <p role="alert">Stop sending? What was sent so far is deleted.</p>
+    <button type="button" class="btn btn-outline-secondary" data-field="keep">Keep sending</button>
+    <button type="button" class="btn btn-danger" data-field="stop"></button>
+  </div>
+</template>
+
 <template id="tpl-dataset-import">
   <div>
     <fieldset id="dataset-inputs">

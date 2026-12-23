@@ -3096,6 +3096,22 @@ h3[tabindex="-1"]:focus {
 }
 
 /* The reason a button waits ("Accept the licence first.") stands above the buttons. */
+.upload-question {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.upload-question p {
+  flex: 1 1 16rem;
+  margin: 0;
+}
+
 .add-model-reason {
   flex-basis: 100%;
   margin: 0 0 0.25rem;

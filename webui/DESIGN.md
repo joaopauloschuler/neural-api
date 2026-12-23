@@ -1010,7 +1010,8 @@ only. A failed list request offers “Try again”.
   and “Hugging Face”. For Hugging Face, enter the public dataset name or URL,
   press “Look up” and check the suggested type. For “Image classification”,
   “Continue” opens the image controls for a local upload or a Hub import.
-  A server folder needs its absolute path and a name.
+  A server folder needs its absolute path and a name. Closing the dialog
+  during an upload asks first: “Keep sending” or “Stop and close”.
 - “Download…” on an image catalogue row opens a separate dialog and looks
   up the repository. Each dialog has its own form and download progress.
   Closing after a save brings the saved row into view. See the [Datasets
@@ -1142,8 +1143,10 @@ dataset limit the upload reached or names the first picture it refused and
 gives the reason. Otherwise it asks for a folder with more pictures. A
 dataset that reaches the server's picture or byte limit is finished with the
 pictures sent, and the rest is named among the left-out lines with the
-server's sentence. Closing the dialog during an upload stops the transfer
-and asks the server to delete the unfinished dataset. During “Finishing the
+server's sentence. Closing the dialog during an upload asks first: “Stop
+sending? What was sent so far is deleted.” with “Keep sending” and “Stop and
+close”. “Back to source” asks the same with “Stop and go back”. Stopping ends
+the transfer and asks the server to delete the unfinished dataset. During “Finishing the
 dataset” the server completes the save and the page refreshes the list.
 When the page closes during an upload, it also requests deletion unless the
 server has started the finish step.
@@ -1622,7 +1625,8 @@ A model that comes with the program has neither button.
 
 The route `#checkpoints/add` opens a Bootstrap dialog, full screen below
 576 px. Back, Escape and the close button dismiss it. The page returns focus
-to the opening link or the Models heading.
+to the opening link or the Models heading. Closing the dialog during an upload
+asks first: “Keep sending” or “Stop and close”. Back closes it without asking.
 
 Choose a source in `#add-model-source`. “Folder on the server” takes an
 absolute path and a model name. “Folder on this computer” uploads a copy.

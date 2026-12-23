@@ -165,7 +165,7 @@
     });
   }
 
-  function datasetImport(modal, imageControls, imageForm, saved) {
+  function datasetImport(modal, guard, imageControls, imageForm, saved) {
     var inputs = byId('dataset-inputs');
     var source = byId('dataset-source');
     var kind = byId('dataset-kind');
@@ -338,7 +338,7 @@
         stop.hidden = false;
         webui.uploadFolder(imports, operation, body, selected, status, function () {
           return operation === active;
-        }).then(function (reply) {
+        }, guard).then(function (reply) {
           if (reply) {
             added(operation, reply.dataset.id);
           } else {
@@ -362,6 +362,7 @@
           }
         });
       } else {
+        guard.setSending(false);
         operation.cancelled = true;
         if (operation.controller) {
           operation.controller.abort();
@@ -371,10 +372,12 @@
       stop.hidden = true;
     };
     back.onclick = function () {
-      imageForm.close();
-      inputs.hidden = false;
-      back.hidden = imageControls.hidden = true;
-      kind.focus();
+      guard.ask('Stop and go back', function () {
+        imageForm.close();
+        inputs.hidden = false;
+        back.hidden = imageControls.hidden = true;
+        kind.focus();
+      });
     };
     source.onchange = function () {
       address.value = '';
@@ -418,10 +421,12 @@
 
   function datasetDialog(element) {
     var modal = window.bootstrap.Modal.getOrCreateInstance(element);
+    var guard = webui.guardUpload(element);
     var opener = null;
     var savedId = '';
     var dialog = {
       modal: modal,
+      guard: guard,
       isOpen: function () { return Boolean(opener); },
       show: function (button) {
         opener = button;
@@ -451,7 +456,7 @@
     });
     document.addEventListener('webui:route', function () {
       if (opener && screen.hidden) {
-        modal.hide();
+        guard.hide();
       }
     });
     return dialog;
@@ -491,10 +496,10 @@
     control('classifiers-hub-address-hint').hidden = true;
     var dialog = datasetDialog(element);
     var form = webui.createImageDatasetForm({
-      element: element, byId: control, catalogue: catalogueImage,
+      element: element, guard: dialog.guard, byId: control, catalogue: catalogueImage,
       isOpen: dialog.isOpen, refresh: reveal, saved: dialog.saved, watchDownload: watchDatasetJob
     });
-    var importer = catalogueImage ? null : datasetImport(dialog.modal, controls, form, dialog.saved);
+    var importer = catalogueImage ? null : datasetImport(dialog.modal, dialog.guard, controls, form, dialog.saved);
     dialog.close = function () {
       if (importer) {
         importer.close();

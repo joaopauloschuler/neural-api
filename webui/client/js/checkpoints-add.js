@@ -17,7 +17,7 @@
     ' the risk of using this model.';
 
   var folderOperation = null;
-  var modal = null;
+  var guard = null;           // asks before an upload is thrown away
   var opener = null;          // the element that had the focus when the dialog opened
   var isOpenedByRoute = false; // the route came by a hash change, so closing goes Back
   var nextHash = null;        // where the page goes when the dialog has closed (the new model's pane)
@@ -157,7 +157,7 @@
     setStatus(files ? 'Starting upload…' : 'Checking the server folder…');
     try {
       var reply = files ? await webui.uploadFolder('/api/model-imports', operation, body, files,
-        byId('add-model-status'), current) : await webui.api.post('/api/model-imports', body, { timeoutMs: 0 });
+        byId('add-model-status'), current, guard) : await webui.api.post('/api/model-imports', body, { timeoutMs: 0 });
       if (reply) {
         webui.announce(reply.checkpoint.name + ' was added.');
         await store.refreshList();
@@ -370,16 +370,13 @@
     showSource();
     byId('add-model-input').value = MODEL_NAME_TEXT.test(search) ? search : '';
     showPlaceholder();
-    modal = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
-    modal.show();
+    window.bootstrap.Modal.getOrCreateInstance(dialogElement).show();
   }
 
   // hash: where to go once it has closed (null: back where the dialog was opened).
   function close(hash) {
     nextHash = hash || null;
-    if (modal) {
-      modal.hide();
-    }
+    guard.hide();
   }
 
   // To the button or link that opened the dialog, else the Models heading, while they show.
@@ -426,7 +423,11 @@
     dialogElement.addEventListener('shown.bs.modal', function () {
       byId(source() === 'hub' ? 'add-model-input' : 'add-model-source').focus();
     });
-    dialogElement.addEventListener('hide.bs.modal', function () {
+    guard = webui.guardUpload(dialogElement);
+    dialogElement.addEventListener('hide.bs.modal', function (event) {
+      if (event.defaultPrevented) {
+        return;
+      }
       isClosing = true;
       cancelFolder();
     });
