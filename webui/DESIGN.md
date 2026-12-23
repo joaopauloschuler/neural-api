@@ -91,6 +91,7 @@ The item id goes in the attribute named in the table.
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list`, `#synth-sound-clip-list` | `data-clip-id`, `data-output-id` |
 | `tpl-clip-comparison` | Start of `#music-result-clip` and `#synth-sound-result-clip` | none |
 | `tpl-recent-search` | Beside the heading of each recent list of a task screen | none |
+| `tpl-recent-selection`, `tpl-row-select` | The bar above each recent list and the checkbox of its rows, see "Select several results" | none |
 | `tpl-row-keep`, `tpl-result-keep` | Before Delete of each recent row and of each result panel of a task screen | none |
 | `tpl-agent-exchange` | `#agent-exchange` or `#studio-agent-fields` | none |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
@@ -339,6 +340,33 @@ else to "Kept only".
 
 The delete question has the buttons "Delete" and "Cancel"; for a result marked
 Keep it adds "It is marked Keep; deleting removes it anyway."
+
+## Select several results
+
+"Select" (`data-action="start-selection"`), beside the search box of those
+screens, shows while the list has 2 or more results. It gives every row a
+checkbox ("Select <name>"; on a card over the corner of the picture) and shows
+the bar `tpl-recent-selection` above the list, which stays in view while the
+list scrolls.
+
+| Part | Shows |
+| --- | --- |
+| `data-field="status"` | "Nothing selected", "3 selected", "3 selected, 1 not shown" (a search or "Kept only" hides a ticked row, which stays ticked), "Deleting 2 of 3…" |
+| `data-action="select-all"` | "Select all shown" |
+| `data-action="delete-selected"` | "Delete", disabled without a tick |
+| `data-action="end-selection"` | "Done": the checkboxes and ticks go |
+| `data-field="error"` | `role="alert"`: "2 of 3 deleted. 1 was not deleted:" and the server's sentence, until the ticks change |
+
+For one ticked result the question is that of its own Delete. For several:
+"Delete 3 images?", "The files are deleted from the server.", then where they
+apply "1 is not shown now." and "1 is marked Keep; deleting removes it
+anyway." During the deletion the bar and the checkboxes are disabled; the rows
+go together at its end. Success announces "3 deleted." and ends the selection;
+after a failure the results that were not deleted stay ticked.
+
+Focus: Select → "Select all shown"; Done and success → "Select", or the
+nearest row when it is hidden; Cancel and a failure → "Delete". After a
+deletion the focus moves only when the user has not gone on to something else.
 
 ## Screen states shared by Chat, Speak, Music, Image
 

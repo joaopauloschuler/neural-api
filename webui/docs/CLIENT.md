@@ -476,6 +476,17 @@ puts the item of the reply in `outputs`, renders the list and calls
 a job; a 404 also reads the list again, and the focus goes to the next row. `addOutput` prefers the item already
 listed, since a job's `result.output` has no mark.
 
+**Select several results.** `wireSelection` puts `tpl-recent-selection` above
+the list. `selectedIds` holds the ticks, which are not stored; `renderSelection`,
+which ends every `applySearch`, draws the bar and adds or removes the
+checkboxes. `renderRecent` drops the ticks of results the list no longer has,
+and `refreshRecent` keeps ticked rows listed as it does for `pair`.
+`deleteSelected` takes the ticked results at the press and sends one DELETE at
+a time (`selectionRun`); a connection error ends the run, any other failure
+does not. `requestDeletion` (a 404 counts as deleted) and `forgetOutput` serve
+this and the single delete. The failure text stays in the bar, not in
+`showError`, for the same reason as Keep.
+
 **Clip comparison.** `pair` holds two output ids. `selectSide` updates
 `currentId` and the player through `showResult`, so all result actions
 follow the selected clip. Switching after playback ends starts the new

@@ -42,6 +42,13 @@
     var searchedWords = [];       // the words of the search box; empty without a search
     var keptOnlyButton = searchGroup.querySelector('[data-action="kept-only"]');
     var isKeptOnly = false;       // the list shows only the outputs marked Keep
+    var selectButton = searchGroup.querySelector('[data-action="start-selection"]');
+    var selectionBar = webui.cloneTemplate('tpl-recent-selection');
+    var selectAllButton = selectionBar.querySelector('[data-action="select-all"]');
+    var deleteSelectedButton = selectionBar.querySelector('[data-action="delete-selected"]');
+    var isSelecting = false;      // the rows have checkboxes, see wireSelection
+    var selectedIds = {};         // the ticked outputs, also those a search hides
+    var selectionRun = null;      // {pos, total} while the ticked outputs are being deleted
     var player = config.playerId ? byId(config.playerId) : null;
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
@@ -1132,12 +1139,14 @@
       webui.field(searchGroup, 'hint').hidden = searchInput.hidden || !config.searchHint;
       keptOnlyButton.hidden = keptByUserTotal === 0 && !isKeptOnly && document.activeElement !== keptOnlyButton;
       keptOnlyButton.setAttribute('aria-pressed', String(isKeptOnly));
-      searchGroup.hidden = searchInput.hidden && keptOnlyButton.hidden;
+      selectButton.hidden = isSelecting || (outputs.length < 2 && document.activeElement !== selectButton);
+      searchGroup.hidden = searchInput.hidden && keptOnlyButton.hidden && selectButton.hidden;
       searchGroup.querySelector('[data-action="clear-search"]').hidden = !searchInput.value;
       webui.setTextIfChanged(webui.field(searchGroup, 'status'), searchStatusText(shownCount));
       if (moreButton) {
         moreButton.hidden = isFiltering() || outputs.length >= outputTotal;
       }
+      renderSelection();
     }
 
     // The first word, or Kept only, loads every output, in place of a pending Show more.
@@ -1193,6 +1202,187 @@
       });
     }
 
+    // ------------------------------------------------------------ several results of the recent list
+
+    function selectedOutputs() {
+      return outputs.filter(function (output) {
+        return selectedIds[output.id];
+      });
+    }
+
+    function hiddenCountOf(selected) {
+      return selected.filter(function (output) {
+        return recentList.children[outputs.indexOf(output)].hidden;
+      }).length;
+    }
+
+    // "Deleting 2 of 3…", "Nothing selected" or "3 selected, 1 not shown".
+    function selectionText() {
+      if (selectionRun) {
+        return 'Deleting ' + selectionRun.pos + ' of ' + selectionRun.total + '…';
+      }
+      var selected = selectedOutputs();
+      var hiddenCount = hiddenCountOf(selected);
+      return selected.length === 0 ? 'Nothing selected'
+        : selected.length + ' selected' + (hiddenCount > 0 ? ', ' + hiddenCount + ' not shown' : '');
+    }
+
+    // The bar above the list and the checkbox of every row.
+    function renderSelection() {
+      selectionBar.hidden = !isSelecting;
+      webui.setTextIfChanged(webui.field(selectionBar, 'status'), isSelecting ? selectionText() : '');
+      selectionBar.querySelectorAll('button').forEach(function (button) {
+        button.disabled = selectionRun !== null;
+      });
+      deleteSelectedButton.disabled = selectionRun !== null || selectedOutputs().length === 0;
+      outputs.forEach(function (output, listPos) {
+        var row = recentList.children[listPos];
+        var label = row.querySelector('.row-select');
+        if (!isSelecting) {
+          if (label) {
+            label.remove();
+          }
+          return;
+        }
+        if (!label) {
+          label = webui.cloneTemplate('tpl-row-select');
+          label.firstElementChild.setAttribute('aria-label', 'Select ' + (config.resultName || clipName)(output));
+          row.prepend(label);
+        }
+        label.firstElementChild.checked = selectedIds[output.id] === true;
+        label.firstElementChild.disabled = selectionRun !== null;
+      });
+    }
+
+    function onSelectionChange() {
+      webui.setAlertText(webui.field(selectionBar, 'error'), '');
+      renderSelection();
+    }
+
+    function setSelecting(isOn) {
+      isSelecting = isOn;
+      selectedIds = {};
+      webui.setAlertText(webui.field(selectionBar, 'error'), '');
+      applySearch();
+    }
+
+    // listPos: where the focus goes in the list when Select is hidden, see focusNearRow.
+    function focusAfterSelection(listPos) {
+      if (selectButton.hidden) {
+        focusNearRow(listPos, 'delete');
+      } else {
+        selectButton.focus();
+      }
+    }
+
+    function selectionQuestion(selected) {
+      if (selected.length === 1) {
+        return deletionQuestion(selected[0]);
+      }
+      var hiddenCount = hiddenCountOf(selected);
+      var keptCount = selected.filter(function (output) {
+        return output.kept_by_user;
+      }).length;
+      return {
+        title: 'Delete ' + selected.length + ' ' + config.keptNoun + '?',
+        text: 'The files are deleted from the server.' +
+          (hiddenCount > 0 ? ' ' + hiddenCount + (hiddenCount === 1 ? ' is' : ' are') + ' not shown now.' : '') +
+          (keptCount === 1 ? ' 1 is marked Keep; deleting removes it anyway.'
+            : keptCount > 1 ? ' ' + keptCount + ' are marked Keep; deleting removes them anyway.' : ''),
+        acceptLabel: 'Delete',
+        cancelLabel: 'Cancel'
+      };
+    }
+
+    // One request at a time; a lost connection ends the run. The list changes once, at the end.
+    async function deleteSelected() {
+      var selected = selectedOutputs();
+      if (!await webui.confirm(selectionQuestion(selected))) {
+        deleteSelectedButton.focus();
+        return;
+      }
+      var deleted = [];
+      var firstError = null;
+      webui.setAlertText(webui.field(selectionBar, 'error'), '');
+      for (var pos = 0; pos < selected.length; pos += 1) {
+        selectionRun = { pos: pos + 1, total: selected.length };
+        renderSelection();
+        try {
+          await requestDeletion(selected[pos]);
+          deleted.push(selected[pos]);
+        } catch (error) {
+          firstError = firstError || error;
+          if (error.isConnectionError) {
+            break;
+          }
+        }
+      }
+      selectionRun = null;
+      finishSelectionRun(selected.length, deleted, firstError);
+    }
+
+    function finishSelectionRun(total, deleted, firstError) {
+      // A user who went on to a row, the search box or another screen meanwhile stays there.
+      var focused = document.activeElement;
+      var isFocusFree = !focused || focused === document.body || selectionBar.contains(focused);
+      var listPos = deleted.length > 0 ? outputs.indexOf(findOutput(deleted[0].id)) : -1;
+      var isShownDeleted = deleted.some(function (output) {
+        return output.id === currentId;
+      });
+      deleted.forEach(forgetOutput);
+      if (isShownDeleted) {
+        showOtherResult(fallbackOutput(), false);
+      }
+      renderRecentKeepingFocus();
+      if (firstError) {
+        var failedCount = total - deleted.length;
+        webui.setAlertText(webui.field(selectionBar, 'error'), deleted.length + ' of ' + total + ' deleted. ' +
+          failedCount + (failedCount === 1 ? ' was' : ' were') + ' not deleted: ' + firstError.message, firstError.code);
+      } else {
+        setSelecting(false);
+        webui.announce(total + ' deleted.');
+      }
+      if (isFocusFree && firstError) {
+        (deleteSelectedButton.disabled ? selectAllButton : deleteSelectedButton).focus();
+      } else if (isFocusFree) {
+        focusAfterSelection(listPos);
+      }
+      refreshRecent();
+    }
+
+    // Select stands beside the search box; the ticks are not stored.
+    function wireSelection() {
+      recentSection.querySelector('.recent-head').after(selectionBar);
+      selectButton.addEventListener('click', function () {
+        setSelecting(true);
+        selectAllButton.focus();
+      });
+      selectAllButton.addEventListener('click', function () {
+        outputs.forEach(function (output, listPos) {
+          if (!recentList.children[listPos].hidden) {
+            selectedIds[output.id] = true;
+          }
+        });
+        onSelectionChange();
+      });
+      deleteSelectedButton.addEventListener('click', deleteSelected);
+      selectionBar.querySelector('[data-action="end-selection"]').addEventListener('click', function () {
+        setSelecting(false);
+        focusAfterSelection(0);
+      });
+      recentList.addEventListener('change', function (event) {
+        if (event.target.matches('[data-action="select"]')) {
+          var id = event.target.closest('[data-output-id]').dataset.outputId;
+          if (event.target.checked) {
+            selectedIds[id] = true;
+          } else {
+            delete selectedIds[id];
+          }
+          onSelectionChange();
+        }
+      });
+    }
+
     // A reload replaces the rows: the same button of the same row keeps the focus, or that button
     // of a neighbour when Kept only hid the row or the reload no longer has it.
     function renderRecentKeepingFocus() {
@@ -1215,7 +1405,13 @@
         searchInput.value = '';
         searchedWords = [];
         isKeptOnly = false;
+        isSelecting = false;
       }
+      Object.keys(selectedIds).forEach(function (id) {
+        if (!findOutput(id)) {
+          delete selectedIds[id];
+        }
+      });
       recentList.textContent = '';
       outputs.forEach(function (output) {
         var item = config.renderItem(output);
@@ -1302,8 +1498,8 @@
     }
 
     // When Show more overlaps a refresh, load both pages together. The old offset
-    // can point at a different clip after another tab adds or deletes one. A search, Kept only or the result
-    // of the address reads all.
+    // can point at a different clip after another tab adds or deletes one. A search, Kept only, the result
+    // of the address or a ticked row reads all.
     function refreshRecent(showMore) {
       var isAppend = showMore && !recentRequest && !pair && !linkedId;
       var firstNewPos = showMore ? outputs.length : !isFiltering() && recentRequest ? recentRequest.firstNewPos : null;
@@ -1311,7 +1507,7 @@
       recentRequest = request;
       var limit = isFiltering() ? MAX_RECENT
         : Math.min(MAX_RECENT, Math.max(outputs.length, (firstNewPos || 0) + RECENT_PAGE));
-      var query = pair || linkedId ? MAX_RECENT : limit;
+      var query = pair || linkedId || selectedOutputs().length > 0 ? MAX_RECENT : limit;
       if (isAppend) {
         query = RECENT_PAGE + '&offset=' + firstNewPos;
       }
@@ -1319,10 +1515,11 @@
         if (request !== recentRequest) {
           return;
         }
-        // A new clip in another tab can push a saved side past the last visible row; a linked one may be far down.
+        // A new clip in another tab can push a saved side past the last visible row, also a ticked one; a linked one may be far down.
         if (!isAppend && reply.outputs.length > limit) {
           reply.outputs.forEach(function (output, index) {
-            if (output.id === currentId || output.id === linkedId || (pair && (output.id === pair.A || output.id === pair.B))) {
+            if (output.id === currentId || output.id === linkedId || selectedIds[output.id] ||
+                (pair && (output.id === pair.A || output.id === pair.B))) {
               limit = Math.max(limit, index + 1);
             }
           });
@@ -1388,41 +1585,56 @@
         formFocusTarget() || submitButton).focus();
     }
 
-    function deleteOutput(output, button) {
-      webui.confirm({
+    function deletionQuestion(output) {
+      return {
         title: word('deleteTitle', output),
         text: config.deleteText(output) + (output.kept_by_user ? ' It is marked Keep; deleting removes it anyway.' : ''),
         acceptLabel: 'Delete',
         cancelLabel: 'Cancel'
-      }).then(function (isAccepted) {
+      };
+    }
+
+    // An output the server no longer has counts as deleted. A list request sent before may still list it.
+    function requestDeletion(output) {
+      return webui.api.del('/api/outputs/' + config.kind + '/' + encodeURIComponent(output.id)).catch(function (error) {
+        if (error.status !== 404) {
+          throw error;
+        }
+      }).then(function () {
+        recentRequest = null;
+      });
+    }
+
+    // Takes a deleted output out of the list, the totals, the player and the shown pictures; draws nothing.
+    function forgetOutput(output) {
+      var listed = findOutput(output.id);
+      outputs = outputs.filter(function (other) {
+        return other !== listed;
+      });
+      if (listed) {
+        outputTotal = Math.max(0, outputTotal - 1);
+        keptByUserTotal -= listed.kept_by_user ? 1 : 0;
+      }
+      if (player && player.getAttribute('src') === output.url) {
+        clearPlayer();
+      }
+      forgetShownImages(output);
+      if (config.onDelete) {
+        config.onDelete(output);
+      }
+    }
+
+    function deleteOutput(output, button) {
+      webui.confirm(deletionQuestion(output)).then(function (isAccepted) {
         if (!isAccepted) {
           if (button) {
             button.focus();
           }
           return null;
         }
-        return webui.api.del('/api/outputs/' + config.kind + '/' + encodeURIComponent(output.id)).catch(function (error) {
-          if (error.status !== 404) {
-            throw error;
-          }
-        }).then(function () {
-          recentRequest = null;
-          var listed = findOutput(output.id);
-          var listPos = outputs.indexOf(listed);
-          outputs = outputs.filter(function (other) {
-            return other.id !== output.id;
-          });
-          if (listPos >= 0) {
-            outputTotal = Math.max(0, outputTotal - 1);
-            keptByUserTotal -= listed.kept_by_user ? 1 : 0;
-          }
-          if (player && player.getAttribute('src') === output.url) {
-            clearPlayer();
-          }
-          forgetShownImages(output);
-          if (config.onDelete) {
-            config.onDelete(output);
-          }
+        return requestDeletion(output).then(function () {
+          var listPos = outputs.indexOf(findOutput(output.id));
+          forgetOutput(output);
           if (output.id === currentId) {
             showOtherResult(fallbackOutput(), false);
           }
@@ -1622,6 +1834,7 @@
     byId(prefix + '-result').before(linkNotice);
     wireResultActions();
     wireSearch();
+    wireSelection();
     if (comparison) {
       wireComparison();
     }

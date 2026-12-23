@@ -1890,6 +1890,71 @@ h3[tabindex="-1"]:focus {
   flex: none;
 }
 
+/* Stays in view while the user ticks rows further down. */
+.recent-selection {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+}
+
+.recent-selection[hidden] {
+  display: none;
+}
+
+.recent-selection-status {
+  flex: 1 1 11rem;
+}
+
+/* On a phone the buttons share the line under the count. */
+@media (max-width: 575.98px) {
+  .recent-selection-status {
+    flex-basis: 100%;
+  }
+}
+
+.recent-selection .form-error {
+  flex-basis: 100%;
+  margin-top: 0;
+}
+
+/* A row that gets the focus must not stay under the bar. */
+.recent-selection:not([hidden]) ~ ul [data-action] {
+  scroll-margin-top: 6rem;
+}
+
+/* The press area around the checkbox of a row. */
+.row-select {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  cursor: pointer;
+}
+
+.row-select .form-check-input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+}
+
+.image-card .row-select {
+  position: absolute;
+  top: 0.375rem;
+  left: 0.375rem;
+  border-radius: 0.375rem;
+  background: var(--bs-body-bg);
+}
+
 .clip-list {
   margin: 0;
   padding: 0;
@@ -2056,6 +2121,10 @@ h3[tabindex="-1"]:focus {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.image-card {
+  position: relative;
 }
 
 .image-card-open {

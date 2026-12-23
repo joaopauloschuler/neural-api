@@ -3071,8 +3071,23 @@
       <span class="recent-note" data-field="status" role="status"></span>
       <button type="button" class="text-button" data-action="clear-search" hidden>Clear search</button>
       <button type="button" class="text-button keep-toggle" data-action="kept-only" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#icon-pin"/></svg> Kept only</button>
+      <button type="button" class="text-button" data-action="start-selection" hidden>Select</button>
     </div>
   </div>
+</template>
+
+<template id="tpl-recent-selection">
+  <div class="recent-selection" role="group" aria-label="Selected results" hidden>
+    <span class="recent-selection-status" data-field="status" role="status"></span>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-action="select-all">Select all shown</button>
+    <button type="button" class="btn btn-sm btn-outline-danger" data-action="delete-selected">Delete</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-action="end-selection">Done</button>
+    <div class="form-error" data-field="error" role="alert"></div>
+  </div>
+</template>
+
+<template id="tpl-row-select">
+  <label class="row-select"><input class="form-check-input" type="checkbox" data-action="select"></label>
 </template>
 
 <template id="tpl-row-keep">
