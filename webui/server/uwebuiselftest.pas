@@ -11365,6 +11365,94 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // WhisperPartStarts on sounds of parts of 6000 samples: a window of 30
+  // samples, a step of 7, and the last 1000 samples of a part searched.
+  procedure WhisperPartStartsChecks();
+  const
+    csPartSamples = 6000;
+  var
+    Samples: TNNetVolume;
+
+    // SampleCount samples of a tone of Amplitude.
+    procedure MakeTone(SampleCount: integer; Amplitude: TNeuralFloat);
+    var
+      SamplePos: integer;
+    begin
+      Samples.ReSize(SampleCount, 1, 1);
+      for SamplePos := 0 to SampleCount - 1 do
+        Samples.FData[SamplePos] := Amplitude * Sin(2 * Pi * SamplePos / 10);
+    end;
+
+    procedure Quieten(FirstSample, SampleCount: integer; Volume: TNeuralFloat);
+    var
+      SamplePos: integer;
+    begin
+      for SamplePos := FirstSample to FirstSample + SampleCount - 1 do
+        Samples.FData[SamplePos] := Samples.FData[SamplePos] * Volume;
+    end;
+
+    // The starts as text, after a check of what holds for every sound.
+    function StartsText(): string;
+    var
+      Starts: TIntegerDynArray;
+      PartPos, PartEnd: integer;
+      IsRight: boolean;
+    begin
+      Starts := WhisperPartStarts(Samples, csPartSamples);
+      Result := '';
+      IsRight := (Samples.Size = 0) = (Length(Starts) = 0);
+      if Length(Starts) > 0 then IsRight := IsRight and (Starts[0] = 0);
+      for PartPos := 0 to High(Starts) do
+      begin
+        if PartPos < High(Starts) then PartEnd := Starts[PartPos + 1]
+        else PartEnd := Samples.Size;
+        IsRight := IsRight and (PartEnd > Starts[PartPos]) and
+          (PartEnd - Starts[PartPos] <= csPartSamples);
+        Result := Result + ' ' + IntToStr(Starts[PartPos]);
+      end;
+      if not IsRight then Result := Result + ' (wrong parts)';
+    end;
+
+  var
+    Text: string;
+  begin
+    Samples := TNNetVolume.Create;
+    try
+      MakeTone(15000, 0.5);
+      Quieten(5200, 100, 0);
+      Quieten(10700, 100, 0);
+      Text := StartsText();
+      // Windows start at 5970 - 7k and, for the second part, 11255 - 7k.
+      Check(Text = ' 0 5285 10780', 'transcribe: a part ends in the latest' +
+        ' quietest window of a pause, and the next part is searched from' +
+        ' there:' + Text);
+      MakeTone(15000, 0.5);
+      Quieten(4800, 100, 0);
+      Quieten(6100, 100, 0);
+      Quieten(11500, 100, 0.6);
+      Text := StartsText();
+      Check(Text = ' 0 6000 12000', 'transcribe: a pause outside the last sixth' +
+        ' of a part, and a dip that is not quiet enough, leave the parts at' +
+        ' full length:' + Text);
+      MakeTone(15000, 0.5);
+      Text := StartsText();
+      MakeTone(15000, 0);
+      Text := Text + '|' + StartsText();
+      MakeTone(6000, 0.5);
+      Quieten(5500, 100, 0);
+      Text := Text + '|' + StartsText();
+      MakeTone(6001, 0.5);
+      Text := Text + '|' + StartsText();
+      MakeTone(0, 0);
+      Text := Text + '|' + StartsText();
+      Check(Text = ' 0 6000 12000| 0 6000 12000| 0| 0 6000|',
+        'transcribe: the parts of a steady tone, of silence, of exactly one' +
+        ' part, of one sample more and of no samples:' + Text);
+    finally
+      Samples.Free;
+    end;
+  end;
+
   // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
   // /api/transcribe with the pico Whisper of tests/fixtures (random weights).
   procedure TranscribeChecks(const ClientDir: string);
@@ -16788,6 +16876,7 @@ begin
     if ClientDir <> '' then UploadChecks(ClientDir);
     if ClientDir <> '' then UpscaleChecks(ClientDir);
     if ClientDir <> '' then ImageEditChecks(ClientDir);
+    WhisperPartStartsChecks();
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);

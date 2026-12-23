@@ -736,7 +736,8 @@ shared by the image and the sound checks. `TWebUITranscribeJob` loads the
 entry into a `TWebUIWhisperModel` (the config, the tokenizer, the encoder
 and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
 4 + 224), kept in the slot between requests; `Generate` reads the WAV
-resampled to 16 kHz, then per 30-second part encodes it (`EncodePart`),
+resampled to 16 kHz, cuts it into parts of at most 30 seconds, at pauses
+where it can (`WhisperPartStarts`), then encodes each part (`EncodePart`),
 on the first part detects the language when asked (`DetectLanguage`), and
 decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
 `neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
@@ -745,7 +746,8 @@ come from `TranscribeLimitsJSON` through `RegisterWebUIEntryLimits`. The
 selftest runs the job on `tests/fixtures/tiny_whisper.safetensors` (random
 weights, 13 encoder positions, so 0.26-second parts) with the WordPiece
 fixture tokenizer; the text it gives is not checked, only the record, the
-parts and the upload's deletion.
+parts and the upload's deletion. `WhisperPartStarts` is checked on
+synthetic sounds.
 
 **Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
 /api/cutout` for the entries of task `cutout` (family `rvm`), shaped as Image

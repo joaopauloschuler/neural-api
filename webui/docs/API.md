@@ -1792,14 +1792,18 @@ Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
 (or the OpenCL device),
 `Loaded <name>` (only when the model is not the loaded one: it stays loaded
 between requests, as Kokoro); each request adds `Reading the sound`, then
-`Saving the text`. Progress: the sound is cut into parts of 30 seconds
-(Whisper's window); `step` / `step_count` count them, `detail` "Part 2 of 7";
+`Saving the text`. Progress: the sound is cut into parts of at most
+30 seconds (Whisper's window); `step` / `step_count` count them, `detail` "Part 2 of 7";
 `generating_started_ms` is reset at the first part, so the ETA counts parts
 only. Stop ends the job at the end of the part being transcribed (one part
 cannot be stopped midway).
 
 How it computes: the WAV is read (channels averaged) and resampled to
-16 kHz (`LoadWavResampledToVolume`); each part becomes an 80-bin log-mel
+16 kHz (`LoadWavResampledToVolume`). While more than 30 seconds remain, the
+part ends in the middle of the quietest 0.15 seconds between its seconds 25
+and 30, when these have at most a quarter of the mean energy of those 5
+seconds; without such a pause the part is 30 seconds long
+(`WhisperPartStarts`). So a 10-minute sound has 20 to 24 parts. Each part becomes an 80-bin log-mel
 spectrogram (`ComputeWhisperLogMel`, padded to 30 s) and goes through the
 encoder; with `language` absent on a multilingual model, the first part
 picks the language (the decoder's likeliest language token after
@@ -1814,9 +1818,10 @@ unfinished character at the cut is dropped, and the part is counted in
 `info.cut_part_count`. The parts' texts are joined with a space. A model
 whose vocabulary is below 51,865 tokens (English only; none is in the
 catalogue) fails a request for a language other than `en`.
-Limits of this method: a word cut by a part boundary may be lost or doubled;
+Limits of this method: in speech without a pause between seconds 25 and 30
+of a part, a word cut by the part boundary may be lost or doubled;
 each decode step runs the whole decoder again (the library has no key-value
-cache for Whisper), so a part takes longer than its 30 seconds of speech on
+cache for Whisper), so a part takes longer than its speech lasts on
 slower computers.
 
 Output: `<id>.txt` in `outputs/transcript/`, UTF-8, the text and one LF

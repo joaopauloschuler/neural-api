@@ -27,8 +27,9 @@ Coded by Claude (AI).
 // /api/uploads/audio); a TWebUITranscribeJob (a TWebUIGenerateJob of kind
 // "transcript") loads the catalogue entry of family "whisper" into a kept
 // TWebUIWhisperModel when needed (examples/WhisperTranscribe's pipeline, on
-// the graphics card or the CPU as the engine settings say), transcribes the sound one 30-second part at a time and writes the text to a
-// .txt of the output store. The upload is deleted when the job ends; no copy
+// the graphics card or the CPU as the engine settings say), transcribes the sound one part at a
+// time (at most 30 seconds, cut at a pause where WhisperPartStarts finds one)
+// and writes the text to a .txt of the output store. The upload is deleted when the job ends; no copy
 // of the sound is kept.
 
 {$mode objfpc}{$H+}
@@ -36,7 +37,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
+  Types, Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
   neuralhftokenizer, uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs,
   uwebuiuploads;
 
@@ -186,6 +187,10 @@ function FindWebUIWhisperLanguage(const Code: string): integer;
 // {"seconds_max", "upload_bytes_max", "sample_rate_min", "sample_rate_max",
 // "channels_max", "languages": [{"code", "name"}]} of a whisper entry.
 function TranscribeLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+// The first sample of each part of Samples, at most PartSampleCount long. A part
+// ends at the quietest moment of its last sixth, or at full length without a pause.
+function WhisperPartStarts(Samples: TNNetVolume;
+  PartSampleCount: integer): TIntegerDynArray;
 
 implementation
 
@@ -216,6 +221,57 @@ begin
     'sample_rate_max', csWebUIMaxUploadSampleRate,
     'channels_max', csWebUIMaxUploadChannels,
     'languages', Languages]);
+end;
+
+function WhisperPartStarts(Samples: TNNetVolume;
+  PartSampleCount: integer): TIntegerDynArray;
+const
+  // A pause has at most this share of the mean energy of the searched span.
+  csPauseEnergyShare = 0.25;
+var
+  PartStart, PartEnd, SpanStart, WindowStart, WindowSize, StepSize: integer;
+  WindowEnergy, PauseEnergy, SpanWindowEnergy: TNeuralFloat;
+
+  function EnergyOf(FirstSample, SampleCount: integer): TNeuralFloat;
+  begin
+    Result := TNNetVolume.DotProduct(Addr(Samples.FData[FirstSample]),
+      Addr(Samples.FData[FirstSample]), SampleCount);
+  end;
+
+begin
+  Result := nil;
+  if (Samples.Size = 0) or (PartSampleCount < 1) then exit;
+  WindowSize := Max(1, PartSampleCount div 200);
+  StepSize := Max(1, WindowSize div 4);
+  PartStart := 0;
+  Insert(PartStart, Result, 0);
+  while Samples.Size - PartStart > PartSampleCount do
+  begin
+    PartEnd := PartStart + PartSampleCount;
+    SpanStart := PartEnd - Max(1, PartSampleCount div 6);
+    // The energy a window would have if the span were equally loud throughout.
+    SpanWindowEnergy := EnergyOf(SpanStart, PartEnd - SpanStart) *
+      WindowSize / (PartEnd - SpanStart);
+    PartStart := PartEnd;
+    if SpanWindowEnergy > 0 then
+    begin
+      PauseEnergy := csPauseEnergyShare * SpanWindowEnergy;
+      // From the end back, so the latest of equally quiet windows is kept.
+      WindowStart := PartEnd - WindowSize;
+      while WindowStart >= SpanStart do
+      begin
+        WindowEnergy := EnergyOf(WindowStart, WindowSize);
+        if (WindowEnergy < PauseEnergy) or
+          ((PartStart = PartEnd) and (WindowEnergy = PauseEnergy)) then
+        begin
+          PauseEnergy := WindowEnergy;
+          PartStart := WindowStart + WindowSize div 2;
+        end;
+        Dec(WindowStart, StepSize);
+      end;
+    end;
+    Insert(PartStart, Result, Length(Result));
+  end;
 end;
 
 { TWebUIWhisperModel }
@@ -384,7 +440,8 @@ var
   Model: TWebUIWhisperModel;
   Samples, PartSamples: TNNetVolume;
   Prologue: TNeuralIntegerArray;
-  SampleRate, PartSampleCount, PartCount, PartIndex, FirstSample: integer;
+  PartStarts: TIntegerDynArray;
+  SampleRate, PartCount, PartIndex, PartEnd: integer;
   LanguagePos, TokenCount, AllTokenCount, CutPartCount: integer;
   LanguageCode, PartText, Text: string;
   IsDetected, IsCut: boolean;
@@ -425,9 +482,9 @@ begin
     if Samples.Size = 0 then
       raise EWebUIOutputError.Create('This sound file holds no sound. Choose' +
         ' another sound file.');
-    PartSampleCount := Round(Model.Config.MaxSourcePositions *
-      WhisperSecondsPerFrame * SampleRate);
-    PartCount := Max(1, (Samples.Size + PartSampleCount - 1) div PartSampleCount);
+    PartStarts := WhisperPartStarts(Samples, Round(
+      Model.Config.MaxSourcePositions * WhisperSecondsPerFrame * SampleRate));
+    PartCount := Length(PartStarts);
     Info.Add('duration_seconds', Samples.Size / SampleRate);
     RestartGeneratingClock();
     Text := '';
@@ -438,11 +495,11 @@ begin
     begin
       ReportProgress(PartIndex / PartCount, PartIndex + 1, PartCount,
         Format('Part %d of %d', [PartIndex + 1, PartCount]));
-      FirstSample := PartIndex * PartSampleCount;
-      PartSamples.ReSize(Min(PartSampleCount, Samples.Size - FirstSample), 1, 1);
-      if PartSamples.Size > 0 then
-        Move(Samples.FData[FirstSample], PartSamples.FData[0],
-          PartSamples.Size * SizeOf(TNeuralFloat));
+      if PartIndex < PartCount - 1 then PartEnd := PartStarts[PartIndex + 1]
+      else PartEnd := Samples.Size;
+      PartSamples.ReSize(PartEnd - PartStarts[PartIndex], 1, 1);
+      Move(Samples.FData[PartStarts[PartIndex]], PartSamples.FData[0],
+        PartSamples.Size * SizeOf(TNeuralFloat));
       Model.EncodePart(PartSamples);
       if PartIndex = 0 then
       begin
