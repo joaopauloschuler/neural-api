@@ -27,7 +27,6 @@
   var FILE_NAME_FORBIDDEN = /[\p{Cc}\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\\/:*?"<>|]/gu;
   // Windows device names, which stay reserved before an extension ("NUL.txt").
   var RESERVED_FILE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)/i;
-  var SAVED_URL_LIFETIME_MS = 60000;   // the browser may read the file after the click
   var BACKUP_FORMAT = 'neural-api-webui-chats';
   var BACKUP_VERSION = 1;
   var BACKUP_NOTE = 'Pictures and sounds are not included.';
@@ -859,11 +858,7 @@
   }
 
   function saveTextFile(text, mimeType, fileName) {
-    var url = window.URL.createObjectURL(new window.Blob([text], { type: mimeType + ';charset=utf-8' }));
-    webui.taskScreen.saveUrl(url, fileName);
-    window.setTimeout(function () {
-      window.URL.revokeObjectURL(url);
-    }, SAVED_URL_LIFETIME_MS);
+    webui.taskScreen.saveBlob(new window.Blob([text], { type: mimeType + ';charset=utf-8' }), fileName);
   }
 
   // The browser saves the open conversation as a Markdown file.

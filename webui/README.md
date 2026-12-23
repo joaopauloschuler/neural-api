@@ -40,7 +40,8 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays, up to 10 minutes) or of a microphone recording into text with OpenAI's Whisper; the
-  language is detected or chosen, and the text can be copied or saved.
+  language is detected or chosen, and the text can be copied or saved. A chosen
+  sound can be played and a recording saved.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting; the result is a transparent PNG. Its
   Video mode cuts out every frame of an MP4 or MOV video, carrying the

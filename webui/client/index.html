@@ -32,6 +32,7 @@
   <symbol id="icon-regenerate" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3"/><path d="M20 20v-4h-4"/></symbol>
   <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></symbol>
   <symbol id="icon-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+  <symbol id="icon-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></symbol>
   <symbol id="icon-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></symbol>
   <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
@@ -1644,9 +1645,15 @@
                 <div class="file-choice-chosen" data-show-when="chosen">
                   <span class="result-caption" id="transcribe-choice-name"></span>
                   <span class="result-detail" id="transcribe-choice-size"></span>
+                  <div class="sound-player" id="transcribe-player" role="group" aria-label="Player" hidden>
+                    <button type="button" class="icon-button" id="transcribe-play" aria-label="Play" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
+                    <input type="range" class="form-range" id="transcribe-seek" min="0" step="0.1" value="0" aria-label="Position">
+                    <span class="sound-player-time" id="transcribe-play-time"></span>
+                  </div>
                   <div class="file-choice-actions">
                     <button type="button" class="text-button" id="transcribe-choose-other" aria-describedby="transcribe-choose-reason">Choose another sound file</button>
                     <button type="button" class="text-button" id="transcribe-record-other" aria-describedby="transcribe-choose-reason"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Record</button>
+                    <button type="button" class="text-button" id="transcribe-record-save" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save recording</button>
                   </div>
                 </div>
                 <div class="sound-record-panel" id="transcribe-record-panel" role="group" aria-label="Recording" hidden>

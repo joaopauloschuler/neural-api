@@ -388,6 +388,21 @@
     }, 50);
   }
 
+  var unloadQuestions = [];
+
+  // The browser asks before the page closes or reloads while any registered isNeeded() is true.
+  function askBeforeUnload(isNeeded) {
+    if (unloadQuestions.length === 0) {
+      window.addEventListener('beforeunload', function (event) {
+        if (unloadQuestions.some(function (isAsking) { return isAsking(); })) {
+          event.preventDefault();
+          event.returnValue = true;
+        }
+      });
+    }
+    unloadQuestions.push(isNeeded);
+  }
+
   var COPIED_LABEL_MS = 1500;
 
   // On refusal a caller can offer a visible selection instead of the hidden text box.
@@ -608,6 +623,7 @@
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
   webui.announce = announce;
+  webui.askBeforeUnload = askBeforeUnload;
   webui.copyText = copyText;
   webui.setAlertText = setAlertText;
   webui.confirm = confirmAction;

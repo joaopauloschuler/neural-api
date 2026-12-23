@@ -1992,6 +1992,26 @@ h3[tabindex="-1"]:focus {
 
 /* ---------- Transcribe ---------- */
 
+.sound-player {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  max-width: 24rem;
+}
+
+.sound-player .form-range {
+  flex: 1;
+  min-width: 0;
+}
+
+.sound-player-time {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .sound-record-actions {
   gap: 0.5rem;
 }

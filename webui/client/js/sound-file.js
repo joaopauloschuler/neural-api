@@ -96,6 +96,7 @@
   webui.soundFile = {
     FILE_BYTES_MAX: FILE_BYTES_MAX,
     SHORTEST_SECONDS: SHORTEST_SECONDS,
+    SAMPLE_RATE: SAMPLE_RATE,
     decode: decode,
     soundFields: soundFields,
     wavBlob: wavBlob,

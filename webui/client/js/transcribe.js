@@ -13,6 +13,7 @@
   var byId = webui.byId;
 
   var soundFile = webui.soundFile;
+  var lengthText = soundFile.lengthText;
 
   var screen = byId('screen-transcribe');
   var chooseButton = byId('transcribe-choose');
@@ -23,6 +24,9 @@
   var stopRecordingButton = byId('transcribe-record-stop');
   var cancelRecordingButton = byId('transcribe-record-cancel');
   var recordNote = byId('transcribe-record-note');
+  var saveRecordingButton = byId('transcribe-record-save');
+  var playButton = byId('transcribe-play');
+  var seekSlider = byId('transcribe-seek');
   var languageSelect = byId('transcribe-language');
   var reuseNote = byId('transcribe-reuse-note');
   var textBox = byId('transcribe-result-text');
@@ -34,6 +38,7 @@
   var taskScreen = null;
   var recorder = null;
   var recordedFile = null;        // the file of the last recording
+  var isRecordingSaved = false;   // whether Save recording was pressed for recordedFile
   var shownRecorderState = 'idle';
 
   var STOP_FIRST_TEXT = 'Stop the recording first.';
@@ -42,9 +47,107 @@
     return recorder !== null && recorder.state() !== 'idle';
   }
 
-  // ------------------------------------------------------------ the sound
+  // ------------------------------------------------------------ the player
 
-  var lengthText = soundFile.lengthText;
+  var PLAYER_TICK_MS = 100;
+  var audioContext = null;        // made at the first Play
+  var playedBuffer = null;        // the chosen sound as an AudioBuffer, made at its first Play
+  var playedSource = null;        // the node that sounds; null while paused
+  var playedFromSeconds = 0;      // the position, as of playedSource's start
+  var playedSinceTime = 0;        // audioContext.currentTime at that start
+  var playerTimer = null;
+
+  // The samples the player can play, null while there are none.
+  function playableSamples() {
+    var item = choice && choice.chosen();
+    return item && !item.isReading && item.samples && item.samples.length > 0 ? item.samples : null;
+  }
+
+  function playerSeconds() {
+    return playedFromSeconds + (playedSource ? audioContext.currentTime - playedSinceTime : 0);
+  }
+
+  function renderPlayer() {
+    var samples = playableSamples();
+    byId('transcribe-player').hidden = !samples;
+    if (!samples) {
+      return;
+    }
+    var label = playedSource ? 'Pause' : 'Play';
+    if (playButton.title !== label) {
+      playButton.title = label;
+      playButton.setAttribute('aria-label', label);
+      playButton.querySelector('use').setAttribute('href', playedSource ? '#icon-pause' : '#icon-play');
+    }
+    var seconds = samples.length / soundFile.SAMPLE_RATE;
+    var position = Math.min(playerSeconds(), seconds);
+    var positionText = webui.formatClock(position * 1000);
+    var secondsText = lengthText(seconds);
+    seekSlider.max = seconds;
+    seekSlider.value = position;
+    seekSlider.setAttribute('aria-valuetext', positionText + ' of ' + secondsText);
+    webui.setTextIfChanged(byId('transcribe-play-time'), positionText + ' / ' + secondsText);
+  }
+
+  // Silences the player; it stays at seconds.
+  function stopSource(seconds) {
+    window.clearInterval(playerTimer);
+    playedFromSeconds = seconds;
+    if (playedSource) {
+      playedSource.onended = null;
+      playedSource.stop();
+      playedSource = null;
+    }
+  }
+
+  function pausePlayer(seconds) {
+    if (playedSource) {
+      audioContext.suspend(); // releases the sound device
+    }
+    stopSource(seconds);
+    renderPlayer();
+  }
+
+  function rewindPlayer() {
+    pausePlayer(0);
+  }
+
+  function playFrom(seconds) {
+    var samples = playableSamples();
+    stopSource(seconds);
+    audioContext = audioContext || new window.AudioContext();
+    audioContext.resume();
+    if (!playedBuffer) {
+      playedBuffer = audioContext.createBuffer(1, samples.length, soundFile.SAMPLE_RATE);
+      playedBuffer.copyToChannel(samples, 0);
+    }
+    playedSource = audioContext.createBufferSource();
+    playedSource.buffer = playedBuffer;
+    playedSource.connect(audioContext.destination);
+    playedSource.onended = rewindPlayer;
+    playedSinceTime = audioContext.currentTime;
+    playedSource.start(0, seconds);
+    playerTimer = window.setInterval(renderPlayer, PLAYER_TICK_MS);
+    renderPlayer();
+  }
+
+  playButton.addEventListener('click', function () {
+    if (playedSource) {
+      pausePlayer(playerSeconds());
+    } else {
+      playFrom(playedFromSeconds);
+    }
+  });
+  seekSlider.addEventListener('input', function () {
+    var seconds = Number(seekSlider.value);
+    if (playedSource) {
+      playFrom(seconds);
+    } else {
+      pausePlayer(seconds);
+    }
+  });
+
+  // ------------------------------------------------------------ the sound
 
   function isOverLimit(seconds) {
     return limits !== null && seconds > limits.seconds_max;
@@ -77,6 +180,8 @@
     },
     forget: function (item) {
       item.samples = null;
+      playedBuffer = null;
+      rewindPlayer();
     },
     unreadableText: function () {
       return soundFile.unreadableText;
@@ -118,6 +223,8 @@
           recorder.clearNote();
         }
       }
+      renderPlayer();
+      saveRecordingButton.hidden = !isRecordingChosen();
       taskScreen.validate();
     },
     // The Choose button went away with the choice: the focus goes on.
@@ -127,6 +234,11 @@
   });
 
   // ------------------------------------------------------------ the recording
+
+  function isRecordingChosen() {
+    var item = choice && choice.chosen();
+    return Boolean(item) && item.file !== null && item.file === recordedFile;
+  }
 
   // Moves the focus on when the button that had it went away.
   function renderRecorder() {
@@ -150,7 +262,7 @@
     stopRecordingButton.hidden = isAsking;
     recordButton.hidden = isBusy;
     recordOtherButton.hidden = isBusy;
-    [chooseButton, chooseOtherButton].forEach(function (button) {
+    [chooseButton, chooseOtherButton, playButton].forEach(function (button) {
       webui.setDisabledReason(button, 'recording', isBusy ? true : null);
     });
     taskScreen.validate();
@@ -176,17 +288,31 @@
         (choice.chosen() ? chooseOtherButton : chooseButton).focus();
       }
       recordedFile = file;
+      isRecordingSaved = false;
       choice.choose(file);
     }
   });
 
   [recordButton, recordOtherButton].forEach(function (button) {
-    button.addEventListener('click', recorder.start);
+    button.addEventListener('click', function () {
+      rewindPlayer();
+      recorder.start();
+    });
+  });
+  saveRecordingButton.addEventListener('click', function () {
+    webui.taskScreen.saveBlob(recordedFile, recordedFile.name);
+    isRecordingSaved = true;
+    webui.announce('Recording saved.');
+  });
+  webui.askBeforeUnload(function () {
+    return recorder.state() === 'recording' || recorder.state() === 'stopping' ||
+      (isRecordingChosen() && !isRecordingSaved);
   });
   stopRecordingButton.addEventListener('click', recorder.stop);
   cancelRecordingButton.addEventListener('click', recorder.cancel);
   document.addEventListener('webui:route', function (event) {
     if (event.detail.screenName !== 'transcribe') {
+      rewindPlayer();
       recorder.stop();
     }
   });

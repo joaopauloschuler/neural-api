@@ -19,6 +19,7 @@
   var STORAGE_PREFIX = 'webui.taskscreen.';
   // The server stops ffmpeg after 300 s (csWebUIMp3TimeLimitMs); its answer comes before this.
   var MP3_TIMEOUT_MS = 330 * 1000;
+  var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
@@ -1197,6 +1198,15 @@
     link.remove();
   }
 
+  // The browser saves blob as fileName.
+  function saveBlob(blob, fileName) {
+    var url = window.URL.createObjectURL(blob);
+    saveUrl(url, fileName);
+    window.setTimeout(function () {
+      window.URL.revokeObjectURL(url);
+    }, SAVED_URL_LIFETIME_MS);
+  }
+
   // POST /api/outputs/<kind>/<id>/mp3 (the server makes <id>.mp3 once and keeps it beside the
   // WAV), then the browser saves it as FileName; announces "Making the MP3…" and "The MP3 is ready.".
   function saveMp3File(kind, outputId, fileName) {
@@ -1269,6 +1279,7 @@
     baseName: baseName,
     mp3UnavailableText: mp3UnavailableText,
     saveUrl: saveUrl,
+    saveBlob: saveBlob,
     saveMp3File: saveMp3File,
     jobDetailText: jobDetailText,
     playQuietly: playQuietly
