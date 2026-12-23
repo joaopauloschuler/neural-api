@@ -2279,8 +2279,18 @@
       return null;
     }
     var keptShare = answer.cutOff === 'context' || !answer.text ? 1 : answerText(answer).length / answer.text.length;
-    var used = Math.min(limit, answer.promptTokens + (answer.tokenCount || 0) * keptShare);
+    var used = Math.min(limit, Math.round(answer.promptTokens + (answer.tokenCount || 0) * keptShare));
     return { used: used, limit: limit, isNearlyFull: used >= CONTEXT_WARNING_SHARE * limit };
+  }
+
+  // The used tokens to two digits: only a full context reads as the limit.
+  function shownContextUse(use) {
+    var rounded = use.used === use.limit ? use.limit : Number(use.used.toPrecision(2));
+    if (rounded < use.limit || use.used === use.limit) {
+      return rounded;
+    }
+    var step = Math.pow(10, Math.max(0, String(use.used).length - 2));
+    return Math.floor(use.used / step) * step;
   }
 
   // The line under the message box; during a reply it keeps what it said before.
@@ -2291,8 +2301,7 @@
       ? activeRequest.contextUse : contextUse(conversation);
     line.hidden = !use;
     if (use) {
-      var shownUsed = Math.min(use.limit, Number(use.used.toPrecision(2)));
-      webui.setTextIfChanged(line, 'About ' + shownUsed.toLocaleString('en-US') + ' of ' +
+      webui.setTextIfChanged(line, 'About ' + shownContextUse(use).toLocaleString('en-US') + ' of ' +
         use.limit.toLocaleString('en-US') + ' tokens used' + (use.isNearlyFull ? '. ' + CONTEXT_WARNING_TEXT : ''));
       line.classList.toggle('is-nearly-full', use.isNearlyFull);
     }
