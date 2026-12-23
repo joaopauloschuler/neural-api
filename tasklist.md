@@ -5776,3 +5776,28 @@ reviewer.
       (expected 36284, was 108860).
 - [ ] NC20 — Web UI Chat offers no pictures for Qwen3.5 checkpoints: its file
       test (`ChatAttachmentKindsOnDisk`) knows only the Gemma 4 family.
+- [ ] NC21 — Small loop and report changes (measured with a strong API
+      model). (a) A reply without tags that follows an executed step: the
+      reminder offers a short confirmation that the previous text was the
+      answer, and the loop then uses that text, so the answer is not written
+      twice; the example sentence "I finished working." leaves the reminder.
+      (b) One-shot mode ends with a usage line: input and output tokens.
+      (c) A write reports "Created 'x' (N lines)" or "Replaced 'x': it had N
+      lines and has M now", in the approval too. (d) The system prompt states
+      the command time limit in seconds, and the default of `ncmsg wait` is
+      below it. (e) When a block pipes a build or test into another program,
+      the report adds one line saying the exit code is the last program's;
+      no `pipefail`.
+- [ ] NC22 — Command output cut that keeps the failures: lines of the
+      left-out middle that look like errors are shown with their line
+      numbers; the whole output goes to a private file named in the cut
+      marker, removed at exit; the limit follows the context length.
+- [ ] NC23 — Edit tag `<replaceinfile filename="F">` with `<old>` and
+      `<new>`: applied only when the old text matches exactly once; the
+      approval shows the removed and added lines; the report shows the
+      changed lines with numbers. Optional `startline` and `endline`, with
+      the first old line as a check, so a stale number is refused. The code
+      is shared with `ncedit`; the web UI card shows the same.
+- [ ] NC24 — Prompt caching for the Anthropic provider: `cache_control` on
+      the request, and the cached tokens counted in the usage so the context
+      estimate stays right; the usage line shows the cached share.
