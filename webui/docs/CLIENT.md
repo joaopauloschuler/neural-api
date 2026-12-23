@@ -197,6 +197,14 @@ links do not move while the lists arrive. It draws only while Home shows, on
 also moves the ages on. A row is kept by its address
 (`webui.outputHash`), so an update leaves the focus where it is.
 
+`client/js/home-file.js` runs the file area. Its table `KINDS` tells pictures,
+videos and sounds apart by MIME type, or by extension when the browser gives no
+type. The tool buttons are in `index.html`: `data-file-kind` names the kind and
+`data-file-target` the address of the screen. That screen registers itself in
+`webui.fileTargets[<address>]`: `busyText()` says why it takes no file now (`''`
+when it does), `choose(file)` runs once the screen shows, and the optional
+`isOffered()` hides the button (Image, without a model that edits).
+
 ## Models screen
 
 `client/js/checkpoints-screen.js` (loaded after `checkpoints.js`) runs the
@@ -1445,10 +1453,11 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
 
 It returns `{choose(file), chooseOutput(kind, output, name), reserve(name),
-fail(serial, text), clear(), render(), reason(), sourceBody(), chosen(),
+fail(serial, text), clear(), takeShown(file), render(), reason(), sourceBody(), chosen(),
 restore(item), isUploading()}`. The chosen item is `{file, output, result, name,
 isReading, problem}` plus the fields `take` adds. `restore(item)` puts back an
-item of `chosen()` (null: none); it reads a file again. `reason()` is "Wait until … has been
+item of `chosen()` (null: none); it reads a file again. `takeShown(file)` takes a file
+from [Home](#home) as if the visible Choose button had chosen it. `reason()` is "Wait until … has been
 read." while it is read, then the item's `problem` (a failed read or `fail`),
 then `problemText`; `''` when it fits or nothing is chosen. `reserve(name)`
 shows a file on its way (`words.reading`) and returns a serial;
@@ -1468,6 +1477,8 @@ resolves a file of the server as a `File` for `choose(file, serial)`. `webui.fil
 drag highlight (`data-drop-over`) and drop handler for file choices and the
 image import dialogs on Datasets.
 Without `onRefusedDrop` the browser handles rejected drops.
+`webui.fileChoice.wireFilePaste(isAccepting, pasteType, onFiles)` is the paste
+handler of file choices and Home.
 `webui.fileChoice.displayName(fileName)`
 is that name rule (1 to 255 characters, none of the control or text-direction
 characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`

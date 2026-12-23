@@ -592,19 +592,39 @@
 
   var UPLOAD_WAIT_TEXT = 'Wait until the image has been sent.';
 
+  function selectEditModel() {
+    var model = editModel();
+    if (webui.checkpoints.selected('image').id !== model.id) {
+      webui.checkpoints.select('image', model.id);
+    }
+  }
+
+  webui.fileTargets.image = {
+    isOffered: function () {
+      return editModel() !== null;
+    },
+    busyText: function () {
+      return choice.isUploading() ? UPLOAD_WAIT_TEXT : '';
+    },
+    choose: function (file) {
+      selectEditModel();
+      // The picture area may still be hidden, and its button takes the focus.
+      showMode();
+      choice.takeShown(file);
+      hideReuseNote();
+    }
+  };
+
   // An earlier result (Image, Image Enlarge or Cut Out) becomes the picture to change; the description box takes the focus.
   function editOutput(kind, output, name) {
-    var model = editModel();
     if (choice.isUploading()) {
       webui.announce(UPLOAD_WAIT_TEXT);
       return;
     }
-    if (!model) {
+    if (!editModel()) {
       return;
     }
-    if (webui.checkpoints.selected('image').id !== model.id) {
-      webui.checkpoints.select('image', model.id);
-    }
+    selectEditModel();
     choice.chooseOutput(kind, output, name);
     taskScreen.forgetReuse();
     hideReuseNote();

@@ -75,6 +75,28 @@
     });
   }
 
+  // Pasted files whose type matches pasteType go to onFiles(files) while isAccepting().
+  function wireFilePaste(isAccepting, pasteType, onFiles) {
+    document.addEventListener('paste', function (event) {
+      if (!isAccepting() || !event.clipboardData) {
+        return;
+      }
+      // Text pasted into a text box stays text, even when the clipboard also holds a file.
+      var target = event.target;
+      var isTextTarget = target && (target.isContentEditable || /^(INPUT|TEXTAREA)$/.test(target.tagName));
+      if (isTextTarget && Array.prototype.indexOf.call(event.clipboardData.types || [], 'text/plain') >= 0) {
+        return;
+      }
+      var files = Array.prototype.filter.call(event.clipboardData.files || [], function (item) {
+        return pasteType.test(item.type);
+      });
+      if (files.length) {
+        event.preventDefault();
+        onFiles(files);
+      }
+    });
+  }
+
   // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
   // -choose-other, -choose-reason, -choice-name, -choice-size, -send-status.
   function createFileChoice(config) {
@@ -255,6 +277,12 @@
       }
     }
 
+    // A file chosen on Home, on the shown screen: as if chosen with the visible Choose button.
+    function takeShown(file) {
+      (chosen ? chooseOtherButton : chooseButton).focus();
+      chooseFrom([file]);
+    }
+
     function clear() {
       if (isUploading) {
         return;
@@ -319,26 +347,8 @@
     wireFileDrop(config.screen, drop, isAccepting, function (event) {
       chooseFrom(Array.from(event.dataTransfer.files));
     }, config.onRefusedDrop);
-    // A pasted file of config.pasteType while the screen shows.
     if (config.pasteType) {
-      document.addEventListener('paste', function (event) {
-        if (!isAccepting() || !event.clipboardData) {
-          return;
-        }
-        // Text pasted into a text box stays text, even when the clipboard also holds a file.
-        var target = event.target;
-        var isTextTarget = target && (target.isContentEditable || /^(INPUT|TEXTAREA)$/.test(target.tagName));
-        if (isTextTarget && Array.prototype.indexOf.call(event.clipboardData.types || [], 'text/plain') >= 0) {
-          return;
-        }
-        var files = Array.prototype.filter.call(event.clipboardData.files || [], function (item) {
-          return config.pasteType.test(item.type);
-        });
-        if (files.length) {
-          event.preventDefault();
-          chooseFrom(files);
-        }
-      });
+      wireFilePaste(isAccepting, config.pasteType, chooseFrom);
     }
 
     return {
@@ -347,6 +357,7 @@
       reserve: reserve,
       fail: fail,
       clear: clear,
+      takeShown: takeShown,
       restore: restore,
       render: render,
       reason: reason,
@@ -361,5 +372,9 @@
   }
 
   webui.createFileChoice = createFileChoice;
-  webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop };
+  webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop,
+    wireFilePaste: wireFilePaste };
+  // The screens that take a file chosen on Home (home-file.js), by address without "#":
+  // {busyText() (why not now, or ''), choose(file) (once the screen shows), isOffered() (optional)}.
+  webui.fileTargets = {};
 })();

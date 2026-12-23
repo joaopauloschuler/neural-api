@@ -129,6 +129,26 @@
       <div class="screen-narrow">
         <h1 tabindex="-1" id="home-heading" class="home-heading">What would you like to do?</h1>
         <p class="home-notice" id="home-notice"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Under construction: expect bugs and memory leaks.</span></p>
+        <div class="file-choice-drop home-file" id="home-file" data-state="empty">
+          <input type="file" id="home-file-input" accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.m4a,.opus,.flac,.ogg,.webm" hidden>
+          <div class="home-file-row" data-show-when="empty">
+            <span>Have a file? Drop or paste it here.</span>
+            <button type="button" class="btn btn-outline-primary" id="home-file-choose">Choose a file</button>
+          </div>
+          <div data-show-when="chosen" role="group" aria-labelledby="home-file-name">
+            <p class="result-caption" id="home-file-name"></p>
+            <div class="home-file-row">
+              <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="enlarge" data-task="upscale" hidden><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="cutout" data-task="cutout" hidden><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut Out<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="picture" data-file-target="image" hidden><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Edit in Image</button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="enlarge/video" data-task="upscale" hidden><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge video<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="video" data-file-target="cutout/video" data-task="cutout" hidden><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut Out video<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="btn btn-outline-primary" data-file-kind="sound" data-file-target="transcribe" data-task="transcribe" hidden><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe<span class="home-file-hint" hidden> · Needs a download</span></button>
+              <button type="button" class="text-button" id="home-file-cancel">Cancel</button>
+            </div>
+          </div>
+          <p class="file-choice-status home-file-status" id="home-file-status" role="status"></p>
+        </div>
         <div class="home-tiles">
           <a class="home-tile" id="home-tile-synth-music" href="#synth-music" data-state="ready">
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-synth-music"/></svg></span>
@@ -3807,5 +3827,6 @@
 <script src="js/dataset-transform.js"></script>
 <script src="js/datasets.js"></script>
 <script src="js/home.js"></script>
+<script src="js/home-file.js"></script>
 </body>
 </html>
