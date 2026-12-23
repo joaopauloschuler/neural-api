@@ -1034,7 +1034,7 @@ named like “circle, held-out picture 12.png”. The user then presses
 reads “Press a picture to classify it.” The buttons are disabled while it reads
 “Reading the list of models…” or “Train a classifier first to classify these
 pictures.” While Classify still sends an image, the dialog stays open and the
-page announces “Wait until the image has been sent.”
+line reads “Wait until the image has been sent.”
 
 **Transform** (`#dataset-transform`) opens from a ready image row on
 Datasets or Train. The dialog shows the source and suggests a name for

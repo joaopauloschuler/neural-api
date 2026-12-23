@@ -22,6 +22,18 @@
     return BAD_NAME_CHARS.test(name) ? '' : name;
   }
 
+  // A file of the server as a promise of a File; rejected when it cannot be had.
+  function fetchFile(url, name) {
+    return window.fetch(url).then(function (reply) {
+      if (!reply.ok) {
+        throw new Error('HTTP ' + reply.status);
+      }
+      return reply.blob();
+    }).then(function (blob) {
+      return new File([blob], name, { type: blob.type });
+    });
+  }
+
   // Only a dragged file is taken; dragged text still goes into a text box.
   function isFileDrag(event) {
     return Boolean(event.dataTransfer) && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0;
@@ -323,5 +335,5 @@
   }
 
   webui.createFileChoice = createFileChoice;
-  webui.fileChoice = { displayName: displayName, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop };
+  webui.fileChoice = { displayName: displayName, fetchFile: fetchFile, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop };
 })();

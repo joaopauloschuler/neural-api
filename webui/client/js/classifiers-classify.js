@@ -319,24 +319,20 @@
   }
 
   // Opens the view with a stored picture {url, name, className, part} as its choice; the user presses Classify.
+  // Returns '', or why the picture was not taken.
   function takePicture(picture) {
     var choice = pictureScreen.choice;
     var serial = choice.reserve(picture.name);
     if (!serial) {
-      webui.announce('Wait until the image has been sent.');
-      return;
+      return 'Wait until the image has been sent.';
     }
     window.location.hash = classifyHash('');
-    window.fetch(picture.url).then(function (reply) {
-      if (!reply.ok) {
-        throw new Error('HTTP ' + reply.status);
-      }
-      return reply.blob();
-    }).then(function (blob) {
-      choice.choose(new File([blob], picture.name, { type: blob.type }), serial);
-    }).catch(function () {
+    webui.fileChoice.fetchFile(picture.url, picture.name).then(function (file) {
+      choice.choose(file, serial);
+    }, function () {
       choice.fail(serial, 'This picture could not be read. Choose another picture.');
     });
+    return '';
   }
 
   // ---------------------------------------------------------------- Trained models list

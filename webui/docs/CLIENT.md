@@ -1127,7 +1127,8 @@ the Classify view and the Trained models list; `classifiers.js` calls
 training links with `.hash(modelId)`. `.takePicture({url, name, className,
 part})` reserves the picture choice, opens `#classifiers/classify` and fetches
 the picture. A file the user chooses before the fetch ends wins. While an
-upload runs it announces that and changes nothing.
+upload runs it changes nothing and returns the sentence that says so, which
+`dataset-pictures.js` shows above the pictures and announces.
 
 | Part | Does |
 | --- | --- |
@@ -1196,7 +1197,8 @@ focus. `sourceBody()` resolves `{output: {kind, id}}`, or uploads
 waiting with `words.waitSent`, a new choice ignored meanwhile) and resolves
 `{upload, name}` (`name` only when the file name is one the server takes for
 display). The shared CSS classes are `file-choice-drop`, `-empty`, `-icon`,
-`-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop)` is the
+`-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.fetchFile(url, name)`
+resolves a file of the server as a `File` for `choose(file, serial)`. `webui.fileChoice.wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop)` is the
 drag highlight (`data-drop-over`) and drop handler for file choices and the
 image import dialogs on Datasets.
 Without `onRefusedDrop` the browser handles rejected drops.

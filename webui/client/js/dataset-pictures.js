@@ -133,12 +133,16 @@
 
   function classifyPicture(url, position) {
     var className = classes[classIndex].name;
-    webui.classifyView.takePicture({
+    var refusal = webui.classifyView.takePicture({
       url: url,
       name: className + ', ' + (part === 'training' ? 'training' : 'held-out') + ' picture ' + (position + 1) + '.png',
       className: className,
       part: part
     });
+    if (refusal) {
+      classifyReason.textContent = refusal;
+      webui.announce(refusal);
+    }
   }
 
   function showMore() {

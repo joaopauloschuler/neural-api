@@ -645,14 +645,8 @@
         fail();
         return;
       }
-      window.fetch(output.input_url).then(function (reply) {
-        return reply.ok ? reply.blob() : null;
-      }).then(function (blob) {
-        if (blob) {
-          choice.choose(new File([blob], source.name || '', { type: 'image/png' }), serial);
-        } else {
-          fail();
-        }
+      webui.fileChoice.fetchFile(output.input_url, source.name || '').then(function (file) {
+        choice.choose(file, serial);
       }, fail);
     }
     // A result of a picture screen has its name there ("Enlarged image"); an image, its prompt.
