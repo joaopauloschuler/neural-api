@@ -1,8 +1,9 @@
 // The timeline: the sections coloured and sized by their bars, the playhead,
 // the energy curve (the render's loudness bar by bar), a section's right edge dragged to change
 // its bars, a section's name clicked to select it, and the section bar below it (rename, bars,
-// its own chords, add, remove).
+// its own chords, add, duplicate, remove).
 
+import { api } from "./api.js";
 import { html } from "./dom.js";
 
 const MAX_BARS = 64; // the most bars a drag or the bars field gives one section
@@ -282,6 +283,7 @@ export function showSectionBar() {
     <span class="spacer"></span>
     <button class="btn small" data-act="loop" aria-pressed="${ctx.state.loop === s.name}">⟳ loop</button>
     <button class="btn small" data-act="add" disabled="${!written}" title="${noList}">+ section after</button>
+    <button class="btn small" data-act="duplicate" disabled="${!written}" title="${noList || `Add a copy of ${s.name} after it, with every track's settings`}">duplicate</button>
     <button class="btn small danger" data-act="remove" disabled="${!removable}" title="${removable ? null : written ? "The only section cannot be removed" : noList}">remove</button>`);
   bar.querySelector(".sec-dot").style.background = ctx.colour(index);
 }
@@ -311,6 +313,55 @@ function onSectionBarChange(e) {
   }
 }
 
+// The edits that put a copy of section `name` right after it, played by the same tracks with the
+// same settings. The first edit inserts the copy, named chorus_2, chorus_3...
+export function duplicateSectionOps(data, name) {
+  const index = data.sections.findIndex((section) => section.name === name);
+  const taken = data.sections.map((section) => section.name);
+  const base = name.replace(/_\d+$/, "");
+  let number = 2;
+  while (taken.includes(`${base}_${number}`)) number++;
+  const copy = `${base}_${number}`;
+  const ops = [{ op: "insert", path: "sections", index: index + 1, value: { ...data.sections[index], name: copy } }];
+  for (const [track, spec] of Object.entries(data.tracks || {})) {
+    for (const field of ["only", "rest"]) {
+      const listed = [spec[field] ?? []].flat();
+      if (listed.includes(name)) ops.push({ op: "set", path: `tracks.${track}.${field}`, value: [...listed, copy] });
+    }
+    if (Object.hasOwn(spec.sections || {}, name)) {
+      ops.push({ op: "set", path: `tracks.${track}.sections.${copy}`, value: spec.sections[name] });
+    }
+  }
+  return ops;
+}
+
+async function duplicateSection(sections, index) {
+  const clicked = sections[index].name;
+  const refuse = (message) => ({ ok: false, problems: [{ where: "", message }] });
+  let source = null;
+  let copy = null;
+  const r = await ctx.commitWith((version) => {
+    let data;
+    try {
+      data = JSON.parse(ctx.state.score.text);
+    } catch {
+      return refuse("Fix the score text first.");
+    }
+    const written = Array.isArray(data.sections) ? data.sections : [];
+    source = written.find((section) => section.name === clicked)?.name;
+    // An edit saved since the click may have renamed the section. A name the click already knew
+    // is another section, moved here when this one was removed.
+    if (!source && !sections.some((section) => section.name === written[index]?.name)) source = written[index]?.name;
+    if (!source) return refuse(`there is no section ${clicked} any more`);
+    const ops = duplicateSectionOps(data, source);
+    copy = ops[0].value.name;
+    return api.edit(version, ops, `+ section ${copy} (copy of ${source})`);
+  }, () => {
+    if (ctx.state.selectedSection === source) ctx.state.selectedSection = copy;
+  });
+  if (r.ok && ctx.state.selectedSection === copy) revealSection(copy);
+}
+
 function onSectionBarClick(e) {
   const button = e.target.closest("button[data-act]");
   if (!button || button.disabled) return;
@@ -325,6 +376,8 @@ function onSectionBarClick(e) {
     ctx.commit([{ op: "add_section", after, bars: 4 }], null, (next) => {
       if (ctx.state.selectedSection === (s?.name ?? null)) ctx.state.selectedSection = next.sections[after + 1]?.name ?? null;
     });
+  } else if (act === "duplicate" && s) {
+    duplicateSection(outline.sections, index);
   } else if (act === "remove" && s) {
     ctx.commit([{ op: "remove_section", name: s.name }]);
   } else if (act === "own" && s) {
