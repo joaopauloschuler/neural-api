@@ -1525,6 +1525,11 @@
                   <div class="compare-ends" aria-hidden="true"><span>Original</span><span>Cut out</span></div>
                   <input type="range" class="form-range" id="cutout-compare-range" min="0" max="100" step="1" value="50">
                 </div>
+                <fieldset class="background-choice mb-3" id="cutout-backgrounds" aria-describedby="cutout-background-note">
+                  <legend class="form-label">Background</legend>
+                  <div class="background-choice-list" id="cutout-background-list"></div>
+                  <p class="form-text mb-0" id="cutout-background-note">Only this view and "Save image" use the background. The stored cut-out stays see-through, also for Enlarge and Edit.</p>
+                </fieldset>
                 <figcaption>
                   <span class="result-caption" id="cutout-result-name"></span>
                   <span class="result-detail" id="cutout-result-detail"></span>
@@ -1536,6 +1541,7 @@
                   <button type="button" class="btn btn-outline-secondary" id="cutout-edit" aria-describedby="cutout-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
                   <button type="button" class="btn btn-outline-secondary" id="cutout-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="form-error" id="cutout-save-error" role="alert"></div>
                 <div class="disabled-reason" id="cutout-enlarge-reason"></div>
                 <div class="disabled-reason" id="cutout-edit-reason"></div>
               </figure>
@@ -3597,6 +3603,7 @@
 <script src="js/synth-sound.js"></script>
 <script type="module" src="studio/app.js"></script>
 <script src="js/image.js"></script>
+<script src="js/background-choice.js"></script>
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>
 <script src="js/cutout.js"></script>

@@ -31,11 +31,6 @@
     return (Math.round(value * 100) / 100) + ' frames a second';
   }
 
-  // "Green" for "green".
-  function capitalized(text) {
-    return text.charAt(0).toUpperCase() + text.slice(1);
-  }
-
   // config: screenName, prefix, task, kind, endpoint, resultSize(upload, limits), hasBackgrounds
   // (Cut Out's colours and WebM), panelId (moved in from the picture mode) and words (docs/CLIENT.md).
   function createVideoMode(config) {
@@ -59,7 +54,6 @@
     var taskScreen = null;
     var sending = null;             // the AbortController of the video being sent
     var announced = { jobId: null, ms: 0 };
-    var background = '';            // the chosen background colour's name
 
     // ------------------------------------------------------------ the mode
 
@@ -254,51 +248,7 @@
 
     // ------------------------------------------------------------ background colour (Cut Out)
 
-    // One radio button with its swatch per colour of "limits.backgrounds"; the one saved
-    // before (writeForm), else the first, is chosen.
-    function renderBackgrounds(backgrounds) {
-      var list = byId(prefix + '-background-list');
-      if (!config.hasBackgrounds || !backgrounds || !backgrounds.length || list.childElementCount) {
-        return;
-      }
-      var isKnown = backgrounds.some(function (item) {
-        return item.name === background;
-      });
-      if (!isKnown) {
-        background = backgrounds[0].name;
-      }
-      backgrounds.forEach(function (item) {
-        var label = document.createElement('label');
-        var input = document.createElement('input');
-        var swatch = document.createElement('span');
-        label.className = 'background-choice-item';
-        input.type = 'radio';
-        input.name = prefix + '-background';
-        input.value = item.name;
-        input.checked = item.name === background;
-        swatch.className = 'background-swatch';
-        swatch.setAttribute('aria-hidden', 'true');
-        swatch.style.backgroundColor = item.color;
-        label.appendChild(input);
-        label.appendChild(swatch);
-        label.appendChild(document.createTextNode(capitalized(item.name)));
-        list.appendChild(label);
-      });
-      byId(prefix + '-backgrounds').hidden = false;
-    }
-
-    // Before the colours arrive, the name waits for renderBackgrounds.
-    function selectBackground(name) {
-      var inputs = byId(prefix + '-background-list').querySelectorAll('input');
-      var isKnown = !inputs.length;
-      Array.prototype.forEach.call(inputs, function (input) {
-        input.checked = input.value === name;
-        isKnown = isKnown || input.checked;
-      });
-      if (isKnown) {
-        background = name;
-      }
-    }
+    var backgroundChoice = config.hasBackgrounds ? webui.createBackgroundChoice({ prefix: prefix }) : null;
 
     // ------------------------------------------------------------ results
 
@@ -460,11 +410,12 @@
       },
       stoppingText: 'Stopping… nothing of this video is kept.',
       readForm: function () {
-        return config.hasBackgrounds && background ? { background: background } : {};
+        var background = backgroundChoice ? backgroundChoice.chosen().name : '';
+        return background ? { background: background } : {};
       },
       writeForm: function (settings) {
-        if (config.hasBackgrounds && settings && settings.background) {
-          selectBackground(settings.background);
+        if (backgroundChoice && settings && settings.background) {
+          backgroundChoice.select(settings.background);
         }
       },
       validate: function () {
@@ -495,14 +446,6 @@
       thumbnailUrl: thumbnailUrl
     });
 
-    if (config.hasBackgrounds) {
-      byId(prefix + '-background-list').addEventListener('change', function (event) {
-        if (event.target.name === prefix + '-background') {
-          background = event.target.value;
-        }
-      });
-    }
-
     // ------------------------------------------------------------ model and ffmpeg
 
     // The model's state reaches the picture mode (checkpoints.js); the video mode follows it.
@@ -513,7 +456,9 @@
       if (entry && entry.limits) {
         entryLimits = entry.limits;
         limits = entry.limits.video || null;
-        renderBackgrounds(entry.limits.backgrounds);
+        if (backgroundChoice) {
+          backgroundChoice.renderColours(entry.limits.backgrounds);
+        }
         choice.render();
       }
       var text = availability.state === 'ready' ? '' : availability.state === 'unusable' ? webui.checkpoints.unusableText(entry)

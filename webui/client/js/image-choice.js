@@ -144,6 +144,18 @@
     return canvas;
   }
 
+  // A promise of the picture at url, full size, as a PNG over background (an item of background-choice.js).
+  function pngOverBackground(url, background) {
+    return webui.fileChoice.fetchFile(url, '').then(function (file) {
+      return readPicture(file, false);
+    }).then(function (picture) {
+      var bitmap = picture.bitmap;
+      return bitmapToPng(bitmap, bitmap.width, bitmap.height, background.color).finally(function () {
+        bitmap.close();
+      });
+    });
+  }
+
   // canvasOfSize with the bitmap at most sideMax pixels on its long side.
   function scaledCanvas(bitmap, sideMax, background) {
     var shrink = Math.min(1, sideMax / Math.max(bitmap.width, bitmap.height));
@@ -195,10 +207,10 @@
     });
   }
 
-  // A promise of the bitmap as a PNG of width × height; a drawing error rejects instead of throwing.
-  function bitmapToPng(bitmap, width, height) {
+  // A promise of canvasOfSize as a PNG; a drawing error rejects instead of throwing.
+  function bitmapToPng(bitmap, width, height, background) {
     return Promise.resolve().then(function () {
-      return canvasToPng(canvasOfSize(bitmap, width, height));
+      return canvasToPng(canvasOfSize(bitmap, width, height, background));
     });
   }
 
@@ -392,6 +404,7 @@
     var compareControl = byId(prefix + '-compare-control');
     var actualSizeButton = byId(prefix + '-actual-size');
     var shownOutput = null;
+    var shownBackground = null;
 
     function setWipe() {
       var value = Number(range.value);
@@ -417,12 +430,19 @@
       compareControl.hidden = !output.input_url;
     }
 
-    // Takes the texts and the cut of another view's comparison ({alt, resultWord, resultEnd, wipe}).
+    // An item of background-choice.js behind the result's see-through pixels; null or no color: the checkerboard.
+    function setBackground(background) {
+      shownBackground = background;
+      resultImage.style.background = (background && background.color) || '';
+    }
+
+    // Takes another view's comparison ({alt, resultWord, resultEnd, wipe, background}).
     function setComparison(comparison) {
       resultWord = comparison.resultWord;
       resultImage.alt = comparison.alt;
       compareControl.querySelector('.compare-ends').lastElementChild.textContent = comparison.resultEnd;
       range.value = comparison.wipe;
+      setBackground(comparison.background);
       setWipe();
     }
 
@@ -435,11 +455,12 @@
           alt: resultImage.alt,
           resultWord: resultWord,
           resultEnd: compareControl.querySelector('.compare-ends').lastElementChild.textContent,
-          wipe: range.value
+          wipe: range.value,
+          background: shownBackground
         });
       });
     }
-    return { show: show, setComparison: setComparison };
+    return { show: show, setComparison: setComparison, setBackground: setBackground };
   }
 
   // ------------------------------------------------------------ actual size
@@ -504,6 +525,7 @@
     readPicture: readPicture,
     sizeWithinLimits: sizeWithinLimits,
     bitmapToPng: bitmapToPng,
+    pngOverBackground: pngOverBackground,
     thumbnailUrl: thumbnailUrl,
     fileToSend: fileToSend,
     unreadableText: unreadableText

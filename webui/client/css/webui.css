@@ -1593,11 +1593,13 @@ h3[tabindex="-1"]:focus {
   gap: 2rem;
 }
 
-.task-form .form-label {
+.task-form .form-label,
+.picture-result legend.form-label {
   font-weight: 500;
 }
 
-.task-form legend.form-label {
+.task-form legend.form-label,
+.picture-result legend.form-label {
   float: none;
   font-size: 1rem;
 }
@@ -2240,7 +2242,7 @@ h3[tabindex="-1"]:focus {
   flex-direction: column;
 }
 
-/* Cut Out video: the background colours as swatches with their names. */
+/* Cut Out: the backgrounds as swatches with their names. */
 .background-choice {
   border: 0;
   padding: 0;
@@ -2366,6 +2368,7 @@ h3[tabindex="-1"]:focus {
 /* Transparent pixels (a cut-out, an enlarged cut-out) show over a checkerboard of 0.5rem squares
    in the colours of the theme; an opaque picture covers it. */
 .compare,
+.background-swatch,
 .image-card-open,
 .home-result-picture img,
 .image-choice-figure img {

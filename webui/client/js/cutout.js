@@ -1,7 +1,8 @@
 /*
  * cutout.js -- the Cut Out screen: its Picture mode on the shared picture screen
  * (picture-screen.js): POST /api/cutout removes the background of the chosen
- * picture (an RGBA PNG of its size); the limits come from "limits" of the cutout
+ * picture (an RGBA PNG of its size), which the page shows and saves over a chosen
+ * background (background-choice.js); the limits come from "limits" of the cutout
  * model in GET /api/checkpoints/<id>. Results: GET /api/outputs/cutout. Its
  * Video mode (#cutout/video) is video-mode.js with POST /api/cutout/video: an MP4
  * over the chosen colour and, when ffmpeg can, a see-through WebM.
@@ -9,7 +10,28 @@
 (function () {
   'use strict';
 
-  window.webui.createPictureScreen({
+  var webui = window.webui;
+  var saveError = webui.byId('cutout-save-error');
+  var shownOutputId = '';
+
+  // Saves output over the chosen background as "photo-cutout-white.png"; false leaves "See-through" to the link.
+  function saveOverBackground(output, seeThroughName) {
+    var background = backgroundChoice.chosen();
+    webui.setAlertText(saveError, '');
+    if (!background.name) {
+      return false;
+    }
+    webui.imageChoice.pngOverBackground(output.url, background).then(function (blob) {
+      webui.taskScreen.saveBlob(blob, webui.taskScreen.baseName(seeThroughName) + '-' + background.name + '.png');
+    }).catch(function (error) {
+      window.console.warn('Cut Out: the image could not be saved with a background', error);
+      webui.setAlertText(saveError,
+        'The image could not be saved with this background. Choose See-through, then press Save image again.');
+    });
+    return true;
+  }
+
+  var pictureScreen = webui.createPictureScreen({
     prefix: 'cutout',
     task: 'cutout',
     kind: 'cutout',
@@ -19,6 +41,14 @@
     // No "Cut out again": the server multiplies the alphas, so a second pass only erodes soft edges.
     hasAgainAction: false,
     canMakeSmaller: true,
+    saveResult: saveOverBackground,
+    // A failed save belongs to the cut-out that was shown.
+    renderAnswer: function (output) {
+      if (output.id !== shownOutputId) {
+        shownOutputId = output.id;
+        webui.setAlertText(saveError, '');
+      }
+    },
     words: {
       taker: 'Cut Out',
       compare: 'cut out',
@@ -35,7 +65,23 @@
     }
   });
 
-  window.webui.createVideoMode({
+  var backgroundChoice = webui.createBackgroundChoice({
+    prefix: 'cutout',
+    firstItem: { name: '', label: 'See-through' },
+    onChange: function (background) {
+      webui.setAlertText(saveError, '');
+      pictureScreen.compareView.setBackground(background);
+    }
+  });
+
+  webui.byId('screen-cutout').addEventListener('webui:checkpoint', function (event) {
+    var entry = event.detail.entry;
+    if (entry && entry.limits) {
+      backgroundChoice.renderColours(entry.limits.backgrounds);
+    }
+  });
+
+  webui.createVideoMode({
     screenName: 'cutout',
     prefix: 'cutout-video',
     task: 'cutout',

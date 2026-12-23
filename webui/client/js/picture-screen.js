@@ -346,6 +346,16 @@
       thumbnailUrl: thumbnailUrl
     });
 
+    // config.saveResult(output, fileName) says whether it saves the file itself, in place of the link.
+    if (config.saveResult) {
+      byId(prefix + '-download').addEventListener('click', function (event) {
+        var output = taskScreen.currentOutput();
+        if (output && config.saveResult(output, fileName(output))) {
+          event.preventDefault();
+        }
+      });
+    }
+
     wireResultActions(prefix, config.kind, taskScreen.currentOutput, function () {
       return words.outputName;
     });
@@ -372,7 +382,7 @@
     if (ownPictureAction) {
       screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
     }
-    return { choice: choice, taskScreen: taskScreen };
+    return { choice: choice, taskScreen: taskScreen, compareView: compareView };
   }
 
   // The name of a result of kind in a drop area ("Enlarged image"), '' for another kind.

@@ -882,8 +882,12 @@ prefix; `enlarge.js` and `cutout.js` only configure it:
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | Passed to the picture choice (Cut Out, Classify; not Image Enlarge) |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; Cut Out has none) |
-| Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. Returns `{choice, taskScreen}` |
+| Optional, for a result that is not a picture of the screen's own (Classify) | `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `takeFiles(files)` (passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity), `onStarted(file, job)` (the `File` that was sent, also when the choice has changed since), `onDone(job)` (passed to the task screen). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. |
+| Optional: `saveResult(output, fileName)` | Called at a press of `#<prefix>-download`; true means that the screen saves the file itself, and the link does nothing (Cut Out with a background) |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
+
+`createPictureScreen` returns `{choice, taskScreen, compareView}` (`compareView` is null without
+`#<prefix>-compare`).
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
 chosen picture against them, uploads it and posts `{upload, name}`; the
@@ -1007,6 +1011,16 @@ false). A refusal of the request
 (`image_shape_not_supported` included) shows the server's sentence in the
 error area. A saved file is named "photo-cutout.png".
 
+The background choice (below) under the compare slider starts at "See-through"
+and gets its colours from `limits.backgrounds`. A choice calls
+`compareView.setBackground`; no request is sent and nothing is stored. With a
+background, `saveResult` makes the file with `imageChoice.pngOverBackground`
+from the output pressed and saves it with `taskScreen.saveBlob` as
+"photo-cutout-white.png"; a failure shows in `#cutout-save-error` until
+`renderAnswer` gets another output. With
+"See-through" the link saves the server's file. The browser's own "Save link as"
+always saves the see-through file, and so does "Save image" on a card.
+
 **Video mode.** As Image Enlarge: `#cutout-screen` (`data-screen="cutout"`)
 holds the h1, the switch "Picture" (`#cutout`) / "Video" (`#cutout/video`)
 and the parts `#screen-cutout` (the picture screen, which `checkpoints.js`
@@ -1020,10 +1034,9 @@ mode), so the download is offered in both with the same words; the video
 part mirrors the model's state from the `webui:checkpoint` event of
 `#screen-cutout` (missing, downloading, ready, unusable; a job's own states
 stay), and Start's reason is "Download the model first." or "Cut out video
-turns on when the download finishes.". The colour is a radio group
-(`#cutout-video-backgrounds`, one radio per `limits.backgrounds` entry: its
-swatch's colour set through `style.backgroundColor`, its name capitalised by
-`textContent`), the first chosen; it is saved as the screen's form and sent
+turns on when the download finishes.". The colour is a background choice
+(below, `#cutout-video-backgrounds`) without a `firstItem`, so the first
+colour is chosen; it is saved as the screen's form and sent
 as `background`. An odd side shows as "becomes 320 × 134" (the server drops
 the last column or row). The result plays the MP4 in every browser: no
 browser interface says whether VP9's alpha is shown, and Safari does not show
@@ -1035,6 +1048,17 @@ as for the MP4), with a note on what each is for; without a WebM, the note
 gives `ffmpeg.transparent_video_unavailable_text`. `video_cutout` jobs link
 to `#cutout/video`. When the checkpoint panel moves between the modes, a
 control in it that had the focus gets it back.
+
+### Background choice (`client/js/background-choice.js`)
+
+Loaded before `video-mode.js` and `cutout.js`.
+`webui.createBackgroundChoice({prefix, firstItem, onChange})` fills
+`#<prefix>-background-list` with one radio per item `{name, color, label}`; the
+label is the capitalised name by default. The optional `firstItem` shows from the
+start. `renderColours(limits.backgrounds)` adds the colours once and shows
+`#<prefix>-backgrounds`; a chosen name that is not among the items becomes the
+first item. `select(name)` chooses without `onChange`, and before the colours arrive it
+keeps the name for them. `chosen()` is the chosen item.
 
 ## Transcribe
 
@@ -1396,7 +1420,9 @@ the bitmap upright; `isSendingFile` false skips the 64 KB read that decides `isS
 failed read closes a bitmap that was made), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
 drawn from the bitmap), `.sizeWithinLimits(width, height, limits)`,
-`.bitmapToPng(bitmap, width, height)`, `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
+`.bitmapToPng(bitmap, width, height, background)` (`background`: an optional CSS colour),
+`.pngOverBackground(url, background)` (a promise of the picture at `url` in its full size over the
+`color` of a background choice's item), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and
 `.unreadableText(name)`. The preview and the thumbnail share
 `scaledCanvas`, which limits the long side; it, the smaller picture and the PNG
@@ -1411,10 +1437,14 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
 
+`setBackground(item)` puts the `color` of a background choice's item behind the
+result's see-through pixels, as CSS on `<prefix>-result-image`; without a
+`color` the checkerboard shows.
+
 `<prefix>-actual-size`, where it exists, opens `#picture-view-dialog` with the
 output last given to `show`. The dialog has a compare view of its own (prefix
-`picture-view`); `setComparison({alt, resultWord, resultEnd, wipe})` gives it
-the texts and the cut of the screen's view. `data-size` (`actual` / `fit`) on
+`picture-view`); `setComparison({alt, resultWord, resultEnd, wipe, background})` gives it
+the texts, the cut and the background of the screen's view. `data-size` (`actual` / `fit`) on
 `#picture-view-scroller` picks the CSS size. The dialog centres the picture
 when it shows, when the picture has loaded and when the size changes. It hides on
 `webui:route`; if the opening button is not visible then, the focus goes to
