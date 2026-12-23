@@ -20,9 +20,14 @@
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved'];
 
-  // One field of a CSV file. An apostrophe keeps a spreadsheet from running a name such as "=1+1" as a formula.
+  // Where a spreadsheet may read a formula: at the start of a text and, because one that separates fields
+  // with ";" splits a quoted text too, after a ";" or a line end. Full-width signs count as well.
+  var FORMULA_START = /^(?=[\s"]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]|[\t\r\n])/;
+  var FORMULA_INSIDE = /([;\t\r\n])(?=[\s"]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/g;
+
+  // One text field of a CSV file; an apostrophe keeps "=1+1" from running as a formula.
   function csvText(text) {
-    return '"' + (/^[=+\-@\t\r]/.test(text) ? "'" : '') + text.replace(/"/g, '""') + '"';
+    return '"' + text.replace(FORMULA_INSIDE, "$1'").replace(FORMULA_START, "'").replace(/"/g, '""') + '"';
   }
 
   // config: modelId() (the view's model), busyText() (why the single picture's screen cannot give way, or ''),
@@ -389,6 +394,7 @@
       // The byte order mark tells a spreadsheet that the text is UTF-8.
       webui.taskScreen.saveBlob(new window.Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'],
         { type: 'text/csv;charset=utf-8' }), 'classified-pictures.csv');
+      webui.announce('CSV file saved.');
     }
 
     function finish(ownRun) {

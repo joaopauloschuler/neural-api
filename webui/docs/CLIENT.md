@@ -1167,8 +1167,9 @@ the Classify view and the Trained models list; `classifiers.js` calls
 training links with `.hash(modelId)`. `.takePicture({url, name, className,
 part})` reserves the picture choice, opens `#classifiers/classify` and fetches
 the picture. A file the user chooses before the fetch ends wins. While an
-upload or a run of several pictures goes on it changes nothing and returns the sentence that says so, which
-`dataset-pictures.js` shows above the pictures and announces.
+upload or a run of several pictures goes on it changes nothing and returns the
+sentence that says so, which `dataset-pictures.js` shows above the pictures and
+announces.
 
 `takePicture` keeps `{className, part}` by the fetched `File`. `onStarted`
 passes it to the job's id and `onDone` to the output's id, all in memory only.
@@ -1182,7 +1183,7 @@ that ends while another model is open gets no comparison.
 | --- | --- |
 | Classify view | `webui.createPictureScreen` uses prefix, task and kind `classify`, endpoint `/api/classify` and the model’s upload limits. The browser sends the picture at the size shown in the drop area; `onMadeSmaller` copies the dataset class of a View pictures item to the smaller file. `open` calls `store.pin('classify', id, chooseModel)` to keep this tab on the model in the address, then `store.select` to remember the choice. `close` removes the pin. Without an id, Classify uses `location.replace` to open `store.selected('classify')` when available. `#classify-unavailable` explains missing or unusable models. |
 | Pictures and results | Classify accepts drop and paste only while `#classify-main` is visible. `isOwnJob` follows only jobs for the model in the address. `renderAnswer` shows `info.categories` highest first in `tpl-classify-class` rows with bars, the total class count, a note when the first two differ by less than 15 percentage points and the answering model’s current name when still listed. `store.fetchDetails` reads `classifier` from `GET /api/checkpoints/<id>` for the facts line. |
-| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, refusalText, close, isBatchJob, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. Pictures above the limits are drawn at `imageChoice.sizeWithinLimits`. `rows` holds `{name, status, className, probability, isClose, error}` in the chosen order. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal in `ENDING_CODES` or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` before one that starts with `=`, `+`, `-`, `@`, a tab or CR, because file, class and model names are not trusted. |
+| Several pictures | `webui.createClassifyBatch(config)` (`client/js/classify-batch.js`, loaded before `classifiers-classify.js`) returns `{takeFiles, refusalText, close, isBatchJob, isRunning}`. Each picture is read, uploaded, posted and followed to its end before the next. Pictures above the limits are drawn at `imageChoice.sizeWithinLimits`. `rows` holds `{name, status, className, probability, isClose, error}` in the chosen order. `isOwnJob` refuses every job during a run and the run's jobs afterwards; `sessionStorage` keeps their ids with the program's `started_ms`, so a reloaded page does not follow the last one. Stop cancels the job, or deletes an upload no job has taken. `endRun(text)` ends the run on `webui.connection` lost, `webui:server-restart`, a refusal in `ENDING_CODES` or a job that failed while the model was loading. `saveCsv` writes `rows` as UTF-8 with a byte order mark and CRLF; `csvText` quotes every text and puts `'` where a spreadsheet may read a formula (`=`, `+`, `-` or `@` at the start or after `;`), because file, class and model names are not trusted. |
 | Trained models list | `renderModels` shows `classify` entries with `trained_by_user`, newest first. Each `tpl-trained-row` links to the model's pane and, when available, the original dataset. The row offers Classify pictures, Train more, Rename and Delete. For a damaged model the only action is Delete. |
 | Train more | The list and the Models pane share `loadContinuation(id)` and the disabled reason. `trainingDataset(id)` finds the original via `is_trained_on` or `resize_dataset`. A change in `readyDatasetsKey()` prompts a new check. |
 | Rename and Delete | The list and pane use `webui.checkpointParts.wireAddedRename`, `confirmRemoveAdded` and `removeBlockedReason`. Loading the model or queuing or running a classification with it blocks deletion. `store.removeAdded` unloads a loaded model first. |
@@ -1299,11 +1300,13 @@ user's own file.
 
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
 the screens' own checks (the actions on a result). The choice's own steps are shared
-there too, for Chat and several pictures in Classify: `.readPicture(file, isSendingFile)` (a promise of `{isSentAsIs, bitmap}`,
+there too, for Chat and several pictures in Classify:
+`.readPicture(file, isSendingFile)` (a promise of `{isSentAsIs, bitmap}`,
 the bitmap upright; `isSendingFile` false skips the 64 KB read that decides `isSentAsIs`; a
 failed read closes a bitmap that was made), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
-drawn from the bitmap), `.sizeWithinLimits(width, height, limits)`, `.bitmapToPng(bitmap, width, height)`, `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
+drawn from the bitmap), `.sizeWithinLimits(width, height, limits)`,
+`.bitmapToPng(bitmap, width, height)`, `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and
 `.unreadableText(name)`. The preview and the thumbnail share
 `scaledCanvas`, which limits the long side; it, the smaller picture and the PNG

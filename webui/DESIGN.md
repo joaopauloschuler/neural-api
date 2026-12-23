@@ -1519,7 +1519,7 @@ screens’ `data-screen-state`.
 | `#classify-known-class` | Under the best answer, for a picture sent from View pictures: “The model agrees with the dataset: circle.”, “The model does not agree with the dataset. The dataset class is circle.” or “The dataset class is circle. This model does not have that class, so there is no comparison.” Until the model’s classes are known it reads “The dataset class is circle.” For a training picture the line adds “This is a training picture, so the model may have seen it.”, except when the model does not have the class. Hidden for other pictures and after a reload. |
 | `#classify-recent` | Cards show the picture, best answer, answering model and input size when known, with Open and Delete. |
 | `#classify-batch` | For 2 to 50 pictures from one choice, drop or paste, in place of the drop area and the result (`#classify-single`) |
-| `#classify-batch-refusal` | Above either layout: “Choose up to 50 pictures at once. You chose 73.”, or the wait for a classification that runs. The pictures are not taken and nothing else changes. |
+| `#classify-batch-refusal` | Above either layout: “Choose up to 50 pictures at once. You chose 73.”, or the wait for a classification that runs. The pictures are not taken. |
 
 The view follows a classification only when it is of the address's model: one
 of another model (another tab) is left to Activity, and opening another
@@ -1532,26 +1532,27 @@ with "No picture can be classified here. " and the alert's sentence.
 **Several pictures.** The table names each picture with its status (Waiting,
 Sending, Classifying, Done, Failed, Stopped), best class, probability and a
 note: “Close call” for a lead below 15 percentage points, or why it failed. On a
-phone each picture is a block. “Classify 30 pictures” sends them one after
-another to the model chosen at that moment, which the panel names; the run goes
-on in a hidden tab, on other screens and when the user chooses another model.
-“Large pictures are made smaller before they are sent.” stands above the button.
-While it runs the panel shows “7 of 30”, what the picture waits for and Stop,
-and takes no other picture. A picture that cannot be opened or classified fails
-alone. Lost contact, a restarted program or a model that is missing or does not
-load ends the run with one sentence, and the pictures left read Stopped. The
-end, also after Stop, is shown and announced with the pictures of each best
-class, largest first (“Classified 29 of 30 pictures.”, “dog 17 · cat 12 · 1 not
-classified”), and the focus goes from Stop to “Choose other pictures”. “Save as
-CSV” then saves the table as `classified-pictures.csv` with the columns No.,
-File, Status, Best class, Probability (the model’s number, not “over 99%”),
-Close call, Model and Error. One picture chosen or dropped then, or
-“Close this list”, brings the single layout back. The browser asks before the
-page closes during a run; a reload ends it.
+phone each picture is a block. “Classify 30 pictures”, under “Large pictures are
+made smaller before they are sent.”, sends them one after another to the model
+chosen at that moment, which the panel names; the run goes on in a hidden tab
+and on other screens. While it runs the panel shows “7 of 30”, what the picture
+waits for and Stop, and takes no other picture. A picture that cannot be opened
+or classified fails alone. Lost contact, a restarted program or a model that is
+missing or does not load ends the run with one sentence, and the pictures left
+read Stopped. The browser asks before the page closes during a run; a reload
+ends it.
 
-The end of a single classification is announced once: "Most likely: cat, 87%.", then the comparison with
-the dataset class if there is one; the focus goes to "Classify another
-picture". In Activity the title of a classify links to
+At the end, also after Stop, the panel shows and announces “Classified 29 of 30
+pictures.” and the best classes, largest first (“dog 17 · cat 12 · 1 not
+classified”); the focus goes from Stop to “Choose other pictures”. “Save as CSV”
+saves the table as `classified-pictures.csv` with the columns No., File, Status,
+Best class, Probability (the model’s number, not “over 99%”), Close call, Model
+and Error, and announces “CSV file saved.” One picture chosen or dropped then,
+or “Close this list”, brings the single layout back.
+
+The end of a single classification is announced once: "Most likely: cat, 87%.",
+then the comparison with the dataset class if there is one; the focus goes to
+"Classify another picture". In Activity the title of a classify links to
 `#classifiers/classify/<model id>`, also while it waits.
 
 ## Checkpoints (`#screen-checkpoints`)
