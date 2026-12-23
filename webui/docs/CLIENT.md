@@ -360,12 +360,13 @@ sending and keeps the accepted jobs. The sentence at the end is made from
 `keptNoun` ("4 clips are ready.", "2 of 4 clips were made.", "None of the 4
 clips was made."); the first error shows under it. An output deleted during the
 run counts as made, and the first or last one still listed shows. After Stop the
-output shows without playing. Stop ends the sending, cancels the waiting jobs, the newest
-first, then the running one, and cancels a job the server accepts after Stop.
+output shows without playing. Stop ends the sending, cancels the waiting jobs,
+the newest first, then the running one, and cancels a job the server accepts
+after Stop.
 Stopping one job from Activity ends only that job. `sessionStorage`
 (`webui.taskscreen.<screen>.batch.v1`) keeps the batch with the server's
-`started_ms`, so a reload goes on with it once the recent list is read; another
-run of the server drops it.
+`started_ms`, so a reload goes on with it; another run of the server drops it.
+A batch ends only after the recent list was read or a request of it failed.
 A closed tab loses the batch: its jobs run on, and Activity can stop them.
 
 A result named by the address (`#image/<id>`): the component reads the address

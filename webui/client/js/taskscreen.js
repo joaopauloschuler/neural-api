@@ -49,7 +49,7 @@
     var batch = null;             // the jobs of one submit that starts several, see startBatch
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
     var recentRequest = null;     // pending list request and the first row requested by Show more
-    var isListRead = false;       // the first list request ended, also a failed one
+    var isListRead = false;       // the list was read, or a request of it failed; a batch ends only then
     var outputTotal = 0;          // how many the server keeps
     var maxKept = 0;
     var keptByUserTotal = 0;      // how many outputs the user marked Keep, and the most there can be
@@ -418,13 +418,22 @@
       }
     }
 
-    // When every accepted job ended while more are being sent, postBatch calls this again.
+    // When every accepted job ended while more are being sent, postBatch calls this again; when it ended
+    // before the list was read, in which endBatch looks up the outputs, noteListRead does.
     function showNextBatchJob() {
       var next = batch.jobs[batch.pos];
       if (next) {
         track(webui.jobs.find(next.id) || next, batch.hasFocus);
-      } else if (!batch.isPosting) {
+      } else if (!batch.isPosting && isListRead) {
         endBatch();
+      }
+    }
+
+    function noteListRead() {
+      var wasListRead = isListRead;
+      isListRead = true;
+      if (!wasListRead && batch && !tracked) {
+        showNextBatchJob();
       }
     }
 
@@ -514,7 +523,6 @@
     }
 
     // After a reload; true while there is a stored batch. Another run of the program reuses the job ids.
-    // Waits for the list, in which endBatch looks up the outputs made before the reload.
     function restoreBatch() {
       var stored = null;
       try {
@@ -522,7 +530,7 @@
       } catch (storageError) {
         stored = null;
       }
-      if (!stored || !webui.system || !isListRead) {
+      if (!stored || !webui.system) {
         return stored !== null;
       }
       if (stored.startedMs !== webui.system.started_ms) {
@@ -1167,15 +1175,14 @@
           (target || submitButton).focus();
         }
       }, function () {
-        // The connection banner tells the user; the list stays as it was.
+        // The connection banner tells the user; the list stays as it was. Also a request that another one
+        // replaced counts here, or a list that never answers would hold up the end of a batch.
+        noteListRead();
       }).finally(function () {
         if (request === recentRequest) {
           recentRequest = null;
           applySearch();
-          if (!isListRead) {
-            isListRead = true;
-            restoreRunningJob();
-          }
+          noteListRead();
         }
       });
     }
