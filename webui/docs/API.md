@@ -28,6 +28,7 @@ them too. The request checks every route passes are in
 - [Classifier training](#classifier-training)
 - [Networks built by hand](#networks-built-by-hand)
 - [Classify](#classify)
+  - [Check a classifier with the held-out pictures](#post-apiclassifier-check)
 - [Synth](#synth)
 - [Debug](#debug)
 
@@ -198,7 +199,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_transform` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_transform`, `classifier_check` (compute lane), `dataset_download` (an image, text or chat dataset on the download lane), `debug`. The client shows `dataset_download` as `download`, `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -207,7 +208,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training), a `classifier_check` job's under [its route](#post-apiclassifier-check) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -2107,7 +2108,7 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
   a dataset, the server checks the class names, split counts and a fingerprint
   of the relative paths, dimensions, file sizes and modification times.
   It uses the saved seed to split the sorted filenames in memory. Keep the
-  files unchanged, including during training and transforms.
+  files unchanged, including during training, transforms and checks.
   Use the existing `/api/datasets` routes to list and remove these entries.
   Client image uploads still use those routes.
 - Text and Chat accept TXT, JSON, JSONL, NDJSON, Parquet, CSV, MD, TSV,
@@ -2229,7 +2230,7 @@ Record:
 ```
 
 `state` is `receiving` (pictures may be added), `ready` (finished; a
-training or transform job may read it) or `broken` (a finish failed after it began to move
+training, transform or check job may read it) or `broken` (a finish failed after it began to move
 files, so the folders may not match the record: pictures and finish are
 refused with 409 `dataset_broken`, "This dataset could not be finished, so it
 cannot be used. Delete it, then send the pictures again."; delete works).
@@ -2299,7 +2300,7 @@ A dataset in the list:
  "left_out": [{"name": "unsure", "pictures": 1, "reason": "too_few_pictures"}]}
 ```
 
-`in_use` is true while a training job, transform job or transform preview
+`in_use` is true while a training job, transform job, check job or transform preview
 reserves the dataset. While receiving, `finished_ms` and `split_seed` are
 `null`. The list excludes unfinished transform copies, which count toward
 `datasets_max`.
@@ -2435,7 +2436,7 @@ false` when there is no such dataset. A receiving dataset may be deleted
 
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
-| 409 `dataset_in_use` | A transform preview or a queued or running training or transform job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
+| 409 `dataset_in_use` | A transform preview or a queued or running training, transform or check job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
 ### `GET /api/datasets/<id>/pictures/<class>/<part>/<position>`
@@ -3344,6 +3345,46 @@ went wrong). Delete this classifier and train it again."); "The
 server ran out of memory while classifying the image. Choose a smaller
 image."; "The image could not be classified (<reason>). Choose another image
 and try again."
+
+### `POST /api/classifier-check`
+
+Classifies every held-out picture of an image dataset with a trained
+classifier and counts the answers. Both fields are required.
+
+```json
+{"model": "added.trained-20261215-141500-500", "dataset": "<dataset id>"}
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `classifier_check` titled
+"Check · <model name>". The dataset may be a registered server folder, and its
+pictures may have other dimensions than the classifier's input: the check
+prepares each picture as Classify does. Refusals (`error.code`), in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | a field other than `model` and `dataset` |
+| 400 | `model_missing`, `dataset_missing` | the field is absent, or `dataset` is not a text |
+| 400, 404, 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as Classify |
+| 404 | `dataset_not_found` | there is no such image dataset |
+| 409 | `dataset_not_ready` | the dataset is not finished |
+| 409 | `dataset_unavailable` | the server could not check the picture sizes |
+| 400 | `categories_differ` | "Class 1 of Shapes is \"red\", but class 1 of dataset Colours is \"blue\". A check needs the same classes in the same order." |
+
+The dataset stays reserved until the job ends. The job checks the dataset's
+files, loads the classifier into the slot as Classify does (each finds the
+model the other loaded) and reports "Picture 12 of 340" in `detail`, `step`
+and `step_count`. The job writes no file. Its `result`:
+
+| Field | Meaning |
+| --- | --- |
+| `dataset_id`, `dataset_name`, `checkpoint` (`{id, name}`) | From the submit on |
+| `picture_count`, `correct_count` | Held-out pictures checked, and those whose most probable class is their own. Of equal probabilities the first class counts |
+| `class_counts`, `class_correct` | The same two counts per class, in dataset order |
+| `mix_ups` | At most 20 `[dataset class, answer, count]` with class indexes from 0, largest count first |
+| `confusion` | Only with 20 classes or fewer: one row per dataset class, one column per answer |
+
+The counts appear only when the job ends `done`. A stopped or failed check
+has none. An unreadable picture fails the job with a sentence naming its file.
 
 ## Synth
 

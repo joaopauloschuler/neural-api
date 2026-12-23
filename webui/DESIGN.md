@@ -237,7 +237,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. |
+| `data-field="title"` | The title closes Activity and opens the relevant screen. A finished clip, piece of music, sound, image, enlarged or cut-out image or video, or transcript opens as the result shown there, without playing. Model downloads link to the model’s pane, or to Models until the page knows the model. “Free memory” opens Models. Training runs open their progress or result. Dataset downloads link to Datasets and include the saved row id on success. A classifier check links to its dataset's row and shows “Picture 12 of 340”. |
 | `data-field="new-mark"` | "New" on a job the user sees first in this panel; it stays until the panel closes |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
@@ -1217,8 +1217,8 @@ only. A failed list request offers “Try again”.
 - “Delete” removes the dataset and its files from the server. “Remove from
   library” unregisters an external folder and leaves its files in place.
   Both actions ask for confirmation. WebUI disables removal while an image
-  dataset receives pictures or a queued or running training or transform
-  job uses it. The server removes unfinished image uploads
+  dataset receives pictures or a queued or running training, transform or
+  check job uses it. The server removes unfinished image uploads
   after an hour of inactivity.
 - “Add a dataset” offers “Folder on the server”, “Folder on this computer”
   and “Hugging Face”. For Hugging Face, enter the public dataset name or URL,

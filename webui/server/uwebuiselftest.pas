@@ -45,7 +45,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiclassifiercheck, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
   uwebuidatasetcatalogue, uwebuidatasetimports, uwebuipicturetransform,
   uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
@@ -14965,6 +14965,292 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // POST /api/classifier-check on the two-class dataset, on one of 30 classes
+    // and on a server folder of its classes with pictures of another size.
+    procedure ClassifierCheckChecks();
+    const
+      csManyClasses = 30;
+    var
+      ManyId, ManyModelId, ExternalId, SwappedId, Refusals, ErrorMessage,
+        Problem, HeldOutFile: string;
+      Names: array of string;
+      Many: TWebUIDataset;
+      SmallPicture: TNNetVolume;
+      QueuedId, NamePos, CopyPos: integer;
+      HasSeenProgress: boolean;
+
+      function CheckBody(const Model, DatasetId: string): string;
+      begin
+        Result := '{"model": "' + Model + '", "dataset": "' + DatasetId + '"}';
+      end;
+
+      function IsInUse(const DatasetId: string): boolean;
+      begin
+        Result := Pos('"in_use" : true', Server.Call('GET', csWebUIDatasetsPath +
+          '/' + DatasetId, '')) > 0;
+      end;
+
+      function RegisterFolder(const Name, Folder: string): string;
+      var
+        Answered: TJSONObject;
+      begin
+        Result := '';
+        Answered := ParseJSONObject(Server.Call('POST', '/api/dataset-imports',
+          '{"name": "' + Name + '", "kind": "image", "path": "' + Folder + '"}'));
+        if (Answered <> nil) and (Answered.Find('dataset') is TJSONObject) then
+          Result := Answered.Objects['dataset'].Get('id', '');
+        Answered.Free;
+      end;
+
+      // '' when the result of the last job holds the counts of the same network
+      // over the same held-out pictures in this process, else what differs.
+      function CountsProblem(const Model, DatasetId: string): string;
+      var
+        Classifier: TWebUIImageClassifier;
+        Training, HeldOut: TFileNameList;
+        Source, Probabilities: TNNetVolume;
+        Checked: TWebUIDataset;
+        Counts: array of array of integer;
+        Fields, MixUp: TJSONArray;
+        Row, Column, Correct, RowSum, MixUpCount, Listed, LastCount,
+          LastPlace: integer;
+      begin
+        Result := '';
+        Fields := nil;
+        if (Server.JobObject = nil) or (JobResult() = nil) or
+          (JobResult().Find('class_counts') = nil) then Exit('no counts');
+        Store.Find(DatasetId, Checked);
+        SetLength(Counts, Length(Checked.Categories), Length(Checked.Categories));
+        Training := TFileNameList.Create;
+        HeldOut := TFileNameList.Create;
+        Source := TNNetVolume.Create;
+        Probabilities := TNNetVolume.Create;
+        Classifier := TWebUIImageClassifier.Create(Catalogue.FindById(Model).
+          SnapshotDir(0), Default(TWebUIOpenCLChoice));
+        try
+          Store.ListPictures(Checked, Training, HeldOut);
+          for Row := 0 to HeldOut.Count - 1 do
+          begin
+            ReadDatasetPictureFile(HeldOut[Row], Source);
+            Classifier.Classify(Source, Probabilities);
+            Column := 0;
+            for Correct := 1 to High(Counts) do
+              if Probabilities.FData[Correct] > Probabilities.FData[Column] then
+                Column := Correct;
+            Inc(Counts[HeldOut.Integers[Row], Column]);
+          end;
+          if (HeldOut.Count < Length(Counts)) or
+            (JobResult().Get('picture_count', -1) <> HeldOut.Count) then
+            Result := 'picture_count';
+        finally
+          Classifier.Free;
+          Probabilities.Free;
+          Source.Free;
+          HeldOut.Free;
+          Training.Free;
+        end;
+        Correct := 0;
+        MixUpCount := 0;
+        if (JobResult().Find('confusion') <> nil) <>
+          (Length(Counts) <= csWebUIConfusionMaxClasses) then
+          Exit('confusion for ' + IntToStr(Length(Counts)) + ' classes');
+        for Row := 0 to High(Counts) do
+        begin
+          RowSum := 0;
+          if JobResult().Find('confusion') <> nil then
+            Fields := JobResult().Arrays['confusion'].Arrays[Row];
+          for Column := 0 to High(Counts) do
+          begin
+            Inc(RowSum, Counts[Row, Column]);
+            if (Row <> Column) and (Counts[Row, Column] > 0) then Inc(MixUpCount);
+            if (Fields <> nil) and (Fields.Integers[Column] <>
+              Counts[Row, Column]) then Result := 'confusion';
+          end;
+          Inc(Correct, Counts[Row, Row]);
+          if (JobResult().Arrays['class_counts'].Integers[Row] <> RowSum) or
+            (RowSum <> Checked.Categories[Row].PictureCounts[wdpHeldOut]) then
+            Result := 'class_counts';
+          if JobResult().Arrays['class_correct'].Integers[Row] <>
+            Counts[Row, Row] then Result := 'class_correct';
+        end;
+        if JobResult().Get('correct_count', -1) <> Correct then
+          Result := 'correct_count';
+        // Each listed once with its count, ordered; the rest is not larger.
+        Fields := JobResult().Arrays['mix_ups'];
+        if Fields.Count <> Min(MixUpCount, csWebUIMaxMixUps) then
+          Result := 'mix_ups count';
+        LastCount := MaxInt;
+        LastPlace := -1;
+        for Listed := 0 to Fields.Count - 1 do
+        begin
+          MixUp := Fields.Arrays[Listed];
+          Row := MixUp.Integers[0];
+          Column := MixUp.Integers[1];
+          if (Row = Column) or (Counts[Row, Column] <> MixUp.Integers[2]) or
+            (MixUp.Integers[2] > LastCount) or ((MixUp.Integers[2] = LastCount)
+            and (Row * Length(Counts) + Column <= LastPlace)) then
+            Result := 'mix_ups';
+          LastCount := MixUp.Integers[2];
+          LastPlace := Row * Length(Counts) + Column;
+          Counts[Row, Column] := 0;
+        end;
+        for Row := 0 to High(Counts) do
+          for Column := 0 to High(Counts) do
+            if (Row <> Column) and (Counts[Row, Column] > LastCount) then
+              Result := 'mix_ups miss a larger one';
+      end;
+
+      // Runs the check to its end; '' when it is done with the right counts.
+      function RunProblem(const Model, DatasetId: string): string;
+      begin
+        JobId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(Model,
+          DatasetId));
+        if not Server.WaitJob(JobId, 'done', 30000) then
+          Exit('not done: ' + Server.Reply.AsJSON);
+        Result := CountsProblem(Model, DatasetId);
+        if IsInUse(DatasetId) then Result := Result + ' still in use';
+      end;
+
+    begin
+      Server.Handler.Options.TestStepDelayMs := 0;
+      SmallPicture := TNNetVolume.Create(16, 16, 3);
+      try
+        Problem := RunProblem(LateId, Id);
+        Check((Problem = '') and (Server.JobObject.Get('kind', '') =
+          csWebUIClassifierCheckJobKind) and (Pos('Check ',
+          Server.JobObject.Get('title', '')) = 1) and (Pos(' Colour late stop',
+          Server.JobObject.Get('title', '')) > 0) and (JobResult().Get('dataset_id', '') = Id)
+          and (JobResult().Get('dataset_name', '') = 'Colours') and
+          (JobResult().Objects['checkpoint'].Get('id', '') = LateId) and
+          (Server.Reply.Objects['job'].Objects['result'].Get('dataset_id', '') =
+          Id), 'classifier check: the counts, the confusion table and the' +
+          ' mix-ups equal the same network in this process: ' + Problem + ' ' +
+          Server.JobObject.AsJSON);
+
+        SetLength(Names, csManyClasses);
+        for NamePos := 0 to High(Names) do
+          Names[NamePos] := Format('class %.2d', [NamePos + 1]);
+        ManyId := Store.CreateDataset('Many classes', Names,
+          csWebUIDatasetSourceFolder, '').Id;
+        for NamePos := 0 to High(Names) do
+        begin
+          for CopyPos := 0 to 2 do
+          begin
+            SmallPicture.Fill(NamePos * 8);
+            SmallPicture[CopyPos, 0, 0] := 255;
+            Store.AddPicture(ManyId, NamePos, wdpTraining, SmallPicture);
+          end;
+          for CopyPos := 1 to 2 do
+            SaveBytes(TempRoot + Format('/many/%s/%d.png', [Names[NamePos],
+              CopyPos]), ColourPng(NamePos mod 2));
+        end;
+        Many := Store.Finish(ManyId, 3);
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          ManyId + '", "epochs": 1, "batch_size": 16, "layers": []}');
+        ManyModelId := '';
+        if Server.WaitJob(JobId, 'done', 60000) then
+          ManyModelId := JobResult().Objects['classifier'].Get('id', '');
+        Problem := RunProblem(ManyModelId, ManyId);
+        Check((Problem = '') and (Length(Many.Categories) = csManyClasses) and
+          (JobResult().Find('confusion') = nil), 'classifier check: 30 classes' +
+          ' give the counts and at most 20 mix-ups, no confusion table: ' +
+          Problem + ' ' + Server.JobObject.AsJSON);
+        ExternalId := RegisterFolder('Many outside', TempRoot + '/many');
+        Problem := RunProblem(ManyModelId, ExternalId);
+        Check((ExternalId <> '') and (Problem = ''), 'classifier check: a server' +
+          ' folder with pictures of another size is checked in place: ' + Problem);
+
+        for NamePos := 1 to 2 do
+        begin
+          SaveBytes(TempRoot + Format('/swapped/red/%d.png', [NamePos]),
+            ColourPng(0));
+          SaveBytes(TempRoot + Format('/swapped/blue/%d.png', [NamePos]),
+            ColourPng(1));
+        end;
+        SwappedId := RegisterFolder('Swapped', TempRoot + '/swapped');
+        Refusals := Server.Refusal(csWebUIClassifierCheckPath, '{"model": "' +
+          LateId + '", "dataset": "' + Id + '", "x": 1}') + ',' +
+          Server.Refusal(csWebUIClassifierCheckPath, '{"dataset": "' + Id +
+          '"}') + ',' + Server.Refusal(csWebUIClassifierCheckPath, '{"model": "' +
+          LateId + '"}') + ',' + Server.Refusal(csWebUIClassifierCheckPath,
+          CheckBody('nope', Id)) + ',' + Server.Refusal(
+          csWebUIClassifierCheckPath, CheckBody('fake-c', Id)) + ',' +
+          Server.Refusal(csWebUIClassifierCheckPath, CheckBody(LateId, 'nope')) +
+          ',' + Server.Refusal(csWebUIClassifierCheckPath, CheckBody(LateId,
+          NotReadyId)) + ',' + Server.Refusal(csWebUIClassifierCheckPath,
+          CheckBody(LateId, ManyId));
+        ErrorMessage := Server.Call('POST', csWebUIClassifierCheckPath,
+          CheckBody(LateId, SwappedId));
+        Check((Refusals = '400 unknown_field,400 model_missing,400' +
+          ' dataset_missing,404 unknown_model,400 wrong_model,404' +
+          ' dataset_not_found,409 dataset_not_ready,400 categories_differ') and
+          (Pos('Class 1 of Colour late stop is \"red\", but class 1 of dataset' +
+          ' Swapped is \"blue\". A check needs the same classes in the same' +
+          ' order.', ErrorMessage) > 0) and not IsInUse(ManyId), 'classifier' +
+          ' check: refusals, the last for another class order in words: ' +
+          Refusals + ' ' + ErrorMessage);
+
+        // One check runs, one waits behind it.
+        Server.Handler.Options.TestStepDelayMs := 200;
+        JobId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(ManyModelId,
+          ManyId));
+        QueuedId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(LateId,
+          Id));
+        StartTick := GetTickCount64();
+        repeat
+          Server.WaitJob(JobId, 'running', 1);
+          HasSeenProgress := (Server.JobObject <> nil) and
+            (Pos('Picture ', Server.JobObject.Get('detail', '')) = 1) and
+            (Server.JobObject.Get('step_count', 0) >= csManyClasses);
+        until HasSeenProgress or (GetTickCount64() - StartTick > 20000);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + ManyId, '');
+        Refusals := IntToStr(Server.Code);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+        Refusals := Refusals + ',' + IntToStr(Server.Code);
+        Server.Call('POST', '/api/jobs/' + IntToStr(QueuedId) + '/cancel', '');
+        Server.WaitJob(QueuedId, 'cancelled', 1000);
+        Check(HasSeenProgress and (Refusals = '409,409') and
+          (Server.JobObject.Get('state', '') = 'cancelled') and
+          (Server.JobObject.Find('started_ms') is TJSONNull) and
+          not IsInUse(Id) and IsInUse(ManyId), 'classifier check: a running and' +
+          ' a waiting check keep their datasets from being deleted; Stop while' +
+          ' waiting releases its dataset at once: ' + Refusals);
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        Server.WaitJob(JobId, 'cancelled', 10000);
+        Check((Server.JobObject.Get('state', '') = 'cancelled') and
+          (JobResult().Find('picture_count') = nil) and not IsInUse(ManyId),
+          'classifier check: Stop while running keeps no counts and releases the' +
+          ' dataset: ' + Server.JobObject.AsJSON);
+        Server.Handler.Options.TestStepDelayMs := 0;
+
+        // A held-out picture that is no picture any more.
+        HeldOutFile := Store.StoredPictureFile(ManyId, 0, wdpHeldOut, 0);
+        SaveBytes(HeldOutFile, 'not a picture');
+        JobId := Server.Submit(csWebUIClassifierCheckPath, CheckBody(ManyModelId,
+          ManyId));
+        Server.WaitJob(JobId, 'failed', 10000);
+        Check((Server.JobObject.Get('state', '') = 'failed') and
+          (Pos('Cannot read picture', Server.JobObject.Get('error', '')) > 0) and
+          (JobResult().Find('picture_count') = nil) and not IsInUse(ManyId),
+          'classifier check: an unreadable picture fails the check in words and' +
+          ' releases the dataset: ' + Server.JobObject.Get('error', ''));
+
+        JobId := Server.Submit('/api/unload', '');
+        Server.WaitJob(JobId, 'done', 10000);
+        Feature := TWebUICheckpointFeature.Create(Catalogue);
+        Feature.Handler := Server.Handler;
+        Feature.RemoveAddedEntry(ManyModelId, false, FreedBytes, Status,
+          ErrorCode, ErrorText);
+        FreeAndNil(Feature);
+        Store.Delete(ManyId);
+        Store.Delete(ExternalId);
+        Store.Delete(SwappedId);
+      finally
+        SmallPicture.Free;
+        Server.Handler.Options.TestStepDelayMs := 25;
+      end;
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-classifiers-%d', [GetProcessID()]);
@@ -15013,6 +15299,9 @@ function RunWebUISelfTest(): integer;
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIClassifierCheckFeature.Create(Catalogue,
+        Store));
+      Server.Handler.AddFeature(TWebUIFolderImports.Create(DataDir, Store));
       // Each batch waits 25 ms, so Stop lands inside an epoch.
       Server.Handler.Options.TestStepDelayMs := 25;
       Server.Start('image');
@@ -15214,6 +15503,7 @@ function RunWebUISelfTest(): integer;
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
+      if LateId <> '' then ClassifierCheckChecks();
       CheckTrainingSizes();
       ContinuedId := '';
       ChainId := '';

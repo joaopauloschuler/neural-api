@@ -302,8 +302,8 @@ server write and read there:
   refuses a link at `datasets`, `<id>`, the part or the class folder, a file
   count or name that does not match, and a picture that is not a regular file.
   The route refuses registered folders.
-- **Reading pictures.** The server looks up a dataset by id. `ListPictures` checks both splits before training or a
-  transform, including dimensions, file sizes and counts. Registered folders
+- **Reading pictures.** The server looks up a dataset by id. `ListPictures` checks both splits before training, a
+  transform or a classifier check, including dimensions, file sizes and counts. Registered folders
   require the saved fingerprint of their files to match.
 - **Transforms.** A preview scans the source. A job reserves it, checks it
   again before finishing, and writes only to a new dataset. The store hides
