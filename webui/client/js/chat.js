@@ -900,9 +900,12 @@
     }, waitMs);
   }
 
+  // Draws a message of the open conversation; a copy of a conversation has the same
+  // message ids, so a late change to the original must not be drawn in it.
   function renderMessageNow(message) {
     var element = messageElements[message.id];
-    if (element) {
+    var conversation = openConversation();
+    if (element && conversation && conversation.messages.indexOf(message) >= 0) {
       updateMessageElement(element, message);
       scrollToEndIfStuck();
     }

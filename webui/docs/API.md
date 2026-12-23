@@ -791,8 +791,8 @@ most 10 pictures and sounds in all.
    thumbnail (a picture) or the name and length (a sound); not the file. With
    every later turn send the same ids again; never upload a file again.
 5. Call `DELETE /api/uploads/<id>` for each attachment when the user deletes a
-   conversation, unless another conversation names it too, and for an attachment removed from a message before it is
-   sent.
+   conversation, and for an attachment removed from a message before it is
+   sent; skip an upload that another conversation still names.
 6. Show the refusals above with their sentences. On `upload_unknown` (for
    example after a server restart) mark the attachments its `uploads` names,
    show the thumbnail with that sentence and let the user add the file again
