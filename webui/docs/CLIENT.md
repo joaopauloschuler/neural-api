@@ -886,7 +886,9 @@ the control shows the score's value again. The Inspector
 keeps edited step text per project, track and section until its last save
 ends or the painting stops; after that the server's score wins. Typed steps
 that do not read or that the server refuses stay in the field with the problem
-(`refusedSteps`) until the user fixes them or chooses **Revert**. Until then
+(`refusedSteps`) until the user fixes them or chooses **Revert**, or their
+track or section is gone. The field stays even when the track then rests in
+that section or holds chords. Until then
 `draftVersion` throws; Play uses the saved draft. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses

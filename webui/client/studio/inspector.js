@@ -197,7 +197,7 @@ export function showInspector() {
   if (changed) $("inspector-panel").scrollTop = 0;
   box.style.setProperty("--tc", ctx.colour(o.tracks.indexOf(t)));
   const rests = ui.scope && !t.sections.includes(ui.scope);
-  box.replaceChildren(scopeHtml(t, o), rests ? html`${restHtml(t)}${sectionsHtml(t, o)}` : inspectorTabs(t, o));
+  box.replaceChildren(scopeHtml(t, o), rests ? html`${restHtml(t)}${refusedSteps.has(stepsKey(t)) ? stepsHtml(t) : ""}${sectionsHtml(t, o)}` : inspectorTabs(t, o));
   dress(box, o);
   if (scroll && $("insp-grid")) $("insp-grid").scrollLeft = scroll;
   const cell = focused && $(focused)?.matches("#insp-grid .cell") ? $(focused) : box.querySelector("#insp-grid .cell");
@@ -416,8 +416,9 @@ function dropSettledSteps() {
   }
 }
 
+// Refused steps keep their field, even when the track now holds chords: it has their only Revert.
 function stepsHtml(t) {
-  if (specOf(t).play === "chords" && !(ui.scope && isOwn(t, "steps"))) {
+  if (specOf(t).play === "chords" && !(ui.scope && isOwn(t, "steps")) && !refusedSteps.has(stepsKey(t))) {
     return group("steps", "Steps", html`<p class="dim">Holds the progression's chords, cross-faded from one to the next. ${t.kind === "pad" && !ui.scope ? html`Switch <b>play</b> to steps to write a rhythm.` : ""}</p>`);
   }
   const text = currentSteps(t);
@@ -1021,7 +1022,7 @@ function revertSteps(t) {
   ui.steps = null;
   $("insp-steps").value = keptSteps(t) ?? "";
   showInspector();
-  $("insp-steps")?.focus({ preventScroll: true });
+  ($("insp-steps") ?? $("inspector").querySelector('.scope-tab[aria-selected="true"]')).focus({ preventScroll: true });
 }
 
 // Save steps after `delay` ms. A refusal keeps typed text in the field; other edits go back.
