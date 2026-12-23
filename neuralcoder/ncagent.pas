@@ -612,10 +612,12 @@ var
   Reduced, Best: TNCConversation;
   Attempt: TAttempt;
   TokensBefore, FewestTokens, Tokens, FirstKept, StepsLeftOut, OldStepCount: integer;
+  Change: string;
 begin
   TokensBefore := ContextTokens();
   FewestTokens := TokensBefore;
   StepsLeftOut := 0;
+  Change := '';
   for Attempt := Low(TAttempt) to High(TAttempt) do
   begin
     Reduced := Conversation();
@@ -629,13 +631,15 @@ begin
     if Tokens >= FewestTokens then continue;
     FewestTokens := Tokens;
     StepsLeftOut := OldStepCount;
+    Change := 'left out';
+    if Attempt = atSummaryToo then Change := 'left out the earlier summary and';
     Best := Reduced;
     if not IsAlmostFull(Tokens) then break;
   end;
   if FewestTokens = TokensBefore then exit;
   FMessages := Best.Messages;
   FSteps := Best.Steps;
-  ReportReduction(nrsShortened, StepsLeftOut, TokensBefore, 'left out');
+  ReportReduction(nrsShortened, StepsLeftOut, TokensBefore, Change);
 end;
 
 procedure TNCAgentLoop.ReduceIfNeeded();
@@ -837,6 +841,27 @@ begin
   SendEvent(Event);
 end;
 
+// Whether Arguments are those of an HTML or XML tag: some of these tags, such as link,
+// script and time, have the name of a program.
+function AreAttributes(const Arguments: string): boolean;
+var
+  Argument: string;
+  EqualPos, CharPos: integer;
+begin
+  if Arguments = '/' then exit(true);
+  for Argument in Arguments.Split([' ', #9, #10, #13]) do
+  begin
+    EqualPos := Pos('=', Argument);
+    if (EqualPos < 2) or not (Argument[1] in ['A'..'Z', 'a'..'z', '_']) then continue;
+    Result := true;
+    for CharPos := 2 to EqualPos - 1 do
+      Result := Result and (Argument[CharPos] in ['A'..'Z', 'a'..'z', '0'..'9', '_',
+        '-', ':', '.']);
+    if Result then exit;
+  end;
+  Result := false;
+end;
+
 function TNCAgentLoop.TagReminder(const Prose: string; OnlyTools: boolean): string;
 var
   FromPos: integer;
@@ -847,7 +872,8 @@ begin
   FromPos := 1;
   while NextOtherTag(Prose, FromPos, Name, Arguments) do
   begin
-    IsProgram := not OnlyTools and (Arguments <> '') and IsOnSearchPath(Name);
+    IsProgram := not OnlyTools and (Arguments <> '') and
+      not AreAttributes(Arguments) and IsOnSearchPath(Name);
     for Tool in FTools do IsProgram := IsProgram or (Tool.Name = Name);
     if IsProgram then exit(ProgramTagReminder(Name, Arguments,
       Pos('</' + Name + '>', Prose) > 0));
@@ -929,8 +955,9 @@ begin
     case ParsedReply.Kind of
       nrkFinalAnswer:
       begin
-        // The answer may rest on a program that did not run, but asking once is enough.
-        if (Reminder <> '') and not HasReturnedAnswer then
+        // The answer may rest on a program that did not run, but asking once is enough,
+        // and the last step has no other reply that could bring the answer.
+        if (Reminder <> '') and not HasReturnedAnswer and (StepCnt < FMaxSteps) then
         begin
           HasReturnedAnswer := true;
           AddMessage(nrUser, WriteReport + Reminder);

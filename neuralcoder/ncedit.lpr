@@ -2,7 +2,7 @@ program ncedit;
 (*
 ncedit: replaces one exact string in a file. A tool program of NeuralCoder.
 
-  ncedit unit1.pas --old old.txt --new new.txt
+  ncedit unit1.pas --old-file old.txt --new-file new.txt
   ncedit unit1.pas --old-text "Count: integer" --new-text "Count: Int64"
 
 Copyright (C) 2026 Joao Paulo Schwarz Schuler

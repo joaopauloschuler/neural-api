@@ -950,6 +950,27 @@ begin
   finally
     Session.Free;
   end;
+  Session := TNCScriptedSession.Create(['<ncmsg new>'#10'<final_answer>one</final_answer>']);
+  try
+    Session.FLoop.Tools := Tools;
+    Session.FLoop.MaxSteps := 1;
+    Session.Take('task');
+    Check(Session.FLoop.FinalAnswer = 'one', 'the last step keeps its answer');
+  finally
+    Session.Free;
+  end;
+  {$IFDEF UNIX}
+  Session := TNCScriptedSession.Create(['<sh class="a" id=b>'#10'<sh />', '<sh -c true>',
+    '<final_answer>ok</final_answer>']);
+  try
+    Session.Take('task');
+    Check((Session.Content(3) = csNoTagReminder) and
+      (Pos('<sh ...> is not a tag', Session.Content(5)) = 1),
+      'attributes of a tag are not a command line: ' + Session.Content(3));
+  finally
+    Session.Free;
+  end;
+  {$ENDIF}
 end;
 
 { TNCTurnObserver }

@@ -46,9 +46,9 @@ const
   csExitInterrupted = 130;
   csCommands: array[0..7] of string = ('send', 'new', 'wait', 'reset', 'list',
     'status', 'start', 'stop');
-  csUsages: array[0..High(csCommands)] of string = ('send --to AGENT "TEXT"',
-    'new [--peek]', 'wait [--timeout S] [--peek]', 'reset --to AGENT', 'list [--all]',
-    'status [--all]', 'start [--count N] [--directory DIR] [--group-folder FOLDER]' +
+  csUsages: array[0..High(csCommands)] of string = ('send --to AGENT "TEXT",' +
+    ' with -- before a TEXT that starts with -', 'new [--peek]', 'wait [--timeout S] [--peek]',
+    'reset --to AGENT', 'list [--all]', 'status [--all]', 'start [--count N] [--directory DIR] [--group-folder FOLDER]' +
     ' [--max-members M]', 'stop AGENT|all');
   csOptions: array[0..9] of string = ('--folder', '--name', '--to', '--timeout',
     '--peek', '--all', '--count', '--directory', '--group-folder', '--max-members');
@@ -864,9 +864,14 @@ begin
   CheckShell('"$M" start --folder "$F" --name a --count 0', 'Error: --count must be a' +
     ' whole number of at least 1. No agent was started.'#10, csExitError, '--count 0');
   CheckShell('"$M" send --tp b x', 'Error: unknown option --tp; did you mean --to? Usage:' +
-    ' ncmsg send --to AGENT "TEXT" (see ncmsg --help)'#10, csExitUsage, 'unknown option');
+    ' ncmsg send --to AGENT "TEXT", with -- before a TEXT that starts with - (see ncmsg' +
+    ' --help)'#10, csExitUsage, 'unknown option');
   Check(Shell(Folder, '"$M" send --to b --message="x y"').ExitCode = csExitUsage,
     'an unknown option with a value is not sent as a text');
+  Check((Shell(Folder, '"$M" send --folder "$F" --name a --to b --' +
+    ' "--message=x y"').ExitCode = 0) and
+    (Pos('--message=x y', Shell(Folder, '"$M" new --folder "$F" --name b').Output) > 0),
+    'a text that starts with -- is sent after --');
   Check((Shell(Folder, '"$M" send --name a x').ExitCode = csExitUsage) and
     (Shell(Folder, '"$M" new --timeout 3').ExitCode = csExitUsage) and
     (Shell(Folder, '"$M" new x').ExitCode = csExitUsage) and
