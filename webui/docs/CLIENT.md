@@ -360,7 +360,7 @@ server's sentence in the error area. On a phone (below 768 px) it scrolls
 `#<screen>-progress` into view after submit (smoothly unless the system asks
 for reduced motion). Focus: Stop after a submit from
 the form; after the job the player (`focusAfterDoneId`), or Speak after Stop
-or a failure, unless the user is in the search box; after a delete the next visible row (else the previous one, else
+or a failure, unless the user is in the recent list or its search box; after a delete the next visible row (else the previous one, else
 the search box during a search, else the text box). After a reload (or in another tab) it finds the running job of its
 kind in `webui.jobs` and follows it; a job of its kind that another tab
 finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at
@@ -392,7 +392,7 @@ puts the item of the reply in `outputs`, renders the list and calls
 `refreshRecent`, so an older list reply still on its way cannot undo the mark.
 `keepSendingIds` ignores a second press until the answer. A failure goes to
 `errorLine`, not to `showError`, which would set the screen to `failed` during
-a job; a 404 also reads the list again. `addOutput` prefers the item already
+a job; a 404 also reads the list again, and the focus goes to the next row. `addOutput` prefers the item already
 listed, since a job's `result.output` has no mark.
 
 **Clip comparison.** `pair` holds two output ids. `selectSide` updates

@@ -138,9 +138,9 @@
     }
 
     // When the Stop button had focus it is hidden now: focus what replaced it.
-    // A job that ends while the user types in the search box leaves the focus there.
+    // A job that ends while the user is in the recent list or its search box leaves the focus there.
     function moveFocusAfterJob(hadFocus, target) {
-      if (hadFocus && target && document.activeElement !== searchInput) {
+      if (hadFocus && target && !recentSection.contains(document.activeElement)) {
         target.focus({ preventScroll: !isPhone() });
       }
     }
@@ -203,7 +203,7 @@
         settleState('ready');
         if (output) {
           addOutput(output);
-          renderRecent();
+          renderRecentKeepingFocus();
           if (pair) {
             pair.B = output.id;
           }
@@ -915,15 +915,16 @@
     }
 
     // A reload replaces the rows: the same button of the same row keeps the focus, or that button
-    // of a neighbour when Kept only hid the row.
+    // of a neighbour when Kept only hid the row or the reload no longer has it.
     function renderRecentKeepingFocus() {
       var focused = recentList.contains(document.activeElement) ? document.activeElement : null;
       var row = focused && focused.closest('[data-output-id]');
+      var listPos = Array.from(recentList.children).indexOf(row);
       renderRecent();
       var newRow = row && recentList.querySelector('[data-output-id="' + row.dataset.outputId + '"]');
       var target = newRow && newRow.querySelector('[data-action="' + focused.dataset.action + '"]');
-      if (newRow && newRow.hidden) {
-        focusNearRow(Array.from(recentList.children).indexOf(newRow), focused.dataset.action);
+      if (row && (!newRow || newRow.hidden)) {
+        focusNearRow(newRow ? Array.from(recentList.children).indexOf(newRow) : listPos, focused.dataset.action);
       } else if (target) {
         target.focus({ preventScroll: true });
       }
@@ -1050,7 +1051,8 @@
         if (!findOutput(currentId)) {
           showResult(fallbackOutput(), false);
         }
-        if (firstNewPos !== null) {
+        // A user who went on to a row while Show more loaded stays there.
+        if (firstNewPos !== null && !recentList.contains(document.activeElement)) {
           var firstNew = recentList.children[firstNewPos];
           var target = firstNew && (firstNew.querySelector('button, a') || firstNew);
           (target || submitButton).focus();
@@ -1183,8 +1185,10 @@
         // Replaces a list request sent before the change, whose answer would undo it here.
         refreshRecent();
       }, function (error) {
-        return Promise.resolve(error.status === 404 ? refreshRecent() : null).then(function () {
-          webui.setAlertText(errorLine, 'Keep was not changed. ' + error.message, error.code);
+        var isGone = error.status === 404;
+        return Promise.resolve(isGone ? refreshRecent() : null).then(function () {
+          webui.setAlertText(errorLine, 'Keep was not changed. ' +
+            (isGone ? 'This result is no longer on the server.' : error.message), error.code);
           if (errorLine === recentKeepError) {
             // The pressed row may be far below the line.
             recentSection.querySelector('.recent-head').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
