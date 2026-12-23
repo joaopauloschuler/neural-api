@@ -1969,10 +1969,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the browser cannot read is refused and the recording is gone too. Keeping
       it until the file is read needs a change in
       `webui/client/js/file-choice.js`.
-- [ ] Synth Studio, Steps: text typed in the steps field and not yet left,
-      followed by a click or drag on the step grid, overwrites the painted
-      note: the field's old text is saved after it
-      (`webui/client/studio/inspector.js`).
 - [ ] Synth Studio, Score file: when the server is unreachable for one check of
       typed text (`check`, `keep` in `webui/client/studio/json_edit.js`), the
       page reports the connection error as a problem in the text and never

@@ -916,6 +916,9 @@ function setWorking(t, text) {
   ui.steps = null;
   if (!workingSteps.has(key)) workingSteps.set(key, { waiting: false, sending: 0 });
   workingSteps.get(key).text = text;
+  // A focused field is written too: its later change event would save the typed text over a painted note.
+  const field = $("insp-steps");
+  if (field && field.value !== text) field.value = text;
   drawSteps(t, text);
 }
 
