@@ -344,7 +344,7 @@ on those screens. Synth Music (its Library) and Classify are not listed.
 | `#results-clear` | "Clear filters", while a filter is on; the focus goes to the search |
 | `#results-limit` | "Shows the newest 200 results of Image.", for each shown tool of which the server holds more |
 | `#results-problem` | "Speak and Cut Out results could not be read." with "Try again"; the rows read earlier stay |
-| `#results-days` | One heading per day ("Today", "Yesterday", the date); a row shows its time of day |
+| `#results-days` | One heading per day ("Today", "Yesterday", the date); a row shows its time of day, and the pin of Keep when the result is marked Keep |
 | `#results-more` | "Show more" adds 60 rows and focuses the first of them |
 | `#results-reading`, `#results-empty` | "Reading results…" until the first list; "No results yet. What you make with the tools is listed here." |
 

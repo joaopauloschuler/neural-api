@@ -507,7 +507,8 @@ label from that heading ("Search recent clips"). `applySearch`, which ends every
 `renderRecent`, sets `hidden` on the rows that do not match and keeps them in
 the list, since the clip comparison reads its labels from them. A row matches
 when every word (`webui.searchWords`, `webui.matchesWords`) is in its
-`data-field` texts, `settings.text`, `settings.prompt` or "Seed <info.seed>".
+`data-field` texts or in `outputSearchText(output)`: text, description, title,
+sound, file name, start of a transcript, model and "Seed <info.seed>".
 The first word sends one request with `limit=200`, which replaces a pending
 Show more; further typing only filters, and every refresh during the search
 reads 200 too. When that request fails, the status line says how many results

@@ -767,7 +767,7 @@ h4[tabindex="-1"]:focus {
   .app-nav a {
     flex-direction: row;
     gap: 0.45rem;
-    padding: 0.4rem 0.75rem;
+    padding: 0.4rem 0.55rem;
     border: 0;
     border-radius: 0.5rem;
     font-size: 0.95rem;
@@ -1080,6 +1080,12 @@ h4[tabindex="-1"]:focus {
 
 .results-day {
   margin-top: 1.25rem;
+}
+
+/* The pin of a pressed Keep button. */
+.home-result-kept {
+  color: var(--bs-primary-text-emphasis);
+  fill: currentColor;
 }
 
 /* Four columns of the tiles, in a Home-only wider container. */

@@ -23,8 +23,8 @@
   var SAVE_INTERVAL_MS = 300; // between the files of one Save; browsers can drop faster downloads
   var SAVED_URL_LIFETIME_MS = 60000; // the browser may read the file after the click
 
-  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for Home
-  // (home.js) and Results (results.js); firstRead is a promise that ends with the first request of the list, also a failed one.
+  // Of each task screen {kind, outputs(), firstRead, resultName(output), thumbnailUrl(output)}, for home.js
+  // and results.js; firstRead is a promise that ends with the first request of the list, also a failed one.
   var resultLists = [];
 
   // The count in the bar of tpl-recent-selection: "Nothing selected" or "3 selected, 1 not shown".

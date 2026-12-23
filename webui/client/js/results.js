@@ -12,6 +12,7 @@
   var PAGE_ROWS = 60;
   var READ_LIMIT = 200; // GET /api/outputs/<kind> limit
   var ADDRESS_DELAY_MS = 200;
+  var TRANSCRIBE_HINT = 'For Transcribe, searches file names and the start of each text.';
   // The output kinds listed here and on Home: those whose screen opens one result by its address.
   var TOOLS = {
     speech: { name: 'Speak', icon: 'speak' },
@@ -166,7 +167,7 @@
   }
 
   function readAddress(subPath) {
-    filters.kind = TOOLS[subPath[0]] ? subPath[0] : 'all';
+    filters.kind = Object.keys(TOOLS).indexOf(subPath[0]) >= 0 ? subPath[0] : 'all';
     filters.isKeptOnly = subPath[1] === 'kept';
     filters.search = decoded(subPath.slice(2).join('/'));
     searchInput.value = filters.search;
@@ -236,7 +237,8 @@
     webui.setTextIfChanged(byId('results-problem-text'), failed.length === 0 ? ''
       : toolNames(failed) + ' results could not be read.');
     byId('results-problem').hidden = failed.length === 0;
-    byId('results-hint').hidden = filters.kind !== 'all' && filters.kind !== 'transcript';
+    webui.setTextIfChanged(byId('results-hint'),
+      filters.kind === 'all' || filters.kind === 'transcript' ? TRANSCRIBE_HINT : '');
     byId('results-empty').hidden = resultCount > 0 || failed.length > 0;
     clearButton.hidden = !hasFilters();
     keptOnlyButton.setAttribute('aria-pressed', String(filters.isKeptOnly));
@@ -262,6 +264,7 @@
         title: result.list.resultName(result.output),
         when: created.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
       });
+      webui.field(row, 'kept').hidden = !result.output.kept_by_user;
       if (!shownDays.has(date)) {
         shownDays.set(date, daySection(date, webui.classifiers.addedText(result.output.created_ms, nowMs)));
         rowsByDate.set(date, []);
