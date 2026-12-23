@@ -618,10 +618,8 @@ const
     '\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+';
   // o200k_harmony (OpenAI gpt-oss tokenizer.json): identical to
   // csO200kSplitPattern except the two LOWERCASE letter-run classes also
-  // carry \p{Lm}. Every \p{Lm} codepoint is non-ASCII, and the splitter's
-  // ASCII-case approximation already treats all non-ASCII letters as the
-  // lowercase class, so both patterns split identically -- dispatched to
-  // the same SplitO200kPieces.
+  // carry \p{Lm}. SplitO200kPieces does not tell \p{Lm} from the other
+  // letters, so it splits both patterns alike.
   csO200kHarmonySplitPattern =
     '[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*' +
     '[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:''s|''t|''re|''ve|''m|''ll|''d)?|' +
@@ -3057,8 +3055,7 @@ begin
     (Pattern = csO200kHarmonySplitPattern) then
   begin
     // case-aware multi-alternation splitter (distinct from cl100k);
-    // the harmony variant (gpt-oss) splits identically under the
-    // ASCII-case approximation
+    // SplitO200kPieces splits the harmony variant (gpt-oss) alike
     FSplitDigitsMax := 3;
     FO200kContractions := true;
     FO200kPreTok := true;
@@ -4150,24 +4147,8 @@ begin
   end;
 end;
 
-// Splits a segment with the o200k_base / GPT-4o-family Split pre_tokenizer
-// pattern:
-//   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lo}\p{M}]+
-//                                                       (?i:contraction)? |
-//   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lo}\p{M}]*
-//                                                       (?i:contraction)? |
-//   \p{N}{1,3} |  ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
-// FO200kContractions=false drops both contraction suffixes and
-// FSplitDigitsMax is the {1,3} bound (csNemotronHSplitPattern).
-// Hand-written ordered-alternation matcher (no regex engine). EXACT byte
-// parity is guaranteed only over ASCII letters/digits/punct/whitespace and
-// CJK -- the same approximation stance as SplitCl100kPieces/SplitDeepSeek-
-// Pieces. The Lu/Ll case distinction uses the ASCII case tables; non-ASCII
-// letters are treated as the Ll/Lo (lowercase) class (CJK is Lo, and most
-// accented Latin in the test corpus is lowercase), so the two letter
-// alternations collapse to the cl100k single letter run for those scripts.
-// Known differences: a \p{M} combining mark ends a letter run here, and CJK
-// text directly before a capitalized ASCII word is a piece of its own.
+// Splits Segment by the o200k, o200k harmony or Nemotron-H Split pattern. A
+// letter above U+017F other than Han, kana or Hangul counts as \p{Ll} here.
 procedure TNeuralHFTokenizer.SplitO200kPieces(const Segment: string;
   Pieces: TStringList);
 var
@@ -4182,66 +4163,77 @@ var
       CPByte[EndIdx + 1] - CPByte[StartIdx]);
   end;
 
-  // \p{Lu}\p{Lt}\p{Lm} approximated by ASCII A-Z.
-  function IsUpperLetterCP(CP: cardinal): boolean;
+  // \p{Lo} approximated by Han ideographs, kana and Hangul syllables.
+  function IsCJKLetterCP(CP: cardinal): boolean;
   begin
-    Result := (CP >= Ord('A')) and (CP <= Ord('Z'));
+    Result := IsCJKIdeographCP(CP) or ((CP >= $3040) and (CP <= $30FF)) or
+      ((CP >= $AC00) and (CP <= $D7A3));
   end;
 
-  // \p{Ll}\p{Lo}\p{M} approximated: any letter that is not ASCII-upper.
+  // [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]: marks, CJK letters and, up to U+017F,
+  // the letters LowercaseCP changes and the Lo letters U+00AA and U+00BA.
+  function IsUpperLetterCP(CP: cardinal): boolean;
+  begin
+    if CP < 128 then Exit((CP >= Ord('A')) and (CP <= Ord('Z')));
+    if IsMarkCP(CP) then Exit(true);
+    if not IsLetterCP(CP) then Exit(false);
+    if CP <= $17F then
+      Exit((LowercaseCP(CP) <> CP) or (CP = $AA) or (CP = $BA));
+    Result := IsCJKLetterCP(CP);
+  end;
+
+  // [\p{Ll}\p{Lo}\p{M}] (harmony: also \p{Lm}): marks and every letter that is
+  // not uppercase by the same approximation.
   function IsLowerLetterCP(CP: cardinal): boolean;
   begin
-    Result := IsLetterCP(CP) and (not IsUpperLetterCP(CP));
+    if CP < 128 then Exit((CP >= Ord('a')) and (CP <= Ord('z')));
+    if IsMarkCP(CP) then Exit(true);
+    if not IsLetterCP(CP) then Exit(false);
+    Result := (CP > $17F) or (LowercaseCP(CP) = CP);
   end;
 
   // Tries the two letter alternations at Idx: the index of the last matched
-  // codepoint, or -1 when no letter follows the optional lead char.
+  // codepoint, or -1 when neither matches.
   function MatchLetterAlt(Idx: integer): integer;
   var
-    P, LettersStart, UpperEnd, LowerEnd: integer;
+    P, LettersStart, UpperEnd: integer;
+    HasLead: boolean;
   begin
-    Result := -1;
     P := Idx;
-    // optional leading non-CR/LF non-letter non-number char
+    // optional leading non-CR/LF non-letter non-number char (a mark too)
     // #2/#8: Total = Length(CPs) here (set after decode), so P < Total == P <= High(CPs)
-    if (P < Total) and (not IsNewlineCP(CPs[P])) and
-      (not IsLetterCP(CPs[P])) and (not IsNumberCP(CPs[P])) then
-      Inc(P);
+    HasLead := (P < Total) and (not IsNewlineCP(CPs[P])) and
+      (not IsLetterCP(CPs[P])) and (not IsNumberCP(CPs[P]));
+    if HasLead then Inc(P);
     LettersStart := P;
-    // [\p{Lu}...]* greedy uppercase run
+    while (P < Total) and IsUpperLetterCP(CPs[P]) do Inc(P);
     UpperEnd := P - 1;
-    while (P < Total) and IsUpperLetterCP(CPs[P]) do
+    if (P < Total) and IsLowerLetterCP(CPs[P]) then
     begin
-      UpperEnd := P;
-      Inc(P);
-    end;
-    // [\p{Ll}...]+ : alt 1 requires >=1 lowercase letter here
-    LowerEnd := P - 1;
-    while (P < Total) and IsLowerLetterCP(CPs[P]) do
+      // alt 1: the uppercase run, then the greedy lowercase run
+      while (P < Total) and IsLowerLetterCP(CPs[P]) do Inc(P);
+      Result := P - 1;
+    end
+    else
     begin
-      LowerEnd := P;
-      Inc(P);
-    end;
-    if LowerEnd >= UpperEnd + 1 then
-    begin
-      // alt 1 matched (had at least one lowercase letter). End = LowerEnd
-      // (+ optional contraction).
-      Result := LowerEnd;
-      if FO200kContractions then
-        Inc(Result, MatchContractionAt(CPs, Result + 1, true));
-      Exit;
-    end;
-    // alt 2: [\p{Lu}...]+[\p{Ll}...]* -- needs >=1 uppercase letter (no
-    // lowercase was consumed because alt 1 failed). The uppercase run above
-    // already is the [\p{Lu}...]+; lowercase run is empty.
-    if UpperEnd >= LettersStart then
-    begin
+      // alt 1 backtracks: [\p{Ll}...]+ is the last codepoint of the
+      // uppercase run that the lowercase class also takes (a mark, Lo)
       Result := UpperEnd;
-      if FO200kContractions then
-        Inc(Result, MatchContractionAt(CPs, Result + 1, true));
+      while (Result >= LettersStart) and
+        (not IsLowerLetterCP(CPs[Result])) do
+        Dec(Result);
+      if Result < LettersStart then
+      begin
+        if HasLead and IsLowerLetterCP(CPs[Idx]) then
+          Result := Idx // alt 1 without the lead: a lead mark alone
+        else if UpperEnd >= LettersStart then
+          Result := UpperEnd // alt 2: [\p{Lu}...]+ with an empty lowercase run
+        else
+          Exit(-1); // the punctuation or whitespace alternation takes the run
+      end;
     end;
-    // A lead char without a letter is no match: the punctuation or whitespace
-    // alternation takes the whole run it starts.
+    if FO200kContractions then
+      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
   end;
 
 begin

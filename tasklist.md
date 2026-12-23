@@ -3489,11 +3489,14 @@ Open points left by removed tasks:
       raise EHFTokenizerError.
 - [ ] neuralhftokenizer.pas pre_tokenizer leftovers from the Split/Metaspace
       batch (o200k_base and DeepSeek-V2/V2-Lite Split patterns are recognized).
-      REMAINING sub-tasks: (i) RESIDUAL GAP: non-ASCII
-      Latin AND CJK parity for SplitO200kPieces (would need the exact o200k
-      Lu/Ll/Lo class tables ported to Pascal), and its letter runs stop at a
-      \p{M} combining mark that the patterns include, so Devanagari text gets
-      other ids than Hugging Face; (ii) DeepSeek-V3
+      REMAINING sub-tasks: (i) SplitO200kPieces takes a letter above U+017F
+      other than Han, kana and Hangul as \p{Ll}, so it splits otherwise than
+      Hugging Face where Arabic, Hebrew, Thai, Devanagari or Ethiopic letters
+      meet an uppercase ASCII letter, where an uppercase Greek or Cyrillic
+      letter meets a mark or an uppercase letter, and at \p{Lt} and \p{Lm}
+      (the plain o200k pattern takes \p{Lm} as uppercase only). A table of
+      cased letters (143 ranges) fixes the Lo scripts; exact case needs Lu+Lt
+      (649 ranges), Ll (658) and Lm (71) tables; (ii) DeepSeek-V3
       pre-tokenizer (different shape: \p{N}{1,3} + packed punct+letter Split,
       NO Digits stage) — not matched by MatchesDeepSeekSequence, falls through
       and raises; add a V3 variant when V3 is imported (the entry

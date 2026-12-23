@@ -6154,5 +6154,525 @@
     "decoded": "xy"
    }
   ]
+ },
+ "split_o200k_marks": {
+  "tokenizer": "tiny_bpe_split_o200k_marks_tokenizer.json",
+  "cases": [
+   {
+    "text": "नमस्ते दुनिया",
+    "ids": [
+     488,
+     506
+    ],
+    "decoded": "नमस्ते दुनिया"
+   },
+   {
+    "text": "हिन्दी में १२३",
+    "ids": [
+     259,
+     369,
+     429,
+     432,
+     486,
+     222,
+     261,
+     102,
+     261,
+     103,
+     261,
+     104
+    ],
+    "decoded": "हिन्दी में १२३"
+   },
+   {
+    "text": "สวัสดีครับ",
+    "ids": [
+     504
+    ],
+    "decoded": "สวัสดีครับ"
+   },
+   {
+    "text": "مَرْحَبًا بِكُمْ",
+    "ids": [
+     489,
+     499
+    ],
+    "decoded": "مَرْحَبًا بِكُمْ"
+   },
+   {
+    "text": "שָׁלוֹם עוֹלָם",
+    "ids": [
+     496,
+     501
+    ],
+    "decoded": "שָׁלוֹם עוֹלָם"
+   },
+   {
+    "text": "Tiếng Việt",
+    "ids": [
+     493,
+     475
+    ],
+    "decoded": "Tiếng Việt"
+   },
+   {
+    "text": "café résumé, ÉCOLE, café's",
+    "ids": [
+     68,
+     269,
+     263,
+     477,
+     13,
+     395,
+     306,
+     13,
+     442
+    ],
+    "decoded": "café résumé, ÉCOLE, café's"
+   },
+   {
+    "text": "!́ ok",
+    "ids": [
+     321,
+     445
+    ],
+    "decoded": "!́ ok"
+   },
+   {
+    "text": "́abc and x ́a",
+    "ids": [
+     260,
+     66,
+     342,
+     521,
+     389,
+     309
+    ],
+    "decoded": "́abc and x ́a"
+   },
+   {
+    "text": "1́ x",
+    "ids": [
+     18,
+     260,
+     389
+    ],
+    "decoded": "1́ x"
+   },
+   {
+    "text": "ÁB XMĹParser",
+    "ids": [
+     323,
+     35,
+     476
+    ],
+    "decoded": "ÁB XMĹParser"
+   },
+   {
+    "text": "❤️ love #️⃣ 👍🏽",
+    "ids": [
+     468,
+     447,
+     474,
+     500
+    ],
+    "decoded": "❤️ love #️⃣ 👍🏽"
+   },
+   {
+    "text": "你好Hello世界",
+    "ids": [
+     497
+    ],
+    "decoded": "你好Hello世界"
+   },
+   {
+    "text": "日本語のHTTPServer",
+    "ids": [
+     387,
+     455,
+     494
+    ],
+    "decoded": "日本語のHTTPServer"
+   },
+   {
+    "text": "サーバーServer",
+    "ids": [
+     383,
+     460,
+     307
+    ],
+    "decoded": "サーバーServer"
+   },
+   {
+    "text": "MÜNCHEN and ÉCOLE",
+    "ids": [
+     492,
+     521,
+     440
+    ],
+    "decoded": "MÜNCHEN and ÉCOLE"
+   },
+   {
+    "text": "",
+    "ids": [],
+    "decoded": ""
+   },
+   {
+    "text": "x<|im_end|>y",
+    "ids": [
+     89,
+     1,
+     90
+    ],
+    "decoded": "xy"
+   }
+  ]
+ },
+ "split_o200k_harmony_marks": {
+  "tokenizer": "tiny_bpe_split_o200k_harmony_marks_tokenizer.json",
+  "cases": [
+   {
+    "text": "नमस्ते दुनिया",
+    "ids": [
+     488,
+     506
+    ],
+    "decoded": "नमस्ते दुनिया"
+   },
+   {
+    "text": "हिन्दी में १२३",
+    "ids": [
+     259,
+     369,
+     429,
+     432,
+     486,
+     222,
+     261,
+     102,
+     261,
+     103,
+     261,
+     104
+    ],
+    "decoded": "हिन्दी में १२३"
+   },
+   {
+    "text": "สวัสดีครับ",
+    "ids": [
+     504
+    ],
+    "decoded": "สวัสดีครับ"
+   },
+   {
+    "text": "مَرْحَبًا بِكُمْ",
+    "ids": [
+     489,
+     499
+    ],
+    "decoded": "مَرْحَبًا بِكُمْ"
+   },
+   {
+    "text": "שָׁלוֹם עוֹלָם",
+    "ids": [
+     496,
+     501
+    ],
+    "decoded": "שָׁלוֹם עוֹלָם"
+   },
+   {
+    "text": "Tiếng Việt",
+    "ids": [
+     493,
+     475
+    ],
+    "decoded": "Tiếng Việt"
+   },
+   {
+    "text": "café résumé, ÉCOLE, café's",
+    "ids": [
+     68,
+     269,
+     263,
+     477,
+     13,
+     395,
+     306,
+     13,
+     442
+    ],
+    "decoded": "café résumé, ÉCOLE, café's"
+   },
+   {
+    "text": "!́ ok",
+    "ids": [
+     321,
+     445
+    ],
+    "decoded": "!́ ok"
+   },
+   {
+    "text": "́abc and x ́a",
+    "ids": [
+     260,
+     66,
+     342,
+     521,
+     389,
+     309
+    ],
+    "decoded": "́abc and x ́a"
+   },
+   {
+    "text": "1́ x",
+    "ids": [
+     18,
+     260,
+     389
+    ],
+    "decoded": "1́ x"
+   },
+   {
+    "text": "ÁB XMĹParser",
+    "ids": [
+     323,
+     35,
+     476
+    ],
+    "decoded": "ÁB XMĹParser"
+   },
+   {
+    "text": "❤️ love #️⃣ 👍🏽",
+    "ids": [
+     468,
+     447,
+     474,
+     500
+    ],
+    "decoded": "❤️ love #️⃣ 👍🏽"
+   },
+   {
+    "text": "你好Hello世界",
+    "ids": [
+     497
+    ],
+    "decoded": "你好Hello世界"
+   },
+   {
+    "text": "日本語のHTTPServer",
+    "ids": [
+     387,
+     455,
+     494
+    ],
+    "decoded": "日本語のHTTPServer"
+   },
+   {
+    "text": "サーバーServer",
+    "ids": [
+     383,
+     460,
+     307
+    ],
+    "decoded": "サーバーServer"
+   },
+   {
+    "text": "MÜNCHEN and ÉCOLE",
+    "ids": [
+     492,
+     521,
+     440
+    ],
+    "decoded": "MÜNCHEN and ÉCOLE"
+   },
+   {
+    "text": "",
+    "ids": [],
+    "decoded": ""
+   },
+   {
+    "text": "x<|im_end|>y",
+    "ids": [
+     89,
+     1,
+     90
+    ],
+    "decoded": "xy"
+   }
+  ]
+ },
+ "split_nemotronh_marks": {
+  "tokenizer": "tiny_bpe_split_nemotronh_marks_tokenizer.json",
+  "cases": [
+   {
+    "text": "नमस्ते दुनिया",
+    "ids": [
+     488,
+     506
+    ],
+    "decoded": "नमस्ते दुनिया"
+   },
+   {
+    "text": "हिन्दी में १२३",
+    "ids": [
+     259,
+     369,
+     429,
+     432,
+     486,
+     222,
+     261,
+     102,
+     261,
+     103,
+     261,
+     104
+    ],
+    "decoded": "हिन्दी में १२३"
+   },
+   {
+    "text": "สวัสดีครับ",
+    "ids": [
+     504
+    ],
+    "decoded": "สวัสดีครับ"
+   },
+   {
+    "text": "مَرْحَبًا بِكُمْ",
+    "ids": [
+     489,
+     499
+    ],
+    "decoded": "مَرْحَبًا بِكُمْ"
+   },
+   {
+    "text": "שָׁלוֹם עוֹלָם",
+    "ids": [
+     496,
+     501
+    ],
+    "decoded": "שָׁלוֹם עוֹלָם"
+   },
+   {
+    "text": "Tiếng Việt",
+    "ids": [
+     493,
+     475
+    ],
+    "decoded": "Tiếng Việt"
+   },
+   {
+    "text": "café résumé, ÉCOLE, café's",
+    "ids": [
+     68,
+     269,
+     263,
+     477,
+     13,
+     395,
+     306,
+     13,
+     305,
+     318
+    ],
+    "decoded": "café résumé, ÉCOLE, café's"
+   },
+   {
+    "text": "!́ ok",
+    "ids": [
+     321,
+     445
+    ],
+    "decoded": "!́ ok"
+   },
+   {
+    "text": "́abc and x ́a",
+    "ids": [
+     260,
+     66,
+     342,
+     521,
+     389,
+     309
+    ],
+    "decoded": "́abc and x ́a"
+   },
+   {
+    "text": "1́ x",
+    "ids": [
+     18,
+     260,
+     389
+    ],
+    "decoded": "1́ x"
+   },
+   {
+    "text": "ÁB XMĹParser",
+    "ids": [
+     323,
+     35,
+     476
+    ],
+    "decoded": "ÁB XMĹParser"
+   },
+   {
+    "text": "❤️ love #️⃣ 👍🏽",
+    "ids": [
+     468,
+     447,
+     474,
+     500
+    ],
+    "decoded": "❤️ love #️⃣ 👍🏽"
+   },
+   {
+    "text": "你好Hello世界",
+    "ids": [
+     497
+    ],
+    "decoded": "你好Hello世界"
+   },
+   {
+    "text": "日本語のHTTPServer",
+    "ids": [
+     387,
+     455,
+     494
+    ],
+    "decoded": "日本語のHTTPServer"
+   },
+   {
+    "text": "サーバーServer",
+    "ids": [
+     383,
+     460,
+     307
+    ],
+    "decoded": "サーバーServer"
+   },
+   {
+    "text": "MÜNCHEN and ÉCOLE",
+    "ids": [
+     492,
+     521,
+     440
+    ],
+    "decoded": "MÜNCHEN and ÉCOLE"
+   },
+   {
+    "text": "",
+    "ids": [],
+    "decoded": ""
+   },
+   {
+    "text": "x<|im_end|>y",
+    "ids": [
+     89,
+     1,
+     90
+    ],
+    "decoded": "xy"
+   }
+  ]
  }
 }
