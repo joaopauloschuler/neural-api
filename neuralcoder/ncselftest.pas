@@ -32,8 +32,8 @@ function RunSelfTest(): boolean;
 implementation
 
 uses
-  SysUtils, StrUtils, neuralchat, nctags, ncbackend, nccommand, ncprompt,
-  ncapproval, ncagent, nclocalbackend;
+  Classes, SysUtils, StrUtils, neuralchat, nctags, ncbackend, nccommand, ncprompt,
+  ncfiles, ncapproval, ncagent, nclocalbackend;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -180,7 +180,62 @@ begin
     'reasoning without an end');
 end;
 
+// Files as 'kind|name|content|closed;' for each file tag.
+procedure CheckFiles(const Reply, Files: string; Kind: TNCReplyKind;
+  const Body, Name: string);
+var
+  ParsedReply: TNCParsedReply;
+  FilePos: integer;
+  Found: string;
+begin
+  ParsedReply := ParseReply(Reply, false);
+  Found := '';
+  for FilePos := 0 to High(ParsedReply.Files) do
+    with ParsedReply.Files[FilePos] do
+      Found := Found + csTagNames[ParsedReply.Files[FilePos].Kind] + '|' + FileName + '|' + Content + '|' +
+        IfThen(HasClosingTag, 'closed', 'cut') + ';';
+  Check((Found = Files) and (ParsedReply.Kind = Kind) and
+    (ParsedReply.Body = Body), Name);
+end;
+
+procedure TestFileTagParser();
+begin
+  CheckFiles('<appendtofile filename="b">2'#10'</appendtofile> and' +
+    ' <savetofile filename=''a "x" b''>'#10'1</savetofile>'#10 +
+    '<SaveToFile  FileName = "c" ></SAVETOFILE><runcode>ls</runcode>',
+    'appendtofile|b|2'#10'|closed;savetofile|a "x" b|'#10'1|closed;' +
+    'savetofile|c||closed;', nrkRunCode, 'ls', 'several file tags');
+  CheckFiles('<savetofile filename="a">if (a<b) {} <b>x</b> <runcode>rm</runcode>' +
+    '<final_answer>no</final_answer><appendtofile filename="b">2</appendtofile>' +
+    '</savetofile><final_answer>ok</final_answer>',
+    'savetofile|a|if (a<b) {} <b>x</b> <runcode>rm</runcode>' +
+    '<final_answer>no</final_answer><appendtofile filename="b">2</appendtofile>' +
+    '|closed;', nrkFinalAnswer, 'ok', 'tags inside a file are text');
+  CheckFiles('<savetofile filename="a">1</savetofile><savetofile filename="b">2' +
+    '<runcode>rm</runcode>', 'savetofile|a|1|closed;savetofile|b|2<runcode>rm' +
+    '</runcode>|cut;', nrkNoTag, '', 'nothing is read after an unclosed file tag');
+  CheckFiles('<runcode>echo "<savetofile filename=''a''>1</savetofile>"</runcode>',
+    '', nrkRunCode, 'echo "<savetofile filename=''a''>1</savetofile>"',
+    'file tag inside the commands is text');
+  CheckFiles('<think><savetofile filename="a">1</savetofile></think><runcode>ls' +
+    '</runcode>', '', nrkRunCode, 'ls', 'file tag inside the reasoning');
+  CheckFiles('I use <savetofile>, <savetofile></savetofile> and' +
+    ' `<savetofile filename="x">`: <savetofile filename="a">1</savetofile>',
+    'savetofile|a|1|closed;', nrkNoTag, '', 'tag names in a sentence');
+  CheckFiles('<savetofile>1</savetofile><savetofile filename=a>2</savetofile>' +
+    '<savetofile filename="a'#10'b">3</savetofile><savetofile filename="a>4' +
+    '</savetofile>', 'savetofile||1|closed;savetofile||2|closed;' +
+    'savetofile||3|closed;savetofile||4|closed;', nrkNoTag, '',
+    'file tags without a valid filename');
+end;
+
 procedure TestStopScanner();
+const
+  csFileReply = '<savetofile filename="a>b">x</runcode></final_answer>' +
+    '</savetofile>b<appendtofile filename=''c''></runcode></appendtofile>' +
+    '<runcode><savetofile filename="d">ls</runcode>';
+  csMentionReply = 'With <savetofile> or `<savetofile filename="x">`:' +
+    '<runcode>ls</runcode>';
 var
   Backend: TNCScriptedBackend;
   Streamed: TNCTextCollector;
@@ -188,7 +243,8 @@ var
 begin
   Backend := TNCScriptedBackend.Create([
     'a<runcode>ls</runcode>more</final_answer>',
-    '<think>a</runcode></think>b</runcode>c']);
+    '<think>a</runcode></think>b</runcode>c', csFileReply + 'more',
+    csMentionReply + 'more', '<savetofile filename="a">x</runcode> y']);
   Streamed := TNCTextCollector.Create();
   try
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose],
@@ -199,6 +255,13 @@ begin
     Reply := Backend.Generate(nil, [csRunCodeClose], nil);
     Check(Reply.Text = '<think>a</runcode></think>b</runcode>',
       'no stop inside the reasoning');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check(Reply.Text = csFileReply, 'no stop inside the file tags');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check(Reply.Text = csMentionReply, 'file tag names do not prevent the stop');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check((Reply.Text = '<savetofile filename="a">x</runcode> y') and
+      (Reply.StopReason = nsrEndOfReply), 'no stop inside an unclosed file tag');
   finally
     Streamed.Free;
     Backend.Free;
@@ -494,11 +557,142 @@ begin
   AgentLoop.Free;
 end;
 
+function FileText(const FileName: string): string;
+var
+  Source: TStringStream;
+  SourceFile: TFileStream;
+begin
+  if not FileExists(FileName) then exit('(no file)');
+  Source := TStringStream.Create('');
+  SourceFile := TFileStream.Create(FileName, fmOpenRead);
+  try
+    Source.CopyFrom(SourceFile, 0);
+    Result := Source.DataString;
+  finally
+    SourceFile.Free;
+    Source.Free;
+  end;
+end;
+
+procedure DeleteFolder(const Folder: string);
+var
+  Found: TSearchRec;
+begin
+  if FindFirst(Folder + '*', faAnyFile or faSymLink, Found) = 0 then
+  repeat
+    if (Found.Name = '.') or (Found.Name = '..') then continue;
+    if (Found.Attr and (faDirectory or faSymLink)) = faDirectory then
+      DeleteFolder(Folder + Found.Name + PathDelim)
+    else DeleteFile(Folder + Found.Name);
+  until FindNext(Found) <> 0;
+  FindClose(Found);
+  RemoveDir(Folder);
+end;
+
+// Folder is empty, resolved and ends with a path delimiter.
+procedure TestFileTags(const Folder: string);
+var
+  AgentLoop: TNCAgentLoop;
+  TurnResult: TNCTurnResult;
+  Printed: string;
+
+  function SaveTag(const Name, Content: string): string;
+  begin
+    Result := '<savetofile filename="' + Folder + Name + '">' + Content +
+      '</savetofile>';
+  end;
+
+  function AppendTag(const Name, Content: string): string;
+  begin
+    Result := '<appendtofile filename="' + Folder + Name + '">' + Content +
+      '</appendtofile>';
+  end;
+
+begin
+  Check(ResolveWriteTarget('a/./b/../c') = IncludeTrailingPathDelimiter(
+    GetCurrentDir()) + 'a' + PathDelim + 'c', 'relative path');
+  AgentLoop := RunScriptedTurn([AppendTag('new/a.txt', '2'#10) +
+    SaveTag('new/a.txt', '1'#10) + '<runcode>echo 3 >> "' + Folder +
+    'new/a.txt"; echo ran</runcode>', AppendTag('b.txt', 'b'),
+    SaveTag('c.txt', '') + '<final_answer>ok</final_answer>'], true, TurnResult,
+    Printed);
+  Check(FileText(Folder + 'new/a.txt') = '1'#10'2'#10'3' + LineEnding,
+    'savetofile, then appendtofile, then the commands');
+  Check((FileText(Folder + 'b.txt') = 'b') and (FileText(Folder + 'c.txt') = ''),
+    'append creates the file; empty file');
+  Check((TurnResult = ntrAnswered) and (Length(AgentLoop.Messages) = 7) and
+    (AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'new/a.txt'' with 2' +
+    ' bytes.' + LineEnding + 'Appended to ''' + Folder + 'new/a.txt''. Total' +
+    ' size: 4 bytes.' + LineEnding + 'Execution logs:' + LineEnding + 'ran' +
+    LineEnding + 'Exit code: 0'), 'outcomes and command output in one message');
+  Check(AgentLoop.Messages[5].Content = 'Appended to ''' + Folder +
+    'b.txt''. Total size: 1 bytes.', 'file tags only: outcomes, no reminder');
+  Check((Pos('Auto-approved: savetofile', Printed) > 0) and
+    (Pos('Saved ''' + Folder + 'c.txt'' with 0 bytes.', Printed) > 0),
+    'writes are announced');
+  AgentLoop.Free;
+
+  // b.txt is a file, so it cannot be the directory of another one.
+  AgentLoop := RunScriptedTurn([SaveTag('d.txt', 'd') + SaveTag('b.txt/x', 'x') +
+    AppendTag('b.txt', 'more') + '<runcode>echo ran</runcode>',
+    '<savetofile filename="' + Folder + 'e.txt">e<runcode>echo ran</runcode>',
+    '<savetofile>e</savetofile><final_answer>early</final_answer>',
+    '<final_answer>ok</final_answer>'], true, TurnResult, Printed);
+  Check((AgentLoop.FinalAnswer = 'ok') and (Length(AgentLoop.Messages) = 9),
+    'a failed write goes back to the model');
+  Check((FileText(Folder + 'd.txt') = 'd') and (FileText(Folder + 'b.txt') = 'b')
+    and (Pos('Could not write file ''' + Folder + 'b.txt/x'' from <savetofile>:',
+    AgentLoop.Messages[3].Content) > 0) and (Pos('Not attempted: <appendtofile>',
+    AgentLoop.Messages[3].Content) > 0) and AnsiEndsStr(csWriteFailedMessage,
+    AgentLoop.Messages[3].Content) and (Pos('Execution logs', Printed) = 0),
+    'nothing runs after a failed write');
+  Check((FileText(Folder + 'e.txt') = '(no file)') and
+    (Pos(csLongFileAdvice, AgentLoop.Messages[5].Content) > 0),
+    'unclosed file tag is not written');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn([SaveTag('f.txt', 'f') + SaveTag('g.txt', 'g') +
+    '<runcode>echo ran</runcode>'], false, TurnResult, Printed, nsrEndOfReply,
+    'yn');
+  Check((TurnResult = ntrNotApproved) and (Length(AgentLoop.Messages) = 3) and
+    (FileText(Folder + 'f.txt') = 'f') and
+    (FileText(Folder + 'g.txt') = '(no file)'), 'a rejected write ends the turn');
+  Check((Pos('Approval required: SAVETOFILE', Printed) > 0) and
+    (Pos('Write target: ' + Folder + 'f.txt', Printed) > 0) and
+    (Pos('Write target: ' + Folder + 'g.txt', Printed) > 0) and
+    (Pos('RUNCODE', Printed) = 0), 'each write asks with its target path');
+  AgentLoop.Free;
+
+  {$IFDEF UNIX}
+  RunShellCommands('cd "' + Folder + '"; ln -s new link; ln -s loop loop', 10, 1000);
+  Check(ResolveWriteTarget(Folder + 'link/a.txt') = Folder + 'new/a.txt',
+    'write target behind a symbolic link');
+  Check(ResolveWriteTarget(Folder + 'loop') = Folder + 'loop', 'link to itself');
+  {$ENDIF}
+end;
+
+procedure TestFileTagsInTemporaryFolder();
+var
+  Folder: string;
+begin
+  Folder := GetTempFileName('', 'ncselftest');
+  DeleteFile(Folder);
+  Folder := ResolveWriteTarget(Folder) + PathDelim;
+  Check(ForceDirectories(Folder), 'temporary folder');
+  try
+    TestFileTags(Folder);
+  finally
+    DeleteFolder(Folder);
+  end;
+  Check(not DirectoryExists(Folder), 'temporary folder is removed');
+end;
+
 function RunSelfTest(): boolean;
 begin
   PassedCount := 0;
   FailedCount := 0;
   TestTagParser();
+  TestFileTagParser();
   TestStopScanner();
   TestOutputCut();
   TestCommandRunner();
@@ -508,6 +702,7 @@ begin
   TestKeySource();
   TestApprovalQuestion();
   TestAgentLoop();
+  TestFileTagsInTemporaryFolder();
   WriteLn(Format('Selftest: %d passed, %d failed', [PassedCount, FailedCount]));
   Result := FailedCount = 0;
 end;

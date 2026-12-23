@@ -55,6 +55,17 @@ const
     ' commands were not run. Write a shorter <runcode> block, and split long' +
     ' work into several steps.';
 
+  // Advice in the outcome of a file tag that was cut.
+  csLongFileAdvice =
+    'Write a long file in parts: the first part with <savetofile>, each other' +
+    ' part with <appendtofile> in a later step.';
+
+  // Follows the outcomes of the file tags when a write failed.
+  csWriteFailedMessage =
+    'Because of this error, any <runcode> block or final answer in your' +
+    ' previous response was not processed. Do not repeat an <appendtofile> that' +
+    ' was already appended.';
+
   csNoOutputMessage =
     '# The commands did not produce any output. Remember that you need to' +
     ' print results to be able to see results.';
@@ -78,6 +89,9 @@ const
     'You have no tools and no function calling: the commands are how you act.' + LineEnding +
     'The output of the commands will then appear in the ''Execution logs:'' field,' + LineEnding +
     'which will be available to you as input for the next step.' + LineEnding +
+    'You can save any file using the <savetofile></savetofile> tags. The tags are' + LineEnding +
+    'executed before your commands. Therefore, you can save anything that you''ll' + LineEnding +
+    'later need when running the commands.' + LineEnding +
     'In the end, you have to return a final answer inside of' + LineEnding +
     '<final_answer></final_answer> tags.' + LineEnding +
     '' + LineEnding +
@@ -98,6 +112,40 @@ const
     '<final_answer>There are 12 Pascal units in this folder.</final_answer>' + LineEnding +
     '</example>' + LineEnding +
     '' + LineEnding +
+    'Task: "Write a script that prints hello and run it."' + LineEnding +
+    '<example>' + LineEnding +
+    '<savetofile filename="hello.sh">echo "hello"' + LineEnding +
+    '</savetofile>' + LineEnding +
+    '<runcode>' + LineEnding +
+    'sh hello.sh' + LineEnding +
+    '</runcode>' + LineEnding +
+    '</example>' + LineEnding +
+    'You then receive:' + LineEnding +
+    'Saved ''hello.sh'' with 13 bytes.' + LineEnding +
+    'Execution logs:' + LineEnding +
+    'hello' + LineEnding +
+    'Exit code: 0' + LineEnding +
+    '' + LineEnding +
+    'For saving source code files, using the <savetofile></savetofile> tags is the' + LineEnding +
+    'best method. The file receives exactly the text between the tags: do not escape' + LineEnding +
+    'it. Relative paths start at the working directory, and missing folders are' + LineEnding +
+    'created.' + LineEnding +
+    '' + LineEnding +
+    'You may also append content to a file with the tags' + LineEnding +
+    '<appendtofile></appendtofile>. This is an example:' + LineEnding +
+    '<example>' + LineEnding +
+    '<savetofile filename="table.csv">header1,header2' + LineEnding +
+    '</savetofile>' + LineEnding +
+    '<appendtofile filename="table.csv">value1,value2' + LineEnding +
+    'value3,value4' + LineEnding +
+    '</appendtofile>' + LineEnding +
+    '</example>' + LineEnding +
+    'The above will create a csv file with the following content:' + LineEnding +
+    'header1,header2' + LineEnding +
+    'value1,value2' + LineEnding +
+    'value3,value4' + LineEnding +
+    'All savetofile tags will be run before the appendtofile tags.' + LineEnding +
+    '' + LineEnding +
     'In the case that you intend to say' + LineEnding +
     '- "I have completed the task",' + LineEnding +
     '- "Please give me a new task",' + LineEnding +
@@ -107,8 +155,9 @@ const
     '' + LineEnding +
     'Here are the rules you should always follow to solve your task:' + LineEnding +
     '1. Each reply holds one <runcode></runcode> block or one' + LineEnding +
-    '<final_answer></final_answer> block, never both. Your reply ends at the closing' + LineEnding +
-    'tag: never write the execution logs yourself.' + LineEnding +
+    '<final_answer></final_answer> block, never both. The file tags come before that' + LineEnding +
+    'block; a reply may also hold file tags only. Your reply ends at the closing tag' + LineEnding +
+    'of the block: never write the execution logs yourself.' + LineEnding +
     '2. Do some reflection on your own work before giving a final answer. By not' + LineEnding +
     'giving a final answer, you are giving yourself an opportunity to improve the' + LineEnding +
     'solution on a later step.' + LineEnding +

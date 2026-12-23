@@ -1,0 +1,107 @@
+unit ncfiles;
+
+(*
+ncfiles: writes the files of the <savetofile> and <appendtofile> tags.
+
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+// The absolute path that a write to FileName reaches, symbolic links resolved.
+function ResolveWriteTarget(const FileName: string): string;
+// Replaces the file, or appends to it, creating its directory when it does not
+// exist. Returns the size of the file; raises an exception with the reason
+// when it cannot be written.
+function WriteTextFile(const WriteTarget, Content: string;
+  IsAppend: boolean): Int64;
+
+implementation
+
+uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  Classes, SysUtils;
+
+function ResolveWriteTarget(const FileName: string): string;
+{$IFDEF UNIX}
+const
+  csMaxLinks = 40; // as Linux; a link beyond it stays, and the write fails
+var
+  Pending, Component, LinkTarget: string;
+  LinkCount, SeparatorPos: integer;
+begin
+  Pending := FileName + '/';
+  if Pending[1] <> '/' then Pending := GetCurrentDir() + '/' + Pending;
+  Result := '';
+  LinkCount := 0;
+  while Pending <> '' do
+  begin
+    SeparatorPos := Pos('/', Pending);
+    Component := Copy(Pending, 1, SeparatorPos - 1);
+    Delete(Pending, 1, SeparatorPos);
+    if (Component = '') or (Component = '.') then continue;
+    if Component = '..' then
+    begin
+      SetLength(Result, LastDelimiter('/', Result) - Ord(Result <> ''));
+      continue;
+    end;
+    LinkTarget := '';
+    if LinkCount < csMaxLinks then
+      LinkTarget := FpReadLink(Result + '/' + Component);
+    if LinkTarget = '' then Result := Result + '/' + Component
+    else
+    begin
+      Inc(LinkCount);
+      if LinkTarget[1] = '/' then Result := '';
+      Pending := LinkTarget + '/' + Pending;
+    end;
+  end;
+  if Result = '' then Result := '/';
+end;
+{$ELSE}
+begin
+  Result := ExpandFileName(FileName);
+end;
+{$ENDIF}
+
+function WriteTextFile(const WriteTarget, Content: string;
+  IsAppend: boolean): Int64;
+var
+  Target: TFileStream;
+  Directory: string;
+begin
+  Directory := ExtractFileDir(WriteTarget);
+  if not ForceDirectories(Directory) then
+    raise EInOutError.CreateFmt('the directory %s cannot be created: %s',
+      [Directory, SysErrorMessage(GetLastOSError())]);
+  if IsAppend and FileExists(WriteTarget) then
+    Target := TFileStream.Create(WriteTarget, fmOpenWrite or fmShareDenyNone)
+  else Target := TFileStream.Create(WriteTarget, fmCreate or fmShareDenyNone);
+  try
+    if IsAppend then Target.Seek(0, soEnd);
+    if Content <> '' then Target.WriteBuffer(Content[1], Length(Content));
+    Result := Target.Size;
+  finally
+    Target.Free;
+  end;
+end;
+
+end.

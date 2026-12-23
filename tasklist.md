@@ -5751,16 +5751,6 @@ command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
 README. Tasks are done in this order, each by one coding agent and then one
 reviewer.
 
-- [ ] NC9 — File tags, with the semantics of bpsa (reference to read: the tag
-      handling in `agents.py` and `bp_utils.py` of `../bpsa`, and the examples
-      in `prompts/code_agent.yaml`). `<savetofile filename="...">text
-      </savetofile>` writes a file and `<appendtofile filename="...">`
-      appends to one; all `savetofile` tags of a reply run before its
-      `appendtofile` tags, and both run before its `<runcode>` block. A file
-      write asks for approval as a `<runcode>` block does, showing the target
-      path and a cut preview. The system prompt takes the matching passages
-      and examples of `code_agent.yaml`. There is no `includefile` tag. The
-      selftest covers the two tags and their order.
 - [ ] NC3 — OpenAI and Anthropic providers behind the same backend class as
       the local one: `--provider local|openai|anthropic`, `--model`,
       `--endpoint`, the key from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`.
@@ -5814,3 +5804,9 @@ reviewer.
       that exits stops its members. Settings: the agent name (unset means
       messaging is off), the message folders, the poll interval and the
       member limit. Needs NC5.
+- [ ] NC11 — Control characters on the terminal. The streamed model reply
+      and the command output reach the terminal as they are, so a model or a
+      command can send escape sequences (clear the screen, move the cursor)
+      just before the approval question. Show them marked, as the approval
+      preview does (`MarkControlCharacters` in `ncapproval.pas`), keeping
+      newline and tab; the text sent to the model stays unchanged.

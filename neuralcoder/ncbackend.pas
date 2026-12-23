@@ -27,7 +27,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  SysUtils;
+  SysUtils, nctags;
 
 type
   ENCBackendError = class(Exception);
@@ -67,7 +67,7 @@ type
   end;
 
   // Forwards streamed text up to and including the first stop string that
-  // follows the reasoning section of the reply.
+  // follows the reasoning section of the reply and is not inside a file tag.
   // Coded by Claude (AI).
   TNCStopScanner = class(TObject)
   private
@@ -76,6 +76,11 @@ type
     FOnText: TNCTextEvent;
     FText: string;
     FStopped: boolean;
+    FScanFrom: integer;           // everything before it is settled
+    FIsInFile, FIsInBlock: boolean; // FScanFrom is inside a file tag / a block
+    FFileTagKind: TNCFileTagKind;
+    // Where the first stop string ends, 0 when there is none yet.
+    function FindStopEnd(): integer;
   public
     constructor Create(const StopStrings: array of string; OnText: TNCTextEvent);
     // Takes the next piece of the reply; ignored once Stopped.
@@ -89,7 +94,7 @@ function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
 implementation
 
 uses
-  StrUtils, nctags;
+  StrUtils;
 
 function NCMessage(Role: TNCRole; const Content: string): TNCMessage;
 begin
@@ -115,9 +120,65 @@ begin
   end;
 end;
 
+function TNCStopScanner.FindStopEnd(): integer;
+var
+  Tag: TNCOpeningTag;
+  TagState: TNCOpeningTagState;
+  StopPos, FoundPos, HoldFrom: integer;
+
+  // The text from HoldFrom on may be the start of a tag: it is read again.
+  procedure Settle();
+  begin
+    if FScanFrom < HoldFrom then FScanFrom := HoldFrom;
+  end;
+
+begin
+  repeat
+    Result := 0;
+    if FIsInFile then
+    begin
+      FoundPos := FindClosingTag(FFileTagKind, FText, FScanFrom);
+      if FoundPos = 0 then
+      begin
+        HoldFrom := Length(FText) - Length(ClosingTag(FFileTagKind)) + 2;
+        Settle();
+        exit;
+      end;
+      FScanFrom := FoundPos + Length(ClosingTag(FFileTagKind));
+      FIsInFile := false;
+    end;
+    for StopPos := 0 to High(FStopStrings) do
+    begin
+      FoundPos := PosEx(FStopStrings[StopPos], FText, FScanFrom);
+      if FoundPos = 0 then continue;
+      Inc(FoundPos, Length(FStopStrings[StopPos]) - 1);
+      if (Result = 0) or (FoundPos < Result) then Result := FoundPos;
+    end;
+    // Inside a block, a file tag is text of the block.
+    TagState := otsNone;
+    if not FIsInBlock then
+      TagState := NextOpeningTag(FText, FScanFrom, {MayContinue=}true, Tag);
+    if (TagState <> otsWhole) or ((Result > 0) and (Result < Tag.TagStart)) then
+    begin
+      HoldFrom := Length(FText) - FMaxStopLength + 2;
+      if (TagState = otsCut) and (Tag.TagStart < HoldFrom) then
+        HoldFrom := Tag.TagStart;
+      Settle();
+      exit;
+    end;
+    FScanFrom := Tag.BodyStart;
+    if Tag.Kind in [ntkRunCode, ntkFinalAnswer] then FIsInBlock := true
+    else if not Tag.IsBare then
+    begin
+      FIsInFile := true;
+      FFileTagKind := Tag.Kind;
+    end;
+  until false;
+end;
+
 procedure TNCStopScanner.Add(const Chunk: string);
 var
-  PreviousLength, SearchFrom, StopPos, FoundPos, StopEnd: integer;
+  PreviousLength, SearchFrom, StopEnd: integer;
 begin
   if FStopped or (Chunk = '') then exit;
   PreviousLength := Length(FText);
@@ -125,17 +186,8 @@ begin
   SearchFrom := AnswerStart(FText);
   if SearchFrom > 0 then
   begin
-    // A stop string may have started in the earlier chunks.
-    if SearchFrom < PreviousLength - FMaxStopLength + 2 then
-      SearchFrom := PreviousLength - FMaxStopLength + 2;
-    StopEnd := 0;
-    for StopPos := 0 to High(FStopStrings) do
-    begin
-      FoundPos := PosEx(FStopStrings[StopPos], FText, SearchFrom);
-      if FoundPos = 0 then continue;
-      Inc(FoundPos, Length(FStopStrings[StopPos]) - 1);
-      if (StopEnd = 0) or (FoundPos < StopEnd) then StopEnd := FoundPos;
-    end;
+    if FScanFrom < SearchFrom then FScanFrom := SearchFrom;
+    StopEnd := FindStopEnd();
     if StopEnd > 0 then
     begin
       FStopped := true;
