@@ -1965,9 +1965,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
-- [ ] Synth Studio, Variations (`webui/client/studio/variations.js`): while a
-      batch renders, `poll` replaces every card, so a click on a card button
-      can be lost and the keyboard focus falls to the page body.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
 - [ ] Synth Studio, Score file: a `text` request that times out, and that the
@@ -2007,9 +2004,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       picture folder unreadable (`sortFolder` in
       `webui/client/js/classifiers.js` uses `{}` as a map; so does
       `takenNames` in `planFolder`). Read in the code.
-- [ ] Studio Variations (`start` in `webui/client/studio/variations.js`): an
-      edit made just before the click is left out, and opening another project
-      before the reply attaches the batch to that project. Read in the code.
 - [ ] Removing a model that the user added takes it off the list before its
       files are deleted (`RemoveAddedEntry`, `uwebuicheckpoints.pas`): a failed
       delete leaves files that the page no longer lists. Read in the code.
