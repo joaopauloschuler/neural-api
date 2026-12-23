@@ -492,7 +492,7 @@ type
     SourceBoundCnt, SourcePulledToRAMCnt, ActivationUploadedCnt,
       StaleSuspectCnt, OutputResidentCnt: Int64;
   end;
-  // A half copy of a layer's OpenCL output that one int8 FP16 consumer cast
+  // A half copy of a layer's OpenCL output that one FP16 consumer cast
   // during forward pass Pass, so the other consumers bind it (TNNet.ShareOpenCLHalfSourceCopies).
   TNNetOpenCLHalfCopy = record
     Pass: Int64;
@@ -851,8 +851,9 @@ type
       // this layer's half output copy for forward pass pPass.
       procedure PublishOpenCLHalfOutputCopy(pPass: Int64; pSourceBuffer,
         pHalfBuffer: cl_mem; pElementCount: integer; pCastKernel: TNeuralKernel);
-      // cai_f32_to_half launches of this layer's FDotCL so far (0 without one).
-      function OpenCLCastFP16LaunchCount(): integer;
+      // cai_f32_to_half launches of this layer so far: FDotCL's here (0 without
+      // one), the bank helper's in the MoE expert banks.
+      function OpenCLCastFP16LaunchCount(): integer; virtual;
       // Tiled-GEMM launches of this layer's FDotCL so far (0 without one): the
       // test hook proving a window forward took the tiled int8/int4 kernel.
       function OpenCLTiledGemmLaunchCount(): integer;
@@ -1027,6 +1028,9 @@ type
       // Both layers must have the same number of weights and neurons for this
       // function to work as expected.
       procedure CopyWeights(Origin: TNNetLayer); virtual;
+      // The routines that copy, blend or link weights call it: a layer with a
+      // data-dependent init becomes initialised when Origin is; never clears.
+      procedure SetInitialisedFrom(Origin: TNNetLayer); virtual;
       procedure CopyInertia(Origin: TNNetLayer); virtual;
       procedure ForceRangeWeights(V:TNeuralFloat); {$IFDEF Release} inline; {$ENDIF}
       procedure ForcePositiveWeights(); {$IFDEF Release} inline; {$ENDIF}
@@ -1254,13 +1258,15 @@ type
       // Borrowed cai_dot_product_int8 handle, injected into FDotCL at Create
       // time and released by this layer (FDotCL never owns it).
       FInt8Kernel: TNeuralKernel;
-      // Borrowed cai_dot_product_int8_h handle, injected into FDotCL beside
+      // Borrowed handle of the half-B kernel FFP16KernelName (the weight mode's
+      // cai_dot_product _h entry point), injected into FDotCL beside
       // FInt8Kernel and released by this layer. Acquired only when
       // ShouldOpenCLFP16 passed. FFP16Active is the RESOLVED verdict for this
       // layer - the request survived and the handle bound - and every FP16
       // decision downstream reads it, so the GEMM and the im2col gather cannot
       // disagree about which B buffer they use. Coded by Claude (AI).
       FFP16Kernel: TNeuralKernel;
+      FFP16KernelName: string;
       FFP16Active: boolean;
       {$ENDIF}
       // INT8 QUANTIZED WEIGHT STORAGE (inference-only). When FQuantInt8 is
@@ -1302,8 +1308,8 @@ type
       // Int8 copy of the forward input (Int8InputSource), nil until
       // EnableInt8Input sizes it: most layers never run an int8 input.
       FInputCopyInt8: TNNetVolumeQuant8;
-      // The one scale shared by every element of FInputCopyInt8: a dot product
-      // carries one scale per operand, not one per element.
+      // The largest row scale of FInputCopyInt8; without Int8InputScalePerRow
+      // every row holds this one scale.
       FInputScaleInt8: TNeuralFloat;
       // Creates FInputCopyInt8 sized as the previous layer's output grown by
       // pPadding on each side. Keeps an existing one. Coded by Claude (AI).
@@ -1373,6 +1379,9 @@ type
       // Whether this layer's forward has an int4 weight x int8 input kernel.
       // False here: only TNNetConvolution carries one. Coded by Claude (AI).
       function SupportsInt4Weights(): boolean; virtual;
+      // Whether this layer's CPU forward multiplies int8 weights by the int8 input
+      // copy. False here; TNNetConvolution and TNNetMoEExpertBankBase override it.
+      function SupportsInt8Input(): boolean; virtual;
       // Q4_0-quantizes the weights (from FP32, or from the int8 table by
       // requantizing) and enables the int8 input; needs SetPrevLayer. Coded by Claude (AI).
       procedure QuantizeWeightsInt4(); virtual;
@@ -1402,9 +1411,11 @@ type
       // allocate. Call AFTER SetPrevLayer. Coded by Claude (AI).
       procedure EnableInt8Input(); override;
       procedure DisableInt8Input(); override;
-      // Quantizes the whole Int8InputSource into FInputCopyInt8 with ONE
-      // per-tensor scale kept in FInputScaleInt8. Needs EnableInt8Input.
-      // Coded by Claude (AI).
+      // True when each (x, y) row of the int8 input copy has its own scale;
+      // False here: one scale for the whole input.
+      function Int8InputScalePerRow(): boolean; virtual;
+      // Quantizes Int8InputSource into FInputCopyInt8, codes and row scales
+      // (see Int8InputScalePerRow). Needs EnableInt8Input.
       procedure QuantizeInputInt8();
       // Quantizes ONE weight row straight into the armed int8 container:
       // row NeuronIdx receives codes Round(v*127/max|row|) over the
@@ -1467,9 +1478,9 @@ type
     public
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
-      // Whether this layer wants the FP16 activation kernels. False here: the
-      // half B operand is only wired for the int8 convolution, which overrides
-      // this. Coded by Claude (AI).
+      // Whether this layer wants the FP16 activation kernels. False here:
+      // TNNetConvolution and TNNetMoEExpertBankBase override this.
+      // Coded by Claude (AI).
       function ShouldOpenCLFP16(): boolean; virtual;
       // Interleaves FQuantTable's codes into the device layout and arms
       // FDotCL's resident int8 mode (cai_dot_product_int8) against VBs.
@@ -1478,7 +1489,7 @@ type
       // Repacks FQuantTableInt4 into the device layout and arms FDotCL's
       // resident int4 mode (cai_dot_product_int4_splitk) against VBs.
       procedure PrepareInt4DotCL(VBs: TNNetVolume);
-      // True when this layer runs its int8 forward with the FP16 B operand.
+      // True when this layer runs its OpenCL forward with the FP16 B operand.
       property FP16Active: boolean read FFP16Active;
       // Test hooks: the resident weight codes FDotCL holds (nil when unarmed)
       // and whether they are a retained reference to the owner's buffer.
@@ -6827,7 +6838,8 @@ type
 
   /// OpenCL forward helper for TNNetMamba2: cai_mamba2_scan (one work-item per
   // d_inner channel for the whole sequence, the (DInner, N) state advanced in
-  // place) then cai_mamba2_gated_norm (one work-group per token), on one queue.
+  // place) then cai_mamba2_gated_norm (one work-group per token and norm
+  // group), on one queue.
   // Forward-only. Coded by Claude (AI).
   TNNetMamba2CL = class(TNNetRecurrentScanCL)
   private
@@ -6844,7 +6856,7 @@ type
     // read-out and State sizes the bank; ResetState as GatedDeltaNet, the
     // last two as BindScanBuffers / FinishScan.
     procedure Compute(ALog, D, DtBias, NormW, X, Y, State: TNNetVolume;
-      SeqLen, NumHeads, HeadDim, StateSize, NGroups: integer;
+      SeqLen, NumHeads, HeadDim, StateSize, NGroups, NormGroups: integer;
       ResetState: boolean; Eps: TNeuralFloat; NewW: boolean = true;
       pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
   end;
@@ -7100,8 +7112,9 @@ type
 
   // OpenCL forward helper shared by both fused MoE expert banks. pGateUp picks
   // the gate|up entry points (cai_moe_expert_gateup*) over the down ones
-  // (cai_moe_expert_down*), pInt8 the per-row int8 twin of either; both are
-  // fixed at construction from the layer's role and quantization state.
+  // (cai_moe_expert_down*), pInt8 the per-row int8 twin of either, pFP16 its
+  // half-source _h twin when the OpenCL device built it (ReadsHalfSource); all
+  // are fixed at construction.
   // The expert bank is RESIDENT and IMMUTABLE: the whole weight block (plus the
   // per-row scales and the packed biases) is uploaded ONCE by the Arm* methods
   // and never re-uploaded, exactly as the int8 TNNetFullConnect device path
@@ -7124,9 +7137,17 @@ type
     FUseBias: integer;
     // cai_moe_build_slot_map on the same queue (gate|up role only).
     FSlotMapKernel: cl_kernel;
+    // cai_f32_to_half on the same queue and the half copy it writes; both stay
+    // nil without ReadsHalfSource.
+    FCastFP16Kernel: cl_kernel;
+    FBufHalfSource: cl_mem;
+    FCapHalfSource: csize_t;
+    FCastFP16LaunchCount: integer;
     procedure EnsureSlotMapBuffers(TokenCnt, TopK: integer);
+    // Casts pSrcFP32 into FBufHalfSource, which it returns.
+    function CastSourceToHalf(pSrcFP32: cl_mem; ElementCount: integer): cl_mem;
   public
-    constructor Create(NN: TNNet; pGateUp, pInt8: boolean);
+    constructor Create(NN: TNNet; pGateUp, pInt8, pFP16: boolean);
     destructor Destroy(); override;
     // Uploads the int8 code block (NumRows*VS bytes, row-major) and the NumRows
     // per-row scales. Blocking: the caller's storage may go away on return.
@@ -7146,12 +7167,16 @@ type
     // in OpenCL memory (TokenCnt x NumExperts); no host transfer.
     procedure BuildSlotMapOnOpenCL(GateBuffer: cl_mem;
       TokenCnt, NumExperts, TopK: integer);
-    // One launch over SlotMapOwner's slot map; binds pExternalSrc, else uploads
-    // Source. Flag is ScaleInputByGate (gate|up) or UnitCombine (down).
+    // One launch over SlotMapOwner's slot map; reads pHalfSrc, else pExternalSrc,
+    // else uploads Source. Flag: ScaleInputByGate (gate|up), UnitCombine (down).
     procedure Compute(SlotMapOwner: TNNetMoEExpertBankCL; Source: TNNetVolume;
       pExternalSrc: cl_mem; OutVol: TNNetVolume;
-      TokenCnt, TopK, OutWidth, InWidth, Flag: integer);
+      TokenCnt, TopK, OutWidth, InWidth, Flag: integer; pHalfSrc: cl_mem = nil);
     function BufferBytes(): int64; override;
+    // True when the bound entry point is an _h one.
+    function ReadsHalfSource(): boolean;
+    property HalfSourceBuffer: cl_mem read FBufHalfSource;
+    property CastFP16LaunchCount: integer read FCastFP16LaunchCount;
   end;
   {$ENDIF}
 
@@ -9310,8 +9335,9 @@ type
     FScore: TNNetVolume; // raw masked scores (Q.K^T) (.) D, [X=key m, Y=query n, 1]
     FdScoreBuf: array of TNeuralFloat; // backprop scratch (sized SeqLen)
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-    procedure FreeBackpropScratch();
-    procedure SizeBackpropScratch();
+    // Sizes what only Backpropagate reads (FScore, FdScoreBuf) for the current
+    // trainability; SetPrevLayer and SetTrainable both call it.
+    procedure SizeBackpropCaches();
     // Effective decay: fixed FGamma, or sigmoid(FNeurons[0].Weights[0]) when learned.
     function EffectiveGamma(): TNeuralFloat;
   public
@@ -9322,7 +9348,7 @@ type
     procedure InitDefault(); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
-    // Read-only access to the decay-masked score matrix populated by Compute().
+    // Decay-masked score matrix. Compute() fills it on a trainable layer only.
     // Layout: X = key index m, Y = query index n, Score[m,n,0]; the lower
     // triangle (m<=n) holds (Q[n].K[m])*gamma^(n-m), the strict upper triangle 0.
     property RetentionScores: TNNetVolume read FScore;
@@ -13332,8 +13358,9 @@ type
       FGradWb: TNNetVolume;          // Depth-long grad accumulator (w_beta)
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-      procedure FreeBackpropScratch();
-      procedure SizeBackpropScratch();
+      // Trainable: one cache row and one state row per token, for Backpropagate.
+      // Not trainable: one cache row and one state row, updated in place.
+      procedure SizeSequenceCaches();
     public
       constructor Create(); override;
       destructor Destroy(); override;
@@ -13350,7 +13377,7 @@ type
       //   o[e]    = sum_d S_t[d,e] q[d]        (read-out -> OutPtr)
       // Decay=1 is EXACTLY the classic TNNetDeltaNet step; TNNetGatedDeltaNet
       // calls it per head with Decay=exp(g_t) (the Qwen3.5 gated delta rule).
-      // PrevS may alias CurS (in-place carry, the incremental-decode path);
+      // PrevS may alias CurS (in-place carry: decode, or a not trainable layer);
       // rows are contiguous over the value axis so every update vectorizes.
       class procedure DeltaRuleStep(PrevS, CurS, KPtr, QPtr, VPtr, ErrPtr,
         OutPtr: TNeuralFloatArrPtr; Beta, Decay: TNeuralFloat; Dk, Dv: integer);
@@ -13451,8 +13478,8 @@ type
       {$ENDIF}
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       function NonWeightBytes(): int64; override;
-      // Sizes the per-timestep caches for the current input width and
-      // trainability (SetPrevLayer and SetTrainable both call it).
+      // Trainable: one cache row and one state row per token, for Backpropagate.
+      // Not trainable: one cache row and one state row, updated in place.
       procedure SizeSequenceCaches();
       procedure FreeBackpropScratch();
       // Ranged forward kernel shared by the serial Compute() (full-width call)
@@ -13582,8 +13609,9 @@ type
       FGradBa: TNNetVolume;          // Depth-long grad accumulator (b_a)
       FgqBuf, FgvBuf, FgknBuf, FgkrawBuf, FgaBuf: array of TNeuralFloat; // Backpropagate scratch (Depth)
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-      procedure FreeBackpropScratch();
-      procedure SizeBackpropScratch();
+      // Trainable: one cache row and one state row per token, for Backpropagate.
+      // Not trainable: one cache row and one state row, updated in place.
+      procedure SizeSequenceCaches();
     public
       constructor Create(); override;
       destructor Destroy(); override;
@@ -13657,22 +13685,21 @@ type
       FGpuWeightsDirty: boolean;
       procedure ComputeOpenCL();
       {$ENDIF}
-      procedure ComputeIncremental();
-      // Rebuild policy for the FW = softplus(w_raw) table, called from both
-      // forwards. Outside a decode session it is rebuilt UNCONDITIONALLY: it
-      // costs one timestep's worth of work amortized over the sequence, and it
-      // keeps trainers, seeders, importers and gradient checks that write
-      // Neurons[].Weights directly (with no invalidation hook) correct by
-      // construction. Inside an incremental-decode session the step is a
-      // single token, so rebuilding C softplus values would cost a large
-      // fraction of the token itself; there the table is trusted and only
-      // rebuilt when FWDirty. Sound because the session is inference-only, it
-      // starts with a forced rebuild, and AfterWeightUpdate marks the table
-      // dirty for anything going through the weight-update path.
+      // The scan of channels [FirstC..LastC] over every token. Channels never read
+      // each other, so disjoint ranges may run on different threads.
+      procedure ComputeCPURange(FirstC, LastC: integer);
+      procedure ComputeDecodeCPURange(FirstC, LastC: integer);
+      // Builds FW = softplus(w_raw), once per forward and never from ComputeRange;
+      // inside a decode session only when FWDirty.
       procedure PrepareWTable();
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     protected
       procedure PrepareDecodeState(); override;
+      // Runs the ranged scan of the current mode (full sequence or decode).
+      procedure ComputeRange(StartRange, FinRange: integer); override;
+      // Per-forward work of the CPU scan, run once before any ComputeRange: input
+      // and decode state to RAM, the FW table, the decode step count.
+      procedure PrepareChunkedForward(); override;
     public
       constructor Create(); override;
       procedure AfterWeightUpdate(); override;
@@ -13689,6 +13716,9 @@ type
       procedure RestoreState(Src: TNNetVolume; Steps: integer); override;
       function StateBytes(): int64; override;
       function StateOnOpenCL(): boolean; override;
+      function ChunkEligible(): boolean; override;
+      // ComputeRange's index space: channels.
+      function ChunkWorkCount(): integer; override;
       {$IFDEF OpenCL}
       function NewStateSlotOnOpenCL(): cl_mem; override;
       procedure CaptureStateToOpenCL(Slot: cl_mem; out Steps: integer); override;
@@ -14106,7 +14136,8 @@ type
   // log|det J| = sum over all transformed positions of s, exposed as the public
   // read-only LogDetJacobian (sum for the current forward) so a flow's NLL is
   // loss = 0.5*||z||^2 - sum_couplings(LogDetJacobian). FStruct[0]=transform-
-  // second flag (0/1), FStruct[1]=inverse flag (0/1); FFloatSt[0]=s clamp. The
+  // second flag (0/1), FStruct[1]=inverse flag (0/1), FStruct[2]=1 once
+  // LogDetLossWeight was set; FFloatSt[0]=s clamp, FFloatSt[1]=LogDetLossWeight. The
   // conditioner is one neuron per conditioner output row: 2*HalfB neurons, each
   // FWeights (HalfA,1,1) + scalar bias; rows [0..HalfB-1] = s_pre, rows
   // [HalfB..2*HalfB-1] = t. Allocated in SetPrevLayer and round-tripped via the
@@ -14132,6 +14163,8 @@ type
       FSDPtrs, FTDPtrs: array of TNeuralFloatArrPtr;
       FSNr, FTNr: array of TNNetNeuron;
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
+      // Saves the value and FStruct[2] = 1, which tells a saved 0 from no value.
+      procedure SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
     public
       constructor Create(); overload; override;
       constructor Create(pTransformSecond: boolean; pInverse: boolean = false;
@@ -14144,9 +14177,9 @@ type
       property Inverse: boolean read FInverse;
       // Weight of the -sum(s) (negative log-det) term folded into backward so a
       // single ML loss = 0.5*||z||^2 trains every coupling end to end. Default
-      // 1.0 (the standard normalizing-flow objective); set 0.0 to gradient-check
-      // the pure transform with no log-det contribution.
-      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write FLogDetLossWeight;
+      // 1.0 (the standard normalizing-flow objective); set 0.0 when the net is not
+      // a flow. Saved with the structure, so Clone and the clones of Fit keep it.
+      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write SetLogDetLossWeight;
   end;
 
   /// TNNetInvertible1x1Conv: Glow's LEARNABLE invertible 1x1 convolution
@@ -14180,7 +14213,8 @@ type
   // matrix LUm with LUm[i][j]=U[i][j] for j>i, LUm[i][j]=L[i][j] for j<i (the
   // diagonal LUm[i][i] is unused -> implicit L_ii=1, U_ii=0); neuron 1 = the
   // (C,1,1) log-scale vector s. Both round-trip via the standard per-neuron save.
-  // FStruct[0]=C, FStruct[1]=permutation seed, FStruct[2]=inverse flag (0/1).
+  // FStruct[0]=C, FStruct[1]=permutation seed, FStruct[2]=inverse flag (0/1),
+  // FStruct[3]=1 once LogDetLossWeight was set, its value then in FFloatSt[0].
   // Coded by Claude (AI).
   TNNetInvertible1x1Conv = class(TNNetLayer)
     private
@@ -14199,6 +14233,8 @@ type
       procedure BuildPermutation();
       procedure FreeBackpropScratch();
       procedure SizeBackpropScratch();
+      // Saves the value and FStruct[3] = 1, which tells a saved 0 from no value.
+      procedure SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
     public
       constructor Create(); overload; override;
       constructor Create(pInverse: boolean; pPermSeed: integer = 0); reintroduce; overload;
@@ -14210,9 +14246,9 @@ type
       property LogDetJacobian: TNeuralFloat read FLogDet;
       property Inverse: boolean read FInverse;
       // Weight of the -logdet term folded into backward so a single ML loss
-      // 0.5*||z||^2 trains the matrix end to end. Default 1.0; set 0.0 to
-      // gradient-check the pure transform with no log-det contribution.
-      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write FLogDetLossWeight;
+      // 0.5*||z||^2 trains the matrix end to end. Default 1.0; set 0.0 when the net
+      // is not a flow. Saved with the structure, so Clone and the clones of Fit keep it.
+      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write SetLogDetLossWeight;
   end;
 
   /// TNNetActNorm: Glow's data-dependent ACTIVATION NORMALIZATION flow primitive
@@ -14229,7 +14265,8 @@ type
   // b = -mean[c]/std[c], so the first batch comes out per-channel ~0 mean / ~1
   // variance; afterwards s,b are free trainable parameters. The init fires exactly
   // once -- guarded by an "initialised" flag persisted in FStruct so it does NOT
-  // re-fire on reload or on subsequent forwards. Distinct from TNNetChannelStdNorm
+  // re-fire on reload or on subsequent forwards. A 1x1xC input (one position per
+  // channel, no variance) keeps the identity. Distinct from TNNetChannelStdNorm
   // (a non-invertible running-stat normalizer) in that the transform is an exact
   // bijection with a tractable log-determinant, composable into a flow.
   //
@@ -14239,7 +14276,8 @@ type
   // additively with the other two flow layers' log-dets. Two neurons carry the
   // trainable params: neuron 0 = logs (C,1,1), neuron 1 = b (C,1,1), both round-
   // tripped via the standard per-neuron save. FStruct[0]=C, FStruct[1]=initialised
-  // flag (0/1), FStruct[2]=inverse flag (0/1). Coded by Claude (AI).
+  // flag (0/1), FStruct[2]=inverse flag (0/1), FStruct[3]=1 once LogDetLossWeight
+  // was set, its value then in FFloatSt[0]. Coded by Claude (AI).
   TNNetActNorm = class(TNNetLayer)
     private
       FC: integer;            // channel count (== Depth)
@@ -14252,20 +14290,28 @@ type
       FgyAccBuf, FgyxAccBuf: array of TNeuralFloat;
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       procedure DataDependentInit();
+      // Saves the value and FStruct[3] = 1, which tells a saved 0 from no value.
+      procedure SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
     public
       constructor Create(); overload; override;
-      constructor Create(pInverse: boolean); reintroduce; overload;
+      // pInitialised=true: the weights come from a saved net, so the first
+      // forward does not run the data-dependent init.
+      constructor Create(pInverse: boolean; pInitialised: boolean = false); reintroduce; overload;
       destructor Destroy(); override;
       procedure Compute(); override;
       procedure Backpropagate(); override;
       procedure InitDefault(); override;
+      procedure SetInitialisedFrom(Origin: TNNetLayer); override;
+      // Not initialised: adopts the weights of an initialised Origin first, as
+      // its deltas belong to them (only the worker clones of Fit run forwards).
+      procedure SumDeltasNoChecks(Origin: TNNetLayer); override;
       property LogDetJacobian: TNeuralFloat read FLogDet;
       property Inverse: boolean read FInverse;
       property Initialised: boolean read FInitialised;
       // Weight of the -logdet term folded into backward so a single ML loss
-      // 0.5*||z||^2 trains s,b end to end. Default 1.0; set 0.0 to gradient-check
-      // the pure transform with no log-det contribution.
-      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write FLogDetLossWeight;
+      // 0.5*||z||^2 trains s,b end to end. Default 1.0; set 0.0 when the net is not
+      // a flow. Saved with the structure, so Clone and the clones of Fit keep it.
+      property LogDetLossWeight: TNeuralFloat read FLogDetLossWeight write SetLogDetLossWeight;
   end;
 
   /// TNNetTestTimeTraining: the Test-Time Training (TTT) sequence-mixing layer
@@ -14613,8 +14659,10 @@ type
   // -exp(A_log), A_log a per-HEAD scalar - NOT the per-(channel,state) matrix
   // of Mamba-1) and B/C are SHARED across the heads of a group (GQA-like: there
   // are NGroups groups, head h belongs to group h div (NumHeads div NGroups)).
-  // An extra GROUPED gated RMSNorm (over the d_inner axis, modulated by a
-  // SiLU(gate)) is applied to the scan output BEFORE the out_proj.
+  // An extra gated RMSNorm (modulated by a SiLU(gate)) is applied to the scan
+  // output BEFORE the out_proj. It splits the d_inner axis into NormGroups equal
+  // spans and divides each span by its own RMS; NormGroups = 1 is one RMS over
+  // the full d_inner. NormGroups is independent of NGroups.
   //
   // RESPONSIBILITY BOUNDARY (mirrors how TNNetSelectiveSSM takes conv'd x): the
   // in_proj, the depthwise causal conv1d over (x|B|C) + SiLU, and the out_proj
@@ -14629,13 +14677,17 @@ type
   //   a_h     = exp(dt_h * (-exp(A_log[h])))             (scalar decay in (0,1))
   //   h_t[h,c,s] = a_h * h_{t-1}[h,c,s] + dt_h * B_t[g,s] * x_t[h,c]
   //   y_t[h,c]   = sum_s C_t[g,s] * h_t[h,c,s] + D[h] * x_t[h,c]
-  // then the gated RMSNorm over the full d_inner vector y_t:
+  // then the gated RMSNorm, the mean taken over the norm group of the channel
+  // (d_inner div NormGroups channels):
   //   z_t   = y_t * silu(gate_t)
-  //   out_t = (z_t / sqrt(mean(z_t^2) + eps)) * norm_weight    (HF MambaRMSNormGated)
+  //   out_t = (z_t / sqrt(mean(z_t^2) + eps)) * norm_weight
+  // NormGroups = 1 is HF MambaRMSNormGated; NormGroups = n_groups is HF
+  // Zamba2RMSNormGated as Nemotron-H builds it.
   // Storage in Neurons[]:
   //   [0]=A_log (NumHeads)  [1]=D (NumHeads)  [2]=dt_bias (NumHeads)
   //   [3]=norm_weight (d_inner)
-  // FStruct[0]=NumHeads [1]=HeadDim [2]=StateSize(N) [3]=NGroups; FFloatSt[0]=eps.
+  // FStruct[0]=NumHeads [1]=HeadDim [2]=StateSize(N) [3]=NGroups [4]=NormGroups
+  // (0 loads as 1); FFloatSt[0]=eps.
   // Forward is the direct O(SeqLen*d_inner*N) head-wise causal scan (the chunked
   // SSD scan is a stretch goal - this is the v1, mirroring how Mamba-1 landed
   // the recurrent scan before any chunking); backward is exact BPTT.
@@ -14647,14 +14699,15 @@ type
       FNumHeads: integer;    // FStruct[0]
       FHeadDim: integer;     // FStruct[1] (P)
       FStateSize: integer;   // FStruct[2] (N)
-      FNGroups: integer;     // FStruct[3]
+      FNGroups: integer;     // FStruct[3], heads sharing B and C
+      FNormGroups: integer;  // FStruct[4], channel spans with their own RMS
       FDInner: integer;      // NumHeads*HeadDim (cached)
       FState: TNNetVolume;   // forward state cache h_t, (SeqLen,1,DInner*N)
       FDt: TNNetVolume;      // cached dt_h per timestep, (SeqLen,1,NumHeads)
       FAt: TNNetVolume;      // cached a_h per timestep, (SeqLen,1,NumHeads)
       FY: TNNetVolume;       // cached pre-norm scan output y_t, (SeqLen,1,DInner)
       FZ: TNNetVolume;       // cached gated z_t = y*silu(gate), (SeqLen,1,DInner)
-      FRStd: TNNetVolume;    // cached 1/sqrt(mean(z^2)+eps), (SeqLen,1,1)
+      FRStd: TNNetVolume;    // cached 1/sqrt(mean(z^2)+eps), (SeqLen,1,NormGroups)
       FH: TNNetVolume;       // running state h, DInner*N-long scratch
       FGh: TNNetVolume;      // backward state-gradient gh, DInner*N-long scratch
       FGradA, FGradD, FGradDtB, FGradNorm: TNNetVolume; // weight grad accums
@@ -14682,7 +14735,7 @@ type
     public
       constructor Create(pNumHeads: integer = 1; pHeadDim: integer = 1;
         pStateSize: integer = 16; pNGroups: integer = 1;
-        pEps: TNeuralFloat = 1e-5); reintroduce; overload;
+        pEps: TNeuralFloat = 1e-5; pNormGroups: integer = 1); reintroduce; overload;
       destructor Destroy(); override;
       function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
       procedure Compute(); override;
@@ -17587,6 +17640,9 @@ type
       // and tokens per pass. The down bank copies the last three from its
       // gate|up bank in SetPrevLayer.
       FNumExperts, FExpertWidth, FTopK, FTokenCnt: integer;
+      // Runs once per CPU forward, before any chunk: builds the neuron array and,
+      // when the int8 input copy exists, quantizes the input into it.
+      procedure PrepareForward(); virtual;
     {$IFDEF OpenCL}
     protected
       // Single-launch device forward helper; its entry point depends on the
@@ -17618,6 +17674,9 @@ type
       // per-neuron rows and never concatenates).
       procedure ArmOpenCLWeightsFP32();
       procedure ArmOpenCLWeights();
+      // Creates FBankCL for the current quantization mode, with the half-source
+      // entry point when pFP16 and available, and sets FFP16Active to match.
+      procedure CreateBankCL(pFP16: boolean);
       // Re-arms when the weights changed or the quantization mode flipped.
       procedure ArmOpenCLWeightsIfStale();
       // The verdict both banks share; each adds its own geometry check.
@@ -17630,8 +17689,14 @@ type
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
       function OpenCLBufferBytes(): int64; override;
+      // True under TNNet.OpenCLFP16, with int8 and with FP32 weights.
+      function ShouldOpenCLFP16(): boolean; override;
+      function OpenCLCastFP16LaunchCount(): integer; override;
     {$ENDIF}
     public
+      function SupportsInt8Input(): boolean; override;
+      // True: one row is one token, on both banks.
+      function Int8InputScalePerRow(): boolean; override;
       // Raises: both banks are inference-only.
       procedure Backpropagate(); override;
       property NumExperts: integer read FNumExperts;
@@ -17704,13 +17769,13 @@ type
       // the neuron array, the slot map and the zeroing of the slots the router
       // left empty. Shared by Compute and PrepareChunkedForward, so the chunked
       // path (which never calls Compute) builds the routing exactly once.
-      procedure PrepareForward();
+      procedure PrepareForward(); override;
       // The by-expert forward proper, over the EXPERT slice
       // [StartExpert..FinExpert], once the slot map is built. The banks leave
       // FShouldConcatWeights false, so there is no inherited int8 forward to
-      // fall back on: the quantized variant streams FQuantTable's codes per row
-      // with DotProductInt8 and applies the row scale once, exactly as
-      // TNNetFullConnect.ComputeQuantizedInt8Range does.
+      // fall back on: the quantized variant multiplies FQuantTable's codes by
+      // the int8 input copy when it exists (DotProductInt8Int8), else by the
+      // FP32 source (DotProductInt8), and applies the scales once per row.
       procedure ComputeExperts(StartExpert, FinExpert: integer);
       procedure ComputeExpertsQuantizedInt8(StartExpert, FinExpert: integer);
       // Chunked forward over the EXPERT axis: expert e writes only the output
@@ -17773,9 +17838,8 @@ type
       // The gate-weighted mixture over the work-item slice [StartRange..
       // FinRange] of the (token x hidden-row-block) index space, NBlocks blocks
       // per token, token-major. NBlocks = 1 makes an item a whole token, which
-      // is the serial Compute() case. The quantized variant streams
-      // FQuantTable's codes per down row with DotProductInt8; there is no
-      // inherited int8 forward here either (see the gate|up bank).
+      // is the serial Compute() case. The quantized variant picks its input
+      // like the gate|up bank's; there is no inherited int8 forward here either.
       procedure ComputeMixture(StartRange, FinRange, NBlocks: integer);
       procedure ComputeMixtureQuantizedInt8(StartRange, FinRange,
         NBlocks: integer);
@@ -18003,15 +18067,15 @@ type
       {$IFDEF OpenCL}
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
-      // The int8 convolution is the one layer wired for the FP16 B operand.
-      // Coded by Claude (AI).
-      function ShouldOpenCLFP16(): boolean; override;
       {$ENDIF}
       // Adds FInputPreparedInt8 to the inherited input copy, so the
       // per-forward int8 routines never allocate. Coded by Claude (AI).
       procedure EnableInt8Input(); override;
       procedure DisableInt8Input(); override;
       procedure ArmInt4InputPlanes(); override;
+      // True on a pointwise convolution; a spatial one gathers several input
+      // rows into one column, so their codes share a scale.
+      function Int8InputScalePerRow(): boolean; override;
       // Byte im2col: FInputCopyInt8 -> FInputPreparedInt8 in exactly the layout
       // of PrepareInputForConvolutionFast. Needs EnableInt8Input. Coded by Claude (AI).
       procedure PrepareInputForConvolutionInt8();
@@ -18154,6 +18218,13 @@ type
       // Gathers FInputPrepared on OpenCL from the bound source (cai_im2col pads
       // it) or, when nil, from the host FInputCopy. Coded by Claude (AI).
       procedure BuildIm2ColOnOpenCL(pIm2ColSrcBuffer: cl_mem);
+      // True when the FP16 consumers of the bound source share one half copy.
+      function SharesHalfSourceCopy(pPrevOutputBuffer: cl_mem): boolean;
+      // The half copy another consumer cast from the bound source in this
+      // pass; nil when there is none, and FDotCL then casts its own.
+      function HalfSourceCopy(pPrevOutputBuffer: cl_mem): cl_mem;
+      // Publishes the half copy FDotCL has just cast from the bound source.
+      procedure PublishHalfSourceCopy(pPrevOutputBuffer: cl_mem);
       procedure ComputeOpenCL();
       // Int8 device forward: resident interleaved codes + per-row scales via
       // cai_dot_product_int8 (armed in EnableOpenCL); shares the fused
@@ -18170,6 +18241,9 @@ type
       // of FPrevLayer (a TNNetDeMaxPool that then skips its own forward).
       function WillFoldUpsampleOnOpenCL(): boolean;
       procedure DisableOpenCL(); override;
+      // True for int8 and int4 weights and, in a NeuralInt8QuantizableClass,
+      // inference-only pointwise FP32 ones: a spatial FP32 forward has no B buffer.
+      function ShouldOpenCLFP16(): boolean; override;
       function OpenCLBufferBytes(): int64; override;
       function CanShareOpenCLOutput(): boolean; override;
       procedure AdoptOpenCLOutputBuffer(Buffer: cl_mem; Bytes: csize_t); override;
@@ -18192,9 +18266,6 @@ type
       // The int4 twin: Q4_0 weight blocks against the same int8 input copy.
       // Coded by Claude (AI).
       function ShouldComputeInt4Int8CPU(): boolean;
-      // True when either quantized-weight kernel can run against the int8
-      // input copy - the one check the forward dispatch asks. Coded by Claude (AI).
-      function ShouldComputeQuantInt8InputCPU(): boolean;
       // Quantized weights x int8 input over the given position and neuron
       // ranges; FQuantInt4 picks the tiled kernel. Coded by Claude (AI).
       procedure DotProductsQuantInt8Input(BStart, BFinish, AStart,
@@ -18256,6 +18327,12 @@ type
         pSuppressBias, pDilation: integer); overload;
       destructor Destroy(); override;
       procedure Compute(); override;
+      // True for the NeuralInt8QuantizableClass descendants: the others may
+      // have a Compute that never reads the int8 input copy. Coded by Claude (AI).
+      function SupportsInt8Input(): boolean; override;
+      // True when either quantized-weight kernel can run against the int8
+      // input copy - the one check the forward dispatch asks. Coded by Claude (AI).
+      function ShouldComputeQuantInt8InputCPU(): boolean;
       // True for the plain convolution classes only: the descendants with a
       // forward of their own are not checked for writing the whole output.
       function CanShareHostOutput(): boolean; override;
@@ -21743,9 +21820,11 @@ type
       // The owner layer index the next weight-bearing layer pairs with.
       FBuildWeightOwnerLayerPos: integer;
       {$IFDEF OpenCL}
-      // FP16 ACTIVATION MODE. When true, an int8 convolution runs its device
-      // forward with the half B operand (cai_dot_product_int8_h and friends)
-      // instead of the FP32 one. Weights stay int8, and the result the layer
+      // FP16 ACTIVATION MODE. When true, an int8 or int4 convolution, or an
+      // inference-only pointwise one with FP32 weights, runs its device forward
+      // with the half B operand (the _h kernels) instead of the FP32 one; so do
+      // the MoE expert banks, int8 or FP32, with their source.
+      // Weights keep their format, and the result the layer
       // hands back to the CPU stays Single - only the column matrix inside
       // OpenCL memory narrows. Read by TNNetLayerConcatedWeights.EnableOpenCL,
       // so it must be set BEFORE TNNet.EnableOpenCL: that is what allocates the
@@ -21783,7 +21862,7 @@ type
       FOpenCLOutputPlan: TNNetOutputSlotPlan;
       FOpenCLOutputSlots: array of cl_mem;
       FShareOpenCLHalfSourceCopies: boolean;
-      // The running forward pass, unique across nets, while its int8 FP16
+      // The running forward pass, unique across nets, while its FP16
       // consumers share half source copies; 0 otherwise (see PrepareForwardPass).
       FOpenCLHalfCopyPass: Int64;
       // Gives each layer that CanShareOpenCLOutput a net-owned buffer reused by
@@ -23710,9 +23789,8 @@ type
       // Layers holding an open int4 import with some, not all, rows imported:
       // a load that left one is incomplete. Coded by Claude (AI).
       function PartialInt4QuantImportCount(): integer;
-      // Arms the int8 input copy on every int8-quantized weight layer, returning
-      // how many. Run it after the net is built and after QuantizeWeightsInt8 -
-      // a layer still holding FP32 weights is skipped. Coded by Claude (AI).
+      // Call after QuantizeWeightsInt8: allocates the int8 input copy of every int8
+      // layer that SupportsInt8Input; returns how many layers, int4 included, hold it.
       function EnableInt8Input(): integer;
       // Links every weight-bearing layer to the same-index layer of Owner
       // (TNNetLayer.LinkWeightsFrom; same architecture at another input width).
@@ -23721,10 +23799,13 @@ type
       // Returns every layer to the FP32 input path. Coded by Claude (AI).
       procedure DisableInt8Input();
       {$IFDEF OpenCL}
-      // FP16 activation mode for int8 convolutions (see FOpenCLFP16). Set it
-      // BEFORE EnableOpenCL; afterwards it has no effect.
+      // FP16 activation mode of convolutions and MoE expert banks (see
+      // FOpenCLFP16). Set it BEFORE EnableOpenCL; afterwards it has no effect.
       property OpenCLFP16: boolean
         read FOpenCLFP16 write FOpenCLFP16; // Coded by Claude (AI).
+      // Layers whose FP16Active is true. Call it after EnableOpenCL, which
+      // resolves FP16Active; 0 before. Coded by Claude (AI).
+      function CountOpenCLFP16Layers(): integer;
       {$ENDIF}
       // HF resize_token_embeddings equivalent: grows/shrinks the token
       // vocabulary of an imported causal LM IN PLACE. The FIRST
@@ -23883,7 +23964,7 @@ type
       // sum's output of the previous forward. AddLayer drops the plan.
       property FuseOpenCLResidualSums: boolean
         read FFuseOpenCLResidualSums write FFuseOpenCLResidualSums;
-      // True (default): the int8 FP16 consumers of one resident source bind one
+      // True (default): the FP16 consumers of one resident source bind one
       // half copy per forward instead of each casting it (one shared queue only).
       property ShareOpenCLHalfSourceCopies: boolean
         read FShareOpenCLHalfSourceCopies write FShareOpenCLHalfSourceCopies;
@@ -42350,19 +42431,26 @@ begin
   FScore := TNNetVolume.Create();
 end;
 
-procedure TNNetRetention.FreeBackpropScratch();
+procedure TNNetRetention.SizeBackpropCaches();
+var
+  SeqLen: integer;
 begin
-  SetLength(FdScoreBuf, 0);
-end;
-
-procedure TNNetRetention.SizeBackpropScratch();
-begin
-  SetLength(FdScoreBuf, FPrevLayer.FOutput.SizeX);
+  if FIsTrainable then
+  begin
+    SeqLen := FOutput.SizeX;
+    // Score matrix: rows = queries (n), cols = keys (m). Use X=key, Y=query.
+    FScore.ReSize(SeqLen, SeqLen, 1);
+    SetLength(FdScoreBuf, SeqLen);
+  end
+  else
+  begin
+    FScore.ReSize(1, 1, 1);
+    SetLength(FdScoreBuf, 0);
+  end;
 end;
 
 destructor TNNetRetention.Destroy();
 begin
-  FreeBackpropScratch();
   FScore.Free;
   inherited Destroy();
 end;
@@ -42370,8 +42458,7 @@ end;
 function TNNetRetention.SetTrainable(pTrainable: boolean; pLowMemory: boolean): TNNetLayer;
 begin
   Result := inherited SetTrainable(pTrainable, pLowMemory);
-  if not pTrainable then FreeBackpropScratch()
-  else if FIsTrainable and Assigned(FPrevLayer) then SizeBackpropScratch();
+  if Assigned(FPrevLayer) then SizeBackpropCaches();
 end;
 
 function TNNetRetention.EffectiveGamma(): TNeuralFloat;
@@ -42406,10 +42493,7 @@ begin
       IntToStr(pPrevLayer.FOutput.Depth) + ', d_k=' + IntToStr(FDk));
   FOutput.ReSize(pPrevLayer.FOutput.SizeX, 1, FDk);
   SetOutputErrorSize(FOutput);
-  // Score matrix: rows = queries (n), cols = keys (m). Use X=key, Y=query.
-  FScore.ReSize(pPrevLayer.FOutput.SizeX, pPrevLayer.FOutput.SizeX, 1);
-  // Backprop-only scratch: skip on inference-only layers.
-  if FIsTrainable then SizeBackpropScratch();
+  SizeBackpropCaches();
   // One learnable raw scalar (gamma = sigmoid(raw)) lives in FNeurons[0], wired
   // like TNNetReZero's alpha so it round-trips through the base neuron save/load
   // and is stepped by the optimizer via UpdateWeights.
@@ -42428,6 +42512,7 @@ var
   MStart: integer;
   RowStride, posK, posV, scBase, fillCnt, RowBytes: integer;
   Decay, Dot, GammaVal, sc: TNeuralFloat;
+  KeepScores: boolean;
   Prev: TNNetVolume;
   OutPtr, qPtr: TNeuralFloatArrPtr;
 begin
@@ -42440,6 +42525,7 @@ begin
   RowStride := Prev.GetRawPos(1, 0);
   RowBytes := FDk * csNeuralFloatSize;       // #5: once per call
   GammaVal := EffectiveGamma();
+  KeepScores := FIsTrainable; // only Backpropagate reads FScore
   // For each query row n: masked scores then decay-weighted sum of V.
   for n := 0 to SeqLenM1 do
   begin
@@ -42447,7 +42533,7 @@ begin
     FillChar(OutPtr^, RowBytes, 0);
     // Query row pointer fixed for n; FScore row base (m axis contiguous) (#11/#12).
     qPtr := Prev.GetRawPtr(n, 0);
-    scBase := FScore.GetRawPos(0, n);
+    scBase := n * SeqLen;
     // m descends from n; carry K/V offsets down by one row per step (#12).
     posK := n * RowStride + FDk;
     posV := n * RowStride + 2 * FDk;
@@ -42462,7 +42548,7 @@ begin
       Dot := TNNetVolume.DotProduct(
         qPtr, Prev.GetRawPtr(posK), FDk);
       sc := Dot * Decay;
-      FScore.FData[scBase + m] := sc;
+      if KeepScores then FScore.FData[scBase + m] := sc;
       // out[n] += score[n,m] * V[m]; V contiguous along depth -> AVX MulAdd.
       TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV),
         sc, FDk);
@@ -42473,7 +42559,7 @@ begin
     // Strict upper triangle (m > n) is hard-masked to 0.
     MStart := n + 1;
     fillCnt := SeqLen - MStart;
-    if fillCnt > 0 then
+    if KeepScores and (fillCnt > 0) then
       FillChar(FScore.FData[scBase + MStart], fillCnt * csNeuralFloatSize, 0);
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
@@ -42492,6 +42578,8 @@ begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
+  // A layer that is not trainable holds no scores and no error to read.
+  if not FIsTrainable then exit;
   GammaVal := EffectiveGamma();
   gradGamma := 0; // dL/dgamma, accumulated over all (n,m) cells (learned case)
   if (FPrevLayer.Output.Size > 0) and
@@ -45728,7 +45816,8 @@ begin
 end;
 
 procedure TNNetMamba2CL.Compute(ALog, D, DtBias, NormW, X, Y,
-  State: TNNetVolume; SeqLen, NumHeads, HeadDim, StateSize, NGroups: integer;
+  State: TNNetVolume;
+  SeqLen, NumHeads, HeadDim, StateSize, NGroups, NormGroups: integer;
   ResetState: boolean; Eps: TNeuralFloat; NewW: boolean = true;
   pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
 var
@@ -45773,17 +45862,18 @@ begin
   clSetKernelArg(k, 15, csCLMemSize, @FBufY);
   FKernel.RunKernel(k, DInner);
   k := FNormKernel;
-  NormLocalSize := ReductionLocalSize(DInner);
+  NormLocalSize := ReductionLocalSize(DInner div NormGroups);
   clSetKernelArg(k, 0, csLongintSize, @DInner);
-  clSetKernelArg(k, 1, csLongintSize, @InDepth);
-  clSetKernelArg(k, 2, csLongintSize, @GateOff);
-  clSetKernelArg(k, 3, csNeuralFloatSize, @fEps);
-  clSetKernelArg(k, 4, csCLMemSize, @bufNormW);
-  clSetKernelArg(k, 5, csCLMemSize, @bufX);
-  clSetKernelArg(k, 6, csCLMemSize, @FBufY);
-  clSetKernelArg(k, 7, NormLocalSize * csNeuralFloatSize, nil);
-  // One work-group of NormLocalSize lanes per token.
-  FKernel.RunKernel2D(k, NormLocalSize, SeqLen, NormLocalSize, 1);
+  clSetKernelArg(k, 1, csLongintSize, @NormGroups);
+  clSetKernelArg(k, 2, csLongintSize, @InDepth);
+  clSetKernelArg(k, 3, csLongintSize, @GateOff);
+  clSetKernelArg(k, 4, csNeuralFloatSize, @fEps);
+  clSetKernelArg(k, 5, csCLMemSize, @bufNormW);
+  clSetKernelArg(k, 6, csCLMemSize, @bufX);
+  clSetKernelArg(k, 7, csCLMemSize, @FBufY);
+  clSetKernelArg(k, 8, NormLocalSize * csNeuralFloatSize, nil);
+  // One work-group of NormLocalSize lanes per (token, norm group).
+  FKernel.RunKernel2D(k, NormLocalSize, SeqLen * NormGroups, NormLocalSize, 1);
   FinishScan(Y, pKeepResultOnOpenCL);
 end;
 
@@ -47452,20 +47542,28 @@ end;
 
 { TNNetMoEExpertBankCL }
 
-constructor TNNetMoEExpertBankCL.Create(NN: TNNet; pGateUp, pInt8: boolean);
+constructor TNNetMoEExpertBankCL.Create(NN: TNNet;
+  pGateUp, pInt8, pFP16: boolean);
+var
+  EntryPoint: string;
 begin
-  if pGateUp then
+  if pGateUp then EntryPoint := 'cai_moe_expert_gateup'
+  else EntryPoint := 'cai_moe_expert_down';
+  if pInt8 then EntryPoint := EntryPoint + '_int8';
+  if pFP16 then
   begin
-    if pInt8
-      then inherited Create(NN, 'cai_moe_expert_gateup_int8')
-      else inherited Create(NN, 'cai_moe_expert_gateup');
+    inherited Create(NN, EntryPoint + '_h');
+    if Assigned(FKernel.Kernel) then
+      FCastFP16Kernel := FKernel.CreateKernel('cai_f32_to_half');
+    if not ReadsHalfSource() then
+    begin
+      // The OpenCL device rejected a half kernel: bind the FP32-source one.
+      NN.FreeKernelIfNotShared(FKernelName, FKernel);
+      FKernelName := EntryPoint;
+      FKernel := NN.GetKernel(FKernelName);
+    end;
   end
-  else
-  begin
-    if pInt8
-      then inherited Create(NN, 'cai_moe_expert_down_int8')
-      else inherited Create(NN, 'cai_moe_expert_down');
-  end;
+  else inherited Create(NN, EntryPoint);
   FGateUp := pGateUp;
   FInt8 := pInt8;
   FUseBias := 0;
@@ -47477,6 +47575,8 @@ end;
 destructor TNNetMoEExpertBankCL.Destroy();
 begin
   if Assigned(FSlotMapKernel) then clReleaseKernel(FSlotMapKernel);
+  if Assigned(FCastFP16Kernel) then clReleaseKernel(FCastFP16Kernel);
+  if Assigned(FBufHalfSource) then clReleaseMemObject(FBufHalfSource);
   if Assigned(FBufW)          then clReleaseMemObject(FBufW);
   if Assigned(FBufScales)     then clReleaseMemObject(FBufScales);
   if Assigned(FBufBias)       then clReleaseMemObject(FBufBias);
@@ -47563,16 +47663,37 @@ begin
   FKernel.RunKernel(k, TokenCnt);
 end;
 
+function TNNetMoEExpertBankCL.ReadsHalfSource(): boolean;
+begin
+  Result := Assigned(FCastFP16Kernel);
+end;
+
+function TNNetMoEExpertBankCL.CastSourceToHalf(pSrcFP32: cl_mem;
+  ElementCount: integer): cl_mem;
+begin
+  FKernel.EnsureBuffer(FBufHalfSource, FCapHalfSource, CL_MEM_READ_WRITE,
+    csize_t(ElementCount) * csHalfSize);
+  // Same in-order queue as the bank launch that reads it, so no wait is needed.
+  if FKernel.RunF32ToHalf(FCastFP16Kernel, pSrcFP32, FBufHalfSource,
+    ElementCount) = CL_SUCCESS then Inc(FCastFP16LaunchCount);
+  Result := FBufHalfSource;
+end;
+
 procedure TNNetMoEExpertBankCL.Compute(SlotMapOwner: TNNetMoEExpertBankCL;
   Source: TNNetVolume; pExternalSrc: cl_mem; OutVol: TNNetVolume;
-  TokenCnt, TopK, OutWidth, InWidth, Flag: integer);
+  TokenCnt, TopK, OutWidth, InWidth, Flag: integer; pHalfSrc: cl_mem = nil);
 var
   bufSrc, bufO: cl_mem;
   k: cl_kernel;
 begin
   k := FKernel.Kernel;
-  // Blocking: the host source may be rewritten before this queue drains.
-  bufSrc := BindOrUploadSource(Source, pExternalSrc, {pBlocking=}true);
+  if pHalfSrc <> nil then bufSrc := pHalfSrc
+  else
+  begin
+    // Blocking: the host source may be rewritten before this queue drains.
+    bufSrc := BindOrUploadSource(Source, pExternalSrc, {pBlocking=}true);
+    if ReadsHalfSource() then bufSrc := CastSourceToHalf(bufSrc, Source.Size);
+  end;
   bufO := ReserveResult(OutVol);
   clSetKernelArg(k,  0, csLongintSize, @TokenCnt);
   clSetKernelArg(k,  1, csLongintSize, @TopK);
@@ -47602,7 +47723,7 @@ end;
 function TNNetMoEExpertBankCL.BufferBytes(): int64;
 begin
   Result := inherited BufferBytes() + int64(FCapW) + FCapScales + FCapBias +
-    FCapSlotExpert + FCapSlotGate + FCapSlotCount;
+    FCapSlotExpert + FCapSlotGate + FCapSlotCount + FCapHalfSource;
 end;
 
 { TNNetRoPECL }
@@ -77097,8 +77218,8 @@ var
   raw: TNeuralFloat;
   Ww: TNNetVolume;
 begin
-  // See the declaration for why the decode session is the one case that
-  // trusts the cached table.
+  // Outside a decode session the table is always rebuilt: trainers, importers
+  // and gradient checks write Weights directly, without setting FWDirty.
   if FDecodeEnabled and (not FWDirty) and (FW.Size = FChannels) then exit;
   Ww := FNeurons[0].FWeights;
   MaxC := FChannels - 1;
@@ -77162,20 +77283,13 @@ end;
 procedure TNNetWKV.Compute();
 var
   StartTime: double;
-  Ww, Wu, Prev: TNNetVolume;
-  SeqLen, C, t, d: integer;
-  MaxC, MaxT, basePrev, baseC, pvStride, ocStride: integer;
-  raw, wv, uv, kt, vt, aprev, bprev: TNeuralFloat;
-  qprev, ww1, qmax, e1, e2, num, den: TNeuralFloat;
-  ww2, qmax2, e3, e4, eq: TNeuralFloat;
-  anew, bnew: TNeuralFloat;
 begin
+  StartTime := Now();
   {$IFDEF OpenCL}
   // The OpenCL forward serves the full-sequence scan and the decode alike. It
   // runs BEFORE any ForceOutputOnRAM because that download is what it avoids.
   if WillOpenCL() then
   begin
-    StartTime := Now();
     Inc(FForwardGPUCnt);
     ComputeOpenCL();
     if FDecodeEnabled then Inc(FDecodeSteps, FOutput.SizeX);
@@ -77183,30 +77297,43 @@ begin
     exit;
   end;
   Inc(FForwardCPUCnt);
+  {$ENDIF}
+  PrepareChunkedForward();
+  ComputeRange(0, FChannels - 1);
+  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetWKV.PrepareChunkedForward();
+begin
+  {$IFDEF OpenCL}
   if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM();
   if Assigned(FScanCL) then FScanCL.ForceStateOnRAM(FDecState);
   MarkOutputWrittenOnRAM();
   {$ENDIF}
-  if FDecodeEnabled then
-  begin
-    ComputeIncremental();
-    exit;
-  end;
-  StartTime := Now();
-  Prev := FPrevLayer.FOutput;
-  Ww := FNeurons[0].FWeights;
-  Wu := FNeurons[1].FWeights;
-  SeqLen := FOutput.SizeX;
-  C := FChannels;
-  MaxC := C - 1;
-  MaxT := SeqLen - 1;
   PrepareWTable();
+  if FDecodeEnabled then Inc(FDecodeSteps, FOutput.SizeX);
+end;
+
+procedure TNNetWKV.ComputeCPURange(FirstC, LastC: integer);
+var
+  Wu, Prev: TNNetVolume;
+  C, t, d: integer;
+  MaxT, basePrev, baseC, pvStride, ocStride: integer;
+  wv, uv, kt, vt, aprev, bprev: TNeuralFloat;
+  qprev, ww1, qmax, e1, e2, num, den: TNeuralFloat;
+  ww2, qmax2, e3, e4, eq: TNeuralFloat;
+  anew, bnew: TNeuralFloat;
+begin
+  Prev := FPrevLayer.FOutput;
+  Wu := FNeurons[1].FWeights;
+  C := FChannels;
+  MaxT := FOutput.SizeX - 1;
   // Numerically-stabilised RWKV-v4 WKV recurrence per channel (a_-1=b_-1=0).
   // Stabilised state (A,B,Q): true a = A*e^Q, b = B*e^Q. We additionally cache
   // the TRUE a_t,b_t (overflow-safe for bounded inputs) for the backward pass.
   pvStride := Prev.GetRawPos(1, 0);        // = 2C: Prev (t,d)->(t+1,d) step
   ocStride := FOutput.GetRawPos(1, 0);     // = C: FOutput/FA/FB step
-  for d := 0 to MaxC do
+  for d := FirstC to LastC do
   begin
     wv := FW.FData[d];
     uv := Wu.FData[d];
@@ -77252,55 +77379,47 @@ begin
       Inc(baseC, ocStride);
     end;
   end;
-  FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
-// Inference-only stateful forward. The per-token recurrence is ALGEBRAICALLY
-// IDENTICAL to one step of Compute()'s full-sequence scan (same RWKV-v4
-// running-max stabiliser), but the running stabilised state (A,B,Q) resumes
-// from the PERSISTED FDecState triple (carried across calls) instead of
-// starting at (0,0,-inf), the true-accumulator BPTT cache FA/FB is NOT written,
-// and the loop is O(1) in past context (it only sweeps the SeqLen supplied this
-// call - one token for a decode step, many for a prompt prefill). Driving the
-// whole sequence token-by-token through this path reproduces the full-scan
-// output bit-for-bit.
-procedure TNNetWKV.ComputeIncremental();
+// Inference-only: the recurrence of ComputeCPURange, resumed from FDecState and
+// stored back there. It writes no FA/FB and costs O(1) in past context.
+procedure TNNetWKV.ComputeDecodeCPURange(FirstC, LastC: integer);
 var
-  StartTime: double;
-  Ww, Wu, Prev: TNNetVolume;
-  SeqLen, C, t, d: integer;
-  MaxC, MaxT: integer;
+  Prev: TNNetVolume;
+  WPtr, UPtr, APtr, BPtr, QPtr, KeyPtr, ValuePtr, OutPtr: TNeuralFloatArrPtr;
+  t, d: integer;
+  MaxT: integer;
   wv, uv, kt, vt, aprev, bprev: TNeuralFloat;
   qprev, ww1, qmax, e1, e2, num, den: TNeuralFloat;
   ww2, qmax2, e3, e4, anew, bnew: TNeuralFloat;
   basePrev, baseC, pvStride, ocStride: integer;
 begin
-  StartTime := Now();
-  {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   Prev := FPrevLayer.FOutput;
-  Ww := FNeurons[0].FWeights;
-  Wu := FNeurons[1].FWeights;
-  SeqLen := FOutput.SizeX;
-  C := FChannels;
-  MaxC := C - 1;
-  MaxT := SeqLen - 1;
-  PrepareWTable();
+  WPtr := FW.GetRawPtr();
+  UPtr := FNeurons[1].FWeights.GetRawPtr();
+  APtr := FDecState.GetRawPtr(0, 0, 0);
+  BPtr := FDecState.GetRawPtr(0, 0, FChannels);
+  QPtr := FDecState.GetRawPtr(0, 0, 2 * FChannels);
+  KeyPtr := Prev.GetRawPtr(0, 0, 0);
+  ValuePtr := Prev.GetRawPtr(0, 0, FChannels);
+  OutPtr := FOutput.GetRawPtr();
+  MaxT := FOutput.SizeX - 1;
   pvStride := Prev.GetRawPos(1, 0);        // = 2C: Prev (t,d)->(t+1,d) step
   ocStride := FOutput.GetRawPos(1, 0);     // = C: FOutput step
-  for d := 0 to MaxC do
+  for d := FirstC to LastC do
   begin
-    wv := FW.FData[d];
-    uv := Wu.FData[d];
+    wv := WPtr^[d];
+    uv := UPtr^[d];
     // Resume the stabilised state from the persisted triple (NOT zero).
-    aprev := FDecState.FData[d];
-    bprev := FDecState.FData[C + d];
-    qprev := FDecState.FData[2 * C + d];
-    basePrev := Prev.GetRawPos(0, 0, d);       // depth 2C; steps by pvStride
-    baseC := FOutput.GetRawPos(0, 0, d);       // depth C; steps by ocStride
+    aprev := APtr^[d];
+    bprev := BPtr^[d];
+    qprev := QPtr^[d];
+    basePrev := d;                             // depth 2C; steps by pvStride
+    baseC := d;                                // depth C; steps by ocStride
     for t := 0 to MaxT do
     begin
-      kt := Prev.FData[basePrev];              // key channel d
-      vt := Prev.FData[basePrev + C];          // value channel d
+      kt := KeyPtr^[basePrev];                 // key channel d
+      vt := ValuePtr^[basePrev];               // value channel d
       // OUTPUT step: bonus path weights the current token by e^{u+k}.
       ww1 := uv + kt;
       qmax := qprev;
@@ -77309,7 +77428,7 @@ begin
       e2 := NeuralExp(ww1 - qmax);
       num := e1 * aprev + e2 * vt;
       den := e1 * bprev + e2;
-      FOutput.FData[baseC] := num / den;
+      OutPtr^[baseC] := num / den;
       // STATE step: decay path. a_t = e^{-w} a_{t-1} + e^{k} v.
       ww2 := (-wv) + qprev;
       qmax2 := ww2;
@@ -77325,12 +77444,26 @@ begin
       Inc(baseC, ocStride);
     end;
     // Persist the advanced stabilised state for the next call.
-    FDecState.FData[d] := aprev;
-    FDecState.FData[C + d] := bprev;
-    FDecState.FData[2 * C + d] := qprev;
+    APtr^[d] := aprev;
+    BPtr^[d] := bprev;
+    QPtr^[d] := qprev;
   end;
-  Inc(FDecodeSteps, SeqLen);
-  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetWKV.ComputeRange(StartRange, FinRange: integer);
+begin
+  if FDecodeEnabled then ComputeDecodeCPURange(StartRange, FinRange)
+  else ComputeCPURange(StartRange, FinRange);
+end;
+
+function TNNetWKV.ChunkEligible(): boolean;
+begin
+  Result := (FNN <> nil) and FNN.FIntraLayerThreading and (not WillOpenCL());
+end;
+
+function TNNetWKV.ChunkWorkCount(): integer;
+begin
+  Result := FChannels;
 end;
 
 procedure TNNetWKV.PrepareDecodeState();
@@ -79256,6 +79389,13 @@ begin
   FExpS := TNNetVolume.Create();
 end;
 
+procedure TNNetAffineCoupling.SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
+begin
+  FLogDetLossWeight := pLogDetLossWeight;
+  FStruct[2] := 1;
+  FFloatSt[1] := pLogDetLossWeight;
+end;
+
 destructor TNNetAffineCoupling.Destroy();
 begin
   FExpS.Free;
@@ -79576,6 +79716,13 @@ begin
   FStruct[2] := Ord(FInverse);
   FT1 := TNNetVolume.Create();
   FT2 := TNNetVolume.Create();
+end;
+
+procedure TNNetInvertible1x1Conv.SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
+begin
+  FLogDetLossWeight := pLogDetLossWeight;
+  FStruct[3] := 1;
+  FFloatSt[0] := pLogDetLossWeight;
 end;
 
 procedure TNNetInvertible1x1Conv.FreeBackpropScratch();
@@ -79904,17 +80051,24 @@ begin
   Create(false);
 end;
 
-constructor TNNetActNorm.Create(pInverse: boolean);
+constructor TNNetActNorm.Create(pInverse: boolean; pInitialised: boolean);
 begin
   inherited Create();
   FInverse := pInverse;
   FC := 0;
-  FInitialised := false;
+  FInitialised := pInitialised;
   FLogDet := 0;
   FLogDetLossWeight := 1.0;
   FStruct[0] := 0;
-  FStruct[1] := 0;            // initialised flag
+  FStruct[1] := Ord(FInitialised);
   FStruct[2] := Ord(FInverse);
+end;
+
+procedure TNNetActNorm.SetLogDetLossWeight(pLogDetLossWeight: TNeuralFloat);
+begin
+  FLogDetLossWeight := pLogDetLossWeight;
+  FStruct[3] := 1;
+  FFloatSt[0] := pLogDetLossWeight;
 end;
 
 destructor TNNetActNorm.Destroy();
@@ -79947,9 +80101,8 @@ begin
   InitDefault();
 end;
 
-// Data-dependent init: set b = -mean[c], logs = -ln(std[c]) from the current
-// minibatch (FPrevLayer.FOutput), so the first forward comes out per-channel ~0
-// mean / ~1 variance. Fires exactly once; the flag is persisted in FStruct.
+// Sets logs = -ln(std[c]) and b = -mean[c]/std[c] from FPrevLayer.FOutput; a
+// 1x1xC input keeps the weights it has. Sets the flag persisted in FStruct.
 procedure TNNetActNorm.DataDependentInit();
 var
   SizeX, SizeY, x, y, c, cnt: integer;
@@ -79960,6 +80113,10 @@ begin
   SizeX := FPrevLayer.FOutput.SizeX;
   SizeY := FPrevLayer.FOutput.SizeY;
   cnt := SizeX * SizeY;
+  FInitialised := true;
+  FStruct[1] := 1;
+  // One position has variance 0: the epsilon below alone would set s to 1000.
+  if cnt <= 1 then exit;
   FCM1 := FC - 1;
   SizeXM1 := SizeX - 1;
   SizeYM1 := SizeY - 1;
@@ -79989,8 +80146,6 @@ begin
     LogSPtr^[c] := -pcr_logf(std);
     BPtr^[c] := -mean / std;
   end;
-  FInitialised := true;
-  FStruct[1] := 1;
   AfterWeightUpdate();
 end;
 
@@ -80151,6 +80306,22 @@ begin
   FNeurons[1].FBackInertia.Fill(0);
   FNeurons[1].FBiasWeight := 0; FNeurons[1].FBiasDelta := 0; FNeurons[1].FBiasInertia := 0;
   AfterWeightUpdate();
+end;
+
+procedure TNNetActNorm.SetInitialisedFrom(Origin: TNNetLayer);
+begin
+  if (Origin is TNNetActNorm) and TNNetActNorm(Origin).FInitialised then
+  begin
+    FInitialised := true;
+    FStruct[1] := 1;
+  end;
+end;
+
+procedure TNNetActNorm.SumDeltasNoChecks(Origin: TNNetLayer);
+begin
+  if (not FInitialised) and (Origin is TNNetActNorm) and
+    TNNetActNorm(Origin).FInitialised then CopyWeights(Origin);
+  inherited SumDeltasNoChecks(Origin);
 end;
 
 { TNNetHamiltonianCell }
@@ -83926,26 +84097,40 @@ begin
   AddMissingNeurons(5);
 end;
 
-procedure TNNetDeltaNet.FreeBackpropScratch();
-begin
-  SetLength(FgqBuf, 0); SetLength(FgvBuf, 0);
-  SetLength(FgknBuf, 0); SetLength(FgkrawBuf, 0);
-end;
-
-procedure TNNetDeltaNet.SizeBackpropScratch();
+procedure TNNetDeltaNet.SizeSequenceCaches();
 var
-  Depth: integer;
+  CacheRows, Depth, ScratchSize: integer;
 begin
   Depth := FOutput.Depth;
-  SetLength(FgqBuf, Depth); SetLength(FgvBuf, Depth);
-  SetLength(FgknBuf, Depth); SetLength(FgkrawBuf, Depth);
+  if FIsTrainable then
+  begin
+    CacheRows := FOutput.SizeX;
+    ScratchSize := Depth;
+    FGS.ReSize(Depth, 1, Depth);
+    FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
+    FGradWv.ReSize(Depth, 1, Depth); FGradWb.ReSize(1, 1, Depth);
+  end
+  else
+  begin
+    CacheRows := 1;
+    ScratchSize := 0;
+    FGS.ReSize(1, 1, 1);
+    FGradWq.ReSize(1, 1, 1); FGradWk.ReSize(1, 1, 1);
+    FGradWv.ReSize(1, 1, 1); FGradWb.ReSize(1, 1, 1);
+  end;
+  FQ.ReSize(CacheRows, 1, Depth);    FV.ReSize(CacheRows, 1, Depth);
+  FKey.ReSize(CacheRows, 1, Depth);  FKraw.ReSize(CacheRows, 1, Depth);
+  FErr.ReSize(CacheRows, 1, Depth);
+  FKnorm.ReSize(CacheRows, 1, 1);    FBeta.ReSize(CacheRows, 1, 1);
+  FS.ReSize(CacheRows, Depth, Depth);
+  SetLength(FgqBuf, ScratchSize);    SetLength(FgvBuf, ScratchSize);
+  SetLength(FgknBuf, ScratchSize);   SetLength(FgkrawBuf, ScratchSize);
 end;
 
 function TNNetDeltaNet.SetTrainable(pTrainable: boolean; pLowMemory: boolean): TNNetLayer;
 begin
   Result := inherited SetTrainable(pTrainable, pLowMemory);
-  if not pTrainable then FreeBackpropScratch()
-  else if FIsTrainable and Assigned(FPrevLayer) then SizeBackpropScratch();
+  if Assigned(FPrevLayer) then SizeSequenceCaches();
 end;
 
 destructor TNNetDeltaNet.Destroy();
@@ -83953,7 +84138,6 @@ begin
   FGradWb.Free; FGradWv.Free; FGradWk.Free; FGradWq.Free;
   FGS.Free; FS.Free; FErr.Free; FBeta.Free; FKnorm.Free;
   FKraw.Free; FKey.Free; FV.Free; FQ.Free;
-  FreeBackpropScratch();
   inherited Destroy();
 end;
 
@@ -83983,16 +84167,7 @@ begin
       FNeurons[ii].FDelta.ReSize(FNeurons[ii].FWeights);
       FNeurons[ii].FBackInertia.ReSize(FNeurons[ii].FWeights);
     end;
-  FQ.ReSize(FOutput.SizeX, 1, Depth);    FV.ReSize(FOutput.SizeX, 1, Depth);
-  FKey.ReSize(FOutput.SizeX, 1, Depth);  FKraw.ReSize(FOutput.SizeX, 1, Depth);
-  FErr.ReSize(FOutput.SizeX, 1, Depth);
-  FKnorm.ReSize(FOutput.SizeX, 1, 1);    FBeta.ReSize(FOutput.SizeX, 1, 1);
-  FS.ReSize(FOutput.SizeX, Depth, Depth);
-  FGS.ReSize(Depth, 1, Depth);
-  FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
-  FGradWv.ReSize(Depth, 1, Depth); FGradWb.ReSize(1, 1, Depth);
-  // Backprop-only scratch: skip on inference-only layers.
-  if FIsTrainable then SizeBackpropScratch();
+  SizeSequenceCaches();
   InitDefault();
 end;
 
@@ -84024,7 +84199,7 @@ begin
   // Decayed carry + rank-1 corrective write, fused with the read-out
   // o[e] = sum_d S_t[d,e] q[d]: row d is written once (by this iteration) and
   // read once (right after), so the state row is consumed while still hot and
-  // the second sweep over S disappears. PrevS may alias CurS (in-place decode
+  // the second sweep over S disappears. PrevS may alias CurS (in-place
   // carry); both rows are contiguous over e.
   FillChar(OutPtr^[0], Dv * csNeuralFloatSize, 0);
   rowOff := 0;
@@ -84100,9 +84275,10 @@ procedure TNNetDeltaNet.Compute();
 var
   StartTime: double;
   Wq, Wk, Wv, Wb: TNNetVolume;
-  SeqLen, Depth, t, d, baseT, baseS, idx, rowOfs, DepthSq: integer;
-  SeqLenM1, DepthM1: integer;
+  SeqLen, Depth, t, d, baseT, baseS, baseSPrev, idx, rowOfs, DepthSq: integer;
+  CacheRow, SeqLenM1, DepthM1: integer;
   accBeta, betav, knrm, invK: TNeuralFloat;
+  KeepSteps: boolean;
   XtPtr, OutPtr: TNeuralFloatArrPtr;
   WqR, WkR, WvR, PrevSPtr: TNeuralFloatArrPtr;
 begin
@@ -84115,12 +84291,26 @@ begin
   SeqLenM1 := SeqLen - 1;
   DepthM1 := Depth - 1;
   DepthSq := Depth * Depth;   // #5
+  // Row layout of SizeSequenceCaches: every token's row, or row 0 of the
+  // per-token caches and of the state, which each token updates in place.
+  KeepSteps := FIsTrainable;
   for t := 0 to SeqLenM1 do
   begin
     XtPtr := FPrevLayer.FOutput.GetRawPtr(t, 0);
     OutPtr := FOutput.GetRawPtr(t, 0);
-    baseT := t * Depth;
-    baseS := t * DepthSq;
+    if KeepSteps then
+    begin
+      CacheRow := t;
+      baseS := t * DepthSq;
+      baseSPrev := baseS - DepthSq;
+    end
+    else
+    begin
+      CacheRow := 0;
+      baseS := 0;
+      baseSPrev := 0;
+    end;
+    baseT := CacheRow * Depth;
     // q_t, raw k_t, v_t projections, and the scalar beta argument.
     accBeta := FNeurons[4].FWeights.FData[0]; // b_beta
     accBeta := accBeta + TNNetVolume.DotProduct(@Wb.FData[0], @XtPtr^[0], Depth);
@@ -84139,15 +84329,15 @@ begin
     knrm := TNNetVolume.DotProduct(@FKraw.FData[baseT], @FKraw.FData[baseT], Depth);
     knrm := Sqrt(knrm);
     if knrm < 1e-12 then knrm := 1e-12;
-    FKnorm.FData[t] := knrm;
+    FKnorm.FData[CacheRow] := knrm;
     invK := 1 / knrm;
     Move(FKraw.FData[baseT], FKey.FData[baseT], Depth * csNeuralFloatSize);
     TNNetVolume.Mul(@FKey.FData[baseT], invK, Depth);
     betav := Sigmoid(accBeta);
-    FBeta.FData[t] := betav;
+    FBeta.FData[CacheRow] := betav;
     // Delta-rule step (read err, rank-1 corrective write, read-out) via the
     // shared kernel (Decay=1 = the classic ungated step).
-    if t > 0 then PrevSPtr := @FS.FData[baseS - DepthSq]
+    if t > 0 then PrevSPtr := @FS.FData[baseSPrev]
     else PrevSPtr := nil;
     TNNetDeltaNet.DeltaRuleStep(PrevSPtr, @FS.FData[baseS],
       @FKey.FData[baseT], @FQ.FData[baseT], @FV.FData[baseT],
@@ -84171,6 +84361,8 @@ begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
+  // A layer that is not trainable holds no per-token caches and no error to read.
+  if not FIsTrainable then exit;
   StartTime := Now();
   Wq := FNeurons[0].FWeights; Wk := FNeurons[1].FWeights;
   Wv := FNeurons[2].FWeights; Wb := FNeurons[3].FWeights;
@@ -84347,33 +84539,22 @@ begin
     VolumeBytes(FGradW) + VolumeBytes(FDecS);
 end;
 
-// Training keeps every step's q/k norms, gates, read-out and matrix state for
-// the right-to-left BPTT. An inference-only layer reads each of them within
-// the step that wrote it, so it keeps one row of per-token scratch and two
-// matrix-state rows that alternate (the incremental decode aliases FDecS and
-// touches none of them); the backward accumulators collapse with them.
+// The incremental decode keeps its state in FDecS and reads no row of FS.
 procedure TNNetGatedDeltaNet.SizeSequenceCaches();
 var
-  CacheRows, StateRows, Hk, Hv, Dk, Dv: integer;
+  CacheRows, Hk, Hv, Dk, Dv: integer;
 begin
   Hk := FNumKHeads; Hv := FNumVHeads; Dk := FHeadDimK; Dv := FHeadDimV;
-  if FIsTrainable then
-  begin
-    CacheRows := FOutput.SizeX;
-    StateRows := FOutput.SizeX;
-  end
-  else
-  begin
-    CacheRows := 1;
-    StateRows := Min(FOutput.SizeX, 2);
-  end;
+  if FIsTrainable
+    then CacheRows := FOutput.SizeX
+    else CacheRows := 1;
   FQn.ReSize(CacheRows, 1, Hk * Dk);  FKn.ReSize(CacheRows, 1, Hk * Dk);
   FQInv.ReSize(CacheRows, 1, Hk);     FKInv.ReSize(CacheRows, 1, Hk);
   FBeta.ReSize(CacheRows, 1, Hv);     FDecay.ReSize(CacheRows, 1, Hv);
   FSp.ReSize(CacheRows, 1, Hv);
   FErr.ReSize(CacheRows, 1, Hv * Dv); FO.ReSize(CacheRows, 1, Hv * Dv);
   FRInv.ReSize(CacheRows, 1, Hv);
-  FS.ReSize(StateRows, Hv * Dk, Dv);
+  FS.ReSize(CacheRows, Hv * Dk, Dv);
   if FIsTrainable then
   begin
     FGS.ReSize(Hv * Dk, 1, Dv);
@@ -84466,8 +84647,8 @@ begin
 end;
 
 // Full-sequence scan AND the O(1)-per-step incremental decode share this one
-// forward: the ONLY difference is where the matrix state lives (the per-t FS
-// cache for BPTT vs the persisted FDecS bank advanced in place). Driving a
+// forward: the ONLY difference is where the matrix state lives (FS, from a zero
+// state at token 0, vs the persisted FDecS bank advanced in place). Driving a
 // sequence token-by-token through the decode path therefore reproduces the
 // full-sequence output exactly (same shared kernel, same order).
 procedure TNNetGatedDeltaNet.Compute();
@@ -84508,8 +84689,8 @@ var
   SeqLenM1, DkM1, DvM1: integer;
   Hk, Hv, Dk, Dv, DkDv, HkDk, HvDv: integer;
   FirstH, LastH: integer;
-  qb, kb, cb, ob, thv, knBase, hDv, hDkDv, zOff: integer;
-  tHkDk, tHk, khDk, idxK, tHvB, tHvDv: integer;
+  qb, kb, cb, ob, thv, hDv, hDkDv, zOff: integer;
+  khDk, idxK, tHvB, tHvDv: integer;
   CacheRow, StateBase, PrevStateBase, HvDkDv: integer;
   sumq, qinv, kinv, betav, pre, sp, ea, gval, decv: TNeuralFloat;
   msq, rinv, zv, sig, eps, scale: TNeuralFloat;
@@ -84531,42 +84712,44 @@ begin
   scale := FScale;
   decode := FDecodeEnabled;
   // Training keeps every step's caches for BPTT; inference reuses row 0 of
-  // the per-token caches and alternates between the two matrix-state rows
-  // (SizeSequenceCaches).
+  // the per-token caches and of the matrix state (SizeSequenceCaches).
   KeepSteps := FIsTrainable;
   // Rule #5/#8: ea_h = exp(min(A_log_h, 30)) invariant across t; precompute once
   // for this range's value heads into the persistent buffer (rule #17). Disjoint
   // k-head ranges touch disjoint [FirstH..LastH] slots, so this is race-free.
   for h := FirstH to LastH do
     FEaBuf[h] := NeuralExp(Min(ALog.FData[h], 30));
-  for t := 0 to SeqLenM1 do
+  // K-heads outside, tokens inside: the state of one k-head's value heads stays
+  // in the CPU cache over the whole sequence. Heads never read each other.
+  for kh := FirstKh to LastKh do
   begin
-    XtPtr := Prev.GetRawPtr(t, 0);
-    OutPtr := FOutput.GetRawPtr(t, 0);
-    if KeepSteps then
+    khDk := kh * Dk;                      // #11: invariant across the t loop
+    qb := FQOff + khDk;
+    kb := FKOff + khDk;
+    FirstH := kh * FRep;
+    LastH := FirstH + FRep - 1;
+    for t := 0 to SeqLenM1 do
     begin
-      CacheRow := t;
-      StateBase := t * HvDkDv;
-      PrevStateBase := StateBase - HvDkDv;
-    end
-    else
-    begin
-      CacheRow := 0;
-      StateBase := (t and 1) * HvDkDv;
-      PrevStateBase := HvDkDv - StateBase;
-    end;
-    // --- q/k per-head L2 norm (eps INSIDE the squared sum, HF-exact); q also
-    // picks up the 1/sqrt(Dk) scale so the kernel consumes it as-is.
-    tHkDk := CacheRow * HkDk;              // #11: invariant across the kh loop
-    tHk := CacheRow * Hk;
-    tHvB := CacheRow * Hv;                 // #11: invariant across the h loop
-    tHvDv := CacheRow * HvDv;
-    for kh := FirstKh to LastKh do
-    begin
-      khDk := kh * Dk;                    // #4: kh*Dk formed once (qb, cb, kb)
-      idxK := tHk + kh;                   // #4: FQInv/FKInv share shape
-      qb := FQOff + khDk;
-      cb := tHkDk + khDk;
+      XtPtr := Prev.GetRawPtr(t, 0);
+      OutPtr := FOutput.GetRawPtr(t, 0);
+      if KeepSteps then
+      begin
+        CacheRow := t;
+        StateBase := t * HvDkDv;
+        PrevStateBase := StateBase - HvDkDv;
+      end
+      else
+      begin
+        CacheRow := 0;
+        StateBase := 0;
+        PrevStateBase := 0;
+      end;
+      tHvB := CacheRow * Hv;               // #11: invariant across the h loop
+      tHvDv := CacheRow * HvDv;
+      // --- q/k per-head L2 norm (eps INSIDE the squared sum, HF-exact); q also
+      // picks up the 1/sqrt(Dk) scale so the kernel consumes it as-is.
+      idxK := CacheRow * Hk + kh;          // #4: FQInv/FKInv share shape
+      cb := CacheRow * HkDk + khDk;
       sumq := TNNetVolume.DotProduct(@XtPtr^[qb], @XtPtr^[qb], Dk);
       qinv := 1.0 / Sqrt(sumq + eps);
       FQInv.FData[idxK] := qinv;
@@ -84574,63 +84757,60 @@ begin
       // the exact (x*qinv)*scale rounding.
       for d := 0 to DkM1 do
         FQn.FData[cb + d] := XtPtr^[qb + d] * qinv * scale;
-      kb := FKOff + khDk;
       sumq := TNNetVolume.DotProduct(@XtPtr^[kb], @XtPtr^[kb], Dk);
       kinv := 1.0 / Sqrt(sumq + eps);
       FKInv.FData[idxK] := kinv;
       // #13: single-scalar scale-copy -> Move then in-place Mul (bit-exact).
       Move(XtPtr^[kb], FKn.FData[cb], Dk * csNeuralFloatSize);
       TNNetVolume.Mul(@FKn.FData[cb], kinv, Dk);
-    end;
-    // --- per-value-head gates + the shared gated delta-rule kernel.
-    for h := FirstH to LastH do
-    begin
-      kh := h div FRep;
-      thv := tHvB + h;
-      betav := Sigmoid(XtPtr^[FBOff + h]);
-      FBeta.FData[thv] := betav;
-      // g = -exp(A_log)*softplus(a + dt_bias) <= 0 -> decay = exp(g) in (0,1].
-      pre := XtPtr^[FAOff + h] + DtB.FData[h];
-      if pre > 30 then sp := pre
-      else if pre < -30 then sp := NeuralExp(pre)
-      else sp := pcr_logf(1 + NeuralExp(pre));
-      FSp.FData[thv] := sp;
-      ea := FEaBuf[h];
-      gval := -ea * sp;
-      decv := NeuralExp(gval);
-      FDecay.FData[thv] := decv;
-      if decode then
+      // --- per-value-head gates + the shared gated delta-rule kernel.
+      for h := FirstH to LastH do
       begin
-        // In-place carry on the persisted state (PrevS aliases CurS; the
-        // shared kernel supports it, ResetState zeroed the bank = S_{-1}=0).
-        CurSPtr := @FDecS.FData[h * DkDv];
-        PrevSPtr := CurSPtr;
-      end
-      else
-      begin
-        hDkDv := h * DkDv;
-        CurSPtr := @FS.FData[StateBase + hDkDv];
-        if t > 0 then PrevSPtr := @FS.FData[PrevStateBase + hDkDv]
-        else PrevSPtr := nil;
-      end;
-      knBase := tHkDk + kh * Dk;
-      hDv := h * Dv;
-      ob := tHvDv + hDv;
-      TNNetDeltaNet.DeltaRuleStep(PrevSPtr, CurSPtr,
-        @FKn.FData[knBase], @FQn.FData[knBase],
-        @XtPtr^[FVOff + hDv], @FErr.FData[ob],
-        @FO.FData[ob], betav, decv, Dk, Dv);
-      // --- per-head gated RMSNorm read-out: RMSNorm(o) * w * silu(z).
-      msq := TNNetVolume.DotProduct(@FO.FData[ob], @FO.FData[ob], Dv) / Dv;
-      rinv := 1.0 / Sqrt(msq + eps);
-      FRInv.FData[thv] := rinv;
-      zOff := FZOff + hDv;
-      for e := 0 to DvM1 do
-      begin
-        zv := XtPtr^[zOff + e];
-        sig := 1.0 / (1.0 + NeuralExp(-zv));
-        OutPtr^[hDv + e] :=
-          FO.FData[ob + e] * rinv * NormW.FData[e] * (zv * sig);
+        thv := tHvB + h;
+        betav := Sigmoid(XtPtr^[FBOff + h]);
+        FBeta.FData[thv] := betav;
+        // g = -exp(A_log)*softplus(a + dt_bias) <= 0 -> decay = exp(g) in (0,1].
+        pre := XtPtr^[FAOff + h] + DtB.FData[h];
+        if pre > 30 then sp := pre
+        else if pre < -30 then sp := NeuralExp(pre)
+        else sp := pcr_logf(1 + NeuralExp(pre));
+        FSp.FData[thv] := sp;
+        ea := FEaBuf[h];
+        gval := -ea * sp;
+        decv := NeuralExp(gval);
+        FDecay.FData[thv] := decv;
+        if decode then
+        begin
+          // In-place carry on the persisted state (PrevS aliases CurS; the
+          // shared kernel supports it, ResetState zeroed the bank = S_{-1}=0).
+          CurSPtr := @FDecS.FData[h * DkDv];
+          PrevSPtr := CurSPtr;
+        end
+        else
+        begin
+          hDkDv := h * DkDv;
+          CurSPtr := @FS.FData[StateBase + hDkDv];
+          if t > 0 then PrevSPtr := @FS.FData[PrevStateBase + hDkDv]
+          else PrevSPtr := nil;
+        end;
+        hDv := h * Dv;
+        ob := tHvDv + hDv;
+        TNNetDeltaNet.DeltaRuleStep(PrevSPtr, CurSPtr,
+          @FKn.FData[cb], @FQn.FData[cb],
+          @XtPtr^[FVOff + hDv], @FErr.FData[ob],
+          @FO.FData[ob], betav, decv, Dk, Dv);
+        // --- per-head gated RMSNorm read-out: RMSNorm(o) * w * silu(z).
+        msq := TNNetVolume.DotProduct(@FO.FData[ob], @FO.FData[ob], Dv) / Dv;
+        rinv := 1.0 / Sqrt(msq + eps);
+        FRInv.FData[thv] := rinv;
+        zOff := FZOff + hDv;
+        for e := 0 to DvM1 do
+        begin
+          zv := XtPtr^[zOff + e];
+          sig := 1.0 / (1.0 + NeuralExp(-zv));
+          OutPtr^[hDv + e] :=
+            FO.FData[ob + e] * rinv * NormW.FData[e] * (zv * sig);
+        end;
       end;
     end;
   end;
@@ -85354,26 +85534,43 @@ begin
   AddMissingNeurons(5);
 end;
 
-procedure TNNetGatedLinearAttention.FreeBackpropScratch();
-begin
-  SetLength(FgqBuf, 0); SetLength(FgvBuf, 0); SetLength(FgknBuf, 0);
-  SetLength(FgkrawBuf, 0); SetLength(FgaBuf, 0);
-end;
-
-procedure TNNetGatedLinearAttention.SizeBackpropScratch();
+procedure TNNetGatedLinearAttention.SizeSequenceCaches();
 var
-  Depth: integer;
+  CacheRows, Depth, ScratchSize: integer;
 begin
   Depth := FOutput.Depth;
-  SetLength(FgqBuf, Depth); SetLength(FgvBuf, Depth); SetLength(FgknBuf, Depth);
-  SetLength(FgkrawBuf, Depth); SetLength(FgaBuf, Depth);
+  if FIsTrainable then
+  begin
+    CacheRows := FOutput.SizeX;
+    ScratchSize := Depth;
+    FGS.ReSize(Depth, 1, Depth);
+    FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
+    FGradWv.ReSize(Depth, 1, Depth); FGradWa.ReSize(Depth, 1, Depth);
+    FGradBa.ReSize(1, 1, Depth);
+  end
+  else
+  begin
+    CacheRows := 1;
+    ScratchSize := 0;
+    FGS.ReSize(1, 1, 1);
+    FGradWq.ReSize(1, 1, 1); FGradWk.ReSize(1, 1, 1);
+    FGradWv.ReSize(1, 1, 1); FGradWa.ReSize(1, 1, 1);
+    FGradBa.ReSize(1, 1, 1);
+  end;
+  FQ.ReSize(CacheRows, 1, Depth);    FV.ReSize(CacheRows, 1, Depth);
+  FKey.ReSize(CacheRows, 1, Depth);  FKraw.ReSize(CacheRows, 1, Depth);
+  FAlpha.ReSize(CacheRows, 1, Depth);
+  FKnorm.ReSize(CacheRows, 1, 1);
+  FS.ReSize(CacheRows, Depth, Depth);
+  SetLength(FgqBuf, ScratchSize);    SetLength(FgvBuf, ScratchSize);
+  SetLength(FgknBuf, ScratchSize);   SetLength(FgkrawBuf, ScratchSize);
+  SetLength(FgaBuf, ScratchSize);
 end;
 
 function TNNetGatedLinearAttention.SetTrainable(pTrainable: boolean; pLowMemory: boolean): TNNetLayer;
 begin
   Result := inherited SetTrainable(pTrainable, pLowMemory);
-  if not pTrainable then FreeBackpropScratch()
-  else if FIsTrainable and Assigned(FPrevLayer) then SizeBackpropScratch();
+  if Assigned(FPrevLayer) then SizeSequenceCaches();
 end;
 
 destructor TNNetGatedLinearAttention.Destroy();
@@ -85381,7 +85578,6 @@ begin
   FGradBa.Free; FGradWa.Free; FGradWv.Free; FGradWk.Free; FGradWq.Free;
   FGS.Free; FS.Free; FAlpha.Free; FKnorm.Free; FKraw.Free; FKey.Free;
   FV.Free; FQ.Free;
-  FreeBackpropScratch();
   inherited Destroy();
 end;
 
@@ -85414,17 +85610,7 @@ begin
       FNeurons[ii].FDelta.ReSize(FNeurons[ii].FWeights);
       FNeurons[ii].FBackInertia.ReSize(FNeurons[ii].FWeights);
     end;
-  FQ.ReSize(FOutput.SizeX, 1, Depth);    FV.ReSize(FOutput.SizeX, 1, Depth);
-  FKey.ReSize(FOutput.SizeX, 1, Depth);  FKraw.ReSize(FOutput.SizeX, 1, Depth);
-  FAlpha.ReSize(FOutput.SizeX, 1, Depth);
-  FKnorm.ReSize(FOutput.SizeX, 1, 1);
-  FS.ReSize(FOutput.SizeX, Depth, Depth);
-  FGS.ReSize(Depth, 1, Depth);
-  FGradWq.ReSize(Depth, 1, Depth); FGradWk.ReSize(Depth, 1, Depth);
-  FGradWv.ReSize(Depth, 1, Depth); FGradWa.ReSize(Depth, 1, Depth);
-  FGradBa.ReSize(1, 1, Depth);
-  // Backprop-only scratch: skip on inference-only layers.
-  if FIsTrainable then SizeBackpropScratch();
+  SizeSequenceCaches();
   InitDefault();
 end;
 
@@ -85433,8 +85619,9 @@ var
   StartTime: double;
   Wq, Wk, Wv, Wa, Ba: TNNetVolume;
   SeqLen, Depth, t, d, e, baseT, baseS, idx, dD, rowOfs, baseSPrev: integer;
-  SeqLenM1, DepthM1, DepthSq: integer;
+  CacheRow, SeqLenM1, DepthM1, DepthSq: integer;
   accA, xj, knrm, invK: TNeuralFloat;
+  KeepSteps: boolean;
   XtPtr, OutPtr: TNeuralFloatArrPtr;
   WqR, WkR, WvR, WaR, PrevRow: TNeuralFloatArrPtr;
 begin
@@ -85448,12 +85635,26 @@ begin
   SeqLenM1 := SeqLen - 1;
   DepthM1 := Depth - 1;
   DepthSq := Depth * Depth;   // #5
+  // Row layout of SizeSequenceCaches: every token's row, or row 0 of the
+  // per-token caches and of the state, which each token updates in place.
+  KeepSteps := FIsTrainable;
   for t := 0 to SeqLenM1 do
   begin
     XtPtr := FPrevLayer.FOutput.GetRawPtr(t, 0);
     OutPtr := FOutput.GetRawPtr(t, 0);
-    baseT := t * Depth;
-    baseS := t * DepthSq;
+    if KeepSteps then
+    begin
+      CacheRow := t;
+      baseS := t * DepthSq;
+      baseSPrev := baseS - DepthSq;
+    end
+    else
+    begin
+      CacheRow := 0;
+      baseS := 0;
+      baseSPrev := 0;
+    end;
+    baseT := CacheRow * Depth;
     // q_t, raw k_t, v_t and the per-channel gate argument -> alpha_t.
     rowOfs := 0;
     for d := 0 to DepthM1 do
@@ -85472,13 +85673,12 @@ begin
     knrm := TNNetVolume.DotProduct(@FKraw.FData[baseT], @FKraw.FData[baseT], Depth);
     knrm := Sqrt(knrm);
     if knrm < 1e-12 then knrm := 1e-12;
-    FKnorm.FData[t] := knrm;
+    FKnorm.FData[CacheRow] := knrm;
     invK := 1.0 / knrm;
     Move(FKraw.FData[baseT], FKey.FData[baseT], Depth * csNeuralFloatSize);
     TNNetVolume.Mul(@FKey.FData[baseT], invK, Depth);
     // Gated write S_t[d,e] = alpha_t[d]*S_{t-1}[d,e] + k_t[d]*v_t[e].
     // Rank-1 outer product, vectorized per row d (contiguous over e).
-    baseSPrev := baseS - DepthSq;
     dD := 0;
     for d := 0 to DepthM1 do
     begin
@@ -85518,6 +85718,8 @@ begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
+  // A layer that is not trainable holds no per-token caches and no error to read.
+  if not FIsTrainable then exit;
   StartTime := Now();
   Wq := FNeurons[0].FWeights; Wk := FNeurons[1].FWeights;
   Wv := FNeurons[2].FWeights; Wa := FNeurons[3].FWeights;
@@ -88478,17 +88680,19 @@ end;
 { TNNetMamba2 }
 constructor TNNetMamba2.Create(pNumHeads: integer = 1; pHeadDim: integer = 1;
   pStateSize: integer = 16; pNGroups: integer = 1;
-  pEps: TNeuralFloat = 1e-5);
+  pEps: TNeuralFloat = 1e-5; pNormGroups: integer = 1);
 begin
   inherited Create();
   FNumHeads := Max(pNumHeads, 1);
   FHeadDim := Max(pHeadDim, 1);
   FStateSize := Max(pStateSize, 1);
   FNGroups := Max(pNGroups, 1);
+  FNormGroups := Max(pNormGroups, 1);
   FStruct[0] := FNumHeads;
   FStruct[1] := FHeadDim;
   FStruct[2] := FStateSize;
   FStruct[3] := FNGroups;
+  FStruct[4] := FNormGroups;
   FFloatSt[0] := pEps;
   FDInner := FNumHeads * FHeadDim;
   FState := TNNetVolume.Create();
@@ -88559,7 +88763,12 @@ begin
   FHeadDim := Max(FStruct[1], 1);
   FStateSize := Max(FStruct[2], 1);
   FNGroups := Max(FStruct[3], 1);
+  FNormGroups := Max(FStruct[4], 1);
   FDInner := FNumHeads * FHeadDim;
+  if FDInner mod FNormGroups <> 0 then
+    FErrorProc('TNNetMamba2 requires NumHeads*HeadDim (' + IntToStr(FDInner) +
+      ') to be divisible by the norm group count (' + IntToStr(FNormGroups) +
+      ').');
   ExpectedIn := 2 * FDInner + 2 * FNGroups * FStateSize + FNumHeads;
   if pPrevLayer.FOutput.Depth <> ExpectedIn then
     FErrorProc('TNNetMamba2 expects input depth ' + IntToStr(ExpectedIn) +
@@ -88589,7 +88798,7 @@ begin
   FAt.ReSize(FOutput.SizeX, 1, FNumHeads);
   FY.ReSize(FOutput.SizeX, 1, FDInner);
   FZ.ReSize(FOutput.SizeX, 1, FDInner);
-  FRStd.ReSize(FOutput.SizeX, 1, 1);
+  FRStd.ReSize(FOutput.SizeX, 1, FNormGroups);
   FH.ReSize(1, 1, FDInner * FStateSize);
   FGh.ReSize(1, 1, FDInner * FStateSize);
   FGradA.ReSize(1, 1, FNumHeads);
@@ -88605,8 +88814,10 @@ var
   Alog, Dd, DtB, NormW, Prev, HState: TNNetVolume;
   SeqLen, t, h, c, g, hpg, bOff, cOff, dtOff, gateOff: integer;
   dInner, P, N, NG, gw, ebase, xbase: integer;
-  SeqLenM1, NumHeadsM1, PM1, dInnerM1, tHeads, tDInner: integer;
+  SeqLenM1, NumHeadsM1, PM1, tHeads, tDInner: integer;
   idxH, hP, bBase, cBase, idxC, DInnerN, DInnerNFloatSize: integer;
+  GroupLen, NormGroupPos, MaxNormGroupPos: integer;
+  GroupStart, GroupEnd, tNormGroups: integer;
   pre, dth, ah, xv, dtxv, accY, ar, zsq, gate, msq, rstd: TNeuralFloat;
   XtPtr, OutPtr: TNeuralFloatArrPtr;
   KeepState: boolean;
@@ -88648,7 +88859,8 @@ begin
   SeqLenM1 := SeqLen - 1;
   NumHeadsM1 := FNumHeads - 1;
   PM1 := P - 1;
-  dInnerM1 := dInner - 1;
+  GroupLen := dInner div FNormGroups;    // channels sharing one RMS
+  MaxNormGroupPos := FNormGroups - 1;
   DInnerN := dInner * N;                 // #5: one timestep's state block
   DInnerNFloatSize := DInnerN * csNeuralFloatSize;
   // FState is the BPTT-only per-timestep h cache, released on an inference-only
@@ -88719,24 +88931,38 @@ begin
     // block has the same layout, so one Move replaces the d_inner*N scalar stores.
     if KeepState then
       Move(HState.FData[0], FState.FData[tDInner * N], DInnerNFloatSize);
-    // Gated RMSNorm over the d_inner axis: z = y*silu(gate); out = rms(z)*w.
-    msq := 0;
-    for c := 0 to dInnerM1 do
+    // Gated RMSNorm: z = y*silu(gate), then each norm group by its own RMS.
+    tNormGroups := t * FNormGroups;
+    GroupStart := 0;
+    for NormGroupPos := 0 to MaxNormGroupPos do
     begin
-      idxC := tDInner + c;
-      gate := XtPtr^[gateOff + c];
-      gate := gate / (1 + NeuralExp(-gate));   // silu(gate)
-      zsq := FY.FData[idxC] * gate;
-      FZ.FData[idxC] := zsq;
-      msq := msq + zsq * zsq;
+      GroupEnd := GroupStart + GroupLen - 1;
+      msq := 0;
+      for c := GroupStart to GroupEnd do
+      begin
+        idxC := tDInner + c;
+        gate := XtPtr^[gateOff + c];
+        gate := gate / (1 + NeuralExp(-gate));   // silu(gate)
+        zsq := FY.FData[idxC] * gate;
+        FZ.FData[idxC] := zsq;
+        msq := msq + zsq * zsq;
+      end;
+      msq := msq / GroupLen;
+      rstd := 1 / Sqrt(msq + FFloatSt[0]);
+      FRStd.FData[tNormGroups + NormGroupPos] := rstd;
+      Inc(GroupStart, GroupLen);
     end;
-    msq := msq / dInner;
-    rstd := 1 / Sqrt(msq + FFloatSt[0]);
-    FRStd.FData[t] := rstd;
     OutPtr := FOutput.GetRawPtr(t, 0);
-    // #13: out = (z*rstd)*w as a copy, an in-place scalar scale, then elementwise mul.
+    // #13: out = (z*rstd)*w as a copy, an in-place scalar scale per norm group,
+    // then elementwise mul.
     Move(FZ.FData[tDInner], OutPtr^[0], dInner * csNeuralFloatSize);
-    TNNetVolume.Mul(OutPtr, rstd, dInner);
+    GroupStart := 0;
+    for NormGroupPos := 0 to MaxNormGroupPos do
+    begin
+      TNNetVolume.Mul(@OutPtr^[GroupStart],
+        FRStd.FData[tNormGroups + NormGroupPos], GroupLen);
+      Inc(GroupStart, GroupLen);
+    end;
     TNNetVolume.Mul(OutPtr, NormW.GetRawPtr(), dInner);
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
@@ -88904,7 +89130,7 @@ begin
   else FMamba2CL.ForceStateOnRAM(FDecH);
   FMamba2CL.Compute(FNeurons[0].FWeights, FNeurons[1].FWeights,
     FNeurons[2].FWeights, FNeurons[3].FWeights, Prev, FOutput, FH,
-    Prev.SizeX, FNumHeads, FHeadDim, FStateSize, FNGroups,
+    Prev.SizeX, FNumHeads, FHeadDim, FStateSize, FNGroups, FNormGroups,
     {ResetState=}not FDecodeEnabled, FFloatSt[0], FGpuWeightsDirty,
     SourceBuffer, {pKeepResultOnOpenCL=}true);
   FGpuWeightsDirty := false;
@@ -88920,8 +89146,10 @@ var
   Alog, Dd, NormW, Prev, PrevErr: TNNetVolume;
   SeqLen, t, h, c, s, g, hpg, bOff, cOff, dtOff, gateOff, SeqLenM1: integer;
   dInner, P, N, NG, gw, hbase, ebase, xbase: integer;
-  NumHeadsM1, PM1, NM1, dInnerM1, tDInner, tHeads, idx: integer;
+  NumHeadsM1, PM1, NM1, tDInner, tHeads, idx: integer;
   DInnerN, hbasePrev, bBase, cBase, hP: integer;
+  GroupLen, NormGroupPos, MaxNormGroupPos: integer;
+  GroupStart, GroupEnd, tNormGroups: integer;
   hasInputGrad: boolean;
   GyPtr, XtPtr, PrevErrPtr: TNeuralFloatArrPtr;
   rstd, gy, z, dotzg, gz, gate, sig, silu, dsilu, gdth, ght, gAlog: TNeuralFloat;
@@ -88946,7 +89174,8 @@ begin
   NumHeadsM1 := FNumHeads - 1;
   PM1 := P - 1;
   NM1 := N - 1;
-  dInnerM1 := dInner - 1;
+  GroupLen := dInner div FNormGroups;    // channels sharing one RMS
+  MaxNormGroupPos := FNormGroups - 1;
   // Mamba2 changes depth (in = 2*d_inner+2*NG*N+heads, out = d_inner) so the
   // prev error buffer is NOT the same size as ours; only require that prev
   // carries an error buffer matching ITS OWN output (training is wired).
@@ -88974,38 +89203,46 @@ begin
     if hasInputGrad
       then PrevErrPtr := PrevErr.GetRawPtr(t, 0)
       else PrevErrPtr := nil;
-    rstd := FRStd.FData[t];
     tDInner := t * dInner;
     tHeads := t * FNumHeads;
-    // --- Gated RMSNorm backward: out = z*rstd*w, rstd=1/sqrt(mean(z^2)+eps),
-    // z = y*silu(gate). gz_c = w_c*rstd*gy_c - z_c*rstd^3/dInner*sum_k(w_k*gy_k*z_k).
-    dotzg := 0;
-    for c := 0 to dInnerM1 do
+    // --- Gated RMSNorm backward, one norm group at a time (mean, GroupLen and
+    // sum_k over that group): out = z*rstd*w, rstd=1/sqrt(mean(z^2)+eps),
+    // z = y*silu(gate). gz_c = w_c*rstd*gy_c - z_c*rstd^3/GroupLen*sum_k(w_k*gy_k*z_k).
+    tNormGroups := t * FNormGroups;
+    GroupStart := 0;
+    for NormGroupPos := 0 to MaxNormGroupPos do
     begin
-      z := FZ.FData[tDInner + c];
-      gyz := GyPtr^[c] * z;                      // one product, two uses
-      FGradNorm.FData[c] := FGradNorm.FData[c] +
-        gyz * rstd;                              // dL/dnorm_weight
-      dotzg := dotzg + NormW.FData[c] * gyz;
-    end;
-    // dL/dy_c and dL/dgate_c. Overwrite FY in place with dL/dy_c for the
-    // recurrence pass (the forward y_t is no longer needed).
-    // rstd^3/dInner*dotzg is invariant across c: one divide per t, not per element.
-    kZ := rstd * rstd * rstd / dInner * dotzg;
-    for c := 0 to dInnerM1 do
-    begin
-      gy := GyPtr^[c];
-      idx := tDInner + c;
-      gz := NormW.FData[c] * rstd * gy - FZ.FData[idx] * kZ;
-      gate := XtPtr^[gateOff + c];
-      sig := 1 / (1 + NeuralExp(-gate));
-      silu := gate * sig;
-      dsilu := sig * (1 + gate * (1 - sig));        // d silu / d gate
-      yval := FY.FData[idx];                        // forward pre-norm y_c
-      FY.FData[idx] := gz * silu;                   // dL/dy_c = gz*silu(gate)
-      if hasInputGrad then
-        PrevErrPtr^[gateOff + c] := PrevErrPtr^[gateOff + c] +
-          gz * yval * dsilu;                        // dL/dgate_c = gz*y*dsilu
+      GroupEnd := GroupStart + GroupLen - 1;
+      rstd := FRStd.FData[tNormGroups + NormGroupPos];
+      dotzg := 0;
+      for c := GroupStart to GroupEnd do
+      begin
+        z := FZ.FData[tDInner + c];
+        gyz := GyPtr^[c] * z;                      // one product, two uses
+        FGradNorm.FData[c] := FGradNorm.FData[c] +
+          gyz * rstd;                              // dL/dnorm_weight
+        dotzg := dotzg + NormW.FData[c] * gyz;
+      end;
+      // dL/dy_c and dL/dgate_c. Overwrite FY in place with dL/dy_c for the
+      // recurrence pass (the forward y_t is no longer needed).
+      // rstd^3/GroupLen*dotzg is invariant across c: one divide per norm group.
+      kZ := rstd * rstd * rstd / GroupLen * dotzg;
+      for c := GroupStart to GroupEnd do
+      begin
+        gy := GyPtr^[c];
+        idx := tDInner + c;
+        gz := NormW.FData[c] * rstd * gy - FZ.FData[idx] * kZ;
+        gate := XtPtr^[gateOff + c];
+        sig := 1 / (1 + NeuralExp(-gate));
+        silu := gate * sig;
+        dsilu := sig * (1 + gate * (1 - sig));        // d silu / d gate
+        yval := FY.FData[idx];                        // forward pre-norm y_c
+        FY.FData[idx] := gz * silu;                   // dL/dy_c = gz*silu(gate)
+        if hasInputGrad then
+          PrevErrPtr^[gateOff + c] := PrevErrPtr^[gateOff + c] +
+            gz * yval * dsilu;                        // dL/dgate_c = gz*y*dsilu
+      end;
+      Inc(GroupStart, GroupLen);
     end;
     // --- Recurrence backward, per head/channel/state.
     for h := 0 to NumHeadsM1 do
@@ -93634,6 +93871,11 @@ begin
   Result := false;
 end;
 
+function TNNetLayerConcatedWeights.SupportsInt8Input(): boolean;
+begin
+  Result := false;
+end;
+
 procedure TNNetLayerConcatedWeights.QuantizeWeightsInt4();
 var
   MaxQuantNeuronPos, NeuronCnt: integer;
@@ -93915,10 +94157,17 @@ begin
   FInputScaleInt8 := 1;
 end;
 
+function TNNetLayerConcatedWeights.Int8InputScalePerRow(): boolean;
+begin
+  Result := false;
+end;
+
 procedure TNNetLayerConcatedWeights.QuantizeInputInt8();
 var
   Source: TNNetVolume;
-  MaxAbs: TNeuralFloat;
+  ScaleData: TNeuralFloatArrPtr;
+  RowScale, LargestScale: TNeuralFloat;
+  RowPos, MaxRowPos, RowBase, RowSize: integer;
 begin
   if not Assigned(FInputCopyInt8) then
   begin
@@ -93935,23 +94184,32 @@ begin
       IntToStr(FInputCopyInt8.Size) + '.');
     exit;
   end;
-  MaxAbs := TNNetVolume.MaxAbsFinite(Source.DataPtr, Source.Size);
-  // The QuantizeInt8 scale, unchanged: codes are Round(v * 127/MaxAbs), so a
-  // code dequantizes as code * MaxAbs/127.
-  FInputScaleInt8 := MaxAbs / 127;
-  if FInputScaleInt8 > 0 then
+  if Int8InputScalePerRow() then
   begin
-    TNNetVolume.QuantizeInt8(FInputCopyInt8.DataPtr, Source.DataPtr,
-      Source.Size, MaxAbs);
+    RowSize := FInputCopyInt8.Depth;
+    MaxRowPos := FInputCopyInt8.ScaleCount - 1;
+    ScaleData := FInputCopyInt8.ScalePtr;
+    LargestScale := 0;
+    RowBase := 0;
+    for RowPos := 0 to MaxRowPos do
+    begin
+      // False is a zero row: its unit scale is not a magnitude.
+      if QuantizeInt8RowTolerant(TNeuralFloatArrPtr(@Source.FData[RowBase]),
+        RowSize, @FInputCopyInt8.FData[RowBase], RowScale) then
+        if RowScale > LargestScale then LargestScale := RowScale;
+      ScaleData^[RowPos] := RowScale;
+      Inc(RowBase, RowSize);
+    end;
+    if LargestScale > 0
+      then FInputScaleInt8 := LargestScale
+      else FInputScaleInt8 := 1;
   end
   else
   begin
-    // Zero (or nothing finite) input: zero codes with unit scale, the
-    // QuantizeWeightsInt8 zero-row convention.
-    FInputCopyInt8.Fill(0);
-    FInputScaleInt8 := 1;
+    QuantizeInt8RowTolerant(Source.DataPtr, Source.Size,
+      @FInputCopyInt8.FData[0], FInputScaleInt8);
+    FInputCopyInt8.ScaleData.Fill(FInputScaleInt8);
   end;
-  FInputCopyInt8.ScaleData.Fill(FInputScaleInt8);
 end;
 
 procedure TNNetLayerConcatedWeights.ImportInt8QuantRow(NeuronIdx: integer;
@@ -94335,13 +94593,6 @@ begin
   ReleaseIm2ColKernel();
 end;
 
-// The FP16 B operand is wired for the int8 convolution only, and only when the
-// owning net asked for it. Coded by Claude (AI).
-function TNNetConvolutionBase.ShouldOpenCLFP16(): boolean;
-begin
-  Result := FQuantInt8 and Assigned(FNN) and FNN.FOpenCLFP16;
-end;
-
 procedure TNNetConvolutionBase.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   inherited EnableOpenCL(DotProductKernel);
@@ -94360,7 +94611,8 @@ begin
   else if FPointwise then
   begin
     if not BorrowOwnerOpenCLWeights(FInputPrepared.Size div FVectorSize) then
-      FDotCL.PrepareForCompute(FConcatedWInter, FInputPrepared, FVectorSize);
+      FDotCL.PrepareForCompute(FConcatedWInter, FInputPrepared, FVectorSize,
+        {GroupSizeA=}0, {GroupSizeB=}0, FFP16Active);
   end
   else
   begin
@@ -94433,7 +94685,7 @@ begin
   OwnerDotCL := TNNetConvolutionBase(FWeightOwner).LendOpenCLWeights();
   if not Assigned(OwnerDotCL) then exit;
   Result := FDotCL.PrepareForComputeBorrowingWeights(OwnerDotCL, pNumBs,
-    FVectorSize);
+    FVectorSize, FFP16Active);
   if Result then FAfterWeightUpdateHasBeenCalled := false;
 end;
 
@@ -94441,7 +94693,7 @@ procedure TNNetLayerConcatedWeights.ReleaseInt8Kernels();
 begin
   if not Assigned(FNN) then exit;
   FNN.FreeKernelIfNotShared('cai_dot_product_int8', FInt8Kernel);
-  FNN.FreeKernelIfNotShared('cai_dot_product_int8_h', FFP16Kernel);
+  FNN.FreeKernelIfNotShared(FFP16KernelName, FFP16Kernel);
 end;
 
 procedure TNNetLayerConcatedWeights.DisableOpenCL();
@@ -94481,13 +94733,16 @@ begin
     begin
       FInt8Kernel := FNN.GetKernel('cai_dot_product_int8');
       // Resolve the FP16 verdict ONCE, here, before anything reads it: the
-      // request only survives if cai_dot_product_int8_h actually bound.
+      // request only survives if the weight mode's half-B kernel actually bound.
       if ShouldOpenCLFP16() then
       begin
-        FFP16Kernel := FNN.GetKernel('cai_dot_product_int8_h');
+        if FQuantInt4 then FFP16KernelName := 'cai_dot_product_int4_splitk_h'
+        else if FQuantInt8 then FFP16KernelName := 'cai_dot_product_int8_h'
+        else FFP16KernelName := 'cai_dot_product_h';
+        FFP16Kernel := FNN.GetKernel(FFP16KernelName);
         FFP16Active := Assigned(FFP16Kernel) and Assigned(FFP16Kernel.Kernel);
         if not FFP16Active then
-          FNN.FreeKernelIfNotShared('cai_dot_product_int8_h', FFP16Kernel);
+          FNN.FreeKernelIfNotShared(FFP16KernelName, FFP16Kernel);
       end;
       FDotCL := NewDotProductCL(GetDotProductKernel(), FInt8Kernel,
         FFP16Kernel);
@@ -94612,7 +94867,7 @@ begin
     @BlockScales[0]);
   // Half block scales unless switched off; FP32 when one is not exact in half.
   FDotCL.PrepareForComputeInt4(@PackedCodes[0], @BlockScales[0], NumAs,
-    FQuantVectorSize, VBs, Int4HalfBlockScales());
+    FQuantVectorSize, VBs, Int4HalfBlockScales(), FFP16Active);
 end;
 
 // A borrower uploads its own copy unless the owner is armed in its context
@@ -122635,6 +122890,23 @@ begin
   end;
 end;
 
+function TNNetMoEExpertBankBase.ShouldOpenCLFP16(): boolean;
+begin
+  Result := Assigned(FNN) and FNN.FOpenCLFP16;
+end;
+
+function TNNetMoEExpertBankBase.OpenCLCastFP16LaunchCount(): integer;
+begin
+  if Assigned(FBankCL) then Result := FBankCL.CastFP16LaunchCount
+  else Result := 0;
+end;
+
+procedure TNNetMoEExpertBankBase.CreateBankCL(pFP16: boolean);
+begin
+  FBankCL := TNNetMoEExpertBankCL.Create(FNN, IsGateUpBank(), FQuantInt8, pFP16);
+  FFP16Active := FBankCL.ReadsHalfSource();
+end;
+
 procedure TNNetMoEExpertBankBase.ArmOpenCLWeights();
 begin
   if not Assigned(FBankCL) then exit;
@@ -122647,7 +122919,8 @@ begin
     ForceOutputOnRAM();
     FOutputOnOpenCL := false;
     FreeAndNil(FBankCL);
-    FBankCL := TNNetMoEExpertBankCL.Create(FNN, IsGateUpBank(), FQuantInt8);
+    // TNNet.OpenCLFP16 is read by EnableOpenCL only, so keep its verdict.
+    CreateBankCL(FFP16Active);
   end;
   // The kernels stride the bank by FVectorSize, so an int8 table whose row
   // width says otherwise must not be uploaded: stay unarmed (CPU forward).
@@ -122695,8 +122968,7 @@ begin
   // (see TNNetDepthwiseConv.EnableOpenCL for the same reasoning).
   FHasOpenCL := true;
   if not OpenCLBankReady() then exit;
-  if not Assigned(FBankCL) then
-    FBankCL := TNNetMoEExpertBankCL.Create(FNN, IsGateUpBank(), FQuantInt8);
+  if not Assigned(FBankCL) then CreateBankCL(ShouldOpenCLFP16());
   // Armed unconditionally, NOT on FShouldOpenCL: TNNet.ForceOpenCL runs after
   // EnableOpenCL, so a verdict-checked arm would leave a forced layer (the
   // parity tests) with no resident weights.
@@ -122753,6 +123025,22 @@ begin
   inherited Destroy();
 end;
 {$ENDIF}
+
+function TNNetMoEExpertBankBase.SupportsInt8Input(): boolean;
+begin
+  Result := true;
+end;
+
+function TNNetMoEExpertBankBase.Int8InputScalePerRow(): boolean;
+begin
+  Result := true;
+end;
+
+procedure TNNetMoEExpertBankBase.PrepareForward();
+begin
+  if High(FArrNeurons) < FNeurons.Count - 1 then BuildArrNeurons();
+  if FQuantInt8 and Assigned(FInputCopyInt8) then QuantizeInputInt8();
+end;
 
 procedure TNNetMoEExpertBankBase.Backpropagate();
 begin
@@ -122921,11 +123209,10 @@ end;
 procedure TNNetMoEExpertBankGateUp.PrepareForward();
 var
   TokenIdx, SlotIdx: integer;
-  MaxTokenPos, MaxNeuronPos: integer;
+  MaxTokenPos: integer;
   SlotSize: integer;
 begin
-  MaxNeuronPos := FNeurons.Count - 1;
-  if High(FArrNeurons) < MaxNeuronPos then BuildArrNeurons();
+  inherited PrepareForward();
   BuildSlotMap();
   SlotSize := FTopK * FExpertWidth;
   MaxTokenPos := FTokenCnt - 1;
@@ -123061,10 +123348,8 @@ begin
   end;
 end;
 
-// int8 twin of ComputeExperts: DotProductInt8 streams the row's codes straight
-// against the FP32 source row (no dequantized copy, no scratch buffer) and the
-// per-row scale is applied once to the raw code sum. Biases stay FP32 and are
-// added exactly as the FP32 nest does. Coded by Claude (AI).
+// int8 twin of ComputeExperts: per-row scales meet the raw code sum once and
+// biases stay FP32. The int8 input copy, when it exists, replaces the source.
 procedure TNNetMoEExpertBankGateUp.ComputeExpertsQuantizedInt8(StartExpert,
   FinExpert: integer);
 var
@@ -123072,11 +123357,14 @@ var
   MaxPairPos, MaxWidthPos: integer;
   RowBase, GateRowBase, OutBase, SlotSize: integer;
   UpCodeBase, GateCodeBase, VS: integer;
-  UpVal, GateVal, SigVal, InScale: TNeuralFloat;
+  UpVal, GateVal, SigVal, InScale, RowInputScale: TNeuralFloat;
   SrcPtr: TNeuralFloatArrPtr;
   SrcVol: TNNetVolume;
   CodesPtr: TNeuralInt8ArrPtr;
   ScalePtr: TNeuralFloatArrPtr;
+  HasInputCopyInt8: boolean;
+  InputCodesPtr, TokenCodesPtr: TNeuralInt8ArrPtr;
+  InputScalePtr: TNeuralFloatArrPtr;
 begin
   CodesPtr := FQuantTable.DataPtr;   // #13: table bases hoisted out of the nest
   ScalePtr := FQuantTable.ScalePtr;
@@ -123085,6 +123373,14 @@ begin
   SlotSize := FTopK * FExpertWidth;
   MaxWidthPos := FExpertWidth - 1;
   InScale := 1.0;
+  HasInputCopyInt8 := Assigned(FInputCopyInt8);
+  InputCodesPtr := nil;
+  InputScalePtr := nil;
+  if HasInputCopyInt8 then
+  begin
+    InputCodesPtr := FInputCopyInt8.DataPtr;
+    InputScalePtr := FInputCopyInt8.ScalePtr;
+  end;
   for ExpertIdx := StartExpert to FinExpert do
   begin
     MaxPairPos := FExpertStart[ExpertIdx + 1] - 1;
@@ -123095,27 +123391,50 @@ begin
       PairIdx := FExpertPairs[PairPos];
       TokenIdx := PairIdx div FTopK;
       SlotIdx := PairIdx - TokenIdx * FTopK;
-      SrcPtr := SrcVol.GetRawPtr(TokenIdx * FVectorSize);
       OutBase := TokenIdx * SlotSize + SlotIdx * FExpertWidth;
       UpCodeBase := RowBase * VS;        // #6: first up row's code offset
       GateCodeBase := GateRowBase * VS;  // #6: first gate row's code offset
       // expert(g*x): see ComputeExperts.
       if FScaleInputByGate then InScale := FSlotGate[PairIdx];
-      for WidthIdx := 0 to MaxWidthPos do
+      if HasInputCopyInt8 then
       begin
-        UpVal := TNNetVolume.DotProductInt8(
-            TNeuralInt8ArrPtr(@CodesPtr^[UpCodeBase]), SrcPtr, VS) *
-          (ScalePtr^[RowBase + WidthIdx] * InScale) +
-          FArrNeurons[RowBase + WidthIdx].FBiasWeight;
-        GateVal := TNNetVolume.DotProductInt8(
-            TNeuralInt8ArrPtr(@CodesPtr^[GateCodeBase]), SrcPtr, VS) *
-          (ScalePtr^[GateRowBase + WidthIdx] * InScale) +
-          FArrNeurons[GateRowBase + WidthIdx].FBiasWeight;
-        // SwiGLU: up * swish(gate) - the scalar form of TNNetSwiGLU.
-        SigVal := 1 / (1 + NeuralExp(-GateVal));
-        FOutput.FData[OutBase + WidthIdx] := UpVal * (GateVal * SigVal);
-        Inc(UpCodeBase, VS);             // #6: next up row's code offset
-        Inc(GateCodeBase, VS);           // #6: next gate row's code offset
+        TokenCodesPtr := TNeuralInt8ArrPtr(@InputCodesPtr^[TokenIdx * VS]);
+        RowInputScale := InputScalePtr^[TokenIdx] * InScale;
+        for WidthIdx := 0 to MaxWidthPos do
+        begin
+          UpVal := TNNetVolume.DotProductInt8Int8(
+              TNeuralInt8ArrPtr(@CodesPtr^[UpCodeBase]), TokenCodesPtr, VS) *
+            (ScalePtr^[RowBase + WidthIdx] * RowInputScale) +
+            FArrNeurons[RowBase + WidthIdx].FBiasWeight;
+          GateVal := TNNetVolume.DotProductInt8Int8(
+              TNeuralInt8ArrPtr(@CodesPtr^[GateCodeBase]), TokenCodesPtr, VS) *
+            (ScalePtr^[GateRowBase + WidthIdx] * RowInputScale) +
+            FArrNeurons[GateRowBase + WidthIdx].FBiasWeight;
+          SigVal := 1 / (1 + NeuralExp(-GateVal));
+          FOutput.FData[OutBase + WidthIdx] := UpVal * (GateVal * SigVal);
+          Inc(UpCodeBase, VS);
+          Inc(GateCodeBase, VS);
+        end;
+      end
+      else
+      begin
+        SrcPtr := SrcVol.GetRawPtr(TokenIdx * FVectorSize);
+        for WidthIdx := 0 to MaxWidthPos do
+        begin
+          UpVal := TNNetVolume.DotProductInt8(
+              TNeuralInt8ArrPtr(@CodesPtr^[UpCodeBase]), SrcPtr, VS) *
+            (ScalePtr^[RowBase + WidthIdx] * InScale) +
+            FArrNeurons[RowBase + WidthIdx].FBiasWeight;
+          GateVal := TNNetVolume.DotProductInt8(
+              TNeuralInt8ArrPtr(@CodesPtr^[GateCodeBase]), SrcPtr, VS) *
+            (ScalePtr^[GateRowBase + WidthIdx] * InScale) +
+            FArrNeurons[GateRowBase + WidthIdx].FBiasWeight;
+          // SwiGLU: up * swish(gate) - the scalar form of TNNetSwiGLU.
+          SigVal := 1 / (1 + NeuralExp(-GateVal));
+          FOutput.FData[OutBase + WidthIdx] := UpVal * (GateVal * SigVal);
+          Inc(UpCodeBase, VS);             // #6: next up row's code offset
+          Inc(GateCodeBase, VS);           // #6: next gate row's code offset
+        end;
       end;
     end;
   end;
@@ -123161,8 +123480,9 @@ end;
 // OpenCL memory. Coded by Claude (AI).
 procedure TNNetMoEExpertBankGateUp.ComputeOpenCL();
 var
-  SourceBuffer: cl_mem;
+  SourceBuffer, HalfSourceBuffer: cl_mem;
   ScaleInputFlag: integer;
+  SharesHalfSourceCopy: boolean;
 begin
   ArmOpenCLWeightsIfStale();
   if ShouldBuildSlotMapOnOpenCL() then
@@ -123190,9 +123510,23 @@ begin
     SourceBuffer := nil;
     FPrevLayer.ForceOutputOnRAM();
   end;
+  // The router linear and this bank read the same source: the first of them to
+  // run in a forward pass casts it to half and the other binds that copy.
+  SharesHalfSourceCopy := FFP16Active and (SourceBuffer <> nil) and
+    (FNN.FOpenCLHalfCopyPass <> 0);
+  HalfSourceBuffer := nil;
+  if SharesHalfSourceCopy then
+    HalfSourceBuffer := FPrevLayer.OpenCLHalfOutputCopy(
+      FNN.FOpenCLHalfCopyPass, SourceBuffer, FPrevLayer.FOutput.Size,
+      FBankCL.OutputKernel());
   if FScaleInputByGate then ScaleInputFlag := 1 else ScaleInputFlag := 0;
   FBankCL.Compute(FBankCL, FPrevLayer.FOutput, SourceBuffer, FOutput,
-    FTokenCnt, FTopK, FExpertWidth, FVectorSize, ScaleInputFlag);
+    FTokenCnt, FTopK, FExpertWidth, FVectorSize, ScaleInputFlag,
+    HalfSourceBuffer);
+  if SharesHalfSourceCopy and (HalfSourceBuffer = nil) then
+    FPrevLayer.PublishOpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
+      SourceBuffer, FBankCL.HalfSourceBuffer, FPrevLayer.FOutput.Size,
+      FBankCL.OutputKernel());
   FSlotMapOnOpenCL := true;
   FOutputOnOpenCL := true;
   FOutputOnRAM := false;
@@ -123257,12 +123591,9 @@ end;
 procedure TNNetMoEExpertBankDown.Compute();
 var
   StartTime: double;
-  MaxNeuronPos: integer;
 begin
   if FBank = nil then exit;
   StartTime := Now();
-  MaxNeuronPos := FNeurons.Count - 1;
-  if High(FArrNeurons) < MaxNeuronPos then BuildArrNeurons();
   {$IFDEF OpenCL}
   if WillOpenCL() then
   begin
@@ -123277,6 +123608,7 @@ begin
   FOutputOnOpenCL := false;
   FOutputOnRAM := true;
   {$ENDIF}
+  PrepareForward();
   // Quantized weights: QuantizeWeightsInt8 released the per-neuron FP32 rows,
   // so the FP32 nest would read shrunk storage.
   // One work item per token: the serial pass has no reason to split rows.
@@ -123294,10 +123626,10 @@ begin
   FOutputOnOpenCL := false;
   FOutputOnRAM := true;
   {$ENDIF}
-  // The chunk path never calls Compute; only the neuron array needs building,
-  // since every chunk reads the gate|up bank's already-finished slot map.
+  // The chunk path never calls Compute. Every chunk reads the gate|up bank's
+  // already-finished slot map, so no routing is prepared here.
   if FBank = nil then exit;
-  if High(FArrNeurons) < FNeurons.Count - 1 then BuildArrNeurons();
+  PrepareForward();
 end;
 
 procedure TNNetMoEExpertBankDown.ComputeRange(StartRange, FinRange: integer);
@@ -123401,25 +123733,35 @@ begin
   end;
 end;
 
-// int8 twin of ComputeMixture: DotProductInt8 streams the down row's codes
-// straight against the gate|up bank's FP32 slot hidden state, with the per-row
-// scale applied once to the raw code sum. Coded by Claude (AI).
+// int8 twin of ComputeMixture: per-row scales meet the raw code sum once. The
+// int8 input copy, when it exists, replaces the gate|up bank's FP32 output.
 procedure TNNetMoEExpertBankDown.ComputeMixtureQuantizedInt8(StartRange,
   FinRange, NBlocks: integer);
 var
   ItemIdx, TokenIdx, SlotIdx, HiddenIdx, ExpertIdx: integer;
   MaxSlotPos, MaxHiddenPos, StartHidden, FinHidden, RowsPerBlock: integer;
   PairBase, OutBase, RowBase, CodeBase, VS: integer;
-  GateWeight: TNeuralFloat;
+  GateWeight, InputScale: TNeuralFloat;
   HidPtr: TNeuralFloatArrPtr;
   HidVol: TNNetVolume;
   CodesPtr: TNeuralInt8ArrPtr;
   ScalePtr: TNeuralFloatArrPtr;
+  HasInputCopyInt8: boolean;
+  InputCodesPtr, SlotCodesPtr: TNeuralInt8ArrPtr;
+  InputScalePtr: TNeuralFloatArrPtr;
 begin
   CodesPtr := FQuantTable.DataPtr;   // #13: table bases hoisted out of the nest
   ScalePtr := FQuantTable.ScalePtr;
   VS := FQuantVectorSize;
   HidVol := FPrevLayer.FOutput;
+  HasInputCopyInt8 := Assigned(FInputCopyInt8);
+  InputCodesPtr := nil;
+  InputScalePtr := nil;
+  if HasInputCopyInt8 then
+  begin
+    InputCodesPtr := FInputCopyInt8.DataPtr;
+    InputScalePtr := FInputCopyInt8.ScalePtr;
+  end;
   MaxHiddenPos := FHiddenSize - 1;
   RowsPerBlock := (FHiddenSize + NBlocks - 1) div NBlocks;
   for ItemIdx := StartRange to FinRange do
@@ -123450,19 +123792,39 @@ begin
       // See ComputeMixture.
       if FUnitCombine then GateWeight := 1.0
       else GateWeight := FBank.FSlotGate[PairBase + SlotIdx];
-      HidPtr := HidVol.GetRawPtr((PairBase + SlotIdx) * FExpertWidth);
       RowBase := ExpertIdx * FHiddenSize;
       // #6: code offset of the block's FIRST row, not the expert's first row.
       CodeBase := (RowBase + StartHidden) * VS;
-      for HiddenIdx := StartHidden to FinHidden do
+      if HasInputCopyInt8 then
       begin
-        FOutput.FData[OutBase + HiddenIdx] :=
-          FOutput.FData[OutBase + HiddenIdx] +
-          GateWeight * (TNNetVolume.DotProductInt8(
-              TNeuralInt8ArrPtr(@CodesPtr^[CodeBase]), HidPtr, VS) *
-            ScalePtr^[RowBase + HiddenIdx] +
-            FArrNeurons[RowBase + HiddenIdx].FBiasWeight);
-        Inc(CodeBase, VS);             // #6: next row's code offset
+        // One input row is one token: all its slots share one scale.
+        InputScale := InputScalePtr^[TokenIdx];
+        SlotCodesPtr := TNeuralInt8ArrPtr(
+          @InputCodesPtr^[(PairBase + SlotIdx) * VS]);
+        for HiddenIdx := StartHidden to FinHidden do
+        begin
+          FOutput.FData[OutBase + HiddenIdx] :=
+            FOutput.FData[OutBase + HiddenIdx] +
+            GateWeight * (TNNetVolume.DotProductInt8Int8(
+                TNeuralInt8ArrPtr(@CodesPtr^[CodeBase]), SlotCodesPtr, VS) *
+              (ScalePtr^[RowBase + HiddenIdx] * InputScale) +
+              FArrNeurons[RowBase + HiddenIdx].FBiasWeight);
+          Inc(CodeBase, VS);
+        end;
+      end
+      else
+      begin
+        HidPtr := HidVol.GetRawPtr((PairBase + SlotIdx) * FExpertWidth);
+        for HiddenIdx := StartHidden to FinHidden do
+        begin
+          FOutput.FData[OutBase + HiddenIdx] :=
+            FOutput.FData[OutBase + HiddenIdx] +
+            GateWeight * (TNNetVolume.DotProductInt8(
+                TNeuralInt8ArrPtr(@CodesPtr^[CodeBase]), HidPtr, VS) *
+              ScalePtr^[RowBase + HiddenIdx] +
+              FArrNeurons[RowBase + HiddenIdx].FBiasWeight);
+          Inc(CodeBase, VS);             // #6: next row's code offset
+        end;
       end;
     end;
   end;
@@ -124587,13 +124949,37 @@ begin
       {PaddingX}0, {PaddingY}0, FDilationX, FDilationY, {NewSrc}true, nil);
 end;
 
+function TNNetConvolution.SharesHalfSourceCopy(
+  pPrevOutputBuffer: cl_mem): boolean;
+begin
+  Result := (pPrevOutputBuffer <> nil) and FDotCL.FP16Activations and
+    (FNN.FOpenCLHalfCopyPass <> 0);
+end;
+
+function TNNetConvolution.HalfSourceCopy(pPrevOutputBuffer: cl_mem): cl_mem;
+begin
+  if SharesHalfSourceCopy(pPrevOutputBuffer) then
+    Result := FPrevLayer.OpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
+      pPrevOutputBuffer, FInputPrepared.Size, FDotCL.DotProductKernel)
+  else Result := nil;
+end;
+
+procedure TNNetConvolution.PublishHalfSourceCopy(pPrevOutputBuffer: cl_mem);
+begin
+  if SharesHalfSourceCopy(pPrevOutputBuffer) then
+    FPrevLayer.PublishOpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
+      pPrevOutputBuffer, FDotCL.InputBufferBsFP16, FInputPrepared.Size,
+      FDotCL.DotProductKernel);
+end;
+
 procedure TNNetConvolution.ComputeOpenCL();
 var
   InputAVolume, BVolume: TNNetVolume;
   ActOpcode: integer;
   ActivationFunctionInOpenCL, WUpdated, OpenCLIm2Col: boolean;
   BiasVol: TNNetVolume;
-  PrevOutputBuffer, GatherSrcBuffer: cl_mem;
+  PrevOutputBuffer, GatherSrcBuffer, BOperandBuffer: cl_mem;
+  BOperandIsHalf: boolean;
   UpsampleFold: boolean;
   GatherSource: TNNetLayer;
 begin
@@ -124681,8 +125067,13 @@ begin
     // After an OpenCL im2col the B operand is already in FDotCL's buffer and
     // the host FInputPrepared may be unsized: nil passes no host volume.
     if OpenCLIm2Col then BVolume := nil else BVolume := FInputPrepared;
+    BOperandBuffer := HalfSourceCopy(PrevOutputBuffer);
+    BOperandIsHalf := BOperandBuffer <> nil;
+    if not BOperandIsHalf then BOperandBuffer := PrevOutputBuffer;
     FDotCL.Compute(InputAVolume, BVolume, ActOpcode, {NewVAs}WUpdated,
-      {NewVBs}(not OpenCLIm2Col), BiasVol, {NewVBias}WUpdated, PrevOutputBuffer);
+      {NewVBs}(not OpenCLIm2Col), BiasVol, {NewVBias}WUpdated, BOperandBuffer,
+      BOperandIsHalf);
+    if not BOperandIsHalf then PublishHalfSourceCopy(PrevOutputBuffer);
   end;
   FAfterWeightUpdateHasBeenCalled := false;
 
@@ -124719,9 +125110,10 @@ procedure TNNetConvolution.ComputeOpenCLQuantized(pPrevOutputBuffer: cl_mem;
   pIm2ColSrcBuffer: cl_mem);
 var
   ActOpcode: integer;
-  ActivationFunctionInOpenCL, OpenCLIm2Col, SharesHalfSource, Fused: boolean;
+  ActivationFunctionInOpenCL, OpenCLIm2Col, Fused: boolean;
   BiasVol: TNNetVolume;
-  HalfSourceBuffer, ResidualBuffer, TargetBuffer: cl_mem;
+  BOperandBuffer, ResidualBuffer, TargetBuffer: cl_mem;
+  BOperandIsHalf: boolean;
 begin
   ActivationFunctionInOpenCL := IsActivationFunctionInOpenCL(ActOpcode);
 
@@ -124731,36 +125123,25 @@ begin
   if (pPrevOutputBuffer <> nil) or (pIm2ColSrcBuffer <> nil) then
     FPrevLayer.OpenCLWaitOutputIfAnotherQueue(FDotCL.DotProductKernel);
   if OpenCLIm2Col then BuildIm2ColOnOpenCL(pIm2ColSrcBuffer);
-  // Every int8 FP16 consumer of one source binds the half copy the first one cast.
-  SharesHalfSource := (pPrevOutputBuffer <> nil) and FDotCL.FP16Activations and
-    (FNN.FOpenCLHalfCopyPass <> 0);
-  if SharesHalfSource then
-    HalfSourceBuffer := FPrevLayer.OpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
-      pPrevOutputBuffer, FInputPrepared.Size, FDotCL.DotProductKernel)
-  else HalfSourceBuffer := nil;
+  // Every FP16 consumer of one source binds the half copy the first one cast.
+  BOperandBuffer := HalfSourceCopy(pPrevOutputBuffer);
+  BOperandIsHalf := BOperandBuffer <> nil;
+  if not BOperandIsHalf then BOperandBuffer := pPrevOutputBuffer;
 
   Fused := false;
   if FQuantInt4 and ActivationFunctionInOpenCL and
     FusedResidualOperands(ResidualBuffer, TargetBuffer) then
     Fused := FDotCL.ComputeInt4Residual(FInputPrepared, ActOpcode,
-      {NewVBs}(not OpenCLIm2Col), BiasVol, {NewVBias}false, pPrevOutputBuffer,
-      ResidualBuffer, TargetBuffer)
+      {NewVBs}(not OpenCLIm2Col), BiasVol, {NewVBias}false, BOperandBuffer,
+      BOperandIsHalf, ResidualBuffer, TargetBuffer)
   else if FQuantInt4 then
     FDotCL.ComputeInt4(FInputPrepared, ActOpcode, {NewVBs}(not OpenCLIm2Col),
-      BiasVol, {NewVBias}false, pPrevOutputBuffer)
-  else if HalfSourceBuffer <> nil then
-    FDotCL.ComputeInt8(FInputPrepared, ActOpcode, {NewVBs}true,
-      BiasVol, {NewVBias}false, HalfSourceBuffer, {pExternalVBsIsHalf}true)
+      BiasVol, {NewVBias}false, BOperandBuffer, BOperandIsHalf)
   else
-  begin
     FDotCL.ComputeInt8(FInputPrepared, ActOpcode, {NewVBs}(not OpenCLIm2Col),
-      BiasVol, {NewVBias}false, pPrevOutputBuffer);
-    // ComputeInt8 has just narrowed the bound source into its half B buffer.
-    if SharesHalfSource then
-      FPrevLayer.PublishOpenCLHalfOutputCopy(FNN.FOpenCLHalfCopyPass,
-        pPrevOutputBuffer, FDotCL.InputBufferBsFP16, FInputPrepared.Size,
-        FDotCL.DotProductKernel);
-  end;
+      BiasVol, {NewVBias}false, BOperandBuffer, BOperandIsHalf);
+  // The compute call has just narrowed the bound source into its half B buffer.
+  if not BOperandIsHalf then PublishHalfSourceCopy(pPrevOutputBuffer);
 
   if Assigned(FFusedResidualSum) then
   begin
@@ -124812,6 +125193,11 @@ begin
   Result := true;
 end;
 
+function TNNetConvolution.SupportsInt8Input(): boolean;
+begin
+  Result := NeuralInt8QuantizableClass(Self);
+end;
+
 function TNNetConvolution.ShouldComputeInt8Int8CPU(): boolean;
 begin
   // The OpenCL forward has its own int8 kernel and reads the FP32
@@ -124844,10 +125230,10 @@ procedure TNNetConvolution.DotProductsQuantInt8Input(BStart, BFinish, AStart,
 begin
   if FQuantInt4
   then FOutputRaw.DotProductsTiledInt4Int8(FNeurons.Count, BStart, BFinish,
-    FVectorSize, FQuantTableInt4, FInputPreparedInt8, FInputScaleInt8,
+    FVectorSize, FQuantTableInt4, FInputPreparedInt8,
     FTileSizeD, FTileSizeX, AStart, AFinish)
   else FOutputRaw.DotProductsTiledInt8Int8(FNeurons.Count, BStart, BFinish,
-    FVectorSize, FQuantTable, FInputPreparedInt8, FInputScaleInt8,
+    FVectorSize, FQuantTable, FInputPreparedInt8,
     FTileSizeD, FTileSizeX, AStart, AFinish);
 end;
 
@@ -124999,6 +125385,11 @@ begin
     then FInputPreparedInt8.Free;
   FInputPreparedInt8 := nil;
   inherited DisableInt8Input();
+end;
+
+function TNNetConvolutionBase.Int8InputScalePerRow(): boolean;
+begin
+  Result := FPointwise;
 end;
 
 procedure TNNetConvolutionBase.PrepareInputForConvolutionInt8();
@@ -125156,6 +125547,15 @@ procedure TNNetConvolution.DisableOpenCL();
 begin
   inherited DisableOpenCL();
   FreeDotProductCL(FBpDotCL);
+end;
+
+function TNNetConvolution.ShouldOpenCLFP16(): boolean;
+begin
+  // The class test keeps out descendants whose own forward never runs on
+  // OpenCL, such as TNNetTropicalConv.
+  Result := Assigned(FNN) and FNN.FOpenCLFP16 and
+    (FQuantInt8 or FQuantInt4 or
+    (FPointwise and (not FIsTrainable) and NeuralInt8QuantizableClass(Self)));
 end;
 
 function TNNetConvolution.OpenCLBufferBytes(): int64;
@@ -147833,7 +148233,12 @@ begin
       'TNNetALiBiAttention' :       Result := TNNetALiBiAttention.Create(St[0], St[1] = 1, Ft[1], St[2]);
       'TNNetWindowAttention' :      Result := TNNetWindowAttention.Create(St[0], St[5]);
       'TNNetBatchedWindowAttention': Result := TNNetBatchedWindowAttention.Create(St[0], St[1]);
-      'TNNetSwinV2WindowAttention' : Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]);
+      // Ft[1] = 0: no logit scale was saved, the constructor's 1.0 stays.
+      'TNNetSwinV2WindowAttention' :
+        begin
+          Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]);
+          if Ft[1] <> 0 then TNNetSwinV2WindowAttention(Result).SetLogitScale(Ft[1]);
+        end;
       'TNNetSAMVisionAttention' :   Result := TNNetSAMVisionAttention.Create(St[0], St[1], St[2], St[3]);
       'TNNetSinkAttention' :        Result := TNNetSinkAttention.Create(St[0], St[1] = 1, St[2]);
       'TNNetGptOssSinkAttention' :  Result := TNNetGptOssSinkAttention.Create(St[0], St[1] = 1, St[2]);
@@ -147962,7 +148367,7 @@ begin
       'TNNetLogSoftMax' :           Result := TNNetLogSoftMax.Create();
       'TNNetTopK' :                 Result := TNNetTopK.Create(St[0]);
       'TNNetTopKValues' :           Result := TNNetTopKValues.Create(St[0]);
-      'TNNetTopKGate' :             Result := TNNetTopKGate.Create(St[0]);
+      'TNNetTopKGate' :             Result := TNNetTopKGate.Create(St[0], {pRenormalize=}St[1] <> 1);
       'TNNetBiasBalancedTopKGate' : Result := TNNetBiasBalancedTopKGate.Create(St[0], Ft[0]);
       'TNNetExpertChoiceGate' :     Result := TNNetExpertChoiceGate.Create(St[0]);
       'TNNetMoEExpertBankGateUp' :  Result := TNNetMoEExpertBankGateUp.Create(St[0], St[1], St[2], St[3], St[4] > 0);
@@ -148113,16 +148518,34 @@ begin
       'TNNetLRU':                   Result := TNNetLRU.Create();
       'TNNetRGLRU':                 Result := TNNetRGLRU.Create();
       'TNNetCrossWKV':              Result := TNNetCrossWKV.Create(aL[0], St[1] = 1);
-      'TNNetAffineCoupling':        Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]);
-      'TNNetInvertible1x1Conv':     Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]);
-      'TNNetActNorm':               Result := TNNetActNorm.Create(St[2] = 1);
+      // St[2] = 0: no LogDetLossWeight was saved, the constructor's 1.0 stays.
+      'TNNetAffineCoupling':
+        begin
+          Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]);
+          if St[2] = 1 then TNNetAffineCoupling(Result).LogDetLossWeight := Ft[1];
+        end;
+      // St[3] = 0: no LogDetLossWeight was saved, the constructor's 1.0 stays.
+      'TNNetInvertible1x1Conv':
+        begin
+          Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]);
+          if St[3] = 1 then TNNetInvertible1x1Conv(Result).LogDetLossWeight := Ft[0];
+        end;
+      // St[3] = 0: no LogDetLossWeight was saved, the constructor's 1.0 stays.
+      'TNNetActNorm':
+        begin
+          Result := TNNetActNorm.Create(St[2] = 1, {pInitialised=}St[1] = 1);
+          if St[3] = 1 then TNNetActNorm(Result).LogDetLossWeight := Ft[0];
+        end;
       'TNNetTestTimeTraining':      Result := TNNetTestTimeTraining.Create(St[1], St[2]);
       'TNNetTitansMemory':          Result := TNNetTitansMemory.Create(St[2]);
       'TNNetNTMMemory':             Result := TNNetNTMMemory.Create(St[0], St[1], Ft[0]);
       'TNNetKalmanFilterCell':      Result := TNNetKalmanFilterCell.Create();
       'TNNetHamiltonianCell':       Result := TNNetHamiltonianCell.Create(Max(St[2], 1), Ft[0], St[1], St[3] <> 0);
-      'TNNetSelectiveSSM':          Result := TNNetSelectiveSSM.Create(Max(St[0], 1));
-      'TNNetMamba2':                Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0]);
+      'TNNetSelectiveSSM':
+        if St[1] = 1
+          then Result := TNNetSelectiveSSM.CreateJambaInner(Max(St[0], 1), Max(St[2], 1), Ft[0])
+          else Result := TNNetSelectiveSSM.Create(Max(St[0], 1));
+      'TNNetMamba2':                Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0], Max(St[4], 1));
       'TNNetImplicitLongConv':      Result := TNNetImplicitLongConv.Create(Max(St[0], 1));
       'TNNetSpatialGatingUnit':     Result := TNNetSpatialGatingUnit.Create(St[0]);
       'TNNetPolynomialActivation':  Result := TNNetPolynomialActivation.Create();
@@ -148299,7 +148722,11 @@ begin
       if S[0] = 'TNNetALiBiAttention' then Result := TNNetALiBiAttention.Create(St[0], St[1] = 1, Ft[1], St[2]) else
       if S[0] = 'TNNetWindowAttention' then Result := TNNetWindowAttention.Create(St[0], St[5]) else
       if S[0] = 'TNNetBatchedWindowAttention' then Result := TNNetBatchedWindowAttention.Create(St[0], St[1]) else
-      if S[0] = 'TNNetSwinV2WindowAttention' then Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]) else
+      if S[0] = 'TNNetSwinV2WindowAttention' then
+        begin
+          Result := TNNetSwinV2WindowAttention.Create(St[0], St[5]);
+          if Ft[1] <> 0 then TNNetSwinV2WindowAttention(Result).SetLogitScale(Ft[1]);
+        end else
       if S[0] = 'TNNetSAMVisionAttention' then Result := TNNetSAMVisionAttention.Create(St[0], St[1], St[2], St[3]) else
       if S[0] = 'TNNetSinkAttention' then Result := TNNetSinkAttention.Create(St[0], St[1] = 1, St[2]) else
       if S[0] = 'TNNetGptOssSinkAttention' then Result := TNNetGptOssSinkAttention.Create(St[0], St[1] = 1, St[2]) else
@@ -148428,7 +148855,7 @@ begin
       if S[0] = 'TNNetLogSoftMax' then Result := TNNetLogSoftMax.Create() else
       if S[0] = 'TNNetTopK' then Result := TNNetTopK.Create(St[0]) else
       if S[0] = 'TNNetTopKValues' then Result := TNNetTopKValues.Create(St[0]) else
-      if S[0] = 'TNNetTopKGate' then Result := TNNetTopKGate.Create(St[0]) else
+      if S[0] = 'TNNetTopKGate' then Result := TNNetTopKGate.Create(St[0], {pRenormalize=}St[1] <> 1) else
       if S[0] = 'TNNetBiasBalancedTopKGate' then Result := TNNetBiasBalancedTopKGate.Create(St[0], Ft[0]) else
       if S[0] = 'TNNetExpertChoiceGate' then Result := TNNetExpertChoiceGate.Create(St[0]) else
       if S[0] = 'TNNetMoEExpertBankGateUp' then Result := TNNetMoEExpertBankGateUp.Create(St[0], St[1], St[2], St[3], St[4] > 0) else
@@ -148579,16 +149006,33 @@ begin
       if S[0] = 'TNNetLRU' then Result := TNNetLRU.Create() else
       if S[0] = 'TNNetRGLRU' then Result := TNNetRGLRU.Create() else
       if S[0] = 'TNNetCrossWKV' then Result := TNNetCrossWKV.Create(aL[0], St[1] = 1) else
-      if S[0] = 'TNNetAffineCoupling' then Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]) else
-      if S[0] = 'TNNetInvertible1x1Conv' then Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]) else
-      if S[0] = 'TNNetActNorm' then Result := TNNetActNorm.Create(St[2] = 1) else
+      if S[0] = 'TNNetAffineCoupling' then
+        begin
+          Result := TNNetAffineCoupling.Create(St[0] = 1, St[1] = 1, Ft[0]);
+          if St[2] = 1 then TNNetAffineCoupling(Result).LogDetLossWeight := Ft[1];
+        end else
+      if S[0] = 'TNNetInvertible1x1Conv' then
+        begin
+          Result := TNNetInvertible1x1Conv.Create(St[2] = 1, St[1]);
+          if St[3] = 1 then TNNetInvertible1x1Conv(Result).LogDetLossWeight := Ft[0];
+        end else
+      if S[0] = 'TNNetActNorm' then
+        begin
+          Result := TNNetActNorm.Create(St[2] = 1, {pInitialised=}St[1] = 1);
+          if St[3] = 1 then TNNetActNorm(Result).LogDetLossWeight := Ft[0];
+        end else
       if S[0] = 'TNNetTestTimeTraining' then Result := TNNetTestTimeTraining.Create(St[1], St[2]) else
       if S[0] = 'TNNetTitansMemory' then Result := TNNetTitansMemory.Create(St[2]) else
       if S[0] = 'TNNetNTMMemory' then Result := TNNetNTMMemory.Create(St[0], St[1], Ft[0]) else
       if S[0] = 'TNNetKalmanFilterCell' then Result := TNNetKalmanFilterCell.Create() else
       if S[0] = 'TNNetHamiltonianCell' then Result := TNNetHamiltonianCell.Create(Max(St[2], 1), Ft[0], St[1], St[3] <> 0) else
-      if S[0] = 'TNNetSelectiveSSM' then Result := TNNetSelectiveSSM.Create(Max(St[0], 1)) else
-      if S[0] = 'TNNetMamba2' then Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0]) else
+      if S[0] = 'TNNetSelectiveSSM' then
+        begin
+          if St[1] = 1
+            then Result := TNNetSelectiveSSM.CreateJambaInner(Max(St[0], 1), Max(St[2], 1), Ft[0])
+            else Result := TNNetSelectiveSSM.Create(Max(St[0], 1));
+        end else
+      if S[0] = 'TNNetMamba2' then Result := TNNetMamba2.Create(Max(St[0], 1), Max(St[1], 1), Max(St[2], 1), Max(St[3], 1), Ft[0], Max(St[4], 1)) else
       if S[0] = 'TNNetImplicitLongConv' then Result := TNNetImplicitLongConv.Create(Max(St[0], 1)) else
       if S[0] = 'TNNetSpatialGatingUnit' then Result := TNNetSpatialGatingUnit.Create(St[0]) else
       if S[0] = 'TNNetPolynomialActivation' then Result := TNNetPolynomialActivation.Create() else
@@ -153437,25 +153881,43 @@ end;
 function TNNet.EnableInt8Input(): integer;
 var
   LayerCnt: integer;
-  CurrentLayer: TNNetLayer;
+  CurrentLayer: TNNetLayerConcatedWeights;
   LastLayerIdx: integer;
 begin
   Result := 0;
   LastLayerIdx := GetLastLayerIdx();
   for LayerCnt := 0 to LastLayerIdx do
   begin
-    CurrentLayer := FLayers[LayerCnt];
-    if CurrentLayer is TNNetLayerConcatedWeights then
+    if FLayers[LayerCnt] is TNNetLayerConcatedWeights then
     begin
-      if TNNetLayerConcatedWeights(CurrentLayer).WeightsQuantizedInt8 then
-        CurrentLayer.EnableInt8Input();
-      // Count every layer holding the copy: what this call armed (it refuses
-      // without a prev layer) plus the int4 layers, which arm it themselves.
-      if Assigned(TNNetLayerConcatedWeights(CurrentLayer).InputCopyInt8)
-        then Inc(Result);
+      CurrentLayer := TNNetLayerConcatedWeights(FLayers[LayerCnt]);
+      if CurrentLayer.SupportsInt8Input() then
+      begin
+        if CurrentLayer.WeightsQuantizedInt8 then
+          CurrentLayer.EnableInt8Input();
+        // Count every layer holding the copy: what this call armed (it refuses
+        // without a prev layer) plus the int4 layers, which arm it themselves.
+        if Assigned(CurrentLayer.InputCopyInt8) then Inc(Result);
+      end;
     end;
   end;
 end;
+
+{$IFDEF OpenCL}
+function TNNet.CountOpenCLFP16Layers(): integer;
+var
+  LayerCnt: integer;
+  LastLayerIdx: integer;
+begin
+  Result := 0;
+  LastLayerIdx := GetLastLayerIdx();
+  for LayerCnt := 0 to LastLayerIdx do
+  begin
+    if (FLayers[LayerCnt] is TNNetLayerConcatedWeights) and
+      TNNetLayerConcatedWeights(FLayers[LayerCnt]).FP16Active then Inc(Result);
+  end;
+end;
+{$ENDIF}
 
 procedure TNNet.DisableInt8Input();
 var
@@ -154978,9 +155440,11 @@ end;
 function TNNetLayer.LinkWeightsFrom(Owner: TNNetLayer): boolean;
 begin
   Result := LinkNeuronsFrom(Owner);
+  if not Result then exit;
+  SetInitialisedFrom(Owner);
   // Derived per-layer caches (tap tables, exp(A_log), ...) are rebuilt from
   // the shared neurons by the same hook a weight load fires.
-  if Result then AfterWeightUpdate();
+  AfterWeightUpdate();
 end;
 
 procedure TNNetLayer.DetachFromWeightOwner();
@@ -157294,6 +157758,7 @@ begin
       );
     end;
   end;
+  SetInitialisedFrom(Origin);
   AfterWeightUpdate();
 end;
 
@@ -157372,6 +157837,7 @@ begin
       );
     end;
   end;
+  SetInitialisedFrom(Origin);
   AfterWeightUpdate();
 end;
 
@@ -157510,7 +157976,12 @@ begin
       );
     end;
   end;
+  SetInitialisedFrom(Origin);
   AfterWeightUpdate();
+end;
+
+procedure TNNetLayer.SetInitialisedFrom(Origin: TNNetLayer);
+begin
 end;
 
 procedure TNNetLayer.CopyInertia(Origin: TNNetLayer);

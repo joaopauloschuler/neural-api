@@ -554,6 +554,8 @@ type
     // NEVER loosen past it; fix the model instead).
     procedure AssertLogitParityWithFixture(NN: TNNet;
       const LogitsFileName: string; SeqLen, Vocab: integer);
+    procedure AssertSwinV2LogitsMatchFixture(NN: TNNet;
+      const Config: TSwinConfig);
     // BERT parity loop: feeds every "sequences"/"token_types" pair of the
     // reference fixture (JSON {"sequences", "token_types", "hidden",
     // "pooler"}) through NN as a (SeqLen,1,2) volume (ch0=token id,
@@ -723,6 +725,9 @@ type
     procedure TestChatEngineLoadsGGUF;
     procedure TestChatEngineGGUFSamplingDefaults;
     procedure TestChatLogitAgreementPico;
+    procedure TestLlamaChatInt8InputTakesInt8Path;
+    procedure TestLlamaChatInt8InputPrefillWindowParity;
+    procedure TestLlamaChatFP16OpenCLParity;
     procedure TestChatReducedPrecisionRealCheckpoint;
     // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
     procedure TestQwen35ChatProfileSyncReport;
@@ -777,6 +782,8 @@ type
     procedure TestQwen2LogitParity;
     procedure TestQwen3LogitParity;
     procedure TestQwen3MoeLogitParity;
+    procedure TestQwen3MoeFP16OpenCLParity;
+    procedure TestMoEInt8InputLogitDrift;
     procedure TestQwen3MoeMixedLogitParity;
     procedure TestLlama4ConfigParity;
     procedure TestLlama4LogitParity;
@@ -805,10 +812,14 @@ type
     // the CPU twin; every TNNetMamba2 must run on OpenCL.
     procedure TestMamba2FullForwardOpenCLParity;
     procedure TestNemotronHFullForwardOpenCLParity;
+    procedure TestNemotronHGroupedNormFullForwardOpenCLParity;
+    procedure TestMamba2GroupedNormFullForwardOpenCLParity;
     // tiny_mamba2 / tiny_nemotronh stepped one token at a time through
     // TNNetStreamingDecoder must match one full forward (TNNetMamba2 state).
     procedure TestMamba2StreamedDecodeParity;
     procedure TestNemotronHStreamedDecodeParity;
+    procedure TestNemotronHGroupedNormStreamedDecodeParity;
+    procedure TestMamba2GroupedNormStreamedDecodeParity;
     procedure TestMamba2StreamedDecodeOpenCLParity;
     procedure TestNemotronHStreamedDecodeOpenCLParity;
     // tiny_rwkv decoded on OpenCL against the CPU twin: every TNNetTokenShift
@@ -897,10 +908,22 @@ type
     procedure TestRWKVLogitParity;
     procedure TestMambaLogitParity;
     procedure TestFalconMambaLogitParity;
+    procedure TestFalconMambaSaveLoadKeepsLogits;
     procedure TestMamba2LogitParity;
     procedure TestRecurrentGemmaLogitParity;
     procedure TestJambaLogitParity;
+    procedure TestJambaSaveLoadKeepsLogits;
     procedure TestNemotronHLogitParity;
+    procedure TestNemotronHGroupedNormLogitParity;
+    procedure TestNemotronHBackbonePrefixLogitParity;
+    procedure TestNemotronHConfigNonFiniteNumbers;
+    procedure TestMamba2ConfigNonFiniteNumbers;
+    procedure TestMamba2GroupedNormLogitParity;
+    procedure TestMamba2FullWidthNormLogitParity;
+    procedure TestMamba2NormGroupCount;
+    procedure TestChatEngineConfigNonFiniteNumbers;
+    procedure TestNemotronHConfigRecentBlockNames;
+    procedure TestNemotronHConfigAttentionHeadDim;
     procedure TestNemotronHMoELogitParity;
     procedure TestNemotronHMoEPerBlockRoutingBias;
     procedure TestBloomLogitParity;
@@ -948,6 +971,7 @@ type
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
     procedure TestDeepSeekV2LogitParity;
+    procedure TestDeepSeekV2SaveLoadKeepsLogits;
     procedure TestDeepSeekV2YarnMScaleLogitParity;
     procedure TestGPTNeoConfigFromJSONFile;
     procedure TestGPTNeoLogitParity;
@@ -1531,6 +1555,7 @@ type
     procedure TestMaxViTLogitParity;
     procedure TestSwinV2ConfigFromJSONFile;
     procedure TestSwinV2ImageClassificationParity;
+    procedure TestSwinV2SaveLoadKeepsLogits;
     procedure TestVGGConfigParity;
     procedure TestVGGLogitParity;
     procedure TestVGGFeatureTaps;
@@ -8894,6 +8919,8 @@ end;
 // copy of the same model direct-loads nothing and still ends up int4.
 // Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestLlamaGGUFQ4_0DirectInt4Load;
+const
+  SingleEpsilon = 1.1920929e-7; // 2^-23
 var
   NNFP32, NNDirect, NNRequant: TNNet;
   Config, ConfigG: TLlamaConfig;
@@ -8903,7 +8930,7 @@ var
   Input, OutFP32, OutDirect, OutRequant: TNNetVolume;
   i, s2, SeqLen, Vocab: integer;
   DirectCount, DirectInt4Layers, RequantInt4Layers, Q8DirectCount: integer;
-  DirectDiff, RequantDiff: double;
+  DirectDiff, RequantDiff, RoundingTolerance: double;
 
   // Sum of |A - B| over the whole logit block.
   function AbsDiffSum(A, B: TNNetVolume): double;
@@ -8969,6 +8996,7 @@ begin
     Input.ReSize(SeqLen, 1, 1);
     DirectDiff := 0;
     RequantDiff := 0;
+    RoundingTolerance := 0;
     for s2 := 0 to 2 do
     begin
       for i := 0 to SeqLen - 1 do
@@ -8978,12 +9006,13 @@ begin
       NNRequant.Compute(Input); NNRequant.GetOutput(OutRequant);
       DirectDiff := DirectDiff + AbsDiffSum(OutDirect, OutFP32);
       RequantDiff := RequantDiff + AbsDiffSum(OutRequant, OutFP32);
+      RoundingTolerance := RoundingTolerance + SingleEpsilon * OutFP32.GetSumAbs();
     end;
-    // The direct route carries the checkpoint codes; the old route
-    // re-quantizes them through int8, so it can only be further away.
+    // Both routes may hold the same codes with block scales one single-precision
+    // step apart: the tolerance is one relative epsilon per logit.
     AssertTrue('direct sum |diff| ' + FloatToStr(DirectDiff) +
       ' must not exceed the requantized sum |diff| ' + FloatToStr(RequantDiff),
-      DirectDiff <= RequantDiff);
+      DirectDiff <= RequantDiff + RoundingTolerance);
     AssertTrue('the int4 forward must still track the FP32 forward: ' +
       FloatToStr(DirectDiff), DirectDiff < 0.5 * OutFP32.Size * 3);
 
@@ -12869,6 +12898,168 @@ begin
   end;
 end;
 
+// The int8 tiny_qwen3_moe and tiny_olmoe nets with TNNet.EnableInt8Input
+// against the same net before the call: every linear and every bank takes it.
+procedure TTestNeuralPretrained.TestMoEInt8InputLogitDrift;
+const
+  SeqLen = 8;
+
+  procedure CheckNet(NN: TNNet; const Config: TLlamaConfig;
+    const What: string);
+  var
+    Input, LogitsFP32Input, LogitsInt8Input: TNNetVolume;
+    LayerPos, TokenPos, LinearCount, BankCount: integer;
+    RelativeDrift: double;
+  begin
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    LogitsFP32Input := TNNetVolume.Create();
+    LogitsInt8Input := TNNetVolume.Create();
+    try
+      LinearCount := 0;
+      BankCount := 0;
+      for LayerPos := 0 to NN.GetLastLayerIdx() do
+        if NN.Layers[LayerPos] is TNNetConvolution then Inc(LinearCount)
+        else if NN.Layers[LayerPos] is TNNetMoEExpertBankBase then
+          Inc(BankCount);
+      AssertEquals(What + ': banks', 2 * Config.NumLayers, BankCount);
+      for TokenPos := 0 to SeqLen - 1 do
+        Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+      NN.Compute(Input);
+      NN.GetOutput(LogitsFP32Input);
+      AssertEquals(What + ': linears + banks hold the int8 input copy',
+        LinearCount + BankCount, NN.EnableInt8Input());
+      NN.Compute(Input);
+      NN.GetOutput(LogitsInt8Input);
+      RelativeDrift := MaxAbsVolumeDiff(LogitsFP32Input, LogitsInt8Input) /
+        LogitsFP32Input.GetMaxAbs();
+      WriteLn(Format('  %s int8 input, %d linears + %d banks: max |diff| / ' +
+        'max |logit| = %.3e', [What, LinearCount, BankCount, RelativeDrift]));
+      AssertTrue(What + ': relative drift ' + FloatToStr(RelativeDrift) +
+        ' in (0, 5e-2)', (RelativeDrift > 0) and (RelativeDrift < 5e-2));
+    finally
+      LogitsInt8Input.Free;
+      LogitsFP32Input.Free;
+      Input.Free;
+    end;
+  end;
+
+var
+  NN: TNNet;
+  Config: TLlamaConfig;
+begin
+  NN := BuildQwen3MoeFromSafeTensorsEx(FixturePath('tiny_qwen3_moe.safetensors'),
+    Config, SeqLen, {pTrainable=}false,
+    FixturePath('tiny_qwen3_moe_config.json'), {pQuantizeInt8=}true);
+  try
+    CheckNet(NN, Config, 'tiny_qwen3_moe');
+  finally
+    NN.Free;
+  end;
+  NN := BuildOlmoeFromSafeTensorsEx(FixturePath('tiny_olmoe.safetensors'),
+    Config, SeqLen, {pTrainable=}false,
+    FixturePath('tiny_olmoe_config.json'), {pQuantizeInt8=}true);
+  try
+    CheckNet(NN, Config, 'tiny_olmoe');
+  finally
+    NN.Free;
+  end;
+end;
+
+// The tiny_qwen3_moe forward on OpenCL with TNNet.OpenCLFP16 against the same
+// forward without it, with FP32 and with int8 weights. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen3MoeFP16OpenCLParity;
+{$IFDEF OpenCL}
+const
+  SeqLen = 4;
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+
+  procedure ComputeLogits(QuantizeInt8, HalfActivations: boolean;
+    Logits: TNNetVolume);
+  var
+    NN: TNNet;
+    Config: TLlamaConfig;
+    Input: TNNetVolume;
+    What: string;
+    LayerPos, TokenPos, BankCount: integer;
+    IsGateUp: boolean;
+  begin
+    What := Format('int8 %s, half activations %s',
+      [BoolToStr(QuantizeInt8, 'on', 'off'),
+       BoolToStr(HalfActivations, 'on', 'off')]);
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    NN := BuildQwen3MoeFromSafeTensorsEx(
+      FixturePath('tiny_qwen3_moe.safetensors'), Config, SeqLen,
+      {pTrainable=}false, FixturePath('tiny_qwen3_moe_config.json'),
+      QuantizeInt8);
+    try
+      NN.OpenCLFP16 := HalfActivations;
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      NN.ForceOpenCL(true);
+      for TokenPos := 0 to SeqLen - 1 do
+        Input.FData[TokenPos] := (3 * TokenPos + 1) mod Config.VocabSize;
+      NN.Compute(Input);
+      NN.GetOutput(Logits);
+      BankCount := 0;
+      for LayerPos := 0 to NN.GetLastLayerIdx() do
+      begin
+        IsGateUp := NN.Layers[LayerPos] is TNNetMoEExpertBankGateUp;
+        if not (IsGateUp or (NN.Layers[LayerPos] is TNNetMoEExpertBankDown)) then
+          continue;
+        Inc(BankCount);
+        AssertEquals(What + ': bank FP16Active', HalfActivations,
+          TNNetLayerConcatedWeights(NN.Layers[LayerPos]).FP16Active);
+        AssertTrue(What + ': bank ran on OpenCL',
+          NN.Layers[LayerPos].ForwardGPUCnt > 0);
+        // The gate|up bank binds the half copy the router linear cast.
+        AssertEquals(What + ': casts of bank ' + IntToStr(LayerPos),
+          Ord(HalfActivations and not IsGateUp),
+          NN.Layers[LayerPos].OpenCLCastFP16LaunchCount());
+      end;
+      AssertEquals(What + ': banks', 2 * Config.NumLayers, BankCount);
+    finally
+      NN.Free;
+      Input.Free;
+    end;
+  end;
+
+var
+  LogitsFP32, LogitsFP16: TNNetVolume;
+  QuantizeInt8: boolean;
+  RelativeDrift: double;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  LogitsFP32 := TNNetVolume.Create();
+  LogitsFP16 := TNNetVolume.Create();
+  try
+    for QuantizeInt8 := false to true do
+    begin
+      ComputeLogits(QuantizeInt8, false, LogitsFP32);
+      ComputeLogits(QuantizeInt8, true, LogitsFP16);
+      RelativeDrift := MaxAbsVolumeDiff(LogitsFP32, LogitsFP16) /
+        LogitsFP32.GetMaxAbs();
+      WriteLn(Format('  tiny_qwen3_moe fp16, int8 weights %s: max |diff| / ' +
+        'max |logit| = %.3e', [BoolToStr(QuantizeInt8, 'on', 'off'),
+        RelativeDrift]));
+      AssertTrue('relative drift ' + FloatToStr(RelativeDrift) +
+        ' in (0, 1e-2)', (RelativeDrift > 0) and (RelativeDrift < 1e-2));
+    end;
+  finally
+    LogitsFP16.Free;
+    LogitsFP32.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // Verifies the Qwen3-MoE MIXED dense/MoE stack import path (the follow-up to
 // TestQwen3MoeLogitParity, which only covers the uniform all-MoE stack).
 // tests/fixtures/tiny_qwen3_moe_mixed.* is a pico randomly-initialized
@@ -14881,6 +15072,24 @@ begin
   {$ENDIF}
 end;
 
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormFullForwardOpenCLParity;
+begin
+  {$IFDEF OpenCL}
+  RunFullForwardOpenCLParity('tiny_nemotronh_groups', 8, TNNetMamba2);
+  {$ELSE}
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+  {$ENDIF}
+end;
+
+procedure TTestNeuralPretrained.TestMamba2GroupedNormFullForwardOpenCLParity;
+begin
+  {$IFDEF OpenCL}
+  RunFullForwardOpenCLParity('tiny_mamba2_groups', 8, TNNetMamba2);
+  {$ELSE}
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+  {$ENDIF}
+end;
+
 // The streamed logits at position T must equal row T of the full forward, which
 // holds only if every recurrent layer carries its state between the steps.
 // Coded by Claude (AI).
@@ -14937,6 +15146,16 @@ end;
 procedure TTestNeuralPretrained.TestNemotronHStreamedDecodeParity;
 begin
   RunStreamedDecodeFullParity('tiny_nemotronh', 8);
+end;
+
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormStreamedDecodeParity;
+begin
+  RunStreamedDecodeFullParity('tiny_nemotronh_groups', 8);
+end;
+
+procedure TTestNeuralPretrained.TestMamba2GroupedNormStreamedDecodeParity;
+begin
+  RunStreamedDecodeFullParity('tiny_mamba2_groups', 8);
 end;
 
 procedure TTestNeuralPretrained.TestMamba2StreamedDecodeOpenCLParity;
@@ -17939,6 +18158,314 @@ begin
   end;
 end;
 
+// --int8-input under --cpu --int8: every linear of tiny_llama runs
+// int8 x int8, the notice counts them, and the logits drift within 5e-2.
+procedure TTestNeuralPretrained.TestLlamaChatInt8InputTakesInt8Path;
+const
+  Ctx = '16';
+  PromptLen = 4;
+  TokenCount = 10;
+  PositionCount = 4;
+  Vocab = 11;
+var
+  Dir, ErrorMsg: string;
+  Engine: TChatEngine;
+  Args: TStringList;
+  Opt: TChatOptions;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, LayerPos, LinearCount: integer;
+  ArgmaxAgree, FirstFreeRunDiff: integer;
+  MaxRelDrift: double;
+begin
+  Dir := MakeChatModelDir('llama');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+  Engine := TChatEngine.Create();
+  Args := TStringList.Create();
+  try
+    // No EOS id in the vocabulary: both replies run to the token cap.
+    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+    Args.AddStrings([Dir, '--greedy', '--max-new-tokens', '4', '--cpu',
+      '--int8', '--int8-input', '--ctx', Ctx]);
+    AssertTrue('chat options parse', ParseArgs(Args, Opt));
+    FNotices := '';
+    Engine.OnNotice := @CaptureNotice;
+    ErrorMsg := '';
+    if not Engine.LoadModel(Opt, ErrorMsg) then Fail('LoadModel: ' + ErrorMsg);
+    Engine.GenerateFromIds(Prompt, Engine.Opt);
+    LinearCount := 0;
+    for LayerPos := 0 to Engine.NN.CountLayers() - 1 do
+      if Engine.NN.Layers[LayerPos] is TNNetConvolution then
+      begin
+        Inc(LinearCount);
+        AssertTrue('linear ' + IntToStr(LayerPos) + ' runs int8 x int8',
+          TNNetConvolution(Engine.NN.Layers[LayerPos]).
+            ShouldComputeQuantInt8InputCPU());
+      end;
+    AssertTrue('the net has linears', LinearCount > 0);
+    AssertTrue('the notice counts ' + IntToStr(LinearCount) + ' linears: ' +
+      FNotices, Pos('[--int8-input: ' + IntToStr(LinearCount) +
+        ' layers hold int8 codes of their input (one scale per token) and' +
+        ' multiply them by their quantized weights', FNotices) > 0);
+    RunChatLogitAgreement(Dir, ['--cpu', '--int8', '--ctx', Ctx],
+      ['--cpu', '--int8', '--int8-input', '--ctx', Ctx], '',
+      Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
+      FirstFreeRunDiff);
+    WriteLn(Format('  int8 input: %d linears, MaxRelDrift=%.3e ' +
+      'ArgmaxAgree=%d/%d', [LinearCount, MaxRelDrift, ArgmaxAgree,
+      PositionCount]));
+    AssertTrue('int8 input against FP32 input: drift ' +
+      FloatToStr(MaxRelDrift) + ' in (0, 5e-2)',
+      (MaxRelDrift > 0) and (MaxRelDrift < 5e-2));
+  finally
+    Args.Free;
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// The int8-input path under --int8 (tiny_llama) and --int4 (tiny_llama_chat,
+// rows of 32): --prefill-window 4 gives the greedy reply ids of width-1 prefill.
+procedure TTestNeuralPretrained.TestLlamaChatInt8InputPrefillWindowParity;
+const
+  Ctx = 16;
+  PromptLen = 7;
+  MaxNew = 8;
+  WindowLen = 4;
+var
+  Dir: string;
+
+  // Every linear of Net takes the int8-input path.
+  procedure CheckInt8InputLinears(Net: TNNet; const NetName: string);
+  var
+    LayerPos, LinearCount: integer;
+  begin
+    LinearCount := 0;
+    for LayerPos := 0 to Net.GetLastLayerIdx() do
+      if Net.Layers[LayerPos] is TNNetConvolution then
+      begin
+        Inc(LinearCount);
+        AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+          ' takes the int8-input path', TNNetConvolution(Net.Layers[LayerPos]).
+          ShouldComputeQuantInt8InputCPU());
+      end;
+    AssertTrue(NetName + ' has linears', LinearCount > 0);
+  end;
+
+  procedure RunTurn(const WeightFlags: array of string; PrefillWindow,
+    Vocab: integer; out Turn: TChatTurnRecord);
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    ErrorMsg: string;
+    Prompt: TNeuralIntegerArray;
+    TokenPos: integer;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.AddStrings([Dir, '--greedy', '--cpu', '--ctx', IntToStr(Ctx),
+        '--max-new-tokens', IntToStr(MaxNew), '--prefill-window',
+        IntToStr(PrefillWindow)]);
+      Args.AddStrings(WeightFlags);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      ErrorMsg := '';
+      if not Engine.LoadModel(Opt, ErrorMsg) then Fail('LoadModel: ' + ErrorMsg);
+      SetLength(Prompt, PromptLen);
+      for TokenPos := 0 to PromptLen - 1 do
+        Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      Turn.Reply := Engine.GenerateFromIds(Prompt, Engine.Opt);
+      Turn.Completion := Engine.LastCompletionTokens;
+      Turn.Cached := Copy(Engine.CachedTokens);
+      CheckInt8InputLinears(Engine.NN, WeightFlags[0] + ' net');
+      if PrefillWindow > 0 then
+        CheckInt8InputLinears(Engine.WindowNN, WeightFlags[0] + ' window net');
+      AssertEquals(WeightFlags[0] + ': prefill windows fed',
+        Ord(PrefillWindow > 0), Engine.LastPrefillWindows);
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  procedure CheckWeightMode(const Stem: string;
+    const WeightFlags: array of string; Vocab: integer);
+  var
+    Reference, Windowed: TChatTurnRecord;
+  begin
+    Dir := MakeChatModelDir(Stem);
+    try
+      // No EOS id in the vocabulary: every reply runs to the token cap.
+      WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+      RunTurn(WeightFlags, 0, Vocab, Reference);
+      RunTurn(WeightFlags, WindowLen, Vocab, Windowed);
+      AssertEquals(WeightFlags[0] + ': reply tokens', MaxNew,
+        Reference.Completion);
+      AssertSameChatTurn(Reference, Windowed, WeightFlags[0]);
+    finally
+      RemoveChatModelDir(Dir);
+    end;
+  end;
+
+begin
+  CheckWeightMode('llama', ['--int8', '--int8-input'],
+    {Vocab=}11);
+  CheckWeightMode('llama_chat', ['--int4'], {Vocab=}8);
+end;
+
+// --gpu --experimental-fp16 against --gpu under --int8, --fp32 (tiny_llama) and
+// --int4 (tiny_llama_chat, rows of 32), prefill windows 0 and 4.
+procedure TTestNeuralPretrained.TestLlamaChatFP16OpenCLParity;
+{$IFDEF OpenCL}
+const
+  Ctx = 16;
+  PromptLen = 6;
+  TokenCount = 8;
+  PositionCount = 4;
+  // q, k, v, o, gate+up, down of 2 blocks and the LM head, in both checkpoints.
+  LinearCount = 13;
+  MaxDriftLimit = 1e-2;
+  WindowChoices: array[0..1] of integer = (0, 4);
+var
+  Dir: string;
+  Prompt: TNeuralIntegerArray;
+  HasOpenCLDevice: boolean;
+
+  // Every linear of Net has an OpenCL kernel, ran on it (the LM head only when
+  // LMHeadRuns), is int4 iff IsInt4, and is counted by CountOpenCLFP16Layers.
+  procedure CheckFP16Linears(Net: TNNet; const NetName: string;
+    LMHeadRuns, IsInt4: boolean);
+  var
+    LayerPos, OpenCLLinearCount: integer;
+    Layer: TNNetLayer;
+  begin
+    OpenCLLinearCount := 0;
+    for LayerPos := 0 to Net.GetLastLayerIdx() do
+    begin
+      Layer := Net.Layers[LayerPos];
+      if (Layer is TNNetPointwiseConvLinear) and Layer.HasOpenCL then
+      begin
+        Inc(OpenCLLinearCount);
+        AssertEquals(NetName + ' linear ' + IntToStr(LayerPos) + ' is int4',
+          IsInt4, TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4);
+        if LMHeadRuns or (LayerPos < Net.GetLastLayerIdx()) then
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+      end;
+    end;
+    AssertEquals(NetName + ': linears with an OpenCL kernel', LinearCount,
+      OpenCLLinearCount);
+    AssertEquals(NetName + ': layers on the half path', OpenCLLinearCount,
+      Net.CountOpenCLFP16Layers());
+  end;
+
+  // Loads WeightFlag with --experimental-fp16; checks the counts and the notice.
+  procedure CheckFP16Load(const WeightFlag: string; WindowLen: integer);
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    ErrorMsg: string;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(Dir);
+      Args.Add('--greedy'); Args.Add('--gpu'); Args.Add(WeightFlag);
+      Args.Add('--experimental-fp16');
+      Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
+      Args.Add('--max-new-tokens'); Args.Add('2');
+      Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Engine.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+      HasOpenCLDevice := Assigned(Engine.GpuCL);
+      if not HasOpenCLDevice then exit;
+      AssertEquals(WeightFlag + ': window twin', WindowLen > 0,
+        Assigned(Engine.WindowNN));
+      Engine.GenerateFromIds(Prompt, Engine.Opt);
+      CheckFP16Linears(Engine.NN, WeightFlag + ' net', true,
+        WeightFlag = '--int4');
+      // A prefill window stops before the LM head.
+      if WindowLen > 0 then
+        CheckFP16Linears(Engine.WindowNN, WeightFlag + ' window twin', false,
+          WeightFlag = '--int4');
+      AssertTrue('the notice prints the count: ' + FNotices,
+        Pos('[--experimental-fp16: the OpenCL matmuls of ' +
+        IntToStr(LinearCount) + ' layers read their activations as half;',
+        FNotices) > 0);
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  procedure CheckFP16Agreement(const WeightFlag: string; WindowLen: integer);
+  var
+    CaseName: string;
+    MaxRelDrift: double;
+    ArgmaxAgree, FirstFreeRunDiff: integer;
+  begin
+    CaseName := WeightFlag + ' prefill window ' + IntToStr(WindowLen);
+    RunChatLogitAgreement(Dir,
+      ['--gpu', WeightFlag, '--ctx', IntToStr(Ctx),
+       '--prefill-window', IntToStr(WindowLen)],
+      ['--gpu', WeightFlag, '--ctx', IntToStr(Ctx),
+       '--prefill-window', IntToStr(WindowLen), '--experimental-fp16'],
+      '', Prompt, PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree,
+      FirstFreeRunDiff);
+    WriteLn(Format('  fp16 %s: MaxRelDrift=%.3e ArgmaxAgree=%d/%d',
+      [CaseName, MaxRelDrift, ArgmaxAgree, PositionCount]));
+    // 0 would mean that both sides ran the same kernels.
+    AssertTrue(CaseName + ': drift ' + FloatToStr(MaxRelDrift) +
+      ' in (0, 1e-2)', (MaxRelDrift > 0) and (MaxRelDrift < MaxDriftLimit));
+    AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
+  end;
+
+  // Load and agreement checks of WeightFlag on the tiny_<Stem> checkpoint for
+  // every prefill window.
+  procedure CheckWeightMode(const Stem, WeightFlag: string; Vocab: integer);
+  var
+    TokenPos, Choice: integer;
+  begin
+    Dir := MakeChatModelDir(Stem);
+    try
+      SetLength(Prompt, PromptLen);
+      for TokenPos := 0 to PromptLen - 1 do
+        Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      // No EOS id in the vocabulary: both replies run to the token cap.
+      WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+      for Choice := 0 to High(WindowChoices) do
+      begin
+        CheckFP16Load(WeightFlag, WindowChoices[Choice]);
+        if not HasOpenCLDevice then exit;
+        CheckFP16Agreement(WeightFlag, WindowChoices[Choice]);
+      end;
+    finally
+      RemoveChatModelDir(Dir);
+    end;
+  end;
+
+begin
+  CheckWeightMode('llama', '--int8', {Vocab=}11);
+  if not HasOpenCLDevice then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    exit;
+  end;
+  CheckWeightMode('llama_chat', '--int4', {Vocab=}8);
+  CheckWeightMode('llama', '--fp32', {Vocab=}11);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // Opt-in: NEURAL_CHAT_CHECK_DIR names a checkpoint folder; the flag sets and
 // limits come from NEURAL_CHAT_CHECK_{REF_FLAGS,FLAGS,MAX_DRIFT,MIN_AGREE}.
 procedure TTestNeuralPretrained.TestChatReducedPrecisionRealCheckpoint;
@@ -19532,10 +20059,10 @@ end;
 // session production wraps it in, the width-256 borrowing twin's
 // NonWeightBytes stay within 2x its layer outputs (the convolution kernels'
 // FOutputRaw and bias rows are the rest); every TNNetGatedDeltaNet keeps one
-// scratch row and two matrix-state rows instead of 256 BPTT rows; the same
+// scratch row and one state row instead of 256 BPTT rows; the same
 // graph built trainable costs more than twice as much; SetTrainable(true)
 // after the build brings the BPTT caches back; and the inference forward
-// (two alternating state rows) matches the trainable forward within 1e-4.
+// (one state row, updated in place) matches the trainable forward within 1e-4.
 // The fixture config caps the context at 16, so a copy with a 4096 cap is
 // written to a temp file. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestQwen35BorrowedTwinInferenceMemory;
@@ -19605,7 +20132,7 @@ begin
       begin
         Inc(DeltaCnt);
         if FirstTrainedDelta = nil then FirstTrainedDelta := TrainedLayer;
-        // One scratch row, two state rows and FDecS against 256 BPTT rows.
+        // One scratch row, one state row and FDecS against 256 BPTT rows.
         AssertTrue(Format('DeltaNet at %d: twin %d bytes vs trainable %d',
           [LayerCnt, TwinLayer.NonWeightBytes(), TrainedLayer.NonWeightBytes()]),
           8 * TwinLayer.NonWeightBytes() < TrainedLayer.NonWeightBytes());
@@ -19640,7 +20167,7 @@ begin
     Solo.SetTrainable({pTrainable=}false);
     AssertEquals('SetTrainable(false) releases them again',
       SoloInferenceBytes, Solo.GetLastLayer().NonWeightBytes());
-    // The inference net's two alternating state rows against the trainable
+    // The inference net's one state row against the trainable
     // net's per-step cache; 1e-4 because AVX builds sum the low-memory and the
     // tiled dot products in different orders.
     Inference16 := BuildQwen35FromSafeTensorsEx(
@@ -19731,57 +20258,89 @@ begin
   end;
 end;
 
-// Same under OpenCL (PoCL here): the borrowed twin armed in the owner's
-// context holds the owner's resident int4 codes, runs its projections on the
-// device and matches a twin that uploaded its own copy. Coded by Claude (AI).
+// Same under OpenCL, with FP32 and half activations: the twin holds the
+// owner's resident int4 codes and matches a twin that uploaded its own copy.
 procedure TTestNeuralPretrained.TestLlamaBorrowedTwinInt4OpenCLParity;
 {$IFDEF OpenCL}
 const
   SeqLen = 4;
+  LinearCount = 13; // q, k, v, o, gate+up, down of 2 blocks and the LM head
 var
-  Owner, Reference, Twin: TNNet;
-  Input, OutReference, OutTwin: TNNetVolume;
   PlatformId: cl_platform_id;
   DeviceId: cl_device_id;
-  T, Vocab: integer;
+  OutFP32, OutFP16: TNNetVolume;
+  HalfDrift: TNeuralFloat;
+
+  // Leaves the borrowing twin's logits in OutTwin; HalfActivations sets
+  // TNNet.OpenCLFP16 on the owner and on both width-SeqLen nets.
+  procedure CheckBorrowedTwin(HalfActivations: boolean; OutTwin: TNNetVolume);
+  var
+    Owner, Reference, Twin: TNNet;
+    Input, OutReference: TNNetVolume;
+    What: string;
+    T, Vocab, HalfLayerCount: integer;
+  begin
+    What := 'borrowed int4, half activations ' +
+      BoolToStr(HalfActivations, 'on', 'off');
+    if HalfActivations then HalfLayerCount := LinearCount
+    else HalfLayerCount := 0;
+    Owner := BuildLlamaInt4FixtureTwin(1);
+    Reference := nil; Twin := nil;
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutReference := TNNetVolume.Create();
+    try
+      Reference := BuildLlamaInt4FixtureTwin(SeqLen);
+      Twin := BuildLlamaInt4FixtureTwin(SeqLen, Owner);
+      Owner.OpenCLFP16 := HalfActivations;
+      Reference.OpenCLFP16 := HalfActivations;
+      Twin.OpenCLFP16 := HalfActivations;
+      Owner.EnableOpenCL(PlatformId, DeviceId);
+      Reference.EnableOpenCL(PlatformId, DeviceId);
+      Twin.EnableOpenCLInContextOf(Owner);
+      AssertWeightsLinked(Twin, Owner, What);
+      AssertDeviceWeightsBorrowed(Twin, What);
+      AssertEquals(What + ': the twin sized no weight storage', 0,
+        Twin.WeightElementsSized());
+      AssertEquals(What + ': layers of the twin on the half path',
+        HalfLayerCount, Twin.CountOpenCLFP16Layers());
+      Vocab := Owner.GetLastLayer().Output.Depth;
+      for T := 0 to SeqLen - 1 do Input.FData[T] := (3 * T + 1) mod Vocab;
+      Reference.Compute(Input);
+      Reference.GetOutput(OutReference);
+      Twin.Compute(Input);
+      Twin.GetOutput(OutTwin);
+      AssertAllOnDevice(Twin, TNNetPointwiseConvLinear, What);
+      AssertEquals(What + ': twin vs its own-copy twin: bit-identical', 0.0,
+        MaxAbsVolumeDiff(OutReference, OutTwin), 0.0);
+    finally
+      OutReference.Free;
+      Input.Free;
+      Twin.Free; // the borrower before its owner
+      Reference.Free;
+      Owner.Free;
+    end;
+  end;
+
 begin
   if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
   begin
     AssertTrue('no OpenCL device: SKIP', true);
     Exit;
   end;
-  Owner := BuildLlamaInt4FixtureTwin(1);
-  Reference := nil; Twin := nil;
-  Input := TNNetVolume.Create(SeqLen, 1, 1);
-  OutReference := TNNetVolume.Create();
-  OutTwin := TNNetVolume.Create();
+  OutFP32 := TNNetVolume.Create();
+  OutFP16 := TNNetVolume.Create();
   try
-    Reference := BuildLlamaInt4FixtureTwin(SeqLen);
-    Twin := BuildLlamaInt4FixtureTwin(SeqLen, Owner);
-    Owner.EnableOpenCL(PlatformId, DeviceId);
-    Reference.EnableOpenCL(PlatformId, DeviceId);
-    Twin.EnableOpenCLInContextOf(Owner);
-    AssertWeightsLinked(Twin, Owner, 'borrowed int4 device');
-    AssertDeviceWeightsBorrowed(Twin, 'borrowed int4 device');
-    AssertEquals('the twin sized no weight storage', 0,
-      Twin.WeightElementsSized());
-    Vocab := Owner.GetLastLayer().Output.Depth;
-    for T := 0 to SeqLen - 1 do Input.FData[T] := (3 * T + 1) mod Vocab;
-    Reference.Compute(Input);
-    Reference.GetOutput(OutReference);
-    Twin.Compute(Input);
-    Twin.GetOutput(OutTwin);
-    AssertAllOnDevice(Twin, TNNetPointwiseConvLinear, 'borrowed int4 twin');
-    AssertEquals('borrowed int4 device twin vs its own-copy device twin: ' +
-      'bit-identical', 0.0, MaxAbsVolumeDiff(OutReference, OutTwin), 0.0);
-    FreeAndNil(Twin);
+    CheckBorrowedTwin(false, OutFP32);
+    CheckBorrowedTwin(true, OutFP16);
+    // 0 would mean that both twins ran the same kernels.
+    HalfDrift := MaxAbsVolumeDiff(OutFP32, OutFP16);
+    WriteLn(Format('  borrowed int4 twin, half against FP32 activations: ' +
+      'max |diff|=%.3e', [HalfDrift]));
+    AssertTrue('half activations: drift ' + FloatToStr(HalfDrift) +
+      ' in (0, 1e-2)', (HalfDrift > 0) and (HalfDrift < 1e-2));
   finally
-    OutTwin.Free;
-    OutReference.Free;
-    Input.Free;
-    Twin.Free;
-    Reference.Free;
-    Owner.Free;
+    OutFP16.Free;
+    OutFP32.Free;
   end;
 end;
 {$ELSE}
@@ -20631,6 +21190,27 @@ begin
   end;
 end;
 
+// SaveToString / LoadFromString must keep the inner-norm mode, the dt rank and
+// the norm epsilon of every scan: the reloaded net gives the reference logits.
+procedure TTestNeuralPretrained.TestFalconMambaSaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TMambaConfig;
+begin
+  NN := BuildMambaFromSafeTensorsEx(
+    FixturePath('tiny_falcon_mamba.safetensors'), Config, {SeqLen=}8,
+    {pTrainable=}false, FixturePath('tiny_falcon_mamba_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_falcon_mamba_logits.json'), 8, Config.VocabSize);
+  finally
+    Reloaded.Free;
+    NN.Free;
+  end;
+end;
+
 // Verifies the MAMBA-2 / SSD import target (HF model_type "mamba2",
 // architectures ["Mamba2ForCausalLM"], the state-spaces/mamba2-* /
 // Codestral-Mamba family; falcon-mamba is Mamba-1-based and covered above) -
@@ -20843,6 +21423,27 @@ begin
   end;
 end;
 
+// SaveToString / LoadFromString must keep the inner-norm mode, the dt rank and
+// the norm epsilon of every scan: the reloaded net gives the reference logits.
+procedure TTestNeuralPretrained.TestJambaSaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TJambaConfig;
+begin
+  NN := BuildJambaFromSafeTensorsEx(
+    FixturePath('tiny_jamba.safetensors'), Config, {SeqLen=}7,
+    {pTrainable=}false, FixturePath('tiny_jamba_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_jamba_logits.json'), 7, Config.VocabSize);
+  finally
+    Reloaded.Free;
+    NN.Free;
+  end;
+end;
+
 // Verifies the NEMOTRON-H import target - the suite's SECOND HYBRID decoder
 // (HF model_type "nemotron_h", architectures ["NemotronHForCausalLM"], the
 // nvidia/Nemotron-H-8B-Base / 4B / 47B family) and architecturally DISTINCT
@@ -20923,6 +21524,321 @@ begin
       FixturePath('tiny_nemotronh_logits.json'), 7, 13);
   finally
     NN.Free;
+  end;
+end;
+
+// Nemotron-H with n_groups = 2: each of the two channel spans has its own RMS;
+// one RMS over d_inner misses the logits of make_pico_nemotronh_groups_fixture.py.
+procedure TTestNeuralPretrained.TestNemotronHGroupedNormLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildNemotronHFromSafeTensorsEx(
+    FixturePath('tiny_nemotronh_groups.safetensors'), Config, {SeqLen=}7,
+    {pTrainable=}true, FixturePath('tiny_nemotronh_groups_config.json'));
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_groups_logits.json'), 7, Config.VocabSize);
+    AssertEquals('pattern', 'MM', Config.Pattern);
+    AssertEquals('n_groups', 2, Config.NGroups);
+    AssertEquals('d_inner', 16, Config.DInner);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The tiny_nemotronh fixture renamed to the tensor names of the published
+// checkpoints ('backbone.' instead of 'model.') gives the same logits.
+procedure TTestNeuralPretrained.TestNemotronHBackbonePrefixLogitParity;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+  Reader: TNNetSafeTensorsReader;
+  Writer: TNNetSafeTensorsWriter;
+  Tensor: TNNetVolume;
+  PrefixedFile, TensorName: string;
+  TensorPos: integer;
+begin
+  PrefixedFile := GetTempDir(false) + 'cai_nemotronh_backbone.safetensors';
+  Reader := TNNetSafeTensorsReader.Create(
+    FixturePath('tiny_nemotronh.safetensors'));
+  Writer := TNNetSafeTensorsWriter.Create(PrefixedFile);
+  Tensor := TNNetVolume.Create;
+  try
+    AssertTrue('fixture tensors renamed',
+      Reader.RenameTensorPrefix('model.', 'backbone.') > 0);
+    for TensorPos := 0 to Reader.Count - 1 do
+    begin
+      TensorName := Reader.TensorName(TensorPos);
+      Reader.LoadTensorFlat(TensorName, Tensor);
+      Writer.AddTensorFlat(TensorName, Reader.GetInfo(TensorName).Shape, Tensor);
+    end;
+    Writer.SaveToFile;
+  finally
+    Tensor.Free;
+    Writer.Free;
+    Reader.Free;
+  end;
+  NN := nil;
+  try
+    NN := BuildNemotronHFromSafeTensorsEx(PrefixedFile, Config, {SeqLen=}7,
+      {pTrainable=}false, FixturePath('tiny_nemotronh_config.json'));
+    AssertEquals('prefix', 'backbone.', Config.Prefix);
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_nemotronh_logits.json'), 7, Config.VocabSize);
+  finally
+    NN.Free;
+    DeleteFile(PrefixedFile);
+  end;
+end;
+
+// A config.json with bare Infinity / -Infinity / NaN loads through both
+// readers of BuildFromPretrained; string values holding those words are kept.
+procedure TTestNeuralPretrained.TestNemotronHConfigNonFiniteNumbers;
+var
+  NN: TNNet;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  AssertEquals('bare numbers become strings, strings are kept',
+    '{"a": [0.0, "Infinity"], "b": "-Infinity", "c": "NaN", ' +
+    '"to Infinity": "x \" -Infinity, NaN", "d": -1}',
+    QuoteNonFiniteJSONNumbers('{"a": [0.0, Infinity], "b": -Infinity, ' +
+    '"c": NaN, "to Infinity": "x \" -Infinity, NaN", "d": -1}'));
+  AssertEquals('an escaped backslash ends no escape, a key is kept',
+    '{"NaN": "a\\", "b": "NaN"}',
+    QuoteNonFiniteJSONNumbers('{"NaN": "a\\", "b": NaN}'));
+  AssertEquals('a number at the end of the text', '"-Infinity"',
+    QuoteNonFiniteJSONNumbers('-Infinity'));
+  AssertEquals('text cut inside a number and an escape', '[-Inf "\',
+    QuoteNonFiniteJSONNumbers('[-Inf "\'));
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text, '{',
+      '{ "time_step_limit": [0.0, Infinity],', []));
+    try
+      NN := BuildFromPretrained(FixturePath('tiny_nemotronh.safetensors'),
+        {SeqLen=}7, {pTrainable=}false, ConfigFile);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_nemotronh_logits.json'), 7, 13);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// A Mamba-2 config.json with the bare Infinity of the published Codestral
+// config builds the net of the fixture config.
+procedure TTestNeuralPretrained.TestMamba2ConfigNonFiniteNumbers;
+var
+  NN: TNNet;
+  Config: TMamba2Config;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_mamba2_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text, '{',
+      '{'#10'  "time_step_limit": ['#10'    0.0,'#10'    Infinity'#10'  ],',
+      []));
+    try
+      NN := BuildMamba2FromSafeTensorsEx(FixturePath('tiny_mamba2.safetensors'),
+        Config, {SeqLen=}8, {pTrainable=}false, ConfigFile);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_mamba2_logits.json'), 8, Config.VocabSize);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// n_groups = 2 by default: each channel span has its own RMS, as in the
+// _logits.json of make_pico_mamba2_groups_fixture.py.
+procedure TTestNeuralPretrained.TestMamba2GroupedNormLogitParity;
+var
+  NN: TNNet;
+begin
+  NN := BuildFromPretrained(FixturePath('tiny_mamba2_groups.safetensors'),
+    {pSeqLen=}8, {pTrainable=}false,
+    FixturePath('tiny_mamba2_groups_config.json'));
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_mamba2_groups_logits.json'), 8, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The same checkpoint with pMamba2FullWidthNorm matches Hugging Face's
+// unpatched mamba2 class.
+procedure TTestNeuralPretrained.TestMamba2FullWidthNormLogitParity;
+var
+  NN: TNNet;
+begin
+  NN := BuildFromPretrained(FixturePath('tiny_mamba2_groups.safetensors'),
+    {pSeqLen=}8, {pTrainable=}false,
+    FixturePath('tiny_mamba2_groups_config.json'), {pQuantizeInt8=}false,
+    {pWeightOwner=}nil, {pLoRAAdapterDir=}'', {pOmitLMHead=}false,
+    {pImageInput=}false, {pMamba2FullWidthNorm=}true);
+  try
+    AssertLogitParityWithFixture(NN,
+      FixturePath('tiny_mamba2_groups_full_width_logits.json'), 8, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// The norm-group count of every TNNetMamba2 is n_groups by default and 1 with
+// pFullWidthNorm; a d_inner that n_groups does not divide is refused.
+procedure TTestNeuralPretrained.TestMamba2NormGroupCount;
+var
+  NN: TNNet;
+  Config: TMamba2Config;
+  Raised: boolean;
+
+  procedure AssertNormGroupCount(const Stem: string; FullWidthNorm: boolean;
+    ExpectedCount: integer);
+  var
+    LayerCnt, ScanCnt: integer;
+    ExpectedStructure: string;
+  begin
+    NN := BuildMamba2FromSafeTensorsEx(FixturePath(Stem + '.safetensors'),
+      Config, {pSeqLen=}8, {pTrainable=}false,
+      FixturePath(Stem + '_config.json'), {pQuantizeInt8=}false, FullWidthNorm);
+    try
+      ScanCnt := 0;
+      ExpectedStructure := 'TNNetMamba2:' + IntToStr(Config.NumHeads) + ';' +
+        IntToStr(Config.HeadDim) + ';' + IntToStr(Config.StateSize) + ';' +
+        IntToStr(Config.NGroups) + ';' + IntToStr(ExpectedCount) + ';';
+      for LayerCnt := 0 to NN.GetLastLayerIdx() do
+        if NN.Layers[LayerCnt] is TNNetMamba2 then
+        begin
+          Inc(ScanCnt);
+          AssertEquals(Stem + ' structure, full width ' +
+            BoolToStr(FullWidthNorm, true), ExpectedStructure,
+            Copy(NN.Layers[LayerCnt].SaveStructureToString(), 1,
+            Length(ExpectedStructure)));
+        end;
+      AssertEquals(Stem + ' TNNetMamba2 count', 2, ScanCnt);
+    finally
+      NN.Free;
+    end;
+  end;
+
+begin
+  AssertNormGroupCount('tiny_mamba2_groups', false, 2);
+  AssertNormGroupCount('tiny_mamba2_groups', true, 1);
+  AssertNormGroupCount('tiny_mamba2', false, 1);
+  AssertNormGroupCount('tiny_mamba2', true, 1);
+  Config := ReadMamba2ConfigFromJSONFile(
+    FixturePath('tiny_mamba2_groups_config.json'));
+  Config.NGroups := 3;
+  Raised := false;
+  try
+    NN := BuildMamba2FromSafeTensorsWithConfig(
+      FixturePath('tiny_mamba2_groups.safetensors'), Config, {pSeqLen=}8);
+    NN.Free;
+  except
+    on E: EPretrainedImportError do
+      Raised := Pos('must be divisible by n_groups (3)', E.Message) > 0;
+  end;
+  AssertTrue('3 norm groups on 16 channels are refused', Raised);
+end;
+
+// ReadModelType and ReadConfigInt of neuralchatengine read a config.json that
+// holds a bare Infinity.
+procedure TTestNeuralPretrained.TestChatEngineConfigNonFiniteNumbers;
+var
+  ConfigFile: string;
+begin
+  ConfigFile := WriteTempJSON('{"time_step_limit": [0.0, Infinity], ' +
+    '"model_type": "mamba2", "max_position_embeddings": 4096}');
+  try
+    AssertEquals('model_type', 'mamba2', ReadModelType(ConfigFile));
+    AssertEquals('max_position_embeddings', 4096,
+      ReadConfigInt(ConfigFile, 'max_position_embeddings', -1));
+  finally
+    DeleteFile(ConfigFile);
+  end;
+end;
+
+// layers_block_type with the block names of transformers 5.17 builds the net
+// that hybrid_override_pattern "M*-M" builds.
+procedure TTestNeuralPretrained.TestNemotronHConfigRecentBlockNames;
+var
+  NN: TNNet;
+  Config: TNemotronHConfig;
+  ConfigText: TStringList;
+  ConfigFile: string;
+begin
+  NN := nil;
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text,
+      '"hybrid_override_pattern": "M*-M"', '"layers_block_type": ' +
+      '["linear_attention", "full_attention", "mlp", "linear_attention"]', []));
+    try
+      NN := BuildNemotronHFromSafeTensorsEx(
+        FixturePath('tiny_nemotronh.safetensors'), Config, {SeqLen=}7,
+        {pTrainable=}false, ConfigFile);
+      AssertEquals('pattern', 'M*-M', Config.Pattern);
+      AssertLogitParityWithFixture(NN,
+        FixturePath('tiny_nemotronh_logits.json'), 7, Config.VocabSize);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  finally
+    ConfigText.Free;
+    NN.Free;
+  end;
+end;
+
+// attention_head_dim (Nemotron-H-4B-Base-8K) is the attention head width and
+// wins over head_dim; without both the width is hidden_size / heads.
+procedure TTestNeuralPretrained.TestNemotronHConfigAttentionHeadDim;
+var
+  ConfigText: TStringList;
+
+  procedure CheckHeadDim(const What, HeadDimFields: string; Expected: integer);
+  var
+    ConfigFile: string;
+  begin
+    ConfigFile := WriteTempJSON(StringReplace(ConfigText.Text,
+      '"head_dim": 3,', HeadDimFields, []));
+    try
+      AssertEquals(What, Expected,
+        ReadNemotronHConfigFromJSONFile(ConfigFile).HeadDim);
+    finally
+      DeleteFile(ConfigFile);
+    end;
+  end;
+
+begin
+  ConfigText := TStringList.Create;
+  try
+    ConfigText.LoadFromFile(FixturePath('tiny_nemotronh_config.json'));
+    AssertTrue('fixture head_dim', Pos('"head_dim": 3,', ConfigText.Text) > 0);
+    CheckHeadDim('head_dim alone', '"head_dim": 3,', 3);
+    CheckHeadDim('attention_head_dim alone', '"attention_head_dim": 5,', 5);
+    CheckHeadDim('both', '"head_dim": 3, "attention_head_dim": 5,', 5);
+    CheckHeadDim('null attention_head_dim',
+      '"attention_head_dim": null, "head_dim": 3,', 3);
+    CheckHeadDim('neither', '', 2);
+  finally
+    ConfigText.Free;
   end;
 end;
 
@@ -23760,6 +24676,29 @@ begin
   finally
     Output.Free;
     Input.Free;
+    NN.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the raw routing gate
+// (norm_topk_prob=false): the reloaded net still gives the reference logits.
+procedure TTestNeuralPretrained.TestDeepSeekV2SaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TDeepSeekV2Config;
+begin
+  NN := BuildDeepSeekV2FromSafeTensorsEx(
+    FixturePath('tiny_deepseek_v2.safetensors'), Config, {SeqLen=}0,
+    {pTrainable=}false, FixturePath('tiny_deepseek_v2_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    AssertFalse('norm_topk_prob', Config.NormTopKProb);
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_deepseek_v2_logits.json'),
+      Config.MaxPositions, Config.VocabSize);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;
@@ -39018,7 +39957,7 @@ end;
 // int8 and int4 block weights (and int8 x int8 projections) against the FP32
 // transformer: the step block links the stored int8 table by reference (no
 // table bytes of its own), and the velocity drifts less than the stated share
-// of its largest FP32 value (measured 0.19% int8, 0.45% int8 x int8, 3.1% int4).
+// of its largest FP32 value (measured 0.19% int8, 0.30% int8 x int8, 3.0% int4).
 procedure TTestNeuralPretrained.TestQwenImage21TransformerQuantizedDrift;
 var
   RefRoot: TJSONData;
@@ -52414,21 +53353,10 @@ begin
   AssertTrue('qkv_bias', Config.QkvBias);
 end;
 
-// Swin Transformer V2 image-classification parity test. tests/fixtures/
-// tiny_swinv2.* is a pico random-init Swinv2ForImageClassification (image 8,
-// patch 2 -> 4x4 grid, embed_dim 4, depths [2,2], num_heads [2,4], window 2, 5
-// labels). The fixture (tools/swinv2_tiny_fixture.py) uses the REAL HF Swinv2
-// model cast to float64 as the oracle. The config exercises the full SwinV2
-// path: cosine attention with a per-head clamped exp(logit_scale), the
-// continuous-position-bias MLP (cpb_mlp) evaluated at LOAD time, post-norm
-// residual ordering, reduction-then-norm patch merging, and the shifted-window
-// cyclic-shift mask (stage 0 even block W-MSA + odd block SW-MSA). Asserts the
-// (1,1,num_labels) logits match the HF reference < 1e-4 - exercising
-// TNNetSwinV2WindowAttention + SwinV2SetContinuousPositionBias.
-procedure TTestNeuralPretrained.TestSwinV2ImageClassificationParity;
+// Asserts that NN maps the pixels of tiny_swinv2_logits.json to its logits (< 1e-4).
+procedure TTestNeuralPretrained.AssertSwinV2LogitsMatchFixture(NN: TNNet;
+  const Config: TSwinConfig);
 var
-  NN: TNNet;
-  Config: TSwinConfig;
   RefRoot: TJSONData;
   RefJson: TStringList;
   Pixels, RowArr, ChanArr, LogitsArr: TJSONArray;
@@ -52436,10 +53364,6 @@ var
   ChanCnt, YCnt, XCnt: integer;
   Diff, MaxDiff: double;
 begin
-  RandSeed := 424242;
-  NN := BuildSwinV2FromSafeTensors(
-    FixturePath('tiny_swinv2.safetensors'), Config,
-    {pTrainable=}true, FixturePath('tiny_swinv2_config.json'));
   RefJson := TStringList.Create;
   ImageInput := TNNetVolume.Create;
   RefRoot := nil;
@@ -52484,6 +53408,52 @@ begin
     RefRoot.Free;
     ImageInput.Free;
     RefJson.Free;
+  end;
+end;
+
+// Swin Transformer V2 image-classification parity test. tests/fixtures/
+// tiny_swinv2.* is a pico random-init Swinv2ForImageClassification (image 8,
+// patch 2 -> 4x4 grid, embed_dim 4, depths [2,2], num_heads [2,4], window 2, 5
+// labels). The fixture (tools/swinv2_tiny_fixture.py) uses the REAL HF Swinv2
+// model cast to float64 as the oracle. The config exercises the full SwinV2
+// path: cosine attention with a per-head clamped exp(logit_scale), the
+// continuous-position-bias MLP (cpb_mlp) evaluated at LOAD time, post-norm
+// residual ordering, reduction-then-norm patch merging, and the shifted-window
+// cyclic-shift mask (stage 0 even block W-MSA + odd block SW-MSA). Asserts the
+// (1,1,num_labels) logits match the HF reference < 1e-4 - exercising
+// TNNetSwinV2WindowAttention + SwinV2SetContinuousPositionBias.
+procedure TTestNeuralPretrained.TestSwinV2ImageClassificationParity;
+var
+  NN: TNNet;
+  Config: TSwinConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildSwinV2FromSafeTensors(
+    FixturePath('tiny_swinv2.safetensors'), Config,
+    {pTrainable=}true, FixturePath('tiny_swinv2_config.json'));
+  try
+    AssertSwinV2LogitsMatchFixture(NN, Config);
+  finally
+    NN.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the logit scale of every head: the
+// reloaded net still gives the reference logits.
+procedure TTestNeuralPretrained.TestSwinV2SaveLoadKeepsLogits;
+var
+  NN, Reloaded: TNNet;
+  Config: TSwinConfig;
+begin
+  NN := BuildSwinV2FromSafeTensors(
+    FixturePath('tiny_swinv2.safetensors'), Config,
+    {pTrainable=}false, FixturePath('tiny_swinv2_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertSwinV2LogitsMatchFixture(Reloaded, Config);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;

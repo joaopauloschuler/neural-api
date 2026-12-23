@@ -405,7 +405,7 @@ begin
     Check(ParseArgs(Args, Opt) and not Opt.GpuSharedKernel,
       '--no-gpu-shared-kernel parses');
 
-    // FP32 activations in the int8 matmuls unless --experimental-fp16 asks for halves.
+    // FP32 activations in the OpenCL matmuls unless --experimental-fp16 asks for halves.
     Args.Clear;
     Args.Add('/tmp/model');
     Check(ParseArgs(Args, Opt) and not Opt.ExperimentalFP16,
@@ -414,6 +414,18 @@ begin
     Args.Add('/tmp/model');
     Args.Add('--experimental-fp16');
     Check(ParseArgs(Args, Opt) and Opt.ExperimentalFP16, '--experimental-fp16 parses');
+
+    // FP32 inputs of the int8 weights unless --int8-input or its alias asks for int8.
+    Args.Clear;
+    Args.Add('/tmp/model');
+    Check(ParseArgs(Args, Opt) and not Opt.Int8Input, 'FP32 inputs by default');
+    Args.Add('--int8-input');
+    Check(ParseArgs(Args, Opt) and Opt.Int8Input, '--int8-input parses');
+    Args.Clear;
+    Args.Add('/tmp/model');
+    Args.Add('--experimental-int8-input');
+    Check(ParseArgs(Args, Opt) and Opt.Int8Input,
+      '--experimental-int8-input is an alias of --int8-input');
 
     // -p: empty (interactive REPL) by default, holds the one-shot prompt when
     // given, and needs a value.
@@ -467,6 +479,13 @@ begin
     Args.Add('/tmp/model');
     Args.Add('--no-fused-attn');
     Check(ParseArgs(Args, Opt) and Opt.NoFusedAttn, '--no-fused-attn parses');
+    Args.Clear;
+    Args.Add('/tmp/model');
+    Check(ParseArgs(Args, Opt) and not Opt.Mamba2FullWidthNorm,
+      'one mamba2 norm RMS per n_groups span by default');
+    Args.Add('--mamba2-full-width-norm');
+    Check(ParseArgs(Args, Opt) and Opt.Mamba2FullWidthNorm,
+      '--mamba2-full-width-norm parses');
 
     // KV-cache reuse is on by default; --no-cache-reuse disables it.
     Args.Clear;

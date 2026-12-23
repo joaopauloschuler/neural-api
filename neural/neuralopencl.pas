@@ -285,6 +285,10 @@ type
     function RunKernel2D(pkernel:cl_kernel; d1size, d2size, d1groupsize, d2groupsize: csize_t): integer; overload;
     function RunKernel3D(pkernel:cl_kernel; d1size, d2size, d3size: csize_t): integer; overload;
     function RunKernel3D(pkernel:cl_kernel; d1size, d2size, d3size, d1groupsize, d2groupsize, d3groupsize: csize_t): integer; overload;
+    /// Narrows ElementCount floats of pSrcFP32 to half in pDstHalf on this
+    /// queue, no wait; pCastKernel is CreateKernel('cai_f32_to_half').
+    function RunF32ToHalf(pCastKernel: cl_kernel; pSrcFP32, pDstHalf: cl_mem;
+      ElementCount: longint): integer;
     function Finish():integer;
 
     property PlatformNames: TPlatformNames read FPlatformNames;
@@ -462,32 +466,29 @@ type
       /// FBlockScalesBuffer holds one half per block instead of one float
       /// (pHalfScales of PrepareForComputeInt4 and every scale exact in
       /// half; a borrower takes the owner's), so the int4 kernels are the _hs
-      /// twins. Coded by Claude (AI).
+      /// twins (_h_hs with a half B). Coded by Claude (AI).
       FHalfBlockScales: boolean;
-      /// FP16 ACTIVATION MODE (cai_dot_product_int8_h and its split-K twin).
-      /// The A operand is unchanged - int8 codes and FP32 scales; only B, the
+      /// FP16 ACTIVATION MODE (the _h twins of the FP32, int8 and int4 kernels).
+      /// The A operand is unchanged - FP32 weights or weight codes; only B, the
       /// column matrix every one of the FNumAs output rows re-reads, narrows to
       /// half and lives in FInputBufferBsFP16 instead of FInputBufferBs. half is
       /// a STORAGE format here: the kernels read it with vload_half and
       /// accumulate in float, so the result buffer, the scales and the bias stay
       /// FP32 and the round trip to the CPU is Single-precision in both modes.
-      /// The split-K partials narrow the same way (see FSplitKFP16Kernel).
+      /// The split-K partials stay FP32 too: a raw slab sum can exceed 65504.
       /// FFP16Kernel is net-owned and INJECTED at Create time like FInt8Kernel;
       /// the cl_kernel handles below are bound against its program and released
-      /// here. FFP16Activations is the resolved verdict - PrepareForComputeInt8
-      /// only sets it when the caller asked AND the kernel bound, so a device
-      /// that rejected cai_dot_product_int8_h falls back to the FP32 B operand.
+      /// here. FFP16Activations is the resolved verdict -
+      /// PrepareFP16BOperandBuffer only sets it when the caller asked AND the
+      /// kernel bound, so a device that rejected it keeps the FP32 B operand.
       /// Coded by Claude (AI).
       FFP16Kernel: TNeuralKernel;
       FFP16Activations: boolean;
       FInputBufferBsFP16: cl_mem;
       FCapBsFP16: csize_t;
-      /// Both split-K passes have a half twin: pass 1 writes its raw slab sums
-      /// as half, so pass 2 must read FPartialBuffer as half too. The buffer is
-      /// sized in half bytes in that mode, which is why PrepareSplitK derives
-      /// its element size from FFP16Activations. Coded by Claude (AI).
+      /// Int8 pass 1 that reads a half B; pass 2 is FSplitKReduceKernel in every
+      /// mode. Coded by Claude (AI).
       FSplitKFP16Kernel: cl_kernel;
-      FSplitKReduceFP16Kernel: cl_kernel;
       FCastFP16Kernel: cl_kernel;
       FCastFP16LaunchCount: integer;
       /// Last (shape, buffer, kernel) tuple bound into the split-K entry points
@@ -534,7 +535,7 @@ type
       FBoundSPThreadCount, FBoundSPNumAs, FBoundSPNumBs, FBoundSPSize: longint;
       FBoundSPCodesBuffer, FBoundSPResultBuffer, FBoundSPScalesBuffer: cl_mem;
       /// TILED GEMM (cai_dot_product_tiled for FP32 weights, _int8_tiled /
-      /// _int8_tiled_h / _int4_tiled for resident codes) for a window of
+      /// _int8_tiled_h / _int4_tiled(_h) for resident codes) for a window of
       /// FNumBs >= TiledGemmMinColumns columns: one work-group per tile of
       /// rows x columns reads each weight once per column tile. The handle is
       /// owned here and bound lazily by PrepareTiled. In a code mode
@@ -630,11 +631,14 @@ type
       /// Narrows ElementCount floats of pSrcFP32 into FInputBufferBsFP16 with
       /// cai_f32_to_half, on the shared in-order queue. Coded by Claude (AI).
       function CastBOperandToFP16(pSrcFP32: cl_mem; ElementCount: longint): integer;
-      /// The B operand ComputeInt8 binds. In FP16 mode this narrows whatever the
-      /// caller supplied into FInputBufferBsFP16 first; NewVBs = false means the
-      /// caller's cai_im2col_h already wrote that buffer, so nothing is done.
+      /// Resolves FFP16Activations (pFP16 and a bound FFP16Kernel) and creates
+      /// the B buffer of that mode for FNumBs x FSize elements.
+      procedure PrepareFP16BOperandBuffer(pFP16: boolean);
+      /// The B operand Compute, ComputeInt8 and ComputeInt4 bind. In FP16 mode this
+      /// narrows whatever the caller supplied into FInputBufferBsFP16 first;
+      /// NewVBs = false means the caller's cai_im2col_h already wrote it.
       /// pExternalVBsIsHalf: pExternalVBs is already half and is bound as is.
-      function PrepareInt8BOperand(VBs: TNNetVolume; NewVBs: boolean;
+      function PrepareBOperand(VBs: TNNetVolume; NewVBs: boolean;
         pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean;
         var err: integer): cl_mem;
       /// Uploads VBias (one float per A row, else raises) into the resident
@@ -680,6 +684,16 @@ type
       /// The tiled code kernel name of the armed mode (no grid suffix) and the
       /// TNeuralKernel whose program builds it.
       function TiledCodesKernelName(out pCodesKernel: TNeuralKernel): string;
+      /// pBaseName with the armed mode's suffix: _h for a half B, then _hs for
+      /// half block scales; pCodesKernel is the TNeuralKernel that builds it.
+      function CodesKernelName(const pBaseName: string;
+        out pCodesKernel: TNeuralKernel): string;
+      /// Creates pBaseName, an FP32-weight GEMM entry point, or its _h twin when
+      /// B is half; nil when the device rejects it.
+      function CreateFP32WeightsKernel(const pBaseName: string): cl_kernel;
+      /// Binds the int4 split-K pass 1 of the armed B and block scale formats;
+      /// false when the device rejects it.
+      function PrepareInt4SplitKKernel(): boolean;
       /// FInputBufferBs, (re)allocated grow-only for FNumBs x FSize floats.
       function EnsureInputBufferBs(): cl_mem;
       /// The gather source: pExternalSrc when given (borrowed), otherwise
@@ -688,7 +702,7 @@ type
         pExternalSrc: cl_mem; var err: integer): cl_mem;
       /// The shared body of ComputeInt8 and ComputeInt4: B operand, bias,
       /// tiled, split-K or single-pass launch against the resident codes.
-      /// pResidual and pTarget (both or neither): the FP32 split-K pair adds
+      /// pResidual and pTarget (both or neither): the split-K pair adds
       /// pResidual and writes pTarget, and sets FLastResidualFused; every other
       /// launch ignores them. Coded by Claude (AI).
       procedure ComputeResidentCodes(VBs: TNNetVolume; pActFN: longint;
@@ -702,10 +716,10 @@ type
       destructor Destroy(); override;
 
       procedure UnprepareForCompute();
-      function PrepareForCompute(VAs, VBs: TNNetVolume; pSize: longint; GroupSizeA: integer=0; GroupSizeB: integer=0): integer; overload;
+      function PrepareForCompute(VAs, VBs: TNNetVolume; pSize: longint; GroupSizeA: integer=0; GroupSizeB: integer=0; pFP16: boolean = false): integer; overload;
       /// PrepareForCompute with the column count given instead of a B volume.
-      /// Neither form allocates the B buffer: the first launch that needs it does.
-      function PrepareForCompute(VAs: TNNetVolume; pNumBs, pSize: longint; GroupSizeA: integer=0; GroupSizeB: integer=0): integer; overload;
+      /// pFP16 allocates the half B buffer; the first launch that needs an FP32 one allocates it.
+      function PrepareForCompute(VAs: TNNetVolume; pNumBs, pSize: longint; GroupSizeA: integer=0; GroupSizeB: integer=0; pFP16: boolean = false): integer; overload;
       /// Grow-only sibling of PrepareForCompute: sets the same scalar shape state
       /// but only releases+recreates a device buffer when the needed byte size
       /// exceeds its current capacity, otherwise reuses it in place. Safe because
@@ -732,8 +746,8 @@ type
       /// producing layer's output buffer): it is bound instead of
       /// FInputBufferBs, never uploaded and never released here. VBs then only
       /// carries the shape; nil means B already sits in FInputBufferBs.
-      /// Coded by Claude (AI).
-      procedure Compute(VAs, VBs: TNNetVolume; pActFN: longint; NewVAs:boolean = true; NewVBs:boolean = true; VBias: TNNetVolume = nil; NewVBias: boolean = true; pExternalVBs: cl_mem = nil);
+      /// pExternalVBsIsHalf as in ComputeInt8. Coded by Claude (AI).
+      procedure Compute(VAs, VBs: TNNetVolume; pActFN: longint; NewVAs:boolean = true; NewVBs:boolean = true; VBias: TNNetVolume = nil; NewVBias: boolean = true; pExternalVBs: cl_mem = nil; pExternalVBsIsHalf: boolean = false);
       /// Binds the implicit-GEMM convolution entry points after an FP32
       /// PrepareForCompute; False when the device rejected cai_conv_implicit.
       function PrepareImplicitConv(): boolean;
@@ -804,10 +818,10 @@ type
       /// scales as half in OpenCL memory (narrowed once by cai_f32_to_half),
       /// read by the _hs kernels, when BlockScalesExactInHalf holds for all of
       /// them; otherwise they stay FP32, so the result never changes.
-      /// Coded by Claude (AI).
+      /// pFP16 as in PrepareForComputeInt8. Coded by Claude (AI).
       function PrepareForComputeInt4(pPacked, pBlockScales: Pointer;
         NumAs, pSize: longint; VBs: TNNetVolume;
-        pHalfScales: boolean = false): integer;
+        pHalfScales: boolean = false; pFP16: boolean = false): integer;
       /// Arms Owner's weight mode (int8 or int4) by retaining its resident
       /// code/scale buffers - no second upload - and allocating only this
       /// instance's B/result buffers for VBs (any column count). Owner must be
@@ -817,7 +831,7 @@ type
       /// FP32 twin: retains Owner's A operand and bias and sizes only the result;
       /// never writes them, so weight changes reach it only through Owner's upload.
       function PrepareForComputeBorrowingWeights(Owner: TDotProductSharedKernel;
-        pNumBs, pSize: longint): boolean;
+        pNumBs, pSize: longint; pFP16: boolean = false): boolean;
       /// Uploads VAs into the A buffer PrepareForCompute created, and VBias
       /// (nil: none); returns when both are in OpenCL memory. Coded by Claude (AI).
       function UploadResidentWeights(VAs, VBias: TNNetVolume): boolean;
@@ -836,7 +850,8 @@ type
       /// contract, against the codes PrepareForComputeInt4 armed. Coded by Claude (AI).
       procedure ComputeInt4(VBs: TNNetVolume; pActFN: longint;
         NewVBs: boolean = true; VBias: TNNetVolume = nil;
-        NewVBias: boolean = true; pExternalVBs: cl_mem = nil);
+        NewVBias: boolean = true; pExternalVBs: cl_mem = nil;
+        pExternalVBsIsHalf: boolean = false);
       /// ComputeInt4 that, when it takes the split-K pair, adds pResidual
       /// (FNumAs x FNumBs floats) after the activation and writes pTarget
       /// instead of the result buffer; True then. False: it ran ComputeInt4
@@ -844,7 +859,8 @@ type
       /// linear alone. Coded by Claude (AI).
       function ComputeInt4Residual(VBs: TNNetVolume; pActFN: longint;
         NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
-        pExternalVBs: cl_mem; pResidual, pTarget: cl_mem): boolean;
+        pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean;
+        pResidual, pTarget: cl_mem): boolean;
       procedure FinishAndLoadResult(Results: TNNetVolume; SaveCPU: TNeuralFloat = 0); overload;
       /// Bytes of the OpenCL buffers this instance holds now; retained
       /// (borrowed) codes and scales are left to their owner.
@@ -1241,8 +1257,6 @@ begin
   if Assigned(FSplitKKernel)       then clReleaseKernel(FSplitKKernel);
   if Assigned(FSplitKReduceKernel) then clReleaseKernel(FSplitKReduceKernel);
   if Assigned(FSplitKFP16Kernel)   then clReleaseKernel(FSplitKFP16Kernel);
-  if Assigned(FSplitKReduceFP16Kernel) then
-    clReleaseKernel(FSplitKReduceFP16Kernel);
   if Assigned(FCastFP16Kernel)     then clReleaseKernel(FCastFP16Kernel);
   if Assigned(FSplitKInt4Kernel)   then clReleaseKernel(FSplitKInt4Kernel);
   if Assigned(FMainKernel)         then clReleaseKernel(FMainKernel);
@@ -1280,7 +1294,6 @@ begin
   FSplitKKernel := nil;
   FSplitKReduceKernel := nil;
   FSplitKFP16Kernel := nil;
-  FSplitKReduceFP16Kernel := nil;
   FCastFP16Kernel := nil;
   FCapPartial := 0;
   FCapBsFP16 := 0;
@@ -1368,14 +1381,16 @@ begin
 end;
 
 function TDotProductSharedKernel.PrepareForCompute(VAs, VBs: TNNetVolume;
-  pSize: longint; GroupSizeA: integer; GroupSizeB: integer): integer;
+  pSize: longint; GroupSizeA: integer; GroupSizeB: integer;
+  pFP16: boolean): integer;
 begin
   Result := PrepareForCompute(VAs, VBs.Size div pSize, pSize, GroupSizeA,
-    GroupSizeB);
+    GroupSizeB, pFP16);
 end;
 
 function TDotProductSharedKernel.PrepareForCompute(VAs: TNNetVolume;
-  pNumBs, pSize: longint; GroupSizeA: integer; GroupSizeB: integer): integer;
+  pNumBs, pSize: longint; GroupSizeA: integer; GroupSizeB: integer;
+  pFP16: boolean): integer;
 begin
   UnprepareForCompute();
   FNumAs := VAs.Size div pSize;
@@ -1397,7 +1412,10 @@ begin
   end;
 
   if FThreadCount > 0 then
+  begin
     FResultBuffer := FDotProductKernel.CreateOutputBuffer(FNumAs * FNumBs * csNeuralFloatSize);
+    if pFP16 then PrepareFP16BOperandBuffer(true);
+  end;
   FPreviousComputeTime := 0;
 
   PrepareForCompute := CL_SUCCESS;
@@ -1500,7 +1518,7 @@ procedure TDotProductSharedKernel.Compute
   pActFN: longint;
   NewVAs:boolean = true; NewVBs:boolean = true;
   VBias: TNNetVolume = nil; NewVBias: boolean = true;
-  pExternalVBs: cl_mem = nil
+  pExternalVBs: cl_mem = nil; pExternalVBsIsHalf: boolean = false
 );
 var
   err: integer;
@@ -1512,7 +1530,6 @@ begin
   FActFun := pActFN;
   if (VBs = nil) and NewVBs and (pExternalVBs = nil) then
     raise Exception.Create('TDotProductSharedKernel.Compute: NewVBs without a B volume.');
-  if pExternalVBs <> nil then BufferBs := pExternalVBs else BufferBs := EnsureInputBufferBs();
 
   if (VAs.Size = FSize * FNumAs) then
   begin
@@ -1520,6 +1537,8 @@ begin
     begin
       err := CL_SUCCESS;
       UseBias := PrepareBiasOperand(VBias, NewVBias, err);
+      BufferBs := PrepareBOperand(VBs, NewVBs, pExternalVBs,
+        pExternalVBsIsHalf, err);
       UseTiled := not (FInt8Ready or FInt4Ready) and
         (FNumAs >= csTiledGemmFP32MinRows) and ShouldUseTiledGemm() and
         PrepareTiled();
@@ -1539,11 +1558,11 @@ begin
       else
       begin
         // Argument caching needs an entry point no other instance rebinds:
-        // FDotProductKernel is the net-wide shared cai_dot_product handle in
+        // FDotProductKernel and FFP16Kernel are net-wide shared handles in
         // the default shared-kernel mode, so this instance clones a handle of
         // its own (the split-K recipe) and launches it on the same queue.
         if not Assigned(FMainKernel) then
-          FMainKernel := FDotProductKernel.CreateKernel('cai_dot_product');
+          FMainKernel := CreateFP32WeightsKernel('cai_dot_product');
         K := FMainKernel;
         // Shape, A operand, result and bias stay bound across launches; only
         // the two arguments below change per call.
@@ -1552,15 +1571,14 @@ begin
         err := err or clSetKernelArg(K, 6, csCLMemSize,  @BufferBs);
       end;
       if (err <> CL_SUCCESS) then
-        ErrorProc('Error: TDotProductSharedKernel.Compute - failed setting ' +
-          'kernel arguments: ' + IntToStr(err));
+        ErrorProc('Error: TDotProductSharedKernel.Compute - failed preparing ' +
+          'the B operand or setting kernel arguments: ' + IntToStr(err));
 
       if NewVAs and not FWeightsBorrowed then
       begin
         err := err or FDotProductKernel.WriteBuffer(FInputBufferAs, VAs);
         FUpsampleFoldStale := true;
       end;
-      if NewVBs and (pExternalVBs = nil) then err := err or FDotProductKernel.WriteBuffer(FInputBufferBs, VBs);
 
       if (err <> CL_SUCCESS) then ErrorProc('Failed at WriteBuffer(input):' + IntToStr(err));
 
@@ -1614,6 +1632,22 @@ begin
   end;
 end;
 
+procedure TDotProductSharedKernel.PrepareFP16BOperandBuffer(pFP16: boolean);
+begin
+  // Asked for AND available: a device that rejected the half kernel keeps the
+  // FP32 B operand rather than failing the layer.
+  FFP16Activations := pFP16 and Assigned(FFP16Kernel) and
+    Assigned(FFP16Kernel.Kernel);
+  if FFP16Activations then
+  begin
+    // READ_WRITE, not CreateInputBuffer: cai_im2col_h and cai_f32_to_half write
+    // this buffer. PrepareBOperand creates the FP32 staging copy on demand.
+    FCapBsFP16 := csize_t(FNumBs) * FSize * csHalfSize;
+    FInputBufferBsFP16 := FDotProductKernel.CreateBuffer(FCapBsFP16);
+  end
+  else EnsureInputBufferBs();
+end;
+
 function TDotProductSharedKernel.PrepareForComputeInt8(pCodes, pScales: Pointer;
   NumAs, pSize: longint; VBs: TNNetVolume; pFP16: boolean = false): integer;
 var
@@ -1635,11 +1669,6 @@ begin
   FGroupSizeA := 0;
   FGroupSizeB := 0;
 
-  // Asked for AND available: a device that rejected cai_dot_product_int8_h
-  // keeps the FP32 B operand rather than failing the layer.
-  FFP16Activations := pFP16 and Assigned(FFP16Kernel) and
-    Assigned(FFP16Kernel.Kernel);
-
   NeededCodes := FNumAs * FSize; // 1 byte per code
   NeededScales := FNumAs * csNeuralFloatSize;
   NeededResult := FNumAs * FNumBs * csNeuralFloatSize;
@@ -1651,22 +1680,7 @@ begin
   FCapScales := NeededScales;
   FCapResult := NeededResult;
 
-  if FFP16Activations then
-  begin
-    // READ_WRITE, not CreateInputBuffer: cai_im2col_h and cai_f32_to_half write
-    // this buffer and cai_dot_product_int8_h reads it.
-    FCapBsFP16 := csize_t(FNumBs) * FSize * csHalfSize;
-    FInputBufferBsFP16 := FDotProductKernel.CreateBuffer(FCapBsFP16);
-    // The FP32 staging copy exists only on the host-upload path, so
-    // PrepareInt8BOperand allocates it there instead of here.
-    FInputBufferBs := nil;
-    FCapBs := 0;
-  end
-  else
-  begin
-    FInputBufferBs := FDotProductKernel.CreateInputBuffer(VBs);
-    FCapBs := VBs.GetMemSize();
-  end;
+  PrepareFP16BOperandBuffer(pFP16);
 
   // One-time blocking uploads: the codes/scales never change afterwards
   // (quantized layers are inference-only) and the caller's staging arrays
@@ -1685,7 +1699,7 @@ end;
 
 function TDotProductSharedKernel.PrepareForComputeInt4(pPacked,
   pBlockScales: Pointer; NumAs, pSize: longint; VBs: TNNetVolume;
-  pHalfScales: boolean): integer;
+  pHalfScales: boolean; pFP16: boolean): integer;
 var
   NeededPacked, NeededBlockScales, NeededScales, NeededResult: csize_t;
   UnitScales: TNNetVolume;
@@ -1715,12 +1729,15 @@ begin
   FSize := pSize;
   FGroupSizeA := 0;
   FGroupSizeB := 0;
-  // cai_dot_product_int4_splitk reads FP32 activations only.
-  FFP16Activations := false;
+
+  PrepareFP16BOperandBuffer(pFP16);
 
   BlockCount := FNumAs * (FSize div 32);
   FHalfBlockScales := pHalfScales and
     BlockScalesExactInHalf(pBlockScales, BlockCount);
+  // A device that rejects the half-scale kernel keeps the FP32 block scales.
+  if FHalfBlockScales and (not PrepareInt4SplitKKernel()) then
+    FHalfBlockScales := false;
   NeededPacked := csize_t(FNumAs) * (FSize div 2);
   NeededBlockScales := csize_t(BlockCount) * csNeuralFloatSize;
   NeededScales := FNumAs * csNeuralFloatSize;
@@ -1741,12 +1758,10 @@ begin
   end;
   FScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededScales);
   FResultBuffer := FDotProductKernel.CreateOutputBuffer(NeededResult);
-  FInputBufferBs := FDotProductKernel.CreateInputBuffer(VBs);
   FCapCodes := NeededPacked;
   FCapBlockScales := NeededBlockScales;
   FCapScales := NeededScales;
   FCapResult := NeededResult;
-  FCapBs := VBs.GetMemSize();
 
   // The block scales are folded into the partials by pass 1, so the per-row
   // scale the shared reduce pass applies is 1.
@@ -1759,12 +1774,9 @@ begin
     NarrowKernel := FInt8Kernel.CreateKernel('cai_f32_to_half');
     if Assigned(NarrowKernel) then
     begin
-      err := err or clSetKernelArg(NarrowKernel, 0, csLongintSize, @BlockCount);
-      err := err or clSetKernelArg(NarrowKernel, 1, csCLMemSize, @StagingScales);
-      err := err or clSetKernelArg(NarrowKernel, 2, csCLMemSize,
-        @FBlockScalesBuffer);
       if err = CL_SUCCESS then
-        err := FDotProductKernel.RunKernel(NarrowKernel, BlockCount);
+        err := FDotProductKernel.RunF32ToHalf(NarrowKernel, StagingScales,
+          FBlockScalesBuffer, BlockCount);
       // A borrower may ride another queue, so the narrowing completes here,
       // as the blocking writes do.
       err := err or FDotProductKernel.Finish();
@@ -1812,26 +1824,18 @@ begin
   FThreadCount := FNumAs * FNumBs;
   FGroupSizeA := 0;
   FGroupSizeB := 0;
-  // The int4 kernels read FP32 activations only, as PrepareForComputeInt4.
-  FFP16Activations := Owner.FInt8Ready and pFP16 and Assigned(FFP16Kernel) and
-    Assigned(FFP16Kernel.Kernel);
 
   RetainCodesOf(Owner);
 
   NeededResult := FNumAs * FNumBs * csNeuralFloatSize;
   FResultBuffer := FDotProductKernel.CreateOutputBuffer(NeededResult);
   FCapResult := NeededResult;
-  if FFP16Activations then
+  PrepareFP16BOperandBuffer(pFP16);
+  // Owner's block scale format can need a kernel this B format does not have.
+  if Owner.FInt4Ready and (not PrepareInt4SplitKKernel()) then
   begin
-    FCapBsFP16 := csize_t(FNumBs) * FSize * csHalfSize;
-    FInputBufferBsFP16 := FDotProductKernel.CreateBuffer(FCapBsFP16);
-    FInputBufferBs := nil;
-    FCapBs := 0;
-  end
-  else
-  begin
-    FInputBufferBs := FDotProductKernel.CreateInputBuffer(VBs);
-    FCapBs := VBs.GetMemSize();
+    UnprepareForCompute();
+    exit;
   end;
   FPreviousComputeTime := 0;
   FInt8Ready := Owner.FInt8Ready;
@@ -1842,7 +1846,8 @@ end;
 // Both instances must have been armed in one OpenCL context; refcounting
 // lets either be unprepared or freed first. Coded by Claude (AI).
 function TDotProductSharedKernel.PrepareForComputeBorrowingWeights(
-  Owner: TDotProductSharedKernel; pNumBs, pSize: longint): boolean;
+  Owner: TDotProductSharedKernel; pNumBs, pSize: longint;
+  pFP16: boolean): boolean;
 begin
   Result := false;
   if (not Assigned(Owner)) or (Owner = Self) or FHostInput or
@@ -1870,6 +1875,7 @@ begin
   end;
   FResultBuffer := FDotProductKernel.CreateOutputBuffer(
     FNumAs * FNumBs * csNeuralFloatSize);
+  if pFP16 then PrepareFP16BOperandBuffer(true);
   FPreviousComputeTime := 0;
   Result := true;
 end;
@@ -2572,7 +2578,7 @@ begin
   FTiledRejected := true;
   if not (FInt8Ready or FInt4Ready) then
   begin
-    FTiledKernel := FDotProductKernel.CreateKernel('cai_dot_product_tiled');
+    FTiledKernel := CreateFP32WeightsKernel('cai_dot_product_tiled');
     if not Assigned(FTiledKernel) then exit;
     // Register use can cap the kernel below the device's work-group limit.
     if FDotProductKernel.KernelMaxWorkGroupSize(FTiledKernel) < csTiledGemmLanes then
@@ -2629,16 +2635,31 @@ end;
 function TDotProductSharedKernel.TiledCodesKernelName(
   out pCodesKernel: TNeuralKernel): string;
 begin
-  pCodesKernel := FInt8Kernel;
-  if FInt4Ready and FHalfBlockScales then
-    Result := 'cai_dot_product_int4_tiled_hs'
-  else if FInt4Ready then Result := 'cai_dot_product_int4_tiled'
-  else if FFP16Activations then
+  if FInt4Ready
+    then Result := CodesKernelName('cai_dot_product_int4_tiled', pCodesKernel)
+    else Result := CodesKernelName('cai_dot_product_int8_tiled', pCodesKernel);
+end;
+
+function TDotProductSharedKernel.CodesKernelName(const pBaseName: string;
+  out pCodesKernel: TNeuralKernel): string;
+begin
+  Result := pBaseName;
+  if FFP16Activations then
   begin
-    Result := 'cai_dot_product_int8_tiled_h';
+    Result := Result + '_h';
     pCodesKernel := FFP16Kernel;
   end
-  else Result := 'cai_dot_product_int8_tiled';
+  else pCodesKernel := FInt8Kernel;
+  // Set in the int4 mode only.
+  if FHalfBlockScales then Result := Result + '_hs';
+end;
+
+function TDotProductSharedKernel.CreateFP32WeightsKernel(
+  const pBaseName: string): cl_kernel;
+begin
+  if FFP16Activations
+    then Result := FFP16Kernel.CreateKernel(pBaseName + '_h')
+    else Result := FDotProductKernel.CreateKernel(pBaseName);
 end;
 
 // The partials live in one scratch buffer per command queue. On a private
@@ -3245,31 +3266,29 @@ begin
   if Result > MaxSplits then Result := MaxSplits;
 end;
 
+function TDotProductSharedKernel.PrepareInt4SplitKKernel(): boolean;
+var
+  KernelName: string;
+  CodesKernel: TNeuralKernel;
+begin
+  if not Assigned(FSplitKInt4Kernel) then
+  begin
+    KernelName := CodesKernelName('cai_dot_product_int4_splitk', CodesKernel);
+    FSplitKInt4Kernel := CodesKernel.CreateKernel(KernelName);
+  end;
+  Result := Assigned(FSplitKInt4Kernel);
+end;
+
 function TDotProductSharedKernel.PrepareSplitK(pSplits: integer): boolean;
 var
-  NeededPartial, PartialElementSize: csize_t;
+  NeededPartial: csize_t;
 begin
   Result := false;
   if not Assigned(FInt8Kernel) then exit;
-  // Both passes have an FP16 twin: pass 1 stores its raw slab sums as half, so
-  // pass 2 must read them as half and FPartialBuffer is sized in half bytes.
+  // Pass 1 depends on the mode; its partials are FP32 and pass 2 is shared.
   if FInt4Ready then
   begin
-    // Pass 1 reads the packed nibbles; pass 2 is the shared FP32 reduce.
-    if not Assigned(FSplitKInt4Kernel) then
-    begin
-      if FHalfBlockScales
-        then FSplitKInt4Kernel :=
-          FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk_hs')
-        else FSplitKInt4Kernel :=
-          FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk');
-    end;
-    if not Assigned(FSplitKInt4Kernel) then exit;
-    if not Assigned(FSplitKReduceKernel) then
-      FSplitKReduceKernel :=
-        FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce');
-    if not Assigned(FSplitKReduceKernel) then exit;
-    PartialElementSize := SizeOf(TNeuralFloat);
+    if not PrepareInt4SplitKKernel() then exit;
   end
   else if FFP16Activations then
   begin
@@ -3277,25 +3296,19 @@ begin
       FSplitKFP16Kernel :=
         FFP16Kernel.CreateKernel('cai_dot_product_int8_splitk_h');
     if not Assigned(FSplitKFP16Kernel) then exit;
-    if not Assigned(FSplitKReduceFP16Kernel) then
-      FSplitKReduceFP16Kernel :=
-        FFP16Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce_h');
-    if not Assigned(FSplitKReduceFP16Kernel) then exit;
-    PartialElementSize := csHalfSize;
   end
   else
   begin
     if not Assigned(FSplitKKernel) then
       FSplitKKernel := FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk');
     if not Assigned(FSplitKKernel) then exit;
-    if not Assigned(FSplitKReduceKernel) then
-      FSplitKReduceKernel :=
-        FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce');
-    if not Assigned(FSplitKReduceKernel) then exit;
-    PartialElementSize := SizeOf(TNeuralFloat);
   end;
+  if not Assigned(FSplitKReduceKernel) then
+    FSplitKReduceKernel :=
+      FInt8Kernel.CreateKernel('cai_dot_product_int8_splitk_reduce');
+  if not Assigned(FSplitKReduceKernel) then exit;
 
-  NeededPartial := csize_t(FNumAs) * FNumBs * pSplits * PartialElementSize;
+  NeededPartial := csize_t(FNumAs) * FNumBs * pSplits * SizeOf(TNeuralFloat);
   if (FPartialBuffer = nil) or (NeededPartial > FCapPartial) then
   begin
     if Assigned(FPartialBuffer) then clReleaseMemObject(FPartialBuffer);
@@ -3309,30 +3322,22 @@ end;
 
 function TDotProductSharedKernel.CastBOperandToFP16(pSrcFP32: cl_mem;
   ElementCount: longint): integer;
-var
-  k: cl_kernel;
 begin
   if not Assigned(FCastFP16Kernel) then
     FCastFP16Kernel := FFP16Kernel.CreateKernel('cai_f32_to_half');
-  k := FCastFP16Kernel;
-  if not Assigned(k) then
+  if not Assigned(FCastFP16Kernel) then
   begin
     ErrorProc('Error: CastBOperandToFP16 - cai_f32_to_half is not available.');
     Result := CL_INVALID_KERNEL;
     exit;
   end;
-  Result := clSetKernelArg(k, 0, csLongintSize, @ElementCount);
-  Result := Result or clSetKernelArg(k, 1, csCLMemSize, @pSrcFP32);
-  Result := Result or clSetKernelArg(k, 2, csCLMemSize, @FInputBufferBsFP16);
   // Same in-order queue as the GEMM that reads it, so no wait is needed.
-  if Result = CL_SUCCESS then
-  begin
-    FDotProductKernel.RunKernel(k, ElementCount);
-    Inc(FCastFP16LaunchCount);
-  end;
+  Result := FDotProductKernel.RunF32ToHalf(FCastFP16Kernel, pSrcFP32,
+    FInputBufferBsFP16, ElementCount);
+  if Result = CL_SUCCESS then Inc(FCastFP16LaunchCount);
 end;
 
-function TDotProductSharedKernel.PrepareInt8BOperand(VBs: TNNetVolume;
+function TDotProductSharedKernel.PrepareBOperand(VBs: TNNetVolume;
   NewVBs: boolean; pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean;
   var err: integer): cl_mem;
 begin
@@ -3341,7 +3346,7 @@ begin
     Result := pExternalVBs;
     if not FFP16Activations then
     begin
-      ErrorProc('Error: PrepareInt8BOperand - a half B operand needs the ' +
+      ErrorProc('Error: PrepareBOperand - a half B operand needs the ' +
         'FP16 activation mode.');
       err := err or CL_INVALID_VALUE;
     end;
@@ -3352,7 +3357,7 @@ begin
     if pExternalVBs <> nil then Result := pExternalVBs
     else
     begin
-      Result := FInputBufferBs;
+      Result := EnsureInputBufferBs();
       if NewVBs then err := err or FDotProductKernel.WriteBuffer(FInputBufferBs, VBs);
     end;
     exit;
@@ -3367,13 +3372,13 @@ begin
   begin
     // A borrowed resident source is FP32 - every other consumer of a producing
     // layer's output reads it as FP32 - so it is narrowed rather than bound.
-    err := err or CastBOperandToFP16(pExternalVBs, VBs.Size);
+    err := err or CastBOperandToFP16(pExternalVBs, FNumBs * FSize);
     exit;
   end;
 
   // Host-supplied B: upload FP32, then narrow in OpenCL memory. This staging
-  // copy is reached only here, which is why PrepareForComputeInt8 does not
-  // size it. VBs.Size = FNumBs * FSize was checked by ComputeResidentCodes.
+  // copy is reached only here, which is why PrepareFP16BOperandBuffer does
+  // not size it. The caller checked VBs.Size = FNumBs * FSize.
   EnsureInputBufferBs();
   err := err or FDotProductKernel.WriteBuffer(FInputBufferBs, VBs);
   err := err or CastBOperandToFP16(FInputBufferBs, VBs.Size);
@@ -3512,7 +3517,8 @@ end;
 
 procedure TDotProductSharedKernel.ComputeInt4(VBs: TNNetVolume;
   pActFN: longint; NewVBs: boolean = true; VBias: TNNetVolume = nil;
-  NewVBias: boolean = true; pExternalVBs: cl_mem = nil);
+  NewVBias: boolean = true; pExternalVBs: cl_mem = nil;
+  pExternalVBsIsHalf: boolean = false);
 begin
   if not FInt4Ready then
   begin
@@ -3521,12 +3527,13 @@ begin
     exit;
   end;
   ComputeResidentCodes(VBs, pActFN, NewVBs, VBias, NewVBias, pExternalVBs,
-    {pExternalVBsIsHalf=}false);
+    pExternalVBsIsHalf);
 end;
 
 function TDotProductSharedKernel.ComputeInt4Residual(VBs: TNNetVolume;
   pActFN: longint; NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
-  pExternalVBs: cl_mem; pResidual, pTarget: cl_mem): boolean;
+  pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean;
+  pResidual, pTarget: cl_mem): boolean;
 begin
   Result := false;
   if not FInt4Ready then
@@ -3536,7 +3543,7 @@ begin
     exit;
   end;
   ComputeResidentCodes(VBs, pActFN, NewVBs, VBias, NewVBias, pExternalVBs,
-    {pExternalVBsIsHalf=}false, pResidual, pTarget);
+    pExternalVBsIsHalf, pResidual, pTarget);
   Result := FLastResidualFused;
 end;
 
@@ -3594,7 +3601,7 @@ begin
   UseBias := PrepareBiasOperand(VBias, NewVBias, err);
 
   // Binds (FP32) or narrows into (FP16) the B operand the GEMM below reads.
-  BufferBs := PrepareInt8BOperand(VBs, NewVBs, pExternalVBs,
+  BufferBs := PrepareBOperand(VBs, NewVBs, pExternalVBs,
     pExternalVBsIsHalf, err);
 
   // A window of columns: one work-group per (row tile, column tile), each
@@ -3664,7 +3671,7 @@ begin
   begin
     CountOpenCLFailure();
     ErrorProc('Error: TDotProductSharedKernel.ComputeResidentCodes - ' +
-      'the device rejected cai_dot_product_int4_splitk.');
+      'the device rejected the int4 split-K kernels.');
     exit;
   end;
   if FInt4Ready or ((Splits > 1) and PrepareSplitK(Splits)) then
@@ -3674,9 +3681,7 @@ begin
     if FInt4Ready then K := FSplitKInt4Kernel
     else if FFP16Activations then K := FSplitKFP16Kernel
     else K := FSplitKKernel;
-    if FFP16Activations
-      then KReduce := FSplitKReduceFP16Kernel
-      else KReduce := FSplitKReduceKernel;
+    KReduce := FSplitKReduceKernel;
     // Shape, codes, scales, partial and result stay bound across launches of
     // the same shape; only the four arguments below change per call.
     err := err or BindSplitKInvariantArgs(K, KReduce, Splits);
@@ -3684,9 +3689,9 @@ begin
     err := err or clSetKernelArg(KReduce, 3, csLongintSize, @FActFun);
     err := err or clSetKernelArg(KReduce, 6, csLongintSize, @UseBias);
     err := err or clSetKernelArg(KReduce, 7, csCLMemSize, @FBiasBuffer);
-    // The FP32 reduce takes the residual add (arguments 5, 9, 10, set only when
-    // they change); the half-partial twin has neither argument.
-    if (KReduce = FSplitKReduceKernel) and (err = CL_SUCCESS) then
+    // Pass 2 takes the residual add: arguments 5, 9, 10, set only when they
+    // change.
+    if err = CL_SUCCESS then
     begin
       if Assigned(pResidual) and Assigned(pTarget) then
       begin
@@ -5275,6 +5280,15 @@ begin
   finally
     LeaveCriticalSection(vOpenCLKernelProfileLock);
   end;
+end;
+
+function TEasyOpenCL.RunF32ToHalf(pCastKernel: cl_kernel; pSrcFP32,
+  pDstHalf: cl_mem; ElementCount: longint): integer;
+begin
+  Result := clSetKernelArg(pCastKernel, 0, csLongintSize, @ElementCount);
+  Result := Result or clSetKernelArg(pCastKernel, 1, csCLMemSize, @pSrcFP32);
+  Result := Result or clSetKernelArg(pCastKernel, 2, csCLMemSize, @pDstHalf);
+  if Result = CL_SUCCESS then Result := RunKernel(pCastKernel, ElementCount);
 end;
 
 function TEasyOpenCL.RunKernel(pkernel: cl_kernel; ThreadCount: integer): integer;

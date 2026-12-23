@@ -28,13 +28,14 @@ ticket (see *Sanity check: does the model read the state?* in [ChatServer.md](Ch
 
 Both programs drive the generic model importer dispatch
 (`BuildFromPretrained` in `neural/neuralpretrained.pas`). It supports: qwen2, qwen2.5, qwen3,
-qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe (see the
+qwen3_moe, qwen3_5, mamba, gpt2, llama, mistral, phi3, olmoe, nemotron_h (the
+dense checkpoints; the 30B-A3B mixture-of-experts ones do not load; see the
 tested-models list below).
 It is planned (coded) to support: mixtral,
 gemma/2/3, recurrent_gemma, phi, gpt_oss, gpt_neo(x), gptj,
 gpt_bigcode, starcoder2, opt, cohere/cohere2, olmo2,
 granite/granitemoe, glm4, minicpm, bitnet, internlm2, falcon, rwkv,
-falcon_mamba, mamba2, nemotron_h, jamba, bloom and llama4/llama4_text
+falcon_mamba, mamba2, jamba, bloom and llama4/llama4_text
 (Llama 4 text-only — iRoPE + MoE, e.g. Llama-4-Scout; the vision tower is
 out of scope). Point it at a
 HuggingFace-style model directory (`config.json` + `model.safetensors` [or
@@ -124,11 +125,10 @@ an NVIDIA L4 with the Q4_K_M `.gguf` checkpoint file and `--greedy -p
 ChatTerminal prints no token ids, so the comparison is on the re-encoded
 text). Under `--int4` the `--gpu` text and the `--cpu` text are equal for
 the first 16 tokens and differ from token 17; both texts are readable.
-Read in the code and not tested: on the CPU the int4 layers multiply an
-int8 copy of their input (`TNNetLayerConcatedWeights.EnableInt8Input`),
-and on the GPU `cai_dot_product_int4_splitk` multiplies the FP32 input, so
-the two paths do different arithmetic; the same comparison is not checked
-on a safetensors model directory. "Checked" in these runs means two things
+On the CPU the int4 layers multiply an int8 copy of their input
+(`TNNetLayerConcatedWeights.EnableInt8Input`), and on the GPU
+`cai_dot_product_int4_splitk` multiplies the FP32 input, so the two paths
+do different arithmetic. "Checked" in these runs means two things
 only: the text is readable, and the `--gpu` text
 equals the `--cpu` text. The qwen2 runs above did not compare against
 the safetensors original.
@@ -188,6 +188,7 @@ row: through ChatServer's `POST /v1/systemone`):
 | HuggingFaceTB/SmolLM2-1.7B-Instruct | llama |
 | microsoft/Phi-3-mini-4k-instruct | phi3 |
 | allenai/OLMoE-1B-7B-0125-Instruct | olmoe |
+| nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 (`--gpu`) | nemotron_h |
 | state-spaces/mamba-130m-hf | mamba |
 | openai-community/gpt2 | gpt2 |
 | ZefanCai/Open-Jev-2B on Qwen/Qwen3.5-2B (`--decision-adapter`, `--int4 --gpu`) | qwen3_5 |
@@ -291,8 +292,8 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--cpu` | force CPU even when built with `-dOpenCL` | — |
 | `--gpu-platform N` | OpenCL platform index | 0 |
 | `--gpu-device N` | OpenCL device index within the platform | 0 |
-| `--experimental-fp16` | **experimental and under construction.** Half-precision activations in the int8 OpenCL matmuls (`cai_dot_product_int8_h` and its split-K twin): the weights stay int8 and the layer still hands the CPU a `Single`, only the column matrix inside OpenCL memory narrows. Logits are not bit-exact. Needs `--gpu` and int8 weights — `--cpu`, `--fp32` or `--int4` ignores it, and a device that rejects the half kernel keeps the FP32 activations | off |
-| `--experimental-int8-input` | **experimental and under construction.** `TNNet.EnableInt8Input` after the weights are quantized: every int8-weight layer keeps an int8 copy of its input with one scale per tensor. Today only `TNNetConvolution` has an int8 x int8 CPU kernel (`ComputeInt8Int8CPU`); the fully connected blocks of an LLM arm the copy but still run int8 x FP32, so on ChatTerminal's models this changes nothing yet. Needs int8 or int4 weights — `--fp32` ignores it. With `--int4` the printed count includes the int4 layers, which arm the copy themselves | off |
+| `--experimental-fp16` | The OpenCL matmuls of the linears and MoE expert banks read their activations as `half` (16-bit floats) instead of FP32; weights, sums and results keep their type. Logits are not bit-exact. Needs `--gpu`; `--cpu` ignores it. A layer whose half kernel the OpenCL device rejects keeps FP32 activations. The speed effect depends on the device: compare `--stats` with and without the flag. On an NVIDIA L4, speed with the flag against without it: decode 0.96x (Qwen2.5-7B `--int8`), 0.98x (Qwen2.5-7B `--int4`), 0.95x (Qwen2.5-3B `--fp32`), 1.00x (OLMoE-1B-7B `--int8`); prefill 0.99x to 1.01x (`--prefill-window 64`). Same top token on Qwen2.5-0.5B: 31 of 32 positions (`--int8`), 30 (`--int4`), 32 (`--fp32`) | off |
+| `--int8-input` | With `--cpu`, the linears and MoE expert banks with int8 weights multiply int8 input codes (one scale per token) instead of FP32 inputs. Logits are not bit-exact. A layer that runs on OpenCL ignores it, and so does `--fp32`. `--int4` on the CPU uses int8 inputs for its linears without the option. On a 6-core / 12-thread AVX2 Xeon, `--cpu --int8` with the option against without it: prefill of a 39-token prompt about 1.4x faster and decode no clear change (Qwen2.5-1.5B); same top token at 30 of 32 positions and largest relative logit change 9.5e-2 (Qwen2.5-0.5B; int8 weights alone against FP32: 9.1e-2). Alias: `--experimental-int8-input` | off |
 | `--no-gpu-shared-kernel` | give every layer its own OpenCL kernel handles and command queue instead of the net-wide shared ones (see below) | shared on |
 | `--stats` | per-turn timing to **stderr**. `input:` prompt tokens, `(reused K, prefix P of C cached)` — K tokens resumed from the live KV cache, a cache checkpoint or a conversation slot, P the length of the token-id prefix the prompt shares with the C ids cached from the previous turn (a small K next to a large P says the divergence fell below every checkpoint; K can exceed P on a pure recurrent net, because a checkpoint of an earlier conversation resumes past the ids shared with the cache, and after a conversation-slot resume, because the slot carries its own K/V), TTFT (prefill + first token) and `prefill X tok/s`; `output:` reply tokens, their time from the end of prefill, and the steady-state decode tok/s; a per-decode-step phase split; and `total input` / `total output` lines accumulated for as long as the process runs (`cached` = prompt tokens the reuse skipped). A `resumed from:` line names where the prompt resumed (`none`, `live cache`, `checkpoint` or `conversation slot`); with `--kv-slots` it also prints the memory the conversation slots hold, in host RAM and in OpenCL memory. On a hybrid/recurrent net a `checkpoints:` line shows the cache-checkpoint store now: capacity, stored, free, the memory the whole store holds, and the stored checkpoints per capture kind (`System`, `FirstHalf`, `AllButLastTwo`, `LastUser`, `PromptEnd`, `ReplyEnd`; a checkpoint that serves several boundaries counts once, under the later kind in that list, so the kinds add up to `stored`); a `checkpoint resumes:` line counts, for as long as the process runs, the turns that resumed from a checkpoint of each kind | off |
 | `--profile` | per-layer-class forward timing to **stderr** after each turn, one `[profile] prefill:` report (one table per net that ran: the windows on the `--prefill-window` twin, the windows on the tail twin, the single steps on the main net, each under a header line with its window count) and one for the decode steps, each followed by a `[sched]` line with the layer-graph scheduler stats (graph width, parallel vs serial passes, peak in-flight) | off |
@@ -303,6 +304,7 @@ draws uniformly. `--greedy` hard-overrides everything.
 | `--prefill-tail-window T` | width of a second, width-T twin (`TChatEngine.TailNN`) that feeds what the width-N windows leave over T tokens per forward, so at most T-1 tokens go one at a time: the prompt runs down a ladder of widths N, then T, then 1. On a 7880-token prompt with N=256 the 199-token leftover cost 199 single steps, about a fifth of the time-to-first-token; with T=16 it costs 12 tail windows and 7 single steps. The tail twin borrows the weights like the width-N twin (it holds its own activations and a KV cache for the whole context) and is not built on the full-second-build fallback. T must be below N, the typed or the default window (otherwise the program stops with an error before loading); with no `--prefill-window` typed, T from 2 to 15 runs under the default window of 16. 0 picks 16 when that is below N, else no tail twin (a notice says so when `--prefill-window` was typed); 1 builds none | 0 (auto) |
 | `--serial` | classic in-order serial layer loop, fully single-threaded, instead of the layer-graph parallel forward that also threads large conv/linear layers internally (see below) | parallel on |
 | `--max-threads N` | cap the parallel forward at N worker threads (the pool becomes `Min(N, cpu threads)`, and per-layer chunk counts follow it); ignored with `--serial` | all CPU threads |
+| `--mamba2-full-width-norm` | `mamba2` checkpoints only (any other model type is refused): the gated norm of each Mamba-2 block takes one RMS over the full inner width, as Hugging Face's `mamba2` class does at inference. By default each of the `n_groups` channel spans has its own RMS, as in the `mamba-ssm` package, so with `n_groups` > 1 the default logits differ from the inference logits of Hugging Face's class. Use it for a checkpoint trained with one RMS over the full inner width; `config.json` does not say which norm a checkpoint was trained with | off |
 | `--selftest` | run the program's own offline unit checks and exit (see the program's page) | — |
 | `--image-tokens N` | soft tokens per attached image. Gemma 4 / MedGemma 2: exactly 70, 140, 280, 560 or 1120. Qwen3.5: at most N rows per image — the engine lowers the processor's `max_pixels` to N x (patch_size x merge_size)^2, never above the checkpoint's own; an N below the checkpoint's minimum rows stops the program with an error naming the legal range. Other values for Gemma 4 also stop the program before the model loads | 0 (the checkpoint's own setting) |
 | `--no-vision` | load a Gemma 4 or Qwen3.5 checkpoint with a vision tower text-only: no image attachments | off |

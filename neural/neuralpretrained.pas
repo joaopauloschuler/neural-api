@@ -6400,6 +6400,9 @@ function MusicGenConfigToString(const Config: TMusicGenConfig): string;
 // weights.
 function ReadGenerationDefaultsFromJSONFile(
   const FileName: string): TGenerationDefaults;
+// JsonText with each bare Infinity, -Infinity and NaN (Python's json module
+// writes them, FPC's JSON parser rejects them) as a string; strings are kept.
+function QuoteNonFiniteJSONNumbers(const JsonText: string): string;
 // Convenience: reads generation_config.json from inside ModelDir (the snapshot
 // directory beside model.safetensors). Returns a not-Found record if absent.
 function ReadGenerationDefaultsFromDir(
@@ -7035,11 +7038,17 @@ procedure SaveMambaToSafeTensors(Net: TNNet; const Config: TMambaConfig;
 // "falcon_mamba", and imports on the MAMBA path above.)
 // Mamba-2 is a MULTI-HEAD SSM: the state transition A is a single SCALAR
 // per head (A = -exp(A_log), A_log NumHeads-long), B/C are SHARED across the
-// heads of a group (n_groups, GQA-like), and an extra grouped gated RMSNorm
-// precedes out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
+// heads of a group (n_groups, GQA-like), and an extra gated RMSNorm precedes
+// out_proj - so the scan is the new TNNetMamba2 leaf, not a flag on
 // TNNetSelectiveSSM. The conv1d/in_proj/out_proj plumbing reuses the Mamba-1
 // pattern. Causal-LM contract like the decoder families ((SeqLen,1,1) ids
 // in, (SeqLen,1,vocab) logits out).
+// The gated RMSNorm gives each of the n_groups channel spans its own RMS, as
+// the mamba-ssm package does. Hugging Face's mamba2 class takes one RMS over the
+// full d_inner for any n_groups, except in a training forward that runs the fused
+// mamba-ssm kernel (one RMS per group). With n_groups > 1 the default logits
+// therefore differ from its inference logits; pFullWidthNorm = True gives those.
+// No config field says which norm a checkpoint was trained with.
 type
   TMamba2Config = record
     HiddenSize: integer;          // hidden_size (d_model)
@@ -7074,18 +7083,21 @@ function Mamba2ConfigToString(const Config: TMamba2Config): string;
 // pSeqLen <= 0 uses 1024 (Mamba has no positional limit).
 function BuildMamba2FromSafeTensorsWithConfig(const FileName: string;
   var Config: TMamba2Config; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 // Same, reading the config from ConfigFileName ('' = "config.json" in the
 // directory of FileName) and returning it in Config.
 function BuildMamba2FromSafeTensorsEx(const FileName: string;
   out Config: TMamba2Config; pSeqLen: integer = 0;
   pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 function BuildMamba2FromSafeTensors(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 
 // ====================== RECURRENT GEMMA IMPORT ===========================
 // BuildRecurrentGemmaFromSafeTensors imports Google's Griffin/Hawk hybrid
@@ -7286,8 +7298,10 @@ function BuildJambaFromSafeTensors(const FileName: string;
 //       ReLU(x)^2), the single-projection counterpart of the gated
 //       TNNetReGLUSquared used by BitNet.
 // The Mamba2 mixer reuses the standalone Mamba2 in_proj packing exactly
-// ([gate | x|B|C | dt], d_mlp=0) and the attention is bias-free GQA with NoPE
-// and an explicit config head_dim (NOT hidden/num_heads), scaling head_dim^-0.5.
+// ([gate | x|B|C | dt], d_mlp=0), but its gated RMSNorm divides each of the
+// n_groups spans of d_inner / n_groups channels by its own RMS. The attention
+// is bias-free GQA with NoPE and an explicit config head_dim (NOT
+// hidden/num_heads), scaling head_dim^-0.5.
 // RMSNorm throughout. Tokenizer is a tokenizer.json BPE (already supported).
 //
 // Supports the M/*/- block types (the dense Nemotron-H base/4B/8B/47B) AND
@@ -7340,12 +7354,13 @@ type
     LayerNormEps: double;         // layer_norm_epsilon (default 1e-5)
     TieWordEmbeddings: boolean;   // tie_word_embeddings (default false)
     ModelType: string;            // 'nemotron_h'
-    Prefix: string;               // 'model.' (detected from the checkpoint)
+    Prefix: string;               // 'backbone.', 'model.' or '' (detected)
   end;
 
 // Reads an HF Nemotron-H config.json (model_type "nemotron_h"). The block
 // schedule comes from "hybrid_override_pattern" (string of M/*/-) or
-// "layers_block_type" (list of "mamba"/"attention"/"mlp"); one is required.
+// "layers_block_type" (list of "mamba" or "linear_attention", "attention" or
+// "full_attention", "mlp", "moe"); one is required.
 function ReadNemotronHConfigFromJSONFile(const FileName: string): TNemotronHConfig;
 
 function NemotronHConfigToString(const Config: TNemotronHConfig): string;
@@ -18987,11 +19002,13 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // such a net must pass it too.
 // pImageInput: qwen3_5 / qwen3_5_moe only; the rotary layers are M-RoPE layers
 // (TNNetMRotaryEmbedding) for image rows. A twin must match its owner.
+// pMamba2FullWidthNorm: mamba2 only; pFullWidthNorm of the Mamba-2 importer.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false;
+  pMamba2FullWidthNorm: boolean = false): TNNet;
 
 // True when Path is a .gguf file, or a directory with no config.json and exactly
 // one *.gguf (GGUFFile); a directory with several raises EPretrainedImportError.
@@ -19561,6 +19578,42 @@ begin
   JsonText.LoadFromFile(FileName);
 end;
 
+function QuoteNonFiniteJSONNumbers(const JsonText: string): string;
+const
+  csNonFiniteNumbers: array[0..2] of string = ('-Infinity', 'Infinity', 'NaN');
+var
+  CharPos, TextLen, UncopiedStart, NumberPos: integer;
+  InsideString: boolean;
+begin
+  Result := '';
+  TextLen := Length(JsonText);
+  UncopiedStart := 1;
+  InsideString := false;
+  CharPos := 1;
+  while CharPos <= TextLen do
+  begin
+    case JsonText[CharPos] of
+      '"': InsideString := not InsideString;
+      '\': Inc(CharPos); // the escaped character never ends the string
+      '-', 'I', 'N':
+        if not InsideString then
+          for NumberPos := Low(csNonFiniteNumbers) to High(csNonFiniteNumbers) do
+            if Copy(JsonText, CharPos, Length(csNonFiniteNumbers[NumberPos])) =
+              csNonFiniteNumbers[NumberPos] then
+            begin
+              Result := Result +
+                Copy(JsonText, UncopiedStart, CharPos - UncopiedStart) +
+                '"' + csNonFiniteNumbers[NumberPos] + '"';
+              Inc(CharPos, Length(csNonFiniteNumbers[NumberPos]) - 1);
+              UncopiedStart := CharPos + 1;
+              break;
+            end;
+    end;
+    Inc(CharPos);
+  end;
+  Result := Result + Copy(JsonText, UncopiedStart, TextLen);
+end;
+
 // Reads and parses FileName as a JSON object (errors name ImporterName); the
 // caller frees the result.
 function LoadImportJSONObject(const FileName, ImporterName: string): TJSONObject;
@@ -19575,7 +19628,7 @@ begin
   try
     LoadImportJSONText(JsonText, FileName);
     try
-      Root := GetJSON(JsonText.Text);
+      Root := GetJSON(QuoteNonFiniteJSONNumbers(JsonText.Text));
     except
       on E: Exception do
         ImportError(ImporterName + ' import: config "' + FileName +
@@ -19591,6 +19644,30 @@ begin
     JsonText.Free;
   end;
   Result := TJSONObject(Root);
+end;
+
+// The prefix P for which P + KeySuffix is a tensor: '' when the bare key exists,
+// else the shortest '...'-prefix of a key ending in '.' + KeySuffix ('' if none).
+function FindTensorKeyPrefix(Reader: TNNetSafeTensorsReader;
+  const KeySuffix: string): string;
+var
+  TensorPos, MaxTensorPos: integer;
+  TensorKey, DottedSuffix: string;
+begin
+  Result := '';
+  if Reader.HasTensor(KeySuffix) then exit;
+  DottedSuffix := '.' + KeySuffix;
+  MaxTensorPos := Reader.Count - 1;
+  for TensorPos := 0 to MaxTensorPos do
+  begin
+    TensorKey := Reader.TensorName(TensorPos);
+    if (Length(TensorKey) > Length(DottedSuffix)) and
+       (Copy(TensorKey, Length(TensorKey) - Length(DottedSuffix) + 1,
+         Length(DottedSuffix)) = DottedSuffix) and
+       ((Result = '') or
+        (Length(TensorKey) - Length(KeySuffix) < Length(Result))) then
+      Result := Copy(TensorKey, 1, Length(TensorKey) - Length(KeySuffix));
+  end;
 end;
 
 // True when a tensor of Reader is the quant_state of a bitsandbytes 4-bit
@@ -61729,8 +61806,6 @@ end;
 
 function ReadMamba2ConfigFromJSONFile(const FileName: string): TMamba2Config;
 var
-  JsonText: TStringList;
-  Root: TJSONData;
   Obj: TJSONObject;
   ModelType: string;
   Field: TJSONData;
@@ -61747,23 +61822,8 @@ var
   end;
 
 begin
-  if not FileExists(FileName) then
-    ImportError('Mamba2 import: config file not found: ' + FileName);
-  JsonText := TStringList.Create;
-  Root := nil;
+  Obj := LoadImportJSONObject(FileName, 'Mamba2');
   try
-    LoadImportJSONText(JsonText, FileName);
-    try
-      Root := GetJSON(JsonText.Text);
-    except
-      on E: Exception do
-        ImportError('Mamba2 import: config "' + FileName +
-          '" is not valid JSON (' + E.Message + ').');
-    end;
-    if not (Root is TJSONObject) then
-      ImportError('Mamba2 import: config "' + FileName +
-        '" is not a JSON object.');
-    Obj := TJSONObject(Root);
     ModelType := Obj.Get('model_type', 'mamba2');
     if ModelType <> 'mamba2' then
       ImportError('Mamba2 import: config model_type is "' + ModelType +
@@ -61804,8 +61864,7 @@ begin
     Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', True);
     Result.Prefix := '';
   finally
-    Root.Free;
-    JsonText.Free;
+    Obj.Free;
   end;
 end;
 
@@ -61835,7 +61894,8 @@ type
 
 function BuildMamba2FromSafeTensorsWithConfig(const FileName: string;
   var Config: TMamba2Config; pSeqLen: integer = 0;
-  pTrainable: boolean = true; pQuantizeInt8: boolean = false): TNNet;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   ReaderMax: integer;
   Reader: TNNetSafeTensorsReader;
@@ -61844,7 +61904,7 @@ var
   EmbeddingLayer, FinalNorm, LMHead: TNNetLayer;
   BranchInput, XBCConv, DtSplit, GateSplit: TNNetLayer;
   BlockCnt, SeqLen, i, j, ConvDim, ProjSize, ConvBiasSuppress: integer;
-  NumLayersM1, VocabSizeM1, HiddenSizeM1: integer;
+  NumLayersM1, VocabSizeM1, HiddenSizeM1, NormGroupCount: integer;
   Tmp: TNNetVolume;
   MixPrefix, TensorNameStr, InBias, OutBias: string;
   Consumed: TStringList;
@@ -61925,6 +61985,12 @@ begin
     try
       if Config.NumLayers < 1 then
         ImportError('Mamba2 import: num_hidden_layers must be >= 1.');
+      if pFullWidthNorm then NormGroupCount := 1
+      else NormGroupCount := Config.NGroups;
+      if (NormGroupCount < 1) or (Config.DInner mod NormGroupCount <> 0) then
+        ImportError('Mamba2 import: d_inner (' + IntToStr(Config.DInner) +
+          ') must be divisible by n_groups (' + IntToStr(NormGroupCount) +
+          '): the gated norm splits d_inner into n_groups equal spans.');
       if Reader.HasTensor('backbone.embeddings.weight') then
         Config.Prefix := 'backbone.'
       else if Reader.HasTensor('embeddings.weight') then
@@ -61986,7 +62052,7 @@ begin
         NN.AddLayer( TNNetDeepConcat.Create([XBCConv, DtSplit, GateSplit]) );
         Blocks[BlockCnt].Scan := NN.AddLayer( TNNetMamba2.Create(
           Config.NumHeads, Config.HeadDim, Config.StateSize,
-          Config.NGroups, Config.LayerNormEps) );
+          Config.NGroups, Config.LayerNormEps, NormGroupCount) );
         // (5) out_proj back to hidden + residual sum.
         Blocks[BlockCnt].OutProj := NN.AddLayer(
           TNNetPointwiseConvLinear.Create(Config.HiddenSize, 1).SetTrainable(pTrainable) );
@@ -62096,7 +62162,8 @@ end;
 function BuildMamba2FromSafeTensorsEx(const FileName: string;
   out Config: TMamba2Config; pSeqLen: integer = 0;
   pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   ConfigPath: string;
 begin
@@ -62104,17 +62171,18 @@ begin
   else ConfigPath := ExtractFilePath(FileName) + 'config.json';
   Config := ReadMamba2ConfigFromJSONFile(ConfigPath);
   Result := BuildMamba2FromSafeTensorsWithConfig(FileName, Config, pSeqLen,
-    pTrainable, pQuantizeInt8);
+    pTrainable, pQuantizeInt8, pFullWidthNorm);
 end;
 
 function BuildMamba2FromSafeTensors(const FileName: string;
   pSeqLen: integer = 0; pTrainable: boolean = true;
-  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pFullWidthNorm: boolean = false): TNNet;
 var
   IgnoredConfig: TMamba2Config;
 begin
   Result := BuildMamba2FromSafeTensorsEx(FileName, IgnoredConfig, pSeqLen,
-    pTrainable, ConfigFileName, pQuantizeInt8);
+    pTrainable, ConfigFileName, pQuantizeInt8, pFullWidthNorm);
 end;
 
 // ====================== RECURRENT GEMMA IMPORT (impl) =====================
@@ -63312,10 +63380,8 @@ function ReadNemotronHConfigFromJSONFile(
   const FileName: string): TNemotronHConfig;
 var
   LpMax: integer;
-  JsonText: TStringList;
-  Root: TJSONData;
   Obj: TJSONObject;
-  ModelType, Pattern: string;
+  ModelType, Pattern, HeadDimName: string;
   Field, ListData: TJSONData;
   Arr: TJSONArray;
   i, LenPattern: integer;
@@ -63333,23 +63399,8 @@ var
   end;
 
 begin
-  if not FileExists(FileName) then
-    ImportError('Nemotron-H import: config file not found: ' + FileName);
-  JsonText := TStringList.Create;
-  Root := nil;
+  Obj := LoadImportJSONObject(FileName, 'Nemotron-H');
   try
-    LoadImportJSONText(JsonText, FileName);
-    try
-      Root := GetJSON(JsonText.Text);
-    except
-      on E: Exception do
-        ImportError('Nemotron-H import: config "' + FileName +
-          '" is not valid JSON (' + E.Message + ').');
-    end;
-    if not (Root is TJSONObject) then
-      ImportError('Nemotron-H import: config "' + FileName +
-        '" is not a JSON object.');
-    Obj := TJSONObject(Root);
     ModelType := Obj.Get('model_type', 'nemotron_h');
     if ModelType <> 'nemotron_h' then
       ImportError('Nemotron-H import: config model_type is "' + ModelType +
@@ -63357,7 +63408,8 @@ begin
     Result.ModelType := ModelType;
 
     // ---- block schedule: hybrid_override_pattern (string) OR
-    //      layers_block_type (list of "mamba"/"attention"/"mlp"/"moe") ----
+    //      layers_block_type (list; recent transformers calls the Mamba-2
+    //      block "linear_attention" and the attention "full_attention") ----
     Pattern := '';
     Field := Obj.Find('hybrid_override_pattern');
     if (Field <> nil) and (Field.JSONType = jtString) then
@@ -63372,13 +63424,16 @@ begin
         for i := 0 to LpMax do
         begin
           sb := LowerCase(Arr.Strings[i]);
-          if sb = 'mamba' then Pattern := Pattern + 'M'
-          else if sb = 'attention' then Pattern := Pattern + '*'
+          if (sb = 'mamba') or (sb = 'linear_attention') then
+            Pattern := Pattern + 'M'
+          else if (sb = 'attention') or (sb = 'full_attention') then
+            Pattern := Pattern + '*'
           else if sb = 'mlp' then Pattern := Pattern + '-'
           else if sb = 'moe' then Pattern := Pattern + 'E'
           else
             ImportError('Nemotron-H import: layers_block_type entry "' + sb +
-              '" is not one of mamba/attention/mlp/moe.');
+              '" is not one of mamba/linear_attention, ' +
+              'attention/full_attention, mlp, moe.');
         end;
       end;
     end;
@@ -63411,11 +63466,19 @@ begin
       ImportError('Nemotron-H import: num_attention_heads (' +
         IntToStr(Result.NumHeads) + ') must be divisible by ' +
         'num_key_value_heads (' + IntToStr(Result.NumKVHeads) + ').');
-    Field := Obj.Find('head_dim');
+    // The modeling code of Nemotron-H-4B-Base-8K reads attention_head_dim and
+    // ignores head_dim; later configs have head_dim alone.
+    HeadDimName := 'attention_head_dim';
+    Field := Obj.Find(HeadDimName);
+    if (Field = nil) or Field.IsNull then
+    begin
+      HeadDimName := 'head_dim';
+      Field := Obj.Find(HeadDimName);
+    end;
     if (Field = nil) or Field.IsNull then
       Result.HeadDim := Result.HiddenSize div Result.NumHeads
     else
-      Result.HeadDim := RequiredInt('head_dim');
+      Result.HeadDim := RequiredInt(HeadDimName);
     Result.IntermediateSize := RequiredInt('intermediate_size');
 
     // ---- MoE ('E' block) config (only required if the schedule has an 'E') ----
@@ -63490,8 +63553,7 @@ begin
     Result.TieWordEmbeddings := Obj.Get('tie_word_embeddings', False);
     Result.Prefix := '';
   finally
-    Root.Free;
-    JsonText.Free;
+    Obj.Free;
   end;
 end;
 
@@ -63645,13 +63707,10 @@ begin
     try
       if Config.NumLayers < 1 then
         ImportError('Nemotron-H import: empty block schedule.');
-      if Reader.HasTensor('model.embeddings.weight') then
-        Config.Prefix := 'model.'
-      else if Reader.HasTensor('embeddings.weight') then
-        Config.Prefix := ''
-      else
-        ImportError('Nemotron-H import: neither "model.embeddings.weight" ' +
-          'nor "embeddings.weight" found - not a Nemotron-H checkpoint?');
+      Config.Prefix := FindTensorKeyPrefix(Reader, 'embeddings.weight');
+      if not Reader.HasTensor(Config.Prefix + 'embeddings.weight') then
+        ImportError('Nemotron-H import: no "embeddings.weight" tensor ' +
+          '(under any prefix) found - not a Nemotron-H checkpoint?');
       if (Reader.DimCount(Config.Prefix + 'embeddings.weight') <> 2) or
          (Reader.DimSize(Config.Prefix + 'embeddings.weight', 0) <>
           Config.VocabSize) or
@@ -63707,9 +63766,9 @@ begin
         case Config.BlockTypes[BlockCnt] of
           nhMamba2:
           begin
-            // Identical to the standalone Mamba2 mixer: in_proj packs
-            // [gate | x|B|C | dt] (d_mlp=0), depthwise causal conv + SiLU on
-            // x|B|C, TNNetMamba2 SSD scan, out_proj.
+            // The standalone Mamba2 mixer with n_groups norm groups: in_proj
+            // packs [gate | x|B|C | dt] (d_mlp=0), depthwise causal conv + SiLU
+            // on x|B|C, TNNetMamba2 SSD scan, out_proj.
             Blocks[BlockCnt].InProj := NN.AddLayerAfter(
               TNNetPointwiseConvLinear.Create(ProjSize, 1).SetTrainable(pTrainable), NormedSrc);
             NN.AddLayerAfter(
@@ -63726,7 +63785,7 @@ begin
             NN.AddLayer( TNNetDeepConcat.Create([XBCConv, DtSplit, GateSplit]) );
             Blocks[BlockCnt].Scan := NN.AddLayer( TNNetMamba2.Create(
               Config.MambaNumHeads, Config.MambaHeadDim, Config.StateSize,
-              Config.NGroups, Config.LayerNormEps) );
+              Config.NGroups, Config.LayerNormEps, {pNormGroups=}Config.NGroups) );
             Blocks[BlockCnt].OutProj := NN.AddLayer(
               TNNetPointwiseConvLinear.Create(Config.HiddenSize, 1).SetTrainable(pTrainable) );
           end;
@@ -87678,30 +87737,6 @@ begin
     ImportError('RRDBNet import: config "' + FileName + '": scale (' +
       IntToStr(Result.Scale) + ') * pixel_unshuffle (' +
       IntToStr(Result.PixelUnshuffle) + ') must be 2 or 4.');
-  end;
-end;
-
-// The prefix P for which P + KeySuffix is a tensor: '' when the bare key exists,
-// else the shortest '...'-prefix of a key ending in '.' + KeySuffix ('' if none).
-function FindTensorKeyPrefix(Reader: TNNetSafeTensorsReader;
-  const KeySuffix: string): string;
-var
-  TensorPos, MaxTensorPos: integer;
-  TensorKey, DottedSuffix: string;
-begin
-  Result := '';
-  if Reader.HasTensor(KeySuffix) then exit;
-  DottedSuffix := '.' + KeySuffix;
-  MaxTensorPos := Reader.Count - 1;
-  for TensorPos := 0 to MaxTensorPos do
-  begin
-    TensorKey := Reader.TensorName(TensorPos);
-    if (Length(TensorKey) > Length(DottedSuffix)) and
-       (Copy(TensorKey, Length(TensorKey) - Length(DottedSuffix) + 1,
-         Length(DottedSuffix)) = DottedSuffix) and
-       ((Result = '') or
-        (Length(TensorKey) - Length(KeySuffix) < Length(Result))) then
-      Result := Copy(TensorKey, 1, Length(TensorKey) - Length(KeySuffix));
   end;
 end;
 
@@ -121525,7 +121560,8 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
-  pOmitLMHead: boolean = false; pImageInput: boolean = false): TNNet;
+  pOmitLMHead: boolean = false; pImageInput: boolean = false;
+  pMamba2FullWidthNorm: boolean = false): TNNet;
 var
   LlamaReader: TNNetSafeTensorsReader;
   ConfigPath, WeightsPath, ModelType, ArchName, GGUFFile: string;
@@ -121572,6 +121608,9 @@ begin
     if pImageInput then
       ImportError('BuildFromPretrained: pImageInput needs a qwen3_5 / ' +
         'qwen3_5_moe config.json checkpoint, not the .gguf ' + GGUFFile + '.');
+    if pMamba2FullWidthNorm then
+      ImportError('BuildFromPretrained: pMamba2FullWidthNorm needs a mamba2 ' +
+        'config.json checkpoint, not the .gguf ' + GGUFFile + '.');
     Exit(BuildFromGGUFEx(GGUFFile, IgnoredLlamaConfig, pSeqLen, pTrainable,
       pQuantizeInt8, pWeightOwner, pLoRAAdapterDir, pOmitLMHead));
   end;
@@ -121613,7 +121652,7 @@ begin
   try
     LoadImportJSONText(JsonText, ConfigPath);
     try
-      Root := GetJSON(JsonText.Text);
+      Root := GetJSON(QuoteNonFiniteJSONNumbers(JsonText.Text));
     except
       on E: Exception do
         ImportError('BuildFromPretrained: config "' + ConfigPath +
@@ -121672,6 +121711,9 @@ begin
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot be built with pImageInput - only qwen3_5 and qwen3_5_moe can ' +
       '(qwen3_vl: BuildQwen3VLTextEncoderFromSafeTensors).');
+  if pMamba2FullWidthNorm and (ModelType <> 'mamba2') then
+    ImportError('BuildFromPretrained: model_type "' + ModelType +
+      '" cannot be built with pMamba2FullWidthNorm - only mamba2 can.');
   if Assigned(pWeightOwner) and
     (Qwen3VLEncoderTakesImages(pWeightOwner) <> pImageInput) then
     ImportError('BuildFromPretrained: pImageInput must match the weight ' +
@@ -121871,7 +121913,7 @@ begin
     // B/C, gated RMSNorm before out_proj). Causal-LM contract like the other
     // decoder families. See the MAMBA-2 IMPORT section.
     Result := BuildMamba2FromSafeTensorsEx(WeightsPath, IgnoredMamba2Config,
-      pSeqLen, pTrainable, ConfigPath, pQuantizeInt8)
+      pSeqLen, pTrainable, ConfigPath, pQuantizeInt8, pMamba2FullWidthNorm)
   else if ModelType = 'recurrent_gemma' then
     // RecurrentGemma (architectures ["RecurrentGemmaForCausalLM"]) - the
     // Griffin/Hawk recurrent+local-attention hybrid built on the new

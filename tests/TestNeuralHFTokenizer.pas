@@ -50,6 +50,11 @@ type
     procedure TestSplitDeepSeekParityWithHF;
     procedure TestSplitO200kParityWithHF;
     procedure TestSplitO200kHarmonyParityWithHF;
+    procedure TestSplitO200kHarmonyRunsParityWithHF;
+    procedure TestSplitNemotronHParityWithHF;
+    procedure TestSplitO200kMarksParityWithHF;
+    procedure TestSplitO200kHarmonyMarksParityWithHF;
+    procedure TestSplitNemotronHMarksParityWithHF;
     procedure TestByteLevelNoRegexParityWithHF;
     procedure TestDigitsByteLevelParityWithHF;
     procedure TestFalconSequenceParityWithHF;
@@ -789,6 +794,37 @@ end;
 procedure TTestNeuralHFTokenizer.TestSplitO200kHarmonyParityWithHF;
 begin
   RunParityBattery('split_o200k_harmony');
+end;
+
+// o200k_harmony with merges for "...", "!!!" and space runs: a lead char
+// without a letter must not become a piece of its own.
+procedure TTestNeuralHFTokenizer.TestSplitO200kHarmonyRunsParityWithHF;
+begin
+  RunParityBattery('split_o200k_harmony_runs');
+end;
+
+// Nemotron-H: the harmony pattern without contraction suffixes and with one
+// number per piece; the fixture merges cross those splits.
+procedure TTestNeuralHFTokenizer.TestSplitNemotronHParityWithHF;
+begin
+  RunParityBattery('split_nemotronh');
+end;
+
+// The three o200k-family patterns on a model whose merges cross combining
+// marks, CJK before uppercase ASCII and uppercase Latin-1 letters.
+procedure TTestNeuralHFTokenizer.TestSplitO200kMarksParityWithHF;
+begin
+  RunParityBattery('split_o200k_marks');
+end;
+
+procedure TTestNeuralHFTokenizer.TestSplitO200kHarmonyMarksParityWithHF;
+begin
+  RunParityBattery('split_o200k_harmony_marks');
+end;
+
+procedure TTestNeuralHFTokenizer.TestSplitNemotronHMarksParityWithHF;
+begin
+  RunParityBattery('split_nemotronh_marks');
 end;
 
 // STANDALONE ByteLevel(use_regex=false): the GPT-2 regex split must be

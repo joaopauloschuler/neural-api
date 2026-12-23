@@ -268,6 +268,8 @@ type
                                  // (SplitChannels/SDPA/DeepConcat) instead of
                                  // the fused TNNetFusedSDPA layer. Bit-identical
                                  // output; a performance A/B knob only.
+    Mamba2FullWidthNorm: boolean; // --mamba2-full-width-norm: the
+                                 // pMamba2FullWidthNorm of BuildFromPretrained
     Gpu: boolean;                // offload conv/linear matmuls via OpenCL
     GpuPlatform: integer;        // OpenCL platform index (default 0)
     GpuDevice: integer;          // OpenCL device index within the platform (0)
@@ -276,17 +278,12 @@ type
                                  // each layer its own kernel handles and command
                                  // queue - measurably slower here, kept as an
                                  // A/B knob for drivers that dislike sharing
-    ExperimentalFP16: boolean;   // --experimental-fp16: half-precision B operand for the
-                                 // int8 OpenCL matmuls (TNNet.OpenCLFP16).
-                                 // Weights stay int8 and the logits are not
-                                 // bit-exact. Needs OpenCL AND int8 weights:
-                                 // TNNetConvolutionBase.ShouldOpenCLFP16 tests
-                                 // FQuantInt8, so --fp32 and --int4 ignore it
-    ExperimentalInt8Input: boolean; // --experimental-int8-input: TNNet.EnableInt8Input
-                                 // after the weights are int8. Today only a
-                                 // TNNetConvolution has an int8 x int8 kernel;
-                                 // the LLM blocks arm an input copy nothing
-                                 // reads yet. Needs int8 or int4 weights
+    // --experimental-fp16 (needs --gpu): the OpenCL matmuls read activations as half
+    // (TNNet.OpenCLFP16); logits are not bit-exact, the speed effect depends on the device.
+    ExperimentalFP16: boolean;
+    // --int8-input (TNNet.EnableInt8Input): on the CPU, linears and MoE expert banks with int8
+    // weights multiply int8 input codes, one scale per token. Not bit-exact; no effect on OpenCL.
+    Int8Input: boolean;
     PrefillWindow: integer;      // --prefill-window N: prefill the prompt N
                                  // tokens per forward on a width-N twin of
                                  // the net that borrows its weights (the
@@ -1397,15 +1394,19 @@ begin
   WriteLn('  --cpu                 force CPU even when built with -dOpenCL');
   WriteLn('  --gpu-platform N      OpenCL platform index (default 0)');
   WriteLn('  --gpu-device N        OpenCL device index within the platform (default 0)');
-  WriteLn('  --experimental-fp16   under construction: half-precision activations for');
-  WriteLn('                        the int8 OpenCL matmuls (weights stay int8; logits');
-  WriteLn('                        not bit-exact). Needs --gpu and int8 weights;');
-  WriteLn('                        ignored otherwise (--fp32, --int4)');
-  WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
-  WriteLn('                        (one scale per tensor) feeding the int8 weights on the');
-  WriteLn('                        CPU convolution path; other layers arm the copy but');
-  WriteLn('                        still run int8 x FP32. Needs int8 or int4');
-  WriteLn('                        weights; ignored with --fp32');
+  WriteLn('  --experimental-fp16   the OpenCL matmuls read their activations as half');
+  WriteLn('                        (16-bit floats); weights, sums and results keep');
+  WriteLn('                        their type. Logits are not bit-exact. A device that');
+  WriteLn('                        rejects a half kernel keeps FP32 activations. The');
+  WriteLn('                        speed effect depends on the device: compare --stats');
+  WriteLn('                        with and without the flag. Needs --gpu');
+  WriteLn('  --int8-input          with --cpu, the linears and MoE expert banks with int8');
+  WriteLn('                        weights multiply int8 input codes (one scale per');
+  WriteLn('                        token) instead of FP32 inputs. Speeds up prompt');
+  WriteLn('                        processing, not decode. Logits are not bit-exact.');
+  WriteLn('                        A layer that runs on OpenCL ignores it.');
+  WriteLn('                        --int4 on the CPU uses int8 inputs for its linears');
+  WriteLn('                        without this option. Ignored with --fp32');
   WriteLn('  --no-gpu-shared-kernel  give each layer private OpenCL kernels and command');
   WriteLn('                        queue instead of the net-wide shared ones (default:');
   WriteLn('                        shared, which is faster). Each layer then waits for');
@@ -1510,6 +1511,9 @@ begin
   WriteLn('                        the machine is shared; ignored with --serial');
   WriteLn('  --no-fused-attn       build per-head attention instead of the fused');
   WriteLn('                        multi-head layer (bit-identical; performance A/B)');
+  WriteLn('  --mamba2-full-width-norm  mamba2 only: one RMS over the full inner');
+  WriteLn('                        width in the gated norm, as Hugging Face''s');
+  WriteLn('                        mamba2 class (default: one per n_groups span)');
   WriteLn('  --selftest            run the offline unit checks and exit');
   WriteLn('  --help                this text');
 end;
@@ -1603,6 +1607,7 @@ begin
   Result.Serial := false; // parallel layer-graph forward by default (--serial)
   Result.MaxThreads := 0; // 0 = every CPU thread (--max-threads N caps it)
   Result.NoFusedAttn := false; // fused multi-head attention on by default
+  Result.Mamba2FullWidthNorm := false; // one RMS per n_groups span
   // OpenCL offload defaults ON when the binary is built with -dOpenCL (the
   // default compilation), OFF otherwise; --cpu forces CPU either way.
   Result.Gpu := {$IFDEF OpenCL}true{$ELSE}false{$ENDIF};
@@ -1610,7 +1615,7 @@ begin
   Result.GpuDevice := 0;
   Result.GpuSharedKernel := true; // shared kernels/queue (--no-gpu-shared-kernel)
   Result.ExperimentalFP16 := false; // FP32 activations; --experimental-fp16 opts into the halves
-  Result.ExperimentalInt8Input := false; // FP32 activations; --experimental-int8-input opts into int8
+  Result.Int8Input := false; // FP32 inputs; --int8-input opts into int8 input codes
   Result.Host := '127.0.0.1'; // loopback-only by default: a local inference
   Result.Port := 8080;        // server, not an internet-facing one
   Result.ErrorMsg := '';
@@ -1766,6 +1771,8 @@ begin
       Opt.MaxThreads := IVal;
     end
     else if Arg = '--no-fused-attn' then Opt.NoFusedAttn := true
+    else if Arg = '--mamba2-full-width-norm' then
+      Opt.Mamba2FullWidthNorm := true
     else if Arg = '--no-vision' then Opt.NoVision := true
     else if Arg = '--gpu' then Opt.Gpu := true
     else if Arg = '--cpu' then Opt.Gpu := false
@@ -1781,7 +1788,8 @@ begin
     end
     else if Arg = '--no-gpu-shared-kernel' then Opt.GpuSharedKernel := false
     else if Arg = '--experimental-fp16' then Opt.ExperimentalFP16 := true
-    else if Arg = '--experimental-int8-input' then Opt.ExperimentalInt8Input := true
+    else if (Arg = '--int8-input') or (Arg = '--experimental-int8-input') then
+      Opt.Int8Input := true
     else if Arg = '--selftest' then Opt.SelfTest := true
     else if (Arg = '--help') or (Arg = '-h') then Opt.ShowHelp := true
     else if Arg = '--greedy' then Opt.Greedy := true
@@ -2155,7 +2163,7 @@ begin
   SL := TStringList.Create();
   try
     SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(SL.Text, []);
+    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
     try
       Root := Parser.Parse();
       try
@@ -2188,7 +2196,7 @@ begin
   SL := TStringList.Create();
   try
     SL.LoadFromFile(ConfigFile);
-    Parser := TJSONParser.Create(SL.Text, []);
+    Parser := TJSONParser.Create(QuoteNonFiniteJSONNumbers(SL.Text), []);
     try
       Root := Parser.Parse();
       try
@@ -3312,26 +3320,18 @@ begin
     Opt.LowMemory := false;
   end;
   {$ENDIF}
-  // The half B operand exists only inside the int8 OpenCL matmuls, so both
-  // conditions must hold. Reported and cleared here rather than left to do
-  // nothing silently at EnableOpenCL.
+  // The half B operand exists only inside the OpenCL matmuls. Reported and
+  // cleared here: without OpenCL nothing would read the flag.
   if Opt.ExperimentalFP16 and (not Opt.Gpu) then
   begin
     Notice('[--experimental-fp16 ignored: OpenCL offload is off]');
     Opt.ExperimentalFP16 := false;
   end;
-  if Opt.ExperimentalFP16 and (Opt.WeightMode <> cwmInt8) then
+  if Opt.Int8Input and (Opt.WeightMode = cwmFP32) then
   begin
-    Notice('[--experimental-fp16 ignored: the half activations are wired for int8' +
-      ' weights only, and --' + ChatWeightModeName(Opt.WeightMode) +
-      ' was requested]');
-    Opt.ExperimentalFP16 := false;
-  end;
-  if Opt.ExperimentalInt8Input and (Opt.WeightMode = cwmFP32) then
-  begin
-    Notice('[--experimental-int8-input ignored: the int8 input feeds int8' +
-      ' weights only, and --fp32 was requested]');
-    Opt.ExperimentalInt8Input := false;
+    Notice('[--int8-input ignored: it gives int8 input codes to layers with' +
+      ' int8 weights, and --fp32 was requested]');
+    Opt.Int8Input := false;
   end;
 
   // Model: generic architecture dispatch, inference-only, int8 by default.
@@ -3393,7 +3393,8 @@ begin
           ' for a decision head; no logits, no chat)]');
       NN := BuildFromPretrained(Opt.ModelDir, {pSeqLen=}1,
         {pTrainable=}false, '', {pQuantizeInt8=}Opt.WeightMode <> cwmFP32,
-        {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput);
+        {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput,
+        Opt.Mamba2FullWidthNorm);
       Int4DirectLayerCount := NeuralImportInt4LayerCount;
       Int4RowLayerCount := NeuralImportInt4FromRowsLayerCount;
       if NeuralPretrainedBnb4bitTensorCount > 0 then
@@ -3436,7 +3437,8 @@ begin
         NeuralImportInt4FromRowsLayerCount := 0;
         WindowNN := BuildFromPretrained(Opt.ModelDir, {pSeqLen=}Opt.PrefillWindow,
           {pTrainable=}false, '', {pQuantizeInt8=}Opt.WeightMode <> cwmFP32,
-          {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput);
+          {pWeightOwner=}nil, Opt.LoRAAdapterDir, Opt.OmitLMHead, ImageInput,
+          Opt.Mamba2FullWidthNorm);
       end;
     finally
       NeuralImportInt4FromQ4_0 := false;
@@ -3534,12 +3536,8 @@ begin
         'layers instead of the queue drain; slower than shared]');
     if Opt.WeightMode = cwmInt4 then
       Notice('[--int4 with --gpu: cai_dot_product_int4_splitk reads the' +
-        ' packed codes at half the int8 traffic; activations stay FP32]');
-    if Opt.ExperimentalFP16 then
-      Notice('[--experimental-fp16: under construction -' +
-        ' half-precision activations in the int8 matmuls; weights stay' +
-        ' int8, logits are not bit-exact. A device that rejects' +
-        ' cai_dot_product_int8_h keeps the FP32 activations]');
+        ' packed codes at half the int8 traffic; activations stay FP32 without' +
+        ' --experimental-fp16]');
     LoadStart := GetTickCount64();
     // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the
     // half kernel, so it must be assigned before the call below: that is
@@ -3568,6 +3566,14 @@ begin
     end;
     Notice(Format('GPU weights uploaded in %.1fs.',
       [(GetTickCount64() - LoadStart) / 1000]));
+    // After EnableOpenCL, which decides per layer whether the half kernel runs.
+    if Opt.ExperimentalFP16 then
+      Notice('[--experimental-fp16: the OpenCL matmuls of ' +
+        IntToStr(NN.CountOpenCLFP16Layers()) + ' layers read their' +
+        ' activations as half; weights, sums and results keep their type,' +
+        ' logits are not bit-exact. A layer whose half kernel the OpenCL' +
+        ' device rejects keeps FP32 activations. The speed effect depends on' +
+        ' the device: compare --stats with and without the flag]');
     if Opt.WeightMode = cwmInt4 then
     begin
       Int4Layers := 0;
@@ -3610,13 +3616,22 @@ begin
   // After BuildQuantInt8/QuantizeWeightsInt8 (an FP32 layer is skipped) and
   // after EnableOpenCL (the CPU verdict is what routes to the int8 x int8
   // kernel). The armed count is the user's confirmation that ordering held.
-  if Opt.ExperimentalInt8Input then
+  if Opt.Int8Input then
   begin
-    Notice('[--experimental-int8-input: under construction - int8 input copy' +
-      ' armed on ' + IntToStr(NN.EnableInt8Input()) + ' layers (the count is' +
-      ' every layer holding the copy, so with --int4 it includes the int4' +
-      ' layers, which arm it themselves); only TNNetConvolution runs' +
-      ' int8 x int8 today, the others still run int8 x FP32]');
+    Line := IntToStr(NN.EnableInt8Input()) + ' layers hold int8 codes of' +
+      ' their input (one scale per token)';
+    // Whether a layer runs on OpenCL can change per forward (WillOpenCL), so
+    // with OpenCL on the notice claims no count of int8 x int8 layers.
+    if OpenCLOn then
+      Line := Line + '; a layer that runs on OpenCL ignores them, a layer' +
+        ' that runs on the CPU multiplies them by its quantized weights' +
+        ' instead of the FP32 input, which changes the logits'
+    else
+      Line := Line + ' and multiply them by their quantized weights instead' +
+        ' of the FP32 input: this speeds up prompt processing, not' +
+        ' decode, and changes the logits (int4 linears do so without the' +
+        ' option)';
+    Notice('[--int8-input: ' + Line + ']');
     if Assigned(WindowNN) then WindowNN.EnableInt8Input();
     if Assigned(TailNN) then TailNN.EnableInt8Input();
   end;
