@@ -2378,6 +2378,12 @@ h3[tabindex="-1"]:focus {
   background-size: 1rem 1rem;
 }
 
+/* A contrast theme of the system (forced colours) would give every background its own colour. */
+.background-swatch,
+.compare img {
+  forced-color-adjust: none;
+}
+
 @media (min-width: 992px) {
   .task-layout {
     grid-template-columns: minmax(0, 24rem) minmax(0, 1fr);
