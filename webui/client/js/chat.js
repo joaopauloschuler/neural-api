@@ -1062,19 +1062,34 @@
     return !activeRequest;
   }
 
+  function showOtherQuestion() {
+    showBackupResult('', 'The chats were not restored: another question was open. Choose the file again.');
+  }
+
+  // All questions share one dialog, so one press could answer this one and another:
+  // it is not asked over an open one, and counts only while the dialog still shows it.
   function restoreBackup(backup) {
     var plan = planRestore(backup);
     if (plan.chats.length === 0) {
       showNothingToRestore(plan);
       return;
     }
+    if (document.body.classList.contains('modal-open')) {
+      showOtherQuestion();
+      return;
+    }
+    var title = 'Restore ' + chatsText(plan.chats.length) + '?';
     webui.confirm({
-      title: 'Restore ' + chatsText(plan.chats.length) + '?',
+      title: title,
       text: planText(plan),
       acceptLabel: 'Restore',
       cancelLabel: 'Cancel'
     }).then(function (isAccepted) {
       if (!isAccepted || !canRestoreNow()) {
+        return;
+      }
+      if (byId('confirm-dialog-title').textContent !== title) {
+        showOtherQuestion();
         return;
       }
       // Another tab may have changed the chats meanwhile.
