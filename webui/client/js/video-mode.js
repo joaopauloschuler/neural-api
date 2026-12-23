@@ -146,7 +146,7 @@
       }
     }
 
-    // The item's fields: upload (the server's facts, sent once by its id) or problem.
+    // The item's fields: upload (the server's facts, sent once by its id) and uploadedMs (server clock), or problem.
     var choice = webui.createFileChoice({
       prefix: prefix,
       screen: screen,
@@ -175,7 +175,7 @@
         var controller = new window.AbortController();
         sending = controller;
         return sendVideo(file, controller.signal, BUSY_RETRIES).then(function (reply) {
-          return { upload: reply.upload };
+          return { upload: reply.upload, uploadedMs: reply.now_ms };
         }, function (error) {
           return { problem: (error && error.message) || 'This video could not be sent. Try again.' };
         }).finally(function () {
@@ -186,6 +186,7 @@
       },
       take: function (item, details) {
         item.upload = details.upload || null;
+        item.uploadedMs = details.uploadedMs;
         item.problem = details.problem || '';
         item.isUploadUsed = false;
         item.isUploadDropped = false;
@@ -220,12 +221,13 @@
       },
       // A file sent again becomes the choice's upload, deleted as the first one was
       // and also when its start is refused (onRefused).
-      onUploaded: function (item, upload) {
+      onUploaded: function (item, upload, uploadedMs) {
         if (choice.chosen() !== item) {
           deleteUpload(upload.id, false);
           return;
         }
         item.upload = upload;
+        item.uploadedMs = uploadedMs;
         item.isUploadUsed = false;
         item.isUploadDropped = false;
         item.isResent = true;
@@ -513,8 +515,12 @@
     });
 
     // A restarted server holds no upload of before: the next Start sends the file again.
+    // One it received before this page noticed the restart stays.
     document.addEventListener('webui:server-restart', function () {
-      dropUpload(choice.chosen());
+      var item = choice.chosen();
+      if (item && item.uploadedMs < webui.system.started_ms) {
+        item.isUploadDropped = true;
+      }
     });
 
     // Leaving the page: the chosen video's upload goes too.

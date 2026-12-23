@@ -323,7 +323,7 @@
         return webui.api.postFile(config.uploadPath, blob, { timeoutMs: 0 });
       }).then(function (reply) {
         if (config.onUploaded) {
-          config.onUploaded(item, reply.upload);
+          config.onUploaded(item, reply.upload, reply.now_ms);
         }
         var body = { upload: reply.upload.id };
         if (item.name) {

@@ -1089,13 +1089,14 @@ fetch) is deleted with `DELETE /api/uploads/<id>`, unless a started job took
 it; the upload counts as taken only when the server accepted the start (the
 task screen's new optional `onStarted(body)`), so a refused start sends the
 same upload id again. When a job took that upload, the next Start sends the
-file again (`sourceBody`); the file choice's `onUploaded(item, upload)` makes
+file again (`sourceBody`); the file choice's `onUploaded(item, upload, uploadedMs)` makes
 that upload the choice's, deleted as above and also when its start is
 refused (`onRefused`), so no upload is left behind. The next Start also sends
 the file again after a refusal with `upload_unknown` (the page then says
 "The server no longer has this video. Press Enlarge video to send it again.")
-and after `webui:server-restart`. The progress text is not a live region here: the page
-announces "Enlarging the video: Frame 1 of 72." at the first frame, then the
+and after `webui:server-restart`, unless the restarted server itself received
+the upload (its reply's `now_ms` is not before `started_ms`). The progress text
+is not a live region here: the page announces "Enlarging the video: Frame 1 of 72." at the first frame, then the
 frame text at most once a minute, and the end as the other screens. The choice shows
 "256 × 144 · 0:01 · 24 frames at 24 frames a second · with sound · becomes
 512 × 288" and, before Start, the note "A video takes long: each of its 24
