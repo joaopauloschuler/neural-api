@@ -22,7 +22,8 @@ Coded by Claude (AI).
 *)
 
 // uwebuitranscribe -- the Transcribe feature of WebUIServer:
-//   POST /api/transcribe  {"upload": "<id>", "name"?, "language"?, "model"?}
+//   POST /api/transcribe  {"upload": "<id>", "name"?, "language"?,
+//                          "part_start_seconds"?, "model"?}
 // The HTTP thread checks the request and takes the sound upload (POST
 // /api/uploads/audio); a TWebUITranscribeJob (a TWebUIGenerateJob of kind
 // "transcript") loads the catalogue entry of family "whisper" into a kept
@@ -968,7 +969,7 @@ function TWebUITranscribeFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  Node: TJSONData;
+  Node, PartStartNode: TJSONData;
   Source: TWebUISourceFile;
   Upload: TWebUIUpload;
 begin
@@ -983,9 +984,18 @@ begin
       ' the codes of limits.languages, such as "en", or absent to detect the' +
       ' language. Choose a language in the list, then press Transcribe again.',
       Status, ErrorCode, ErrorText));
+  PartStartNode := FindRequestValue(RequestObject, 'part_start_seconds');
+  if (PartStartNode <> nil) and
+    not IsWebUINumberIn(PartStartNode, 0, MaxDouble, false) then
+    Exit(WebUIRefuse(400, 'part_start_invalid', '"part_start_seconds" must be' +
+      ' a number of seconds, 0 or more, or absent for a whole recording.' +
+      ' Choose the part again, then press Transcribe again.', Status, ErrorCode,
+      ErrorText));
   Settings := TJSONObject.Create;
   if Node <> nil then Settings.Add('language', Node.AsString)
   else Settings.Add('language', TJSONNull.Create());
+  if PartStartNode <> nil then
+    Settings.Add('part_start_seconds', PartStartNode.Clone);
   // Last: it takes the upload.
   Result := CheckUploadSourceRequest(RequestObject, FUploads, wukAudio,
     'transcribe', 'Transcribe', Settings, Source, Upload, Status, ErrorCode,

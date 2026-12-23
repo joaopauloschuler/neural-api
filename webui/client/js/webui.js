@@ -62,6 +62,12 @@
     return minutes + ':' + secondsText;
   }
 
+  // "0:02.5": a time in a video or sound, to a hundredth of a second.
+  function videoTimeText(seconds) {
+    var hundredths = Math.round(seconds * 100);
+    return formatClock(hundredths * 10) + (hundredths % 100 / 100).toFixed(2).slice(1).replace(/\.?0+$/, '');
+  }
+
   // "12 s", "1 min 12 s", "1 h 5 min".
   function formatDuration(milliseconds) {
     var totalSeconds = Math.max(0, Math.round(milliseconds / 1000));
@@ -191,6 +197,7 @@
   webui.tooLongReason = tooLongReason;
   webui.formatBytesOf = formatBytesOf;
   webui.formatClock = formatClock;
+  webui.videoTimeText = videoTimeText;
   webui.formatDuration = formatDuration;
   webui.formatEta = formatEta;
   webui.formatPercent = formatPercent;

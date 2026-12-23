@@ -1818,6 +1818,15 @@
               <div class="form-text" id="transcribe-reuse-note" hidden></div>
             </div>
             <p class="file-choice-status" id="transcribe-send-status" role="status"></p>
+            <fieldset class="mb-3" id="transcribe-part" hidden>
+              <legend class="form-label">How much of the recording</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-part-mode" id="transcribe-part-whole" value="whole" checked><label class="form-check-label" for="transcribe-part-whole">Whole recording</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="transcribe-part-mode" id="transcribe-part-range" value="part"><label class="form-check-label" for="transcribe-part-range">Part</label></div>
+              <div class="advanced-grid" id="transcribe-part-boxes" hidden>
+                <div><label class="form-label" for="transcribe-part-start">From</label><input type="text" class="form-control" id="transcribe-part-start" autocomplete="off" aria-describedby="transcribe-submit-reason"><button type="button" class="text-button" id="transcribe-part-start-player" aria-label="Use player position for From">Use player position</button></div>
+                <div><label class="form-label" for="transcribe-part-end">To</label><input type="text" class="form-control" id="transcribe-part-end" autocomplete="off" aria-describedby="transcribe-submit-reason"><button type="button" class="text-button" id="transcribe-part-end-player" aria-label="Use player position for To">Use player position</button></div>
+              </div>
+            </fieldset>
             <div class="mb-3">
               <label class="form-label" for="transcribe-language">Language</label>
               <select class="form-select" id="transcribe-language" aria-describedby="transcribe-language-hint">
@@ -1877,6 +1886,7 @@
                 <div class="transcript-text" id="transcribe-result-text" tabindex="0" role="region" aria-label="Transcribed text"></div>
                 <p class="result-detail" id="transcribe-result-detail"></p>
                 <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
+                <p class="result-note" id="transcribe-result-part-note" hidden>Times in the saved subtitles count from the start of the part.</p>
                 <div class="result-actions">
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-times" hidden><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg> <span id="transcribe-times-label">Show times</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>

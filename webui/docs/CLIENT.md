@@ -62,6 +62,7 @@ scripts loaded after it.
 | `webui.newId(prefix)` | A new id that starts with `prefix`; works on plain HTTP, where `crypto.randomUUID` is missing |
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
+| `webui.videoTimeText(seconds)` | "0:02.5": a time in a video or sound, to a hundredth of a second (the Video modes and Transcribe) |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
 | `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where, emptyMeaning)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; `emptyMeaning` replaces "the model's default"). Chat's settings, Speed and memory and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Music and Image) |
@@ -1236,11 +1237,11 @@ choice (below, prefix `transcribe`, `uploadPath` `/api/uploads/audio`, no
 paste); Record hands its file to the same choice (see "Sound recorder"). A file above 1 GB is refused before it is read. Choosing reads the
 file with `decodeAudioData` of an `OfflineAudioContext` at 16,000 Hz, which
 resamples while it decodes, so the length (`AudioBuffer.duration`) is known
-at once and checked against the model's `limits.seconds_max` before any
-upload (and against a tenth of a second); a file the browser cannot decode
+at once and checked before any upload: at most 2 hours (`KEPT_SECONDS`, or the
+model's `limits.seconds_max` when that is longer) and at least a tenth of a second; a file the browser cannot decode
 gets "This sound file cannot be read by this browser. Choose another file.".
 The choice then keeps only one `Float32Array`, per sample the average of all
-channels (only the length for a sound over the limit); the decoding, mixing,
+channels (only the length for a longer sound); the decoding, mixing,
 WAV writing and length text are the shared `webui.soundFile` (below). Pressing Transcribe
 ("Preparing the sound…") clamps the floats to -1..1, multiplies by 32767 and
 writes a 16-bit PCM WAV with the 44-byte header; then "Sending the sound…" and `POST
@@ -1260,9 +1261,21 @@ settings writes the language and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
 (`tpl-transcript-row`) shows the name, `info.preview` and the length.
 
+`#transcribe-part` offers "Whole recording" or "Part" with From and To, once the sound
+and the limits are known. `presetPart` chooses Whole, or for a sound over
+`limits.seconds_max` the part from 0:00 to that limit; limits that arrive later preset
+again unless the user has changed the part (`isPartChosen` of the item). `chosenPart`
+reads the boxes (`parseClock`) and gives the samples to send and the reason
+Transcribe waits. `requestBody` takes the part once, at Transcribe: `fileToSend` writes only its
+samples, and the request gets `part_start_seconds` and a `name` with the range
+(`partName`: "interview (10m00s-20m00s).m4a", whole seconds, the base shortened to keep
+255 characters). A whole sound sends neither. The part belongs to one sound: it is not in the saved form and
+Reuse settings does not restore it.
+
 "Show times" reads the output's `vtt_url` on first use and parses only the VTT the
 server writes ([`API.md`](API.md#transcribe) "Subtitles"); cue text goes in as text,
-never as HTML. A reply for an output no longer shown is dropped. `requestBody`,
+never as HTML. `parseCues` adds the output's `settings.part_start_seconds`, so the lines show and
+play the place in the chosen sound. A reply for an output no longer shown is dropped. `requestBody`,
 `onStarted` and `onDone` note which chosen sound a finished text came from
 (`itemsByOutput`); the lines are buttons only while that same choice stands and the
 recorder is idle, so `renderTimes` runs on every change of the choice and the recorder.
@@ -1691,8 +1704,8 @@ known), `wavBlob(samples)` (clamped to -1..1, times 32767, a 16-bit mono PCM
 WAV with the 44-byte header), `lengthText(seconds)` ("0:31", rounded up so a
 refused length never reads as the limit), `SAMPLE_RATE` (16,000), `SHORTEST_SECONDS`
 (0.1) and the
-sentences `unreadableText` and `tooShortText`. Transcribe checks against its
-model's `limits.seconds_max`, Chat against `attachment_limits.sound_seconds_max`.
+sentences `unreadableText` and `tooShortText`. Transcribe keeps up to 2 hours and
+sends at most its model's `limits.seconds_max`, Chat checks against `attachment_limits.sound_seconds_max`.
 
 ## Sound recorder (`client/js/sound-record.js`)
 

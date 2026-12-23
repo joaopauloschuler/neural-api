@@ -11927,6 +11927,10 @@ function RunWebUISelfTest(): integer;
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "language": 7}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "part_start_seconds": -1}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "part_start_seconds": "5"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "name": "a\u0007b"}') + '|' +
         Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
         '", "model": "gen-music"}') + '|' +
@@ -11934,7 +11938,8 @@ function RunWebUISelfTest(): integer;
         '", "model": "missing-whisper"}');
       Check(ErrorText = '400 source_missing|404 upload_unknown|400' +
         ' source_invalid|404 upload_unknown|400 language_unknown|400' +
-        ' language_unknown|400 name_invalid|400 wrong_model|409' +
+        ' language_unknown|400 part_start_invalid|400 part_start_invalid|400' +
+        ' name_invalid|400 wrong_model|409' +
         ' model_not_downloaded', 'transcribe: the refusals: ' + ErrorText);
       Check(not AudioGone(UploadId) and FileExists(Uploads.UploadsDir +
         ImageId + '.png'), 'transcribe: uploads a request refused before' +
@@ -11967,6 +11972,7 @@ function RunWebUISelfTest(): integer;
         (Settings.Objects['source'].AsJSON =
         '{ "kind" : "upload", "name" : "clip.mp3" }') and
         (Settings.Find('language') is TJSONNull) and
+        (Settings.Find('part_start_seconds') = nil) and
         (Output.Get('url', '') = '/files/transcript/' + Output.Get('id', '') +
         '.txt') and (Pos('"Reading the model"', Phases) > 0) and
         (Pos('"Running on CPU"', Phases) > 0) and
@@ -12009,7 +12015,8 @@ function RunWebUISelfTest(): integer;
       UploadId := UploadIdOf(PostAudio(SampleWav(22050, 2, 22050), 'audio/wav'));
       WebUISubtitleFailureForTest := true;
       try
-        IsInState := RunTranscribe('{"upload": "' + UploadId + '"}', 'done');
+        IsInState := RunTranscribe('{"upload": "' + UploadId +
+          '", "part_start_seconds": 660.5}', 'done');
       finally
         WebUISubtitleFailureForTest := false;
       end;
@@ -12021,6 +12028,9 @@ function RunWebUISelfTest(): integer;
         (FilesIn(OutputDir, '.tmp') = '') and (FilesIn(OutputDir, '.srt') = ''),
         'transcribe: a subtitle failure keeps the transcript, names no' +
         ' subtitle file and leaves none: ' + Phases);
+      Check(IsInState and (Abs(Output.Objects['settings'].Get(
+        'part_start_seconds', 0.0) - 660.5) < 1e-9),
+        'transcribe: the settings hold part_start_seconds');
 
       UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 4000), 'audio/wav'));
       IsInState := RunTranscribe('{"upload": "' + UploadId + '", "language":' +
