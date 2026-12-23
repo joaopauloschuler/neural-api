@@ -2082,10 +2082,12 @@
                 <div id="classify-batch-error-text"></div>
               </div>
               <p class="classify-best" id="classify-batch-summary" hidden></p>
+              <p class="classify-batch-counts" id="classify-batch-counts" hidden></p>
               <div class="classify-batch-actions">
                 <button type="button" class="btn btn-primary" id="classify-batch-submit"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> <span data-field="label"></span></button>
                 <button type="button" class="btn btn-danger" id="classify-batch-stop" hidden><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
                 <button type="button" class="btn btn-outline-primary" id="classify-batch-choose">Choose other pictures</button>
+                <button type="button" class="btn btn-outline-secondary" id="classify-batch-save" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as CSV</button>
                 <button type="button" class="text-button" id="classify-batch-close">Close this list</button>
               </div>
               <div class="table-responsive classifiers-table-box" id="classify-batch-table-box" role="region" aria-labelledby="classify-batch-heading" tabindex="0">

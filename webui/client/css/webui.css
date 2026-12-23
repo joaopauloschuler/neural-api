@@ -3926,6 +3926,11 @@ h3[tabindex="-1"]:focus {
   margin: 1rem 0;
 }
 
+.classify-batch-counts {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
 .classify-batch .classifiers-table-box {
   max-height: 60vh;
   margin-bottom: 0.75rem;

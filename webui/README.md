@@ -177,7 +177,7 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    WebUI saves the model with the best held-out accuracy in this run.
 6. Choose **Classify pictures** to try the model. The browser sends the
    picture at full resolution and the server resizes it for prediction. You
-   can choose up to 50 pictures at once.
+   can choose up to 50 pictures at once and save the answers as CSV.
    **View in Models** opens the model details.
 7. To start another run, choose an action on the result. Both reopen the
    training form and reuse available settings on the same dataset. WebUI

@@ -20,6 +20,11 @@
   var ENDING_CODES = ['model_missing', 'invalid_model', 'unknown_model', 'wrong_model', 'model_not_downloaded',
     'upload_not_saved'];
 
+  // One field of a CSV file. An apostrophe keeps a spreadsheet from running a name such as "=1+1" as a formula.
+  function csvText(text) {
+    return '"' + (/^[=+\-@\t\r]/.test(text) ? "'" : '') + text.replace(/"/g, '""') + '"';
+  }
+
   // config: modelId() (the view's model), busyText() (why the single picture's screen cannot give way, or ''),
   // onOpen() (it gives way), probabilityText(probability), closeText(categories).
   function createClassifyBatch(config) {
@@ -29,11 +34,13 @@
     var stopButton = byId('classify-batch-stop');
     var chooseButton = byId('classify-batch-choose');
     var closeButton = byId('classify-batch-close');
+    var saveButton = byId('classify-batch-save');
     // {file, name, status, className, probability, isClose, error, element} per picture, in the order chosen;
     // className and probability are set when status is 'done', error when it is 'failed'.
     var rows = [];
     // {modelId, modelName, limits, isStopping, endText, jobId, interrupt, upload} from Start to the end.
     var run = null;
+    var lastModelName = '';   // the model of the last run, for the CSV file
     var keptJobs = readKeptJobs();
     var isRefusalForBusy = false;
 
@@ -116,6 +123,8 @@
       byId('classify-batch-progress').hidden = !run;
       chooseButton.hidden = Boolean(run);
       closeButton.hidden = Boolean(run);
+      saveButton.hidden = Boolean(run) || !hasStarted;
+      byId('classify-batch-counts').hidden = Boolean(run) || !hasStarted;
     }
 
     function showSummary(text) {
@@ -349,6 +358,39 @@
         (doneCount === rows.length ? 'all ' : doneCount + ' of ') + rows.length + ' pictures.';
     }
 
+    // "dog 17 · cat 12 · 1 not classified": the pictures of each best class, the largest first.
+    function countsText() {
+      var countOfClass = new Map();
+      var notClassifiedCount = 0;
+      rows.forEach(function (row) {
+        if (row.status === 'done') {
+          countOfClass.set(row.className, (countOfClass.get(row.className) || 0) + 1);
+        } else {
+          notClassifiedCount += 1;
+        }
+      });
+      var parts = Array.from(countOfClass).sort(function (one, other) {
+        return other[1] - one[1];
+      }).map(function (entry) {
+        return entry[0] + ' ' + entry[1];
+      });
+      return parts.concat(notClassifiedCount ? notClassifiedCount + ' not classified' : []).join(' · ');
+    }
+
+    // The table as a file: every text is quoted, the probability is the model's number.
+    function saveCsv() {
+      var lines = ['No.,File,Status,Best class,Probability,Close call,Model,Error'];
+      rows.forEach(function (row, rowPos) {
+        var isDone = row.status === 'done';
+        lines.push([rowPos + 1, csvText(row.name), csvText(STATUS_TEXT[row.status]), csvText(row.className),
+          isDone ? row.probability : '', csvText(isDone ? (row.isClose ? 'Yes' : 'No') : ''),
+          csvText(lastModelName), csvText(row.error)].join(','));
+      });
+      // The byte order mark tells a spreadsheet that the text is UTF-8.
+      webui.taskScreen.saveBlob(new window.Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'],
+        { type: 'text/csv;charset=utf-8' }), 'classified-pictures.csv');
+    }
+
     function finish(ownRun) {
       var hadFocus = hasFocusIn(stopButton);
       run = null;
@@ -360,9 +402,10 @@
       webui.setDisabledReason(stopButton, 'stopping', null);
       showRefusal('');
       showSummary(summaryText(ownRun));
+      webui.setTextIfChanged(byId('classify-batch-counts'), countsText());
       showError(ownRun.endText);
       renderState();
-      webui.announce(summaryText(ownRun));
+      webui.announce(summaryText(ownRun) + ' ' + countsText());
       if (hadFocus) {
         chooseButton.focus();
       }
@@ -412,6 +455,7 @@
         return;
       }
       keepJobs([]);
+      lastModelName = ownRun.modelName;
       webui.setTextIfChanged(byId('classify-batch-model'), 'Model: ' + ownRun.modelName);
       byId('classify-batch-model').hidden = false;
       renderState();
@@ -449,6 +493,7 @@
 
     submitButton.addEventListener('click', start);
     stopButton.addEventListener('click', stop);
+    saveButton.addEventListener('click', saveCsv);
     chooseButton.addEventListener('click', function () {
       byId('classify-file').click();
     });
