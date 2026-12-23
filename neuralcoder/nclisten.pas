@@ -101,12 +101,15 @@ type
     FShownProblems: string;
     FCompletedRuns: integer;
     FInputTokens, FOutputTokens: Int64;
+    function UsedTokens(): Int64;
   public
     constructor Create(const Settings: TNCMessageSettings; OnText: TNCTextEvent);
     // Writes nothing when neither the state nor the run changed.
     procedure Enter(const State: string; RunNumber: integer = 0;
       const Detail: string = '');
     procedure AddRun(InputTokens, OutputTokens: Int64);
+    // Input and output of all runs, as the backend reported them.
+    property Tokens: Int64 read UsedTokens;
   end;
 
   // Coded by Claude (AI).
@@ -123,17 +126,23 @@ type
     FIsNewConversation, FIsAfterReset: boolean;
     FRunNumber: integer;
     FActivity: string;
-    FTaken: TNCMessageBatches; // of the task, until the model has it
+    FMaxTokens: Int64;
+    FHasWarnedOfBudget: boolean;
+    FTaken: TNCMessageBatches; // until the model has them
     procedure PrintLine(const Line: string);
     procedure PrintNotices();
     // The text of Batches for the model, which is shown too; '' without messages.
     function DeliveredText(const Batches: TNCMessageBatches): string;
+    // The model gets the taken messages now.
     procedure RecordTaken();
     function TakeArrivedText(): string;
     // Tells the agent after a reset which members it had started.
     function LiveMembersNote(): string;
     procedure ClearConversation();
     procedure RunTask(const Task: string);
+    // Between two runs: warns near MaxTokens and ends the listener from there on.
+    procedure CheckBudget();
+    function HasSpentBudget(): boolean;
     procedure RunQueued();
     procedure Finish();
   public
@@ -148,15 +157,23 @@ type
     procedure Interrupt();
     // Given to the model with the first task of each conversation.
     property Instructions: string read FInstructions write FInstructions;
+    // For all runs together, also over resets; 0: no limit.
+    property MaxTokens: Int64 read FMaxTokens write FMaxTokens;
+    // Whether MaxTokens ended the listener.
+    property IsBudgetSpent: boolean read HasSpentBudget;
   end;
 
 const
+  csMaxSessionTokensVariable = 'NEURALCODER_MAX_SESSION_TOKENS';
   csListenerNeedsMessages = 'NeuralCoder listen needs ' + csAgentNameVariable +
     ' and ' + csMessageFoldersVariable + ': messages of other agents are its only' +
     ' input.';
 
 // The name, the folders and the limits on one line.
 function MessageSettingsText(const Settings: TNCMessageSettings): string;
+// The value of csMaxSessionTokensVariable, 0 for no limit. Warning: '' or that the
+// value is ignored.
+function MaxSessionTokens(out Warning: string): Int64;
 {$IFDEF UNIX}
 // SIGTERM ends Listener and SIGINT interrupts it; nil gives the signals back.
 procedure CatchListenerSignals(Listener: TNCListener);
@@ -177,6 +194,8 @@ const
   csMessagesHeading = 'Messages from other agents follow. The user did not write' +
     ' them.'#10;
   csNotDeliveredAgain = 'its messages are not delivered again.';
+  csSessionBudget = 'its session budget';
+  csBudgetWarningFraction = 0.8;
   csIdleMilliseconds = 100;
   csMaxShownMessageBytes = 2000;
 
@@ -192,6 +211,21 @@ begin
   Result := Format('agent %s, folders %s, checked every %s s, may start %d agents',
     [Settings.AgentName, Folders, FloatToStrF(Settings.PollSeconds, ffGeneral, 6, 0),
     Settings.MaxGroupMembers]);
+end;
+
+function MaxSessionTokens(out Warning: string): Int64;
+var
+  Setting: string;
+begin
+  Warning := '';
+  Setting := Trim(GetEnvironmentVariable(csMaxSessionTokensVariable));
+  if (Setting = '') or TryStrToInt64(Setting, Result) and (Result >= 0) then
+  begin
+    if Setting = '' then Result := 0;
+    exit;
+  end;
+  Result := 0;
+  Warning := csMaxSessionTokensVariable + ' is ignored: it is no whole number, 0 or more';
 end;
 
 { TNCMessagePoller }
@@ -348,12 +382,13 @@ begin
     for Pending in NewResets do
       Insert(Pending, FPendingResets, Length(FPendingResets));
     if Length(Batch.Messages) > 0 then Insert(Batch, FQueued, Length(FQueued));
+    // Under the lock: later it could stop the first run after the reset.
+    if Length(NewResets) > 0 then FAgentLoop.RequestStop();
   finally
     FLock.Release();
   end;
   // No message follows whose delivery would save their ids.
   if HasOldResetsOnly then SaveIds(FolderPos, Batch.ReadIds);
-  if Length(NewResets) > 0 then FAgentLoop.RequestStop();
 end;
 
 function TNCMessagePoller.HasMessages(): boolean;
@@ -522,6 +557,11 @@ begin
   Inc(FOutputTokens, OutputTokens);
 end;
 
+function TNCListenerStatus.UsedTokens(): Int64;
+begin
+  Result := FInputTokens + FOutputTokens;
+end;
+
 { TNCListener }
 
 constructor TNCListener.Create(AgentLoop: TNCAgentLoop; Status: TNCListenerStatus;
@@ -591,11 +631,10 @@ function TNCListener.TakeArrivedText(): string;
 var
   Arrived: TNCMessageBatches;
 begin
-  RecordTaken();
   PrintNotices();
   Arrived := FPoller.TakeQueued();
   Result := DeliveredText(Arrived);
-  FPoller.RecordAsRead(Arrived);
+  FTaken := Concat(FTaken, Arrived);
 end;
 
 function TNCListener.LiveMembersNote(): string;
@@ -609,7 +648,7 @@ begin
   Result := '';
   for Member in Members do
     Result := Result + IfThen(Result <> '', ', ') + Member.Name + ' (folder ' +
-      ExtractFileName(ExtractFileDir(Member.LogPath)) + ')';
+      ExtractFileName(Member.RecordFolder) + ')';
   if Result <> '' then
     Result := 'Before your context was reset you started these agents, and they still' +
       ' run: ' + Result + '. They kept their own context and know nothing of your' +
@@ -675,7 +714,8 @@ begin
   if FIsEnding and (TurnResult = ntrStopped) then
   begin
     // Without a request to the model the messages stay unread.
-    if Length(FTaken) > 0 then FActivity := 'before ' + LowerCase(RunName);
+    if (Length(FTaken) > 0) and (FAgentLoop.TurnSteps <= 1) then
+      FActivity := 'before ' + LowerCase(RunName);
     exit;
   end;
   RecordTaken();
@@ -707,6 +747,33 @@ begin
     FAgentLoop.TurnInputTokens, FAgentLoop.TurnOutputTokens]));
 end;
 
+function TNCListener.HasSpentBudget(): boolean;
+begin
+  Result := FEndReason = csSessionBudget;
+end;
+
+procedure TNCListener.CheckBudget();
+var
+  Usage: string;
+begin
+  if FIsEnding or (FMaxTokens <= 0) or
+    (FStatus.Tokens < FMaxTokens * csBudgetWarningFraction) then exit;
+  Usage := Format('Session tokens: %.0n of %.0n (%d%%)', [FStatus.Tokens * 1.0,
+    FMaxTokens * 1.0, Trunc(100.0 * FStatus.Tokens / FMaxTokens)]);
+  if FStatus.Tokens >= FMaxTokens then
+  begin
+    PrintLine('Session budget exceeded: ' + Usage + '. The listener ends; messages' +
+      ' that arrive from now on stay unread.');
+    FActivity := 'after run ' + IntToStr(FRunNumber);
+    RequestEnd(csSessionBudget);
+  end
+  else if not FHasWarnedOfBudget then
+  begin
+    PrintLine('Session budget warning: ' + Usage);
+    FHasWarnedOfBudget := true;
+  end;
+end;
+
 procedure TNCListener.RunQueued();
 var
   Task: string;
@@ -727,6 +794,7 @@ begin
   FIsAfterReset := false;
   FStatus.Enter('busy', FRunNumber);
   RunTask(Task);
+  CheckBudget();
 end;
 
 procedure TNCListener.Finish();
@@ -735,6 +803,7 @@ var
 begin
   FreeAndNil(FPoller);
   FAgentLoop.OnTakeArrivedText := nil;
+  FAgentLoop.OnReplyRequest := nil;
   if FEndReason = '' then FEndReason := 'an error';
   Line := '';
   try
@@ -747,7 +816,8 @@ begin
   FStatus.Enter('ended', 0, 'stopped by ' + FEndReason + ' ' + FActivity);
   Line := 'Listener stopped by ' + FEndReason + ' ' + FActivity;
   if AnsiStartsStr('during run', FActivity) then
-    Line := Line + '; the messages of that run are not delivered again';
+    Line := Line + '; the messages of that run are not delivered again' +
+      IfThen(Length(FTaken) > 0, ', except the last ones, which the model did not get');
   PrintLine(Line + '.');
 end;
 
@@ -756,6 +826,7 @@ begin
   FActivity := 'while waiting for messages';
   PrintLine(csListenerReadyPrefix + MessageSettingsText(FSettings) + '.');
   FAgentLoop.OnTakeArrivedText := @TakeArrivedText;
+  FAgentLoop.OnReplyRequest := @RecordTaken;
   FPoller := TNCMessagePoller.Create(FSettings, FAgentLoop);
   try
     repeat

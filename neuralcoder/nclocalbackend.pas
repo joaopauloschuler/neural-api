@@ -210,6 +210,8 @@ var
   PreviousToken: TChatTextEvent;
   ReplyOptions: TChatOptions; // a copy: a borrowed engine keeps its setting
 begin
+  FInputTokens := 0;
+  FOutputTokens := 0;
   ReplyOptions := FEngine.Opt;
   ReplyOptions.PlainTextContent := true;
   ChatMessages := MessagesForTemplate(FEngine.ChatFormat, Messages);
@@ -230,6 +232,8 @@ begin
       on ENCPrefillStopped do ;
       on E: ENeuralChatError do raise ENCBackendError.Create(E.Message);
     end;
+    FInputTokens := FEngine.LastPromptTokens;
+    FOutputTokens := FEngine.LastCompletionTokens;
     Result.Text := FScanner.Text;
     if FEngine.ContextFull then Result.StopReason := nsrContextFull
     else if FScanner.Stopped then Result.StopReason := nsrStopString

@@ -40,6 +40,7 @@ type
     LogPath: string;
     FolderPaths: TStringArray; // the folders the process reads
     MaxMembers: Int64;  // how many agents it may start itself
+    RecordFolder: string; // the folder that holds the record, not part of it
   end;
   TNCMemberRecords = array of TNCMemberRecord;
 
@@ -251,6 +252,7 @@ begin
   Unread := Default(TNCMemberRecord);
   Unread.Name := Name;
   Unread.FolderPaths := TStringArray.Create(Folder.Path);
+  Unread.RecordFolder := Folder.Path;
   Result := Unread;
   if ReadRegularFile(PathInFolder(Folder.Path, '.' + Name + csRecordSuffix),
     csMaxRecordFileBytes, Content, Problem) <> nfrRead then exit;

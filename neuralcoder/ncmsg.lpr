@@ -1014,6 +1014,20 @@ begin
     Run('"$M" stop boss-4');
     CheckOutput(Format('Stopped boss-4 (process %d).'#10,
       [MemberRecords(Team, 'boss')[3].ProcessId]), 0, 'stop');
+    // The numbers count over all folders of the leader.
+    Run(csMessageFoldersVariable + '="$(printf ''%s\n%s'' "${F}t" "${F}g")"; "$M" start' +
+      ' --folder "${F}g" && "$M" stop boss-5 --folder "${F}g"');
+    CheckOutput('Stopped boss-5 (process ', 0, 'start in a second folder');
+    // Forged records: another program, and the listener of another name.
+    Run('R="${F}t/.boss-9.agent.json"; sleep 30 & printf ''{"process_id": %d,' +
+      ' "process_start_ticks": %d, "log_path": ""}'' $! ' +
+      '$(cut -d" " -f22 /proc/$!/stat) > "$R"; "$M" stop boss-9; kill $! && echo alive');
+    CheckOutput('is no NeuralCoder listener of that name in this folder.'#10'alive'#10, 0,
+      'stop of another program');
+    Run('R="${F}t/.boss-9.agent.json"; sed s/boss-2/boss-9/ "${F}t/.boss-2.agent.json"' +
+      ' > "$R"; "$M" stop boss-9; rm "$R"');
+    CheckOutput('boss-9 was not stopped: process ' + IntToStr(Members[1].ProcessId), 0,
+      'stop of a listener with another name');
     // A leader that is killed leaves its member to ncmsg stop.
     Run('"$M" start --name boss-1 --folder "${F}g" && kill -9 ' +
       IntToStr(Members[0].ProcessId) + '; sleep 0.3; "$M" stop boss-1');

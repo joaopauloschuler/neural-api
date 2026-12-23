@@ -94,6 +94,7 @@ type
 
   // Text for the model that arrived meanwhile, '' for none.
   TNCArrivedTextSource = function(): string of object;
+  TNCReplyRequestEvent = procedure() of object;
 
   // Runs tasks on a backend, keeping one conversation.
   // Coded by Claude (AI).
@@ -104,6 +105,7 @@ type
     FOnText: TNCTextEvent;
     FOnEvent: TNCAgentEventHandler;
     FOnTakeArrivedText: TNCArrivedTextSource;
+    FOnReplyRequest: TNCReplyRequestEvent;
     FExtraInstructions, FWorkingDirectory, FProgramNotes: string;
     FTools: TNCTools;
     FMessageSettings: TNCMessageSettings;
@@ -200,6 +202,10 @@ type
     // user message at the end of the conversation: the task, or the last outcome.
     property OnTakeArrivedText: TNCArrivedTextSource read FOnTakeArrivedText
       write FOnTakeArrivedText;
+    // Called when the model is about to receive the conversation, with all the text
+    // taken so far; a turn that is stopped before does not call it.
+    property OnReplyRequest: TNCReplyRequestEvent read FOnReplyRequest
+      write FOnReplyRequest;
     // Where commands run and relative file names start; the system prompt names
     // it. Default: the current directory at creation. Set it between turns.
     property WorkingDirectory: string read FWorkingDirectory
@@ -727,6 +733,7 @@ begin
     AddArrivedText();
     ReduceIfNeeded();
     if StopRequested() then exit(StopTurn(''));
+    if Assigned(FOnReplyRequest) then FOnReplyRequest();
     Reply := GenerateReply();
     Print(LineEnding);
     // A reply that was cut is dropped: its tags would read as if they had run.

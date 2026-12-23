@@ -193,7 +193,8 @@ begin
   WriteLn('  ', csMessageFoldersVariable, ', one per line. NeuralCoder ', csListenCommand, ' works');
   WriteLn('  without a user: each new message is a task. It needs both variables and');
   WriteLn('  auto-approve on, and looks for messages every ', csMessagePollVariable);
-  WriteLn('  (default ', csDefaultMessagePollSeconds, '). SIGTERM ends it.');
+  WriteLn('  (default ', csDefaultMessagePollSeconds, '). SIGTERM ends it, and so do as many tokens as');
+  WriteLn('  ', csMaxSessionTokensVariable, ' allows, with exit code 1.');
   WriteLn;
   WriteLn('Provider options:');
   WriteLn('  --provider NAME       local (default), openai or anthropic');
@@ -388,19 +389,24 @@ begin
   end;
 end;
 
-procedure RunListener(AgentLoop: TNCAgentLoop; Terminal: TTerminal;
-  const Instructions: string);
+// False when its session budget ended the listener.
+function RunListener(AgentLoop: TNCAgentLoop; Terminal: TTerminal;
+  const Instructions: string): boolean;
 var
   Listener: TNCListener;
+  Warning: string;
 begin
   Listener := TNCListener.Create(AgentLoop, ListenerStatus, @Terminal.PrintText,
     @Terminal.PrintModelText);
   try
     Listener.Instructions := Instructions;
+    Listener.MaxTokens := MaxSessionTokens(Warning);
+    if Warning <> '' then Terminal.PrintNotice(Warning);
     {$IFDEF UNIX}
     CatchListenerSignals(Listener);
     {$ENDIF}
     Listener.Run();
+    Result := not Listener.IsBudgetSpent;
   finally
     {$IFDEF UNIX}
     CatchListenerSignals(nil);
@@ -422,7 +428,7 @@ begin
 end;
 
 // Runs the task, a session when IsInteractive, or the listener when there is a
-// ListenerStatus; false for a task without answer.
+// ListenerStatus; false for a task without answer or a spent session budget.
 function RunAgent(const ChatOptions: TChatOptions; const AgentOptions: TAgentOptions;
   const MessageSettings: TNCMessageSettings; AutoApprove, IsInteractive: boolean;
   const Task: string): boolean;
@@ -458,10 +464,7 @@ begin
       Terminal.PrintNotice(MarkControlCharacters(Notice, false));
     end;
     if Assigned(ListenerStatus) then
-    begin
-      RunListener(AgentLoop, Terminal, Instructions);
-      exit;
-    end;
+      exit(RunListener(AgentLoop, Terminal, Instructions));
     {$IFDEF UNIX}
     CatchInterrupts();
     {$ENDIF}

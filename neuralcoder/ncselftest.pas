@@ -191,7 +191,12 @@ type
     FFolder, FSeen: string;
     FActions: TStringArray;
     FListener: TNCListener;
+    FShown, FEndText: string; // FEndText: the shown text that requests the end
+    FTokensPerReply: integer;
     procedure Act(const Name, Text: string);
+    procedure TakeText(const S: string);
+    // Works as the listener 'me' until it ends.
+    procedure Listen(MaxTokens: Int64);
   public
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
@@ -2907,6 +2912,89 @@ begin
       end
       else Act(Copy2Symb(Action, ':'), Copy(Action, Pos(':', Action) + 1, MaxInt));
   Result := inherited Generate(Messages, StopStrings, OnText);
+  FInputTokens := FTokensPerReply - 1;
+  FOutputTokens := 1;
+end;
+
+procedure TNCListenerBackend.TakeText(const S: string);
+begin
+  FShown := FShown + S;
+  if (FEndText <> '') and (Pos(FEndText, S) > 0) then FListener.RequestEnd('SIGTERM');
+end;
+
+procedure TNCListenerBackend.Listen(MaxTokens: Int64);
+var
+  Approval: TNCApproval;
+  AgentLoop: TNCAgentLoop;
+  Status: TNCListenerStatus;
+  Settings: TNCMessageSettings;
+begin
+  Settings := Default(TNCMessageSettings);
+  Settings.AgentName := 'me';
+  Settings.Folders := MessageFoldersOfPaths([FFolder]);
+  Settings.PollSeconds := 0.02;
+  Approval := TNCApproval.Create(nil, false);
+  Approval.AutoApprove := true;
+  AgentLoop := TNCAgentLoop.Create(Self, Approval, '', nil);
+  AgentLoop.MessageSettings := Settings;
+  Status := TNCListenerStatus.Create(Settings, @TakeText);
+  FListener := TNCListener.Create(AgentLoop, Status, @TakeText, @TakeText);
+  try
+    FListener.MaxTokens := MaxTokens;
+    FListener.Run();
+    Check(FListener.IsBudgetSpent = (MaxTokens > 0), 'what ended the listener');
+  finally
+    FListener.Free;
+    Status.Free;
+    AgentLoop.Free;
+    Approval.Free;
+  end;
+end;
+
+procedure TestSessionBudget(const Folder: string);
+var
+  Backend: TNCListenerBackend;
+begin
+  SendMessage(Folder, 'boss', 'me', 'first');
+  Backend := TNCListenerBackend.Create(['<final_answer>ok</final_answer>']);
+  try
+    Backend.FFolder := Folder;
+    Backend.FTokensPerReply := 450;
+    Backend.FActions := TStringArray.Create('send:second', 'send:third', 'send:fourth');
+    Backend.Listen(1100);
+    Check((Backend.ReplyCount = 3) and (Pos('Session budget warning: Session tokens: 900' +
+      ' of 1,100 (81%)'#10, Backend.FShown) > 0) and
+      (Pos('Session budget exceeded: Session tokens: 1,350 of 1,100 (122%). The listener' +
+      ' ends; ', Backend.FShown) > 0), 'session budget: ' + Backend.FShown);
+    Check(Pos('"detail": "stopped by its session budget after run 3"',
+      FileText(Folder + '.me.status.json')) > 0, 'status after the session budget');
+    Check(FileText(Folder + '.me.read.json') = '{"boss": 3}'#10,
+      'the message after the session budget stays unread');
+  finally
+    Backend.Free;
+  end;
+end;
+
+// The end comes when a message was taken for the model, which does not get it.
+procedure TestEndBeforeDelivery(const Folder: string);
+var
+  Backend: TNCListenerBackend;
+begin
+  SendMessage(Folder, 'boss', 'me', 'first');
+  Backend := TNCListenerBackend.Create(['<runcode>true</runcode>']);
+  try
+    Backend.FFolder := Folder;
+    Backend.FActions := TStringArray.Create('send:late');
+    Backend.FEndText := '| late'#10;
+    Backend.Listen(0);
+    Check((Backend.ReplyCount = 1) and
+      (FileText(Folder + '.me.read.json') = '{"boss": 1}'#10) and
+      (Pos('Listener stopped by SIGTERM during run 1; the messages of that run are not' +
+      ' delivered again, except the last ones', Backend.FShown) > 0),
+      'a message the model did not get stays unread: ' + Backend.FShown);
+  finally
+    Backend.Free;
+  end;
 end;
 
 procedure TestListener(const Folder: string);
@@ -3070,6 +3158,8 @@ begin
   {$ENDIF}
   TestMessageSettings();
   TestInTemporaryFolder(@TestListener);
+  TestInTemporaryFolder(@TestSessionBudget);
+  TestInTemporaryFolder(@TestEndBeforeDelivery);
   TestMemberArguments();
   TestEventSplitter();
   TestMessageBytes();

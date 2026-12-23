@@ -95,7 +95,7 @@ name belongs to one agent per folder.
 - `ncmsg start [--count N] [--directory DIR] [--group-folder FOLDER]...
   [--max-members M]` (Linux): starts agents and waits until they listen; exit
   code 2 when only some of them do
-- `ncmsg stop AGENT|all` (Linux): ends agents that you started
+- `ncmsg stop AGENT|all` (Linux): ends NeuralCoder agents that you started
 - `ncmsg list [--all]`, `ncmsg status [--all]`: the agents in the folder that an
   agent started, and what they are doing
 
@@ -109,7 +109,10 @@ the file of a longer message instead of its text, and leave the rest unread.
 messages are its next task, messages that arrive meanwhile reach the model
 between two steps, and nobody reads its final answers. It needs a name, a message
 folder and auto-approve on. It prints `Listening for messages: agent NAME, ...`
-once it waits; SIGTERM ends it.
+once it waits; SIGTERM ends it. Two agents that answer each other can go on for
+ever: `NEURALCODER_MAX_SESSION_TOKENS` limits the input and output tokens of each
+listener. It warns at 80%, and ends after the run that reaches the limit, with exit
+code 1. A server that reports no token counts makes the limit ineffective.
 
 The agents of `ncmsg start` are such listeners, named `NAME-1`, `NAME-2` and so on
 after their leader, with their output in `NAME-1.log` in the message folder. **They
@@ -134,6 +137,7 @@ agents; start them from a shell that has the key, with `--name` of the leader.
 | `NEURALCODER_AGENT_NAME` | name of this agent for messages; unset turns them off |
 | `NEURALCODER_MESSAGE_FOLDERS` | message folders, one absolute path per line |
 | `NEURALCODER_MESSAGE_POLL_SECONDS` | how often a listener looks for messages, default 60 |
+| `NEURALCODER_MAX_SESSION_TOKENS` | input and output tokens after which a listener ends; unset or 0 for no limit |
 | `NEURALCODER_MAX_GROUP_MEMBERS` | agents that this one may have running at one time, default 9; 0 for none |
 | `NEURALCODER_MEMBER_ARGUMENTS` | arguments of NeuralCoder for the agents of `ncmsg start`, one per line; NeuralCoder sets it for its commands |
 | `NEURALCODER_TOOLS` | directories with your own tools, separated as in `PATH` |

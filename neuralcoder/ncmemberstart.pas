@@ -74,7 +74,8 @@ procedure ExportMemberModel(const Model: string);
 // Raises an exception when it started none, or when IsInterrupted became true.
 function StartMembers(const Options: TNCStartOptions;
   IsInterrupted: TNCInterruptCheck): TNCMemberStarts;
-// SIGTERM, then SIGKILL for what still runs after a time. One line per member.
+// SIGTERM, then SIGKILL for what still runs after a time; no signal to a process
+// that is not the listener the record is for. One line per member.
 function StopMembers(const Members: TNCMemberRecords): string;
 // The agents that ParentName started in Folders. Problems has a line for each
 // folder that cannot be listed.
@@ -92,9 +93,10 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Classes, StrUtils, Math, process, nccommand, nctext;
+  Classes, StrUtils, Math, process, nccommand, ncfiles, nctext;
 
 const
+  csListenerProgram = 'NeuralCoder';
   csStartTimeoutSeconds = 120;
   csStartTimeoutSecondsPerFurtherMember = 30; // they share the processors
   csStopTimeoutSeconds = 20;
@@ -220,7 +222,47 @@ begin
     Sleep(csCheckMilliseconds);
 end;
 
-function StopMembers(const Members: TNCMemberRecords): string;
+function AreSameFolder(const Path, OtherPath: string): boolean;
+var
+  Info, OtherInfo: TStat;
+begin
+  Result := (FpStat(Path, Info) = 0) and (FpStat(OtherPath, OtherInfo) = 0) and
+    (Info.st_dev = OtherInfo.st_dev) and (Info.st_ino = OtherInfo.st_ino);
+end;
+
+// Whether the process is NeuralCoder listen with the name of Member, reading the
+// folder of its record: anybody who writes to that folder can forge a record.
+function IsListenerOfRecord(const Member: TNCMemberRecord): boolean;
+const
+  csFoldersStart = csMessageFoldersVariable + '=';
+var
+  Arguments, Variables: TStringArray;
+  Variable, Path: string;
+  ProgramPos: integer;
+begin
+  Result := false;
+  try
+    Arguments := ReadTextFile(Format('/proc/%d/cmdline', [Member.ProcessId])).Split([#0]);
+    Variables := ReadTextFile(Format('/proc/%d/environ', [Member.ProcessId])).Split([#0]);
+  except
+    on E: EStreamError do exit; // it has ended, or belongs to another user
+  end;
+  // A script comes after its interpreter.
+  ProgramPos := 0;
+  if (Length(Arguments) > 0) and (ExtractFileName(Arguments[0]) <> csListenerProgram) then
+    ProgramPos := 1;
+  if (ProgramPos + 1 > High(Arguments)) or
+    (ExtractFileName(Arguments[ProgramPos]) <> csListenerProgram) or
+    (Arguments[ProgramPos + 1] <> csListenCommand) or
+    not AnsiMatchStr(csAgentNameVariable + '=' + Member.Name, Variables) then exit;
+  for Variable in Variables do
+    if AnsiStartsStr(csFoldersStart, Variable) then
+      for Path in Copy(Variable, Length(csFoldersStart) + 1, MaxInt).Split([#10, #13]) do
+        if AreSameFolder(Trim(Path), Member.RecordFolder) then exit(true);
+end;
+
+// ChecksProcess is false for the children of this process, which it knows.
+function EndMembers(const Members: TNCMemberRecords; ChecksProcess: boolean): string;
 var
   Lines: TStringArray;
   Signalled, Killed: TNCMemberRecords;
@@ -245,6 +287,9 @@ begin
     Member := Members[MemberPos];
     if not IsMemberLive(Member) then
       Lines[MemberPos] := Member.Name + ' was not running.'
+    else if ChecksProcess and not IsListenerOfRecord(Member) then
+      Lines[MemberPos] := Format('%s was not stopped: process %d is no NeuralCoder' +
+        ' listener of that name in this folder.', [Member.Name, Member.ProcessId])
     else if FpKill(Member.ProcessId, SIGTERM) = 0 then
       Insert(Member, Signalled, Length(Signalled))
     else Lines[MemberPos] := Format('%s (process %d) could not be signalled: %s.',
@@ -270,6 +315,11 @@ begin
     end;
     Result := Result + Lines[MemberPos] + #10;
   end;
+end;
+
+function StopMembers(const Members: TNCMemberRecords): string;
+begin
+  Result := EndMembers(Members, {ChecksProcess=}true);
 end;
 {$ELSE}
 function StopMembers(const Members: TNCMemberRecords): string;
@@ -482,7 +532,7 @@ begin
   Result.FNullFile := -1;
   try
     try
-      Result.Executable := OwnDirectory() + '/NeuralCoder';
+      Result.Executable := OwnDirectory() + '/' + csListenerProgram;
       Result.Parameters.Add(csListenCommand);
       for Argument in Arguments do Result.Parameters.Add(Argument);
       FillEnvironment();
@@ -519,9 +569,9 @@ begin
     raise ENCMessageError.CreateFmt('the new agents need the key in %s, and the' +
       ' commands of NeuralCoder do not get keys. Somebody who has the key can start' +
       ' them outside of NeuralCoder.', [KeyVariable]);
-  if not FileExists(OwnDirectory() + '/NeuralCoder') then
-    raise ENCMessageError.CreateFmt('there is no program NeuralCoder in %s.',
-      [OwnDirectory()]);
+  if not FileExists(OwnDirectory() + '/' + csListenerProgram) then
+    raise ENCMessageError.CreateFmt('there is no program %s in %s.',
+      [csListenerProgram, OwnDirectory()]);
 end;
 
 procedure CheckMemberLimit(const Options: TNCStartOptions;
@@ -532,7 +582,7 @@ var
 begin
   Limit := MaxGroupMembers();
   LiveCount := Length(Live);
-  if LiveCount + Options.Count <= Limit then exit;
+  if Options.Count <= Limit - LiveCount then exit;
   if Options.Count = 1 then MayStart := 'you cannot start another'
   else MayStart := Format('you may start %d more, not %d', [Max(Limit - LiveCount, 0),
     Options.Count]);
@@ -542,6 +592,21 @@ begin
   raise ENCMessageError.CreateFmt('%d of your agents run (%s) and %s is %d: %s.',
     [LiveCount, IfThen(LiveCount > 0, NamesOf(Live), 'none'), csMaxGroupMembersVariable,
     Limit, MayStart]);
+end;
+
+// The agents of ParentName in Options.Folder and in its folders of the environment: the
+// member limit and the numbers count over all of them.
+function ExistingMembers(const Options: TNCStartOptions): TNCMemberRecords;
+var
+  Folders: TNCMessageFolders;
+  Problems: string;
+begin
+  Folders := nil;
+  if GetEnvironmentVariable(csAgentNameVariable) = Options.ParentName then
+    Folders := MessageFoldersOfPaths(MessageFolderPaths());
+  Insert(Options.Folder, Folders, 0);
+  Result := OwnMembers(Folders, Options.ParentName, Problems);
+  if Problems <> '' then raise ENCMessageError.Create(Trim(Problems) + '.');
 end;
 
 function StartMembers(const Options: TNCStartOptions;
@@ -573,7 +638,7 @@ var
           FpKill(Result[FailedPos].Member.ProcessId, SIGKILL);
         Insert(Result[FailedPos].Member, Failed, Length(Failed));
       end;
-    StopMembers(Failed);
+    EndMembers(Failed, {ChecksProcess=}false);
   end;
 
   procedure Launch(var Start: TNCMemberStart; out Process: TNCMemberProcess);
@@ -622,7 +687,7 @@ begin
   Result := nil;
   Arguments := LoadMemberArguments();
   PollSeconds := MessagePollSeconds();
-  Existing := MemberRecords(Options.Folder, Options.ParentName);
+  Existing := ExistingMembers(Options);
   CheckMemberLimit(Options, LiveMembers(Existing));
   FirstNumber := 1;
   if Length(Existing) > 0 then
@@ -638,6 +703,7 @@ begin
           [Member.Name]);
       Member.LogPath := PathInFolder(Options.Folder.Path, Member.Name + '.log');
       Member.MaxMembers := Options.MaxMembers;
+      Member.RecordFolder := Options.Folder.Path;
       Member.FolderPaths := TStringArray.Create(Options.Folder.Path);
       for Folder in Options.FurtherFolders do
         Insert(Folder.Path, Member.FolderPaths, Length(Member.FolderPaths));
