@@ -115,6 +115,8 @@ type
     constructor Create(ASession: TWebUICoderSession);
     function Approved(const TagType, Content: string;
       const WriteTarget: string = ''): boolean; override;
+    // JSON has no place for a byte that is not UTF-8: the card would hide it.
+    function WriteProblem(const Content, WriteTarget: string): string; override;
   end;
 
   // The thread of one turn.
@@ -458,6 +460,26 @@ function TWebUICoderApproval.Approved(const TagType, Content: string;
   const WriteTarget: string): boolean;
 begin
   Result := FSession.WaitForApproval(TagType, Content, WriteTarget);
+end;
+
+function TWebUICoderApproval.WriteProblem(const Content,
+  WriteTarget: string): string;
+
+  // JSONString puts the three bytes of U+FFFD in the place of each such byte.
+  function IsUtf8(const Text: string): boolean;
+  begin
+    Result := Length(JSONString(Text)) = Length(Text);
+  end;
+
+begin
+  Result := '';
+  if not IsUtf8(WriteTarget) then
+    Result := 'the path holds a byte that is not UTF-8, which cannot be shown for' +
+      ' approval as it is. Use a path in UTF-8.'
+  else if not IsUtf8(Content) then
+    Result := 'the content holds a byte that is not UTF-8, which cannot be shown' +
+      ' for approval as it is. Write the file as UTF-8, or write such a byte with a' +
+      ' command as an escape, for example printf ''\377''.';
 end;
 
 { TWebUICoderTurn }

@@ -1206,18 +1206,20 @@ begin
   AgentLoop.Free;
 
   // One key: only the file is asked for. Text after a NUL byte would not run.
-  AgentLoop := RunScriptedTurn([SaveTag('nul.bin', 'a'#0'b') +
+  AgentLoop := RunScriptedTurn([SaveTag('nul.bin', 'a'#0'b'#$FF) +
     '<runcode>echo 1 >"' + Folder + 'ran"'#0'; echo 2</runcode>',
     SaveTag('cut'#0'.txt', 'x'), '<final_answer>ok</final_answer>'], false,
     TurnResult, Printed, nsrEndOfReply, 'y');
   Check((TurnResult = ntrAnswered) and (FileText(Folder + 'ran') = '(no file)') and
     (Pos('RUNCODE', Printed) = 0), 'commands with a NUL byte neither ask nor run');
   Check((Pos(CommandsProblem(#0), Printed) > 0) and (AgentLoop.Messages[3].Content =
-    'Saved ''' + Folder + 'nul.bin'' with 3 bytes.' + LineEnding +
+    'Saved ''' + Folder + 'nul.bin'' with 4 bytes.' + LineEnding +
     'Execution logs:' + LineEnding + CommandsProblem(#0) + LineEnding +
     'Exit code: 127'), 'the user and the model learn why: ' +
     AgentLoop.Messages[3].Content);
-  Check(FileText(Folder + 'nul.bin') = 'a'#0'b', 'a file keeps its NUL byte');
+  Check((FileText(Folder + 'nul.bin') = 'a'#0'b'#$FF) and
+    (Pos('a\x00b\xff', Printed) > 0), 'the terminal shows a NUL byte and a byte' +
+    ' that is not UTF-8, and the file keeps them');
   Check((Pos('Could not write file', AgentLoop.Messages[5].Content) = 1) and
     (FileText(Folder + 'cut') = '(no file)'), 'a file name with a NUL byte is refused');
   AgentLoop.Free;

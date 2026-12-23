@@ -4444,7 +4444,9 @@ prompt leaves it out. The server finds the tools in its own folder, so build
 
 A command block that cannot run as shown (a NUL byte, a byte that is not UTF-8,
 or more bytes than Linux takes) gets no `approval`: its `output` follows
-`commands` at once with exit code 127 and the reason.
+`commands` at once with exit code 127 and the reason. A file whose content or
+path has a byte that is not UTF-8 gets no `approval` either: its `file` event has
+`result` `failed` and the reason, and the model is told.
 
 As in Chat, the server sends the text of the model unchanged, and the page marks
 control characters where it shows it. Bytes that are not UTF-8 become U+FFFD.

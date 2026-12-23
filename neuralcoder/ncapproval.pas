@@ -67,6 +67,9 @@ type
     // resolved path of a tag that writes a file; '' shows no target line.
     function Approved(const TagType, Content: string;
       const WriteTarget: string = ''): boolean; virtual;
+    // Why a write cannot be shown as it is, '' when it can. It then fails with
+    // that reason and is not asked for. Here always '': a terminal shows any byte.
+    function WriteProblem(const Content, WriteTarget: string): string; virtual;
     property AutoApprove: boolean read FAutoApprove write FAutoApprove;
   end;
 
@@ -543,6 +546,11 @@ begin
     end;
   end;
   {$ENDIF}
+end;
+
+function TNCApproval.WriteProblem(const Content, WriteTarget: string): string;
+begin
+  Result := '';
 end;
 
 function TNCApproval.Approved(const TagType, Content: string;

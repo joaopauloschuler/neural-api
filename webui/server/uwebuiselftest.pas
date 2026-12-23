@@ -5980,6 +5980,25 @@ function RunWebUISelfTest(): integer;
         ' with a NUL byte or a byte that is not UTF-8 are not asked for, and the' +
         ' page gets the NUL byte: ' + EventKinds());
 
+      IsSeen := RunScript(['<savetofile filename="b.bin">a'#$FF'</savetofile>',
+        '<appendtofile filename="b'#$FE'.txt">x</appendtofile>',
+        '<savetofile filename="b.txt">'#$C3#$A9#0'</savetofile>', csAnswerReply],
+        'waiting_for_approval');
+      Text := 'task reply file reply file reply approval ';
+      Check(IsSeen and (Copy(EventKinds(), Length(EventKinds()) - Length(Text) + 1,
+        MaxInt) = Text) and (LastEvent('file').Get('result', '') = 'failed') and
+        (Pos('the content holds a byte that is not UTF-8', SnapshotText) > 0) and
+        (Pos('the path holds a byte that is not UTF-8',
+        LastEvent('file').Get('error', '')) = 1) and
+        not FileExists(WorkFolder + '/b.bin') and
+        not FileExists(WorkFolder + '/b'#$FE'.txt'), 'coder: a file whose content' +
+        ' or path has a byte that is not UTF-8 is not asked for and not written: ' +
+        EventKinds());
+      IsSeen := (Answer(PendingId(), 'true') = '200') and WaitForCoder('idle');
+      Check(IsSeen and (LastEvent('file').Get('result', '') = 'done') and
+        (LastEvent('file').Get('file_size', 0) = 3), 'coder: a file with a NUL' +
+        ' byte is asked for and written');
+
       IsSeen := RunScript([], 'idle');
       Check(IsSeen and (LastEvent('ended').Get('result', '') = 'error') and
         (LastEvent('ended').Get('error', '') = 'the script has no reply left'),

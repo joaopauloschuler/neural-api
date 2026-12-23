@@ -631,7 +631,7 @@ end;
 function TNCAgentLoop.WriteFile(const FileTag: TNCFileTag;
   var Event: TNCAgentEvent): string;
 var
-  TagName, ShownName: string;
+  TagName, ShownName, Problem: string;
 
   function Failure(const Reason: string): string;
   begin
@@ -654,6 +654,8 @@ begin
     (ExtractFileName(FileTag.FileName) = '.') then
     exit(Failure('the path names a directory.'));
   Event.WriteTarget := ResolveWriteTarget(FileTag.FileName, FWorkingDirectory);
+  Problem := FApproval.WriteProblem(FileTag.Content, Event.WriteTarget);
+  if Problem <> '' then exit(Failure(Problem));
   if not MayAct(TagName, FileTag.Content, Event.WriteTarget) then
   begin
     if StopRequested() then Event.WriteResult := nwrStopped
