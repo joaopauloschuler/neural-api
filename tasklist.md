@@ -2000,10 +2000,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       sending" stays hidden.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
-- [ ] Transcribe: after **Replace** on an unsaved recording, a new file that
-      the browser cannot read is refused and the recording is gone too. Keeping
-      it until the file is read needs a change in
-      `webui/client/js/file-choice.js`.
 - [ ] Chat: Stop pressed before `POST /api/chat/load` has answered does not
       cancel the load (`ensureLoaded` reads `request.signal`, which
       `startReply` never sets). Read in the code.

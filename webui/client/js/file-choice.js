@@ -210,6 +210,9 @@
           return;
         }
         item.isReading = false;
+        if (config.onSettled && config.onSettled(item, reason())) {
+          return;
+        }
         settle(item, wasChooseFocused);
       });
     }

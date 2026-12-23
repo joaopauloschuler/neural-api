@@ -1217,6 +1217,9 @@ nothing plays. The chosen recording counts as unsaved until Save recording is
 pressed; Transcribe does not change that, because the server does not keep the
 sound. While it is unsaved, `takeFiles` of the file choice and Record ask with
 `webui.confirm` before they replace it.
+After Replace, `transcribe.js` holds the recording until
+the new sound is accepted; `onSettled` of the file choice chooses it again after
+a refused one, and `#transcribe-record-note` says why.
 
 ## Datasets
 
@@ -1460,6 +1463,7 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
 | Optional: `takeFiles(files)` | Called with every file of one choice, drop or paste (an array); true when the screen has taken or refused them all. Else, and without it, the first file is chosen. Image Enlarge, Cut Out, Classify and Transcribe set it; Image only ends the Undo of Reuse settings there |
+| Optional: `onSettled(item, refusal)` | Called when the read of a chosen file has ended, before the choice is announced; `refusal` is `reason()` ('' when the file fits). True when the screen has made another choice instead. Transcribe puts an unsaved recording back there |
 | Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
 
