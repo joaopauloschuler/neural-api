@@ -196,8 +196,8 @@ function commit(ops, label, beforeShow) {
   return commitWith((version) => api.edit(version, ops, label), beforeShow);
 }
 
-// Typed score text (the score file) as the next version, as an edit.
-// `unanswered`: the texts sent whose reply has not arrived. The server may have saved one of them.
+// Typed score text (the score file) as the next version, as an edit. The server may have saved one
+// of `unanswered`, the texts sent whose reply has not arrived.
 function commitText(text, unanswered) {
   return commitWith(async (version) => {
     if (unanswered.size) {
