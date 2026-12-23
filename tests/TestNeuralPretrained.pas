@@ -243,6 +243,9 @@ type
     // Largest |A[i] - B[i]| over two volumes of the same size; NaN when any
     // difference is NaN, so every "< tolerance" and "> 0" check fails.
     function MaxAbsVolumeDiff(A, B: TNNetVolume): double;
+    // tiny_vae_decoder or tiny_vae_encoder saved with diffusers' old attention
+    // names (all, or only the query) gives the output of the original.
+    procedure CheckVaeOldAttentionNames(IsEncoder: boolean);
     // Max(A, B) that stays NaN when either is NaN (Math.Max drops a NaN A).
     function MaxKeepingNaN(A, B: double): double;
     // A tiny_sd15/unet IC-Light offset file (conv_in to InChannels) in the
@@ -1570,6 +1573,7 @@ type
     procedure TestPerceptualLossTrainingHook;
     procedure TestVaeDecoderConfigFromJSONFile;
     procedure TestVaeDecoderParity;
+    procedure TestVaeDecoderOldAttentionNames;
     procedure TestTiledVaeDecodeParity;
     procedure TestTiledVaeEncodeParity;
     procedure TestTinyVaeDecoderConfigFromJSONFile;
@@ -1578,6 +1582,7 @@ type
     procedure TestTinyVaeDecoderOriginalKeyLayout;
     procedure TestTinyVaeDecoderOpenCLParity;
     procedure TestVaeEncoderParity;
+    procedure TestVaeEncoderOldAttentionNames;
     procedure TestSDUNetConfigFromJSONFile;
     procedure TestSDUNetParity;
     procedure TestSDUNetLinearProjParity;
@@ -55071,6 +55076,133 @@ begin
     RefJson.Free;
     NN.Free;
   end;
+end;
+
+procedure TTestNeuralPretrained.CheckVaeOldAttentionNames(IsEncoder: boolean);
+const
+  csNewNames: array[0..3] of string = ('to_q.', 'to_k.', 'to_v.', 'to_out.0.');
+  csOldNames: array[0..3] of string = ('query.', 'key.', 'value.', 'proj_attn.');
+var
+  FixtureName, AttnPrefix, OldNamesFile: string;
+  OriginalNet: TNNet;
+  Input: TNNetVolume;
+
+  // Copies the fixture without the tensor DroppedTensor and with the first
+  // OldNameCount attention names old; a "key" of other values joins a kept "to_k".
+  procedure WriteOldNamesFile(OldNameCount: integer; const DroppedTensor: string);
+  var
+    Reader: TNNetSafeTensorsReader;
+    Writer: TNNetSafeTensorsWriter;
+    Tensor: TNNetVolume;
+    TensorName, SavedName: string;
+    TensorPos, NamePos, RenamedCount: integer;
+  begin
+    RenamedCount := 0;
+    Reader := TNNetSafeTensorsReader.Create(
+      FixturePath(FixtureName + '.safetensors'));
+    Writer := TNNetSafeTensorsWriter.Create(OldNamesFile);
+    Tensor := TNNetVolume.Create;
+    try
+      for TensorPos := 0 to Reader.Count - 1 do
+      begin
+        TensorName := Reader.TensorName(TensorPos);
+        if TensorName = AttnPrefix + DroppedTensor then continue;
+        SavedName := TensorName;
+        for NamePos := 0 to OldNameCount - 1 do
+          SavedName := StringReplace(SavedName, AttnPrefix + csNewNames[NamePos],
+            AttnPrefix + csOldNames[NamePos], []);
+        if SavedName <> TensorName then Inc(RenamedCount);
+        Reader.LoadTensorFlat(TensorName, Tensor);
+        Writer.AddTensorFlat(SavedName, Reader.GetInfo(TensorName).Shape, Tensor);
+        if (OldNameCount = 1) and (TensorName = AttnPrefix + 'to_q.weight') then
+          Writer.AddTensorFlat(AttnPrefix + 'key.weight',
+            Reader.GetInfo(TensorName).Shape, Tensor);
+      end;
+      Writer.SaveToFile;
+    finally
+      Tensor.Free;
+      Writer.Free;
+      Reader.Free;
+    end;
+    AssertEquals('tensors saved with an old name',
+      2 * OldNameCount - Ord(DroppedTensor <> ''), RenamedCount);
+  end;
+
+  function BuildNet(const WeightsFile: string): TNNet;
+  var
+    Config: TVaeDecoderConfig;
+  begin
+    if IsEncoder then
+      Result := BuildVaeEncoderFromSafeTensors(WeightsFile, Config,
+        {pTrainable=}false, FixturePath(FixtureName + '_config.json'))
+    else
+      Result := BuildVaeDecoderFromSafeTensors(WeightsFile, Config,
+        {pTrainable=}false, FixturePath(FixtureName + '_config.json'));
+  end;
+
+  procedure CheckSameOutput(const What: string);
+  var
+    OldNamesNet: TNNet;
+  begin
+    OldNamesNet := BuildNet(OldNamesFile);
+    try
+      OldNamesNet.Compute(Input);
+      AssertEquals(What, 0.0, MaxAbsVolumeDiff(OriginalNet.GetLastLayer().Output,
+        OldNamesNet.GetLastLayer().Output), 0.0);
+    finally
+      OldNamesNet.Free;
+    end;
+  end;
+
+var
+  ErrorText: string;
+begin
+  if IsEncoder then FixtureName := 'tiny_vae_encoder'
+  else FixtureName := 'tiny_vae_decoder';
+  AttnPrefix := Copy(FixtureName, Length('tiny_vae_') + 1, MaxInt) +
+    '.mid_block.attentions.0.';
+  OldNamesFile := GetTempDir(false) + 'cai_' + FixtureName +
+    '_old_names.safetensors';
+  Input := TNNetVolume.Create;
+  OriginalNet := nil;
+  try
+    OriginalNet := BuildNet(FixturePath(FixtureName + '.safetensors'));
+    Input.ReSize(OriginalNet.Layers[0].Output);
+    RandSeed := 424242;
+    Input.RandomizeGaussian();
+    OriginalNet.Compute(Input);
+    AssertTrue('the original gives an output',
+      OriginalNet.GetLastLayer().Output.GetMaxAbs() > 0);
+
+    WriteOldNamesFile(Length(csOldNames), '');
+    CheckSameOutput('all attention names old');
+    WriteOldNamesFile(1, '');
+    CheckSameOutput('query old, to_k beside a "key" of other values');
+
+    WriteOldNamesFile(Length(csOldNames), 'to_v.bias');
+    ErrorText := '';
+    try
+      BuildNet(OldNamesFile).Free;
+    except
+      on E: EPretrainedImportError do ErrorText := E.Message;
+    end;
+    AssertTrue('a file without value.bias is refused: ' + ErrorText,
+      Pos('missing tensor "' + AttnPrefix + 'to_v.bias"', ErrorText) > 0);
+  finally
+    DeleteFile(OldNamesFile);
+    OriginalNet.Free;
+    Input.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestVaeDecoderOldAttentionNames;
+begin
+  CheckVaeOldAttentionNames({IsEncoder=}false);
+end;
+
+procedure TTestNeuralPretrained.TestVaeEncoderOldAttentionNames;
+begin
+  CheckVaeOldAttentionNames({IsEncoder=}true);
 end;
 
 procedure TTestNeuralPretrained.TestSDUNetConfigFromJSONFile;

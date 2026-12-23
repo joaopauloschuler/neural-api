@@ -410,7 +410,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       `examples/StableDiffusion/StableDiffusion.lpi`. Local subtasks run
       under the 3 GB cap and end with lazbuild -B and the default and
       -dAVX2 suites passing; XL5 and XL6 add the PoCL suite. Order: XL0,
-      XL1, XL2, XL3, XL4, XL5, then XL6, XL7, XL8, XL-VAE in any order,
+      XL1, XL2, XL3, XL4, XL5, then XL6, XL7, XL8 in any order,
       XL9, XL10, XL-MEM, XL11, XL12, XL13.
   - [x] XL0. Checkpoint facts read from the Hub files of the base and Turbo.
   - [x] XL1. Pico folder `tests/fixtures/tiny_sdxl`, oracle JSON, UNet parity.
@@ -421,13 +421,6 @@ tools under `tools/` need no approval when they help the Pascal coding.
   - [x] XL6. Kept components, int8 and OpenCL on the pico folder.
   - [x] XL7. img2img parity (`TestStableDiffusionXLImg2ImgParity`).
   - [x] XL8. `AddLoRA` on two slots, PEFT and kohya files.
-  - [ ] XL-VAE. `LoadVaeAttention` renames old attention tensors
-        (`query`, `key`, `value`, `proj_attn`; `.weight`, `.bias`) to
-        `to_q`, `to_k`, `to_v`, `to_out.0` with `Reader.RenameTensor`
-        when the new name is absent. SDXL does not need it; it closes the
-        SD 1.5 VAE item of "Found with real models (Colab L4,
-        2026-12-14)". Test: the pico SD 1.5 VAE saved with old names
-        decodes equal to the original. Depends on nothing.
   - [x] XL9. examples/StableDiffusion drives an SDXL folder (README "## SDXL").
   - [x] XL10. Real checkpoint matches diffusers at 128x128 (opt-in test).
   - [x] XL-MEM. `--stats` prints `peak MB` per stage; VAE tile check with `--gpu`.
@@ -2095,6 +2088,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       a lost connection for the page, so it still ends the import and deletes
       the pictures sent (`postPicture` and `finishDataset`,
       `webui/client/js/classifiers.js`).
+- [ ] Folder upload of a dataset or a model (`webui.uploadFolder`,
+      `webui/client/js/webui.js`) has no retry: after one failed 8 MiB chunk or
+      a lost last reply, its `finally` sends DELETE, which removes everything
+      sent, and also a dataset that the server had already finished
+      (`TWebUIFolderImports.Handle`, `uwebuidatasetimports.pas`); a finished
+      model stays.
 - [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
       reply is stopped or cut off, the answer stays under Reasoning
       (`splitReasoning`, `webui/client/js/chat.js`).
@@ -2159,26 +2158,8 @@ Measured with `WebUIServer` built from this tree on a Google Colab VM: NVIDIA
 L4 (23 GB), 12 threads, 53 GB of RAM, OpenCL on "NVIDIA CUDA / NVIDIA L4".
 Chat runs used the page defaults (int4, graphics card on, prefill window 16,
 tail 0) unless an item says otherwise. Peak RSS is `VmHWM` of a fresh server
-per model; GPU memory is `nvidia-smi` sampled every 0.5 s. The two VM test
-patches named below were never applied to this tree.
+per model; GPU memory is `nvidia-smi` sampled every 0.5 s.
 
-- [ ] Stable Diffusion 1.5 does not load: the VAE of
-      `stable-diffusion-v1-5/stable-diffusion-v1-5` uses diffusers' old
-      attention names (`decoder.mid_block.attentions.0.query`, `key`, `value`,
-      `proj_attn`; diffusers renames them when it loads), and
-      `LoadVaeAttention` (`neural/neuralpretrained.pas`, about 79553) reads
-      only `to_q`, `to_k`, `to_v` and `to_out.0`. Steps: download
-      `stable-diffusion-1.5` (the recommended image model), press Generate.
-      After 29.7 s the page says "The image was not made. Stable Diffusion 1.5
-      could not be loaded (Llama import: missing tensor
-      "decoder.mid_block.attentions.0.to_q.weight".). If its files are
-      damaged, delete it on the Models screen and download it again." The
-      sentence misleads twice: "Llama import:" for an image decoder, and the
-      advice to download again, which cannot help. Fix idea, tested on the VM
-      (patch 1): in `LoadVaeAttention`, before the reads, rename each old
-      tensor (`.weight` and `.bias`) to its new name with
-      `Reader.RenameTensor` when the old name exists and the new one does not;
-      the load then goes on.
 - [ ] Stable Diffusion memory left after the 2026-12-15 fix (read in the code,
       not measured unless said):
       - [ ] A fresh server reaches 6.6 GB at the end of "Reading the image

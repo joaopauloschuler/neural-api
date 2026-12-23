@@ -571,7 +571,9 @@ loaded: this program cannot run this kind of model (<engine words>). Choose
 another model on the Models screen." Any other exception from the engine, or
 `LoadModel` answering false, gives `CheckpointLoadFailureText`: "<name> could
 not be loaded (<words>). If its files are damaged, delete it on the Models
-screen and download it again."
+screen and download it again." When <words> contain "missing tensor", its last
+sentence is "This program cannot read this kind of model file, so downloading
+it again is unlikely to help."
 
 ### `GET /api/chat/defaults/<id>`
 

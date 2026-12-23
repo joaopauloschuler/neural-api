@@ -3412,6 +3412,16 @@ function RunWebUISelfTest(): integer;
         Format('models: a refused connection gives the connection sentence in' +
         ' %d ms: %s', [GetTickCount64() - StartTick, ErrorText]));
 
+      Check((CheckpointLoadFailureText('Fake', 'VAE: missing tensor "a.weight"') =
+        'Fake could not be loaded (VAE: missing tensor "a.weight"). This program' +
+        ' cannot read this kind of model file, so downloading it again is' +
+        ' unlikely to help.') and
+        (CheckpointLoadFailureText('Fake', 'file too short') =
+        'Fake could not be loaded (file too short). If its files are damaged,' +
+        ' delete it on the Models screen and download it again.'),
+        'models: a load that misses a tensor does not advise another download;' +
+        ' any other failed load does');
+
       // A bad shard index: GET and DELETE still work, the layout is incomplete.
       IndexFile := FakePath('test/fake', 'absent/w.safetensors.index.json');
       WriteTextFile(IndexFile,

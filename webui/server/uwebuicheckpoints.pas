@@ -1465,8 +1465,13 @@ end;
 
 function CheckpointLoadFailureText(const Name, Reason: string): string;
 begin
-  Result := Format('%s could not be loaded (%s). If its files are damaged,' +
-    ' delete it on the Models screen and download it again.', [Name, Reason]);
+  Result := Format('%s could not be loaded (%s). ', [Name, Reason]);
+  if Pos('missing tensor', Reason) > 0 then
+    Result := Result + 'This program cannot read this kind of model file, so' +
+      ' downloading it again is unlikely to help.'
+  else
+    Result := Result + 'If its files are damaged, delete it on the Models' +
+      ' screen and download it again.';
 end;
 
 function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;

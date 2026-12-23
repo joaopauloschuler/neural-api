@@ -80180,10 +80180,28 @@ end;
 procedure LoadVaeAttention(Reader: TNNetSafeTensorsReader;
   const Refs: TVaeAttnLayers; const Prefix: string;
   Channels: integer; const Config: TVaeDecoderConfig);
+
+  // Checkpoints saved by older diffusers versions, SD 1.5 among them, use OldName.
+  procedure RenameOldTensors(const OldName, NewName: string);
+  const
+    csSuffixes: array[0..1] of string = ('.weight', '.bias');
+  var
+    Suffix: string;
+  begin
+    for Suffix in csSuffixes do
+      if Reader.HasTensor(Prefix + OldName + Suffix) and
+        not Reader.HasTensor(Prefix + NewName + Suffix) then
+        Reader.RenameTensor(Prefix + OldName + Suffix, Prefix + NewName + Suffix);
+  end;
+
 var
   d: integer;
 begin
   d := Channels;
+  RenameOldTensors('query', 'to_q');
+  RenameOldTensors('key', 'to_k');
+  RenameOldTensors('value', 'to_v');
+  RenameOldTensors('proj_attn', 'to_out.0');
   LoadVaeGroupNorm(Reader, Refs.Norm, Prefix + 'group_norm', d, Config.NormEps);
   // q/k/v are biased nn.Linear over channels -> fused Q|K|V slab.
   LoadLlamaLinearWeights(Reader, Refs.QKV, Prefix + 'to_q.weight',
