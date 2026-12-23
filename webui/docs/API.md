@@ -1503,7 +1503,7 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
 "upscale" | "cutout", "id"}` (an output enlarged again, or a Cut Out
-result). The newest 200 are kept.
+result). The server keeps up to 200 and deletes the oldest not marked Keep.
 Failures (job `error`): an image that cannot be read; "The server ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
 other model file ("<name> could not be loaded (the file holds another
@@ -1814,7 +1814,8 @@ the one used (null on an English-only model asked for no language).
 `info.preview` is the text on one line (control characters as spaces),
 at most 200 bytes cut between two characters, with "..." added when cut.
 `info.cut_part_count` above 0 means part of the speech may be missing from
-the text (the page says so). The newest 200 are kept. Failures (job `error`): "<model> knows only English.
+the text (the page says so). The server keeps up to 200 and deletes the oldest
+not marked Keep. Failures (job `error`): "<model> knows only English.
 Choose English or Detect, or choose another model."; "This sound file is no
 longer on the server. Choose the sound file again." (the file vanished
 before the job ran); "This sound file could not be read, so it was not
@@ -1945,7 +1946,8 @@ decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
 "upscale" | "cutout", "id"}`. `has_alpha` is always true; `input_has_alpha`
 says whether the input had transparency; `variant` is the checkpoint's
-backbone. The newest 200 are kept. A `cutout` result is a source for Image
+backbone. The server keeps up to 200 and deletes the oldest not marked Keep.
+A `cutout` result is a source for Image
 Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
 read; "The server ran out of memory while cutting out the image. Choose a
 smaller image."; another failure of the pass "The image could not be cut out
@@ -3280,7 +3282,8 @@ job's `result` writes both as plain decimals (`0.995921`, not
 `1E-6`). `GET /api/outputs/classify` reads the item back from its `.json`
 file and writes the same numbers in the server's usual float form
 (`9.9592100000000002E-001`): equal values, longer text. `settings.top` is the
-count asked for or the default. The newest 200 are kept. Failures (job
+count asked for or the default. The server keeps up to 200 and
+deletes the oldest not marked Keep. Failures (job
 `error`): an image that cannot be read; "<name> cannot be used: <reason>.
 Delete this classifier and train it again." when the files cannot be loaded,
 or when the network answers with a value that is not a number ("<name> cannot
