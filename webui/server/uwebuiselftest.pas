@@ -41,7 +41,7 @@ uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
-  neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
+  neuralchat, neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
@@ -1255,7 +1255,8 @@ end;
 // AAC tone when HasSound, made by Ffmpeg; false with ErrorText.
 function MakeTestClip(Ffmpeg: TWebUIFfmpeg; const FileName: string;
   HasSound: boolean; out ErrorText: string; const Size: string = '48x32';
-  const PixelFormat: string = 'yuv420p'): boolean;
+  const PixelFormat: string = 'yuv420p'; const FrameRate: string = '24';
+  FrameCount: integer = 5): boolean;
 var
   SoundArguments: TStringArray;
   Run: TWebUIFfmpegRun;
@@ -1265,8 +1266,8 @@ begin
     SoundArguments := TStringArray.Create('-f', 'lavfi', '-i',
       'sine=frequency=440:duration=0.25', '-c:a', 'aac');
   Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(TStringArray.Create(
-    '-f', 'lavfi', '-i', 'testsrc=size=' + Size + ':rate=24'), SoundArguments,
-    TStringArray.Create('-frames:v', '5', '-c:v', 'libx264', '-pix_fmt',
+    '-f', 'lavfi', '-i', 'testsrc=size=' + Size + ':rate=' + FrameRate),
+    SoundArguments, TStringArray.Create('-frames:v', IntToStr(FrameCount), '-c:v', 'libx264', '-pix_fmt',
     PixelFormat, '-f', 'mp4', '-y', FileName)), 60000);
   try
     Result := Run.Execute('test clip', '', ErrorText);
@@ -4542,6 +4543,10 @@ function RunWebUISelfTest(): integer;
     // The pico Gemma 4 with both towers (tests/fixtures), a text tokenizer.
     csMMFiles: array[0..2] of string = ('tiny_gemma4mm.safetensors',
       'tiny_gemma4mm_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
+    // The words by which DetectChatFormat tells the templates apart.
+    csThinkingChatML = '<|im_start|> <think> </think>';
+    csQwen35Template = csThinkingChatML + ' preserve_thinking';
+    csQwen38Template = csQwen35Template + ' reasoning_effort';
   var
     IsReloaded: boolean;
     Opt: TWebUIOptions;
@@ -4566,6 +4571,19 @@ function RunWebUISelfTest(): integer;
     ElapsedMs: QWord;
     StateText: string;
     Buffer: array[0..1023] of char;
+
+    // ChatPromptOpensReasoning of a model folder that holds only ChatTemplate.
+    function OpensReasoning(const ChatTemplate: string;
+      ReasoningEffort: TChatReasoningEffort): boolean;
+    var
+      LaunchOptions: TChatOptions;
+    begin
+      LaunchOptions := DefaultChatOptions();
+      LaunchOptions.ReasoningEffort := ReasoningEffort;
+      WriteTextFile(TempRoot + '/template/tokenizer_config.json',
+        '{"chat_template": "' + ChatTemplate + '"}');
+      Result := ChatPromptOpensReasoning(LaunchOptions, TempRoot + '/template');
+    end;
 
     function PostJSON(const Path, RequestBody: string): string;
     begin
@@ -4837,6 +4855,13 @@ function RunWebUISelfTest(): integer;
     if not IsSeen then exit;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-chat-%d', [GetProcessID()]);
+    Check(OpensReasoning(csQwen35Template, reDefault) and
+      OpensReasoning(csQwen38Template, reDefault) and
+      not OpensReasoning(csQwen35Template, reOff) and
+      not OpensReasoning(csQwen38Template, reOff) and
+      not OpensReasoning(csThinkingChatML, reDefault),
+      'chat: the prompt opens the reasoning for the Qwen3.5 and Qwen3.8' +
+      ' templates unless reasoning is off, and never for plain ChatML');
     OldCacheDir := HubGetCacheDir;
     UseTestCacheDir(TempRoot);
     for RepoPos := 0 to High(csChatRepos) do
@@ -4988,10 +5013,11 @@ function RunWebUISelfTest(): integer;
         1e-6) and (Abs(Reply.Objects['defaults'].Get('repetition_penalty', 0.0) -
         1.05) < 1e-6) and (Reply.Objects['defaults'].Get('top_k', -1) = 0) and
         (Reply.Objects['defaults'].Get('max_tokens', 0) = 8192) and
-        (Reply.Find('reasoning') is TJSONBoolean),
+        (Reply.Find('reasoning') is TJSONBoolean) and
+        (Reply.Find('reasoning_in_prompt') is TJSONBoolean),
         'chat: GET /api/chat/defaults/<id> gives the fallback sampling (top-p' +
         ' 0.2, repetition 1.05) of a model without generation_config.json,' +
-        ' and whether its format writes reasoning');
+        ' and whether its format writes reasoning and its prompt opens it');
       FreeAndNil(Reply);
       HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
@@ -12021,12 +12047,14 @@ function RunWebUISelfTest(): integer;
         ErrorText := Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' +
           UploadId + '", "background": "pink"}') + '|' +
           Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
-          '", "background": 3}');
+          '", "background": 3}') + '|' +
+          Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+          '", "background": "blue", "start_seconds": 9}');
         Check((ErrorText = '400 background_not_supported|400' +
-          ' background_not_supported') and
+          ' background_not_supported|400 start_seconds_out_of_range') and
           FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
-          ' a background name not in the list and a number are refused, the' +
-          ' upload stays: ' + ErrorText);
+          ' a background name not in the list, a number and a part after the' +
+          ' video''s end are refused, the upload stays: ' + ErrorText);
         StartTick := GetTickCount64();
         IsDone := RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
           '", "name": "clip.mp4", "background": "blue"}', 'done');
@@ -16109,6 +16137,106 @@ function RunWebUISelfTest(): integer;
     IsDone: boolean;
     StartTick, ChecksStartTick: QWord;
 
+    // The frames FirstFrame.. (FrameCount of them; 0: all) of the video FileName as
+    // the frame loop reads them, one byte per colour value; '' when it fails.
+    function LoopFrames(const FileName: string; FirstFrame,
+      FrameCount: integer): string;
+    var
+      VideoInfo: TWebUIVideoInfo;
+      Loop: TWebUIVideoFrameLoop;
+      Frame: TNNetVolume;
+      ValuePos, OldLength: integer;
+    begin
+      Result := '';
+      Frame := TNNetVolume.Create;
+      Loop := nil;
+      try
+        try
+          Prober.Probe(FileName, VideoInfo);
+          Loop := TWebUIVideoFrameLoop.Create(Ffmpeg, FileName, VideoInfo,
+            VideoInfo.Width, VideoInfo.Height, csWebUIMaxVideoFrames,
+            TempRoot + '/loop.mp4', nil);
+          Loop.FirstFrame := FirstFrame;
+          if FrameCount > 0 then Loop.PartFrameCount := FrameCount;
+          Loop.Start();
+          while Loop.ReadFrame(Frame) do
+          begin
+            OldLength := Length(Result);
+            SetLength(Result, OldLength + Frame.Size);
+            for ValuePos := 0 to Frame.Size - 1 do
+              Result[OldLength + ValuePos + 1] := Chr(Round(
+                Frame.FData[ValuePos]));
+          end;
+        except
+          on E: Exception do
+          begin
+            ErrorText := E.Message;
+            Result := '';
+          end;
+        end;
+      finally
+        Loop.Free;
+        Frame.Free;
+      end;
+    end;
+
+    // Three frames at the start and three after a seek equal the whole decode's.
+    procedure CheckPartFrames(const FrameRate: string);
+    const
+      csFrameBytes = 48 * 32 * 3;
+      csPartFrames = 3;
+      // Below and above csWebUIVideoPrerollSeconds.
+      csFirstFrames: array[0..1] of integer = (2, 331);
+    var
+      ClipFile, WholeFrames: string;
+      IsSame: array[0..1] of boolean;
+      PartPos: integer;
+    begin
+      ClipFile := TempRoot + '/part.mp4';
+      ErrorText := '';
+      WholeFrames := '';
+      if MakeTestClip(Ffmpeg, ClipFile, false, ErrorText, '48x32', 'yuv420p',
+        FrameRate, 340) then WholeFrames := LoopFrames(ClipFile, 0, 0);
+      for PartPos := 0 to 1 do
+        IsSame[PartPos] := (Length(WholeFrames) = 340 * csFrameBytes) and
+          (LoopFrames(ClipFile, csFirstFrames[PartPos], csPartFrames) =
+          Copy(WholeFrames, csFirstFrames[PartPos] * csFrameBytes + 1,
+          csPartFrames * csFrameBytes));
+      Check(IsSame[0] and IsSame[1], 'video: at ' + FrameRate + ' frames a' +
+        ' second frames 2 to 4 and 331 to 333 of 340, read as a part, are' +
+        ' byte for byte those of the whole video: ' + BoolToStr(IsSame[0],
+        'same', 'different') + ', ' + BoolToStr(IsSame[1], 'same',
+        'different') + ' ' + ErrorText);
+    end;
+
+    // A job of UploadId with PartFields: '<frames> <seconds> <start> <end> <sound>
+    // <frames of the file> <start and end of the settings, -1: absent>'.
+    function PartJobFacts(const PartFields: string): string;
+    var
+      PartInfo, PartSettings: TJSONObject;
+
+      function Seconds(Facts: TJSONObject; const Name: string): string;
+      begin
+        Result := FormatFloat('0.###', Facts.Get(Name, -1.0));
+      end;
+
+    begin
+      JobId := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' +
+        UploadId + '", ' + PartFields + '}');
+      if (JobId < 0) or not Server.WaitJob(JobId, 'done', 60000) then
+        Exit('not done');
+      Output := Server.OutputOfJob();
+      PartInfo := Output.Objects['info'];
+      PartSettings := Output.Objects['settings'];
+      Prober.Probe(VideoDir + Output.Get('file', ''), ProbedInfo);
+      Result := Format('%d %s %s %s %s %d %s %s', [PartInfo.Get('frames', 0),
+        Seconds(PartInfo, 'duration_seconds'), Seconds(PartInfo,
+        'start_seconds'), Seconds(PartInfo, 'end_seconds'),
+        PartInfo.Get('sound', ''), ProbedInfo.FrameCount,
+        Seconds(PartSettings, 'start_seconds'), Seconds(PartSettings,
+        'end_seconds')]);
+    end;
+
     // Refused upload of Bytes on the video route: "<status> <error.code>".
     function VideoUploadRefusal(const Bytes: string): string;
     var
@@ -16145,11 +16273,12 @@ function RunWebUISelfTest(): integer;
       ErrorText);
     // Every name stays one "file:" argument after a fixed "-f mov".
     Arguments := Concat(FfprobeVideoArguments(csHostileName),
-      FfmpegRawFramesOutArguments(csHostileName, 0, '24/1', 48, 32, 10),
+      FfmpegRawFramesOutArguments(csHostileName, 0, '24/1', 48, 32, 10,
+      '1000000us', 240),
       FfmpegVideoFromRawFramesArguments(wveH264Mp4, 96, 64, '24/1', '1/1',
       csHostileName, '1.000000', 1, true, csHostileName),
       FfmpegVideoFromRawFramesArguments(wveVp9AlphaWebm, 96, 64, '24/1', '1/1',
-      csHostileName, '1.000000', 1, false, csHostileName));
+      csHostileName, '1.000000', 1, false, csHostileName, '1000000us'));
     FileArgCount := 0;
     for ArgPos := 0 to High(Arguments) do
       if Arguments[ArgPos] = 'file:' + csHostileName then
@@ -16163,6 +16292,12 @@ function RunWebUISelfTest(): integer;
     Check(FileArgCount = 6, 'video: ffprobe, the frame reader and both' +
       ' encoders (MP4, WebM) give each path as one "file:" argument, inputs' +
       ' after -protocol_whitelist file -f mov: ' + string.Join(' ', Arguments));
+    ErrorText := string.Join(' ', FfmpegRawFramesOutArguments('/d/a.mp4', 0,
+      '24/1', 48, 32, 10));
+    Check(ErrorText = '-protocol_whitelist file -f mov -i file:/d/a.mp4 -map' +
+      ' 0:0 -an -sn -dn -vf fps=24/1,scale=48:32:flags=bicubic,setsar=1,' +
+      'format=rgb24 -frames:v 10 -f rawvideo -pix_fmt rgb24 pipe:1', 'video:' +
+      ' a whole video is read without a seek: ' + ErrorText);
     Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
     Missing := TWebUIFfmpeg.Create('/nonexistent/ffmpeg-' +
       IntToStr(GetProcessID()), '');
@@ -16225,6 +16360,27 @@ function RunWebUISelfTest(): integer;
         FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'video: without' +
         ' ffmpeg a video is refused as 409 ffmpeg_missing, by the prober and by' +
         ' POST /api/cutout/video (the upload stays): ' + ErrorText);
+      CheckPartFrames('24/1');
+      CheckPartFrames('30000/1001');
+      // Each refusal of a part leaves the upload to the next start.
+      ErrorText := Server.Refusal(csWebUIVideoUpscalePath, '{"upload": "' +
+          UploadId + '", "start_seconds": "1"}') + '|' +
+        Server.Refusal(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+          '", "end_seconds": 601}') + '|' +
+        Server.Refusal(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+          '", "end_seconds": 0.3}') + '|' +
+        Server.Refusal(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+          '", "start_seconds": 0.21}') + '|' +
+        Server.Refusal(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+          '", "start_seconds": 0.1, "end_seconds": 0.1}') + '|' +
+        Server.Refusal(csWebUIVideoUpscalePath, '{"upload": "nope",' +
+          ' "start_seconds": 5}');
+      Check((ErrorText = '400 start_seconds_out_of_range|400' +
+        ' end_seconds_out_of_range|400 end_seconds_out_of_range|400' +
+        ' start_seconds_out_of_range|400 video_part_empty|404' +
+        ' upload_unknown') and FileExists(Uploads.UploadsDir + UploadId +
+        '.mp4'), 'video: a part that is no number, beyond 600 s, beyond the' +
+        ' 5-frame video or empty is refused, its upload kept: ' + ErrorText);
       // Enlarge the clip with sound.
       StartTick := GetTickCount64();
       JobId := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
@@ -16285,8 +16441,16 @@ function RunWebUISelfTest(): integer;
         ExtractFileName(ResultFile)) and
         not FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'video: Stop' +
         ' at frame 2 of 5 ends the job as cancelled, keeps no output, no' +
-        ' temporary file and no upload: ' + FilesIn(VideoDir, '') + Format(
-        ' (the video checks took %d ms)', [GetTickCount64() - ChecksStartTick]));
+        ' temporary file and no upload: ' + FilesIn(VideoDir, ''));
+      UploadId := Server.PostUpload(FileBytes(ClipSound), csWebUIVideoUploadsPath);
+      ErrorText := PartJobFacts('"start_seconds": 0.08, "end_seconds": 0.25');
+      UploadId := Server.PostUpload(FileBytes(ClipSound), csWebUIVideoUploadsPath);
+      ErrorText := ErrorText + '|' + PartJobFacts('"end_seconds": 0.1');
+      Check(ErrorText = '3 0.125 0.083 0.208 aac 3 0.08 0.25|2 0.083 0' +
+        ' 0.083 copied 2 -1 0.1', 'video: seconds 0.08 to 0.25 of the 5 frames make a' +
+        ' video of the last 3 with AAC sound, up to 0.1 one of the first 2 with' +
+        ' the sound copied: ' + ErrorText + Format(' (the video checks took' +
+        ' %d ms)', [GetTickCount64() - ChecksStartTick]));
     finally
       Server.Free;
       Uploads.Free;

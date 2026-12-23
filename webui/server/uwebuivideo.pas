@@ -38,9 +38,9 @@ Coded by Claude (AI).
 //                          colour, and a WebM with transparency when ffmpeg can;
 //   TWebUIVideoSourceFeature the request check both routes share;
 //   TWebUIVideoUpscaleFeature POST /api/upscale/video {"upload", "name"?,
-//                          "model"?}: an upload of POST /api/uploads/video;
-//   TWebUIVideoCutoutFeature POST /api/cutout/video {"upload", "name"?,
-//                          "model"?, "background"?}.
+//                          "model"?, "start_seconds"?, "end_seconds"?}: an
+//                          upload of POST /api/uploads/video;
+//   TWebUIVideoCutoutFeature POST /api/cutout/video: these and "background"?.
 // The upload is hostile input: every run on it fixes the demuxer (mov), takes
 // the local file system only and gets paths the server made
 // (docs/SECURITY.md "The program ffmpeg").
@@ -70,6 +70,9 @@ const
   csWebUIVideoStepTimeLimitMs = 300 * 1000;
   // A frame rate within this share of the container's average is fixed.
   csWebUIVideoFrameRateTolerance = 0.01;
+  // A part is decoded from this long before its first frame: a decoder that starts
+  // in an open GOP or an intra refresh gives damaged frames at first.
+  csWebUIVideoPrerollSeconds = 10;
   // Video jobs of both kinds queued or running at once: each holds its upload (up to
   // csWebUIMaxUploadVideoBytes) on disk until it ends.
   csWebUIMaxActiveVideoJobs = 2;
@@ -121,10 +124,15 @@ type
     // EWebUIJobCancelled after a Stop (a run it ended fails too), else
     // EWebUIOutputError with Text.
     procedure Fail(const Text: string);
+    // The time of half HalfFrames frames in whole microseconds: "1000000us".
+    function HalfFramesTimeText(HalfFrames: int64): string;
   public
     // The frame rate of the outputs ("N/D"); the video's unless changed
     // before Start (V4: more frames per second).
     OutFrameRate: string;
+    // The frames to read, the whole video unless changed before Start
+    // (VideoPartFrames gives them); the sound is cut to the same time.
+    FirstFrame, PartFrameCount: integer;
     // VideoFileName: probed into AInfo; frames out are AOutWidth x AOutHeight;
     // OutFileName: the H.264 MP4 (output 0).
     constructor Create(AFfmpeg: TWebUIFfmpeg; const VideoFileName: string;
@@ -144,6 +152,11 @@ type
     procedure WriteFrame(Frame: TNNetVolume; OutputPos: integer = 0);
     // Ends every encode; raises EWebUIOutputError unless each file was written.
     procedure Finish();
+    // Fewer frames than the whole video are to be read.
+    function IsPart(): boolean;
+    // The MP4 takes the video's sound as it is: only from the video's start, since
+    // a copied sound starts at one of its packets, not at the first frame.
+    function IsSoundCopied(): boolean;
     property FramesRead: integer read FFramesRead;
     // The frames written to output 0.
     property FramesWritten: integer read FFramesWritten;
@@ -248,7 +261,8 @@ type
     FProber: TWebUIVideoProber;
     FJobClass: TWebUIImageSourceJobClass;
     FTask, FModelWord, FActionWord, FButtonName, FTitlePrefix: string;
-    // The feature's own request fields into Settings; true: accepted.
+    // The feature's own request fields into Settings (here start_seconds and
+    // end_seconds, also against the waiting upload); true: accepted.
     function CheckOwnFields(RequestObject, Settings: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): boolean; virtual;
     function CheckRequest(RequestObject: TJSONObject;
@@ -293,6 +307,11 @@ function VideoUnavailableText(Ffmpeg: TWebUIFfmpeg): string;
 function VideoFrameRateText(const Info: TWebUIVideoInfo): string;
 // True when the MP4 takes the sound codec as it is (and browsers play it).
 function IsVideoSoundCopied(const AudioCodec: string): boolean;
+// The frames of Info's video from Settings' start_seconds (absent: 0) to end_seconds
+// (absent: the end), each the nearest; false with the refusal when outside or empty.
+function VideoPartFrames(const Info: TWebUIVideoInfo; Settings: TJSONObject;
+  out FirstFrame, PartFrameCount: integer;
+  out ErrorCode, ErrorText: string): boolean;
 
 implementation
 
@@ -336,6 +355,52 @@ end;
 function IsVideoSoundCopied(const AudioCodec: string): boolean;
 begin
   Result := (AudioCodec = 'aac') or (AudioCodec = 'mp3');
+end;
+
+function VideoPartFrames(const Info: TWebUIVideoInfo; Settings: TJSONObject;
+  out FirstFrame, PartFrameCount: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  EndFrame: integer;
+
+  // The nearest frame to the time Name (a half goes up, as in the page).
+  function FrameAt(const Name: string; AbsentFrame: integer): integer;
+  begin
+    if Settings.Find(Name) = nil then Exit(AbsentFrame);
+    Result := Trunc(Settings.Floats[Name] * Info.FrameRateNum /
+      Info.FrameRateDen + 0.5);
+  end;
+
+  function Refuse(const Code, Text: string): boolean;
+  begin
+    ErrorCode := Code;
+    ErrorText := Text;
+    Result := false;
+  end;
+
+  function RefuseTime(const Name, Caption: string): boolean;
+  begin
+    Result := Refuse(Name + '_out_of_range', Format('This video is %s seconds' +
+      ' long. Choose a %s time within it.', [FormatFloat('0.###',
+      Info.FrameCount * Info.FrameRateDen / Info.FrameRateNum), Caption]));
+  end;
+
+begin
+  ErrorCode := '';
+  ErrorText := '';
+  FirstFrame := FrameAt('start_seconds', 0);
+  EndFrame := FrameAt('end_seconds', Info.FrameCount);
+  PartFrameCount := 0;
+  // One frame more: the length as the page or a player shows it is rounded.
+  if EndFrame > Info.FrameCount + 1 then
+    Exit(RefuseTime('end_seconds', 'To'));
+  if FirstFrame >= Info.FrameCount then
+    Exit(RefuseTime('start_seconds', 'From'));
+  PartFrameCount := Min(EndFrame, Info.FrameCount) - FirstFrame;
+  if PartFrameCount <= 0 then
+    Exit(Refuse('video_part_empty', 'The part must hold at least one frame.' +
+      ' Choose a To time later than From.'));
+  Result := true;
 end;
 
 // "30000/1001" (Separator '/') into Num and Den, both 1..MaxDen; false otherwise.
@@ -674,6 +739,7 @@ begin
   FMaxFrames := AMaxFrames;
   FStopCheck := AStopCheck;
   OutFrameRate := VideoFrameRateText(FInfo);
+  PartFrameCount := FInfo.FrameCount;
   AddOutput(wveH264Mp4, OutFileName);
 end;
 
@@ -698,28 +764,55 @@ begin
   FEncoders[Result] := nil;
 end;
 
+function TWebUIVideoFrameLoop.HalfFramesTimeText(HalfFrames: int64): string;
+var
+  RateTime: int64;
+begin
+  // Divided in two steps: the product of all three may not fit an int64.
+  RateTime := HalfFrames * FInfo.FrameRateDen;
+  Result := IntToStr(RateTime div FInfo.FrameRateNum * 500000 +
+    RateTime mod FInfo.FrameRateNum * 500000 div FInfo.FrameRateNum) + 'us';
+end;
+
+function TWebUIVideoFrameLoop.IsPart(): boolean;
+begin
+  Result := (FirstFrame > 0) or (PartFrameCount < FInfo.FrameCount);
+end;
+
+function TWebUIVideoFrameLoop.IsSoundCopied(): boolean;
+begin
+  Result := (FirstFrame = 0) and IsVideoSoundCopied(FInfo.AudioCodec);
+end;
+
 procedure TWebUIVideoFrameLoop.Start();
 var
-  FailureText, SoundSeconds: string;
-  OutputPos: integer;
+  FailureText, SeekTime, SoundStart: string;
+  OutputPos, SeekFrame, MaxFramesToRead: integer;
 begin
   SetLength(FInBytes, FInfo.Width * FInfo.Height * 3);
   SetLength(FOutBytes, FOutWidth * FOutHeight * 4);
   // One frame more than the limit: a video longer than probed is refused.
+  MaxFramesToRead := FMaxFrames + 1;
+  if IsPart() then MaxFramesToRead := PartFrameCount;
+  SeekFrame := Max(0, FirstFrame - Round(csWebUIVideoPrerollSeconds *
+    FInfo.FrameRateNum / FInfo.FrameRateDen));
+  SeekTime := '';
+  if SeekFrame > 0 then SeekTime := HalfFramesTimeText(2 * SeekFrame - 1);
+  SoundStart := '';
+  if FirstFrame > 0 then SoundStart := HalfFramesTimeText(2 * FirstFrame);
   FDecoder := TWebUIFfmpegRun.Create(FFfmpeg.Path, FfmpegRawFramesOutArguments(
     FVideoFileName, FInfo.VideoStreamIndex, VideoFrameRateText(FInfo),
-    FInfo.Width, FInfo.Height, FMaxFrames + 1), csWebUIVideoStepTimeLimitMs);
+    FInfo.Width, FInfo.Height, MaxFramesToRead, SeekTime,
+    FirstFrame - SeekFrame), csWebUIVideoStepTimeLimitMs);
   FDecoder.StopCheck := FStopCheck;
-  SoundSeconds := IntToStr(int64(FInfo.FrameCount) * FInfo.FrameRateDen *
-    1000000 div FInfo.FrameRateNum) + 'us';
   for OutputPos := 0 to High(FEncoders) do
   begin
     FEncoders[OutputPos] := TWebUIFfmpegRun.Create(FFfmpeg.Path,
       FfmpegVideoFromRawFramesArguments(FEncodings[OutputPos], FOutWidth,
       FOutHeight, OutFrameRate, IntToStr(FInfo.SampleAspectNum) + '/' +
-      IntToStr(FInfo.SampleAspectDen), FVideoFileName, SoundSeconds,
-      FInfo.AudioStreamIndex, IsVideoSoundCopied(FInfo.AudioCodec),
-      FOutFileNames[OutputPos]), csWebUIVideoStepTimeLimitMs);
+      IntToStr(FInfo.SampleAspectDen), FVideoFileName,
+      HalfFramesTimeText(2 * PartFrameCount), FInfo.AudioStreamIndex,
+      IsSoundCopied(), FOutFileNames[OutputPos], SoundStart), csWebUIVideoStepTimeLimitMs);
     FEncoders[OutputPos].StopCheck := FStopCheck;
   end;
   if not FDecoder.Start('The video could not be read', csVideoDamagedAdvice,
@@ -881,7 +974,8 @@ procedure TWebUIVideoSourceJob.Generate(Loaded: TWebUILoadedCheckpoint;
 var
   Frame, OutFrame: TNNetVolume;
   StartTick, LoopStartTick: QWord;
-  FrameCount, OutWidth, OutHeight: integer;
+  FirstFrame, FrameCount, OutWidth, OutHeight: integer;
+  PartErrorCode, PartErrorText: string;
 begin
   StartTick := GetTickCount64();
   AddPhase('Reading the video');
@@ -893,9 +987,15 @@ begin
   except
     on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
   end;
+  // The request check already refused these for the same facts.
+  if not VideoPartFrames(FVideo, Settings, FirstFrame, FrameCount,
+    PartErrorCode, PartErrorText) then
+    raise EWebUIOutputError.Create(PartErrorText);
   PrepareVideo(Loaded, FVideo, OutWidth, OutHeight);
   FLoop := TWebUIVideoFrameLoop.Create(Prober.Ffmpeg, SourceFile.FileName,
     FVideo, OutWidth, OutHeight, Prober.MaxFrames, FileName, @IsStopRequested);
+  FLoop.FirstFrame := FirstFrame;
+  FLoop.PartFrameCount := FrameCount;
   Frame := TNNetVolume.Create;
   try
     try
@@ -905,7 +1005,6 @@ begin
       // The ETA counts the frames only.
       RestartGeneratingClock();
       LoopStartTick := GetTickCount64();
-      FrameCount := FVideo.FrameCount;
       while FLoop.ReadFrame(Frame) do
       begin
         // The index may count a frame more or less than the decoder gives.
@@ -936,8 +1035,15 @@ begin
       FVideo.FrameRateDen, 3));
     Info.Add('duration_seconds', RoundedNumberJSON(FLoop.FramesRead *
       FVideo.FrameRateDen / FVideo.FrameRateNum, 3));
+    if FLoop.IsPart() then
+    begin
+      Info.Add('start_seconds', RoundedNumberJSON(FirstFrame *
+        FVideo.FrameRateDen / FVideo.FrameRateNum, 3));
+      Info.Add('end_seconds', RoundedNumberJSON((FirstFrame +
+        FLoop.FramesRead) * FVideo.FrameRateDen / FVideo.FrameRateNum, 3));
+    end;
     if not FVideo.HasAudio then Info.Add('sound', 'none')
-    else if IsVideoSoundCopied(FVideo.AudioCodec) then Info.Add('sound', 'copied')
+    else if FLoop.IsSoundCopied() then Info.Add('sound', 'copied')
     else Info.Add('sound', 'aac');
     Info.Add('bytes', TJSONInt64Number.Create(FileByteSize(FileName)));
     AddVideoInfo(Info);
@@ -1128,11 +1234,31 @@ end;
 function TWebUIVideoSourceFeature.CheckOwnFields(RequestObject,
   Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+const
+  csNames: array[0..1] of string = ('start_seconds', 'end_seconds');
+  csCaptions: array[0..1] of string = ('From', 'To');
+var
+  Node, UploadNode: TJSONData;
+  Upload: TWebUIUpload;
+  NamePos, FirstFrame, PartFrameCount: integer;
 begin
-  Result := true;
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
+  for NamePos := 0 to High(csNames) do
+  begin
+    if not CheckAdvancedNumber(RequestObject, csNames[NamePos],
+      csCaptions[NamePos], 0, csWebUIMaxVideoSeconds, false, Node, Status,
+      ErrorCode, ErrorText, ' Give a time in seconds within the video, or' +
+      ' choose the whole video.') then Exit(false);
+    if Node <> nil then Settings.Add(csNames[NamePos], Node.Clone);
+  end;
+  Upload := Default(TWebUIUpload);
+  // An upload that is not there is refused when it is taken.
+  UploadNode := FindRequestValue(RequestObject, 'upload');
+  if not ((UploadNode is TJSONString) and
+    FUploads.Find(UploadNode.AsString, Upload) and (Upload.Kind = wukVideo)) then
+    Exit(true);
+  Result := VideoPartFrames(Upload.Video, Settings, FirstFrame, PartFrameCount,
+    ErrorCode, ErrorText);
+  if not Result then Status := 400;
 end;
 
 function TWebUIVideoSourceFeature.CheckRequest(RequestObject: TJSONObject;
@@ -1237,6 +1363,7 @@ var
 begin
   Result := inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
     ErrorText);
+  if not Result then exit;
   Name := csWebUICutoutBackgrounds[0].Name;
   Value := FindRequestValue(RequestObject, 'background');
   if Value <> nil then

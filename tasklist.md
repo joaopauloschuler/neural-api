@@ -1965,30 +1965,32 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 
 ### Defects and limits in `webui/`
 
-- [ ] Synth Studio, Variations (`webui/client/studio/variations.js`): while a
-      batch renders, `poll` replaces every card, so a click on a card button
-      can be lost and the keyboard focus falls to the page body. `keep` skips
-      the edit queue, so a pending edit can land on top of the kept variation.
 - [ ] Synth Studio, steps on a touch screen: the first tap on the grid after
       typing in the steps field saves the typed text but paints nothing.
-- [ ] Synth Studio, Score file: a control edit made while typed score text
-      waits to be saved is replaced by that text (it stays in History). A
-      `text` request that times out, and that the server handles after the
-      page has reopened the project, leaves a duplicate version.
+- [ ] Synth Studio, track rows (`webui/client/studio/tracks.js`): a click from
+      one row's open steps to another's saves the first, but that row shows its
+      old steps until the second closes.
+- [ ] Synth Studio, chords field (`editChords`, `webui/client/studio/strip.js`):
+      leaving it with a mistake, or a save that fails after leaving it,
+      discards the typed chords.
+- [ ] Synth Studio, listening notes: `addNote` carries no request id, so
+      saving again after a reply that was lost can pin the note twice
+      (`saveEditor`, `webui/client/studio/notes.js`).
+- [ ] Image Enlarge and Cut Out: "Enlarge again", or sending a result from
+      another screen, empties the list of pictures chosen but not started
+      (`takeOutput`, `webui/client/js/picture-screen.js`).
+- [ ] Browser Back leaves an open question (`confirmAction`,
+      `webui/client/js/webui.js`) over the next screen; the focus is lost after
+      the answer.
+- [ ] Synth Studio, Score file: a `text` request that times out, and that the
+      server handles after the page has reopened the project, leaves a
+      duplicate version.
 - [ ] Synth Studio, listening notes (`webui/client/studio/notes.js`): Delete
-      has no question and no Undo; Esc and × discard unsaved words; Enter
-      during Japanese or Chinese text composition saves a half-written note;
-      resolving from the list by keyboard loses the focus.
+      has no Undo; resolving from the list by keyboard loses the focus.
 - [ ] Synth Studio, instrument picker: `aria-selected` is always false, and
       letter shortcuts such as M (mute) act while the list has the focus.
-- [ ] Chat: after a failed or stopped model load the page says "Send the
-      message again", but the message box is empty and the question has no
-      "Send again" button. The next request leaves that question out.
-- [ ] Chat: a Markdown image in an answer shows nothing, not even its
-      alternative text (`renderMarkdown`, `webui/client/js/chat.js`).
-- [ ] A failed Stop or Cancel download shows no reason: Activity, the top bar
-      and the download panels discard the error, and on the task screens the
-      next poll replaces it (`showStopError`, `webui/client/js/taskscreen.js`).
+- [ ] A failed Cancel download shows no reason in the download panels
+      (`runAction`, `webui/client/js/checkpoints.js`).
 - [ ] A failed Keep whose reply arrives after another result was opened shows
       under that other result (`setKept`, `webui/client/js/taskscreen.js`).
 - [ ] Classify several pictures (`webui/client/js/classify-batch.js`): after
@@ -1996,32 +1998,31 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       the user must choose the files again. Pressed while the model's details
       are being asked again, it says "Reload the page", though waiting is
       enough.
-- [ ] Video screens (`webui/client/js/video-mode.js`): after a server restart
-      every Start reuses the old upload id and is refused, though the page
-      still holds the file. When Start sends the video again, "Cancel
-      sending" stays hidden.
+- [ ] Video screens (`webui/client/js/video-mode.js`): when Start sends the
+      video again, "Cancel sending" stays hidden.
+- [ ] A part of a video that starts after its sound has ended is reported as
+      `sound: aac` (`TWebUIVideoSourceJob.Generate`, `uwebuivideo.pas`), though
+      the MP4 has no sound.
 - [ ] Transcribe offers 99 languages for an English-only Whisper model that
       the user added; the refusal comes after the upload and the model load.
-- [ ] Transcribe: after **Replace** on an unsaved recording, a new file that
-      the browser cannot read is refused and the recording is gone too. Keeping
-      it until the file is read needs a change in
-      `webui/client/js/file-choice.js`.
-- [ ] Chat: Stop pressed before `POST /api/chat/load` has answered does not
-      cancel the load (`ensureLoaded` reads `request.signal`, which
-      `startReply` never sets). Read in the code.
+- [ ] Chat: until `POST /api/chat/load` answers, a slow request shows no
+      progress and no Stop button (`ensureLoaded`, `webui/client/js/chat.js`;
+      it also reads `request.signal`, which `startReply` never sets).
 - [ ] If the server restarts while Delete waits for a model's memory to be
       freed, `waitForJob` (`webui/client/js/checkpoints.js`) waits up to 10
       minutes for a job that no longer exists. Read in the code.
-- [ ] Classifier training: a class folder named `constructor` makes the whole
-      picture folder unreadable (`sortFolder` in
-      `webui/client/js/classifiers.js` uses `{}` as a map; so does
-      `takenNames` in `planFolder`). Read in the code.
-- [ ] Studio Variations (`start` in `webui/client/studio/variations.js`): an
-      edit made just before the click is left out, and opening another project
-      before the reply attaches the batch to that project. Read in the code.
 - [ ] Removing a model that the user added takes it off the list before its
       files are deleted (`RemoveAddedEntry`, `uwebuicheckpoints.pas`): a failed
       delete leaves files that the page no longer lists. Read in the code.
+      `RemoveOwnedEntry` (trained and uploaded models) has the same order.
+- [ ] Activity: after a successful Stop pressed by keyboard in a row, the
+      focus falls out of the panel, so Escape does not close it
+      (`createJobRow`, `webui/client/js/webui.js`).
+- [ ] Task screens: when the cancel of a job accepted after Stop fails, the
+      job stays marked as followed, so its end is not announced (`postBatch`,
+      `webui/client/js/taskscreen.js`). Read in the code.
+- [ ] Studio Variations: when the server finds nothing to vary, the button is
+      disabled and the keyboard focus is lost (`webui/client/studio/variations.js`).
 - [ ] Image, Reuse settings: while the details of the image's model are still
       loading, `writeForm` (`webui/client/js/image.js`) checks the sampler and
       high res scale against the previously selected model's `limits`. A value
@@ -2040,9 +2041,9 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] "Free up space…" at a disk warning also shows when the only other model
       is downloading; the dialog then has nothing to tick (`hasModels`,
       `webui/client/js/checkpoints-space.js`).
-- [ ] In a system contrast theme (forced colours) the slider "Compare with
-      the original" (Image Enlarge, Cut Out) and the class probability bars
-      of Classify are invisible; in a light contrast theme a checked radio
+- [ ] In a system contrast theme (forced colours) every range slider, the
+      "Compare with the original" line (Image Enlarge, Cut Out) and every
+      progress bar (Classify and Activity included) are invisible; in a light contrast theme a checked radio
       button or checkbox looks like an unchecked one. Cause of the last:
       Bootstrap draws the mark in white.
 - [ ] `WebUIServer --selftest` built without `-dOpenCL` fails the check
@@ -2066,8 +2067,7 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] A non-streamed chat reply notices a closed connection only when the
       generation has finished.
 - [ ] Chat: if another browser tab deletes the conversation this tab is
-      streaming into, later saves bring it back. With `reasoning` true, text
-      shows as the answer until `</think>` arrives.
+      streaming into, later saves bring it back.
 - [ ] Chat asks the memory question on Send only, not on regenerate or edit.
 - [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
       arming happens per image and a failure only writes to stdout.
@@ -2076,6 +2076,24 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] The vendored libraries reference source maps that are not shipped
       (developer-tools noise only; removing the references would change the
       sha256 values recorded in `webui/client/vendor/VENDORED.md`).
+
+- [ ] Synth Studio: a save reply redraws the tracks and the inspector under the
+      pointer (`show`, `webui/client/studio/app.js`), so a quick second action
+      is lost without a message: a click on "+ bar" right after typing steps, a
+      second track's volume, the next inspector slider.
+- [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
+      or section drops its refused steps without a question
+      (`webui/client/studio/inspector.js`).
+- [ ] Classifier import behind a proxy or tunnel: a 502 or 504 of the proxy is not
+      a lost connection for the page, so it still ends the import and deletes
+      the pictures sent (`postPicture` and `finishDataset`,
+      `webui/client/js/classifiers.js`).
+- [ ] Chat, Qwen3.5 to 3.8: when the thinking leaves a code block open and the
+      reply is stopped or cut off, the answer stays under Reasoning
+      (`splitReasoning`, `webui/client/js/chat.js`).
+- [ ] `setConnectionLost` (`webui/client/js/webui.js`) calls `refreshSystem`
+      without a `catch`: an unhandled rejection when `GET /api/system` fails
+      right after the contact returns.
 
 ### Structure (rules 3, 4 and 5 of the coding guide)
 

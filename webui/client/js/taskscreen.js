@@ -62,6 +62,8 @@
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
+    var stopErrorLine = alertLine(prefix + '-stop-error');
+    var stopErrorJobId = null;    // the job whose failed Stop stopErrorLine tells about
     var batchKey = STORAGE_PREFIX + prefix + '.batch.v1';
     // The jobs of one submit that starts several. jobs: the accepted ones in order, jobs[pos] the one shown;
     // outputIds: of the outputs made, in order; error: the first one; sentCount: bodies accepted or refused.
@@ -219,6 +221,9 @@
       }
       // A job stopped from Activity leaves Stop usable for the rest of its batch.
       var isStopping = batch ? batch.isStopping : job.cancel_requested;
+      if (job.id === stopErrorJobId && job.cancel_requested) {
+        clearStopError();
+      }
       webui.setDisabledReason(stopButton, 'stopping', isStopping ? true : null);
       webui.setTextIfChanged(byId(prefix + '-loading-name'), checkpoint.name || '');
       webui.setTextIfChanged(byId(prefix + '-loading-elapsed'),
@@ -231,6 +236,9 @@
     function finishJob(job) {
       var hadFocus = tracked.hasFocus || document.activeElement === stopButton;
       finishedIds[job.id] = true;
+      if (job.id === stopErrorJobId) {
+        clearStopError();
+      }
       stopTracking();
       webui.setDisabledReason(stopButton, 'stopping', null);
       webui.jobs.refresh().catch(function () {});
@@ -278,6 +286,9 @@
         tracked.watcher.stop();
       }
       tracked = null;
+      if (!batch) {
+        clearStopError();
+      }
       renderLinkNotice();
     }
 
@@ -537,7 +548,9 @@
           if (!isPosting()) {
             // Accepted after Stop.
             finishedIds[reply.job.id] = true;
-            webui.jobs.cancel(reply.job.id).catch(showStopError);
+            webui.jobs.cancel(reply.job.id).catch(function (error) {
+              webui.announce(webui.jobStopErrorText(reply.job, error.message));
+            });
             return;
           }
           ownBatch.jobs.push(reply.job);
@@ -649,6 +662,7 @@
         (hasRunNotice && document.hidden);
       batch = null;
       saveBatch();
+      clearStopError();
       if (error) {
         showError(text, error.text, error.code);
         webui.announce(text + ' ' + error.text);
@@ -685,15 +699,16 @@
         return;
       }
       var waiting = ownBatch.jobs.slice(ownBatch.pos).reverse();
+      var jobPos = 0;
       try {
-        for (var jobPos = 0; jobPos < waiting.length; jobPos += 1) {
+        for (; jobPos < waiting.length; jobPos += 1) {
           await webui.jobs.cancel(waiting[jobPos].id);
         }
       } catch (error) {
         if (batch === ownBatch) {
           ownBatch.isStopping = false;
           saveBatch();
-          showStopError(error);
+          showStopError(waiting[jobPos].id, error);
         }
       }
     }
@@ -823,24 +838,35 @@
       }
 
       function onSubmitFailed(error) {
-        if (config.onRefused && sentBody) {
-          config.onRefused(sentBody, error);
-        }
+        var message = (config.onRefused && sentBody && config.onRefused(sentBody, error)) || error.message;
         var name = '';
         if (isNamedRun(bodies) && !config.isRefusalForAll(error)) {
           name = '"' + bodies[0].name + '": ';
           bodies[0].onEnd(error);
         }
-        showError(word('failureTitle'), name + error.message, error.code);
+        showError(word('failureTitle'), name + message, error.code);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
       }
     }
 
-    function showStopError(error) {
-      webui.setDisabledReason(stopButton, 'stopping', null);
-      showError(word('failureTitle', tracked && tracked.job), error.message);
+    // The shown job goes on: the reason stands under Stop, which works again. In a batch,
+    // jobId may be a waiting job.
+    function showStopError(jobId, error) {
+      stopErrorJobId = jobId;
+      webui.setTextIfChanged(stopErrorLine, webui.jobStopErrorText(null, error.message));
+      if (tracked) {
+        renderJob(tracked.job);
+        if (tracked.hasFocus && document.activeElement === document.body) {
+          stopButton.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    function clearStopError() {
+      stopErrorJobId = null;
+      webui.setTextIfChanged(stopErrorLine, '');
     }
 
     function stop() {
@@ -848,12 +874,18 @@
         return;
       }
       (tracked || batch).hasFocus = (tracked || batch).hasFocus || document.activeElement === stopButton;
+      clearStopError();
       webui.setDisabledReason(stopButton, 'stopping', true);
       webui.setTextIfChanged(byId(prefix + '-progress-text'), config.stoppingText || 'Stopping…');
       if (batch) {
         stopBatch();
       } else {
-        webui.jobs.cancel(tracked.id).catch(showStopError);
+        var stopped = tracked;
+        webui.jobs.cancel(stopped.id).catch(function (error) {
+          if (tracked === stopped) {
+            showStopError(stopped.id, error);
+          }
+        });
       }
     }
 
@@ -1977,6 +2009,7 @@
       }
     });
     stopButton.addEventListener('click', stop);
+    stopButton.after(stopErrorLine);
     if (moreButton) {
       moreButton.addEventListener('click', function () {
         refreshRecent(true);

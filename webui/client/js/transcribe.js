@@ -41,9 +41,13 @@
   var recorder = null;
   var recordedFile = null;        // the file of the last recording
   var isRecordingSaved = false;   // whether Save recording was pressed for recordedFile
+  var heldRecordings = [];        // unsaved recordings kept until the sound that replaced them is accepted
+  var keptNote = '';              // why the last held recording came back
   var isAskingToReplace = false;  // while "Replace the unsaved recording?" is open
+  var isAskingToDiscard = false;  // while "Discard this recording?" is open and its recording runs
   var shownRecorderState = 'idle';
 
+  var DISCARD_UNASKED_MS = 5000;  // Cancel asks from this length on
   var STOP_FIRST_TEXT = 'Stop the recording first.';
   var WAIT_SENT_TEXT = 'Wait until the sound has been sent.';
 
@@ -193,10 +197,12 @@
         return false;
       }
       askToReplace(chooseOtherButton, function () {
+        holdUnsavedRecording();
         choice.choose(files[0]);
       });
       return true;
     },
+    onSettled: takeBackRecording,
     // Without it the browser would open the dropped file and end the recording.
     onRefusedDrop: function () {
       webui.announce(STOP_FIRST_TEXT);
@@ -253,7 +259,8 @@
       if (choice && choice.chosen()) {
         reuseNote.hidden = true;
         // The note is about the recording, not about a file chosen after it.
-        if (recorder.note() && choice.chosen().file !== recordedFile) {
+        if ((recorder.note() || keptNote) && choice.chosen().file !== recordedFile) {
+          keptNote = '';
           recorder.clearNote();
         }
       }
@@ -289,6 +296,28 @@
     return isRecordingChosen() && !isRecordingSaved;
   }
 
+  function holdUnsavedRecording() {
+    if (isRecordingUnsaved()) {
+      heldRecordings.push(recordedFile);
+    }
+  }
+
+  // An accepted sound releases the held recordings; after a refused one the newest of them is
+  // chosen again (true). Each leaves the hold first, so a refused recording cannot loop.
+  function takeBackRecording(item, refusal) {
+    var heldFile = refusal ? heldRecordings.pop() : null;
+    if (!heldFile) {
+      heldRecordings = [];
+      return false;
+    }
+    recordedFile = heldFile;
+    isRecordingSaved = false;
+    keptNote = (item.name ? item.name + ': ' : '') + refusal + ' Your recording was kept.';
+    recorder.clearNote();
+    choice.choose(heldFile);
+    return true;
+  }
+
   // Replace focuses button and calls onReplace, unless the user has left the screen meanwhile.
   function askToReplace(button, onReplace) {
     isAskingToReplace = true;
@@ -314,15 +343,19 @@
     var hadFocus = recordPanel.contains(focused) || focused === recordButton || focused === recordOtherButton;
     webui.setTextIfChanged(byId('transcribe-record-text'), isAsking ? 'Allow the microphone when the browser asks.'
       : isBusy ? 'Recording ' + webui.formatClock(recorder.elapsedMs()) : '');
-    if (recorder.note() && recorder.note() !== recordNote.textContent) {
-      webui.announce(recorder.note());
+    var note = keptNote || recorder.note();
+    if (note && note !== recordNote.textContent && !screen.hidden) {
+      webui.announce(note);
     }
-    webui.setTextIfChanged(recordNote, recorder.note());
-    recordNote.hidden = recorder.note() === '';
+    webui.setTextIfChanged(recordNote, note);
+    recordNote.hidden = note === '';
     if (state === shownRecorderState) {
       return;
     }
     shownRecorderState = state;
+    if (!isBusy) {
+      isAskingToDiscard = false; // the answer must not discard a later recording
+    }
     recordPanel.hidden = !isBusy;
     stopRecordingButton.hidden = isAsking;
     recordButton.hidden = isBusy;
@@ -352,15 +385,47 @@
       if (document.activeElement === recordButton || document.activeElement === recordOtherButton) {
         (choice.chosen() ? chooseOtherButton : chooseButton).focus();
       }
+      holdUnsavedRecording();
       recordedFile = file;
       isRecordingSaved = false;
+      keptNote = '';
+      renderRecorder();
       choice.choose(file);
     }
   });
 
   function startRecording() {
     rewindPlayer();
+    keptNote = '';
     recorder.start();
+  }
+
+  // The recording goes on during the question; one that ends meanwhile is kept, whatever the answer.
+  function cancelRecording() {
+    if (isAskingToDiscard) {
+      return;
+    }
+    if (recorder.elapsedMs() < DISCARD_UNASKED_MS) {
+      recorder.cancel();
+      return;
+    }
+    isAskingToDiscard = true;
+    webui.confirm({
+      title: 'Discard this recording?',
+      text: 'It continues until you answer. A discarded recording cannot be brought back.',
+      acceptLabel: 'Discard',
+      cancelLabel: 'Keep recording'
+    }).then(function (isAccepted) {
+      var isStillAsked = isAskingToDiscard;
+      isAskingToDiscard = false;
+      if (isAccepted && isStillAsked && recorder.state() === 'recording') {
+        cancelRecordingButton.focus();
+        recorder.cancel();
+      } else if (!isRecorderBusy() && !screen.hidden) {
+        // Cancel, which had the focus, is hidden now.
+        (choice.chosen() ? chooseOtherButton : chooseButton).focus();
+      }
+    });
   }
 
   [recordButton, recordOtherButton].forEach(function (button) {
@@ -381,10 +446,11 @@
     webui.announce('Recording saved.');
   });
   webui.askBeforeUnload(function () {
-    return recorder.state() === 'recording' || recorder.state() === 'stopping' || isRecordingUnsaved();
+    return recorder.state() === 'recording' || recorder.state() === 'stopping' ||
+      isRecordingUnsaved() || heldRecordings.length > 0;
   });
   stopRecordingButton.addEventListener('click', recorder.stop);
-  cancelRecordingButton.addEventListener('click', recorder.cancel);
+  cancelRecordingButton.addEventListener('click', cancelRecording);
   document.addEventListener('webui:route', function (event) {
     if (event.detail.screenName !== 'transcribe') {
       rewindPlayer();

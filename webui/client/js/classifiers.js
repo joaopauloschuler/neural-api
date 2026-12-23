@@ -19,6 +19,11 @@ window.webui.createImageDatasetForm = function (dialog) {
   var MIN_CLASSES = 2;
   var BUSY_RETRY_MS = 1000;
   var BUSY_RETRIES_MAX = 3;
+  // Waits between the tries of one request without contact, about a minute in all.
+  var CONTACT_WAITS_MS = [1000, 2000, 4000, 8000, 15000, 15000, 15000];
+  var NO_CONTACT_TEXT = 'No contact with the program. Trying again…';
+  // The longest a lost finish reply is followed up, also while the program answers.
+  var FINISH_FOLLOW_MAX_MS = 10 * 60 * 1000;
   var NAMED_FILES_MAX = 3;
   var LISTED_REFUSALS_MAX = 10;
   // The server refuses a delete with dataset_busy while a picture is being written.
@@ -107,7 +112,7 @@ window.webui.createImageDatasetForm = function (dialog) {
 
   // records: [{parts (path below the chosen folder), getFile()}]; subfolders are the classes.
   function sortFolder(folderName, records) {
-    var classByName = {};
+    var classByName = Object.create(null);
     var result = { name: folderName, classes: [], strayCount: 0, deeperCount: 0, otherNames: [] };
     function classOf(className) {
       if (!classByName[className]) {
@@ -225,7 +230,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   // limits null (the server has not answered): only the page's own rules are applied.
   function planFolder(chosen, limits) {
     var result = { classes: [], leftOut: [], pictureCount: 0, refusal: '' };
-    var takenNames = {};
+    var takenNames = Object.create(null);
     var nameCharsMax = limits ? limits.category_name_chars_max : Infinity;
     var categoriesMin = limits ? limits.categories_min : MIN_CLASSES;
     chosen.classes.forEach(function (folderClass) {
@@ -520,31 +525,72 @@ window.webui.createImageDatasetForm = function (dialog) {
     return new Error('stopped');
   }
 
-  // One picture into its class; resolves 'sent', 'refused' or 'full' (the dataset reached a limit).
-  function postPicture(current, item, blob, retryCount) {
-    if (current.isStopped) {
-      return Promise.reject(stoppedError());
+  // Waits before the next try of a request without contact; an outage is announced at its first wait.
+  function waitForContact(retryCount) {
+    webui.setTextIfChanged(byId('classifiers-send-text'), NO_CONTACT_TEXT);
+    if (retryCount === 0) {
+      webui.announce(NO_CONTACT_TEXT);
     }
+    return wait(CONTACT_WAITS_MS[retryCount]);
+  }
+
+  // Whether the server holds one picture more in this class than its last known count.
+  async function isPictureStored(current, classPos) {
+    var reply = await webui.api.get(datasetPath(current.datasetId), { signal: current.controller.signal });
+    var storedCount = reply.dataset.categories[classPos].training;
+    if (storedCount <= current.storedCounts[classPos]) {
+      return false;
+    }
+    current.storedCounts[classPos] = storedCount;
+    return true;
+  }
+
+  // One picture into its class; resolves 'sent', 'refused' or 'full' (the dataset reached a limit).
+  // After a lost connection it is sent again only when the server did not store it.
+  async function postPicture(current, pos, blob) {
+    var item = current.queue[pos];
     var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos;
-    return webui.api.postFile(path, blob, { signal: current.controller.signal, timeoutMs: 0 }).then(function () {
-      return 'sent';
-    }, function (error) {
-      if (error.status === 400 && PICTURE_REFUSAL_CODES.indexOf(error.code) >= 0) {
-        current.refused.push(item.label + ': ' + error.message);
-        return 'refused';
+    var busyRetryCount = 0;
+    var contactRetryCount = 0;
+    while (!current.isStopped) {
+      try {
+        if (contactRetryCount) {
+          if (await isPictureStored(current, item.classPos)) {
+            return 'sent';
+          }
+          if (current.isStopped) {
+            break;
+          }
+          renderSendProgress(current, pos);
+        }
+        var reply = await webui.api.postFile(path, blob, { signal: current.controller.signal, timeoutMs: 0 });
+        current.storedCounts[item.classPos] = reply.picture.category_pictures;
+        return 'sent';
+      } catch (error) {
+        if (current.isStopped) {
+          break;
+        }
+        if (error.status === 400 && PICTURE_REFUSAL_CODES.indexOf(error.code) >= 0) {
+          current.refused.push(item.label + ': ' + error.message);
+          return 'refused';
+        }
+        if (error.code === 'dataset_full') {
+          current.fullText = error.message;
+          return 'full';
+        }
+        if (error.isConnectionError && !error.isAborted && contactRetryCount < CONTACT_WAITS_MS.length) {
+          await waitForContact(contactRetryCount);
+          contactRetryCount += 1;
+        } else if (error.status === 429 && busyRetryCount < BUSY_RETRIES_MAX) {
+          // Another tab's picture holds the server's one picture slot for a moment.
+          await wait(BUSY_RETRY_MS);
+          busyRetryCount += 1;
+        } else {
+          throw error;
+        }
       }
-      // Another tab's picture holds the server's one picture slot for a moment.
-      if (error.status === 429 && retryCount < BUSY_RETRIES_MAX && !current.isStopped) {
-        return wait(BUSY_RETRY_MS).then(function () {
-          return postPicture(current, item, blob, retryCount + 1);
-        });
-      }
-      if (error.code === 'dataset_full') {
-        current.fullText = error.message;
-        return 'full';
-      }
-      throw error;
-    });
+    }
+    throw stoppedError();
   }
 
   function renderSendProgress(current, sentPos) {
@@ -582,7 +628,7 @@ window.webui.createImageDatasetForm = function (dialog) {
         current.refused.push(item.label + ': ' + result.problem);
         return 'refused';
       }
-      return postPicture(current, item, result.blob, 0);
+      return postPicture(current, pos, result.blob);
     }).then(function (outcome) {
       if (outcome === 'full') {
         current.unsentCount = current.queue.length - pos;
@@ -590,6 +636,53 @@ window.webui.createImageDatasetForm = function (dialog) {
       }
       return sendFrom(current, pos + 1, nextPrepared);
     });
+  }
+
+  function unknownOutcomeError(message) {
+    var error = new Error(message);
+    error.isOutcomeUnknown = true;
+    return error;
+  }
+
+  // Resolves the finished dataset. After a lost reply the dataset's state decides whether to ask again;
+  // without an answer it rejects with isOutcomeUnknown, and the dataset must not be deleted.
+  async function finishDataset(current) {
+    var path = datasetPath(current.datasetId);
+    var contactRetryCount = 0;
+    var followEndMs = 0;
+    for (;;) {
+      try {
+        if (followEndMs) {
+          var dataset = (await webui.api.get(path)).dataset;
+          contactRetryCount = 0;
+          renderSendProgress(current, current.queue.length);
+          if (dataset.state === 'ready') {
+            return dataset;
+          }
+        }
+        // A broken dataset is refused here with the server's reason.
+        return (await webui.api.post(path + '/finish', {}, { timeoutMs: 0 })).dataset;
+      } catch (error) {
+        // After a lost reply these say that the first finish, or a picture, is still being worked on.
+        var isStillWorking = followEndMs > 0 &&
+          (error.code === 'dataset_not_receiving' || error.code === 'dataset_busy');
+        if (!error.isConnectionError && !isStillWorking) {
+          throw error;
+        }
+        followEndMs = followEndMs || Date.now() + FINISH_FOLLOW_MAX_MS;
+        if (contactRetryCount >= CONTACT_WAITS_MS.length || Date.now() >= followEndMs) {
+          throw unknownOutcomeError((isStillWorking ? 'The program has not finished it yet.'
+            : 'The program could not be reached.') +
+            ' Look for it on the Datasets screen later, before you save these pictures again.');
+        }
+        if (isStillWorking) {
+          await wait(CONTACT_WAITS_MS[0]);
+        } else {
+          await waitForContact(contactRetryCount);
+          contactRetryCount += 1;
+        }
+      }
+    }
   }
 
   // The server leaves out a class whose pictures were refused below 2; its reason in words.
@@ -707,6 +800,21 @@ window.webui.createImageDatasetForm = function (dialog) {
     webui.announce(text);
   }
 
+  // The server may have finished the dataset, so nothing is deleted; the choice stays.
+  function endUnknownSend(current, text) {
+    var title = 'It is not known whether the dataset ' + quoted(current.name) + ' was saved.';
+    endSend();
+    setStep('chosen');
+    renderPlan();
+    showSendError(title, text);
+    webui.announce(title + ' ' + text);
+    if (current.isLeft) {
+      dialog.refresh();
+    } else {
+      byId('classifiers-save').focus();
+    }
+  }
+
   function startSend() {
     if (send || !plan || saveReason()) {
       return;
@@ -720,6 +828,7 @@ window.webui.createImageDatasetForm = function (dialog) {
     });
     var current = {
       name: name, datasetId: '', queue: queue, refused: [], fullText: '', unsentCount: 0,
+      storedCounts: plan.classes.map(function () { return 0; }),   // the server's picture count, by class position
       controller: new window.AbortController(), isStopped: false, isFinishing: false, isLeft: false,
       startedMs: Date.now(), created: null
     };
@@ -753,16 +862,20 @@ window.webui.createImageDatasetForm = function (dialog) {
       renderSendProgress(current, queue.length);
       current.isFinishing = true;
       dialog.guard.setSending(false);
-      return webui.api.post(datasetPath(current.datasetId) + '/finish', {}, { timeoutMs: 0 });
-    }).then(function (reply) {
+      return finishDataset(current);
+    }).then(function (dataset) {
       if (current.isLeft) {
-        settleLeftSend(current, reply.dataset, null);
+        settleLeftSend(current, dataset, null);
       } else if (send === current) {
         endSend();
-        showSaved(reply.dataset, plan.leftOut.concat(current.fullText ? [count(current.unsentCount, 'picture') +
+        showSaved(dataset, plan.leftOut.concat(current.fullText ? [count(current.unsentCount, 'picture') +
           ' could not be sent: ' + current.fullText] : []), current.refused);
       }
     }).catch(function (error) {
+      if (error.isOutcomeUnknown) {
+        endUnknownSend(current, error.message);
+        return;
+      }
       if (current.isLeft && current.isFinishing) {
         cutSend(current).then(function () {
           settleLeftSend(current, null, error);

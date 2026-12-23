@@ -78,7 +78,14 @@ function setBars(index, bars) {
   const section = ctx.outline().sections[index];
   bars = Math.max(1, Math.min(MAX_BARS, Math.round(bars)));
   if (!section || bars === section.bars) return;
-  ctx.commit([{ op: "set", path: barsPath(index), value: bars }], `section ${section.name}: ${section.bars} → ${bars} bars`);
+  ctx.commit([{ op: "set", path: barsPath(index), value: bars }], `section ${section.name}: ${section.bars} → ${bars} bars`).then((r) => {
+    if (r.ok) return;
+    // refused: the timeline and the field go back to the score's length; a newer typed value stays
+    showTimeline();
+    const field = document.getElementById("sec-bars");
+    const shown = ctx.outline()?.sections.find((s) => s.name === ctx.state.selectedSection);
+    if (field && shown && Number(field.value) === bars) field.value = shown.bars;
+  });
 }
 
 // ----- dragging an edge ----------------------------------------------------------------------

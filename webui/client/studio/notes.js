@@ -139,7 +139,16 @@ export function hasUnsavedWords() {
   return $("note-text").value.trim() !== saved;
 }
 
+// While the open editor waits for its save: say so, put the focus back in the words, return true.
+function refuseWhileSaving() {
+  if (!editor?.saving) return false;
+  $("note-text").focus();
+  ctx.status("the note is still being saved");
+  return true;
+}
+
 function openEditor(id, seconds) {
+  if (refuseWhileSaving()) return;
   if (hasUnsavedWords()) {
     // words being written are never thrown away by a click elsewhere: back to them
     $("note-text").focus();
@@ -211,14 +220,30 @@ function closeEditor() {
   drawPins();
 }
 
+// The shared confirm dialog, one question at a time.
+async function ask(question) {
+  return ctx.hasShortcuts() && await window.webui.confirm(question);
+}
+
+// Close the editor; unsaved words go only if the user says so. A save on its way may still fail.
+async function closeOrAsk() {
+  const mine = editor;
+  if (!mine || refuseWhileSaving()) return;
+  const isAccepted = !hasUnsavedWords() || await ask({
+    title: "Discard the unsaved words?",
+    text: mine.id ? `The changes to note ${mine.id} are not saved.` : "The new note is not saved.",
+    acceptLabel: "Discard",
+    cancelLabel: "Keep writing",
+  });
+  if (editor !== mine) return;
+  if (isAccepted) closeEditor();
+  else $("note-text").focus();
+}
+
 // Save the words, or make `change` ({status} or {delete}) to the open note with its changed words.
 // The editor closes once the server has answered, unless more words were typed meanwhile.
 async function saveEditor(change = null) {
-  if (!editor) return;
-  if (editor.saving) { // Enter twice is one note
-    ctx.status("the note is still being saved");
-    return;
-  }
+  if (!editor || refuseWhileSaving()) return; // Enter twice is one note
   const text = $("note-text").value.trim();
   if (!text && !change?.delete) {
     if (!editor.id) closeEditor();
@@ -232,10 +257,8 @@ async function saveEditor(change = null) {
   try {
     const doc = id ? await api.updateNote(id, changes) : await api.addNote(version, seconds, text);
     if (doc.stale) return;
-    // the next note may already be being written
-    const isOpen = editor === mine || (id && editor?.id === id);
-    // an editor closed and opened again during the save has more words only if they were changed there
-    const hasMore = isOpen && !change?.delete && $("note-text").value.trim() !== text && (editor === mine || hasUnsavedWords());
+    const isOpen = editor === mine; // a change from the list may have closed it
+    const hasMore = isOpen && !change?.delete && $("note-text").value.trim() !== text;
     if (isOpen && !hasMore) closeEditor();
     applyState(doc);
     if (hasMore) {
@@ -257,6 +280,12 @@ export function pinNote(seconds = ctx.player.url ? ctx.player.time : ctx.state.t
   openEditor(null, seconds);
 }
 
+function deletionQuestion(note) {
+  const count = note.answers?.length || 0;
+  const answers = count > 1 ? ` and the agent's ${count} answers` : count ? " and the agent's answer" : "";
+  return { title: `Delete note ${note.id}?`, text: `This deletes the note${answers}. You cannot undo it.` };
+}
+
 async function noteAction(id, act) {
   const note = notes().find((n) => n.id === id);
   if (!note) return;
@@ -269,6 +298,15 @@ async function noteAction(id, act) {
       openEditor(id, note.at.seconds);
     } else if (act === "resolve" || act === "delete") {
       const isDelete = act === "delete";
+      if (isDelete) {
+        const session = ctx.state.session.id;
+        if (!await ask(deletionQuestion(note))) return;
+        const now = ctx.state.session.id === session && notes().find((n) => n.id === id);
+        if (JSON.stringify(now) !== JSON.stringify(note)) {
+          ctx.status(`note ${id} changed, so it was not deleted. Try again.`, "error");
+          return;
+        }
+      }
       const change = isDelete ? { delete: true } : { status: note.status === "open" ? "resolved" : "open" };
       if (editor?.id === id) return await saveEditor(change);
       const doc = await api.updateNote(id, change);
@@ -830,17 +868,17 @@ export function initNotes(context) {
   $("add-note").addEventListener("click", () => pinNote());
   $("note-editor").addEventListener("click", (e) => {
     const act = e.target.closest("button[data-act]")?.dataset.act;
-    if (act === "close") closeEditor();
+    if (act === "close") closeOrAsk();
     else if (act === "save") saveEditor();
     else if (act && editor?.id) noteAction(editor.id, act);
   });
   $("note-editor").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       saveEditor();
-    } else if (e.key === "Escape") {
+    } else if (e.key === "Escape" && !e.isComposing) {
       e.preventDefault();
-      closeEditor();
+      closeOrAsk();
     }
     e.stopPropagation();
   });

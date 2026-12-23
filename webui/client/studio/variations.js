@@ -15,6 +15,7 @@ const KINDS = ["harmony", "pattern", "mix", "energy"];
 const POLL_MS = 600;
 const POLL_HIDDEN_MS = 5000; // a hidden tab, the studio not shown, or after a failed request
 const STORE = "webui.synth.studio.variations"; // the batch shown, so a reload shows it again
+const MAKING = "Making the variations…";
 const MAX_SHUFFLE = 999; // variations.py MAX_SHUFFLE (the server refuses more)
 const READY_TITLE = "Four variations of the current version (another voicing, an altered figure, a darker or brighter mix, another arrangement), rendered and checked side by side (V)";
 
@@ -22,12 +23,16 @@ let ctx = null;
 let batch = null;        // the batch shown (the server's document)
 let batchSession = null; // the session it belongs to
 let polling = 0;
-let starting = false;    // a request for a batch is on its way
+let pollRequest = 0;     // the newest poll: an older one's late answer is dropped
+let openRequest = 0;     // the newest wish for the batch shown: an older openBatch is dropped
+const starting = new Set(); // the sessions whose request for a batch is on its way
 let refused = null;      // {session, version, message}: the server found nothing to vary in that version
 const levelsByKey = new Map(); // spectrogram levels of the cards' checks, by render key: the request's promise
 
-function setBusy(on) {
-  if (on) document.body.dataset.variations = "running";
+const sessionId = () => ctx.state.session?.id ?? null;
+
+function showBusy() {
+  if (starting.has(sessionId())) document.body.dataset.variations = "running";
   else if (batch) document.body.dataset.variations = batch.state;
   else delete document.body.dataset.variations;
 }
@@ -71,38 +76,79 @@ function keepLabel(item) {
   return item.kept == null ? "Keep" : "Open";
 }
 
+// Item `item`'s card with what never changes in its batch; updateCard writes the rest.
 function cardNode(item) {
-  const id = `${batch.id}/${item.letter}`;
-  const playing = ctx.state.variation === id;
+  // the kind's colour comes from a class (the page's CSP allows no inline styles)
+  const kind = KINDS.includes(item.kind) ? item.kind : "pattern";
+  return html`<article class="v-card kind-${kind}" data-letter="${item.letter}">
+    <header><span class="v-letter">${item.letter}</span><span class="v-kind">${item.kind}</span></header>
+    <p class="var-label" title="${item.label}">${item.label}</p>
+    <div class="v-state"></div>
+    <div class="v-nums"></div>
+    <div class="v-spectro pending" aria-hidden="true"></div>
+    <div class="v-made dim"></div>
+    <div class="v-acts">
+      <button type="button" class="btn small v-play" data-act="play"></button>
+      <button type="button" class="btn small primary v-keep" data-act="keep"></button>
+      <button type="button" class="btn small v-more" data-act="more" title="Four new variations of this one">More like this</button>
+    </div>
+  </article>`.firstElementChild;
+}
+
+function updateButton(button, text, title, disabled) {
+  if (button.textContent !== text) button.textContent = text;
+  button.title = title;
+  button.disabled = disabled;
+}
+
+// Write `item`'s state on its card in place, so a held click and the keyboard focus survive.
+function updateCard(card, item) {
+  const part = (name) => card.querySelector(`.${name}`);
+  const playing = ctx.state.variation === `${batch.id}/${item.letter}`;
   const check = item.check;
-  const nums = check ? check.headline.filter((h) => h.name !== "loudness").map((h) =>
-    html`<span class="num ${h.level}" title="${h.title}"><span class="dim">${h.name}</span> ${h.value}</span>`) : [];
   // a stopped batch's candidate not rendered yet plays all the same (rendered when asked for)
   const ready = item.status !== "failed" && (Boolean(item.render) || batch.state !== "running");
   const why = item.status === "failed" ? "This candidate failed: it cannot be played or kept" : "Rendering first: it plays once rendered";
   const kept = item.kept != null;
-  // the kind's colour comes from a class (the page's CSP allows no inline styles)
-  const kind = KINDS.includes(item.kind) ? item.kind : "pattern";
-  const card = html`<article class="v-card kind-${kind}${playing ? " playing" : ""}${kept ? " kept" : ""}" data-letter="${item.letter}" data-status="${item.status}">
-    <header><span class="v-letter">${item.letter}</span><span class="v-kind">${item.kind}</span>${kept ? html`<span class="v-kept">Kept</span>` : ""}</header>
-    <p class="var-label" title="${item.label}">${item.label}</p>
-    <div class="v-state">${stateNode(item)}</div>
-    <div class="v-nums">${nums}</div>
-    ${check?.image ? html`<canvas class="v-spectro" data-key="${check.key}" role="img" aria-label="Spectrogram of variation ${item.letter}"></canvas>` : html`<div class="v-spectro pending" aria-hidden="true"></div>`}
-    <div class="v-made dim">${madeWords(item.render)}</div>
-    <div class="v-acts">
-      <button type="button" class="btn small v-play" data-act="play" aria-pressed="${playing}" disabled="${!ready}"
-        title="${!ready ? why : playing ? "Back to the current version, at the same moment" : "Play this variation at the same moment (click again: back to the current version)"}">${playing ? "■ back" : "▶ Play"}</button>
-      <button type="button" class="btn small primary v-keep" data-act="keep" disabled="${!ready}" title="${!ready ? why : kept ? "Open this saved variation" : "Save this variation and open it"}">${keepLabel(item)}</button>
-      <button type="button" class="btn small v-more" data-act="more" title="Four new variations of this one">More like this</button>
-    </div>
-  </article>`;
-  return card;
+  card.dataset.status = item.status;
+  card.classList.toggle("playing", playing);
+  card.classList.toggle("kept", kept);
+  if (!kept) part("v-kept")?.remove();
+  else if (!part("v-kept")) card.querySelector("header").append(html`<span class="v-kept">Kept</span>`);
+  part("v-state").replaceChildren(stateNode(item));
+  part("v-nums").replaceChildren(...(check ? check.headline.filter((h) => h.name !== "loudness").map((h) =>
+    html`<span class="num ${h.level}" title="${h.title}"><span class="dim">${h.name}</span> ${h.value}</span>`) : []));
+  const imageKey = check?.image ? check.key : undefined;
+  if (part("v-spectro").dataset.key !== imageKey) {
+    part("v-spectro").replaceWith(imageKey
+      ? html`<canvas class="v-spectro" data-key="${imageKey}" role="img" aria-label="Spectrogram of variation ${item.letter}"></canvas>`
+      : html`<div class="v-spectro pending" aria-hidden="true"></div>`);
+  }
+  part("v-made").textContent = madeWords(item.render);
+  updateButton(part("v-play"), playing ? "■ back" : "▶ Play", !ready ? why
+    : playing ? "Back to the current version, at the same moment"
+      : "Play this variation at the same moment (click again: back to the current version)", !ready);
+  part("v-play").setAttribute("aria-pressed", String(playing));
+  updateButton(part("v-keep"), keepLabel(item), !ready ? why : kept ? "Open this saved variation" : "Save this variation and open it", !ready);
 }
 
-// The cards' spectrograms: each check's levels asked for once, drawn in the theme's colours.
-async function paintSpectrograms() {
+// The cards stay the same nodes while their batch is shown (batch ids restart in each session).
+function drawCards() {
+  const cards = $("variations-cards");
+  const shown = `${batchSession}/${batch.id}`;
+  if (cards.dataset.batch !== shown) {
+    cards.dataset.batch = shown;
+    cards.replaceChildren(...batch.items.map(cardNode));
+  }
+  batch.items.forEach((item, i) => updateCard(cards.children[i], item));
+  paintSpectrograms();
+}
+
+// The cards' spectrograms not painted yet (`again`: all, for another theme): each check's levels
+// asked for once, drawn in the theme's colours.
+async function paintSpectrograms(again = false) {
   for (const canvas of $("variations-cards").querySelectorAll("canvas[data-key]")) {
+    if (canvas.dataset.painted && !again) continue;
     const key = canvas.dataset.key;
     // the promise is kept at once, so a redraw before the answer asks no second time
     if (!levelsByKey.has(key)) levelsByKey.set(key, fetchLevels(key));
@@ -118,6 +164,7 @@ async function paintSpectrograms() {
     canvas.height = lv.rows;
     const g = canvas.getContext("2d");
     g.putImageData(levelPicture(g, lv), 0, 0);
+    canvas.dataset.painted = "1";
   }
 }
 
@@ -127,6 +174,7 @@ function remember() {
 
 function draw() {
   const panel = $("variations-panel");
+  showBusy();
   if (!batch) {
     panel.hidden = true;
     return;
@@ -143,16 +191,28 @@ function draw() {
   $("variations-shuffle").disabled = last;
   $("variations-shuffle").title = last ? `Shuffle is a counter from 0 to ${MAX_SHUFFLE}: this is the last one`
     : "Four other variations of the same version (the same shuffle always gives the same four)";
-  $("variations-cards").replaceChildren(...batch.items.map(cardNode));
-  paintSpectrograms();
-  setBusy(running);
+  drawCards();
+}
+
+// Show `doc` as the batch of the open session, and follow it while it runs.
+function showBatch(doc) {
+  openRequest++;
+  clearTimeout(polling);
+  batch = doc;
+  batchSession = sessionId();
+  remember();
+  draw();
+  if (doc.state === "running") poll(doc.id);
 }
 
 async function poll(id) {
   clearTimeout(polling);
+  const request = ++pollRequest;
+  const session = batchSession;
+  const stale = () => request !== pollRequest || batch?.id !== id || session !== sessionId();
   try {
     const doc = await api.variationBatch(id);
-    if (!batch || batch.id !== id) return;
+    if (stale()) return;
     const finished = batch.state === "running" && doc.state !== "running";
     batch = doc;
     draw();
@@ -163,38 +223,46 @@ async function poll(id) {
       ctx.status(`variations ${baseWords(doc)}: ${doc.items.length} rendered in ${t.render ?? "–"} s and checked in ${t.check ?? "–"} s`);
     }
   } catch (err) {
+    if (stale()) return;
     ctx.status(err.message, "error");
     // a lost answer does not freeze the cards: asked again, less often
-    if (batch?.id === id && batch.state === "running") polling = setTimeout(() => poll(id), POLL_HIDDEN_MS);
+    if (batch.state === "running") polling = setTimeout(() => poll(id), POLL_HIDDEN_MS);
   }
 }
 
-async function start(request, words) {
+// Make a batch from `base` ({batch, letter} or {version}, and shuffle), or of the draft with its
+// waiting edits saved (null). An answer for a session no longer shown changes nothing on screen.
+async function start(base, words) {
+  const session = sessionId();
+  if (starting.has(session)) {
+    ctx.status(MAKING, "busy");
+    return;
+  }
   if (document.body.dataset.draft) {
     ctx.status("the score file has typed text with problems: fix or revert it first", "error");
     return;
   }
-  const version = ctx.state.score?.version;
-  setBusy(true);
-  starting = true;
+  starting.add(session);
   showVariationsButton();
   ctx.status(`${words}…`, "busy");
+  let request = base;
   try {
+    if (!request) {
+      request = { version: await ctx.draftVersion() };
+      ctx.status(`${words}…`, "busy"); // saving an edit cleared it
+    }
     stopAudition(true);
     const doc = await api.variations(request);
-    batch = doc;
-    batchSession = ctx.state.session?.id ?? null;
-    remember();
-    draw();
-    ctx.status(`${words}: ${batch.items.length} made, rendering and checking them`, "busy");
-    poll(batch.id);
+    if (session !== sessionId()) return;
+    showBatch(doc);
+    ctx.status(`${words}: ${doc.items.length} made, rendering and checking them`, "busy");
   } catch (err) {
+    if (session !== sessionId()) return;
     // nothing to vary in this version: the button says so until the version changes
-    if (err.code === "nothing_to_vary" && !request.batch) refused = { session: ctx.state.session?.id, version, message: err.message };
+    if (err.code === "nothing_to_vary" && !base) refused = { session, version: request.version, message: err.message };
     ctx.status(err.message, "error");
-    setBusy(false);
   } finally {
-    starting = false;
+    starting.delete(session);
     showVariationsButton();
   }
 }
@@ -214,19 +282,39 @@ function play(item) {
   ctx.refreshAudio({ play: true });
 }
 
+// Save the edits still waiting, then keep the candidate in the page's one queue (app.js `serial`).
 async function keep(item) {
+  const id = batch.id;
+  const session = batchSession;
+  if (document.body.dataset.draft) {
+    ctx.status("the score file has typed text with problems: fix or revert it first", "error");
+    return;
+  }
   try {
-    const doc = await api.keepVariation(batch.id, item.letter);
-    if (doc.stale) return;
+    await ctx.draftVersion();
+  } catch (err) {
+    if (session === sessionId()) ctx.status(err.message, "error");
+    return;
+  }
+  const kept = await ctx.serial(() => keepNow(session, id, item));
+  if (kept && batch?.id === id && batchSession === session) await poll(id);
+}
+
+async function keepNow(session, id, item) {
+  if (session !== sessionId()) return false;
+  try {
+    const doc = await api.keepVariation(id, item.letter);
+    if (doc.stale) return false;
     const before = ctx.state.score?.text ?? null;
     ctx.state.variation = null;
     ctx.state.variationLabel = null;
     ctx.state.ab.on = false;
     ctx.show(doc, before);
     ctx.status(`Kept variation ${item.letter}`);
-    await poll(batch.id);
+    return true;
   } catch (err) {
-    ctx.status(err.message, "error");
+    if (session === sessionId()) ctx.status(err.message, "error");
+    return false;
   }
 }
 
@@ -245,7 +333,7 @@ function onCardClick(e) {
 function blockedWhy() {
   const s = ctx.state;
   if (!s.session || !s.score) return "Load a score first";
-  if (starting) return "Making the variations…";
+  if (starting.has(s.session.id)) return MAKING;
   if (document.body.dataset.draft) return "The score file has typed text with problems: fix or revert it first";
   if (s.score.problems?.length) return "Fix the score first";
   if (refused && refused.session === s.session.id && refused.version === s.score.version) return refused.message;
@@ -255,13 +343,16 @@ function blockedWhy() {
 // A version is shown (an edit, undo, a kept candidate...) or the score file's draft changed: the
 // button and the cards' Play state; another session's batch is put away.
 export function showVariationsButton() {
+  const button = $("variations-btn");
   const why = blockedWhy();
-  $("variations-btn").disabled = Boolean(why);
-  $("variations-btn").title = why || READY_TITLE;
-  if (batch && batchSession !== (ctx.state.session?.id ?? null)) {
+  // during a request it is not `disabled`, which would drop the keyboard focus: `start` refuses
+  button.disabled = Boolean(why) && why !== MAKING;
+  button.setAttribute("aria-disabled", String(Boolean(why)));
+  button.title = why || READY_TITLE;
+  if (batch && batchSession !== sessionId()) {
     clearTimeout(polling);
     batch = null;
-    setBusy(false);
+    closeBatches();
   }
   draw();
 }
@@ -269,17 +360,16 @@ export function showVariationsButton() {
 // Show batch `id` of the open session (an earlier one from the list, or the one shown before a
 // reload); a batch still running is followed.
 export async function openBatch(id) {
+  const request = ++openRequest;
+  const session = sessionId();
+  const stale = () => request !== openRequest || session !== sessionId();
   try {
     const doc = await api.variationBatch(id);
-    clearTimeout(polling);
+    if (stale()) return;
     if (batch?.id !== doc.id) stopAudition(true);
-    batch = doc;
-    batchSession = ctx.state.session?.id ?? null;
-    remember();
-    draw();
-    if (doc.state === "running") poll(id);
+    showBatch(doc);
   } catch (err) {
-    ctx.status(err.message, "error");
+    if (!stale()) ctx.status(err.message, "error");
   }
 }
 
@@ -291,7 +381,7 @@ export function restoreVariations() {
   } catch {
     saved = null;
   }
-  if (saved?.batch && saved.session === ctx.state.session?.id) openBatch(saved.batch);
+  if (saved?.batch && saved.session === sessionId()) openBatch(saved.batch);
 }
 
 // One line per batch: what it varied, its candidates, which was kept.
@@ -304,12 +394,14 @@ export function batchLine(b) {
 
 async function toggleBatches() {
   const list = $("variations-list");
+  const session = sessionId();
   if (!list.hidden) return closeBatches();
   list.hidden = false;
   $("variations-earlier").setAttribute("aria-expanded", "true");
   list.replaceChildren(html`<li class="menu-head" role="none">loading…</li>`);
   try {
     const all = await api.variationBatches();
+    if (session !== sessionId()) return;
     list.replaceChildren(...(all.length ? all.map((b) => {
       const line = batchLine(b);
       return html`<li role="none"><button type="button" class="v-main batch-row${batch?.id === b.id ? " on" : ""}" role="menuitem" data-batch="${b.id}">
@@ -318,7 +410,7 @@ async function toggleBatches() {
     }) : [html`<li class="menu-head" role="none">no batches yet</li>`]));
     list.querySelector("button")?.focus();
   } catch (err) {
-    list.replaceChildren(html`<li class="menu-head" role="none">${err.message}</li>`);
+    if (session === sessionId()) list.replaceChildren(html`<li class="menu-head" role="none">${err.message}</li>`);
   }
 }
 
@@ -339,7 +431,7 @@ export function initVariations(c) {
   };
   // the cards' spectrograms are in the theme's colours
   onThemeChange(() => {
-    if (batch) paintSpectrograms();
+    if (batch) paintSpectrograms(true);
   });
   $("variations-earlier").addEventListener("click", toggleBatches);
   $("variations-list").addEventListener("click", (e) => {
@@ -357,10 +449,7 @@ export function initVariations(c) {
   document.addEventListener("click", (e) => {
     if (!$("variations-list").hidden && !e.composedPath().some((el) => el.classList?.contains("batches-wrap"))) closeBatches();
   });
-  $("variations-btn").addEventListener("click", () => {
-    const version = ctx.state.score?.version;
-    if (version != null) start({ version }, "Variations of the draft");
-  });
+  $("variations-btn").addEventListener("click", () => start(null, "Variations of the draft"));
   $("variations-shuffle").addEventListener("click", () => {
     if (!batch) return;
     const base = batch.base?.batch ? { batch: batch.base.batch, letter: batch.base.letter } : { version: batch.root };
@@ -369,10 +458,10 @@ export function initVariations(c) {
   $("variations-close").addEventListener("click", () => {
     clearTimeout(polling);
     stopAudition(true);
+    openRequest++;
     batch = null;
     remember();
     draw();
-    setBusy(false);
   });
   $("variations-cards").addEventListener("click", onCardClick);
   // typed text with problems in the score file (json_edit.js) disables the button with its reason

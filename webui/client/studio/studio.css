@@ -51,7 +51,7 @@
   background: var(--raised); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; white-space: nowrap;
 }
 .studio .btn:hover:not(:disabled) { border-color: var(--primary); }
-.studio .btn:disabled { opacity: .45; cursor: default; }
+.studio .btn:disabled, .studio .btn[aria-disabled="true"] { opacity: .45; cursor: default; }
 .studio .btn.icon-only { padding: 3px 8px; min-width: 30px; justify-content: center; }
 .studio .btn[aria-pressed="true"] { border-color: var(--primary); color: var(--primary); }
 .studio .btn svg { width: 16px; height: 16px; fill: currentColor; }
@@ -411,6 +411,7 @@
 .studio .cell:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 .studio .grid.mini .cells { height: 16px; }
 .studio .grid-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 7px 0 6px; font-size: 12px; }
+.studio .steps-row { display: flex; align-items: center; gap: 6px; }
 .studio .steps-text { width: 100%; font: 12px var(--bs-font-monospace); min-height: 26px; }
 
 /* effects */
