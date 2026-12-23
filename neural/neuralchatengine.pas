@@ -358,9 +358,22 @@ type
   // cannot trust the text of its messages puts MMConfig.ImagePlaceholderText
   // into TChatMessage.LeadingTokens instead, one per picture of the message.
   TChatAttachmentKind = (cakImage, cakAudio);
+
+  // A picture whose pixels the engine asks for only when it encodes them, not
+  // while it still holds the soft tokens. The caller owns it like Data.
+  TChatImageSource = class
+  public
+    Width, Height: integer;
+    // Equal for equal pictures only: ChatContentHash of the picture file.
+    ContentHash: UInt64;
+    // The (Width, Height, 3) pixels as Data has them; the engine frees them.
+    function CreatePixels(): TNNetVolume; virtual; abstract;
+  end;
+
   TChatAttachment = record
     Kind: TChatAttachmentKind;
     Data: TNNetVolume;
+    ImageSource: TChatImageSource; // an image without Data; nil: Data has it
   end;
   TChatAttachments = array of TChatAttachment;
 
@@ -399,6 +412,7 @@ type
                                  // settings: budget or pixel limits)
     Count: integer;              // soft tokens = placeholder rows
     Data: TNNetVolume;           // the attachment's data (the caller's)
+    ImageSource: TChatImageSource; // of the attachment, instead of Data
     ImageSoftTokenBudget: integer; // images: soft tokens at most (Gemma 4: the
                                  // budget; Qwen3.5: --image-tokens, 0 = none)
     // Qwen3.5: the merged patch grid (image_grid_thw H and W over the merge
@@ -845,6 +859,10 @@ function ChatAttachmentMarker(Kind: TChatAttachmentKind): string;
 // An attachment record.
 function ChatAttachment(Kind: TChatAttachmentKind;
   Data: TNNetVolume): TChatAttachment;
+// An image whose pixels ImageSource gives when they are needed.
+function ChatImageAttachment(ImageSource: TChatImageSource): TChatAttachment;
+// The hash of ByteCount bytes for TChatImageSource.ContentHash.
+function ChatContentHash(Data: pointer; ByteCount: PtrInt): UInt64;
 // The key id of soft-token row Row of an attachment whose content hashes to
 // Key: negative, so it never equals a token id.
 function SoftTokenKeyId(Key: UInt64; Row: integer): integer;
@@ -4196,6 +4214,13 @@ function ChatAttachment(Kind: TChatAttachmentKind;
 begin
   Result.Kind := Kind;
   Result.Data := Data;
+  Result.ImageSource := nil;
+end;
+
+function ChatImageAttachment(ImageSource: TChatImageSource): TChatAttachment;
+begin
+  Result := ChatAttachment(cakImage, nil);
+  Result.ImageSource := ImageSource;
 end;
 
 {$PUSH}{$Q-}{$R-}
@@ -4204,18 +4229,48 @@ begin
   Result := -1 - integer(SplitMix64(Key + UInt64(Row)) and $3FFFFFFF);
 end;
 
-// The content key of an attachment: kind, shape, the settings that size its
-// soft tokens and every byte of the data, folded 8 bytes at a time.
-function ChatAttachmentKey(const Attachment: TChatAttachment;
-  const SizeSettings: array of Int64): UInt64;
+// Extends Hash by the bytes at Data, 8 at a time.
+function ExtendHashByBytes(Hash: UInt64; Data: pointer;
+  ByteCount: PtrInt): UInt64;
 var
   Words: PQWord;
   Bytes: PByte;
-  ByteCount, WordCnt, ByteCnt: PtrInt;
+  WordCnt, ByteCnt: PtrInt;
+begin
+  Words := PQWord(Data);
+  for WordCnt := 0 to ByteCount div 8 - 1 do
+    Hash := (Hash xor Words[WordCnt]) * QWord($100000001B3);
+  Bytes := PByte(Data);
+  for ByteCnt := (ByteCount div 8) * 8 to ByteCount - 1 do
+    Hash := (Hash xor Bytes[ByteCnt]) * QWord($100000001B3);
+  Result := Hash;
+end;
+
+function ChatContentHash(Data: pointer; ByteCount: PtrInt): UInt64;
+begin
+  Result := SplitMix64(ExtendHashByBytes(
+    SplitMix64(csTokenPrefixHashSeed xor UInt64(ByteCount)), Data, ByteCount));
+end;
+
+// The content key of an attachment: kind, shape, the settings that size its
+// soft tokens and every byte of the data (an ImageSource: its ContentHash).
+function ChatAttachmentKey(const Attachment: TChatAttachment;
+  const SizeSettings: array of Int64): UInt64;
+var
+  ByteCount: PtrInt;
   SettingPos: integer;
   Hash: UInt64;
 begin
   Hash := csTokenPrefixHashSeed;
+  if Assigned(Attachment.ImageSource) then
+  begin
+    // Its own first word: never the key of an attachment with Data.
+    Hash := SplitMix64(Hash xor UInt64(Ord(High(TChatAttachmentKind)) + 2));
+    Hash := SplitMix64(Hash xor Attachment.ImageSource.ContentHash);
+    for SettingPos := 0 to High(SizeSettings) do
+      Hash := SplitMix64(Hash xor UInt64(SizeSettings[SettingPos]));
+    exit(Hash);
+  end;
   Hash := SplitMix64(Hash xor UInt64(Ord(Attachment.Kind) + 1));
   Hash := SplitMix64(Hash xor UInt64(UInt32(Attachment.Data.SizeX)));
   Hash := SplitMix64(Hash xor UInt64(UInt32(Attachment.Data.SizeY)));
@@ -4224,14 +4279,7 @@ begin
     Hash := SplitMix64(Hash xor UInt64(SizeSettings[SettingPos]));
   ByteCount := PtrInt(Attachment.Data.Size) * SizeOf(TNeuralFloat);
   if ByteCount > 0 then
-  begin
-    Words := PQWord(@Attachment.Data.FData[0]);
-    for WordCnt := 0 to ByteCount div 8 - 1 do
-      Hash := (Hash xor Words[WordCnt]) * QWord($100000001B3);
-    Bytes := PByte(@Attachment.Data.FData[0]);
-    for ByteCnt := (ByteCount div 8) * 8 to ByteCount - 1 do
-      Hash := (Hash xor Bytes[ByteCnt]) * QWord($100000001B3);
-  end;
+    Hash := ExtendHashByBytes(Hash, @Attachment.Data.FData[0], ByteCount);
   Result := SplitMix64(Hash);
 end;
 {$POP}
@@ -4297,15 +4345,19 @@ begin
   Source.Kind := Attachment.Kind;
   Source.Count := 0;
   Source.Data := Attachment.Data;
+  Source.ImageSource := Attachment.ImageSource;
   Source.ImageSoftTokenBudget := 0;
   Source.MergedGridH := 0;
   Source.MergedGridW := 0;
   Source.Mel := nil;
   Source.Tokens := nil;
   SetLength(Source.Mask, 0);
-  if Attachment.Data = nil then
-    raise ENeuralChatError.Create('TChatEngine: an attachment without data');
-  if Attachment.Kind = cakImage then
+  if Assigned(Attachment.ImageSource) and (Attachment.Kind = cakImage) then
+    SizeImageSource(Attachment.ImageSource.Width, Attachment.ImageSource.Height,
+      GenOpt, Source, SizeSettings)
+  else if Attachment.Data = nil then
+    raise ENeuralChatError.Create('TChatEngine: an attachment without data')
+  else if Attachment.Kind = cakImage then
   begin
     if (Attachment.Data.Depth <> 3) or (Attachment.Data.SizeX < 1) or
       (Attachment.Data.SizeY < 1) then
@@ -4339,7 +4391,7 @@ var
   Reader: TNNetSafeTensorsReader;
   What: string;
   RetainedPos, PatchedSoftTokens, GridH, GridW: integer;
-  TowerInput, Patches: TNNetVolume;
+  Pixels, SourcePixels, TowerInput, Patches: TNNetVolume;
   PosX, PosY: TNeuralIntegerArray;
   Processor: TQwen3VLImageProcessorConfig;
 begin
@@ -4381,11 +4433,23 @@ begin
   begin
     TowerInput := TNNetVolume.Create();
     Patches := TNNetVolume.Create();
+    Pixels := Source.Data;
+    SourcePixels := nil; // of ImageSource, freed before the tower runs
     try
+      if Assigned(Source.ImageSource) then
+      begin
+        SourcePixels := Source.ImageSource.CreatePixels();
+        Pixels := SourcePixels;
+        if (Pixels.SizeX <> Source.ImageSource.Width) or
+          (Pixels.SizeY <> Source.ImageSource.Height) or (Pixels.Depth <> 3) then
+          raise ENeuralChatError.Create('TChatEngine: the pixels of an image' +
+            ' source are not (Width,Height,3) RGB');
+      end;
       if MMConfig.Family = cafQwen3VL then
       begin
         Processor := Qwen3VLImageProcessor(Source.ImageSoftTokenBudget);
-        Qwen3VLResizeImageForProcessor(Source.Data, Processor, TowerInput);
+        Qwen3VLResizeImageForProcessor(Pixels, Processor, TowerInput);
+        FreeAndNil(SourcePixels);
         // The max_pixels branch of smart_resize can end below min_pixels;
         // transformers keeps that size, and MinPixels 0 keeps it here.
         Processor.MinPixels := 0;
@@ -4394,13 +4458,15 @@ begin
       end
       else
       begin
-        Gemma4PreprocessImage(Source.Data, MMConfig.Gemma4.Vision.PatchSize,
+        Gemma4PreprocessImage(Pixels, MMConfig.Gemma4.Vision.PatchSize,
           Source.ImageSoftTokenBudget,
           MMConfig.Gemma4.Vision.PoolingKernelSize, TowerInput, PosX, PosY,
           PatchedSoftTokens);
+        FreeAndNil(SourcePixels);
         VisionTower.Encode(TowerInput, PosX, PosY, Source.Tokens);
       end;
     finally
+      SourcePixels.Free;
       Patches.Free;
       TowerInput.Free;
     end;

@@ -2744,9 +2744,12 @@ const
 procedure SaveTestPicture(const FileName: string);
 var
   Volume: TNNetVolume;
+  ValuePos: integer;
 begin
-  Volume := TNNetVolume.Create(60, 30, 3, 100);
+  Volume := TNNetVolume.Create(60, 30, 3);
   try
+    for ValuePos := 0 to Volume.Size - 1 do
+      Volume.FData[ValuePos] := (ValuePos * 7) mod 251;
     SaveImageFromVolumeIntoPNGFile(Volume, FileName, {pByteSamples=}true);
   finally
     Volume.Free;
@@ -2760,6 +2763,96 @@ begin
   Result.Name := Name;
   Result.Width := Width;
   Result.Height := Height;
+end;
+
+// Two steps with one picture: Backend and an engine that gets the decoded pixels of
+// every picture at every step end with the same ids and logits.
+procedure TestPictureDecodes(Backend: TNCLocalBackend; Engine: TChatEngine;
+  const PNGFile: string);
+var
+  PixelEngine: TChatEngine;
+  Pixels: TNNetVolume;
+  Kind: TChatAttachmentKind;
+  Messages: TNCMessages;
+  ChatMessages: TChatMessages;
+  ReplyOptions: TChatOptions;
+  Failure, PixelReply: string;
+  Reply: TNCReply;
+  StepCnt, DecodedBefore: integer;
+
+  // The ids with one value for every image row, whose ids are keys of the cache.
+  function CachedIds(OfEngine: TChatEngine): string;
+  var
+    Id: integer;
+  begin
+    Result := '';
+    for Id in OfEngine.CachedTokens do
+      if Id < 0 then Result := Result + '-1 ' else Result := Result + IntToStr(Id) + ' ';
+  end;
+
+  function CachedText(): string;
+  var
+    Ids: TNeuralIntegerArray;
+    Id: integer;
+  begin
+    Ids := nil;
+    for Id in Engine.CachedTokens do
+      if Id >= 0 then Insert(Id, Ids, Length(Ids));
+    Result := Engine.Tokenizer.Decode(Ids);
+  end;
+
+begin
+  Pixels := nil;
+  DecodedBefore := Backend.DecodedPictureCount;
+  PixelEngine := TChatEngine.Create();
+  try
+    Check(PixelEngine.LoadModel(Engine.Opt, Failure), 'a second engine: ' + Failure);
+    Pixels := LoadChatAttachmentFile(PNGFile, Kind);
+    ReplyOptions := PixelEngine.Opt;
+    ReplyOptions.PlainTextContent := true;
+    Messages := [NCMessage(nrUser, 'the cat')];
+    AddPictures(Messages[0].Pictures, [TestPicture('s.png', 60, 30)]);
+    Messages[0].Pictures[0].PNG := FileText(PNGFile);
+    for StepCnt := 1 to 2 do
+    begin
+      ChatMessages := MessagesForTemplate(PixelEngine.ChatFormat, Messages);
+      ChatMessages[0].LeadingTokens := [PixelEngine.MMConfig.ImagePlaceholderText];
+      PixelReply := PixelEngine.ChatReply(ChatMessages,
+        [ChatAttachment(cakImage, Pixels)], ReplyOptions);
+      Reply := Backend.Generate(Messages, [], nil);
+      Check((Pos('-1 -1 ', CachedIds(Engine)) > 0) and
+        (CachedIds(Engine) = CachedIds(PixelEngine)) and
+        AnsiEndsStr(PixelReply, Reply.Text) and
+        (Engine.LastReusedTokens = PixelEngine.LastReusedTokens) and
+        (Engine.NN.GetLastLayer().Output.SumDiff(
+        PixelEngine.NN.GetLastLayer().Output) = 0),
+        Format('step %d: the reply to the pixels: %s', [StepCnt, CachedIds(Engine)]));
+      Messages := Concat(Messages, [NCMessage(nrAssistant, Reply.Text),
+        NCMessage(nrUser, 'the logs')]);
+    end;
+    Check(Backend.DecodedPictureCount = DecodedBefore + 1,
+      'two steps decode their picture once');
+
+    // Two pictures no PNG reader takes, one of them later dropped.
+    AddPictures(Messages[4].Pictures, [TestPicture('bad.png', 60, 30),
+      TestPicture('worse.png', 60, 30)]);
+    Backend.Generate(Messages, [], nil);
+    DecodedBefore := Backend.DecodedPictureCount;
+    Backend.Generate(Messages, [], nil);
+    Check((Backend.RefusedPictures = 2) and
+      (Backend.InputTokens = Backend.CountTokens(Messages)) and
+      (Pos('[The picture worse.png (60x30) is not attached', CachedText()) > 0) and
+      (Backend.DecodedPictureCount = DecodedBefore),
+      'damaged pictures become text and are tried once');
+    SetLength(Messages[4].Pictures, 1);
+    Backend.Generate(Messages, [], nil);
+    Check(Backend.RefusedPictures = 1, 'a dropped picture is forgotten');
+    Backend.Generate([NCMessage(nrUser, 'the cat')], [], nil);
+    Check(Backend.RefusedPictures = 0, 'a cleared conversation leaves no picture');
+  finally
+    Pixels.Free;
+    PixelEngine.Free;
+  end;
 end;
 
 // Three steps with pictures on the vision checkpoint of a few kilobytes in
@@ -2855,6 +2948,11 @@ begin
     Check((Engine.LastReusedTokens > LastImageRow) and
       (Engine.LastEncodedAttachments = 0), Format('the third step reuses' +
       ' the pictures: %d %d', [Engine.LastReusedTokens, LastImageRow]));
+
+    Backend.Generate([NCMessage(nrUser, 'the dog')], [], nil);
+    Check(Engine.RetainedAttachmentCount() = 0,
+      'a cleared conversation leaves no soft tokens');
+    TestPictureDecodes(Backend, Engine, Folder + 's.png');
   finally
     Backend.Free;
     Engine.Free;

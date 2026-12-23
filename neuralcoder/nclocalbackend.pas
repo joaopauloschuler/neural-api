@@ -28,9 +28,16 @@ Coded by Claude (AI).
 interface
 
 uses
-  ncbackend, neuralchat, neuralchatengine, neuralvolume;
+  contnrs, ncbackend, neuralchat, neuralchatengine;
 
 type
+  // A picture of the conversation that the PNG reader cannot decode.
+  TNCRefusedPicture = record
+    PNG: string; // shared with the conversation, not a copy
+    Reason: string;
+  end;
+  TNCRefusedPictures = array of TNCRefusedPicture;
+
   // Coded by Claude (AI).
   TNCLocalBackend = class(TNCBackend)
   private
@@ -38,6 +45,12 @@ type
     FOwnsEngine: boolean;
     FPreviousPrefillStep, FPreviousDecodeStep: TChatNotifyEvent;
     FScanner: TNCStopScanner; // of the Generate call in progress
+    FRefusedPictures: TNCRefusedPictures;
+    FDecodedPictureCount: integer;
+    function RefusedPicturePos(const PNG: string): integer;
+    // Forgets the refused pictures that Messages no longer has.
+    procedure KeepRefusedPicturesOf(const Messages: TNCMessages);
+    function RefusedPictureCount(): integer;
     procedure TakeToken(const S: string);
     procedure EndDecoding();
     // The step events of the engine: the previous handler, then the stop check.
@@ -50,9 +63,9 @@ type
     function ReplyTemplateOptions(): TChatTemplateOptions;
     // MessagesForTemplate with a placeholder for each picture; one that the
     // checkpoint cannot take becomes a line of text. ExtraTokens is what the
-    // placeholders grow by. Volumes (nil: none) receives the pixels.
+    // placeholders grow by. Sources (nil: none) receives the pictures.
     function MessagesWithPictures(const Messages: TNCMessages;
-      Volumes: TNNetVolumeList; out ExtraTokens: integer): TChatMessages;
+      Sources: TFPObjectList; out ExtraTokens: integer): TChatMessages;
   public
     // Loads the checkpoint Options names; raises ENCBackendError when it
     // cannot. OnNotice receives the progress lines of the engine.
@@ -69,6 +82,10 @@ type
     function CountTokens(const Messages: TNCMessages): integer; override;
     // Whether the checkpoint has a vision tower that is on.
     function TakesPictures(): boolean; override;
+    // Pictures decoded so far. No pixels are kept: the engine asks for them when
+    // it encodes a picture and keeps the result while its tokens are cached.
+    property DecodedPictureCount: integer read FDecodedPictureCount;
+    property RefusedPictures: integer read RefusedPictureCount;
   end;
 
 // Messages as the chat template of ChatFormat takes them: the system prompt
@@ -79,7 +96,8 @@ function MessagesForTemplate(ChatFormat: TNeuralChatFormat;
 implementation
 
 uses
-  Classes, SysUtils, StrUtils, FPImage, FPReadPNG, neuraldatasets, nctags;
+  Classes, SysUtils, StrUtils, FPImage, FPReadPNG, neuralvolume, neuraldatasets,
+  nctags;
 
 const
   csNoRawFormat = '--format raw has no chat roles; NeuralCoder needs a chat format';
@@ -87,6 +105,19 @@ const
 type
   // Leaves the prefill of the engine.
   ENCPrefillStopped = class(Exception);
+  // Leaves it too: Generate starts again without the picture.
+  ENCPictureRefused = class(Exception);
+
+  // Decodes a picture of the conversation when the engine encodes it.
+  // Coded by Claude (AI).
+  TNCPictureSource = class(TChatImageSource)
+  private
+    FBackend: TNCLocalBackend;
+    FPNG: string;
+  public
+    constructor Create(Backend: TNCLocalBackend; const Picture: TNCPicture);
+    function CreatePixels(): TNNetVolume; override;
+  end;
 
 function MessagesForTemplate(ChatFormat: TNeuralChatFormat;
   const Messages: TNCMessages): TChatMessages;
@@ -140,6 +171,45 @@ begin
     Stream.Free;
   end;
 end;
+
+{ TNCPictureSource }
+
+constructor TNCPictureSource.Create(Backend: TNCLocalBackend;
+  const Picture: TNCPicture);
+begin
+  inherited Create();
+  FBackend := Backend;
+  FPNG := Picture.PNG;
+  Width := Picture.Width;
+  Height := Picture.Height;
+  ContentHash := ChatContentHash(PChar(FPNG), Length(FPNG));
+end;
+
+function TNCPictureSource.CreatePixels(): TNNetVolume;
+var
+  Refused: TNCRefusedPicture;
+begin
+  Inc(FBackend.FDecodedPictureCount);
+  Result := TNNetVolume.Create();
+  try
+    DecodePNG(FPNG, Result);
+    if (Result.SizeX <> Width) or (Result.SizeY <> Height) then
+      raise Exception.CreateFmt('its file has %dx%d pixels', [Result.SizeX,
+        Result.SizeY]);
+  except
+    on E: Exception do
+    begin
+      FreeAndNil(Result);
+      Refused.PNG := FPNG;
+      Refused.Reason := E.Message;
+      Insert(Refused, FBackend.FRefusedPictures,
+        Length(FBackend.FRefusedPictures));
+      raise ENCPictureRefused.Create(E.Message);
+    end;
+  end;
+end;
+
+{ TNCLocalBackend }
 
 constructor TNCLocalBackend.Create(const Options: TChatOptions;
   OnNotice: TNCTextEvent);
@@ -219,12 +289,43 @@ begin
   Result := FEngine.HasMM and FEngine.MMMarkersOK and FEngine.MMConfig.HasVision;
 end;
 
-function TNCLocalBackend.MessagesWithPictures(const Messages: TNCMessages;
-  Volumes: TNNetVolumeList; out ExtraTokens: integer): TChatMessages;
+function TNCLocalBackend.RefusedPicturePos(const PNG: string): integer;
+begin
+  Result := High(FRefusedPictures);
+  while (Result >= 0) and (FRefusedPictures[Result].PNG <> PNG) do Dec(Result);
+end;
+
+procedure TNCLocalBackend.KeepRefusedPicturesOf(const Messages: TNCMessages);
 var
-  MessagePos, SystemCount, TokenCount: integer;
+  Kept: TNCRefusedPictures;
+  Refused: TNCRefusedPicture;
+  Message: TNCMessage;
   Picture: TNCPicture;
-  Volume: TNNetVolume;
+  IsInMessages: boolean;
+begin
+  if Length(FRefusedPictures) = 0 then exit;
+  Kept := nil;
+  for Refused in FRefusedPictures do
+  begin
+    IsInMessages := false;
+    for Message in Messages do
+      for Picture in Message.Pictures do
+        IsInMessages := IsInMessages or (Picture.PNG = Refused.PNG);
+    if IsInMessages then Insert(Refused, Kept, Length(Kept));
+  end;
+  FRefusedPictures := Kept;
+end;
+
+function TNCLocalBackend.RefusedPictureCount(): integer;
+begin
+  Result := Length(FRefusedPictures);
+end;
+
+function TNCLocalBackend.MessagesWithPictures(const Messages: TNCMessages;
+  Sources: TFPObjectList; out ExtraTokens: integer): TChatMessages;
+var
+  MessagePos, SystemCount, TokenCount, RefusedPos: integer;
+  Picture: TNCPicture;
 begin
   ExtraTokens := 0;
   Result := MessagesForTemplate(FEngine.ChatFormat, Messages);
@@ -236,17 +337,11 @@ begin
       try
         TokenCount := FEngine.ImagePromptTokens(Picture.Width, Picture.Height,
           FEngine.Opt);
-        if Assigned(Volumes) then
-        begin
-          Volume := TNNetVolume.Create();
-          try
-            DecodePNG(Picture.PNG, Volume);
-          except
-            Volume.Free;
-            raise;
-          end;
-          Volumes.Add(Volume);
-        end;
+        RefusedPos := RefusedPicturePos(Picture.PNG);
+        if RefusedPos >= 0 then
+          raise Exception.Create(FRefusedPictures[RefusedPos].Reason);
+        if Assigned(Sources) then
+          Sources.Add(TNCPictureSource.Create(Self, Picture));
         Insert(FEngine.MMConfig.ImagePlaceholderText, LeadingTokens,
           Length(LeadingTokens));
         Inc(ExtraTokens, TokenCount - 1);
@@ -285,9 +380,10 @@ function TNCLocalBackend.Generate(const Messages: TNCMessages;
   const StopStrings: array of string; OnText: TNCTextEvent): TNCReply;
 var
   ChatMessages: TChatMessages;
-  Volumes: TNNetVolumeList;
+  Sources: TFPObjectList; // of TNCPictureSource
   Attachments: TChatAttachments;
   EngineSeqLen, ExtraTokens, PicturePos: integer;
+  IsFirstTry, IsPictureRefused: boolean;
   PreviousToken: TChatTextEvent;
   ReplyOptions: TChatOptions; // a copy: a borrowed engine keeps its setting
 begin
@@ -299,25 +395,35 @@ begin
   PreviousToken := FEngine.OnToken;
   FPreviousPrefillStep := FEngine.OnPrefillStep;
   FPreviousDecodeStep := FEngine.OnDecodeStep;
-  Volumes := nil;
+  Sources := nil;
+  KeepRefusedPicturesOf(Messages);
   FScanner := TNCStopScanner.Create(StopStrings, OnText);
   try
-    Volumes := TNNetVolumeList.Create({FreeObjects=}true);
-    ChatMessages := MessagesWithPictures(Messages, Volumes, ExtraTokens);
-    SetLength(Attachments, Volumes.Count);
-    for PicturePos := 0 to High(Attachments) do
-      Attachments[PicturePos] := ChatAttachment(cakImage, Volumes[PicturePos]);
+    Sources := TFPObjectList.Create({FreeObjects=}true);
     FEngine.OnToken := @TakeToken;
     FEngine.OnPrefillStep := @PrefillStep;
     FEngine.OnDecodeStep := @DecodeStep;
-    try
-      if PromptOpensReasoning(ChatMessages) then
-        FScanner.Add(csReasoningOpen + LineEnding);
-      FEngine.ChatReply(ChatMessages, Attachments, ReplyOptions);
-    except
-      on ENCPrefillStopped do ;
-      on E: ENeuralChatError do raise ENCBackendError.Create(E.Message);
-    end;
+    IsFirstTry := true;
+    repeat
+      IsPictureRefused := false;
+      Sources.Clear();
+      ChatMessages := MessagesWithPictures(Messages, Sources, ExtraTokens);
+      SetLength(Attachments, Sources.Count);
+      for PicturePos := 0 to High(Attachments) do
+        Attachments[PicturePos] := ChatImageAttachment(
+          TChatImageSource(Sources[PicturePos]));
+      try
+        if IsFirstTry and PromptOpensReasoning(ChatMessages) then
+          FScanner.Add(csReasoningOpen + LineEnding);
+        IsFirstTry := false;
+        FEngine.ChatReply(ChatMessages, Attachments, ReplyOptions);
+      except
+        on ENCPrefillStopped do ;
+        // Before the first token of the reply. Each refusal leaves one picture less.
+        on ENCPictureRefused do IsPictureRefused := true;
+        on E: ENeuralChatError do raise ENCBackendError.Create(E.Message);
+      end;
+    until not IsPictureRefused;
     FInputTokens := FEngine.LastPromptTokens;
     FOutputTokens := FEngine.LastCompletionTokens;
     Result.Text := FScanner.Text;
@@ -333,7 +439,7 @@ begin
     FEngine.OnPrefillStep := FPreviousPrefillStep;
     FEngine.OnDecodeStep := FPreviousDecodeStep;
     FreeAndNil(FScanner);
-    Volumes.Free;
+    Sources.Free;
   end;
 end;
 
