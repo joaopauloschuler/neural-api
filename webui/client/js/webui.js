@@ -623,30 +623,125 @@
     }
   }
 
+  var LOST_BANNER_TEXT = 'This page lost contact with the program. If the program stopped, start it again. ' +
+    'This page reconnects by itself.';
+  var RETURN_TEXT = 'Contact is back.';
+  var RESTART_TEXT = 'The program was restarted; tasks that were running have ended.';
+  var RETURN_LINE_MS = 6000;
+  var RETRY_MIN_MS = 400;
+
   var connection = {
     isLost: false,
+    isReturning: false,        // contact is back, GET /api/system has not answered yet
+    isRestartUntold: false,    // the return line has not told a restart yet
+    retry: null,               // the "Try now" attempt that runs
     listeners: []
   };
+
+  // Hides a connection line; a focus inside it moves to the page's main part.
+  function hideConnectionLine(line) {
+    var hadFocus = line.contains(document.activeElement);
+    line.hidden = true;
+    if (hadFocus) {
+      // Focusable only now: otherwise every click on an empty spot would focus it.
+      var main = byId('app-main');
+      main.setAttribute('tabindex', '-1');
+      main.addEventListener('blur', function () { main.removeAttribute('tabindex'); }, { once: true });
+      main.focus({ preventScroll: true });
+    }
+  }
+
+  function setRetryStatus(text, isTrying) {
+    byId('connection-retry-status').textContent = text;
+    // Not the disabled attribute, which would drop the keyboard focus.
+    byId('connection-retry').setAttribute('aria-disabled', String(isTrying));
+  }
+
+  function tryConnection() {
+    if (connection.retry) {
+      return;
+    }
+    var retry = {};
+    connection.retry = retry;
+    setRetryStatus('Trying…', true);
+    var shownLongEnough = new Promise(function (resolve) { window.setTimeout(resolve, RETRY_MIN_MS); });
+    refreshSystem().catch(function () {}).then(function () {
+      return shownLongEnough;
+    }).then(function () {
+      // Contact that came back meanwhile has ended this attempt.
+      if (connection.retry === retry) {
+        connection.retry = null;
+        setRetryStatus('Still no answer.', false);
+      }
+    });
+  }
+
+  var returnLine = { isSpoken: false, leftMs: 0, shownAt: 0, timer: null };
+
+  function showReturnLine(isRestart) {
+    window.clearTimeout(returnLine.timer);
+    returnLine = { isSpoken: false, leftMs: isRestart ? Infinity : RETURN_LINE_MS, shownAt: 0, timer: null };
+    byId('connection-return-text').textContent = isRestart ? RESTART_TEXT : RETURN_TEXT;
+    byId('connection-return-actions').hidden = !isRestart;
+    byId('connection-return').hidden = false;
+    updateReturnLine();
+  }
+
+  function hideReturnLine() {
+    window.clearTimeout(returnLine.timer);
+    hideConnectionLine(byId('connection-return'));
+  }
+
+  // The line is spoken, and its time runs, only while the tab shows.
+  function updateReturnLine() {
+    if (byId('connection-return').hidden) {
+      return;
+    }
+    window.clearTimeout(returnLine.timer);
+    if (document.hidden) {
+      if (returnLine.shownAt) {
+        returnLine.leftMs -= Date.now() - returnLine.shownAt;
+        returnLine.shownAt = 0;
+      }
+      return;
+    }
+    if (!returnLine.isSpoken) {
+      returnLine.isSpoken = true;
+      announce(byId('connection-return-text').textContent);
+    }
+    returnLine.shownAt = Date.now();
+    if (returnLine.leftMs !== Infinity) {
+      returnLine.timer = window.setTimeout(hideReturnLine, returnLine.leftMs);
+    }
+  }
+
+  // After each GET /api/system, which alone tells a restart from a short break.
+  function noteSystemAnswer(isRestart) {
+    connection.isRestartUntold = connection.isRestartUntold || isRestart;
+    if (connection.isLost) {
+      return;
+    }
+    if (connection.isRestartUntold || connection.isReturning) {
+      showReturnLine(connection.isRestartUntold);
+    }
+    connection.isRestartUntold = false;
+    connection.isReturning = false;
+  }
 
   function setConnectionLost(isLost) {
     if (connection.isLost === isLost) {
       return;
     }
     connection.isLost = isLost;
-    var banner = byId('connection-lost');
-    banner.hidden = !isLost;
+    connection.isReturning = !isLost;
+    connection.retry = null;
+    setRetryStatus('', false);
     if (isLost) {
-      // role="alert" speaks a change of content, not a shown element: refill it.
-      var bannerText = banner.querySelector('.connection-lost-text');
-      var bannerContent = Array.prototype.slice.call(bannerText.childNodes);
-      bannerText.textContent = '';
-      window.setTimeout(function () {
-        bannerContent.forEach(function (node) {
-          bannerText.appendChild(node);
-        });
-      }, 50);
+      hideReturnLine();
+      byId('connection-lost').hidden = false;
+      setAlertText(byId('connection-lost-text'), LOST_BANNER_TEXT);
     } else {
-      announce('Contact with the program is back.');
+      hideConnectionLine(byId('connection-lost'));
     }
     connection.listeners.forEach(function (listener) {
       callListener('connection', listener, [isLost]);
@@ -689,7 +784,7 @@
   ApiError.prototype = Object.create(Error.prototype);
   ApiError.prototype.constructor = ApiError;
 
-  var LOST_CONTACT_MESSAGE = 'This page lost contact with the program. Start the program again, then reload this page.';
+  var LOST_CONTACT_MESSAGE = 'This page lost contact with the program. If the program stopped, start it again, then try again.';
 
   // A server sentence without the exception class some error frames start with.
   function plainServerMessage(text) {
@@ -1648,7 +1743,7 @@
   }
 
   // A restarted program numbers its jobs from 1 again: forget every job, tell
-  // the screens (webui:server-restart), then read the new list.
+  // the screens (webui:server-restart), then read the new list. Returns whether it restarted.
   function noteServerStart(startedMs) {
     var isFirstReply = serverStartedMs === null;
     var isRestart = !isFirstReply && startedMs !== serverStartedMs;
@@ -1662,6 +1757,7 @@
       document.dispatchEvent(new CustomEvent('webui:server-restart'));
       jobsStore.refresh().catch(function () {});
     }
+    return isRestart;
   }
 
   function scheduleSystemRefresh() {
@@ -1685,7 +1781,7 @@
     window.clearTimeout(systemTimer);
     systemRequest = webui.api.get('/api/system').then(function (system) {
       webui.system = system;
-      noteServerStart(system.started_ms);
+      noteSystemAnswer(noteServerStart(system.started_ms));
       renderStatusLine(system);
       systemListeners.forEach(function (listener) {
         callListener('system', listener, [system]);
@@ -1754,12 +1850,15 @@
         renderActivity();
       }
     });
-    byId('connection-retry').addEventListener('click', function () {
+    byId('connection-retry').addEventListener('click', tryConnection);
+    byId('connection-reload').addEventListener('click', function () {
       window.location.reload();
     });
+    byId('connection-return-close').addEventListener('click', hideReturnLine);
     // Poll slowly or not at all while the tab is hidden; catch up at once when it
     // shows, and only then announce: a screen reader misses what a hidden tab says.
     document.addEventListener('visibilitychange', function () {
+      updateReturnLine();
       if (document.hidden) {
         jobsStore.schedulePoll();
         window.clearTimeout(systemTimer);

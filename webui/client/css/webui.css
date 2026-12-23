@@ -567,7 +567,12 @@ h3[tabindex="-1"]:focus {
   overflow: auto;
 }
 
-.connection-lost {
+.app-main:focus {
+  outline: none;
+}
+
+/* The lost-contact banner and the line shown once contact is back; never both. */
+.connection-line {
   position: sticky;
   top: 0;
   z-index: 5;
@@ -575,6 +580,30 @@ h3[tabindex="-1"]:focus {
   gap: 0.75rem;
   margin: 0;
   border-radius: 0;
+}
+
+.connection-line-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.connection-line-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-top: 0.5rem;
+}
+
+/* The grey of the outline button is too faint on the coloured line. */
+.connection-line-actions .btn {
+  --bs-btn-color: currentColor;
+  --bs-btn-border-color: currentColor;
+}
+
+.connection-line-actions [aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .app-status {

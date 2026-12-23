@@ -155,7 +155,8 @@ program."; the details go to the browser console or the program's output.
 | `#status-loaded-checkpoint` | Name of the checkpoint in memory, or "nothing" |
 | `#status-ram` | Memory used by the server process and total memory, "1.4 of 16 GB", after the label "Memory:" |
 | `#theme-toggle` | Text button at the right end of the status line: "Light colours" while the page is dark, "Dark colours" while it is light; the label names the action, so it has no `aria-pressed`. See "Colours" |
-| `#connection-lost` | Remove `hidden` when a request cannot reach the server (a slow answer alone does not count); `role="alert"`, its text is set again so it is spoken. `#connection-retry` reloads the page |
+| `#connection-lost` | Remove `hidden` when a request cannot reach the server (a slow answer alone does not count): "This page lost contact with the program. If the program stopped, start it again. This page reconnects by itself." Only `#connection-lost-text` has `role="alert"`; it is filled once per loss, so it is spoken once. `#connection-retry` ("Try now") asks the server at once: `#connection-retry-status` (`role="status"`) shows "Trying…", then "Still no answer." |
+| `#connection-return` | One line once contact is back, or when a restart is noticed: "Contact is back." for 6 s of visible tab time, or "The program was restarted; tasks that were running have ended." with "Reload this page" ("Files you have not sent are lost.") and Close, until closed or contact is lost again. `#job-announcer` speaks it once |
 | `#confirm-dialog` | Bootstrap modal shared by every delete: set `#confirm-dialog-title`, `#confirm-dialog-text`, label of `#confirm-dialog-accept`; `#confirm-dialog-cancel` closes it; `#confirm-dialog-other` is a third choice, hidden unless asked for ("Remove but keep the files"). When it closes, the focus goes back to the element that had it, unless the caller moved it |
 
 Icons are decorative: every `svg.icon` has `aria-hidden="true"`; the text or
@@ -1643,8 +1644,8 @@ nothing. While a request runs, the status line ("Checking …", "Adding …")
 is the reason the buttons wait, so they have no sentence of their own. A refusal shows the server's two sentences in
 `#add-model-input-error` (`role="alert"`; the field gets a red border, the
 text stays, the focus returns to the field); typing clears it. Lost contact
-shows "This page lost contact with the program. Start the program again,
-then reload this page."
+shows "This page lost contact with the program. If the program stopped,
+start it again, then try again."
 
 Step 2 (`found`, `adding`; the focus goes to the heading `#add-model-repo`):
 

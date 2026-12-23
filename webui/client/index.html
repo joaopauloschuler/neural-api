@@ -99,9 +99,25 @@
 
   <main class="app-main" id="app-main">
 
-    <div class="alert alert-danger connection-lost" id="connection-lost" role="alert" hidden>
+    <div class="alert alert-danger connection-line" id="connection-lost" hidden>
       <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
-      <span class="connection-lost-text">This page lost contact with the program. Start the program again, then <button type="button" class="btn btn-link p-0 align-baseline" id="connection-retry">reload this page</button>.</span>
+      <div class="connection-line-text">
+        <div id="connection-lost-text" role="alert"></div>
+        <div class="connection-line-actions">
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="connection-retry">Try now</button>
+          <span id="connection-retry-status" role="status"></span>
+        </div>
+      </div>
+    </div>
+    <div class="alert alert-info connection-line" id="connection-return" hidden>
+      <div class="connection-line-text">
+        <div id="connection-return-text"></div>
+        <div class="connection-line-actions" id="connection-return-actions">
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="connection-reload" aria-describedby="connection-reload-note">Reload this page</button>
+          <span id="connection-reload-note">Files you have not sent are lost.</span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="connection-return-close">Close</button>
+        </div>
+      </div>
     </div>
 
     <!-- ============================== Home ============================== -->
