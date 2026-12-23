@@ -555,7 +555,10 @@ back", Delete, "Add it again" and "Remove it from the message" change nothing;
 the message box, its cards and an open edit box stay, and `#chat-error` says
 "This chat is being answered in another tab. Wait until the answer is
 finished, or press Stop in that tab." Deleting several chats skips such a chat:
-"1 chat was not deleted. It is being answered in another tab. …" Rename, Pin,
+"1 chat was not deleted. It is being answered in another tab. …" Deleting a
+chat that is not open, or during an answer here, is refused in the same way,
+and so is "Add it again" ("The picture was not added to the message again.");
+during an answer here the error shows when that answer ends. Rename, Pin,
 the instructions, "Continue in a new chat" and other chats work meanwhile.
 When the other tab removed the message or added messages this tab did not show
 yet, the error is "This chat was changed in another tab. Nothing was sent or

@@ -46,6 +46,7 @@
   var CLAIM_CHANNEL = 'webui.chat.claims';
   var CLAIM_ANSWER_MS = 250;
   var TAKEN_TITLE = 'This chat is being answered in another tab.';
+  var CHANGED_TITLE = 'This chat was changed in another tab.';
   var TAKEN_ADVICE = 'Wait until the answer is finished, or press Stop in that tab.';
   var LIST_UNREAD_TEXT = 'Wait until the list of models has been read.';
   // The marks of a Qwen thinking template, which writes the opening one in the prompt.
@@ -679,7 +680,10 @@
         return isGranted ? new Promise(resolve) : resolve(null);
       }
       var asked = window.navigator.locks
-        ? window.navigator.locks.request(CLAIM_NAME_PREFIX + id, { ifAvailable: true }, answer)
+        ? window.navigator.locks.request(CLAIM_NAME_PREFIX + id, { ifAvailable: true }, answer).catch(function () {
+          // Refused where the browser blocks site data; then the tabs share no chats either.
+          return answer(true);
+        })
         : askOtherTabs(id, claim).then(answer);
       claim.ended = asked.then(function () {
         ownClaims.delete(id);
@@ -691,16 +695,26 @@
     showScreenError(TAKEN_TITLE, TAKEN_ADVICE);
   }
 
+  // showTaken after a wait: "This chat" would be wrong when another one is open or is being answered
+  // here (the error then waits for that reply), so notDoneText says what did not happen.
+  function showTakenLater(id, notDoneText) {
+    if (id === data.openId && !activeRequest) {
+      showTaken();
+    } else {
+      showScreenError(notDoneText, 'The chat is being answered in another tab. ' + TAKEN_ADVICE);
+    }
+  }
+
   // A refusal does not stay after a later change went through, or above another chat.
   function clearTaken() {
-    if (!activeRequest && screenError && screenError.title === TAKEN_TITLE) {
+    if (!activeRequest && screenError && (screenError.title === TAKEN_TITLE || screenError.title === CHANGED_TITLE)) {
       screenError = null;
       renderScreenError();
     }
   }
 
   function showChangedElsewhere() {
-    showScreenError('This chat was changed in another tab.', 'Nothing was sent or changed here. Look at the chat, then try again.');
+    showScreenError(CHANGED_TITLE, 'Nothing was sent or changed here. Look at the chat, then try again.');
   }
 
   // Whether a change of messages has to wait: for a reply of this tab, or for the claim of another change.
@@ -1479,7 +1493,7 @@
     }
     var result = await claimAndRemove([conversation.id]);
     if (result.takenCount > 0) {
-      showTaken();
+      showTakenLater(conversation.id, '1 chat was not deleted.');
     } else if (result.deletedCount === 0) {
       webui.announce('Nothing was deleted.');
     }
@@ -3337,7 +3351,8 @@
     webui.setDisabledReason(sendButton, 'memory-question', true);
     webui.checkpoints.confirmMemory(webui.checkpoints.selected('chat')).then(function (isAccepted) {
       webui.setDisabledReason(sendButton, 'memory-question', null);
-      if (!isAccepted) {
+      // Another action may have begun while the question was on its way.
+      if (!isAccepted || isBusy()) {
         return false;
       }
       keepUnownedText();
@@ -4157,7 +4172,7 @@
         }).then(function (isChanged) {
           if (!isChanged) {
             deleteUpload(item.upload);
-            showTaken();
+            showTakenLater(target.conversationId, 'The ' + KIND_NOUNS[item.kind] + ' was not added to the message again.');
           }
         });
       } else {
@@ -4971,10 +4986,6 @@
       }
     });
     window.addEventListener('storage', onStorageChange);
-    if (!window.navigator.locks && window.BroadcastChannel) {
-      claimChannel = new window.BroadcastChannel(CLAIM_CHANNEL);
-      claimChannel.addEventListener('message', onClaimMessage);
-    }
     // A hidden box has no height to measure.
     document.addEventListener('webui:route', function () {
       fitInput();
@@ -4994,6 +5005,10 @@
     renderInstructionsMenu();
     try {
       loadStored();
+      if (!window.navigator.locks && window.BroadcastChannel) {
+        claimChannel = new window.BroadcastChannel(CLAIM_CHANNEL);
+        claimChannel.addEventListener('message', onClaimMessage);
+      }
       showDraft();
       renderSettings();
       renderAll();
