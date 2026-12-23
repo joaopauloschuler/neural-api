@@ -133,7 +133,10 @@ Every response, refusals included, carries `csWebUISecurityHeaders`
 
 `'unsafe-inline'` styles are needed for the `style="width: ..."` of the
 progress bars that `webui.setProgress` sets; `data:` images for Bootstrap's
-icons in its CSS (select arrows, check marks, close buttons). A request that
+icons in its CSS (select arrows, check marks, close buttons). No header
+restricts the microphone, which Transcribe records from after the browser asks
+the user; browsers offer it only to secure pages (HTTPS, or `127.0.0.1` and
+`localhost`). A request that
 raises an exception answers 500 with "The program could not do this. Try
 again; if it keeps failing, restart the program."; the class and message go
 to stdout.

@@ -1606,13 +1606,27 @@
                 <div class="file-choice-empty" data-show-when="empty">
                   <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-microphone"/></svg>
                   <p class="file-choice-text">Drop a sound file here.</p>
-                  <button type="button" class="btn btn-outline-primary" id="transcribe-choose" aria-describedby="transcribe-choose-reason">Choose a sound file</button>
+                  <div class="file-choice-actions sound-record-actions">
+                    <button type="button" class="btn btn-outline-primary" id="transcribe-choose" aria-describedby="transcribe-choose-reason">Choose a sound file</button>
+                    <button type="button" class="btn btn-outline-primary" id="transcribe-record" aria-describedby="transcribe-choose-reason"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Record</button>
+                  </div>
                 </div>
                 <div class="file-choice-chosen" data-show-when="chosen">
                   <span class="result-caption" id="transcribe-choice-name"></span>
                   <span class="result-detail" id="transcribe-choice-size"></span>
-                  <button type="button" class="text-button" id="transcribe-choose-other" aria-describedby="transcribe-choose-reason">Choose another sound file</button>
+                  <div class="file-choice-actions">
+                    <button type="button" class="text-button" id="transcribe-choose-other" aria-describedby="transcribe-choose-reason">Choose another sound file</button>
+                    <button type="button" class="text-button" id="transcribe-record-other" aria-describedby="transcribe-choose-reason"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Record</button>
+                  </div>
                 </div>
+                <div class="sound-record-panel" id="transcribe-record-panel" role="group" aria-label="Recording" hidden>
+                  <p class="sound-record-text" id="transcribe-record-text"></p>
+                  <div class="file-choice-actions sound-record-actions">
+                    <button type="button" class="btn btn-danger" id="transcribe-record-stop"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop recording</button>
+                    <button type="button" class="btn btn-outline-secondary" id="transcribe-record-cancel">Cancel</button>
+                  </div>
+                </div>
+                <p class="sound-record-note" id="transcribe-record-note" hidden></p>
                 <div class="disabled-reason" id="transcribe-choose-reason"></div>
               </div>
               <div class="form-text" id="transcribe-reuse-note" hidden></div>
@@ -3356,6 +3370,7 @@
 <script src="js/file-choice.js"></script>
 <script src="js/image-choice.js"></script>
 <script src="js/sound-file.js"></script>
+<script src="js/sound-record.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>

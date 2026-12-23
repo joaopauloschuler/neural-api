@@ -36,6 +36,7 @@ folder.
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
+- [Sound recorder (`client/js/sound-record.js`)](#sound-recorder-clientjssound-recordjs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
 ## Shared layer (`client/js/webui.js`)
@@ -912,7 +913,7 @@ Transcribe (`client/js/transcribe.js`, [`DESIGN.md`](../DESIGN.md)
 the screen `#transcribe`, on the shared task screen (`task` `transcribe`,
 output `kind` `transcript`, `POST /api/transcribe`). The sound is a file
 choice (below, prefix `transcribe`, `uploadPath` `/api/uploads/audio`, no
-paste). A file above 1 GB is refused before it is read. Choosing reads the
+paste); Record hands its file to the same choice (see "Sound recorder"). A file above 1 GB is refused before it is read. Choosing reads the
 file with `decodeAudioData` of an `OfflineAudioContext` at 16,000 Hz, which
 resamples while it decodes, so the length (`AudioBuffer.duration`) is known
 at once and checked against the model's `limits.seconds_max` before any
@@ -1153,6 +1154,7 @@ file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
 | `isConverted(item)`, `fileToSend(item)` | Whether the upload starts with "Preparing…"; the `Blob` to upload or a promise of it (called inside the upload's promise chain, so a throw ends the upload state and shows in the error area) |
 | Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
 | Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
+| Optional: `onRefusedDrop(event)` | Called for a file dropped while `isAccepting()` is false; with it the browser does not open that file |
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
 
 It returns `{choose(file), chooseOutput(kind, output, name), reserve(name),
@@ -1253,6 +1255,27 @@ WAV with the 44-byte header), `lengthText(seconds)` ("0:31", rounded up so a
 refused length never reads as the limit), `SHORTEST_SECONDS` (0.1) and the
 sentences `unreadableText` and `tooShortText`. Transcribe checks against its
 model's `limits.seconds_max`, Chat against `attachment_limits.sound_seconds_max`.
+
+## Sound recorder (`client/js/sound-record.js`)
+
+Loaded after `sound-file.js`, before `transcribe.js`.
+`webui.createSoundRecorder({secondsMax(), onChange(), onFile(file)})` runs one
+`MediaRecorder` recording at a time and draws nothing; the screen draws
+`state()` (`idle`, `asking`, `recording`, `stopping`), `elapsedMs()` and
+`note()` (the sentence to show) in `onChange`. It returns those with `start()`,
+`stop()` (keeps the sound; while asking it cancels), `cancel()` and
+`clearNote()`.
+
+- `release` stops every track of the microphone. Stop, Cancel, a recorder
+  error, an ended track, a failed start and `pagehide` all reach it;
+  Transcribe calls `stop()` when `webui:route` names another screen. A
+  permission that comes after Cancel or leaving is released at once.
+- `secondsMax()` is read live. A timer and each `dataavailable` event (every
+  second) check the length, because the timer of a background tab can come late.
+- The browser picks the format; the file's type and extension (`webm`, `ogg`,
+  `m4a`) come from `recorder.mimeType`.
+- `state()` is `idle` again before `onFile`. The page uploads nothing until
+  Transcribe is pressed.
 
 ## Job indicator and listeners
 

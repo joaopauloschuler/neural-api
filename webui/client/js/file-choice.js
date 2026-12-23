@@ -281,7 +281,7 @@
     // A file dropped anywhere on the screen is chosen; the drop area lights up meanwhile.
     wireFileDrop(config.screen, drop, isAccepting, function (event) {
       choose(event.dataTransfer.files[0]);
-    });
+    }, config.onRefusedDrop);
     // A pasted file of config.pasteType while the screen shows.
     if (config.pasteType) {
       document.addEventListener('paste', function (event) {

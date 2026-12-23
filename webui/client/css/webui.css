@@ -1892,6 +1892,24 @@ h3[tabindex="-1"]:focus {
 
 /* ---------- Transcribe ---------- */
 
+.sound-record-actions {
+  gap: 0.5rem;
+}
+
+.sound-record-panel {
+  margin-top: 0.75rem;
+}
+
+.sound-record-text {
+  margin-bottom: 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sound-record-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.875rem;
+}
+
 .transcript-text {
   max-height: 24rem;
   overflow-y: auto;

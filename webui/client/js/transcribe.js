@@ -1,6 +1,6 @@
 /*
  * transcribe.js -- the Transcribe screen: one sound file chosen (button or drop;
- * file-choice.js), decoded and resampled to 16 kHz and mixed to mono when it is
+ * file-choice.js) or recorded from the microphone (sound-record.js), decoded and resampled to 16 kHz and mixed to mono when it is
  * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it, sends it with
  * POST /api/uploads/audio, then POST /api/transcribe;
  * texts from GET /api/outputs/transcript. The limits and the languages come from
@@ -17,6 +17,12 @@
   var screen = byId('screen-transcribe');
   var chooseButton = byId('transcribe-choose');
   var chooseOtherButton = byId('transcribe-choose-other');
+  var recordButton = byId('transcribe-record');
+  var recordOtherButton = byId('transcribe-record-other');
+  var recordPanel = byId('transcribe-record-panel');
+  var stopRecordingButton = byId('transcribe-record-stop');
+  var cancelRecordingButton = byId('transcribe-record-cancel');
+  var recordNote = byId('transcribe-record-note');
   var languageSelect = byId('transcribe-language');
   var reuseNote = byId('transcribe-reuse-note');
   var textBox = byId('transcribe-result-text');
@@ -26,6 +32,15 @@
   var languagesKey = null;        // the language list the select holds
   var shownText = null;           // {id, text} of the output in the result area, once read
   var taskScreen = null;
+  var recorder = null;
+  var recordedFile = null;        // the file of the last recording
+  var shownRecorderState = 'idle';
+
+  var STOP_FIRST_TEXT = 'Stop the recording first.';
+
+  function isRecorderBusy() {
+    return recorder !== null && recorder.state() !== 'idle';
+  }
 
   // ------------------------------------------------------------ the sound
 
@@ -41,6 +56,14 @@
     prefix: 'transcribe',
     screen: screen,
     uploadPath: '/api/uploads/audio',
+    waitingButtons: [recordButton, recordOtherButton],
+    isAccepting: function () {
+      return !isRecorderBusy();
+    },
+    // Without it the browser would open the dropped file and end the recording.
+    onRefusedDrop: function () {
+      webui.announce(STOP_FIRST_TEXT);
+    },
     words: {
       waitRead: 'Wait until the sound has been read.',
       reading: 'Reading the sound…',
@@ -90,12 +113,81 @@
     onChange: function () {
       if (choice && choice.chosen()) {
         reuseNote.hidden = true;
+        // The note is about the recording, not about a file chosen after it.
+        if (recorder.note() && choice.chosen().file !== recordedFile) {
+          recorder.clearNote();
+        }
       }
       taskScreen.validate();
     },
     // The Choose button went away with the choice: the focus goes on.
     focusAfterChoice: function () {
       return byId('transcribe-submit').disabled ? chooseOtherButton : byId('transcribe-submit');
+    }
+  });
+
+  // ------------------------------------------------------------ the recording
+
+  // Moves the focus on when the button that had it went away.
+  function renderRecorder() {
+    var state = recorder.state();
+    var isBusy = state !== 'idle';
+    var isAsking = state === 'asking';
+    var focused = document.activeElement;
+    var hadFocus = recordPanel.contains(focused) || focused === recordButton || focused === recordOtherButton;
+    webui.setTextIfChanged(byId('transcribe-record-text'), isAsking ? 'Allow the microphone when the browser asks.'
+      : isBusy ? 'Recording ' + webui.formatClock(recorder.elapsedMs()) : '');
+    if (recorder.note() && recorder.note() !== recordNote.textContent) {
+      webui.announce(recorder.note());
+    }
+    webui.setTextIfChanged(recordNote, recorder.note());
+    recordNote.hidden = recorder.note() === '';
+    if (state === shownRecorderState) {
+      return;
+    }
+    shownRecorderState = state;
+    recordPanel.hidden = !isBusy;
+    stopRecordingButton.hidden = isAsking;
+    recordButton.hidden = isBusy;
+    recordOtherButton.hidden = isBusy;
+    [chooseButton, chooseOtherButton].forEach(function (button) {
+      webui.setDisabledReason(button, 'recording', isBusy ? true : null);
+    });
+    taskScreen.validate();
+    if (hadFocus) {
+      (isAsking ? cancelRecordingButton : isBusy ? stopRecordingButton
+        : choice.chosen() ? recordOtherButton : recordButton).focus();
+    }
+    if (isAsking) {
+      webui.announce('Allow the microphone when the browser asks.');
+    } else if (state === 'recording') {
+      webui.announce('Recording.');
+    }
+  }
+
+  recorder = webui.createSoundRecorder({
+    secondsMax: function () {
+      return limits ? limits.seconds_max : null;
+    },
+    onChange: renderRecorder,
+    // A Choose button that has the focus passes it on after the choice, as for a chosen file.
+    onFile: function (file) {
+      if (document.activeElement === recordButton || document.activeElement === recordOtherButton) {
+        (choice.chosen() ? chooseOtherButton : chooseButton).focus();
+      }
+      recordedFile = file;
+      choice.choose(file);
+    }
+  });
+
+  [recordButton, recordOtherButton].forEach(function (button) {
+    button.addEventListener('click', recorder.start);
+  });
+  stopRecordingButton.addEventListener('click', recorder.stop);
+  cancelRecordingButton.addEventListener('click', recorder.cancel);
+  document.addEventListener('webui:route', function (event) {
+    if (event.detail.screenName !== 'transcribe') {
+      recorder.stop();
     }
   });
 
@@ -159,6 +251,9 @@
   }
 
   function validate() {
+    if (isRecorderBusy()) {
+      return STOP_FIRST_TEXT;
+    }
     return choice.chosen() ? choice.reason() : 'Choose a sound file first.';
   }
 
@@ -299,6 +394,9 @@
         model: output.checkpoint && output.checkpoint.id };
     },
     formFocus: function () {
+      if (isRecorderBusy()) {
+        return recorder.state() === 'asking' ? cancelRecordingButton : stopRecordingButton;
+      }
       return choice.chosen() ? chooseOtherButton : chooseButton;
     },
     resultBodyId: 'transcribe-result-body',
