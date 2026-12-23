@@ -214,10 +214,12 @@ function closeEditor() {
 // Save the words, or make `change` ({status} or {delete}) to the open note with its changed words.
 // The editor closes once the server has answered, unless more words were typed meanwhile.
 async function saveEditor(change = null) {
-  if (!editor || editor.saving) return; // Enter twice is one note
-
-  const written = $("note-text").value;
-  const text = written.trim();
+  if (!editor) return;
+  if (editor.saving) { // Enter twice is one note
+    ctx.status("the note is still being saved");
+    return;
+  }
+  const text = $("note-text").value.trim();
   if (!text && !change?.delete) {
     if (!editor.id) closeEditor();
     else ctx.status("a note needs a few words (or delete it)", "error");
@@ -232,7 +234,8 @@ async function saveEditor(change = null) {
     if (doc.stale) return;
     // the next note may already be being written
     const isOpen = editor === mine || (id && editor?.id === id);
-    const hasMore = isOpen && !change?.delete && $("note-text").value !== written;
+    // an editor closed and opened again during the save has more words only if they were changed there
+    const hasMore = isOpen && !change?.delete && $("note-text").value.trim() !== text && (editor === mine || hasUnsavedWords());
     if (isOpen && !hasMore) closeEditor();
     applyState(doc);
     if (hasMore) {
@@ -240,7 +243,7 @@ async function saveEditor(change = null) {
       redrawEditor();
     }
     if (!id) ctx.status(`note ${doc.note} pinned at ${placeText(doc.notes.find((n) => n.id === doc.note).at)}`);
-    else if (change?.delete) ctx.status(`note ${id} deleted`);
+    else ctx.status(`note ${id} ${change?.delete ? "deleted" : "saved"}`);
   } catch (err) {
     ctx.status(err.message, "error");
   } finally {
