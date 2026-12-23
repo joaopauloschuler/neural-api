@@ -900,7 +900,7 @@
 
   // A copy without edit state and thumbnails.
   function backupCopy(conversation) {
-    var copy = cleanConversation(JSON.parse(JSON.stringify(conversation)), false);
+    var copy = cleanConversation(conversation, false);
     allAttachments(copy).forEach(function (attachment) {
       delete attachment.thumbnail;
     });
@@ -976,17 +976,20 @@
       }
       var conversation = chat.conversation;
       var id = conversation.id;
-      if (CONVERSATION_ID_PATTERN.test(id) && !hasOwn(Object.prototype, id) && !usedIds.has(id) &&
-          webui.storage.get(conversationKey(id)) === null) {
-        plan.newCount++;
-      } else if (contents.has(contentKey(conversation) + chat.draft)) {
-        plan.hereCount++;
-        return;
-      } else {
+      var isTaken = usedIds.has(id) || webui.storage.get(conversationKey(id)) !== null;
+      if (isTaken || !CONVERSATION_ID_PATTERN.test(id) || hasOwn(Object.prototype, id)) {
+        if (contents.has(contentKey(conversation) + chat.draft)) {
+          plan.hereCount++;
+          return;
+        }
         conversation.id = newId('c');
+      }
+      if (isTaken) {
         conversation.title = copyTitle(conversation);
         conversation.isTitleSet = true;
         plan.copyCount++;
+      } else {
+        plan.newCount++;
       }
       noteChat(conversation, chat.draft);
       plan.chats.push(chat);
