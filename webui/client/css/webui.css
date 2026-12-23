@@ -3083,6 +3083,12 @@ h3[tabindex="-1"]:focus {
   text-align: start;
 }
 
+/* The link colour is too pale on the grey of the chosen row. */
+#dataset-pictures-table .table-active .text-button {
+  color: inherit;
+  font-weight: 600;
+}
+
 .dataset-pictures-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
