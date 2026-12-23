@@ -1286,7 +1286,8 @@ shown. The focus goes to the text after the job. Reuse
 settings writes the language and the task (a text without `settings.task` is in the
 spoken language) and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
-(`tpl-transcript-row`) shows the name, `info.preview` and the length.
+(`tpl-transcript-row`) shows the name, `info.preview` and the length, with
+"in English" for a translation.
 
 `#transcribe-part` offers "Whole recording" or "Part" with From and To, once the sound
 and the limits are known. `presetPart` chooses Whole, for a sound over

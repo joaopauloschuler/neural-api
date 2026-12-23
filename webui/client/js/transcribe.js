@@ -732,8 +732,8 @@
   }
 
   // The upload, then POST /api/transcribe; no language means Detect, and no task is sent to a model that
-  // cannot translate. Of several sections only the first
-  // is sent here: the task screen sends the others from sentEntries, also when another sound is chosen by then.
+  // cannot translate. Of several sections only the first is sent here: the task screen sends the others from
+  // sentEntries, also when another sound is chosen by then.
   function requestBody(values) {
     var item = choice.chosen();
     var samples = item.samples;

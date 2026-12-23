@@ -3947,9 +3947,8 @@ procedure BuildWhisperFromSafeTensors(const FileName: string;
   DecSeqLen: integer; pTrainable: boolean = true;
   const ConfigFileName: string = '');
 
-// The decode prologue: decoder_start_token_id, then <|LanguageCode|> ('' =
-// none), <|transcribe|> and <|notimestamps|>, each only when Tokenizer has it. pTranslate
-// (to English) puts <|translate|> for <|transcribe|> and raises when Tokenizer lacks it.
+// decoder_start_token_id, then <|LanguageCode|> ('' = none), <|transcribe|> and <|notimestamps|>, each if
+// Tokenizer has it. pTranslate (to English): <|translate|> for <|transcribe|>, raises when Tokenizer lacks it.
 function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
   const Config: TWhisperConfig; const LanguageCode: string;
   pTranslate: boolean = false): TNeuralIntegerArray;
