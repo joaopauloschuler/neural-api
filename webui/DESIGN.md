@@ -1538,12 +1538,12 @@ on in a hidden tab, on other screens and when the user chooses another model.
 “Large pictures are made smaller before they are sent.” stands above the button.
 While it runs the panel shows “7 of 30”, what the picture waits for and Stop,
 and takes no other picture. A picture that cannot be opened or classified fails
-alone. Lost contact, a restarted program or a missing model ends the run with
-one sentence, and the pictures left read Stopped. The end is shown and announced
-(“Classified 28 of 30 pictures.”) and the focus goes from Stop to “Choose
-other pictures”. One picture chosen or dropped then, or “Close this list”,
-brings the single layout back. The browser asks before the page closes during a
-run; a reload ends it.
+alone. Lost contact, a restarted program or a model that is missing or does not
+load ends the run with one sentence, and the pictures left read Stopped. The
+end is shown and announced (“Classified 28 of 30 pictures.”) and the focus goes
+from Stop to “Choose other pictures”. One picture chosen or dropped then, or
+“Close this list”, brings the single layout back. The browser asks before the
+page closes during a run; a reload ends it.
 
 The end of a single classification is announced once: "Most likely: cat, 87%.", then the comparison with
 the dataset class if there is one; the focus goes to "Classify another

@@ -243,8 +243,8 @@
     // Only a classification by the model of the address is followed here; another is left to Activity.
     // During a batch none is: the list of jobs can name its job before the answer of the POST does.
     isOwnJob: function (job) {
-      return !batch.isRunning() && !batch.isBatchJob(job.id) && Boolean(routeModelId) && Boolean(job.result && job.result.checkpoint) &&
-        job.result.checkpoint.id === routeModelId;
+      return !batch.isRunning() && !batch.isBatchJob(job.id) && Boolean(routeModelId) &&
+        Boolean(job.result && job.result.checkpoint) && job.result.checkpoint.id === routeModelId;
     },
     words: {
       taker: 'Classify',

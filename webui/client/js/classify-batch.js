@@ -284,6 +284,10 @@
         row.probability = categories[0].probability;
         row.isClose = config.closeText(categories) !== '';
         setStatus(row, 'done');
+      } else if (job.error && job.result && job.result.stage === 'loading') {
+        // A model that does not load fails every later picture too.
+        endRun(job.error);
+        setStatus(row, 'stopped');
       } else {
         row.error = job.error || 'It ended without a reason.';
         setStatus(row, 'failed');
@@ -377,6 +381,13 @@
       return Object.assign({ taker: 'Classify' }, detailed.limits);
     }
 
+    // The pictures stay while the model is checked.
+    function setStarting(isOn) {
+      [submitButton, chooseButton, closeButton].forEach(function (button) {
+        webui.setDisabledReason(button, 'starting', isOn || null);
+      });
+    }
+
     async function start() {
       var entry = webui.checkpoints.find(config.modelId() || '');
       if (run || !entry) {
@@ -387,13 +398,13 @@
       run = ownRun;
       showRefusal('');
       showError('');
-      webui.setDisabledReason(submitButton, 'starting', true);
+      setStarting(true);
       try {
         ownRun.limits = await askLimits(entry);
       } catch (error) {
         endRun(error.message);
       }
-      webui.setDisabledReason(submitButton, 'starting', null);
+      setStarting(false);
       if (!ownRun.limits || ownRun.endText) {
         run = null;
         showError(ownRun.endText);
