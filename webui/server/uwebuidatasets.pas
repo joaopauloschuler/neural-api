@@ -30,6 +30,7 @@ Coded by Claude (AI).
 //   TWebUIDatasetsFeature GET/POST /api/datasets, GET/DELETE
 //                         /api/datasets/<id>, POST /api/datasets/<id>/finish,
 //                         POST /api/datasets/<id>/transform,
+//                         GET /api/datasets/<id>/pictures/<class>/<part>/<position>,
 //                         POST /api/datasets/pictures/<id>/<category>.
 // "Category" is the code's word for what the page calls a class (a picture
 // category), so it never reads as a Pascal class.
@@ -222,6 +223,10 @@ type
     // Reserve the dataset before calling this outside the store.
     procedure ListPictures(const Dataset: TWebUIDataset;
       Training, HeldOut: TFileNameList; OnPicture: TWebUIDatasetPictureEvent = nil);
+    // The picture at Position (from 0) of a class's sorted files in Part, checked
+    // without a reservation. Raises EWebUIDatasetRefused.
+    function StoredPictureFile(const Id: string; CategoryIndex: integer;
+      Part: TWebUIDatasetPart; Position: integer): string;
     // Deletes the dataset's files; false when there is none. Raises 409 while
     // a job reserved it or a picture or Finish is being written.
     // IsOnlyReceiving: a dataset no longer receiving is left (false), for a
@@ -265,6 +270,9 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    // Rest: pictures/<class>/<part>/<position>.
+    procedure SendPicture(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const Id, Rest: string);
     procedure HandleAction(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
@@ -310,7 +318,7 @@ function DatasetHeldOutCount(TrainingCount: integer): integer;
 implementation
 
 uses
-  Math, jsonparser, FPImage, neuralchathttp, uwebuidatasetimports,
+  Math, StrUtils, jsonparser, FPImage, neuralchathttp, uwebuidatasetimports,
   neuralimageresize, neuraldecode, uwebuijobs, uwebuisettings,
   uwebuidatasettransform, uwebuioutputs;
 
@@ -320,6 +328,9 @@ const
     ' left unfinished. Reload the page to see the current list.';
   csDatasetBrokenText = 'This dataset could not be finished, so it cannot be' +
     ' used. Delete it, then send the pictures again.';
+  csDatasetChangedText = 'The dataset folders or pictures changed.' +
+    ' Check the original files before using this dataset.';
+  csPictureNotFoundText = 'There is no such picture in this dataset.';
 
 type
   // What ReadDatasetRecord found in a dataset folder.
@@ -1322,8 +1333,7 @@ var
     if IsValid then exit;
     if Dataset.State <> wdsReady then
       FailDatasetSplit(PartDir);
-    Refuse(409, 'dataset_changed', 'The dataset folders or pictures changed.' +
-      ' Check the original files before using this dataset.');
+    Refuse(409, 'dataset_changed', csDatasetChangedText);
   end;
 
 begin
@@ -1413,6 +1423,66 @@ begin
   ScanPictures(Checked, Training, HeldOut, OnPicture);
   if Training <> nil then Training.ClassCount := Length(Dataset.Categories);
   if HeldOut <> nil then HeldOut.ClassCount := Length(Dataset.Categories);
+end;
+
+function TWebUIDatasetStore.StoredPictureFile(const Id: string;
+  CategoryIndex: integer; Part: TWebUIDatasetPart; Position: integer): string;
+var
+  Dataset: TWebUIDataset;
+  PartDir, CategoryDir: string;
+  Names: TStringList;
+  FilePos, PictureNumber: integer;
+  FolderBytes: int64;
+
+  procedure RequireUnchanged(IsUnchanged: boolean);
+  var
+    Current: TWebUIDataset;
+  begin
+    if IsUnchanged then exit;
+    // Delete takes the dataset off the list before it removes the files.
+    if not Find(Id, Current) then
+      Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
+    Refuse(409, 'dataset_changed', csDatasetChangedText);
+  end;
+
+begin
+  if not Find(Id, Dataset) then
+    Refuse(404, 'dataset_not_found', csDatasetNotFoundText);
+  if Dataset.State = wdsBroken then
+    Refuse(409, 'dataset_broken', csDatasetBrokenText);
+  if Dataset.State <> wdsReady then
+    Refuse(409, 'dataset_not_ready', 'This dataset is not finished, so its' +
+      ' pictures cannot be shown yet.');
+  if Dataset.SourceKind = csWebUIDatasetSourceServer then
+    Refuse(409, 'dataset_pictures_external', 'The pictures of this dataset' +
+      ' stay in their own folder on the server, so this program does not show them.');
+  if (CategoryIndex < 0) or (CategoryIndex > High(Dataset.Categories)) or
+    (Position < 0) or
+    (Position >= Dataset.Categories[CategoryIndex].PictureCounts[Part]) then
+    Refuse(404, 'picture_not_found', csPictureNotFoundText);
+  PartDir := PartFolder(Id, Part);
+  CategoryDir := PartDir + CategoryFolderName(CategoryIndex) + PathDelim;
+  RequireUnchanged(IsWebUITimeId(Id) and
+    not IsSymbolicLink(ExcludeTrailingPathDelimiter(FDatasetsDir)) and
+    not IsSymbolicLink(FDatasetsDir + Id) and
+    not IsSymbolicLink(ExcludeTrailingPathDelimiter(PartDir)) and
+    not IsSymbolicLink(ExcludeTrailingPathDelimiter(CategoryDir)));
+  Names := NamesIn(CategoryDir, false, FolderBytes);
+  try
+    RequireUnchanged(Names.Count =
+      Dataset.Categories[CategoryIndex].PictureCounts[Part]);
+    // Any other name would shift the positions of the pictures after it.
+    for FilePos := 0 to Names.Count - 1 do
+    begin
+      PictureNumber := StrToIntDef(Copy(Names[FilePos], 1, 6), 0);
+      RequireUnchanged((PictureNumber > 0) and
+        (Names[FilePos] = PictureFileName(PictureNumber)));
+    end;
+    Result := CategoryDir + Names[Position];
+  finally
+    Names.Free;
+  end;
+  RequireUnchanged(IsRegularFile(Result));
 end;
 
 procedure TWebUIDatasetStore.SplitPictures(var Dataset: TWebUIDataset;
@@ -1882,8 +1952,36 @@ procedure SendNoSuchDatasetAddress(ARequest: TFPHTTPConnectionRequest;
 begin
   SendError(AResponse, 404, 'No such address: ' + ARequest.Method + ' ' +
     RequestPath(ARequest) + '. The dataset routes are ' + csWebUIDatasetsPath +
-    '/<id>, ' + csWebUIDatasetsPath + '/<id>/finish and ' + csWebUIDatasetsPath +
-    '/<id>/transform.');
+    '/<id>, ' + csWebUIDatasetsPath + '/<id>/finish, ' + csWebUIDatasetsPath +
+    '/<id>/transform and ' + csWebUIDatasetsPath +
+    '/<id>/pictures/<class number>/<training or held-out>/<position>.');
+end;
+
+procedure TWebUIDatasetsFeature.SendPicture(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const Id, Rest: string);
+var
+  Segments: TStringArray;
+  PartIndex: integer;
+begin
+  Segments := Rest.Split('/');
+  PartIndex := -1;
+  if Length(Segments) = 4 then
+    PartIndex := AnsiIndexStr(Segments[2], csWebUIDatasetPartFolders);
+  if (PartIndex < 0) or (Segments[0] <> 'pictures') or
+    not IsDecimalDigits(Segments[1], 4) or not IsDecimalDigits(Segments[3], 6) then
+  begin
+    SendNoSuchDatasetAddress(ARequest, AResponse);
+    exit;
+  end;
+  try
+    ServeResolvedFile(FStore.StoredPictureFile(Id, StrToInt(Segments[1]),
+      TWebUIDatasetPart(PartIndex), StrToInt(Segments[3])), ARequest, AResponse);
+  except
+    on E: EWebUIDatasetRefused do SendRefusal(AResponse, E);
+    // Delete can remove the file between the check and the open.
+    on E: EFOpenError do
+      SendError(AResponse, 404, csPictureNotFoundText, 'picture_not_found');
+  end;
 end;
 
 procedure TWebUIDatasetsFeature.HandleGet(ARequest: TFPHTTPConnectionRequest;
@@ -1895,7 +1993,7 @@ begin
   if not SplitDatasetPath(ARequest, AResponse, PathRest, Id, Rest) then exit;
   if Rest <> '' then
   begin
-    SendNoSuchDatasetAddress(ARequest, AResponse);
+    SendPicture(ARequest, AResponse, Id, Rest);
     exit;
   end;
   FStore.Touch(Id);

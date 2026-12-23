@@ -2378,8 +2378,8 @@ the record as `split_seed`. Reply `{"now_ms": ..., "dataset": dataset}` with
 ### `GET /api/datasets/<id>`, `DELETE /api/datasets/<id>`
 
 `GET` answers `{"now_ms": ..., "dataset": dataset}` with `categories`; 404
-`dataset_not_found` when there is none; a path with a segment after `<id>`
-(except `POST .../finish` and `POST .../transform`) is 404. `DELETE` deletes the record first, then
+`dataset_not_found` when there is none. A path with a segment after `<id>` is
+404, except `POST .../finish`, `POST .../transform` and `GET .../pictures/...`. `DELETE` deletes the record first, then
 the folder (a folder left without a record is deleted at the next start), and
 answers 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`; `"deleted":
 false` when there is no such dataset. A receiving dataset may be deleted
@@ -2389,6 +2389,23 @@ false` when there is no such dataset. A receiving dataset may be deleted
 | --- | --- | --- |
 | 409 `dataset_in_use` | A transform preview or a queued or running training or transform job has reserved the dataset | "A running or queued job uses this dataset. Wait for the job to finish or cancel it, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
+
+### `GET /api/datasets/<id>/pictures/<class>/<part>/<position>`
+
+Sends one stored picture of a ready dataset as `image/png`, at its stored
+size. `<class>` is the index in `categories`, `<part>` is `training` or
+`held-out`, and `<position>` is the place in the sorted files of that class
+and part. Both numbers are decimal and start at 0; the counts in `categories`
+give the range. File numbers can have gaps, so a position is not a file number.
+Another address shape is 404. The request does not reserve the dataset.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 `dataset_not_found` | There is no such dataset |
+| 404 `picture_not_found` | The class or position is beyond the counts, or the file cannot be opened |
+| 409 `dataset_not_ready`, `dataset_broken` | The dataset is receiving, or a finish failed |
+| 409 `dataset_pictures_external` | The dataset is a registered server folder |
+| 409 `dataset_changed` | The class folder has another number of files or a file with another name, or a folder or the picture is a link |
 
 ### `POST /api/datasets/<id>/transform`
 

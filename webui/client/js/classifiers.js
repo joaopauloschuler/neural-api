@@ -875,7 +875,8 @@ window.webui.createImageDatasetForm = function (dialog) {
     }
     transform.setAttribute('aria-label', 'Transform ' + dataset.name);
     transform.href = webui.datasetTransformHash(dataset.id);
-    view.setAttribute('aria-label', 'View classes of ' + dataset.name);
+    view.textContent = dataset.external ? 'View classes' : 'View pictures';
+    view.setAttribute('aria-label', view.textContent + ' of ' + dataset.name);
     view.onclick = function () {
       webui.openDatasetPictures(dataset, view);
     };

@@ -293,8 +293,13 @@ server write and read there:
   plain `datasets` folder is neither listed, read nor deleted. Every deletion
   goes through `RemoveFolderTree`, which removes a link without following it
   and refuses an empty, relative or root path.
-- **Reading pictures.** The server looks up a dataset by id. No route serves
-  dataset pictures. `ListPictures` checks both splits before training or a
+- **Showing pictures.** `GET /api/datasets/<id>/pictures/...` sends only PNGs
+  the server wrote. The request gives a class index, a part and a position,
+  never a file name. `StoredPictureFile` checks them against the record, then
+  refuses a link at `datasets`, `<id>`, the part or the class folder, a file
+  count or name that does not match, and a picture that is not a regular file.
+  The route refuses registered folders.
+- **Reading pictures.** The server looks up a dataset by id. `ListPictures` checks both splits before training or a
   transform, including dimensions, file sizes and counts. Registered folders
   require the saved fingerprint of their files to match.
 - **Transforms.** A preview scans the source. A job reserves it, checks it

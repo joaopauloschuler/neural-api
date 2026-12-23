@@ -12639,6 +12639,138 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // GET /api/datasets/<id>/pictures/<class>/<part>/<position>.
+    procedure CheckPictureRoute();
+    var
+      PictureId, ExternalId, ExternalDir, TrainingDir, ClassDir, FirstFile,
+        Requested, Body, Request: string;
+      Details: TJSONObject;
+
+      // "<status>", then " <error.code>" when there is one; Body keeps the answer.
+      function Answered(const Rest: string): string;
+      var
+        ErrorReply: TJSONObject;
+      begin
+        Body := Server.Call('GET', csWebUIDatasetsPath + '/' + Requested +
+          '/pictures/' + Rest, '');
+        Result := IntToStr(Server.Code);
+        if Server.Code = 200 then exit;
+        ErrorReply := ParseJSONObject(Body);
+        if (ErrorReply <> nil) and (ErrorReply.Find('error') is TJSONObject) then
+          Result := Trim(Result + ' ' + ErrorReply.Objects['error'].Get('code', ''));
+        ErrorReply.Free;
+      end;
+
+      function IsServed(const Rest, FileName: string): boolean;
+      begin
+        Result := (Answered(Rest) = '200') and (Body <> '') and
+          (Body = FileBytes(FileName)) and HasSecurityHeaders(Server.Headers)
+          and (Pos('content-type: image/png', LowerCase(Server.Headers)) > 0);
+      end;
+
+      procedure CheckAnswers(const Rests: array of string; const Expected, Text: string);
+      var
+        Rest, Status: string;
+      begin
+        for Rest in Rests do
+        begin
+          Status := Answered(Rest);
+          Check(Status = Expected, 'datasets: picture route, ' + Text + ': ' +
+            Rest + ' answers ' + Status);
+        end;
+      end;
+
+      {$IFDEF UNIX}
+      // The answer while Path is a link to its own moved content.
+      procedure CheckLinked(const Path, Text: string);
+      var
+        MovedPath: string;
+      begin
+        MovedPath := TempRoot + PathDelim + 'moved';
+        if RenameFile(Path, MovedPath) and
+          (fpSymlink(PChar(MovedPath), PChar(Path)) = 0) then
+          CheckAnswers(['0/training/0'], '409 dataset_changed', 'a linked ' + Text)
+        else Check(false, 'datasets: made a linked ' + Text);
+        DeleteFile(Path);
+        Check(RenameFile(MovedPath, Path) and IsServed('0/training/0', FirstFile),
+          'datasets: picture route serves again after the linked ' + Text);
+      end;
+      {$ENDIF}
+
+    begin
+      Dataset := Store.CreateDataset('Shown', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      PictureId := Dataset.Id;
+      Requested := PictureId;
+      Picture.ReSize(8, 8, 3);
+      // Class a: training holds files 1 and 3, held-out holds 2 and 4.
+      AddValued(PictureId, 0, wdpTraining, 1, 10);
+      AddValued(PictureId, 0, wdpHeldOut, 1, 20);
+      AddValued(PictureId, 0, wdpTraining, 1, 30);
+      AddValued(PictureId, 0, wdpHeldOut, 1, 40);
+      AddValued(PictureId, 1, wdpTraining, 2, 50);
+      CheckAnswers(['0/training/0'], '409 dataset_not_ready', 'a receiving dataset');
+      Store.Finish(PictureId, 1);
+      TrainingDir := Store.PartFolder(PictureId, wdpTraining);
+      ClassDir := TrainingDir + '000' + PathDelim;
+      FirstFile := ClassDir + '000001.png';
+      Check(IsServed('0/training/0', FirstFile) and
+        IsServed('0/training/1', ClassDir + '000003.png') and
+        IsServed('0/held-out/0', Store.PartFolder(PictureId, wdpHeldOut) +
+        '000/000002.png') and IsServed('0/held-out/1',
+        Store.PartFolder(PictureId, wdpHeldOut) + '000/000004.png'),
+        'datasets: picture route sends the exact PNG of each part, also after' +
+        ' a gap in the file numbers');
+      CheckAnswers(['2/training/0', '9999/training/0', '0/training/2',
+        '1/held-out/1', '0/training/999999'], '404 picture_not_found',
+        'a class or position beyond the counts');
+      CheckAnswers(['', '0', '0/training', '0/training/', '0/training/0/',
+        '0/training/0/0', '-1/training/0', '0/training/-1', '0/training/+1',
+        '0/training/$1', '0/training/1.png', '0/training/0000000', 'a/training/0',
+        '99999999999/training/0', '0/Training/0', '0/other/0', '0//0',
+        '../training/0', '0/../0', '0/training/..', '%2e%2e/training/0',
+        '0/%2e%2e/0', '0/training/%2e%2e', '0/training/%2e%2e%2f%2e%2e%2fdataset.json',
+        '0%2ftraining%2f0', '0/training%5c..%5cheld-out/0', '0/training/0%00'],
+        '404', 'another address shape');
+      SaveBytes(ClassDir + '000009.png', FileBytes(FirstFile));
+      CheckAnswers(['0/training/0'], '409 dataset_changed', 'an added file');
+      DeleteFile(ClassDir + '000009.png');
+      RenameFile(ClassDir + '000003.png', ClassDir + 'x.png');
+      CheckAnswers(['0/training/0', '0/training/1'], '409 dataset_changed',
+        'a renamed file');
+      RenameFile(ClassDir + 'x.png', ClassDir + '000003.png');
+      {$IFDEF UNIX}
+      CheckLinked(FirstFile, 'picture');
+      CheckLinked(ExcludeTrailingPathDelimiter(ClassDir), 'class folder');
+      CheckLinked(ExcludeTrailingPathDelimiter(TrainingDir), 'part folder');
+      CheckLinked(DatasetsDir + PathDelim + PictureId, 'dataset folder');
+      CheckLinked(DatasetsDir, 'datasets folder');
+      {$ELSE}
+      Skip('datasets: picture route refuses links', 'makes the links with fpSymlink');
+      {$ENDIF}
+
+      ExternalDir := TempRoot + PathDelim + 'shown-external';
+      SaveBytes(ExternalDir + '/a/1.png', FileBytes(FirstFile));
+      SaveBytes(ExternalDir + '/a/2.png', FileBytes(FirstFile));
+      SaveBytes(ExternalDir + '/b/1.png', FileBytes(FirstFile));
+      SaveBytes(ExternalDir + '/b/2.png', FileBytes(FirstFile));
+      Details := TJSONObject.Create(['name', 'Shown external', 'kind', 'image',
+        'path', ExternalDir]);
+      Request := Details.AsJSON;
+      Details.Free;
+      Details := ParseJSONObject(Server.Call('POST', '/api/dataset-imports', Request));
+      ExternalId := '';
+      if (Details <> nil) and (Details.Find('dataset') is TJSONObject) then
+        ExternalId := Details.Objects['dataset'].Get('id', '');
+      Details.Free;
+      Requested := ExternalId;
+      CheckAnswers(['0/training/0', '7/training/0'], '409 dataset_pictures_external',
+        'an external folder');
+      Store.Delete(ExternalId);
+      Requested := PictureId;
+      Store.Delete(PictureId);
+      CheckAnswers(['0/training/0'], '404 dataset_not_found', 'a deleted dataset');
+    end;
+
     procedure CheckTransforms();
     const
       csSquare = '{"name":"Square","aspect":"make_square","padding":"gray"}';
@@ -13336,6 +13468,7 @@ function RunWebUISelfTest(): integer;
         ' shape and an extra path segment (GET, DELETE) are 404: ' + Answer);
       CheckResolutions();
       CheckPictureBytes();
+      CheckPictureRoute();
       CheckTransforms();
     finally
       Reply.Free;

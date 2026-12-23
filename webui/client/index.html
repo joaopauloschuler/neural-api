@@ -3163,6 +3163,21 @@
             <tbody id="dataset-pictures-classes"></tbody>
           </table>
         </div>
+        <p class="small text-body-secondary mt-3 mb-0" id="dataset-pictures-external" hidden>These pictures stay in their own folder on the server, so only the counts are shown here.</p>
+        <section class="mt-3" id="dataset-pictures-area" aria-labelledby="dataset-pictures-class" hidden>
+          <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+            <h3 class="h6 mb-0 me-auto" id="dataset-pictures-class"></h3>
+            <div class="btn-group btn-group-sm flex-shrink-0" role="group" aria-label="Pictures to show">
+              <input type="radio" class="btn-check" name="dataset-pictures-part" id="dataset-pictures-training" value="training"><label class="btn btn-outline-secondary" for="dataset-pictures-training">Training</label>
+              <input type="radio" class="btn-check" name="dataset-pictures-part" id="dataset-pictures-held-out" value="held-out"><label class="btn btn-outline-secondary" for="dataset-pictures-held-out">Held out</label>
+            </div>
+          </div>
+          <ul class="dataset-pictures-grid" id="dataset-pictures-grid" aria-labelledby="dataset-pictures-class"></ul>
+          <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+            <p class="small text-body-secondary mb-0" id="dataset-pictures-count" role="status" tabindex="-1"></p>
+            <button class="btn btn-sm btn-outline-secondary" type="button" id="dataset-pictures-more" hidden>Show more</button>
+          </div>
+        </section>
       </div>
     </div>
   </div>

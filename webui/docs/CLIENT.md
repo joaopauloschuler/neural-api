@@ -967,11 +967,15 @@ links image downloads to `#datasets/image` and other downloads to `#datasets`.
 For a successful download, `webui.jobScreenHash` adds the saved row id
 (`#datasets/image/<id>` or `#datasets/all/<id>`).
 
-**View classes.** `webui.openDatasetPictures(dataset, opener)` in
+**View pictures.** `webui.openDatasetPictures(dataset, opener)` in
 `client/js/dataset-pictures.js` reads the class counts from
 `GET /api/datasets/<id>`, drops replies for a dataset shown earlier and
 closes on a route change. Focus returns to `opener`, or to the screen heading
-when the row is gone.
+when the row is gone. For a stored dataset it builds each [picture
+address](API.md#get-apidatasetsidpicturesclasspartposition) from the class
+index and the counts in that reply. When pictures fail to load, one
+`GET /api/datasets/<id>` tells a deleted dataset (404) from an unreadable
+picture. Errors of a class or part shown earlier are dropped.
 
 **Transform.** `webui.datasetTransformHash(id, width, height)` opens
 `#datasets/image/<id>/transform[/<width>/<height>]`. A target size or a
