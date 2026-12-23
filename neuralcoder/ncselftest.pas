@@ -3653,8 +3653,8 @@ begin
     FileText(Folder + 'lead') + FileText(Folder + 'heir'));
 end;
 
-// A one-shot run of this program with a key, whose commands start an agent.
-procedure TestStartByKeyedLeader(const Folder: string);
+// Runs this program ($N with $A) by Launch with a key; its commands start an agent.
+procedure TestStartWithKey(const Folder, Launch: string);
 const
   csKey = 'nc-selftest-marker';
 var
@@ -3665,11 +3665,12 @@ begin
   try
     Server.FCommands := '[ -z $' + csOpenAIKeyVariable + ' ] && echo nokey; ncmsg start;' +
       ' ncmsg status';
-    Outcome := RunShellCommands('cd ''' + Folder + '''; ' + csOpenAIKeyVariable + '=' + csKey +
-      ' ' + csAgentNameVariable + '=lead ' + csMessageFoldersVariable + '=''' + Folder +
-      ''' timeout 60 ''' + OwnExecutable() + ''' -p x --auto-approve on --max-steps 1' +
-      Format(' --provider openai --endpoint http://127.0.0.1:%d/v1 --model m;' +
-      ' grep -r "nc-selftest-marke[r]" .', [Server.FPort]), 90, 100000);
+    Outcome := RunShellCommands('cd ''' + Folder + '''; export ' + csOpenAIKeyVariable +
+      '=' + csKey + ' ' + csAgentNameVariable + '=lead ' + csMessageFoldersVariable +
+      '=''' + Folder + '''; N=''' + OwnExecutable() + ''''#10 +
+      Format('A="--auto-approve on --max-steps 1 --provider openai --model m --endpoint' +
+      ' http://127.0.0.1:%d/v1"'#10, [Server.FPort]) + Launch +
+      #10'grep -r "nc-selftest-marke[r]" .', 90, 100000);
   finally
     Server.Free;
   end;
@@ -3678,6 +3679,19 @@ begin
     (Pos('Stopped lead-1 (process ', Outcome.Output) > 0) and
     (Pos(csKey, Outcome.Output) = 0), 'a leader with a key starts an agent: ' +
     Outcome.Output + FileText(Folder + 'lead-1.log'));
+end;
+
+procedure TestStartByKeyedLeader(const Folder: string);
+begin
+  TestStartWithKey(Folder, 'timeout 60 "$N" -p x $A');
+end;
+
+procedure TestStartByKeyedListener(const Folder: string);
+begin
+  TestStartWithKey(Folder, 'ncmsg send --name user --to lead go'#10 +
+    '"$N" listen $A >out 2>&1 & L=$!; i=0'#10 +
+    'until grep -q "^lead-1 state=" out || [ $i = 300 ]; do i=$((i+1)); sleep 0.1; done'#10 +
+    'kill $L; wait $L; cat out');
 end;
 {$ENDIF}
 
@@ -3762,6 +3776,7 @@ begin
   {$IFDEF LINUX}
   TestInTemporaryFolder(@TestEndOfLeader);
   TestInTemporaryFolder(@TestStartByKeyedLeader);
+  TestInTemporaryFolder(@TestStartByKeyedListener);
   {$ENDIF}
   TestEventSplitter();
   TestMessageBytes();

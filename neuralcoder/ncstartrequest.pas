@@ -160,7 +160,7 @@ type
     procedure SaveAnswer(const Id: string; const Answer: TNCStartAnswer);
     procedure Launch(const Id: string; const Arguments: TStringArray);
     procedure FinishStarts();
-    procedure TakeRequests(IsEnding: boolean);
+    procedure TakeRequests();
   public
     constructor Create(const Folder: string);
     // Cancels the starts that still run and waits for their end.
@@ -277,22 +277,10 @@ begin
   except
     on E: Exception do ; // the block may have deleted the folder
   end;
-  for Start in FStarts do
-  begin
-    Start.Interrupt();
-    try
-      SaveAnswer(Start.FId, ProblemAnswer(csBlockEnded));
-    except
-      on E: Exception do ;
-    end;
-  end;
+  // Whoever still waits for an answer sees that the folder is gone.
+  for Start in FStarts do Start.Interrupt();
   Deadline := GetTickCount64() + csCancelTimeoutSeconds * 1000;
   repeat
-    try
-      TakeRequests({IsEnding=}true);
-    except
-      on E: Exception do ;
-    end;
     HasRunning := false;
     for Start in FStarts do
       if Start.Running then
@@ -372,25 +360,24 @@ begin
   end;
 end;
 
-procedure TNCStartRequests.TakeRequests(IsEnding: boolean);
+procedure TNCStartRequests.TakeRequests();
 var
   FileName, Id, Request, Problem: string;
   Number: Int64;
+  TakenCount: integer;
 begin
+  TakenCount := 0;
   for FileName in FileNamesInFolder(FFolder) do
   begin
     if not AnsiEndsStr(csRequestSuffix, FileName) then continue;
     Id := Copy(FileName, 1, Length(FileName) - Length(csRequestSuffix));
     if not TryStrToInt64(Id, Number) or (IntToStr(Number) <> Id) then continue;
-    if not IsEnding and (Length(FStarts) >= csMaxStarts) then exit;
+    // Any number of refused requests must not delay the time limit of the block.
+    if (Length(FStarts) >= csMaxStarts) or (TakenCount >= csMaxStarts) then exit;
     ReadRegularFile(FFolder + FileName, csMaxRequestBytes, Request, Problem);
     // An interrupted ncmsg takes its request back.
     if FpUnlink(FFolder + FileName) <> 0 then continue;
-    if IsEnding then
-    begin
-      SaveAnswer(Id, ProblemAnswer(csBlockEnded));
-      continue;
-    end;
+    Inc(TakenCount);
     try
       if Problem <> '' then
         raise ENCMessageError.Create('the request could not be read: ' + Problem + '.');
@@ -408,11 +395,25 @@ begin
   FNextCheckTime := GetTickCount64() + csCheckMilliseconds;
   try
     FinishStarts();
-    TakeRequests({IsEnding=}false);
+    TakeRequests();
   except
     // The commands may delete the folder; ncmsg then says that nobody answers.
     on E: Exception do ;
   end;
+end;
+
+procedure DeleteRequestFolder(const Folder: string);
+const
+  csEndedSuffix = '.ended';
+var
+  Path: string;
+begin
+  Path := ExcludeTrailingPathDelimiter(Folder);
+  // FpUnlink fails for a folder; it removes a link that a command put in its place.
+  if FpUnlink(Path) = 0 then exit;
+  // Under another name first: a request that arrives now would keep the folder.
+  if FpRename(Path, Path + csEndedSuffix) = 0 then Path := Path + csEndedSuffix;
+  DeleteFolder(Path + PathDelim);
 end;
 
 function RunCommandBlock(const Commands: string; TakesPictures: boolean;
@@ -441,9 +442,7 @@ begin
   finally
     Requests.Free;
     SetCommandVariable(csStartRequestsVariable, '');
-    // FpUnlink fails for a folder; it removes a link that a command put in its place.
-    if (Folder <> '') and (FpUnlink(ExcludeTrailingPathDelimiter(Folder)) <> 0) then
-      DeleteFolder(Folder);
+    if Folder <> '' then DeleteRequestFolder(Folder);
   end;
 end;
 
