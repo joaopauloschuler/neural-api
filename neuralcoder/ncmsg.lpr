@@ -37,12 +37,16 @@ const
   csDescription = 'ncmsg: send messages to other agents and read or wait for theirs';
   csDefaultWaitSeconds = 300;
   csPollMilliseconds = 500;
+  // The command runner of NeuralCoder keeps the first 10000 bytes of an output.
+  csMaxPrintedBytes = 9000;
   csExitError = 1;
   csExitUsage = 2;
   csExitTimeout = 3;
   csExitInterrupted = 130;
   csCommands: array[0..7] of string = ('send', 'new', 'wait', 'reset', 'list',
     'status', 'start', 'stop');
+  csOptions: array[0..5] of string = ('--folder', '--name', '--to', '--timeout',
+    '--peek', '--all');
 
 type
   // Arguments that make no command.
@@ -83,18 +87,24 @@ begin
   WriteLn;
   WriteLn('A name has lowercase letters, digits and -. A text has up to ',
     csMaxMessageCharacters, ' characters');
-  WriteLn('and may start with - after the argument --. send and reset print the name of');
-  WriteLn('the file they wrote. Exit codes: 0, ', csExitError, ' for an error, ',
-    csExitUsage, ' for wrong arguments, ', csExitTimeout, ' when');
-  WriteLn('wait printed nothing in its time.');
+  WriteLn('and may start with - after the argument --. new and wait print up to ',
+    csMaxPrintedBytes, ' bytes');
+  WriteLn('of messages, name the file of a longer one, and leave the rest unread. send and');
+  WriteLn('reset print the name of the file they wrote.');
+  WriteLn('Exit codes: 0, ', csExitError, ' for an error, ', csExitUsage,
+    ' for wrong arguments, ', csExitTimeout, ' when wait printed nothing');
+  WriteLn('in its time.');
 end;
 
-// As argparse of Python: a text with a blank and a negative number are values.
+// As argparse of Python: a text with a blank and a negative number are values, but
+// --name=value is an option whatever the value holds.
 function LooksLikeOption(const Argument: string): boolean;
 var
   Number: double;
   ErrorPos: integer;
 begin
+  if AnsiMatchStr(Copy(Argument, 1, Pos('=', Argument) - 1), csOptions) then
+    exit(true);
   Result := (Length(Argument) > 1) and (Argument[1] = '-') and (Pos(' ', Argument) = 0);
   if not Result or not (Argument[2] in ['0'..'9', '.']) then exit;
   Val(Argument, Number, ErrorPos);
@@ -194,7 +204,7 @@ begin
     raise EUsageError.Create(Result.Command + ' needs --to AGENT');
 end;
 
-// Prints the new messages of Reader and then, unless IsPeek, records them as
+// Prints the first new messages of Reader and then, unless IsPeek, records them as
 // read, so that a failure in between shows them again. Returns their number.
 function PrintNewMessages(const Folder, Reader: string; IsPeek: boolean;
   var ShownWarning: string): integer;
@@ -202,6 +212,7 @@ var
   ReadIds: TNCReadIds;
   Messages, Resets: TNCAgentMessages;
   Warning: string;
+  UnreadCount: integer;
   HasNewIds: boolean;
 begin
   ReadIds := LoadReadIds(Folder, Reader, Warning);
@@ -211,10 +222,14 @@ begin
     ShownWarning := Warning;
   end;
   HasNewIds := ReadNewMessages(Folder, Reader, ReadIds, Messages, Resets);
+  UnreadCount := KeepFirstMessages(Folder, csMaxPrintedBytes, Messages, ReadIds);
   Result := Length(Messages);
   Write(MessagesText(Messages));
   Flush(Output);
   if HasNewIds and not IsPeek then SaveReadIds(Folder, Reader, ReadIds);
+  if UnreadCount > 0 then
+    WriteLn(StdErr, 'More messages are unread (', UnreadCount,
+      '): ncmsg new prints them.');
 end;
 
 var
@@ -408,6 +423,51 @@ begin
   Check(SendReset(Folder, 'c', 'all') = 'c_all_000006.reset', 'the listing gives the id');
 end;
 
+// A message that the first of two listings missed, and one id with two files.
+procedure TestSecondListing(const Folder: string);
+var
+  Known, Listed: TNCAgentMessages;
+begin
+  WriteTextFile(Folder + 'a_b_000003.txt', '', false);
+  Known := ListMessages(Folder, nil);
+  DeleteFile(Folder + 'a_b_000003.txt');
+  WriteTextFile(Folder + 'a_all_000003.txt', '', false);
+  WriteTextFile(Folder + 'a_b_000002.txt', '', false);
+  Listed := ListMessages(Folder, Known);
+  Check((Length(Listed) = 2) and (Listed[0].Id = 2) and (Listed[1].Id = 3) and
+    (Listed[1].Target = 'b'), 'a second listing adds to the first');
+end;
+
+// What does not fit stays unread; a long text is replaced by its file name.
+procedure TestPrintLimit(const Folder: string);
+const
+  csMaxBytes = 400;
+var
+  ReadIds: TNCReadIds;
+  Messages, Resets: TNCAgentMessages;
+
+  function Take(): integer;
+  begin
+    ReadNewMessages(Folder, 'b', ReadIds, Messages, Resets);
+    Result := KeepFirstMessages(Folder, csMaxBytes, Messages, ReadIds);
+  end;
+
+begin
+  SendMessage(Folder, 'a', 'b', StringOfChar('x', 200));
+  SendMessage(Folder, 'a', 'c', 'not for b');
+  SendMessage(Folder, 'a', 'b', StringOfChar('y', 200));
+  SendMessage(Folder, 'c', 'b', DupeString('é', 1000));
+  ReadIds := nil;
+  Check((Take() = 2) and (Length(Messages) = 1) and (Messages[0].Id = 1) and
+    (Length(ReadIds) = 2) and (ReadIds[0].Id = 2) and (ReadIds[1].Id = 0),
+    'messages above the limit stay unread');
+  Check((Take() + Length(Messages) = 2) and (Messages[0].Id = 3), 'the next messages');
+  if Length(Messages) = 1 then Take();
+  Check((Messages[High(Messages)].Text = '[the text has 1,000 characters; read it in' +
+    ' parts from ' + Folder + 'c_b_000001.txt]') and (ReadIds[0].Id = 3) and
+    (ReadIds[1].Id = 1), 'a message above the limit: ' + Messages[High(Messages)].Text);
+end;
+
 procedure TestUnreadableFiles(const Folder: string);
 var
   Warning: string;
@@ -447,7 +507,8 @@ begin
     '', 'message files that cannot be read');
   Check(IsIgnored('') and IsIgnored('[1]') and IsIgnored('{"a": "1"}') and
     IsIgnored('{"a": -1}') and IsIgnored('{"a": 1.0}') and IsIgnored('{"A": 1}') and
-    IsIgnored('{"a": true}') and IsIgnored('{"a": 1') and IsIgnored('{"a": 1} x'),
+    IsIgnored('{"a": true}') and
+    IsIgnored(StringOfChar('[', 900000)) and IsIgnored('{"a": 1') and IsIgnored('{"a": 1} x'),
     'last-read files that are ignored');
   Check(not IsIgnored('{"b": 7, "a": 3}') and (Warning = ''), 'last-read file');
   ReadIds := LoadReadIds(Folder, 'b', Warning);
@@ -577,6 +638,17 @@ begin
   CheckShell('(sleep 0.7; "$M" send --folder "$F" --name a --to c late >"$F/sent") &' +
     ' "$M" wait --folder "$F" --name c --timeout 30; code=$?; wait; exit $code',
     Format(csBlock, [6, 'c', 'late']), 0, 'a message ends the wait');
+  CheckShell('mkdir "$F/x y"; "$M" send --folder="$F/x y" --name=a --to=b é; "$M" new' +
+    ' --folder "$F/x y" --name=b', 'a_b_000001.txt'#10 + Format(csBlock, [1, 'b', 'é']), 0,
+    'a blank after =, and a text that is not ASCII');
+  {$IFDEF LINUX}
+  CheckShell('"$M" send --folder "$F" --name a --to d kept >"$F/sent"; "$M" new --folder' +
+    ' "$F" --name d >/dev/full 2>&1; echo $?; "$M" new --folder "$F" --name d |' +
+    ' grep kept', '1'#10'| kept'#10, 0, 'what could not be printed stays unread');
+  CheckShell('flock "$F/.l.lock" sh -c ''sleep 0.6; echo released'' & sleep 0.2; "$M"' +
+    ' send --folder "$F" --name l --to b x; wait', 'released'#10'l_b_000001.txt'#10, 0,
+    'send waits for the lock of another program');
+  {$ENDIF}
   CheckShell('"$M" new --folder "$F"', 'Error: --name is required when' +
     ' NEURALCODER_AGENT_NAME is unset.'#10, csExitError, 'no name');
   CheckShell('"$M" new --name a', 'Error: --folder is required when' +
@@ -656,13 +728,15 @@ begin
   SaveRecord('other-1', GetProcessID(), '5');
   WriteTextFile(Folder + '.me-3.agent.json', '{"process_id": 1}', false);
   WriteTextFile(Folder + '.me-03.agent.json', '{}', false);
+  WriteTextFile(Folder + '.deep.agent.json', StringOfChar('[', 99000), false);
   Check(MemberListText(Team, 'me') = Format('me-2 live process=%d max_members=3 log="/t/\' +
     'u00e9.log" folders=["/t", "/g"]'#10'me-3 ended process=unknown max_members=0' +
     ' log="" folders=["%s"] note="its record file could not be read as a record"'#10 +
     'me-10 ended process=999999999 max_members=3 log="/t/\' +
     'u00e9.log" folders=["/t", "/g"]'#10, [GetProcessID(), Team.Path]),
     'list: ' + MemberListText(Team, 'me'));
-  Check(Pos('other-1 ended process=', MemberListText(Team, '')) > 0, 'list of all');
+  Check((Pos('other-1 ended process=', MemberListText(Team, '')) > 0) and
+    (Pos('deep ended process=unknown', MemberListText(Team, '')) = 1), 'list of all');
   Check(Pos('me-2 state=unknown run=- runs_done=unknown input_tokens=unknown' +
     ' output_tokens=unknown since=unknown seconds=unknown process=' +
     IntToStr(GetProcessID()) + ' note="the process runs; it has written no status file"'#10,
@@ -680,7 +754,7 @@ begin
     ' since=unknown seconds=unknown process=999999999 note="the process ended without' +
     ' recording it; last recorded state: busy in run 2 since ' + Since + '"'#10,
     Status('me')), 'status, since ' + Since + ': ' + Status('me'));
-  Check((Pos('loner state=ended run=- runs_done=1', Status('')) = 1) and
+  Check((Pos(#10'loner state=ended run=- runs_done=1', Status('')) > 0) and
     (Pos(' process=999999999 note="stopped"'#10, Status('')) > 0) and
     (Pos('loner', Status('me')) = 0), 'status of all: ' + Status(''));
 end;
@@ -691,6 +765,8 @@ begin
   TestNames();
   TestInTemporaryFolder(@TestFileFormat);
   TestInTemporaryFolder(@TestIds);
+  TestInTemporaryFolder(@TestSecondListing);
+  TestInTemporaryFolder(@TestPrintLimit);
   TestInTemporaryFolder(@TestUnreadableFiles);
   TestInTemporaryFolder(@TestForgedHeaders);
   TestInTemporaryFolder(@TestResetsAndLimits);

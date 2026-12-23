@@ -29,7 +29,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  SysUtils;
+  SysUtils, fpjson;
 
 const
   csAgentNameVariable = 'NEURALCODER_AGENT_NAME'; // unset: messages are off
@@ -101,6 +101,16 @@ procedure SaveReadIds(const Folder, Reader: string; const ReadIds: TNCReadIds);
 // Raises ReadIds to what it saw; true when that changed them.
 function ReadNewMessages(const Folder, Reader: string; var ReadIds: TNCReadIds;
   out Messages, Resets: TNCAgentMessages): boolean;
+// Keeps the first Messages whose MessagesText has at most MaxBytes; the text of
+// one that is longer alone becomes a line that names its file. Lowers ReadIds, so
+// that the others stay unread, and returns their number.
+function KeepFirstMessages(const Folder: string; MaxBytes: integer;
+  var Messages: TNCAgentMessages; var ReadIds: TNCReadIds): integer;
+// The messages and reset requests in Folder and in Known by sender and id,
+// without their texts. Of two with one sender and id, the one in Known or else
+// the one listed last stays, as in bpsa.
+function ListMessages(const Folder: string;
+  const Known: TNCAgentMessages): TNCAgentMessages;
 // Messages for a person or a model: each text line follows a |, so that no text
 // can pass for a header. FolderLabel, when not '', goes into the headers.
 function MessagesText(const Messages: TNCAgentMessages;
@@ -114,6 +124,8 @@ function MessageFoldersOfPaths(const Paths: array of string): TNCMessageFolders;
 function LoadMessageSettings(): TNCMessageSettings;
 
 function PathInFolder(const Folder, FileName: string): string;
+// Raises EJSON or EParserError for what is no JSON or is nested too deeply.
+function ParseJson(const Content: string): TJSONData;
 // The names in Folder in no order; raises an exception when it cannot be listed.
 function FileNamesInFolder(const Folder: string): TStringArray;
 // Reads a file without following a link and without waiting for a pipe. Problem
@@ -129,7 +141,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  Classes, StrUtils, fpjson, jsonparser, jsonscanner, ncfiles, nctext;
+  Classes, StrUtils, jsonparser, jsonscanner, ncfiles, nctext;
 
 const
   csAgentNameRule = '1 to 64 characters, lowercase ASCII letters, digits or' +
@@ -518,6 +530,28 @@ begin
   WriteTextFile(Path, Text, false);
 end;
 
+function ParseJson(const Content: string): TJSONData;
+const
+  csMaxDepth = 1000; // the parser recurses: far more would overflow the stack
+var
+  Parser: TJSONParser;
+  CharPos, Depth: integer;
+begin
+  Depth := 0;
+  for CharPos := 1 to Length(Content) do
+  begin
+    if Content[CharPos] in ['[', '{'] then Inc(Depth)
+    else if Content[CharPos] in [']', '}'] then Dec(Depth);
+    if Depth > csMaxDepth then raise EJSON.Create('nested too deeply');
+  end;
+  Parser := TJSONParser.Create(Content, [joUTF8, joStrict]);
+  try
+    Result := Parser.Parse();
+  finally
+    Parser.Free;
+  end;
+end;
+
 { Names }
 
 function IsValidAgentName(const Name: string): boolean;
@@ -588,9 +622,6 @@ end;
 
 { Listing }
 
-// The messages and reset requests in Folder and in Known by sender and id,
-// without their texts. Of two with one sender and id, the one in Known or else
-// the one listed last stays, as in bpsa.
 function ListMessages(const Folder: string;
   const Known: TNCAgentMessages): TNCAgentMessages;
 var
@@ -823,7 +854,6 @@ end;
 // False unless Content is a JSON object of agent names to ids.
 function ParseReadIds(const Content: string; out ReadIds: TNCReadIds): boolean;
 var
-  Parser: TJSONParser;
   Data, Item: TJSONData;
   ItemPos: integer;
   Sender: string;
@@ -831,10 +861,9 @@ begin
   ReadIds := nil;
   Data := nil;
   Result := false;
-  Parser := TJSONParser.Create(Content, [joUTF8, joStrict]);
   try
     try
-      Data := Parser.Parse();
+      Data := ParseJson(Content);
       if not (Data is TJSONObject) then exit;
       for ItemPos := 0 to Data.Count - 1 do
       begin
@@ -851,7 +880,6 @@ begin
     end;
   finally
     Data.Free;
-    Parser.Free;
     if not Result then ReadIds := nil;
   end;
 end;
@@ -975,6 +1003,38 @@ begin
     Result := Result + Format('=== end of message %d from %s ==='#10, [Message.Id,
       Message.Sender]);
   end;
+end;
+
+function KeepFirstMessages(const Folder: string; MaxBytes: integer;
+  var Messages: TNCAgentMessages; var ReadIds: TNCReadIds): integer;
+var
+  KeptCount, MessagePos: integer;
+  FreeBytes: Int64;
+
+  function PrintedBytes(): integer;
+  begin
+    Result := Length(MessagesText(TNCAgentMessages.Create(Messages[KeptCount])));
+  end;
+
+begin
+  KeptCount := 0;
+  FreeBytes := MaxBytes;
+  while KeptCount < Length(Messages) do
+  begin
+    if PrintedBytes() > MaxBytes then
+      Messages[KeptCount].Text := Format('[the text has %.0n characters; read it in' +
+        ' parts from %s]', [CharacterCount(Messages[KeptCount].Text) * 1.0,
+        ExpandFileName(PathInFolder(Folder, Messages[KeptCount].FileName))]);
+    Dec(FreeBytes, PrintedBytes());
+    // The first one always stays: a caller that repeats the call must advance.
+    if (FreeBytes < 0) and (KeptCount > 0) then break;
+    Inc(KeptCount);
+  end;
+  Result := Length(Messages) - KeptCount;
+  // Backwards: the lowest id left out of each sender decides.
+  for MessagePos := High(Messages) downto KeptCount do
+    SetReadId(ReadIds, Messages[MessagePos].Sender, Messages[MessagePos].Id - 1);
+  SetLength(Messages, KeptCount);
 end;
 
 { Settings }

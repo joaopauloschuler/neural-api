@@ -95,7 +95,8 @@ name belongs to one agent per folder.
   agent started
 
 `--name` and `--folder` replace the two variables; with several folders
-`--folder` is needed.
+`--folder` is needed. `new` and `wait` print up to 9000 bytes of messages, name
+the file of a longer message instead of its text, and leave the rest unread.
 
 ## Environment variables
 

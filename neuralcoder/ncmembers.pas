@@ -61,7 +61,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix, Unix, UnixUtil,{$ENDIF}
-  Classes, DateUtils, StrUtils, fpjson, jsonparser, jsonscanner, ncfiles,
+  Classes, DateUtils, StrUtils, fpjson, jsonscanner, ncfiles,
   nctext;
 
 const
@@ -128,15 +128,9 @@ end;
 
 function ParseObject(const Content: string): TJSONObject;
 var
-  Parser: TJSONParser;
   Data: TJSONData;
 begin
-  Parser := TJSONParser.Create(Content, [joUTF8, joStrict]);
-  try
-    Data := Parser.Parse();
-  finally
-    Parser.Free;
-  end;
+  Data := ParseJson(Content);
   if Data is TJSONObject then exit(TJSONObject(Data));
   Data.Free;
   raise EJSON.Create('no object');
