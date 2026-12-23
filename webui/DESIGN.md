@@ -1543,7 +1543,7 @@ read Stopped. The browser asks before the page closes during a run; a reload
 ends it.
 
 At the end, also after Stop, the panel shows and announces “Classified 29 of 30
-pictures.” and the best classes, largest first (“dog 17 · cat 12 · 1 not
+pictures.” and the best classes, largest first (“dog: 17 · cat: 12 · 1 not
 classified”); the focus goes from Stop to “Choose other pictures”. “Save as CSV”
 saves the table as `classified-pictures.csv` with the columns No., File, Status,
 Best class, Probability (the model’s number, not “over 99%”), Close call, Model

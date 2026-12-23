@@ -363,7 +363,7 @@
         (doneCount === rows.length ? 'all ' : doneCount + ' of ') + rows.length + ' pictures.';
     }
 
-    // "dog 17 · cat 12 · 1 not classified": the pictures of each best class, the largest first.
+    // "dog: 17 · cat: 12 · 1 not classified": the pictures of each best class, the largest first.
     function countsText() {
       var countOfClass = new Map();
       var notClassifiedCount = 0;
@@ -377,7 +377,7 @@
       var parts = Array.from(countOfClass).sort(function (one, other) {
         return other[1] - one[1];
       }).map(function (entry) {
-        return entry[0] + ' ' + entry[1];
+        return entry[0] + ': ' + entry[1];
       });
       return parts.concat(notClassifiedCount ? notClassifiedCount + ' not classified' : []).join(' · ');
     }
