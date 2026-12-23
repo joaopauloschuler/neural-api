@@ -5734,3 +5734,66 @@ Open points:
 
 Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
 the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).
+
+## neuralcoder: a terminal coding agent (owner's request of 2026-12-23)
+
+A terminal program in Free Pascal in the manner of bpsa
+(`../bpsa/src/smolagents/bp_cli.py`). The agent has no tools and no function
+calling: it acts only by writing OS shell commands inside
+`<runcode></runcode>`, and ends a turn with `<final_answer></final_answer>`.
+A tool is an executable in the file system. All of the code lives in the
+folder `neuralcoder/` at the repository root: the units (loop, tag parsing,
+command runner, backends), `NeuralCoder.lpr`, the tool programs and a short
+README. Tasks are done in this order, each by one coding agent and then one
+reviewer.
+
+- [ ] NC1 — Loop, command runner and local model. `NeuralCoder <model>
+      [ChatTerminal flags] -p "task"` loads the checkpoint in-process through
+      `TChatEngine` (the default provider) and runs the loop: stream the
+      reply, stop generation at `</runcode>` or `</final_answer>`, run the
+      `<runcode>` text with `TProcess` through the OS shell in the working
+      directory (stdout and stderr merged, a timeout, the exit code), and send
+      the output back as the next user message with long output cut to its
+      head and tail. `<final_answer>` ends the turn and its text is printed.
+      A reply with neither tag gets a reminder message, as in bpsa; a step
+      limit ends a turn that never answers. The system prompt states these
+      rules with one example. Piped stdin is a one-shot task. `--selftest`
+      covers the tag parser, the output cut and the loop with a fake backend
+      (no model, no network).
+- [ ] NC2 — Approval, copied from bpsa (`interactive_approval_callback`,
+      `approval_key_source`, `resolve_auto_approve`). Auto-approve is
+      `--auto-approve on|off`, else `NEURALCODER_AUTO_APPROVE`, else off.
+      When off, each `<runcode>` block shows a header and a cut preview and
+      asks with one key: (y)es / (n)o, plus (f)ull when the preview was cut.
+      The key comes from stdin when it is a terminal, else from `/dev/tty`
+      when stdout is a terminal; with no terminal the answer is no and the
+      message names `--auto-approve on`. A rejection is told to the model.
+- [ ] NC3 — OpenAI and Anthropic providers behind the same backend class as
+      the local one: `--provider local|openai|anthropic`, `--model`,
+      `--endpoint`, the key from `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`.
+      `POST /v1/chat/completions` and `POST /v1/messages`, both with SSE
+      streaming and the two closing tags as stop sequences, through
+      `fphttpclient` + `opensslsockets` + `fpjson`. `--endpoint` also
+      reaches ChatServer. Read the current Anthropic API documentation before
+      coding that provider. The selftest parses recorded SSE text; it makes no
+      network call.
+- [ ] NC4 — Interactive REPL: `/help`, `/exit`, `/clear`, `/cd`, `/pwd`,
+      `/model`, `/auto-approve`, `/undo-steps`, `/show-stats`,
+      `/show-config` (key masked), `/session-save`, `/session-load`;
+      `!cmd`, `!!cmd` and `!!!cmd` as in bpsa; `--load-instructions` reads
+      `AGENTS.md` or `CLAUDE.md` of the working directory; Ctrl-C stops the
+      running turn and keeps the session.
+- [ ] NC5 — Tool executables. NeuralCoder puts its tools directory on `PATH`
+      and lists each executable there in the system prompt with one line of
+      description; the model reads `<tool> --help` for the rest. Two Pascal
+      tools: `nctree` (directory tree with line counts and, with `-s`,
+      Pascal signatures; the `bptree` equivalent) and `ncedit` (replace one
+      exact string in a file, failing on zero or several matches). The prompt
+      names `tmux`, `xdotool`, ImageMagick, `tesseract` and a headless
+      browser only when each is found on `PATH`.
+- [ ] NC6 — Context length. When the history nears the context length of the
+      model, shorten the oldest command outputs first, then summarise the
+      oldest steps with the model. `/show-stats` shows tokens used against
+      the context length.
+- [ ] NC7 — Showing a picture to the model (screenshots from the GUI and
+      browser executables), for providers and checkpoints with image input.
