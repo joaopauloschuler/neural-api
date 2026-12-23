@@ -2071,8 +2071,6 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] Synth Studio, steps field: an undo, redo or rename that removes the track
       or section drops its refused steps without a question
       (`webui/client/studio/inspector.js`).
-- [ ] Synth Studio, listening notes: closing the editor while its save is on its
-      way loses the words when that save fails (`webui/client/studio/notes.js`).
 - [ ] Video Enlarge and Cut Out Video: newer uploads that push a video out of the
       server also make every later Start with it refused (`takeUpload` keeps the
       old id, `webui/client/js/video-mode.js`).

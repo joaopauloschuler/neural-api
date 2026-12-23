@@ -22,7 +22,7 @@ const TAB_KEY = "webui.synth.studio.tab";
 const POLL_MS = 1500;       // how often the page asks whether Synth propose added a proposal
 
 let ctx = null;
-let editor = null;          // the note being written or edited: {id: null | "n3", seconds, version, saving, savingText}
+let editor = null;          // the note being written or edited: {id: null | "n3", seconds, version, saving}
 let agent = null;           // the open project's prompt, exchange and pending operation
 
 // ----- where a moment is (as the server's notes.locate) ------------------------------------------
@@ -139,7 +139,16 @@ export function hasUnsavedWords() {
   return $("note-text").value.trim() !== saved;
 }
 
+// Whether the open editor waits for its save; says so and puts the focus back in the words.
+function isStillSaving() {
+  if (!editor?.saving) return false;
+  $("note-text").focus();
+  ctx.status("the note is still being saved");
+  return true;
+}
+
 function openEditor(id, seconds) {
+  if (isStillSaving()) return;
   if (hasUnsavedWords()) {
     // words being written are never thrown away by a click elsewhere: back to them
     $("note-text").focus();
@@ -148,7 +157,7 @@ function openEditor(id, seconds) {
   }
   const note = id ? notes().find((n) => n.id === id) : null;
   if (!note && !ctx.outline()?.sections?.length) return;
-  editor = { id, seconds, version: note ? note.version : ctx.playingVersion(), saving: false, savingText: null };
+  editor = { id, seconds, version: note ? note.version : ctx.playingVersion(), saving: false };
   syncPrompt();
   drawEditor(note?.text || "");
   const text = $("note-text");
@@ -216,12 +225,11 @@ async function ask(question) {
   return ctx.hasShortcuts() && await window.webui.confirm(question);
 }
 
-// Close the editor; words neither saved nor being saved go only if the user says so.
+// Close the editor; unsaved words go only if the user says so. A save on its way may still fail.
 async function closeOrAsk() {
   const mine = editor;
-  if (!mine) return;
-  const hasWordsToLose = hasUnsavedWords() && $("note-text").value.trim() !== mine.savingText;
-  const isAccepted = !hasWordsToLose || await ask({
+  if (!mine || isStillSaving()) return;
+  const isAccepted = !hasUnsavedWords() || await ask({
     title: "Discard the unsaved words?",
     text: mine.id ? `The changes to note ${mine.id} are not saved.` : "The new note is not saved.",
     acceptLabel: "Discard",
@@ -235,11 +243,7 @@ async function closeOrAsk() {
 // Save the words, or make `change` ({status} or {delete}) to the open note with its changed words.
 // The editor closes once the server has answered, unless more words were typed meanwhile.
 async function saveEditor(change = null) {
-  if (!editor) return;
-  if (editor.saving) { // Enter twice is one note
-    ctx.status("the note is still being saved");
-    return;
-  }
+  if (!editor || isStillSaving()) return; // Enter twice is one note
   const text = $("note-text").value.trim();
   if (!text && !change?.delete) {
     if (!editor.id) closeEditor();
@@ -250,14 +254,11 @@ async function saveEditor(change = null) {
   const { id, seconds, version } = editor;
   const changes = change?.delete || (change && !hasUnsavedWords()) ? change : { text, ...change };
   mine.saving = true;
-  mine.savingText = text;
   try {
     const doc = id ? await api.updateNote(id, changes) : await api.addNote(version, seconds, text);
     if (doc.stale) return;
-    // the next note may already be being written
-    const isOpen = editor === mine || (id && editor?.id === id);
-    // an editor closed and opened again during the save has more words only if they were changed there
-    const hasMore = isOpen && !change?.delete && $("note-text").value.trim() !== text && (editor === mine || hasUnsavedWords());
+    const isOpen = editor === mine; // a change from the list may have closed it
+    const hasMore = isOpen && !change?.delete && $("note-text").value.trim() !== text;
     if (isOpen && !hasMore) closeEditor();
     applyState(doc);
     if (hasMore) {
@@ -270,7 +271,6 @@ async function saveEditor(change = null) {
     ctx.status(err.message, "error");
   } finally {
     mine.saving = false;
-    mine.savingText = null;
   }
 }
 
