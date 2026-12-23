@@ -40,7 +40,7 @@
     var list = byId(prefix + '-several-list');
     var submitButton = byId(prefix + '-submit');
     var chooseButton = byId(prefix + '-choose');
-    // {file, name, sentName, isReading, width, height, isSentAsIs, problem, element} per picture, in the order chosen.
+    // {file, pos, name, sentName, isReading, width, height, isSentAsIs, problem, element} per picture; pos: its place in the choice.
     var rows = [];
     var chooseSerial = 0;
     var prepared = null;   // {body, entries}: the first body of the list and the pictures of its run
@@ -173,7 +173,7 @@
       chooseSerial += 1;
       setRows(files.map(function (file, filePos) {
         var sentName = webui.fileChoice.displayName(file.name);
-        return { file: file, name: sentName || 'Image ' + (filePos + 1), sentName: sentName, isReading: true,
+        return { file: file, pos: filePos, name: sentName || 'Image ' + (filePos + 1), sentName: sentName, isReading: true,
           width: 0, height: 0, isSentAsIs: false, problem: '', element: webui.cloneTemplate('tpl-picture-several-row') };
       }));
       list.scrollTop = 0;
@@ -230,13 +230,16 @@
       }));
     }
 
+    // A busy program says nothing about the picture, which can be sent again.
     function refuseRow(row, error) {
-      row.problem = error.message;
+      row.problem = error.code === 'busy' ? '' : error.message;
       setRows(rows);
     }
 
-    // The first accepted picture also takes the refused ones off the list.
+    // The first accepted picture also takes the refused ones off the list; a stopped one returns to its
+    // place, unless the user chose other pictures meanwhile.
     function entryOf(row, rowPos) {
+      var serial = chooseSerial;
       return { name: row.name, makeBody: function () {
         return makeBody(row);
       }, onEnd: function (error) {
@@ -248,6 +251,12 @@
           rows = rows.filter(isSendable);
         }
         removeRow(row);
+      }, onStopped: function () {
+        if (serial === chooseSerial) {
+          setRows(rows.concat(row).sort(function (first, second) {
+            return first.pos - second.pos;
+          }));
+        }
       } };
     }
 
@@ -280,7 +289,11 @@
     }
 
     byId(prefix + '-several-clear').addEventListener('click', function () {
-      showRefusal('');
+      var busyText = config.busyText();
+      showRefusal(busyText, true);
+      if (busyText) {
+        return;
+      }
       clear();
       chooseButton.focus();
     });

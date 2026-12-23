@@ -917,8 +917,8 @@ Several images: "Image 3 of 11 · Enlarging part 12 of 48", or "Image 4 of 11 ·
 Sending the image" while none runs. Each result goes to the recent list at once. The end
 says "11 enlarged images are ready." and shows the last one, or the error area says "9 of
 11 enlarged images were made." and '"bad.jpg": <its sentence> Also not made: "b.jpg".' Stop
-keeps the results made; images that were not sent stay in the list, and so does one
-refused during the run, with its sentence.
+keeps the results made, and the other images are in the list again, ready to start. An image
+refused during the run stays there with its sentence.
 Cards show the input picture (`input_url`, a quarter of the
 pixels); the large view shows the result. While Image Enlarge is `unusable`,
 the "Enlarge" of a large view (`#image-enlarge`, reason in

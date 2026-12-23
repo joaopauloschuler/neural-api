@@ -334,7 +334,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 | Optional: `resultActionIds: {reuse, remove}` | IDs of the result panel buttons that act on the current output. Speak, Music and Synth Sound set both keys. The component puts Keep (`#<screen>-keep`) before the `remove` button and sets the Save link `#<screen>-download` for each output. |
 | Optional: `onStarted(body, job)`, `onRefused(body, error)` | Called with the body the server accepted and its job, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDone(job)` | Called when a followed job ends with an output, before the result shows |
-| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null)}` instead (a named run) |
+| Optional: `batchBodies(body)`, `batchPartName`, `showsFirstOfBatch` | Several jobs from one submit (Speak, Image, Image Enlarge and Cut Out): the bodies to send, made once from the form's body (one body: a normal submit); the word in "Image 2 of 4 · Step 12 of 25"; true to show the first output at the end (Speak), not the last. See "Several jobs from one submit" below. Image Enlarge and Cut Out return entries `{name, makeBody(), onEnd(error or null), onStopped()}` instead (a named run) |
 | `isRefusalForAll(error)`, with entries from `batchBodies` | Whether every later entry would get the same refusal, or the program does not answer: the sending ends |
 | Optional: `onBatchEnd(outputIds)` | Called when all jobs of one submit ended, before the result shows, with the ids of the outputs still listed, in order. With it, several outputs do not play while another screen is open (Speak) |
 | Optional: `resultName(output)`, `thumbnailUrl(output)` | The title and the picture of a result in Recent results on [Home](#home). Without them: the clip's text or description, and no picture |
@@ -378,7 +378,8 @@ A closed tab loses the batch: its jobs run on, and Activity can stop them.
 
 A named run (`batchBodies` returned entries; the first belongs to the body already made):
 `postEntry` awaits each `makeBody()` at its turn, adds the first body's `model` and posts
-it; an upload no job took is deleted. `onEnd(null)` tells that the entry's job was accepted.
+it; an upload no job took is deleted. `onEnd(null)` tells that the entry's job was accepted,
+`onStopped()` that this job was stopped or lost in a restart of the program (`entriesByJob`).
 A refusal calls `onEnd(error)`, is noted in `batch.failures` and the sending goes on, unless
 `isRefusalForAll(error)`. `batch.entryPositions` gives the entry of each accepted job, for
 the count in the progress text and the name of a failed job; `batchEndError` words the
@@ -911,7 +912,9 @@ decides the refusals from the limits known at that time. `firstBody` uploads the
 usable picture for `requestBody`; `batchBodies` gives the entries of the named run (see
 [Task screens](#task-screens-clientjstaskscreenjs)) only for that body, so "Enlarge
 again" stays one job. A picture is read again at its turn (`blobWithinLimits`) and leaves the list
-when its job is accepted. An upload refused with `busy` (another tab sends) is tried again up to 5 times.
+when its job is accepted; when that job is stopped it returns to its place, unless other pictures
+were chosen meanwhile. An upload refused with `busy` (another tab sends) is tried again up to 5
+times; after that the picture can still be started again.
 
 `createPictureScreen` returns `{choice, taskScreen, compareView}` (`compareView` is null without
 `#<prefix>-compare`).

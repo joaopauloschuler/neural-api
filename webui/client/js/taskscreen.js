@@ -53,6 +53,7 @@
     var batch = null;
     // Several jobs of one submit give one notification; not with a player, which would start in a hidden page.
     var hasRunNotice = Boolean(config.batchBodies) && !config.playerId;
+    var entriesByJob = {};        // job id -> the entry of a named run it was started from, until it ends
     var runJobIds = {};           // the jobs of such runs, also ended ones: the jobs list may lag
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
     var recentRequest = null;     // pending list request and the first row requested by Show more
@@ -213,6 +214,10 @@
       stopTracking();
       webui.setDisabledReason(stopButton, 'stopping', null);
       webui.jobs.refresh().catch(function () {});
+      if (job.state === 'cancelled') {
+        returnEntry(job.id);
+      }
+      delete entriesByJob[job.id];
       if (batch) {
         finishBatchJob(job, hadFocus);
         return;
@@ -314,6 +319,8 @@
       stopTracking();
       finishedIds = {};
       runJobIds = {};
+      Object.keys(entriesByJob).forEach(returnEntry);
+      entriesByJob = {};
       webui.setDisabledReason(stopButton, 'stopping', null);
       if (batch) {
         noteBatchError('The program was restarted, which ended this task. Press ' +
@@ -356,9 +363,21 @@
       runJobIds[firstJob.id] = true;
     }
 
-    // config.batchBodies returned entries {name, makeBody(), onEnd(error)}, whose bodies are made at their turn.
+    // config.batchBodies returned entries {name, makeBody(), onEnd(error), onStopped()}: bodies made at their turn.
     function isNamedRun(bodies) {
       return bodies.length > 0 && typeof bodies[0].makeBody === 'function';
+    }
+
+    function noteEntryAccepted(entry, jobId) {
+      entriesByJob[jobId] = entry;
+      entry.onEnd(null);
+    }
+
+    // The job was stopped, or lost with the program: its entry can be started again.
+    function returnEntry(jobId) {
+      if (entriesByJob[jobId]) {
+        entriesByJob[jobId].onStopped();
+      }
     }
 
     // A batch of one job needs no record, except a named run: restoreRunningJob finds that job.
@@ -462,6 +481,11 @@
       function isPosting() {
         return batch === ownBatch && ownBatch.isPosting;
       }
+      function showEnd() {
+        if (batch === ownBatch && !tracked) {
+          showNextBatchJob();
+        }
+      }
       saveBatch();
       try {
         for (var bodyPos = 1; bodyPos < bodies.length && isPosting(); bodyPos += 1) {
@@ -499,7 +523,7 @@
           ownBatch.entryPositions.push(bodyPos);
           ownBatch.sentCount += 1;
           if (ownBatch.names) {
-            bodies[bodyPos].onEnd(null);
+            noteEntryAccepted(bodies[bodyPos], reply.job.id);
           }
           saveBatch();
           if (!tracked) {
@@ -516,14 +540,12 @@
         ownBatch.isPosting = false;
         // A reload during a POST also fails as lost contact; the reloaded page must not show that, and
         // the end, which drops the record, waits until a page that is going away is gone.
-        if (!isContactLost) {
+        if (isContactLost) {
+          window.setTimeout(showEnd, LEAVING_PAGE_MS);
+        } else {
           saveBatch();
+          showEnd();
         }
-        window.setTimeout(function () {
-          if (batch === ownBatch && !tracked) {
-            showNextBatchJob();
-          }
-        }, isContactLost ? LEAVING_PAGE_MS : 0);
       }
     }
 
@@ -748,7 +770,7 @@
         // The user went on from the linked result.
         leaveLink();
         if (isNamedRun(bodies)) {
-          bodies[0].onEnd(null);
+          noteEntryAccepted(bodies[0], reply.job.id);
         }
         if (bodies.length > 1) {
           startBatch(bodies, reply.job);
