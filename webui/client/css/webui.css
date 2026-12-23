@@ -2440,9 +2440,10 @@ h4[tabindex="-1"]:focus {
   margin-bottom: 0.75rem;
 }
 
-/* The Image form draws a new image or edits the chosen one (data-mode on #image-form). */
-#image-form[data-mode="draw"] [data-show-mode="edit"],
-#image-form[data-mode="edit"] [data-show-mode="draw"] {
+/* The Image form draws a new image, edits the chosen one or starts from it (data-mode on #image-form). */
+#image-form[data-mode="draw"] [data-show-mode]:not([data-show-mode~="draw"]),
+#image-form[data-mode="edit"] [data-show-mode]:not([data-show-mode~="edit"]),
+#image-form[data-mode="start"] [data-show-mode]:not([data-show-mode~="start"]) {
   display: none !important;
 }
 

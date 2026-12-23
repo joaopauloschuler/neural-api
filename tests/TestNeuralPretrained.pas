@@ -59134,6 +59134,9 @@ begin
       AssertEquals(Entry.Get('name', '') + ' notice', '', Notice);
       Img2Img.Strength := Entry.Get('strength', 0.0);
       CheckSD15ConditionedParity(Pipeline, Entry);
+      AssertEquals(Entry.Get('name', '') + ' step count', FSD15StepCount,
+        Pipeline.Img2ImgStepCount(TJSONObject(FSD15Oracle).Get('steps', 0),
+        Img2Img.Strength));
     end;
     // diffusers get_default_height_width rounds the sides down.
     SourceImage.ReSize(17, 13, 3);

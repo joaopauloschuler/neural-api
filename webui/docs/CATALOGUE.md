@@ -193,6 +193,8 @@ pipeline has `HighResScale`), so every Stable Diffusion entry offers it and
 `csWebUIImageHighResScales`: 1.5 or 2) and `defaults.highres_strength` (the strength of
 a request without one, above 0 and at most 1); without them the family's 1.5
 and 0.5 apply. The loader refuses both for a family without the high res fix.
+Starting from a picture (`HasStartImage`, `limits.start_image`) also belongs to
+the family; no entry field changes it.
 
 The catalogue object keeps each entry's `IsAddedByUser` (`added_by_user`,
 true only for the models the user adds) and reads every file into a list that

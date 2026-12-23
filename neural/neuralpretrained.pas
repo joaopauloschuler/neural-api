@@ -13830,8 +13830,11 @@ type
     // times HighResScale, rounded to a multiple of VaeScaleFactor.
     procedure HighResSizeFor(Width, Height: integer; out HighResWidth,
       HighResHeight: integer);
-    // The steps (OnStep events) of a highres run's second pass for StepCount,
-    // at HighResStrength with the current sampler, whatever HighResScale is.
+    // The steps (OnStep events) an img2img run at Strength makes of StepCount
+    // with the current sampler; raises when the strength leaves none.
+    function Img2ImgStepCount(StepCount: integer; Strength: double): integer;
+    // Img2ImgStepCount of a highres run's second pass: at HighResStrength,
+    // whatever HighResScale is.
     function HighResPassStepCount(StepCount: integer): integer;
     // Encodes Prompt (and the negative prompt, in the same text encoder load).
     procedure Generate(const Prompt: string; Width, Height, StepCount: integer;
@@ -115205,22 +115208,28 @@ begin
   HighResHeight := HighResSide(Height, FHighResScale, VaeScaleFactor);
 end;
 
-function TStableDiffusionPipeline.HighResPassStepCount(
-  StepCount: integer): integer;
+function TStableDiffusionPipeline.Img2ImgStepCount(StepCount: integer;
+  Strength: double): integer;
 var
-  PassImg2Img: TStableDiffusionImg2Img;
+  Img2Img: TStableDiffusionImg2Img;
   UseSigmaSchedule: boolean;
   Schedule: TNeuralIntegerArray;
   SigmaSchedule: TNNetSigmaSchedule;
 begin
-  PassImg2Img := TStableDiffusionImg2Img.Create();
+  Img2Img := TStableDiffusionImg2Img.Create();
   try
-    PassImg2Img.Strength := FHighResStrength;
-    Result := PlanSteps(StepCount, false, PassImg2Img, UseSigmaSchedule,
-      Schedule, SigmaSchedule);
+    Img2Img.Strength := Strength;
+    Result := PlanSteps(StepCount, false, Img2Img, UseSigmaSchedule, Schedule,
+      SigmaSchedule);
   finally
-    PassImg2Img.Free;
+    Img2Img.Free;
   end;
+end;
+
+function TStableDiffusionPipeline.HighResPassStepCount(
+  StepCount: integer): integer;
+begin
+  Result := Img2ImgStepCount(StepCount, FHighResStrength);
 end;
 
 procedure TStableDiffusionPipeline.StartHighResPass(Latents: TNNetVolume;

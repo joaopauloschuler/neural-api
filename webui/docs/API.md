@@ -716,7 +716,7 @@ page does not send a file twice. The first chat request that names a waiting
 upload moves it to the store's held list (`TWebUIUploadStore.Borrow`), apart
 from the waiting list and its cap; later requests of the conversation name the
 same id again, as often as they need, also twice in one request. Image
-Enlarge, Image edit and Transcribe take only waiting uploads, once, as before:
+Enlarge, Image, Image edit and Transcribe take only waiting uploads, once, as before:
 a held id is not theirs.
 
 - The held list keeps at most `csWebUIMaxHeldUploads` (40) uploads and
@@ -1043,7 +1043,8 @@ Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
 "strength": 0.5}}`; only `prompt` is required;
 an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
 `name` of one of the entry's size presets (case ignored); without either the
-first preset is used. Text to image only. `seed` absent or `"random"`: the
+first preset is used. With Stable Diffusion the body may also name a picture
+to start from ("Start image" below). `seed` absent or `"random"`: the
 job picks one (`PickWebUISeed`, on the compute thread) and records it in
 `info.seed`. The HTTP thread checks the request:
 
@@ -1060,6 +1061,11 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `karras_sigmas_invalid` | `karras_sigmas` is not true or false |
 | 400 `karras_sigmas_unused` | `karras_sigmas` is true and the sampler that would run does not use it ("DDIM does not use the Karras schedule. Turn "Karras schedule" off, or choose DPM++ 2M or Euler under Advanced."); false is always accepted |
 | 400 `sampler_not_offered` | `sampler` or `karras_sigmas` for a family without a sampler choice, Qwen-Image ("Qwen-Image 2.1 has no sampler choice. Leave "sampler" and "karras_sigmas" out for this model.") |
+| 400 `start_image_not_offered` | `upload`, `output` or `strength` for a family that cannot start from an image, Qwen-Image |
+| 400 `strength_without_image` | `strength` without `upload` or `output` |
+| 400 `strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
+| 400 `start_image_highres_fix` | An image to start from together with `highres_fix` ("The high res fix does not work with an image to start from. Turn "High res fix" off, or remove the image.") |
+| 400 `start_image_steps_too_few` | Steps (sent or the default) times `strength`, rounded down, is 0 (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
 | 400 `highres_fix_not_offered` | `highres_fix` for a family without it, Qwen-Image ("Qwen-Image 2.1 has no high res fix. Leave "highres_fix" out for this model.") |
 | 400 `highres_fix_invalid` | `highres_fix` is not an object, has no `scale`, or has a field other than `scale` and `strength` |
 | 400 `highres_scale_out_of_range` | `scale`, rounded to 4 decimals as it is stored and run (`WebUISettingNumber`: 1.00001 is 1), is not a number above 1 and at most 4 (`csWebUIImageMaxHighResScale`, the library's limit) |
@@ -1068,6 +1074,20 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `highres_size_too_large` | An enlarged side is above `side_max` ("With the high res fix, 512 × 768 pixels become 768 × 1152 pixels; a side may be at most 1024 pixels. Choose a smaller size, or turn "High res fix" off.") |
 | 400 `highres_steps_too_few` | Steps (sent or the default) times the strength, rounded down, is 0: the refining pass would run no step (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
 | 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
+| 400 `name_invalid`, `source_missing`, `source_invalid`, `image_too_large`, 404 `source_unknown`, `upload_unknown` | The image to start from, as Image Enlarge; `source_missing` only for both `upload` and `output`. Checked last, because it takes the upload |
+
+Start image (Stable Diffusion only, `HasStartImage` in `csWebUIImageFamilies`;
+the library's `TStableDiffusionImg2Img`): the source fields of Image Edit,
+`"upload"` with an optional `"name"`, or `"output": {"kind", "id"}`, and
+`"strength"`, how much to change the picture: above 0, at most 1, default
+0.6. A low strength keeps the picture, a high one follows the prompt. One
+picture makes one image of `width` x `height`. The job lays a see-through
+picture over white, cuts out the largest centred part with the shape of the
+image, resizes it (PIL Lanczos) and keeps it as the input (`input_url`), so
+the input and the output line up. It runs the last `Trunc(steps * strength)`
+steps (`Img2ImgStepCount`). Every sampler, the negative prompt, guidance and
+the seed work as without a picture. The upload is deleted when the job ends;
+an output source is copied, never changed.
 
 Sampler (Stable Diffusion only; the ids and names are the library's
 `csNNetSamplerOptions` in `neuraldiffusion`, which `examples/StableDiffusion
@@ -1095,7 +1115,7 @@ and `HighResStrength`; as `examples/StableDiffusion --highres-scale`):
 object `{"scale", "strength"?}` makes it there first (pass 1), enlarges the
 decoded picture by `scale` (PIL Lanczos) and runs the last `Trunc(steps *
 strength)` steps at the enlarged size from it (pass 2; the job counts them
-with `HighResPassStepCount`), same prompt, seed,
+with `Img2ImgStepCount`), same prompt, seed,
 guidance and sampler. `strength` absent or `null`: the entry's
 `defaults.highres_strength`. The enlarged size is each side times `scale`,
 rounded to a multiple of `size_multiple` (`ImageHighResSize`, the library's
@@ -1109,19 +1129,22 @@ hold the enlarged size is found when the job runs. A failed graphics card
 call ends the job with the graphics card sentence below; when the computer
 runs out of main memory, the operating system ends the server process and no
 sentence is shown. Every other field of the
-request combines with it (each offered sampler runs image to image).
+request combines with it (each offered sampler runs image to image), except
+an image to start from.
 
 Otherwise it submits a compute job of kind `image`, titled `Image · <start
 of the prompt>`; `result` holds `checkpoint`, `stage`,
 `generating_started_ms` and at the end `output`: `settings` are the checked
 request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
 `guidance`, `seed`, `sampler`, `karras_sigmas` when sent; `highres_fix` when
-sent, as `{"scale", "strength"}` with the strength used), `info` is
+sent, as `{"scale", "strength"}` with the strength used; `source` and the
+`strength` used with an image to start from), `info` is
 `{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
 "sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
 `width` and `height` the PNG's (the enlarged size with the high res fix),
 `steps` the steps asked, `step_count` the denoising passes the pipeline ran
-(both passes of a high res fix)
+(both passes of a high res fix; only the steps that `strength` leaves with an
+image to start from, whose size as read is in `input_width` and `input_height`)
 (`guidance` is the scale the pipeline applied: 1 when guidance was off)
 (PNDM runs one more than asked), `scheduler` the scheduler class of the
 checkpoint's `scheduler_config.json` (Stable Diffusion only; Qwen-Image's
@@ -1135,8 +1158,10 @@ Diffusion, RGBA for Qwen-Image 2.1, whose VAE decodes an alpha channel.
 
 Progress: one step per denoising pass with the detail `Step i of n`, where
 `n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
-does not show as "Step 26 of 25"). With the high res fix `n` is the steps of
-both passes (25 and `HighResPassStepCount(25)` = 12: 37) and the detail
+does not show as "Step 26 of 25"). With an image to start from `n` is the
+steps that `strength` leaves (25 at 0.6: 15), and the detail is `Reading the
+image` while the job reads and encodes it. With the high res fix `n` is the steps of
+both passes (25 and `Img2ImgStepCount(25, 0.5)` = 12: 37) and the detail
 names the pass: `Pass 1 of 2 · step 12 of 37`, then `Pass 2 of 2: enlarging
 to 768 × 768` from pass 1's decode on, while pass 1 is decoded, enlarged and
 encoded (the library's phases there: `sdphLoadVae` for the first size's
@@ -1212,7 +1237,10 @@ entry sets them) for Stable Diffusion (`ImageDefaultsJSON`). A family with
 the high res fix (`HasHighResFix` in `csWebUIImageFamilies`, Stable
 Diffusion) adds `limits.highres_fix`: `{"scales": [1.5, 2], "scale_max": 4}`, the
 scales the page offers and the largest a request may ask; Qwen-Image has
-none, and the page shows the switch only when it is there. The size multiple, the native side
+none, and the page shows the switch only when it is there. A family that can
+start from an image adds `limits.start_image`: `{"strength_default": 0.6,
+"input_pixels_max", "input_side_max", "upload_bytes_max"}`, the last three the
+upload store's limits. The size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
 under a lock and read again when the entry's files change), not per request;
@@ -1471,7 +1499,7 @@ output source). Refusals
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
 
 The source fields are checked by `CheckImageSourceRequest`
-(`server/uwebuiuploads.pas`), which Image Edit shares; the job reads the
+(`server/uwebuiuploads.pas`), which Image and Image Edit share; the job reads the
 source with `ReadImageSource`. The upload is taken (`TWebUIUploadStore.Take`) last; from then on it is used
 once and deleted when its job ends, whatever the outcome (done, failed,
 cancelled, cancelled while queued: `TWebUIJob.Finished`), and when the request
@@ -1709,8 +1737,8 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale" | "cutout", "id"}`); a text-to-image record has no
-`source`, which is how the page tells the two apart. `info` is that of
+`{"kind": "image" | "upscale" | "cutout", "id"}`). A record with `source` and
+`strength` is not an edit: `POST /api/image` made it from a start image. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
 
@@ -1753,7 +1781,7 @@ VAE encoder included, is read per request and freed after its stage.
    values and the same source (`{"output": {"kind": "image", "id": <the
    source output>}}` for an output source; an upload source is gone, so the
    page takes the copy kept with the edit, `input_url`, and uploads it again).
-6. Image results with `settings.source` stay in the Image gallery with the
+6. Edited images (`settings.source` without `settings.strength`) stay in the Image gallery with the
    other images; Enlarge works on them as on any image.
 
 ## Transcribe

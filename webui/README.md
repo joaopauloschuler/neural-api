@@ -47,7 +47,9 @@ By default it listens on 127.0.0.1, so only this computer can reach it.
   edits a picture by an instruction ("Make the red ball blue"): choose, drop or
   paste one, or press Edit on an earlier result. With Stable Diffusion the
   "High res fix" switch makes the picture, then enlarges it 1.5 or 2 times and
-  refines it.
+  refines it. Stable Diffusion can also start from a picture you choose: "How
+  much to change" sets whether the result stays close to it or follows the
+  description.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution. This model comes with the program. Up to 20 pictures
   chosen at once are enlarged one after another. Its Video

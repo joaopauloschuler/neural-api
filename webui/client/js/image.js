@@ -2,7 +2,7 @@
  * image.js -- the Image screen: the description, the size presets of the
  * image model, the Advanced settings (empty box = the model's default; the
  * sampler of a Stable Diffusion model starts on its default), the optional
- * picture to change for a model that edits (image-choice.js), and
+ * picture to change (a model that edits) or to start from (image-choice.js), and
  * webui.createTaskScreen for POST /api/image or POST /api/image-edit and the
  * gallery of GET /api/outputs/image. Sizes, ranges and defaults come from the
  * image model's "sizes", "limits" and "defaults" in GET /api/checkpoints/<id>.
@@ -39,6 +39,9 @@
   var resultImage = byId('image-result-image');
   var samplerSelect = byId('image-sampler');
   var karrasBox = byId('image-karras');
+  var strengthSlider = byId('image-strength');
+  // The model's default until the user, the remembered form or a reuse sets one; in percent.
+  var strengthDefault = webui.defaultedSlider(strengthSlider, showStrength, true);
   var advanced = webui.taskScreen.advancedSettings('image', ADVANCED_FIELDS);
   var imageCount = webui.taskScreen.countChoice('image', 'images');
   var limits = null;            // "limits" of the image model in GET /api/checkpoints/<id>
@@ -51,6 +54,21 @@
   var reusedSamplerName = '';   // the sampler of a reused image, until the select shows
   var shownSamplersKey = '';
   var taskScreen = null;
+
+  // How much a start image is changed, as "strength": above 0, at most 1.
+  function chosenStrength() {
+    return Number(strengthSlider.value) / 100;
+  }
+
+  // The slider's percent of a strength; the product alone gives 57.99999999999999 for 0.58.
+  function strengthPercent(strength) {
+    return Number((strength * 100).toFixed(2));
+  }
+
+  function showStrength() {
+    byId('image-strength-value').textContent = strengthSlider.value + '%';
+    strengthSlider.setAttribute('aria-valuetext', strengthSlider.value + '% changed');
+  }
 
   function sizeValue(width, height) {
     return width + 'x' + height;
@@ -318,7 +336,7 @@
 
   // True when the next new image runs the high res fix.
   function isHighResOn() {
-    return !highResBox.hidden && !isEditing() && highResSwitch.checked && !highResSwitch.disabled &&
+    return !highResBox.hidden && formMode() === 'draw' && highResSwitch.checked && !highResSwitch.disabled &&
       runningHighResScale() !== null;
   }
 
@@ -400,9 +418,13 @@
     chosenHighResScale = scale === defaults.highres_scale ? null : scale;
     renderHighRes();
   });
-  sizeOptions.addEventListener('change', renderHighRes);
+  sizeOptions.addEventListener('change', function () {
+    // The chosen picture shows the size it becomes.
+    choice.render();
+    renderHighRes();
+  });
 
-  // ------------------------------------------------------------ editing
+  // ------------------------------------------------------------ the chosen picture
 
   // The image model that edits: the chosen one when it can, else the first on disk that can.
   function editModel() {
@@ -415,19 +437,33 @@
     })[0] || null;
   }
 
-  // The picture area shows while the chosen model is on the server and edits.
   function isEditOffered() {
     var selected = webui.checkpoints.selected('image');
     return Boolean(selected && selected.can_edit);
   }
 
-  function isEditing() {
-    return isEditOffered() && choice.chosen() !== null;
+  // "limits.start_image" of a model that can start from a picture, once its details are here; else null.
+  function startLimitsOf(entry) {
+    return entry && !entry.can_edit && entry.limits && entry.limits.start_image ? entry.limits.start_image : null;
+  }
+
+  // The picture area shows while the chosen model is on the server and takes a picture.
+  function isPictureOffered() {
+    return isEditOffered() || startLimitsOf(webui.checkpoints.selected('image')) !== null;
+  }
+
+  // What the form sends: 'draw' (a new image), 'edit' (the chosen picture changed) or
+  // 'start' (a new image that starts from the chosen picture).
+  function formMode() {
+    if (!isPictureOffered() || choice.chosen() === null) {
+      return 'draw';
+    }
+    return isEditOffered() ? 'edit' : 'start';
   }
 
   // An edit's job; without a job, what the form would send.
   function isEditJob(job) {
-    return job ? /^Edit · /.test(job.title || '') : isEditing();
+    return job ? /^Edit · /.test(job.title || '') : formMode() === 'edit';
   }
 
   // "limits.edit" of a model that edits, once its details are here; else null.
@@ -440,15 +476,15 @@
     return isEditOffered() ? editLimitsOf(webui.checkpoints.selected('image')) : null;
   }
 
-  // The input limits of an edit with the entry, in the words of the shared picture checks.
+  // The input limits of the entry's picture, in the words of the shared picture checks.
   function inputLimitsOf(entry) {
-    var edit = editLimitsOf(entry);
-    return edit ? { side_max: edit.input_side_max, pixels_max: edit.input_pixels_max,
-      upload_bytes_max: edit.upload_bytes_max, taker: entry.name } : null;
+    var input = editLimitsOf(entry) || startLimitsOf(entry);
+    return input ? { side_max: input.input_side_max, pixels_max: input.input_pixels_max,
+      upload_bytes_max: input.upload_bytes_max, taker: entry.name } : null;
   }
 
-  function editInputLimits() {
-    return isEditOffered() ? inputLimitsOf(webui.checkpoints.selected('image')) : null;
+  function chosenInputLimits() {
+    return inputLimitsOf(webui.checkpoints.selected('image'));
   }
 
   // Python's round(), which the server's size rule uses: a half goes to the even neighbour.
@@ -486,15 +522,18 @@
   var choice = webui.createImageChoice({
     prefix: 'image',
     screen: screen,
-    limits: editInputLimits,
+    limits: chosenInputLimits,
+    // A start image becomes the chosen size, whatever its own is.
     resultSize: function (width, height) {
-      return editedSize(width, height, editLimits());
+      return isEditOffered() ? editedSize(width, height, editLimits()) : baseSize();
     },
-    resultWords: 'the edited image is',
+    resultWords: function () {
+      return isEditOffered() ? 'the edited image is' : 'the new image is';
+    },
     shapeText: function (width, height) {
       return shapeText(width, height, editLimits());
     },
-    isAccepting: isEditOffered,
+    isAccepting: isPictureOffered,
     // Another picture is a change of the form, which ends the Undo of Reuse settings.
     takeFiles: function () {
       taskScreen.forgetReuse();
@@ -521,12 +560,12 @@
     }
   });
 
-  // Draw or edit: the form's data-mode shows its parts; the Steps placeholder is the edit default.
+  // The form's data-mode shows the parts of its mode; the Steps placeholder of an edit is the edit default.
   function showMode() {
-    var isOffered = isEditOffered();
-    var isEditingNow = isOffered && choice.chosen() !== null;
-    byId('image-picture').hidden = !isOffered;
-    form.setAttribute('data-mode', isEditingNow ? 'edit' : 'draw');
+    var mode = formMode();
+    var isEditingNow = mode === 'edit';
+    byId('image-picture').hidden = !isPictureOffered();
+    form.setAttribute('data-mode', mode);
     promptBox.placeholder = isEditingNow ? EDIT_PLACEHOLDER : drawPlaceholder;
     // The line about the model in memory (checkpoints.js) names the submit button by data-label.
     if (isEditingNow !== submitButton.hasAttribute('data-label')) {
@@ -650,33 +689,45 @@
     return webui.taskScreen.excerpt(output.settings && output.settings.prompt, 60) || 'Earlier image';
   }
 
-  // settings.source of an edited image: {kind: 'upload', name} or {kind: 'image' | 'upscale' | 'cutout', id}; null otherwise.
-  function editSource(output) {
+  // settings.source of an image made from a picture: {kind: 'upload', name} or
+  // {kind: 'image' | 'upscale' | 'cutout', id}; null otherwise.
+  function pictureSource(output) {
     var source = webui.taskScreen.outputSource(output);
     return source.kind ? source : null;
   }
 
-  var SOURCE_RESULT_TEXT = { upscale: 'Edited from an enlarged image', cutout: 'Edited from a cut-out' };
-
-  // "Edited from photo.jpg".
-  function editedFromText(source) {
-    if (source.kind === 'upload') {
-      return 'Edited from ' + (source.name || 'a chosen image');
-    }
-    return SOURCE_RESULT_TEXT[source.kind] || 'Edited from an earlier image';
+  // Only an image that started from its picture has a strength; the others with a picture are edits.
+  function isStartedFromPicture(output) {
+    return pictureSource(output) !== null && typeof output.settings.strength === 'number';
   }
 
-  // Reuse settings of an edited image: its original output while it is kept, else the copy kept
-  // with the edit. A reply that comes after another choice is dropped (the reserved serial).
+  function isEdited(output) {
+    return pictureSource(output) !== null && !isStartedFromPicture(output);
+  }
+
+  var SOURCE_RESULT_TEXT = { upscale: 'an enlarged image', cutout: 'a cut-out' };
+
+  // "Edited from photo.jpg", or "Started from photo.jpg · 60% changed".
+  function pictureSourceText(output) {
+    var source = pictureSource(output);
+    var picture = source.kind === 'upload' ? source.name || 'a chosen image'
+      : SOURCE_RESULT_TEXT[source.kind] || 'an earlier image';
+    return isEdited(output) ? 'Edited from ' + picture
+      : 'Started from ' + picture + ' · ' + strengthPercent(output.settings.strength) + '% changed';
+  }
+
+  // Reuse settings of an image made from a picture: its original output while it is kept, else the copy
+  // kept with the image. A reply that comes after another choice is dropped (the reserved serial).
   function choosePictureOf(output) {
-    var source = editSource(output);
+    var source = pictureSource(output);
     var serial = choice.reserve(source.kind === 'upload' ? source.name || '' : '');
     if (!serial) {
       webui.announce(UPLOAD_WAIT_TEXT);
       return;
     }
     function fail() {
-      choice.fail(serial, 'The original image of this edit could not be loaded; choose it again.');
+      choice.fail(serial, isEdited(output) ? 'The original image of this edit could not be loaded; choose it again.'
+        : 'The image this one started from could not be loaded; choose it again.');
     }
     function chooseKeptCopy() {
       if (!output.input_url) {
@@ -709,6 +760,10 @@
     defaults = entry.defaults || {};
     renderSizes(entry);
     renderSamplers();
+    if (limits.start_image) {
+      strengthDefault.setDefault(strengthPercent(limits.start_image.strength_default));
+      showStrength();
+    }
     byId('image-negative-prompt-box').hidden = !limits.negative_prompt;
     showMode();
     renderHighRes();
@@ -741,7 +796,8 @@
       karras: karrasOverride === null ? '' : karrasOverride,
       karrasSampler: karrasSampler,
       highRes: highResSwitch.checked,
-      highResScale: chosenHighResScale
+      highResScale: chosenHighResScale,
+      strength: chosenStrength()
     });
   }
 
@@ -769,17 +825,23 @@
       chosenHighResScale = typeof values.highResScale === 'number' ? values.highResScale : null;
       reusedHighResScale = values.reusedHighResScale || null;
     }
+    if (typeof values.strength === 'number' && values.strength > 0) {
+      strengthDefault.setChosen(strengthPercent(values.strength));
+      showStrength();
+    }
     if (limits) {
       renderSamplers();
       renderHighRes();
+      choice.render();
     }
     advanced.write(values, negativeBox.value.trim() !== '' || chosenSampler !== '' || karrasOverride !== null);
   }
 
   function validate(values) {
     showGuidanceHints(values);
-    var isEditingNow = isEditing();
-    var pictureReason = isEditingNow ? choice.reason() : '';
+    var mode = formMode();
+    var isEditingNow = mode === 'edit';
+    var pictureReason = mode === 'draw' ? '' : choice.reason();
     if (pictureReason) {
       return pictureReason;
     }
@@ -795,19 +857,29 @@
     if (limits && negativeCount > limits.max_prompt_chars) {
       return webui.tooLongReason('"Leave out of the image"', negativeCount, limits.max_prompt_chars);
     }
-    return advanced.reason(values) || (isEditingNow ? '' : imageCount.seedReason(values, limits));
+    return advanced.reason(values) || (mode === 'draw' ? imageCount.seedReason(values, limits)
+      : mode === 'start' ? tooFewStepsReason(values) : '');
   }
 
-  // An edit makes one image.
+  // The server's start_image_steps_too_few rule, before any upload; '' when a step is left.
+  function tooFewStepsReason(values) {
+    var typedSteps = webui.readNumberBox(byId('image-steps'), true).value;
+    var steps = typedSteps !== null ? typedSteps : defaults.steps;
+    return Math.floor(steps * values.strength) < 1 ? 'Raise Steps or "How much to change": ' + steps +
+      (steps === 1 ? ' step' : ' steps') + ' at ' + strengthPercent(values.strength) + '% leaves no step to run.' : '';
+  }
+
+  // A chosen picture makes one image.
   function batchBodies(body) {
     return body.upload || body.output ? [body] : imageCount.bodies(body);
   }
 
-  // The size as width and height; only the Advanced values the user typed. An edit
-  // uploads its picture first and sends no size and no sampler.
+  // The size as width and height; only the Advanced values the user typed. A chosen
+  // picture is uploaded first; an edit sends no size and no sampler.
   function requestBody(values) {
     hideReuseNote();
-    if (isEditing()) {
+    var mode = formMode();
+    if (mode === 'edit') {
       return choice.sourceBody().then(function (body) {
         body.prompt = values.prompt;
         if (values.negativePrompt.trim() !== '' && !byId('image-negative-prompt-box').hidden) {
@@ -837,7 +909,13 @@
     if (isHighResOn()) {
       body.highres_fix = { scale: runningHighResScale() };
     }
-    return advanced.addToBody(values, body);
+    if (mode === 'start') {
+      body.strength = values.strength;
+    }
+    advanced.addToBody(values, body);
+    return mode === 'draw' ? body : choice.sourceBody().then(function (source) {
+      return Object.assign(source, body);
+    });
   }
 
   // "Reuse settings": prompt, size, model, every value and the seed as Fixed; only
@@ -856,7 +934,6 @@
       seed: Number.isInteger(info.seed) ? info.seed : ''
     };
     var note = byId('image-reuse-note');
-    var source = editSource(output);
     webui.setTextIfChanged(note, isOnDisk ? '' : 'The model of this image is not on the server; the other' +
       ' settings were left as they are.');
     note.hidden = isOnDisk;
@@ -870,8 +947,10 @@
       return seedValues;
     }
     webui.checkpoints.select('image', checkpoint.id);
-    if (source) {
+    if (pictureSource(output)) {
       choosePictureOf(output);
+    }
+    if (isEdited(output)) {
       return {
         prompt: seedValues.prompt,
         negativePrompt: seedValues.negativePrompt,
@@ -896,18 +975,18 @@
       karras: typeof info.karras_sigmas === 'boolean' ? info.karras_sigmas : '',
       karrasSampler: info.sampler || '',
       reusedSamplerName: info.sampler_name || '',
+      strength: settings.strength,
       seedMode: Number.isInteger(info.seed) ? 'fixed' : 'random',
       seed: Number.isInteger(info.seed) ? info.seed : ''
     };
   }
 
-  // "512 × 512 · 25 steps · DPM++ 2M Karras · took 1 min 12 s"; an edit starts with "Edited from photo.jpg";
+  // "512 × 512 · 25 steps · DPM++ 2M Karras · took 1 min 12 s", after the pictureSourceText of one;
   // a high res fix adds its first size: "768 × 768 (high res fix from 512 × 512)".
   function detailText(output) {
     var info = output.info || {};
     var settings = output.settings || {};
-    var source = editSource(output);
-    var parts = source ? [editedFromText(source)] : [];
+    var parts = pictureSource(output) ? [pictureSourceText(output)] : [];
     if (info.width && info.height) {
       parts.push(info.width + ' × ' + info.height + (settings.highres_fix && settings.width && settings.height
         ? ' (high res fix from ' + settings.width + ' × ' + settings.height + ')' : ''));
@@ -926,7 +1005,7 @@
 
   function altText(output) {
     var prompt = (output.settings && output.settings.prompt) || '';
-    return editSource(output) ? 'Edited: ' + prompt : prompt;
+    return isEdited(output) ? 'Edited: ' + prompt : prompt;
   }
 
   var compareView = webui.createCompareView('image', 'edited', {
@@ -939,9 +1018,11 @@
     alt: altText
   });
 
-  // An edited image shows its original over it (input_url), as Image Enlarge does.
+  // An image made from a picture shows it over the result (input_url), as Image Enlarge does.
   function renderResult(output) {
     var prompt = (output.settings && output.settings.prompt) || '';
+    compareView.setResultWords(isStartedFromPicture(output) ? 'new' : 'edited',
+      isStartedFromPicture(output) ? 'New' : 'Edited');
     compareView.show(output);
     showEditBlock(byId('image-edit'), false, output);
     webui.pictureScreens.refreshActions();
@@ -956,10 +1037,9 @@
     card.setAttribute('data-image-id', output.id);
     var thumbnail = webui.field(card, 'thumbnail');
     thumbnail.src = output.url;
-    var isEdited = editSource(output) !== null;
-    webui.setTextIfChanged(webui.field(card, 'prompt'), (isEdited ? 'Edited: ' : '') + prompt);
+    webui.setTextIfChanged(webui.field(card, 'prompt'), altText(output));
     var openButton = card.querySelector('[data-action="open"]');
-    openButton.setAttribute('aria-label', 'Show this ' + (isEdited ? 'edited ' : '') + 'image large: ' +
+    openButton.setAttribute('aria-label', 'Show this ' + (isEdited(output) ? 'edited ' : '') + 'image large: ' +
       webui.taskScreen.excerpt(prompt, 60));
     webui.pictureScreens.wireCardActions(card, 'image', output, imageName(output));
     var editButton = card.querySelector('[data-action="edit"]');
@@ -1005,7 +1085,7 @@
     task: 'image',
     kind: 'image',
     endpoint: function (body) {
-      return body.upload || body.output ? '/api/image-edit' : '/api/image';
+      return (body.upload || body.output) && body.strength === undefined ? '/api/image-edit' : '/api/image';
     },
     submitLabel: function (job) {
       return isEditJob(job) ? 'Edit' : 'Generate';
@@ -1017,11 +1097,11 @@
       return isEditJob(job) ? 'The edited image is ready.' : 'The image is ready.';
     },
     deleteTitle: function (output) {
-      return editSource(output) ? 'Delete this edited image?' : 'Delete this image?';
+      return isEdited(output) ? 'Delete this edited image?' : 'Delete this image?';
     },
     deleteText: function (output) {
       return '"' + webui.taskScreen.excerpt(output.settings && output.settings.prompt) + '"' +
-        (editSource(output) ? ' and the copy of its original kept with it are' : ' is') + ' deleted from the server.';
+        (pictureSource(output) ? ' and the copy of its original kept with it are' : ' is') + ' deleted from the server.';
     },
     deletedAnnouncement: 'Image deleted.',
     deleteFailureTitle: 'The image was not deleted.',

@@ -9293,6 +9293,7 @@ function RunWebUISelfTest(): integer;
   var
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
     FixtureDir, TempRoot, OldCacheDir, Body, ImageDir, FirstId, FirstBytes,
       ErrorCodes, Phases, RandomSeedText, SdDir, QwenDir, QwenTokenizerFile,
       QwenVaeFile, SdBytes, QwenGuidedBytes, WideBytes, WideRequest,
@@ -9486,6 +9487,170 @@ function RunWebUISelfTest(): integer;
         Phases := Server.JobObject.Arrays['phases'].AsJSON;
     end;
 
+    // POST /api/image that starts from a picture: the refusals, the steps, the
+    // picture used, and plain images unchanged by one.
+    procedure StartImageChecks();
+    const
+      csPlainRequest = '{"prompt": "a red cat", "model": "pico-sd-dpm",' +
+        ' "steps": 4, "seed": 7}';
+    var
+      UploadId, PlainId, PlainBytes, StartBytes, StartRequest: string;
+      Settings: TJSONObject;
+      IsSame: boolean;
+
+      // A request for "a red cat" with 4 steps and seed 7; Fields: more of it.
+      function StartBody(const Fields: string): string;
+      begin
+        Result := '{"prompt": "a red cat", "model": "pico-sd-dpm", "steps": 4,' +
+          ' "seed": 7, ' + Fields + '}';
+      end;
+
+      function UploadField(const Id: string): string;
+      begin
+        Result := '"upload": "' + Id + '"';
+      end;
+
+      function IsWaiting(const Id: string): boolean;
+      begin
+        Result := FileExists(Uploads.UploadsDir + Id + '.png');
+      end;
+
+      // "WxH r,g,b" of the last output's input picture, the colour at (X, Y).
+      function InputPixel(X, Y: integer): string;
+      var
+        Picture: TFPMemoryImage;
+        Colour: TFPColor;
+      begin
+        Result := '';
+        if Server.OutputOfJob() = nil then exit;
+        Picture := TFPMemoryImage.Create(0, 0);
+        try
+          Picture.LoadFromFile(ImageDir + Server.OutputOfJob().Get('id', '') +
+            '.input.png');
+          Colour := Picture.Colors[X, Y];
+          Result := Format('%dx%d %d,%d,%d', [Picture.Width, Picture.Height,
+            Colour.Red shr 8, Colour.Green shr 8, Colour.Blue shr 8]);
+        finally
+          Picture.Free;
+        end;
+      end;
+
+    begin
+      UploadId := Server.PostUpload(SamplePng(48, 16, false));
+      ErrorCodes := Server.Refusal('/api/image', '{"prompt": "x", "model":' +
+        ' "pico-qwen", ' + UploadField(UploadId) + '}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "model": "pico-qwen",' +
+        ' "strength": 0.5}') + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0.5')) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0.00001, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 1.5, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": "x", ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"highres_fix": {"scale": 2}, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"strength": 0.2, ' +
+        UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"output": {"kind": "image",' +
+        ' "id": "20200101-000000-000"}, ' + UploadField(UploadId))) + ', ' +
+        Server.Refusal('/api/image', StartBody('"output": {"kind": "image",' +
+        ' "id": "20200101-000000-000"}'));
+      Check((ErrorCodes = '400 start_image_not_offered, 400' +
+        ' start_image_not_offered, 400 strength_without_image, 400' +
+        ' strength_out_of_range, 400 strength_out_of_range, 400' +
+        ' strength_out_of_range, 400 strength_out_of_range, 400' +
+        ' start_image_highres_fix, 400 start_image_steps_too_few, 400' +
+        ' source_missing, 404 source_unknown') and IsWaiting(UploadId),
+        'image: the refusals of a picture to start from leave the upload' +
+        ' waiting: ' + ErrorCodes);
+
+      IsDone := GenerateImage(csPlainRequest, 'done');
+      PlainBytes := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+      if IsDone then PlainId := Server.OutputOfJob().Get('id', '');
+      IsDone := WatchImage(StartBody('"strength": 0.5, "name": "photo.png", ' +
+        UploadField(UploadId)), '', 'done');
+      Output := Server.OutputOfJob();
+      if IsDone and (Output <> nil) then
+      begin
+        Info := Output.Objects['info'];
+        Settings := Output.Objects['settings'];
+        StartBytes := ServedPng(Output, PngWidth, PngHeight);
+        Check((StartBytes <> '') and (StartBytes <> PlainBytes) and
+          (PngWidth = 16) and (PngHeight = 16) and
+          (Info.Get('steps', 0) = 4) and (Info.Get('step_count', 0) = 2) and
+          (Info.Get('input_width', 0) = 48) and (Info.Get('input_height', 0) = 16)
+          and (Server.JobObject.Get('step', 0) = 2) and
+          (Server.JobObject.Get('step_count', 0) = 2) and
+          (Pos('Image · a red cat', Server.JobObject.Get('title', '')) = 1) and
+          (Settings.Get('strength', 0.0) = 0.5) and
+          (Settings.Objects['source'].AsJSON =
+          '{ "kind" : "upload", "name" : "photo.png" }') and
+          (Settings.Count = 7) and not IsWaiting(UploadId),
+          'image: a start image at strength 0.5 runs 2 of the 4 steps asked;' +
+          ' settings keep the source and the strength; the upload is gone: ' +
+          Output.AsJSON);
+        // Column 16 of the 48 x 16 picture: 16 * 37 + 11, 16 * 5 + 23, 16.
+        Check(InputPixel(0, 1) = '16x16 91,103,16', 'image: the input kept is' +
+          ' the centre of the 48 x 16 picture at the output''s size: ' +
+          InputPixel(0, 1));
+        Check((Pos(csWebUIImageReadingSourceText, Details) > 0) and
+          (Pos('Step 1 of 2', Details) > 0) and
+          (Pos('to edit', Details) = 0) and (Pos('new size', Details) = 0) and
+          (Phases = '[]'), 'image: a start image reports "Reading the image",' +
+          ' then its own steps:' + Details + ' ' + Phases);
+      end
+      else Check(false, 'image: a start image makes an image: ' + Phases);
+
+      StartRequest := StartBody('"output": {"kind": "image", "id": "' + PlainId +
+        '"}');
+      IsDone := GenerateImage(StartRequest, 'done');
+      StartBytes := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
+      IsSame := IsDone and (StartBytes <> '') and (StartBytes <> PlainBytes) and
+        SameValue(Server.OutputOfJob().Objects['settings'].Get('strength', 0.0),
+        0.6, 1e-9) and
+        (Server.OutputOfJob().Objects['settings'].Objects['source'].Get('id', '') =
+        PlainId) and GenerateImage(StartRequest, 'done') and
+        (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = StartBytes);
+      Check(IsSame and FileExists(ImageDir + PlainId + '.png'), 'image: an' +
+        ' earlier output starts an image at the default strength 0.6 and stays;' +
+        ' the same seed gives identical PNG bytes ' + Phases);
+      IsSame := GenerateImage(csPlainRequest, 'done') and (PlainBytes <> '') and
+        (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = PlainBytes);
+      UploadId := Server.PostUpload(SamplePng(20, 30, false));
+      IsDone := WatchImage(StartBody('"strength": 1, ' + UploadField(UploadId)),
+        'Step 2', 'cancelled');
+      Check(IsDone and (Server.OutputOfJob() = nil) and not IsWaiting(UploadId)
+        and (FilesIn(ImageDir, '.tmp') = ''), 'image: Stop during a start image' +
+        ' leaves no file, and the upload is gone:' + Details);
+      Check(IsSame and GenerateImage(csPlainRequest, 'done') and
+        (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = PlainBytes),
+        'image: a plain image has identical PNG bytes before a start image,' +
+        ' after one and after a stopped one ' + Phases);
+
+      IsDone := GenerateImage(StartBody(UploadField(Server.PostUpload(
+        SamplePng(16, 16, true)))), 'done');
+      // Black at half opacity (alpha $80 of $FF) over white.
+      Check(IsDone and (InputPixel(0, 0) = '16x16 127,127,127'), 'image: a' +
+        ' see-through picture is laid over white: ' + InputPixel(0, 0));
+      IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-sd",' +
+        ' "steps": 4, "size": "wide", ' + UploadField(Server.PostUpload(
+        SamplePng(4096, 8, false))) + '}', 'done');
+      Body := InputPixel(0, 0);
+      Check(IsDone and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) <> '')
+        and (PngWidth = 32) and (PngHeight = 16) and (Pos('32x16 ', Body) = 1),
+        'image: a 4096 x 8 picture starts a 32 x 16 image: ' + Body + ' ' +
+        Phases);
+      IsDone := GenerateImage(StartBody('"sampler": "pndm", "strength": 0.5, ' +
+        UploadField(Server.PostUpload(SamplePng(8, 8, false)))), 'done');
+      Check(IsDone and (Server.JobObject.Get('step', 0) =
+        Server.OutputOfJob().Objects['info'].Get('step_count', -1)) and
+        (Pos('16x16 ', InputPixel(0, 0)) = 1), 'image: a start image with PNDM,' +
+        ' from a picture smaller than the output ' + Phases);
+    end;
+
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures') + '/';
@@ -9593,9 +9758,13 @@ function RunWebUISelfTest(): integer;
     Catalogue.LoadFromJSONText(ImageCatalogueText('[{"name": "Square", "width":' +
       ' 16, "height": 16}, {"name": "Wide", "width": 32, "height": 16}]',
       '{"steps": 2}'), 'image-test.json');
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
     try
-      Server.Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, Server.Store));
+      Uploads.RemoveAllFiles();
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIImageFeature.Create(Catalogue,
+        Server.Store, Uploads));
       ImageDir := Server.Store.KindDir('image');
       Body := Server.Start('image');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
@@ -9624,9 +9793,13 @@ function RunWebUISelfTest(): integer;
         ' model''s own ("auto") without Karras sigmas: ' + Body);
       Check(Pos('"seed_max" : 2147483647, "highres_fix" : { "scales" :' +
         ' [1.5000000000000000E+000, 2.0000000000000000E+000], "scale_max" :' +
-        ' 4.0000000000000000E+000 }, "samplers" :', Body) > 0,
+        ' 4.0000000000000000E+000 }, "start_image" : { "strength_default" :' +
+        ' 5.9999999999999998E-001, "input_pixels_max" : 4194304,' +
+        ' "input_side_max" : 4096, "upload_bytes_max" : 33554432 },' +
+        ' "samplers" :', Body) > 0,
         'image: the pico SD limits offer the high res fix at 1.5 and 2 (at most' +
-        ' 4 through the API) with no pixel limit of its own: ' + Body);
+        ' 4 through the API) with no pixel limit of its own, and a picture to' +
+        ' start from: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
       Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
         ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +
@@ -9645,8 +9818,9 @@ function RunWebUISelfTest(): integer;
       Body := Server.Call('GET', '/api/checkpoints/pico-qwen', '');
       Check((Pos('"samplers" : [] }', Body) > 0) and (Pos('"model_sampler"',
         Body) = 0) and (Pos('"sampler" :', Body) = 0) and
-        (Pos('highres', Body) = 0),
-        'image: the Qwen-Image details offer no sampler and no high res fix: ' +
+        (Pos('highres', Body) = 0) and (Pos('start_image', Body) = 0),
+        'image: the Qwen-Image details offer no sampler, no high res fix and' +
+        ' no picture to start from: ' +
         Body);
       Check((Pos('"negative_prompt_needs_guidance" : true, "size_multiple" : 32,' +
         ' "side_min" : 32, "side_max" : 2048, "pixels_max" : 2097152,' +
@@ -10025,6 +10199,8 @@ function RunWebUISelfTest(): integer;
         'image: after that Stop the same high res request makes identical PNG' +
         ' bytes ' + Phases);
 
+      StartImageChecks();
+
       // Qwen-Image 2.1: no word list fails the load with the load sentence.
       IsDone := GenerateImage(csQwenSevenSeedRequest, 'failed');
       Check(IsDone and (Pos('Pico Qwen could not be loaded (', Server.JobObject.Get(
@@ -10200,6 +10376,7 @@ function RunWebUISelfTest(): integer;
         ' PNG bytes) ' + Phases);
     finally
       Server.Free;
+      Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
       RemoveFolderTree(TempRoot);

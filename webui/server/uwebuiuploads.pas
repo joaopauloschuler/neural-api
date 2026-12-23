@@ -377,6 +377,9 @@ procedure DeleteSourceUpload(const Source: TWebUISourceFile);
 // (an upload moves); raises EWebUIOutputError with the sentence for the user.
 procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
+// Image (W, H, 4) of 0..255 becomes RGB (W, H, 3) laid over white, for a
+// model whose pictures have no transparency.
+procedure LayImageOverWhite(Image: TNNetVolume);
 
 type
   // A job whose input is one file of CheckImageSourceRequest (Image Enlarge,
@@ -2347,6 +2350,31 @@ begin
       csWebUIMaxUploadPixels);
   except
     on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
+  end;
+end;
+
+procedure LayImageOverWhite(Image: TNNetVolume);
+var
+  Color, Alpha: TNNetVolume;
+  PixelPos, ChannelPos: integer;
+  Opacity: TNeuralFloat;
+begin
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  try
+    SplitColorAndAlpha(Image, Color, Alpha);
+    for PixelPos := 0 to Alpha.Size - 1 do
+    begin
+      Opacity := Alpha.FData[PixelPos] / 255;
+      for ChannelPos := 0 to Color.Depth - 1 do
+        Color.FData[PixelPos * Color.Depth + ChannelPos] := Opacity *
+          Color.FData[PixelPos * Color.Depth + ChannelPos] +
+          (1 - Opacity) * 255;
+    end;
+    Image.Copy(Color);
+  finally
+    Color.Free;
+    Alpha.Free;
   end;
 end;
 

@@ -1236,13 +1236,19 @@
               </div>
             </div>
             <div class="mb-3">
-              <label class="form-label" for="image-prompt"><span data-show-mode="draw">Describe the image</span><span data-show-mode="edit">What to change</span></label>
+              <label class="form-label" for="image-prompt"><span data-show-mode="draw start">Describe the image</span><span data-show-mode="edit">What to change</span></label>
               <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting&#10;(Ctrl+Enter generates)"></textarea>
               <div class="form-text" id="image-reuse-note" hidden></div>
             </div>
-            <fieldset class="mb-3" id="image-size" data-show-mode="draw" hidden>
+            <div class="mb-3" id="image-strength-box" data-show-mode="start">
+              <label class="form-label slider-label" for="image-strength"><span>How much to change</span><output id="image-strength-value" for="image-strength">60%</output></label>
+              <input type="range" class="form-range" id="image-strength" min="5" max="100" step="5" value="60" aria-describedby="image-strength-help">
+              <div class="form-text" id="image-strength-help">Low keeps the picture. High follows the description.</div>
+            </div>
+            <fieldset class="mb-3" id="image-size" data-show-mode="draw start" hidden>
               <legend class="form-label">Size</legend>
               <div class="size-options" id="image-size-options"></div>
+              <div class="form-text" data-show-mode="start">The image is cropped to the chosen shape.</div>
             </fieldset>
             <fieldset class="mb-3" id="image-count" data-show-mode="draw" hidden>
               <legend class="form-label">Number of images</legend>
@@ -1286,7 +1292,7 @@
                 <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help image-guidance-time"><div class="form-text" id="image-guidance-help">How closely the result follows the description.</div></div>
                 <p class="form-text advanced-grid-full mb-0" id="image-guidance-time" hidden>Guidance above 1 about doubles the time for each step.</p>
                 <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default.</p>
-                <div class="advanced-grid-full" id="image-sampler-box" data-show-mode="draw" hidden>
+                <div class="advanced-grid-full" id="image-sampler-box" data-show-mode="draw start" hidden>
                   <label class="form-label" for="image-sampler">Sampler</label>
                   <select class="form-select" id="image-sampler" aria-describedby="image-sampler-help image-sampler-notice"></select>
                   <div class="form-text" id="image-sampler-help">How each step removes noise. The default suits most images.</div>
@@ -1312,7 +1318,7 @@
             <p class="swap-note" id="image-swap-note" hidden></p>
             <p class="file-choice-status" id="image-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="image-submit-reason">
-              <span data-show-mode="draw"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate</span><span data-show-mode="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</span>
+              <span data-show-mode="draw start"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate</span><span data-show-mode="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="image-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop

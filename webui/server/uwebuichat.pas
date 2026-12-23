@@ -245,7 +245,7 @@ function ReadUploadParts(RequestObject: TJSONObject;
 implementation
 
 uses
-  neuralvolume, neuraldatasets, neuralimageresize, neuralpretrained,
+  neuralvolume, neuraldatasets, neuralpretrained,
   neuralgemma4mm;
 
 const
@@ -514,33 +514,6 @@ begin
   ErrorObject.Add('uploads', StringArrayJSON(MissingIds));
   SendJSON(AResponse, 404, TJSONObject.Create(['error', ErrorObject]));
   WriteLn('[error 404] ', AttachmentGoneText(FirstKind));
-end;
-
-// Image (W,H,4), 0..255, as RGB (W,H,3) laid over white (the model's
-// picture has no transparency).
-procedure LayImageOverWhite(Image: TNNetVolume);
-var
-  Color, Alpha: TNNetVolume;
-  PixelPos, ChannelPos: integer;
-  Opacity: TNeuralFloat;
-begin
-  Color := TNNetVolume.Create;
-  Alpha := TNNetVolume.Create;
-  try
-    SplitColorAndAlpha(Image, Color, Alpha);
-    for PixelPos := 0 to Alpha.Size - 1 do
-    begin
-      Opacity := Alpha.FData[PixelPos] / 255;
-      for ChannelPos := 0 to Color.Depth - 1 do
-        Color.FData[PixelPos * Color.Depth + ChannelPos] := Opacity *
-          Color.FData[PixelPos * Color.Depth + ChannelPos] +
-          (1 - Opacity) * 255;
-    end;
-    Image.Copy(Color);
-  finally
-    Color.Free;
-    Alpha.Free;
-  end;
 end;
 
 { TWebUIChatCheckpoint }

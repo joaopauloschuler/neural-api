@@ -153,6 +153,8 @@ type
     // A request may ask for the high res fix ("highres_fix"); the enlarged
     // size obeys the side limit only.
     HasHighResFix: boolean;
+    // POST /api/image may start from a picture ("strength").
+    HasStartImage: boolean;
     // The pipeline changes a picture by an instruction (POST /api/image-edit).
     CanEdit: boolean;
   end;
@@ -598,6 +600,8 @@ const
   csWebUIImageMaxHighResScale = 4.0;
   csWebUIImageDefaultHighResScale = 1.5;
   csWebUIImageDefaultHighResStrength = 0.5;
+  // How much an image changes the picture it starts from, 0 to 1.
+  csWebUIImageDefaultStartStrength = 0.6;
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
@@ -1101,13 +1105,13 @@ const
     (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
      IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: true; HasHighResFix: true;
+     HasSamplers: true; HasHighResFix: true; HasStartImage: true;
      CanEdit: false),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
      IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: false; HasHighResFix: false;
+     HasSamplers: false; HasHighResFix: false; HasStartImage: false;
      CanEdit: true));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
@@ -1338,6 +1342,12 @@ begin
     Result.Add('highres_fix', TJSONObject.Create(['scales', Scales,
       'scale_max', WebUISettingNumber(csWebUIImageMaxHighResScale)]));
   end;
+  if Info.HasStartImage then
+    Result.Add('start_image', TJSONObject.Create(['strength_default',
+      WebUISettingNumber(csWebUIImageDefaultStartStrength),
+      'input_pixels_max', csWebUIMaxUploadPixels,
+      'input_side_max', csWebUIMaxUploadSide,
+      'upload_bytes_max', csWebUIMaxUploadBytes]));
   Samplers := TJSONArray.Create;
   Result.Add('samplers', Samplers);
   if not Info.HasSamplers then exit;

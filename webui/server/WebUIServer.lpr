@@ -222,7 +222,8 @@ begin
   Handler.AddFeature(TWebUISynthFeature.Create(OutputStore));
   Handler.AddFeature(TWebUISynthStudioFeature.Create(SynthSessionStore,
     OutputStore, Ffmpeg));
-  Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore,
+    UploadStore));
   Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore));

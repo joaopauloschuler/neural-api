@@ -386,7 +386,7 @@ Synth Sound, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids f
 
 | `config` key | Holds |
 | --- | --- |
-| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`). `endpoint` may be a function of the body (Image uses `/api/image-edit` for a body with `upload` or `output`). With `task` null (Synth Sound), the form skips the model and memory checks and omits `model` from the render request. |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`). `endpoint` may be a function of the body (Image uses `/api/image-edit` for a body with `upload` or `output` and no `strength`). With `task` null (Synth Sound), the form skips the model and memory checks and omits `model` from the render request. |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body or a promise of it. Image Enlarge uploads the image first and shows any rejection in the error area. For tasks that use a model, the component adds the selected checkpoint id as `model`. |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
@@ -751,7 +751,7 @@ open Advanced. The body sends `sampler` only when it is not the default and
 made for). The body sends the chosen
 preset as `width` and `height`. "Number of images" (`count` in the remembered
 form; Reuse settings leaves it alone) starts one job per image: a fixed seed
-goes up by one per image, a random one is left out, and an edit always starts
+goes up by one per image, a random one is left out, and a chosen picture always starts
 one job. The progress text is the server's detail
 ("Step 12 of 25"). The result figure sets the image's `width` and `height`
 from `info` before its `src`, so the page does not jump while it loads, `alt`
@@ -774,7 +774,7 @@ the server; the other settings were left as they are."). A gallery card's image 
 view. The saved file's name is `image-<id>.png`.
 
 **High res fix**: for a model whose `limits.highres_fix` is there (Stable
-Diffusion), `#image-highres` shows below the sizes (hidden while editing):
+Diffusion), `#image-highres` shows below the sizes (hidden while a picture is chosen):
 the switch `#image-highres-switch` "High res fix", its hint, and while it is
 on `#image-highres-size` (`aria-live="polite"`): "Enlarges 1.5× to 768 × 768
 pixels", the enlarged size of the chosen preset in the server's rule (each
@@ -818,7 +818,7 @@ the model's name in the sentences), whose result size is the server's rule
 at least one multiple; `r` = width / height) and whose shape check refuses an
 edited side above `limits.edit.side_max` with the server's
 `image_shape_not_supported` sentence. With an image chosen `#image-form` gets
-`data-mode="edit"` (else `draw`); the Steps placeholder becomes
+`data-mode="edit"` (`formMode()`); the Steps placeholder becomes
 `defaults.edit_steps`, the body is the choice's source (`upload` and `name`
 after `POST /api/uploads`, or `output`) with `prompt`, `negative_prompt` and
 the typed Advanced values, without size and sampler, sent to
@@ -827,8 +827,9 @@ detail is "Preparing the model for this request", the progress text of an
 edit adds the part of the last part line: "(part 2 of 5)"; `phaseRules(job)`
 words the same lines "Reading the model (part 2 of 5)" (three parts for a new
 image), so both count alike. The result goes through
-`webui.createCompareView('image', 'edited')`; `settings.source` makes the
-caption start with "Edited from photo.jpg" and the card text with "Edited: ".
+`webui.createCompareView('image', 'edited')`; `settings.source` without
+`settings.strength` makes the caption start with "Edited from photo.jpg" and
+the card text with "Edited: ".
 `webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
 Image Enlarge and Cut Out) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
@@ -845,6 +846,20 @@ file (no `name` when the source had none), else fails with "The original
 image of this edit could not be loaded; choose it again."; of a new image it
 removes a chosen image. `#image-submit` carries `data-label="Edit"` only while
 editing.
+
+**Starting from a picture**: a model with `limits.start_image` (Stable
+Diffusion) shows the same picture choice, with those limits and no shape check;
+the result size is the chosen size. With an image chosen the form's mode is
+`start`: "Number of images" and the high res fix are hidden, and the slider
+`#image-strength` shows (percent; its default is
+`limits.start_image.strength_default`). The body is that of a new image with the
+choice's source and `strength`, sent to `POST /api/image`. While Steps times
+the strength leaves no step, Generate is disabled with the reason. A record
+with `settings.source` and `settings.strength` reads "Started from photo.jpg ·
+60% changed", never "Edited", and its compare view ends in "New". Reuse
+settings fills the form as for a new image, with the slider and the picture
+(as for an edit). Choosing the other model keeps the picture and changes the
+mode. The Edit buttons and Home's file choice always edit.
 
 ## Music
 
@@ -1649,7 +1664,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | --- | --- |
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
-| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
+| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to"), or a function that gives them |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Classify, Image edit); called before the smaller `File` replaces the chosen one |
 | Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Image edit); called when the user crops or undoes a crop |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons` | One more refusal ('' when none); the others are passed on to the file choice |
@@ -1720,6 +1735,9 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `<prefix>-compare-control`. The three screens use the file choice's CSS classes, `image-choice-figure` and
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
+
+`setResultWords(word, endLabel)` changes `resultWord` and the visible name of the
+result's end (Image: "Edited" or "New").
 
 `setBackground(item)` puts a background choice's item (`backgroundCss`) behind the
 result's see-through pixels, as CSS on `<prefix>-result-image`; with "See-through" the checkerboard shows.
