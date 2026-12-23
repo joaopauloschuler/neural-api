@@ -361,6 +361,7 @@ type
 
   // A picture whose pixels the engine asks for only when it encodes them, not
   // while it still holds the soft tokens. The caller owns it like Data.
+  // Coded by Claude (AI).
   TChatImageSource = class
   public
     Width, Height: integer;
@@ -4353,8 +4354,14 @@ begin
   Source.Tokens := nil;
   SetLength(Source.Mask, 0);
   if Assigned(Attachment.ImageSource) and (Attachment.Kind = cakImage) then
+  begin
+    if (Attachment.ImageSource.Width < 1) or
+      (Attachment.ImageSource.Height < 1) then
+      raise ENeuralChatError.Create('TChatEngine: an image source without' +
+        ' Width and Height');
     SizeImageSource(Attachment.ImageSource.Width, Attachment.ImageSource.Height,
-      GenOpt, Source, SizeSettings)
+      GenOpt, Source, SizeSettings);
+  end
   else if Attachment.Data = nil then
     raise ENeuralChatError.Create('TChatEngine: an attachment without data')
   else if Attachment.Kind = cakImage then
@@ -4440,7 +4447,7 @@ begin
       begin
         SourcePixels := Source.ImageSource.CreatePixels();
         Pixels := SourcePixels;
-        if (Pixels.SizeX <> Source.ImageSource.Width) or
+        if (Pixels = nil) or (Pixels.SizeX <> Source.ImageSource.Width) or
           (Pixels.SizeY <> Source.ImageSource.Height) or (Pixels.Depth <> 3) then
           raise ENeuralChatError.Create('TChatEngine: the pixels of an image' +
             ' source are not (Width,Height,3) RGB');

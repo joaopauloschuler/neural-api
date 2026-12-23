@@ -23369,6 +23369,24 @@ begin
   end;
 end;
 
+type
+  // Gives a copy of Pixels (nil: none) and counts the calls.
+  // Coded by Claude (AI).
+  TCountingImageSource = class(TChatImageSource)
+  public
+    Pixels: TNNetVolume;
+    CreateCount: integer;
+    function CreatePixels(): TNNetVolume; override;
+  end;
+
+function TCountingImageSource.CreatePixels(): TNNetVolume;
+begin
+  Inc(CreateCount);
+  if Pixels = nil then exit(nil);
+  Result := TNNetVolume.Create();
+  Result.Copy(Pixels);
+end;
+
 // TChatEngine with attachments on the tiny_gemma4mm checkpoint: a picture
 // and a sound clip go in as one placeholder id each and come out as the
 // oracle's reply (towers + Gemma4StreamPrefill + greedy steps). The cache is
@@ -23497,6 +23515,66 @@ var
     while E.CachedTokens[Result] >= 0 do Inc(Result);
   end;
 
+  // Refed, which feeds every prompt again, gets ImgA from an image source: the
+  // ids and logits of its Data, the pixels asked for once, bad pixels refused.
+  procedure CheckImageSource();
+  var
+    Source: TCountingImageSource;
+    DataLogits: TNNetVolume;
+    TurnCnt: integer;
+
+    procedure SourceTurn();
+    begin
+      Refed.GenerateFromIdsWithAttachments(Prompt, [ChatImageAttachment(Source),
+        ChatAttachment(cakAudio, WaveA)], Refed.Opt);
+    end;
+
+    procedure CheckRefused(const What: string);
+    var
+      IsRefused: boolean;
+    begin
+      IsRefused := false;
+      try
+        SourceTurn();
+      except
+        on E: ENeuralChatError do IsRefused := true;
+      end;
+      AssertTrue(What + ' refused', IsRefused);
+    end;
+
+  begin
+    DataLogits := TNNetVolume.Create();
+    Source := TCountingImageSource.Create();
+    try
+      Turn(Refed, ImgA, WaveA);
+      DataLogits.Copy(Refed.NN.GetLastLayer().Output);
+      Source.Width := ImgA.SizeX;
+      Source.Height := ImgA.SizeY;
+      Source.ContentHash := ChatContentHash(@ImgA.FData[0],
+        ImgA.Size * SizeOf(TNeuralFloat));
+      CheckRefused('no pixels');
+      Source.Pixels := WaveA;
+      CheckRefused('pixels of another size');
+      Source.Pixels := ImgA;
+      Source.CreateCount := 0;
+      for TurnCnt := 1 to 2 do
+      begin
+        SourceTurn();
+        CheckTurn(Refed, ImgA, WaveA, 'image source');
+        AssertEquals('image source: logits', 0,
+          DataLogits.SumDiff(Refed.NN.GetLastLayer().Output), 0);
+        AssertEquals('image source: re-fed', 0, Refed.LastReusedTokens);
+        AssertEquals('image source: pixels asked for once', 1,
+          Source.CreateCount);
+      end;
+      Source.Width := 0;
+      CheckRefused('no width');
+    finally
+      Source.Free;
+      DataLogits.Free;
+    end;
+  end;
+
 begin
   Cfg := ReadGemma4MultimodalConfigFromJSONFile(
     FixturePath('tiny_gemma4mm_config.json'));
@@ -23592,6 +23670,7 @@ begin
     Refed.GenerateFromIds([2, 5, 7, 9, 4, 11, 6], Refed.Opt);
     AssertEquals('a conversation without them keeps none', 0,
       Refed.RetainedAttachmentCount());
+    CheckImageSource();
 
     // the windowed prefill gives the same ids
     Fresh := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
