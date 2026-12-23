@@ -69,6 +69,10 @@ function MemberArguments(const Arguments: TStringArray;
 // Give the two variables to the commands of this NeuralCoder.
 procedure ExportMemberSettings(const Arguments, KeyVariable: string);
 procedure ExportMemberModel(const Model: string);
+// The variable whose key the new agents need and this process does not have, or ''.
+function MissingKeyVariable(): string;
+// How long StartMembers waits for Count agents.
+function StartTimeoutSeconds(Count: integer): Int64;
 
 // Starts the members at the same time and waits until each listens or has failed.
 // Raises an exception when it started none, or when IsInterrupted became true.
@@ -166,6 +170,18 @@ begin
   if ExportedArguments <> '' then
     SetCommandVariable(csMemberArgumentsVariable, ExportedArguments + #10'--model'#10 +
       Model);
+end;
+
+function MissingKeyVariable(): string;
+begin
+  Result := GetEnvironmentVariable(csMemberKeyVariable);
+  if (Result <> '') and (GetEnvironmentVariable(Result) <> '') then Result := '';
+end;
+
+function StartTimeoutSeconds(Count: integer): Int64;
+begin
+  Result := csStartTimeoutSeconds + Int64(Count - 1) *
+    csStartTimeoutSecondsPerFurtherMember;
 end;
 
 { Records }
@@ -667,19 +683,17 @@ end;
 // The arguments from the environment; raises ENCMessageError when no member can be
 // started with them.
 function LoadMemberArguments(): TStringArray;
-var
-  KeyVariable: string;
 begin
   Result := GetEnvironmentVariable(csMemberArgumentsVariable).Split([#10]);
   if (Length(Result) = 0) or (Trim(Result[0]) = '') then
     raise ENCMessageError.CreateFmt('%s is not set: it holds the arguments of' +
       ' NeuralCoder that name the model of the new agents, one per line, such as' +
       ' the path of a model.', [csMemberArgumentsVariable]);
-  KeyVariable := GetEnvironmentVariable(csMemberKeyVariable);
-  if (KeyVariable <> '') and (GetEnvironmentVariable(KeyVariable) = '') then
-    raise ENCMessageError.CreateFmt('the new agents need the key in %s, and the' +
-      ' commands of NeuralCoder do not get keys. Somebody who has the key can start' +
-      ' them outside of NeuralCoder.', [KeyVariable]);
+  if MissingKeyVariable() <> '' then
+    raise ENCMessageError.CreateFmt('the new agents need the key in %s, which this' +
+      ' process does not have, and no variable names the folder in which ncmsg asks' +
+      ' NeuralCoder for the start. Call ncmsg start directly in a command block, or in' +
+      ' a shell that has the key.', [MissingKeyVariable()]);
   if not FileExists(OwnDirectory() + '/' + csListenerProgram) then
     raise ENCMessageError.CreateFmt('there is no program %s in %s.',
       [csListenerProgram, OwnDirectory()]);
@@ -854,8 +868,7 @@ begin
     finally
       CloseLocks(Locks);
     end;
-    TimeoutSeconds := csStartTimeoutSeconds + (Options.Count - 1) *
-      csStartTimeoutSecondsPerFurtherMember;
+    TimeoutSeconds := StartTimeoutSeconds(Options.Count);
     Deadline := GetTickCount64() + QWord(TimeoutSeconds) * 1000;
     repeat
       if IsInterrupted() then

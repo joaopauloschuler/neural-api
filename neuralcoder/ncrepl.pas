@@ -141,7 +141,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
   SysUtils, StrUtils, nccommand, ncfiles, ncprompt, nctools, nchttpbackend,
-  ncproviders, ncconversation, ncmessages, ncmemberstart, ncpictures;
+  ncproviders, ncconversation, ncmessages, ncmemberstart, ncstartrequest;
 
 type
   TCommandHelp = record
@@ -500,7 +500,7 @@ var
 begin
   BeginInterruptible(FAgentLoop);
   try
-    CommandResult := RunWithPictures(Command, FBackend.TakesPictures(),
+    CommandResult := RunCommandBlock(Command, FBackend.TakesPictures(),
       FAgentLoop.CommandTimeoutSeconds, FAgentLoop.MaxOutputChars,
       FAgentLoop.WorkingDirectory, @FAgentLoop.StopRequested, Pictures,
       @FTerminal.PrintModelText);

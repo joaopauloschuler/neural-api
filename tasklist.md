@@ -5773,10 +5773,6 @@ reviewer.
 - [ ] NC7c — Pictures in the web UI coder: the capability from the catalogue,
       and the names and sizes of the pictures in the `output` event. Needs
       NC14.
-- [ ] NC8c — Agents for a leader whose provider needs an API key: `ncmsg start`
-      refuses inside NeuralCoder, because the commands of the model do not get
-      the key. The leader process, which has it, could start the agents on a
-      request of `ncmsg`, so that no command sees the key.
 - [ ] NC14 — Web UI screen of neuralcoder: a Coder tile on Home and
       `#screen-coder` (`client/js/coder.js`). Header: the model choice, the
       working folder (read-only), New task. Transcript: the reply text, one

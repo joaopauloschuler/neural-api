@@ -119,6 +119,7 @@ type
     FPort: integer;
     FRequestCount: integer;
     FRequest: string;
+    FCommands: string; // of the reply, without what JSON escapes
     FIsSilent, FIsClosedByClient: boolean;
     procedure StopWhenTerminated(Sender: TObject);
     procedure Serve(Sender: TObject; Client: TSocketStream);
@@ -1762,6 +1763,7 @@ begin
   inherited Create({CreateSuspended=}true);
   FServer := TInetServer.Create('127.0.0.1', 0);
   FIsSilent := IsSilent;
+  FCommands := 'ls';
   if IsSilent then FServer.MaxConnections := 1
   else FServer.MaxConnections := 2;
   FServer.AcceptIdleTimeOut := 50;
@@ -1824,7 +1826,7 @@ begin
         'Content-Length: 0'#13#10#13#10
     else
     begin
-      Chunk := OpenAIText('<runcode>ls</runcode>');
+      Chunk := OpenAIText('<runcode>' + FCommands + '</runcode>');
       Answer := 'HTTP/1.1 200 OK'#13#10'Transfer-Encoding: chunked'#13#10#13#10 +
         IntToHex(Length(Chunk), 1) + #13#10 + Chunk + #13#10;
     end;
@@ -3650,6 +3652,33 @@ begin
     'who stops the agents of a leader: ' + Outcome.Output + FileText(Folder + 'second') +
     FileText(Folder + 'lead') + FileText(Folder + 'heir'));
 end;
+
+// A one-shot run of this program with a key, whose commands start an agent.
+procedure TestStartByKeyedLeader(const Folder: string);
+const
+  csKey = 'nc-selftest-marker';
+var
+  Server: TNCLoopbackServer;
+  Outcome: TNCCommandResult;
+begin
+  Server := TNCLoopbackServer.Create();
+  try
+    Server.FCommands := '[ -z $' + csOpenAIKeyVariable + ' ] && echo nokey; ncmsg start;' +
+      ' ncmsg status';
+    Outcome := RunShellCommands('cd ''' + Folder + '''; ' + csOpenAIKeyVariable + '=' + csKey +
+      ' ' + csAgentNameVariable + '=lead ' + csMessageFoldersVariable + '=''' + Folder +
+      ''' timeout 60 ''' + OwnExecutable() + ''' -p x --auto-approve on --max-steps 1' +
+      Format(' --provider openai --endpoint http://127.0.0.1:%d/v1 --model m;' +
+      ' grep -r "nc-selftest-marke[r]" .', [Server.FPort]), 90, 100000);
+  finally
+    Server.Free;
+  end;
+  Check((Pos(#10'nokey'#10'Started agent lead-1 (process ', Outcome.Output) > 0) and
+    (Pos(#10'lead-1 state=', Outcome.Output) > 0) and
+    (Pos('Stopped lead-1 (process ', Outcome.Output) > 0) and
+    (Pos(csKey, Outcome.Output) = 0), 'a leader with a key starts an agent: ' +
+    Outcome.Output + FileText(Folder + 'lead-1.log'));
+end;
 {$ENDIF}
 
 procedure TestMemberArguments();
@@ -3732,6 +3761,7 @@ begin
   TestMemberArguments();
   {$IFDEF LINUX}
   TestInTemporaryFolder(@TestEndOfLeader);
+  TestInTemporaryFolder(@TestStartByKeyedLeader);
   {$ENDIF}
   TestEventSplitter();
   TestMessageBytes();

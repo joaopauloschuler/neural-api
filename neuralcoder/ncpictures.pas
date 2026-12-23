@@ -50,7 +50,10 @@ const
 function RunWithPictures(const Commands: string; TakesPictures: boolean;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; out Pictures: TNCPictures;
-  OnOutput: TNCTextEvent = nil): TNCCommandResult;
+  OnOutput: TNCTextEvent = nil; OnWait: TNCWaitEvent = nil): TNCCommandResult;
+// A new temporary folder for one command block that only this user can enter, with a
+// path delimiter; '' when there can be none.
+function CreateBlockFolder(const Prefix: string): string;
 // Creates the first free numbered folder in Folder. Returns its path with a path
 // delimiter, or '' when there are csMaxBlockPictures already.
 function NewPictureFolder(const Folder: string; out Number: integer): string;
@@ -73,8 +76,7 @@ const
   csMaxNameBytes = 200;
   csMaxSourceFileBytes = 65536;
 
-// A new folder that only this user can enter, '' when there can be none.
-function CreateBlockFolder(): string;
+function CreateBlockFolder(const Prefix: string): string;
 const
   csMaxTries = 100; // another program may take the name first
 var
@@ -82,7 +84,7 @@ var
 begin
   for TryCnt := 1 to csMaxTries do
   begin
-    Result := GetTempFileName('', 'ncpictures');
+    Result := GetTempFileName('', Prefix);
     {$IFDEF UNIX}
     if FpMkdir(Result, &700) = 0 then exit(Result + PathDelim);
     {$ELSE}
@@ -218,18 +220,18 @@ end;
 function RunWithPictures(const Commands: string; TakesPictures: boolean;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
   StopCheck: TNCStopCheck; out Pictures: TNCPictures;
-  OnOutput: TNCTextEvent): TNCCommandResult;
+  OnOutput: TNCTextEvent; OnWait: TNCWaitEvent): TNCCommandResult;
 var
   Folder: string;
 begin
   Pictures := nil;
   Folder := '';
-  if TakesPictures then Folder := CreateBlockFolder();
+  if TakesPictures then Folder := CreateBlockFolder('ncpictures');
   // Also without a folder: this program may itself be a command of a NeuralCoder.
   SetCommandVariable(csPicturesVariable, Folder);
   try
     Result := RunShellCommands(Commands, TimeoutSeconds, MaxOutputChars,
-      WorkingDirectory, StopCheck, OnOutput);
+      WorkingDirectory, StopCheck, OnOutput, OnWait);
     if (Folder <> '') and not Result.Stopped then Pictures := TakePictures(Folder);
   finally
     SetCommandVariable(csPicturesVariable, '');

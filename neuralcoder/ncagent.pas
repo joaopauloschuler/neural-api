@@ -243,7 +243,7 @@ function CommandReport(const CommandResult: TNCCommandResult;
 implementation
 
 uses
-  SysUtils, ncprompt, ncfiles, ncpictures;
+  SysUtils, ncprompt, ncfiles, ncstartrequest;
 
 function CommandReport(const CommandResult: TNCCommandResult;
   TimeoutSeconds: integer): string;
@@ -714,7 +714,7 @@ var
   PicturePos: integer;
 begin
   Event := NewEvent(nakCommandOutput);
-  Event.CommandResult := RunWithPictures(Commands, FBackend.TakesPictures(),
+  Event.CommandResult := RunCommandBlock(Commands, FBackend.TakesPictures(),
     FCommandTimeoutSeconds, FMaxOutputChars, FWorkingDirectory, @StopRequested,
     Pictures);
   // TakeSteps drops the message of a turn that was stopped after the commands ended.

@@ -144,10 +144,17 @@ as an agent and one run as a command of it, only the first stops them.
 
 A new agent gets the model, the provider and the engine flags of its leader through
 `NEURALCODER_MEMBER_ARGUMENTS`. Set this variable to call `ncmsg start` from your own
-shell. Each agent with a local model loads its own copy of it. The commands of
-NeuralCoder do not get API keys, so a leader whose provider needs one cannot start
-agents; start them from a shell that has the key, with `--name` of the leader and
-always the same `--folder`: such starts count and number the agents of that folder only.
+shell. Each agent with a local model loads its own copy of it.
+
+The commands of NeuralCoder do not get API keys. When the provider needs one,
+`ncmsg start` writes a request into a private folder that exists only while its command
+block runs, and NeuralCoder itself starts the agents: under its own name only, and with
+its own model and settings. A start that is not complete when the block ends is
+cancelled. The key is only in the environment of these processes, never in a file or an
+argument; a process of the same user can read it there through `/proc`, as it can for
+the leader. You can also start agents from a shell that has the key, with `--name` of the
+leader and always the same `--folder`: such starts count and number the agents of that
+folder only.
 
 ## Environment variables
 

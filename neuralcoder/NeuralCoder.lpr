@@ -44,7 +44,7 @@ uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Classes, SysUtils,
   neuralchatengine, ncbackend, ncapproval, ncagent, nclocalbackend,
   nchttpbackend, ncproviders, ncprompt, StrUtils, nccommand, ncfiles, nctools, ncmessages,
-  ncmemberstart, ncrepl, nclisten, ncselftest;
+  ncmemberstart, ncstartrequest, ncrepl, nclisten, ncselftest;
 
 type
   TAgentOptions = record
@@ -575,9 +575,13 @@ begin
   end;
   ResolveProvider(AgentOptions, ChatOptions);
   if MessageSettings.AgentName <> '' then
+  begin
     ExportMemberSettings(MemberArguments(Arguments, ChatOptions.ModelDir),
       IfThen(AgentOptions.Provider.Key <> '',
       csKeyVariables[AgentOptions.Provider.Provider]));
+    ServeStartRequests(MessageSettings.AgentName,
+      csKeyVariables[AgentOptions.Provider.Provider], AgentOptions.Provider.Key);
+  end;
   Task := ChatOptions.Prompt;
   IsInteractive := not IsListener and not AgentOptions.HasTask and
     HandleIsTerminal(StdInputHandle);

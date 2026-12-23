@@ -31,7 +31,7 @@ Coded by Claude (AI).
 uses
   {$IFDEF UNIX}BaseUnix, ctypes,{$ENDIF}
   Classes, SysUtils, StrUtils, Math, nccommand, ncfiles, ncmessages, ncmembers,
-  ncmemberstart, nctext, nctesting;
+  ncmemberstart, ncstartrequest, ncbackend, ncpictures, nctext, nctesting;
 
 const
   csDescription = 'ncmsg: messages between agents: send, read, wait; start and stop agents';
@@ -348,7 +348,8 @@ begin
   Write(Lines);
 end;
 
-// Returns the exit code. Every problem that stops all of it says so.
+// Returns the exit code. Every problem that stops all of it says so. Without the key
+// that the agents need, NeuralCoder starts them on request.
 function StartAgents(const Options: TMessageCommand): integer;
 const
   csNothingDone = ' No agent was started.';
@@ -357,7 +358,8 @@ var
   Starts: TNCMemberStarts;
   Started: TNCMemberStart;
   Folder: TNCMessageFolder;
-  StartedNames, FailedNames: string;
+  StartedNames, FailedNames, RequestFolder: string;
+  Answer: TNCStartAnswer;
 begin
   if Options.Count < 1 then
     raise ENCMessageError.Create('--count must be a whole number of at least 1.' +
@@ -375,6 +377,9 @@ begin
     raise ENCMessageError.CreateFmt('The working directory %s does not exist or is' +
       ' not a directory.' + csNothingDone, [Start.WorkingDirectory]);
   CatchInterrupt();
+  RequestFolder := '';
+  if MissingKeyVariable() <> '' then
+    RequestFolder := GetEnvironmentVariable(csStartRequestsVariable);
   try
     Start.FurtherFolders := MessageFoldersOfPaths(Concat(
       TStringArray.Create(Options.Folder), Options.GroupFolders));
@@ -384,10 +389,18 @@ begin
           ' names one folder per line.', [csMessageFoldersVariable]);
     Start.Folder := Start.FurtherFolders[0];
     Delete(Start.FurtherFolders, 0, 1);
-    Starts := StartMembers(Start, @WasInterrupted);
+    if RequestFolder = '' then Starts := StartMembers(Start, @WasInterrupted);
   except
     on E: ENCStartInterrupted do raise;
     on E: Exception do raise ENCMessageError.Create(E.Message + csNothingDone);
+  end;
+  if RequestFolder <> '' then
+  begin
+    Answer := RequestStart(RequestFolder, Start, @WasInterrupted);
+    Write(Answer.Output);
+    Flush(Output);
+    Write(StdErr, Answer.ErrorOutput);
+    exit(Answer.ExitCode);
   end;
   StartedNames := '';
   FailedNames := '';
@@ -1076,6 +1089,142 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF LINUX}
+type
+  // Stops a command block once a file exists.
+  // Coded by Claude (AI).
+  TStopFile = class(TObject)
+  private
+    FPath: string;
+  public
+    function Exists(): boolean;
+  end;
+
+function TStopFile.Exists(): boolean;
+begin
+  Result := FileExists(FPath);
+end;
+
+// This program as a leader that has a key; a shell script stands in for NeuralCoder.
+// It tells whether it got the key, and never listens in the folder slow.
+procedure TestStartRequests(const Folder: string);
+const
+  csKeyVariable = 'NC_SELFTEST_KEY';
+  csKey = 'nc-selftest-marker';
+  csKeyPattern = '"nc-selftest-marke[r]"'; // does not match itself
+  csScript = '#!/bin/sh'#10'[ "$' + csKeyVariable + '" = ' + csKey +
+    ' ] && echo key=right || echo key=wrong'#10'trap "exit 0" TERM'#10 +
+    'case $PWD in */slow) ;; *) echo "Listening for messages: agent' +
+    ' $NEURALCODER_AGENT_NAME, folders x";; esac'#10'while :; do sleep 0.1; done'#10;
+  csAsk = 'ask() { printf -- "$1" >"${R}7.new"; mv "${R}7.new" "${R}7.request";' +
+    ' until [ -e "${R}7.answer" ]; do sleep 0.05; done; cat "${R}7.answer";' +
+    ' rm "${R}7.answer"; }; ';
+  csValid = '--name=boss\0--folder=${F}t\0--directory=/\0';
+  csBlockEnd = 'Error: the command block ended before the start was complete.';
+var
+  Outcome: TNCCommandResult;
+  Team: TNCMessageFolder;
+  StopFile: TStopFile;
+  RequestFolder: string;
+  TryCnt: integer;
+
+  procedure Run(const Commands: string);
+  var
+    Pictures: TNCPictures;
+  begin
+    Outcome := RunCommandBlock('F=''' + Folder + '''; M="${F}bin/ncmsg"; R="$' +
+      csStartRequestsVariable + '"; printf "%s" "$R" >"${F}where"; ' + Commands, false, 60,
+      100000, '', @StopFile.Exists, Pictures);
+    RequestFolder := FileText(Folder + 'where');
+    Check((RequestFolder <> '') and not DirectoryExists(RequestFolder),
+      'the request folder is removed: ' + RequestFolder);
+    Check(Pos(csKey, Outcome.Output) = 0, 'no command prints the key');
+  end;
+
+  procedure CheckOutput(const Text, Name: string);
+  begin
+    Check(Pos(Text, Outcome.Output) > 0, Name + ': ' + Outcome.Output);
+  end;
+
+  procedure CheckRefusal(const Request, Text: string);
+  begin
+    Run(csAsk + 'ask "' + Request + '"');
+    CheckOutput(Text, 'refusal of ' + Request);
+    Check((Pos('1 0'#10'Error: ', Outcome.Output) = 1) and
+      (Pos('Started', Outcome.Output) = 0), 'a refused request starts nothing');
+  end;
+
+begin
+  WriteTextFile(Folder + 'bin/NeuralCoder', csScript, false);
+  ForceDirectories(Folder + 't');
+  ForceDirectories(Folder + 'slow');
+  Shell(Folder, 'chmod +x "${F}bin/NeuralCoder"; cp "$M" "${F}bin/ncmsg"');
+  Team := MessageFoldersOfPaths([Folder + 't'])[0];
+  StopFile := TStopFile.Create();
+  try
+    StopFile.FPath := Folder + 'stop';
+    SetCommandVariable(csAgentNameVariable, 'boss');
+    SetCommandVariable(csMessageFoldersVariable, Team.Path);
+    SetCommandVariable(csMaxGroupMembersVariable, '2');
+    ExportMemberSettings('/a b', csKeyVariable);
+    ServeStartRequests('boss', csKeyVariable, csKey, Folder + 'bin');
+    Run('stat -c %a "$R"; [ -z "$' + csKeyVariable + '" ] && echo nokey; "$M" start' +
+      ' --count 2; echo code=$?; cat "${F}t/boss-2.log"; "$M" start; echo code=$?; "$M"' +
+      ' list; ps ax -o args | grep ' + csKeyPattern + '; grep -r ' + csKeyPattern +
+      ' "${F}t" "$R"');
+    CheckOutput('700'#10'nokey'#10'Started 2 of 2 agents: boss-1, boss-2.'#10, 'start on request');
+    CheckOutput(' ncmsg send --to boss-2.'#10'code=0'#10'key=right'#10, 'an agent gets the key');
+    CheckOutput('is 2: you cannot start another before you stop one with ncmsg stop. No' +
+      ' agent was started.'#10'code=1'#10'boss-1 live ', 'member limit of a request');
+    CheckRefusal(csValid + '--count=3\0', '2 of your agents run');
+    Run('"$M" stop all');
+    CheckOutput('Stopped boss-2 (process ', 'stop after a request');
+    CheckRefusal(csValid + '--count=3\0', 'you may start 2 more, not 3');
+    CheckRefusal(csValid + '--name=Bad/x\0', 'under the name boss only, not ''Bad/x''');
+    CheckRefusal('--name=boss\0--folder=/none\0--directory=/\0', '/none does not exist');
+    CheckRefusal(csValid + '--directory=/none\0', '/none does not exist');
+    CheckRefusal(csValid + '--group-folder=t\0', 'a path that is not absolute');
+    CheckRefusal(csValid + '--provider=x\0', 'an argument that ncmsg start does not send');
+    CheckRefusal('--name=boss\0', 'does not name the agent, the folder');
+    CheckRefusal('--name=boss', 'the request is not complete');
+    Run('"$M" start --name other; unset ' + csStartRequestsVariable + '; "$M" start');
+    CheckOutput('under the name boss only', 'start for another name');
+    CheckOutput('Error: the new agents need the key in ' + csKeyVariable, 'lost variable');
+    Run('cd "${F}slow"; timeout --preserve-status -s INT 1 "$M" start; echo code=$?');
+    CheckOutput('Interrupted.'#10'code=130'#10, 'an interrupted request');
+    Check(LiveMembers(MemberRecords(Team, 'boss')) = nil, 'it leaves no agent');
+    // The start is in a session of its own, so that it outlives the block.
+    Run('rm -f "${F}t/"*.log; cd "${F}slow"; setsid "$M" start >"${F}late" 2>&1 & until' +
+      ' grep -q key=right "${F}t/"*.log 2>/dev/null; do sleep 0.05; done; touch' +
+      ' "${F}stop"; sleep 30');
+    TryCnt := 0;
+    while (FileText(Folder + 'late') = '') and (TryCnt < 50) do
+    begin
+      Inc(TryCnt);
+      Sleep(100);
+    end;
+    Check(Outcome.Stopped and (Pos(csBlockEnd, FileText(Folder + 'late')) = 1),
+      'stop during a request: ' + FileText(Folder + 'late'));
+    Check(LiveMembers(MemberRecords(Team, 'boss')) = nil, 'the stop leaves no agent');
+    // A shell of the user, which has the key.
+    Outcome := Shell(Folder, 'M="${F}bin/ncmsg"; ' + csKeyVariable + '=k "$M" start --name' +
+      ' boss --folder "${F}t"; "$M" stop all --name boss --folder "${F}t"');
+    CheckOutput('Started agent boss-', 'direct start with the key');
+    CheckOutput('Stopped boss-', 'its stop');
+  finally
+    Shell(Folder, '"$M" stop all --name boss --folder "${F}t"');
+    ServeStartRequests('', '', '');
+    ExportMemberSettings('', '');
+    SetCommandVariable(csAgentNameVariable, '');
+    SetCommandVariable(csMessageFoldersVariable, '');
+    SetCommandVariable(csMaxGroupMembersVariable, '');
+    StopFile.Free;
+  end;
+  Outcome := Shell(Folder, 'ps ax -o args | grep "^/bin/sh ${F}bin/NeuralCoder"');
+  Check(Outcome.Output = '', 'no process is left: ' + Outcome.Output);
+end;
+{$ENDIF}
+
 function RunSelfTest(): boolean;
 begin
   TestNames();
@@ -1094,6 +1243,7 @@ begin
   {$IFDEF LINUX}
   TestInTemporaryFolder(@TestMembers);
   TestInTemporaryFolder(@TestStartAndStop);
+  TestInTemporaryFolder(@TestStartRequests);
   {$ENDIF}
   Result := ChecksPassed();
 end;

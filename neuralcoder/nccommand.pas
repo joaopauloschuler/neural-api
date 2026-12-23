@@ -28,7 +28,7 @@ interface
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  SysUtils, ncbackend;
+  Classes, SysUtils, ncbackend;
 
 const
   // Directories with tool programs of the user, separated as in PATH.
@@ -36,6 +36,9 @@ const
   csAutoApproveVariable = 'NEURALCODER_AUTO_APPROVE';
 
 type
+  // Called again and again while commands run.
+  TNCWaitEvent = procedure() of object;
+
   TNCCommandResult = record
     Output: string;      // stdout and stderr merged, cut to head and tail
     ExitCode: integer;   // 128 + signal number when a signal ended the shell
@@ -75,10 +78,14 @@ function CommandSearchPath(): string;
 // current directory of the process), with empty stdin, CommandSearchPath as PATH and
 // without the API keys in the environment. A run past the time limit, or during
 // which StopCheck becomes true, is killed with its children. OnOutput gets the
-// whole output as it arrives.
+// whole output as it arrives. OnWait must neither wait nor raise an exception.
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string = '';
-  StopCheck: TNCStopCheck = nil; OnOutput: TNCTextEvent = nil): TNCCommandResult;
+  StopCheck: TNCStopCheck = nil; OnOutput: TNCTextEvent = nil;
+  OnWait: TNCWaitEvent = nil): TNCCommandResult;
+// Adds the environment of the commands: the one of this program without the API keys,
+// with CommandSearchPath and the variables of SetCommandVariable.
+procedure FillCommandEnvironment(Target: TStrings);
 // Gives the commands the variable Name with Value in the place of an inherited one;
 // '' takes it away from them.
 procedure SetCommandVariable(const Name, Value: string);
@@ -113,7 +120,7 @@ implementation
 uses
   {$IFDEF LINUX}Syscall,{$ENDIF}
   {$IFDEF UNIX}ctypes,{$ENDIF}
-  Classes, process, ncfiles;
+  process, ncfiles;
 
 const
   {$IFDEF UNIX}
@@ -465,7 +472,8 @@ end;
 
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
-  StopCheck: TNCStopCheck; OnOutput: TNCTextEvent): TNCCommandResult;
+  StopCheck: TNCStopCheck; OnOutput: TNCTextEvent;
+  OnWait: TNCWaitEvent): TNCCommandResult;
 var
   Shell: TNCShellProcess;
   OutputCut: TNCOutputCut;
@@ -530,6 +538,7 @@ begin
           Shell.KillWithChildren();
           break;
         end;
+        if Assigned(OnWait) then OnWait();
         if not ReadAvailable() then Sleep(csPollMilliseconds);
       end;
       // One read empties the pipe (64 KB at most) of what the shell wrote; a
