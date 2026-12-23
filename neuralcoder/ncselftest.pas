@@ -192,8 +192,8 @@ begin
   Found := '';
   for FilePos := 0 to High(ParsedReply.Files) do
     with ParsedReply.Files[FilePos] do
-      Found := Found + csTagNames[ParsedReply.Files[FilePos].Kind] + '|' + FileName + '|' + Content + '|' +
-        IfThen(HasClosingTag, 'closed', 'cut') + ';';
+      Found := Found + csTagNames[ParsedReply.Files[FilePos].Kind] + '|' +
+        FileName + '|' + Content + '|' + IfThen(HasClosingTag, 'closed', 'cut') + ';';
   Check((Found = Files) and (ParsedReply.Kind = Kind) and
     (ParsedReply.Body = Body), Name);
 end;
@@ -227,6 +227,8 @@ begin
     '</savetofile>', 'savetofile||1|closed;savetofile||2|closed;' +
     'savetofile||3|closed;savetofile||4|closed;', nrkNoTag, '',
     'file tags without a valid filename');
+  CheckFiles('Now:'#10' <savetofile><runcode>rm</runcode>', 'savetofile||' +
+    '<runcode>rm</runcode>|cut;', nrkNoTag, '', 'file without a filename is no mention');
 end;
 
 procedure TestStopScanner();
@@ -236,6 +238,8 @@ const
     '<runcode><savetofile filename="d">ls</runcode>';
   csMentionReply = 'With <savetofile> or `<savetofile filename="x">`:' +
     '<runcode>ls</runcode>';
+  csNamelessReply = 'Now:'#10'<savetofile><runcode>rm</runcode></savetofile>' +
+    '<runcode>ls</runcode>';
 var
   Backend: TNCScriptedBackend;
   Streamed: TNCTextCollector;
@@ -244,7 +248,8 @@ begin
   Backend := TNCScriptedBackend.Create([
     'a<runcode>ls</runcode>more</final_answer>',
     '<think>a</runcode></think>b</runcode>c', csFileReply + 'more',
-    csMentionReply + 'more', '<savetofile filename="a">x</runcode> y']);
+    csMentionReply + 'more', '<savetofile filename="a">x</runcode> y',
+    csNamelessReply + 'more']);
   Streamed := TNCTextCollector.Create();
   try
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose],
@@ -262,6 +267,8 @@ begin
     Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
     Check((Reply.Text = '<savetofile filename="a">x</runcode> y') and
       (Reply.StopReason = nsrEndOfReply), 'no stop inside an unclosed file tag');
+    Reply := Backend.Generate(nil, [csRunCodeClose, csFinalAnswerClose], nil);
+    Check(Reply.Text = csNamelessReply, 'no stop inside a file without a filename');
   finally
     Streamed.Free;
     Backend.Free;
@@ -361,12 +368,12 @@ begin
   Check(ChatMessages[2].Content = '', 'reasoning without an end is not sent back');
 end;
 
-// Runs one turn over the scripted Replies and hands back the loop, whose
-// backend is freed: only its results are to be read.
+// Runs one turn over the scripted Replies, and a second one with a NextTask.
+// The backend of the returned loop is freed: only its results are to be read.
 function RunScriptedTurn(const Replies: array of string; AutoApprove: boolean;
   out TurnResult: TNCTurnResult; out Printed: string;
   StopReasonWithoutStop: TNCStopReason = nsrEndOfReply;
-  const Keys: string = ''): TNCAgentLoop;
+  const Keys: string = ''; const NextTask: string = ''): TNCAgentLoop;
 var
   Approval: TNCScriptedApproval;
   Backend: TNCScriptedBackend;
@@ -382,6 +389,7 @@ begin
       @Collector.Add);
     Result.MaxSteps := 4;
     TurnResult := Result.RunTurn('the task');
+    if NextTask <> '' then TurnResult := Result.RunTurn(NextTask);
     Printed := Collector.Text;
   finally
     Approval.Free;
@@ -661,6 +669,27 @@ begin
     (Pos('Write target: ' + Folder + 'f.txt', Printed) > 0) and
     (Pos('Write target: ' + Folder + 'g.txt', Printed) > 0) and
     (Pos('RUNCODE', Printed) = 0), 'each write asks with its target path');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn([SaveTag('h.txt', 'é'#13#10) +
+    '<runcode>echo ran</runcode>', '<final_answer>ok</final_answer>'], false,
+    TurnResult, Printed, nsrEndOfReply, 'yn', 'next');
+  Check((FileText(Folder + 'h.txt') = 'é'#13#10) and
+    (AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'h.txt'' with 4 bytes.' +
+    LineEnding + LineEnding + 'next'), 'outcome of a write before a rejection');
+  AgentLoop.Free;
+  AgentLoop := RunScriptedTurn([SaveTag('i.txt', 'i') +
+    '<final_answer>ok</final_answer>'], true, TurnResult, Printed,
+    nsrEndOfReply, '', 'next');
+  Check(AgentLoop.Messages[3].Content = 'Saved ''' + Folder + 'i.txt'' with 1' +
+    ' bytes.' + LineEnding + LineEnding + 'next', 'outcome of a write before the answer');
+  AgentLoop.Free;
+
+  AgentLoop := RunScriptedTurn([SaveTag('new', 'x'), AppendTag('new', 'x'),
+    '<final_answer>ok</final_answer>'], true, TurnResult, Printed);
+  Check((Pos('Could not write', AgentLoop.Messages[3].Content) = 1) and
+    (Pos('Could not write', AgentLoop.Messages[5].Content) = 1) and
+    DirectoryExists(Folder + 'new'), 'a directory is not a write target');
   AgentLoop.Free;
 
   {$IFDEF UNIX}

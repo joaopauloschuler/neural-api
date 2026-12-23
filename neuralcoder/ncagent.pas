@@ -57,14 +57,14 @@ type
     FCommandTimeoutSeconds: integer;
     FMaxOutputChars: integer;
     FFinalAnswer: string;
+    FPendingReport: string; // file outcomes that go in front of the next task
     procedure AddMessage(Role: TNCRole; const Content: string);
     procedure Print(const S: string);
     // Outcome is the line about this file for the model.
     function WriteFile(const FileTag: TNCFileTag; out Outcome: string): TNCWriteResult;
   protected
-    // Writes the <savetofile> tags, then the <appendtofile> tags, asking for
-    // each, up to the first failure or rejection. Report tells the model the
-    // outcomes; '' without files.
+    // Writes the <savetofile> tags, then the <appendtofile> tags, asking for each,
+    // up to the first failure or rejection. Report holds the outcomes.
     function WriteFiles(const Files: TNCFileTags; out Report: string): TNCWriteResult;
     // Runs an approved block; returns the user message that reports it.
     function RunCommands(const Commands: string): string;
@@ -210,7 +210,9 @@ var
   WriteReport: string;
 begin
   FFinalAnswer := '';
-  AddMessage(nrUser, Task);
+  if FPendingReport <> '' then FPendingReport := FPendingReport + LineEnding;
+  AddMessage(nrUser, FPendingReport + Task);
+  FPendingReport := '';
   for StepCnt := 1 to FMaxSteps do
   begin
     Reply := FBackend.Generate(FMessages, [csRunCodeClose, csFinalAnswerClose],
@@ -222,7 +224,11 @@ begin
       Reply.Text := Reply.Text + csRunCodeClose;
     AddMessage(nrAssistant, Reply.Text);
     case WriteFiles(ParsedReply.Files, WriteReport) of
-      nwrNotApproved: exit(ntrNotApproved);
+      nwrNotApproved:
+      begin
+        FPendingReport := WriteReport;
+        exit(ntrNotApproved);
+      end;
       nwrFailed:
       begin
         AddMessage(nrUser, WriteReport + csWriteFailedMessage);
@@ -233,12 +239,16 @@ begin
       nrkFinalAnswer:
       begin
         FFinalAnswer := ParsedReply.Body;
+        FPendingReport := WriteReport;
         exit(ntrAnswered);
       end;
       nrkRunCode:
       begin
         if not FApproval.Approved('runcode', ParsedReply.Body) then
+        begin
+          FPendingReport := WriteReport;
           exit(ntrNotApproved);
+        end;
         AddMessage(nrUser, WriteReport + RunCommands(ParsedReply.Body));
       end;
       nrkCutRunCode: AddMessage(nrUser, WriteReport + csCutCommandsMessage);

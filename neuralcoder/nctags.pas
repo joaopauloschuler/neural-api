@@ -54,7 +54,7 @@ type
     Kind: TNCTagKind;
     TagStart, BodyStart: integer;
     FileName: string;  // '' when a file tag has no valid filename attribute
-    IsBare: boolean;   // a file tag without any attribute
+    MayBeMention: boolean; // a file tag without attributes, inside a line
   end;
 
   TNCFileTag = record
@@ -90,10 +90,8 @@ function ClosingTag(Kind: TNCTagKind): string;
 // 0 when there is none. The names of the file tags match in any case.
 function FindClosingTag(Kind: TNCTagKind; const Reply: string;
   FromPos: integer): integer;
-// The first <runcode> or <final_answer> outside the file tags decides the kind
-// of the reply; the text inside any tag is never read as tags. A missing
-// </runcode> is accepted (backends may drop the stop string) unless
-// CutAtTokenLimit. Nothing after a file tag without a closing tag is read.
+// The first <runcode> or <final_answer> outside the file tags decides the kind.
+// Text inside a tag, or after an unclosed file tag, is never read as tags.
 function ParseReply(const Reply: string; CutAtTokenLimit: boolean): TNCParsedReply;
 
 implementation
@@ -109,6 +107,15 @@ begin
   if not AnsiStartsStr(csReasoningOpen, TrimLeft(Reply)) then exit(1);
   Result := Pos(csReasoningClose, Reply);
   if Result > 0 then Inc(Result, Length(csReasoningClose));
+end;
+
+// Whether only blanks separate Position from the start of its line or from the
+// > of another tag.
+function StartsLine(const Reply: string; Position: integer): boolean;
+begin
+  Dec(Position);
+  while (Position > 0) and (Reply[Position] in [' ', #9]) do Dec(Position);
+  Result := (Position <= 0) or (Reply[Position] in [#10, #13, '>']);
 end;
 
 // Reads what follows the name of a file tag, from Position on.
@@ -134,9 +141,11 @@ var
 
 begin
   NameEnd := Position;
-  Tag.IsBare := Take('>');
-  if Tag.IsBare then
+  if Take('>') then
   begin
+    // At the start of a line it is a file without its filename: were it taken
+    // as a mention, a <runcode> in the text of that file would run.
+    Tag.MayBeMention := not StartsLine(Reply, Tag.TagStart);
     Tag.BodyStart := Position;
     exit(otsWhole);
   end;
@@ -188,7 +197,7 @@ begin
   Result := otsNone;
   Tag.TagStart := TagStart;
   Tag.FileName := '';
-  Tag.IsBare := false;
+  Tag.MayBeMention := false;
   for Kind := Low(TNCTagKind) to High(TNCTagKind) do
   begin
     Tag.Kind := Kind;
@@ -257,7 +266,7 @@ var
   // <savetofile> and <savetofile></savetofile> name the tag in a sentence.
   function IsMention(): boolean;
   begin
-    Result := Tag.IsBare and (not IsClosed or (Trim(TagBody) = '') or
+    Result := Tag.MayBeMention and (not IsClosed or (Trim(TagBody) = '') or
       (Pos('<' + csTagNames[Tag.Kind], LowerCase(TagBody)) > 0));
   end;
 
@@ -278,7 +287,8 @@ var
     Result.Body := Trim(TagBody);
     Result.HasClosingTag := IsClosed;
     if Tag.Kind = ntkFinalAnswer then Result.Kind := nrkFinalAnswer
-    // A </final_answer> inside the commands also stops the generation.
+    // Backends may drop the stop string, so a missing </runcode> is accepted;
+    // a </final_answer> inside the commands also stops the generation.
     else if not IsClosed and (CutAtTokenLimit or
       AnsiEndsStr(csFinalAnswerClose, Result.Body)) then
       Result.Kind := nrkCutRunCode

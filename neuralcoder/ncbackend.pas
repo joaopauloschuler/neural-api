@@ -168,7 +168,7 @@ begin
     end;
     FScanFrom := Tag.BodyStart;
     if Tag.Kind in [ntkRunCode, ntkFinalAnswer] then FIsInBlock := true
-    else if not Tag.IsBare then
+    else if not Tag.MayBeMention then
     begin
       FIsInFile := true;
       FFileTagKind := Tag.Kind;

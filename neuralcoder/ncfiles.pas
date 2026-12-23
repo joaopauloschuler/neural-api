@@ -28,9 +28,8 @@ interface
 
 // The absolute path that a write to FileName reaches, symbolic links resolved.
 function ResolveWriteTarget(const FileName: string): string;
-// Replaces the file, or appends to it, creating its directory when it does not
-// exist. Returns the size of the file; raises an exception with the reason
-// when it cannot be written.
+// Replaces the file or appends to it, creating missing directories. Returns the
+// size of the file; raises an exception with the reason when it fails.
 function WriteTextFile(const WriteTarget, Content: string;
   IsAppend: boolean): Int64;
 
