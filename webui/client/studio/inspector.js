@@ -363,8 +363,15 @@ const stepsKey = (t, section = ui.scope) => `${ctx.state.session.id}:${t.name}:$
 const isTyped = (t) => ui.steps?.key === stepsKey(t) && ui.steps.version === ctx.state.score.version;
 
 function currentSteps(t) {
-  if (isTyped(t)) return ui.steps.text;
-  return workingSteps.get(stepsKey(t))?.text ?? stepsText(value(t, "steps"));
+  return isTyped(t) ? ui.steps.text : committedSteps(t);
+}
+
+const committedSteps = (t) => workingSteps.get(stepsKey(t))?.text ?? stepsText(value(t, "steps"));
+
+// Whether the steps field holds typed steps that have not been committed.
+export function hasTypedSteps() {
+  const t = current();
+  return Boolean(t && isTyped(t) && ui.steps.text !== (committedSteps(t) ?? "").trim());
 }
 
 // Without a save under way or a paint in progress, the server's score wins.
@@ -916,6 +923,9 @@ function setWorking(t, text) {
   ui.steps = null;
   if (!workingSteps.has(key)) workingSteps.set(key, { waiting: false, sending: 0 });
   workingSteps.get(key).text = text;
+  // A focused field is written too: its later change event would save the typed text over a painted note.
+  const field = $("insp-steps");
+  if (field && field.value !== text) field.value = text;
   drawSteps(t, text);
 }
 

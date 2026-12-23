@@ -353,7 +353,7 @@ automatically".
 | --- | --- |
 | `#<screen>-keep` | Text button "Keep" of the result shown |
 | `data-action="keep"` | Icon button "Keep" of a row |
-| `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence, or "This result is no longer on the server." after a delete elsewhere. The screen state does not change; a failure from a row scrolls the head of the list into view |
+| `#<screen>-keep-error`, `#<screen>-recent-keep-error` | `role="alert"`, under the result buttons and above the list: "Keep was not changed." and the server's sentence, or "This result is no longer on the server." after a delete elsewhere; after a failed Delete "The image was not deleted." (the screen's own words) and the server's sentence. The screen state does not change; a failure from a row scrolls the head of the list into view |
 
 Announced: "Kept.", "No longer kept." When "Kept only" hides the row just
 turned off, the focus goes to Keep of the next row, else of the previous one,
@@ -844,13 +844,13 @@ See the [workflow and shortcuts](README.md#synth-music) and
 
 | Element | Behaviour |
 | --- | --- |
-| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
+| `#draft-state`, `#versions` | Show Saving…, Autosaved, Unsaved text or Fix score text. Without contact, Score file shows Not saved, no contact and saves the text when contact returns. The browser asks before a reload while an edit, note words or typed steps are unsaved. History groups saved versions and recent drafts and offers star, rename, A/B, Manage history and Clean up older files. Undo and Redo follow the current branch. |
 | `.transport`, `#render-badge`, `#retry-render` | Keep playback controls visible when scrolling. Show when previous audio still plays during an update. Offer Retry on failure. A/B names the comparison score (A) or draft (B). A variation has its own indicator. |
 | `#arrangement`, `#section-nav` | Scroll the timeline, note lane and track cells together. Keep track controls on the left and the timeline at the top. Size columns by bar count. Show section buttons when columns overflow. These buttons only scroll. |
 | `#timeline`, `#section-bar` | A click seeks, a name toggles the editing selection and a right edge resizes a section (1–64 bars). Distinguish the selected, playing and looped sections. Show name, bars, chord options, loop, move earlier, move later, add, duplicate and remove controls for the selection. |
 | `#tracks`, `#inspector-panel` | Show track meters, mute, solo, duplicate, delete, volume, pan and pattern. Duplicate adds the copy as the last row and selects it. Arrow keys move focus between section cells. Activating a name or cell opens the whole track or that section in the Inspector. Show Steps, Sound, Effects and Sections for a playing part, or the option to enable a resting part. |
 | `#pane-tabs`, `#yaml-panel` | Inspector, Score file and Notes. Arrow keys, Home and End switch tabs. Link each score problem to its line when known. Show Revert to draft for invalid edits. |
-| `#note-lane`, `#notes-panel` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. |
+| `#note-lane`, `#notes-panel` | Pin a note by clicking the lane or pressing N. Enter saves and Esc closes. Resolve, Reopen and Delete also work on the note in the editor: Resolve and Reopen save its changed words too. The editor closes after the server accepts the change, and stays open if more words were typed meanwhile. Until then, the status line refuses a second action on that note. |
 | `#studio-agent`, `#notes-agent`, `#studio-agent-panel` | **Ask an AI agent** in the toolbar or Notes opens the same panel above the tracks. Esc closes it. |
 | `#describe-change`, `#ask-change` | On a blank score, show and focus **Describe your music**. Otherwise focus the panel heading and let **Describe a change** reveal or focus the field. Keep the two descriptions separate (4,000 characters each). |
 | `#ask-for-narration`, `#handoff-summary` | **Leave room for narration** starts unchecked. Update the prompt when the description or checkbox changes. Show the draft and open note count. Mention the audio check and last change only when present. Explain any wait. |

@@ -1800,9 +1800,46 @@
     });
   }
 
+  // A closed pair without attributes and without the same tag inside; the inside skips code spans.
+  var FORMAT_PAIR = /^<(sub|sup|b|i|kbd)>((?:`[^`]*`|(?!<\/?\1>)[^`])+)<\/\1>/i;
+  // Markdown with single line breaks kept. Raw tags are text, so none hides the words after it.
+  var answerMarkdown = new window.marked.Marked({
+    gfm: true,
+    breaks: true,
+    tokenizer: {
+      html: function () {
+        return undefined;         // no HTML blocks: the lines become paragraphs
+      },
+      tag: function (source) {
+        var match = this.rules.inline.tag.exec(source);
+        if (!match) {
+          return undefined;
+        }
+        if (/^<br\s*\/?>$/i.test(match[0])) {
+          return { type: 'br', raw: match[0] };
+        }
+        // Not "escaped: true": marked appends later, unescaped text to this token.
+        return { type: 'text', raw: match[0], text: match[0].replace(/&/g, '&amp;'), escaped: false };
+      }
+    },
+    extensions: [{
+      name: 'formatPair',
+      level: 'inline',
+      tokenizer: function (source) {
+        var match = FORMAT_PAIR.exec(source);
+        return match ? {
+          type: 'formatPair', raw: match[0], tagName: match[1].toLowerCase(), tokens: this.lexer.inlineTokens(match[2])
+        } : undefined;
+      },
+      renderer: function (token) {
+        return '<' + token.tagName + '>' + this.parser.parseInline(token.tokens) + '</' + token.tagName + '>';
+      }
+    }]
+  });
+
   // Sanitized HTML of Markdown; with hasImageText images leave their alternative text.
   function safeHtml(markdownText, hasImageText) {
-    var html = window.marked.parse(markdownText, { gfm: true, breaks: false, async: false });
+    var html = answerMarkdown.parse(markdownText);
     if (hasImageText) {
       var template = document.createElement('template');
       template.innerHTML = html;
@@ -2499,7 +2536,7 @@
           request.abandonLoad = null;
           reject(error);
         }
-      });
+      }, { isPolledWhileHidden: true });
       // The program restarted and forgot the job.
       request.abandonLoad = function () {
         watcher.stop();

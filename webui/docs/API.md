@@ -840,9 +840,13 @@ chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
 `unknown_word_count` (tokens with letters or digits the G2P left unknown;
 counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
 file, or whose file is missing is left out. `GET .../<id>` answers
-`{"now_ms", "output"}`; `DELETE .../<id>` deletes the file and the sidecar and
-answers `{"now_ms", "kind", "id", "deleted": true}`; an unknown or unsafe id,
-and an output a job still writes, are 404.
+`{"now_ms", "output"}`; an unknown or unsafe id, and an output a job still
+writes, are 404. `DELETE .../<id>` deletes the output's files (`<id>.*`, the
+sidecar last) and answers `{"now_ms", "kind", "id", "deleted": true}`. It
+refuses such an id with 404 `unknown_output`. When a file cannot be deleted, or
+a folder has such a name, it answers 500 `output_not_deleted` with the folder
+in the sentence, and the output stays listed; the same `DELETE` works once the
+cause is gone.
 
 **Companion files.** A job may write more files of one output beside it,
 `<id>.<extension>` (`TWebUIOutputJob.AddCompanion`, `CompanionTempName`):

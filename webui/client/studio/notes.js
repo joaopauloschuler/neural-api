@@ -133,7 +133,7 @@ export function tickNotes(seconds) {
 // ----- the note editor ---------------------------------------------------------------------------
 
 // Whether the open editor holds words that differ from its note's (a new note: any words).
-function hasUnsavedWords() {
+export function hasUnsavedWords() {
   if (!editor) return false;
   const saved = editor.id ? notes().find((n) => n.id === editor.id)?.text || "" : "";
   return $("note-text").value.trim() !== saved;
@@ -147,12 +147,21 @@ function openEditor(id, seconds) {
     return;
   }
   const note = id ? notes().find((n) => n.id === id) : null;
-  const playing = ctx.playingVersion();
-  // the server places a new note in the version playing; this page's outline is the shown one's
-  const where = note ? note.at : playing === ctx.state.score?.version ? whereAt(seconds) : null;
   if (!note && !ctx.outline()?.sections?.length) return;
-  editor = { id, seconds, version: note ? note.version : playing, saving: false };
+  editor = { id, seconds, version: note ? note.version : ctx.playingVersion(), saving: false };
   syncPrompt();
+  drawEditor(note?.text || "");
+  const text = $("note-text");
+  text.focus();
+  text.setSelectionRange(text.value.length, text.value.length);
+}
+
+// Draw the editor of the open note with `words` in its field.
+function drawEditor(words) {
+  const { id, seconds, version } = editor;
+  const note = id ? notes().find((n) => n.id === id) : null;
+  // the server places a new note in the version playing; this page's outline is the shown one's
+  const where = note ? note.at : version === ctx.state.score?.version ? whereAt(seconds) : null;
   const box = $("note-editor");
   box.hidden = false;
   const made = note ? ` · made on ${versionName(note.version)}` : "";
@@ -175,10 +184,16 @@ function openEditor(id, seconds) {
   const left = share(seconds);
   box.style.left = `clamp(8px, calc(${(left * 100).toFixed(3)}% - 170px), calc(100% - 348px))`;
   drawPins();
-  const text = $("note-text");
-  text.value = note?.text || ""; // the user's words as the field's value, never as markup
-  text.focus();
-  text.setSelectionRange(text.value.length, text.value.length);
+  $("note-text").value = words; // the user's words as the field's value, never as markup
+}
+
+// Show the saved note's number, state and buttons around the words still being typed.
+function redrawEditor() {
+  const { value, selectionStart, selectionEnd } = $("note-text");
+  const hadFocus = $("note-editor").contains(document.activeElement);
+  drawEditor(value);
+  if (hadFocus) $("note-text").focus();
+  $("note-text").setSelectionRange(selectionStart, selectionEnd);
 }
 
 export function finishNote() {
@@ -196,24 +211,39 @@ function closeEditor() {
   drawPins();
 }
 
-async function saveEditor() {
-  if (!editor || editor.saving) return; // Enter twice is one note
-
+// Save the words, or make `change` ({status} or {delete}) to the open note with its changed words.
+// The editor closes once the server has answered, unless more words were typed meanwhile.
+async function saveEditor(change = null) {
+  if (!editor) return;
+  if (editor.saving) { // Enter twice is one note
+    ctx.status("the note is still being saved");
+    return;
+  }
   const text = $("note-text").value.trim();
-  if (!text) {
+  if (!text && !change?.delete) {
     if (!editor.id) closeEditor();
     else ctx.status("a note needs a few words (or delete it)", "error");
     return;
   }
   const mine = editor;
   const { id, seconds, version } = editor;
+  const changes = change?.delete || (change && !hasUnsavedWords()) ? change : { text, ...change };
   mine.saving = true;
   try {
-    const doc = id ? await api.updateNote(id, { text }) : await api.addNote(version, seconds, text);
+    const doc = id ? await api.updateNote(id, changes) : await api.addNote(version, seconds, text);
     if (doc.stale) return;
-    if (editor === mine) closeEditor(); // the next note may already be being written
+    // the next note may already be being written
+    const isOpen = editor === mine || (id && editor?.id === id);
+    // an editor closed and opened again during the save has more words only if they were changed there
+    const hasMore = isOpen && !change?.delete && $("note-text").value.trim() !== text && (editor === mine || hasUnsavedWords());
+    if (isOpen && !hasMore) closeEditor();
     applyState(doc);
+    if (hasMore) {
+      editor.id = id || doc.note;
+      redrawEditor();
+    }
     if (!id) ctx.status(`note ${doc.note} pinned at ${placeText(doc.notes.find((n) => n.id === doc.note).at)}`);
+    else ctx.status(`note ${id} ${change?.delete ? "deleted" : "saved"}`);
   } catch (err) {
     ctx.status(err.message, "error");
   } finally {
@@ -237,13 +267,15 @@ async function noteAction(id, act) {
       highlight(id);
     } else if (act === "edit") {
       openEditor(id, note.at.seconds);
-    } else if (act === "resolve") {
-      applyState(await api.updateNote(id, { status: note.status === "open" ? "resolved" : "open" }));
-      if (editor?.id === id) closeEditor();
-    } else if (act === "delete") {
-      if (editor?.id === id) closeEditor();
-      applyState(await api.updateNote(id, { delete: true }));
-      ctx.status(`note ${id} deleted`);
+    } else if (act === "resolve" || act === "delete") {
+      const isDelete = act === "delete";
+      const change = isDelete ? { delete: true } : { status: note.status === "open" ? "resolved" : "open" };
+      if (editor?.id === id) return await saveEditor(change);
+      const doc = await api.updateNote(id, change);
+      // the note may have been opened meanwhile
+      if (editor?.id === id && (isDelete || !hasUnsavedWords())) closeEditor();
+      applyState(doc);
+      if (isDelete) ctx.status(`note ${id} deleted`);
     }
   } catch (err) {
     ctx.status(err.message, "error");
