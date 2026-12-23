@@ -576,7 +576,11 @@ a stop gives the failure sentence. `FfmpegInputArguments(Demuxer, File)` and
 `FfmpegOutputArguments(Muxer, File)` give the safe input and output parts
 (see [`SECURITY.md`](SECURITY.md#the-program-ffmpeg)); `FfmpegMp3Arguments`
 joins them for the MP3. `TWebUIFfmpegFeature` adds `ffmpeg` to
-`GET /api/system` and serves `POST /api/outputs/<kind>/<id>/mp3`: on the
+`GET /api/system` and serves `POST /api/outputs/<kind>/<id>/mp3`.
+`TWebUIOutputsFeature` owns the only `POST` route below `/api/outputs/`, because
+`FindRoute` uses the first of two routes with the same method and prefix: its
+`HandlePost` answers `keep` and passes every other request to `Mp3Handler`,
+which `TWebUIFfmpegFeature.RegisterRoutes` sets. The MP3 is made on the
 HTTP thread, under one lock (one encode at a time, so a second request finds
 the file), into `TempFileName(kind, id, 'mp3')`, which must exist and not be
 empty, then

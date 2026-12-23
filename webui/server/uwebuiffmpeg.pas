@@ -197,6 +197,7 @@ type
   private
     FStore: TWebUIOutputStore;
     FFfmpeg: TWebUIFfmpeg;
+    FOutputsFeature: TWebUIOutputsFeature;
     // One MP3 encode at a time: a second request for the same file waits and
     // then finds it made.
     FMp3Lock: TCriticalSection;
@@ -204,8 +205,11 @@ type
     procedure HandleMp3(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
-    constructor Create(AStore: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg);
+    // Nothing is owned; AOutputsFeature is in the same handler.
+    constructor Create(AStore: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg;
+      AOutputsFeature: TWebUIOutputsFeature);
     destructor Destroy; override;
+    // Adds no route: AOutputsFeature has the POST route and passes MP3 requests on.
     procedure RegisterRoutes(); override;
     procedure AddSystemFields(Reply: TJSONObject); override;
     // Makes <id>.mp3 beside the WAV of Kind/Id unless it is there (IsMade
@@ -1000,11 +1004,12 @@ end;
 { TWebUIFfmpegFeature }
 
 constructor TWebUIFfmpegFeature.Create(AStore: TWebUIOutputStore;
-  AFfmpeg: TWebUIFfmpeg);
+  AFfmpeg: TWebUIFfmpeg; AOutputsFeature: TWebUIOutputsFeature);
 begin
   inherited Create;
   FStore := AStore;
   FFfmpeg := AFfmpeg;
+  FOutputsFeature := AOutputsFeature;
   FMp3Lock := TCriticalSection.Create;
 end;
 
@@ -1016,7 +1021,7 @@ end;
 
 procedure TWebUIFfmpegFeature.RegisterRoutes();
 begin
-  Handler.AddRoute('POST', '/api/outputs/', @HandleMp3);
+  FOutputsFeature.Mp3Handler := @HandleMp3;
 end;
 
 procedure TWebUIFfmpegFeature.AddSystemFields(Reply: TJSONObject);
@@ -1043,9 +1048,7 @@ begin
   ErrorText := '';
   Item := FStore.ItemJSON(Kind, Id);
   if Item = nil then
-    Exit(WebUIRefuse(404, 'unknown_output', 'There is no such output; it may' +
-      ' be deleted already. Reload the page to see the current list.', Status,
-      ErrorCode, ErrorText));
+    Exit(RefuseUnknownOutput(Status, ErrorCode, ErrorText));
   try
     WavName := Item.Get('file', '');
   finally
@@ -1094,8 +1097,7 @@ begin
   if (Length(Parts) <> 3) or (Parts[2] <> 'mp3') or
     not IsWebUIOutputKind(Parts[0]) then
   begin
-    SendError(AResponse, 404, 'No such address: POST ' +
-      RequestPath(ARequest) + '.');
+    SendNoSuchOutputPost(ARequest, AResponse);
     exit;
   end;
   StartTick := GetTickCount64();

@@ -125,6 +125,7 @@ var
   DatasetStore: TWebUIDatasetStore;
   SynthSessionStore: TWebUISynthSessionStore;
   CheckpointFeature: TWebUICheckpointFeature;
+  OutputsFeature: TWebUIOutputsFeature;
   Ffmpeg: TWebUIFfmpeg;
   VideoProber: TWebUIVideoProber;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
@@ -213,7 +214,8 @@ begin
   Handler.AddFeature(TWebUIAddedModelsFeature.Create(CheckpointFeature,
     Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, UploadStore));
-  Handler.AddFeature(TWebUIOutputsFeature.Create(OutputStore));
+  OutputsFeature := TWebUIOutputsFeature.Create(OutputStore);
+  Handler.AddFeature(OutputsFeature);
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUISynthFeature.Create(OutputStore));
@@ -241,7 +243,8 @@ begin
   Handler.AddFeature(TWebUINetworksFeature.Create(DatasetStore));
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));
-  Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
+  Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg,
+    OutputsFeature));
   Handler.AddFeature(TWebUIDependencies.Create(Ffmpeg));
   Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));

@@ -817,7 +817,8 @@ One route set for the kinds `speech`, `music`, `image`, `upscale`,
 `checkpoint`.
 
 ```json
-{"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
+{"now_ms": ..., "kind": "speech", "total": 41, "offset": 0,
+ "max_kept": 200, "kept_by_user_total": 3, "kept_by_user_max": 100,
  "outputs": [{"id": "20261213-224219-566", "kind": "speech",
    "file": "20261213-224219-566.wav", "url": "/files/speech/20261213-224219-566.wav",
    "created_ms": 1797212539566, "bytes": 27644,
@@ -830,8 +831,11 @@ One route set for the kinds `speech`, `music`, `image`, `upscale`,
 
 Newest first (`created_ms`, then id), at most `?limit=N` (1 to 200, default
 50) from position `?offset=N` (default 0); another value is 400. `total` is
-the number of outputs kept. For `synth_render`, `max_kept` is null because
-the studio limits temporary previews by bytes. Speech `info`: `truncated` (a part was cut to the
+the number of outputs stored, `max_kept` the most the server stores.
+`kept_by_user_total` counts those the user marked Keep (route below),
+`kept_by_user_max` is the most there can be. For `synth_render` these three
+are null because the studio limits temporary previews by bytes. An item marked
+Keep has `"kept_by_user": true`; other items lack the field. Speech `info`: `truncated` (a part was cut to the
 chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
 `unknown_word_count` (tokens with letters or digits the G2P left unknown;
 counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
@@ -851,6 +855,23 @@ input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
 render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
+
+### `POST /api/outputs/<kind>/<id>/keep`
+
+Body `{"keep": true}` marks the output Keep: the cap never deletes it.
+`{"keep": false}` removes the mark. The answer is `{"now_ms", "output"}` with
+the item as `GET .../<id>` gives it. Repeating the same value succeeds, also at
+the limit. `DELETE` deletes a marked output too. The `result.output` of the job
+that made the output does not follow the mark; read the item or the list.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 400 `keep_invalid` | `keep` is missing or not a boolean |
+| 400 `not_keepable` | The kind is `synth_render` |
+| 404 (none) | Another kind |
+| 404 `unknown_output` | An unknown or unsafe id, or an output a job still writes |
+| 409 `keep_limit` | "100 results of this kind are kept already, the most there can be. Turn off Keep on one of them, then try again." |
+| 500 `keep_not_saved` | The sidecar could not be written; the old one stays |
 
 ### `POST /api/outputs/<kind>/<id>/mp3`
 
@@ -878,7 +899,7 @@ waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
 
 | Status | `error.code` | When |
 | --- | --- | --- |
-| 404 | (none) | Another kind, or a last part other than `mp3` |
+| 404 | (none) | Another kind, or a last part other than `mp3` and `keep` |
 | 404 | `unknown_output` | No such output ("There is no such output; it may be deleted already. Reload the page to see the current list."), or it was deleted while its MP3 was made |
 | 400 | `not_audio` | "This output is not a sound clip, so it cannot be saved as MP3." |
 | 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on the server. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |

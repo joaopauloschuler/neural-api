@@ -1388,6 +1388,7 @@ type
     Store: TWebUIOutputStore;
     JobSystem: TWebUIJobSystem;
     Handler: TWebUIHTTPHandler;
+    OutputsFeature: TWebUIOutputsFeature;
     BaseURL, Headers: string;
     Code: integer;
     Reply: TJSONObject;       // the last Submit's answer
@@ -1429,7 +1430,8 @@ begin
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
-  Handler.AddFeature(TWebUIOutputsFeature.Create(Store));
+  OutputsFeature := TWebUIOutputsFeature.Create(Store);
+  Handler.AddFeature(OutputsFeature);
 end;
 
 destructor TGenerateTestServer.Destroy;
@@ -5598,6 +5600,146 @@ function RunWebUISelfTest(): integer;
       Result := Names.CommaText;
     finally
       Names.Free;
+    end;
+  end;
+
+  // Keep of the output store: the cap, the limit (1 of 3 here), the stored field.
+  procedure KeptOutputChecks();
+  const
+    // UTF-8 bytes: the compiler would convert a typed non-ASCII literal.
+    csAccentedText = 'Ol'#$C3#$A1', '#$E4#$B8#$96;
+  var
+    TempRoot, ImageDir, OldId, SecondId, ThirdId, NewId, SidecarName, Before,
+      ErrorCode, ErrorText: string;
+    Store, SecondStore: TWebUIOutputStore;
+    Item: TJSONObject;
+    Items: TJSONArray;
+    Total, KeptByUserTotal, Status: integer;
+    IsBlocked: boolean;
+
+    function PublishImage(): string;
+    var
+      ItemSettings, ItemInfo: TJSONObject;
+      Companions: TWebUIOutputCompanions;
+    begin
+      Sleep(3);
+      Result := Store.AllocateId('image');
+      WriteTextFile(Store.TempFileName('image', Result, 'png'), 'picture');
+      WriteTextFile(Store.TempFileName('image', Result, 'input.png'), 'input');
+      SetLength(Companions, 1);
+      Companions[0].Name := 'input';
+      Companions[0].Extension := 'input.png';
+      ItemSettings := TJSONObject.Create(['prompt',
+        csAccentedText + ' "x"' + #10 + 'end']);
+      ItemInfo := TJSONObject.Create(['seconds', 2.25, 'seed',
+        int64(1797212539566)]);
+      try
+        Store.Publish('image', Result, 'png', 'ck', 'Ck', ItemSettings,
+          ItemInfo, Companions).Free;
+      finally
+        ItemSettings.Free;
+        ItemInfo.Free;
+      end;
+    end;
+
+    // "<status> <error.code>" of SetKeptByUser ("200 " when it succeeds).
+    function Keep(const Kind, Id: string; IsKept: boolean): string;
+    begin
+      Store.SetKeptByUser(Kind, Id, IsKept, Item, Status, ErrorCode, ErrorText);
+      FreeAndNil(Item);
+      Result := IntToStr(Status) + ' ' + ErrorCode;
+    end;
+
+    function IsStored(const Id: string): boolean;
+    begin
+      Result := FileExists(ImageDir + Id + '.png') and
+        FileExists(ImageDir + Id + '.input.png') and
+        FileExists(ImageDir + Id + '.json');
+    end;
+
+  begin
+    Item := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-keep-%d', [GetProcessID()]);
+    Store := TWebUIOutputStore.Create(TempRoot + '/outputs', 3);
+    try
+      ImageDir := Store.KindDir('image');
+      OldId := PublishImage();
+      SidecarName := ImageDir + OldId + '.json';
+      Before := FileBytes(SidecarName);
+      Check(Store.SetKeptByUser('image', OldId, true, Item, Status, ErrorCode,
+        ErrorText) and Item.Get('kept_by_user', false) and
+        (Item.Get('url', '') = '/files/image/' + OldId + '.png') and
+        (Item.Get('input_url', '') = '/files/image/' + OldId + '.input.png') and
+        (Pos(csAccentedText + ' \"x\"\nend', FileBytes(SidecarName)) > 0) and
+        (Item.Objects['info'].Get('seconds', 0.0) = 2.25) and
+        (Item.Objects['info'].Get('seed', int64(0)) = 1797212539566),
+        'keep: a sidecar without the field is marked; settings, info and' +
+        ' companions stay: ' + ErrorText);
+      FreeAndNil(Item);
+      Check((Pos('"kept_by_user" : true', FileBytes(SidecarName)) > 0) and
+        (Pos('url"', FileBytes(SidecarName)) = 0) and
+        (FilesIn(ImageDir, '.tmp') = ''),
+        'keep: the sidecar stores the field and no URL');
+      SecondId := PublishImage();
+      ThirdId := PublishImage();
+      NewId := PublishImage();
+      Items := Store.ListJSON('image', 0, 1, Total, KeptByUserTotal);
+      Check((Total = 3) and (KeptByUserTotal = 1) and (Items.Count = 1) and
+        IsStored(OldId) and not FileExists(ImageDir + SecondId + '.png') and
+        IsStored(ThirdId) and IsStored(NewId),
+        'keep: the cap deletes the oldest item not marked; the total stays 3');
+      Items.Free;
+      Check((Store.MaxKeptByUser() = 1) and
+        (Keep('image', NewId, true) = '409 keep_limit') and
+        (Keep('image', OldId, true) = '200 ') and
+        (Keep('image', NewId, false) = '200 '),
+        'keep: one more than the limit is refused; repeating a value is not');
+      Check((Keep('image', '20990101-000000-000', true) = '404 unknown_output')
+        and (Keep('image', '../image', true) = '404 unknown_output') and
+        (Keep('video', OldId, true) = '404 unknown_output') and
+        (Keep('synth_render', OldId, true) = '400 not_keepable'),
+        'keep: unknown and unsafe ids are 404, a studio preview is 400');
+      SecondId := Store.AllocateId('image');
+      WriteTextFile(Store.TempFileName('image', SecondId, 'png'), 'unfinished');
+      Check(Keep('image', SecondId, false) = '404 unknown_output',
+        'keep: an output a job still writes is 404');
+      Store.Discard('image', SecondId);
+      SecondStore := TWebUIOutputStore.Create(TempRoot + '/outputs', 3);
+      try
+        Item := SecondStore.ItemJSON('image', OldId);
+        Check((Item <> nil) and Item.Get('kept_by_user', false),
+          'keep: a new store object reads the mark');
+        FreeAndNil(Item);
+      finally
+        SecondStore.Free;
+      end;
+      // A folder in the place of the temporary file makes the write fail.
+      IsBlocked := CreateDir(SidecarName + '.tmp');
+      ErrorText := Keep('image', OldId, false);
+      RemoveDir(SidecarName + '.tmp');
+      Item := Store.ItemJSON('image', OldId);
+      Check(IsBlocked and (ErrorText = '500 keep_not_saved') and (Item <> nil)
+        and Item.Get('kept_by_user', false),
+        'keep: a failed write leaves the old sidecar');
+      FreeAndNil(Item);
+      Check((Keep('image', OldId, false) = '200 ') and
+        (FileBytes(SidecarName) = Before + LineEnding) and
+        (Keep('image', NewId, true) = '200 '),
+        'keep: turned off, the field is gone and the place is free');
+      WriteTextFile(SidecarName, StringReplace(Before, '{',
+        '{"kept_by_user": "yes",', []));
+      Item := Store.ItemJSON('image', OldId);
+      Check((Item <> nil) and (Item.Find('kept_by_user') = nil),
+        'keep: a field that is not a boolean means not marked');
+      FreeAndNil(Item);
+      Check(Store.Delete('image', NewId) and
+        not FileExists(ImageDir + NewId + '.png'),
+        'keep: Delete removes a marked item');
+    finally
+      Item.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -15614,9 +15756,11 @@ function RunWebUISelfTest(): integer;
       Format('webui-selftest-ffmpeg-%d', [GetProcessID()]);
     Catalogue := OutputTestCatalogue();
     Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
-    MissingFeature := TWebUIFfmpegFeature.Create(Server.Store, Missing);
+    MissingFeature := TWebUIFfmpegFeature.Create(Server.Store, Missing,
+      Server.OutputsFeature);
     try
-      Server.Handler.AddFeature(TWebUIFfmpegFeature.Create(Server.Store, Ffmpeg));
+      Server.Handler.AddFeature(TWebUIFfmpegFeature.Create(Server.Store, Ffmpeg,
+        Server.OutputsFeature));
       Server.Start('speech');
       SpeechDir := Server.Store.KindDir('speech');
       SpeechId := PublishBytes('speech', 'wav', WavWithTitle(csHostileText));
@@ -15638,6 +15782,35 @@ function RunWebUISelfTest(): integer;
         '/mp3') = '404 ') and (Refusal('/api/outputs/speech/' + SpeechId +
         '/ogg') = '404 '), 'ffmpeg: an unknown output, kind or format is' +
         ' 404');
+      // One POST route serves "keep" and "mp3" (the MP3 checks follow).
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/keep', '{"keep": true}'));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Get('now_ms', int64(0)) > 0) and
+        Reply.Objects['output'].Get('kept_by_user', false),
+        'keep: POST .../keep answers the marked output');
+      Reply.Free;
+      Reply := ParseJSONObject(Server.Call('GET', '/api/outputs/speech', ''));
+      Check((Reply <> nil) and (Reply.Get('kept_by_user_total', -1) = 1) and
+        (Reply.Get('kept_by_user_max', -1) = 100) and
+        (Reply.Get('max_kept', -1) = 200),
+        'keep: the list counts the marked outputs and gives the limit');
+      Reply.Free;
+      Reply := ParseJSONObject(Server.Call('GET', '/api/outputs/synth_render', ''));
+      Check((Reply <> nil) and (Reply.Find('kept_by_user_total') is TJSONNull)
+        and (Reply.Find('kept_by_user_max') is TJSONNull) and
+        (Reply.Find('max_kept') is TJSONNull),
+        'keep: the counts of the studio previews are null');
+      Reply.Free;
+      Check((Server.Refusal('/api/outputs/speech/' + SpeechId + '/keep',
+        '{"keep": 1}') = '400 keep_invalid') and (Refusal('/api/outputs/speech/' +
+        SpeechId + '/keep') = '400 keep_invalid') and
+        (Server.Refusal('/api/outputs/synth_render/' + SpeechId + '/keep',
+        '{"keep": true}') = '400 not_keepable') and
+        (Server.Refusal('/api/outputs/speech/20990101-000000-000/keep',
+        '{"keep": true}') = '404 unknown_output') and
+        (Server.Refusal('/api/outputs/video/' + SpeechId + '/keep',
+        '{"keep": true}') = '404 '), 'keep: the refusals of the route');
       ImageId := PublishBytes('image', 'png', SamplePng(4, 4, false));
       Check(Refusal('/api/outputs/image/' + ImageId + '/mp3') = '400 not_audio',
         'ffmpeg: an output that is not a sound clip is 400 not_audio');
@@ -15654,7 +15827,8 @@ function RunWebUISelfTest(): integer;
         'if [ -e "$0.kill" ]; then kill -9 $$; fi' + LineEnding + 'exit 0' + LineEnding);
       fpChmod(FakeScript, &755);
       Fake := TWebUIFfmpeg.Create(FakeScript, '');
-      FakeFeature := TWebUIFfmpegFeature.Create(Server.Store, Fake);
+      FakeFeature := TWebUIFfmpegFeature.Create(Server.Store, Fake,
+        Server.OutputsFeature);
       try
         Check(Fake.IsAvailable() and Fake.HasMp3Encoder and
           (Fake.Version = '0.0-selftest'), 'ffmpeg: a --ffmpeg script that' +
@@ -16009,6 +16183,7 @@ begin
     if ClientDir <> '' then EngineSettingsChecks(ClientDir);
     if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
     OutputStoreChecks();
+    KeptOutputChecks();
     GenerateJobChecks();
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
