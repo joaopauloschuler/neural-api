@@ -50,6 +50,7 @@
   // ------------------------------------------------------------ the player
 
   var PLAYER_TICK_MS = 100;
+  var ARROW_KEY_SECONDS = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 };
   var audioContext = null;        // made at the first Play
   var playedBuffer = null;        // the chosen sound as an AudioBuffer, made at its first Play
   var playedSource = null;        // the node that sounds; null while paused
@@ -116,7 +117,12 @@
     var samples = playableSamples();
     stopSource(seconds);
     audioContext = audioContext || new window.AudioContext();
-    audioContext.resume();
+    // Chromium ignores a suspend() that comes before the context runs, so a quick Pause repeats it.
+    audioContext.resume().then(function () {
+      if (!playedSource) {
+        audioContext.suspend();
+      }
+    });
     if (!playedBuffer) {
       playedBuffer = audioContext.createBuffer(1, samples.length, soundFile.SAMPLE_RATE);
       playedBuffer.copyToChannel(samples, 0);
@@ -138,12 +144,24 @@
       playFrom(playedFromSeconds);
     }
   });
-  seekSlider.addEventListener('input', function () {
-    var seconds = Number(seekSlider.value);
+
+  function seekTo(seconds) {
     if (playedSource) {
       playFrom(seconds);
     } else {
       pausePlayer(seconds);
+    }
+  }
+
+  seekSlider.addEventListener('input', function () {
+    seekTo(Number(seekSlider.value));
+  });
+  // The slider's own arrow step, 0.1 s, suits the pointer but is too small for the keys.
+  seekSlider.addEventListener('keydown', function (event) {
+    var step = ARROW_KEY_SECONDS[event.key];
+    if (step && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      seekTo(Math.max(0, Math.min(Number(seekSlider.max), playerSeconds() + step)));
     }
   });
 
@@ -225,6 +243,10 @@
       }
       renderPlayer();
       saveRecordingButton.hidden = !isRecordingChosen();
+      // The browser takes the focus off a hidden button only later; focusAfterChoice needs it gone now.
+      if (document.activeElement.closest('#transcribe-drop [hidden]')) {
+        document.activeElement.blur();
+      }
       taskScreen.validate();
     },
     // The Choose button went away with the choice: the focus goes on.
