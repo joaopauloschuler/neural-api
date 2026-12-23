@@ -25,7 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/sound-record.js` | A recording from the microphone (permission, length limit, releasing the microphone) for Transcribe; see `docs/CLIENT.md` "Sound recorder" |
 | `client/js/datasets.js`, `client/js/dataset-pictures.js`, `client/js/dataset-transform.js`, `client/js/classifiers.js`, `client/js/classifiers-hub.js` | [Datasets](docs/CLIENT.md#datasets), including image imports, View pictures and Transform |
-| `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classify-batch.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models and Classify |
+| `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
@@ -1511,7 +1511,7 @@ The **Trained models** section (`#classifiers-models`, `classifiers-classify.js`
 shows the training date, dataset, input size, class count, held-out accuracy and available
 network and starting point details. When the original dataset is still
 available, its name links to that row in Datasets. The actions are “Classify
-pictures”, “Train more”, “Rename” and “Delete”. “Train more” opens
+pictures”, “Train more”, “Training details”, “Rename” and “Delete”. “Train more” opens
 step 3 with this model and its original dataset, or the first compatible
 dataset if the original is missing or incompatible. The button explains
 when there is no compatible dataset or the model has reached the epoch
@@ -1526,6 +1526,24 @@ A damaged model has only the Delete action in this list.
 
 The empty list reads “Training saves the model with the best held-out
 accuracy here.”
+
+**Training details** (`#classifiers-details`, `classifiers-details.js`) shows
+the training record of one saved model, from top to bottom:
+
+- The model name, a facts line ('Trained on "Shapes" · held-out accuracy 95.5%
+  on 22 of 24 pictures (epoch 9) · 11 epochs · trained today') and “View in
+  Models”.
+- “Accuracy per epoch” with the chart and table of the Train view. A missing
+  learning rate or time reads “not recorded”. Without recorded epochs: “This
+  model has no record of its epochs.”
+- “Settings”: the setting rows of Compare runs, then input size, network and
+  starting point. A missing value reads “not recorded”.
+- “Trainings in this model”, only for a continued model: one row per training
+  with its epochs, dataset and settings.
+
+While reading: “Reading the training details…”. A missing or damaged model
+shows an alert with “Back to classifiers”; a model deleted while the view is
+open shows “This model was deleted.” A new name appears at once.
 
 The **Classify view** (`#screen-classify`, `classifiers-classify.js`) inside
 Train uses the shared picture screen with prefix `classify` and the task
@@ -1602,7 +1620,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
 | `#checkpoints-hidden-line` | While Fits the server's memory hides groups: "12 models are hidden because they need more memory than the server has." and `#checkpoints-show-hidden` "Show them" (turns the filter off; the focus goes to the checkbox) |
 | `#checkpoints-empty` | An empty Classifiers catalogue offers “Train a classifier” (`#classifiers/new`). If filters hide matches, the page offers “Clear filters” or “Show them anyway” for the memory filter. A search miss under All or Chat offers “Not in the list? Add a chat model”. |
-| `#checkpoint-pane-classifier` | For a usable trained model, “Classify pictures” opens `#classifiers/classify/<id>`. “Train more” opens `#classifiers/continue/<id>` after the compatibility check. “Training dataset” links to `#datasets/image/<id>` for the original dataset when available. |
+| `#checkpoint-pane-classifier` | For a usable trained model, “Classify pictures” opens `#classifiers/classify/<id>`. “Train more” opens `#classifiers/continue/<id>` after the compatibility check. “Training details” opens `#classifiers/details/<id>`. “Training dataset” links to `#datasets/image/<id>` for the original dataset when available. |
 | `#checkpoint-pane-chat` | “Use in Chat” selects a chat model the user added and opens Chat. The button appears once the model is on disk. |
 
 The filters except the search text and the task stay in `localStorage`

@@ -14564,6 +14564,128 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
+    // GET /api/classifier-training/<id> of LateId: its record as trained, an old
+    // one, damaged epochs, and the refusals.
+    procedure TrainingDetailsChecks();
+    var
+      RecordName, SavedText, Refusals, Body: string;
+      RecordObject, Training: TJSONObject;
+      IsRight: boolean;
+
+      // The answer's "training" for ClassifierId; nil on a refusal.
+      function Details(const ClassifierId: string): TJSONObject;
+      begin
+        FreeAndNil(Reply);
+        Body := Server.Call('GET', csWebUIClassifierTrainingPath + '/' +
+          ClassifierId, '');
+        Reply := ParseJSONObject(Body);
+        Result := nil;
+        if (Server.Code = 200) and (Reply <> nil) and (Reply.Find('training') is
+          TJSONObject) then Result := Reply.Objects['training'];
+      end;
+
+      function DetailsRefusal(const ClassifierId: string): string;
+      begin
+        Details(ClassifierId);
+        Result := IntToStr(Server.Code);
+        if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+          Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+      end;
+
+      function IsSameField(const FieldName: string): boolean;
+      begin
+        Result := (Training.Find(FieldName) <> nil) and (Training.Find(
+          FieldName).AsJSON = RecordObject.Find(FieldName).AsJSON);
+      end;
+
+    begin
+      RecordName := IncludeTrailingPathDelimiter(Catalogue.FindById(LateId).
+        SnapshotDir(0)) + csWebUIClassifierRecordFile;
+      RecordObject := uwebuioutputs.ReadJSONFile(RecordName) as TJSONObject;
+      try
+        SavedText := RecordObject.FormatJSON();
+        Training := Details(LateId);
+        Check((Training <> nil) and (Training.Objects['classifier'].AsJSON =
+          '{ "id" : "' + LateId + '", "name" : "Colour late stop" }') and
+          IsSameField('dataset') and IsSameField('settings') and
+          IsSameField('network') and IsSameField('stretches') and
+          IsSameField('best_epoch') and IsSameField('best_held_out_accuracy') and
+          IsSameField('trained_ms') and (Training.Get('epoch_count', 0) = 1) and
+          (Training.Arrays['epochs'].Count = 1) and
+          (Training.Arrays['epochs'].Objects[0].Find('learning_rate') <> nil) and
+          (Training.Arrays['epochs'].Objects[0].Find('seconds') <> nil) and
+          (Training.Get('held_out_counted', 0) = RecordObject.Objects[
+          'held_out_pass'].Get('pictures_counted', -1)) and
+          (Training.Get('held_out_pictures', 0) = RecordObject.Objects[
+          'held_out_pass'].Get('pictures', -1)) and
+          (Training.Get('input_width', 0) = 64) and
+          (Training.Get('input_height', 0) = 64) and
+          (Training.Find('start_from') = nil) and (Reply.Get('now_ms',
+          int64(0)) > 0) and (Pos(DataDir, Body) = 0), 'classifiers: the' +
+          ' training details give the record''s dataset, settings, network,' +
+          ' epochs, accuracy and time, and no folder: ' + Body);
+
+        RecordObject.Delete('best_epoch');
+        RecordObject.Delete('network');
+        RecordObject.Delete('stretches');
+        RecordObject.Delete('epochs');
+        WriteTextFile(RecordName, RecordObject.FormatJSON());
+        Training := Details(LateId);
+        Check((Training <> nil) and (Training.Find('best_epoch') = nil) and
+          (Training.Find('network') = nil) and (Training.Find('stretches') = nil)
+          and (Training.Find('epochs') = nil) and IsSameField('settings') and
+          (Training.Get('epoch_count', 0) = 1), 'classifiers: the training' +
+          ' details of an old record leave out what it lacks: ' + Body);
+
+        RecordObject.Integers['epochs_done'] := 5;
+        RecordObject.Strings['settings'] := 'Adam';
+        RecordObject.Add('stretches', GetJSON('[{"first_epoch": 0}]'));
+        RecordObject.Add('epochs', GetJSON('[7, null, {"epoch": 1},' +
+          ' {"epoch": 1.5, "training_accuracy": 0.5, "held_out_accuracy": 0.5},' +
+          ' {"epoch": 1, "training_accuracy": 0.5, "held_out_accuracy": 1.5},' +
+          ' {"epoch": 1, "training_accuracy": "0.5", "held_out_accuracy": 0.5},' +
+          ' {"epoch": 2, "training_accuracy": 0, "held_out_accuracy": 1,' +
+          ' "learning_rate": "x", "seconds": null},' +
+          ' {"epoch": 2, "training_accuracy": 0.5, "held_out_accuracy": 0.5},' +
+          ' {"epoch": 3, "training_accuracy": 0.5, "held_out_accuracy": 0.25,' +
+          ' "learning_rate": 0.5, "seconds": 2},' +
+          ' {"epoch": 6, "training_accuracy": 0.5, "held_out_accuracy": 0.5}]'));
+        WriteTextFile(RecordName, RecordObject.FormatJSON());
+        Training := Details(LateId);
+        IsRight := (Training <> nil) and (Training.Find('settings') = nil) and
+          (Training.Find('stretches') = nil) and (Training.Find('epochs') is
+          TJSONArray) and (Training.Arrays['epochs'].Count = 2);
+        if IsRight then
+          IsRight := (Training.Arrays['epochs'].Objects[0].Count = 3) and
+            (Training.Arrays['epochs'].Objects[0].Get('epoch', 0) = 2) and
+            (Training.Arrays['epochs'].Objects[1].Get('epoch', 0) = 3) and
+            (Training.Arrays['epochs'].Objects[1].Get('learning_rate', 0.0) = 0.5)
+            and (Training.Arrays['epochs'].Objects[1].Get('seconds', 0.0) = 2);
+        Check(IsRight, 'classifiers: the training details pass on only epochs' +
+          ' with a whole number and both accuracies, without a rate or time that' +
+          ' is no number: ' + Body);
+
+        WriteTextFile(RecordName, '{');
+        Refusals := DetailsRefusal(LateId) + ',';
+        WriteTextFile(RecordName, SavedText);
+        Refusals := Refusals + DetailsRefusal('nope') + ',' + DetailsRefusal('');
+        IsRight := Pos('it may have been deleted', Body) > 0;
+        Refusals := Refusals + ',' + DetailsRefusal('fake-c');
+        IsRight := IsRight and (Pos('has no training details', Body) > 0);
+        Server.Call('POST', csWebUIClassifierTrainingPath + '/' + LateId, '{}');
+        Refusals := Refusals + ',' + IntToStr(Server.Code);
+        Check(IsRight and (Refusals = '409 start_from_unusable,404' +
+          ' start_from_not_found,404 start_from_not_found,400' +
+          ' start_from_not_classifier,405'), 'classifiers: the training details' +
+          ' refuse a damaged record, an unknown and an empty id, a model not' +
+          ' trained here and POST: ' + Refusals);
+      finally
+        WriteTextFile(RecordName, SavedText);
+        RecordObject.Free;
+        FreeAndNil(Reply);
+      end;
+    end;
+
     // POST /api/classify with LateId (Colour late stop) and EntryId (Colour
     // check): details, refusals, answers, the slot kept and swapped.
     procedure ClassifyChecks();
@@ -15044,6 +15166,7 @@ function RunWebUISelfTest(): integer;
       if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
         LateId := Outcome.Objects['classifier'].Get('id', '');
       if LateId <> '' then HandBuiltRecordCheck(LateId, Outcome);
+      if LateId <> '' then TrainingDetailsChecks();
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');

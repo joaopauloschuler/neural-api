@@ -131,6 +131,8 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleTrain(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleDetails(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     // The trained classifier listed as Id and its facts; false with the refusal.
     function FindStart(const Id: string; out Entry: TWebUICheckpointEntry;
       out Facts: TWebUITrainedClassifierFacts; out Status: integer;
@@ -1431,6 +1433,7 @@ end;
 procedure TWebUIClassifierTrainingFeature.RegisterRoutes();
 begin
   Handler.AddRoute('GET', csWebUIClassifierTrainingPath, @HandleSettings);
+  Handler.AddRoute('GET', csWebUIClassifierTrainingPath + '/', @HandleDetails);
   Handler.AddRoute('POST', csWebUIClassifierTrainingPath, @HandleTrain);
 end;
 
@@ -1594,6 +1597,112 @@ begin
     AddClassifierInputSize(Reply, Dataset.Resolution.MinWidth, Dataset.Resolution.MinHeight);
   Reply.Add('now_ms', TJSONInt64Number.Create(WebUIUnixMs()));
   SendJSON(AResponse, 200, Reply);
+end;
+
+// The epochs of a training record a page can draw: numbered upward to EpochsDone,
+// both accuracies from 0 to 1; each without a rate or time that is no number.
+function DrawableEpochsJSON(Epochs: TJSONArray; EpochsDone: integer): TJSONArray;
+var
+  EpochPos, LastEpoch: integer;
+  Item, Epoch: TJSONObject;
+  FieldName: string;
+begin
+  Result := TJSONArray.Create;
+  LastEpoch := 0;
+  for EpochPos := 0 to Epochs.Count - 1 do
+  begin
+    if not (Epochs.Items[EpochPos] is TJSONObject) then continue;
+    Item := Epochs.Objects[EpochPos];
+    if not IsWebUINumberIn(Item.Find('epoch'), LastEpoch + 1, EpochsDone, true)
+      or not IsWebUINumberIn(Item.Find('training_accuracy'), 0, 1, false) or
+      not IsWebUINumberIn(Item.Find('held_out_accuracy'), 0, 1, false) then
+      continue;
+    LastEpoch := Round(Item.Floats['epoch']);
+    Epoch := TJSONObject.Create(['epoch', LastEpoch, 'training_accuracy',
+      Item.Floats['training_accuracy'], 'held_out_accuracy',
+      Item.Floats['held_out_accuracy']]);
+    for FieldName in ['learning_rate', 'seconds'] do
+      if IsWebUINumberIn(Item.Find(FieldName), 0, MaxInt, false) then
+        Epoch.Add(FieldName, Item.Floats[FieldName]);
+    Result.Add(Epoch);
+  end;
+end;
+
+// What the training record of Entry says, named as in a training job's result;
+// a field the record lacks is left out. Raises when the record cannot be read.
+function TrainingDetailsJSON(Entry: TWebUICheckpointEntry;
+  const Facts: TWebUITrainedClassifierFacts): TJSONObject;
+var
+  Root: TJSONData;
+  TrainingRecord, Start: TJSONObject;
+  FieldName: string;
+begin
+  Root := ReadJSONFile(IncludeTrailingPathDelimiter(Entry.SnapshotDir(0)) +
+    csWebUIClassifierRecordFile);
+  try
+    // ReadTrainedClassifierFacts read it as an object.
+    TrainingRecord := Root as TJSONObject;
+    Result := TJSONObject.Create(['classifier', TJSONObject.Create(['id',
+      Entry.Id, 'name', Entry.Name]), 'epoch_count', Facts.EpochsDone,
+      'best_held_out_accuracy', Facts.HeldOutAccuracy, 'held_out_counted',
+      Facts.HeldOutCounted, 'held_out_pictures', Facts.HeldOutPictures,
+      'input_width', Facts.InputWidth, 'input_height', Facts.InputHeight]);
+    Result.Add('trained_ms', TJSONInt64Number.Create(Facts.TrainedMs));
+    if Facts.DatasetName <> '' then
+      Result.Add('dataset', TJSONObject.Create(['id', Facts.DatasetId, 'name',
+        Facts.DatasetName]));
+    if TrainingRecord.Find('best_epoch') <> nil then
+      Result.Add('best_epoch', Facts.BestEpoch);
+    for FieldName in ['settings', 'network'] do
+      if TrainingRecord.Find(FieldName) is TJSONObject then
+        Result.Add(FieldName, TrainingRecord.Objects[FieldName].Clone);
+    Start := TrainedStartFactsJSON(Facts);
+    if Start <> nil then Result.Add('start_from', Start);
+    if IsStretchList(TrainingRecord.Find('stretches')) then
+      Result.Add('stretches', TrainingRecord.Arrays['stretches'].Clone);
+    if TrainingRecord.Find('epochs') is TJSONArray then
+      Result.Add('epochs', DrawableEpochsJSON(TrainingRecord.Arrays['epochs'],
+        Facts.EpochsDone));
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TWebUIClassifierTrainingFeature.HandleDetails(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+var
+  Entry: TWebUICheckpointEntry;
+  Facts: TWebUITrainedClassifierFacts;
+  Training: TJSONObject;
+  ErrorCode, ErrorText: string;
+  Status: integer;
+begin
+  if not FindStart(PathRest, Entry, Facts, Status, ErrorCode, ErrorText) then
+  begin
+    // FindStart's other sentences advise on a starting point.
+    if Status = 404 then
+      ErrorText := 'There is no trained model of that id; it may have been' +
+        ' deleted.'
+    else if Status = 400 then
+      ErrorText := Format('%s is not a classifier trained here, so it has no' +
+        ' training details.', [Entry.Name]);
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  try
+    Training := TrainingDetailsJSON(Entry, Facts);
+  except
+    // The record changed or went away since FindStart read it.
+    on E: EWebUITrainingError do
+    begin
+      SendError(AResponse, 409, TrainedEntryProblemText(Entry, E.Message),
+        'start_from_unusable');
+      exit;
+    end;
+  end;
+  SendJSON(AResponse, 200, TJSONObject.Create(['now_ms',
+    TJSONInt64Number.Create(WebUIUnixMs()), 'training', Training]));
 end;
 
 procedure TWebUIClassifierTrainingFeature.HandleTrain(

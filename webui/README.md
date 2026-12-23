@@ -181,6 +181,8 @@ On a phone, swipe the bottom bar or use its arrows to reach **Train**,
    picture at full resolution and the server resizes it for prediction. You
    can choose up to 50 pictures at once and save the answers as CSV.
    **View in Models** opens the model details.
+   **Training details** beside a trained model shows its accuracy per epoch
+   and settings, also after a restart.
 7. To start another run, choose an action on the result. Both reopen the
    training form and reuse available settings on the same dataset. WebUI
    saves each new model separately and leaves the original unchanged.

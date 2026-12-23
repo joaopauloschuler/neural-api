@@ -28,6 +28,27 @@
     { key: 'l2_decay', inputId: 'classifiers-train-l2-decay', isInteger: false, isMore: true },
     { key: 'momentum', inputId: 'classifiers-train-momentum', isInteger: false, isMore: true }
   ];
+  var NOT_RECORDED = 'not recorded';
+  // The settings of Compare runs and Training details; type (default number) and isNullable say
+  // which recorded values can be shown.
+  var SETTINGS = [
+    { key: 'optimizer', label: 'Optimizer', type: 'string', textOf: function (id) {
+      return (optimizerOf(id) || { name: id }).name;
+    } },
+    { key: 'learning_rate', label: 'Learning rate' },
+    { key: 'learning_rate_decay', label: 'Learning rate decay' },
+    { key: 'l2_decay', label: 'L2 decay' },
+    { key: 'momentum', label: 'Momentum', isNullable: true, textOf: function (value) {
+      return value === null ? 'not used' : String(value);
+    } },
+    { key: 'epochs', label: 'Epochs', textOf: function (value, result) {
+      return value + (result.start_from ? ' more' : '');
+    } },
+    { key: 'batch_size', label: 'Batch size' },
+    { key: 'flip', label: 'Flip', type: 'boolean', textOf: function (value) {
+      return value ? 'on' : 'off';
+    } }
+  ];
 
   var isStarted = false;
   var view = null;          // the route and its validated starting point or fresh network
@@ -42,7 +63,7 @@
   var tracked = null;       // {id, job, watcher, epochCount, announcedMs, hasFocus, isNew}
   var sentForms = {};       // the form as it was at each Start of this page, by job id
   var isFormFocusWanted = false;
-  var drawn = null;         // what the epoch table and chart show: {jobId, rowCount, bestEpoch, width}
+  var epochPanel = createEpochPanel('classifiers-train');
   var trainingRows = {};    // Trainings list rows by job id
   var comparedIds = [];     // job ids; the position gives the curve's colour and dashes, null is free
   var comparedKey = '';     // what the comparison shows
@@ -510,12 +531,31 @@
     return ['Model ' + parts().quoted(name)].concat(settingsItems(job, true)).join(' · ');
   }
 
-  function bestText(result) {
-    if (!result.best_epoch) {
-      return '';
+  // A setting of a training's result as words; result.settings can come from an old or damaged record.
+  function settingText(setting, result) {
+    var value = (result.settings || {})[setting.key];
+    if (typeof value !== (setting.type || 'number') && !(setting.isNullable && value === null)) {
+      return NOT_RECORDED;
     }
+    return setting.textOf ? setting.textOf(value, result) : exactNumberText(value);
+  }
+
+  function networkText(result) {
+    return result.network ? designer.networkWords(result.network) : NOT_RECORDED;
+  }
+
+  function startText(result) {
+    var start = result.start_from;
+    return start ? parts().quoted(start.name) + ' after its epoch ' + start.epochs : 'from scratch';
+  }
+
+  function heldOutText(result) {
     return 'held-out accuracy ' + percentText(result.best_held_out_accuracy) + ' on ' +
-      result.held_out_counted + ' of ' + result.held_out_pictures + ' pictures (epoch ' + result.best_epoch + ')';
+      result.held_out_counted + ' of ' + result.held_out_pictures + ' pictures';
+  }
+
+  function bestText(result) {
+    return result.best_epoch ? heldOutText(result) + ' (epoch ' + result.best_epoch + ')' : '';
   }
 
   // continuedAt: the starting model's epoch count (0: from nothing); its next epoch is marked.
@@ -523,7 +563,9 @@
     var marks = [epoch.epoch === bestEpoch ? 'best' : '', continuedAt && epoch.epoch === continuedAt + 1
       ? 'continued here' : ''].filter(Boolean);
     return [epoch.epoch + (marks.length ? ' (' + marks.join(', ') + ')' : ''), percentText(epoch.training_accuracy),
-      percentText(epoch.held_out_accuracy), webui.formatSettingValue(epoch.learning_rate), secondsText(epoch.seconds)];
+      percentText(epoch.held_out_accuracy), epoch.learning_rate === undefined ? NOT_RECORDED
+        : webui.formatSettingValue(epoch.learning_rate), epoch.seconds === undefined ? NOT_RECORDED
+        : secondsText(epoch.seconds)];
   }
 
   function svgElement(name, attributes, text) {
@@ -608,43 +650,60 @@
     box.appendChild(svg);
   }
 
-  // The table gets the new epochs' rows (all again when the best mark moved); the chart is drawn
-  // again only when the epoch count or its box's width changed.
+  // The "Accuracy per epoch" section whose element ids start with prefix. reset() makes the next
+  // render(sourceId, result, bestEpoch) draw all again; sourceId names the training or model shown.
+  function createEpochPanel(prefix) {
+    var drawn = null;       // what the table and chart show: {sourceId, rowCount, bestEpoch, width}
+
+    // The table gets the new epochs' rows (all again when the best mark moved); the chart is drawn
+    // again only when the epoch count or its box's width changed.
+    function render(sourceId, result, bestEpoch) {
+      var epochs = result.epochs || [];
+      var body = byId(prefix + '-epoch-list');
+      var chart = byId(prefix + '-chart');
+      byId(prefix + '-epoch-section').hidden = !epochs.length;
+      if (!epochs.length) {
+        body.textContent = '';
+        chart.textContent = '';
+        drawn = null;
+        return;
+      }
+      var continuedAt = result.start_from ? result.start_from.epochs : 0;
+      var note = continuedAt ? (continuedAt === 1 ? 'Epoch 1 is ' : 'Epochs 1 to ' + continuedAt + ' are ') +
+        parts().quoted(result.start_from.name) + '\'s, carried over; this training continued it from epoch ' +
+        (continuedAt + 1) + '.' : '';
+      webui.setTextIfChanged(byId(prefix + '-continued-note'), note);
+      byId(prefix + '-continued-note').hidden = !note;
+      var width = chartWidth(chart);
+      var isSameSource = drawn && drawn.sourceId === sourceId;
+      var firstNewRow = isSameSource && drawn.bestEpoch === bestEpoch ? drawn.rowCount : 0;
+      if (!firstNewRow) {
+        body.textContent = '';
+      }
+      epochs.slice(firstNewRow).forEach(function (epoch) {
+        parts().appendTableRow(body, epochCells(epoch, bestEpoch, continuedAt));
+      });
+      if (!(isSameSource && drawn.rowCount === epochs.length && drawn.width === width)) {
+        renderChart(chart, [
+          { key: 'training_accuracy', series: 'training', words: 'training accuracy', epochs: epochs },
+          { key: 'held_out_accuracy', series: 'held-out', words: 'held-out accuracy', epochs: epochs }
+        ], Math.max(result.epoch_count || 1, epochs.length),
+        'Chart of the training and held-out accuracy per epoch; the table below gives the same numbers.', continuedAt);
+      }
+      drawn = { sourceId: sourceId, rowCount: epochs.length, bestEpoch: bestEpoch, width: width };
+    }
+
+    return {
+      render: render,
+      reset: function () {
+        drawn = null;
+      }
+    };
+  }
+
   function renderEpochs(job) {
     var result = job.result || {};
-    var epochs = result.epochs || [];
-    var body = byId('classifiers-train-epoch-list');
-    byId('classifiers-train-epoch-section').hidden = !epochs.length;
-    if (!epochs.length) {
-      body.textContent = '';
-      byId('classifiers-train-chart').textContent = '';
-      drawn = null;
-      return;
-    }
-    var bestEpoch = webui.isActiveJob(job) ? 0 : result.best_epoch;
-    var continuedAt = result.start_from ? result.start_from.epochs : 0;
-    var note = continuedAt ? (continuedAt === 1 ? 'Epoch 1 is ' : 'Epochs 1 to ' + continuedAt + ' are ') +
-      parts().quoted(result.start_from.name) + '\'s, carried over; this training continued it from epoch ' +
-      (continuedAt + 1) + '.' : '';
-    webui.setTextIfChanged(byId('classifiers-train-continued-note'), note);
-    byId('classifiers-train-continued-note').hidden = !note;
-    var width = chartWidth(byId('classifiers-train-chart'));
-    var isSameJob = drawn && drawn.jobId === job.id;
-    var firstNewRow = isSameJob && drawn.bestEpoch === bestEpoch ? drawn.rowCount : 0;
-    if (!firstNewRow) {
-      body.textContent = '';
-    }
-    epochs.slice(firstNewRow).forEach(function (epoch) {
-      parts().appendTableRow(body, epochCells(epoch, bestEpoch, continuedAt));
-    });
-    if (!(isSameJob && drawn.rowCount === epochs.length && drawn.width === width)) {
-      renderChart(byId('classifiers-train-chart'), [
-        { key: 'training_accuracy', series: 'training', words: 'training accuracy', epochs: epochs },
-        { key: 'held_out_accuracy', series: 'held-out', words: 'held-out accuracy', epochs: epochs }
-      ], Math.max(result.epoch_count || 1, epochs.length),
-      'Chart of the training and held-out accuracy per epoch; the table below gives the same numbers.', continuedAt);
-    }
-    drawn = { jobId: job.id, rowCount: epochs.length, bestEpoch: bestEpoch, width: width };
+    epochPanel.render(job.id, result, webui.isActiveJob(job) ? 0 : result.best_epoch);
   }
 
   // Start, each ended epoch when the last such sentence is EPOCH_ANNOUNCE_MS old, and the last epoch.
@@ -1095,7 +1154,7 @@
     if (dataset && dataset.id !== datasetId) {
       dataset = null;
     }
-    drawn = null;
+    epochPanel.reset();
     if (isKept && tracked.job) {
       (webui.isActiveJob(tracked.job) ? renderRunning : renderEnded)(tracked.job);
     } else if (!shownJob) {
@@ -1335,19 +1394,11 @@
       }));
       return { label: label, texts: runs.map(textOf), mark: values.size > 1 ? 'Differs' : '' };
     }
-    function settingRow(label, key, textOf) {
-      return row(label, function (run) {
-        var value = run.result.settings[key];
-        return textOf ? textOf(value, run) : exactNumberText(value);
-      }, function (run) {
-        return run.result.settings[key];
-      });
-    }
     function inputOf(run) {
       return designer.inputText(run.result);
     }
     var network = row('Network', function (run) {
-      return run.result.network ? designer.networkWords(run.result.network) : 'not recorded';
+      return networkText(run.result);
     }, function (run) {
       return run.result.network;
     });
@@ -1363,27 +1414,17 @@
       row('Input size', inputOf, inputOf),
       network,
       row('Starting point', function (run) {
-        var start = run.result.start_from;
-        return start ? parts().quoted(start.name) + ' after its epoch ' + start.epochs : 'from scratch';
+        return startText(run.result);
       }, function (run) {
         return run.result.start_from || null;
-      }),
-      settingRow('Optimizer', 'optimizer', function (id) {
-        return (optimizerOf(id) || { name: id }).name;
-      }),
-      settingRow('Learning rate', 'learning_rate'),
-      settingRow('Learning rate decay', 'learning_rate_decay'),
-      settingRow('L2 decay', 'l2_decay'),
-      settingRow('Momentum', 'momentum', function (value) {
-        return value === null ? 'not used' : String(value);
-      }),
-      settingRow('Epochs', 'epochs', function (value, run) {
-        return value + (run.result.start_from ? ' more' : '');
-      }),
-      settingRow('Batch size', 'batch_size'),
-      settingRow('Flip', 'flip', function (value) {
-        return value ? 'on' : 'off';
-      }),
+      })
+    ].concat(SETTINGS.map(function (setting) {
+      return row(setting.label, function (run) {
+        return settingText(setting, run.result);
+      }, function (run) {
+        return run.result.settings[setting.key];
+      });
+    }), [
       row('Status', function (run) {
         return RUN_STATE_WORDS[run.job.state] + ' · ' + epochsDoneText(run.job);
       }),
@@ -1398,7 +1439,7 @@
           return sum + epoch.seconds;
         }, 0));
       })
-    ];
+    ]);
   }
 
   // The run's line as in the chart, then its name.
@@ -1612,7 +1653,16 @@
     open: open,
     close: close,
     trainMore: trainMore,
-    loadContinuation: loadContinuation
+    loadContinuation: loadContinuation,
+    // The parts Training details (classifiers-details.js) shares.
+    createEpochPanel: createEpochPanel,
+    loadInfo: loadInfo,
+    SETTINGS: SETTINGS,
+    settingText: settingText,
+    networkText: networkText,
+    startText: startText,
+    heldOutText: heldOutText,
+    bestText: bestText
   };
 
   if (document.readyState === 'loading') {

@@ -2786,6 +2786,33 @@ combine both query parameters.
 `network` is `{"kind": "ready_made" | "own", "layer_count"}` as the model's
 record has it (absent for a model trained before the record kept it).
 
+### `GET /api/classifier-training/<model id>`
+
+What the training record of a saved classifier says, for Training details:
+`{"now_ms", "training"}`. `training` names its fields as the `result` of a
+training job:
+
+| Field | Value |
+| --- | --- |
+| `classifier` | `{id, name}` of the model |
+| `epoch_count` | The epochs behind the model, with those of a model it continued |
+| `best_held_out_accuracy`, `held_out_counted`, `held_out_pictures`, `input_width`, `input_height`, `trained_ms` | As recorded |
+| `dataset` (optional) | `{id, name}` |
+| `best_epoch` (optional) | The epoch of the saved network |
+| `settings`, `network`, `start_from` (optional) | As in the job's result. Check the type of each setting |
+| `stretches` (optional) | One item per training the model went through: `first_epoch`, `epoch_count`, `dataset`, `settings` and, for a continued one, `start_from` |
+| `epochs` (optional) | `epoch`, `training_accuracy`, `held_out_accuracy` and, when recorded, `learning_rate` and `seconds` |
+
+The server leaves out an optional field that the record lacks or holds with
+another type. It passes on only the epochs that rise from 1 to `epoch_count`
+and have both accuracies from 0 to 1.
+
+| Status, `error.code` | When |
+| --- | --- |
+| 404 `start_from_not_found` | No model has this id |
+| 400 `start_from_not_classifier` | The model is not a classifier trained here |
+| 409 `start_from_unusable` | The record or the network file is missing or damaged |
+
 ### `POST /api/classifier-training`
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,

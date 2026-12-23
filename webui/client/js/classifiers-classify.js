@@ -515,6 +515,7 @@
     byId('checkpoint-pane-classifier').hidden = !id;
     if (id) {
       byId('checkpoint-pane-classify').href = classifyHash(id);
+      byId('checkpoint-pane-training-details').href = webui.classifierDetails.hash(id);
       trainMoreAnswers[id] = null;
       askTrainMore(id);
       renderPaneTraining();
@@ -542,6 +543,7 @@
     trainMoreButton.addEventListener('click', function () {
       webui.classifierTraining.trainMore(id);
     });
+    row.querySelector('[data-action="training-details"]').href = webui.classifierDetails.hash(id);
     var renameButton = row.querySelector('[data-action="rename"]');
     rowRenames[id] = webui.checkpointParts.wireAddedRename({
       box: row,
@@ -580,6 +582,7 @@
       'classify-name': ' ' + entry.name,
       'rename-name': ' ' + entry.name,
       'train-more-name': ' ' + entry.name,
+      'details-name': ' ' + entry.name,
       'delete-name': ' ' + entry.name
     });
     webui.field(row, 'name').href = webui.checkpointParts.paneHash(TASK, entry.id);
@@ -595,6 +598,7 @@
     if (classifyLink.getAttribute('href') !== classifyHash(entry.id)) {
       classifyLink.setAttribute('href', classifyHash(entry.id));
     }
+    row.querySelector('[data-action="training-details"]').hidden = !isEntryUsable;
     row.querySelector('[data-action="rename"]').hidden = !isEntryUsable;
     var trainMoreButton = row.querySelector('[data-action="train-more"]');
     trainMoreButton.hidden = !isEntryUsable;

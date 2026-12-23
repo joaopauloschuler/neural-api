@@ -3221,6 +3221,13 @@ h3[tabindex="-1"]:focus {
   margin-top: 0.5rem;
 }
 
+/* Rename and Delete stay side by side when the actions need a second line. */
+.classifiers-resource-edit {
+  display: inline-flex;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
 .classifiers-resource .disabled-reason {
   text-align: left;
 }
@@ -3921,6 +3928,25 @@ h3[tabindex="-1"]:focus {
 .classifiers-compare tr[data-differs] > th > span {
   color: var(--bs-warning-text-emphasis);
   font-weight: 400;
+}
+
+/* Training details: the settings of a saved model and the trainings it went through. */
+.classifiers-details-settings,
+.classifiers-details-stretches {
+  margin-top: 1.25rem;
+}
+
+.classifiers-details-settings {
+  max-width: 40rem;
+}
+
+.classifiers-details-settings td {
+  overflow-wrap: anywhere;
+}
+
+.classifiers-details-stretches th,
+.classifiers-details-stretches td {
+  min-width: 6.5rem;
 }
 
 /* ---------- Classify view of the Classifiers screen ---------- */

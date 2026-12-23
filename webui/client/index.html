@@ -2047,6 +2047,53 @@
           </div>
         </div>
 
+        <div class="classifiers-details" id="classifiers-details" data-state="loading" hidden>
+          <p class="file-choice-status" id="classifiers-details-status" role="status" data-show-when="loading"></p>
+          <div class="alert alert-danger screen-error" role="alert" data-show-when="unusable">
+            <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+            <div><span id="classifiers-details-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+          </div>
+
+          <div data-show-when="ready">
+            <h2 class="classifiers-found text-break" id="classifiers-details-name"></h2>
+            <p class="classifiers-found-summary text-break" id="classifiers-details-facts"></p>
+            <a class="checkpoint-choice-more" id="classifiers-details-view-model" href="#checkpoints/classify">View in Models</a>
+            <p class="recent-note mt-3" id="classifiers-details-no-epochs" hidden>This model has no record of its epochs.</p>
+            <section class="classifiers-epochs" id="classifiers-details-epoch-section" aria-labelledby="classifiers-details-epochs-heading" hidden>
+              <h3 class="classifiers-block-heading" id="classifiers-details-epochs-heading">Accuracy per epoch</h3>
+              <ul class="training-chart-legend" aria-hidden="true">
+                <li><span class="training-chart-key" data-series="held-out"></span> Held-out pictures</li>
+                <li><span class="training-chart-key" data-series="training"></span> Training pictures</li>
+              </ul>
+              <div class="training-chart" id="classifiers-details-chart"></div>
+              <div class="table-responsive classifiers-table-box" tabindex="0" role="region" aria-labelledby="classifiers-details-epochs-heading">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-details-epochs-heading">
+                  <thead><tr><th scope="col">Epoch</th><th scope="col" class="text-end">Training accuracy</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col" class="text-end">Learning rate</th><th scope="col" class="text-end">Time</th></tr></thead>
+                  <tbody id="classifiers-details-epoch-list"></tbody>
+                </table>
+              </div>
+              <p class="result-note" id="classifiers-details-continued-note" hidden></p>
+              <p class="result-note">Training accuracy measures how often the network got the class right during each epoch, including pictures it saw in grayscale or flipped. Held-out accuracy measures how often it got the class right on pictures kept out of training.</p>
+            </section>
+            <section class="classifiers-details-settings" aria-labelledby="classifiers-details-settings-heading">
+              <h3 class="classifiers-block-heading" id="classifiers-details-settings-heading">Settings</h3>
+              <table class="table table-sm classifiers-table" aria-labelledby="classifiers-details-settings-heading">
+                <thead class="visually-hidden"><tr><th scope="col">Setting</th><th scope="col">Value</th></tr></thead>
+                <tbody id="classifiers-details-settings"></tbody>
+              </table>
+            </section>
+            <section class="classifiers-details-stretches" id="classifiers-details-stretch-section" aria-labelledby="classifiers-details-stretches-heading" hidden>
+              <h3 class="classifiers-block-heading" id="classifiers-details-stretches-heading">Trainings in this model</h3>
+              <div class="table-responsive classifiers-table-box" tabindex="0" role="region" aria-labelledby="classifiers-details-stretches-heading">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-details-stretches-heading">
+                  <thead><tr id="classifiers-details-stretch-head"><th scope="col">Epochs</th><th scope="col" class="text-end">Dataset</th></tr></thead>
+                  <tbody id="classifiers-details-stretch-list"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
+
         <div class="classifiers-classify" id="screen-classify" data-screen-state="ready" hidden>
           <p class="file-choice-status" id="classify-status" role="status"></p>
           <div class="alert alert-danger screen-error" id="classify-unavailable" role="alert" hidden>
@@ -2365,6 +2412,7 @@
             <div class="checkpoint-variant-actions">
               <a class="btn btn-sm btn-primary" id="checkpoint-pane-classify" href="#classifiers/classify">Classify pictures</a>
               <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-train-more" aria-describedby="checkpoint-pane-train-more-reason">Train more</button>
+              <a class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-training-details" href="#classifiers">Training details</a>
             </div>
             <div class="disabled-reason text-start" id="checkpoint-pane-train-more-reason"></div>
             <div><a class="small" id="checkpoint-pane-transform" hidden></a></div>
@@ -3445,8 +3493,11 @@
     <div class="classifiers-resource-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="train-more" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Train more<span class="visually-hidden" data-field="train-more-name"></span></button>
-      <button type="button" class="text-button ms-auto" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
-      <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <a class="btn btn-sm btn-outline-secondary" data-action="training-details" data-show-when="idle" href="#classifiers">Training details<span class="visually-hidden" data-field="details-name"></span></a>
+      <span class="classifiers-resource-edit">
+        <button type="button" class="text-button" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
+        <button type="button" class="text-button" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      </span>
     </div>
     <div class="disabled-reason" data-field="train-more-reason"></div>
     <a class="small" data-field="transform" hidden></a>
@@ -3528,6 +3579,7 @@
 <script src="js/classifiers-hub.js"></script>
 <script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
+<script src="js/classifiers-details.js"></script>
 <script src="js/classify-batch.js"></script>
 <script src="js/classifiers-classify.js"></script>
 <script src="js/dataset-pictures.js"></script>
