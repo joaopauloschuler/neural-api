@@ -1101,7 +1101,13 @@ frame text at most once a minute, and the end as the other screens. The choice s
 "256 × 144 · 0:01 · 24 frames at 24 frames a second · with sound · becomes
 512 × 288" and, before Start, the note "A video takes long: each of its 24
 frames is enlarged as one picture of 256 × 144, so it takes about 24 times as
-long as Image Enlarge takes for one such picture." The new file-choice hook
+long as Image Enlarge takes for one such picture." Once the facts are known,
+`#<prefix>-part` offers "Whole video" or "Part" with "From (seconds)" and "To
+(seconds)" (`readNumberBox`; an empty box is the video's start or end);
+`chosenPart` gives the request's `start_seconds` and `end_seconds`, the frame
+count of the note and Start's reason. The range belongs to one video: a new
+choice resets it, the same file sent again keeps it, and it is not in the saved
+form. The new file-choice hook
 `takeUpload(item)` gives that upload's id to the first Start; a later Start
 sends the file again. Progress is the job's `detail` ("Frame 12 of 72") and
 its ETA; under Stop: "Stop ends the enlarging; nothing of this video is

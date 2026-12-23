@@ -28,6 +28,23 @@
     return width + ' × ' + height;
   }
 
+  // The upload's length in seconds by its frames, which a part is cut from.
+  function framesSeconds(upload) {
+    return Math.round(upload.frame_count / frameRate(upload) * 1000) / 1000;
+  }
+
+  // The exact rate of "30000/1001"; frame_rate_value is rounded.
+  function frameRate(upload) {
+    var parts = upload.frame_rate.split('/');
+    return Number(parts[0]) / Number(parts[1]);
+  }
+
+  // "0:02.5": a time in the video, to a hundredth of a second.
+  function videoTimeText(seconds) {
+    var hundredths = Math.round(seconds * 100);
+    return webui.formatClock(hundredths * 10) + (hundredths % 100 / 100).toFixed(2).slice(1).replace(/\.?0+$/, '');
+  }
+
   function frameRateText(value) {
     return (Math.round(value * 100) / 100) + ' frames a second';
   }
@@ -44,6 +61,10 @@
     var chooseButton = byId(prefix + '-choose');
     var chooseOtherButton = byId(prefix + '-choose-other');
     var timeNote = byId(prefix + '-time-note');
+    var partFieldset = byId(prefix + '-part');
+    var partRange = byId(prefix + '-part-range');
+    var partStart = byId(prefix + '-part-start');
+    var partEnd = byId(prefix + '-part-end');
     var player = byId(prefix + '-player');
     var panel = config.panelId ? byId(config.panelId) : null;
     var panelHome = panel ? panel.parentNode : null;
@@ -135,13 +156,54 @@
       return parts.join(' · ');
     }
 
-    function showTimeNote(item) {
+    // A new video starts as the whole video, the boxes at its start and its end.
+    function resetPart(upload) {
+      byId(prefix + '-part-whole').checked = true;
+      partStart.value = '0';
+      partEnd.value = String(framesSeconds(upload));
+      [partStart, partEnd].forEach(function (box) {
+        box.setAttribute('data-max', String(framesSeconds(upload)));
+      });
+    }
+
+    // The frames to make of the upload: {fields (of the request), frameCount, reason};
+    // frames are rounded as the server's VideoPartFrames does.
+    function chosenPart(upload) {
+      var start = webui.readNumberBox(partStart, false);
+      var end = webui.readNumberBox(partEnd, false);
+      if (!partRange.checked) {
+        return { fields: {}, frameCount: upload.frame_count, reason: '' };
+      }
+      var frameCount = (end.value === null ? upload.frame_count
+        : Math.min(upload.frame_count, Math.round(end.value * frameRate(upload)))) -
+        Math.round((start.value || 0) * frameRate(upload));
+      var fields = {};
+      if (start.value !== null) {
+        fields.start_seconds = start.value;
+      }
+      if (end.value !== null) {
+        fields.end_seconds = end.value;
+      }
+      return {
+        fields: fields,
+        frameCount: frameCount,
+        reason: !start.isValid ? webui.numberBoxReason(partStart, false, 'of the part', 'the video\'s start')
+          : !end.isValid ? webui.numberBoxReason(partEnd, false, 'of the part', 'the video\'s end')
+            : frameCount < 1 ? 'The part must hold at least one frame. Choose a To time later than From.' : ''
+      };
+    }
+
+    // The part's boxes and the time note, for the chosen video once its facts are known.
+    function showPart(item) {
       var upload = item && !item.problem && item.upload;
-      timeNote.hidden = !upload;
-      if (upload) {
-        webui.setTextIfChanged(timeNote, 'A video takes long: each of its ' + upload.frame_count +
-          ' frames is ' + words.done + ' as one picture of ' + sizeText(upload.width, upload.height) +
-          ', so it takes about ' + upload.frame_count + ' times as long as ' + words.taker +
+      var part = upload && chosenPart(upload);
+      partFieldset.hidden = !upload;
+      byId(prefix + '-part-boxes').hidden = !partRange.checked;
+      timeNote.hidden = !upload || Boolean(part.reason);
+      if (!timeNote.hidden) {
+        webui.setTextIfChanged(timeNote, 'A video takes long: each of ' + (partRange.checked ? 'the part\'s ' : 'its ') +
+          part.frameCount + ' frames is ' + words.done + ' as one picture of ' + sizeText(upload.width, upload.height) +
+          ', so it takes about ' + part.frameCount + ' times as long as ' + words.taker +
           ' takes for one such picture.');
       }
     }
@@ -151,6 +213,8 @@
       prefix: prefix,
       screen: screen,
       uploadPath: UPLOAD_PATH,
+      // Locked with the Choose buttons while the start sends the file again.
+      waitingButtons: [partFieldset],
       words: {
         waitRead: WAIT_SENT_TEXT,
         reading: 'Sending the video…',
@@ -190,6 +254,9 @@
         item.problem = details.problem || '';
         item.isUploadUsed = false;
         item.isUploadDropped = false;
+        if (item.upload) {
+          resetPart(item.upload);
+        }
       },
       // A video that arrived after another choice, or a replaced one, goes from the server.
       discard: function (details) {
@@ -239,7 +306,7 @@
         return item.file;
       },
       onChange: function () {
-        showTimeNote(choice && choice.chosen());
+        showPart(choice && choice.chosen());
         if (taskScreen) {
           taskScreen.validate();
         }
@@ -247,6 +314,13 @@
       focusAfterChoice: function () {
         return submitButton.disabled ? chooseOtherButton : submitButton;
       }
+    });
+
+    // The task screen checks the form after each change.
+    ['input', 'change'].forEach(function (eventName) {
+      partFieldset.addEventListener(eventName, function () {
+        showPart(choice.chosen());
+      });
     });
 
     // ------------------------------------------------------------ background colour (Cut Out)
@@ -268,7 +342,7 @@
       return (base ? base + '-' + words.fileSuffix : words.fileSuffix + '-video-' + output.id) + (extension || '.mp4');
     }
 
-    // "640 × 480 from 320 × 240 · 0:03 · 72 frames at 24 frames a second · over green · sound kept · took 2 min (1.7 s a frame)".
+    // "640 × 480 from 320 × 240 · 0:03 · part 0:02.5 to 0:05.5 · 72 frames at 24 frames a second · over green · sound kept · took 2 min (1.7 s a frame)".
     function resultDetailText(output) {
       var info = output.info || {};
       var parts = [];
@@ -278,6 +352,9 @@
       }
       if (typeof info.duration_seconds === 'number') {
         parts.push(webui.taskScreen.clipDuration(info.duration_seconds));
+      }
+      if (typeof info.end_seconds === 'number') {
+        parts.push('part ' + videoTimeText(info.start_seconds) + ' to ' + videoTimeText(info.end_seconds));
       }
       if (info.frames) {
         parts.push(info.frames + ' frames at ' + frameRateText(info.frame_rate_value));
@@ -429,14 +506,18 @@
         }
       },
       validate: function () {
-        return choice.chosen() ? choice.reason() : 'Choose a video first.';
+        var item = choice.chosen();
+        return item ? choice.reason() || chosenPart(item.upload).reason : 'Choose a video first.';
       },
       requestBody: function (settings) {
-        var body = choice.sourceBody();
-        return config.hasBackgrounds && settings && settings.background ? body.then(function (source) {
-          source.background = settings.background;
-          return source;
-        }) : body;
+        // Read before the file is sent again; not part of the saved form, as it belongs to one video.
+        var fields = chosenPart(choice.chosen().upload).fields;
+        if (config.hasBackgrounds && settings && settings.background) {
+          fields.background = settings.background;
+        }
+        return choice.sourceBody().then(function (source) {
+          return Object.assign(source, fields);
+        });
       },
       settingsFromOutput: function (output) {
         var settings = output.settings || {};

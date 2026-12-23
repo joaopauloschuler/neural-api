@@ -614,7 +614,8 @@ failures all go through `Fail`: after a Stop they raise `EWebUIJobCancelled`
 is refused before the body is read; `TWebUIJobList.ActiveCount(Kind)`
 bounds the video jobs. `TWebUIVideoFrameLoop` is the
 shared part of V3 to V5: `Create(Ffmpeg, Video, Info, OutWidth, OutHeight,
-MaxFrames, OutFile, StopCheck)`, optional `OutFrameRate` (V4 writes its
+MaxFrames, OutFile, StopCheck)`, optional `FirstFrame` and `PartFrameCount`
+(the part of the video to read, from `VideoPartFrames`), optional `OutFrameRate` (V4 writes its
 higher rate here before `Start`), `AddOutput(Encoding, FileName)` (a further
 encoder before `Start`; output 0, the H.264 MP4, comes from `Create`),
 `Start` (piped runs: the frame reader and one encoder per output, each taking

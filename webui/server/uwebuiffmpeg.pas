@@ -235,17 +235,18 @@ function WebUIEncodeMp3(Ffmpeg: TWebUIFfmpeg; const WavFileName, Mp3TempName: st
 // ffprobe's arguments: the streams and the container of the MP4/MOV FileName
 // as JSON on stdout.
 function FfprobeVideoArguments(const FileName: string): TStringArray;
-// Stream StreamIndex of the MP4/MOV FileName, upright, at FrameRate ("N/D"),
-// as at most MaxFrames raw RGB frames of exactly Width x Height on stdout.
+// At most MaxFrames raw RGB frames of a stream, upright, at FrameRate ("N/D"), from
+// SkippedFrames after SeekTime ('': the start; "1000000us": half a frame before one).
 function FfmpegRawFramesOutArguments(const FileName: string;
   StreamIndex: integer; const FrameRate: string; Width, Height,
-  MaxFrames: integer): TStringArray;
-// Raw frames from stdin and the first SoundSeconds ("1000000us") of the sound
-// AudioStreamIndex (-1: none) of SoundFileName; IsSoundCopied: the MP4 only.
+  MaxFrames: integer; const SeekTime: string = '';
+  SkippedFrames: integer = 0): TStringArray;
+// Raw frames from stdin and SoundSeconds ("1000000us") from SoundStart ('': 0) of the
+// sound AudioStreamIndex (-1: none) of SoundFileName; IsSoundCopied: the MP4 only.
 function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
   Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
   SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
-  const OutFileName: string): TStringArray;
+  const OutFileName: string; const SoundStart: string = ''): TStringArray;
 // The bytes of one raw frame of Encoding per pixel: 3 (RGB) or 4 (RGBA).
 function VideoEncodingDepth(Encoding: TWebUIVideoEncoding): integer;
 
@@ -356,13 +357,32 @@ end;
 
 function FfmpegRawFramesOutArguments(const FileName: string;
   StreamIndex: integer; const FrameRate: string; Width, Height,
-  MaxFrames: integer): TStringArray;
+  MaxFrames: integer; const SeekTime: string;
+  SkippedFrames: integer): TStringArray;
+var
+  Seek: TStringArray;
+  RateFilter, FirstPts: string;
 begin
+  Seek := nil;
+  RateFilter := 'fps=' + FrameRate;
+  if SeekTime <> '' then
+  begin
+    // Time 0 is now half a frame before a frame: down gives that frame number 0.
+    Seek := TStringArray.Create('-ss', SeekTime);
+    RateFilter := RateFilter + ':round=down';
+  end;
+  if SkippedFrames > 0 then
+  begin
+    // After fps a timestamp is the frame's number.
+    FirstPts := IntToStr(SkippedFrames);
+    RateFilter := RateFilter + ',trim=start_pts=' + FirstPts +
+      ',setpts=PTS-' + FirstPts;
+  end;
   // The scale fixes every frame's size even where the stream changes its own,
   // so the reader never falls out of step with the bytes.
-  Result := JoinArrays([FfmpegInputArguments('mov', FileName),
+  Result := JoinArrays([Seek, FfmpegInputArguments('mov', FileName),
     TStringArray.Create('-map', '0:' + IntToStr(StreamIndex), '-an', '-sn',
-      '-dn', '-vf', 'fps=' + FrameRate + ',scale=' + IntToStr(Width) + ':' +
+      '-dn', '-vf', RateFilter + ',scale=' + IntToStr(Width) + ':' +
       IntToStr(Height) + ':flags=bicubic,setsar=1,format=rgb24', '-frames:v',
       IntToStr(MaxFrames), '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1')]);
 end;
@@ -376,7 +396,7 @@ end;
 function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
   Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
   SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
-  const OutFileName: string): TStringArray;
+  const OutFileName, SoundStart: string): TStringArray;
 const
   csPixelFormats: array[TWebUIVideoEncoding] of string = ('rgb24', 'rgba');
   csEncodedFormats: array[TWebUIVideoEncoding] of string = ('yuv420p',
@@ -393,6 +413,9 @@ begin
     // the last frame of the picture.
     SoundInput := JoinArrays([TStringArray.Create('-t', SoundSeconds),
       FfmpegInputArguments('mov', SoundFileName)]);
+    if SoundStart <> '' then
+      SoundInput := JoinArrays([TStringArray.Create('-ss', SoundStart),
+        SoundInput]);
     SoundMap := '1:' + IntToStr(AudioStreamIndex);
     if Encoding = wveVp9AlphaWebm then
       SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a',

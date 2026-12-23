@@ -1416,6 +1416,15 @@
               <div class="disabled-reason" id="enlarge-video-choose-reason"></div>
             </div>
             <p class="file-choice-status" id="enlarge-video-send-status" role="status"></p>
+            <fieldset class="mb-3" id="enlarge-video-part" hidden>
+              <legend class="form-label">How much of the video</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="enlarge-video-part-mode" id="enlarge-video-part-whole" value="whole" checked><label class="form-check-label" for="enlarge-video-part-whole">Whole video</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="enlarge-video-part-mode" id="enlarge-video-part-range" value="part"><label class="form-check-label" for="enlarge-video-part-range">Part</label></div>
+              <div class="advanced-grid" id="enlarge-video-part-boxes" hidden>
+                <div><label class="form-label" for="enlarge-video-part-start">From (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="enlarge-video-part-start" data-min="0" aria-describedby="enlarge-video-submit-reason"></div>
+                <div><label class="form-label" for="enlarge-video-part-end">To (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="enlarge-video-part-end" data-min="0" aria-describedby="enlarge-video-submit-reason"></div>
+              </div>
+            </fieldset>
             <p class="form-text" id="enlarge-video-time-note" hidden></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="enlarge-video-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="enlarge-video-submit-reason">
               <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge video
@@ -1633,6 +1642,15 @@
               <div class="disabled-reason" id="cutout-video-choose-reason"></div>
             </div>
             <p class="file-choice-status" id="cutout-video-send-status" role="status"></p>
+            <fieldset class="mb-3" id="cutout-video-part" hidden>
+              <legend class="form-label">How much of the video</legend>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="cutout-video-part-mode" id="cutout-video-part-whole" value="whole" checked><label class="form-check-label" for="cutout-video-part-whole">Whole video</label></div>
+              <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="cutout-video-part-mode" id="cutout-video-part-range" value="part"><label class="form-check-label" for="cutout-video-part-range">Part</label></div>
+              <div class="advanced-grid" id="cutout-video-part-boxes" hidden>
+                <div><label class="form-label" for="cutout-video-part-start">From (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="cutout-video-part-start" data-min="0" aria-describedby="cutout-video-submit-reason"></div>
+                <div><label class="form-label" for="cutout-video-part-end">To (seconds)</label><input type="text" inputmode="decimal" class="form-control" id="cutout-video-part-end" data-min="0" aria-describedby="cutout-video-submit-reason"></div>
+              </div>
+            </fieldset>
             <fieldset class="background-choice mb-3" id="cutout-video-backgrounds" hidden>
               <legend class="form-label">Background colour</legend>
               <div class="background-choice-list" id="cutout-video-background-list"></div>

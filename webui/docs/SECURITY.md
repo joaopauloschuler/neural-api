@@ -753,6 +753,15 @@ refused):
 -frames:v <frames_max + 1> -f rawvideo -pix_fmt rgb24 pipe:1
 ```
 
+A part of the video reads exactly its own frames (`-frames:v <frames of the
+part>`). When it starts at frame F > 0, reading begins at frame S, 10 seconds
+earlier (`csWebUIVideoPrerollSeconds`) or at the video's start, and the frames
+before F are dropped: `-ss <(2S - 1) × D / 2N in microseconds>us` before
+`-protocol_whitelist` and `fps=<N>/<D>:round=down` (both only when S > 0), then
+`,trim=start_pts=<F - S>,setpts=PTS-<F - S>` after `fps`. The times of the
+request are checked as numbers and turned into frame numbers; every number in
+an argument is computed from those.
+
 **The encoders** (raw frames from the server on stdin; the sound stream is
 the only thing they read of the upload). Every video gets the H.264 MP4;
 Video Cut Out adds the see-through WebM (VP9 with alpha) when ffmpeg has
@@ -761,6 +770,7 @@ Video Cut Out adds the see-through WebM (VP9 with alpha) when ffmpeg has
 ```
 -hide_banner -nostdin -nostats -loglevel error -xerror
 -f rawvideo -pixel_format rgb24|rgba -video_size <W>x<H> -framerate <N>/<D> -i pipe:0
+-ss <F × D / N in microseconds>us   (only for a part that starts at frame F > 0)
 -t <frames × D / N in microseconds>us -protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4   (only with sound)
 -map 0:v:0
 -map 1:<sound stream index> -c:a copy | -c:a aac -b:a 192k | -c:a libopus -b:a 128k (WebM)   (only with sound)

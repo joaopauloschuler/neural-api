@@ -1531,8 +1531,14 @@ picture (`TWebUIUpscaler.Upscale`, called per frame). Body:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads/video>", "name": "clip.mp4",  // name: optional
- "model": "cai-super-resolution-2x"}                                  // optional
+ "model": "cai-super-resolution-2x",                                  // optional
+ "start_seconds": 2.5, "end_seconds": 7}                              // optional: a part
 ```
+
+`start_seconds` (absent: 0) and `end_seconds` (absent: the video's end) make
+only that part of the video, each time rounded to the nearest frame
+(`VideoPartFrames`); without both the whole video is made. The limits of the
+upload stay those of the whole video.
 
 Answer: `{"now_ms", "job"}`, a compute job of kind `video_upscale` titled
 "Enlarge video · <name>". Refusals, in this order: the model refusals of
@@ -1542,7 +1548,12 @@ queued or running, Video Enlarge and Video Cut Out counted together
 (`csWebUIMaxActiveVideoJobs`: each holds its upload of up to 512 MiB on disk
 until it ends; "2 videos are already being made or waiting (Image Enlarge
 and Cut Out together). Wait until one is done, or stop one, then press
-Enlarge video again."); `name_invalid`; 400 `source_missing` ("Give the
+Enlarge video again."); 400 `start_seconds_out_of_range`,
+`end_seconds_out_of_range` (not a number from 0 to 600, or outside the video:
+"This video is 3.2 seconds long. Choose a To time within it."; an end at most
+one frame past the video is its end) and `video_part_empty` ("The part must
+hold at least one frame. Choose a To time later than From."), the upload kept;
+`name_invalid`; 400 `source_missing` ("Give the
 video to enlarge as "upload" (the id that POST /api/uploads/video gave).
 Choose a video, then press Enlarge."), `source_invalid`; 404
 `upload_unknown`. The upload is taken last and deleted when the job ends,
@@ -1563,7 +1574,9 @@ the upload exactly, twice the upright size (even, as twice any size is), the
 upload's sample aspect ratio, the sound stream copied when it is AAC or MP3
 (else made AAC 192 kb/s) and cut at the picture's length (`-t` on the sound's
 input: the probed frames × D / N in whole microseconds; `-shortest` drops the
-last frame in ffmpeg 6.1), no
+last frame in ffmpeg 6.1; for a part its own frames, and AAC always when it
+starts after the video's first frame, since a copied sound cannot start
+exactly there), no
 metadata or chapters of the upload; and `<id>.poster.png`, the first enlarged
 frame (both written as `.tmp` and renamed when the job is done). `/files/`
 sends a file above 2 GiB only by byte ranges (a range is cut to 2 GiB − 1
@@ -1582,7 +1595,9 @@ the data folder. The item:
    "seconds_per_frame": 4.077, "elapsed_seconds": 97.4}}
 ```
 
-`sound` is `none`, `copied` or `aac`. Failures (job `error`): the video
+`sound` is `none`, `copied` or `aac`. For a part, `settings` also has the
+requested `start_seconds` and `end_seconds`, and `info` the exact ones of the
+frames made. Failures (job `error`): the video
 reader's or the encoder's sentence ("The video could not be read: ffmpeg
 stopped with exit code 1 ("..."). Choose another file, or save this video
 again.", "The new video was not made: ..."); a video with more frames
@@ -2001,7 +2016,8 @@ the user chooses. Body:
 ```jsonc
 {"upload": "<id from POST /api/uploads/video>", "name": "clip.mp4",  // name: optional
  "model": "rvm-mobilenetv3",                                          // optional
- "background": "green"}                         // optional; green, blue, white, black or grey
+ "background": "green",                         // optional; green, blue, white, black or grey
+ "start_seconds": 2.5, "end_seconds": 7}        // optional: a part, as POST /api/upscale/video
 ```
 
 `background` is a name from the fixed list `csWebUICutoutBackgrounds`
@@ -2013,7 +2029,7 @@ absent: `green`. Answer: `{"now_ms", "job"}`, a compute job of kind
 `video_cutout` titled "Cut out video · <name>". Refusals, in this order: 409
 `ffmpeg_missing`; the model refusals of `POST /api/cutout`; 429
 `video_jobs_busy` (as `POST /api/upscale/video`: the two video kinds count
-together, "... then press Cut out video again."); 400
+together, "... then press Cut out video again."); the refusals of a part, as there; 400
 `background_not_supported` for another name or a value that is not a string
 ("Choose the background colour from the list: green, blue, white, black or
 grey."); `name_invalid`; `source_missing`, `source_invalid`;
