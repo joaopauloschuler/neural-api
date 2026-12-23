@@ -78,6 +78,21 @@ type
   end;
   TNCAgentEventHandler = procedure(const Event: TNCAgentEvent) of object;
 
+  // The conversation before a step (a task or a reply) was added to it.
+  TNCStepMark = record
+    MessageCount: integer;
+    LastLength: integer;   // of the last message, which a task may have joined
+    PendingReport: string;
+  end;
+  TNCStepMarks = array of TNCStepMark;
+
+  // What RestoreConversation needs to continue a conversation.
+  TNCConversation = record
+    Messages: TNCMessages; // the first one is the system prompt
+    Steps: TNCStepMarks;
+    PendingReport: string;
+  end;
+
   // Runs tasks on a backend, keeping one conversation.
   // Coded by Claude (AI).
   TNCAgentLoop = class(TObject)
@@ -90,12 +105,15 @@ type
     FStopFlag: longint; // 1 after RequestStop
     FStep: integer;
     FMessages: TNCMessages;
+    FSteps: TNCStepMarks;
+    FPendingReport: string; // what goes in front of the next task
+    FTurnInputTokens, FTurnOutputTokens: Int64;
     FMaxSteps: integer;
     FCommandTimeoutSeconds: integer;
     FMaxOutputChars: integer;
     FFinalAnswer: string;
-    FPendingReport: string; // what goes in front of the next task
     procedure SetWorkingDirectory(const Directory: string);
+    procedure MarkStep();
     // Joins a user message to a user message before it: the chat templates of
     // Gemma, Mistral and Llama 2 refuse two in a row.
     procedure AddMessage(Role: TNCRole; const Content: string);
@@ -133,6 +151,15 @@ type
     // hands over a task when a late request may have followed the last turn.
     procedure ClearStopRequest();
     function StopRequested(): boolean;
+    // The methods below are for the time between turns.
+    // Removes the last step: a reply with its outcome, or a task. False when
+    // there is none.
+    function UndoStep(out Removed: TNCMessage): boolean;
+    function StepCount(): integer;
+    // The system prompt stays the one of this loop. Default(TNCConversation)
+    // starts a new conversation.
+    procedure RestoreConversation(const Conversation: TNCConversation);
+    function Conversation(): TNCConversation;
     // The same events as data, for a front end that does not show OnText. Called
     // in the thread of RunTurn.
     property OnEvent: TNCAgentEventHandler read FOnEvent write FOnEvent;
@@ -142,6 +169,10 @@ type
       write SetWorkingDirectory;
     property Messages: TNCMessages read FMessages;
     property FinalAnswer: string read FFinalAnswer;
+    // Of the last turn: its replies, and their tokens when the backend reports them.
+    property TurnSteps: integer read FStep;
+    property TurnInputTokens: Int64 read FTurnInputTokens;
+    property TurnOutputTokens: Int64 read FTurnOutputTokens;
     property MaxSteps: integer read FMaxSteps write FMaxSteps;
     property CommandTimeoutSeconds: integer read FCommandTimeoutSeconds
       write FCommandTimeoutSeconds;
@@ -209,6 +240,60 @@ begin
   Result := FStopFlag <> 0;
 end;
 
+procedure TNCAgentLoop.MarkStep();
+var
+  Mark: TNCStepMark;
+begin
+  Mark.MessageCount := Length(FMessages);
+  Mark.LastLength := Length(FMessages[High(FMessages)].Content);
+  Mark.PendingReport := FPendingReport;
+  SetLength(FSteps, StepCount() + 1);
+  FSteps[StepCount() - 1] := Mark;
+end;
+
+function TNCAgentLoop.StepCount(): integer;
+begin
+  Result := Length(FSteps);
+end;
+
+function TNCAgentLoop.UndoStep(out Removed: TNCMessage): boolean;
+var
+  Mark: TNCStepMark;
+begin
+  Removed := NCMessage(nrUser, '');
+  if StepCount() = 0 then exit(false);
+  Mark := FSteps[StepCount() - 1];
+  SetLength(FSteps, StepCount() - 1);
+  if Mark.MessageCount < Length(FMessages) then
+    Removed := FMessages[Mark.MessageCount]
+  else Removed.Content :=
+    Copy(FMessages[High(FMessages)].Content, Mark.LastLength + 1, MaxInt);
+  SetLength(FMessages, Mark.MessageCount);
+  if FMessages[High(FMessages)].Role = nrUser then
+    SetLength(FMessages[High(FMessages)].Content, Mark.LastLength);
+  FPendingReport := Mark.PendingReport;
+  Result := true;
+end;
+
+function TNCAgentLoop.Conversation(): TNCConversation;
+begin
+  Result.Messages := FMessages;
+  Result.Steps := FSteps;
+  Result.PendingReport := FPendingReport;
+end;
+
+procedure TNCAgentLoop.RestoreConversation(const Conversation: TNCConversation);
+var
+  SystemPrompt: TNCMessage;
+begin
+  SystemPrompt := FMessages[0];
+  FMessages := Copy(Conversation.Messages);
+  FSteps := Copy(Conversation.Steps);
+  FPendingReport := Conversation.PendingReport;
+  if Length(FMessages) = 0 then SetLength(FMessages, 1);
+  FMessages[0] := SystemPrompt;
+end;
+
 procedure TNCAgentLoop.AddMessage(Role: TNCRole; const Content: string);
 begin
   if (Role = nrUser) and (FMessages[High(FMessages)].Role = nrUser) then
@@ -258,6 +343,8 @@ begin
       @TakeReplyText);
   finally
     FBackend.StopCheck := PreviousStopCheck;
+    Inc(FTurnInputTokens, FBackend.InputTokens);
+    Inc(FTurnOutputTokens, FBackend.OutputTokens);
   end;
 end;
 
@@ -372,6 +459,8 @@ var
 begin
   FFinalAnswer := '';
   FStep := 0;
+  FTurnInputTokens := 0;
+  FTurnOutputTokens := 0;
   try
     Result := TakeSteps(Task);
   finally
@@ -389,6 +478,7 @@ var
   ParsedReply: TNCParsedReply;
   WriteReport: string;
 begin
+  MarkStep();
   if FPendingReport <> '' then FPendingReport := FPendingReport + LineEnding;
   AddMessage(nrUser, FPendingReport + Task);
   FPendingReport := '';
@@ -404,6 +494,7 @@ begin
     ParsedReply := ParseReply(Reply.Text, Reply.StopReason = nsrTokenLimit);
     if (ParsedReply.Kind = nrkRunCode) and not ParsedReply.HasClosingTag then
       Reply.Text := Reply.Text + csRunCodeClose;
+    MarkStep();
     AddMessage(nrAssistant, Reply.Text);
     case WriteFiles(ParsedReply.Files, WriteReport) of
       nwrStopped: exit(StopTurn(WriteReport));

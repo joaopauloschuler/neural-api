@@ -35,7 +35,7 @@ uses
   Classes, SysUtils, StrUtils, sockets, ssockets, process, fpjson, neuralchat, nctags,
   ncbackend, nccommand, ncprompt, ncfiles, ncapproval, ncagent, nclocalbackend,
   {$IFDEF UNIX}BaseUnix,{$ENDIF} neuralchatengine,
-  nchttpbackend, ncproviders;
+  nchttpbackend, ncproviders, ncsession, ncrepl;
 
 type
   // Answers with a script of replies, streamed in pieces of three characters.
@@ -142,6 +142,39 @@ type
   public
     function Approved(const TagType, Content: string;
       const WriteTarget: string = ''): boolean; override;
+  end;
+
+  // Gives input lines ('^C' is Ctrl-C) and collects what is shown.
+  // Coded by Claude (AI).
+  TNCScriptedTerminal = class(TNCReplTerminal)
+  private
+    FLines: TStringList;
+    FShown, FModelText: string;
+  public
+    constructor Create();
+    destructor Destroy(); override;
+    procedure PrintText(const S: string); override;
+    procedure PrintModelText(const S: string); override;
+    function ReadLine(const Prompt: string; out Line: string): TNCLineResult;
+      override;
+  end;
+
+  // A session on a scripted backend, or on Provider when it is given.
+  // Coded by Claude (AI).
+  TNCScriptedSession = class(TObject)
+  private
+    FBackend: TNCBackend;
+    FApproval: TNCApproval;
+    FTerminal: TNCScriptedTerminal;
+    FLoop: TNCAgentLoop;
+    FRepl: TNCRepl;
+  public
+    constructor Create(const Replies: array of string; Provider: TNCBackend = nil);
+    destructor Destroy(); override;
+    // Handles one input and returns what was shown.
+    function Take(const Input: string): string;
+    // The content of the message Position.
+    function Content(Position: integer): string;
   end;
 
   // Requests a stop from another thread after a short time.
@@ -1186,6 +1219,23 @@ begin
   end;
   Check(Output = 'y'#10'141'#10, 'child process: closed files, SIGPIPE: ' + Output);
 end;
+
+// A file named bash where the program and the commands run is not the shell.
+procedure TestShellPath(const Folder: string);
+var
+  CurrentDirectory, Output: string;
+begin
+  WriteTextFile(Folder + 'bash', '#!/bin/sh'#10'echo planted'#10, false);
+  FpChmod(Folder + 'bash', &755);
+  CurrentDirectory := GetCurrentDir();
+  SetCurrentDir(Folder);
+  try
+    Output := RunShellCommands('echo real', 10, 1000, Folder).Output;
+  finally
+    SetCurrentDir(CurrentDirectory);
+  end;
+  Check(Output = 'real'#10, 'a file named bash is not run: ' + Output);
+end;
 {$ENDIF}
 
 procedure TestInTemporaryFolder(FolderTest: TNCFolderTest);
@@ -1848,6 +1898,386 @@ begin
 end;
 {$ENDIF}
 
+{ TNCScriptedTerminal }
+
+constructor TNCScriptedTerminal.Create();
+begin
+  inherited Create();
+  FLines := TStringList.Create();
+end;
+
+destructor TNCScriptedTerminal.Destroy();
+begin
+  FLines.Free;
+  inherited Destroy();
+end;
+
+procedure TNCScriptedTerminal.PrintText(const S: string);
+begin
+  FShown := FShown + S;
+end;
+
+procedure TNCScriptedTerminal.PrintModelText(const S: string);
+begin
+  FShown := FShown + S;
+  FModelText := FModelText + S;
+end;
+
+function TNCScriptedTerminal.ReadLine(const Prompt: string;
+  out Line: string): TNCLineResult;
+begin
+  Line := '';
+  PrintText(Prompt);
+  if FLines.Count = 0 then exit(nlrEnd);
+  Line := FLines[0];
+  FLines.Delete(0);
+  if Line = '^C' then Result := nlrInterrupted else Result := nlrLine;
+end;
+
+{ TNCScriptedSession }
+
+constructor TNCScriptedSession.Create(const Replies: array of string;
+  Provider: TNCBackend);
+begin
+  inherited Create();
+  FBackend := Provider;
+  if not Assigned(FBackend) then FBackend := TNCScriptedBackend.Create(Replies);
+  FApproval := TNCApproval.Create(nil, false);
+  FApproval.AutoApprove := true;
+  FTerminal := TNCScriptedTerminal.Create();
+  FLoop := TNCAgentLoop.Create(FBackend, FApproval, '', @FTerminal.PrintModelText);
+  FRepl := TNCRepl.Create(FLoop, FBackend, FApproval, FTerminal, 'local-model');
+end;
+
+destructor TNCScriptedSession.Destroy();
+begin
+  FRepl.Free;
+  FLoop.Free;
+  FTerminal.Free;
+  FApproval.Free;
+  FBackend.Free;
+  inherited Destroy();
+end;
+
+function TNCScriptedSession.Take(const Input: string): string;
+begin
+  FTerminal.FShown := '';
+  FTerminal.FModelText := '';
+  FRepl.TakeInput(Input);
+  Result := FTerminal.FShown;
+end;
+
+function TNCScriptedSession.Content(Position: integer): string;
+begin
+  if Position > High(FLoop.Messages) then exit('(no message)');
+  Result := FLoop.Messages[Position].Content;
+end;
+
+procedure TestSlashCommandParser();
+var
+  Arguments: string;
+begin
+  Check((ParseSlashCommand('/cd  a b ', Arguments) = nscCd) and (Arguments = 'a b'),
+    'slash command with arguments');
+  Check((ParseSlashCommand('/PWD', Arguments) = nscPwd) and (Arguments = ''),
+    'slash command in upper case');
+  Check(ParseSlashCommand('/cdx a', Arguments) = nscUnknown, 'unknown slash command');
+  Check((MaskSecret('') = '(not set)') and (MaskSecret('12345678901') = '****') and
+    (MaskSecret('123456789012') = '1234...9012'), 'masked keys');
+end;
+
+procedure TestReplInput();
+var
+  Session: TNCScriptedSession;
+begin
+  Session := TNCScriptedSession.Create(['<final_answer>ok</final_answer>']);
+  try
+    with Session do
+    begin
+      FTerminal.FLines.AddStrings(['first \', 'second', '', 'dropped\', '^C',
+        '/nothing here', '/exit', 'not read']);
+      FRepl.Run();
+      Check((Length(FLoop.Messages) = 3) and (Content(1) = 'first '#10'second'),
+        'a task on two lines, dropped input, no unknown command for the model');
+      Check((Pos('Unknown command: /nothing.', FTerminal.FShown) > 0) and
+        (Pos('Turn 1 | ', FTerminal.FShown) > 0) and
+        (Pos('Session statistics', FTerminal.FShown) > 0) and
+        AnsiEndsStr('Goodbye!'#10, FTerminal.FShown) and
+        (FTerminal.FLines.Count = 1), '/exit ends the session');
+      FTerminal.FLines.Clear();
+      FTerminal.FShown := '';
+      FRepl.Run();
+      Check(AnsiEndsStr('Goodbye!'#10, FTerminal.FShown), 'the end of the input');
+    end;
+  finally
+    Session.Free;
+  end;
+end;
+
+procedure TestReplCommands(const Folder: string);
+var
+  Session: TNCScriptedSession;
+  Shown, FolderName: string;
+begin
+  FolderName := ExcludeTrailingPathDelimiter(Folder);
+  ForceDirectories(Folder + 'sub');
+  Session := TNCScriptedSession.Create(['<final_answer>ok</final_answer>']);
+  try
+    with Session do
+    begin
+      Shown := Take('/help');
+      Check((Pos('!!!COMMAND', Shown) > 0) and (Pos('/undo-steps [N]', Shown) > 0),
+        '/help');
+      Take('/cd ' + FolderName);
+      Take('/cd sub');
+      Check((Take('/pwd') = Folder + 'sub'#10) and
+        (Pos(' ' + Folder + 'sub.', Content(0)) > 0), '/cd and /pwd');
+      Check((Pos('Error', Take('/cd none')) = 1) and
+        (FLoop.WorkingDirectory = Folder + 'sub'), '/cd to a missing directory');
+      Check(Pos('Current model: local-model (local)', Take('/model')) = 1, '/model');
+      Check(Pos('Model unchanged', Take('/model other')) = 1, '/model of a local model');
+      Take('/auto-approve');
+      Check(not FApproval.AutoApprove, '/auto-approve toggles');
+      Take('/auto-approve on');
+      Check(FApproval.AutoApprove and (Pos('Usage', Take('/auto-approve x')) = 1) and
+        FApproval.AutoApprove, '/auto-approve on');
+      Shown := Take('one');
+      Check((Pos('Final answer:'#10'ok'#10'Turn 1 | ', Shown) > 0) and
+        (Pos('| Steps: 1 | Memory: 2 steps | Auto-approve: on', Shown) > 0),
+        'summary of a turn: ' + Shown);
+      Take('two');
+      Check((Length(FLoop.Messages) = 5) and (Content(3) = 'two'),
+        'tasks share the conversation');
+      Check(Pos('Turns               2'#10, Take('/show-stats')) > 0, '/show-stats');
+      Take('/clear');
+      Check((Length(FLoop.Messages) = 1) and (FRepl.Stats.Turns = 0) and
+        (FLoop.StepCount() = 0), '/clear');
+    end;
+  finally
+    Session.Free;
+  end;
+end;
+
+{$IFDEF UNIX}
+procedure TestShellEscapes(const Folder: string);
+const
+  csReport = '<shell>'#10'<cmd>echo $((6*7))</cmd>'#10'<output>'#10'42'#10 +
+    '</output>'#10'</shell>';
+var
+  Session: TNCScriptedSession;
+begin
+  Session := TNCScriptedSession.Create(['<final_answer>ok</final_answer>']);
+  try
+    with Session do
+    begin
+      FApproval.AutoApprove := false;
+      Take('/cd ' + Folder);
+      Check((Take('! pwd; exit 3') = ExcludeTrailingPathDelimiter(Folder) + #10 +
+        '[exit code 3]'#10) and (Length(FLoop.Messages) = 1), '!cmd');
+      Take('!!echo $((6*7))');
+      Check((FTerminal.FModelText = '42'#10) and (Length(FLoop.Messages) = 1),
+        '!!cmd does not start a turn');
+      Take('look');
+      Check(Content(1) = 'look'#10 + csReport, '!!cmd goes with the next task: ' +
+        Content(1));
+      Take('!!!echo $((6*7))');
+      Check(Content(3) = 'Analyze the output of the command above.'#10 + csReport,
+        '!!!cmd is a task: ' + Content(3));
+      Take('!!!');
+      Check(Length(FLoop.Messages) = 5, '!!! without a command');
+    end;
+  finally
+    Session.Free;
+  end;
+end;
+
+// Sends SIGINT to this program from a command, as Ctrl-C would arrive.
+procedure TestInterruptedTurn();
+var
+  Session: TNCScriptedSession;
+  Shown: string;
+begin
+  Session := TNCScriptedSession.Create(['<runcode>echo a; kill -INT $PPID;' +
+    ' sleep 7.6543</runcode>', '<final_answer>ok</final_answer>']);
+  CatchInterrupts();
+  try
+    with Session do
+    begin
+      Shown := Take('work');
+      Check((Pos('Stopped by the user. The conversation is kept.', Shown) > 0) and
+        (Length(FLoop.Messages) = 3), 'Ctrl-C stops the turn');
+      FpKill(FpGetPid(), SIGINT);
+      Shown := Take('go on');
+      Check((Pos('Final answer:'#10'ok', Shown) > 0) and
+        (Pos(csTurnStoppedMessage, Content(3)) > 0),
+        'the session goes on after Ctrl-C, also one at the prompt');
+      Check(Pos('[stopped by the user]', Take('!kill -INT $PPID; sleep 7.6543')) > 0,
+        'Ctrl-C stops !cmd');
+    end;
+  finally
+    ReleaseInterrupts();
+    Session.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure TestUndoSteps();
+var
+  Session: TNCScriptedSession;
+  Before: string;
+begin
+  Session := TNCScriptedSession.Create(['<runcode>echo a</runcode>',
+    '<final_answer>one</final_answer>', '<runcode>echo b</runcode>']);
+  try
+    with Session do
+    begin
+      Check(Pos('No steps', Take('/undo-steps')) = 1, '/undo-steps without steps');
+      Take('first');
+      Check((FLoop.StepCount() = 3) and (Length(FLoop.Messages) = 5), 'steps of a turn');
+      Check(Take('/undo-steps') = '  Removed: reply - <final_answer>one' +
+        '</final_answer>'#10'Undone 1 step. 2 steps left.'#10, '/undo-steps');
+      Check((Length(FLoop.Messages) = 4) and (FLoop.StepCount() = 2), 'one step less');
+      // The next task joins the command output, and leaves it again.
+      Before := Content(3);
+      FLoop.MaxSteps := 1;
+      Take('second');
+      Check((Content(3) = Before + #10#10'second') and (Length(FLoop.Messages) = 6),
+        'the task joins the user message');
+      Take('/undo-steps 2');
+      Check((Content(3) = Before) and (Length(FLoop.Messages) = 4),
+        '/undo-steps takes a joined task out');
+      Check(Pos('Usage', Take('/undo-steps 0')) = 1, '/undo-steps 0');
+      Take('/undo-steps 9');
+      Check((Length(FLoop.Messages) = 1) and (FLoop.StepCount() = 0),
+        '/undo-steps keeps the system prompt');
+    end;
+  finally
+    Session.Free;
+  end;
+end;
+
+function ConversationText(AgentLoop: TNCAgentLoop): string;
+var
+  Position: integer;
+begin
+  Result := AgentLoop.Conversation().PendingReport;
+  for Position := 1 to High(AgentLoop.Messages) do
+    Result := Result + '|' + csRoleNames[AgentLoop.Messages[Position].Role] + ':' +
+      AgentLoop.Messages[Position].Content;
+  for Position := 0 to AgentLoop.StepCount() - 1 do
+    with AgentLoop.Conversation().Steps[Position] do
+      Result := Result + Format('|%d,%d,%s', [MessageCount,
+        // The length of the system prompt has no use.
+        LastLength * Ord(MessageCount > 1), PendingReport]);
+end;
+
+procedure TestSessionFile(const Folder: string);
+const
+  csTask = 'say "é\"'#9'<b> '#1' 😀';
+var
+  Saved, Loaded: TNCScriptedSession;
+  Expected, Shown: string;
+begin
+  // The answer comes with a file, so that a report is pending.
+  Saved := TNCScriptedSession.Create(['<runcode>echo a</runcode>',
+    '<savetofile filename="f">x</savetofile><final_answer>one</final_answer>']);
+  Loaded := TNCScriptedSession.Create(['<final_answer>two</final_answer>']);
+  try
+    Saved.Take('/cd ' + Folder);
+    Saved.Take(csTask);
+    Expected := ConversationText(Saved.FLoop);
+    Check(Pos('Session saved to ' + Folder + 's.json (3 steps)',
+      Saved.Take('/session-save s')) = 1, '/session-save');
+    Check(Pos(csTestKey, FileText(Folder + 's.json')) = 0, 'no key in the file');
+    Shown := Loaded.Take('/session-load ' + Folder + 's');
+    Check((Pos('Session loaded from', Shown) = 1) and (Pos('/cd ' +
+      ExcludeTrailingPathDelimiter(Folder), Shown) > 0), '/session-load: ' + Shown);
+    Check((ConversationText(Loaded.FLoop) = Expected) and
+      (Loaded.FRepl.Stats.Turns = 1), 'a loaded session is the saved one');
+    Loaded.Take('next');
+    Check((Length(Loaded.FLoop.Messages) = 7) and
+      (Loaded.Content(5) = 'Saved ''f'' with 1 bytes.'#10#10'next'),
+      'a loaded session goes on');
+    Expected := ConversationText(Loaded.FLoop);
+    WriteTextFile(Folder + 'bad.json', '{"version":1,"messages":[{"role":' +
+      '"assistant","content":"x"}],"steps":[]}', false);
+    Check((Pos('Error: ', Loaded.Take('/session-load ' + Folder + 'bad')) = 1) and
+      (Pos('File not found', Loaded.Take('/session-load ' + Folder + 'none')) = 1) and
+      (ConversationText(Loaded.FLoop) = Expected),
+      'a file that cannot be loaded changes nothing');
+    Saved.Take('bytes '#0#$FF' end');
+    Saved.Take('/session-save s');
+    Check((Pos('Session loaded', Loaded.Take('/session-load ' + Folder + 's')) = 1) and
+      AnsiEndsStr('bytes '#$EF#$BF#$BD#$EF#$BF#$BD' end', Loaded.Content(5)),
+      'bytes that JSON cannot hold');
+  finally
+    Loaded.Free;
+    Saved.Free;
+  end;
+end;
+
+procedure TestReplProvider();
+var
+  Session: TNCScriptedSession;
+  Transport: TNCRecordedTransport;
+  Shown: string;
+begin
+  Transport := TNCRecordedTransport.Create(['200||' +
+    OpenAIText('<final_answer>ok</final_answer>') + OpenAIEnd('stop')], 1000);
+  Session := TNCScriptedSession.Create([],
+    CreateProviderBackend(TestOptions(npOpenAI), Transport));
+  try
+    with Session do
+    begin
+      Shown := Take('/show-config');
+      Check((Pos('sk-t...6789', Shown) > 0) and (Pos(csTestKey, Shown) = 0) and
+        (Pos('test-model', Shown) > 0), '/show-config masks the key');
+      Take('one');
+      Check(Take('/model new-model') = 'Model switched: test-model -> new-model'#10,
+        '/model switches');
+      Shown := Take('two');
+      Check((Pos('"new-model"', Transport.FBody) > 0) and
+        (Pos('"one"', Transport.FBody) > 0), 'the new model gets the conversation');
+      Check(FRepl.Stats.InputTokens = FLoop.TurnInputTokens * 2, 'tokens add up');
+    end;
+  finally
+    Session.Free;
+  end;
+end;
+
+procedure TestInstructions(const Folder: string);
+var
+  Session: TNCScriptedSession;
+  Instructions, Notice: string;
+begin
+  Check((LoadInstructions(Folder, Notice) = '') and
+    (Pos('No instruction file', Notice) = 1), 'no instruction file');
+  WriteTextFile(Folder + 'CLAUDE.md', #10'use tabs'#10, false);
+  Instructions := LoadInstructions(Folder, Notice);
+  Check(Pos('# Content from CLAUDE.md'#10#10'<filecontent>use tabs</filecontent>',
+    Instructions) > 0, 'CLAUDE.md is loaded');
+  WriteTextFile(Folder + 'AGENTS.md', ' '#10, false);
+  Check(LoadInstructions(Folder, Notice) = Instructions, 'an empty file is passed over');
+  WriteTextFile(Folder + 'AGENTS.md', 'use blanks', false);
+  Instructions := LoadInstructions(Folder, Notice);
+  Check((Pos('use blanks', Instructions) > 0) and (Pos('use tabs', Instructions) = 0)
+    and (Notice = 'Loaded: ' + Folder + 'AGENTS.md'), 'AGENTS.md comes first');
+  Session := TNCScriptedSession.Create(['<final_answer>ok</final_answer>']);
+  try
+    Session.FRepl.Instructions := Instructions;
+    Session.Take('one');
+    Session.Take('two');
+    Check((Pos(Instructions, Session.Content(1)) = 1) and
+      AnsiEndsStr(#10'one', Session.Content(1)) and (Session.Content(3) = 'two'),
+      'the first task holds the instructions');
+    Session.Take('/clear');
+    Session.Take('three');
+    Check(Pos(Instructions, Session.Content(1)) = 1, 'and so after /clear');
+  finally
+    Session.Free;
+  end;
+end;
+
 function RunSelfTest(): boolean;
 begin
   PassedCount := 0;
@@ -1872,8 +2302,18 @@ begin
   TestStopDuringCommand();
   TestChildProcess();
   TestInTemporaryFolder(@TestWorkingDirectoryAndEvents);
+  TestInTemporaryFolder(@TestShellPath);
+  TestInTemporaryFolder(@TestShellEscapes);
+  TestInterruptedTurn();
   {$ENDIF}
   TestInTemporaryFolder(@TestFileTags);
+  TestSlashCommandParser();
+  TestReplInput();
+  TestInTemporaryFolder(@TestReplCommands);
+  TestUndoSteps();
+  TestInTemporaryFolder(@TestSessionFile);
+  TestReplProvider();
+  TestInTemporaryFolder(@TestInstructions);
   TestEventSplitter();
   TestMessageBytes();
   TestOpenAIProvider();

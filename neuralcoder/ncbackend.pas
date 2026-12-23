@@ -64,6 +64,8 @@ type
   TNCBackend = class(TObject)
   private
     FStopCheck: TNCStopCheck;
+  protected
+    FInputTokens, FOutputTokens: integer;
   public
     // For Generate, which asks it often and ends the reply early once true.
     function StopRequested(): boolean;
@@ -74,6 +76,9 @@ type
       OnText: TNCTextEvent): TNCReply; virtual; abstract;
     // The agent loop sets it for each Generate call; nil never stops.
     property StopCheck: TNCStopCheck read FStopCheck write FStopCheck;
+    // Tokens of the last reply, 0 when the backend does not report them.
+    property InputTokens: integer read FInputTokens;
+    property OutputTokens: integer read FOutputTokens;
   end;
 
   // Forwards streamed text up to and including the first stop string that

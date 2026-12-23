@@ -58,15 +58,29 @@ function CutHeadAndTail(const S: string; MaxChars: integer): string;
 // Runs Commands through the shell of the platform in WorkingDirectory ('' is the
 // current directory of the process), with empty stdin and without the API keys in
 // the environment. A run past the time limit, or during which StopCheck becomes
-// true, is killed with its children.
+// true, is killed with its children. OnOutput gets the whole output as it arrives.
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string = '';
-  StopCheck: TNCStopCheck = nil): TNCCommandResult;
+  StopCheck: TNCStopCheck = nil; OnOutput: TNCTextEvent = nil): TNCCommandResult;
+// The absolute path of the shell. Never a bare name: TProcess would look for it
+// in the current directory first.
+function ShellExecutable(): string;
 
 {$IFDEF UNIX}
+type
+  TNCSignalHandlers = array[0..2] of SignalHandler; // SIGINT, SIGTERM, SIGHUP
+
+// Installs Handler and returns the handler before it.
+function ReplaceSignalHandler(Signal: cint; Handler: SignalHandler): SignalHandler;
 // Moves SIGINT, SIGTERM and SIGHUP from FromHandler to ToHandler; a signal that
 // has another handler keeps it.
 procedure SetSignalHandlers(FromHandler, ToHandler: SignalHandler);
+// Gives the three signals to Handler, whoever handled them; an ignored one stays
+// ignored. RestoreSignals undoes it.
+procedure TakeSignals(Handler: SignalHandler; out Previous: TNCSignalHandlers);
+procedure RestoreSignals(const Previous: TNCSignalHandlers);
+// A signal handler: kills the running commands, then ends this program.
+procedure KillCommandsAndExit(Signal: cint); cdecl;
 // For the end of a signal handler: the signal ends this program after all.
 procedure EndBySignal(Signal: cint);
 {$ENDIF}
@@ -80,15 +94,24 @@ uses
 
 const
   {$IFDEF UNIX}
-  csShellExecutable = 'bash';
   csShellParameters: array[0..0] of string = ('-c');
   {$ELSE}
-  csShellExecutable = 'powershell.exe';
   csShellParameters: array[0..1] of string = ('-NoProfile', '-Command');
   {$ENDIF}
   csReadBufferBytes = 65536;
   csPollMilliseconds = 5;
   csCannotRunExitCode = 127; // as a shell for a command it cannot find
+
+function ShellExecutable(): string;
+begin
+  {$IFDEF UNIX}
+  Result := '/bin/bash';
+  if not FileExists(Result) then Result := '/bin/sh';
+  {$ELSE}
+  Result := GetEnvironmentVariable('SystemRoot') +
+    '\System32\WindowsPowerShell\v1.0\powershell.exe';
+  {$ENDIF}
+end;
 
 function IsUtf8Continuation(C: char): boolean;
 begin
@@ -160,7 +183,8 @@ end;
 
 {$IFDEF UNIX}
 const
-  csForwardedSignals: array[0..2] of cint = (SIGINT, SIGTERM, SIGHUP);
+  csForwardedSignals: array[0..High(TNCSignalHandlers)] of cint =
+    (SIGINT, SIGTERM, SIGHUP);
 
 var
   RunningProcessGroup: TPid = 0;
@@ -179,6 +203,33 @@ begin
   EndBySignal(Signal);
 end;
 
+function ReplaceSignalHandler(Signal: cint; Handler: SignalHandler): SignalHandler;
+begin
+  // FpSignal returns nil when an earlier call left an error number.
+  FpSetErrno(0);
+  Result := FpSignal(Signal, Handler);
+end;
+
+procedure TakeSignals(Handler: SignalHandler; out Previous: TNCSignalHandlers);
+var
+  SignalPos: integer;
+begin
+  for SignalPos := 0 to High(csForwardedSignals) do
+  begin
+    Previous[SignalPos] := ReplaceSignalHandler(csForwardedSignals[SignalPos], Handler);
+    if Pointer(Previous[SignalPos]) = Pointer(SIG_IGN) then
+      FpSignal(csForwardedSignals[SignalPos], SignalHandler(SIG_IGN));
+  end;
+end;
+
+procedure RestoreSignals(const Previous: TNCSignalHandlers);
+var
+  SignalPos: integer;
+begin
+  for SignalPos := 0 to High(csForwardedSignals) do
+    FpSignal(csForwardedSignals[SignalPos], Previous[SignalPos]);
+end;
+
 procedure SetSignalHandlers(FromHandler, ToHandler: SignalHandler);
 var
   SignalPos: integer;
@@ -186,7 +237,7 @@ var
 begin
   for SignalPos := 0 to High(csForwardedSignals) do
   begin
-    PreviousHandler := FpSignal(csForwardedSignals[SignalPos], ToHandler);
+    PreviousHandler := ReplaceSignalHandler(csForwardedSignals[SignalPos], ToHandler);
     // A signal somebody else handles or ignores (nohup) stays as it was.
     if Pointer(PreviousHandler) <> Pointer(FromHandler) then
       FpSignal(csForwardedSignals[SignalPos], PreviousHandler);
@@ -292,7 +343,7 @@ end;
 
 function RunShellCommands(const Commands: string;
   TimeoutSeconds, MaxOutputChars: integer; const WorkingDirectory: string;
-  StopCheck: TNCStopCheck): TNCCommandResult;
+  StopCheck: TNCStopCheck; OnOutput: TNCTextEvent): TNCCommandResult;
 var
   Shell: TNCShellProcess;
   OutputCut: TNCOutputCut;
@@ -311,7 +362,9 @@ var
     begin
       SetLength(Buffer, ByteCount);
       ByteCount := Shell.Output.Read(Buffer[1], ByteCount);
-      if ByteCount > 0 then OutputCut.Add(Copy(Buffer, 1, ByteCount));
+      SetLength(Buffer, ByteCount);
+      OutputCut.Add(Buffer);
+      if Assigned(OnOutput) then OnOutput(Buffer);
     end;
     Result := ByteCount > 0;
   end;
@@ -330,7 +383,7 @@ begin
   Shell := TNCShellProcess.Create(nil);
   OutputCut := TNCOutputCut.Create(MaxOutputChars);
   try
-    Shell.Executable := csShellExecutable;
+    Shell.Executable := ShellExecutable();
     for ParameterPos := 0 to High(csShellParameters) do
       Shell.Parameters.Add(csShellParameters[ParameterPos]);
     Shell.Parameters.Add(Commands);

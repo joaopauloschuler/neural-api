@@ -123,7 +123,6 @@ type
   protected
     FOptions: TNCProviderOptions;
     FStopReason: TNCStopReason; // of a reply that reached no stop string
-    FInputTokens, FOutputTokens: integer;
     function RequestURL(): string; virtual; abstract;
     procedure AddProviderHeaders(Headers: TStrings); virtual; abstract;
     function BuildRequest(const Messages: TNCMessages): TJSONObject;
@@ -140,9 +139,9 @@ type
     function Generate(const Messages: TNCMessages;
       const StopStrings: array of string;
       OnText: TNCTextEvent): TNCReply; override;
-    // Tokens of the last reply as the server counted them, 0 when it did not.
-    property InputTokens: integer read FInputTokens;
-    property OutputTokens: integer read FOutputTokens;
+    property Options: TNCProviderOptions read FOptions;
+    // Set it between replies; the other options stay.
+    property Model: string read FOptions.Model write FOptions.Model;
     // A line for the user before the wait of each retry.
     property OnNotice: TNCTextEvent read FOnNotice write FOnNotice;
   end;

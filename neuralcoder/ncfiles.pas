@@ -33,6 +33,8 @@ function ResolveWriteTarget(const FileName, WorkingDirectory: string): string;
 // size of the file; raises an exception with the reason when it fails.
 function WriteTextFile(const WriteTarget, Content: string;
   IsAppend: boolean): Int64;
+// The bytes of a file; raises an exception when it cannot be read.
+function ReadTextFile(const FileName: string): string;
 
 implementation
 
@@ -105,6 +107,19 @@ begin
     Result := Target.Size;
   finally
     Target.Free;
+  end;
+end;
+
+function ReadTextFile(const FileName: string): string;
+var
+  Source: TFileStream;
+begin
+  Source := TFileStream.Create(FileName, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, Source.Size);
+    if Result <> '' then Source.ReadBuffer(Result[1], Length(Result));
+  finally
+    Source.Free;
   end;
 end;
 

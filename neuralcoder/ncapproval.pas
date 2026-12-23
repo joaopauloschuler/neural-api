@@ -479,6 +479,7 @@ var
   Buffer: string[16]; // the sequence of an arrow key arrives whole
   ByteCount: TSSize;
   Position: integer;
+  PreviousHandlers: TNCSignalHandlers;
 begin
   Key := '';
   if TCGetAttr(TerminalHandle, SavedTerminalState) <> 0 then exit(false);
@@ -488,7 +489,7 @@ begin
   RawState.c_cc[VMIN] := 1;
   RawState.c_cc[VTIME] := 0;
   ByteCount := 0;
-  SetSignalHandlers(SignalHandler(SIG_DFL), @RestoreTerminalAndExit);
+  TakeSignals(@RestoreTerminalAndExit, PreviousHandlers);
   try
     // The flush drops keys typed before the question was shown.
     if TCSetAttr(TerminalHandle, TCSAFLUSH, RawState) = 0 then
@@ -497,7 +498,7 @@ begin
       until (ByteCount >= 0) or (FpGetErrno() <> ESysEINTR);
   finally
     TCSetAttr(TerminalHandle, TCSADRAIN, SavedTerminalState);
-    SetSignalHandlers(@RestoreTerminalAndExit, SignalHandler(SIG_DFL));
+    RestoreSignals(PreviousHandlers);
   end;
   Result := ByteCount > 0;
   if not Result then exit;

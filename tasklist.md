@@ -5757,12 +5757,9 @@ reviewer.
       root certificates of that store (`crypt32`) to the OpenSSL context. A stop
       there also waits for the next bytes of the server: OpenSSL takes the short
       read time limit of the other platforms for a broken connection.
-- [ ] NC4 — Interactive REPL: `/help`, `/exit`, `/clear`, `/cd`, `/pwd`,
-      `/model`, `/auto-approve`, `/undo-steps`, `/show-stats`,
-      `/show-config` (key masked), `/session-save`, `/session-load`;
-      `!cmd`, `!!cmd` and `!!!cmd` as in bpsa; `--load-instructions` reads
-      `AGENTS.md` or `CLAUDE.md` of the working directory; Ctrl-C stops the
-      running turn and keeps the session.
+- [ ] NC4 — Interactive session on Windows: Ctrl-C ends the program instead of
+      the running turn. `CatchInterrupts` (`ncrepl.pas`) needs a console control
+      handler there.
 - [ ] NC5 — Tool executables. NeuralCoder puts its tools directory on `PATH`
       and lists each executable there in the system prompt with one line of
       description; the model reads `<tool> --help` for the rest. Two Pascal

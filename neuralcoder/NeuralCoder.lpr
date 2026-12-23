@@ -5,11 +5,13 @@ writing shell commands inside <runcode></runcode>; the program runs them, sends
 their output back to the model, and repeats until the model gives its
 <final_answer></final_answer>.
 
+  NeuralCoder /path/to/model
   NeuralCoder /path/to/model --auto-approve on -p "list the largest files"
 
 The model is a checkpoint loaded into this process (nclocalbackend.pas), which
 takes the options of ChatTerminal, or a model of an OpenAI-style or Anthropic
-server (ncproviders.pas). The loop is in ncagent.pas, the tag parser
+server (ncproviders.pas). Without a task it starts an interactive session
+(ncrepl.pas). The loop is in ncagent.pas, the tag parser
 in nctags.pas, the command runner in nccommand.pas and the prompts in
 ncprompt.pas; ncapproval.pas asks before commands run.
 
@@ -38,9 +40,9 @@ uses
   // cmem is skipped in the Debug build mode: it enables Valgrind (-gv), and
   // FPC then pulls in cmem itself, so naming it here is a duplicate.
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
-  Classes, SysUtils,
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Classes, SysUtils,
   neuralchatengine, ncbackend, ncapproval, ncagent, nclocalbackend,
-  nchttpbackend, ncproviders, ncselftest;
+  nchttpbackend, ncproviders, ncprompt, ncrepl, ncselftest;
 
 type
   TAgentOptions = record
@@ -48,77 +50,137 @@ type
     MaxSteps: integer;
     CommandTimeoutSeconds: integer;
     HasMaxNewTokens: boolean;
+    HasTask: boolean; // -p was given
+    LoadsInstructions: boolean;
     Provider: TNCProviderOptions;
   end;
 
   // Coded by Claude (AI).
-  TTerminalOutput = class(TObject)
+  TTerminal = class(TNCReplTerminal)
   private
     FMarker: TNCTextMarker; // nil: PrintModelText changes nothing
+    {$IFDEF UNIX}
+    FPendingInput: string;  // read, but behind the last line
+    {$ENDIF}
     procedure WriteText(const S: string);
   public
     constructor Create(MarksModelText: boolean);
     destructor Destroy(); override;
     // Text of NeuralCoder itself, which may hold ANSI styles.
-    procedure PrintText(const S: string);
+    procedure PrintText(const S: string); override;
     // Text that holds output of the model or of a command.
-    procedure PrintModelText(const S: string);
+    procedure PrintModelText(const S: string); override;
     procedure PrintNotice(const S: string);
+    // Leaves the editing of the line to the terminal.
+    function ReadLine(const Prompt: string; out Line: string): TNCLineResult;
+      override;
   end;
 
-constructor TTerminalOutput.Create(MarksModelText: boolean);
+constructor TTerminal.Create(MarksModelText: boolean);
 begin
   inherited Create();
   if MarksModelText then
     FMarker := TNCTextMarker.Create(@WriteText, OutputShowsStyles());
 end;
 
-destructor TTerminalOutput.Destroy();
+destructor TTerminal.Destroy();
 begin
   FMarker.Free;
   inherited Destroy();
 end;
 
-procedure TTerminalOutput.WriteText(const S: string);
+procedure TTerminal.WriteText(const S: string);
 begin
   Write(S);
   Flush(System.Output);
 end;
 
-procedure TTerminalOutput.PrintText(const S: string);
+procedure TTerminal.PrintText(const S: string);
 begin
   if Assigned(FMarker) then FMarker.Finish();
   WriteText(S);
 end;
 
-procedure TTerminalOutput.PrintModelText(const S: string);
+procedure TTerminal.PrintModelText(const S: string);
 begin
   if Assigned(FMarker) then FMarker.Add(S)
   else WriteText(S);
 end;
 
-procedure TTerminalOutput.PrintNotice(const S: string);
+procedure TTerminal.PrintNotice(const S: string);
 begin
   WriteLn(StdErr, S);
 end;
 
+function TTerminal.ReadLine(const Prompt: string; out Line: string): TNCLineResult;
+{$IFDEF UNIX}
+// Not ReadLn: it goes on reading when Ctrl-C interrupts it.
+var
+  Buffer: array[0..4095] of char;
+  Piece: string;
+  ByteCount: TSSize;
+  LineLength: integer;
+begin
+  PrintText(Prompt);
+  Line := '';
+  repeat
+    LineLength := Pos(#10, FPendingInput) - 1;
+    if LineLength >= 0 then
+    begin
+      Line := Copy(FPendingInput, 1, LineLength);
+      Delete(FPendingInput, 1, LineLength + 1);
+      exit(nlrLine);
+    end;
+    ByteCount := FpRead(StdInputHandle, Buffer, SizeOf(Buffer));
+    if (ByteCount < 0) and (FpGetErrno() = ESysEINTR) then
+    begin
+      FPendingInput := '';
+      PrintText(LineEnding);
+      exit(nlrInterrupted);
+    end;
+    if ByteCount <= 0 then
+    begin
+      Line := FPendingInput;
+      FPendingInput := '';
+      if Line = '' then exit(nlrEnd);
+      exit(nlrLine);
+    end;
+    SetString(Piece, PChar(@Buffer), ByteCount);
+    FPendingInput := FPendingInput + Piece;
+  until false;
+end;
+{$ELSE}
+begin
+  PrintText(Prompt);
+  Line := '';
+  if EOF(System.Input) then exit(nlrEnd);
+  System.ReadLn(Line);
+  Result := nlrLine;
+end;
+{$ENDIF}
+
 procedure PrintUsage();
 begin
-  WriteLn('Usage: NeuralCoder <model> [options] -p "task"');
+  WriteLn('Usage: NeuralCoder <model> [options]             (interactive)');
+  WriteLn('       NeuralCoder <model> [options] -p "task"');
   WriteLn('       echo "task" | NeuralCoder <model> [options]');
-  WriteLn('       NeuralCoder --provider openai|anthropic [options] -p "task"');
+  WriteLn('       NeuralCoder --provider openai|anthropic [options] [-p "task"]');
   WriteLn('       NeuralCoder --selftest');
   WriteLn;
   WriteLn('<model> is a HuggingFace-style model directory or a .gguf file.');
   WriteLn;
   WriteLn('Agent options:');
-  WriteLn('  -p "task"             the task; without it, the text piped into stdin');
+  WriteLn('  -p "task"             the task; without it, the text piped into stdin or,');
+  WriteLn('                        on a terminal, an interactive session (see /help)');
   WriteLn('  --auto-approve on|off run the commands of the model without asking');
   WriteLn('                        (default: ', csAutoApproveVariable, ', else off)');
   WriteLn('  --max-steps N         model replies before the turn ends without an');
   WriteLn('                        answer (default ', csDefaultMaxSteps, ')');
   WriteLn('  --command-timeout N   seconds before running commands are killed');
   WriteLn('                        (default ', csDefaultCommandTimeoutSeconds, ')');
+  WriteLn('  --load-instructions   give the model the notes in ', csInstructionFiles[0],
+    ' or ', csInstructionFiles[1]);
+  WriteLn('                        of the working directory');
   WriteLn('  --system "msg"        is appended to the system prompt of NeuralCoder');
   WriteLn;
   WriteLn('Provider options:');
@@ -187,6 +249,8 @@ begin
   Options.MaxSteps := csDefaultMaxSteps;
   Options.CommandTimeoutSeconds := csDefaultCommandTimeoutSeconds;
   Options.HasMaxNewTokens := false;
+  Options.HasTask := false;
+  Options.LoadsInstructions := false;
   Options.Provider := Default(TNCProviderOptions);
   ArgPos := 0;
   while ArgPos < Args.Count do
@@ -210,8 +274,17 @@ begin
       Options.HasMaxNewTokens := true; // ParseArgs reads the value
       Inc(ArgPos, 2);
     end
+    else if Flag = '--load-instructions' then
+    begin
+      Options.LoadsInstructions := true;
+      Args.Delete(ArgPos);
+    end
     // The value of -p or --system may read like a flag.
-    else if (Flag = '-p') or (Flag = '--system') then Inc(ArgPos, 2)
+    else if (Flag = '-p') or (Flag = '--system') then
+    begin
+      if Flag = '-p' then Options.HasTask := true;
+      Inc(ArgPos, 2);
+    end
     else Inc(ArgPos);
   end;
 end;
@@ -273,20 +346,58 @@ begin
   end;
 end;
 
-// Runs the one-shot task and prints its outcome; true when it was answered.
-function RunOneShot(const ChatOptions: TChatOptions;
-  const AgentOptions: TAgentOptions; AutoApprove: boolean;
+// Works on the task and prints its outcome; true when it was answered.
+function RunOneShot(AgentLoop: TNCAgentLoop; Terminal: TTerminal;
   const Task: string): boolean;
 var
-  Terminal: TTerminalOutput;
+  TurnResult: TNCTurnResult;
+begin
+  BeginInterruptible(AgentLoop);
+  try
+    TurnResult := AgentLoop.RunTurn(Task);
+  finally
+    EndInterruptible();
+  end;
+  Result := TurnResult = ntrAnswered;
+  if Result then
+  begin
+    Terminal.PrintText(LineEnding + 'Final answer:' + LineEnding);
+    Terminal.PrintModelText(AgentLoop.FinalAnswer);
+    Terminal.PrintText(LineEnding);
+  end
+  else Terminal.PrintNotice(LineEnding + TurnProblem(TurnResult, AgentLoop.MaxSteps));
+end;
+
+procedure RunInteractive(AgentLoop: TNCAgentLoop; Backend: TNCBackend;
+  Approval: TNCApproval; Terminal: TTerminal; const LocalModel, Instructions: string);
+var
+  Repl: TNCRepl;
+begin
+  Repl := TNCRepl.Create(AgentLoop, Backend, Approval, Terminal, LocalModel);
+  try
+    Repl.Instructions := Instructions;
+    Repl.Run();
+  finally
+    Repl.Free;
+  end;
+end;
+
+// Runs the task or, when IsInteractive, a session; false for a task without answer.
+function RunAgent(const ChatOptions: TChatOptions;
+  const AgentOptions: TAgentOptions; AutoApprove, IsInteractive: boolean;
+  const Task: string): boolean;
+var
+  Terminal: TTerminal;
   Backend: TNCBackend;
   Approval: TNCApproval;
   AgentLoop: TNCAgentLoop;
-  TurnResult: TNCTurnResult;
+  Instructions, Notice: string;
 begin
+  Result := true;
   Backend := nil;
   AgentLoop := nil;
-  Terminal := TTerminalOutput.Create(ModelTextIsMarked(
+  // A session is always marked: auto-approve may change while it runs.
+  Terminal := TTerminal.Create(IsInteractive or ModelTextIsMarked(
     HandleIsTerminal(StdOutputHandle), AutoApprove));
   Approval := TNCApproval.Create(@Terminal.PrintText, OutputShowsStyles());
   try
@@ -297,24 +408,20 @@ begin
       ChatOptions.SystemPrompt, @Terminal.PrintModelText);
     AgentLoop.MaxSteps := AgentOptions.MaxSteps;
     AgentLoop.CommandTimeoutSeconds := AgentOptions.CommandTimeoutSeconds;
-    TurnResult := AgentLoop.RunTurn(Task);
-    case TurnResult of
-      ntrAnswered:
-      begin
-        Terminal.PrintText(LineEnding + 'Final answer:' + LineEnding);
-        Terminal.PrintModelText(AgentLoop.FinalAnswer);
-        Terminal.PrintText(LineEnding);
-      end;
-      ntrStepLimit:
-        WriteLn(StdErr, '[no final answer after ', AgentLoop.MaxSteps,
-          ' steps; --max-steps raises the limit]');
-      ntrContextFull:
-        WriteLn(StdErr, '[no final answer: the conversation fills the context' +
-          ' length; --ctx sets it]');
-      ntrNotApproved:
-        WriteLn(StdErr, LineEnding, 'Execution rejected by user.');
+    Instructions := '';
+    if AgentOptions.LoadsInstructions then
+    begin
+      Instructions := LoadInstructions(AgentLoop.WorkingDirectory, Notice);
+      Terminal.PrintNotice(MarkControlCharacters(Notice, false));
     end;
-    Result := TurnResult = ntrAnswered;
+    {$IFDEF UNIX}
+    CatchInterrupts();
+    {$ENDIF}
+    if IsInteractive then
+      RunInteractive(AgentLoop, Backend, Approval, Terminal, ChatOptions.ModelDir,
+        Instructions)
+    else Result := RunOneShot(AgentLoop, Terminal,
+      PrependInstructions(Task, Instructions));
   finally
     AgentLoop.Free;
     Backend.Free;
@@ -329,7 +436,7 @@ var
   AgentOptions: TAgentOptions;
   Task, Warning: string;
   ArgPos: integer;
-  AutoApprove, Answered: boolean;
+  AutoApprove, IsInteractive, Succeeded: boolean;
 begin
   Args := TStringList.Create();
   for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
@@ -350,19 +457,21 @@ begin
   end;
   ResolveProvider(AgentOptions, ChatOptions);
   Task := ChatOptions.Prompt;
+  IsInteractive := not AgentOptions.HasTask and HandleIsTerminal(StdInputHandle);
   if (Task = '') and not HandleIsTerminal(StdInputHandle) then Task := ReadStdin();
-  if Trim(Task) = '' then Fail('no task: use -p "task" or pipe the task in');
+  if not IsInteractive and (Trim(Task) = '') then
+    Fail('no task: use -p "task" or pipe the task in');
   AutoApprove := ResolveAutoApprove(AgentOptions.AutoApprove,
     GetEnvironmentVariable(csAutoApproveVariable), Warning);
   if Warning <> '' then WriteLn(StdErr, Warning);
   if not AutoApprove and (ApprovalKeySource() = nksNone) then
     Fail('cannot ask for approval: no terminal to read a key from. ' +
       csNoTerminalAdvice);
-  Answered := false;
+  Succeeded := false;
   try
-    Answered := RunOneShot(ChatOptions, AgentOptions, AutoApprove, Task);
+    Succeeded := RunAgent(ChatOptions, AgentOptions, AutoApprove, IsInteractive, Task);
   except
     on E: Exception do Fail(E.Message);
   end;
-  if not Answered then Halt(1);
+  if not Succeeded then Halt(1);
 end.
