@@ -101,6 +101,15 @@ function progressionOf(section) {
   return (section?.own_progression && !ownSection(section) ? null : section?.progression) || ctx.outline()?.progression || null;
 }
 
+// The text of the shared chords (`name` null) or of a section's own ones; null once their place is gone.
+function savedChords(name) {
+  const outline = ctx.outline();
+  if (!outline) return null;
+  if (name === null) return outline.progression?.text || "";
+  const section = outline.sections.find((s) => s.name === name);
+  return section ? (section.own_progression && section.progression?.text) || "" : null;
+}
+
 // Whether any typed chords are not in the score: not saved, or still in the open field.
 export function hasTypedChords() {
   return keptChords.size > 0 || Boolean(editor && isTextTyped(document.getElementById("chords-input")));
@@ -114,14 +123,16 @@ export function keptChordsMessage() {
   return `The ${name ? `chords of ${name}` : "shared chords"} have a problem: fix or revert them first.`;
 }
 
-// Forget typed chords whose project or section is gone; a section renamed in the section bar keeps its own.
+// Forget typed chords whose project or section is gone, or that the score has: their save's reply was lost.
+// A section renamed in the section bar keeps its own.
 function dropGoneChords() {
   for (const [key, kept] of [...keptChords]) {
     const isInProject = key.startsWith(`${ctx.state.session.id}:`);
-    if (isInProject && (!ctx.outline() || !kept.readSection)) continue;
+    if (isInProject && !ctx.outline()) continue;
     keptChords.delete(key);
-    const { name, refused } = isInProject ? kept.readSection() : { refused: true };
-    if (!refused) keptChords.set(chordsKey(name), kept);
+    const { name = null, refused } = isInProject ? kept.readSection?.() ?? {} : { refused: true };
+    const isSaved = !editor && kept.text === savedChords(name)?.trim(); // the open field settles its own text
+    if (!refused && !isSaved) keptChords.set(chordsKey(name), kept);
   }
 }
 
@@ -217,12 +228,7 @@ function editChords() {
   input.removeAttribute("aria-invalid");
   showHint(baseHint);
   editor = editText(ctx, input, {
-    saved: () => {
-      const now = ctx.outline();
-      if (!readSection) return now ? now.progression?.text || "" : null;
-      const s = now?.sections.find((other) => other.name === sectionName());
-      return s ? (s.own_progression && s.progression?.text) || "" : null;
-    },
+    saved: () => (key() ? savedChords(sectionName()) : null),
     kept: () => keptChords.get(key()) ?? null,
     keep: (text, problem) => {
       keptChords.set(key(), { text, problem, readSection });

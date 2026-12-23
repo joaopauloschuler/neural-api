@@ -897,7 +897,8 @@ field stays even when the track then rests in that section or holds chords.
 Chords that were not saved wait in `keptChords` (`strip.js`), per project and
 section or for the shared chords; the strip shows the problem and **Revert**,
 and the field opens with them again. They follow a section renamed in the
-section bar and are dropped with a removed one. While such steps or chords wait,
+section bar, also when Undo takes the name back. They are dropped with a
+removed section, or once the score has the same chords. While such steps or chords wait,
 `draftVersion` throws; Play uses the saved draft. Back to Library also
 calls `finishNote`, which requires the user to save or close an unfinished
 note. The server stores project data. The browser uses
