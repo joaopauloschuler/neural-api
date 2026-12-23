@@ -485,7 +485,8 @@ that checkpoint's details arrive, Speak waits. `chooseWantedVoice`, which
 `fillVoices` calls on every `webui:checkpoint`, shows the wanted voice when it
 is listed. When a list on disk lacks it, the shown voice stays if that list
 has it, else the default voice, and `#speak-reuse-note` names the clip's
-voice; a remembered voice falls back without a note. When the checkpoint is
+voice; a remembered voice falls back without a note, and so does a clip's
+voice when another voice model is chosen before its list arrives. When the checkpoint is
 not on disk, the note says so and the voice is looked up in the current list.
 
 ## Image

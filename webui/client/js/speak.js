@@ -19,9 +19,9 @@
   var speedValue = byId('speak-speed-value');
   var resultNote = byId('speak-result-note');
   var reuseNote = byId('speak-reuse-note');
-  var noteModelId = null;       // the model the voices were of when the reuse note was shown
+  var noteModelId = null;       // the model the last reuse chose or kept; its note is about no other
   var wantedVoice = null;       // of the remembered form or a clip, until a voice list on disk is checked
-  var clipVoiceName = '';       // the name of wantedVoice when it comes from a clip
+  var clipVoiceName = '';       // the name of wantedVoice while the note may still have to name it
   var shownVoicesKey = '';
   var limits = null;            // "limits" of the voice model in GET /api/checkpoints/<id>
   var taskScreen = null;
@@ -40,7 +40,9 @@
     speedValue.textContent = speedText(Number(speedSlider.value));
   }
 
+  // Also keeps a clip's voice that still waits for its list from adding a note later.
   function hideReuseNote() {
+    clipVoiceName = '';
     reuseNote.textContent = '';
     reuseNote.hidden = true;
   }
@@ -49,7 +51,6 @@
   function addReuseNote(sentence) {
     reuseNote.textContent += (reuseNote.textContent ? ' ' : '') + sentence;
     reuseNote.hidden = false;
-    noteModelId = (webui.checkpoints.availability('speech').entry || {}).id;
     webui.announce(sentence);
   }
 
@@ -199,10 +200,12 @@
     if (checkpoints.onDisk('speech').some(function (entry) {
       return entry.id === checkpointId;
     })) {
+      noteModelId = checkpointId;
       checkpoints.select('speech', checkpointId);
     } else {
-      addReuseNote('The voice model of this clip is not on the server; the voice model was left as it is.');
       var availability = checkpoints.availability('speech');
+      noteModelId = (availability.entry || {}).id;
+      addReuseNote('The voice model of this clip is not on the server; the voice model was left as it is.');
       if (availability.entry && checkpoints.hasDetails(availability.entry)) {
         fillVoices(availability.entry, availability.state === 'ready');
       }
@@ -242,11 +245,10 @@
   showSpeed();
   voiceSelect.addEventListener('change', function () {
     wantedVoice = null;
-    clipVoiceName = '';
     hideReuseNote();
   });
-  // Capture: before the choice itself lists the new model's voices, which may add a note.
-  byId('speak-checkpoint-choice').addEventListener('change', hideReuseNote, true);
+  // At once: fillVoices sees the new model only when its details are here.
+  byId('speak-checkpoint-choice').addEventListener('change', hideReuseNote);
 
   taskScreen = webui.createTaskScreen({
     screen: 'speak',
