@@ -1118,6 +1118,8 @@
                   </figcaption>
                   <div class="file-choice-actions">
                     <button type="button" class="text-button" id="image-choice-shrink" aria-describedby="image-choose-reason" hidden></button>
+                    <button type="button" class="text-button" id="image-choice-crop" aria-describedby="image-choose-reason" hidden>Crop</button>
+                    <button type="button" class="text-button" id="image-choice-uncrop" aria-describedby="image-choose-reason" hidden>Undo crop</button>
                     <button type="button" class="text-button" id="image-choose-other" aria-describedby="image-choose-reason">Choose another image</button>
                     <button type="button" class="text-button" id="image-choice-remove" aria-describedby="image-choose-reason">Remove the image</button>
                   </div>
@@ -1305,7 +1307,11 @@
                   <span class="result-caption" id="enlarge-choice-name"></span>
                   <span class="result-detail" id="enlarge-choice-size"></span>
                 </figcaption>
-                <button type="button" class="text-button" id="enlarge-choose-other" aria-describedby="enlarge-choose-reason">Choose another image</button>
+                <div class="file-choice-actions">
+                  <button type="button" class="text-button" id="enlarge-choice-crop" aria-describedby="enlarge-choose-reason" hidden>Crop</button>
+                  <button type="button" class="text-button" id="enlarge-choice-uncrop" aria-describedby="enlarge-choose-reason" hidden>Undo crop</button>
+                  <button type="button" class="text-button" id="enlarge-choose-other" aria-describedby="enlarge-choose-reason">Choose another image</button>
+                </div>
               </figure>
               <div class="disabled-reason" id="enlarge-choose-reason"></div>
             </div>
@@ -1520,6 +1526,8 @@
                 </figcaption>
                 <div class="file-choice-actions">
                   <button type="button" class="text-button" id="cutout-choice-shrink" aria-describedby="cutout-choose-reason" hidden></button>
+                  <button type="button" class="text-button" id="cutout-choice-crop" aria-describedby="cutout-choose-reason" hidden>Crop</button>
+                  <button type="button" class="text-button" id="cutout-choice-uncrop" aria-describedby="cutout-choose-reason" hidden>Undo crop</button>
                   <button type="button" class="text-button" id="cutout-choose-other" aria-describedby="cutout-choose-reason">Choose another image</button>
                 </div>
               </figure>
@@ -2775,6 +2783,66 @@
   </div>
 </div>
 
+<!-- ============================== Crop dialog ============================== -->
+<div class="modal" id="crop-dialog" tabindex="-1" aria-labelledby="crop-title" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-fullscreen-sm-down">
+    <form class="modal-content" id="crop-form" novalidate>
+      <div class="modal-header py-2">
+        <h2 class="modal-title h5" id="crop-title">Crop the image</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body crop-body">
+        <p class="form-text mt-0 mb-1" id="crop-help">Drag the area, its edges or its corners, or enter it in pixels.</p>
+        <div class="crop-stage">
+          <div class="crop-frame" id="crop-frame">
+            <img id="crop-image" alt="Image to crop" draggable="false">
+            <div class="crop-shade" aria-hidden="true"><div class="crop-area-hole"></div></div>
+            <div class="crop-area" id="crop-area" aria-hidden="true">
+              <span class="crop-handle" data-crop-edges="top"></span>
+              <span class="crop-handle" data-crop-edges="right"></span>
+              <span class="crop-handle" data-crop-edges="bottom"></span>
+              <span class="crop-handle" data-crop-edges="left"></span>
+              <span class="crop-handle" data-crop-edges="top left"></span>
+              <span class="crop-handle" data-crop-edges="top right"></span>
+              <span class="crop-handle" data-crop-edges="bottom right"></span>
+              <span class="crop-handle" data-crop-edges="bottom left"></span>
+            </div>
+          </div>
+        </div>
+        <fieldset>
+          <legend class="visually-hidden">Area in pixels</legend>
+          <div class="row g-2">
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-left">Left</label>
+              <input type="number" class="form-control" id="crop-left" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-top">Top</label>
+              <input type="number" class="form-control" id="crop-top" inputmode="numeric" min="0" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-width">Width</label>
+              <input type="number" class="form-control" id="crop-width" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+            <div class="col-6 col-sm-3">
+              <label class="form-label mb-1" for="crop-height">Height</label>
+              <input type="number" class="form-control" id="crop-height" inputmode="numeric" min="1" step="1" autocomplete="off" aria-describedby="crop-reason">
+            </div>
+          </div>
+        </fieldset>
+      </div>
+      <div class="modal-footer py-2">
+        <div class="crop-state" role="status">
+          <div id="crop-result"></div>
+          <div class="disabled-reason" id="crop-reason"></div>
+        </div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="crop-submit" aria-describedby="crop-reason">Crop</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- ============================== One of several classified pictures ============================== -->
 <div class="modal" id="classify-picture-dialog" tabindex="-1" aria-labelledby="classify-picture-title" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
@@ -3862,6 +3930,7 @@
 <script src="vendor/highlightjs-11.12.0/languages/delphi.min.js"></script>
 <script src="js/file-choice.js"></script>
 <script src="js/image-choice.js"></script>
+<script src="js/crop-dialog.js"></script>
 <script src="js/sound-file.js"></script>
 <script src="js/sound-record.js"></script>
 <script src="js/chat.js"></script>

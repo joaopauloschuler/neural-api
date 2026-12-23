@@ -164,6 +164,7 @@
       takeFiles: several ? several.takeFiles : config.takeFiles,
       canMakeSmaller: config.canMakeSmaller,
       onMadeSmaller: config.onMadeSmaller,
+      canCrop: config.canCrop,
       onChange: function () {
         taskScreen.validate();
       },

@@ -2711,6 +2711,149 @@ h4[tabindex="-1"]:focus {
   max-height: 100cqh;
 }
 
+/* The crop dialog. --crop-ratio is the picture's width / height; the other four place the area in percent
+   of the frame. The least frame size keeps a very narrow picture usable, stretched. */
+.crop-body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Two lines high, so that the picture stays in place under the pointer when the reason goes. */
+.crop-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 3rem;
+}
+
+.crop-state .disabled-reason {
+  margin-top: 0;
+  text-align: start;
+}
+
+.crop-stage {
+  display: grid;
+  flex: 1 0 auto;
+  place-items: center;
+  height: max(12rem, 100vh - 21rem);
+  padding: 1.5rem;
+  container-type: size;
+}
+
+.crop-frame {
+  position: relative;
+  width: max(2rem, min(100cqw, 100cqh * var(--crop-ratio)));
+  height: max(2rem, min(100cqh, 100cqw / var(--crop-ratio)));
+}
+
+.crop-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.crop-shade {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.crop-area,
+.crop-area-hole {
+  position: absolute;
+  top: var(--crop-top);
+  left: var(--crop-left);
+  width: var(--crop-width);
+  height: var(--crop-height);
+}
+
+.crop-area-hole {
+  box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.6);
+}
+
+.crop-area {
+  outline: 1px solid #000;
+  box-shadow: inset 0 0 0 1px #fff;
+  cursor: move;
+  touch-action: none;
+}
+
+/* 2rem to press, mostly outside the area, so that a small area can still be moved. */
+.crop-handle {
+  position: absolute;
+  inset: 0.5rem;
+  touch-action: none;
+}
+
+/* The dot stands on the edge of the area. */
+.crop-handle::after {
+  position: absolute;
+  inset: 0;
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: auto;
+  border: 2px solid #000;
+  border-radius: 50%;
+  background: #fff;
+  content: "";
+}
+
+.crop-handle[data-crop-edges~="top"] {
+  top: -1.5rem;
+  bottom: auto;
+  height: 2rem;
+  cursor: ns-resize;
+}
+
+.crop-handle[data-crop-edges~="bottom"] {
+  top: auto;
+  bottom: -1.5rem;
+  height: 2rem;
+  cursor: ns-resize;
+}
+
+.crop-handle[data-crop-edges~="left"] {
+  right: auto;
+  left: -1.5rem;
+  width: 2rem;
+  cursor: ew-resize;
+}
+
+.crop-handle[data-crop-edges~="right"] {
+  right: -1.5rem;
+  left: auto;
+  width: 2rem;
+  cursor: ew-resize;
+}
+
+.crop-handle[data-crop-edges~="top"]::after {
+  top: 1rem;
+}
+
+.crop-handle[data-crop-edges~="bottom"]::after {
+  bottom: 1rem;
+}
+
+.crop-handle[data-crop-edges~="left"]::after {
+  left: 1rem;
+}
+
+.crop-handle[data-crop-edges~="right"]::after {
+  right: 1rem;
+}
+
+.crop-handle[data-crop-edges="top left"],
+.crop-handle[data-crop-edges="bottom right"] {
+  cursor: nwse-resize;
+}
+
+.crop-handle[data-crop-edges="top right"],
+.crop-handle[data-crop-edges="bottom left"] {
+  cursor: nesw-resize;
+}
+
 .picture-card-size {
   color: var(--bs-secondary-color);
 }
@@ -2721,6 +2864,7 @@ h4[tabindex="-1"]:focus {
 .background-swatch,
 .image-card-open,
 .home-result-picture img,
+.crop-frame img,
 .image-choice-figure img {
   background-color: var(--bs-body-bg);
   background-image: conic-gradient(var(--bs-secondary-bg) 0 25%, transparent 0 50%,
@@ -2730,7 +2874,8 @@ h4[tabindex="-1"]:focus {
 
 /* A contrast theme of the system (forced colours) would give every background its own colour. */
 .background-swatch,
-.compare img {
+.compare img,
+.crop-frame {
   forced-color-adjust: none;
 }
 

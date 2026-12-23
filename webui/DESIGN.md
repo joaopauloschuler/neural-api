@@ -33,6 +33,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/classifiers.js`, `client/js/classifiers-network.js`, `client/js/classifiers-train.js`, `client/js/classifiers-details.js`, `client/js/classify-batch.js`, `client/js/classifiers-classify.js` | [Train](docs/CLIENT.md#classifiers), including dataset and starting point selection, the network editor, training runs, trained models, Training details and Classify |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/crop-dialog.js` | The dialog "Crop the image" of the picture choice (Image Enlarge, Cut Out and Image edit); see `docs/CLIENT.md` "Picture choice" |
 | `client/js/background-choice.js` | The radio group of backgrounds with swatches, shared by both modes of Cut Out, and the user's picture as a background (`webui.createBackgroundChoice`); see `docs/CLIENT.md` "Background choice" |
 | `client/studio/` | [Synth Music](docs/CLIENT.md#synth-music) Library and Studio ES modules, `library.css` and `studio.css` |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -1193,6 +1194,17 @@ meanwhile does not change the open dialog. Until a picture has loaded, its place
 shows no other picture. The result shown large stays the one the dialog was
 opened from. Close and Escape return the focus to the button; the browser's Back
 closes the dialog.
+
+"Crop" under a chosen picture file on Image Enlarge, Cut Out and Image edit opens
+`#crop-dialog`, "Crop the image" (the whole window on a phone). The picture shows with
+the area bright and the rest dark. The user drags the area, its 4 edges or its 4
+corners with the mouse or a finger, or enters Left, Top, Width and Height in
+pixels. Below: "Result: 800 × 600", "Cancel" and "Crop". Crop waits with "Choose a
+smaller area." for the whole picture, or with the first box's problem: "Left must be
+a whole number from 0 to 3999.", "Width can be at most 3000 with this Left.". After
+Crop the size line reads "800 × 600 → 1600 × 1200 · cropped from 4000 × 3000" and
+"Undo crop" stands beside "Crop"; "Crop" then opens the uncropped picture with the last area.
+A result of an earlier job and a list of pictures have no Crop.
 
 Every compare view, card picture and chosen-picture preview lies over a
 checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a

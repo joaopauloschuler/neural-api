@@ -1552,6 +1552,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
 | Optional: `canMakeSmaller`, `onMadeSmaller(fromFile, toFile)` | True offers `#<prefix>-choice-shrink` (Cut Out, Classify, Image edit); called before the smaller `File` replaces the chosen one |
+| Optional: `canCrop`, `onCropped()` | True offers `#<prefix>-choice-crop` and `#<prefix>-choice-uncrop` (Image Enlarge, Cut Out, Image edit); called when the user crops or undoes a crop |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `takeFiles(files)`, `waitingButtons` | One more refusal ('' when none); the others are passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
 
@@ -1574,8 +1575,23 @@ gives the largest size of the same shape within `side_max` and `pixels_max`. A
 press reserves the choice, decodes the file again, draws it upright with its
 transparency at that size and chooses the PNG under the same name, so the
 current limits check it again. A newer choice meanwhile stays. The size line and
-the announcement add "made smaller from 6000 × 4000", always the size of the
-user's own file.
+the announcement add "made smaller from 6000 × 4000", always the size before the
+first press.
+
+`#<prefix>-choice-crop`, "Crop", shows for a file that was read, also when its
+size or shape is refused. It opens `#crop-dialog` (`client/js/crop-dialog.js`):
+`webui.cropDialog.open(opener, original, startArea, onClose)`, with `original`
+`{width, height, previewUrl}`; `onClose(area)` gets `{left, top, width, height}` in
+whole pixels of the upright picture, or null after Cancel, Escape or another
+address. The dialog computes the screen position from the area, never the
+reverse. It closes when another picture is pasted.
+The picture choice then decodes the file again and chooses the area as a PNG
+under the same name, as `#<prefix>-choice-shrink` does (`replaceFile`), so the current limits
+check it and a newer choice stays. `cropOfFile`, a `WeakMap`, holds the uncropped
+file and the area by the cropped `File`, also after "Use it at…": Crop opens the
+uncropped picture with that area, `#<prefix>-choice-uncrop` ("Undo crop")
+chooses it again. The size line adds "cropped from 4000 × 3000". After both
+actions the focus moves on as after "Choose another image".
 
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
 the screens' own checks (the actions on a result). The choice's own steps are shared

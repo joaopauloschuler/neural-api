@@ -505,6 +505,10 @@
     },
     waitingButtons: [removePictureButton],
     canMakeSmaller: true,
+    canCrop: true,
+    onCropped: function () {
+      taskScreen.forgetReuse();
+    },
     onChange: function () {
       showMode();
       taskScreen.validate();
