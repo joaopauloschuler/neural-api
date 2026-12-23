@@ -191,9 +191,9 @@
     }
   }
 
-  function storeErrorTexts(storageError) {
+  function storeErrorTexts(key, storageError) {
     return {
-      title: 'This conversation was not saved.',
+      title: key === SETTINGS_KEY ? 'The chat settings were not saved.' : 'This conversation was not saved.',
       text: isQuotaError(storageError)
         ? 'The browser has no room left for this page. Delete old conversations, then try again.'
         : 'The browser does not let this page store data. Allow site data for this address, then reload the page.'
@@ -205,7 +205,7 @@
   function noteSave(key, storageError) {
     var hadError = saveErrors.delete(key);
     if (storageError) {
-      saveErrors.set(key, storeErrorTexts(storageError));
+      saveErrors.set(key, storeErrorTexts(key, storageError));
     }
     if (activeRequest || !storageError && !hadError) {
       return;
@@ -2227,9 +2227,14 @@
     renderScreenError();
   }
 
-  // Draws screenError, then one failed save (all of them have the same cause); without either the error goes.
+  // Draws screenError, then one failed save (all of them have the same cause), the settings' only
+  // when no conversation's failed; without either the error goes.
   function renderScreenError() {
-    var errors = [screenError, saveErrors.values().next().value].filter(Boolean);
+    var failedKeys = Array.from(saveErrors.keys());
+    var failedKey = failedKeys.filter(function (key) {
+      return key !== SETTINGS_KEY;
+    })[0] || failedKeys[0];
+    var errors = [screenError, saveErrors.get(failedKey)].filter(Boolean);
     if (errors.length === 0) {
       settleScreenState();
       return;
