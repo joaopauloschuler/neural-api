@@ -5769,6 +5769,8 @@ reviewer.
       the FP32 weights in host memory (1.26 GB on Qwen3.5-4B) for the CPU
       fallback of `TChatEngine`. Free them once uploaded and read them again
       from the checkpoint on that fallback.
+      Also on the CPU: the tower's convolutions keep a second set of outputs
+      (2.0 GB for Qwen3.5-0.8B at 1600x1000).
 - [ ] NC19 — Six OpenCL failures of `TTestNeuralNumerical` on an NVIDIA L4:
       `TestBicubicUpsampleBackwardOpenCLParity`,
       `FusedSDPANonCausalOpenCLParity`, `FusedSDPAFlashCausalOpenCLParity`,
@@ -5802,3 +5804,6 @@ reviewer.
 - [ ] NC24 — Prompt caching for the Anthropic provider: `cache_control` on
       the request, and the cached tokens counted in the usage so the context
       estimate stays right; the usage line shows the cached share.
+- [ ] NC25 — Host memory of FP32 models on OpenCL: Qwen3.5-4B with
+      `--fp32 --gpu` passed 52 GB of host memory with no picture, about three
+      times its weights. Measure where the copies are, then remove them.
